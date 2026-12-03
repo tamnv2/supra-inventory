@@ -4,7 +4,7 @@
   "source_repo": "tamnv2/supra-inventory",
   "change_id": "D172",
   "working_branch": "docs/d172-e064-sheet-sync-field-fail-20261203",
-  "pr": null,
+  "pr": 997,
   "accepted_base": "D169_LIMITED_OWNER_PASS",
   "last_checkpoint": {
     "id": "D172-E064-FIELD-SHEET-SYNC-FAIL",
@@ -1730,7 +1730,8 @@
       "field_pass": false,
       "owner_pass": false,
       "d172_lifecycle": "PENDING_HOLD",
-      "no_runtime_mutation": true
+      "no_runtime_mutation": true,
+      "checkpoint_pr": 997
     }
   ],
   "resume": {
