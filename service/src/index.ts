@@ -1221,7 +1221,7 @@ async function handleObppApp(request:Request,env:Env,ctx:ExecutionContext):Promi
       const repaired=await repairObppSheetMirror(env);
       const outgoing=await drainObppSheets(env);
       const error_code=outgoing.error_code;
-      return json({status:error_code?"RETRY_QUEUED":"OK",
+      return json({status:error_code||outgoing.remaining>0||repaired.partial?"RETRY_QUEUED":"OK",
         processed:outgoing.processed,remaining:outgoing.remaining,
         mirror_repaired:repaired.requeued,...(error_code?{error_code}:{})});
     }catch{
