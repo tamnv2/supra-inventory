@@ -638,5 +638,39 @@
     },
     "objective": "CORE_GOOGLE_ACK_PUBLISHES_DURABLE_SYNC_STATUS_DELTA__ANDROID_OPERATION_STATUS_UPDATES_WITHOUT_TAB_SWITCH",
     "release_sequence": "EXACT_HEAD_D172_SHARED_CI__OWNER_PIN__PROTECTED_MERGE__EXISTING_WORKER_EXACT_SHA_AND_READY__SIGNED_OBPP_V12_OTA__OWNER_REAL_PDA_FIELD"
+  },
+  "e064_obpp_sheet_sync_release": {
+    "checkpoint": "D172-E064",
+    "status": "OWNER_EXPLICIT_WORKER_ONLY_DEPLOY_APPROVED",
+    "owner_reference": "OWNER_20261203_D172_E064_RESTORE_SHEET_SYNC",
+    "approved_components": [
+      "worker"
+    ],
+    "baseline_main": "f9265f2eb8fb250b4683cbfae31edfaf1e267653",
+    "production_baseline": "e450aef40929076706d92333848202af04f86100",
+    "reviewed_source_sha": "77d9642f4a540849cc67d5063f7f9dcedf17bc4d",
+    "reviewed_pr": 997,
+    "only_existing_registered_worker": true,
+    "android_apk_release": false,
+    "registered_sheet_columns_unchanged": true,
+    "core_authoritative": true,
+    "google_sheet_one_way_mirror": true,
+    "new_provider_resources": false,
+    "web_agent_inventory_android_mutation": false,
+    "firebase_rules_mutation": false,
+    "stable_mutation": false,
+    "production_data_reset": false,
+    "production_synthetic_records": false,
+    "field_pass": false,
+    "owner_pass": false,
+    "d172_lifecycle": "PENDING_HOLD",
+    "release_merge_subject_prefix": "D172-E064_WORKER_ONLY:",
+    "source_paths": [
+      "service/src/obpp1291-core.ts",
+      "service/src/obpp1291-sheets.ts",
+      "service/src/index.ts",
+      "tests/d172-e014-obpp-sheet-contract.test.mjs",
+      "tests/d172-e063-live-sync-status.test.mjs"
+    ]
   }
 }

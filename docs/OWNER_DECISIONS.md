@@ -5502,3 +5502,7 @@ Owner yêu cầu rõ **"done code hoàn chỉnh và phát hành 3.3.17"** tiếp
 ## D173-E294 — 21/11/2026: Owner yêu cầu khôi phục Web 3.3.23
 
 Owner báo Web 3.3.25 không đạt thực tế (FIELD FAIL) và **ra lệnh rollback Production Web về đúng 3.3.23**. Duyệt CODE+CI+protected merge+Production Web trên Worker hiện hữu tại inventory.supra.cc.cd, sau khi source-pinned gate/CI và D172 isolation đạt. Khôi phục **chính xác toàn bộ Web tree** từ GitHub commit 70bd1f12b142642aafba02f1c9cb71b1d3a14214; không revert toàn repo, không sửa Worker backend/DO/SQLite, Firebase Auth, Agent, Android, D172 hoặc OWNER-GATED Stable. Giữ trạng thái FIELD/OWNER PASS là FALSE đến khi thực tế xác nhận. Nhánh fix/d173-e294-web3323-rollback-20261121, PR #995.
+
+## D172-E064 — 03/12/2026 — Worker-only recovery of OBPP Google Sheets sync
+
+Owner approved implementation and deployment to restore the missing Google Sheet records after a 236-record deletion. Scope: D172 Core/outbox, Sheet Writer and isolated sync response only; exact-source D172 and shared regression, protected merge and existing Worker release required. Preserve signed v12 APK/OTA, D173 business, Firebase and Stable. No new resources, synthetic Production records, reset or direct Sheet edits. Real Core-to-Sheet readback required; FIELD/OWNER PASS not inferred. Source candidate `77d9642f4a540849cc67d5063f7f9dcedf17bc4d`, PR #997.

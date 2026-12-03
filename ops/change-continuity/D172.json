@@ -7,7 +7,7 @@
   "pr": 997,
   "accepted_base": "D169_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D172-E064-R3-OWNER-IMPLEMENT-RELEASE",
+    "id": "D172-E064-R4-CANDIDATE-PIN",
     "date_vn": "2026-12-03"
   },
   "deployment_gate": "E063_EXACT_CI_WORKER_PRODUCTION_AND_SIGNED_OBPP_V12_OTA_PASS__FIELD_OWNER_FALSE__NO_PRODUCTION_200_QA__D172_PENDING_HOLD",
@@ -1768,6 +1768,30 @@
       "pr": 997,
       "field_pass": false,
       "owner_pass": false
+    },
+    {
+      "id": "D172-E064-R4-CANDIDATE-PIN",
+      "date_vn": "2026-12-03",
+      "kind": "WORKER_ONLY_CANDIDATE_AND_RELEASE_PIN",
+      "status": "SOURCE_STAGED__CI_RELEASE_FIELD_PENDING",
+      "pr": 997,
+      "source_sha": "77d9642f4a540849cc67d5063f7f9dcedf17bc4d",
+      "baseline": "f9265f2eb8fb250b4683cbfae31edfaf1e267653",
+      "production_baseline": "e450aef40929076706d92333848202af04f86100",
+      "owner_reference": "OWNER_20261203_D172_E064_RESTORE_SHEET_SYNC",
+      "changes": [
+        "First bounded claim prioritizes business writes; existing delete priority retained for other batches",
+        "Idempotent repair queue insertion for outstanding exact revisions",
+        "Actual count of pending and in-flight including backoff; no false OK when incomplete",
+        "Unattempted suffix released without false retry failure; no new cron or APK"
+      ],
+      "tests": [
+        "236 delete+new-record SQLite integration",
+        "236 deletes + 236 audits + new record in isolated Sheet mock"
+      ],
+      "field_pass": false,
+      "owner_pass": false,
+      "d172_lifecycle": "PENDING_HOLD"
     }
   ],
   "resume": {
