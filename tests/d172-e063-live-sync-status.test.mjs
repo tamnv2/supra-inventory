@@ -206,3 +206,47 @@ test("E063 Android uses immediate footer mutation and updates badges without tab
   assert.match(app,/pageScroll\.post \{ if\(selectedTab=="Lịch sử"\) pageScroll\.scrollTo\(0,oldY\) \}/);
   assert.doesNotMatch(bulk,/lastSyncMessage\s*=/);
 });
+
+test("E064 236 deletes cannot block newly saved record; repair dedup and true outstanding count",async()=>{
+  const h=fixture();
+  try {
+    const loc=await h.call("POST","/obpp1291/locations",{code:"QA-E064",operation_id:randomUUID()});
+    assert.equal(loc.status,200);
+    const create=async(i)=>h.call("POST","/obpp1291/records",{
+      operation_id:randomUUID(),raw_scan:"Người dùng nhập thủ công",store_code:"QA64",
+      do_code:String(9906400000+i),total_parcels:3,parcel_index:null,location:"QA-E064",note:"SYNTHETIC"
+    });
+    const ids=[];
+    for(let i=0;i<236;i++){
+      const saved=await create(i);assert.equal(saved.status,200);ids.push(saved.data.id);
+    }
+    h.db.exec("UPDATE obpp_outbox SET status='SYNCED'");
+    for(let i=0;i<236;i+=100){
+      const out=await h.call("POST","/obpp1291/records/bulk-delete",{
+        operation_id:randomUUID(),items:ids.slice(i,i+100).map(id=>({id,expected_revision:1}))
+      });assert.equal(out.status,200);
+    }
+    const saved=await create(236);assert.equal(saved.status,200);
+    const id=saved.data.id;
+    const repair={kind:"RECORD",refs:[{id,revision:1}]};
+    for(let i=0;i<2;i++)assert.equal((await h.call("POST","/obpp1291/sheet/requeue",repair,true)).data.queued,0);
+    assert.equal(h.row("SELECT COUNT(*) AS n FROM obpp_outbox WHERE ref_id=? AND kind='RECORD' AND status!='SYNCED'",id).n,1);
+    const before=await h.call("GET","/obpp1291/outbox/status",undefined,true);
+    assert.equal(before.data.remaining,474);
+    assert.equal((await h.call("GET","/obpp1291/outbox/status")).status,403);
+    const lease_token=randomUUID();
+    const claimed=await h.call("POST","/obpp1291/outbox/claim",{limit:10,lease_token,priority:"BUSINESS"},true);
+    assert.equal(claimed.data.items[0].ref_id,id);
+    assert.equal(claimed.data.items[0].kind,"RECORD");
+    const busy=await h.call("POST","/obpp1291/outbox/claim",{limit:10,lease_token:randomUUID()},true);
+    assert.equal(busy.data.busy,true);
+    assert.equal((await h.call("GET","/obpp1291/outbox/status",undefined,true)).data.remaining,474);
+    await ack(h,claimed.data.items[0].event_key,id);
+    assert.equal(status(h,id),"SYNCED");
+    const deferred=claimed.data.items[1];
+    await h.call("POST","/obpp1291/outbox/release",{event_key:deferred.event_key,deferred:true},true);
+    assert.equal(h.row("SELECT COUNT(*) AS n FROM obpp_sync_failures WHERE event_key=?",deferred.event_key).n,0);
+    assert.equal((await h.call("GET","/obpp1291/outbox/status",undefined,true)).data.remaining,473);
+    assert.equal(h.row("SELECT COUNT(*) AS n FROM obpp_records").n,1);
+  }finally{h.close();}
+});

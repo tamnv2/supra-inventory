@@ -35,13 +35,14 @@ function harness(events,{failFirst=false,gridRows=50000}={}){
       if(lease)return reply({busy:true,items:[]});
       lease=body.lease_token;
       // Mirror the D172 E060 Core priority: deleted business rows ahead of audits.
-      const rank=kind=>kind==="RECORD_DELETE"?0:kind==="LOCATION_DELETE"?1:2;
+      const rank=kind=>body.priority==="BUSINESS"&&["RECORD","LOCATION"].includes(kind)?-1:kind==="RECORD_DELETE"?0:kind==="LOCATION_DELETE"?1:2;
       const items=queue.filter(x=>x.status==="PENDING")
         .sort((a,b)=>rank(a.kind)-rank(b.kind))
         .slice(0,body.limit);
       items.forEach(i=>i.status="IN_FLIGHT");
       return reply({busy:false,items});
     }
+    if(path.endsWith("/outbox/status"))return reply({remaining:queue.filter(x=>x.status!=="SYNCED").length});
     if(path.endsWith("/outbox/ack")){
       calls.acks++;
       queue.find(i=>i.event_key===body.event_key).status="SYNCED";
@@ -511,4 +512,27 @@ test("D172 E062: 200 synthetic record+audit writes and 200 verified physical A:K
   assert.equal(JSON.stringify([...aux]),auxiliaryBefore,
     "L:N auxiliary region may never be shifted by business-only A:K delete");
   console.log("D172_E062_MOCK_SHEET_QA_200: 200 record mirrors; 200 delete intents; 20 scoped Google batch writes; 400 intact audits; BUSINESS_ROWS_REMAIN=0; PRODUCTION_WRITES=0");
+});
+
+test("E064 bulk 236 deletions plus audit cannot delay a new record; counts remain truthful",async()=>{
+  const ids=Array.from({length:236},(_,i)=>"old-"+i);
+  const fresh="new-e064";
+  const h=harness([...ids.flatMap(id=>[
+    {event_key:"DELETE:"+id,kind:"RECORD_DELETE",ref_id:id,revision:2,row:{id}},
+    item("AUDIT","audit-"+id)
+  ]),{event_key:"RECORD:"+fresh,kind:"RECORD",ref_id:fresh,revision:1,row:{
+    id:fresh,date_vn:"03/12/2026",time_vn:"09:00:00",raw_scan:"SYNTHETIC",
+    store_code:"QA64",do_code:"9906400001",total_parcels:1,location:"QA",
+    actor_name:"TEST",updated_at:"2026-12-03T02:00:00Z"
+  }}]);
+  ids.forEach(id=>h.tabs.get("Ghi nhận Rớt").push([id]));
+  const first=await h.drain(h.env);
+  assert.equal(first.processed,30);
+  assert.equal(first.remaining,443);
+  assert.ok(h.tabs.get("Ghi nhận Rớt").some(r=>r[0]===fresh));
+  for(let i=0;i<20&&h.queue.some(x=>x.status!=="SYNCED");i++)await h.drain(h.env);
+  assert.equal(h.queue.filter(x=>x.status!=="SYNCED").length,0);
+  assert.equal(h.tabs.get("Ghi nhận Rớt").length,1);
+  assert.equal(h.tabs.get("Ghi nhận Rớt")[0][0],fresh);
+  assert.equal(h.tabs.get("Nhật ký thao tác").length,236);
 });

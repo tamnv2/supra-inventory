@@ -7,7 +7,7 @@
   "pr": 997,
   "accepted_base": "D169_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D172-E064-R2-BULK-DELETE-SYNC-ANALYSIS",
+    "id": "D172-E064-R3-OWNER-IMPLEMENT-RELEASE",
     "date_vn": "2026-12-03"
   },
   "deployment_gate": "E063_EXACT_CI_WORKER_PRODUCTION_AND_SIGNED_OBPP_V12_OTA_PASS__FIELD_OWNER_FALSE__NO_PRODUCTION_200_QA__D172_PENDING_HOLD",
@@ -1757,6 +1757,17 @@
       "owner_pass": false,
       "d172_lifecycle": "PENDING_HOLD",
       "no_runtime_mutation": true
+    },
+    {
+      "id": "D172-E064-R3-OWNER-IMPLEMENT-RELEASE",
+      "date_vn": "2026-12-03",
+      "kind": "OWNER_EXPLICIT_IMPLEMENT_AND_RELEASE",
+      "status": "AUTHORIZED_WORKER_ONLY__REGRESSION_FIRST",
+      "owner_reference": "OWNER_20261203_D172_E064_RESTORE_SHEET_SYNC",
+      "scope": "D172 isolated Core/Sheet outbox and /sync status; existing Worker only; exact CI and protected release; recover missing real revisions via existing reconciliation; no APK, D173, Stable, new provider or synthetic production data",
+      "pr": 997,
+      "field_pass": false,
+      "owner_pass": false
     }
   ],
   "resume": {
