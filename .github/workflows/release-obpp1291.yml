@@ -21,6 +21,19 @@ concurrency:
   cancel-in-progress: false
 jobs:
 
+  e064-pin-preflight:
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.number == 997 }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify E064 Worker-only exact pin and reject Android release
+        run: |
+          python3 tools/d172_release_gate.py --component worker --preflight
+          if python3 tools/d172_release_gate.py --component android --preflight; then exit 1; fi
   e063-pin-preflight:
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.number == 890 }}
     runs-on: ubuntu-latest
@@ -48,7 +61,7 @@ jobs:
   release:
     # E061 is Android-only. E016/E034/E041/E043/E048/E059/E060 are Worker-only.
     # E016/E034/E041/E043/E048 are Worker-only. Never sign APK or change OTA manifest.
-    if: ${{ github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'D172-E016_WORKER_ONLY:') && !startsWith(github.event.head_commit.message, 'D172-E034_WORKER_ONLY:') && !startsWith(github.event.head_commit.message, 'D172-E041_WORKER_ONLY:') && !startsWith(github.event.head_commit.message, 'D172-E043_WORKER_ONLY:') && !startsWith(github.event.head_commit.message, 'D172-E048_WORKER_ONLY:') && !startsWith(github.event.head_commit.message, 'D172-E059_WORKER_ONLY:') && !startsWith(github.event.head_commit.message, 'D172-E060_WORKER_ONLY:') }}
+    if: ${{ github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'D172-E016_WORKER_ONLY:') && !startsWith(github.event.head_commit.message, 'D172-E034_WORKER_ONLY:') && !startsWith(github.event.head_commit.message, 'D172-E041_WORKER_ONLY:') && !startsWith(github.event.head_commit.message, 'D172-E043_WORKER_ONLY:') && !startsWith(github.event.head_commit.message, 'D172-E048_WORKER_ONLY:') && !startsWith(github.event.head_commit.message, 'D172-E059_WORKER_ONLY:') && !startsWith(github.event.head_commit.message, 'D172-E060_WORKER_ONLY:') && !startsWith(github.event.head_commit.message, 'D172-E064_WORKER_ONLY:') }}
     runs-on: ubuntu-latest
     environment: beta
     timeout-minutes: 25

@@ -412,11 +412,20 @@ export async function handleObppCoreRequest(state:DurableObjectState,request:Req
               p.kind==="LOCATION_DELETE"?"LOCATION":"RECORD",id).toArray()[0]
             :sql.exec<Row>(`SELECT revision FROM ${table} WHERE ${keyColumn}=? LIMIT 1`,id).toArray()[0];
           if(!row||Number(row.revision)!==Number(ref.revision))continue;
+          const refId=p.kind==="LOCATION"?String(sql.exec<Row>("SELECT code FROM obpp_locations WHERE sheet_key=?",id).toArray()[0]?.code||""):id;
+          const pending=sql.exec<Row>("SELECT 1 AS pending FROM obpp_outbox WHERE kind=? AND ref_id=? AND revision=? AND status IN ('PENDING','IN_FLIGHT') LIMIT 1",p.kind,refId,Number(ref.revision)).toArray()[0];
+          if(pending)continue;
           const eventKey="REPAIR:"+p.kind+":"+crypto.randomUUID();
           sql.exec("INSERT INTO obpp_outbox(event_key,kind,ref_id,revision,status,created_at) VALUES(?,?,?,?,?,?)",
-            eventKey,p.kind,p.kind==="LOCATION"?String(sql.exec<Row>("SELECT code FROM obpp_locations WHERE sheet_key=?",id).toArray()[0]?.code||""):id,
+            eventKey,p.kind,refId,
             Number(ref.revision),"PENDING",now());
-          if(p.kind==="RECORD")sql.exec("UPDATE obpp_records SET sync_status='PENDING' WHERE id=?",id);
+          if(p.kind==="RECORD"){
+            const current=sql.exec<Row>("SELECT sync_status FROM obpp_records WHERE id=?",id).toArray()[0];
+            if(current && String(current.sync_status)!=="PENDING"){
+              sql.exec("UPDATE obpp_records SET sync_status='PENDING' WHERE id=?",id);
+              trackRecordChange(state,id,"UPSERT");
+            }
+          }
           queued++;
         }
       });
@@ -432,9 +441,14 @@ export async function handleObppCoreRequest(state:DurableObjectState,request:Req
         ORDER BY d.deleted_at DESC LIMIT 10000`).toArray();
       return reply({items});
     }
+    if(path==="/obpp1291/outbox/status" && method==="GET"){
+      if(request.headers.get("x-obpp-internal")!=="sync")return reply({error:"FORBIDDEN"},403);
+      const count=sql.exec<Row>("SELECT COUNT(*) AS n FROM obpp_outbox WHERE status IN ('PENDING','IN_FLIGHT')").toArray()[0];
+      return reply({remaining:Number(count?.n||0)});
+    }
     if(path==="/obpp1291/outbox/claim" && method==="POST"){
       if(request.headers.get("x-obpp-internal")!=="sync")return reply({error:"FORBIDDEN"},403);
-      const payload=await request.json() as {lease_token?:string;limit?:number};
+      const payload=await request.json() as {lease_token?:string;limit?:number;priority?:string};
       if(!payload.lease_token || !uuid.test(payload.lease_token))return reply({error:"INVALID_LEASE"},400);
       const limit=Math.min(10,Math.max(1,Number(payload.limit)||10));
       const result=state.storage.transactionSync(()=>{
@@ -444,7 +458,7 @@ export async function handleObppCoreRequest(state:DurableObjectState,request:Req
         // E060: deletion tombstones outrank AUDIT in a bounded claim: 100 deletes
         // must not wait for 100 preceding audit writes. Hard-delete already
         // drops earlier pending RECORD/LOCATION writes for the same ID.
-        const items=sql.exec<Row>("SELECT event_key,kind,ref_id,revision FROM obpp_outbox o WHERE (status='PENDING' OR (status='IN_FLIGHT' AND claimed_until<?)) AND NOT EXISTS(SELECT 1 FROM obpp_sync_failures f WHERE f.event_key=o.event_key AND f.retry_after_ms>?) ORDER BY CASE kind WHEN 'RECORD_DELETE' THEN 0 WHEN 'LOCATION_DELETE' THEN 1 ELSE 2 END, created_at,event_key LIMIT ?",Date.now(),Date.now(),limit).toArray();
+        const items=sql.exec<Row>("SELECT event_key,kind,ref_id,revision FROM obpp_outbox o WHERE (status='PENDING' OR (status='IN_FLIGHT' AND claimed_until<?)) AND NOT EXISTS(SELECT 1 FROM obpp_sync_failures f WHERE f.event_key=o.event_key AND f.retry_after_ms>?) ORDER BY CASE WHEN ?='BUSINESS' AND kind IN ('RECORD','LOCATION') THEN -1 ELSE 0 END, CASE kind WHEN 'RECORD_DELETE' THEN 0 WHEN 'LOCATION_DELETE' THEN 1 ELSE 2 END, created_at,event_key LIMIT ?",Date.now(),Date.now(),payload.priority==="BUSINESS"?"BUSINESS":"",limit).toArray();
         for(const item of items)sql.exec("UPDATE obpp_outbox SET status='IN_FLIGHT',claimed_until=? WHERE event_key=?",Date.now()+90000,item.event_key);
         return {items,busy:false};
       });
@@ -470,10 +484,11 @@ export async function handleObppCoreRequest(state:DurableObjectState,request:Req
     }
     if(path==="/obpp1291/outbox/release" && method==="POST"){
       if(request.headers.get("x-obpp-internal")!=="sync")return reply({error:"FORBIDDEN"},403);
-      const body=await request.json() as {event_key:string};
+      const body=await request.json() as {event_key:string;deferred?:boolean};
       const item=sql.exec<Row>("SELECT kind,ref_id,revision FROM obpp_outbox WHERE event_key=? AND status='IN_FLIGHT'",body.event_key).toArray()[0];
       if(item){
         sql.exec("UPDATE obpp_outbox SET status='PENDING',claimed_until=0 WHERE event_key=?",body.event_key);
+        if(body.deferred===true)return reply({ok:true});
         const prior=sql.exec<Row>("SELECT attempts FROM obpp_sync_failures WHERE event_key=?",body.event_key).toArray()[0];
         const attempt=Number(prior?.attempts||0)+1;
         const pause=Math.min(300000,5000*Math.pow(2,Math.min(attempt-1,6)));

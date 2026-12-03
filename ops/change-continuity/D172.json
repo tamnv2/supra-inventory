@@ -3,12 +3,12 @@
   "project_key": "supra-inventory",
   "source_repo": "tamnv2/supra-inventory",
   "change_id": "D172",
-  "working_branch": "docs/d172-e063-v12-release-receipt-20261110",
-  "pr": 891,
+  "working_branch": "docs/d172-e064-sheet-sync-field-fail-20261203",
+  "pr": 997,
   "accepted_base": "D169_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D172-E063-R1-TECHNICAL-RELEASE",
-    "date_vn": "2026-11-10"
+    "id": "D172-E064-R4-CANDIDATE-PIN",
+    "date_vn": "2026-12-03"
   },
   "deployment_gate": "E063_EXACT_CI_WORKER_PRODUCTION_AND_SIGNED_OBPP_V12_OTA_PASS__FIELD_OWNER_FALSE__NO_PRODUCTION_200_QA__D172_PENDING_HOLD",
   "entries": [
@@ -1708,6 +1708,90 @@
       "d172_lifecycle": "PENDING_HOLD",
       "receipt": "docs/D172_E063_SIGNED_V12_TECHNICAL_RELEASE_RECEIPT_2026-11-10.md",
       "next_action": "Owner tests actual signed PDA v12 save/delete instant UI and Google SYNCED. Do not close D172 automatically."
+    },
+    {
+      "id": "D172-E064-FIELD-SHEET-SYNC-FAIL",
+      "date_vn": "2026-12-03",
+      "kind": "OWNER_FIELD_DEFECT_REPORT_AND_SOURCE_TRIAGE",
+      "status": "FIELD_FAIL_REPORTED__ROOT_CAUSE_UNVERIFIED__REVIEW_ONLY",
+      "facts": [
+        "Owner reports cross-PDA record convergence works but registered Google Sheet does not receive records.",
+        "Sanitized Android v1.0.12 diagnostics: 38 events, 0 recorded errors; 24 HTTP_RECORDS, 5 HTTP_SESSION, 3 HTTP_LOCATIONS all HTTP 200; no HTTP_SYNC or server-side Google ACK evidence.",
+        "Main f9265f2eb8fb250b4683cbfae31edfaf1e267653 source confirms authoritative Core, asynchronous sheet outbox after mutations and 5-minute scheduled drain; GET list is read-only and does not call Sheets.",
+        "D172 signed v12 technical release and Worker run 42719275932 verified; PR891 merged; older PR880 and PR884 remain open but predate E063. No prior technical release changed."
+      ],
+      "unknowns": [
+        "Production status endpoint could not be reached from current tools; no live Worker Google API error, outbox depth, or registered Sheet readback verified.",
+        "Exact provider permission, schema, quota, backlog or retry cause not established."
+      ],
+      "proposed_next_action": "Read registered Production OBPP status and sanitized Worker sync failure telemetry; use existing authenticated manual sync and compare real record status to Sheet; if a defect is confirmed, propose scoped D172 repair and replay missing revisions idempotently. No fake records or direct Sheet edits.",
+      "owner_approval": "No new code or release approval inferred.",
+      "source_main_sha": "f9265f2eb8fb250b4683cbfae31edfaf1e267653",
+      "field_pass": false,
+      "owner_pass": false,
+      "d172_lifecycle": "PENDING_HOLD",
+      "no_runtime_mutation": true,
+      "checkpoint_pr": 997
+    },
+    {
+      "id": "D172-E064-R2-BULK-DELETE-SYNC-ANALYSIS",
+      "date_vn": "2026-12-03",
+      "kind": "OWNER_FIELD_EVIDENCE_AND_SOURCE_TRIAGE",
+      "status": "FIELD_FAIL__SOURCE_DEFECTS_VERIFIED__LIVE_CAUSE_PENDING__REVIEW_ONLY",
+      "facts": [
+        "Owner reports bulk deletion of 236 records, approximately five minutes before sheet deletions complete, subsequent new records visible across PDAs but not on registered Sheet.",
+        "Owner reports live status READY/SCOPED_CONNECTED and manual sync message indicating check completed. Android v1.0.12 log contains two manual sync HTTP 200 responses, 6253 ms and 5459 ms; no response body, Google ACK or current queue depth.",
+        "Main f9265f2eb8fb250b4683cbfae31edfaf1e267653: hardDelete enqueues one delete and one audit event per record; 236 deletes produce 472 new events before other work. Core claims at most ten events; drain handles at most three batches per invocation; deletes prioritized, audit and record share FIFO ordering.",
+        "Verified source defects: busy/no eligible items and bounded successful drain can return remaining=0 and no error despite outstanding backlog; /sync chooses OK solely by absence of error_code and Android message does not expose counts. Reconciliation requeues missing revisions with random REPAIR keys and no outstanding same-revision dedup, allowing repeated manual checks to amplify backlog. Failure releases all following claimed items with retry backoff even if not attempted.",
+        "These mechanisms explain plausible backlog/starvation after bulk deletion and misleading success, but actual live pending counts, Google write errors and causal attribution remain unverified."
+      ],
+      "proposal": [
+        "Read-only aggregate queue counts by kind/status and eligible/backoff/lease; no raw business data or identifiers.",
+        "Prioritize new RECORD/LOCATION writes with bounded fairness for deletions and audit; preserve delete safety and current revisions. Deduplicate requeue by outstanding kind/ref/revision, avoid penalizing unattempted events, report actual remaining/busy/partial and sanitized error.",
+        "Test isolated 236 deletions with concurrent new records, two manual syncs, quota/failure, stale lease, exact Google ACK, no resurrection or duplicates; shared D173 regression before any separately authorized Worker release. Existing v12 can remain if API status alone suffices; no APK release implied."
+      ],
+      "approval": "No new code or production release authorized.",
+      "source_main_sha": "f9265f2eb8fb250b4683cbfae31edfaf1e267653",
+      "checkpoint_pr": 997,
+      "field_pass": false,
+      "owner_pass": false,
+      "d172_lifecycle": "PENDING_HOLD",
+      "no_runtime_mutation": true
+    },
+    {
+      "id": "D172-E064-R3-OWNER-IMPLEMENT-RELEASE",
+      "date_vn": "2026-12-03",
+      "kind": "OWNER_EXPLICIT_IMPLEMENT_AND_RELEASE",
+      "status": "AUTHORIZED_WORKER_ONLY__REGRESSION_FIRST",
+      "owner_reference": "OWNER_20261203_D172_E064_RESTORE_SHEET_SYNC",
+      "scope": "D172 isolated Core/Sheet outbox and /sync status; existing Worker only; exact CI and protected release; recover missing real revisions via existing reconciliation; no APK, D173, Stable, new provider or synthetic production data",
+      "pr": 997,
+      "field_pass": false,
+      "owner_pass": false
+    },
+    {
+      "id": "D172-E064-R4-CANDIDATE-PIN",
+      "date_vn": "2026-12-03",
+      "kind": "WORKER_ONLY_CANDIDATE_AND_RELEASE_PIN",
+      "status": "SOURCE_STAGED__CI_RELEASE_FIELD_PENDING",
+      "pr": 997,
+      "source_sha": "77d9642f4a540849cc67d5063f7f9dcedf17bc4d",
+      "baseline": "f9265f2eb8fb250b4683cbfae31edfaf1e267653",
+      "production_baseline": "e450aef40929076706d92333848202af04f86100",
+      "owner_reference": "OWNER_20261203_D172_E064_RESTORE_SHEET_SYNC",
+      "changes": [
+        "First bounded claim prioritizes business writes; existing delete priority retained for other batches",
+        "Idempotent repair queue insertion for outstanding exact revisions",
+        "Actual count of pending and in-flight including backoff; no false OK when incomplete",
+        "Unattempted suffix released without false retry failure; no new cron or APK"
+      ],
+      "tests": [
+        "236 delete+new-record SQLite integration",
+        "236 deletes + 236 audits + new record in isolated Sheet mock"
+      ],
+      "field_pass": false,
+      "owner_pass": false,
+      "d172_lifecycle": "PENDING_HOLD"
     }
   ],
   "resume": {

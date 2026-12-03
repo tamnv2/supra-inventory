@@ -319,12 +319,12 @@ async function syncItem(env:ObppSheetEnv,item:Item,indexes:Map<string,SheetIndex
  * retries even when no Android client is open.
  */
 export async function drainObppSheets(env:ObppSheetEnv):Promise<{processed:number;remaining:number;error_code?:string}>{
-  let processed=0,remaining=0,error_code: string|undefined;
+  let processed=0,error_code: string|undefined;
   const indexes=new Map<string,SheetIndex>();
   for(let batch=0;batch<3;batch++){
     const lease_token=crypto.randomUUID();
     const claimed=await coreApi<{items:Item[];busy?:boolean}>(env,
-      "/obpp1291/outbox/claim","POST",{limit:10,lease_token});
+      "/obpp1291/outbox/claim","POST",{limit:10,lease_token,...(batch===0?{priority:"BUSINESS"}:{})});
     if(claimed.busy || claimed.items.length===0){
       if(!claimed.busy)await coreApi(env,"/obpp1291/outbox/finish","POST",{lease_token});
       break;
@@ -351,8 +351,7 @@ export async function drainObppSheets(env:ObppSheetEnv):Promise<{processed:numbe
           // Sanitized failure telemetry: no row IDs, Sheet IDs or user content.
           console.error("d172_obpp_sheet_mirror_failed",item.kind,error_code,group.length);
           for(let j=i;j<claimed.items.length;j++)
-            await coreApi(env,"/obpp1291/outbox/release","POST",{event_key:claimed.items[j].event_key});
-          remaining+=claimed.items.length-i;
+            await coreApi(env,"/obpp1291/outbox/release","POST",{event_key:claimed.items[j].event_key,...(j>=end?{deferred:true}:{})});
           failed=true;
           break;
         }
@@ -363,13 +362,13 @@ export async function drainObppSheets(env:ObppSheetEnv):Promise<{processed:numbe
       error_code=/^OBPP_[A-Z0-9_]+$/.test(code)?code:"OBPP_SHEET_SYNC_FAILED";
       for(const item of claimed.items)
         await coreApi(env,"/obpp1291/outbox/release","POST",{event_key:item.event_key});
-      remaining+=claimed.items.length;
       failed=true;
     }finally{
       await coreApi(env,"/obpp1291/outbox/finish","POST",{lease_token});
     }
     if(failed||claimed.items.length<10)break;
   }
+  const {remaining}=await coreApi<{remaining:number}>(env,"/obpp1291/outbox/status");
   return {processed,remaining,...(error_code?{error_code}:{})};
 }
 
