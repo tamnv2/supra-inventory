@@ -7,7 +7,7 @@
   "pr": 999,
   "accepted_base": "D169_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D172-E064-R7-BOUNDED-RECOVERY-CANDIDATE",
+    "id": "D172-E064-R8-R2-RELEASE-PIN",
     "date_vn": "2026-12-03"
   },
   "deployment_gate": "E063_EXACT_CI_WORKER_PRODUCTION_AND_SIGNED_OBPP_V12_OTA_PASS__FIELD_OWNER_FALSE__NO_PRODUCTION_200_QA__D172_PENDING_HOLD",
@@ -1852,6 +1852,20 @@
         "Atomic same-kind provider batches within existing 10-item lease",
         "Fresh physical index per lease; preserve protected columns and delete semantics"
       ],
+      "field_pass": false,
+      "owner_pass": false
+    },
+    {
+      "id": "D172-E064-R8-R2-RELEASE-PIN",
+      "date_vn": "2026-12-03",
+      "kind": "R2_EXACT_SOURCE_RELEASE_PIN",
+      "status": "R2_CI_PENDING",
+      "source_sha": "6c31776b4807797a6eb47bfef213fc0ce3f91fcb",
+      "pr": 999,
+      "prior_release": "75f82e198bde016c36eb08eaba1ef956ee2e6bc2",
+      "owner_reference": "OWNER_20261203_D172_E064_RESTORE_SHEET_SYNC",
+      "red_run": 47025659162,
+      "initial_green_run": 47025787830,
       "field_pass": false,
       "owner_pass": false
     }

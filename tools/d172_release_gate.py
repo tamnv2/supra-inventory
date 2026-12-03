@@ -36,6 +36,67 @@ def check(component,preflight=False):
         if r.get(key) is not False:deny("scope/pass status mismatch: "+key)
     if r.get("sheet_identity_mode")!="REGISTERED_PRIVATE_SHEET_SHA256_FINGERPRINT":deny("sheet identity mismatch")
 
+    # E064 R2: same scoped Owner authorization, corrective Worker-only release.
+    e064r2=r.get("e064_r2_obpp_sheet_sync_release")
+    if e064r2 is not None:
+        expected={
+            "checkpoint": "D172-E064-R2",
+            "status": "OWNER_AUTHORIZED_E064_CORRECTIVE_WORKER_ONLY",
+            "owner_reference": "OWNER_20261203_D172_E064_RESTORE_SHEET_SYNC",
+            "approved_components": [
+                "worker"
+            ],
+            "baseline_main": "75f82e198bde016c36eb08eaba1ef956ee2e6bc2",
+            "reviewed_source_sha": "6c31776b4807797a6eb47bfef213fc0ce3f91fcb",
+            "reviewed_pr": 999,
+            "only_existing_registered_worker": True,
+            "android_apk_release": False,
+            "registered_sheet_columns_unchanged": True,
+            "core_authoritative": True,
+            "google_sheet_one_way_mirror": True,
+            "new_provider_resources": False,
+            "web_agent_inventory_android_mutation": False,
+            "firebase_rules_mutation": False,
+            "stable_mutation": False,
+            "production_data_reset": False,
+            "production_synthetic_records": False,
+            "field_pass": False,
+            "owner_pass": False,
+            "d172_lifecycle": "PENDING_HOLD",
+            "release_merge_subject_prefix": "D172-E064_WORKER_ONLY:",
+            "source_paths": [
+                "service/src/obpp1291-core.ts",
+                "service/src/obpp1291-sheets.ts",
+                "service/src/index.ts",
+                "tests/d172-e014-obpp-sheet-contract.test.mjs",
+                "tests/d172-e063-live-sync-status.test.mjs"
+            ]
+        }
+        for key,value in expected.items():
+            if e064r2.get(key)!=value:deny("E064 R2 Owner/scope/source mismatch: "+key)
+        if component!="worker":deny("E064 R2 Worker ONLY; APK release denied")
+        base=expected["baseline_main"];pin=expected["reviewed_source_sha"]
+        for commit in (base,pin):
+            if git("cat-file","-e",commit+"^{commit}").returncode or git("merge-base","--is-ancestor",commit,"HEAD").returncode:
+                deny("E064 R2 source ancestry missing")
+        protected=("service/","web/","android/","relay-agent/","relay-agent-webview2-host/",
+                   "firebase/","functions/","obpp1291/",".github/workflows/","tools/","tests/","ops/apps-script/")
+        reviewed=git("diff","--name-only",base,pin,"--",*protected)
+        if reviewed.returncode or set(reviewed.stdout.splitlines())!=set(expected["source_paths"]):
+            deny("E064 R2 reviewed executable paths not exact")
+        after=git("diff","--name-only",pin,"HEAD","--",*protected)
+        if after.returncode or set(after.stdout.splitlines())!={"tools/d172_release_gate.py",".github/workflows/release-obpp1291.yml"}:
+            deny("E064 R2 post-pin executable drift")
+        if not preflight:
+            if os.getenv("GITHUB_EVENT_NAME")!="push" or os.getenv("GITHUB_REF")!="refs/heads/main":
+                deny("E064 R2 Worker requires protected main push")
+            parents=git("rev-list","--parents","-n","1","HEAD").stdout.split()
+            if len(parents)!=3 or parents[1]!=base:deny("E064 R2 requires protected merge from exact reviewed main")
+            if not git("log","-1","--pretty=%s").stdout.strip().startswith(expected["release_merge_subject_prefix"]):
+                deny("E064 R2 Worker-only protected merge marker missing")
+        print("D172_E064_R2_OWNER_PINNED_WORKER_ONLY_PASS "+pin[:12])
+        return
+
     # E064: explicit isolated Worker-only recovery; never reuse E063 APK grant.
     e064=r.get("e064_obpp_sheet_sync_release")
     if e064 is not None:

@@ -10203,7 +10203,7 @@
     "e062_production_seed_status": "OWNER_CANCELLED_2026_11_10__ZERO_LIVE_SEED__ISOLATED_200_QA_CI_RETAINED",
     "e064": {
       "checkpoint": "D172-E064",
-      "status": "R2_SOURCE_CANDIDATE_CI_PENDING",
+      "status": "R2_EXACT_SOURCE_PIN__CI_RELEASE_PENDING",
       "working_branch": "fix/d172-e064-r2-bounded-sheet-recovery",
       "pr": 999,
       "reviewed_source_sha": "77d9642f4a540849cc67d5063f7f9dcedf17bc4d",
@@ -10219,7 +10219,9 @@
       "ci_pass": true,
       "release_pass": true,
       "signed_tag_unchanged": "obpp1291-v12",
-      "next_action": "Owner manual sync once and registered Sheet/Core readback"
+      "next_action": "Owner manual sync once and registered Sheet/Core readback",
+      "r2_source_sha": "6c31776b4807797a6eb47bfef213fc0ce3f91fcb",
+      "r2_pr": 999
     }
   },
   "d173": {
