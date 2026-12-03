@@ -3,11 +3,11 @@
   "project_key": "supra-inventory",
   "source_repo": "tamnv2/supra-inventory",
   "change_id": "D172",
-  "working_branch": "fix/d172-e064-r2-bounded-sheet-recovery",
-  "pr": 999,
+  "working_branch": "docs/d172-e064-r2-production-receipt-20261203",
+  "pr": null,
   "accepted_base": "D169_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D172-E064-R8-R2-RELEASE-PIN",
+    "id": "D172-E064-R9-R2-PRODUCTION-RECEIPT",
     "date_vn": "2026-12-03"
   },
   "deployment_gate": "E063_EXACT_CI_WORKER_PRODUCTION_AND_SIGNED_OBPP_V12_OTA_PASS__FIELD_OWNER_FALSE__NO_PRODUCTION_200_QA__D172_PENDING_HOLD",
@@ -1868,6 +1868,33 @@
       "initial_green_run": 47025787830,
       "field_pass": false,
       "owner_pass": false
+    },
+    {
+      "id": "D172-E064-R9-R2-PRODUCTION-RECEIPT",
+      "date_vn": "2026-12-03",
+      "kind": "R2_TECHNICAL_RELEASE_AND_REAL_SHEET_READBACK",
+      "status": "CODE_CI_RELEASE_PASS__REAL_SHEET_WRITES_RECOVERED__FULL_CONVERGENCE_UNVERIFIED",
+      "pr": 999,
+      "source_sha": "6c31776b4807797a6eb47bfef213fc0ce3f91fcb",
+      "final_pr_head": "b6703adf64d2b251424f8aecacd2c6ec2e31bb88",
+      "main_sha": "6402c6fd1c029ff968a7e233d3662cffc4dbf357",
+      "final_ci": {
+        "d172_backend": 47026027678,
+        "shared_e123": 47026027490,
+        "authority": 47026027866,
+        "state": 47026027531,
+        "worker_only_gate": 47026027608
+      },
+      "worker_run": 47026187611,
+      "worker_job": 143979572347,
+      "signed_apk_release": "SKIPPED",
+      "signed_tag_unchanged": "obpp1291-v12",
+      "live_readback": "Registered business tab read-only A1:K1002: 0 -> 12 -> 13 -> 18 active IDs; final 18 distinct IDs, latest displayed business time 10:05:34 VN on 03/12/2026. Some recovery occurred before R2 deployment; no direct Sheet writes. Core total, real manual sync HTTP response and provider root cause not verified.",
+      "field_pass": false,
+      "owner_pass": false,
+      "d172_lifecycle": "PENDING_HOLD",
+      "global_ci_pass": false,
+      "next_action": "Owner confirms existing PDA history count and real save/Sheet readback plus manual sync response. Do not re-enter missing records or reset data."
     }
   ],
   "resume": {
