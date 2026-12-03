@@ -3,11 +3,11 @@
   "project_key": "supra-inventory",
   "source_repo": "tamnv2/supra-inventory",
   "change_id": "D172",
-  "working_branch": "docs/d172-e064-sheet-sync-field-fail-20261203",
-  "pr": 997,
+  "working_branch": "fix/d172-e064-r2-bounded-sheet-recovery",
+  "pr": null,
   "accepted_base": "D169_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D172-E064-R4-CANDIDATE-PIN",
+    "id": "D172-E064-R6-FIELD-FAIL-TIMEOUT",
     "date_vn": "2026-12-03"
   },
   "deployment_gate": "E063_EXACT_CI_WORKER_PRODUCTION_AND_SIGNED_OBPP_V12_OTA_PASS__FIELD_OWNER_FALSE__NO_PRODUCTION_200_QA__D172_PENDING_HOLD",
@@ -1792,6 +1792,53 @@
       "field_pass": false,
       "owner_pass": false,
       "d172_lifecycle": "PENDING_HOLD"
+    },
+    {
+      "id": "D172-E064-R5-TECH-RELEASE",
+      "date_vn": "2026-12-03",
+      "kind": "EXACT_SOURCE_CI_PRODUCTION_WORKER_RELEASE_RECEIPT",
+      "status": "CODE_CI_RELEASE_PASS__FIELD_SHEET_RECOVERY_UNVERIFIED",
+      "source_sha": "77d9642f4a540849cc67d5063f7f9dcedf17bc4d",
+      "final_pr_head": "ad83913f1e6b9d5db983a0e829299abe4ccb50e8",
+      "main_sha": "75f82e198bde016c36eb08eaba1ef956ee2e6bc2",
+      "pr": 997,
+      "red_test_run": 47024337564,
+      "green_test_run": 47024412486,
+      "final_ci": {
+        "d172_backend": 47024605739,
+        "shared_d173_e123": 47024605019,
+        "repo_authority": 47024604671,
+        "project_state": 47024605136,
+        "worker_only_preflight": 47024605670
+      },
+      "worker_run": 47024778822,
+      "worker_job": 143974899129,
+      "signed_apk_release": "SKIPPED",
+      "signed_tag_unchanged": "obpp1291-v12",
+      "field_observation": "Registered Sheet fingerprint matched via read-only connector; active record tab A1:C1002 had zero IDs in latest read after deploy. No direct Sheet writes. No authenticated Core queue read or manual sync trigger available to assistant.",
+      "next_action": "Owner invokes existing authenticated manual sync once; verify newly written real records and missing existing records, no duplicates or resurrected deletions. Current production recovery not yet proven.",
+      "field_pass": false,
+      "owner_pass": false,
+      "d172_lifecycle": "PENDING_HOLD",
+      "global_ci_pass": false
+    },
+    {
+      "id": "D172-E064-R6-FIELD-FAIL-TIMEOUT",
+      "date_vn": "2026-12-03",
+      "kind": "OWNER_FIELD_FAIL_AND_CORRECTIVE_REGRESSION",
+      "status": "FIELD_FAIL__R2_TEST_FIRST",
+      "facts": [
+        "Owner reports manual sync produces generic network/no offline queue message after E064 release; registered live record Sheet A1:K1002 contains zero business rows.",
+        "APK v12 read timeout 12000 ms; existing manual sync waits for full mirror repair followed by drain before response. Timeout mechanism proven in source, actual exception type and live Google failure unknown.",
+        "Corrective scope remains existing D172 Worker release authorization; no APK, data reset, synthetic production writes or changes to other business modules."
+      ],
+      "plan": [
+        "Return 202 after durable recovery request; cron resumes interrupted work, records before audit.",
+        "Group same-kind Google writes in existing 10-item claims, retain exact physical column boundaries and idempotent IDs.",
+        "One-time record-only recovery after release even if no manual sync; existing 5-minute cron only."
+      ],
+      "field_pass": false,
+      "owner_pass": false
     }
   ],
   "resume": {

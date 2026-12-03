@@ -536,3 +536,24 @@ test("E064 bulk 236 deletions plus audit cannot delay a new record; counts remai
   assert.equal(h.tabs.get("Ghi nhận Rớt")[0][0],fresh);
   assert.equal(h.tabs.get("Nhật ký thao tác").length,236);
 });
+
+test("E064 R2: 10 new records use one provider batch; retry preserves IDs and auxiliary cells",async()=>{
+  const ids=Array.from({length:10},()=>randomUUID());
+  const h=harness(ids.map(fakeRecord),{failFirst:true});
+  const first=await h.drain(h.env);
+  assert.equal(first.processed,0);
+  assert.equal(first.remaining,10);
+  assert.equal(first.error_code,"OBPP_SHEETS_HTTP_429");
+  const next=await h.drain(h.env);
+  assert.equal(next.processed,10);
+  assert.equal(next.remaining,0);
+  assert.equal(h.calls.writes,1);
+  assert.equal(h.tabs.get("Ghi nhận Rớt").length,10);
+  assert.deepEqual(new Set(h.tabs.get("Ghi nhận Rớt").map(r=>r[0])),new Set(ids));
+});
+test("E064 R2: manual sync queues durable work without awaiting Google in the HTTP response",()=>{
+  const route=workerSource.slice(workerSource.indexOf('if(path==="/api/obpp1291/sync"'),workerSource.indexOf("const internalPath=path.replace"));
+  assert.match(route,/ctx\.waitUntil\(recoverObppSheetMirror\(env\)/);
+  assert.match(route,/status:"RETRY_QUEUED"[\s\S]*?202/);
+  assert.doesNotMatch(route,/await (?:repairObppSheetMirror|drainObppSheets)\(env/);
+});
