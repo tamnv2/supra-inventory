@@ -7,7 +7,7 @@
   "pr": 997,
   "accepted_base": "D169_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D172-E064-FIELD-SHEET-SYNC-FAIL",
+    "id": "D172-E064-R2-BULK-DELETE-SYNC-ANALYSIS",
     "date_vn": "2026-12-03"
   },
   "deployment_gate": "E063_EXACT_CI_WORKER_PRODUCTION_AND_SIGNED_OBPP_V12_OTA_PASS__FIELD_OWNER_FALSE__NO_PRODUCTION_200_QA__D172_PENDING_HOLD",
@@ -1732,6 +1732,31 @@
       "d172_lifecycle": "PENDING_HOLD",
       "no_runtime_mutation": true,
       "checkpoint_pr": 997
+    },
+    {
+      "id": "D172-E064-R2-BULK-DELETE-SYNC-ANALYSIS",
+      "date_vn": "2026-12-03",
+      "kind": "OWNER_FIELD_EVIDENCE_AND_SOURCE_TRIAGE",
+      "status": "FIELD_FAIL__SOURCE_DEFECTS_VERIFIED__LIVE_CAUSE_PENDING__REVIEW_ONLY",
+      "facts": [
+        "Owner reports bulk deletion of 236 records, approximately five minutes before sheet deletions complete, subsequent new records visible across PDAs but not on registered Sheet.",
+        "Owner reports live status READY/SCOPED_CONNECTED and manual sync message indicating check completed. Android v1.0.12 log contains two manual sync HTTP 200 responses, 6253 ms and 5459 ms; no response body, Google ACK or current queue depth.",
+        "Main f9265f2eb8fb250b4683cbfae31edfaf1e267653: hardDelete enqueues one delete and one audit event per record; 236 deletes produce 472 new events before other work. Core claims at most ten events; drain handles at most three batches per invocation; deletes prioritized, audit and record share FIFO ordering.",
+        "Verified source defects: busy/no eligible items and bounded successful drain can return remaining=0 and no error despite outstanding backlog; /sync chooses OK solely by absence of error_code and Android message does not expose counts. Reconciliation requeues missing revisions with random REPAIR keys and no outstanding same-revision dedup, allowing repeated manual checks to amplify backlog. Failure releases all following claimed items with retry backoff even if not attempted.",
+        "These mechanisms explain plausible backlog/starvation after bulk deletion and misleading success, but actual live pending counts, Google write errors and causal attribution remain unverified."
+      ],
+      "proposal": [
+        "Read-only aggregate queue counts by kind/status and eligible/backoff/lease; no raw business data or identifiers.",
+        "Prioritize new RECORD/LOCATION writes with bounded fairness for deletions and audit; preserve delete safety and current revisions. Deduplicate requeue by outstanding kind/ref/revision, avoid penalizing unattempted events, report actual remaining/busy/partial and sanitized error.",
+        "Test isolated 236 deletions with concurrent new records, two manual syncs, quota/failure, stale lease, exact Google ACK, no resurrection or duplicates; shared D173 regression before any separately authorized Worker release. Existing v12 can remain if API status alone suffices; no APK release implied."
+      ],
+      "approval": "No new code or production release authorized.",
+      "source_main_sha": "f9265f2eb8fb250b4683cbfae31edfaf1e267653",
+      "checkpoint_pr": 997,
+      "field_pass": false,
+      "owner_pass": false,
+      "d172_lifecycle": "PENDING_HOLD",
+      "no_runtime_mutation": true
     }
   ],
   "resume": {
