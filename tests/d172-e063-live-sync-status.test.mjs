@@ -250,3 +250,28 @@ test("E064 236 deletes cannot block newly saved record; repair dedup and true ou
     assert.equal(h.row("SELECT COUNT(*) AS n FROM obpp_records").n,1);
   }finally{h.close();}
 });
+
+test("E064 R2 durable recovery generation survives requests and rejects stale completion",async()=>{
+  const h=fixture();
+  try{
+    const route="/obpp1291/sheet/recovery";
+    const initial=await h.call("GET",route,undefined,true);
+    assert.equal(initial.data.record_pending,true);
+    assert.equal(initial.data.other_pending,false);
+    assert.equal((await h.call("GET",route)).status,403);
+    const throttle=await h.call("POST","/obpp1291/sync/throttle",{},false);
+    assert.equal(throttle.data.allowed,true);
+    const request=await h.call("GET",route,undefined,true);
+    assert.equal(request.data.record_pending,true);
+    assert.equal(request.data.other_pending,true);
+    assert.notEqual(request.data.generation,initial.data.generation);
+    await h.call("POST",route,{generation:initial.data.generation,part:"RECORD"},true);
+    assert.equal((await h.call("GET",route,undefined,true)).data.record_pending,true);
+    await h.call("POST",route,{generation:request.data.generation,part:"RECORD"},true);
+    const after=await h.call("GET",route,undefined,true);
+    assert.equal(after.data.record_pending,false);
+    assert.equal(after.data.other_pending,true);
+    await h.call("POST",route,{generation:request.data.generation,part:"OTHER"},true);
+    assert.equal((await h.call("GET",route,undefined,true)).data.other_pending,false);
+  }finally{h.close();}
+});

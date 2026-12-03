@@ -19,7 +19,7 @@ const fakeCrypto={
 const reply=(data,status=200)=>new Response(JSON.stringify(data),{
   status,headers:{"content-type":"application/json"}
 });
-function harness(events,{failFirst=false,gridRows=50000}={}){
+function harness(events,{failFirst=false,gridRows=50000,failRepair=false}={}){
   const queue=events.map(e=>({...e,status:"PENDING"}));
   const tabs=new Map([["Vị trí",[]],["Nhật ký thao tác",[]],["Ghi nhận Rớt",[]]]);
   const sheetIds=new Map([["Vị trí",172001],["Nhật ký thao tác",172002],["Ghi nhận Rớt",1153247675]]);
@@ -30,6 +30,8 @@ function harness(events,{failFirst=false,gridRows=50000}={}){
   let lease=null,once=failFirst;
   const core={idFromName(){return "inventory-core";},get(){return {async fetch(url,init){
     const path=new URL(url).pathname,body=init.body?JSON.parse(init.body):{};
+    if(path.endsWith("/sheet/recovery"))return reply({generation:"fixture",record_pending:true,other_pending:false});
+    if(path.endsWith("/sheet/snapshot")&&failRepair)return reply({error:"mock failure"},503);
     if(path.endsWith("/outbox/claim")){
       calls.claims++;
       if(lease)return reply({busy:true,items:[]});
@@ -133,7 +135,7 @@ function harness(events,{failFirst=false,gridRows=50000}={}){
     assert.equal(key,"./hr-source");
     return {getServiceAccountAccessToken:async()=>({accessToken:"mock",expiresAt:0})};
   },fetch:fetchGoogle,crypto:fakeCrypto,Date,URL,TextEncoder,console});
-  return {drain:exports.drainObppSheets,env:{
+  return {drain:exports.drainObppSheets,recover:exports.recoverObppSheetMirror,env:{
     INVENTORY_CORE:core,D172_OBPP_SHEET_ID:"MOCK_D172_PRIVATE_SHEET",
     GOOGLE_RUNTIME_SA_JSON: process.env.D172_CI_FAKE_SA_PLACEHOLDER || "test-fixture" },calls,tabs,auxiliary,rowCounts,queue};
 }
@@ -413,7 +415,7 @@ test("D172 E060: 80 tombstones outrank 80 audits and compact Sheet A:K in eight 
   const deleteBatches=h.calls.sheetBatches.filter(batch=>batch.every(kind=>kind==="deleteRange"));
   assert.equal(deleteBatches.length,8,"10 deletes per Google Sheets API call, not 80 calls");
   assert.ok(deleteBatches.every(batch=>batch.length===10));
-  assert.equal(h.calls.writes,18,"8 grouped deletes and 10 subsequent audit writes");
+  assert.equal(h.calls.writes,9,"8 grouped deletes and one batch of 10 audit writes");
   assert.equal(h.calls.operations.filter(x=>x.kind==="deleteRange").length,80);
   assert.ok(h.calls.operations.filter(x=>x.kind==="deleteRange")
     .every(x=>x.payload.range.startColumnIndex===0&&x.payload.range.endColumnIndex===11));
@@ -507,8 +509,8 @@ test("D172 E062: 200 synthetic record+audit writes and 200 verified physical A:K
   assert.ok(h.calls.operations.filter(x=>x.kind==="deleteRange")
     .every(x=>x.payload.range.startColumnIndex===0 &&
       x.payload.range.endColumnIndex===11));
-  assert.equal(h.calls.writes-beforeWrites,220,
-    "20 batched business deletes + 200 independently audited delete events");
+  assert.equal(h.calls.writes-beforeWrites,40,
+    "20 batched business deletes + 20 batches of 10 audited delete events");
   assert.equal(JSON.stringify([...aux]),auxiliaryBefore,
     "L:N auxiliary region may never be shifted by business-only A:K delete");
   console.log("D172_E062_MOCK_SHEET_QA_200: 200 record mirrors; 200 delete intents; 20 scoped Google batch writes; 400 intact audits; BUSINESS_ROWS_REMAIN=0; PRODUCTION_WRITES=0");
@@ -535,4 +537,33 @@ test("E064 bulk 236 deletions plus audit cannot delay a new record; counts remai
   assert.equal(h.tabs.get("Ghi nhận Rớt").length,1);
   assert.equal(h.tabs.get("Ghi nhận Rớt")[0][0],fresh);
   assert.equal(h.tabs.get("Nhật ký thao tác").length,236);
+});
+
+test("E064 R2: 10 new records use one provider batch; retry preserves IDs and auxiliary cells",async()=>{
+  const ids=Array.from({length:10},()=>randomUUID());
+  const h=harness(ids.map(fakeRecord),{failFirst:true});
+  const first=await h.drain(h.env);
+  assert.equal(first.processed,0);
+  assert.equal(first.remaining,10);
+  assert.equal(first.error_code,"OBPP_SHEETS_HTTP_429");
+  const next=await h.drain(h.env);
+  assert.equal(next.processed,10);
+  assert.equal(next.remaining,0);
+  assert.equal(h.calls.writes,1);
+  assert.equal(h.tabs.get("Ghi nhận Rớt").length,10);
+  assert.deepEqual(new Set(h.tabs.get("Ghi nhận Rớt").map(r=>r[0])),new Set(ids));
+});
+test("E064 R2: manual sync queues durable work without awaiting Google in the HTTP response",()=>{
+  const route=workerSource.slice(workerSource.indexOf('if(path==="/api/obpp1291/sync"'),workerSource.indexOf("const internalPath=path.replace"));
+  assert.match(route,/ctx\.waitUntil\(recoverObppSheetMirror\(env\)/);
+  assert.match(route,/status:"RETRY_QUEUED"[\s\S]*?202/);
+  assert.doesNotMatch(route,/await (?:repairObppSheetMirror|drainObppSheets)\(env/);
+});
+
+test("E064 R2 repair failure cannot block the existing record outbox",async()=>{
+  const id=randomUUID();
+  const h=harness([fakeRecord(id)],{failRepair:true});
+  await h.recover(h.env);
+  assert.equal(h.tabs.get("Ghi nhận Rớt")[0][0],id);
+  assert.equal(h.queue[0].status,"SYNCED");
 });
