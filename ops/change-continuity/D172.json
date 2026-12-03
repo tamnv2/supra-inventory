@@ -4,10 +4,10 @@
   "source_repo": "tamnv2/supra-inventory",
   "change_id": "D172",
   "working_branch": "fix/d172-e064-r2-bounded-sheet-recovery",
-  "pr": null,
+  "pr": 999,
   "accepted_base": "D169_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D172-E064-R6-FIELD-FAIL-TIMEOUT",
+    "id": "D172-E064-R7-BOUNDED-RECOVERY-CANDIDATE",
     "date_vn": "2026-12-03"
   },
   "deployment_gate": "E063_EXACT_CI_WORKER_PRODUCTION_AND_SIGNED_OBPP_V12_OTA_PASS__FIELD_OWNER_FALSE__NO_PRODUCTION_200_QA__D172_PENDING_HOLD",
@@ -1836,6 +1836,21 @@
         "Return 202 after durable recovery request; cron resumes interrupted work, records before audit.",
         "Group same-kind Google writes in existing 10-item claims, retain exact physical column boundaries and idempotent IDs.",
         "One-time record-only recovery after release even if no manual sync; existing 5-minute cron only."
+      ],
+      "field_pass": false,
+      "owner_pass": false
+    },
+    {
+      "id": "D172-E064-R7-BOUNDED-RECOVERY-CANDIDATE",
+      "date_vn": "2026-12-03",
+      "kind": "CODE_CANDIDATE",
+      "pr": 999,
+      "status": "CI_PENDING",
+      "changes": [
+        "Durable request generation and per-part completion fences",
+        "HTTP 202 before Google I/O; record-first recovery on existing cron",
+        "Atomic same-kind provider batches within existing 10-item lease",
+        "Fresh physical index per lease; preserve protected columns and delete semantics"
       ],
       "field_pass": false,
       "owner_pass": false

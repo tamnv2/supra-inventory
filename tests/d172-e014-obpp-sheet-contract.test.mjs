@@ -413,7 +413,7 @@ test("D172 E060: 80 tombstones outrank 80 audits and compact Sheet A:K in eight 
   const deleteBatches=h.calls.sheetBatches.filter(batch=>batch.every(kind=>kind==="deleteRange"));
   assert.equal(deleteBatches.length,8,"10 deletes per Google Sheets API call, not 80 calls");
   assert.ok(deleteBatches.every(batch=>batch.length===10));
-  assert.equal(h.calls.writes,18,"8 grouped deletes and 10 subsequent audit writes");
+  assert.equal(h.calls.writes,9,"8 grouped deletes and one batch of 10 audit writes");
   assert.equal(h.calls.operations.filter(x=>x.kind==="deleteRange").length,80);
   assert.ok(h.calls.operations.filter(x=>x.kind==="deleteRange")
     .every(x=>x.payload.range.startColumnIndex===0&&x.payload.range.endColumnIndex===11));
@@ -507,8 +507,8 @@ test("D172 E062: 200 synthetic record+audit writes and 200 verified physical A:K
   assert.ok(h.calls.operations.filter(x=>x.kind==="deleteRange")
     .every(x=>x.payload.range.startColumnIndex===0 &&
       x.payload.range.endColumnIndex===11));
-  assert.equal(h.calls.writes-beforeWrites,220,
-    "20 batched business deletes + 200 independently audited delete events");
+  assert.equal(h.calls.writes-beforeWrites,40,
+    "20 batched business deletes + 20 batches of 10 audited delete events");
   assert.equal(JSON.stringify([...aux]),auxiliaryBefore,
     "L:N auxiliary region may never be shifted by business-only A:K delete");
   console.log("D172_E062_MOCK_SHEET_QA_200: 200 record mirrors; 200 delete intents; 20 scoped Google batch writes; 400 intact audits; BUSINESS_ROWS_REMAIN=0; PRODUCTION_WRITES=0");

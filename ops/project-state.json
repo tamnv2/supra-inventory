@@ -10203,9 +10203,9 @@
     "e062_production_seed_status": "OWNER_CANCELLED_2026_11_10__ZERO_LIVE_SEED__ISOLATED_200_QA_CI_RETAINED",
     "e064": {
       "checkpoint": "D172-E064",
-      "status": "FIELD_FAIL__R2_CORRECTIVE_CI_PENDING",
+      "status": "R2_SOURCE_CANDIDATE_CI_PENDING",
       "working_branch": "fix/d172-e064-r2-bounded-sheet-recovery",
-      "pr": null,
+      "pr": 999,
       "reviewed_source_sha": "77d9642f4a540849cc67d5063f7f9dcedf17bc4d",
       "worker_only": true,
       "android_release": false,

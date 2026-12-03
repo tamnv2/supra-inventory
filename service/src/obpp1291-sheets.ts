@@ -242,74 +242,35 @@ async function syncDeletedGroup(
     throw Error("OBPP_SHEET_DELETE_VERIFY_FAILED");
 }
 
-async function syncItem(env:ObppSheetEnv,item:Item,indexes:Map<string,SheetIndex>):Promise<void>{
-  const tab=tabs[item.kind],deleting=item.kind.endsWith("_DELETE");
-  const isLocation=item.kind==="LOCATION"||item.kind==="LOCATION_DELETE";
-  const key=isLocation?String(item.row.sheet_key||item.row.code):String(item.row.id);
+/** Same-kind writes share one physical index and one atomic Google batch. */
+async function syncUpsertGroup(env:ObppSheetEnv,items:Item[],indexes:Map<string,SheetIndex>):Promise<void>{
+  const kind=items[0].kind,tab=tabs[kind];
   const index=await indexForTab(env,tab,indexes);
-  const sheetRow=index.rows.get(key)||0;
-  if(deleting){
-    if(sheetRow){
-      // Delete/move only business cells. deleteDimension(ROWS) shifted auxiliary
-      // L:Z data too, so never use it on a mixed-use tab.
-      await sheets(env,":batchUpdate","POST",{requests:[{deleteRange:{range:{
-        sheetId:await tabId(env,tab),
-        startRowIndex:sheetRow-1,endRowIndex:sheetRow,
-        startColumnIndex:0,endColumnIndex:businessWidth[tab]
-      },shiftDimension:"ROWS"}}]});
-      indexes.delete(tab); // Business cell positions shifted: refresh mapping.
-    }
-    return;
-  }
-  const row=values(item);
-  // Explicit Google GridData writes: never use values.append's table discovery,
-  // which can select B instead of A after a column is hidden or table is edited.
-  // Always set plain body style. Google Sheets header row 1 is never copied.
   const {id:sheetId,rowCount}=await tabInfo(env,tab);
-  // D172-E041: The registered record Sheet is Core->Sheet only. When the
-  // authoritative record ID is present in physical A, border each A:K cell
-  // as part of the SAME GridData write. No extra Google API request or GAS.
-  const recordHasId=item.kind==="RECORD" && row[0].trim().length>0;
+  const requests:Record<string,unknown>[]=[];
+  let lastBusinessRow=index.lastBusinessRow;
+  // Work on a private map: a failed Google request never changes the cached index.
+  const rows=new Map(index.rows);
   const thinBorder={style:"SOLID",color:{red:0.72,green:0.75,blue:0.80}};
-  const plain=(text:string)=>({
-    userEnteredValue:{stringValue:text},
-    userEnteredFormat:{
-      backgroundColor:{red:1,green:1,blue:1},
-      textFormat:{bold:false},
-      ...(recordHasId?{borders:{
-        top:thinBorder,bottom:thinBorder,left:thinBorder,right:thinBorder
-      }}:{})
-    }
-  });
-  const cells:Record<string,unknown>[]=row.map(plain);
-  if(sheetRow){
-    // E034 used to clear K when repairing B:K legacy drift. K now owns
-    // the Note field, so write all eleven cells explicitly and NEVER blank K.
-    await sheets(env,":batchUpdate","POST",{requests:[{updateCells:{
-      start:{sheetId,rowIndex:sheetRow-1,columnIndex:0},
-      rows:[{values:cells}],fields:"userEnteredValue,userEnteredFormat"
-    }}]});
-  }else{
-    // Place immediately after the last occupied business row, regardless of
-    // auxiliary values in L:Z / F:Z / H:Z. Never use sheet-wide appendCells.
-    const targetRow=index.lastBusinessRow+1;
-    if(targetRow>50000)throw Error("OBPP_SHEET_BUSINESS_RANGE_LIMIT");
+  for(const item of items){
+    const row=values(item);
     if(row.length!==businessWidth[tab])throw Error("OBPP_SHEET_BUSINESS_WIDTH_CONFLICT");
-    const requests:Record<string,unknown>[]=[];
-    // Only grow the physical grid when necessary; adding blank grid rows
-    // never shifts or rewrites existing auxiliary cells.
-    if(targetRow>rowCount)requests.push({appendDimension:{
-      sheetId,dimension:"ROWS",length:targetRow-rowCount
-    }});
-    requests.push({updateCells:{
-      start:{sheetId,rowIndex:targetRow-1,columnIndex:0},
-      rows:[{values:cells}],fields:"userEnteredValue,userEnteredFormat"
-    }});
-    await sheets(env,":batchUpdate","POST",{requests});
-    // A subsequent event must re-read the exact physical business row index
-    // (also handles uncertain Google responses and outbox ACK retries).
-    indexes.delete(tab);
+    const key=kind==="LOCATION"?String(item.row.sheet_key||item.row.code):String(item.row.id);
+    let targetRow=rows.get(key)||0;
+    if(!targetRow){targetRow=++lastBusinessRow;rows.set(key,targetRow);}
+    if(targetRow>50000)throw Error("OBPP_SHEET_BUSINESS_RANGE_LIMIT");
+    const recordHasId=kind==="RECORD"&&row[0].trim().length>0;
+    const cells=row.map(text=>({
+      userEnteredValue:{stringValue:text},
+      userEnteredFormat:{backgroundColor:{red:1,green:1,blue:1},textFormat:{bold:false},
+        ...(recordHasId?{borders:{top:thinBorder,bottom:thinBorder,left:thinBorder,right:thinBorder}}:{})}
+    }));
+    requests.push({updateCells:{start:{sheetId,rowIndex:targetRow-1,columnIndex:0},
+      rows:[{values:cells}],fields:"userEnteredValue,userEnteredFormat"}});
   }
+  if(lastBusinessRow>rowCount)requests.unshift({appendDimension:{sheetId,dimension:"ROWS",length:lastBusinessRow-rowCount}});
+  await sheets(env,":batchUpdate","POST",{requests});
+  indexes.delete(tab);
 }
 /**
  * At most 30 events per invocation. A single Durable Object lease ensures
@@ -320,8 +281,9 @@ async function syncItem(env:ObppSheetEnv,item:Item,indexes:Map<string,SheetIndex
  */
 export async function drainObppSheets(env:ObppSheetEnv):Promise<{processed:number;remaining:number;error_code?:string}>{
   let processed=0,error_code: string|undefined;
-  const indexes=new Map<string,SheetIndex>();
   for(let batch=0;batch<3;batch++){
+    // A different invocation can acquire the lease between claims.
+    const indexes=new Map<string,SheetIndex>();
     const lease_token=crypto.randomUUID();
     const claimed=await coreApi<{items:Item[];busy?:boolean}>(env,
       "/obpp1291/outbox/claim","POST",{limit:10,lease_token,...(batch===0?{priority:"BUSINESS"}:{})});
@@ -336,11 +298,11 @@ export async function drainObppSheets(env:ObppSheetEnv):Promise<{processed:numbe
         const item=claimed.items[i];
         const deleting=item.kind==="RECORD_DELETE"||item.kind==="LOCATION_DELETE";
         let end=i+1;
-        if(deleting)while(end<claimed.items.length && claimed.items[end].kind===item.kind)end++;
+        while(end<claimed.items.length && claimed.items[end].kind===item.kind)end++;
         const group=claimed.items.slice(i,end);
         try{
           if(deleting)await syncDeletedGroup(env,group,indexes);
-          else await syncItem(env,item,indexes);
+          else await syncUpsertGroup(env,group,indexes);
           for(const entry of group){
             await coreApi(env,"/obpp1291/outbox/ack","POST",entry);
             processed++;
@@ -378,10 +340,10 @@ export async function drainObppSheets(env:ObppSheetEnv):Promise<{processed:numbe
  * Sheet cells never flow into Core. Compare only and re-enqueue the exact
  * server revision; existing leased outbox performs safe idempotent writes.
  */
-export async function repairObppSheetMirror(env:ObppSheetEnv):
+export async function repairObppSheetMirror(env:ObppSheetEnv,kinds:readonly ("LOCATION"|"RECORD"|"AUDIT")[]=["LOCATION","RECORD","AUDIT"]):
  Promise<{requeued:number;scanned:number;partial:boolean}> {
   let requeued=0,scanned=0,partial=false;
-  for(const kind of ["LOCATION","RECORD","AUDIT"] as const){
+  for(const kind of kinds){
     const tab=tabs[kind];
     const last=kind==="LOCATION"?"E":kind==="RECORD"?"K":"G";
     const sheetResult=await sheets(env,"/values/"+encodeURIComponent("'"+tab+"'!A2:"+last+"50000")+
@@ -432,4 +394,22 @@ export async function repairObppSheetMirror(env:ObppSheetEnv):
     }
   }
   return {requeued,scanned,partial};
+}
+
+/** Durable repair request survives client timeout and Worker interruption.
+ * Initial recovery and every manual request put the record mirror first.
+ * The existing cron retries unfinished work; no new triggers or resources.
+ */
+export async function recoverObppSheetMirror(env:ObppSheetEnv):Promise<void>{
+  const path="/obpp1291/sheet/recovery";
+  const state=await coreApi<{generation:string;record_pending:boolean;other_pending:boolean}>(env,path);
+  if(state.record_pending){
+    const repaired=await repairObppSheetMirror(env,["RECORD"]);
+    if(!repaired.partial)await coreApi(env,path,"POST",{generation:state.generation,part:"RECORD"});
+  }
+  const drained=await drainObppSheets(env);
+  if(state.other_pending&&!drained.error_code){
+    const repaired=await repairObppSheetMirror(env,["LOCATION","AUDIT"]);
+    if(!repaired.partial)await coreApi(env,path,"POST",{generation:state.generation,part:"OTHER"});
+  }
 }

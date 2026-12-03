@@ -1,7 +1,7 @@
 import { verifyD173SqlAuditSignature, D173_SQL_AUDIT_PATH } from "./d173-sql-audit-auth";
 import { InventoryCore } from "./core";
 import { d173PickerShiftLogoutAtMs, d173PickerShiftIsExpired } from "./d173-picker-shift";
-import { checkObppSheetSchema, drainObppSheets, repairObppSheetMirror, resolveObppSheetId } from "./obpp1291-sheets";
+import { checkObppSheetSchema, drainObppSheets, repairObppSheetMirror, recoverObppSheetMirror, resolveObppSheetId } from "./obpp1291-sheets";
 import { collectD166Cf } from "./d166-cloudflare-usage";
 import { collectVpsUsage } from "./d173-vps-usage";
 import { runD173ScheduledMaintenance } from "./d173-background-worker";
@@ -1217,16 +1217,10 @@ async function handleObppApp(request:Request,env:Env,ctx:ExecutionContext):Promi
   if(path==="/api/obpp1291/sync"&&request.method==="POST"){
     const throttle=await coreJson<{allowed:boolean;retry_after_seconds:number}>(env,"/obpp1291/sync/throttle",{method:"POST",headers:{"content-type":"application/json","x-obpp-user-id":user.user_id,"x-obpp-user-role":user.role},body:"{}"});
     if(!throttle.allowed)return json({error:"SYNC_COOLDOWN",retry_after_seconds:throttle.retry_after_seconds},429);
-    try{
-      const repaired=await repairObppSheetMirror(env);
-      const outgoing=await drainObppSheets(env);
-      const error_code=outgoing.error_code;
-      return json({status:error_code||outgoing.remaining>0||repaired.partial?"RETRY_QUEUED":"OK",
-        processed:outgoing.processed,remaining:outgoing.remaining,
-        mirror_repaired:repaired.requeued,...(error_code?{error_code}:{})});
-    }catch{
-      return json({status:"RETRY_QUEUED",processed:0,remaining:0,error_code:"OBPP_SYNC_UNAVAILABLE"},503);
-    }
+    // Durable request was committed by the throttle transaction. The PDA has
+    // a 12-second read timeout; never wait for a full Google repair here.
+    ctx.waitUntil(recoverObppSheetMirror(env).catch(()=>console.error("d172_obpp_manual_recovery_failed")));
+    return json({status:"RETRY_QUEUED"},202);
   }
   const internalPath=path.replace(/^\/api\/obpp1291/,"/obpp1291")+url.search;
   const headers=new Headers({"x-obpp-user-id":user.user_id,"x-obpp-user-role":user.role,
@@ -3019,7 +3013,7 @@ export default {
       // D172: reuse the registered five-minute cron, no new trigger/resource.
       // Claim returns empty without calling Google when no OBPP outbox work.
       ctx.waitUntil((async()=>{
-        await drainObppSheets(env);
+        await recoverObppSheetMirror(env);
         const tick = new Date(controller.scheduledTime);
         if (tick.getUTCHours() === 20 && tick.getUTCMinutes() === 0) {
           await repairObppSheetMirror(env);
