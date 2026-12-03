@@ -10203,7 +10203,7 @@
     "e062_production_seed_status": "OWNER_CANCELLED_2026_11_10__ZERO_LIVE_SEED__ISOLATED_200_QA_CI_RETAINED",
     "e064": {
       "checkpoint": "D172-E064",
-      "status": "OWNER_APPROVED_SOURCE_CANDIDATE__CI_RELEASE_FIELD_PENDING",
+      "status": "CODE_CI_WORKER_PRODUCTION_PASS__FIELD_SHEET_RECOVERY_UNVERIFIED",
       "working_branch": "docs/d172-e064-sheet-sync-field-fail-20261203",
       "pr": 997,
       "reviewed_source_sha": "77d9642f4a540849cc67d5063f7f9dcedf17bc4d",
@@ -10212,7 +10212,14 @@
       "field_pass": false,
       "owner_pass": false,
       "d172_hold": true,
-      "owner_reference": "OWNER_20261203_D172_E064_RESTORE_SHEET_SYNC"
+      "owner_reference": "OWNER_20261203_D172_E064_RESTORE_SHEET_SYNC",
+      "main_sha": "75f82e198bde016c36eb08eaba1ef956ee2e6bc2",
+      "worker_run": 47024778822,
+      "code_pass": true,
+      "ci_pass": true,
+      "release_pass": true,
+      "signed_tag_unchanged": "obpp1291-v12",
+      "next_action": "Owner manual sync once and registered Sheet/Core readback"
     }
   },
   "d173": {
