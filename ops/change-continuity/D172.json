@@ -3,12 +3,12 @@
   "project_key": "supra-inventory",
   "source_repo": "tamnv2/supra-inventory",
   "change_id": "D172",
-  "working_branch": "docs/d172-e063-v12-release-receipt-20261110",
-  "pr": 891,
+  "working_branch": "docs/d172-e064-sheet-sync-field-fail-20261203",
+  "pr": null,
   "accepted_base": "D169_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D172-E063-R1-TECHNICAL-RELEASE",
-    "date_vn": "2026-11-10"
+    "id": "D172-E064-FIELD-SHEET-SYNC-FAIL",
+    "date_vn": "2026-12-03"
   },
   "deployment_gate": "E063_EXACT_CI_WORKER_PRODUCTION_AND_SIGNED_OBPP_V12_OTA_PASS__FIELD_OWNER_FALSE__NO_PRODUCTION_200_QA__D172_PENDING_HOLD",
   "entries": [
@@ -1708,6 +1708,29 @@
       "d172_lifecycle": "PENDING_HOLD",
       "receipt": "docs/D172_E063_SIGNED_V12_TECHNICAL_RELEASE_RECEIPT_2026-11-10.md",
       "next_action": "Owner tests actual signed PDA v12 save/delete instant UI and Google SYNCED. Do not close D172 automatically."
+    },
+    {
+      "id": "D172-E064-FIELD-SHEET-SYNC-FAIL",
+      "date_vn": "2026-12-03",
+      "kind": "OWNER_FIELD_DEFECT_REPORT_AND_SOURCE_TRIAGE",
+      "status": "FIELD_FAIL_REPORTED__ROOT_CAUSE_UNVERIFIED__REVIEW_ONLY",
+      "facts": [
+        "Owner reports cross-PDA record convergence works but registered Google Sheet does not receive records.",
+        "Sanitized Android v1.0.12 diagnostics: 38 events, 0 recorded errors; 24 HTTP_RECORDS, 5 HTTP_SESSION, 3 HTTP_LOCATIONS all HTTP 200; no HTTP_SYNC or server-side Google ACK evidence.",
+        "Main f9265f2eb8fb250b4683cbfae31edfaf1e267653 source confirms authoritative Core, asynchronous sheet outbox after mutations and 5-minute scheduled drain; GET list is read-only and does not call Sheets.",
+        "D172 signed v12 technical release and Worker run 42719275932 verified; PR891 merged; older PR880 and PR884 remain open but predate E063. No prior technical release changed."
+      ],
+      "unknowns": [
+        "Production status endpoint could not be reached from current tools; no live Worker Google API error, outbox depth, or registered Sheet readback verified.",
+        "Exact provider permission, schema, quota, backlog or retry cause not established."
+      ],
+      "proposed_next_action": "Read registered Production OBPP status and sanitized Worker sync failure telemetry; use existing authenticated manual sync and compare real record status to Sheet; if a defect is confirmed, propose scoped D172 repair and replay missing revisions idempotently. No fake records or direct Sheet edits.",
+      "owner_approval": "No new code or release approval inferred.",
+      "source_main_sha": "f9265f2eb8fb250b4683cbfae31edfaf1e267653",
+      "field_pass": false,
+      "owner_pass": false,
+      "d172_lifecycle": "PENDING_HOLD",
+      "no_runtime_mutation": true
     }
   ],
   "resume": {
