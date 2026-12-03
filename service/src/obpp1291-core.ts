@@ -303,8 +303,8 @@ export async function handleObppCoreRequest(state:DurableObjectState,request:Req
         if(row && elapsed<60000){retryAfter=Math.ceil((60000-elapsed)/1000);return;}
         allowed=true;
         sql.exec("INSERT INTO obpp_manual_sync_cooldown(actor_id,last_ms) VALUES(?,?) ON CONFLICT(actor_id) DO UPDATE SET last_ms=excluded.last_ms",userId,Date.now());
+        sql.exec("INSERT INTO obpp_sheet_state(key,value) VALUES('E064_RECOVERY_REQUEST',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",crypto.randomUUID());
       });
-      if(allowed)sql.exec("INSERT INTO obpp_sheet_state(key,value) VALUES('E064_RECOVERY_REQUEST',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",crypto.randomUUID());
       return reply({allowed,retry_after_seconds:retryAfter});
     }
     if(path==="/obpp1291/sheet/recovery" && (method==="GET"||method==="POST")){

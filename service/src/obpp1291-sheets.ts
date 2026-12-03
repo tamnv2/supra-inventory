@@ -403,12 +403,21 @@ export async function repairObppSheetMirror(env:ObppSheetEnv,kinds:readonly ("LO
 export async function recoverObppSheetMirror(env:ObppSheetEnv):Promise<void>{
   const path="/obpp1291/sheet/recovery";
   const state=await coreApi<{generation:string;record_pending:boolean;other_pending:boolean}>(env,path);
+  let recordRepairFailed=false;
   if(state.record_pending){
-    const repaired=await repairObppSheetMirror(env,["RECORD"]);
-    if(!repaired.partial)await coreApi(env,path,"POST",{generation:state.generation,part:"RECORD"});
+    try{
+      const repaired=await repairObppSheetMirror(env,["RECORD"]);
+      recordRepairFailed=repaired.partial;
+      if(!repaired.partial)await coreApi(env,path,"POST",{generation:state.generation,part:"RECORD"});
+    }catch(err){
+      recordRepairFailed=true;
+      const code=err instanceof Error?err.message:"";
+      console.error("d172_obpp_record_repair_failed",/^OBPP_[A-Z0-9_]+$/.test(code)?code:"OBPP_SHEET_SYNC_FAILED");
+    }
   }
+  // Even a failed/partial reconciliation must not block already durable writes.
   const drained=await drainObppSheets(env);
-  if(state.other_pending&&!drained.error_code){
+  if(state.other_pending&&!recordRepairFailed&&!drained.error_code){
     const repaired=await repairObppSheetMirror(env,["LOCATION","AUDIT"]);
     if(!repaired.partial)await coreApi(env,path,"POST",{generation:state.generation,part:"OTHER"});
   }

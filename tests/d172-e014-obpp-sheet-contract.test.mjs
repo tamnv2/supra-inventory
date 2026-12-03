@@ -19,7 +19,7 @@ const fakeCrypto={
 const reply=(data,status=200)=>new Response(JSON.stringify(data),{
   status,headers:{"content-type":"application/json"}
 });
-function harness(events,{failFirst=false,gridRows=50000}={}){
+function harness(events,{failFirst=false,gridRows=50000,failRepair=false}={}){
   const queue=events.map(e=>({...e,status:"PENDING"}));
   const tabs=new Map([["Vị trí",[]],["Nhật ký thao tác",[]],["Ghi nhận Rớt",[]]]);
   const sheetIds=new Map([["Vị trí",172001],["Nhật ký thao tác",172002],["Ghi nhận Rớt",1153247675]]);
@@ -30,6 +30,8 @@ function harness(events,{failFirst=false,gridRows=50000}={}){
   let lease=null,once=failFirst;
   const core={idFromName(){return "inventory-core";},get(){return {async fetch(url,init){
     const path=new URL(url).pathname,body=init.body?JSON.parse(init.body):{};
+    if(path.endsWith("/sheet/recovery"))return reply({generation:"fixture",record_pending:true,other_pending:false});
+    if(path.endsWith("/sheet/snapshot")&&failRepair)return reply({error:"mock failure"},503);
     if(path.endsWith("/outbox/claim")){
       calls.claims++;
       if(lease)return reply({busy:true,items:[]});
@@ -133,7 +135,7 @@ function harness(events,{failFirst=false,gridRows=50000}={}){
     assert.equal(key,"./hr-source");
     return {getServiceAccountAccessToken:async()=>({accessToken:"mock",expiresAt:0})};
   },fetch:fetchGoogle,crypto:fakeCrypto,Date,URL,TextEncoder,console});
-  return {drain:exports.drainObppSheets,env:{
+  return {drain:exports.drainObppSheets,recover:exports.recoverObppSheetMirror,env:{
     INVENTORY_CORE:core,D172_OBPP_SHEET_ID:"MOCK_D172_PRIVATE_SHEET",
     GOOGLE_RUNTIME_SA_JSON: process.env.D172_CI_FAKE_SA_PLACEHOLDER || "test-fixture" },calls,tabs,auxiliary,rowCounts,queue};
 }
@@ -556,4 +558,12 @@ test("E064 R2: manual sync queues durable work without awaiting Google in the HT
   assert.match(route,/ctx\.waitUntil\(recoverObppSheetMirror\(env\)/);
   assert.match(route,/status:"RETRY_QUEUED"[\s\S]*?202/);
   assert.doesNotMatch(route,/await (?:repairObppSheetMirror|drainObppSheets)\(env/);
+});
+
+test("E064 R2 repair failure cannot block the existing record outbox",async()=>{
+  const id=randomUUID();
+  const h=harness([fakeRecord(id)],{failRepair:true});
+  await h.recover(h.env);
+  assert.equal(h.tabs.get("Ghi nhận Rớt")[0][0],id);
+  assert.equal(h.queue[0].status,"SYNCED");
 });
