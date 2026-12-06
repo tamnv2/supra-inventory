@@ -18,17 +18,18 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E318",
+    "checkpoint_id": "D173-E319",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_V2_CORE_51_HOST_3_PASS__FULL_APP_AND_RELEASE_BLOCKED",
+    "status": "RUST_V2_CORE_54_HOST_3_PASS__FULL_PORT_AND_RELEASE_BLOCKED",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c",
-    "source_ci_sha": "d7cfd67db9eccf9c4f0bfb07a679c98459a1cf67",
+    "source_ci_sha": "995fc53d2ead0818cc84c4c6adb2b656a85ac6e5",
     "source_ci_run_ids": [
+      47668143691,
       47667989271,
       47667989115,
       47667989342,
