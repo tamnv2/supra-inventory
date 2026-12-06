@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E345",
+    "id": "D173-E346",
     "date_vn": "2026-12-07",
-    "summary": "Owner continuation; retain owned Host until shutdown succeeds; CI pending",
-    "status": "PARTIAL_RUST_HOST_STOP_FIX_CI_PENDING_RELEASE_HOLD",
+    "summary": "E345 exact Windows CI PASS; native parity and independent release incomplete",
+    "status": "PARTIAL_RUST_HOST_STOP_CI_PASS_RELEASE_HOLD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7603,6 +7603,29 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E346",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "E345 exact Windows CI PASS",
+      "status": "HOST_STOP_RETRY_CI_PASS__NATIVE_PARITY_AND_RELEASE_HOLD",
+      "owner_approval": true,
+      "facts": [
+        "E345 exact source 5bb9b6ae57276320e1e9b150467814c9025bfddc run 47680823059 core/host/dom-syntax all SUCCESS, including deterministic stop-retry regression, native Agent build and startup smoke, native Host build.",
+        "Exact source D172 isolation 47680822772, Project State Guard 47680822904 and Repo Authority Guard 47680822791 PASS; legacy baseline diagnostic 47680822973 FAIL, no waiver. No new provider calls, no production release."
+      ],
+      "unverified": [
+        "Independent authenticated runtime lease lane and WMS/Confirm/HA/SKU operational binding, full UI and feature parity, signed installer and separate update channel, mixed fleet FIELD, legacy CI recovery."
+      ],
+      "evidence": "PR1006; exact CI run 47680823059 jobs 146181202387,146181202712,146181202834; E345 source 5bb9b6ae57276320e1e9b150467814c9025bfddc.",
+      "next_action": "Continue independent runtime composition under E312-E314; no partial release.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -8910,19 +8933,19 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_NATIVE_SESSION_CONFIRM_AUTHORITY_BINDING",
-    "ci": "E343_CORE129_HOST_DOM_AUTHORITY_STATE_D172_PASS",
+    "code": "PARTIAL_NATIVE_SESSION_CONFIRM_AUTHORITY_BINDING__HOST_STOP_RETRY_FIX",
+    "ci": "E345_CORE_HOST_DOM_AUTHORITY_STATE_D172_PASS",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47680129722,
-    "core_ci_source_sha": "97cb7b5650e170186f6ee2a4fc66bc91c0eda5b9",
+    "core_ci_run": 47680823059,
+    "core_ci_source_sha": "5bb9b6ae57276320e1e9b150467814c9025bfddc",
     "legacy_ci": "EXACT_V195_BASELINE_FOUR_FAIL__NO_WAIVER",
-    "host_ci_run": 47680129722,
+    "host_ci_run": 47680823059,
     "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
-    "latest_candidate_sha": "97cb7b5650e170186f6ee2a4fc66bc91c0eda5b9",
-    "latest_candidate_ci": 47680129722,
+    "latest_candidate_sha": "5bb9b6ae57276320e1e9b150467814c9025bfddc",
+    "latest_candidate_ci": 47680823059,
     "agent_build": "NATIVE_EXE_STARTUP_SMOKE_PASS__NOT_OPERATIONAL_PARITY"
   }
 }
