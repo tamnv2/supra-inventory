@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E322",
+    "id": "D173-E323",
     "date_vn": "2026-12-06",
-    "summary": "E321 Core62 Host3 PASS; HA lease and DPAPI integration, parallel baseline diagnostics CI pending",
-    "status": "PARTIAL_RUST_HA_LEASE_PERSISTENCE_CI_PENDING",
+    "summary": "E322 Core69 Host3 PASS; baseline legacy four FAIL; Windows session runtime and protected verifier CI pending",
+    "status": "PARTIAL_RUST_WINDOWS_SESSION_CI_PENDING",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7050,6 +7050,31 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E323",
+      "date_vn": "2026-12-06",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "HA/DPAPI CI receipt; concrete Windows session lifecycle and protected action verification",
+      "status": "CORE69_HOST3_PASS__WINDOWS_SESSION_CANDIDATE_CI_PENDING__RELEASE_HOLD",
+      "owner_approval": true,
+      "facts": [
+        "Exact E322 head b5b4295bd190782118ac650c3a0e56105b94ed52 Windows core 69/69 and Host 3/3 success (run 47670694825 jobs 146148857806 and 146148858073); state 47670694717, authority 47670694571 and isolation 47670694824 PASS.",
+        "All four independent exact base diagnostics failed on v195 main 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c: E019 official-client assertion (job146148858199); E190 missing AgentFormE190Web.cs and E192 assertions (146148858120); E278 VERSION_194_REQUIRED (146148857965); UI eight legacy invariants (146148858178). Separated diagnostics from new Rust core CI for truthful reporting; old legacy workflows unchanged, no gate waived.",
+        "Added concrete Windows session runtime using existing native auth, shared Firestore CAS claim, isolated DPAPI persistence, explicit conflict confirmation, restore without replacement, refresh, protected action proof and logout with conditional release. Ordinary verifier uses v195 PBKDF2-HMAC-SHA1 120000 rounds with random 16-byte salt and 32-byte output through Windows BCrypt, DPAPI CurrentUser; isolated v2 envelope and entropy. Privileged proof uses existing server endpoint. One native verifier test added; no live provider calls.",
+        "UI must serialize worker actions and stop business/HA before logout; this source remains a candidate library, no main Agent executable or release."
+      ],
+      "unverified": [
+        "New exact-source CI, BCrypt field/runtime behavior, full session failure lifecycle integration including definitive refresh revocation, full GUI/EXE, HA election/presence, WMS Confirm, SKU runtime, installer/signing/OTA, mixed fleet, feature parity and legacy gates."
+      ],
+      "evidence": "PR1006; E322 exact source b5b4295bd190782118ac650c3a0e56105b94ed52; CI 47670694825 and jobs above; v195 Program.cs L3401-3451,L4619-4669,L4783-4900,L4982-5023; ExitAuthorization.cs at main 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c.",
+      "next_action": "Verify native Windows session/BCrypt test, integrate UI/HA and business runtime, reconcile old guards without waiver before exact-source release.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -8357,18 +8382,18 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_CORE_HOST_AUTH_HA_LEASE_SKU_DPAPI",
-    "ci": "CORE62_HOST3_PASS__NEW_HA_LEASE_CI_PENDING",
+    "code": "PARTIAL_WINDOWS_SESSION_HA_LEASE_HOST_SKU",
+    "ci": "CORE69_HOST3_PASS__WINDOWS_SESSION_CI_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47669829815,
-    "core_ci_source_sha": "837b6c31b46f12bef60c63b12e3c1800cc3839bd",
-    "legacy_ci": "BASELINE_DIAGNOSTIC_MATRIX_PENDING__NO_WAIVER",
-    "host_ci_run": 47669829815,
+    "core_ci_run": 47670694825,
+    "core_ci_source_sha": "b5b4295bd190782118ac650c3a0e56105b94ed52",
+    "legacy_ci": "EXACT_V195_BASELINE_FOUR_FAIL__NO_WAIVER",
+    "host_ci_run": 47670694825,
     "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
-    "latest_candidate_sha": "837b6c31b46f12bef60c63b12e3c1800cc3839bd",
-    "latest_candidate_ci": 47669829815
+    "latest_candidate_sha": "b5b4295bd190782118ac650c3a0e56105b94ed52",
+    "latest_candidate_ci": 47670694825
   }
 }

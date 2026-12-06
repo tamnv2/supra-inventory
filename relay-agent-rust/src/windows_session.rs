@@ -47,13 +47,16 @@ impl Drop for OwnedBlob{
         }
     }
 }
-fn dpapi(input:&[u8],decrypt:bool)->io::Result<Secret>{
+fn dpapi(input:&[u8],decrypt:bool)->io::Result<Secret>{dpapi_with_entropy(input,decrypt,None)}
+fn dpapi_with_entropy(input:&[u8],decrypt:bool,entropy:Option<&[u8]>)->io::Result<Secret>{
     if input.len()>MAX_FILE{return Err(io::Error::new(io::ErrorKind::InvalidData,"DPAPI_INPUT_OVERSIZE"));}
     let input=Blob{len:input.len() as u32,data:input.as_ptr() as *mut u8};
+    let entropy_blob=entropy.map(|s|Blob{len:s.len() as u32,data:s.as_ptr() as *mut u8});
+    let entropy_ptr=entropy_blob.as_ref().map_or(ptr::null(),|b|b as *const Blob);
     let mut out=OwnedBlob(Blob{len:0,data:ptr::null_mut()});
     let ok=unsafe{
-        if decrypt{CryptUnprotectData(&input,ptr::null_mut(),ptr::null(),ptr::null(),ptr::null(),UI_FORBIDDEN,&mut out.0)}
-        else{CryptProtectData(&input,ptr::null(),ptr::null(),ptr::null(),ptr::null(),UI_FORBIDDEN,&mut out.0)}
+        if decrypt{CryptUnprotectData(&input,ptr::null_mut(),entropy_ptr,ptr::null(),ptr::null(),UI_FORBIDDEN,&mut out.0)}
+        else{CryptProtectData(&input,ptr::null(),entropy_ptr,ptr::null(),ptr::null(),UI_FORBIDDEN,&mut out.0)}
     };
     if ok==0{return Err(io::Error::last_os_error());}
     if out.0.data.is_null()||out.0.len==0||out.0.len as usize>MAX_FILE{
@@ -224,5 +227,84 @@ mod persistence_tests{
         assert!(result.is_ok());let stored=load_session(&paths.session).unwrap().unwrap();
         assert_eq!(stored.refresh_token,"synthetic-refresh");assert_eq!(stored.firebase_uid,"u");
         let _=fs::remove_dir_all(root);
+    }
+}
+
+// v195 ExitAuthorization.cs: PBKDF2-HMAC-SHA1, random 16-byte salt,
+// 120000 rounds, 32-byte verifier. The local v2 format and entropy are
+// independent; never read or overwrite a v195 verifier.
+const EXIT_ITERATIONS:u64=120_000;
+const EXIT_ENTROPY:&[u8]=b"SUPRA.Inventory.AgentExit.RustV2.v1";
+#[link(name="bcrypt")]
+extern "system"{
+    fn BCryptOpenAlgorithmProvider(handle:*mut *mut c_void,alg:*const u16,implementation:*const u16,flags:u32)->i32;
+    fn BCryptCloseAlgorithmProvider(handle:*mut c_void,flags:u32)->i32;
+    fn BCryptGenRandom(handle:*mut c_void,buffer:*mut u8,len:u32,flags:u32)->i32;
+    fn BCryptDeriveKeyPBKDF2(handle:*mut c_void,password:*const u8,password_len:u32,
+        salt:*const u8,salt_len:u32,iterations:u64,output:*mut u8,output_len:u32,flags:u32)->i32;
+}
+struct Algorithm(*mut c_void);
+impl Drop for Algorithm{fn drop(&mut self){unsafe{BCryptCloseAlgorithmProvider(self.0,0);}}}
+fn verifier_hash(password:&str,salt:&[u8])->io::Result<Secret>{
+    if password.is_empty()||password.len()>65536||salt.len()!=16{return Err(invalid());}
+    let alg:Vec<u16>="SHA1".encode_utf16().chain(std::iter::once(0)).collect();
+    let mut raw=ptr::null_mut();
+    let code=unsafe{BCryptOpenAlgorithmProvider(&mut raw,alg.as_ptr(),ptr::null(),8)};
+    if code<0||raw.is_null(){return Err(io::Error::from_raw_os_error(code));}
+    let handle=Algorithm(raw);
+    let mut out=Secret(vec![0;32]);
+    let code=unsafe{BCryptDeriveKeyPBKDF2(handle.0,password.as_ptr(),password.len() as u32,
+        salt.as_ptr(),salt.len() as u32,EXIT_ITERATIONS,out.0.as_mut_ptr(),32,0)};
+    if code<0{return Err(io::Error::from_raw_os_error(code));}
+    Ok(out)
+}
+pub fn save_exit_verifier(path:&Path,user:&str,password:&str)->io::Result<()>{
+    if user.trim().is_empty()||user.len()>4096{return Err(invalid());}
+    let mut salt=Secret(vec![0;16]);
+    let status=unsafe{BCryptGenRandom(ptr::null_mut(),salt.0.as_mut_ptr(),16,2)};
+    if status<0{return Err(io::Error::from_raw_os_error(status));}
+    let hash=verifier_hash(password,&salt.0)?;
+    // Compact versioned binary envelope, encrypted before atomic write.
+    let mut payload=Secret(Vec::with_capacity(53+user.len()));
+    payload.0.push(1);
+    payload.0.extend_from_slice(&(user.len() as u32).to_le_bytes());
+    payload.0.extend_from_slice(user.as_bytes());
+    payload.0.extend_from_slice(&salt.0);payload.0.extend_from_slice(&hash.0);
+    let encrypted=dpapi_with_entropy(&payload.0,false,Some(EXIT_ENTROPY))?;
+    atomic_write(path,&encrypted.0)
+}
+pub fn verify_exit_password(path:&Path,user:&str,password:&str)->bool{
+    fn check(path:&Path,user:&str,password:&str)->io::Result<bool>{
+        use std::io::Read;
+        if user.trim().is_empty()||password.is_empty(){return Ok(false);}
+        let mut encrypted=Vec::new();
+        fs::File::open(path)?.take(MAX_FILE as u64+1).read_to_end(&mut encrypted)?;
+        let plain=dpapi_with_entropy(&encrypted,true,Some(EXIT_ENTROPY))?;
+        let b=&plain.0;
+        if b.first()!=Some(&1)||b.len()<53{return Ok(false);}
+        let size=u32::from_le_bytes(b[1..5].try_into().map_err(|_|invalid())?) as usize;
+        if size>4096||size+53!=b.len()||b.get(5..5+size)!=Some(user.as_bytes()){return Ok(false);}
+        let actual=verifier_hash(password,&b[5+size..21+size])?;
+        let expected=&b[21+size..];
+        let mut diff=0u8;
+        for (a,e) in actual.0.iter().zip(expected){diff|=a^e;}
+        Ok(diff==0)
+    }
+    check(path,user,password).unwrap_or(false)
+}
+#[cfg(test)]
+mod exit_verifier_tests{
+    use super::*;
+    #[test]fn verifier_bound_to_user_and_password_and_dpapi(){
+        let dir=std::env::temp_dir().join(format!("supra-rust-ci-{}",fresh_guid().unwrap()));
+        let path=dir.join("exit-verifier.bin");
+        save_exit_verifier(&path,"test-user","test-password").unwrap();
+        assert!(verify_exit_password(&path,"test-user","test-password"));
+        assert!(!verify_exit_password(&path,"other","test-password"));
+        assert!(!verify_exit_password(&path,"test-user","wrong"));
+        assert!(dpapi(&fs::read(&path).unwrap(),true).is_err());
+        fs::write(&path,b"bad").unwrap();
+        assert!(!verify_exit_password(&path,"test-user","test-password"));
+        let _=fs::remove_dir_all(dir);
     }
 }
