@@ -110,6 +110,10 @@ impl OwnedHost{
         Ok(Self{process,port})
     }
     pub fn pid(&self)->u32{self.process.child.id()}
+    pub fn window(&mut self)->io::Result<crate::windows_host_window::HostWindow>{
+        self.process.running()?;
+        crate::windows_host_window::HostWindow::find(self.pid(),self.process.birth)
+    }
     /// Connect once, with fresh listener ownership proof on both sides.
     /// Caller owns the existing bounded 25s startup/reconnect policy.
     pub fn attach(&mut self)->io::Result<Client<Socket>>{

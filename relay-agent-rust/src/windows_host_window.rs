@@ -1,0 +1,183 @@
+//! Native presentation adapter for the exact v2 Host window.
+//! No navigation, external browser manipulation, polling or unlock bypass.
+#![cfg(windows)]
+use crate::windows_host_owner::process_birth;
+use std::{ffi::c_void,io,ptr};
+type H=*mut c_void;
+const HOST_CLASS:&str="SupraInventoryRustV2WebView2Host";
+const HOST_TITLE:&str="SUPRA Confirm PickList · Agent";
+const WS_CHILD:i32=0x40000000;
+const SWP_NOZORDER:u32=4;
+const SWP_NOACTIVATE:u32=0x10;
+const SWP_FRAMECHANGED:u32=0x20;
+const SWP_SHOWWINDOW:u32=0x40;
+const INPUT_SHIELD:u32=0x8000+0x341;
+const PRESENTATION_SYNC:u32=0x8000+0x342;
+const PRESENTATION_STATUS:u32=0x8000+0x343;
+#[link(name="user32")]
+extern "system"{
+    fn EnumWindows(callback:unsafe extern "system" fn(H,isize)->i32,param:isize)->i32;
+    fn IsWindow(window:H)->i32;
+    fn IsWindowVisible(window:H)->i32;
+    fn GetWindowThreadProcessId(window:H,pid:*mut u32)->u32;
+    fn GetClassNameW(window:H,text:*mut u16,max:i32)->i32;
+    fn GetWindowTextW(window:H,text:*mut u16,max:i32)->i32;
+    fn GetWindowLongW(window:H,index:i32)->i32;
+    fn SetWindowLongW(window:H,index:i32,value:i32)->i32;
+    fn GetParent(window:H)->H;
+    fn SetParent(window:H,parent:H)->H;
+    fn ShowWindow(window:H,command:i32)->i32;
+    fn SetWindowPos(window:H,after:H,x:i32,y:i32,width:i32,height:i32,flags:u32)->i32;
+    fn SendMessageTimeoutW(window:H,msg:u32,w:usize,l:isize,flags:u32,timeout:u32,result:*mut usize)->isize;
+}
+#[link(name="kernel32")]
+extern "system"{
+    fn SetLastError(error:u32);
+    fn GetLastError()->u32;
+}
+fn denied()->io::Error{io::Error::new(io::ErrorKind::PermissionDenied,"V2_HOST_WINDOW_NOT_VERIFIED")}
+fn pid(window:H)->u32{
+    let mut p=0;
+    if unsafe{GetWindowThreadProcessId(window,&mut p)}==0{0}else{p}
+}
+fn text_matches(window:H)->bool{
+    let(mut class,mut title)=([0u16;128],[0u16;256]);
+    let c=unsafe{GetClassNameW(window,class.as_mut_ptr(),class.len()as i32)};
+    let t=unsafe{GetWindowTextW(window,title.as_mut_ptr(),title.len()as i32)};
+    c>0&&t>0&&String::from_utf16_lossy(&class[..c as usize])==HOST_CLASS&&
+        String::from_utf16_lossy(&title[..t as usize]).starts_with(HOST_TITLE)
+}
+struct Search{pid:u32,matches:Vec<usize>}
+unsafe extern "system" fn collect(window:H,param:isize)->i32{
+    let s=&mut *(param as *mut Search);
+    if pid(window)==s.pid&&text_matches(window){s.matches.push(window as usize);}
+    1
+}
+fn style(window:H,index:i32)->io::Result<i32>{
+    unsafe{SetLastError(0);}
+    let value=unsafe{GetWindowLongW(window,index)};
+    let e=unsafe{GetLastError()};
+    if value==0&&e!=0{Err(io::Error::from_raw_os_error(e as i32))}else{Ok(value)}
+}
+fn set_style(window:H,index:i32,value:i32)->io::Result<()>{
+    unsafe{SetLastError(0);}
+    let previous=unsafe{SetWindowLongW(window,index,value)};
+    let e=unsafe{GetLastError()};
+    if previous==0&&e!=0{Err(io::Error::from_raw_os_error(e as i32))}else{Ok(())}
+}
+pub struct HostWindow{window:usize,owner:u32,birth:u64,last:Option<(usize,i32,i32)>}
+impl HostWindow{
+    pub(crate) fn find(owner:u32,birth:u64)->io::Result<Self>{
+        if owner==0||process_birth(owner)?!=birth{return Err(denied());}
+        let mut s=Search{pid:owner,matches:Vec::new()};
+        if unsafe{EnumWindows(collect,(&mut s as *mut Search)as isize)}==0||s.matches.len()!=1{return Err(denied());}
+        let window=Self{window:s.matches[0],owner,birth,last:None};window.checked()?;Ok(window)
+    }
+    fn checked(&self)->io::Result<H>{
+        let w=self.window as H;
+        if unsafe{IsWindow(w)}==0||pid(w)!=self.owner||process_birth(self.owner)?!=self.birth||!text_matches(w){
+            return Err(denied());
+        }
+        Ok(w)
+    }
+    /// The parent must be a real window owned by this Agent process. Never
+    /// reparent an already embedded Host to an unexpected foreign parent.
+    pub fn embed(&mut self,parent:usize,width:i32,height:i32)->io::Result<()>{
+        let w=self.checked()?;let p=parent as H;
+        if parent==0||p==w||width<1||height<1||unsafe{IsWindow(p)}==0||pid(p)!=std::process::id(){return Err(denied());}
+        let old_parent=unsafe{GetParent(w)};
+        let old_style=style(w,-16)?;
+        let needs_attach=old_parent!=p||old_style&WS_CHILD==0;
+        if needs_attach{
+            if old_style&WS_CHILD!=0{return Err(denied());}
+            let old_ex=style(w,-20)?;
+            unsafe{ShowWindow(w,0);}
+            let embedded=(old_style|WS_CHILD)&!(0x80000000u32 as i32)&!0x00c00000&!0x00040000;
+            let ex=(old_ex|0x80)&!0x00040000;
+            if let Err(e)=set_style(w,-16,embedded).and_then(|_|set_style(w,-20,ex)){
+                let _=set_style(w,-16,old_style);let _=set_style(w,-20,old_ex);return Err(e);
+            }
+            unsafe{SetParent(w,p);}
+            if unsafe{GetParent(w)}!=p{
+                let _=set_style(w,-16,old_style);let _=set_style(w,-20,old_ex);
+                return Err(denied());
+            }
+        }
+        if needs_attach||self.last!=Some((parent,width,height))||unsafe{IsWindowVisible(w)}==0{
+            let flags=SWP_NOZORDER|SWP_NOACTIVATE|SWP_SHOWWINDOW|if needs_attach{SWP_FRAMECHANGED}else{0};
+            if unsafe{SetWindowPos(w,ptr::null_mut(),0,0,width,height,flags)}==0{
+                unsafe{ShowWindow(w,0);}return Err(io::Error::last_os_error());
+            }
+            self.last=Some((parent,width,height));
+        }
+        Ok(())
+    }
+    pub fn hide(&mut self)->io::Result<()>{
+        let w=self.checked()?;unsafe{ShowWindow(w,0);}self.last=None;Ok(())
+    }
+    fn message(&self,msg:u32,value:usize)->io::Result<usize>{
+        let w=self.checked()?;let mut result=0;
+        if unsafe{SendMessageTimeoutW(w,msg,value,0,0x0002,1500,&mut result)}==0{return Err(denied());}
+        self.checked()?;Ok(result)
+    }
+    pub fn protect(&self)->io::Result<()>{
+        if self.message(INPUT_SHIELD,1)?!=1{Err(denied())}else{Ok(())}
+    }
+    /// Repaint on explicit visibility/geometry transitions only, not on
+    /// a periodic readiness check. The ACK is not actual pixel proof.
+    pub fn presentation_sync(&self)->io::Result<()>{
+        if self.message(PRESENTATION_SYNC,0)?!=1{Err(denied())}else{Ok(())}
+    }
+    pub fn presentation_status(&self)->io::Result<usize>{
+        let s=self.message(PRESENTATION_STATUS,0)?;
+        if s>7{Err(denied())}else{Ok(s)}
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[repr(C)]
+    struct WndClass{style:u32,proc:Option<unsafe extern "system" fn(H,u32,usize,isize)->isize>,
+        cls_extra:i32,wnd_extra:i32,instance:H,icon:H,cursor:H,background:H,menu:*const u16,class:*const u16}
+    #[link(name="user32")]
+    extern "system"{
+        fn RegisterClassW(class:*const WndClass)->u16;
+        fn CreateWindowExW(ex:u32,class:*const u16,title:*const u16,style:u32,x:i32,y:i32,width:i32,height:i32,
+            parent:H,menu:H,instance:H,param:*mut c_void)->H;
+        fn DestroyWindow(window:H)->i32;
+        fn DefWindowProcW(window:H,msg:u32,w:usize,l:isize)->isize;
+    }
+    #[link(name="kernel32")]
+    extern "system"{fn GetModuleHandleW(name:*const u16)->H;}
+    fn wide(s:&str)->Vec<u16>{s.encode_utf16().chain(std::iter::once(0)).collect()}
+    unsafe extern "system" fn proc(h:H,m:u32,w:usize,l:isize)->isize{
+        match m{INPUT_SHIELD if w==1=>1,PRESENTATION_SYNC=>1,PRESENTATION_STATUS=>3,_=>DefWindowProcW(h,m,w,l)}
+    }
+    struct Window(H);
+    impl Drop for Window{fn drop(&mut self){unsafe{DestroyWindow(self.0);}}}
+    #[test]fn synthetic_native_embed_checks_exact_class_and_parent(){
+        let instance=unsafe{GetModuleHandleW(ptr::null())};
+        let class=wide(HOST_CLASS);
+        let wc=WndClass{style:0,proc:Some(proc),cls_extra:0,wnd_extra:0,instance,icon:ptr::null_mut(),
+            cursor:ptr::null_mut(),background:ptr::null_mut(),menu:ptr::null(),class:class.as_ptr()};
+        assert_ne!(unsafe{RegisterClassW(&wc)},0);
+        let create=|class:&[u16],title:&str|{
+            let w=unsafe{CreateWindowExW(0,class.as_ptr(),wide(title).as_ptr(),0x00cf0000,0,0,320,240,
+                ptr::null_mut(),ptr::null_mut(),instance,ptr::null_mut())};
+            assert!(!w.is_null());Window(w)
+        };
+        let parent=create(&wide("STATIC"),"Synthetic parent");
+        let host=create(&class,HOST_TITLE);
+        let owner=std::process::id();let birth=process_birth(owner).unwrap();
+        let mut found=HostWindow::find(owner,birth).unwrap();
+        assert_eq!(found.window,host.0 as usize);
+        assert!(HostWindow::find(owner,birth-1).is_err());
+        assert!(found.embed(0,200,150).is_err());
+        found.embed(parent.0 as usize,200,150).unwrap();
+        assert_eq!(unsafe{GetParent(host.0)},parent.0);
+        assert_ne!(style(host.0,-16).unwrap()&WS_CHILD,0);
+        found.protect().unwrap();found.presentation_sync().unwrap();
+        assert_eq!(found.presentation_status().unwrap(),3);
+        found.hide().unwrap();assert_eq!(unsafe{IsWindowVisible(host.0)},0);
+    }
+}

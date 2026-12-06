@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E332",
+    "id": "D173-E333",
     "date_vn": "2026-12-06",
-    "summary": "Supervised Rust Host lifecycle and private Job CDP ownership candidate",
-    "status": "PARTIAL_RUST_SUPERVISED_HOST_CI_PENDING",
+    "summary": "Exact owned native Host window identification and embedding candidate",
+    "status": "PARTIAL_RUST_NATIVE_EMBED_CI_PENDING",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7292,6 +7292,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E333",
+      "date_vn": "2026-12-06",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Owned Rust Host native window identification and nonactivating embedding",
+      "status": "NATIVE_EMBED_CANDIDATE_CI_PENDING__RELEASE_HOLD",
+      "owner_approval": true,
+      "facts": [
+        "E331 source 2653be14bd5f15b3d14937eedee7b51bccad4e9a verified 97/97 Windows tests including live synthetic local TCP ownership, Agent startup, Host and DOM PASS in run 47675718605.",
+        "E332 supervised Host workflow 47676018268 all three jobs PASS.",
+        "Ported exact owned PID + creation time + v2 native class + caption window selection; nonactivating embedding into same Agent process parent, remove top-level caption/taskbar style, hide and bounded protected/presentation ACK. No arbitrary desktop browser or unlock, navigation, new polling or provider access. Added synthetic native HWND embedding and denial tests."
+      ],
+      "unverified": [
+        "E333 exact CI, cross-process DPI/composition and native WebView2 pixel/field proof, actual authenticated UI and HA/Confirm/SKU integration, remaining v195 parity and independent signed release."
+      ],
+      "evidence": "PR1006; E331 CI 47675718605 job 146164928949; E332 CI 47676018268; v195 SupraConfirmBrowser.cs L675-845.",
+      "next_action": "Verify exact CI and repair failures; wire explicit authenticated Host UI/runtime without enabling unported business paths; then remaining complete parity and release gates.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -8599,19 +8623,19 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_NATIVE_AGENT_SUPERVISED_HOST_LIFECYCLE",
-    "ci": "E331_CORE_HOST_DOM_PASS__E332_SUPERVISED_HOST_CI_PENDING",
+    "code": "PARTIAL_NATIVE_AGENT_SUPERVISED_HOST_WINDOW_EMBED",
+    "ci": "E332_CORE_HOST_DOM_PASS__E333_NATIVE_EMBED_CI_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47675718605,
-    "core_ci_source_sha": "2653be14bd5f15b3d14937eedee7b51bccad4e9a",
+    "core_ci_run": 47676018268,
+    "core_ci_source_sha": "91a82a7dbb7c4c142070a130530c85b0faea5f51",
     "legacy_ci": "EXACT_V195_BASELINE_FOUR_FAIL__NO_WAIVER",
-    "host_ci_run": 47675718605,
+    "host_ci_run": 47676018268,
     "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
-    "latest_candidate_sha": "2653be14bd5f15b3d14937eedee7b51bccad4e9a",
-    "latest_candidate_ci": 47675718605,
+    "latest_candidate_sha": "91a82a7dbb7c4c142070a130530c85b0faea5f51",
+    "latest_candidate_ci": 47676018268,
     "agent_build": "NATIVE_EXE_STARTUP_SMOKE_PASS__NOT_OPERATIONAL_PARITY"
   }
 }

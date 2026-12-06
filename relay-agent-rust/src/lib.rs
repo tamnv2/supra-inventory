@@ -35,3 +35,5 @@ pub mod host_launch;
 pub mod windows_host_owner;
 #[cfg(windows)]
 pub mod windows_host_process;
+#[cfg(windows)]
+pub mod windows_host_window;
