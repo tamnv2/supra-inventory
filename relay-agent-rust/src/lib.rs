@@ -5,3 +5,5 @@ pub mod session_gate;
 pub mod rate_limit;
 pub mod confirm_policy;
 pub mod vps_reclaim;
+pub mod local_identity;
+pub mod update_channel;
