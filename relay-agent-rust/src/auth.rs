@@ -1,0 +1,218 @@
+//! v195 Program.cs Firebase password/refresh and D165PrivilegedAuth.cs
+//! privileged code/login/reauth protocol. Server responses must come from
+//! authenticated TLS transport to the existing registered endpoints.
+//! JWT decoding here is a response-consistency check, not signature validation;
+//! provider-side authentication/authorization and session CAS remain mandatory.
+use serde_json::{json,Value};
+use crate::session_gate::Session;
+
+const PROJECT:&str="supra-inventory-beta";
+const ADMIN:&str="ADMIN";
+const PICKPACK:&str="PICKPACK_ADMIN";
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Endpoint { Password, Refresh, PrivilegedCode, PrivilegedLogin, PrivilegedReauth, Gateway }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Error { Network, Http(u16), InvalidLogin, InvalidProof, InvalidResponse, Unauthorized, GatewayUnavailable }
+pub struct Response {pub status:u16,pub body:Value}
+/// No Debug for credential-bearing payloads or session.
+pub trait Transport{
+    fn post(&mut self,endpoint:Endpoint,body:&Value,bearer:Option<&str>)->Result<Response,Error>;
+}
+pub struct AuthenticatedSession{
+    pub id_token:String,pub refresh_token:String,pub firebase_uid:String,pub app_user_id:String,
+    pub login_name:String,pub role:String,pub base_role:String,pub expires_at_ms:i64,
+}
+impl AuthenticatedSession{
+    pub fn gate_session(&self)->Session<'_>{
+        Session{firebase_uid:&self.firebase_uid,app_user_id:&self.app_user_id,role:&self.role,
+            base_role:&self.base_role,id_token:&self.id_token}
+    }
+}
+impl Drop for AuthenticatedSession{
+    fn drop(&mut self){
+        wipe_string(&mut self.id_token);wipe_string(&mut self.refresh_token);
+    }
+}
+fn wipe_string(s:&mut String){
+    unsafe{for b in s.as_bytes_mut(){std::ptr::write_volatile(b,0);}}
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+fn wipe_value(v:&mut Value){
+    match v{Value::String(s)=>wipe_string(s),Value::Object(o)=>o.values_mut().for_each(wipe_value),
+        Value::Array(a)=>a.iter_mut().for_each(wipe_value),_=>{}}
+}
+struct Sensitive(Value);
+impl Drop for Sensitive{fn drop(&mut self){wipe_value(&mut self.0);}}
+fn str_field<'a>(v:&'a Value,k:&str)->&'a str{v.get(k).and_then(Value::as_str).unwrap_or("")}
+fn int_field(v:&Value,k:&str,fallback:i64)->i64{
+    v.get(k).and_then(|x|x.as_i64().or_else(||x.as_str()?.parse().ok())).unwrap_or(fallback)
+}
+fn allowed_role(role:&str,base:&str)->bool{role==base&&matches!(role,ADMIN|PICKPACK)}
+pub fn privileged_login(value:&str)->Option<String>{
+    let s=value.trim();
+    let s=s.rsplit_once(':').filter(|(_,tail)|!tail.is_empty()).map(|(_,tail)|tail).unwrap_or(s);
+    let s=s.trim().to_ascii_lowercase();
+    if matches!(s.as_str(),"admin"|"tamnv2"|"vps"){Some(s)}else{None}
+}
+pub fn firebase_email(identifier:&str,role:&str)->Result<String,Error>{
+    let s=identifier.trim().to_ascii_lowercase();
+    if !(1..=64).contains(&s.len())||!s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'_'|b'-')){
+        return Err(Error::InvalidLogin);
+    }
+    let seed=s.trim_matches('-');
+    let seed=&seed[..seed.len().min(44)];
+    if seed.is_empty(){return Err(Error::InvalidLogin);}
+    let prefix=match role{ADMIN=>"admin",PICKPACK=>"pickpack_admin",_=>return Err(Error::Unauthorized)};
+    Ok(format!("{prefix}.{seed}@auth.supra.invalid"))
+}
+fn decode_payload(jwt:&str)->Result<Sensitive,Error>{
+    let mut parts=jwt.split('.');
+    let header=parts.next().ok_or(Error::InvalidResponse)?;
+    let payload=parts.next().ok_or(Error::InvalidResponse)?;
+    let signature=parts.next().ok_or(Error::InvalidResponse)?;
+    if header.is_empty()||payload.is_empty()||signature.is_empty()||parts.next().is_some()||payload.len()>32768{
+        return Err(Error::InvalidResponse);
+    }
+    let mut out=Vec::with_capacity(payload.len()*3/4);
+    let (mut acc,mut bits)=(0u32,0u32);
+    for b in payload.bytes(){
+        let v=match b{b'A'..=b'Z'=>b-b'A',b'a'..=b'z'=>b-b'a'+26,b'0'..=b'9'=>b-b'0'+52,
+            b'-'=>62,b'_'=>63,_=>return Err(Error::InvalidResponse)};
+        acc=(acc<<6)|u32::from(v);bits+=6;
+        if bits>=8{bits-=8;out.push((acc>>bits) as u8);acc&=(1<<bits)-1;}
+    }
+    if bits==6||acc!=0{return Err(Error::InvalidResponse);}
+    let result=serde_json::from_slice(&out).map(Sensitive).map_err(|_|Error::InvalidResponse);
+    for b in &mut out{unsafe{std::ptr::write_volatile(b,0);}}
+    result
+}
+fn session_from_response(body:Value,login:&str,expected:Option<&str>,camel:bool,refresh:bool,now_ms:i64)
+    ->Result<AuthenticatedSession,Error>{
+    let mut body=Sensitive(body);
+    let id_key=if camel{"idToken"}else{"id_token"};
+    let refresh_key=if camel{"refreshToken"}else{"refresh_token"};
+    let expires_key=if camel{"expiresIn"}else{"expires_in"};
+    let id=str_field(&body.0,id_key);
+    let claims=decode_payload(id)?;
+    let c=&claims.0;
+    let uid=str_field(c,"sub");
+    let role=str_field(c,"app_role");
+    let base=str_field(c,"app_base_role");
+    let user=str_field(c,"app_user_id");
+    if str_field(c,"aud")!=PROJECT||uid.trim().is_empty()||uid.encode_utf16().count()>128||
+        !allowed_role(role,base)||user.trim().is_empty()||expected.is_some_and(|r|role!=r)||
+        str_field(&body.0,refresh_key).trim().is_empty(){return Err(Error::Unauthorized);}
+    let local_id=str_field(&body.0,"localId");
+    if camel&&!local_id.is_empty()&&local_id!=uid{return Err(Error::Unauthorized);}
+    let expires=int_field(&body.0,expires_key,3600);
+    let seconds=if refresh{expires.saturating_sub(60)}else{expires.max(60)};
+    let take=|v:&mut Value,k:&str|v.get_mut(k).map(|x|match x.take(){Value::String(s)=>s,_=>String::new()}).unwrap_or_default();
+    Ok(AuthenticatedSession{id_token:take(&mut body.0,id_key),refresh_token:take(&mut body.0,refresh_key),
+        firebase_uid:uid.into(),app_user_id:user.into(),login_name:login.into(),role:role.into(),base_role:base.into(),
+        expires_at_ms:now_ms.saturating_add(seconds.saturating_mul(1000))})
+}
+fn successful(status:u16)->bool{(200..300).contains(&status)}
+fn gateway_first(t:&mut impl Transport,endpoint:Endpoint,action:&str,body:Value,bearer:Option<&str>)->Result<Response,Error>{
+    let mut body=Sensitive(body);
+    match t.post(endpoint,&body.0,bearer){
+        Ok(r)=>Ok(r),
+        Err(Error::Network)=>{
+            body.0["action"]=json!(action);
+            if let Some(token)=bearer{body.0["id_token"]=json!(token);}
+            let mut r=t.post(Endpoint::Gateway,&body.0,None)?;
+            if let Some(s)=r.body.get("worker_status").and_then(|x|x.as_u64().or_else(||x.as_str()?.parse().ok())){
+                if let Ok(s)=u16::try_from(s){r.status=s;}
+            }
+            Ok(r)
+        },
+        Err(e)=>Err(e),
+    }
+}
+fn gateway_ok(r:&Response)->bool{r.body.get("ok").and_then(Value::as_bool).unwrap_or(successful(r.status))}
+pub fn request_code(t:&mut impl Transport,identifier:&str)->Result<(),Error>{
+    let username=privileged_login(identifier).ok_or(Error::InvalidLogin)?;
+    let r=gateway_first(t,Endpoint::PrivilegedCode,"request_privileged_auth_code",json!({"username":username}),None)?;
+    if gateway_ok(&r){Ok(())}else{Err(Error::Http(r.status))}
+}
+pub fn login(t:&mut impl Transport,identifier:&str,password:&str,preferred_role:Option<&str>,now_ms:i64)
+    ->Result<AuthenticatedSession,Error>{
+    if identifier.trim().is_empty()||password.is_empty(){return Err(Error::InvalidLogin);}
+    if let Some(username)=privileged_login(identifier){
+        let r=gateway_first(t,Endpoint::PrivilegedLogin,"privileged_agent_login",
+            json!({"username":username,"password":password}),None)?;
+        if !gateway_ok(&r){return Err(Error::Http(r.status));}
+        return session_from_response(r.body,&username,None,false,false,now_ms);
+    }
+    if password.trim().is_empty(){return Err(Error::InvalidProof);}
+    let roles=if preferred_role==Some(PICKPACK){[PICKPACK,ADMIN]}else{[ADMIN,PICKPACK]};
+    for role in roles{
+        let payload=Sensitive(json!({"email":firebase_email(identifier,role)?,"password":password,"returnSecureToken":true}));
+        let r=t.post(Endpoint::Password,&payload.0,None)?;
+        if r.status==400{continue;}
+        if !successful(r.status){return Err(Error::Http(r.status));}
+        return session_from_response(r.body,identifier.trim(),Some(role),true,false,now_ms);
+    }
+    Err(Error::Http(400))
+}
+pub fn refresh(t:&mut impl Transport,login_name:&str,refresh_token:&str,now_ms:i64)->Result<AuthenticatedSession,Error>{
+    if refresh_token.trim().is_empty(){return Err(Error::InvalidProof);}
+    let body=Sensitive(json!({"grant_type":"refresh_token","refresh_token":refresh_token}));
+    let r=t.post(Endpoint::Refresh,&body.0,None)?;
+    if !successful(r.status){return Err(Error::Http(r.status));}
+    session_from_response(r.body,login_name,None,false,true,now_ms)
+}
+pub fn reauth_privileged(t:&mut impl Transport,session:&AuthenticatedSession,proof:&str)->Result<bool,Error>{
+    if privileged_login(&session.login_name).is_none()||proof.is_empty(){return Err(Error::InvalidProof);}
+    let r=gateway_first(t,Endpoint::PrivilegedReauth,"privileged_agent_reauth",
+        json!({"proof":proof}),Some(&session.id_token))?;
+    Ok(r.body.get("ok").and_then(Value::as_bool).unwrap_or(successful(r.status)&&str_field(&r.body,"status")=="verified"))
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use std::collections::VecDeque;
+    fn token(role:&str,base:&str,project:&str)->String{
+        let bytes=serde_json::to_vec(&json!({"sub":"test-uid","aud":project,"app_role":role,"app_base_role":base,"app_user_id":"test-user"})).unwrap();
+        let chars=b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let mut out=String::new();let(mut acc,mut bits)=(0u32,0u32);
+        for b in bytes{acc=(acc<<8)|u32::from(b);bits+=8;while bits>=6{bits-=6;out.push(chars[((acc>>bits)&63) as usize] as char);}}
+        if bits>0{out.push(chars[((acc<<(6-bits))&63) as usize] as char);}
+        format!("synthetic.{out}.signature")
+    }
+    fn response(role:&str,base:&str,project:&str,camel:bool)->Response{
+        let jwt=token(role,base,project);
+        Response{status:200,body:if camel{json!({"idToken":jwt,"refreshToken":"synthetic-refresh","expiresIn":"3600","localId":"test-uid"})}
+            else{json!({"id_token":jwt,"refresh_token":"synthetic-refresh","expires_in":"3600"})}}
+    }
+    struct Fake{replies:VecDeque<Result<Response,Error>>,calls:Vec<(Endpoint,Value)>}
+    impl Transport for Fake{
+        fn post(&mut self,e:Endpoint,b:&Value,_:Option<&str>)->Result<Response,Error>{
+            self.calls.push((e,b.clone()));self.replies.pop_front().unwrap()
+        }
+    }
+    fn fake(r:Vec<Result<Response,Error>>)->Fake{Fake{replies:r.into(),calls:vec![]}}
+    #[test]fn ordinary_role_probe_only_on_http_400(){
+        let mut f=fake(vec![Ok(Response{status:400,body:Value::Null}),Ok(response(PICKPACK,PICKPACK,PROJECT,true))]);
+        let s=login(&mut f,"Example","synthetic",None,0).unwrap();
+        assert_eq!(s.role,PICKPACK);assert_eq!(f.calls[0].1["email"],"admin.example@auth.supra.invalid");
+        assert_eq!(f.calls[1].1["email"],"pickpack_admin.example@auth.supra.invalid");
+        let mut f=fake(vec![Ok(Response{status:403,body:Value::Null})]);
+        assert_eq!(login(&mut f,"Example","synthetic",None,0).err(),Some(Error::Http(403)));assert_eq!(f.calls.len(),1);
+    }
+    #[test]fn privileged_only_transport_failure_falls_back(){
+        let mut f=fake(vec![Err(Error::Network),Ok(response(ADMIN,ADMIN,PROJECT,false))]);
+        let s=login(&mut f,"VPS","synthetic",None,0).unwrap();
+        assert_eq!(s.login_name,"vps");assert_eq!(f.calls[0].0,Endpoint::PrivilegedLogin);
+        assert_eq!(f.calls[1].0,Endpoint::Gateway);assert_eq!(f.calls[1].1["action"],"privileged_agent_login");
+        let mut f=fake(vec![Ok(Response{status:401,body:Value::Null})]);
+        assert_eq!(login(&mut f,"VPS","synthetic",None,0).err(),Some(Error::Http(401)));assert_eq!(f.calls.len(),1);
+    }
+    #[test]fn refresh_and_role_project_checks(){
+        let mut f=fake(vec![Ok(response(ADMIN,ADMIN,PROJECT,false))]);
+        let s=refresh(&mut f,"example","synthetic",1000).unwrap();assert_eq!(s.expires_at_ms,3541000);
+        for (r,b,p) in [(ADMIN,"PICKER",PROJECT),(ADMIN,ADMIN,"other"),("PICKER","PICKER",PROJECT)]{
+            let mut f=fake(vec![Ok(response(r,b,p,false))]);
+            assert_eq!(refresh(&mut f,"example","synthetic",0).err(),Some(Error::Unauthorized));
+        }
+    }
+}
