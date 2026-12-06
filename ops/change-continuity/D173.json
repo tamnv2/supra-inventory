@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E352",
+    "id": "D173-E353",
     "date_vn": "2026-12-07",
-    "summary": "Consolidated native business composition and isolated history",
-    "status": "RUST_NATIVE_BUSINESS_COMPOSITION__CI_PENDING__RELEASE_HOLD",
+    "summary": "Exact E352 Rust CI PASS and verified migration process bottleneck; no new policy approval",
+    "status": "RUST_E352_CI_PASS__OPERATIONAL_PARITY_PENDING__PROCESS_REVIEW_PROPOSED",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7770,6 +7770,34 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E353",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Rust migration bottleneck and project process review",
+      "status": "RUST_E352_CI_PASS__OPERATIONAL_PARITY_PENDING__PROCESS_REVIEW_PROPOSED",
+      "owner_approval": false,
+      "facts": [
+        "Owner asks whether project guidance contributes to delayed migration. No new policy approval inferred.",
+        "PR1006 exact E352 head 9ced515e0acbf495ccd23624fb790e6d92f233f8 has 118 commits, 66 changed files and 11570 additions. Run 47686437171 passed four jobs in 137 seconds; Agent release build 38s, Host release build 27s, tests 52s/59s respectively. Head has 43 workflow runs: 23 skipped, 15 success, 5 failures. D172 isolation, state and authority guards pass.",
+        "Baseline diagnostic 47686437139 checks the exact PR base, all four legacy jobs fail; its workflow explicitly labels itself not a release gate. Other four legacy workflow failures remain. No waiver of actual required checks or claim of global PASS.",
+        "Main manifest still points to merged PR1003, working manifest to draft PR1006. Agent UI worker still only handles user actions, advertises HA/Confirm/SKU not activated and does not call NativeBusiness. Core CI confirms compilation and smoke, not operational parity."
+      ],
+      "alternatives": [
+        "Proposed only: one atomic checkpoint per substantial batch, targeted bootstrap of current authority rather than historical documents, scoped Rust integrated CI and exact release gate; classify known baseline failures separately, keep D172/security/Owner release protections; avoid re-running baseline unless base or relevant source changes. Do not silently relax enforced branch protection."
+      ],
+      "unverified": [
+        "Other project build/complexity comparison; exact protected merge requirements for Rust; full runtime parity, independent signed installer/OTA and field proof."
+      ],
+      "evidence": "PR1006; exact SHA 9ced515e0acbf495ccd23624fb790e6d92f233f8; run 47686437171; legacy 47686437139; state 47686437136; authority 47686436895; isolation 47686436856; agent_window.rs; AI_WORKING_CONTRACT.md; CHANGE_CONTINUITY_PROTOCOL.md.",
+      "next_action": "Continue already-authorized E352 implementation; any governance change requires Owner approval. Prioritize native UI runtime integration and complete parity before signed distribution.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -9078,18 +9106,18 @@
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
     "code": "PARTIAL_NATIVE_BUSINESS_COMPOSED__NO_LIVE_ACTIVATION",
-    "ci": "E352_CONSOLIDATED_CI_PENDING",
+    "ci": "E352_EXACT_RUST_CI_PASS__GLOBAL_LEGACY_FAILURES_REMAIN",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47684889265,
-    "core_ci_source_sha": "f3128cdb3d8d0b4b20498b8d8ae374d9190c08e1",
+    "core_ci_run": 47686437171,
+    "core_ci_source_sha": "9ced515e0acbf495ccd23624fb790e6d92f233f8",
     "legacy_ci": "EXACT_V195_BASELINE_FOUR_FAIL__NO_WAIVER",
     "host_ci_run": 47680823059,
     "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
-    "latest_candidate_sha": "8d7a9644f73ab82fd4f504dcaee12c45c7525f66",
-    "latest_candidate_ci": 47680823059,
+    "latest_candidate_sha": "9ced515e0acbf495ccd23624fb790e6d92f233f8",
+    "latest_candidate_ci": 47686437171,
     "agent_build": "NATIVE_EXE_STARTUP_SMOKE_PASS__NOT_OPERATIONAL_PARITY",
     "automation": "PR_CI_BUILD_SMOKE_HASH_ARTIFACT__NO_RELEASE"
   }
