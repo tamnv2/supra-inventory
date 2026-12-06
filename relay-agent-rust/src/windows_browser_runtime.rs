@@ -65,7 +65,7 @@ impl WebSession{
             Err(_)=>{self.browser=None;Err(Error::BrowserUnavailable)}
         }
     }
-    pub fn stop(mut self)->Result<(),Error>{
+    pub fn stop(&mut self)->Result<(),Error>{
         self.browser=None;self.host.stop().map(|_|()).map_err(|_|Error::BrowserStopUnverified)
     }
 }
