@@ -18,10 +18,10 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E304",
-    "pr": 1001,
-    "branch": "docs/d173-e297-sku-read-handover-20261206",
-    "status": "EXACT_SOURCE_GATE_CI_PASS__OWNER_RELEASE_APPROVED__PROTECTED_MERGE_PENDING",
+    "checkpoint_id": "D173-E305",
+    "pr": 1002,
+    "branch": "fix/d173-e305-pickface-prod-readback-20261206",
+    "status": "PRODUCTION_WORKER_DEPLOYED__PICKFACE_AUTHORIZED_HTTP503__E305_FAST_PATH_REPAIR_CI_PENDING",
     "owner_code_direction": "VERIFIED_BASE_UNITS_EXISTING_SOURCE_ONLY",
     "owner_merge_approved": true,
     "owner_release_approved": true,
@@ -30,16 +30,16 @@
     "target_web_version": "3.3.23",
     "field_pass": false,
     "owner_pass": false,
-    "source_main_sha": "6402c6fd1c029ff968a7e233d3662cffc4dbf357",
-    "code_scoped_pass": true,
-    "ci_scoped_pass": true,
+    "source_main_sha": "82f5c7a8c64a06ac9a0ffbff7c77a498eb2ddc48",
+    "code_scoped_pass": false,
+    "ci_scoped_pass": false,
     "release_technical_pass": false,
     "previous_production_release_technical_pass": true,
-    "worker_technical_release_pass": true,
-    "source_pr": 1001,
+    "worker_technical_release_pass": false,
+    "source_pr": 1002,
     "previous_release_run_id": 44735679902,
     "source_reference": "tamnv2/pickpack@c9a7730b4307aa085e48e0198e859a3419d1c33e:prototype/assets/{styles.css,app.js}",
-    "candidate_status": "AGENT195_WORKER_EXACT_CI_PIN_PASS_PROTECTED_MERGE_PENDING",
+    "candidate_status": "FAST_PATH_REPAIR_CI_PENDING",
     "source_code_sha": "a82c4bd736e1234d5d6cbafce1d1f7f4f2c22a6c",
     "source_ci_sha": "a82c4bd736e1234d5d6cbafce1d1f7f4f2c22a6c",
     "source_ci_run_ids": [
@@ -50,9 +50,9 @@
       47638504715,
       47638503278
     ],
-    "release_run_id": null,
+    "release_run_id": 47638987098,
     "release_run_attempt": null,
-    "release_job_id": null,
+    "release_job_id": 146048749131,
     "owner_code_approved": true
   },
   "web3311_release_candidate": {
@@ -99,7 +99,16 @@
       "apk_sha256": "9c470aa283915ea5758d8c9c984f9664f7f837b210766ad61255918b87674a12",
       "fleet_install": "UNVERIFIED"
     },
-    "receipt": "docs/D173_E296_WEB3323_ROLLBACK_PRODUCTION_RECEIPT_2026-11-21.md"
+    "receipt": "docs/D173_E296_WEB3323_ROLLBACK_PRODUCTION_RECEIPT_2026-11-21.md",
+    "pickface_sku": {
+      "source_main_sha": "82f5c7a8c64a06ac9a0ffbff7c77a498eb2ddc48",
+      "worker_run": 47638987098,
+      "health": "PASS",
+      "transport": "FAIL_HTTP503",
+      "agent195": "HELD_BEFORE_PUBLISH",
+      "field": "PENDING",
+      "owner_pass": false
+    }
   },
   "d172": {
     "change_id": "D172",

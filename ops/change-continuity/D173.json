@@ -3,16 +3,16 @@
   "project_key": "supra-inventory",
   "source_repo": "tamnv2/supra-inventory",
   "change_id": "D173",
-  "working_branch": "docs/d173-e297-sku-read-handover-20261206",
-  "pr": 1001,
+  "working_branch": "fix/d173-e305-pickface-prod-readback-20261206",
+  "pr": 1002,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E304",
+    "id": "D173-E305",
     "date_vn": "2026-12-06",
-    "summary": "Exact E303 release-source gate CI, native/SQLite, D172 and authority PASS; Owner-approved Worker and Agent195 release",
-    "status": "EXACT_SOURCE_GATE_CI_PASS__OWNER_RELEASE_APPROVED__PROTECTED_MERGE_PENDING",
-    "branch": "docs/d173-e297-sku-read-handover-20261206",
-    "pr": 1001,
+    "summary": "Production transport HTTP503; source fast-path omission identified; narrow additive repair, CI pending",
+    "status": "PRODUCTION_WORKER_DEPLOYED__PICKFACE_AUTHORIZED_HTTP503__E305_FAST_PATH_REPAIR_CI_PENDING",
+    "branch": "fix/d173-e305-pickface-prod-readback-20261206",
+    "pr": 1002,
     "field_pass": false,
     "owner_pass": false
   },
@@ -6619,6 +6619,31 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E305",
+      "date_vn": "2026-12-06",
+      "kind": "REPAIR",
+      "change_id": "D173",
+      "topic": "Production transport HTTP503; source fast-path omission identified; narrow additive repair, CI pending",
+      "status": "PRODUCTION_WORKER_DEPLOYED__PICKFACE_AUTHORIZED_HTTP503__E305_FAST_PATH_REPAIR_CI_PENDING",
+      "owner_approval": true,
+      "facts": [
+        "PR1001 merged 82f5c7a8c64a06ac9a0ffbff7c77a498eb2ddc48; Worker run47638987098 deployed, health exact SHA, schema17/17 operational7/7, credential verifier installed, existing auth/business/PDA/OAuth smoke pass; final Pickface transport FAIL.",
+        "PR1002 private diagnostic run47639297514 confirms no/wrong bearer 401, POST405, correct bearer GET /info 503 INTEGRATION_UNAVAILABLE.",
+        "Source inspection identifies existing-schema fast path bypassing new unit-table and stage migration; repair invokes only additive D173 migration there, without rerunning D172 migrations. Runtime root cause confirmation requires recovery smoke.",
+        "Agent195 run47638987047 blocked before build/publish by same-SHA Worker gate; previous v194 remains. D172 release gate denied unrelated workflow, no D172 OTA."
+      ],
+      "unverified": [
+        "Recovery CI, Worker transport readback, Agent195 OTA, physical backfill and 100% active coverage"
+      ],
+      "evidence": "PR1001; main 82f5c7a8c64a06ac9a0ffbff7c77a498eb2ddc48; Worker47638987098; Agent47638987047; diagnostic47639297514; PR1002",
+      "next_action": "Run scoped real existing-schema migration regression and exact CI then same-scope protected recovery; require real authenticated coverage.",
+      "working_branch": "fix/d173-e305-pickface-prod-readback-20261206",
+      "pr": 1002,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -6701,7 +6726,7 @@
       "D173-E293 2026-11-21 Production Web3.3.25 exact main b566f532, push Worker/Web run 44893780330 attempt1 SUCCESS; live official domain GET/health HTTP200 source match, SQLite17/17 operational7/7, Auth/API/OAuth/PDA smoke PASS; FIELD/OWNER pending."
     ],
     "in_progress": [
-      "D173-E298 dedicated Pickface SKU read-only API source candidate, CI retest"
+      "E305 scoped additive schema fast-path repair, exact CI and guarded recovery"
     ],
     "pending_approval": [
       "E165 2h log cadence 06/08/10/12/14/16/18/20/22/00; Web-to-Service buffered delivery and Service automatic Drive archive; NO LOG CODE until Owner chooses.",
@@ -6718,10 +6743,10 @@
       "D173-E174 proposed full 10-slot log queue/ACK redesign for Android/Agent/Web/Service needs owner review before separate runtime release."
     ],
     "blocked": [
-      "Secure independent credential provisioning and exact production gate/readback pending"
+      "Authorized Pickface /info HTTP503; Agent195 OTA held; full coverage unverified"
     ],
     "next_actions": [
-      "Verify exact source CI and both-module regression; provision verifier privately; prepare protected release gate"
+      "E305 CI; protected Worker transport then Agent195 OTA and real coverage readback"
     ],
     "release_boundary": "D173_E293_WEB3325_PRODUCTION_TECH_PASS__RUN44893780330_ATTEMPT1__FIELD_OWNER_PENDING__D172_HOLD__STABLE_OWNER_GATED",
     "pending": []

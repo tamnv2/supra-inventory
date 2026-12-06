@@ -12,7 +12,7 @@ const js = p => ts.transpileModule(readFileSync(new URL("../service/src/"+p,impo
 const data = s => "data:text/javascript;base64,"+Buffer.from(s).toString("base64");
 const logicUrl = data(js("d167-sku-sync-logic.ts"));
 const {skuEffectiveDayAt} = await import(logicUrl);
-const {initializeD167SkuSyncSchema,handleD167SkuCoreRequest} = await import(data(js("d167-sku-sync-core.ts").replace('"./d167-sku-sync-logic"','"'+logicUrl+'"')));
+const {initializeD167SkuSyncSchema,initializeD173SkuBaseUnitsSchema,handleD167SkuCoreRequest} = await import(data(js("d167-sku-sync-core.ts").replace('"./d167-sku-sync-logic"','"'+logicUrl+'"')));
 const hash = s=>createHash("sha256").update(s).digest("hex");
 const unitKey = "a".repeat(64);
 const day = skuEffectiveDayAt(Date.now());
@@ -65,5 +65,21 @@ test("actual Core migration, FULL, unit-only DELTA, blank and old Agent preserve
   assert.equal(legacy.base_units_changed,0);
   assert.equal(db.prepare("SELECT revision FROM d167_sku_meta").get().revision,firstRevision+1);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM d173_sku_base_units").get().n,2);
+ }finally{db.close();}
+});
+
+ test("E305 existing-schema fast path migrates only the D173 unit table and stage column, idempotently",()=>{
+ const core=readFileSync(new URL("../service/src/core.ts",import.meta.url),"utf8");
+ assert.match(core,/if \(this\.isExistingSchemaReady\(\)\) \{\s*this\.startupPhase = "d173_sku_base_units_additive";\s*initializeD173SkuBaseUnitsSchema\(this\.state\);\s*return;/);
+ const db=new DatabaseSync(":memory:");try{
+ db.exec("CREATE TABLE d167_sku_stage(sku TEXT PRIMARY KEY, product_name TEXT); INSERT INTO d167_sku_stage VALUES('0001','Synthetic'); CREATE TABLE obpp_records(id TEXT PRIMARY KEY); INSERT INTO obpp_records VALUES('untouched');");
+ const state={storage:{sql:{exec:(q,...a)=>({toArray:()=>db.prepare(q).all(...a)})}}};
+ assert.throws(()=>db.prepare("SELECT base_units FROM d173_sku_base_units"));
+ initializeD173SkuBaseUnitsSchema(state);
+ db.prepare("INSERT INTO d173_sku_base_units VALUES(?,?,?)").run("0001","CAI","2026-12-06");
+ initializeD173SkuBaseUnitsSchema(state);
+ assert.equal(db.prepare("SELECT base_units FROM d173_sku_base_units WHERE sku='0001'").get().base_units,"CAI");
+ assert.equal(db.prepare("SELECT base_units FROM d167_sku_stage WHERE sku='0001'").get().base_units,null);
+ assert.equal(db.prepare("SELECT id FROM obpp_records").get().id,"untouched");
  }finally{db.close();}
 });

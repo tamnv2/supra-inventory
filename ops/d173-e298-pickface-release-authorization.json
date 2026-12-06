@@ -1,29 +1,22 @@
 {
   "schema_version": 1,
   "change_id": "D173-E298",
-  "base_main_sha": "6402c6fd1c029ff968a7e233d3662cffc4dbf357",
-  "source_pr": 1001,
+  "base_main_sha": "82f5c7a8c64a06ac9a0ffbff7c77a498eb2ddc48",
+  "source_pr": 1002,
   "owner_production_release_approved": true,
   "scope": "EXISTING_WORKER_CORE_SKU_AND_AGENT195",
   "d172_isolation_required": true,
   "stable_mutation": false,
   "new_provider_resources": false,
   "release_marker": "D173-E298_PICKFACE_SKU_PRODUCTION_RELEASE:",
-  "source_ci_verified": true,
-  "credential_provisioning_ready": false,
-  "source_ci_sha": "a82c4bd736e1234d5d6cbafce1d1f7f4f2c22a6c",
-  "pickface_tests_pass": true,
-  "d172_regression_pass": true,
-  "authority_guard_pass": true,
-  "continuity_guard_pass": true,
-  "required_ci_run_ids": [
-    47638503360,
-    47638503299,
-    47638503351,
-    47638503187,
-    47638504715,
-    47638503278
-  ],
+  "source_ci_verified": false,
+  "credential_provisioning_ready": true,
+  "source_ci_sha": null,
+  "pickface_tests_pass": false,
+  "d172_regression_pass": false,
+  "authority_guard_pass": false,
+  "continuity_guard_pass": false,
+  "required_ci_run_ids": [],
   "field_pass": false,
   "owner_pass": false,
   "approved_components": [
@@ -35,5 +28,5 @@
   "base_units_source_verified": true,
   "owner_key_reported_created": true,
   "credential_runtime_verified": false,
-  "native_windows_pass": true
+  "native_windows_pass": false
 }

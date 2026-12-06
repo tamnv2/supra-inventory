@@ -60,10 +60,6 @@ export function initializeD167SkuSyncSchema(state: DurableObjectState): void {
       area_reason TEXT NOT NULL, base_units TEXT,
       PRIMARY KEY (day_vn,slot,sku)
     );
-    CREATE TABLE IF NOT EXISTS d173_sku_base_units (
-      sku TEXT PRIMARY KEY, base_units TEXT NOT NULL CHECK(length(base_units)>0),
-      updated_at TEXT NOT NULL
-    );
     CREATE TABLE IF NOT EXISTS d167_sku_meta (
       id INTEGER PRIMARY KEY CHECK (id=1), revision INTEGER NOT NULL DEFAULT 0,
       last_full_day TEXT, published_at TEXT,
@@ -93,6 +89,15 @@ export function initializeD167SkuSyncSchema(state: DurableObjectState): void {
     .map(x => x.name);
   if (!columns.includes("operator_id")) state.storage.sql.exec("ALTER TABLE d167_sku_jobs ADD COLUMN operator_id TEXT");
   if (!columns.includes("grant_hash")) state.storage.sql.exec("ALTER TABLE d167_sku_jobs ADD COLUMN grant_hash TEXT");
+  initializeD173SkuBaseUnitsSchema(state);
+}
+
+// E305: this narrow additive migration also runs on the existing-schema fast path.
+export function initializeD173SkuBaseUnitsSchema(state: DurableObjectState): void {
+  state.storage.sql.exec(`CREATE TABLE IF NOT EXISTS d173_sku_base_units (
+    sku TEXT PRIMARY KEY, base_units TEXT NOT NULL CHECK(length(base_units)>0),
+    updated_at TEXT NOT NULL
+  )`);
   const stageColumns = state.storage.sql.exec<{ name: string }>("PRAGMA table_info(d167_sku_stage)").toArray().map(x => x.name);
   if (!stageColumns.includes("base_units")) state.storage.sql.exec("ALTER TABLE d167_sku_stage ADD COLUMN base_units TEXT");
 }
