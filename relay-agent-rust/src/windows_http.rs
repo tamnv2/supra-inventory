@@ -14,6 +14,7 @@ const DISABLE_KEEP_ALIVE:u32=4;
 const OPTION_SECURE_PROTOCOLS:u32=84;
 const TLS12:u32=0x800;
 const QUERY_STATUS_NUMBER:u32=19|0x20000000;
+const QUERY_CUSTOM:u32=65535;
 const MAX_BODY:usize=2*1024*1024;
 const HOST:&str="firestore.googleapis.com";
 const SESSION_PREFIX:&str="/v1/projects/supra-inventory-beta/databases/(default)/documents/relay_poc_agent_sessions/";
@@ -39,6 +40,7 @@ struct Handle(H);
 impl Drop for Handle { fn drop(&mut self){unsafe{WinHttpCloseHandle(self.0);}} }
 #[derive(Clone,Copy)]
 enum Failure { Windows(u32), Invalid }
+struct RawResponse { response:Response, location:Option<String> }
 fn os_failure()->Failure { Failure::Windows(unsafe{GetLastError()}) }
 fn handle(h:H)->Result<Handle,Failure>{if h.is_null(){Err(os_failure())}else{Ok(Handle(h))}}
 fn check(ok:i32)->Result<(),Failure>{if ok==0{Err(os_failure())}else{Ok(())}}
@@ -70,23 +72,29 @@ fn retry_delay(method:&str,safe:bool,attempt:usize,error:Failure)->Option<u64>{
         _=>None,
     }
 }
-fn send_once(r:&Request<'_>)->Result<Response,Failure>{
-    let path=session_path(r.url).ok_or(Failure::Invalid)?;
-    if !matches!(r.method,"GET"|"PATCH"|"DELETE")||
-        r.token.is_empty()||!r.token.bytes().all(|b|b.is_ascii_graphic())||
-        r.timeout_ms==0||r.timeout_ms>30_000{return Err(Failure::Invalid);}
-    let body=r.body.unwrap_or(&[]);
-    if body.len()>MAX_BODY{return Err(Failure::Invalid);}
-    let s=handle(unsafe{WinHttpOpen(wide(r.user_agent).as_ptr(),AUTO_PROXY,ptr::null(),ptr::null(),0)})?;
+fn send_https(host:&str,path:&str,method:&str,token:Option<&str>,content_type:&str,
+    user_agent:&str,body:&[u8],timeout_ms:u32,read_location:bool)->Result<RawResponse,Failure>{
+    if !matches!(method,"GET"|"POST"|"PATCH"|"DELETE") ||
+        token.is_some_and(|t|t.is_empty()||!t.bytes().all(|b|b.is_ascii_graphic())) ||
+        timeout_ms==0||timeout_ms>30_000||body.len()>MAX_BODY{return Err(Failure::Invalid);}
+    if !path.starts_with('/')||path.bytes().any(|b|b<=32||b>=127||matches!(b,b'#'|b'\\')){
+        return Err(Failure::Invalid);
+    }
+    let s=handle(unsafe{WinHttpOpen(wide(user_agent).as_ptr(),AUTO_PROXY,ptr::null(),ptr::null(),0)})?;
     set_u32(s.0,OPTION_SECURE_PROTOCOLS,TLS12)?;
-    let timeout=r.timeout_ms as i32;
+    let timeout=timeout_ms as i32;
     check(unsafe{WinHttpSetTimeouts(s.0,timeout,timeout,timeout,timeout)})?;
-    let c=handle(unsafe{WinHttpConnect(s.0,wide(HOST).as_ptr(),443,0)})?;
-    let q=handle(unsafe{WinHttpOpenRequest(c.0,wide(r.method).as_ptr(),wide(path).as_ptr(),
+    let c=handle(unsafe{WinHttpConnect(s.0,wide(host).as_ptr(),443,0)})?;
+    let q=handle(unsafe{WinHttpOpenRequest(c.0,wide(method).as_ptr(),wide(path).as_ptr(),
         ptr::null(),ptr::null(),ptr::null(),SECURE)})?;
     set_u32(q.0,OPTION_DISABLE_FEATURE,DISABLE_REDIRECTS|DISABLE_KEEP_ALIVE)?;
-    let mut headers=Header("Accept: application/json\r\nContent-Type: application/json; charset=utf-8\r\nAuthorization: Bearer ".encode_utf16().collect());
-    headers.0.extend(r.token.encode_utf16());headers.0.extend([13,10,0]);
+    let mut headers=Header("Accept: application/json\r\nContent-Type: ".encode_utf16().collect());
+    headers.0.extend(content_type.encode_utf16());headers.0.extend([13,10]);
+    if let Some(token)=token{
+        headers.0.extend("Authorization: Bearer ".encode_utf16());
+        headers.0.extend(token.encode_utf16());headers.0.extend([13,10]);
+    }
+    headers.0.push(0);
     let n=body.len() as u32;
     check(unsafe{WinHttpSendRequest(q.0,headers.0.as_ptr(),(headers.0.len()-1) as u32,
         if body.is_empty(){ptr::null()}else{body.as_ptr().cast()},n,n,0)})?;
@@ -96,6 +104,14 @@ fn send_once(r:&Request<'_>)->Result<Response,Failure>{
     check(unsafe{WinHttpQueryHeaders(q.0,QUERY_STATUS_NUMBER,ptr::null(),
         (&mut status as *mut u32).cast(),&mut length,ptr::null_mut())})?;
     if !(100..=599).contains(&status){return Err(Failure::Invalid);}
+    let location=if read_location && matches!(status,302|303){
+        let mut buffer=Header(vec![0u16;8192]);let mut size=(buffer.0.len()*2) as u32;
+        check(unsafe{WinHttpQueryHeaders(q.0,QUERY_CUSTOM,wide("Location").as_ptr(),
+            buffer.0.as_mut_ptr().cast(),&mut size,ptr::null_mut())})?;
+        if size as usize>buffer.0.len()*2||size%2!=0{return Err(Failure::Invalid);}
+        let end=buffer.0.iter().position(|&x|x==0).unwrap_or(buffer.0.len());
+        Some(String::from_utf16(&buffer.0[..end]).map_err(|_|Failure::Invalid)?)
+    }else{None};
     let mut out=Vec::new();let mut buffer=[0u8;8192];
     loop {
         let mut read=0u32;
@@ -104,7 +120,103 @@ fn send_once(r:&Request<'_>)->Result<Response,Failure>{
         if out.len()+read as usize>MAX_BODY{return Err(Failure::Invalid);}
         out.extend_from_slice(&buffer[..read as usize]);
     }
-    Ok(Response{status:status as u16,body:out})
+    Ok(RawResponse{response:Response{status:status as u16,body:out},location})
+}
+fn send_once(r:&Request<'_>)->Result<Response,Failure>{
+    let path=session_path(r.url).ok_or(Failure::Invalid)?;
+    if !matches!(r.method,"GET"|"PATCH"|"DELETE"){return Err(Failure::Invalid);}
+    send_https(HOST,path,r.method,Some(r.token),"application/json; charset=utf-8",r.user_agent,
+        r.body.unwrap_or(&[]),r.timeout_ms,false).map(|r|r.response)
+}
+
+use crate::auth;
+use serde_json::Value;
+struct SecretBytes(Vec<u8>);
+impl Drop for SecretBytes{
+    fn drop(&mut self){
+        for b in &mut self.0{unsafe{ptr::write_volatile(b,0);}}
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
+fn encode_form(s:&str)->String{
+    const HEX:&[u8;16]=b"0123456789ABCDEF";
+    let mut out=String::new();
+    for b in s.bytes(){
+        if b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'|b'.'|b'~'){out.push(b as char);}
+        else{out.push('%');out.push(HEX[(b>>4) as usize] as char);out.push(HEX[(b&15) as usize] as char);}
+    }
+    out
+}
+fn gateway_path(url:&str)->Option<&str>{
+    let p=url.strip_prefix("https://script.google.com/macros/s/")?;
+    let id=p.strip_suffix("/exec")?;
+    if id.is_empty()||!id.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-')){return None;}
+    url.strip_prefix("https://script.google.com")
+}
+fn gateway_result_path(url:&str)->Option<&str>{
+    let path=url.strip_prefix("https://script.googleusercontent.com/macros/echo?")?;
+    if path.is_empty()||!path.bytes().all(|b|b.is_ascii_graphic()&&!matches!(b,b'#'|b'\\')){return None;}
+    url.strip_prefix("https://script.googleusercontent.com")
+}
+/// Runtime configuration must be injected from the existing scoped release
+/// secrets. Never copy it into the public repository or diagnostics.
+pub struct WindowsAuthTransport<'a>{
+    firebase_key:&'a str,
+    gateway_url:&'a str,
+}
+impl<'a> WindowsAuthTransport<'a>{
+    pub fn new(firebase_key:&'a str,gateway_url:&'a str)->Self{Self{firebase_key,gateway_url}}
+}
+fn auth_failure(e:Failure)->auth::Error{
+    match e{
+        Failure::Windows(12002|12007|12029|12030|12031|12166|12167|12180)=>auth::Error::Network,
+        _=>auth::Error::InvalidResponse,
+    }
+}
+impl auth::Transport for WindowsAuthTransport<'_>{
+    fn post(&mut self,e:auth::Endpoint,body:&Value,bearer:Option<&str>)->Result<auth::Response,auth::Error>{
+        use auth::Endpoint::*;
+        let (host,path,ua,content_type)=match e{
+            Password|Refresh=>{
+                if self.firebase_key.is_empty()||self.firebase_key.contains("__")||
+                    !self.firebase_key.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')){
+                    return Err(auth::Error::InvalidResponse);
+                }
+                if e==Password{
+                    ("identitytoolkit.googleapis.com",format!("/v1/accounts:signInWithPassword?key={}",self.firebase_key),
+                    "SUPRA-Inventory-Relay-Test/1.1","application/json")
+                }else{
+                    ("securetoken.googleapis.com",format!("/v1/token?key={}",self.firebase_key),
+                    "SUPRA-Inventory-Relay-Test/1.1","application/x-www-form-urlencoded")
+                }
+            },
+            PrivilegedCode=>("inventory.supra.cc.cd","/api/auth/privileged-code".into(),"SUPRA-Inventory-Agent/D165","application/json; charset=utf-8"),
+            PrivilegedLogin=>("inventory.supra.cc.cd","/api/auth/privileged-agent-login".into(),"SUPRA-Inventory-Agent/D165","application/json; charset=utf-8"),
+            PrivilegedReauth=>("inventory.supra.cc.cd","/api/agent/reauth".into(),"SUPRA-Inventory-Agent/D165","application/json; charset=utf-8"),
+            Gateway=>("script.google.com",gateway_path(self.gateway_url).ok_or(auth::Error::GatewayUnavailable)?.into(),
+                "SUPRA-Inventory-Agent/D165","application/json; charset=utf-8"),
+        };
+        let payload=SecretBytes(if e==Refresh{
+            let token=body.get("refresh_token").and_then(Value::as_str).ok_or(auth::Error::InvalidProof)?;
+            format!("grant_type=refresh_token&refresh_token={}",encode_form(token)).into_bytes()
+        }else{serde_json::to_vec(body).map_err(|_|auth::Error::InvalidResponse)?});
+        let mut raw=send_https(host,&path,"POST",bearer,content_type,ua,&payload.0,10000,e==Gateway).map_err(auth_failure)?;
+        if e==Gateway && matches!(raw.response.status,302|303){
+            // Apps Script ContentService returns a one-time Google redirect.
+            // Fetch its result with GET only; never forward password, token,
+            // POST body or Authorization across the redirect.
+            let location=raw.location.take().ok_or(auth::Error::InvalidResponse)?;
+            let p=gateway_result_path(&location).ok_or(auth::Error::InvalidResponse)?;
+            raw=send_https("script.googleusercontent.com",p,"GET",None,"application/json",ua,&[],10000,false)
+                .map_err(auth_failure)?;
+        }
+        let status=raw.response.status;
+        let response=SecretBytes(raw.response.body);
+        let body=serde_json::from_slice(&response.0).or_else(|_|{
+            if (200..300).contains(&status){Err(auth::Error::InvalidResponse)}else{Ok(Value::Null)}
+        })?;
+        Ok(auth::Response{status,body})
+    }
 }
 /// A fresh Windows automatic-proxy session per attempt. Only safe GET network
 /// failures are retried; HTTP denial or mutation errors are never retried here.
@@ -137,6 +249,16 @@ mod tests{
             assert!(session_path(bad).is_none());
         }
         assert!(session_path(&format!("https://{HOST}{SESSION_PREFIX}../x")).is_none());
+    }
+    #[test]
+    fn gateway_redirect_scope_and_refresh_form(){
+        assert_eq!(gateway_path("https://script.google.com/macros/s/Synthetic_Id/exec"),Some("/macros/s/Synthetic_Id/exec"));
+        assert!(gateway_path("https://script.google.com.evil/macros/s/x/exec").is_none());
+        assert!(gateway_path("https://script.google.com/macros/s/../exec").is_none());
+        assert!(gateway_result_path("https://script.googleusercontent.com/macros/echo?key=test").is_some());
+        assert!(gateway_result_path("https://script.googleusercontent.com.evil/macros/echo?key=test").is_none());
+        assert!(gateway_result_path("https://script.googleusercontent.com/other?key=test").is_none());
+        assert_eq!(encode_form("a+b/c="),"a%2Bb%2Fc%3D");
     }
     #[test]
     fn bounded_read_retry_and_never_retry_mutation(){
