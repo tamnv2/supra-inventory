@@ -194,3 +194,35 @@ mod tests{
         assert_ne!(load_or_create_instance_id(&a).unwrap(),id);
     }
 }
+
+impl From<&crate::auth::AuthenticatedSession> for StoredSession{
+    fn from(s:&crate::auth::AuthenticatedSession)->Self{
+        Self{refresh_token:s.refresh_token.clone(),firebase_uid:s.firebase_uid.clone(),app_user_id:s.app_user_id.clone(),
+            login_name:s.login_name.clone(),role:s.role.clone(),base_role:s.base_role.clone()}
+    }
+}
+/// Concrete binding for RuntimeProof; caller supplies isolated LocalPaths only.
+pub struct SessionPersistence<'a>{paths:&'a crate::local_identity::LocalPaths}
+impl<'a> SessionPersistence<'a>{
+    pub fn new(paths:&'a crate::local_identity::LocalPaths)->Self{Self{paths}}
+}
+impl crate::runtime_proof::Persistence for SessionPersistence<'_>{
+    fn save(&mut self,session:&crate::auth::AuthenticatedSession)->Result<(),crate::sku_publish::Error>{
+        save_session(&self.paths.session,&StoredSession::from(session)).map_err(|_|crate::sku_publish::Error::WorkerRejected)
+    }
+}
+#[cfg(test)]
+mod persistence_tests{
+    use super::*;
+    use crate::runtime_proof::Persistence;
+    #[test]fn runtime_persists_refresh_only_in_v2_namespace(){
+        let root=std::env::temp_dir().join(format!("supra-rust-ci-{}",fresh_guid().unwrap()));
+        let paths=crate::local_identity::LocalPaths::from_local_app_data(&root).unwrap();
+        let session=crate::auth::AuthenticatedSession{id_token:"synthetic-id-not-stored".into(),refresh_token:"synthetic-refresh".into(),
+            firebase_uid:"u".into(),app_user_id:"u".into(),login_name:"u".into(),role:"ADMIN".into(),base_role:"ADMIN".into(),expires_at_ms:1000000};
+        let result=SessionPersistence::new(&paths).save(&session);
+        assert!(result.is_ok());let stored=load_session(&paths.session).unwrap().unwrap();
+        assert_eq!(stored.refresh_token,"synthetic-refresh");assert_eq!(stored.firebase_uid,"u");
+        let _=fs::remove_dir_all(root);
+    }
+}

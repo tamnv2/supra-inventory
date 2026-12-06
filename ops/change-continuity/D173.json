@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E321",
+    "id": "D173-E322",
     "date_vn": "2026-12-06",
-    "summary": "E320 core 58 Host 3 PASS; guard schema repaired; SKU runtime proof CI pending",
-    "status": "PARTIAL_RUST_RUNTIME_PROOF_CI_PENDING",
+    "summary": "E321 Core62 Host3 PASS; HA lease and DPAPI integration, parallel baseline diagnostics CI pending",
+    "status": "PARTIAL_RUST_HA_LEASE_PERSISTENCE_CI_PENDING",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7025,6 +7025,31 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E322",
+      "date_vn": "2026-12-06",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Parallel independent Rust work and accepted-base CI diagnosis",
+      "status": "CORE62_HOST3_PASS__HA_LEASE_PERSISTENCE_CI_PENDING__RELEASE_HOLD",
+      "owner_approval": true,
+      "facts": [
+        "Owner explicitly directs completion and parallel independent work on GitHub, dependencies sequential; no relaxation of parity, signing, scope or separate release channel.",
+        "Exact E321 head 837b6c31b46f12bef60c63b12e3c1800cc3839bd CI 47669829815 verified Core 62/62 job 146146117503 and Host 3/3 job 146146117825; authority 47669829835, state 47669829880 and D172 isolation 47669829941 PASS.",
+        "Ported v195 common Firestore lease read with server updateTime, 10s/15s NEXT_A scheduling, missing/legacy fail-closed behavior, and shared PRIMARY lease ACK/coalescing/retry adapter. No automatic takeover or runtime election loop. Added concrete isolated DPAPI persistence binding and seven synthetic tests.",
+        "Existing Windows Core and Host run concurrently. Added four independent read-only accepted-base diagnostic jobs (E019/E190/E278/UI) with fail-fast false; no legacy workflow changed, no waiver or release. Existing CI failures remain unresolved pending evidence."
+      ],
+      "unverified": [
+        "Exact new-head Windows CI and baseline diagnostic results, full HA election/RTDB/presence, operational main Agent EXE and UI, Confirm, SKU runtime, installer/signing/OTA, feature parity and field/owner PASS."
+      ],
+      "evidence": "PR1006; E321 head 837b6c31b46f12bef60c63b12e3c1800cc3839bd; CI 47669829815; legacy failures 47669829903,47669829830,47669830020,47669829979; v195 FirestoreAgentLeaderCoordinator.cs L748-806,L2432-2621; Program.cs L5936-5992.",
+      "next_action": "Verify independent jobs, reconcile exact-base legacy failures without suppressing guards; integrate complete runtime and gated release.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -8332,18 +8357,18 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_CORE_HOST_AUTH_HA_SKU_RUNTIME_PROOF",
-    "ci": "CORE58_HOST3_PASS__NEW_RUNTIME_PROOF_CI_PENDING",
+    "code": "PARTIAL_CORE_HOST_AUTH_HA_LEASE_SKU_DPAPI",
+    "ci": "CORE62_HOST3_PASS__NEW_HA_LEASE_CI_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47669189636,
-    "core_ci_source_sha": "44baa11b543cf3bcf3afd8b45fbd987318cc19d2",
-    "legacy_ci": "E190_E019_E278_UI_DESIGN_FAIL__RECONCILIATION_PENDING",
-    "host_ci_run": 47669189636,
+    "core_ci_run": 47669829815,
+    "core_ci_source_sha": "837b6c31b46f12bef60c63b12e3c1800cc3839bd",
+    "legacy_ci": "BASELINE_DIAGNOSTIC_MATRIX_PENDING__NO_WAIVER",
+    "host_ci_run": 47669829815,
     "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
-    "latest_candidate_sha": "44baa11b543cf3bcf3afd8b45fbd987318cc19d2",
-    "latest_candidate_ci": 47669189636
+    "latest_candidate_sha": "837b6c31b46f12bef60c63b12e3c1800cc3839bd",
+    "latest_candidate_ci": 47669829815
   }
 }

@@ -230,3 +230,73 @@ mod tests{
         assert!(!fresh_lease(1000,999));assert!(!fresh_lease(0,1000));
     }
 }
+
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct LeaseRead{
+    pub updated_at_ms:i64,pub common_protocol:bool,pub generation:String,pub primary:String,
+    pub schedule_key:String,pub schedule_decision:String,pub boundary_ms:i64,pub override_until_ms:i64,
+}
+/// Firestore emits UTC RFC3339 timestamps with up to nine fractional digits.
+/// Reject malformed timestamps instead of treating them as stale owner proof.
+fn utc_ms(s:&str)->Option<i64>{
+    let b=s.as_bytes();
+    if b.len()<20||!s.ends_with('Z')||b[4]!=b'-'||b[7]!=b'-'||b[10]!=b'T'||b[13]!=b':'||b[16]!=b':'{return None;}
+    let num=|a:usize,z:usize|->Option<i64>{
+        let x=b.get(a..z)?;
+        if x.is_empty()||!x.iter().all(u8::is_ascii_digit){return None;}
+        std::str::from_utf8(x).ok()?.parse().ok()
+    };
+    let(y,m,d,h,min,sec)=(num(0,4)?,num(5,7)?,num(8,10)?,num(11,13)?,num(14,16)?,num(17,19)?);
+    if !(1970..=9999).contains(&y)||!(1..=12).contains(&m)||h>23||min>59||sec>59{return None;}
+    let leap=|n:i64|n%4==0&&(n%100!=0||n%400==0);
+    let lengths=[31,if leap(y){29}else{28},31,30,31,30,31,31,30,31,30,31];
+    if d<1||d>lengths[(m-1)as usize]{return None;}
+    let leaps=|n:i64|n/4-n/100+n/400;
+    let days=(y-1970)*365+leaps(y-1)-leaps(1969)+lengths[..(m-1)as usize].iter().sum::<i64>()+d-1;
+    let frac=if b.len()==20{0}else{
+        if b[19]!=b'.'||!(22..=30).contains(&b.len()){return None;}
+        let n=b.len()-21;let v=num(20,b.len()-1)?;
+        if n<=3{v*10i64.pow((3-n)as u32)}else{v/10i64.pow((n-3)as u32)}
+    };
+    Some(((days*24+h)*60*60+min*60+sec)*1000+frac)
+}
+pub fn read_lease(t:&mut impl Transport,s:&Session<'_>,generation:&str)->Result<Option<LeaseRead>,Error>{
+    if generation.trim().is_empty(){return Err(Error::InvalidDocument);}
+    let r=send(t,s,"GET",&format!("{BASE}/lease_{}",escape(generation)),None,5000,true,"PRIMARY_LEASE_READ")?;
+    if r.status==404{return Ok(None);}
+    if !success(r.status){return Err(Error::Http(r.status));}
+    let doc:Value=serde_json::from_slice(&r.body).map_err(|_|Error::InvalidDocument)?;
+    let f=doc.get("fields").filter(|x|x.is_object()).ok_or(Error::InvalidDocument)?;
+    let updated_at_ms=doc.get("updateTime").and_then(Value::as_str).and_then(utc_ms)
+        .filter(|x|*x>0).ok_or(Error::InvalidDocument)?;
+    Ok(Some(LeaseRead{updated_at_ms,common_protocol:f.pointer("/cross_network_liveness_v1/booleanValue").and_then(Value::as_bool)==Some(true),
+        generation:get_string(f,"generation").into(),primary:get_string(f,"primary_agent_instance_id").into(),
+        schedule_key:get_string(f,"schedule_key").into(),schedule_decision:get_string(f,"schedule_decision").into(),
+        boundary_ms:get_int(f,"decision_boundary_ms"),override_until_ms:get_int(f,"relay_override_until_ms")}))
+}
+#[cfg(test)]
+mod lease_read_tests{
+    use super::*;
+    struct Wire(u16,Vec<u8>);
+    impl Transport for Wire{
+        fn send(&mut self,r:Request<'_>)->Result<Response,Error>{
+            assert_eq!(r.method,"GET");assert!(r.url.ends_with("/lease_g%2F1"));assert!(r.safe_read_retry);
+            Ok(Response{status:self.0,body:self.1.clone()})
+        }
+    }
+    fn sess()->Session<'static>{Session{firebase_uid:"test",app_user_id:"test",role:"ADMIN",base_role:"ADMIN",id_token:"synthetic"}}
+    #[test]fn server_timestamp_and_common_protocol(){
+        assert_eq!(utc_ms("2026-01-01T00:00:00.123456Z"),Some(1767225600123));
+        assert_eq!(utc_ms("2024-02-29T00:00:00Z"),Some(1709164800000));
+        for bad in ["2025-02-29T00:00:00Z","2026-01-01T00:00:00.Z","2026-01-01T24:00:00Z","bad"]{assert_eq!(utc_ms(bad),None);}
+        let doc=json!({"updateTime":"2026-01-01T00:00:00Z","fields":{"generation":{"stringValue":"g/1"},
+            "primary_agent_instance_id":{"stringValue":"old"},"cross_network_liveness_v1":{"booleanValue":true}}});
+        let got=read_lease(&mut Wire(200,serde_json::to_vec(&doc).unwrap()),&sess(),"g/1").unwrap().unwrap();
+        assert_eq!(got.updated_at_ms,1767225600000);assert!(got.common_protocol);assert_eq!(got.primary,"old");
+    }
+    #[test]fn missing_denied_and_invalid_document_are_distinct(){
+        assert_eq!(read_lease(&mut Wire(404,vec![]),&sess(),"g/1"),Ok(None));
+        assert_eq!(read_lease(&mut Wire(403,vec![]),&sess(),"g/1"),Err(Error::Http(403)));
+        assert_eq!(read_lease(&mut Wire(200,b"{}".to_vec()),&sess(),"g/1"),Err(Error::InvalidDocument));
+    }
+}

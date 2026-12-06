@@ -20,3 +20,4 @@ pub mod ha_wire;
 pub mod session_lifecycle;
 pub mod sku_worker;
 pub mod runtime_proof;
+pub mod ha_lease;
