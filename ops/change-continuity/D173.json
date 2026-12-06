@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E350",
+    "id": "D173-E351",
     "date_vn": "2026-12-07",
-    "summary": "Owner continue; v195 E141 independent PRIMARY lease/VPS-ready lane",
-    "status": "RUST_INDEPENDENT_LEASE_LANE_SOURCE__CI_PENDING__RELEASE_HOLD",
+    "summary": "Owner continue; native authenticated HA lifecycle and failed-refresh mailbox revocation",
+    "status": "RUST_NATIVE_HA_LIFECYCLE_SOURCE__CI_PENDING__RELEASE_HOLD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7722,6 +7722,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E351",
+      "date_vn": "2026-12-07",
+      "kind": "OWNER_COMMAND",
+      "change_id": "D173",
+      "topic": "Continue Rust 2.0.0: bind native HA lifecycle",
+      "status": "RUST_NATIVE_HA_LIFECYCLE_SOURCE__CI_PENDING__RELEASE_HOLD",
+      "owner_approval": true,
+      "facts": [
+        "Owner reiterates completion of Agent Rust 2.0.0 under E312-E314 and E349; no partial release.",
+        "E350 exact HEAD f3128cdb3d8d0b4b20498b8d8ae374d9190c08e1: Rust core/host/dom/candidate-evidence run 47684889265 all SUCCESS; D172 isolation 47684889603, state 47684889139, authority 47684889241 SUCCESS. Legacy diagnostic 47684889580 and four old workflow groups remain FAIL, no waiver.",
+        "Added explicit native SessionRuntime start_ha/ha_cycle/stop_ha composition using existing role, standby, presence/fleet cadence and independent lease lane. Session ownership verified before role refresh; stop joins the lease lane before shared release. Revoke published mailbox on failed authority refresh with deterministic synthetic regression. No automatic startup or provider traffic from candidate CI."
+      ],
+      "unverified": [
+        "E351 exact CI; GUI/runtime lifecycle invocation, actual listener/readiness, full v195 workflows including SKU/log/history/UI, signed installer/OTA, mixed-fleet FIELD, legacy baseline recovery."
+      ],
+      "evidence": "PR1006; E350 exact CI 47684889265; native source 8d7a9644f73ab82fd4f504dcaee12c45c7525f66; mailbox source 32dd352b106dfdffa6d607570e72ecb8a513dbbf.",
+      "next_action": "Verify exact E351 build/regression; connect verified WMS readiness and gRPC listener to native lifecycle, complete parity before independent signed release.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -9029,18 +9053,18 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_NATIVE_CONFIRM_RUNTIME_COMPOSED__NO_LIVE_ACTIVATION",
-    "ci": "E349_EXACT_CI_PENDING",
+    "code": "PARTIAL_NATIVE_HA_LIFECYCLE_COMPOSED__NO_LIVE_ACTIVATION",
+    "ci": "E351_EXACT_CI_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47682985470,
-    "core_ci_source_sha": "77fdc9483ae71868aa9851cc3a96fd617f08b7d6",
+    "core_ci_run": 47684889265,
+    "core_ci_source_sha": "f3128cdb3d8d0b4b20498b8d8ae374d9190c08e1",
     "legacy_ci": "EXACT_V195_BASELINE_FOUR_FAIL__NO_WAIVER",
     "host_ci_run": 47680823059,
     "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
-    "latest_candidate_sha": "5bb9b6ae57276320e1e9b150467814c9025bfddc",
+    "latest_candidate_sha": "8d7a9644f73ab82fd4f504dcaee12c45c7525f66",
     "latest_candidate_ci": 47680823059,
     "agent_build": "NATIVE_EXE_STARTUP_SMOKE_PASS__NOT_OPERATIONAL_PARITY",
     "automation": "PR_CI_BUILD_SMOKE_HASH_ARTIFACT__NO_RELEASE"
