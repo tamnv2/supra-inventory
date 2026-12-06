@@ -18,27 +18,27 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E373",
+    "checkpoint_id": "D173-E374",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_ACTIVITY_RECOVERY_BORROW_REPAIRED__NATIVE_CI_PENDING__PARITY_HELD",
+    "status": "RUST_D157_DURABLE_COUNTERS_SHARED_HISTORY_RUNTIME_INTEGRATED__NATIVE_CI_PENDING__PARITY_HELD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
-    "source_ci_sha": "b0bbe1544d6c9d338687657ac47a2d06d6582151",
+    "source_ci_sha": "530a5ad8928aa04383e7eb1311cd9b9c696d9c14",
     "source_ci_run_ids": [
-      47704106997,
-      47704106798,
-      47704106946,
-      47704106803
+      47705286124,
+      47705286086,
+      47705286108,
+      47705286210
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "AUTHENTICATED_NATIVE_APP_CONFIRM_ACTIVITY_SCHEDULE_SETUP_NETWORK_SYNC_HA_SKU__PARITY_HELD"
+    "scope": "AUTHENTICATED_NATIVE_APP_CONFIRM_ACTIVITY_D157_COUNTERS_HISTORY_SCHEDULE_SETUP_NETWORK_SYNC_HA_SKU__PARITY_HELD"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",

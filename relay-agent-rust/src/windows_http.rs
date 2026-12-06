@@ -101,6 +101,8 @@ fn firestore_path<'a>(url:&'a str,method:&str)->Option<&'a str>{
         return matches!(method,"GET"|"PATCH"|"DELETE").then_some(path);
     }
     let path=url.strip_prefix("https://firestore.googleapis.com")?;
+    if crate::daily_summary::daily_path(path,method){return Some(path);}
+    if path==crate::daily_summary::AGG_PATH{return (method=="POST").then_some(path);}
     if path==crate::presence::QUERY_PATH||path==crate::confirm_wire::COMMIT_PATH{return (method=="POST").then_some(path);}
     if crate::confirm_wire::valid_job_path(path,method)||crate::rate_wire::valid_path(path,method){return Some(path);}
     if let Some(tail)=path.strip_prefix("/v1/projects/supra-inventory-beta/databases/(default)/documents/relay_poc_agents/"){
@@ -181,6 +183,8 @@ fn send_https(host:&str,path:&str,method:&str,token:Option<&str>,content_type:&s
 }
 fn send_once(r:&Request<'_>)->Result<Response,Failure>{
     let path=firestore_path(r.url,r.method).ok_or(Failure::Invalid)?;
+    if path==crate::daily_summary::AGG_PATH&&!crate::daily_summary::valid_query(r.body.unwrap_or(&[])){return Err(Failure::Invalid);}
+    if r.method=="PATCH"&&crate::daily_summary::daily_path(path,r.method)&&!crate::daily_summary::valid_daily_patch(path,r.body.unwrap_or(&[])){return Err(Failure::Invalid);}
     if path==crate::presence::QUERY_PATH&&!crate::presence::valid_query_body(r.body.unwrap_or(&[]))&&
         !crate::confirm_wire::valid_query_body(r.body.unwrap_or(&[])){return Err(Failure::Invalid);}
     if path==crate::confirm_wire::COMMIT_PATH&&!crate::confirm_wire::valid_commit_body(r.body.unwrap_or(&[])){return Err(Failure::Invalid);}
@@ -192,7 +196,8 @@ fn send_once(r:&Request<'_>)->Result<Response,Failure>{
         !crate::shared_schedule::valid_projection_request(path,r.body.unwrap_or(&[])){return Err(Failure::Invalid);}
     if path.split('?').next()==Some(crate::shared_schedule::SIGNAL_PATH)&&r.method=="PATCH"&&
         !crate::shared_schedule::valid_signal_request(path,r.body.unwrap_or(&[]))&&
-        !crate::activity::valid_patch(path,r.body.unwrap_or(&[])){return Err(Failure::Invalid);}
+        !crate::activity::valid_patch(path,r.body.unwrap_or(&[]))&&
+        !crate::daily_summary::valid_sync_patch(path,r.body.unwrap_or(&[])){return Err(Failure::Invalid);}
     send_https(HOST,path,r.method,Some(r.token),"application/json; charset=utf-8",r.user_agent,
         r.body.unwrap_or(&[]),r.timeout_ms,false).map(|r|r.response)
 }
@@ -292,13 +297,13 @@ impl auth::Transport for WindowsAuthTransport<'_>{
 pub struct WindowsSessionTransport;
 impl Transport for WindowsSessionTransport{
     fn send(&mut self,r:Request<'_>)->Result<Response,Error>{
-        let query=r.method=="POST"&&r.url.ends_with(":runQuery");
+        let query=r.method=="POST"&&(r.url.ends_with(":runQuery")||r.url.ends_with(":runAggregationQuery"));
         for attempt in 1..=3{
             crate::usage_guard::record_request(r.method,query);
             match send_once(&r){
                 Ok(response)=>return Ok(response),
-                Err(e)=>match retry_delay(if r.method=="POST"&&r.url.ends_with(crate::presence::QUERY_PATH)&&
-                    crate::presence::valid_query_body(r.body.unwrap_or(&[])){"GET"}else{r.method},r.safe_read_retry,attempt,e){
+                Err(e)=>match retry_delay(if r.method=="POST"&&((r.url.ends_with(crate::presence::QUERY_PATH)&&
+                    crate::presence::valid_query_body(r.body.unwrap_or(&[])))||(r.url.ends_with(crate::daily_summary::AGG_PATH)&&crate::daily_summary::valid_query(r.body.unwrap_or(&[])))){"GET"}else{r.method},r.safe_read_retry,attempt,e){
                     Some(delay)=>thread::sleep(Duration::from_millis(delay)),
                     None=>return Err(Error::Transport),
                 }

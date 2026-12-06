@@ -17,6 +17,45 @@ fn result_text(s:&str)->&str{match s{
     x if x.trim().is_empty()=>"Lỗi chưa xác định",x=>x}}
 fn invalid()->io::Error{io::Error::new(io::ErrorKind::InvalidData,"HISTORY_INVALID")}
 fn id(v:&Value)->Option<&str>{v.get("request_id")?.as_str().filter(|s|!s.trim().is_empty())}
+const MAX_COMPACT:usize=420_000;
+fn number(v:&Value)->i64{v.as_i64().or_else(||v.as_str()?.parse().ok()).unwrap_or(0).max(0)}
+fn string(v:&Value)->&str{v.as_str().unwrap_or("")}
+fn compact_rows(raw:&str)->io::Result<BTreeMap<String,Value>>{
+    if raw.trim().is_empty(){return Ok(BTreeMap::new());}
+    if raw.len()>MAX_COMPACT{return Err(invalid());}
+    let value:Value=serde_json::from_str(raw).map_err(|_|invalid())?;
+    let mut rows=BTreeMap::new();
+    for v in value.as_array().ok_or_else(invalid)?{
+        let key=string(&v["r"]);
+        if key.is_empty()||key.len()>256{continue;}
+        let row=Value::Object(FIELDS.iter().map(|(full,short)|{
+            let value=if matches!(*short,"t"|"m"|"w"|"l"|"q"|"z"){json!(number(&v[*short]))}else{json!(string(&v[*short]))};
+            (full.to_string(),value)
+        }).collect());
+        insert_row(&mut rows,key.to_owned(),row);
+    }
+    Ok(rows)
+}
+fn insert_row(rows:&mut BTreeMap<String,Value>,key:String,row:Value){
+    if rows.get(&key).is_some_and(|old|number(&old["operation_ms"])>number(&row["operation_ms"])&&string(&old["result"])!="Đang xử lý"){return;}
+    rows.insert(key,row);
+}
+fn compact(rows:&BTreeMap<String,Value>)->String{
+    let mut rows=rows.values().collect::<Vec<_>>();
+    rows.sort_by_key(|r|number(&r["sent_at_ms"]));
+    let mut rows=rows.into_iter().map(|r|Value::Object(FIELDS.iter().map(|(full,short)|
+        (short.to_string(),r.get(*full).cloned().unwrap_or(Value::Null))).collect())).collect::<Vec<_>>();
+    loop{let raw=serde_json::to_string(&rows).unwrap_or_else(|_|"[]".into());
+        if raw.len()<=MAX_COMPACT{return raw;}
+        if rows.len()<=1{return "[]".into();}
+        let n=50.min(rows.len()-1);rows.drain(..n);
+    }
+}
+pub(crate) fn merge_compact(shared:&str,local:&str)->io::Result<String>{
+    let mut rows=compact_rows(shared)?;
+    for (key,row) in compact_rows(local)?{insert_row(&mut rows,key,row);}
+    Ok(compact(&rows))
+}
 pub struct History{dir:PathBuf,day:String,rows:BTreeMap<String,Value>,invalid:usize}
 impl History{
     pub fn new(data:PathBuf)->Self{Self{dir:data.join("picker-history"),day:String::new(),rows:BTreeMap::new(),invalid:0}}
@@ -56,15 +95,23 @@ impl History{
         file.write_all(&raw)?;file.flush()?;
         self.rows.insert(w.id.clone(),row);Ok(())
     }
-    pub fn compact_snapshot(&self)->String{
-        let mut rows=self.rows.values().collect::<Vec<_>>();
-        rows.sort_by_key(|r|r["sent_at_ms"].as_i64().unwrap_or(0));
-        let mut rows=rows.into_iter().map(|r|Value::Object(FIELDS.iter().map(|(full,short)|
-            (short.to_string(),r.get(*full).cloned().unwrap_or(Value::Null))).collect())).collect::<Vec<_>>();
-        loop{let raw=serde_json::to_string(&rows).unwrap_or_else(|_|"[]".into());
-            if raw.len()<=420_000{return raw;}
-            if rows.len()<=1{return "[]".into();}
-            let n=50.min(rows.len()-1);rows.drain(..n);
-        }
+    /// Same current-day merge as v195 D160. Shared observations are not
+    /// appended to local durable ACK storage; no disk write on listener replay.
+    pub fn merge_shared(&mut self,now:i64,day:&str,raw:&str)->io::Result<()>{
+        self.load_day(now)?;
+        if self.day!=day{return Ok(());}
+        for (key,row) in compact_rows(raw)?{insert_row(&mut self.rows,key,row);}
+        Ok(())
+    }
+    pub fn compact_snapshot(&self)->String{compact(&self.rows)}
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn shared_history_merges_request_ids_and_keeps_terminal_detail(){
+        let a=r#"[{"r":"a","t":2,"m":500,"s":"Đã xác nhận"},{"r":"b","t":1,"m":1,"s":"Lỗi"}]"#;
+        let b=r#"[{"r":"a","t":2,"m":100,"s":"Đang xử lý"},{"r":"c","t":3,"m":2,"s":"Đã xác nhận"}]"#;
+        let m=compact_rows(&merge_compact(a,b).unwrap()).unwrap();
+        assert_eq!(m.len(),3);assert_eq!(m["a"]["result"],"Đã xác nhận");
     }
 }

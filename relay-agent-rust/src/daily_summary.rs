@@ -1,0 +1,145 @@
+//! v195 D157 durable ACK aggregate checkpoint, existing daily_<day> and
+//! agent_sync only. Never increment from local events or write history alone.
+use crate::{firestore_session::{Transport,Error},session_gate::Session,ha_wire::{self,get_int,get_string,int_field,string_field},shared_schedule::{self,SIGNAL_PATH}};
+use serde_json::{json,Value};
+const BASE:&str="https://firestore.googleapis.com";
+pub const AGG_PATH:&str="/v1/projects/supra-inventory-beta/databases/(default)/documents:runAggregationQuery";
+const DAILY:&str="/v1/projects/supra-inventory-beta/databases/(default)/documents/relay_poc_coordination/daily_";
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct Totals{pub received:i64,pub confirmed:i64,pub errors:i64}
+fn day_ok(s:&str)->bool{s.len()==8&&s.bytes().all(|b|b.is_ascii_digit())&&
+    ha_wire::utc_ms(&format!("{}-{}-{}T00:00:00Z",&s[..4],&s[4..6],&s[6..])).is_some()}
+fn id_ok(s:&str)->bool{!s.is_empty()&&s.len()<=256&&s.bytes().all(|b|b.is_ascii_graphic())}
+fn filter(field:&str,op:&str,v:Value)->Value{json!({"fieldFilter":{"field":{"fieldPath":field},"op":op,"value":v}})}
+fn query(day:&str,confirmed:bool)->Value{
+    let mut filters=vec![filter("status","EQUAL",string_field("ACK")),filter("business_day","EQUAL",string_field(day))];
+    if confirmed{filters.push(filter("lookup_status","IN",json!({"arrayValue":{"values":[string_field("CONFIRMED"),string_field("ALREADY_CONFIRMED")]}})));}
+    json!({"structuredAggregationQuery":{"structuredQuery":{"from":[{"collectionId":"relay_poc_jobs"}],"where":{"compositeFilter":{"op":"AND","filters":filters}}},"aggregations":[{"alias":"count","count":{}}]}})
+}
+pub fn valid_query(raw:&[u8])->bool{
+    let Ok(v)=serde_json::from_slice::<Value>(raw)else{return false;};
+    let Some(day)=v.pointer("/structuredAggregationQuery/structuredQuery/where/compositeFilter/filters/1/fieldFilter/value/stringValue").and_then(Value::as_str)else{return false;};
+    day_ok(day)&&(v==query(day,false)||v==query(day,true))
+}
+fn count(t:&mut impl Transport,s:&Session<'_>,day:&str,confirmed:bool)->Result<i64,Error>{
+    let b=serde_json::to_vec(&query(day,confirmed)).map_err(|_|Error::InvalidDocument)?;
+    let r=ha_wire::send(t,s,"POST",&format!("{BASE}{AGG_PATH}"),Some(&b),10_000,true,"D157_SUMMARY_AGGREGATION")?;
+    if r.status!=200{return Err(Error::Http(r.status));}
+    let v:Value=serde_json::from_slice(&r.body).map_err(|_|Error::InvalidDocument)?;
+    v.as_array().ok_or(Error::InvalidDocument)?.iter().filter_map(|r|r.pointer("/result/aggregateFields/count/integerValue"))
+        .filter_map(|v|v.as_str()?.parse::<i64>().ok()).filter(|v|*v>=0).max().ok_or(Error::InvalidDocument)
+}
+fn daily_fields(day:&str,owner:&str,g:&str,now:i64,n:Totals)->Value{json!({
+    "schema_version":int_field(2),"business_day":string_field(day),"owner_agent_id":string_field(owner),
+    "updated_at_ms":int_field(now),"received_total":int_field(n.received),"confirmed_total":int_field(n.confirmed),
+    "error_total":int_field(n.errors),"checkpoint_mode":string_field("D157_AGGREGATE_ABSOLUTE"),"checkpoint_generation":string_field(g)})}
+fn sync_fields(day:&str,now:i64,version:i64,n:Totals,history:&str)->Value{json!({
+    "counter_business_day":string_field(day),"received_total":int_field(n.received),"confirmed_total":int_field(n.confirmed),
+    "error_total":int_field(n.errors),"picker_history_json":string_field(history),"updated_at_ms":int_field(now),"version":int_field(version)})}
+fn totals(f:&Value)->Option<Totals>{
+    let received=get_int(f,"received_total");let confirmed=get_int(f,"confirmed_total");let errors=get_int(f,"error_total");
+    (received>=0&&confirmed>=0&&errors>=0&&confirmed.checked_add(errors)==Some(received)).then_some(Totals{received,confirmed,errors})
+}
+fn cas_path(path:&str,f:&Value,revision:Option<&str>)->String{
+    format!("{path}{}{}",ha_wire::mask(f.as_object().unwrap()),match revision{
+        Some(v)=>format!("&currentDocument.updateTime={}",ha_wire::escape(v)),
+        None=>"&currentDocument.exists=false".into()})
+}
+fn cas_valid(path:&str,base:&str,f:&Value,create:bool)->bool{
+    let prefix=format!("{base}{}&currentDocument.updateTime=",ha_wire::mask(f.as_object().unwrap()));
+    path.strip_prefix(&prefix).is_some_and(|v|!v.is_empty()&&v.len()<=100&&v.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'.'|b'%')))||
+        create&&path==cas_path(base,f,None)
+}
+pub fn daily_path(path:&str,method:&str)->bool{
+    let Some(tail)=path.strip_prefix(DAILY)else{return false;};
+    let day=tail.split('?').next().unwrap_or("");
+    day_ok(day)&&match method{"GET"=>tail==day,"PATCH"=>tail.starts_with(&format!("{day}?")),_=>false}
+}
+pub fn valid_daily_patch(path:&str,raw:&[u8])->bool{
+    let Ok(v)=serde_json::from_slice::<Value>(raw)else{return false;};
+    let f=&v["fields"];let Some(n)=totals(f)else{return false;};
+    let day=get_string(f,"business_day");let owner=get_string(f,"owner_agent_id");let g=get_string(f,"checkpoint_generation");let now=get_int(f,"updated_at_ms");
+    if !day_ok(day)||!id_ok(owner)||!id_ok(g)||now<=0{return false;}
+    let expected=daily_fields(day,owner,g,now,n);
+    v==json!({"fields":expected})&&cas_valid(path,&format!("{DAILY}{day}"),&expected,true)
+}
+pub fn valid_sync_patch(path:&str,raw:&[u8])->bool{
+    let Ok(v)=serde_json::from_slice::<Value>(raw)else{return false;};
+    let f=&v["fields"];let Some(n)=totals(f)else{return false;};
+    let day=get_string(f,"counter_business_day");let now=get_int(f,"updated_at_ms");let version=get_int(f,"version");
+    let history=get_string(f,"picker_history_json");
+    if !day_ok(day)||now<=0||version<now||crate::history::merge_compact("",history).ok().as_deref()!=Some(history){return false;}
+    let expected=sync_fields(day,now,version,n,history);
+    v==json!({"fields":expected})&&cas_valid(path,SIGNAL_PATH,&expected,false)
+}
+fn read_doc(t:&mut impl Transport,s:&Session<'_>,path:&str)->Result<Option<(String,Value)>,Error>{
+    let r=ha_wire::send(t,s,"GET",&format!("{BASE}{path}"),None,7000,true,"D157_SUMMARY_READ")?;
+    if r.status==404{return Ok(None);}
+    if r.status!=200{return Err(Error::Http(r.status));}
+    let v:Value=serde_json::from_slice(&r.body).map_err(|_|Error::InvalidDocument)?;
+    let rev=v["updateTime"].as_str().filter(|v|ha_wire::utc_ms(v).is_some()).ok_or(Error::InvalidRevision)?;
+    if !v["fields"].is_object(){return Err(Error::InvalidDocument);}
+    Ok(Some((rev.into(),v["fields"].clone())))
+}
+fn patch(t:&mut impl Transport,s:&Session<'_>,path:&str,f:&Value,revision:Option<&str>,verify:&mut impl FnMut()->bool)->Result<bool,Error>{
+    let path=cas_path(path,f,revision);let raw=serde_json::to_vec(&json!({"fields":f})).map_err(|_|Error::InvalidDocument)?;
+    if !verify(){return Err(Error::InvalidDocument);}
+    let r=ha_wire::send(t,s,"PATCH",&format!("{BASE}{path}"),Some(&raw),7000,false,"D157_DAILY_SUMMARY_CHECKPOINT")?;
+    match r.status{200..=299=>Ok(true),409|412=>Ok(false),n=>Err(Error::Http(n))}
+}
+/// Aggregate only durable ACKs. CAS prevents the previous leader replacing a
+/// later checkpoint. An inconsistent two-query observation defers, never
+/// creates a fabricated error total.
+pub fn checkpoint(t:&mut impl Transport,s:&Session<'_>,day:&str,owner:&str,g:&str,clock:impl Fn()->i64,
+    verify:&mut impl FnMut()->bool)->Result<Totals,Error>{
+    if !day_ok(day)||!id_ok(owner)||!id_ok(g)||!verify(){return Err(Error::InvalidDocument);}
+    let received=count(t,s,day,false)?;let confirmed=count(t,s,day,true)?;
+    if confirmed>received{return Err(Error::InvalidDocument);}
+    let n=Totals{received,confirmed,errors:received-confirmed};
+    let path=format!("{DAILY}{day}");
+    for _ in 0..3{
+        let old=read_doc(t,s,&path)?;
+        if let Some((_,f))=&old{
+            if get_int(f,"schema_version")!=2||get_string(f,"business_day")!=day{return Err(Error::InvalidDocument);}
+            let p=totals(f).ok_or(Error::InvalidDocument)?;
+            if p.received>n.received||p.confirmed>n.confirmed||p.errors>n.errors{return Err(Error::InvalidDocument);}
+            if p==n&&get_string(f,"checkpoint_generation")==g{return Ok(p);}
+        }
+        let f=daily_fields(day,owner,g,clock(),n);
+        if patch(t,s,&path,&f,old.as_ref().map(|v|v.0.as_str()),verify)?{return Ok(n);}
+    }
+    Err(Error::InvalidRevision)
+}
+/// Piggyback history only when durable counters change, preserving other
+/// AgentSync fields and concurrent history from C#.
+pub fn publish_sync(t:&mut impl Transport,s:&Session<'_>,day:&str,n:Totals,history:&str,clock:impl Fn()->i64,
+    verify:&mut impl FnMut()->bool)->Result<(),Error>{
+    for _ in 0..3{
+        if shared_schedule::key(clock()).as_deref()!=Some(day){return Ok(());}
+        let (rev,f)=read_doc(t,s,SIGNAL_PATH)?.ok_or(Error::InvalidDocument)?;
+        let old_day=get_string(&f,"counter_business_day");let old=totals(&f).ok_or(Error::InvalidDocument)?;
+        if get_int(&f,"schema_version")!=4||get_int(&f,"version")<=0||old_day>day{return Err(Error::InvalidDocument);}
+        if old_day==day{
+            if old==n{return Ok(());}
+            if old.received>n.received||old.confirmed>n.confirmed||old.errors>n.errors{return Err(Error::InvalidDocument);}
+        }
+        let history=crate::history::merge_compact(if old_day==day{get_string(&f,"picker_history_json")}else{""},history).map_err(|_|Error::InvalidDocument)?;
+        let now=clock();let version=get_int(&f,"version").checked_add(1).ok_or(Error::InvalidDocument)?.max(now);
+        let f=sync_fields(day,now,version,n,&history);
+        if patch(t,s,SIGNAL_PATH,&f,Some(&rev),verify)?{return Ok(());}
+    }
+    Err(Error::InvalidRevision)
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn aggregate_and_patch_scope(){
+        let q=query("20261207",true);assert!(valid_query(q.to_string().as_bytes()));
+        let mut bad=q;bad["structuredAggregationQuery"]["structuredQuery"]["from"][0]["collectionId"]=json!("obpp");
+        assert!(!valid_query(bad.to_string().as_bytes()));
+        let f=daily_fields("20261207","agent","gen",100,Totals{received:9,confirmed:8,errors:1});
+        let p=cas_path(&format!("{DAILY}20261207"),&f,None);let raw=json!({"fields":f});
+        assert!(valid_daily_patch(&p,raw.to_string().as_bytes()));assert!(!valid_daily_patch(&p.replace("20261207","20261208"),raw.to_string().as_bytes()));
+        let mut bad=raw;bad["fields"]["other"]=int_field(3);assert!(!valid_daily_patch(&p,bad.to_string().as_bytes()));
+    }
+}

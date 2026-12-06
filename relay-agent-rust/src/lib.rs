@@ -62,5 +62,9 @@ pub mod windows_network;
 pub mod distribution;
 
 pub mod activity;
+mod history;
+pub mod daily_summary;
+#[cfg(windows)]
+mod windows_summary;
 #[cfg(windows)]
 mod windows_activity;

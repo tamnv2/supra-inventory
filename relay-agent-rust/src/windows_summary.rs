@@ -1,0 +1,64 @@
+//! One coalesced D157 summary task outside the Confirm latency path.
+use crate::{auth::AuthenticatedSession,daily_summary,firestore_session::{Error,FirestoreStore},ha_wire,shared_schedule,session_lifecycle,usage_guard,windows_http::WindowsSessionTransport};
+use std::{collections::BTreeSet,sync::{Arc,atomic::{AtomicBool,Ordering}},thread::{self,JoinHandle}};
+type Wake=Arc<dyn Fn()+Send+Sync>;
+struct Task{stop:Arc<AtomicBool>,generation:String,version:u64,handle:JoinHandle<Result<(),Error>>}
+#[derive(Default)]
+pub(crate) struct Runtime{
+    generation:String,days:BTreeSet<String>,acks:u64,version:u64,last:i64,next:i64,recovery:bool,task:Option<Task>,
+}
+impl Runtime{
+    pub fn ack(&mut self,created:i64){
+        if let Some(day)=shared_schedule::key(created){self.days.insert(day);self.acks=self.acks.saturating_add(1);self.version=self.version.wrapping_add(1);}
+    }
+    pub fn tick(&mut self,session:Arc<AuthenticatedSession>,instance:String,generation:Option<String>,history:impl FnOnce()->String,wake:Wake,now:i64){
+        if self.task.as_ref().is_some_and(|t|Some(t.generation.as_str())!=generation.as_deref()){
+            if let Some(t)=&self.task{t.stop.store(true,Ordering::Release);}
+        }
+        if self.task.as_ref().is_some_and(|t|t.handle.is_finished()){
+            let t=self.task.take().unwrap();
+            if matches!(t.handle.join(),Ok(Ok(())))&&Some(t.generation.as_str())==generation.as_deref(){
+                self.last=now;self.recovery=false;
+                if t.version==self.version{self.days.clear();self.acks=0;}
+            }
+        }
+        let Some(g)=generation else{return;};
+        if self.generation!=g{self.generation=g.clone();self.recovery=true;self.next=0;}
+        if self.task.is_some()||now<self.next||session.expires_at_ms<=now.saturating_add(60_000)||
+            !(self.recovery||self.acks>=50||self.acks>0&&(self.last==0||now.saturating_sub(self.last)>=300_000)){return;}
+        self.next=now.saturating_add(60_000);
+        let Some(today)=shared_schedule::key(now)else{return;};
+        let mut days=self.days.clone();days.insert(today.clone());
+        if self.recovery{if let Some(previous)=shared_schedule::key(now.saturating_sub(86_400_000)){days.insert(previous);}}
+        let history=history();let version=self.version;
+        let stop=Arc::new(AtomicBool::new(false));let cancel=stop.clone();let task_generation=g.clone();
+        let task=thread::Builder::new().name("supra-agent-d157-summary".into()).spawn(move||{
+            let result=(||{
+                let mut wire=WindowsSessionTransport;let mut fence=WindowsSessionTransport;let mut store=FirestoreStore::new(WindowsSessionTransport);
+                let mut verify=||{
+                    if cancel.load(Ordering::Acquire)||session.expires_at_ms<=usage_guard::now_ms()||
+                        session_lifecycle::require_current(&mut store,&session,&instance).is_err(){return false;}
+                    let s=session.gate_session();
+                    let Ok(Some(l))=ha_wire::read_lease(&mut fence,&s,&g)else{return false;};
+                    let Ok(r)=ha_wire::read_roles(&mut fence,&s)else{return false;};
+                    let now=usage_guard::now_ms();
+                    l.common_protocol&&l.generation==g&&l.primary==instance&&ha_wire::fresh_lease(l.updated_at_ms,now)&&
+                        r.snapshot.as_ref().is_some_and(|x|x.generation==g&&x.primary==instance)&&
+                        shared_schedule::allowed(r.snapshot.as_ref(),now)&&!cancel.load(Ordering::Acquire)
+                };
+                for day in days{
+                    let n=daily_summary::checkpoint(&mut wire,&session.gate_session(),&day,&instance,&g,usage_guard::now_ms,&mut verify)?;
+                    if day==today{daily_summary::publish_sync(&mut wire,&session.gate_session(),&day,n,&history,usage_guard::now_ms,&mut verify)?;}
+                }
+                Ok(())
+            })();
+            wake();result
+        });
+        if let Ok(handle)=task{self.task=Some(Task{stop,generation:task_generation,version,handle});}
+    }
+    pub fn stop(&mut self){
+        if let Some(t)=self.task.take(){t.stop.store(true,Ordering::Release);let _=t.handle.join();}
+        self.generation.clear();self.recovery=true;
+    }
+}
+impl Drop for Runtime{fn drop(&mut self){self.stop();}}

@@ -386,7 +386,8 @@ impl ApplicationBusiness{
             let result=runtime.business_confirm_cycle(b,web.as_mut(),sample,wake.clone(),mode.wire(),generation)?;
             if result.rest_error.is_some(){self.next_ha=Instant::now();}
         }
-        runtime.business_activity_cycle(b,wake);
+        runtime.business_activity_cycle(b,wake.clone());
+        runtime.business_summary_cycle(b,sample(),wake);
         let observed=b.observation_lines();
         if self.observation!=observed{
             self.observation=observed;let _=notify(tx,window,Event::Observation(self.observation.clone()));
