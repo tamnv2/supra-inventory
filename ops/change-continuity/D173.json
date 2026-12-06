@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E359",
+    "id": "D173-E360",
     "date_vn": "2026-12-07",
-    "summary": "Correct native system-command reentrancy and test actual minimize/restore/close message sequence",
-    "status": "RUST_NATIVE_TRAY_MESSAGE_REGRESSION_CANDIDATE__EXACT_CI_PENDING__RELEASE_HOLD",
+    "summary": "Repair invalid journal kind without weakening mandatory continuity guard",
+    "status": "RUST_TRAY_SOURCE_CORRECTED__CONTINUITY_SCHEMA_REPAIR__EXACT_CI_PENDING__RELEASE_HOLD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7901,7 +7901,7 @@
     {
       "id": "D173-E358",
       "date_vn": "2026-12-07",
-      "kind": "IMPLEMENTATION",
+      "kind": "TECHNICAL_FINDING",
       "change_id": "D173",
       "topic": "Continue approved integrated Rust 2.0.0 application and independent release",
       "status": "RUST_EXACT_PRIOR_CI_PASS__NATIVE_TRAY_LIFECYCLE_INTEGRATED__NEW_CI_PENDING__RELEASE_HOLD",
@@ -7927,7 +7927,7 @@
     {
       "id": "D173-E359",
       "date_vn": "2026-12-07",
-      "kind": "IMPLEMENTATION",
+      "kind": "TECHNICAL_FINDING",
       "change_id": "D173",
       "topic": "Review integrated native window system-command dispatch",
       "status": "RUST_NATIVE_TRAY_MESSAGE_REGRESSION_CANDIDATE__EXACT_CI_PENDING__RELEASE_HOLD",
@@ -7942,6 +7942,30 @@
       ],
       "evidence": "E358 commit d20c8f8faacf220c97d654c1910e504f4b521bdf; v195 Program.cs 2848-3023; prior native CI 47689161795.",
       "next_action": "Verify consolidated native CI/guards on corrected HEAD; retain release hold until all business and signed distribution gates pass.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
+    },
+    {
+      "id": "D173-E360",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Repair checkpoint enum rejected by mandatory continuity guard",
+      "status": "RUST_TRAY_SOURCE_CORRECTED__CONTINUITY_SCHEMA_REPAIR__EXACT_CI_PENDING__RELEASE_HOLD",
+      "owner_approval": true,
+      "facts": [
+        "Project State Guard run47690420972 FAIL at change_continuity_guard.py: kind/status missing D173-E358. Reproduced by comparing E358/E359 kind IMPLEMENTATION with allowed KINDS; correct only the two record classifications to TECHNICAL_FINDING, preserving facts, chronology and evidence. No guard changes or waiver.",
+        "E359 authority 47690420983 and D172 isolation 47690421290 PASS; Rust DOM PASS; native Agent/Host build still running at observation. Legacy diagnostic 47690421182 FAIL remains explicit. No new runtime changes in this correction.",
+        "Verified public Agent195 release exists independently (relay-agent-v195 published 2026-12-06, asset digest a89da5c1550054d472c530ee47beb7eb611a473c46157b9f1ed7e2c40ec52c16); no C# OTA channel mutation. Rust workflows currently only candidate CI and legacy diagnostics, no independent signed installer/OTA release workflow."
+      ],
+      "unverified": [
+        "Exact corrected guard and Rust CI; native real shell/Host field parity; complete application orchestration, mixed-version and signed distribution. No release or measured Usage claim."
+      ],
+      "evidence": "PR1006 E359 source 3e08a5c1b000e908482d0da50b70c070d0d359fb; 47690420972,47690420983,47690421290,47690420885,47690421182; tools/change_continuity_guard.py KINDS.",
+      "next_action": "Recheck mandatory guard and exact candidate CI; retain release hold; no live activation until full parity and signed distribution gates.",
       "working_branch": "docs/d173-agent-rust-ui-review-20261206",
       "pr": 1006,
       "field_pass": false,
@@ -9256,7 +9280,7 @@
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
     "code": "PARTIAL_NATIVE_APPLICATION_TRAY_MESSAGE_LIFECYCLE__NO_LIVE_BUSINESS_ACTIVATION",
-    "ci": "PASS_4_OF_4_AT_PRIOR_EXACT_HEAD__NEW_RUNTIME_CI_PENDING",
+    "ci": "PRIOR_EXACT_CI_PASS__E359_CONTINUITY_SCHEMA_FAIL_REPAIRED__NEW_CI_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
