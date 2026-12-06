@@ -45,8 +45,88 @@ pub struct NativeBusiness{
     fleet:Vec<crate::presence::View>,
     pending:Option<crate::windows_realtime::PendingListener>,
     reconnect:crate::windows_realtime::Reconnect,
+    picker:PickerRoster,
+}
+/// v195 D119/FirestoreConfirmationTransport: local generation-fenced
+/// presence projection, used for the accepted active-PDA watchdog cadence.
+/// Direct presence and shared Agent sync remain separate source contracts.
+#[derive(Clone,Copy)]
+struct PickerEntry{generation:i64,picklist:bool}
+#[derive(Default)]
+struct PickerRoster{
+    rows:std::collections::HashMap<String,PickerEntry>,
+    removed:std::collections::HashMap<String,i64>,
+}
+impl PickerRoster{
+    fn observe(&mut self,w:&crate::confirm_wire::Work){
+        let id=&w.picker_user_id;let generation=w.session_generation.max(0);
+        if id.is_empty()||self.removed.get(id).is_some_and(|g|generation<=*g){return;}
+        if self.rows.get(id).is_some_and(|r|generation<=0||r.generation>=generation){return;}
+        self.removed.remove(id);
+        if self.rows.len()<2000||self.rows.contains_key(id){
+            self.rows.insert(id.clone(),PickerEntry{generation,picklist:true});
+        }
+    }
+    fn apply(&mut self,f:&serde_json::Value)->Option<i64>{
+        use crate::ha_wire::{get_string,get_int};
+        if get_int(f,"schema_version")!=4{return None;}
+        let reason=get_string(f,"reason");
+        let direct=matches!(reason,"DIRECT_PRESENCE_LISTEN"|"DIRECT_PRESENCE_MANUAL_READ");
+        let raw=get_string(f,"removed_sessions_json");
+        // Reject a malformed removal payload instead of treating it as an
+        // empty removal set and acknowledging potentially stale state.
+        let removals=if raw.trim().is_empty(){vec![]}else{
+            serde_json::from_str::<Vec<serde_json::Value>>(raw).ok()?
+        };
+        let mut incoming=std::collections::HashMap::<String,PickerEntry>::new();
+        let mut count=0i64;
+        if let Some(values)=f.pointer("/pickers/arrayValue/values"){
+            for v in values.as_array()?.iter().take(2000){
+                let Some(row)=v.pointer("/mapValue/fields")else{continue;};
+                let id=get_string(row,"user_id");if id.trim().is_empty(){continue;}
+                count+=1;
+                let p=PickerEntry{generation:get_int(row,"session_generation").max(0),picklist:get_string(row,"source")=="PICKLIST"};
+                if incoming.get(id).is_none_or(|old|p.generation>old.generation||
+                    p.generation==old.generation&&old.picklist&&!p.picklist){incoming.insert(id.into(),p);}
+            }
+        }
+        for removal in removals{
+            let id=removal.get("user_id").and_then(serde_json::Value::as_str).unwrap_or("");
+            let generation=removal.get("session_generation").and_then(|v|v.as_i64().or_else(||v.as_str()?.parse().ok())).unwrap_or(0);
+            if !id.is_empty()&&generation>0{
+                let old=self.removed.entry(id.into()).or_default();*old=(*old).max(generation);
+            }
+        }
+        if direct{
+            for (id,old) in &self.rows{
+                if !incoming.contains_key(id){
+                    let g=self.removed.entry(id.clone()).or_default();*g=(*g).max(old.generation);
+                }
+            }
+        }
+        let mut next=std::collections::HashMap::new();
+        for (id,p) in incoming{
+            if self.removed.get(&id).is_some_and(|g|p.generation<=*g){continue;}
+            let chosen=self.rows.get(&id).filter(|old|old.generation>p.generation).copied().unwrap_or(p);
+            if self.removed.get(&id).is_none_or(|g|chosen.generation>*g){
+                self.removed.remove(&id);next.insert(id,chosen);
+            }
+        }
+        if !direct{
+            for (id,old) in &self.rows{
+                if old.picklist&&!next.contains_key(id)&&next.len()<2000&&
+                    self.removed.get(id).is_none_or(|g|old.generation>*g){next.insert(id.clone(),*old);}
+            }
+        }
+        self.rows=next;Some(count)
+    }
 }
 impl NativeBusiness{
+    pub fn role(&self)->crate::ha_wire::Role{self.ha.coordinator.role()}
+    pub fn healthy(&self)->bool{!self.ha.stopping&&self.ha.coordinator.coordination_healthy()}
+    pub fn active_pda_count(&self)->usize{self.picker.rows.len()}
+    pub fn request_role_refresh(&mut self){self.ha.coordinator.request_refresh();}
+    pub fn stopping(&self)->bool{self.ha.stopping}
     pub fn history_snapshot(&self)->String{self.history.compact_snapshot()}
     pub fn history_invalid_records(&self)->usize{self.history.invalid_records()}
     fn stop_pending(&mut self)->Result<(),Error>{
@@ -197,7 +277,7 @@ impl<'a> SessionRuntime<'a>{
     pub fn start_business(&mut self)->Result<NativeBusiness,Error>{
         let mut history=history::History::new(self.paths.data.clone());
         history.load_day(now_ms()).map_err(|_|Error::HistoryStorage)?;
-        Ok(NativeBusiness{ha:self.start_ha()?,confirm:crate::confirm_runtime::ConfirmRuntime::default(),history,fleet:Vec::new(),pending:None,reconnect:crate::windows_realtime::Reconnect::default()})
+        Ok(NativeBusiness{ha:self.start_ha()?,confirm:crate::confirm_runtime::ConfirmRuntime::default(),history,fleet:Vec::new(),pending:None,reconnect:crate::windows_realtime::Reconnect::default(),picker:PickerRoster::default()})
     }
     pub fn business_ha_cycle(&mut self,b:&mut NativeBusiness,local:impl FnMut()->crate::ha_runtime::Local,
         office:bool,probe:impl FnMut()->bool,generation:impl FnMut()->String)
@@ -221,6 +301,22 @@ impl<'a> SessionRuntime<'a>{
             b.ha.proof(&snapshot.generation,local.now).is_none(){return None;}
         Some(crate::confirm_queue::Owner{firebase_uid:s.firebase_uid.clone(),app_user:s.app_user_id.clone(),
             generation:snapshot.generation.clone(),instance:self.instance.clone()})
+    }
+    /// Wake the single application worker for actual pending work, owner
+    /// changes, completed REST or a due watchdog/reconnect; no network I/O.
+    pub fn business_confirm_due(&self,b:&mut NativeBusiness,local:crate::ha_runtime::Local)->bool{
+        if b.ha.stopping{return false;}
+        let owner=self.pending_owner(b,local);
+        let fast=crate::usage_guard::allow_fast_path();
+        if let Some(p)=b.pending.as_ref(){
+            if owner.as_ref()!=Some(p.owner())||!fast||p.has_pending()||p.finished().is_some(){return true;}
+        }else if fast&&owner.as_ref().is_some_and(|o|b.reconnect.due(o,local.now)){return true;}
+        let poll=crate::confirm_runtime::PollState{
+            listener_connected:b.pending.as_ref().is_some_and(|p|p.connected()),
+            active_pda:b.active_pda_count()>0,
+            resilience:crate::usage_guard::counts().is_some_and(|c|c.resilience<2000),
+        };
+        b.confirm.needs_cycle(owner.as_ref(),local.now,poll)
     }
     fn reconcile_pending(&mut self,b:&mut NativeBusiness,local:&impl Fn()->crate::ha_runtime::Local,
         wake:std::sync::Arc<dyn Fn()+Send+Sync>)->Result<(Option<crate::confirm_runtime::ListenerBatch>,bool),Error>{
@@ -273,16 +369,16 @@ impl<'a> SessionRuntime<'a>{
     /// Bind native Confirm to the real protected browser and accepted HA
     /// generation; only durable ACK outcomes enter isolated local history.
     pub fn business_confirm_cycle(&mut self,b:&mut NativeBusiness,web:Option<&mut crate::windows_browser_runtime::WebSession>,
-        local:impl Fn()->crate::ha_runtime::Local,mut poll:crate::confirm_runtime::PollState,
-        wake:std::sync::Arc<dyn Fn()+Send+Sync>,network:&str,token:impl FnMut()->String,
-        presence:impl FnMut(&serde_json::Value)->Option<i64>)
+        local:impl Fn()->crate::ha_runtime::Local,
+        wake:std::sync::Arc<dyn Fn()+Send+Sync>,network:&str,token:impl FnMut()->String)
         ->Result<crate::confirm_runtime::CycleResult,Error>{
         self.refresh_if_needed()?;
         let session=self.session.as_ref().ok_or(Error::NotAuthenticated)?;
         if b.ha.stopping||!b.ha.matches(&self.instance,session){return Err(Error::IdentityChanged);}
         let agent=session.login_name.clone();
         let (listener,connected)=self.reconcile_pending(b,&local,wake)?;
-        poll.listener_connected=connected;
+        let poll=crate::confirm_runtime::PollState{listener_connected:connected,active_pda:b.active_pda_count()>0,
+            resilience:crate::usage_guard::counts().is_some_and(|c|c.resilience<2000)};
         let generation=b.ha.coordinator.snapshot().map(|s|s.generation.clone()).unwrap_or_default();
         let instance=b.ha.instance.clone();
         let standby=b.ready_standby(now_ms());
@@ -307,8 +403,11 @@ impl<'a> SessionRuntime<'a>{
             if !wms_ready{l.wms_ready=false;l.owned_browser=false;}l};
         let mut history_error=false;
         let history=&mut b.history;
+        let picker=std::cell::RefCell::new(&mut b.picker);
         let result=self.confirm_cycle(&mut b.confirm,&mut b.ha.coordinator,&mut WindowsSessionTransport,
-            sample,proof,browser,ready,poll,listener,network,token,crate::usage_guard::reserve_resilience,presence,|doc,out|{
+            sample,proof,browser,ready,poll,listener,network,token,crate::usage_guard::reserve_resilience,
+            |fields|picker.borrow_mut().apply(fields),|doc,out|{
+                if let Some(w)=doc.work(){picker.borrow_mut().observe(w);}
                 if history.record_ack(now_ms(),&agent,doc,out).is_err(){history_error=true;}
             })?;
         if !b.ha.coordinator.coordination_healthy(){lease.clear();b.stop_pending()?;}
@@ -317,7 +416,7 @@ impl<'a> SessionRuntime<'a>{
     }
     /// Caller stops ingress before joining REST, lease and shared role.
     pub fn stop_business(&mut self,b:&mut NativeBusiness,generation:impl FnMut()->String)->Result<(),Error>{
-        b.stop_pending()?;b.confirm.stop();self.stop_ha(&mut b.ha,generation)
+        b.ha.stopping=true;b.ha.lease.clear();b.stop_pending()?;b.confirm.stop();self.stop_ha(&mut b.ha,generation)
     }
     /// Serialized session worker only. Refresh before borrowing session and
     /// bind the production Firestore store to the Confirm authority adapter.

@@ -18,27 +18,27 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E367",
+    "checkpoint_id": "D173-E368",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_PENDING_DRAIN_TERMINAL_ORDER_AND_AUTHORITY_INDEX_SYNC__CI_PENDING__FULL_PARITY_RELEASE_HOLD",
+    "status": "RUST_AUTHENTICATED_APP_HA_CONFIRM_LIFECYCLE_WIRED__LIVE_ACTIVATION_HELD__NATIVE_CI_PENDING",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
-    "source_ci_sha": "326600c7d8a2e9de5bbc4a8c4889088b4424ce16",
+    "source_ci_sha": "fddffb291d7801665147055dbdca81623c2b8eff",
     "source_ci_run_ids": [
-      47694577357,
-      47694577576,
-      47694577551,
-      47694577583
+      47696075335,
+      47696075566,
+      47696075308,
+      47696075365
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "NATIVE_PENDING_DRAIN_TERMINAL_ORDER_AND_AUTHORITY_INDEX_SYNC__FULL_PARITY_HOLD"
+    "scope": "AUTHENTICATED_NATIVE_APP_HA_CONFIRM_HISTORY__PARITY_ACTIVATION_HELD"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",

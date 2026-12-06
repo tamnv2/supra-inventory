@@ -18,6 +18,12 @@ pub struct ConfirmRuntime{
 }
 pub struct CycleResult{pub stats:Stats,pub rest_error:Option<Error>}
 impl ConfirmRuntime{
+    /// Local scheduling only: the existing cadence remains the authority
+    /// for the actual REST admission and quota reservation.
+    pub fn needs_cycle(&self,owner:Option<&Owner>,now:i64,state:PollState)->bool{
+        if self.watchdog.as_ref().is_some_and(|w|w.task.is_finished()){return true;}
+        owner.is_some_and(|o|self.queue.cadence.due(o,now,state.listener_connected,state.active_pda,state.resilience))
+    }
     fn start_rest<T:Transport+Send+'static>(&mut self,s:Arc<AuthenticatedSession>,owner:Owner,now:i64,
         state:PollState,reserve:impl FnMut()->bool,admit:impl FnOnce()->bool,mut transport:T){
         if self.watchdog.is_some()||!self.queue.cadence.begin_rest(owner.clone(),now,

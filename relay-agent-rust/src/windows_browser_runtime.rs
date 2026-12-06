@@ -42,9 +42,16 @@ impl WebSession{
     }
     pub fn window(&self)->HostWindow{self.window.clone()}
     pub fn protected(&self)->bool{self.protected}
+    pub fn operational_ready(&self)->bool{self.protected&&self.operational}
+    /// Real DOM/reload proof, not the displayed status or a login flag.
+    pub fn refresh_business_readiness(&mut self)->bool{
+        self.prepare_confirm().is_ok_and(|(_,proof)|proof.ready)
+    }
     pub fn protect(&mut self)->Result<(),Error>{
         self.window.protect().map_err(|_|Error::BrowserUnavailable)?;
-        self.protected=true;Ok(())
+        self.protected=true;self.operational=false;
+        if let Some(b)=self.browser.as_mut(){b.invalidate();}
+        Ok(())
     }
     pub fn unlock(&mut self,runtime:&mut SessionRuntime<'_>,password:&str)->Result<(),Error>{
         runtime.unlock_owned_host(&self.window,password)?;

@@ -26,6 +26,10 @@ impl Cadence{
         if listener{if active_pda{10_000}else{30_000}}
         else if now<self.hot_until{1000}else if !active_pda{15_000}else if resilience{2000}else{3000}
     }
+    pub fn due(&self,owner:&Owner,now:i64,listener:bool,active_pda:bool,resilience:bool)->bool{
+        self.inflight.is_none()&&(self.last_owner.as_ref()!=Some(owner)||self.last_rest==0||
+            now<self.last_rest||now.saturating_sub(self.last_rest)>=self.interval(now,listener,active_pda,resilience))
+    }
     pub fn begin_rest(&mut self,owner:Owner,now:i64,listener:bool,active_pda:bool,resilience:bool,
         mut reserve:impl FnMut()->bool)->bool{
         if self.inflight.is_some(){return false;}

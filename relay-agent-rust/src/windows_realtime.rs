@@ -254,7 +254,7 @@ mod tests{
         for n in 0..256{inbox.lock().unwrap().push(pending(&format!("j{n}"),"2026-12-07T02:00:00.123456Z"));}
         let mut listener=PendingListener{owner:owner(),inbox,cancel:None,task:None,wake};
         let first=listener.drain().unwrap();
-        assert_eq!(first.owner,owner());assert_eq!(first.docs.len(),100);
+        assert!(first.owner==owner());assert_eq!(first.docs.len(),100);
         assert_eq!(calls.load(Ordering::SeqCst),1);
         assert_eq!(listener.drain().unwrap().docs.len(),100);
         assert_eq!(calls.load(Ordering::SeqCst),2);

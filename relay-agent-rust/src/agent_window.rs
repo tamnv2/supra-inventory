@@ -1,11 +1,12 @@
 //! Native Win32 Agent candidate. Source baseline v195 Program.cs PairLogin,
-//! RestoreSession and protected logout/exit; no HA/Confirm/SKU runtime enabled
-//! until the corresponding integration is present. CI smoke is local-only.
+//! RestoreSession and protected logout/exit. The authenticated HA/Confirm
+//! lifecycle is wired below; incomplete product parity remains release-held.
 use supra_agent_core::{auth,local_identity::{LocalPaths,single_instance::{MainInstance,Launch}},
-    windows_runtime::{SessionRuntime,Error},windows_session,
+    windows_runtime::{SessionRuntime,NativeBusiness,Error},windows_session,
+    ha_runtime::Local,ha_wire::Role,usage_guard,
     windows_browser_runtime::WebSession,windows_host_window::HostWindow};
 use std::{cell::{Cell,RefCell},ffi::c_void,io,path::PathBuf,ptr,
-    sync::mpsc::{self,Sender,Receiver},thread,time::Duration};
+    sync::{mpsc::{self,Sender,Receiver,RecvTimeoutError},Arc,atomic::{AtomicBool,Ordering}},thread,time::{Duration,Instant}};
 
 type H=*mut c_void;
 #[repr(C)]
@@ -153,10 +154,12 @@ impl Drop for SecretText{
 }
 enum Action{Restore,Code(String),Login(String,SecretText),Logout(SecretText),Exit(SecretText),
     OpenWeb,CheckWeb,ProtectWeb,UnlockWeb(SecretText),StopWeb(SecretText),
-    ManualSearch(String),ManualConfirm(Option<usize>)}
+    ManualSearch(String),ManualConfirm(Option<usize>),BusinessWake,Shutdown}
 enum Event{
     Conflict(Sender<bool>),
-    WebOpened(HostWindow),
+    WebOpened(HostWindow,bool),
+    BusinessStatus(&'static str),
+    BusinessRevoked{web_open:bool,cleaned:bool},
     ManualRows(Vec<(String,&'static str)>),
     Finished{authenticated:bool,user:Option<String>,status:&'static str,close:bool,web_open:bool,web_locked:bool},
 }
@@ -230,31 +233,161 @@ fn manual_rows_confirm(runtime:&mut SessionRuntime<'_>,web:&mut Option<WebSessio
     }
     Ok(())
 }
-fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,tx:Sender<Event>,window:usize){
+// Not an environment flag or user switch: distribution is fail-closed
+// until the remaining v195 operational/security and signed-install gates
+// are implemented and verified. The real lifecycle below is compiled.
+const RELEASE_PARITY_READY:bool=false;
+fn generation()->String{windows_session::fresh_guid().unwrap_or_default()}
+fn local_proof(ready:bool,owned:bool,urgent:bool)->Local{
+    // Safe handoff must additionally prove no interactive entry, SKU or
+    // targeted preflight. Never grant that authority from an idle UI alone.
+    Local{now:usage_guard::now_ms(),wms_ready:ready,owned_browser:owned,
+        urgent_wms_failure:urgent,safe_handoff:false}
+}
+struct ApplicationBusiness{
+    owner:Option<NativeBusiness>,
+    next_ha:Instant,next_browser:Instant,next_open:Instant,next_start:Instant,
+    suppressed:bool,was_ready:bool,last_status:Option<&'static str>,
+}
+impl ApplicationBusiness{
+    fn new()->Self{let now=Instant::now();Self{owner:None,next_ha:now,next_browser:now,
+        next_open:now,next_start:now,suppressed:false,was_ready:false,last_status:None}}
+    fn new_session(&mut self){self.suppressed=false;self.was_ready=false;self.next_start=Instant::now();
+        self.next_open=Instant::now();self.next_browser=Instant::now();self.next_ha=Instant::now();}
+    fn stop(&mut self,runtime:&mut SessionRuntime<'_>)->Result<(),Error>{
+        stop_retaining_on_error(&mut self.owner,|b|runtime.stop_business(b,generation))
+    }
+    fn revoke_local(&mut self){self.owner=None;self.was_ready=false;self.last_status=None;}
+    fn status(&mut self,tx:&Sender<Event>,window:usize,status:&'static str){
+        if self.last_status!=Some(status){self.last_status=Some(status);let _=notify(tx,window,Event::BusinessStatus(status));}
+    }
+    fn changed_browser(&mut self){
+        let now=Instant::now();self.next_browser=now;self.next_ha=now;
+        if let Some(b)=self.owner.as_mut(){b.request_role_refresh();}
+    }
+    fn tick(&mut self,runtime:&mut SessionRuntime<'_>,web:&mut Option<WebSession>,tx:&Sender<Event>,window:usize,
+        wake:Arc<dyn Fn()+Send+Sync>)->Result<(),Error>{
+        if !RELEASE_PARITY_READY||runtime.session().is_none(){return Ok(());}
+        if self.owner.as_ref().is_some_and(NativeBusiness::stopping){return Ok(());}
+        if self.owner.is_none(){
+            if Instant::now()<self.next_start{return Ok(());}
+            self.next_start=Instant::now()+Duration::from_secs(5);
+            self.owner=Some(runtime.start_business()?);
+            self.changed_browser();
+        }
+        // v195 ReconcileOperationalReadiness keeps authenticated ingress
+        // alive even while the managed browser is preparing or stopped.
+        if web.is_none()&&!self.suppressed&&Instant::now()>=self.next_open{
+            self.next_open=Instant::now()+Duration::from_secs(60);
+            match WebSession::open(runtime){
+                Ok(w)=>{
+                    let shown=w.window();*web=Some(w);
+                    if !notify(tx,window,Event::WebOpened(shown,false)){return Err(Error::BrowserUnavailable);}
+                    self.changed_browser();
+                },
+                Err(e) if definitive(&e)=>return Err(e),
+                Err(_)=>{},
+            }
+        }
+        if Instant::now()>=self.next_browser{
+            self.next_browser=Instant::now()+Duration::from_secs(1);
+            if let Some(w)=web.as_mut(){if w.protected(){w.refresh_business_readiness();}}
+        }
+        let ready=web.as_ref().is_some_and(WebSession::operational_ready);
+        let owned=web.as_ref().is_some_and(WebSession::protected);
+        let urgent=self.was_ready&&!ready;
+        if ready!=self.was_ready{self.was_ready=ready;self.changed_browser();}
+        let b=self.owner.as_mut().ok_or(Error::NotAuthenticated)?;
+        // Serialized real browser ownership; takeover re-probes the same
+        // managed session. The independent lease thread never uses UI flags.
+        let ready_cell=Cell::new(ready);
+        let sample=||local_proof(ready_cell.get(),owned,urgent);
+        if Instant::now()>=self.next_ha{
+            self.next_ha=Instant::now()+Duration::from_secs(1);
+            // Network capability/epoch adapter is still a release blocker:
+            // UNKNOWN is not treated as verified Office or Internet.
+            let role_result=runtime.business_ha_cycle(b,sample,false,||{
+                let verified=web.as_mut().is_some_and(WebSession::refresh_business_readiness);
+                ready_cell.set(verified);verified
+            },generation);
+            if let Err(e)=role_result{
+                self.next_ha=Instant::now()+Duration::from_secs(4);
+                return Err(e);
+            }
+        }
+        if runtime.business_confirm_due(b,sample()){
+            let result=runtime.business_confirm_cycle(b,web.as_mut(),sample,wake,"UNKNOWN",generation)?;
+            if result.rest_error.is_some(){self.next_ha=Instant::now();}
+        }
+        let status=if !b.healthy(){"Relay: chưa xác minh được vai trò Agent"}
+            else{match b.role(){
+                Role::Primary if ready_cell.get()=>"Relay: PRIMARY · Web Confirm sẵn sàng",
+                Role::Primary=>"Relay: PRIMARY · Web Confirm chưa sẵn sàng",
+                Role::NextA=>"Relay: NGỦ ĐÔNG · NEXT A",
+                Role::NextB=>"Relay: NGỦ ĐÔNG · NEXT B",
+                Role::DeepHibernate=>"Relay: NGỦ ĐÔNG",
+            }};
+        self.status(tx,window,status);Ok(())
+    }
+}
+fn definitive(e:&Error)->bool{
+    matches!(e,Error::Shared(supra_agent_core::session_lifecycle::Error::SessionChanged)|Error::IdentityChanged)
+}
+fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sender<Action>,tx:Sender<Event>,window:usize){
     let mut web:Option<WebSession>=None;
     let mut rows:Vec<(String,&'static str)>=Vec::new();
-    for action in rx{
+    let mut business=ApplicationBusiness::new();
+    let signal=Arc::new(AtomicBool::new(false));let flag=signal.clone();
+    let wake:Arc<dyn Fn()+Send+Sync>=Arc::new(move||{
+        if !flag.swap(true,Ordering::AcqRel)&&commands.send(Action::BusinessWake).is_err(){flag.store(false,Ordering::Release);}
+    });
+    loop{
+        let action=if RELEASE_PARITY_READY&&runtime.session().is_some(){
+            match rx.recv_timeout(Duration::from_secs(1)){
+                Ok(a)=>a,Err(RecvTimeoutError::Timeout)=>Action::BusinessWake,
+                Err(RecvTimeoutError::Disconnected)=>break,
+            }
+        }else{match rx.recv(){Ok(a)=>a,Err(_)=>break}};
+        if matches!(&action,Action::Shutdown){break;}
+        if matches!(&action,Action::BusinessWake){
+            signal.store(false,Ordering::Release);
+            match business.tick(&mut runtime,&mut web,&tx,window,wake.clone()){
+                Err(e) if definitive(&e)=>{
+                    business.revoke_local();
+                    if let Some(w)=web.as_mut(){let _=w.protect();}
+                    let stopped=stop_web(&mut web).is_ok();let cleared=runtime.expire_local().is_ok();
+                    rows.clear();
+                    let _=notify(&tx,window,Event::BusinessRevoked{web_open:web.is_some(),cleaned:stopped&&cleared});
+                },
+                Err(_)=>business.status(&tx,window,"Relay: chưa xác minh được nghiệp vụ; không thực hiện Confirm thiếu quyền."),
+                Ok(())=>{},
+            }
+            continue;
+        }
         let invalidate=matches!(&action,Action::Restore|Action::Login(..)|Action::Logout(..)|Action::Exit(..)|Action::OpenWeb|Action::ProtectWeb|Action::UnlockWeb(..)|Action::StopWeb(..));
         if invalidate{rows.clear();}
+        let authenticating=matches!(&action,Action::Restore|Action::Login(..));
+        let browser_change=matches!(&action,Action::OpenWeb|Action::ProtectWeb|Action::UnlockWeb(..)|Action::StopWeb(..));
         let (result,ok_text,close)=match action{
             Action::Restore=>(runtime.restore().map(|_|()),"Đã kiểm tra phiên lưu trên máy.",false),
             Action::Code(user)=>(runtime.request_code(&user),"Đã gửi yêu cầu mã xác thực.",false),
             Action::Login(user,password)=>{
                 // Never reuse an unverified Host from a revoked account.
-                let result=if runtime.session().is_none(){stop_web(&mut web)}else{Ok(())}.and_then(|_|runtime.login(&user,&password.0,None,|_|{
+                let result=if runtime.session().is_none(){business.revoke_local();stop_web(&mut web)}else{Ok(())}.and_then(|_|runtime.login(&user,&password.0,None,|_|{
                     let (reply,answer)=mpsc::channel();
                     notify(&tx,window,Event::Conflict(reply))&&
                         answer.recv_timeout(Duration::from_secs(180)).unwrap_or(false)
                 }));
                 (result,"Đã xác minh phiên Agent.",false)
             },
-            Action::Logout(password)=>(runtime.logout_after(&password.0,|_|stop_web(&mut web)),"Đã đăng xuất Agent.",false),
-            Action::Exit(password)=>(runtime.verify_action(&password.0).and_then(|_|stop_web(&mut web)),"Đã xác minh thoát Agent.",true),
+            Action::Logout(password)=>(runtime.logout_after(&password.0,|r|business.stop(r).and_then(|_|stop_web(&mut web))),"Đã đăng xuất Agent.",false),
+            Action::Exit(password)=>(runtime.verify_action(&password.0).and_then(|_|business.stop(&mut runtime)).and_then(|_|stop_web(&mut web)),"Đã xác minh thoát Agent.",true),
             Action::OpenWeb=>{
                 let result=if web.is_some(){Err(Error::BrowserUnavailable)}else{
                     WebSession::open(&mut runtime).and_then(|w|{
-                        if !notify(&tx,window,Event::WebOpened(w.window())){return Err(Error::BrowserUnavailable);}
-                        web=Some(w);Ok(())
+                        let shown=w.window();web=Some(w);business.suppressed=false;
+                        if !notify(&tx,window,Event::WebOpened(shown,true)){return Err(Error::BrowserUnavailable);}
+                        Ok(())
                     })
                 };
                 (result,"Đã mở Web Agent ở chế độ bảo vệ.",false)
@@ -264,7 +397,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,tx:Sender<Even
             },
             Action::ProtectWeb=>(web.as_mut().ok_or(Error::BrowserUnavailable).and_then(WebSession::protect),"Đã bảo vệ Web Agent.",false),
             Action::UnlockWeb(password)=>(web.as_mut().ok_or(Error::BrowserUnavailable).and_then(|w|w.unlock(&mut runtime,&password.0)),"Đã xác minh mở khóa Web Agent.",false),
-            Action::StopWeb(password)=>(runtime.verify_action(&password.0).and_then(|_|stop_web(&mut web)),"Đã tắt Web Agent.",false),
+            Action::StopWeb(password)=>(runtime.verify_action(&password.0).and_then(|_|stop_web(&mut web)).map(|_|{business.suppressed=true;}),"Đã tắt Web Agent.",false),
             Action::ManualSearch(raw)=>{
                 rows.clear();
                 let mut message="Đã tìm PickList; chọn dòng cần xác nhận.";
@@ -289,8 +422,12 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,tx:Sender<Even
             },
             Action::ManualConfirm(index)=>(manual_rows_confirm(&mut runtime,&mut web,&mut rows,index),
                 "Đã xử lý các PickList đã chọn. Xem kết quả từng dòng.",false),
+            Action::BusinessWake|Action::Shutdown=>unreachable!(),
         };
-        let status=if matches!(&result,Err(Error::Shared(supra_agent_core::session_lifecycle::Error::SessionChanged)|Error::IdentityChanged)){
+        if result.is_ok()&&authenticating&&runtime.session().is_some(){business.new_session();}
+        if browser_change{business.changed_browser();}
+        let status=if result.as_ref().err().is_some_and(definitive){
+            business.revoke_local();
             if let Some(w)=web.as_mut(){let _=w.protect();}
             let stopped=stop_web(&mut web).is_ok();
             let cleared=runtime.expire_local().is_ok();
@@ -303,7 +440,14 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,tx:Sender<Even
         let user=runtime.session().map(|s|s.login_name.clone());
         let web_open=web.is_some();let web_locked=web.as_ref().is_none_or(WebSession::protected);
         if !notify(&tx,window,Event::Finished{authenticated,user,status,close:close&&result.is_ok(),web_open,web_locked}){break;}
+        if close&&result.is_ok(){break;}
+        if RELEASE_PARITY_READY&&authenticated{wake();}
     }
+    // Process shutdown cannot leave the independent local lease/listener
+    // workers alive. Explicit logout/exit already attempted remote release;
+    // a lost session is never used to delete another Agent's shared record.
+    if runtime.session().is_some(){let _=business.stop(&mut runtime);}
+    business.revoke_local();let _=stop_web(&mut web);
 }
 struct Controls{title:H,heading:H,user_label:H,user:H,password_label:H,password:H,
     login:H,code:H,logout:H,exit:H,status:H,runtime:H,overview_tab:H,web_tab:H,
@@ -521,9 +665,18 @@ impl State{
                         wide("Xác nhận thay thế Agent").as_ptr(),0x00000134)}==6;
                     let _=reply.send(yes);
                 },
-                Some(Event::WebOpened(window))=>{
-                    self.web_window=Some(window);self.web_tab=true;self.manual_tab=false;self.web_open=true;self.web_locked=true;
-                    self.layout(hwnd,true);
+                Some(Event::WebOpened(window,select))=>{
+                    self.web_window=Some(window);if select{self.web_tab=true;self.manual_tab=false;}self.web_open=true;self.web_locked=true;
+                    self.layout(hwnd,true);self.update();
+                },
+                Some(Event::BusinessStatus(status))=>{text(self.controls.runtime,status);},
+                Some(Event::BusinessRevoked{web_open,cleaned})=>{
+                    self.authenticated=false;self.web_open=web_open;self.web_locked=true;self.web_tab=false;self.manual_tab=false;
+                    if !web_open{self.web_window=None;}
+                    self.manual_rows.clear();unsafe{SendMessageW(self.controls.manual_rows,0x0184,0,0);}
+                    text(self.controls.status,if cleaned{"Phiên Agent đã bị thay thế; vui lòng đăng nhập lại."}
+                        else{"Phiên mất quyền; chưa xác minh dọn dẹp cục bộ."});
+                    self.layout(hwnd,false);self.update();
                 },
                 Some(Event::ManualRows(rows))=>{
                     if self.manual_rows!=rows{
@@ -668,7 +821,8 @@ pub fn run()->io::Result<i32>{
         let runtime=SessionRuntime::new(base,id,machine,key,url).map_err(|_|io::Error::other("SESSION_RUNTIME_INVALID"))?;
         let (commands,rx)=mpsc::channel();let (events,results)=mpsc::channel();
         let window=hwnd as usize;
-        worker_handle=Some(thread::spawn(move||worker(runtime,rx,events,window)));
+        let wakes=commands.clone();
+        worker_handle=Some(thread::spawn(move||worker(runtime,rx,wakes,events,window)));
         state.tx=Some(commands);state.rx=Some(results);state.configured=true;
         state.start(Action::Restore);
     }else{
@@ -692,7 +846,11 @@ pub fn run()->io::Result<i32>{
             }
         }
     };
-    STATE.with(|slot|{slot.borrow_mut().take();});
+    STATE.with(|slot|{
+        if let Some(state)=slot.borrow_mut().take(){
+            if let Some(tx)=state.tx{let _=tx.send(Action::Shutdown);}
+        }
+    });
     if let Some(handle)=worker_handle{let _=handle.join();}
     Ok(code)
 }
