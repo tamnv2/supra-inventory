@@ -269,8 +269,8 @@
     ],
     "active_working_change_id": "D173",
     "active_working_pr": 1001,
-    "ref_rule": "D173_E298_OWNER_APPROVED_READ_ONLY_INTEGRATION__SOURCE_CI_AND_PROTECTED_PRODUCTION_GATE_PENDING",
-    "freshness": "2026_12_06_D173_E301_PICKFACE_SOURCE_CI_PRIVATE_PROVISION_BLOCKED",
+    "ref_rule": "D173_E302_OWNER_APPROVED_VERIFIED_BASE_UNITS__SOURCE_EVIDENCE_REQUIRED__NO_INCOMPLETE_DEPLOY",
+    "freshness": "2026_12_06_D173_E302_BASE_UNITS_SOURCE_BLOCKED",
     "conflict_rule": "E126_OWNER_DOCS_BACKLOG_ONLY__NO_CODE_OR_RELEASE__E125_AGENT165_TECH_PASS_UNCHANGED__D172_HOLD__STABLE_OWNER_GATED",
     "d172_isolated_exception": {
       "approved": "2026-10-22",
@@ -479,7 +479,7 @@
       "stable": "OWNER_GATED",
       "owner_command": "2026-11-10_YEU_CAU_PHAT_HANH"
     },
-    "working_pr_lifecycle": "PR1001_OPEN_DRAFT_E298_PICKFACE_SKU_SOURCE_CI_PENDING"
+    "working_pr_lifecycle": "PR1001_OPEN_DRAFT_BASE_UNITS_SOURCE_BLOCKED"
   },
   "bootstrap_read_policy": {
     "mode": "CURRENT_ESSENTIALS_ONLY__HISTORY_ON_DEMAND",
