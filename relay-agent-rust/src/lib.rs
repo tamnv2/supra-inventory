@@ -42,3 +42,4 @@ pub mod windows_browser_runtime;
 pub mod shared_schedule;
 pub mod ha_runtime;
 pub mod confirm_wire;
+pub mod rate_wire;

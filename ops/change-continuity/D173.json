@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E339",
+    "id": "D173-E340",
     "date_vn": "2026-12-07",
-    "summary": "Conditional Confirm queue wire candidate; no live queue",
-    "status": "PARTIAL_RUST_CONFIRM_WIRE_CI_PENDING",
+    "summary": "Picker shared rate limiter CAS candidate",
+    "status": "PARTIAL_RUST_RATE_WIRE_CI_PENDING",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7460,6 +7460,29 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E340",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Port shared Picker rate limiter and explicit unlock CAS",
+      "status": "RATE_LIMIT_WIRE_CANDIDATE_CI_PENDING__RELEASE_HOLD",
+      "owner_approval": true,
+      "facts": [
+        "Ported v195 SHA256 first-16-byte lowercase key, original rate document and typed fields, cached read, 5-attempt conditional NOT_FOUND, E140 UID backfill, explicit unlock CAS, and narrow WinHTTP allowlist. No live provider activation.",
+        "Defensive change: ClearFound uses updateTime CAS instead of unconditional delete; concurrent newer lock must not be lost. On conflict the calling pipeline must defer mutation. Response revision retained instead of deliberately blanking cache revision. Three synthetic tests cover legacy hash, retry/dedupe, conditional clear and unlock field mask."
+      ],
+      "unverified": [
+        "E339/E340 exact CI, real WMS batch pipeline, independent runtime and release parity. No production change."
+      ],
+      "evidence": "PR1006; v195 FirestorePickerRateLimiter.cs L42-171,L171-240,L241-393; main ops/project-scope.json relay_poc_rate_limits; Rust rate_limit.rs.",
+      "next_action": "Verify exact CI, fix failures, then wire authoritative Confirm pipeline and remaining native runtime before release.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -8767,8 +8790,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_HA_AND_CONFIRM_QUEUE_WIRE",
-    "ci": "E338_CORE_CI_PASS__E339_QUEUE_WIRE_CI_PENDING",
+    "code": "PARTIAL_CONFIRM_QUEUE_AND_RATE_LIMIT_WIRE",
+    "ci": "E339_E340_EXACT_CI_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
