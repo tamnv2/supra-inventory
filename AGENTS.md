@@ -1,10 +1,10 @@
-# ACTIVE ENTRYPOINT (D173-E186, 11/11/2026)
+# ACTIVE ENTRYPOINT — D173-E355
 
-**Before answering or editing:** read `main:ops/authority-manifest.json`, then its concise `bootstrap_order` and `docs/AI_WORKING_CONTRACT.md`. Check `ops/current-context.json` as an **index only**, reconcile `ops/project-state.json`, active Dxxx journal, live PR state, source, CI and GitHub release receipts. A PR pointer in a JSON is not proof the PR is still open. Record meaningful Owner commands/decisions/findings as a sanitized checkpoint and verify GitHub commit/readback; if unavailable say `CHECKPOINT_NOT_SAVED`. No chat-memory authority.
+Read main:ops/authority-manifest.json first and follow its current essential bootstrap; use docs/AI_WORKING_CONTRACT.md and docs/CHANGE_CONTINUITY_PROTOCOL.md. Verify live PR/head, relevant source and CI/release; ops/current-context.json is an index only. Reconcile ops/project-state.json, ops/project-scope.json, docs/OWNER_DECISIONS.md, docs/PROJECT_CONTEXT.md and docs/OPERATING_PROTOCOL.md as relevant. Do not load historical sections by default.
 
-**Historical warning:** all older version-specific `CURRENT` / `ACTIVE` headings below are dated records, **not** authority for today's release or backlog. Do not infer active status from them. Only newest verified release/Owner evidence and current working PR control. Preserve CODE / CI / RELEASE / FIELD / OWNER distinctions.
+Execute complete authorized workflows in coherent batches; aggregate meaningful journal entries and code into atomic checkpoints, verify SHA/readback, no duplicate per-file/per-test commits. Preserve exact mandatory gates, secret protection, D172 independent PENDING/HOLD and Stable OWNER-GATED. CODE/CI/RELEASE/FIELD/OWNER remain separate. REPO_NOT_VERIFIED or CHECKPOINT_NOT_SAVED when applicable.
 
-**D172 firewall:** D172 OBPP1291 stays independent `PENDING/HOLD` until explicit Owner closure, with separate business source/data/CI/release/journal. D173+ cannot edit D172-specific assets and vice versa; only registered Firebase Auth/user identity and Cloudflare shared infrastructure cross the boundary. Shared changes require both-module regression and Owner scoped approval. Stable is always OWNER-GATED.
+All dated headings below are historical evidence, not active work or release authority. Read on demand only.
 
 ---
 

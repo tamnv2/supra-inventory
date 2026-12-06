@@ -5530,3 +5530,6 @@ Both executables may run simultaneously on the same Windows PC and authenticate 
 
 ### Owner direction — 07/12/2026: direct v195 workflow migration
 Use the existing v195 source as the sole business reference; reuse completed Rust modules, integrate whole operational flows and run consolidated regression against v195 instead of repeated isolated work. Preserve all previously approved independent installation, shared session/HA and release gates; no new business design or scope. Owner authorizes completion and independent release only after the existing parity and signed gates. No FIELD/OWNER PASS inferred.
+
+## D173-E355 — 07/12/2026: streamlined execution and Rust CI
+Owner authorizes aligning repository governance and the Rust build workflow with coherent implementation batches, targeted repo-first bootstrap, one atomic checkpoint per meaningful batch, relevant consolidated CI, and reuse of exact-base legacy diagnostic evidence. Existing protected checks, resource boundaries, D172 independent HOLD, security, Stable gate, signed distribution and operational/mixed-fleet parity gates are unchanged. No application/provider deployment or new resource authorization from this process change. The Rust migration remains on its separately approved PR; no incomplete Agent code may merge as part of this governance-only change.

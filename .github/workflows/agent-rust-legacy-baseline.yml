@@ -6,8 +6,21 @@ on:
       - '.github/workflows/agent-rust-legacy-baseline.yml'
 permissions:
   contents: read
+# Exact immutable accepted-base evidence, not a release gate.
+# A different base must run the original diagnostic matrix unchanged.
 jobs:
+  recorded-baseline:
+    if: github.event.pull_request.base.sha == '48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report existing failed diagnostic evidence without claiming PASS
+        run: |
+          echo 'Legacy diagnostic result: FAIL (previously reproduced, not rerun)' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Exact accepted base: 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Evidence: https://github.com/tamnv2/supra-inventory/actions/runs/47686437139' >> "$GITHUB_STEP_SUMMARY"
+          echo 'E019, E190, E278, UI failed; no waiver of any mandatory or relevant release gate.' >> "$GITHUB_STEP_SUMMARY"
   legacy-baseline:
+    if: github.event.pull_request.base.sha != '48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c'
     name: Legacy baseline diagnostic (${{ matrix.check }})
     runs-on: ubuntu-latest
     strategy:

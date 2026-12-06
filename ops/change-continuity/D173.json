@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E354",
+    "id": "D173-E355",
     "date_vn": "2026-12-07",
-    "summary": "Draft streamlined project instructions; existing gates unchanged",
-    "status": "STREAMLINED_PROJECT_INSTRUCTIONS_DRAFT__NOT_ACTIVATED__RUST_PARITY_PENDING",
+    "summary": "Owner-approved scoped repository process and Rust CI setup",
+    "status": "OWNER_APPROVED_STREAMLINED_PROCESS_AND_RUST_CI__EXACT_CI_PENDING__NO_RELEASE",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7817,6 +7817,31 @@
       ],
       "evidence": "E353; PR1006 at d7f6cfd808fa6b8353606b422a058fa52da01bd7; docs/AI_WORKING_CONTRACT.md; docs/CHANGE_CONTINUITY_PROTOCOL.md; ops/project-scope.json.",
       "next_action": "Continue previously authorized Rust work; streamlined policy remains a proposal until explicitly adopted and canonical governance reconciled.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
+    },
+    {
+      "id": "D173-E355",
+      "date_vn": "2026-12-07",
+      "kind": "OWNER_COMMAND",
+      "change_id": "D173",
+      "topic": "Owner approves repo setup then project instruction alignment",
+      "status": "OWNER_APPROVED_STREAMLINED_PROCESS_AND_RUST_CI__EXACT_CI_PENDING__NO_RELEASE",
+      "owner_approval": true,
+      "facts": [
+        "Owner explicitly authorizes process/CI setup without removing prior safety principles.",
+        "Governance-only PR1007 from main updates AGENTS, AI working contract, continuity protocol, Owner decision and manifest; essential bootstrap 23 to 13, historical sources retained. No unfinished Rust code in that PR.",
+        "Active Rust PR1006 aligns same policies, adds read-only candidate CI cancellation and Cargo dependency cache; existing Agent/Host tests, build, DOM, artifact hashes and all release gates unchanged. Exact-base legacy diagnostics reused only for verified v195 base with existing failed receipt; different base reruns same matrix.",
+        "Main ruleset 23574276 active requires authority and continuity; neither changed. Additional branch protection API denied (403); no changes to protection or production workflows. D172 isolation, secrets, signed distribution, parity and mixed-fleet gates preserved."
+      ],
+      "unverified": [
+        "New exact CI, cache hit and performance improvement; governance PR1007 protected merge; native runtime parity and Rust release still incomplete."
+      ],
+      "evidence": "PR1007 source 8c2f5ef849f708242eaba37adda098f4cac28409; PR1006 prior b91fbaed40515719477aa34979e8c79c37f1f676; v195 exact diagnostic 47686437139, accepted base 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c; main ruleset 23574276.",
+      "next_action": "Verify governance-only PR and Rust candidate CI; merge governance separately only after required checks; continue direct integrated v195 workflow port. No Agent release from this change.",
       "working_branch": "docs/d173-agent-rust-ui-review-20261206",
       "pr": 1006,
       "field_pass": false,

@@ -6,6 +6,10 @@ on:
       - '.github/workflows/agent-rust-core-ci.yml'
 permissions:
   contents: read
+# Only supersede read-only Rust candidate builds, never release workflows.
+concurrency:
+  group: rust-v2-candidate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 jobs:
   core:
     runs-on: windows-latest
@@ -17,6 +21,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Cache Cargo dependencies (no executable or target cache)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-rust-v2-cargo-${{ hashFiles('relay-agent-rust/Cargo.lock') }}
       - name: Check toolchain
         run: rustc --version
       - name: Test deterministic core
@@ -52,6 +63,13 @@ jobs:
         working-directory: relay-agent-rust/host
     steps:
       - uses: actions/checkout@v4
+      - name: Cache Cargo dependencies (no executable or target cache)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-rust-v2-cargo-${{ hashFiles('relay-agent-rust/host/Cargo.lock') }}
       - name: Test Host policies without WMS or network runtime
         run: cargo test --locked --all-targets
       - name: Build native Host executable (no release)
