@@ -1,0 +1,246 @@
+//! Native Firestore v1 Listen (D157 v195 pending query).
+//! One cancellable, owner-labelled HTTP/2 gRPC stream; no WMS credentials,
+//! no provider writes and no automatic runtime activation in this adapter.
+//! The shared session/PRIMARY/lease fence belongs to SessionRuntime.
+//! Official protobuf types: googleapis-tonic-google-firestore-v1 0.34.0.
+#![cfg(windows)]
+use crate::{auth::AuthenticatedSession,confirm_queue::Owner,confirm_runtime::ListenerBatch,
+    confirm_wire::{self,Pending},ha_wire,usage_guard};
+use googleapis_tonic_google_firestore_v1::google::firestore::v1 as fs;
+use fs::{firestore_client::FirestoreClient,listen_request,listen_response,structured_query as q,target,value};
+use prost_types::Timestamp;
+use serde_json::{json,Map,Value};
+use std::{collections::{HashMap,VecDeque},sync::{Arc,Mutex},thread::{self,JoinHandle},time::Duration};
+use tokio::sync::{mpsc,oneshot};
+use tokio_stream::wrappers::ReceiverStream;
+use tonic::{Code,Request,Status,transport::{ClientTlsConfig,Endpoint}};
+const DATABASE:&str="projects/supra-inventory-beta/databases/(default)";
+const TARGET:i32=157;
+const CAPACITY:usize=256;
+const MAX_DRAIN:usize=100;
+type Wake=Arc<dyn Fn()+Send+Sync>;
+fn timestamp(ms:i64)->Timestamp{Timestamp{seconds:ms.div_euclid(1000),nanos:(ms.rem_euclid(1000)*1_000_000)as i32}}
+fn stamp(t:&Timestamp)->Option<String>{
+    if !(0..1_000_000_000).contains(&t.nanos){return None;}
+    let s=confirm_wire::utc_stamp(t.seconds.checked_mul(1000)?)?;
+    Some(format!("{}.{:09}Z",s.get(..19)?,t.nanos))
+}
+fn pending_target(now:i64)->fs::ListenRequest{
+    let filter=|field:&str,op:i32,v:value::ValueType|q::Filter{filter_type:Some(q::filter::FilterType::FieldFilter(
+        q::FieldFilter{field:Some(q::FieldReference{field_path:field.into()}),op,
+            value:Some(fs::Value{value_type:Some(v)})}))};
+    let query=fs::StructuredQuery{
+        from:vec![q::CollectionSelector{collection_id:"relay_poc_jobs".into(),all_descendants:false}],
+        r#where:Some(q::Filter{filter_type:Some(q::filter::FilterType::CompositeFilter(q::CompositeFilter{
+            op:1,filters:vec![filter("status",5,value::ValueType::StringValue("PENDING".into())),
+                filter("created_at",4,value::ValueType::TimestampValue(timestamp(now.saturating_sub(confirm_wire::MAX_PENDING_MS))))]}))}),
+        order_by:vec![q::Order{field:Some(q::FieldReference{field_path:"created_at".into()}),direction:1}],
+        ..Default::default()
+    };
+    fs::ListenRequest{database:DATABASE.into(),target_change:Some(listen_request::TargetChange::AddTarget(fs::Target{
+        target_type:Some(target::TargetType::Query(target::QueryTarget{parent:format!("{DATABASE}/documents"),
+            query_type:Some(target::query_target::QueryType::StructuredQuery(query))})),
+        target_id:TARGET,..Default::default()})),..Default::default()}
+}
+fn typed(v:&fs::Value,depth:usize)->Option<Value>{
+    if depth>12{return None;}
+    Some(match v.value_type.as_ref()?{
+        value::ValueType::StringValue(s)=>json!({"stringValue":s}),
+        value::ValueType::IntegerValue(n)=>json!({"integerValue":n.to_string()}),
+        value::ValueType::BooleanValue(b)=>json!({"booleanValue":b}),
+        value::ValueType::DoubleValue(n) if n.is_finite()=>json!({"doubleValue":n}),
+        value::ValueType::TimestampValue(t)=>json!({"timestampValue":stamp(t)?}),
+        value::ValueType::ArrayValue(a)=>json!({"arrayValue":{"values":a.values.iter().take(2000).filter_map(|v|typed(v,depth+1)).collect::<Vec<_>>()}}),
+        value::ValueType::MapValue(m)=>json!({"mapValue":{"fields":m.fields.iter().filter_map(|(k,v)|typed(v,depth+1).map(|v|(k.clone(),v))).collect::<Map<String,Value>>()}}),
+        value::ValueType::NullValue(_)=>json!({"nullValue":null}),
+        _=>return None,
+    })
+}
+fn document(d:&fs::Document)->Option<Pending>{
+    let fields=d.fields.iter().filter_map(|(k,v)|typed(v,0).map(|v|(k.clone(),v))).collect::<Map<String,Value>>();
+    // Keep full nanosecond revision for the same REST CAS updateTime.
+    confirm_wire::parse(&json!({"name":d.name,"updateTime":stamp(d.update_time.as_ref()?)?,"fields":fields}))
+}
+#[derive(Default)]
+struct Inbox{ids:VecDeque<String>,docs:HashMap<String,Pending>,connected:bool,done:Option<Code>}
+impl Inbox{
+    fn push(&mut self,d:Pending)->bool{
+        let id=d.id().to_owned();
+        let was_empty=self.docs.is_empty();
+        if !self.docs.contains_key(&id){self.ids.push_back(id.clone());}
+        self.docs.insert(id,d);
+        while self.ids.len()>CAPACITY{if let Some(id)=self.ids.pop_front(){self.docs.remove(&id);}}
+        was_empty
+    }
+    fn remove(&mut self,id:&str){self.docs.remove(id);self.ids.retain(|x|x!=id);}
+    fn clear(&mut self){self.ids.clear();self.docs.clear();}
+    fn drain(&mut self)->Vec<Pending>{
+        let mut out=Vec::new();
+        while out.len()<MAX_DRAIN{
+            let Some(id)=self.ids.pop_front()else{break;};
+            if let Some(d)=self.docs.remove(&id){out.push(d);}
+        }
+        out
+    }
+}
+fn remove_name(inbox:&mut Inbox,name:&str){
+    if let Some(id)=name.strip_prefix(&format!("{DATABASE}/documents/relay_poc_jobs/")){inbox.remove(id);}
+}
+fn permanent(code:Code)->bool{matches!(code,Code::InvalidArgument|Code::PermissionDenied|Code::FailedPrecondition|Code::NotFound|Code::ResourceExhausted|Code::Unimplemented)}
+async fn listen(session:Arc<AuthenticatedSession>,inbox:Arc<Mutex<Inbox>>,wake:Wake)->Result<(),Status>{
+    let endpoint=Endpoint::from_static("https://firestore.googleapis.com")
+        .connect_timeout(Duration::from_secs(7))
+        .tls_config(ClientTlsConfig::new().with_native_roots())
+        .map_err(|_|Status::unavailable("TLS configuration unavailable"))?;
+    let channel=endpoint.connect().await.map_err(|_|Status::unavailable("Firestore route unavailable"))?;
+    let mut client=FirestoreClient::new(channel).max_decoding_message_size(2*1024*1024);
+    let (send,recv)=mpsc::channel(1);
+    send.send(pending_target(usage_guard::now_ms())).await.map_err(|_|Status::cancelled("Listen request closed"))?;
+    let mut request=Request::new(ReceiverStream::new(recv));
+    let mut auth=format!("Bearer {}",session.id_token).parse::<tonic::metadata::MetadataValue<_>>()
+        .map_err(|_|Status::unauthenticated("Invalid token metadata"))?;
+    auth.set_sensitive(true);
+    request.metadata_mut().insert("authorization",auth);
+    request.metadata_mut().insert("google-cloud-resource-prefix",DATABASE.parse().map_err(|_|Status::internal("Invalid database"))?);
+    request.metadata_mut().insert("x-goog-request-params",format!("database={}",ha_wire::escape(DATABASE)).parse()
+        .map_err(|_|Status::internal("Invalid routing metadata"))?);
+    // Keep sender alive: this is a bidirectional RPC, not a half-closed
+    // REST request. No additional target or client heartbeat is invented.
+    let mut stream=tokio::time::timeout(Duration::from_secs(12),client.listen(request)).await
+        .map_err(|_|Status::deadline_exceeded("Listen open timeout"))??.into_inner();
+    loop{
+        let Some(response)=stream.message().await? else{break;};
+        if !usage_guard::allow_fast_path(){return Err(Status::resource_exhausted("Local read margin"));}
+        let mut notify=false;
+        {
+            let mut state=inbox.lock().map_err(|_|Status::internal("Inbox unavailable"))?;
+            match response.response_type{
+                Some(listen_response::ResponseType::TargetChange(t))=>{
+                    if let Some(cause)=t.cause{if cause.code!=0{return Err(Status::new(Code::from_i32(cause.code),"Target rejected"));}}
+                    // RESET invalidates queued target evidence. A REMOVE
+                    // without a cause still ends this owned target.
+                    if t.target_change_type==4{state.clear();}
+                    if t.target_change_type==2{return Err(Status::unavailable("Target removed"));}
+                },
+                Some(listen_response::ResponseType::DocumentChange(c))=>{
+                    usage_guard::record_listener();
+                    if let Some(d)=c.document{
+                        if c.removed_target_ids.contains(&TARGET){remove_name(&mut state,&d.name);}
+                        else if let Some(p)=document(&d){notify|=state.push(p);}
+                    }
+                },
+                Some(listen_response::ResponseType::DocumentRemove(d))=>{
+                    usage_guard::record_listener();remove_name(&mut state,&d.document);
+                },
+                Some(listen_response::ResponseType::DocumentDelete(d))=>{
+                    usage_guard::record_listener();remove_name(&mut state,&d.document);
+                },
+                _=>{},
+            }
+            if !state.connected{state.connected=true;notify=true;}
+        }
+        if notify{wake();}
+    }
+    drop(send);
+    Err(Status::unavailable("Listen stream ended"))
+}
+pub struct PendingListener{
+    owner:Owner,inbox:Arc<Mutex<Inbox>>,cancel:Option<oneshot::Sender<()>>,task:Option<JoinHandle<()>>,
+}
+impl PendingListener{
+    /// The runtime verifies current shared session, PRIMARY generation and
+    /// lease before calling. An owner label is immutable for the stream.
+    pub(crate) fn start(session:Arc<AuthenticatedSession>,owner:Owner,wake:Wake)->std::io::Result<Self>{
+        if session.firebase_uid!=owner.firebase_uid||session.app_user_id!=owner.app_user||owner.generation.is_empty()||
+            owner.instance.is_empty()||session.expires_at_ms<=usage_guard::now_ms()||!usage_guard::allow_fast_path(){
+            return Err(std::io::Error::other("LISTEN_OWNER_UNVERIFIED"));
+        }
+        let inbox=Arc::new(Mutex::new(Inbox::default()));let inner=inbox.clone();
+        let (cancel,mut stop)=oneshot::channel();
+        let task=thread::Builder::new().name("supra-confirm-listen".into()).spawn(move||{
+            let code=if !crate::windows_http::direct_firestore_allowed(){Code::Unavailable}
+            else{match tokio::runtime::Builder::new_current_thread().enable_all().build(){
+                Ok(runtime)=>{
+                    let result=runtime.block_on(async{
+                        tokio::select!{
+                            _=&mut stop=>Code::Cancelled,
+                            r=listen(session,inner.clone(),wake.clone())=>r.err().map_or(Code::Unavailable,|e|e.code()),
+                        }
+                    });
+                    runtime.shutdown_timeout(Duration::from_millis(1500));result
+                },
+                Err(_)=>Code::Unavailable,
+            }};
+            if let Ok(mut state)=inner.lock(){state.connected=false;state.done=Some(code);}
+            wake();
+        })?;
+        Ok(Self{owner,inbox,cancel:Some(cancel),task:Some(task)})
+    }
+    pub fn owner(&self)->&Owner{&self.owner}
+    pub fn connected(&self)->bool{self.inbox.lock().is_ok_and(|s|s.connected)}
+    pub fn finished(&self)->Option<Code>{self.inbox.lock().ok().and_then(|s|s.done)}
+    pub fn drain(&mut self)->Option<ListenerBatch>{
+        let docs=self.inbox.lock().ok()?.drain();
+        if docs.is_empty(){None}else{Some(ListenerBatch{owner:self.owner.clone(),docs})}
+    }
+    pub fn has_pending(&self)->bool{self.inbox.lock().is_ok_and(|s|!s.docs.is_empty())}
+    pub fn stop(&mut self)->std::thread::Result<()>{
+        if let Some(cancel)=self.cancel.take(){let _=cancel.send(());}
+        let result=self.task.take().map_or(Ok(()),JoinHandle::join);
+        if let Ok(mut s)=self.inbox.lock(){s.clear();s.connected=false;}
+        result
+    }
+}
+impl Drop for PendingListener{fn drop(&mut self){let _=self.stop();}}
+/// Reconnect policy belongs to the authenticated owner, not a stream holding
+/// an old token. Permanent errors cool down; auth failure requests refresh.
+#[derive(Default)]
+pub struct Reconnect{owner:Option<Owner>,next:i64,backoff:i64}
+impl Reconnect{
+    pub fn due(&mut self,owner:&Owner,now:i64)->bool{
+        if self.owner.as_ref()!=Some(owner){self.owner=Some(owner.clone());self.next=0;self.backoff=2000;}
+        now>=self.next
+    }
+    pub fn accepted(&mut self){self.backoff=2000;}
+    pub fn failed(&mut self,code:Code,now:i64){
+        let wait=if permanent(code){300_000}else if code==Code::Unauthenticated{2000}else{self.backoff.clamp(2000,60_000)};
+        self.next=now.saturating_add(wait);
+        self.backoff=if permanent(code)||code==Code::Unauthenticated{2000}else{(wait*2).min(60_000)};
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn at()->i64{ha_wire::utc_ms("2026-12-07T02:00:00Z").unwrap()}
+    fn owner()->Owner{Owner{firebase_uid:"u".into(),app_user:"a".into(),generation:"g".into(),instance:"rust".into()}}
+    fn pending(id:&str,rev:&str)->Pending{
+        confirm_wire::parse(&json!({"name":format!("{DATABASE}/documents/relay_poc_jobs/{id}"),"updateTime":rev,
+            "fields":{"status":{"stringValue":"PENDING"},"request_id":{"stringValue":id},"source":{"stringValue":"ANDROID_CONFIRM_V1"},
+            "created_at":{"timestampValue":"2026-12-07T02:00:00Z"},"suffix":{"stringValue":"123"},
+            "picker_uid":{"stringValue":"synthetic"},"picker_user_id":{"stringValue":"synthetic"}}})).unwrap()
+    }
+    #[test]fn exact_query_and_revision(){
+        let req=pending_target(at());assert_eq!(req.database,DATABASE);
+        let Some(listen_request::TargetChange::AddTarget(t))=req.target_change else{panic!()};
+        assert_eq!(t.target_id,157);
+        let Some(target::TargetType::Query(query))=t.target_type else{panic!()};
+        let Some(target::query_target::QueryType::StructuredQuery(q))=query.query_type else{panic!()};
+        assert_eq!(q.from[0].collection_id,"relay_poc_jobs");assert!(q.limit.is_none());
+        assert_eq!(stamp(&Timestamp{seconds:at()/1000,nanos:123456789}).unwrap(),"2026-12-07T02:00:00.123456789Z");
+    }
+    #[test]fn bounded_inbox_removal_and_readd(){
+        let mut q=Inbox::default();let rev="2026-12-07T02:00:00.123456Z";
+        for n in 0..300{q.push(pending(&format!("j{n}"),rev));}
+        assert_eq!(q.docs.len(),256);assert_eq!(q.ids.len(),256);
+        q.remove("j299");q.push(pending("j299",rev));
+        assert_eq!(q.ids.iter().filter(|x|*x=="j299").count(),1);
+        let docs=q.drain();assert_eq!(docs.len(),100);assert_eq!(docs[0].id(),"j44");
+    }
+    #[test]fn retry_cooldown_is_generation_scoped(){
+        let mut r=Reconnect::default();let mut a=owner();let t=at();
+        assert!(r.due(&a,t));r.failed(Code::PermissionDenied,t);
+        assert!(!r.due(&a,t+299999));assert!(r.due(&a,t+300000));
+        r.failed(Code::Unavailable,t);assert!(!r.due(&a,t+1999));
+        a.generation="new".into();assert!(r.due(&a,t+1));
+    }
+}

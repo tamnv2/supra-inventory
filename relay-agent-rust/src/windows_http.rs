@@ -35,8 +35,39 @@ extern "system" {
     fn WinHttpReadData(handle:H,buffer:*mut c_void,bytes:u32,read:*mut u32)->i32;
     fn WinHttpCloseHandle(handle:H)->i32;
 }
+#[repr(C)]
+struct IeProxy{auto_detect:i32,config:*mut u16,proxy:*mut u16,bypass:*mut u16}
+#[repr(C)]
+struct AutoProxy{flags:u32,detect_flags:u32,config:*const u16,reserved:*mut c_void,reserved2:u32,auto_logon:i32}
+#[repr(C)]
+struct ProxyInfo{access:u32,proxy:*mut u16,bypass:*mut u16}
+#[link(name="winhttp")]
+extern "system"{
+    fn WinHttpGetIEProxyConfigForCurrentUser(config:*mut IeProxy)->i32;
+    fn WinHttpGetProxyForUrl(session:H,url:*const u16,options:*mut AutoProxy,info:*mut ProxyInfo)->i32;
+}
 #[link(name="kernel32")]
-extern "system" { fn GetLastError()->u32; }
+extern "system" { fn GetLastError()->u32;fn GlobalFree(mem:H)->H; }
+impl Drop for IeProxy{
+    fn drop(&mut self){for p in [self.config,self.proxy,self.bypass]{if !p.is_null(){unsafe{GlobalFree(p.cast());}}}}
+}
+impl Drop for ProxyInfo{
+    fn drop(&mut self){for p in [self.proxy,self.bypass]{if !p.is_null(){unsafe{GlobalFree(p.cast());}}}}
+}
+/// Direct-only gRPC transport must not bypass an Office proxy/PAC. Until
+/// proxy-tunnel parity is verified, a named or unresolvable proxy keeps the
+/// optional realtime path off and leaves the accepted WinHTTP REST fallback.
+pub(crate) fn direct_firestore_allowed()->bool{
+    let mut cfg=IeProxy{auto_detect:0,config:ptr::null_mut(),proxy:ptr::null_mut(),bypass:ptr::null_mut()};
+    if unsafe{WinHttpGetIEProxyConfigForCurrentUser(&mut cfg)}==0{return false;}
+    if cfg.auto_detect==0&&cfg.config.is_null(){return cfg.proxy.is_null();}
+    let Ok(s)=handle(unsafe{WinHttpOpen(wide("SUPRA-Agent-Rust").as_ptr(),1,ptr::null(),ptr::null(),0)})else{return false;};
+    let mut options=AutoProxy{flags:(if cfg.auto_detect!=0{1}else{0})|(if cfg.config.is_null(){0}else{2}),
+        detect_flags:if cfg.auto_detect!=0{3}else{0},config:cfg.config,reserved:ptr::null_mut(),reserved2:0,auto_logon:0};
+    let mut info=ProxyInfo{access:0,proxy:ptr::null_mut(),bypass:ptr::null_mut()};
+    let ok=unsafe{WinHttpGetProxyForUrl(s.0,wide("https://firestore.googleapis.com/").as_ptr(),&mut options,&mut info)};
+    ok!=0&&info.access==1&&info.proxy.is_null()
+}
 struct Handle(H);
 impl Drop for Handle { fn drop(&mut self){unsafe{WinHttpCloseHandle(self.0);}} }
 #[derive(Clone,Copy)]
@@ -256,7 +287,9 @@ impl auth::Transport for WindowsAuthTransport<'_>{
 pub struct WindowsSessionTransport;
 impl Transport for WindowsSessionTransport{
     fn send(&mut self,r:Request<'_>)->Result<Response,Error>{
+        let query=r.method=="POST"&&r.url.ends_with(":runQuery");
         for attempt in 1..=3{
+            crate::usage_guard::record_request(r.method,query);
             match send_once(&r){
                 Ok(response)=>return Ok(response),
                 Err(e)=>match retry_delay(if r.method=="POST"&&r.url.ends_with(crate::presence::QUERY_PATH)&&

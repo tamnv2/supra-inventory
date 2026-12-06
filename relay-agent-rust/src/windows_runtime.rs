@@ -43,10 +43,16 @@ mod history;
 pub struct NativeBusiness{
     ha:NativeHa,confirm:crate::confirm_runtime::ConfirmRuntime,history:history::History,
     fleet:Vec<crate::presence::View>,
+    pending:Option<crate::windows_realtime::PendingListener>,
+    reconnect:crate::windows_realtime::Reconnect,
 }
 impl NativeBusiness{
     pub fn history_snapshot(&self)->String{self.history.compact_snapshot()}
     pub fn history_invalid_records(&self)->usize{self.history.invalid_records()}
+    fn stop_pending(&mut self)->Result<(),Error>{
+        if let Some(p)=self.pending.as_mut(){p.stop().map_err(|_|Error::HaStopUnverified)?;}
+        self.pending=None;Ok(())
+    }
     fn ready_standby(&self,now:i64)->bool{
         self.ha.coordinator.snapshot().is_some_and(|s|self.fleet.iter().any(|v|{
             let p=&v.presence;p.wms_ready&&p.heartbeat_ms>0&&
@@ -54,6 +60,9 @@ impl NativeBusiness{
                 (p.instance==s.standby||p.instance==s.next_b)
         }))
     }
+}
+impl Drop for NativeBusiness{
+    fn drop(&mut self){let _=self.stop_pending();self.confirm.stop();self.ha.lease.clear();}
 }
 fn now_ms()->i64{
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
@@ -116,10 +125,11 @@ impl<'a> SessionRuntime<'a>{
         }
         self.session=Some(std::sync::Arc::new(s));Ok(true)
     }
-    pub fn refresh_if_needed(&mut self)->Result<(),Error>{
+    pub fn refresh_if_needed(&mut self)->Result<(),Error>{self.refresh_session(false)}
+    fn refresh_session(&mut self,force:bool)->Result<(),Error>{
         let old=self.session.as_ref().ok_or(Error::NotAuthenticated)?;
         let now=now_ms();
-        if old.expires_at_ms>now.saturating_add(120_000){return Ok(());}
+        if !force&&old.expires_at_ms>now.saturating_add(120_000){return Ok(());}
         let next=auth::refresh(&mut self.auth,&old.login_name,&old.refresh_token,now).map_err(Error::Auth)?;
         if next.firebase_uid!=old.firebase_uid||next.app_user_id!=old.app_user_id||next.role!=old.role||
             next.base_role!=old.base_role||next.expires_at_ms<=now{return Err(Error::IdentityChanged);}
@@ -187,7 +197,7 @@ impl<'a> SessionRuntime<'a>{
     pub fn start_business(&mut self)->Result<NativeBusiness,Error>{
         let mut history=history::History::new(self.paths.data.clone());
         history.load_day(now_ms()).map_err(|_|Error::HistoryStorage)?;
-        Ok(NativeBusiness{ha:self.start_ha()?,confirm:crate::confirm_runtime::ConfirmRuntime::default(),history,fleet:Vec::new()})
+        Ok(NativeBusiness{ha:self.start_ha()?,confirm:crate::confirm_runtime::ConfirmRuntime::default(),history,fleet:Vec::new(),pending:None,reconnect:crate::windows_realtime::Reconnect::default()})
     }
     pub fn business_ha_cycle(&mut self,b:&mut NativeBusiness,local:impl FnMut()->crate::ha_runtime::Local,
         office:bool,probe:impl FnMut()->bool,generation:impl FnMut()->String)
@@ -195,22 +205,71 @@ impl<'a> SessionRuntime<'a>{
         let result=self.ha_cycle(&mut b.ha,local,office,probe,generation);
         match &result{
             Ok(Some(rows))=>b.fleet=rows.clone(),
-            Err(_)=>b.fleet.clear(),
+            Err(_)=>{b.fleet.clear();b.stop_pending()?;},
             _=>{},
         }
         result
     }
+    /// Determine ingress identity from actual session/role/lease; a UI flag
+    /// or an open socket alone cannot make a stream owner.
+    fn pending_owner(&self,b:&NativeBusiness,local:crate::ha_runtime::Local)->Option<crate::confirm_queue::Owner>{
+        let s=self.session.as_ref()?;
+        let snapshot=b.ha.coordinator.snapshot()?;
+        if b.ha.stopping||!b.ha.matches(&self.instance,s)||s.expires_at_ms<=local.now||
+            !b.ha.coordinator.coordination_healthy()||b.ha.coordinator.role()!=crate::ha_wire::Role::Primary||
+            snapshot.primary!=self.instance||!local.relay(Some(snapshot))||
+            b.ha.proof(&snapshot.generation,local.now).is_none(){return None;}
+        Some(crate::confirm_queue::Owner{firebase_uid:s.firebase_uid.clone(),app_user:s.app_user_id.clone(),
+            generation:snapshot.generation.clone(),instance:self.instance.clone()})
+    }
+    fn reconcile_pending(&mut self,b:&mut NativeBusiness,local:&impl Fn()->crate::ha_runtime::Local,
+        wake:std::sync::Arc<dyn Fn()+Send+Sync>)->Result<(Option<crate::confirm_runtime::ListenerBatch>,bool),Error>{
+        let sample=||{let mut l=local();l.now=now_ms();l};
+        let Some(owner)=self.pending_owner(b,sample())else{b.stop_pending()?;return Ok((None,false));};
+        if b.pending.as_ref().is_some_and(|p|p.owner()!=&owner){b.stop_pending()?;}
+        let batch=b.pending.as_mut().and_then(|p|p.drain());
+        if !crate::usage_guard::allow_fast_path(){b.stop_pending()?;return Ok((batch,false));}
+        if let Some(p)=b.pending.as_ref(){
+            if p.connected(){b.reconnect.accepted();}
+            if let Some(code)=p.finished(){
+                if !p.has_pending(){
+                    b.stop_pending()?;
+                    b.reconnect.failed(code,now_ms());
+                    if code==tonic::Code::Unauthenticated{self.refresh_session(true)?;}
+                }
+            }
+        }
+        if b.pending.is_none()&&b.reconnect.due(&owner,now_ms()){
+            self.require_current()?;
+            let session=self.session.as_ref().ok_or(Error::NotAuthenticated)?.clone();
+            let l=sample();
+            let proof=b.ha.proof(&owner.generation,l.now);
+            let allowed=self.pending_owner(b,l).as_ref()==Some(&owner)&&
+                b.ha.coordinator.verify_ingress(&mut WindowsSessionTransport,&session,l,proof.as_ref()).map_err(Error::Ha)?;
+            if !allowed||self.pending_owner(b,sample()).as_ref()!=Some(&owner){
+                return Ok((None,false));
+            }
+            match crate::windows_realtime::PendingListener::start(session,owner,wake){
+                Ok(listener)=>b.pending=Some(listener),
+                Err(_)=>b.reconnect.failed(tonic::Code::Unavailable,now_ms()),
+            }
+        }
+        let connected=b.pending.as_ref().is_some_and(|p|p.connected());
+        Ok((batch,connected))
+    }
     /// Bind native Confirm to the real protected browser and accepted HA
     /// generation; only durable ACK outcomes enter isolated local history.
     pub fn business_confirm_cycle(&mut self,b:&mut NativeBusiness,web:Option<&mut crate::windows_browser_runtime::WebSession>,
-        local:impl Fn()->crate::ha_runtime::Local,poll:crate::confirm_runtime::PollState,
-        listener:Option<crate::confirm_runtime::ListenerBatch>,network:&str,token:impl FnMut()->String,
-        reserve:impl FnMut()->bool,presence:impl FnMut(&serde_json::Value)->Option<i64>)
+        local:impl Fn()->crate::ha_runtime::Local,mut poll:crate::confirm_runtime::PollState,
+        wake:std::sync::Arc<dyn Fn()+Send+Sync>,network:&str,token:impl FnMut()->String,
+        presence:impl FnMut(&serde_json::Value)->Option<i64>)
         ->Result<crate::confirm_runtime::CycleResult,Error>{
         self.refresh_if_needed()?;
         let session=self.session.as_ref().ok_or(Error::NotAuthenticated)?;
         if b.ha.stopping||!b.ha.matches(&self.instance,session){return Err(Error::IdentityChanged);}
         let agent=session.login_name.clone();
+        let (listener,connected)=self.reconcile_pending(b,&local,wake)?;
+        poll.listener_connected=connected;
         let generation=b.ha.coordinator.snapshot().map(|s|s.generation.clone()).unwrap_or_default();
         let instance=b.ha.instance.clone();
         let standby=b.ready_standby(now_ms());
@@ -236,16 +295,16 @@ impl<'a> SessionRuntime<'a>{
         let mut history_error=false;
         let history=&mut b.history;
         let result=self.confirm_cycle(&mut b.confirm,&mut b.ha.coordinator,&mut WindowsSessionTransport,
-            sample,proof,browser,ready,poll,listener,network,token,reserve,presence,|doc,out|{
+            sample,proof,browser,ready,poll,listener,network,token,crate::usage_guard::reserve_resilience,presence,|doc,out|{
                 if history.record_ack(now_ms(),&agent,doc,out).is_err(){history_error=true;}
             })?;
-        if !b.ha.coordinator.coordination_healthy(){lease.clear();}
+        if !b.ha.coordinator.coordination_healthy(){lease.clear();b.stop_pending()?;}
         if history_error{return Err(Error::HistoryStorage);}
         Ok(result)
     }
     /// Caller stops ingress before joining REST, lease and shared role.
     pub fn stop_business(&mut self,b:&mut NativeBusiness,generation:impl FnMut()->String)->Result<(),Error>{
-        b.confirm.stop();self.stop_ha(&mut b.ha,generation)
+        b.stop_pending()?;b.confirm.stop();self.stop_ha(&mut b.ha,generation)
     }
     /// Serialized session worker only. Refresh before borrowing session and
     /// bind the production Firestore store to the Confirm authority adapter.

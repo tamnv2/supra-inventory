@@ -20,7 +20,7 @@ fn send(t:&mut impl Transport,s:&AuthenticatedSession,method:&'static str,path:&
     t.send(Request{method,url:&url,token:&s.id_token,body,user_agent:"Agent-Auto-Confirm-Pick-Pack/D126",timeout_ms:12000,safe_read_retry:safe,component})
 }
 fn ok(code:u16)->bool{(200..300).contains(&code)}
-fn utc_stamp(ms:i64)->Option<String>{
+pub(crate) fn utc_stamp(ms:i64)->Option<String>{
     let sec=ms.div_euclid(1000);let mut days=sec.div_euclid(86400);
     if !(0..=2_932_896).contains(&days){return None;}
     let leap=|y:i64|y%4==0&&(y%100!=0||y%400==0);
@@ -54,7 +54,7 @@ impl Pending{
     pub fn id(&self)->&str{resource_id(&self.name).unwrap_or("")}
     pub fn work(&self)->Option<&Work>{if let Kind::Confirm(w)=&self.kind{Some(w)}else{None}}
 }
-fn parse(d:&Value)->Option<Pending>{
+pub(crate) fn parse(d:&Value)->Option<Pending>{
     let name=d.get("name")?.as_str()?;let id=resource_id(name)?;
     let rev=d.get("updateTime")?.as_str()?;ha_wire::utc_ms(rev)?;
     let f=d.get("fields")?;let get=|k|ha_wire::get_string(f,k);let num=|k|ha_wire::get_int(f,k);
@@ -73,9 +73,11 @@ fn parse(d:&Value)->Option<Pending>{
     };
     Some(Pending{name:name.into(),revision:rev.into(),created_ms:created,kind})
 }
-pub fn decode_query(b:&[u8])->Result<Vec<Pending>,Error>{
+pub fn decode_query(b:&[u8])->Result<Vec<Pending>,Error>{decode_query_inner(b,false)}
+fn decode_query_inner(b:&[u8],account:bool)->Result<Vec<Pending>,Error>{
     let v:Value=serde_json::from_slice(b).map_err(|_|Error::InvalidDocument)?;
     let rows=v.as_array().ok_or(Error::InvalidDocument)?;
+    if account{crate::usage_guard::record_query_rows(rows.iter().filter(|x|x.get("document").is_some()).count());}
     if rows.len()>101{return Err(Error::InvalidDocument);}
     let out=rows.iter().filter_map(|x|x.get("document").and_then(parse)).collect::<Vec<_>>();
     if out.len()>100{return Err(Error::InvalidDocument);}Ok(out)
@@ -84,7 +86,7 @@ pub fn read_pending(t:&mut impl Transport,s:&AuthenticatedSession,now:i64)->Resu
     let c=utc_stamp(now.checked_sub(MAX_PENDING_MS).ok_or(Error::InvalidDocument)?).ok_or(Error::InvalidDocument)?;
     let b=serde_json::to_vec(&query(&c)).map_err(|_|Error::InvalidDocument)?;
     let r=send(t,s,"POST",QUERY_PATH,Some(&b),true,"CONFIRM_QUERY")?;
-    if !ok(r.status){return Err(Error::Http(r.status));}decode_query(&r.body)
+    if !ok(r.status){return Err(Error::Http(r.status));}decode_query_inner(&r.body,true)
 }
 #[derive(Default)]
 pub struct Cycle(HashSet<String>);

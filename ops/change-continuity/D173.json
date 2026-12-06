@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E364",
+    "id": "D173-E365",
     "date_vn": "2026-12-07",
-    "summary": "Manual PickList integrated native candidate; gRPC lock preparation",
-    "status": "RUST_MANUAL_PICKLIST_NATIVE_UI_CANDIDATE__GRPC_LOCK_RESOLUTION__FULL_PARITY_RELEASE_HOLD",
+    "summary": "Native gRPC pending Listen bound to existing Confirm/HA and quota; locked candidate",
+    "status": "RUST_GRPC_PENDING_LISTEN_NATIVE_BUSINESS_BOUND__LOCKED_CI_PENDING__FULL_PARITY_RELEASE_HOLD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -8075,6 +8075,33 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E365",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Native Firestore Listen ownership and local quota integration",
+      "status": "RUST_GRPC_PENDING_LISTEN_NATIVE_BUSINESS_BOUND__LOCKED_CI_PENDING__FULL_PARITY_RELEASE_HOLD",
+      "owner_approval": true,
+      "facts": [
+        "E364 exact HEAD 07460cf75420f925f89c13c91d7f4f6e75131133 Rust CI 47693816760 4/4 success, Authority 47693816614, State 47693816791 and D172 47693816937 success; legacy diagnostic 47693816651 failed, no waiver. Manual native tab build/test passed, field operation not verified.",
+        "Read-only scratch lock resolution 47693816643 job 146222118382 passed. Commit exact generated Cargo.lock blob 2cb3fb0cb9685ffaedc10c1dbf66f88f54ccf5e2, runner SHA256 1917f501191fec16ed5f0c4f85c07241b7848515f35a2819db932dd5631c70ad; pinned Tonic 0.14.9 and generated Firestore v1 protocol 0.34.0, 144 packages. Keep original locked CI, remove one-time scratch workflow.",
+        "Port actual v195 FirestoreD157PendingWakeListener target 157, PENDING/35s cutoff, ascending created_at, official protobuf Listen RPC over TLS with Windows native trust roots and scoped auth/resource routing metadata. Keep bidi request stream alive, one owner-labelled bounded 256 inbox, 100 drain, dedupe newest arrival, tombstones/reset, precise nanosecond updateTime, cancellation, generation-scoped retry 2–60s/5min permanent and forced token refresh on unauthenticated. No provider writes from listener.",
+        "Integrate stream lifecycle into NativeBusiness actual Confirm cycle: existing verified current session/PRIMARY/generation/lease and schedule required before stream start, stop on role loss, failed HA or quota, discard foreign generation, pass actual connected flag to REST watchdog and drain to existing fenced Confirm/ACK/history. Stop listener before REST and HA release; drop locally closes lanes. No new provider resources.",
+        "Port v195 local quota read estimates with Pacific day/DST, count actual query returned docs without duplicate JSON decode, 40k optional realtime cutoff and 2k resilience reserve. No cloud metrics polling. Added deterministic query, nanosecond stamp, bounded mailbox, reconnect and quota-day tests.",
+        "Direct-only gRPC checks Windows proxy/PAC for direct route, otherwise fails closed to WinHTTP REST; no silent corporate proxy bypass. Actual proxy tunnel, network epoch, handoff/reclaim listener and quota field measurements are incomplete; no automated live activation or distribution. This is a scoped integration candidate, not full parity."
+      ],
+      "unverified": [
+        "New exact locked native CI, actual TLS/gRPC with Windows Office/PAC and cancellation timing, HA live lifecycle and E278/real failover, full automatic application wiring/SKU/manual field parity, remaining UI/Host, mixed fleet tests, Usage measurements, signed installer and OTA remain unverified; no release/field/Owner PASS."
+      ],
+      "evidence": "v195 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c FirestoreD157Realtime.cs, FirestoreQuotaGuard.cs, FirestoreConfirmationTransport.cs; official Google Firestore v1 protobuf schema; prior exact E364 CI and scratch lock receipt above. New files and integration in this atomic commit.",
+      "next_action": "Complete exact locked native CI and fix errors in scope; finish real application HA lifecycle, handoff/reclaim and proxy/network change parity, SKU export/scheduler/UI, remaining features and signed distribution with mixed-fleet regression. Keep release held until all mandatory gates.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -9383,22 +9410,24 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_NATIVE_MANUAL_PICKLIST_UI_AND_CONFIRM_LIFECYCLE__REALTIME_DEPENDENCY_RESOLUTION__NO_AUTOMATIC_ACTIVATION",
-    "ci": "E364_PENDING__E363_EXACT_CORE_AND_REQUIRED_GUARDS_PASS",
+    "code": "PARTIAL_NATIVE_GRPC_PENDING_LISTEN_AND_CONFIRM_BUSINESS_BINDING__MANUAL_UI__NO_AUTOMATIC_APPLICATION_ACTIVATION",
+    "ci": "E365_LOCKED_NATIVE_CI_PENDING__E364_CORE_AND_REQUIRED_GUARDS_PASS",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47692628764,
-    "core_ci_source_sha": "9191f0b81345209503ccf69e74538b64ce3ee5de",
-    "legacy_ci": "E363_EXACT_HEAD_DIAGNOSTIC_FAIL_47692628857__NO_WAIVER",
+    "core_ci_run": 47693816760,
+    "core_ci_source_sha": "07460cf75420f925f89c13c91d7f4f6e75131133",
+    "legacy_ci": "E364_EXACT_HEAD_DIAGNOSTIC_FAIL_47693816651__NO_WAIVER",
     "host_ci_run": 47680823059,
     "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
-    "latest_candidate_sha": "9191f0b81345209503ccf69e74538b64ce3ee5de",
-    "latest_candidate_ci": 47692628764,
+    "latest_candidate_sha": "07460cf75420f925f89c13c91d7f4f6e75131133",
+    "latest_candidate_ci": 47693816760,
     "agent_build": "NATIVE_EXE_STARTUP_SMOKE_PASS__NOT_OPERATIONAL_PARITY",
     "automation": "PR_CI_BUILD_SMOKE_HASH_ARTIFACT__NO_RELEASE",
     "toolchain_candidate": "PINNED_PRIOR_EXACT_CI_PASS",
-    "execution_policy": "D173_E362_PRODUCT_FIRST_CRITICAL_PATH__INTEGRATED_BATCHES"
+    "execution_policy": "D173_E362_PRODUCT_FIRST_CRITICAL_PATH__INTEGRATED_BATCHES",
+    "grpc_lock_resolution_run": 47693816643,
+    "grpc_lock_sha256": "1917f501191fec16ed5f0c4f85c07241b7848515f35a2819db932dd5631c70ad"
   }
 }

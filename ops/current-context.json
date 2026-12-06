@@ -18,27 +18,28 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E364",
+    "checkpoint_id": "D173-E365",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_MANUAL_PICKLIST_NATIVE_UI_CANDIDATE__GRPC_LOCK_RESOLUTION__FULL_PARITY_RELEASE_HOLD",
+    "status": "RUST_GRPC_PENDING_LISTEN_NATIVE_BUSINESS_BOUND__LOCKED_CI_PENDING__FULL_PARITY_RELEASE_HOLD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
-    "source_ci_sha": "9191f0b81345209503ccf69e74538b64ce3ee5de",
+    "source_ci_sha": "07460cf75420f925f89c13c91d7f4f6e75131133",
     "source_ci_run_ids": [
-      47692628764,
-      47692628928,
-      47692628853,
-      47692628646
+      47693816760,
+      47693816614,
+      47693816791,
+      47693816937,
+      47693816643
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "NATIVE_MANUAL_PICKLIST_AND_GRPC_DEPENDENCY_RESOLUTION__FULL_PARITY_HOLD"
+    "scope": "NATIVE_GRPC_PENDING_LISTEN_BUSINESS_BINDING__EXACT_LOCKED_CI_PENDING__FULL_PARITY_HOLD"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",
