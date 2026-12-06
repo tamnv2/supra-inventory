@@ -33,6 +33,18 @@ impl LeaseWatch{
 /// Serialized owner of shared lease ACKs. Only apply snapshots from the actual
 /// role coordinator, never a UI preference. Caller must hold a valid shared
 /// session claim and apply the shared schedule before invoking the heartbeat.
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct AckProof{instance:String,generation:String,at:i64}
+impl AckProof{
+    pub fn matches(&self,instance:&str,generation:&str,now:i64)->bool{
+        self.instance==instance&&self.generation==generation&&ha_wire::fresh_lease(self.at,now)
+    }
+    pub(crate) fn at(&self)->i64{self.at}
+    #[cfg(test)]
+    pub(crate) fn fixture(instance:&str,generation:&str,at:i64)->Self{
+        Self{instance:instance.into(),generation:generation.into(),at}
+    }
+}
 pub struct Heartbeat<T,C,S>{
     transport:T,clock:C,sleep:S,instance:String,snapshot:Option<Snapshot>,
     allowed:bool,wms_ready:bool,last_ack_ms:i64,
@@ -51,6 +63,11 @@ impl<T:Transport,C:FnMut()->i64,S:FnMut(u64)> Heartbeat<T,C,S>{
             .is_some_and(|s|s.primary==self.instance&&s.generation==generation)
     }
     pub fn ack_ms(&self)->i64{self.last_ack_ms}
+    pub fn proof(&self,now:i64)->Option<AckProof>{
+        let s=self.snapshot.as_ref()?;
+        if !self.owns(&s.generation)||!ha_wire::fresh_lease(self.last_ack_ms,now){return None;}
+        Some(AckProof{instance:self.instance.clone(),generation:s.generation.clone(),at:self.last_ack_ms})
+    }
     pub fn due(&self,now:i64)->bool{
         self.snapshot.as_ref().is_some_and(|s|self.owns(&s.generation))&&
             (self.last_ack_ms==0||now<self.last_ack_ms||now-self.last_ack_ms>=ha_wire::LEASE_HEARTBEAT_MS)

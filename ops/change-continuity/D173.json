@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E337",
+    "id": "D173-E338",
     "date_vn": "2026-12-07",
-    "summary": "HA coordinator composition candidate; exact CI pending",
-    "status": "PARTIAL_RUST_HA_COORDINATOR_CI_PENDING",
+    "summary": "Windows parallel fixture collision fix and generation-bound ACK proof",
+    "status": "PARTIAL_RUST_E338_CI_PENDING",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7412,6 +7412,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E338",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Repair parallel Windows fixture collision and bind HA ACK to exact generation",
+      "status": "E337_TEST_FAILURE_REPRODUCED__E338_FIX_CI_PENDING__RELEASE_HOLD",
+      "owner_approval": true,
+      "facts": [
+        "E337 exact run 47678260080 core job 146173017525: 107 passed, 1 failed; new HA tests passed; failure host_launch.rs:69 Windows AlreadyExists from parallel time-derived fixture directory. Authority, State and D172 isolation PASS.",
+        "Fixture now uses unique process-wide atomic sequence and atomic directory creation; regression test creates 16 fixtures in parallel. No production path changes.",
+        "HA admission now requires a generation-and-instance-bound ACK proof from the independent Heartbeat; stale-generation ACK regression added. No real provider calls or live HA activation."
+      ],
+      "unverified": [
+        "E338 exact CI and full runtime/transport parity; independent signed release. Legacy diagnostic failures remain unwaived."
+      ],
+      "evidence": "PR1006; E337 b264901c12292144f224c4a03440afebb6291a3b; CI 47678260080, core job 146173017525.",
+      "next_action": "Verify fix and complete pending queue/ACK, live coordination and release parity.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -8719,8 +8743,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_HA_COORDINATOR_ROLE_LEASE_AND_RELEASE_COMPOSITION",
-    "ci": "E335_CORE104_PASS__E337_HA_COMPOSITION_CI_PENDING",
+    "code": "PARTIAL_HA_COORDINATOR_GENERATION_BOUND_ACK",
+    "ci": "E337_107_PASS_1_FIXTURE_COLLISION_FAIL__E338_CI_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
@@ -8730,8 +8754,8 @@
     "legacy_ci": "EXACT_V195_BASELINE_FOUR_FAIL__NO_WAIVER",
     "host_ci_run": 47677361937,
     "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
-    "latest_candidate_sha": "f0efd3ddc01a3f3df9ae55ce13b6d8c674becf36",
-    "latest_candidate_ci": 47677361937,
+    "latest_candidate_sha": "b264901c12292144f224c4a03440afebb6291a3b",
+    "latest_candidate_ci": 47678260080,
     "agent_build": "NATIVE_EXE_STARTUP_SMOKE_PASS__NOT_OPERATIONAL_PARITY"
   }
 }

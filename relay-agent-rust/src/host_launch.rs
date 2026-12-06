@@ -65,8 +65,19 @@ mod tests{
     impl Fixture{
         fn new()->Self{
             let n=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let p=std::env::temp_dir().join(format!("supra-rust-host-{}-{n}",std::process::id()));
-            std::fs::create_dir(&p).unwrap();Self(p.canonicalize().unwrap())
+            // Windows clock granularity can produce identical nanosecond
+            // timestamps on parallel test threads. Use atomic create plus a
+            // process-wide sequence; never remove someone else's fixture.
+            static NEXT:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
+            loop{
+                let seq=NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+                let p=std::env::temp_dir().join(format!("supra-rust-host-{}-{n}-{seq}",std::process::id()));
+                match std::fs::create_dir(&p){
+                    Ok(())=>return Self(p.canonicalize().unwrap()),
+                    Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>continue,
+                    Err(e)=>panic!("fixture create failed: {e}"),
+                }
+            }
         }
         fn installed(&self)->LocalPaths{
             let p=LocalPaths::from_local_app_data(&self.0).unwrap();
@@ -77,6 +88,12 @@ mod tests{
         }
     }
     impl Drop for Fixture{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    #[test]fn parallel_fixtures_are_unique(){
+        let all=(0..16).map(|_|std::thread::spawn(Fixture::new)).collect::<Vec<_>>();
+        let fixtures=all.into_iter().map(|h|h.join().unwrap()).collect::<Vec<_>>();
+        let unique=fixtures.iter().map(|f|&f.0).collect::<std::collections::HashSet<_>>();
+        assert_eq!(unique.len(),16);assert!(fixtures.iter().all(|f|f.0.is_dir()));
+    }
     #[test]fn exact_isolated_launch_args_without_creating_profile(){
         let f=Fixture::new();let p=f.installed();
         let launch=HostLaunch::prepare(&f.0,&p.runtime,43210).unwrap();

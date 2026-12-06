@@ -15360,8 +15360,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_HA_COORDINATOR_ROLE_LEASE_AND_RELEASE_COMPOSITION",
-    "ci": "E335_CORE104_PASS__E337_HA_COMPOSITION_CI_PENDING",
+    "code": "PARTIAL_HA_COORDINATOR_GENERATION_BOUND_ACK",
+    "ci": "E337_107_PASS_1_FIXTURE_COLLISION_FAIL__E338_CI_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
@@ -15371,8 +15371,8 @@
     "legacy_ci": "EXACT_V195_BASELINE_FOUR_FAIL__NO_WAIVER",
     "host_ci_run": 47677361937,
     "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
-    "latest_candidate_sha": "f0efd3ddc01a3f3df9ae55ce13b6d8c674becf36",
-    "latest_candidate_ci": 47677361937,
+    "latest_candidate_sha": "b264901c12292144f224c4a03440afebb6291a3b",
+    "latest_candidate_ci": 47678260080,
     "agent_build": "NATIVE_EXE_STARTUP_SMOKE_PASS__NOT_OPERATIONAL_PARITY"
   }
 }

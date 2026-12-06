@@ -3,7 +3,7 @@
 //! caller must serialize role transitions with business admission, and run
 //! the lease lane independently of slow role/presence/browser operations.
 use crate::{auth::AuthenticatedSession,firestore_session::{Transport,Error},
-    ha_election::{self,Applied,Election,Inputs,Plan},ha_lease::{Heartbeat,LeaseWatch,WatchAction},
+    ha_election::{self,Applied,Election,Inputs,Plan},ha_lease::{AckProof,Heartbeat,LeaseWatch,WatchAction},
     ha_wire::{self,Role,Snapshot,RoleRead,LocalFence,Fence},presence,shared_schedule,vps_wire,vps_reclaim};
 
 const STARTUP_CYCLES:u8=4;
@@ -195,10 +195,11 @@ impl Coordinator{
     }
     /// No WMS mutation from cached PRIMARY UI state. Call after current
     /// shared account/session proof, immediately before each business action.
-    pub fn verify_confirm(&mut self,t:&mut impl Transport,s:&AuthenticatedSession,l:Local,ack:i64)->Result<bool,Error>{
+    pub fn verify_confirm(&mut self,t:&mut impl Transport,s:&AuthenticatedSession,l:Local,ack:Option<&AckProof>)->Result<bool,Error>{
         if !self.healthy{return Ok(false);}
         let g=self.snapshot().map(|x|x.generation.clone()).unwrap_or_default();
-        let local=LocalFence{role:self.role(),generation:&g,instance:&self.instance,last_lease_ack_ms:ack,
+        let Some(ack)=ack.filter(|a|a.matches(&self.instance,&g,l.now))else{return Ok(false);};
+        let local=LocalFence{role:self.role(),generation:&g,instance:&self.instance,last_lease_ack_ms:ack.at(),
             relay_enabled:l.relay(self.snapshot()),wms_ready:l.wms_ready};
         match ha_wire::verify_primary(t,&s.gate_session(),&local,l.now,true,|snap|l.relay(snap)){
             Ok(Fence::Verified)=>Ok(true),
@@ -206,8 +207,9 @@ impl Coordinator{
             Err(e)=>{self.mark_failure();Err(e)}
         }
     }
-    pub fn may_recover(&self,created:i64,l:Local,ack:i64)->bool{
-        self.healthy&&self.role()==Role::Primary&&l.relay(self.snapshot())&&l.wms_ready&&ha_wire::fresh_lease(ack,l.now)&&
+    pub fn may_recover(&self,created:i64,l:Local,ack:Option<&AckProof>)->bool{
+        let valid_ack=self.snapshot().is_some_and(|s|ack.is_some_and(|a|a.matches(&self.instance,&s.generation,l.now)));
+        self.healthy&&self.role()==Role::Primary&&l.relay(self.snapshot())&&l.wms_ready&&valid_ack&&
             created>0&&self.recovery_at>0&&created<=self.recovery_at&&
             (0..RECOVERY_REQUEST_MAX).contains(&l.now.saturating_sub(created))&&
             (0..=RECOVERY_WINDOW).contains(&l.now.saturating_sub(self.recovery_at))
@@ -270,12 +272,16 @@ mod tests{
             snapshot("rust","","new"),status(404),snapshot("rust","","new")]);
         c.refresh_role(&mut w,&s,||local(now),||"new".into()).unwrap();
         assert!(c.check_standby(&mut w,&s,||local(now),||true,||"new".into()).unwrap());
-        assert_eq!(c.role(),Role::Primary);assert!(!c.may_recover(now-1000,local(now),0));
-        assert!(!c.verify_confirm(&mut w,&s,local(now),0).unwrap());assert_eq!(w.calls.len(),5);
+        assert_eq!(c.role(),Role::Primary);assert!(!c.may_recover(now-1000,local(now),None));
+        assert!(!c.verify_confirm(&mut w,&s,local(now),None).unwrap());assert_eq!(w.calls.len(),5);
         c.refresh_role(&mut w,&s,||local(now),||"new2".into()).unwrap();
-        assert!(c.verify_confirm(&mut w,&s,local(now),now).unwrap());
-        assert!(c.may_recover(now-1000,local(now),now));
-        assert!(!c.may_recover(now+1,local(now+1),now));
+        let wrong=AckProof::fixture("rust","g",now);
+        assert!(!c.verify_confirm(&mut w,&s,local(now),Some(&wrong)).unwrap());
+        assert!(!c.may_recover(now-1000,local(now),Some(&wrong)));
+        let ack=AckProof::fixture("rust","new",now);
+        assert!(c.verify_confirm(&mut w,&s,local(now),Some(&ack)).unwrap());
+        assert!(c.may_recover(now-1000,local(now),Some(&ack)));
+        assert!(!c.may_recover(now+1,local(now+1),Some(&ack)));
     }
     #[test]fn sku_only_window_never_admits_confirm(){
         let now=ha_wire::utc_ms("2026-12-06T22:15:00Z").unwrap();let l=local(now);
