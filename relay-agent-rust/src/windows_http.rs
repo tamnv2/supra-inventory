@@ -18,6 +18,7 @@ const QUERY_CUSTOM:u32=65535;
 const MAX_BODY:usize=2*1024*1024;
 const HOST:&str="firestore.googleapis.com";
 const SESSION_PREFIX:&str="/v1/projects/supra-inventory-beta/databases/(default)/documents/relay_poc_agent_sessions/";
+const COORD_PREFIX:&str="/v1/projects/supra-inventory-beta/databases/(default)/documents/relay_poc_coordination/";
 #[link(name="winhttp")]
 extern "system" {
     fn WinHttpOpen(agent:*const u16,access:u32,proxy:*const u16,bypass:*const u16,flags:u32)->H;
@@ -63,6 +64,20 @@ fn session_path(url:&str)->Option<&str>{
         b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'|b'.'|b'~'|b'%')){return None;}
     if p.bytes().any(|b|b<=32||b>=127||matches!(b,b'#'|b'\\')){return None;}
     Some(p)
+}
+fn firestore_path(url:&str,method:&str)->Option<&str>{
+    if let Some(path)=session_path(url){
+        return matches!(method,"GET"|"PATCH"|"DELETE").then_some(path);
+    }
+    let path=url.strip_prefix("https://firestore.googleapis.com")?;
+    let tail=path.strip_prefix(COORD_PREFIX)?;
+    let doc=tail.split('?').next()?;
+    if !matches!(method,"GET"|"PATCH")||
+        path.bytes().any(|b|b<=32||b>=127||matches!(b,b'#'|b'\\')){return None;}
+    if doc=="roles"{return Some(path);}
+    let generation=doc.strip_prefix("lease_")?;
+    if generation.is_empty()||!generation.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'|b'%')){return None;}
+    Some(path)
 }
 fn retry_delay(method:&str,safe:bool,attempt:usize,error:Failure)->Option<u64>{
     if method!="GET"||!safe||attempt>=3{return None;}
@@ -123,8 +138,7 @@ fn send_https(host:&str,path:&str,method:&str,token:Option<&str>,content_type:&s
     Ok(RawResponse{response:Response{status:status as u16,body:out},location})
 }
 fn send_once(r:&Request<'_>)->Result<Response,Failure>{
-    let path=session_path(r.url).ok_or(Failure::Invalid)?;
-    if !matches!(r.method,"GET"|"PATCH"|"DELETE"){return Err(Failure::Invalid);}
+    let path=firestore_path(r.url,r.method).ok_or(Failure::Invalid)?;
     send_https(HOST,path,r.method,Some(r.token),"application/json; charset=utf-8",r.user_agent,
         r.body.unwrap_or(&[]),r.timeout_ms,false).map(|r|r.response)
 }
@@ -249,6 +263,15 @@ mod tests{
             assert!(session_path(bad).is_none());
         }
         assert!(session_path(&format!("https://{HOST}{SESSION_PREFIX}../x")).is_none());
+    }
+    #[test]
+    fn ha_path_allowlist_and_no_role_delete(){
+        let roles=format!("https://{HOST}{COORD_PREFIX}roles");
+        assert!(firestore_path(&roles,"GET").is_some());
+        assert!(firestore_path(&format!("{roles}?currentDocument.exists=false"),"PATCH").is_some());
+        assert!(firestore_path(&roles,"DELETE").is_none());
+        assert!(firestore_path(&format!("https://{HOST}{COORD_PREFIX}lease_generation"),"PATCH").is_some());
+        assert!(firestore_path(&format!("https://{HOST}{COORD_PREFIX}operating_schedule"),"PATCH").is_none());
     }
     #[test]
     fn gateway_redirect_scope_and_refresh_form(){
