@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E380",
+    "id": "D173-E381",
     "date_vn": "2026-12-07",
-    "summary": "Integrate authenticated current-day PickList history and modeless SKU approval",
-    "status": "RUST_HISTORY_NATIVE_GRID_AND_MODELESS_SKU_APPROVAL_INTEGRATED__NATIVE_CI_PENDING__PARITY_HELD",
+    "summary": "Fix private history view import and add native grid readback smoke",
+    "status": "RUST_E380_PRIVATE_HISTORY_VIEW_IMPORT_REPAIRED__NATIVE_GRID_SMOKE_ADDED__CI_PENDING",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -8468,6 +8468,29 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E381",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Repair E380 native binary import and verify actual grid",
+      "status": "RUST_E380_PRIVATE_HISTORY_VIEW_IMPORT_REPAIRED__NATIVE_GRID_SMOKE_ADDED__CI_PENDING",
+      "owner_approval": true,
+      "facts": [
+        "E380 f8e0dc0ed2168e9e5c70d7d1a9a60aacce47116d run 47716181626: core compile FAIL E0603 private history module; Host and DOM PASS; evidence SKIPPED.",
+        "Expose only the HistoryView DTO by crate root re-export and import it from the executable, rather than opening private history internals. Extend actual native startup smoke with synthetic non-first report column readback and reset. No provider access; release held."
+      ],
+      "unverified": [
+        "E381 exact build, tests and smoke; full product parity, mixed-version and signed independent release remain incomplete."
+      ],
+      "evidence": "Actions job 146292847408 rustc E0603 src/agent_window.rs; E379 prior exact 4/4 PASS.",
+      "next_action": "Verify E381 native CI and continue remaining integrated parity.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -9776,8 +9799,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "HISTORY_AND_MODELESS_SKU_UI_INTEGRATED__RELEASE_PARITY_GATE_CLOSED",
-    "ci": "E380_NATIVE_CI_PENDING__E379_NATIVE_4_OF_4_PASS",
+    "code": "HISTORY_AND_MODELESS_SKU_UI_IMPORT_REPAIRED__RELEASE_PARITY_GATE_CLOSED",
+    "ci": "E381_NATIVE_CI_PENDING__E380_CORE_E0603_FAIL",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,

@@ -64,6 +64,7 @@ pub mod distribution;
 
 pub mod activity;
 mod history;
+pub use history::HistoryView;
 pub mod daily_summary;
 #[cfg(windows)]
 mod windows_summary;

@@ -3,7 +3,7 @@
 //! lifecycle is wired below; incomplete product parity remains release-held.
 use supra_agent_core::{auth,local_identity::{LocalPaths,single_instance::{MainInstance,Launch}},
     windows_runtime::{SessionRuntime,NativeBusiness,Error},windows_session,
-    ha_runtime::Local,ha_wire::Role,history::HistoryView,usage_guard,vps_reclaim::Notice,vps_wire::Decision,
+    ha_runtime::Local,ha_wire::Role,HistoryView,usage_guard,vps_reclaim::Notice,vps_wire::Decision,
     windows_browser_runtime::WebSession,windows_host_window::HostWindow,windows_network::{self,Mode},shared_schedule::{Action as ScheduleAction,View as ScheduleView}};
 use std::{cell::{Cell,RefCell},ffi::c_void,io,path::PathBuf,ptr,
     sync::{mpsc::{self,Sender,Receiver,RecvTimeoutError},Arc,Mutex,atomic::{AtomicBool,AtomicU64,Ordering}},thread,time::{Duration,Instant}};
@@ -1457,6 +1457,18 @@ fn create_window()->io::Result<(H,Controls)>{
 fn startup_smoke()->io::Result<i32>{
     let (hwnd,controls)=create_window()?;
     controls.layout(hwnd,true,false,false,false,false,false);
+    // Exercise the actual report control, including a non-first column,
+    // without loading any local session or history.
+    let mut synthetic=HistoryView{day:"2026-12-07".into(),rows:vec![std::array::from_fn(|i|format!("test-{i}"))]};
+    render_history(controls.history_grid,controls.history_status,&synthetic);
+    let mut buffer=[0u16;64];
+    let mut item:ListItem=unsafe{std::mem::zeroed()};
+    item.subitem=10;item.text=buffer.as_mut_ptr();item.max=buffer.len() as i32;
+    let count=unsafe{SendMessageW(controls.history_grid,0x1004,0,0)};
+    let len=unsafe{SendMessageW(controls.history_grid,0x1073,0,&mut item as *mut _ as isize)};
+    let history_ok=count==1&&len==7&&String::from_utf16_lossy(&buffer[..7])=="test-10";
+    synthetic.rows.clear();render_history(controls.history_grid,controls.history_status,&synthetic);
+    let history_ok=history_ok&&unsafe{SendMessageW(controls.history_grid,0x1004,0,0)==0};
     let labels=read_text(controls.login,128)=="Đăng nhập Agent"&&
         read_text(controls.web_open,128)=="Mở Web Agent"&&
         read_text(controls.runtime,256).contains("Không dùng vận hành");
@@ -1489,7 +1501,7 @@ fn startup_smoke()->io::Result<i32>{
     let closed=unsafe{IsWindow(hwnd)==0};
     if !closed{unsafe{DestroyWindow(hwnd);}}
     STATE.with(|slot|{slot.borrow_mut().take();});
-    Ok(if labels&&hidden&&restored&&closed&&popup_ok&&sku_popup_ok{0}else{2})
+    Ok(if labels&&hidden&&restored&&closed&&popup_ok&&sku_popup_ok&&history_ok{0}else{2})
 }
 fn config()->Option<(&'static str,&'static str)>{
     // Only the existing protected build inputs. Never log these or embed
