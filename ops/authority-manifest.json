@@ -262,8 +262,8 @@
     ],
     "active_working_change_id": "D173",
     "active_working_pr": 1006,
-    "ref_rule": "D173_E356_GOVERNANCE_MAIN_MERGED__RUST_CI_SETUP_PASS__PARITY_PENDING",
-    "freshness": "2026_12_07_D173_E356",
+    "ref_rule": "D173_E357_RUST_POST_SYNC_CI_PASS__BUILD_SETUP_CANDIDATE_PENDING__PARITY_PENDING",
+    "freshness": "2026_12_07_D173_E357",
     "conflict_rule": "E126_OWNER_DOCS_BACKLOG_ONLY__NO_CODE_OR_RELEASE__E125_AGENT165_TECH_PASS_UNCHANGED__D172_HOLD__STABLE_OWNER_GATED",
     "d172_isolated_exception": {
       "approved": "2026-10-22",

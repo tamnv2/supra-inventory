@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E356",
+    "id": "D173-E357",
     "date_vn": "2026-12-07",
-    "summary": "Governance merged and optimized Rust workflow passed; sync main without runtime change",
-    "status": "GOVERNANCE_MAIN_MERGED__RUST_CI_SETUP_PASS__NEW_BASE_RECHECK_PENDING__NO_RELEASE",
+    "summary": "Verified post-sync Rust CI; pin toolchain and fix partial rerun artifact naming; new CI pending",
+    "status": "RUST_POST_SYNC_CI_PASS__TOOLCHAIN_RETRY_SETUP_CANDIDATE__RECHECK_PENDING__NO_RELEASE",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7872,6 +7872,31 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E357",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Owner requests sub-8000 project instructions and repo/Rust build setup verification",
+      "status": "RUST_POST_SYNC_CI_PASS__TOOLCHAIN_RETRY_SETUP_CANDIDATE__RECHECK_PENDING__NO_RELEASE",
+      "owner_approval": true,
+      "facts": [
+        "E355 governance PR1007 already merged; bootstrap and mandatory gates preserved. Main index still points to merged PR1003; live Rust PR1006 and active_rust_migration_hint resolve working authority. PR1006 stays Draft; no runtime merge or release.",
+        "Post-governance HEAD 02ead253214abc0ff52bf15f053a5a23daa573c9 Rust CI 47688251895 succeeded in all four jobs, Agent tests 134 passed, Host tests 4 passed, native Agent smoke, DOM syntax and unsigned artifact SHA256 checks PASS. Both dependency caches hit. Agent test compilation 37.57 s, release compilation 35.86 s; Host 37.35 s and 26.02 s. Rust 1.100.1 observed on Agent runner. No measured cache speedup or field performance claim.",
+        "Authority 47688251654, continuity/state 47688251810, D172 isolation 47688251776 PASS. Independent diagnostic 47688251650 reproduced E019/E190/E278/UI FAIL on exact governance main 6c50cf71150f09ca9fabc7dee5ecd358aa254dee. Existing required checks and diagnostic workflows remain unchanged; no global CI PASS.",
+        "Scoped Rust CI improvements: pin observed Rust toolchain in Rust subtree; print Agent/Host compiler and Cargo versions; stable workflow-run-scoped artifact names with overwrite allow rerunning failed jobs without losing successful sibling artifacts. Existing locked tests/build, artifact verification, concurrency, cache and release hold unchanged. No changes to business runtime, providers, C# OTA, D172 or Stable."
+      ],
+      "unverified": [
+        "New exact candidate CI, partial-job rerun behavior on GitHub, measured build speedup, operational parity, signed independent distribution and field/Owner acceptance."
+      ],
+      "evidence": "PR1006 HEAD 02ead253214abc0ff52bf15f053a5a23daa573c9; main 6c50cf71150f09ca9fabc7dee5ecd358aa254dee; runs 47688251895,47688251650,47688251654,47688251810,47688251776; ruleset 23574276; E355/E356.",
+      "next_action": "Verify new exact CI and guards; keep legacy failures explicit; continue integrated Agent195 parity and independent signed distribution only after applicable gates.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -7974,7 +7999,8 @@
       "Real Agent195 publish and full coverage still pending"
     ],
     "next_actions": [
-      "Exact CI and protected OTA publication then real WMS coverage"
+      "Exact CI and protected OTA publication then real WMS coverage",
+      "Verify pinned Rust CI and candidate artifact evidence; complete integrated Agent/Host parity and signed independent distribution."
     ],
     "release_boundary": "D173_E293_WEB3325_PRODUCTION_TECH_PASS__RUN44893780330_ATTEMPT1__FIELD_OWNER_PENDING__D172_HOLD__STABLE_OWNER_GATED",
     "pending": []
@@ -9180,19 +9206,20 @@
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
     "code": "PARTIAL_NATIVE_BUSINESS_COMPOSED__NO_LIVE_ACTIVATION",
-    "ci": "E355_RUST_WORKFLOW_PASS__POST_GOVERNANCE_BASE_SYNC_PENDING",
+    "ci": "PASS_4_OF_4_AT_POST_SYNC_HEAD__NEW_CI_SETUP_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47687944923,
-    "core_ci_source_sha": "42928d5f621160f75f81338c28c79d83d1580783",
-    "legacy_ci": "EXACT_V195_BASELINE_FOUR_FAIL__NO_WAIVER",
+    "core_ci_run": 47688251895,
+    "core_ci_source_sha": "02ead253214abc0ff52bf15f053a5a23daa573c9",
+    "legacy_ci": "POST_GOVERNANCE_BASE_FOUR_FAIL_RUN47688251650__NO_WAIVER",
     "host_ci_run": 47680823059,
     "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
-    "latest_candidate_sha": "42928d5f621160f75f81338c28c79d83d1580783",
-    "latest_candidate_ci": 47687944923,
+    "latest_candidate_sha": "02ead253214abc0ff52bf15f053a5a23daa573c9",
+    "latest_candidate_ci": 47688251895,
     "agent_build": "NATIVE_EXE_STARTUP_SMOKE_PASS__NOT_OPERATIONAL_PARITY",
-    "automation": "PR_CI_BUILD_SMOKE_HASH_ARTIFACT__NO_RELEASE"
+    "automation": "PR_CI_BUILD_SMOKE_HASH_ARTIFACT__NO_RELEASE",
+    "toolchain_candidate": "1.100.1_PIN__NEW_CI_PENDING"
   }
 }

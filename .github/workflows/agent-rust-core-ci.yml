@@ -28,8 +28,10 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
           key: ${{ runner.os }}-rust-v2-cargo-${{ hashFiles('relay-agent-rust/Cargo.lock') }}
-      - name: Check toolchain
-        run: rustc --version
+      - name: Check pinned toolchain
+        run: |
+          rustc --version
+          cargo --version
       - name: Test deterministic core
         run: cargo test --locked --all-targets
       - name: Build native Agent and library (no release)
@@ -52,7 +54,9 @@ jobs:
           "$digest  supra-agent-rust.exe" | Set-Content -Encoding ascii (Join-Path $dir.FullName 'SHA256SUMS.txt')
       - uses: actions/upload-artifact@v4
         with:
-          name: rust-v2-agent-unsigned-ci-${{ github.run_attempt }}
+          # Artifacts are scoped to this immutable workflow run; partial job reruns reuse successful siblings.
+          name: rust-v2-agent-unsigned-ci
+          overwrite: true
           path: relay-agent-rust/target/ci-candidate/
           if-no-files-found: error
           retention-days: 3
@@ -70,6 +74,10 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
           key: ${{ runner.os }}-rust-v2-cargo-${{ hashFiles('relay-agent-rust/host/Cargo.lock') }}
+      - name: Check pinned toolchain
+        run: |
+          rustc --version
+          cargo --version
       - name: Test Host policies without WMS or network runtime
         run: cargo test --locked --all-targets
       - name: Build native Host executable (no release)
@@ -85,7 +93,8 @@ jobs:
           "$digest  supra-agent-webview2-host-rust.exe" | Set-Content -Encoding ascii (Join-Path $dir.FullName 'SHA256SUMS.txt')
       - uses: actions/upload-artifact@v4
         with:
-          name: rust-v2-host-unsigned-ci-${{ github.run_attempt }}
+          name: rust-v2-host-unsigned-ci
+          overwrite: true
           path: relay-agent-rust/host/target/ci-candidate/
           if-no-files-found: error
           retention-days: 3
@@ -110,11 +119,11 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: rust-v2-agent-unsigned-ci-${{ github.run_attempt }}
+          name: rust-v2-agent-unsigned-ci
           path: candidate/agent
       - uses: actions/download-artifact@v4
         with:
-          name: rust-v2-host-unsigned-ci-${{ github.run_attempt }}
+          name: rust-v2-host-unsigned-ci
           path: candidate/host
       - name: Verify exact artifact checksums and retain explicit release hold
         shell: bash
