@@ -18,10 +18,10 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E299",
+    "checkpoint_id": "D173-E301",
     "pr": 1001,
     "branch": "docs/d173-e297-sku-read-handover-20261206",
-    "status": "FIX_COMMITTED__SCOPED_CI_RETEST_PENDING",
+    "status": "SKU_SOURCE_AND_D172_CI_PASS__AUTHORITY_RETEST__PRIVATE_PROVISION_BLOCKED",
     "owner_code_direction": "ROLLBACK_EXACT_WEB3323_TREE_ONLY__KEEP_LATEST_BACKEND",
     "owner_merge_approved": true,
     "owner_release_approved": true,

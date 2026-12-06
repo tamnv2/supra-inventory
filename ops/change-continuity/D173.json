@@ -7,12 +7,12 @@
   "pr": 1001,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E300",
+    "id": "D173-E301",
     "date_vn": "2026-12-06",
-    "summary": "Prepare protected release and private verifier provisioning gate",
-    "status": "RELEASE_GATE_PREPARED__SECRET_AND_CI_PENDING",
-    "pr": 1001,
+    "summary": "E298 scoped CI PASS; synchronize derived authority checkpoint before protected release",
+    "status": "SKU_SOURCE_AND_D172_CI_PASS__AUTHORITY_RETEST__PRIVATE_PROVISION_BLOCKED",
     "branch": "docs/d173-e297-sku-read-handover-20261206",
+    "pr": 1001,
     "field_pass": false,
     "owner_pass": false
   },
@@ -6519,6 +6519,23 @@
       ],
       "evidence": "PR1001; source retest ebfb7d0c; continuity run47616262336 success; other CI pending",
       "next_action": "Obtain protected key setup and actual CI receipts before releasing; no main merge while gate fails.",
+      "privacy_safe": true
+    },
+    {
+      "id": "D173-E301",
+      "date_vn": "2026-12-06",
+      "kind": "TEST",
+      "topic": "E298 scoped CI PASS; synchronize derived authority checkpoint before protected release",
+      "status": "SKU_SOURCE_AND_D172_CI_PASS__AUTHORITY_RETEST__PRIVATE_PROVISION_BLOCKED",
+      "owner_approval": null,
+      "facts": [
+        "Source, real SQLite, SKU and D172 regression run47616418625 success at 7788affe; D172 boundary run47616418469 and continuity run47616418575 success.",
+        "Authority guard run47616418314 failed latest checkpoint mismatch; synchronize derived context with E301. No guard relaxation.",
+        "Other historical workflow failures observed; e.g. unchanged Web SLA and fleet host tests. No global CI PASS claim.",
+        "Protected production credential not provisioned or verified; release authorization remains fail-closed."
+      ],
+      "evidence": "PR1001 7788affe63c804530492c2574108d71b722a0c60; CI runs47616418625,47616418469,47616418575,47616418314",
+      "next_action": "Recheck exact head authority and scoped CI; Owner provisions private beta environment key paired with Pickface backend; then exact release gate, merge, live smoke.",
       "privacy_safe": true
     }
   ],
