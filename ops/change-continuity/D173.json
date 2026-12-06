@@ -7,10 +7,10 @@
   "pr": 1001,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E301",
+    "id": "D173-E302",
     "date_vn": "2026-12-06",
-    "summary": "E298 scoped CI PASS; synchronize derived authority checkpoint before protected release",
-    "status": "SKU_SOURCE_AND_D172_CI_PASS__AUTHORITY_RETEST__PRIVATE_PROVISION_BLOCKED",
+    "summary": "Owner approves verified Base Units end-to-end and reports protected key created; source evidence missing",
+    "status": "BASE_UNITS_SOURCE_EVIDENCE_REQUIRED__KEY_OWNER_REPORTED__PRODUCTION_HOLD",
     "branch": "docs/d173-e297-sku-read-handover-20261206",
     "pr": 1001,
     "field_pass": false,
@@ -6537,6 +6537,34 @@
       "evidence": "PR1001 7788affe63c804530492c2574108d71b722a0c60; CI runs47616418625,47616418469,47616418575,47616418314",
       "next_action": "Recheck exact head authority and scoped CI; Owner provisions private beta environment key paired with Pickface backend; then exact release gate, merge, live smoke.",
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E302",
+      "date_vn": "2026-12-06",
+      "kind": "OWNER_COMMAND",
+      "change_id": "D173",
+      "topic": "Owner approves verified Base Units end-to-end and reports protected key created; source evidence missing",
+      "status": "BASE_UNITS_SOURCE_EVIDENCE_REQUIRED__KEY_OWNER_REPORTED__PRODUCTION_HOLD",
+      "owner_approval": true,
+      "decision": "OWNER_APPROVED_VERIFIED_BASE_UNITS_SOURCE_AGENT_DB_FULL_DELTA_VERSION_PICKFACE_API_AND_GUARDED_RELEASE",
+      "facts": [
+        "Owner reports protected integration secret created; runtime verifier and key pairing not independently verified.",
+        "PR1001 is open draft at 0b621496c3a47c751ef53c53acc8ec13be4e6ee0; E298 read-only candidate returns base_units null, no units in retained source.",
+        "D167SkuBrowserExport downloads workbook bytes into RAM and passes to D167SkuWorkbook.Parse; parser requires sku, ten san pham, dc site, ma vtlt, tinh chat lt; does not enumerate retained headers or persist raw workbook. No actual XLSX available to inspect in this session.",
+        "Scoped E298 source, isolation, authority and state guards PASS on exact prior head; no claim of global CI PASS."
+      ],
+      "unverified": [
+        "Actual WMS workbook header and authoritative Base Units semantics/coverage",
+        "Alternative authorized product-master source if existing export lacks units",
+        "Secret runtime provisioning and authenticated Production readback"
+      ],
+      "evidence": "PR1001 0b621496c3a47c751ef53c53acc8ec13be4e6ee0; runs47616711151,47616711157,47616710790,47616711089; relay-agent/D167SkuWorkbook.cs, D167SkuBrowserExport.cs, D167SkuServiceClient.cs",
+      "next_action": "Obtain current original XLSX or sanitized header and representative unit fields from authorized WMS export; if absent, identify and scope an official read-only product master. Preserve valid units on null, update revision on unit changes, test old Agent compatibility, FULL/DELTA/backfill, D172 isolation, signed Agent and exact Worker release gates. No incomplete deployment.",
+      "privacy_safe": true,
+      "working_branch": "docs/d173-e297-sku-read-handover-20261206",
+      "pr": 1001,
+      "field_pass": false,
+      "owner_pass": false
     }
   ],
   "resume": {
