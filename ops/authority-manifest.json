@@ -15,18 +15,7 @@
     "ops/resource-registry.json",
     "docs/OPERATING_PROTOCOL.md",
     "recent_commits_and_ci",
-    "relevant_live_source",
-    "docs/D173_E212_AGENT193_UI_STABILITY_2026-11-12.md",
-    "docs/D173_E213_AGENT193_RELEASE_AUTHORIZATION_2026-11-12.md",
-    "docs/D173_E261_WEB3320_RELEASE_AUTHORIZATION_2026-11-13.md",
-    "docs/D173_E262_WEB3320_POSTSECRET_RELEASE_RECOVERY_2026-11-13.md",
-    "docs/D173_E263_WEB3320_PRODUCTION_RELEASE_RECEIPT_2026-11-13.md",
-    "docs/D173_E264_WEB_GLOBAL_UI_RHYTHM_2026-11-13.md",
-    "docs/D173_E265_WEB3321_RELEASE_AUTHORIZATION_2026-11-13.md",
-    "docs/D173_E266_WEB3321_PRODUCTION_RELEASE_RECEIPT_2026-11-13.md",
-    "docs/D173_E267_WEB3321_FIELD_SPACING_FAIL_2026-11-13.md",
-    "docs/D173_E268_WEB3322_RELEASE_AUTHORIZATION_2026-11-14.md",
-    "docs/D173_E296_WEB3323_ROLLBACK_PRODUCTION_RECEIPT_2026-11-21.md"
+    "relevant_live_source"
   ],
   "canonical_sources": {
     "context_scope": "docs/PROJECT_CONTEXT.md",
@@ -52,7 +41,10 @@
     "implementation": [
       "service/",
       "web/",
-      "android/"
+      "android/",
+      "relay-agent/",
+      "relay-agent-webview2-host/",
+      "relay-agent-rust/"
     ],
     "ci": ".github/workflows/",
     "discussion_continuity_protocol": "docs/CHANGE_CONTINUITY_PROTOCOL.md",
@@ -205,7 +197,7 @@
     ],
     "derived_view_freshness": "CI_FAIL_IF_CURRENT_STATE_MARKERS_MISMATCH",
     "substantive_discussion_checkpoint": [
-      "ops/change-continuity/D171.json",
+      "ops/change-continuity/<active Dxxx>.json",
       "relevant docs/OWNER_DECISIONS.md or docs/specs/* ONLY when Owner approved",
       "ops/project-state.json WHEN meaningful work state changes"
     ]
@@ -480,7 +472,12 @@
       "stable": "OWNER_GATED",
       "owner_command": "2026-11-10_YEU_CAU_PHAT_HANH"
     },
-    "working_pr_lifecycle": "PR1001_SOURCE_GATE_PASS_PROTECTED_MERGE_PENDING"
+    "working_pr_lifecycle": "PR1001_SOURCE_GATE_PASS_PROTECTED_MERGE_PENDING",
+    "active_rust_migration_hint": {
+      "pr": 1006,
+      "branch": "docs/d173-agent-rust-ui-review-20261206",
+      "rule": "DISCOVERY_HINT_ONLY__VERIFY_LIVE_PR__NO_ACCEPTED_RUNTIME_PROMOTION"
+    }
   },
   "bootstrap_read_policy": {
     "mode": "CURRENT_ESSENTIALS_ONLY__HISTORY_ON_DEMAND",
@@ -488,6 +485,8 @@
     "current_index": "ops/current-context.json",
     "historical_documents": "SOURCE_PATHS_RETAINED_IN_CANONICAL_SOURCES_AND_GIT_HISTORY",
     "live_pull_request_state": "MUST_VERIFY_OPEN_MERGED_CLOSED_WITH_GITHUB",
-    "authority_conflict": "FAIL_CLOSED_RECONCILE_LIVE_SOURCE_RELEASE_CI_BEFORE_MUTATION"
+    "authority_conflict": "FAIL_CLOSED_RECONCILE_LIVE_SOURCE_RELEASE_CI_BEFORE_MUTATION",
+    "execution_policy": "D173_E355_COHERENT_BATCHES__EXACT_SHA_EVIDENCE__HISTORY_ON_DEMAND",
+    "checkpoint_policy": "AGGREGATE_ALL_MATERIAL_FACTS_IN_ATOMIC_BATCH__VERIFY_READBACK__NO_DUPLICATE"
   }
 }
