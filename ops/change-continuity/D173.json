@@ -3,16 +3,16 @@
   "project_key": "supra-inventory",
   "source_repo": "tamnv2/supra-inventory",
   "change_id": "D173",
-  "working_branch": "fix/d173-e307-agent195-release-trigger-20261206",
-  "pr": 1003,
+  "working_branch": "fix/d173-e309-agent195-baseline-readback-20261206",
+  "pr": 1004,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E308",
+    "id": "D173-E309",
     "date_vn": "2026-12-06",
-    "summary": "Agent195 OTA-only trigger exact source and native CI PASS; verified prior Worker retained",
-    "status": "WORKER_TRANSPORT_PASS__AGENT195_OTA_ONLY_EXACT_CI_PASS_RELEASE_PENDING",
-    "branch": "fix/d173-e307-agent195-release-trigger-20261206",
-    "pr": 1003,
+    "summary": "Verified Production transport and existing Agent195 tag/channel exact hashes; actual SKU unit backfill pending",
+    "status": "WORKER_TRANSPORT_AND_AGENT195_OTA_READBACK_PASS__FIELD_BASE_UNITS_0_OF_2560_PENDING",
+    "branch": "fix/d173-e309-agent195-baseline-readback-20261206",
+    "pr": 1004,
     "field_pass": false,
     "owner_pass": false
   },
@@ -6715,6 +6715,31 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E309",
+      "date_vn": "2026-12-06",
+      "kind": "TEST",
+      "change_id": "D173",
+      "topic": "Verified Production transport and existing Agent195 tag/channel exact hashes; actual SKU unit backfill pending",
+      "status": "WORKER_TRANSPORT_AND_AGENT195_OTA_READBACK_PASS__FIELD_BASE_UNITS_0_OF_2560_PENDING",
+      "owner_approval": true,
+      "facts": [
+        "PR1003 merged 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c; E307 run47640889383 exact gate and live protected Worker transport passed, but prior v194 baseline guard stopped before publish. No channel overwrite by E307.",
+        "Read-only diagnostic run47641075882 showed actual channel Agent195, Host14 unchanged. Follow-up run47641164172 verified manifest source and tag ref both 1ad55bb30f65d2e4e374692401f9ae102e0769d8 (approved PR1002), actual tag EXE SHA256 and channel EXE SHA256 both a89da5c1550054d472c530ee47beb7eb611a473c46157b9f1ed7e2c40ec52c16; both checksum files match. Host14 SHA remains f7f758131e025eb367b4e97bda59d4bf7f5506fcc703bf862d000daf25d45af2. Existing v195 must not be overwritten or downgraded.",
+        "Run47641164172 job146055655570 protected live full-catalog readback at exact Worker SHA: active=2560, covered=0, missing=2560, day_ready=true, Agent DONE exists, full coverage false. No evidence of updated Agent195 producer publishing units yet.",
+        "The publishing workflow/run attribution for already present v195 is not independently identified; exact approved source, tag, channel and actual digest are directly verified. No secret or source workbook rows committed. D172/Stable unchanged."
+      ],
+      "unverified": [
+        "Agent195 installation on actual PRIMARY, real WMS FULL/DELTA with units, full active coverage, historical absent SKU units, FIELD and OWNER PASS"
+      ],
+      "evidence": "PR1003; E307 run47640889383; PR1004 diagnostics47641075882 and47641164172 (jobs146055655387,146055655570); Worker47640316228",
+      "next_action": "Owner may verify v195 on active PRIMARY and use existing SKU update flow; re-read protected API full coverage after actual producer DONE. No additional release or write until justified.",
+      "working_branch": "fix/d173-e309-agent195-baseline-readback-20261206",
+      "pr": 1004,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -6797,7 +6822,7 @@
       "D173-E293 2026-11-21 Production Web3.3.25 exact main b566f532, push Worker/Web run 44893780330 attempt1 SUCCESS; live official domain GET/health HTTP200 source match, SQLite17/17 operational7/7, Auth/API/OAuth/PDA smoke PASS; FIELD/OWNER pending."
     ],
     "in_progress": [
-      "E308 exact OTA trigger CI PASS; protected Agent195 release pending"
+      "E309 actual Agent195 PRIMARY install and real SKU unit publication; coverage verification"
     ],
     "pending_approval": [
       "E165 2h log cadence 06/08/10/12/14/16/18/20/22/00; Web-to-Service buffered delivery and Service automatic Drive archive; NO LOG CODE until Owner chooses.",
@@ -6814,10 +6839,10 @@
       "D173-E174 proposed full 10-slot log queue/ACK redesign for Android/Agent/Web/Service needs owner review before separate runtime release."
     ],
     "blocked": [
-      "Real Agent195 publish and full coverage still pending"
+      "Physical producer backfill not observed; 0/2560 active units. No authority for fabricating or transferring raw data into public repository."
     ],
     "next_actions": [
-      "Exact CI and protected OTA publication then real WMS coverage"
+      "Verify Agent195 on PRIMARY, run existing SKU update, authenticated full coverage readback."
     ],
     "release_boundary": "D173_E293_WEB3325_PRODUCTION_TECH_PASS__RUN44893780330_ATTEMPT1__FIELD_OWNER_PENDING__D172_HOLD__STABLE_OWNER_GATED",
     "pending": []

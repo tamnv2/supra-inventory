@@ -7694,18 +7694,18 @@
     "protocol": "docs/CHANGE_CONTINUITY_PROTOCOL.md",
     "current_change_id": "D173",
     "journal": "ops/change-continuity/D173.json",
-    "working_branch": "fix/d173-e307-agent195-release-trigger-20261206",
-    "pr": 1003,
-    "latest_checkpoint_id": "D173-E308",
+    "working_branch": "fix/d173-e309-agent195-baseline-readback-20261206",
+    "pr": 1004,
+    "latest_checkpoint_id": "D173-E309",
     "checkpoint_date_vn": "2026-12-06",
     "capture_policy": "EACH_SUBSTANTIVE_DXXX_TURN_APPEND_AND_VERIFY_GITHUB_COMMIT__READ_ONLY_NO_OP_NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
-    "owner_release_gate": "E308_EXACT_AGENT_ONLY_GATE_EXISTING_WORKER_RECEIPT",
+    "owner_release_gate": "E309_EXISTING_AGENT195_VERIFIED_NO_NEW_RELEASE",
     "repo_not_available": "REPO_NOT_VERIFIED__NO_INFERRED_STATUS_OR_MUTATION",
     "write_not_available": "CHECKPOINT_NOT_SAVED__DO_NOT_CLAIM_DURABLE",
-    "working_pr": 1003,
-    "active_working_branch": "fix/d173-e307-agent195-release-trigger-20261206",
-    "working_pr_lifecycle": "PR1003_EXACT_AGENT_OTA_CI_PASS_MERGE_PENDING"
+    "working_pr": 1004,
+    "active_working_branch": "fix/d173-e309-agent195-baseline-readback-20261206",
+    "working_pr_lifecycle": "PR1004_READBACK_ONLY_FIELD_PENDING"
   },
   "d167_web_visual_layout_20261012": {
     "status": "OWNER_APPROVED_BETA_RELEASE__PENDING_MAIN_CI_DEPLOY_HEALTH",
@@ -15318,13 +15318,13 @@
   },
   "d173_e298_pickface_sku_integration": {
     "change_id": "D173-E298",
-    "pr": 1003,
-    "branch": "fix/d173-e307-agent195-release-trigger-20261206",
-    "status": "WORKER_TRANSPORT_PASS__AGENT195_OTA_ONLY_EXACT_CI_PASS_RELEASE_PENDING",
+    "pr": 1004,
+    "branch": "fix/d173-e309-agent195-baseline-readback-20261206",
+    "status": "WORKER_TRANSPORT_AND_AGENT195_OTA_READBACK_PASS__FIELD_BASE_UNITS_0_OF_2560_PENDING",
     "base_main_sha": "1ad55bb30f65d2e4e374692401f9ae102e0769d8",
-    "code": "PASS_SCOPED_WORKER_TRANSPORT",
-    "ci": "PASS_E307_EXACT_FOUR_WORKFLOWS_PLUS_PRIOR_UNCHANGED_RUNTIME_TWO",
-    "release": "WORKER_TRANSPORT_PASS_AGENT195_PROTECTED_MERGE_PENDING",
+    "code": "PASS_SCOPED_AGENT195_WORKER",
+    "ci": "PASS_SCOPED_EXACT_E305_E307",
+    "release": "PASS_WORKER_TRANSPORT_AND_EXISTING_AGENT195_OTA_ASSET_READBACK",
     "field_pass": false,
     "owner_pass": false,
     "source_ci_sha": "56c060dd4fc13fbe37364f73378b2b2cb729bd82",
@@ -15351,6 +15351,11 @@
     "prior_unchanged_runtime_ci_run_ids": [
       47639983121,
       47639983125
-    ]
+    ],
+    "agent_ota_readback_run_id": 47641164172,
+    "agent_tag": "relay-agent-v195",
+    "agent_sha256": "a89da5c1550054d472c530ee47beb7eb611a473c46157b9f1ed7e2c40ec52c16",
+    "agent_publisher_run_unverified": true,
+    "production_base_units_missing": 2560
   }
 }
