@@ -130,6 +130,11 @@ impl Coordinator{
     pub fn apply_heartbeat<T:Transport,C:FnMut()->i64,S:FnMut(u64)>(&self,h:&mut Heartbeat<T,C,S>,l:Local){
         h.apply_snapshot(self.applied.snapshot.clone(),self.role()==Role::Primary&&l.ha(self.snapshot()),l.wms_ready);
     }
+    /// Publish accepted authority to the independent E141 lane. This is a
+    /// local mailbox operation, never a provider call on the role worker.
+    pub fn update_lease_lane(&self,lane:&crate::ha_lease::LeaseLane,s:std::sync::Arc<AuthenticatedSession>,l:Local){
+        lane.publish(s,self.applied.snapshot.clone(),self.role(),l);
+    }
     pub fn presence_due(&self,l:Local)->bool{
         elapsed(l.now,self.last_presence,presence::cadence(self.role(),self.snapshot(),&self.instance))
     }

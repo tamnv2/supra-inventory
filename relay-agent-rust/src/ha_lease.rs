@@ -148,3 +148,161 @@ mod tests{
         h.apply_snapshot(Some(snapshot()),true,false);assert!(!h.eligible("g"));
     }
 }
+
+
+// v195 E141LeaseLoop: one independent local wake, with remote work only on
+// the existing lease/VPS cadence. Never hold the mailbox lock during I/O.
+// Role transitions publish their accepted snapshot; an old in-flight ACK
+// cannot grant business authority after that snapshot/session is revoked.
+use std::sync::{Arc,Mutex,Condvar};
+use std::thread::{self,JoinHandle};
+use std::time::{Duration,SystemTime,UNIX_EPOCH};
+use crate::{ha_runtime::Local,vps_reclaim,vps_wire};
+#[derive(Clone)]
+struct LaneInput{
+    session:Arc<AuthenticatedSession>,snapshot:Option<Snapshot>,role:Role,local:Local,
+}
+impl LaneInput{
+    fn same(&self,b:&Self)->bool{
+        Arc::ptr_eq(&self.session,&b.session)&&self.snapshot==b.snapshot&&self.role==b.role&&
+            self.local.wms_ready==b.local.wms_ready&&self.local.owned_browser==b.local.owned_browser&&
+            self.local.urgent_wms_failure==b.local.urgent_wms_failure&&self.local.safe_handoff==b.local.safe_handoff
+    }
+    fn at(&self,now:i64)->Local{Local{now,..self.local}}
+    fn allowed(&self,now:i64)->bool{
+        self.session.expires_at_ms>now&&self.at(now).ha(self.snapshot.as_ref())
+    }
+}
+#[derive(Default)]
+struct LaneState{input:Option<LaneInput>,revision:u64,proof:Option<AckProof>,stopped:bool}
+type Mailbox=Arc<(Mutex<LaneState>,Condvar)>;
+pub struct LeaseLane{mailbox:Mailbox,thread:Option<JoinHandle<()>>}
+fn lane_now()->i64{
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d|d.as_millis().min(i64::MAX as u128)as i64).unwrap_or(0)
+}
+impl LeaseLane{
+    /// Explicit startup only; no traffic without a published authenticated
+    /// coordinator snapshot. The caller must stop this lane before releasing
+    /// role or shared session. wire_build is the verified shared protocol build.
+    pub fn start<T:Transport+Send+'static>(transport:T,instance:String,wire_build:i64)->std::io::Result<Self>{
+        Self::start_clock(transport,instance,wire_build,lane_now)
+    }
+    fn start_clock<T:Transport+Send+'static,C:Fn()->i64+Clone+Send+'static>(
+        transport:T,instance:String,wire_build:i64,clock:C)->std::io::Result<Self>{
+        if instance.trim().is_empty()||wire_build<138{return Err(std::io::Error::other("LEASE_LANE_CONFIG_INVALID"));}
+        let mailbox:Mailbox=Arc::new((Mutex::new(LaneState::default()),Condvar::new()));
+        let shared=mailbox.clone();
+        let handle=thread::Builder::new().name("supra-ha-lease".into()).spawn(move||{
+            let mut h=Heartbeat::new(transport,clock.clone(),|ms|thread::sleep(Duration::from_millis(ms)),instance.clone());
+            let mut last_vps=0;
+            let mut previous:Option<Arc<AuthenticatedSession>>=None;
+            loop{
+                let (revision,input)={
+                    let s=shared.0.lock().unwrap();
+                    if s.stopped{break;}
+                    (s.revision,s.input.clone())
+                };
+                let now=clock();
+                let mut proof=None;
+                if let Some(i)=input.as_ref(){
+                    let same_account=previous.as_ref().is_some_and(|p|p.firebase_uid==i.session.firebase_uid&&
+                        p.app_user_id==i.session.app_user_id&&p.role==i.session.role&&p.base_role==i.session.base_role);
+                    if !same_account{h.apply_snapshot(None,false,false);last_vps=0;}
+                    previous=Some(i.session.clone());
+                    let allowed=i.allowed(now);
+                    let primary=i.role==Role::Primary&&allowed;
+                    h.apply_snapshot(i.snapshot.clone(),primary,i.local.wms_ready);
+                    if primary{
+                        if h.due(now){
+                            if let Some(g)=i.snapshot.as_ref().map(|s|s.generation.as_str()){
+                                let _=h.renew_lease(&i.session,g);
+                            }
+                        }
+                        if i.allowed(clock()){proof=h.proof(clock());}
+                    }else if allowed&&i.role!=Role::Primary&&
+                        vps_reclaim::is_vps(&i.session.login_name,&i.session.role,&i.session.base_role)&&
+                        (last_vps==0||now<last_vps||now.saturating_sub(last_vps)>=15_000){
+                        if vps_wire::publish_ready(&mut h.transport,&i.session,&instance,i.local.wms_ready,wire_build,now)==Ok(true){
+                            last_vps=clock();
+                        }
+                    }
+                }else{h.apply_snapshot(None,false,false);previous=None;last_vps=0;}
+                let mut s=shared.0.lock().unwrap();
+                if s.stopped{break;}
+                if revision!=s.revision{
+                    // Discard the obsolete ACK even if the next snapshot
+                    // happens to have the same generation.
+                    h.apply_snapshot(None,false,false);
+                    continue;
+                }
+                s.proof=proof;
+                let _guard=shared.1.wait_timeout(s,Duration::from_secs(1)).unwrap();
+            }
+        })?;
+        Ok(Self{mailbox,thread:Some(handle)})
+    }
+    pub(crate) fn publish(&self,session:Arc<AuthenticatedSession>,snapshot:Option<Snapshot>,role:Role,local:Local){
+        let next=LaneInput{session,snapshot,role,local};
+        let mut s=self.mailbox.0.lock().unwrap();
+        if s.stopped||s.input.as_ref().is_some_and(|i|i.same(&next)){return;}
+        s.input=Some(next);s.revision=s.revision.wrapping_add(1);s.proof=None;
+        self.mailbox.1.notify_one();
+    }
+    pub fn clear(&self){
+        let mut s=self.mailbox.0.lock().unwrap();
+        if s.input.is_none(){return;}
+        s.input=None;s.revision=s.revision.wrapping_add(1);s.proof=None;
+        self.mailbox.1.notify_one();
+    }
+    pub fn proof(&self,instance:&str,generation:&str,now:i64)->Option<AckProof>{
+        let s=self.mailbox.0.lock().unwrap();
+        let i=s.input.as_ref()?;
+        if s.stopped||i.role!=Role::Primary||!i.allowed(now){return None;}
+        s.proof.as_ref().filter(|p|p.matches(instance,generation,now)).cloned()
+    }
+    pub fn stop(&mut self)->std::thread::Result<()>{
+        {
+            let mut s=self.mailbox.0.lock().unwrap();
+            s.stopped=true;s.input=None;s.proof=None;
+            self.mailbox.1.notify_one();
+        }
+        self.thread.take().map_or(Ok(()),|h|h.join())
+    }
+}
+impl Drop for LeaseLane{fn drop(&mut self){let _=self.stop();}}
+
+#[cfg(test)]
+mod lane_tests{
+    use super::*;
+    use crate::firestore_session::{Request,Response};
+    use std::sync::mpsc::{self,Sender,Receiver};
+    struct Blocking{sent:Sender<()>,resume:Receiver<()>}
+    impl Transport for Blocking{
+        fn send(&mut self,r:Request<'_>)->Result<Response,Error>{
+            assert_eq!(r.method,"PATCH");assert!(r.url.contains("/lease_g?"));
+            self.sent.send(()).unwrap();
+            self.resume.recv_timeout(Duration::from_secs(5)).unwrap();
+            Ok(Response{status:200,body:vec![]})
+        }
+    }
+    fn session()->Arc<AuthenticatedSession>{Arc::new(AuthenticatedSession{
+        id_token:"synthetic".into(),refresh_token:"synthetic".into(),firebase_uid:"u".into(),app_user_id:"u".into(),
+        login_name:"u".into(),role:"ADMIN".into(),base_role:"ADMIN".into(),expires_at_ms:100_000_000
+    })}
+    fn local()->Local{Local{now:1_000,wms_ready:true,owned_browser:true,urgent_wms_failure:false,safe_handoff:true}}
+    fn snapshot()->Snapshot{Snapshot{primary:"self".into(),generation:"g".into(),relay_override_until_ms:100_000_000,..Snapshot::default()}}
+    #[test]
+    fn role_change_is_not_blocked_by_lease_io_and_old_ack_is_discarded(){
+        let (sent,observe)=mpsc::channel();let (resume,wait)=mpsc::channel();
+        let now=8*3600*1000; // 15:00 local, normal relay window
+        let mut lane=LeaseLane::start_clock(Blocking{sent,resume:wait},"self".into(),195,move||now).unwrap();
+        let s=session();
+        lane.publish(s.clone(),Some(snapshot()),Role::Primary,local());
+        observe.recv_timeout(Duration::from_secs(5)).unwrap();
+        lane.publish(s,Some(Snapshot{primary:"other".into(),..snapshot()}),Role::NextA,local());
+        assert!(lane.proof("self","g",now).is_none());
+        resume.send(()).unwrap();
+        lane.stop().unwrap();
+        assert!(lane.proof("self","g",now).is_none());
+    }
+}

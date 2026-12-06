@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E349",
+    "id": "D173-E350",
     "date_vn": "2026-12-07",
-    "summary": "Owner-approved workflow migration; compose native Confirm watchdog/queue/rate/session",
-    "status": "RUST_CONFIRM_RUNTIME_COMPOSED__NATIVE_CI_PENDING__RELEASE_HOLD",
+    "summary": "Owner continue; v195 E141 independent PRIMARY lease/VPS-ready lane",
+    "status": "RUST_INDEPENDENT_LEASE_LANE_SOURCE__CI_PENDING__RELEASE_HOLD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7693,6 +7693,30 @@
       ],
       "evidence": "PR1006; v195 base 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c; relay-agent/FirestoreConfirmationTransport.cs; E348 CI 47683702033; new relay-agent-rust/src/confirm_runtime.rs and windows_runtime.rs.",
       "next_action": "Complete native HA lease and listener lifecycle and connect the composed runtime; validate integrated operational workflows before release. No mock-only publication.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
+    },
+    {
+      "id": "D173-E350",
+      "date_vn": "2026-12-07",
+      "kind": "OWNER_COMMAND",
+      "change_id": "D173",
+      "topic": "Continue Rust 2.0.0: port v195 E141 independent lease lane",
+      "status": "RUST_INDEPENDENT_LEASE_LANE_SOURCE__CI_PENDING__RELEASE_HOLD",
+      "owner_approval": true,
+      "facts": [
+        "Owner reiterates completion of independent Rust 2.0.0 under E312-E314 and E349, without partial production publication.",
+        "Verified E349 exact head afc848800458af1d770eb169f6fa98021abe07e8: Rust core/host/dom/candidate-evidence CI 47684198173 SUCCESS; state 47684198155, authority 47684198301, D172 isolation 47684197972 SUCCESS. Legacy exact-base diagnostic 47684198009 reproduces four failures; no waiver.",
+        "Port v195 FirestoreAgentLeaderCoordinator.E141LeaseLoop (lines 748-813): independent 1s local wake, existing 10s PRIMARY lease and 15s VPS-ready cadence, no new endpoints. Local mailbox carries accepted role/session snapshot; role change and stop clear proof immediately; discard obsolete in-flight ACK. No lock across provider I/O. Explicit stop joins lease worker before role/session release. Add deterministic blocked-I/O regression; coordinator can publish accepted snapshot to lane. No live activation."
+      ],
+      "unverified": [
+        "New exact CI and regression; full integration into native authenticated runtime, gRPC listener, WMS readiness, presence/history/logs/SKU/UI parity, mixed-fleet field test, signed independent release/OTA, legacy CI recovery."
+      ],
+      "evidence": "PR1006; prior head afc848800458af1d770eb169f6fa98021abe07e8; v195 base 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c; Rust CI 47684198173; baseline diagnostic 47684198009.",
+      "next_action": "Verify new CI; wire native lifecycle, lease lane and Confirm listener using existing authority; keep release gated until operational parity.",
       "working_branch": "docs/d173-agent-rust-ui-review-20261206",
       "pr": 1006,
       "field_pass": false,
