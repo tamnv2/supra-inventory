@@ -14,7 +14,7 @@ pub enum Error{AlreadyAuthenticated,NotAuthenticated,Auth(auth::Error),
 pub struct SessionRuntime<'a>{
     paths:LocalPaths,instance:String,machine:String,
     auth:WindowsAuthTransport<'a>,store:FirestoreStore<WindowsSessionTransport>,
-    session:Option<AuthenticatedSession>,
+    session:Option<std::sync::Arc<AuthenticatedSession>>,
 }
 fn now_ms()->i64{
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
@@ -28,7 +28,7 @@ impl<'a> SessionRuntime<'a>{
         Ok(Self{paths,instance,machine,auth:WindowsAuthTransport::new(firebase_key,gateway_url),
             store:FirestoreStore::new(WindowsSessionTransport),session:None})
     }
-    pub fn session(&self)->Option<&AuthenticatedSession>{self.session.as_ref()}
+    pub fn session(&self)->Option<&AuthenticatedSession>{self.session.as_deref()}
     pub fn request_code(&mut self,identifier:&str)->Result<(),Error>{
         if self.session.is_some(){return Err(Error::AlreadyAuthenticated);}
         auth::request_code(&mut self.auth,identifier).map_err(Error::Auth)
@@ -47,7 +47,7 @@ impl<'a> SessionRuntime<'a>{
             let _=windows_session::clear_session(&self.paths.exit_verifier);
             return Err(if release.is_err(){Error::ReleaseDeferred}else{Error::LocalStorage});
         }
-        self.session=Some(s);Ok(())
+        self.session=Some(std::sync::Arc::new(s));Ok(())
     }
     pub fn restore(&mut self)->Result<bool,Error>{
         if self.session.is_some(){return Err(Error::AlreadyAuthenticated);}
@@ -75,7 +75,7 @@ impl<'a> SessionRuntime<'a>{
             let release=session_gate::release(&mut self.store,&s.gate_session(),&self.instance);
             return Err(if release.is_err(){Error::ReleaseDeferred}else{Error::LocalStorage});
         }
-        self.session=Some(s);Ok(true)
+        self.session=Some(std::sync::Arc::new(s));Ok(true)
     }
     pub fn refresh_if_needed(&mut self)->Result<(),Error>{
         let old=self.session.as_ref().ok_or(Error::NotAuthenticated)?;
@@ -86,7 +86,7 @@ impl<'a> SessionRuntime<'a>{
             next.base_role!=old.base_role||next.expires_at_ms<=now{return Err(Error::IdentityChanged);}
         windows_session::save_session(&self.paths.session,&windows_session::StoredSession::from(&next))
             .map_err(|_|Error::LocalStorage)?;
-        self.session=Some(next);Ok(())
+        self.session=Some(std::sync::Arc::new(next));Ok(())
     }
     pub fn require_current(&mut self)->Result<(),Error>{
         self.refresh_if_needed()?;
@@ -103,6 +103,26 @@ impl<'a> SessionRuntime<'a>{
         let session=self.session.as_ref().ok_or(Error::NotAuthenticated)?;
         let mut bound=crate::confirm_authority::Bound::new(session,&self.instance,&mut self.store,roles,coordinator,local,ack);
         Ok(run(session,&mut bound))
+    }
+    /// Compose the existing native session, HA authority, Firestore adapters,
+    /// shared rate limiter and serialized browser owner. The caller must
+    /// supply real readiness, listener and lease proof, never UI flags.
+    pub fn confirm_cycle<T:crate::firestore_session::Transport,L:Fn()->crate::ha_runtime::Local,
+        A:Fn()->Option<crate::ha_lease::AckProof>>(&mut self,confirm:&mut crate::confirm_runtime::ConfirmRuntime,
+        coordinator:&mut crate::ha_runtime::Coordinator,roles:&mut T,local:L,ack:A,
+        web:&mut impl crate::confirm_pipeline::Web,ready:crate::confirm_pipeline::Readiness,
+        poll:crate::confirm_runtime::PollState,listener:Vec<crate::confirm_wire::Pending>,
+        network:&str,token:impl FnMut()->String,reserve:impl FnMut()->bool,
+        presence:impl FnMut(&serde_json::Value)->Option<i64>,
+        durable:impl FnMut(&crate::confirm_wire::Pending,&crate::confirm_wire::Outcome))
+        ->Result<crate::confirm_runtime::CycleResult,Error>{
+        self.refresh_if_needed()?;
+        let session=self.session.as_ref().ok_or(Error::NotAuthenticated)?.clone();
+        let context=crate::confirm_wire::AckContext{instance:&self.instance,machine:&self.machine,network};
+        let mut authority=crate::confirm_authority::Bound::new(&session,&self.instance,&mut self.store,roles,coordinator,local,ack);
+        Ok(confirm.cycle(session.clone(),&context,&mut authority,&mut WindowsSessionTransport,
+            &mut WindowsSessionTransport,WindowsSessionTransport,web,ready,poll,listener,
+            now_ms,token,|ms|std::thread::sleep(std::time::Duration::from_millis(ms)),reserve,presence,durable))
     }
     /// For logout, protected exit, and protected Web unlock. Ordinary
     /// accounts verify locally; privileged accounts use the existing server

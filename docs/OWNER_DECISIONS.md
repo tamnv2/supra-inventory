@@ -5526,3 +5526,7 @@ Owner approves rewriting Agent and WebView2 Host in Rust, keeping WebView2 Runti
 
 ### Owner clarification — mixed v195 / v2.x fleet
 Both executables may run simultaneously on the same Windows PC and authenticate with different eligible accounts. The existing global per-account Agent session gate must remain shared across versions: no two valid Agent sessions for the same account; preserve conflict confirmation and session replacement. Both versions use the same authoritative HA/PRIMARY coordination, VPS priority, readiness, lease, reclaim/consent, fallback and deduplication; version and machine co-location do not establish independent leadership. Local installation/process/profile/update isolation is not server-side fleet isolation. Verify mixed-version interoperability before release. No runtime change or PASS inferred.
+
+
+### Owner direction — 07/12/2026: direct v195 workflow migration
+Use the existing v195 source as the sole business reference; reuse completed Rust modules, integrate whole operational flows and run consolidated regression against v195 instead of repeated isolated work. Preserve all previously approved independent installation, shared session/HA and release gates; no new business design or scope. Owner authorizes completion and independent release only after the existing parity and signed gates. No FIELD/OWNER PASS inferred.

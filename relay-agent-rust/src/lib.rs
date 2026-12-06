@@ -47,3 +47,5 @@ pub mod confirm_search;
 pub mod confirm_pipeline;
 pub mod confirm_queue;
 pub mod confirm_authority;
+
+pub mod confirm_runtime;

@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E348",
+    "id": "D173-E349",
     "date_vn": "2026-12-07",
-    "summary": "Diagnose migration delay, verify candidate CI and reconcile stale authority index",
-    "status": "RUST_CANDIDATE_BUILD_PASS__OPERATIONAL_PARITY_INCOMPLETE__RELEASE_HOLD",
+    "summary": "Owner-approved workflow migration; compose native Confirm watchdog/queue/rate/session",
+    "status": "RUST_CONFIRM_RUNTIME_COMPOSED__NATIVE_CI_PENDING__RELEASE_HOLD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7674,6 +7674,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E349",
+      "date_vn": "2026-12-07",
+      "kind": "OWNER_COMMAND",
+      "change_id": "D173",
+      "topic": "Owner approves direct v195 workflow migration; compose native Confirm runtime",
+      "status": "RUST_CONFIRM_RUNTIME_COMPOSED__NATIVE_CI_PENDING__RELEASE_HOLD",
+      "owner_approval": true,
+      "facts": [
+        "Owner approves direct migration of complete v195 workflows, reuse existing Rust modules, consolidated end-to-end tests and independent release; no redesign of business logic.",
+        "E348 exact head 57874c4e8c60257291eeea6675d13308942fbe75: Rust CI 47683702033, authority 47683701806, state 47683701766, isolation 47683702074 SUCCESS; legacy baseline 47683701818 FAIL.",
+        "Port v195 FirestoreConfirmationTransport.ProcessOnce (lines 291–366): a single background read-only REST watchdog with listener-first processing, stale owner/generation drop, existing cadence and quota callback; compose existing Queue, SharedRate, native session and authority into explicit Windows confirm_cycle. Retain one serialized WMS/ACK owner, join watchdog on stop; no new endpoints, no production activation. Add synthetic workflow regression for listener processing during blocked REST, duplicate and old generation."
+      ],
+      "unverified": [
+        "Exact Windows CI and full native startup wiring, independent lease lane, gRPC listener, WMS readiness lifecycle, presence/history/logs/SKU/UI parity, mixed fleet, signed release; no technical release yet."
+      ],
+      "evidence": "PR1006; v195 base 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c; relay-agent/FirestoreConfirmationTransport.cs; E348 CI 47683702033; new relay-agent-rust/src/confirm_runtime.rs and windows_runtime.rs.",
+      "next_action": "Complete native HA lease and listener lifecycle and connect the composed runtime; validate integrated operational workflows before release. No mock-only publication.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -8981,8 +9005,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_NATIVE_SESSION_CONFIRM_AUTHORITY_BINDING__HOST_STOP_RETRY_FIX",
-    "ci": "E347_CANDIDATE_BUILD_HASH_PASS__STATE_D172_PASS__AUTHORITY_INDEX_REPAIR_PENDING__LEGACY_FAIL",
+    "code": "PARTIAL_NATIVE_CONFIRM_RUNTIME_COMPOSED__NO_LIVE_ACTIVATION",
+    "ci": "E349_EXACT_CI_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
