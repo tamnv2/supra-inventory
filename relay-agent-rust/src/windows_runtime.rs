@@ -239,6 +239,13 @@ impl<'a> SessionRuntime<'a>{
                 }
             }
         }
+        // As in the v195 transport, deliver already queued work before
+        // beginning a new network admission/token proof. A reconnect failure
+        // must not delay or discard an owner-labelled batch already drained.
+        if batch.is_some(){
+            let connected=b.pending.as_ref().is_some_and(|p|p.connected());
+            return Ok((batch,connected));
+        }
         if b.pending.is_none()&&b.reconnect.due(&owner,now_ms()){
             self.require_current()?;
             let session=self.session.as_ref().ok_or(Error::NotAuthenticated)?.clone();

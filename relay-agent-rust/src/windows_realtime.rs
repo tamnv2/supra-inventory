@@ -145,7 +145,7 @@ async fn listen(session:Arc<AuthenticatedSession>,inbox:Arc<Mutex<Inbox>>,wake:W
     Err(Status::unavailable("Listen stream ended"))
 }
 pub struct PendingListener{
-    owner:Owner,inbox:Arc<Mutex<Inbox>>,cancel:Option<oneshot::Sender<()>>,task:Option<JoinHandle<()>>,
+    owner:Owner,inbox:Arc<Mutex<Inbox>>,cancel:Option<oneshot::Sender<()>>,task:Option<JoinHandle<()>>,wake:Wake,
 }
 impl PendingListener{
     /// The runtime verifies current shared session, PRIMARY generation and
@@ -157,7 +157,9 @@ impl PendingListener{
         }
         let inbox=Arc::new(Mutex::new(Inbox::default()));let inner=inbox.clone();
         let (cancel,mut stop)=oneshot::channel();
+        let worker_wake=wake.clone();
         let task=thread::Builder::new().name("supra-confirm-listen".into()).spawn(move||{
+            let wake=worker_wake;
             let code=if !crate::windows_http::direct_firestore_allowed(){Code::Unavailable}
             else{match tokio::runtime::Builder::new_current_thread().enable_all().build(){
                 Ok(runtime)=>{
@@ -174,13 +176,21 @@ impl PendingListener{
             if let Ok(mut state)=inner.lock(){state.connected=false;state.done=Some(code);}
             wake();
         })?;
-        Ok(Self{owner,inbox,cancel:Some(cancel),task:Some(task)})
+        Ok(Self{owner,inbox,cancel:Some(cancel),task:Some(task),wake})
     }
     pub fn owner(&self)->&Owner{&self.owner}
     pub fn connected(&self)->bool{self.inbox.lock().is_ok_and(|s|s.connected)}
     pub fn finished(&self)->Option<Code>{self.inbox.lock().ok().and_then(|s|s.done)}
     pub fn drain(&mut self)->Option<ListenerBatch>{
-        let docs=self.inbox.lock().ok()?.drain();
+        // A single wake is coalesced while the inbox is non-empty. After
+        // draining at most 100, explicitly wake the serialized consumer
+        // again for any remaining documents; never invoke it under the lock.
+        let (docs,remaining)={
+            let mut state=self.inbox.lock().ok()?;
+            let docs=state.drain();
+            (docs,!state.docs.is_empty())
+        };
+        if remaining{(self.wake)();}
         if docs.is_empty(){None}else{Some(ListenerBatch{owner:self.owner.clone(),docs})}
     }
     pub fn has_pending(&self)->bool{self.inbox.lock().is_ok_and(|s|!s.docs.is_empty())}
@@ -235,6 +245,22 @@ mod tests{
         q.remove("j299");q.push(pending("j299",rev));
         assert_eq!(q.ids.iter().filter(|x|*x=="j299").count(),1);
         let docs=q.drain();assert_eq!(docs.len(),100);assert_eq!(docs[0].id(),"j44");
+    }
+    #[test]fn bounded_drain_rearms_wake_until_inbox_empty(){
+        use std::sync::atomic::{AtomicUsize,Ordering};
+        let calls=Arc::new(AtomicUsize::new(0));let count=calls.clone();
+        let wake:Wake=Arc::new(move||{count.fetch_add(1,Ordering::SeqCst);});
+        let inbox=Arc::new(Mutex::new(Inbox::default()));
+        for n in 0..256{inbox.lock().unwrap().push(pending(&format!("j{n}"),"2026-12-07T02:00:00.123456Z"));}
+        let mut listener=PendingListener{owner:owner(),inbox,cancel:None,task:None,wake};
+        let first=listener.drain().unwrap();
+        assert_eq!(first.owner,owner());assert_eq!(first.docs.len(),100);
+        assert_eq!(calls.load(Ordering::SeqCst),1);
+        assert_eq!(listener.drain().unwrap().docs.len(),100);
+        assert_eq!(calls.load(Ordering::SeqCst),2);
+        assert_eq!(listener.drain().unwrap().docs.len(),56);
+        assert_eq!(calls.load(Ordering::SeqCst),2);
+        assert!(listener.drain().is_none());assert!(!listener.has_pending());
     }
     #[test]fn retry_cooldown_is_generation_scoped(){
         let mut r=Reconnect::default();let mut a=owner();let t=at();
