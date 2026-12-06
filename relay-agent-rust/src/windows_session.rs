@@ -1,0 +1,196 @@
+//! Windows-only v2 local identity and DPAPI session storage.
+//! v195 Program.cs SaveStoredSession / LoadStoredSession / LoadOrCreateAgentInstanceId.
+//! Caller uses the isolated v2 path and obtains a fresh authenticated token and
+//! shared session claim before any business operation. Stored role is a hint,
+//! never an authoritative role grant. No plaintext credentials are persisted.
+#![cfg(windows)]
+use serde_json::Value;
+use std::{ffi::c_void,fs,io,path::Path,ptr,slice};
+#[repr(C)]
+struct Blob{len:u32,data:*mut u8}
+#[repr(C)]
+#[derive(Default)]
+struct Guid{d1:u32,d2:u16,d3:u16,d4:[u8;8]}
+#[link(name="crypt32")]
+extern "system"{
+    fn CryptProtectData(input:*const Blob,description:*const u16,entropy:*const Blob,
+        reserved:*const c_void,prompt:*const c_void,flags:u32,output:*mut Blob)->i32;
+    fn CryptUnprotectData(input:*const Blob,description:*mut *mut u16,entropy:*const Blob,
+        reserved:*const c_void,prompt:*const c_void,flags:u32,output:*mut Blob)->i32;
+}
+#[link(name="kernel32")]
+extern "system"{
+    fn LocalFree(mem:*mut c_void)->*mut c_void;
+    fn MoveFileExW(existing:*const u16,new:*const u16,flags:u32)->i32;
+}
+#[link(name="ole32")]
+extern "system"{fn CoCreateGuid(guid:*mut Guid)->i32;}
+const UI_FORBIDDEN:u32=1;
+const REPLACE_EXISTING:u32=1;
+const WRITE_THROUGH:u32=8;
+const MAX_FILE:usize=1024*1024;
+
+fn wipe(bytes:&mut [u8]){
+    for b in bytes{unsafe{ptr::write_volatile(b,0);}}
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+struct Secret(Vec<u8>);
+impl Drop for Secret{fn drop(&mut self){wipe(&mut self.0);}}
+struct OwnedBlob(Blob);
+impl Drop for OwnedBlob{
+    fn drop(&mut self){
+        if !self.0.data.is_null(){
+            unsafe{
+                wipe(slice::from_raw_parts_mut(self.0.data,self.0.len as usize));
+                LocalFree(self.0.data.cast());
+            }
+        }
+    }
+}
+fn dpapi(input:&[u8],decrypt:bool)->io::Result<Secret>{
+    if input.len()>MAX_FILE{return Err(io::Error::new(io::ErrorKind::InvalidData,"DPAPI_INPUT_OVERSIZE"));}
+    let input=Blob{len:input.len() as u32,data:input.as_ptr() as *mut u8};
+    let mut out=OwnedBlob(Blob{len:0,data:ptr::null_mut()});
+    let ok=unsafe{
+        if decrypt{CryptUnprotectData(&input,ptr::null_mut(),ptr::null(),ptr::null(),ptr::null(),UI_FORBIDDEN,&mut out.0)}
+        else{CryptProtectData(&input,ptr::null(),ptr::null(),ptr::null(),ptr::null(),UI_FORBIDDEN,&mut out.0)}
+    };
+    if ok==0{return Err(io::Error::last_os_error());}
+    if out.0.data.is_null()||out.0.len==0||out.0.len as usize>MAX_FILE{
+        return Err(io::Error::new(io::ErrorKind::InvalidData,"DPAPI_OUTPUT_INVALID"));
+    }
+    Ok(Secret(unsafe{slice::from_raw_parts(out.0.data,out.0.len as usize)}.to_vec()))
+}
+fn fresh_guid()->io::Result<String>{
+    let mut guid=Guid::default();
+    let hr=unsafe{CoCreateGuid(&mut guid)};
+    if hr<0{return Err(io::Error::from_raw_os_error(hr));}
+    let mut id=format!("{:08x}{:04x}{:04x}",guid.d1,guid.d2,guid.d3);
+    for byte in guid.d4{id.push_str(&format!("{byte:02x}"));}
+    Ok(id)
+}
+fn normalize_guid(s:&str)->Option<String>{
+    let s=s.trim().trim_start_matches('{').trim_end_matches('}');
+    let clean=s.replace('-',"");
+    if clean.len()==32&&clean.bytes().all(|b|b.is_ascii_hexdigit()){Some(clean.to_ascii_lowercase())}else{None}
+}
+fn wide(path:&Path)->Vec<u16>{
+    use std::os::windows::ffi::OsStrExt;
+    path.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+}
+fn atomic_write(path:&Path,bytes:&[u8])->io::Result<()>{
+    use std::io::Write;
+    if let Some(parent)=path.parent(){fs::create_dir_all(parent)?;}
+    let tmp=path.with_extension(format!("tmp-{}",fresh_guid()?));
+    let result=(||{
+        let mut f=fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        f.write_all(bytes)?;f.sync_all()?;drop(f);
+        if unsafe{MoveFileExW(wide(&tmp).as_ptr(),wide(path).as_ptr(),REPLACE_EXISTING|WRITE_THROUGH)}==0{
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    })();
+    if result.is_err(){let _=fs::remove_file(&tmp);}
+    result
+}
+/// Call only after acquiring the independent v2 named mutex.
+pub fn load_or_create_instance_id(path:&Path)->io::Result<String>{
+    let result=(||{
+        if path.exists(){
+            if let Some(id)=normalize_guid(&fs::read_to_string(path)?){return Ok(id);}
+        }
+        let id=fresh_guid()?;
+        atomic_write(path,id.as_bytes())?;
+        Ok::<String,io::Error>(id)
+    })();
+    match result{Ok(id)=>Ok(id),Err(_)=>Ok(format!("ephemeral-{}",fresh_guid()?))}
+}
+/// Deliberately not Debug; no ID token is persisted.
+pub struct StoredSession{
+    pub refresh_token:String,pub firebase_uid:String,pub app_user_id:String,
+    pub login_name:String,pub role:String,pub base_role:String,
+}
+impl Drop for StoredSession{
+    fn drop(&mut self){unsafe{wipe(self.refresh_token.as_bytes_mut());}}
+}
+fn invalid()->io::Error{io::Error::new(io::ErrorKind::InvalidData,"STORED_AGENT_SESSION_INVALID")}
+pub fn save_session(path:&Path,s:&StoredSession)->io::Result<()>{
+    if s.refresh_token.trim().is_empty(){return Err(invalid());}
+    // Serialize directly into a single buffer to avoid cloning the refresh token
+    // into an intermediate JSON object. The string serializer escapes JSON.
+    let mut payload=Secret(Vec::new());
+    payload.0.push(b'{');
+    for (index,(key,value)) in [
+        ("refresh_token",&s.refresh_token),("firebase_uid",&s.firebase_uid),("app_user_id",&s.app_user_id),
+        ("login_name",&s.login_name),("role",&s.role),("base_role",&s.base_role)
+    ].iter().enumerate(){
+        if index>0{payload.0.push(b',');}
+        serde_json::to_writer(&mut payload.0,key).map_err(|_|invalid())?;
+        payload.0.push(b':');serde_json::to_writer(&mut payload.0,value).map_err(|_|invalid())?;
+    }
+    payload.0.push(b'}');
+    let encrypted=dpapi(&payload.0,false)?;
+    atomic_write(path,&encrypted.0)
+}
+pub fn load_session(path:&Path)->io::Result<Option<StoredSession>>{
+    use std::io::Read;
+    let file=match fs::File::open(path){
+        Ok(f)=>f,Err(e) if e.kind()==io::ErrorKind::NotFound=>return Ok(None),Err(e)=>return Err(e)
+    };
+    let mut encrypted=Vec::new();
+    file.take(MAX_FILE as u64+1).read_to_end(&mut encrypted)?;
+    let raw=dpapi(&encrypted,true)?;
+    let mut value:Value=serde_json::from_slice(&raw.0).map_err(|_|invalid())?;
+    let take=|v:&mut Value,key:&str|v.get_mut(key).map(|v|match v.take(){
+        Value::String(s)=>s,_=>String::new()
+    }).unwrap_or_default();
+    let session=StoredSession{
+        refresh_token:take(&mut value,"refresh_token"),firebase_uid:take(&mut value,"firebase_uid"),
+        app_user_id:take(&mut value,"app_user_id"),login_name:take(&mut value,"login_name"),
+        role:take(&mut value,"role"),base_role:take(&mut value,"base_role")
+    };
+    if session.refresh_token.trim().is_empty(){return Err(invalid());}
+    Ok(Some(session))
+}
+pub fn clear_session(path:&Path)->io::Result<()>{
+    match fs::remove_file(path){Ok(())=>Ok(()),Err(e) if e.kind()==io::ErrorKind::NotFound=>Ok(()),Err(e)=>Err(e)}
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    struct Temp(std::path::PathBuf);
+    impl Temp{
+        fn new()->Self{Self(std::env::temp_dir().join(format!("supra-rust-ci-{}",fresh_guid().unwrap())))}
+    }
+    impl Drop for Temp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+    #[test]
+    fn dpapi_roundtrip_and_no_plaintext_file(){
+        let t=Temp::new();let p=t.0.join("session.bin");
+        assert!(load_session(&p).unwrap().is_none());
+        let s=StoredSession{refresh_token:"synthetic-refresh-only".into(),firebase_uid:"synthetic-uid".into(),
+            app_user_id:"synthetic-account".into(),login_name:"synthetic-login".into(),
+            role:"ADMIN".into(),base_role:"ADMIN".into()};
+        save_session(&p,&s).unwrap();
+        let encrypted=fs::read(&p).unwrap();
+        assert!(!encrypted.windows(s.refresh_token.len()).any(|w|w==s.refresh_token.as_bytes()));
+        let loaded=load_session(&p).unwrap().unwrap();
+        assert_eq!(loaded.refresh_token,s.refresh_token);assert_eq!(loaded.role,"ADMIN");
+        assert_eq!(loaded.firebase_uid,s.firebase_uid);
+        clear_session(&p).unwrap();assert!(load_session(&p).unwrap().is_none());
+        fs::write(&p,b"invalid encrypted blob").unwrap();
+        assert!(load_session(&p).is_err());
+    }
+    #[test]
+    fn identity_persists_without_colliding_across_paths(){
+        let t=Temp::new();
+        let a=t.0.join("a").join("agent-instance-id.txt");
+        let b=t.0.join("b").join("agent-instance-id.txt");
+        let id=load_or_create_instance_id(&a).unwrap();
+        assert_eq!(id.len(),32);
+        assert_eq!(load_or_create_instance_id(&a).unwrap(),id);
+        assert_ne!(load_or_create_instance_id(&b).unwrap(),id);
+        fs::write(&a,b"invalid id").unwrap();
+        assert_ne!(load_or_create_instance_id(&a).unwrap(),id);
+    }
+}
