@@ -7694,18 +7694,18 @@
     "protocol": "docs/CHANGE_CONTINUITY_PROTOCOL.md",
     "current_change_id": "D173",
     "journal": "ops/change-continuity/D173.json",
-    "working_branch": "fix/d173-e307-agent195-release-trigger-20261206",
-    "pr": 1003,
-    "latest_checkpoint_id": "D173-E308",
+    "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+    "pr": 1006,
+    "latest_checkpoint_id": "D173-E314",
     "checkpoint_date_vn": "2026-12-06",
     "capture_policy": "EACH_SUBSTANTIVE_DXXX_TURN_APPEND_AND_VERIFY_GITHUB_COMMIT__READ_ONLY_NO_OP_NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
-    "owner_release_gate": "E308_EXACT_AGENT_ONLY_GATE_EXISTING_WORKER_RECEIPT",
+    "owner_release_gate": "RUST_V2_INDEPENDENT_RELEASE_AUTHORIZED__PARITY_AND_SIGNED_GATE_REQUIRED",
     "repo_not_available": "REPO_NOT_VERIFIED__NO_INFERRED_STATUS_OR_MUTATION",
     "write_not_available": "CHECKPOINT_NOT_SAVED__DO_NOT_CLAIM_DURABLE",
-    "working_pr": 1003,
-    "active_working_branch": "fix/d173-e307-agent195-release-trigger-20261206",
-    "working_pr_lifecycle": "PR1003_EXACT_AGENT_OTA_CI_PASS_MERGE_PENDING"
+    "working_pr": 1006,
+    "active_working_branch": "docs/d173-agent-rust-ui-review-20261206",
+    "working_pr_lifecycle": "PR1006_OPEN_DRAFT_PARTIAL_CORE"
   },
   "d167_web_visual_layout_20261012": {
     "status": "OWNER_APPROVED_BETA_RELEASE__PENDING_MAIN_CI_DEPLOY_HEALTH",
@@ -15352,5 +15352,19 @@
       47639983121,
       47639983125
     ]
+  },
+  "d173_rust_v2": {
+    "target_version": "2.0.0",
+    "baseline_tag": "relay-agent-v195",
+    "baseline_main_sha": "48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c",
+    "owner_release_approved": true,
+    "owner_code_approved": true,
+    "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
+    "code": "PARTIAL_CORE",
+    "ci": "SCHEDULE_ONLY_PASS__COMBINED_PENDING",
+    "release": "HOLD_PARITY_NOT_COMPLETE",
+    "field_pass": false,
+    "owner_pass": false,
+    "pr": 1006
   }
 }
