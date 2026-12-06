@@ -1,0 +1,151 @@
+//! Native Windows HTTPS transport for the existing Firestore session adapter.
+//! No new provider resources. Windows automatic proxy uses the system proxy
+//! configuration; Office/PAC/integrated authentication parity remains a field gate.
+#![cfg(windows)]
+use crate::firestore_session::{Error,Request,Response,Transport};
+use std::{ffi::c_void,ptr,thread,time::Duration};
+
+type H=*mut c_void;
+const AUTO_PROXY:u32=4;
+const SECURE:u32=0x00800000;
+const OPTION_DISABLE_FEATURE:u32=63;
+const DISABLE_REDIRECTS:u32=2;
+const DISABLE_KEEP_ALIVE:u32=4;
+const OPTION_SECURE_PROTOCOLS:u32=84;
+const TLS12:u32=0x800;
+const QUERY_STATUS_NUMBER:u32=19|0x20000000;
+const MAX_BODY:usize=2*1024*1024;
+const HOST:&str="firestore.googleapis.com";
+const SESSION_PREFIX:&str="/v1/projects/supra-inventory-beta/databases/(default)/documents/relay_poc_agent_sessions/";
+#[link(name="winhttp")]
+extern "system" {
+    fn WinHttpOpen(agent:*const u16,access:u32,proxy:*const u16,bypass:*const u16,flags:u32)->H;
+    fn WinHttpConnect(session:H,host:*const u16,port:u16,reserved:u32)->H;
+    fn WinHttpOpenRequest(connection:H,verb:*const u16,path:*const u16,version:*const u16,
+        referer:*const u16,accept:*const *const u16,flags:u32)->H;
+    fn WinHttpSetTimeouts(handle:H,resolve:i32,connect:i32,send:i32,receive:i32)->i32;
+    fn WinHttpSetOption(handle:H,option:u32,buffer:*const c_void,length:u32)->i32;
+    fn WinHttpSendRequest(handle:H,headers:*const u16,headers_len:u32,optional:*const c_void,
+        optional_len:u32,total_len:u32,context:usize)->i32;
+    fn WinHttpReceiveResponse(handle:H,reserved:*mut c_void)->i32;
+    fn WinHttpQueryHeaders(handle:H,level:u32,name:*const u16,buffer:*mut c_void,
+        length:*mut u32,index:*mut u32)->i32;
+    fn WinHttpReadData(handle:H,buffer:*mut c_void,bytes:u32,read:*mut u32)->i32;
+    fn WinHttpCloseHandle(handle:H)->i32;
+}
+#[link(name="kernel32")]
+extern "system" { fn GetLastError()->u32; }
+struct Handle(H);
+impl Drop for Handle { fn drop(&mut self){unsafe{WinHttpCloseHandle(self.0);}} }
+#[derive(Clone,Copy)]
+enum Failure { Windows(u32), Invalid }
+fn os_failure()->Failure { Failure::Windows(unsafe{GetLastError()}) }
+fn handle(h:H)->Result<Handle,Failure>{if h.is_null(){Err(os_failure())}else{Ok(Handle(h))}}
+fn check(ok:i32)->Result<(),Failure>{if ok==0{Err(os_failure())}else{Ok(())}}
+fn wide(s:&str)->Vec<u16>{s.encode_utf16().chain(std::iter::once(0)).collect()}
+struct Header(Vec<u16>);
+impl Drop for Header {
+    fn drop(&mut self){
+        for v in &mut self.0 {unsafe{ptr::write_volatile(v,0);}}
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
+fn set_u32(h:H,option:u32,value:u32)->Result<(),Failure>{
+    check(unsafe{WinHttpSetOption(h,option,(&value as *const u32).cast(),4)})
+}
+fn session_path(url:&str)->Option<&str>{
+    let p=url.strip_prefix("https://firestore.googleapis.com")?;
+    let tail=p.strip_prefix(SESSION_PREFIX)?;
+    let id=tail.split('?').next()?;
+    if id.is_empty()||id=="."||id==".."||!id.bytes().all(|b|
+        b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'|b'.'|b'~'|b'%')){return None;}
+    if p.bytes().any(|b|b<=32||b>=127||matches!(b,b'#'|b'\\')){return None;}
+    Some(p)
+}
+fn retry_delay(method:&str,safe:bool,attempt:usize,error:Failure)->Option<u64>{
+    if method!="GET"||!safe||attempt>=3{return None;}
+    match error {
+        Failure::Windows(12002|12007|12029|12030|12031|12166|12167|12180)
+            =>Some(if attempt==1{350}else{900}),
+        _=>None,
+    }
+}
+fn send_once(r:&Request<'_>)->Result<Response,Failure>{
+    let path=session_path(r.url).ok_or(Failure::Invalid)?;
+    if !matches!(r.method,"GET"|"PATCH"|"DELETE")||
+        r.token.is_empty()||!r.token.bytes().all(|b|b.is_ascii_graphic())||
+        r.timeout_ms==0||r.timeout_ms>30_000{return Err(Failure::Invalid);}
+    let body=r.body.unwrap_or(&[]);
+    if body.len()>MAX_BODY{return Err(Failure::Invalid);}
+    let s=handle(unsafe{WinHttpOpen(wide(r.user_agent).as_ptr(),AUTO_PROXY,ptr::null(),ptr::null(),0)})?;
+    set_u32(s.0,OPTION_SECURE_PROTOCOLS,TLS12)?;
+    let timeout=r.timeout_ms as i32;
+    check(unsafe{WinHttpSetTimeouts(s.0,timeout,timeout,timeout,timeout)})?;
+    let c=handle(unsafe{WinHttpConnect(s.0,wide(HOST).as_ptr(),443,0)})?;
+    let q=handle(unsafe{WinHttpOpenRequest(c.0,wide(r.method).as_ptr(),wide(path).as_ptr(),
+        ptr::null(),ptr::null(),ptr::null(),SECURE)})?;
+    set_u32(q.0,OPTION_DISABLE_FEATURE,DISABLE_REDIRECTS|DISABLE_KEEP_ALIVE)?;
+    let mut headers=Header("Accept: application/json\r\nContent-Type: application/json; charset=utf-8\r\nAuthorization: Bearer ".encode_utf16().collect());
+    headers.0.extend(r.token.encode_utf16());headers.0.extend([13,10,0]);
+    let n=body.len() as u32;
+    check(unsafe{WinHttpSendRequest(q.0,headers.0.as_ptr(),(headers.0.len()-1) as u32,
+        if body.is_empty(){ptr::null()}else{body.as_ptr().cast()},n,n,0)})?;
+    drop(headers);
+    check(unsafe{WinHttpReceiveResponse(q.0,ptr::null_mut())})?;
+    let mut status=0u32;let mut length=4u32;
+    check(unsafe{WinHttpQueryHeaders(q.0,QUERY_STATUS_NUMBER,ptr::null(),
+        (&mut status as *mut u32).cast(),&mut length,ptr::null_mut())})?;
+    if !(100..=599).contains(&status){return Err(Failure::Invalid);}
+    let mut out=Vec::new();let mut buffer=[0u8;8192];
+    loop {
+        let mut read=0u32;
+        check(unsafe{WinHttpReadData(q.0,buffer.as_mut_ptr().cast(),buffer.len() as u32,&mut read)})?;
+        if read==0{break;}
+        if out.len()+read as usize>MAX_BODY{return Err(Failure::Invalid);}
+        out.extend_from_slice(&buffer[..read as usize]);
+    }
+    Ok(Response{status:status as u16,body:out})
+}
+/// A fresh Windows automatic-proxy session per attempt. Only safe GET network
+/// failures are retried; HTTP denial or mutation errors are never retried here.
+#[derive(Default)]
+pub struct WindowsSessionTransport;
+impl Transport for WindowsSessionTransport{
+    fn send(&mut self,r:Request<'_>)->Result<Response,Error>{
+        for attempt in 1..=3{
+            match send_once(&r){
+                Ok(response)=>return Ok(response),
+                Err(e)=>match retry_delay(r.method,r.safe_read_retry,attempt,e){
+                    Some(delay)=>thread::sleep(Duration::from_millis(delay)),
+                    None=>return Err(Error::Transport),
+                }
+            }
+        }
+        Err(Error::Transport)
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn exact_project_and_session_path_only(){
+        let good=format!("https://{HOST}{SESSION_PREFIX}test%2Fuid?currentDocument.exists=false");
+        assert!(session_path(&good).is_some());
+        for bad in ["http://firestore.googleapis.com","https://firestore.googleapis.com.evil",
+            "https://firestore.googleapis.com/v1/projects/other/databases/(default)/documents/relay_poc_agent_sessions/x",
+            "https://firestore.googleapis.com/v1/projects/supra-inventory-beta/databases/(default)/documents/relay_poc_jobs/x"]{
+            assert!(session_path(bad).is_none());
+        }
+        assert!(session_path(&format!("https://{HOST}{SESSION_PREFIX}../x")).is_none());
+    }
+    #[test]
+    fn bounded_read_retry_and_never_retry_mutation(){
+        assert_eq!(retry_delay("GET",true,1,Failure::Windows(12002)),Some(350));
+        assert_eq!(retry_delay("GET",true,2,Failure::Windows(12007)),Some(900));
+        assert_eq!(retry_delay("GET",true,3,Failure::Windows(12002)),None);
+        assert_eq!(retry_delay("PATCH",true,1,Failure::Windows(12002)),None);
+        assert_eq!(retry_delay("DELETE",false,1,Failure::Windows(12002)),None);
+        assert_eq!(retry_delay("GET",true,1,Failure::Windows(12175)),None);
+        assert_eq!(retry_delay("GET",true,1,Failure::Invalid),None);
+    }
+}
