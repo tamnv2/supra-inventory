@@ -1,0 +1,30 @@
+name: D173 E309 public OTA baseline readback
+on:
+  pull_request:
+    branches: [main]
+    paths: [".github/workflows/d173-e309-ota-baseline-readback.yml"]
+permissions:
+  contents: read
+jobs:
+  ota-readback:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/d173-e309-agent195-baseline-readback-20261206'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Read public OTA version and digests only
+        run: |
+          set -euo pipefail
+          d=$(mktemp -d)
+          gh release download inventory-channel --repo "$GITHUB_REPOSITORY" --pattern 'agent-latest.json' --pattern 'agent-browser-latest.json' --pattern 'Agent.Auto.Confirm.Pick.Pack.exe.sha256' --dir "$d"
+          node --input-type=module - "$d" <<'NODE'
+          import fs from "node:fs";
+          const d=process.argv[2], a=JSON.parse(fs.readFileSync(d+"/agent-latest.json","utf8").replace(/^\uFEFF/,"")),h=JSON.parse(fs.readFileSync(d+"/agent-browser-latest.json","utf8").replace(/^\uFEFF/,""));
+          const tag=x=>typeof x==="string"&&/^relay-agent-v[0-9]+$/.test(x)?x:"missing_or_invalid";
+          const hash=x=>typeof x==="string"&&/^[a-f0-9]{64}$/i.test(x)?x.toLowerCase():"missing_or_invalid";
+          console.log("E309_CHANNEL agent_tag="+tag(a.tag)+" agent_release_tag="+tag(a.release_tag)+" agent_sha256="+hash(a.sha256)+" host_build="+(Number.isSafeInteger(Number(h.host_build))?Number(h.host_build):"missing_or_invalid")+" host_sha256="+hash(h.sha256));
+          console.log("E309_CHANNEL_KEYS agent="+Object.keys(a).filter(x=>/^[a-zA-Z0-9_]+$/.test(x)).join(",")+" host="+Object.keys(h).filter(x=>/^[a-zA-Z0-9_]+$/.test(x)).join(","));
+          NODE
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 400 --json tagName --jq '[.[].tagName|select(test("^relay-agent-v(19[0-9]|2[0-9][0-9])$"))]|join(",")' | sed 's/^/E309_RELEASE_TAGS /'
+          rm -rf "$d"
