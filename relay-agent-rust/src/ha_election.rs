@@ -162,6 +162,7 @@ impl Election{
         }else{Ok(observed(read,Role::DeepHibernate,"DEEP_HIBERNATE"))}
     }
     pub fn previous(&self)->Option<&Applied>{self.previous.as_ref()}
+    pub(crate) fn accept(&mut self,applied:Applied){self.previous=Some(applied);}
     /// Read and recompute on every CAS conflict, at most four attempts.
     /// inspect applies the actual shared schedule and checks live WMS state.
     /// query_presence is called only on the legacy WMS handoff branch.
@@ -211,6 +212,27 @@ pub fn takeover_plan(read:&RoleRead,instance:&str,expected_generation:&str,
         new_generation(read,generation)?,input.now_ms,false)?;
     Ok(Some(make(Some(next),Role::Primary,"ACTIVE_FAILOVER_LEASE",true,true)))
 }
+
+/// v195 ReleaseRole, with bounded CAS retry on conflict. Preserve the
+/// current PRIMARY when releasing a standby; never overwrite foreign roles.
+pub fn release_role(t:&mut impl Transport,session:&Session<'_>,instance:&str,now:i64,
+    mut generation:impl FnMut()->String)->Result<(),Error>{
+    for _ in 0..4{
+        let read=ha_wire::read_roles(t,session)?;
+        valid(&read,instance)?;
+        let Some(s)=read.snapshot.as_ref()else{return Ok(());};
+        let (primary,standby,next_b,g)=match ha_wire::role_from_snapshot(Some(s),instance){
+            Role::Primary=>(s.standby.clone(),s.next_b.clone(),String::new(),new_generation(&read,&mut generation)?),
+            Role::NextA=>(s.primary.clone(),s.next_b.clone(),String::new(),s.generation.clone()),
+            Role::NextB=>(s.primary.clone(),s.standby.clone(),String::new(),s.generation.clone()),
+            Role::DeepHibernate=>return Ok(()),
+        };
+        let next=next_roles(&read,primary,standby,next_b,g,now,false)?;
+        if ha_wire::write_roles(t,session,&next,&read,false,false)?{return Ok(());}
+    }
+    Err(Error::InvalidRevision)
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;

@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E336",
+    "id": "D173-E337",
     "date_vn": "2026-12-07",
-    "summary": "E335 exact CI 104/104, native Agent and Host build PASS; release parity not complete",
-    "status": "PARTIAL_RUST_CORE104_CI_PASS_RELEASE_HOLD",
+    "summary": "HA coordinator composition candidate; exact CI pending",
+    "status": "PARTIAL_RUST_HA_COORDINATOR_CI_PENDING",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7388,6 +7388,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E337",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Compose role, common lease, schedule, VPS and graceful release for Rust HA",
+      "status": "HA_COORDINATOR_COMPOSITION_CI_PENDING__RELEASE_HOLD",
+      "owner_approval": true,
+      "facts": [
+        "Owner repeats complete and release Rust v2.0.0 under E312-E314; live PR1006 open, exact accepted main 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c, no divergence.",
+        "Ported coordinator role cadence/startup convergence, existing schedule and distinct SKU-only HA window, VPS reclaim/safe return, NEXT_A common lease takeover with fresh role and lease recheck after WMS probe, generation-fenced Confirm admission, presence and role release. No new resource, runtime activation or provider calls in tests.",
+        "Four mock scenarios: mixed legacy/Rust lease renewal cancels takeover, successful CAS requires fresh ACK, SKU-only forbids Confirm, graceful release removes own role/presence only. Deliberate defensive recheck and bounded CAS release retry; actual independent heartbeat and authenticated scheduler still to wire."
+      ],
+      "unverified": [
+        "E337 exact CI, live scheduler and UI integration, independent lease lane, replacement standby discovery and manual targeted handoff, remaining Confirm/SKU/usage/log/update parity, mixed physical fleet and signed release. Four legacy baseline diagnostics still FAIL."
+      ],
+      "evidence": "PR1006; E336 ee31fc7ad1023f37081e852d78414e102b366a6e; v195 FirestoreAgentLeaderCoordinator.cs L738-925,L1329-1785,L1859-1950,L2181-2240,L2504-2590; Program.cs L2251-2263.",
+      "next_action": "Verify exact CI and repair; finish native scheduler, business queue and independent release parity without activating incomplete runtime.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -8695,8 +8719,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_NATIVE_WEB_AGENT_AND_SHARED_SCHEDULE_CAS",
-    "ci": "E335_CORE104_HOST_DOM_NATIVE_STARTUP_PASS__LEGACY_BASELINE_FAIL_UNWAIVED",
+    "code": "PARTIAL_HA_COORDINATOR_ROLE_LEASE_AND_RELEASE_COMPOSITION",
+    "ci": "E335_CORE104_PASS__E337_HA_COMPOSITION_CI_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,

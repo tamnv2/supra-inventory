@@ -40,3 +40,4 @@ pub mod windows_host_window;
 #[cfg(windows)]
 pub mod windows_browser_runtime;
 pub mod shared_schedule;
+pub mod ha_runtime;
