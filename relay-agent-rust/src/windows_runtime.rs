@@ -42,10 +42,18 @@ mod history;
 /// No scheduler or listener is started implicitly.
 pub struct NativeBusiness{
     ha:NativeHa,confirm:crate::confirm_runtime::ConfirmRuntime,history:history::History,
+    fleet:Vec<crate::presence::View>,
 }
 impl NativeBusiness{
     pub fn history_snapshot(&self)->String{self.history.compact_snapshot()}
     pub fn history_invalid_records(&self)->usize{self.history.invalid_records()}
+    fn ready_standby(&self,now:i64)->bool{
+        self.ha.coordinator.snapshot().is_some_and(|s|self.fleet.iter().any(|v|{
+            let p=&v.presence;p.wms_ready&&p.heartbeat_ms>0&&
+                (-60_000..=crate::ha_wire::PRESENCE_FRESH_MS).contains(&now.saturating_sub(p.heartbeat_ms))&&
+                (p.instance==s.standby||p.instance==s.next_b)
+        }))
+    }
 }
 fn now_ms()->i64{
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
@@ -179,18 +187,24 @@ impl<'a> SessionRuntime<'a>{
     pub fn start_business(&mut self)->Result<NativeBusiness,Error>{
         let mut history=history::History::new(self.paths.data.clone());
         history.load_day(now_ms()).map_err(|_|Error::HistoryStorage)?;
-        Ok(NativeBusiness{ha:self.start_ha()?,confirm:crate::confirm_runtime::ConfirmRuntime::default(),history})
+        Ok(NativeBusiness{ha:self.start_ha()?,confirm:crate::confirm_runtime::ConfirmRuntime::default(),history,fleet:Vec::new()})
     }
     pub fn business_ha_cycle(&mut self,b:&mut NativeBusiness,local:impl FnMut()->crate::ha_runtime::Local,
         office:bool,probe:impl FnMut()->bool,generation:impl FnMut()->String)
         ->Result<Option<Vec<crate::presence::View>>,Error>{
-        self.ha_cycle(&mut b.ha,local,office,probe,generation)
+        let result=self.ha_cycle(&mut b.ha,local,office,probe,generation);
+        match &result{
+            Ok(Some(rows))=>b.fleet=rows.clone(),
+            Err(_)=>b.fleet.clear(),
+            _=>{},
+        }
+        result
     }
     /// Bind native Confirm to the real protected browser and accepted HA
     /// generation; only durable ACK outcomes enter isolated local history.
-    pub fn business_confirm_cycle(&mut self,b:&mut NativeBusiness,web:&mut crate::windows_browser_runtime::WebSession,
+    pub fn business_confirm_cycle(&mut self,b:&mut NativeBusiness,web:Option<&mut crate::windows_browser_runtime::WebSession>,
         local:impl Fn()->crate::ha_runtime::Local,poll:crate::confirm_runtime::PollState,
-        listener:Vec<crate::confirm_wire::Pending>,network:&str,token:impl FnMut()->String,
+        listener:Option<crate::confirm_runtime::ListenerBatch>,network:&str,token:impl FnMut()->String,
         reserve:impl FnMut()->bool,presence:impl FnMut(&serde_json::Value)->Option<i64>)
         ->Result<crate::confirm_runtime::CycleResult,Error>{
         self.refresh_if_needed()?;
@@ -199,12 +213,26 @@ impl<'a> SessionRuntime<'a>{
         let agent=session.login_name.clone();
         let generation=b.ha.coordinator.snapshot().map(|s|s.generation.clone()).unwrap_or_default();
         let instance=b.ha.instance.clone();
+        let standby=b.ready_standby(now_ms());
         let lease=&b.ha.lease;
-        let (browser,ready)=match web.prepare_confirm(){
-            Ok(x)=>x,Err(e)=>{lease.clear();b.ha.coordinator.mark_failure();return Err(e);}
-        };
+        let mut unavailable=crate::confirm_pipeline::UnavailableWeb;
+        let (browser,mut ready):(&mut dyn crate::confirm_pipeline::Web,crate::confirm_pipeline::Readiness)=
+            match web.and_then(|w|w.prepare_confirm().ok()){
+                Some((browser,ready))=>(browser,ready),
+                None=>(&mut unavailable,crate::confirm_pipeline::Readiness{ready:false,login_required:false,
+                    ready_standby:false,recent_populated_view:false,degraded:true}),
+            };
+        ready.ready_standby=standby;
+        let sample_ready=local();
+        ready.ready=ready.ready&&sample_ready.owned_browser&&sample_ready.wms_ready;
+        ready.degraded|=!ready.ready;
+        let wms_ready=ready.ready;
         let proof=||lease.proof(&instance,&generation,now_ms());
-        let sample=||{let mut l=local();l.now=now_ms();l};
+        // Losing WMS revokes mutation readiness, not the independent
+        // verified ingress lease. Keep the v195 not-ready ACK path alive.
+        // HA role/presence refresh remains on its existing cadence.
+        let sample=||{let mut l=local();l.now=now_ms();
+            if !wms_ready{l.wms_ready=false;l.owned_browser=false;}l};
         let mut history_error=false;
         let history=&mut b.history;
         let result=self.confirm_cycle(&mut b.confirm,&mut b.ha.coordinator,&mut WindowsSessionTransport,
@@ -236,8 +264,8 @@ impl<'a> SessionRuntime<'a>{
     pub fn confirm_cycle<T:crate::firestore_session::Transport,L:Fn()->crate::ha_runtime::Local,
         A:Fn()->Option<crate::ha_lease::AckProof>>(&mut self,confirm:&mut crate::confirm_runtime::ConfirmRuntime,
         coordinator:&mut crate::ha_runtime::Coordinator,roles:&mut T,local:L,ack:A,
-        web:&mut impl crate::confirm_pipeline::Web,ready:crate::confirm_pipeline::Readiness,
-        poll:crate::confirm_runtime::PollState,listener:Vec<crate::confirm_wire::Pending>,
+        web:&mut dyn crate::confirm_pipeline::Web,ready:crate::confirm_pipeline::Readiness,
+        poll:crate::confirm_runtime::PollState,listener:Option<crate::confirm_runtime::ListenerBatch>,
         network:&str,token:impl FnMut()->String,reserve:impl FnMut()->bool,
         presence:impl FnMut(&serde_json::Value)->Option<i64>,
         durable:impl FnMut(&crate::confirm_wire::Pending,&crate::confirm_wire::Outcome))
@@ -265,6 +293,14 @@ impl<'a> SessionRuntime<'a>{
         };
         if verified{Ok(())}else{Err(Error::VerificationDenied)}
     }
+    /// Definitive replacement/identity change is not explicit logout:
+    /// never delete another version's shared record. Only clear local proof.
+    pub fn expire_local(&mut self)->Result<(),Error>{
+        self.session=None;
+        let cleared=windows_session::clear_session(&self.paths.session).is_ok();
+        let verifier=windows_session::clear_session(&self.paths.exit_verifier).is_ok();
+        if cleared&&verifier{Ok(())}else{Err(Error::LocalStorage)}
+    }
     pub(crate) fn start_owned_host(&mut self)->Result<OwnedHost,Error>{
         self.require_current()?;
         let base=self.paths.install.parent().and_then(|p|p.parent()).ok_or(Error::LocalStorage)?;
@@ -279,13 +315,13 @@ impl<'a> SessionRuntime<'a>{
     /// Caller must first stop business work and release HA/presence resources
     /// using the existing coordinator. This method requires fresh proof itself.
     pub fn logout(&mut self,password:&str)->Result<(),Error>{
-        self.logout_after(password,||Ok(()))
+        self.logout_after(password,|_|Ok(()))
     }
     /// A single successful password/OTP proof, then stop owned runtime before
     /// releasing the shared session. Do not consume privileged OTP twice.
-    pub fn logout_after(&mut self,password:&str,stop:impl FnOnce()->Result<(),Error>)->Result<(),Error>{
+    pub fn logout_after(&mut self,password:&str,stop:impl FnOnce(&mut Self)->Result<(),Error>)->Result<(),Error>{
         self.verify_action(password)?;
-        stop()?;
+        stop(self)?;
         let s=self.session.take().ok_or(Error::NotAuthenticated)?;
         let released=session_gate::release(&mut self.store,&s.gate_session(),&self.instance).is_ok();
         let cleared=windows_session::clear_session(&self.paths.session).is_ok();

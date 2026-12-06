@@ -18,27 +18,27 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E362",
+    "checkpoint_id": "D173-E363",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "OWNER_APPROVED_PRODUCT_FIRST_ACCELERATION__PR1006_PRIOR_EXACT_CI_PASS__FULL_PARITY_RELEASE_HOLD",
+    "status": "RUST_CONFIRM_INGRESS_LIFECYCLE_INTEGRATED_CANDIDATE__NATIVE_CI_PENDING__FULL_PARITY_RELEASE_HOLD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
-    "source_ci_sha": "ea5c6cf70bdb4c18d83a5dc411c866437ac074e9",
+    "source_ci_sha": "895068a8ab534b4f0083fd4eb5579919853ddc62",
     "source_ci_run_ids": [
-      47690783663,
-      47690783849,
-      47690783880,
-      47690783596
+      47691239199,
+      47691239383,
+      47691239185,
+      47691239350
     ],
     "code_scoped_pass": false,
-    "ci_scoped_pass": true,
+    "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "PRODUCT_FIRST_EXECUTION_POLICY_ONLY__FULL_RUST_PARITY_AND_RELEASE_HOLD"
+    "scope": "RUST_NATIVE_CONFIRM_INGRESS_DEGRADED_RECEIVER_REVOKED_SESSION_CANDIDATE__EXACT_CI_PENDING__FULL_PARITY_HOLD"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",

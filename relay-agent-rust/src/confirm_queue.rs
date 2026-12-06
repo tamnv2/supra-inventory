@@ -20,7 +20,7 @@ pub trait Authority{
 }
 pub struct RestResult{pub owner:Owner,pub docs:Vec<Pending>}
 #[derive(Default)]
-pub struct Cadence{last_rest:i64,inflight:Option<Owner>,hot_until:i64}
+pub struct Cadence{last_rest:i64,last_owner:Option<Owner>,inflight:Option<Owner>,hot_until:i64}
 impl Cadence{
     pub fn interval(&self,now:i64,listener:bool,active_pda:bool,resilience:bool)->i64{
         if listener{if active_pda{10_000}else{30_000}}
@@ -29,18 +29,22 @@ impl Cadence{
     pub fn begin_rest(&mut self,owner:Owner,now:i64,listener:bool,active_pda:bool,resilience:bool,
         mut reserve:impl FnMut()->bool)->bool{
         if self.inflight.is_some(){return false;}
+        // v195 uses an attempt clock; errors must not spin the REST watchdog.
+        if self.last_owner.as_ref()!=Some(&owner){
+            self.last_rest=0;self.hot_until=0;self.last_owner=Some(owner.clone());
+        }
         let mut interval=self.interval(now,listener,active_pda,resilience);
         if self.last_rest>0&&now>=self.last_rest&&now-self.last_rest<interval{return false;}
         if interval==2000&&!reserve(){interval=3000;}
         if self.last_rest>0&&now>=self.last_rest&&now-self.last_rest<interval{return false;}
-        self.inflight=Some(owner);true
+        self.last_rest=now;self.inflight=Some(owner);true
     }
     /// A result from a different account, generation or instance is dropped.
-    pub fn complete(&mut self,owner:&Owner,current:Option<&Owner>,now:i64,docs:Result<Vec<Pending>,Error>)->Result<Option<RestResult>,Error>{
+    pub fn complete(&mut self,owner:&Owner,current:Option<&Owner>,_now:i64,docs:Result<Vec<Pending>,Error>)->Result<Option<RestResult>,Error>{
         if self.inflight.as_ref()!=Some(owner){return Ok(None);}
         self.inflight=None;
         if current!=Some(owner){return Ok(None);}
-        let docs=docs?;self.last_rest=now;Ok(Some(RestResult{owner:owner.clone(),docs}))
+        let docs=docs?;Ok(Some(RestResult{owner:owner.clone(),docs}))
     }
     pub fn note_processed(&mut self,now:i64,acked:usize,pending:usize){
         if acked>0{self.hot_until=if pending>=2{now.saturating_add(15_000)}else{0};}
@@ -60,7 +64,7 @@ impl Queue{
     /// Never replay a WMS action merely because terminal ACK was uncertain.
     /// All mutable provider operations stay on this single authenticated owner.
     pub fn cycle(&mut self,t:&mut impl Transport,s:&AuthenticatedSession,c:&AckContext<'_>,authority:&mut impl Authority,
-        rates:&mut impl Rate,web:&mut impl Web,ready:Readiness,listener:Vec<Pending>,rest:Option<RestResult>,
+        rates:&mut impl Rate,web:&mut dyn Web,ready:Readiness,listener:Vec<Pending>,rest:Option<RestResult>,
         mut clock:impl FnMut()->i64,mut token:impl FnMut()->String,mut sleep:impl FnMut(u64),
         mut presence:impl FnMut(&serde_json::Value)->Option<i64>,mut durable:impl FnMut(&Pending,&Outcome))->Stats{
         let mut stats=Stats::default();let now=clock();
@@ -72,10 +76,13 @@ impl Queue{
         let mut work=Vec::new();
         for d in docs{
             if let Kind::Presence(fields)=&d.kind{
-                if let Some(count)=presence(fields){
-                    if authority.owner().as_ref()==Some(&owner)&&authority.verify_ingress()&&
-                        confirm_wire::ack_presence(t,s,&d,c,count,clock(),||authority.owner().as_ref()==Some(&owner)).unwrap_or(false){
-                        stats.control_acked+=1;
+                // Applying a control snapshot is also a state change.
+                if authority.owner().as_ref()==Some(&owner)&&authority.verify_ingress(){
+                    if let Some(count)=presence(fields){
+                        if authority.owner().as_ref()==Some(&owner)&&
+                            confirm_wire::ack_presence(t,s,&d,c,count,clock(),||authority.owner().as_ref()==Some(&owner)).unwrap_or(false){
+                            stats.control_acked+=1;
+                        }
                     }
                 }
                 continue;
@@ -202,6 +209,31 @@ mod tests{
         auth.current=None;
         assert_eq!(q.cycle(&mut t,&s,&c,&mut auth,&mut rates,&mut web,ready(),vec![pending()],None,
             now,||"test".into(),|_|{},|_|None,|_,_|panic!()).pending,0);
+    }
+    #[test]fn failed_rest_attempt_is_throttled_without_losing_new_generation(){
+        let mut c=Cadence::default();let a=owner();let n=now();
+        assert!(c.begin_rest(a.clone(),n,false,true,false,||false));
+        assert!(c.complete(&a,Some(&a),n+1,Err(Error::Transport)).is_err());
+        assert!(!c.begin_rest(a.clone(),n+1,false,true,false,||false));
+        assert!(!c.begin_rest(a.clone(),n+2999,false,true,false,||false));
+        assert!(c.begin_rest(a.clone(),n+3000,false,true,false,||false));
+        assert!(c.complete(&a,Some(&a),n+3001,Err(Error::Transport)).is_err());
+        let mut b=a.clone();b.generation="next".into();
+        assert!(c.begin_rest(b,n+3001,false,true,false,||false));
+    }
+    #[test]fn presence_callback_cannot_apply_under_replaced_authority(){
+        let mut q=Queue::default();let mut auth=Auth{current:Some(owner()),allowed:false};let s=session();
+        let c=AckContext{instance:"rust",machine:"pc",network:"OFFICE"};
+        let mut rates=Rates;let mut web=Browser::default();let mut t=Wire{r:VecDeque::new(),calls:0};
+        let docs=confirm_wire::decode_query(&serde_json::to_vec(&json!([{"document":{
+            "name":"projects/supra-inventory-beta/databases/(default)/documents/relay_poc_jobs/picker_presence_current",
+            "updateTime":"2026-12-07T02:00:00Z","fields":{"status":{"stringValue":"PENDING"},
+            "request_id":{"stringValue":"picker_presence_current"},"source":{"stringValue":"ANDROID_PRESENCE_V1"},
+            "created_at":{"timestampValue":"2026-12-07T02:00:00Z"},"schema_version":{"integerValue":"4"}}}}])).unwrap()).unwrap();
+        assert_eq!(docs.len(),1);
+        let stats=q.cycle(&mut t,&s,&c,&mut auth,&mut rates,&mut web,ready(),docs,None,
+            now,||"test".into(),|_|{},|_|panic!("stale presence must not apply"),|_,_|panic!());
+        assert_eq!(stats.control_acked,0);assert_eq!(t.calls,0);
     }
     #[test]fn watchdog_cadence_and_stale_owner(){
         let mut c=Cadence::default();let a=owner();let n=now();

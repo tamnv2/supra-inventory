@@ -21,6 +21,15 @@ pub trait Web{
     fn confirm(&mut self,codes:&[String],wait:u64,recover:bool,token:&mut dyn FnMut()->String,fence:&mut dyn FnMut()->bool)->BulkResult;
     fn readback(&mut self,code:&str,suffix:&str)->bool;
 }
+/// Production degraded receiver: cannot perform any WMS operation.
+pub struct UnavailableWeb;
+impl Web for UnavailableWeb{
+    fn search(&mut self,_:&[String])->Result<Search,()>{Err(())}
+    fn confirm(&mut self,_:&[String],_:u64,_:bool,_:&mut dyn FnMut()->String,_:&mut dyn FnMut()->bool)->BulkResult{
+        BulkResult{result:"WMS_SESSION_REQUIRED",evidence:ClickEvidence::BeforeFinal,recovery_reloaded:false,should_ack:false}
+    }
+    fn readback(&mut self,_:&str,_:&str)->bool{false}
+}
 impl<W:cdp::Wire> Web for Browser<W>{
     fn search(&mut self,terms:&[String])->Result<Search,()>{self.search_many(terms).map_err(|_|())}
     fn confirm(&mut self,codes:&[String],wait:u64,recover:bool,token:&mut dyn FnMut()->String,fence:&mut dyn FnMut()->bool)->BulkResult{
@@ -45,7 +54,7 @@ fn can_mutate(j:Job<'_>,now:i64)->bool{
 /// One serialized batch. Caller owns request-ID grant and ACK transport.
 /// The fence MUST re-read shared session + PRIMARY generation, not a UI flag.
 /// It is called again by the browser for every possible final-click attempt.
-pub fn process(jobs:&[Job<'_>],rates:&mut impl Rate,web:&mut impl Web,ready:Readiness,
+pub fn process(jobs:&[Job<'_>],rates:&mut impl Rate,web:&mut dyn Web,ready:Readiness,
     mut clock:impl FnMut()->i64,mut token:impl FnMut()->String,mut fence:impl FnMut()->bool)->BTreeMap<String,Outcome>{
     let mut outcomes=BTreeMap::new();let mut seen=HashSet::new();
     let jobs=jobs.iter().copied().filter(|j|!j.work.id.is_empty()&&seen.insert(j.work.id.clone())).take(MAX_BATCH).collect::<Vec<_>>();

@@ -89,7 +89,18 @@ pub fn read_pending(t:&mut impl Transport,s:&AuthenticatedSession,now:i64)->Resu
 #[derive(Default)]
 pub struct Cycle(HashSet<String>);
 impl Cycle{
-    pub fn unique(&mut self,docs:Vec<Pending>)->Vec<Pending>{docs.into_iter().filter(|d|self.0.insert(d.id().into())).collect()}
+    pub fn unique(&mut self,docs:Vec<Pending>)->Vec<Pending>{
+        // Keep the latest arrival within the drain; keep listener priority
+        // over a duplicate REST result. Do not reuse an older CAS revision.
+        let mut indices=std::collections::HashMap::<String,usize>::new();
+        let mut out=Vec::new();
+        for d in docs{
+            let id=d.id().to_owned();
+            if let Some(&index)=indices.get(&id){out[index]=d;}
+            else if self.0.insert(id.clone()){indices.insert(id,out.len());out.push(d);}
+        }
+        out
+    }
 }
 pub fn eligible(w:&Work,now:i64,recovery:bool)->bool{
     let age=now.saturating_sub(w.created_ms);

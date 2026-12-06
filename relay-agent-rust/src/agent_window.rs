@@ -196,14 +196,15 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,tx:Sender<Even
             Action::Restore=>(runtime.restore().map(|_|()),"Đã kiểm tra phiên lưu trên máy.",false),
             Action::Code(user)=>(runtime.request_code(&user),"Đã gửi yêu cầu mã xác thực.",false),
             Action::Login(user,password)=>{
-                let result=runtime.login(&user,&password.0,None,|_|{
+                // Never reuse an unverified Host from a revoked account.
+                let result=if runtime.session().is_none(){stop_web(&mut web)}else{Ok(())}.and_then(|_|runtime.login(&user,&password.0,None,|_|{
                     let (reply,answer)=mpsc::channel();
                     notify(&tx,window,Event::Conflict(reply))&&
                         answer.recv_timeout(Duration::from_secs(180)).unwrap_or(false)
-                });
+                }));
                 (result,"Đã xác minh phiên Agent.",false)
             },
-            Action::Logout(password)=>(runtime.logout_after(&password.0,||stop_web(&mut web)),"Đã đăng xuất Agent.",false),
+            Action::Logout(password)=>(runtime.logout_after(&password.0,|_|stop_web(&mut web)),"Đã đăng xuất Agent.",false),
             Action::Exit(password)=>(runtime.verify_action(&password.0).and_then(|_|stop_web(&mut web)),"Đã xác minh thoát Agent.",true),
             Action::OpenWeb=>{
                 let result=if web.is_some(){Err(Error::BrowserUnavailable)}else{
@@ -221,7 +222,13 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,tx:Sender<Even
             Action::UnlockWeb(password)=>(web.as_mut().ok_or(Error::BrowserUnavailable).and_then(|w|w.unlock(&mut runtime,&password.0)),"Đã xác minh mở khóa Web Agent.",false),
             Action::StopWeb(password)=>(runtime.verify_action(&password.0).and_then(|_|stop_web(&mut web)),"Đã tắt Web Agent.",false),
         };
-        let status=match &result{Ok(())=>ok_text,Err(e)=>error_text(e)};
+        let status=if matches!(&result,Err(Error::Shared(supra_agent_core::session_lifecycle::Error::SessionChanged)|Error::IdentityChanged)){
+            if let Some(w)=web.as_mut(){let _=w.protect();}
+            let stopped=stop_web(&mut web).is_ok();
+            let cleared=runtime.expire_local().is_ok();
+            if stopped&&cleared{"Phiên Agent đã bị thay thế hoặc không còn hợp lệ. Vui lòng đăng nhập lại."}
+            else{"Phiên đã mất quyền. Chưa xác minh dọn dẹp cục bộ; không thể tiếp tục nghiệp vụ."}
+        }else{match &result{Ok(())=>ok_text,Err(e)=>error_text(e)}};
         let authenticated=runtime.session().is_some();
         let user=runtime.session().map(|s|s.login_name.clone());
         let web_open=web.is_some();let web_locked=web.as_ref().is_none_or(WebSession::protected);

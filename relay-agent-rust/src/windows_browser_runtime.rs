@@ -77,15 +77,22 @@ impl WebSession{
         }
         let proof=(||{
             let b=self.browser.as_mut().ok_or(Error::BrowserUnavailable)?;
-            if !self.operational{b.establish().map_err(|_|Error::BrowserUnavailable)?;}
-            let v=b.readiness().map_err(|_|Error::BrowserUnavailable)?;
-            if ViewStatus::classify(&v)!=ViewStatus::ConfirmDomReady{return Err(Error::BrowserUnavailable);}
-            Ok(v)
+            // A login/loading page is a valid degraded receiver state, not
+            // a CDP failure. Never reload it or lose the owned Host.
+            let first=b.readiness().map_err(|_|Error::BrowserUnavailable)?;
+            if ViewStatus::classify(&first)!=ViewStatus::ConfirmDomReady{return Ok(first);}
+            if !self.operational{
+                b.establish().map_err(|_|Error::BrowserUnavailable)?;
+                return b.readiness().map_err(|_|Error::BrowserUnavailable);
+            }
+            Ok(first)
         })();
         let v=match proof{Ok(v)=>v,Err(e)=>{self.browser=None;self.operational=false;return Err(e);}};
-        self.operational=true;
-        let ready=crate::confirm_pipeline::Readiness{ready:true,login_required:false,ready_standby:false,
-            recent_populated_view:v.get("picklistCodeCount").and_then(Value::as_u64).unwrap_or(0)>0,degraded:false};
+        let status=ViewStatus::classify(&v);
+        self.operational=status==ViewStatus::ConfirmDomReady;
+        if !self.operational{if let Some(b)=self.browser.as_mut(){b.invalidate();}}
+        let ready=crate::confirm_pipeline::Readiness{ready:self.operational,login_required:status==ViewStatus::LoginRequired,ready_standby:false,
+            recent_populated_view:self.operational&&v.get("picklistCodeCount").and_then(Value::as_u64).unwrap_or(0)>0,degraded:!self.operational};
         Ok((self.browser.as_mut().ok_or(Error::BrowserUnavailable)?,ready))
     }
     pub fn stop(&mut self)->Result<(),Error>{
