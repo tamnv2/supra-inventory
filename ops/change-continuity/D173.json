@@ -3,16 +3,16 @@
   "project_key": "supra-inventory",
   "source_repo": "tamnv2/supra-inventory",
   "change_id": "D173",
-  "working_branch": "fix/d173-e307-agent195-release-trigger-20261206",
-  "pr": 1003,
+  "working_branch": "docs/d173-e309-pickface-coverage-receipt-20261206",
+  "pr": 1005,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E308",
+    "id": "D173-E309",
     "date_vn": "2026-12-06",
-    "summary": "Agent195 OTA-only trigger exact source and native CI PASS; verified prior Worker retained",
-    "status": "WORKER_TRANSPORT_PASS__AGENT195_OTA_ONLY_EXACT_CI_PASS_RELEASE_PENDING",
-    "branch": "fix/d173-e307-agent195-release-trigger-20261206",
-    "pr": 1003,
+    "summary": "Production authenticated full active SKU/Base Units coverage PASS; Owner manual sync confirmed",
+    "status": "PICKFACE_PRODUCTION_FULL_ACTIVE_COVERAGE_PASS__OWNER_MANUAL_SYNC_CONFIRMED__OTA_ARTIFACT_HASH_UNVERIFIED",
+    "branch": "docs/d173-e309-pickface-coverage-receipt-20261206",
+    "pr": 1005,
     "field_pass": false,
     "owner_pass": false
   },
@@ -6712,6 +6712,33 @@
       "next_action": "Protected Agent-only merge; verify tag/channel SHA, live full coverage if real producer runs.",
       "working_branch": "fix/d173-e307-agent195-release-trigger-20261206",
       "pr": 1003,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
+    },
+    {
+      "id": "D173-E309",
+      "date_vn": "2026-12-06",
+      "kind": "TEST",
+      "change_id": "D173",
+      "topic": "Agent195 Owner manual sync and authenticated full active coverage",
+      "status": "PICKFACE_PRODUCTION_FULL_ACTIVE_COVERAGE_PASS__OWNER_MANUAL_SYNC_CONFIRMED__OTA_ARTIFACT_HASH_UNVERIFIED",
+      "owner_approval": false,
+      "facts": [
+        "Owner reports successful OTA update to Agent195 and successful manual SKU sync on 2026-12-06.",
+        "GitHub refs/tags/relay-agent-v195 exists; VERSION=195 and D167SkuWorkbook.cs blob 77c07971655c78e04c2d5b468f303035c0a425d8 matches main and contains Base Units parsing.",
+        "Authenticated read-only Production rerun 47639297514 job 146056711747 at 18:01 VN: 2560 active, 2560 covered, 0 missing, all unique and valid, stable version/count, full_exists and agent_done_exists and day_ready true.",
+        "Prior OTA retry run 47640889383 failed baseline v194/Host14 guard, not proof of absent v195 tag. No repeat OTA or runtime mutation."
+      ],
+      "unverified": [
+        "Published OTA executable/channel SHA independent readback unavailable via connector; no claim of exact signed binary hash.",
+        "Diagnostic compares health source against older diagnostic SHA and reports source_match=false; health beta/storage true, previous exact Worker release run 47640316228 success.",
+        "Scheduled automatic cycle not yet field-confirmed; historical inactive SKU coverage not asserted; no general Owner PASS."
+      ],
+      "evidence": "GitHub tag relay-agent-v195; readback run 47639297514 job 146056711747; PR1003 merge 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c; prior Worker 47640316228",
+      "next_action": "Consumer may activate guarded read-only integration; record receipt only; verify OTA artifact SHA and next scheduled cycle when evidence available.",
+      "working_branch": "docs/d173-e309-pickface-coverage-receipt-20261206",
+      "pr": 1005,
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
