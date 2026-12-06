@@ -6741,6 +6741,31 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-AGENT-RUST-PERFORMANCE-REVIEW-20261206",
+      "date_vn": "2026-12-06",
+      "kind": "ANALYSIS_ONLY",
+      "change_id": "D173",
+      "topic": "Compare Rust native Agent and embedded browser optimization",
+      "status": "PROPOSAL_ONLY__BENCHMARK_REQUIRED",
+      "owner_approval": false,
+      "facts": [
+        "Agent195 release tag published; PR1003 merged; main 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c. Agent net48 WinForms, Host14 net48 WebView2 Fixed x64; dedicated profile and loopback CDP. Existing monitoring pauses when hidden, label updates are conditional, SKU side view shares environment and is isolated from Confirm. Current code contains one-second local UI/schedule timer and minute watchdog/log due checks."
+      ],
+      "proposal": [
+        "Port Agent and separate host to Rust native Windows; retain Chromium WebView2 engine, existing WMS profile/guards, CDP and HA contracts; optimize event-driven scheduling and UI updates; no added provider polling. Do not suspend active Confirm or SKU view, or alter runtime release mode without compatibility tests. CEF, alternate engines and direct HTTP Confirm not recommended under parity constraints."
+      ],
+      "unverified": [
+        "No measured CPU/RAM/latency benefit yet; no fixed numerical savings claim; exact Rust native UI, OTA and WMS field parity pending."
+      ],
+      "evidence": "relay-agent-v195: SupraInventoryRelayAgent.csproj, Program.cs L1053-1087, D119AgentFeatures.cs L3960-4013, SupraConfirmBrowser.cs L1275-1305, D167SkuBrowserExport.cs L27-77; relay-agent-webview2-host/Program.cs L245-360; Microsoft WebView2 performance guidance",
+      "next_action": "Owner review architecture; no implementation or release authorization inferred.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
