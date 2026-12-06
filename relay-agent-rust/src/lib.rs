@@ -9,3 +9,4 @@ pub mod local_identity;
 pub mod update_channel;
 pub mod sku_workbook;
 pub mod firestore_session;
+pub mod sku_publish;
