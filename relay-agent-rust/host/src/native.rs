@@ -264,6 +264,11 @@ unsafe extern "system" fn wndproc(hwnd:HWND,msg:u32,w:WPARAM,l:LPARAM)->LRESULT{
             if state(|s|s.protected=w.0!=0).is_none(){return LRESULT(0);}
             apply_shield();LRESULT(1)
         }
+        CLOSE_SKU_SIDE=>{
+            if let Some(retired)=state(|s|{s.sku_epoch=s.sku_epoch.wrapping_add(1);s.sku.take()}){
+                drop(retired);LRESULT(1)
+            }else{LRESULT(0)}
+        }
         PRESENTATION_SYNC=>{queue_sync();LRESULT(1)}
         PRESENTATION_STATUS=>LRESULT(state(|s|s.status as isize).unwrap_or(0)),
         SYNC_QUEUED=>{sync_presentation();LRESULT(0)}

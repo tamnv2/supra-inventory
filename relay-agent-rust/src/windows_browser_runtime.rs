@@ -134,6 +134,31 @@ impl WebSession{
         }
         Ok(results)
     }
+    /// The fixed read-only WMS child uses the same protected profile. Close
+    /// its controller on every outcome, including partial creation/timeouts.
+    pub fn export_sku(&mut self,mut still:impl FnMut()->bool)->Result<crate::sku_workbook::Workbook,crate::sku_publish::Error>{
+        use crate::sku_publish::Error as E;
+        if !still()||!self.operational_ready(){return Err(E::WorkerRejected);}
+        self.window.close_sku_side().map_err(|_|E::WorkerRejected)?;
+        let result=(||{
+            self.browser.as_mut().ok_or(E::WorkerRejected)?.open_sku_side().map_err(|_|E::WorkerTransport)?;
+            let deadline=Instant::now()+Duration::from_secs(105);
+            let mut socket=loop{
+                if !still()||Instant::now()>=deadline{return Err(E::WorkerRejected);}
+                if let Ok(s)=self.host.attach_sku(){break s;}
+                thread::sleep(Duration::from_millis(150));
+            };
+            let headers=crate::sku_export::capture(&mut socket,&mut still,deadline).map_err(|_|E::WorkerTransport)?;
+            drop(socket);
+            let data=crate::windows_http::download_sku(&headers,&mut still)?;
+            crate::sku_workbook::parse(&data).map_err(|_|E::InvalidWorkbook)
+        })();
+        if self.window.close_sku_side().is_err(){
+            self.operational=false;
+            return Err(E::WorkerRejected);
+        }
+        result
+    }
     pub fn stop(&mut self)->Result<(),Error>{
         self.browser=None;self.operational=false;self.host.stop().map(|_|()).map_err(|_|Error::BrowserStopUnverified)
     }

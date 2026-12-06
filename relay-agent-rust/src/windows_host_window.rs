@@ -132,6 +132,9 @@ impl HostWindow{
     pub fn presentation_sync(&self)->io::Result<()>{
         if self.message(PRESENTATION_SYNC,0)?!=1{Err(denied())}else{Ok(())}
     }
+    pub(crate) fn close_sku_side(&self)->io::Result<()>{
+        if self.message(0x8000+0x347,0)?==1{Ok(())}else{Err(denied())}
+    }
     pub fn presentation_status(&self)->io::Result<usize>{
         let s=self.message(PRESENTATION_STATUS,0)?;
         if s>7{Err(denied())}else{Ok(s)}

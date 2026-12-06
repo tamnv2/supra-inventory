@@ -42,7 +42,7 @@ pub fn on_attempt_cooldown(last_key:&str,last_attempt_ms:i64,day:&str,slot:&str,
 }
 /// v195 Schedule accepts exactly six rows and only these slot names.
 pub fn valid_service_slots(slots:&[Slot])->bool{
-    slots.len()==SERVICE_SLOTS.len()&&slots.iter().all(|s|SERVICE_SLOTS.contains(&s.slot.as_str()))
+    slots.len()==SERVICE_SLOTS.len()&&SERVICE_SLOTS.iter().all(|k|slots.iter().filter(|s|s.slot==*k).count()==1)
 }
 #[cfg(test)]
 mod tests{
@@ -75,5 +75,127 @@ mod tests{
         assert!(on_attempt_cooldown(key,1000,"2026-12-06","INITIAL_05",1000+ATTEMPT_COOLDOWN_MS-1));
         assert!(!on_attempt_cooldown(key,1000,"2026-12-06","INITIAL_05",1000+ATTEMPT_COOLDOWN_MS));
         assert!(!on_attempt_cooldown(key,1000,"2026-12-06","DELTA_07",1001));
+    }
+}
+
+// Real D167 transaction orchestration. The authenticated Windows adapter
+// owns session/lease proof; the same service grant fences all upload stages.
+use crate::{sku_publish::{self,Error,Worker},sku_workbook::Workbook,shared_schedule};
+use serde_json::{json,Value};
+const DAY:i64=86_400_000;
+pub fn day(now:i64)->Result<String,Error>{
+    let key=shared_schedule::key(now).ok_or(Error::WorkerRejected)?;
+    Ok(format!("{}-{}-{}",&key[..4],&key[4..6],&key[6..]))
+}
+fn text<'a>(v:&'a Value,k:&str)->&'a str{v[k].as_str().unwrap_or("")}
+fn number(v:&Value,k:&str)->Option<i64>{v[k].as_i64().or_else(||v[k].as_str()?.parse().ok())}
+fn display_state(s:&str)->&str{match s{
+    "DONE"=>"Đã cập nhật","PENDING"=>"Chờ cập nhật","SKIPPED"=>"Bỏ qua","RUNNING"=>"Đang cập nhật",
+    "RESERVED"=>"Đã giữ lượt","FAILED"=>"Chưa thành công",_=>"Chưa xác minh"}}
+fn clean(s:&str)->String{s.replace(['\r','\n']," ").chars().take(120).collect()}
+fn scheduled(ms:i64)->String{
+    if ms<=0{return "—".into();}
+    let minutes=(ms.saturating_add(7*3600000).div_euclid(60000)).rem_euclid(1440);
+    format!("{:02}:{:02}",minutes/60,minutes%60)
+}
+fn row(v:&Value,manual:bool)->String{
+    let slot=text(v,"slot");
+    let title=if manual{"Thủ công".into()}else if slot=="INITIAL_05"{"FULL 05:00".into()}else{format!("DELTA {}",slot.strip_prefix("DELTA_").unwrap_or(""))};
+    let at=number(v,if manual{"authorized_at_ms"}else{"scheduled_at_ms"}).unwrap_or(0);
+    let complete=clean(text(v,"complete_at"));
+    let receipt=serde_json::from_str::<Value>(text(v,"receipt_json")).unwrap_or(Value::Null);
+    format!("{title} · {} · {} · {} · {}",scheduled(at),display_state(text(v,"state")),
+        if complete.is_empty(){"—"}else{&complete},clean(text(&receipt,"actor_display")))
+}
+pub struct ScheduleView{pub slots:Vec<Slot>,pub lines:Vec<String>}
+pub fn load(worker:&mut impl Worker,day:&str)->Result<ScheduleView,Error>{
+    let v=worker.send("schedule",&json!({"day_vn":day}))?;
+    let rows=v["slots"].as_array().ok_or(Error::WorkerRejected)?;
+    let slots=rows.iter().map(|v|{
+        let scheduled_at_ms=number(v,"scheduled_at_ms").filter(|n|*n>0).ok_or(Error::WorkerRejected)?;
+        if text(v,"day_vn")!=day||text(v,"state").is_empty(){return Err(Error::WorkerRejected);}
+        Ok(Slot{slot:text(v,"slot").into(),state:text(v,"state").into(),scheduled_at_ms})
+    }).collect::<Result<Vec<_>,Error>>()?;
+    if !valid_service_slots(&slots){return Err(Error::WorkerRejected);}
+    let mut lines=vec![format!("Ngày {day} · Trạng thái từ Worker")];
+    for k in SERVICE_SLOTS{if let Some(v)=rows.iter().find(|v|text(v,"slot")==k){lines.push(row(v,false));}}
+    if let Some(recent)=v["recent_manual"].as_array(){for v in recent.iter().take(5){lines.push(row(v,true));}}
+    Ok(ScheduleView{slots,lines})
+}
+pub fn manual_slot(worker:&mut impl Worker,day:&str,instance:&str,generation:&str,run_id:&str,credential:&str)->Result<String,Error>{
+    if credential.is_empty()||credential.encode_utf16().count()>128||run_id.len()!=32||
+        !run_id.bytes().all(|b|b.is_ascii_hexdigit()){return Err(Error::WorkerRejected);}
+    let v=worker.send("manual-start",&json!({"day_vn":day,"instance_id":instance,"generation":generation,"run_id":run_id,"proof":credential}))?;
+    let slot=text(&v,"slot");
+    let valid=slot=="INITIAL_05"||slot.strip_prefix("MANUAL_DELTA_").is_some_and(|s|s.len()==32&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)));
+    if text(&v,"status")!="AUTHORIZED"||!valid{return Err(Error::WorkerRejected);}
+    Ok(slot.into())
+}
+pub fn run_job(worker:&mut impl Worker,day:&str,slot:&str,instance:&str,generation:&str,
+    export:impl FnOnce()->Result<Workbook,Error>,approve:impl FnMut(&str)->bool)->Result<Workbook,Error>{
+    let base=json!({"day_vn":day,"slot":slot,"instance_id":instance,"generation":generation});
+    let reserve=worker.send("reserve",&base)?;
+    let grant=text(&reserve,"job_grant");
+    if text(&reserve,"status")!="RESERVED"||grant.len()!=64||!grant.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){
+        return Err(Error::InvalidGrant);
+    }
+    let result=(||{
+        let workbook=export()?;
+        sku_publish::upload_and_publish(worker,&sku_publish::Job{day,slot,instance,generation,grant},&workbook,approve)?;
+        Ok(workbook)
+    })();
+    if result.is_err(){
+        let mut abort=base;abort["job_grant"]=json!(grant);
+        let _=worker.send("abort",&abort);
+    }
+    result
+}
+#[derive(Default)]
+pub struct Runtime{pub next:i64,last_key:String,last_attempt:i64}
+impl Runtime{
+    pub fn reset_wake(&mut self){self.next=0;}
+    pub fn defer(&mut self,now:i64,delay:i64){self.next=now.saturating_add(delay.max(1000));}
+    pub fn until_next_05(now:i64)->i64{DAY-(now.saturating_add(2*3600000)).rem_euclid(DAY)}
+    pub fn due(&self,now:i64)->bool{now>=self.next}
+    pub fn select(&mut self,slots:&[Slot],day:&str,now:i64)->Option<String>{
+        match choose(slots,now){
+            ScheduleDecision::WakeAfterMs(ms)=>{self.defer(now,ms);None},
+            ScheduleDecision::WakeNextDay05=>{self.defer(now,Self::until_next_05(now));None},
+            ScheduleDecision::Run(s)=>{
+                if on_attempt_cooldown(&self.last_key,self.last_attempt,day,&s.slot,now){
+                    self.defer(now,ATTEMPT_COOLDOWN_MS);return None;
+                }
+                self.last_key=format!("{day}/{}",s.slot);self.last_attempt=now;
+                self.defer(now,ATTEMPT_COOLDOWN_MS);Some(s.slot.clone())
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod transaction_tests{
+    use super::*;
+    use std::collections::VecDeque;
+    struct Fake{responses:VecDeque<Value>,calls:Vec<&'static str>}
+    impl Worker for Fake{
+        fn send(&mut self,op:&'static str,_:&Value)->Result<Value,Error>{
+            self.calls.push(op);self.responses.pop_front().ok_or(Error::WorkerTransport)
+        }
+    }
+    #[test]fn failed_export_aborts_reserved_job_and_never_stages(){
+        let mut f=Fake{responses:[json!({"status":"RESERVED","job_grant":"a".repeat(64)}),json!({})].into(),calls:vec![]};
+        let result=run_job(&mut f,"2026-12-07","INITIAL_05","agent","g",||Err(Error::InvalidWorkbook),|_|panic!("no preview"));
+        assert!(matches!(result,Err(Error::InvalidWorkbook)));assert_eq!(f.calls,vec!["reserve","abort"]);
+    }
+    #[test]fn invalid_manual_authority_never_reserves(){
+        let mut f=Fake{responses:[json!({"status":"AUTHORIZED","slot":"DELTA_07"})].into(),calls:vec![]};
+        assert!(manual_slot(&mut f,"2026-12-07","agent","g",&"a".repeat(32),"synthetic").is_err());
+        assert_eq!(f.calls,vec!["manual-start"]);
+    }
+    #[test]fn duplicates_rejected_and_wake_is_next_boundary(){
+        let s=Slot{slot:"INITIAL_05".into(),state:"DONE".into(),scheduled_at_ms:1};
+        assert!(!valid_service_slots(&vec![s;6]));
+        let now=crate::ha_wire::utc_ms("2026-12-06T21:00:00Z").unwrap();
+        assert_eq!(Runtime::until_next_05(now),3600000);
+        assert_eq!(day(now).unwrap(),"2026-12-06");
     }
 }

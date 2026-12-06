@@ -125,6 +125,14 @@ impl NativeBusiness{
     pub fn role(&self)->crate::ha_wire::Role{self.ha.coordinator.role()}
     pub fn healthy(&self)->bool{!self.ha.stopping&&self.ha.coordinator.coordination_healthy()}
     pub fn active_pda_count(&self)->usize{self.picker.rows.len()}
+    pub fn sku_generation(&self,local:crate::ha_runtime::Local)->Option<String>{
+        let snapshot=self.ha.coordinator.snapshot()?;
+        if self.stopping()||!self.healthy()||self.role()!=crate::ha_wire::Role::Primary||
+            snapshot.primary!=self.ha.instance||!local.ha(Some(snapshot))||!local.wms_ready||!local.owned_browser||
+            self.ha.proof(&snapshot.generation,local.now).is_none(){return None;}
+        Some(snapshot.generation.clone())
+    }
+    pub fn pending_confirm(&self)->bool{self.pending.as_ref().is_some_and(|p|p.has_pending())}
     pub fn request_role_refresh(&mut self){self.ha.coordinator.request_refresh();}
     pub fn stopping(&self)->bool{self.ha.stopping}
     pub fn history_snapshot(&self)->String{self.history.compact_snapshot()}
@@ -157,6 +165,14 @@ impl<'a> SessionRuntime<'a>{
             store:FirestoreStore::new(WindowsSessionTransport),session:None})
     }
     pub fn session(&self)->Option<&AuthenticatedSession>{self.session.as_deref()}
+    pub fn instance_id(&self)->&str{&self.instance}
+    /// The existing Worker owns job grants, account proof and catalog CAS.
+    /// Authenticated read and reserved job operations never substitute a UI
+    /// role flag. Reserve/manual-start require the same native HA lease.
+    pub fn sku_client<'r>(&'r mut self,business:Option<&'r NativeBusiness>,local:crate::ha_runtime::Local)
+        ->crate::sku_worker::Client<crate::windows_http::WindowsSkuWire,SkuProof<'r,'a>>{
+        crate::sku_worker::Client{wire:crate::windows_http::WindowsSkuWire,proof:SkuProof{runtime:self,business,local}}
+    }
     pub fn request_code(&mut self,identifier:&str)->Result<(),Error>{
         if self.session.is_some(){return Err(Error::AlreadyAuthenticated);}
         auth::request_code(&mut self.auth,identifier).map_err(Error::Auth)
@@ -500,5 +516,24 @@ impl<'a> SessionRuntime<'a>{
         if !cleared||!verifier_cleared{return Err(Error::LocalStorage);}
         if !released{return Err(Error::ReleaseDeferred);}
         Ok(())
+    }
+}
+
+pub struct SkuProof<'r,'a>{runtime:&'r mut SessionRuntime<'a>,business:Option<&'r NativeBusiness>,local:crate::ha_runtime::Local}
+impl crate::sku_worker::SessionProof for SkuProof<'_,'_>{
+    fn prepare(&mut self,generation:Option<&str>)->Result<String,crate::sku_publish::Error>{
+        use crate::sku_publish::Error as E;
+        if let Some(g)=generation{
+            self.runtime.require_current().map_err(|_|E::WorkerRejected)?;
+            let b=self.business.ok_or(E::WorkerRejected)?;
+            let mut local=self.local;local.now=now_ms();
+            let s=self.runtime.session().ok_or(E::WorkerRejected)?;
+            if !b.ha.matches(&self.runtime.instance,s)||b.sku_generation(local).as_deref()!=Some(g)||b.pending_confirm(){
+                return Err(E::WorkerRejected);
+            }
+        }else{self.runtime.refresh_if_needed().map_err(|_|E::WorkerRejected)?;}
+        let s=self.runtime.session().ok_or(E::WorkerRejected)?;
+        if s.expires_at_ms<=now_ms(){return Err(E::WorkerRejected);}
+        Ok(s.id_token.clone())
     }
 }

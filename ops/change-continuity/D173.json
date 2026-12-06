@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E368",
+    "id": "D173-E369",
     "date_vn": "2026-12-07",
-    "summary": "Authenticated application HA/Confirm lifecycle wired; release parity gate still closed",
-    "status": "RUST_AUTHENTICATED_APP_HA_CONFIRM_LIFECYCLE_WIRED__LIVE_ACTIVATION_HELD__NATIVE_CI_PENDING",
+    "summary": "Integrate native SKU owned side export and automatic/manual Worker lifecycle into Agent/Host candidate",
+    "status": "RUST_SKU_DIRECT_EXPORT_AND_SCHEDULE_MANUAL_APP_INTEGRATED__PARITY_ACTIVATION_HELD__NATIVE_CI_PENDING",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -8178,6 +8178,31 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E369",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Integrated v195 native SKU workflow, source candidate only",
+      "status": "RUST_SKU_DIRECT_EXPORT_AND_SCHEDULE_MANUAL_APP_INTEGRATED__PARITY_ACTIVATION_HELD__NATIVE_CI_PENDING",
+      "owner_approval": true,
+      "facts": [
+        "Owner reiterates E362 complete product and signed independent release, without security/mandatory-gate waiver. Scope remains D173 PR1006, Agent+Host Rust only; accepted D171 limited base, C# v195, D172 and Stable unchanged.",
+        "Exact E368 head 7434107eb64f0aa303249b521b37e783e04eb374: native core/Host/DOM/artifact CI 47697185362 4/4 PASS, Authority 47697185458, continuity/state 47697185567, D172 isolation 47697185364 PASS; baseline diagnostic 47697185534 and E019/E190/E278/UI legacy checks FAIL, no waiver. See prior PR readback comment 7464507884. 85 legacy Agent/Host blobs identical to signed v195 release target 1ad55bb30f65d2e4e374692401f9ae102e0769d8.",
+        "Direct v195 D167SkuCoordinator, D167SkuServiceClient, D167SkuBrowserExport, D167SkuDirectExport, SupraConfirmBrowserD167 and existing Rust parser/worker/publish source: integrate owned hidden same-profile SKU side target and explicit Host cleanup, bounded CDP event replay, fixed read-only export, workbook validation, Worker schedule/manual authorization/reservation/claim/stage/preview/publish/DONE readback and abort. UI has SKU schedule/manual status and authenticated proof entry; auto scheduler runs only with real primary/lease/readiness and existing wake/cooldown. Source adds no dependency, new provider resource, or shared component changes; no live requests or secret material used in verification.",
+        "Only candidate source, not operational parity. Retain RELEASE_PARITY_READY=false; no user override. Existing C# Office WLAN fallback, independent SKU/Confirm preemption during slow blocking native I/O, network/PAC parity, other v195 Agent/Host/UI operations, installer/signature/OTA/rollback and mixed-fleet field evidence still require implementation/verification. No deployment or release attempted."
+      ],
+      "unverified": [
+        "Exact integrated Windows compilation and tests; native WebView2 side target and cancellation with real WMS; actual route/proxy behavior and safe mixed version operation; CPU/RAM/network/provider usage delta; full product parity and independent signing/install/update. Existing release gate stays closed."
+      ],
+      "evidence": "Pinned E368 head and native CI 47697185362; C# v195 source identical at release target 1ad55bb30f65d2e4e374692401f9ae102e0769d8; synthetic tests cover early side event replay, origin/target isolation, signature vector, invalid manual slot, abort before stage and scheduler date/cooldown. Native CI pending for this atomic source commit.",
+      "next_action": "Run consolidated native CI on actual integrated candidate, fix compile/test failures, finish independent SKU execution and network restoration, direct presence/handoff/operator UI and distribution gates; no live activation or release until full parity.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -9486,24 +9511,25 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "AUTHENTICATED_WORKER_NATIVE_HA_CONFIRM_REALTIME_HISTORY_LIFECYCLE_WIRED__RELEASE_PARITY_GATE_CLOSED",
-    "ci": "E368_EXACT_LOCKED_CI_PENDING__E367_CORE_COMPILE_FAIL_REPAIRED_SOURCE",
+    "code": "SKU_DIRECT_EXPORT_WORKER_SCHEDULER_MANUAL_UI_SOURCE_INTEGRATED__RELEASE_PARITY_GATE_CLOSED",
+    "ci": "E369_EXACT_LOCKED_CI_PENDING__E368_NATIVE_4_OF_4_PASS",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47694577357,
-    "core_ci_source_sha": "326600c7d8a2e9de5bbc4a8c4889088b4424ce16",
-    "legacy_ci": "E367_EXACT_BASE_DIAGNOSTIC_FAIL_47696075476__NO_WAIVER",
-    "host_ci_run": 47680823059,
-    "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
-    "latest_candidate_sha": "fddffb291d7801665147055dbdca81623c2b8eff",
-    "latest_candidate_ci": 47696075335,
-    "agent_build": "NATIVE_EXE_STARTUP_SMOKE_PASS__NOT_OPERATIONAL_PARITY",
+    "core_ci_run": 47697185362,
+    "core_ci_source_sha": "7434107eb64f0aa303249b521b37e783e04eb374",
+    "legacy_ci": "E368_EXACT_BASE_DIAGNOSTIC_FAIL_47697185534__NO_WAIVER",
+    "host_ci_run": 47697185362,
+    "host_build": "E368_NATIVE_EXE_BUILD_PASS__E369_RUNTIME_FIELD_NOT_VERIFIED",
+    "latest_candidate_sha": "7434107eb64f0aa303249b521b37e783e04eb374",
+    "latest_candidate_ci": 47697185362,
+    "agent_build": "E368_NATIVE_EXE_STARTUP_SMOKE_PASS__E369_INTEGRATED_CI_PENDING",
     "automation": "PR_CI_BUILD_SMOKE_HASH_ARTIFACT__NO_RELEASE",
     "toolchain_candidate": "PINNED_PRIOR_EXACT_CI_PASS",
     "execution_policy": "D173_E362_PRODUCT_FIRST_CRITICAL_PATH__INTEGRATED_BATCHES",
     "grpc_lock_resolution_run": 47693816643,
-    "grpc_lock_sha256": "1917f501191fec16ed5f0c4f85c07241b7848515f35a2819db932dd5631c70ad"
+    "grpc_lock_sha256": "1917f501191fec16ed5f0c4f85c07241b7848515f35a2819db932dd5631c70ad",
+    "baseline_release_target_sha": "1ad55bb30f65d2e4e374692401f9ae102e0769d8"
   }
 }

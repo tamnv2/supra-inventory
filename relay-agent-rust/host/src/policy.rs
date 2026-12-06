@@ -12,6 +12,7 @@ pub const PRESENTATION_STATUS:u32=0x8000+0x343;
 pub const SYNC_QUEUED:u32=0x8000+0x344;
 pub const VIEW_FAILED:u32=0x8000+0x345;
 pub const SUPERVISOR_CLOSED:u32=0x8000+0x346;
+pub const CLOSE_SKU_SIDE:u32=0x8000+0x347;
 
 pub struct Options{pub url:String,pub profile:PathBuf,pub runtime:PathBuf,pub debug_port:u16,pub protected:bool,pub supervised:bool}
 impl Options{

@@ -388,3 +388,49 @@ mod presence_scope_tests{
         assert!(firestore_path(&q,"POST").is_some());assert!(firestore_path(&q,"GET").is_none());
     }
 }
+
+// Fixed v195 read-only WMS export. Never accepts an arbitrary URL or raw
+// caller-supplied headers. Existing system proxy; no redirect or mutation retry.
+#[link(name="bcrypt")]
+extern "system"{fn BCryptGenRandom(algorithm:H,buffer:*mut u8,len:u32,flags:u32)->i32;}
+pub(crate) fn download_sku(headers:&crate::sku_export::Headers,mut still:impl FnMut()->bool)->Result<Vec<u8>,crate::sku_publish::Error>{
+    use crate::{sku_export as export,sku_publish::Error};
+    let run=||->Result<Vec<u8>,Failure>{
+        if !still(){return Err(Failure::Invalid);}
+        let mut random=[0u8;14];
+        if unsafe{BCryptGenRandom(ptr::null_mut(),random.as_mut_ptr(),14,2)}!=0{return Err(Failure::Invalid);}
+        let alphabet=b"abcdefghijklmnopqrstuvwxyz0123456789";
+        let nonce=random.iter().map(|b|alphabet[*b as usize%36] as char).collect::<String>();
+        let now=crate::usage_guard::now_ms();
+        let signature=export::signature(&nonce[..10],&nonce[10..],now);
+        let s=handle(unsafe{WinHttpOpen(wide("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/154 Safari/537.36").as_ptr(),AUTO_PROXY,ptr::null(),ptr::null(),0)})?;
+        set_u32(s.0,OPTION_SECURE_PROTOCOLS,TLS12)?;
+        check(unsafe{WinHttpSetTimeouts(s.0,100000,100000,100000,100000)})?;
+        let c=handle(unsafe{WinHttpConnect(s.0,wide(export::HOST).as_ptr(),443,0)})?;
+        let q=handle(unsafe{WinHttpOpenRequest(c.0,wide("GET").as_ptr(),wide(export::EXPORT_PATH).as_ptr(),ptr::null(),
+            wide("https://wms-supra.winmart.vn/").as_ptr(),ptr::null(),SECURE)})?;
+        set_u32(q.0,OPTION_DISABLE_FEATURE,DISABLE_REDIRECTS|DISABLE_KEEP_ALIVE)?;
+        let mut raw=Header("Accept: application/json, text/plain, */*\r\nOrigin: https://wms-supra.winmart.vn\r\n".encode_utf16().collect());
+        for (name,value) in headers.iter(){raw.0.extend(name.encode_utf16());raw.0.extend([58,32]);raw.0.extend(value.encode_utf16());raw.0.extend([13,10]);}
+        raw.0.extend(format!("x-signature: {signature}\r\nx-signature-nonce: {nonce}{now}\r\n").encode_utf16());raw.0.push(0);
+        if !still(){return Err(Failure::Invalid);}
+        check(unsafe{WinHttpSendRequest(q.0,raw.0.as_ptr(),(raw.0.len()-1)as u32,ptr::null(),0,0,0)})?;drop(raw);
+        check(unsafe{WinHttpReceiveResponse(q.0,ptr::null_mut())})?;
+        let mut status=0u32;let mut length=4u32;
+        check(unsafe{WinHttpQueryHeaders(q.0,QUERY_STATUS_NUMBER,ptr::null(),(&mut status as *mut u32).cast(),&mut length,ptr::null_mut())})?;
+        if status!=200{return Err(Failure::Invalid);}
+        let mut out=Vec::new();let mut buf=[0u8;65536];
+        loop{
+            if !still(){return Err(Failure::Invalid);}
+            let mut n=0u32;
+            check(unsafe{WinHttpReadData(q.0,buf.as_mut_ptr().cast(),buf.len()as u32,&mut n)})?;
+            if n==0{break;}
+            if n as usize>buf.len()||out.len()+n as usize>45*1024*1024{return Err(Failure::Invalid);}
+            out.extend_from_slice(&buf[..n as usize]);
+        }
+        if !still()||!out.starts_with(b"PK")||out.len()<4{return Err(Failure::Invalid);}
+        Ok(out)
+    };
+    let mut run=run;
+    run().map_err(|_|Error::WorkerTransport)
+}

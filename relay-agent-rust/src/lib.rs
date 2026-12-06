@@ -52,3 +52,6 @@ pub mod confirm_runtime;
 pub mod usage_guard;
 #[cfg(windows)]
 pub mod windows_realtime;
+
+#[cfg(any(windows,test))]
+mod sku_export;

@@ -127,6 +127,14 @@ impl OwnedHost{
         self.process.verify(self.port)?;
         Ok(client)
     }
+    pub(crate) fn attach_sku(&mut self)->io::Result<Socket>{
+        self.process.verify(self.port)?;
+        let target=windows_cdp::discover_sku(self.port).map_err(|_|denied())?;
+        self.process.verify(self.port)?;
+        let mut socket=Socket::connect(self.port,&target).map_err(|_|denied())?;
+        self.process.verify(self.port)?;
+        socket.mark_sku_side();Ok(socket)
+    }
     pub fn stop(&mut self)->io::Result<ExitStatus>{self.process.stop()}
 }
 #[cfg(test)]

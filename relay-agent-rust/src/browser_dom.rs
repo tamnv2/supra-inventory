@@ -37,6 +37,7 @@ fn prefinal_recovery(reason:&str)->bool{matches!(reason,"DIRTY_DIALOG_PRECLICK"|
 pub struct Browser<W>{client:Client<W>,arrival_proven:bool,empty_recovery_used:bool}
 impl<W:Wire> Browser<W>{
     pub fn new(client:Client<W>)->Self{Self{client,arrival_proven:false,empty_recovery_used:false}}
+    pub(crate) fn open_sku_side(&mut self)->Result<(),Error>{self.require_ready()?;self.client.open_sku_side()}
     pub fn readiness(&mut self)->Result<Value,Error>{self.client.evaluate(READINESS,DOM_TIMEOUT)}
     pub fn invalidate(&mut self){self.arrival_proven=false;self.empty_recovery_used=false;}
     fn require_ready(&mut self)->Result<(),Error>{

@@ -53,7 +53,7 @@ fn send_request(h:&Handle)->Result<u32,Error>{
     checked(unsafe{WinHttpQueryHeaders(h.0,STATUS_NUMBER,ptr::null(),(&mut code as *mut u32).cast(),&mut len,ptr::null_mut())})?;
     Ok(code)
 }
-pub fn discover(port:u16)->Result<Target,Error>{
+fn target_list(port:u16)->Result<Vec<u8>,Error>{
     let c=Connection::open(port)?;let h=c.request("/json/list")?;
     checked(unsafe{WinHttpSetTimeouts(h.0,1500,1500,1500,1500)})?;
     if send_request(&h)?!=200{return Err(Error::Denied);}
@@ -64,8 +64,10 @@ pub fn discover(port:u16)->Result<Target,Error>{
         if n as usize>buf.len()||bytes.len()+n as usize>MAX_MESSAGE{return Err(Error::Oversize);}
         bytes.extend_from_slice(&buf[..n as usize]);
     }
-    cdp::select_target(&bytes,port)
+    Ok(bytes)
 }
+pub fn discover(port:u16)->Result<Target,Error>{cdp::select_target(&target_list(port)?,port)}
+pub(crate) fn discover_sku(port:u16)->Result<Target,Error>{cdp::select_sku_target(&target_list(port)?,port)}
 // All I/O is confined to a pre-connected IPv4 loopback stream. The
 // deadline is absolute, including fragmented frames and control traffic.
 struct DeadlineStream{tcp:TcpStream,deadline:Instant}
@@ -94,7 +96,7 @@ fn ws_error(e:tungstenite::Error)->Error{
         _=>Error::Transport
     }
 }
-pub struct Socket{socket:WebSocket<DeadlineStream>,closed:bool}
+pub struct Socket{socket:WebSocket<DeadlineStream>,closed:bool,side:bool}
 impl Socket{
     pub fn connect(port:u16,target:&Target)->Result<Self,Error>{
         if port==0{return Err(Error::InvalidTarget);}
@@ -105,8 +107,9 @@ impl Socket{
         // client_with_config uses this stream only, never follows redirects
         // or resolves any remote address; the library checks the handshake.
         let (socket,_)=client_with_config(format!("ws://127.0.0.1:{port}{}",target.path()),stream,Some(config)).map_err(|_|Error::Transport)?;
-        Ok(Self{socket,closed:false})
+        Ok(Self{socket,closed:false,side:false})
     }
+    pub(crate) fn mark_sku_side(&mut self){self.side=true;}
     fn abort(&mut self){self.closed=true;let _=self.socket.get_mut().tcp.shutdown(Shutdown::Both);}
 }
 impl Wire for Socket{
@@ -122,13 +125,13 @@ impl Wire for Socket{
         if self.closed{return Err(Error::Closed);}
         self.socket.get_mut().deadline=Instant::now()+timeout.min(Duration::from_secs(12));
         for _ in 0..4096{
-            if self.socket.get_mut().remaining().is_err(){self.abort();return Err(Error::Timeout);}
+            if self.socket.get_mut().remaining().is_err(){if self.side{return Ok(None);}self.abort();return Err(Error::Timeout);}
             match self.socket.read(){
                 Ok(Message::Text(t))=>return Ok(Some(t.to_string())),
                 Ok(Message::Ping(_))|Ok(Message::Pong(_))=>continue,
                 Ok(Message::Close(_))=>{self.abort();return Err(Error::Closed);},
                 Ok(_)=>{self.abort();return Err(Error::Protocol);},
-                Err(e)=>{self.abort();return Err(ws_error(e));}
+                Err(e)=>{let error=ws_error(e);if self.side&&error==Error::Timeout{return Ok(None);}self.abort();return Err(error);}
             }
         }
         self.abort();Err(Error::Protocol)

@@ -1,5 +1,5 @@
 //! Serial CDP messages for the owned Agent WebView2 host. Never connect to
-//! a non-loopback endpoint or attach to the marked read-only SKU tab.
+//! a non-loopback endpoint; only the separate SKU selector admits its marker.
 use serde_json::{json,Value};
 use std::time::{Duration,Instant};
 pub const CONFIRM_URL:&str="https://wms-supra.winmart.vn/sft3/app/saleorder/auto-pickpack-confirm";
@@ -39,6 +39,22 @@ pub fn select_target(data:&[u8],port:u16)->Result<Target,Error>{
     if exact.is_empty()&&fallback.len()==1{return Ok(fallback.remove(0));}
     Err(Error::InvalidTarget)
 }
+pub const SKU_SIDE_URL:&str="https://wms-supra.winmart.vn/sft3/app/saleorder/auto-pickpack-confirm#d167-sku-readonly";
+pub(crate) fn select_sku_target(data:&[u8],port:u16)->Result<Target,Error>{
+    if port==0||data.len()>MAX_MESSAGE{return Err(Error::InvalidTarget);}
+    let v:Value=serde_json::from_slice(data).map_err(|_|Error::Protocol)?;
+    let mut found=None;
+    for item in v.as_array().ok_or(Error::Protocol)?{
+        if item["type"].as_str()!=Some("page")||item["url"].as_str()!=Some(SKU_SIDE_URL){continue;}
+        let ws=item["webSocketDebuggerUrl"].as_str().ok_or(Error::InvalidTarget)?;
+        let a=format!("ws://127.0.0.1:{port}/devtools/page/");
+        let b=format!("ws://localhost:{port}/devtools/page/");
+        let id=ws.strip_prefix(&a).or_else(||ws.strip_prefix(&b)).ok_or(Error::InvalidTarget)?;
+        if id.is_empty()||id.len()>200||!id.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_'))||found.is_some(){return Err(Error::InvalidTarget);}
+        found=Some(Target{path:format!("/devtools/page/{id}")});
+    }
+    found.ok_or(Error::InvalidTarget)
+}
 pub trait Wire{
     fn send(&mut self,message:&str)->Result<(),Error>;
     /// Return a complete UTF-8 message, not an arbitrary WebSocket fragment.
@@ -77,6 +93,13 @@ impl<W:Wire> Client<W>{
             return v.get("result").cloned().ok_or(Error::Protocol);
         }
         Err(Error::Protocol)
+    }
+    pub(crate) fn open_sku_side(&mut self)->Result<(),Error>{
+        let url=serde_json::to_string(SKU_SIDE_URL).map_err(|_|Error::Protocol)?;
+        let expression=format!("(() => {{ window.open({}, '_blank'); return JSON.stringify({{requested:true}}); }})()",url);
+        let r=self.command("Runtime.evaluate",json!({"expression":expression,"returnByValue":true,"userGesture":true}),Duration::from_secs(5))?;
+        if r.get("exceptionDetails").is_some(){return Err(Error::Denied);}
+        Ok(())
     }
     pub fn enable_page(&mut self)->Result<(),Error>{
         self.command("Page.enable",json!({}),Duration::from_secs(5))?;Ok(())
