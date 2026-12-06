@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E331",
+    "id": "D173-E332",
     "date_vn": "2026-12-06",
-    "summary": "Host preflight CI PASS; native local CDP listener ownership proof candidate",
-    "status": "PARTIAL_RUST_CDP_OWNER_PROOF_CI_PENDING",
+    "summary": "Supervised Rust Host lifecycle and private Job CDP ownership candidate",
+    "status": "PARTIAL_RUST_SUPERVISED_HOST_CI_PENDING",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7268,6 +7268,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E332",
+      "date_vn": "2026-12-06",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Rust-owned Host process lifecycle, startup barrier and bounded shutdown",
+      "status": "SUPERVISED_HOST_LIFECYCLE_CI_PENDING__RELEASE_HOLD",
+      "owner_approval": true,
+      "facts": [
+        "E331 native listener ownership workflow 47675718605 observed all three jobs PASS.",
+        "Implement explicit v2 Host launch under an unnamed Windows Job (kill on last handle close), with inherited stdin startup byte after Job assignment and loopback port reservation release. Host requires protected supervised launch, exits on pipe EOF; Agent closes only its own Job after bounded normal shutdown. No legacy fallback, no provider traffic during tests.",
+        "CDP attach checks exact process creation, listener ancestry and private Job membership before discovery, before connection and after handshake/enable. Add synthetic native child and Host barrier tests. The Job+pipe is a new defensive local lifecycle mechanism, not a shared server contract."
+      ],
+      "unverified": [
+        "Exact E332 CI, physical WebView2 Fixed Runtime compatibility with nested Job assignment, actual embedded UI, authenticated business integration, full v195 parity, independent signed OTA and field evidence. No live Host started by this change."
+      ],
+      "evidence": "PR1006; E331 CI 47675718605; v195 SupraConfirmBrowser.cs L1275-1306,L1685-1721,L3011-3017; E330-E331 launch/owner proof.",
+      "next_action": "Verify exact Windows CI and fix failures; wire owned Host into authenticated Agent UI and existing operational coordinator before any release.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -8575,19 +8599,19 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_NATIVE_AGENT_HOST_PREFLIGHT_CDP_OWNER_PROOF",
-    "ci": "CORE94_HOST_DOM_NATIVE_STARTUP_PASS__CDP_OWNER_PROOF_CI_PENDING",
+    "code": "PARTIAL_NATIVE_AGENT_SUPERVISED_HOST_LIFECYCLE",
+    "ci": "E331_CORE_HOST_DOM_PASS__E332_SUPERVISED_HOST_CI_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47674839541,
-    "core_ci_source_sha": "23491022935fdc83fcd14ab6f41dd34bc8ab2ff1",
+    "core_ci_run": 47675718605,
+    "core_ci_source_sha": "2653be14bd5f15b3d14937eedee7b51bccad4e9a",
     "legacy_ci": "EXACT_V195_BASELINE_FOUR_FAIL__NO_WAIVER",
-    "host_ci_run": 47674839541,
+    "host_ci_run": 47675718605,
     "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
-    "latest_candidate_sha": "23491022935fdc83fcd14ab6f41dd34bc8ab2ff1",
-    "latest_candidate_ci": 47674839541,
+    "latest_candidate_sha": "2653be14bd5f15b3d14937eedee7b51bccad4e9a",
+    "latest_candidate_ci": 47675718605,
     "agent_build": "NATIVE_EXE_STARTUP_SMOKE_PASS__NOT_OPERATIONAL_PARITY"
   }
 }

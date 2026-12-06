@@ -54,7 +54,7 @@ impl HostLaunch{
             .arg(path_arg("--profile=",&self.profile))
             .arg(path_arg("--runtime=",&self.runtime))
             .arg(format!("--debug-port={}",self.port))
-            .arg("--protected-default");
+            .arg("--protected-default").arg("--supervised");
         cmd
     }
 }
@@ -86,7 +86,7 @@ mod tests{
         let args:Vec<_>=cmd.get_args().map(|a|a.to_os_string()).collect();
         assert_eq!(args,vec![OsString::from(format!("--url={CONFIRM_URL}")),
             path_arg("--profile=",&p.browser_profile),path_arg("--runtime=",&p.runtime),
-            OsString::from("--debug-port=43210"),OsString::from("--protected-default")]);
+            OsString::from("--debug-port=43210"),OsString::from("--protected-default"),OsString::from("--supervised")]);
         assert!(!p.browser_root.exists());
     }
     #[test]fn rejects_legacy_missing_runtime_and_zero_port(){

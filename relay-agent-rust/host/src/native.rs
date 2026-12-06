@@ -1,7 +1,7 @@
 //! Native Win32 + WebView2 COM host port, no CLR.
 //! Compile/test candidate only until real Windows/WMS integration is verified.
 use crate::policy::*;
-use std::{cell::RefCell,fs,io::Write,path::{Path,PathBuf},os::windows::{ffi::OsStrExt,process::CommandExt},time::{SystemTime,UNIX_EPOCH,Duration,Instant}};
+use std::{cell::RefCell,fs,io::{Read,Write},path::{Path,PathBuf},os::windows::{ffi::OsStrExt,process::CommandExt},time::{SystemTime,UNIX_EPOCH,Duration,Instant}};
 use webview2_com::{Microsoft::Web::WebView2::Win32::*,*};
 use windows::{core::{self,Interface,PCWSTR,PWSTR,w},Win32::{
     Foundation::{HINSTANCE,HWND,LPARAM,LRESULT,RECT,WPARAM,E_FAIL},
@@ -259,6 +259,7 @@ fn begin_view(kind:Kind,pending:Option<Pending>){
 }
 unsafe extern "system" fn wndproc(hwnd:HWND,msg:u32,w:WPARAM,l:LPARAM)->LRESULT{
     match msg{
+        SUPERVISOR_CLOSED=>{close_with(0);LRESULT(0)}
         INPUT_SHIELD=>{
             if state(|s|s.protected=w.0!=0).is_none(){return LRESULT(0);}
             apply_shield();LRESULT(1)
@@ -347,6 +348,7 @@ pub fn run()->Result<i32>{
         if std::env::var_os(key).is_some_and(|v|!v.is_empty()){return Err(fail());}
     }
     let options=Options::parse(std::env::args().skip(1)).map_err(|_|fail())?;
+    read_start(std::io::stdin()).map_err(|_|fail())?;
     let options=prepare(options)?;
     runtime_permissions(&options.runtime);
     unsafe{CoInitializeEx(None,COINIT_APARTMENTTHREADED).ok()?;}
@@ -364,6 +366,13 @@ pub fn run()->Result<i32>{
     STATE.with(|s|*s.borrow_mut()=Some(State{hwnd,options,environment:None,main:None,children:vec![],sku:None,
         active:0,next_id:0,sku_epoch:0,protected:true,allow_exit:false,closing:false,sync_queued:false,status:0,exit_code:0}));
     apply_shield();
+    // One blocking read, no polling. Any EOF or extra byte closes this Host.
+    let hwnd_value=hwnd.0 as usize;
+    if std::thread::Builder::new().name("host-supervisor".into()).spawn(move||{
+        let mut byte=[0u8;1];let _=std::io::stdin().read(&mut byte);
+        let hwnd=HWND(hwnd_value as *mut std::ffi::c_void);
+        unsafe{let _=PostMessageW(Some(hwnd),SUPERVISOR_CLOSED,WPARAM(0),LPARAM(0));}
+    }).is_err(){close_with(2);return Err(fail());}
     unsafe{let _=ShowWindow(hwnd,SW_SHOW);let _=UpdateWindow(hwnd);}
     let env_options:ICoreWebView2EnvironmentOptions=CoreWebView2EnvironmentOptions::default().into();
     let arguments=wide(&format!("--remote-debugging-address=127.0.0.1 --remote-debugging-port={port}"));

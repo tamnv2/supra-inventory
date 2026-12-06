@@ -33,3 +33,5 @@ pub mod windows_cdp;
 pub mod host_launch;
 #[cfg(windows)]
 pub mod windows_host_owner;
+#[cfg(windows)]
+pub mod windows_host_process;

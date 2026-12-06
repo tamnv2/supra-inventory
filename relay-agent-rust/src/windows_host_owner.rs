@@ -24,17 +24,18 @@ extern "system"{
     fn GetProcessTimes(process:H,creation:*mut FileTime,exit:*mut FileTime,
         kernel:*mut FileTime,user:*mut FileTime)->i32;
     fn CloseHandle(handle:H)->i32;
+    fn WaitForSingleObject(handle:H,millis:u32)->u32;
 }
 struct Handle(H);
 impl Drop for Handle{fn drop(&mut self){unsafe{CloseHandle(self.0);}}}
 fn denied()->io::Error{io::Error::new(io::ErrorKind::PermissionDenied,"CDP_LISTENER_OWNERSHIP_UNVERIFIED")}
 fn created(pid:u32)->io::Result<u64>{
-    let raw=unsafe{OpenProcess(0x1000,0,pid)};
+    let raw=unsafe{OpenProcess(0x00101000,0,pid)};
     if raw.is_null(){return Err(io::Error::last_os_error());}
     let h=Handle(raw);
     let(mut c,mut e,mut k,mut u)=(FileTime::default(),FileTime::default(),FileTime::default(),FileTime::default());
     if unsafe{GetProcessTimes(h.0,&mut c,&mut e,&mut k,&mut u)}==0{return Err(io::Error::last_os_error());}
-    if e.low!=0||e.high!=0{return Err(denied());}
+    if unsafe{WaitForSingleObject(h.0,0)}!=258{return Err(denied());}
     Ok((u64::from(c.high)<<32)|u64::from(c.low))
 }
 fn parents()->io::Result<HashMap<u32,u32>>{
@@ -102,11 +103,14 @@ fn listener_pid(port:u16)->io::Result<u32>{
 pub fn process_birth(pid:u32)->io::Result<u64>{created(pid)}
 /// Check before and after CDP attachment. No cached proof is acceptable.
 /// Runtime integration must still fence every business mutation separately.
-pub fn verify_listener(port:u16,root:u32,root_time:u64)->io::Result<()>{
+pub fn verified_listener_pid(port:u16,root:u32,root_time:u64)->io::Result<u32>{
     let pid=listener_pid(port)?;
     owned_chain(pid,root,root_time,&parents()?,created)?;
     if listener_pid(port)?!=pid||created(root)?!=root_time{return Err(denied());}
-    Ok(())
+    Ok(pid)
+}
+pub fn verify_listener(port:u16,root:u32,root_time:u64)->io::Result<()>{
+    verified_listener_pid(port,root,root_time).map(|_|())
 }
 #[cfg(test)]
 mod tests{

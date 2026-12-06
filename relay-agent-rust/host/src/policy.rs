@@ -11,17 +11,19 @@ pub const PRESENTATION_SYNC:u32=0x8000+0x342;
 pub const PRESENTATION_STATUS:u32=0x8000+0x343;
 pub const SYNC_QUEUED:u32=0x8000+0x344;
 pub const VIEW_FAILED:u32=0x8000+0x345;
+pub const SUPERVISOR_CLOSED:u32=0x8000+0x346;
 
-pub struct Options{pub url:String,pub profile:PathBuf,pub runtime:PathBuf,pub debug_port:u16,pub protected:bool}
+pub struct Options{pub url:String,pub profile:PathBuf,pub runtime:PathBuf,pub debug_port:u16,pub protected:bool,pub supervised:bool}
 impl Options{
     pub fn parse(args:impl IntoIterator<Item=String>)->Result<Self,&'static str>{
-        let mut out=Self{url:String::new(),profile:PathBuf::new(),runtime:PathBuf::new(),debug_port:0,protected:false};
+        let mut out=Self{url:String::new(),profile:PathBuf::new(),runtime:PathBuf::new(),debug_port:0,protected:false,supervised:false};
         for arg in args{
             if let Some(v)=arg.strip_prefix("--url="){out.url=v.into();}
             else if let Some(v)=arg.strip_prefix("--profile="){out.profile=v.into();}
             else if let Some(v)=arg.strip_prefix("--runtime="){out.runtime=v.into();}
             else if let Some(v)=arg.strip_prefix("--debug-port="){out.debug_port=v.parse().unwrap_or(0);}
             else if arg=="--protected-default"{out.protected=true;}
+            else if arg=="--supervised"{out.supervised=true;}
         }
         if !allowed_wms(&out.url){return Err("INVALID_WMS_URL");}
         if out.debug_port==0{return Err("INVALID_DEBUG_PORT");}
@@ -30,8 +32,13 @@ impl Options{
         // v2 Agent must always start shielded; no unprotected standalone
         // invocation is needed for the existing authenticated unlock workflow.
         if !out.protected{return Err("PROTECTED_DEFAULT_REQUIRED");}
+        if !out.supervised{return Err("SUPERVISOR_REQUIRED");}
         Ok(out)
     }
+}
+pub fn read_start(mut input:impl std::io::Read)->std::io::Result<()>{
+    let mut byte=[0u8;1];input.read_exact(&mut byte)?;
+    if &byte!=b"R"{return Err(std::io::ErrorKind::PermissionDenied.into());}Ok(())
 }
 pub fn allowed_wms(input:&str)->bool{
     Url::parse(input).is_ok_and(|u|u.scheme()=="https"&&u.host_str()==Some(WMS))
@@ -64,6 +71,12 @@ pub fn isolated_runtime(path:&Path)->bool{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn inherited_start_barrier(){
+        assert!(read_start(&b"R"[..]).is_ok());
+        assert!(read_start(&b"X"[..]).is_err());
+        assert!(read_start(&b""[..]).is_err());
+    }
     #[test]
     fn only_original_wms_popup_and_side_marker(){
         assert_eq!(popup("https://wms-supra.winmart.vn/sft3/app/saleorder/auto-pickpack-confirm#d167-sku-readonly"),Popup::SkuSide);
