@@ -218,27 +218,34 @@ impl Reconnect{
         self.backoff=if permanent(code)||code==Code::Unauthenticated{2000}else{(wait*2).min(60_000)};
     }
 }
-// v195 AgentSync uses one exact two-document target independent of HA role.
-// No collection scan, polling fallback, provider mutation or new dependency.
+// Existing v195 AgentSync and D157 Owner-consent observations share the
+// existing connection; ordinary Agents retain the two-document target.
+// Owner-only vps_reclaim is the existing exact document, never a scan.
 const SYNC_TARGET:i32=134;
 const AGENT_SYNC:&str="projects/supra-inventory-beta/databases/(default)/documents/relay_poc_coordination/agent_sync";
 const PICKER_SYNC:&str="projects/supra-inventory-beta/databases/(default)/documents/picker_presence_projection/current";
-fn sync_target()->fs::ListenRequest{
+const VPS_RECLAIM:&str="projects/supra-inventory-beta/databases/(default)/documents/relay_poc_coordination/vps_reclaim";
+fn sync_target(owner:bool)->fs::ListenRequest{
+    let mut documents=vec![AGENT_SYNC.into(),PICKER_SYNC.into()];
+    if owner{documents.push(VPS_RECLAIM.into());}
     fs::ListenRequest{database:DATABASE.into(),target_change:Some(listen_request::TargetChange::AddTarget(fs::Target{
-        target_type:Some(target::TargetType::Documents(target::DocumentsTarget{documents:vec![AGENT_SYNC.into(),PICKER_SYNC.into()]})),
+        target_type:Some(target::TargetType::Documents(target::DocumentsTarget{documents})),
         target_id:SYNC_TARGET,..Default::default()})),..Default::default()}
 }
 #[derive(Default)]
-struct SyncInbox{agent:Option<SyncAgentDoc>,picker:Option<Value>,connected:bool,done:Option<Code>,invalidated:bool}
+struct SyncInbox{agent:Option<SyncAgentDoc>,picker:Option<Value>,reclaim:Option<Option<crate::vps_wire::Reclaim>>,
+    connected:bool,done:Option<Code>,invalidated:bool}
 pub(crate) struct SyncAgentDoc{pub fields:Value,pub revision:String}
-pub(crate) struct SyncBatch{pub agent:Option<SyncAgentDoc>,pub picker:Option<Value>,pub invalidated:bool}
+pub(crate) struct SyncBatch{pub agent:Option<SyncAgentDoc>,pub picker:Option<Value>,
+    pub reclaim:Option<Option<crate::vps_wire::Reclaim>>,pub invalidated:bool}
 async fn sync_listen(session:Arc<AuthenticatedSession>,inbox:Arc<Mutex<SyncInbox>>,wake:Wake)->Result<(),Status>{
     let endpoint=Endpoint::from_static("https://firestore.googleapis.com").connect_timeout(Duration::from_secs(7))
         .tls_config(ClientTlsConfig::new().with_native_roots()).map_err(|_|Status::unavailable("TLS configuration unavailable"))?;
     let channel=endpoint.connect().await.map_err(|_|Status::unavailable("Firestore route unavailable"))?;
     let mut client=FirestoreClient::new(channel).max_decoding_message_size(2*1024*1024);
     let (send,recv)=mpsc::channel(1);
-    send.send(sync_target()).await.map_err(|_|Status::cancelled("Listen request closed"))?;
+    let owner=crate::vps_reclaim::is_owner(&session.login_name,&session.role,&session.base_role);
+    send.send(sync_target(owner)).await.map_err(|_|Status::cancelled("Listen request closed"))?;
     let mut request=Request::new(ReceiverStream::new(recv));
     let mut auth=format!("Bearer {}",session.id_token).parse::<tonic::metadata::MetadataValue<_>>()
         .map_err(|_|Status::unauthenticated("Invalid token metadata"))?;
@@ -256,13 +263,20 @@ async fn sync_listen(session:Arc<AuthenticatedSession>,inbox:Arc<Mutex<SyncInbox
                 Some(listen_response::ResponseType::TargetChange(t))=>{
                     if let Some(c)=t.cause{if c.code!=0{return Err(Status::new(Code::from_i32(c.code),"Sync target rejected"));}}
                     if t.target_change_type==2{return Err(Status::unavailable("Sync target removed"));}
-                    if t.target_change_type==4{state.agent=None;state.picker=None;state.invalidated=true;notify=true;}
+                    if t.target_change_type==4{state.agent=None;state.picker=None;state.reclaim=None;state.invalidated=true;notify=true;}
                 },
                 Some(listen_response::ResponseType::DocumentChange(c))=>{
                     usage_guard::record_listener();
                     if let Some(d)=c.document{
                         if c.removed_target_ids.contains(&SYNC_TARGET){
-                            state.agent=None;state.picker=None;state.invalidated=true;notify=true;
+                            if owner&&d.name==VPS_RECLAIM{state.reclaim=Some(None);}
+                            else{state.agent=None;state.picker=None;state.invalidated=true;}
+                            notify=true;
+                        }else if owner&&d.name==VPS_RECLAIM{
+                            let fields=Value::Object(d.fields.iter().filter_map(|(k,v)|typed(v,0).map(|v|(k.clone(),v))).collect());
+                            state.reclaim=Some(d.update_time.as_ref().and_then(stamp)
+                                .and_then(|rev|crate::vps_wire::parse_request(&fields,&rev).ok()));
+                            notify=true;
                         }else if d.name==AGENT_SYNC||d.name==PICKER_SYNC{
                             let fields=Value::Object(d.fields.iter().filter_map(|(k,v)|typed(v,0).map(|v|(k.clone(),v))).collect());
                             if d.name==AGENT_SYNC{
@@ -272,8 +286,17 @@ async fn sync_listen(session:Arc<AuthenticatedSession>,inbox:Arc<Mutex<SyncInbox
                         }
                     }
                 },
-                Some(listen_response::ResponseType::DocumentDelete(_))|Some(listen_response::ResponseType::DocumentRemove(_))=>{
-                    usage_guard::record_listener();state.agent=None;state.picker=None;state.invalidated=true;notify=true;
+                Some(listen_response::ResponseType::DocumentDelete(d))=>{
+                    usage_guard::record_listener();
+                    if owner&&d.document==VPS_RECLAIM{state.reclaim=Some(None);}
+                    else{state.agent=None;state.picker=None;state.invalidated=true;}
+                    notify=true;
+                },
+                Some(listen_response::ResponseType::DocumentRemove(d))=>{
+                    usage_guard::record_listener();
+                    if owner&&d.document==VPS_RECLAIM{state.reclaim=Some(None);}
+                    else{state.agent=None;state.picker=None;state.invalidated=true;}
+                    notify=true;
                 },
                 _=>{},
             }
@@ -312,8 +335,8 @@ impl SyncListener{
     pub(crate) fn finished(&self)->Option<Code>{self.inbox.lock().ok().and_then(|s|s.done)}
     pub(crate) fn drain(&mut self)->Option<SyncBatch>{
         let mut s=self.inbox.lock().ok()?;
-        if s.agent.is_none()&&s.picker.is_none()&&!s.invalidated{return None;}
-        Some(SyncBatch{agent:s.agent.take(),picker:s.picker.take(),invalidated:std::mem::take(&mut s.invalidated)})
+        if s.agent.is_none()&&s.picker.is_none()&&s.reclaim.is_none()&&!s.invalidated{return None;}
+        Some(SyncBatch{agent:s.agent.take(),picker:s.picker.take(),reclaim:s.reclaim.take(),invalidated:std::mem::take(&mut s.invalidated)})
     }
     pub(crate) fn stop(&mut self)->std::thread::Result<()>{
         if let Some(cancel)=self.cancel.take(){let _=cancel.send(());}
@@ -330,11 +353,15 @@ pub(crate) fn sync_retry(code:Code,backoff:i64)->(i64,i64){
 #[cfg(test)]
 mod tests{
     #[test]fn sync_target_is_exact_and_retry_is_bounded(){
-        let r=super::sync_target();
+        let r=super::sync_target(false);
         let Some(super::listen_request::TargetChange::AddTarget(t))=r.target_change else{panic!()};
         assert_eq!(t.target_id,134);
         let Some(super::target::TargetType::Documents(d))=t.target_type else{panic!()};
         assert_eq!(d.documents,vec![super::AGENT_SYNC.to_owned(),super::PICKER_SYNC.to_owned()]);
+        let r=super::sync_target(true);
+        let Some(super::listen_request::TargetChange::AddTarget(t))=r.target_change else{panic!()};
+        let Some(super::target::TargetType::Documents(d))=t.target_type else{panic!()};
+        assert_eq!(d.documents,vec![super::AGENT_SYNC.to_owned(),super::PICKER_SYNC.to_owned(),super::VPS_RECLAIM.to_owned()]);
         assert_eq!(super::sync_retry(tonic::Code::PermissionDenied,2000),(300000,2000));
         assert_eq!(super::sync_retry(tonic::Code::Unavailable,60000),(60000,60000));
     }

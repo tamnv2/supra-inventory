@@ -24,6 +24,15 @@ pub struct ReclaimRecord {
     pub expires_at_ms:i64,
     pub revision:String,
 }
+/// Only a currently pending, unexpired request may be presented to an Owner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice{pub request_id:String,pub expires_at_ms:i64}
+pub fn notice(record:&ReclaimRecord,now:i64)->Option<Notice>{
+    (now>0&&record.status=="PENDING"&&!record.request_id.trim().is_empty()&&
+        record.created_at_ms>0&&record.created_at_ms<=now.saturating_add(5000)&&
+        record.expires_at_ms>now&&!record.revision.trim().is_empty()).then(||
+        Notice{request_id:record.request_id.clone(),expires_at_ms:record.expires_at_ms})
+}
 #[derive(Clone, Copy)]
 pub struct RoleView<'a> {
     pub primary:&'a str,
@@ -52,9 +61,7 @@ pub fn request_cas<'a>(vps:bool,instance:&str,primary:&str,generation:&str,
 pub fn owner_decision_cas<'a>(owner:bool,request_id:&str,last:Option<&'a ReclaimRecord>,
     now_ms:i64)->Option<&'a str> {
     if !owner || request_id.trim().is_empty(){return None;}
-    last.filter(|r|r.status=="PENDING" && r.request_id==request_id &&
-        r.expires_at_ms>now_ms && r.created_at_ms<=now_ms.saturating_add(5000) &&
-        !r.revision.trim().is_empty()).map(|r|r.revision.as_str())
+    last.filter(|r|r.request_id==request_id&&notice(r,now_ms).is_some()).map(|r|r.revision.as_str())
 }
 #[cfg(test)]
 mod tests{
@@ -88,6 +95,16 @@ mod tests{
         assert_eq!(request_cas(true,"v","p","g",None,boundary),Some(Cas::Absent));
         assert_eq!(request_cas(false,"v","p","g",None,boundary),None);
         assert_eq!(request_cas(true,"v","p","",None,boundary),None);
+    }
+    #[test]
+    fn notice_is_live_pending_and_never_invents_authority(){
+        let r=ReclaimRecord{status:"PENDING".into(),request_id:"synthetic".into(),
+            created_at_ms:1000,expires_at_ms:121000,revision:"rev".into(),..Default::default()};
+        assert_eq!(notice(&r,1000).unwrap().expires_at_ms,121000);
+        assert!(notice(&r,121000).is_none());
+        assert!(notice(&ReclaimRecord{status:"DEFERRED".into(),..r.clone()},1000).is_none());
+        assert!(notice(&ReclaimRecord{revision:String::new(),..r.clone()},1000).is_none());
+        assert!(notice(&ReclaimRecord{created_at_ms:0,..r},1000).is_none());
     }
     #[test]
     fn owner_cas_requires_exact_live_request(){

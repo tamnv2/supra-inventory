@@ -3,7 +3,7 @@
 //! lifecycle is wired below; incomplete product parity remains release-held.
 use supra_agent_core::{auth,local_identity::{LocalPaths,single_instance::{MainInstance,Launch}},
     windows_runtime::{SessionRuntime,NativeBusiness,Error},windows_session,
-    ha_runtime::Local,ha_wire::Role,usage_guard,
+    ha_runtime::Local,ha_wire::Role,usage_guard,vps_reclaim::Notice,vps_wire::Decision,
     windows_browser_runtime::WebSession,windows_host_window::HostWindow,windows_network::{self,Mode},shared_schedule::{Action as ScheduleAction,View as ScheduleView}};
 use std::{cell::{Cell,RefCell},ffi::c_void,io,path::PathBuf,ptr,
     sync::{mpsc::{self,Sender,Receiver,RecvTimeoutError},Arc,atomic::{AtomicBool,Ordering}},thread,time::{Duration,Instant}};
@@ -61,6 +61,7 @@ extern "system"{
     fn TrackPopupMenu(menu:H,flags:u32,x:i32,y:i32,reserved:i32,window:H,rect:*const Rect)->i32;
     fn DestroyMenu(menu:H)->i32;
     fn GetCursorPos(point:*mut Point)->i32;
+    fn GetSystemMetrics(index:i32)->i32;
     fn IsWindowVisible(hwnd:H)->i32;
     fn IsWindow(hwnd:H)->i32;
 }
@@ -116,6 +117,8 @@ const ID_SHIFT_NO:u16=147;
 const ID_SHIFT_EXTEND:u16=148;
 const ID_SHIFT_CANCEL:u16=149;
 const ID_SHIFT_EARLY:u16=150;
+const ID_VPS_APPROVE:u16=160;
+const ID_VPS_DEFER:u16=161;
 fn wide(s:&str)->Vec<u16>{s.encode_utf16().chain(std::iter::once(0)).collect()}
 fn tray_data(hwnd:H)->NotifyIconData{
     // All-zero is valid for this C ABI structure (raw pointers and integers).
@@ -165,7 +168,8 @@ impl Drop for SecretText{
 }
 enum Action{Restore,Code(String),Login(String,SecretText),Logout(SecretText),Exit(SecretText),
     OpenWeb,CheckWeb,ProtectWeb,UnlockWeb(SecretText),StopWeb(SecretText),
-    ManualSearch(String),ManualConfirm(Option<usize>),SkuRefresh,SkuManual(SecretText),NetworkRefresh,Schedule(ScheduleAction),BusinessWake,Shutdown}
+    ManualSearch(String),ManualConfirm(Option<usize>),SkuRefresh,SkuManual(SecretText),NetworkRefresh,Schedule(ScheduleAction),
+    VpsDecision(String,Decision),BusinessWake,Shutdown}
 enum Event{
     Conflict(Sender<bool>),
     WebOpened(HostWindow,bool),
@@ -174,6 +178,7 @@ enum Event{
     ManualRows(Vec<(String,&'static str)>),
     SkuRows(Vec<String>),SkuReady(bool),SkuApproval(String,Sender<bool>),
     NetworkStatus(&'static str,bool),Observation(Vec<String>),Schedule(ScheduleView),
+    VpsNotice(Option<Notice>),VpsResult(String,bool,&'static str),
     Finished{authenticated:bool,user:Option<String>,status:&'static str,close:bool,web_open:bool,web_locked:bool},
 }
 fn notify(tx:&Sender<Event>,window:usize,event:Event)->bool{
@@ -289,19 +294,20 @@ struct ApplicationBusiness{
     next_ha:Instant,next_browser:Instant,next_open:Instant,next_start:Instant,
     suppressed:bool,was_ready:bool,last_status:Option<&'static str>,
     sku:supra_agent_core::sku_coordinator::Runtime,sku_lines:Vec<String>,sku_metrics:Option<String>,sku_ready:bool,sku_primary:bool,
+    consent:Option<Notice>,
 }
 impl ApplicationBusiness{
     fn new()->Self{let now=Instant::now();Self{owner:None,network:None,network_attempted:false,network_display:None,observation:Vec::new(),shift:Default::default(),next_ha:now,next_browser:now,
         next_open:now,next_start:now,suppressed:false,was_ready:false,last_status:None,
-        sku:Default::default(),sku_lines:vec![],sku_metrics:None,sku_ready:false,sku_primary:false}}
+        sku:Default::default(),sku_lines:vec![],sku_metrics:None,sku_ready:false,sku_primary:false,consent:None}}
     fn new_session(&mut self){self.network=None;self.network_attempted=false;self.network_display=None;self.observation.clear();self.shift=Default::default();self.suppressed=false;self.was_ready=false;self.next_start=Instant::now();
         self.next_open=Instant::now();self.next_browser=Instant::now();self.next_ha=Instant::now();
-        self.sku=Default::default();self.sku_lines.clear();self.sku_metrics=None;self.sku_ready=false;self.sku_primary=false;}
+        self.sku=Default::default();self.sku_lines.clear();self.sku_metrics=None;self.sku_ready=false;self.sku_primary=false;self.consent=None;}
     fn stop(&mut self,runtime:&mut SessionRuntime<'_>)->Result<(),Error>{
         self.network=None;self.network_attempted=false;
         stop_retaining_on_error(&mut self.owner,|b|runtime.stop_business(b,generation))
     }
-    fn revoke_local(&mut self){self.network=None;self.network_attempted=false;self.network_display=None;self.observation.clear();self.shift=Default::default();self.owner=None;self.was_ready=false;self.last_status=None;self.sku=Default::default();self.sku_lines.clear();self.sku_metrics=None;self.sku_ready=false;self.sku_primary=false;}
+    fn revoke_local(&mut self){self.network=None;self.network_attempted=false;self.network_display=None;self.observation.clear();self.shift=Default::default();self.owner=None;self.was_ready=false;self.last_status=None;self.sku=Default::default();self.sku_lines.clear();self.sku_metrics=None;self.sku_ready=false;self.sku_primary=false;self.consent=None;}
     fn status(&mut self,tx:&Sender<Event>,window:usize,status:&'static str){
         if self.last_status!=Some(status){self.last_status=Some(status);let _=notify(tx,window,Event::BusinessStatus(status));}
     }
@@ -363,6 +369,20 @@ impl ApplicationBusiness{
         let urgent=self.was_ready&&!ready;
         if ready!=self.was_ready{self.was_ready=ready;self.changed_browser();}
         let b=self.owner.as_mut().ok_or(Error::NotAuthenticated)?;
+        if let Some((id,result))=b.reap_consent(){
+            match result{
+                Err(e) if definitive(&e)=>return Err(e),
+                Ok(true)=>{let _=notify(tx,window,Event::VpsResult(id,true,"Đã xác minh quyết định VPS."));},
+                Ok(false)=>{let _=notify(tx,window,Event::VpsResult(id,true,"Yêu cầu đã hết hạn hoặc đã được xử lý."));},
+                Err(_)=>{let _=notify(tx,window,Event::VpsResult(id,false,"Chưa xác minh được quyết định. Vui lòng thử lại."));},
+            }
+        }
+        // Consent and shared observation remain independent of the local
+        // PRIMARY result. No consent notice can grant WMS authority.
+        if let Err(e)=runtime.business_sync_cycle(b,wake.clone(),mode!=Mode::Full){if definitive(&e){return Err(e);}}
+        let consent=b.consent_notice();
+        if self.consent!=consent{self.consent=consent.clone();let _=notify(tx,window,Event::VpsNotice(consent));}
+        if !same_epoch(){b.network_transition()?;return Ok(());}
         // Serialized real browser ownership; takeover re-probes the same
         // managed session. The independent lease thread never uses UI flags.
         let ready_cell=Cell::new(ready);
@@ -379,9 +399,6 @@ impl ApplicationBusiness{
             }
         }
         if !same_epoch(){b.network_transition()?;return Ok(());}
-        // Sync is observation only, independently authenticated for all roles.
-        // Failure never substitutes an unverified role or a stale roster.
-        if let Err(e)=runtime.business_sync_cycle(b,wake.clone()){if definitive(&e){return Err(e);}}
         if runtime.business_confirm_due(b,sample()){
             let result=runtime.business_confirm_cycle(b,web.as_mut(),sample,wake.clone(),mode.wire(),generation)?;
             if result.rest_error.is_some(){self.next_ha=Instant::now();}
@@ -533,6 +550,24 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
             }
             continue;
         }
+        if let Action::VpsDecision(id,decision)=&action{
+            let result=if RELEASE_PARITY_READY{
+                business.owner.as_mut().ok_or(Error::NotAuthenticated)
+                    .and_then(|b|runtime.start_consent_decision(b,id,*decision,wake.clone()))
+            }else{Ok(false)};
+            match result{
+                Ok(true)=>{},
+                Ok(false)=>{let _=notify(&tx,window,Event::VpsResult(id.clone(),true,"Yêu cầu không còn hợp lệ."));},
+                Err(e) if definitive(&e)=>{
+                    business.revoke_local();
+                    if let Some(w)=web.as_mut(){let _=w.protect();}
+                    let stopped=stop_web(&mut web).is_ok();let cleared=runtime.expire_local().is_ok();
+                    rows.clear();let _=notify(&tx,window,Event::BusinessRevoked{web_open:web.is_some(),cleaned:stopped&&cleared});
+                },
+                Err(_)=>{let _=notify(&tx,window,Event::VpsResult(id.clone(),false,"Chưa xác minh được quyết định. Vui lòng thử lại."));},
+            }
+            continue;
+        }
         let invalidate=matches!(&action,Action::Restore|Action::Login(..)|Action::Logout(..)|Action::Exit(..)|Action::OpenWeb|Action::ProtectWeb|Action::UnlockWeb(..)|Action::StopWeb(..));
         if invalidate{rows.clear();}
         let authenticating=matches!(&action,Action::Restore|Action::Login(..));
@@ -605,7 +640,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
                 (result,"Đã xác nhận lịch vận hành chung.",false)
             },
             Action::NetworkRefresh=>{business.network_refresh();(Ok(()),"Đã yêu cầu kiểm tra lại kết nối.",false)},
-            Action::BusinessWake|Action::Shutdown=>unreachable!(),
+            Action::VpsDecision(..)|Action::BusinessWake|Action::Shutdown=>unreachable!(),
         };
         if result.is_ok()&&authenticating&&runtime.session().is_some(){business.new_session();}
         if browser_change{business.changed_browser();}
@@ -643,6 +678,81 @@ fn child(parent:H,instance:H,class:&str,title:&str,id:u16,style:u32,ex:u32)->io:
     if hwnd.is_null(){return Err(io::Error::last_os_error());}
     unsafe{SendMessageW(hwnd,WM_SETFONT,GetStockObject(17) as usize,1);}
     Ok(hwnd)
+}
+// Modeless native D169 consent; the main window and Confirm worker keep
+// processing messages. No default decision on close, timeout or failure.
+const CONSENT_CLASS:&str="SupraInventoryRustV2VpsConsent";
+struct ConsentPopup{hwnd:H,yes:H,no:H,label:H,notice:Notice,tx:Sender<Action>}
+thread_local!{static CONSENT_UI:RefCell<Option<ConsentPopup>>=const{RefCell::new(None)};}
+fn close_consent(){
+    let popup=CONSENT_UI.with(|slot|slot.borrow_mut().take());
+    if let Some(p)=popup{unsafe{DestroyWindow(p.hwnd);}}
+}
+fn consent_result(id:&str,terminal:bool,message:&str){
+    let handles=CONSENT_UI.with(|slot|slot.borrow().as_ref().filter(|p|p.notice.request_id==id)
+        .map(|p|(p.yes,p.no,p.label,p.notice.expires_at_ms)));
+    if let Some((yes,no,label,expires))=handles{
+        if terminal||expires<=usage_guard::now_ms(){close_consent();}
+        else{text(label,message);enabled(yes,true);enabled(no,true);}
+    }
+}
+unsafe extern "system" fn consent_wndproc(hwnd:H,msg:u32,w:usize,l:isize)->isize{
+    match msg{
+        WM_CLOSE=>{close_consent();return 0;},
+        WM_DESTROY=>{CONSENT_UI.with(|slot|{
+            if slot.borrow().as_ref().is_some_and(|p|p.hwnd==hwnd){slot.borrow_mut().take();}
+        });return 0;},
+        WM_COMMAND=>{
+            let decision=match (w&0xffff) as u16{ID_VPS_APPROVE=>Decision::Approve,ID_VPS_DEFER=>Decision::Defer,_=>return 0};
+            let data=CONSENT_UI.with(|slot|slot.borrow().as_ref().filter(|p|p.hwnd==hwnd)
+                .map(|p|(p.yes,p.no,p.label,p.notice.clone(),p.tx.clone())));
+            if let Some((yes,no,label,n,tx))=data{
+                if n.expires_at_ms<=usage_guard::now_ms(){close_consent();return 0;}
+                enabled(yes,false);enabled(no,false);text(label,"Đang xác minh quyết định...");
+                if tx.send(Action::VpsDecision(n.request_id,decision)).is_err(){close_consent();}
+            }
+            return 0;
+        },
+        _=>{},
+    }
+    DefWindowProcW(hwnd,msg,w,l)
+}
+fn register_consent(instance:H)->io::Result<()>{
+    let name=wide(CONSENT_CLASS);
+    let class=WndClass{style:3,proc:Some(consent_wndproc),cls_extra:0,wnd_extra:0,instance,
+        icon:ptr::null_mut(),cursor:unsafe{LoadCursorW(ptr::null_mut(),32512usize as *const u16)},
+        background:6usize as H,menu:ptr::null(),class:name.as_ptr()};
+    if unsafe{RegisterClassW(&class)}==0{return Err(io::Error::last_os_error());}Ok(())
+}
+fn show_consent(main:H,notice:Notice,tx:Sender<Action>)->io::Result<()>{
+    if notice.expires_at_ms<=usage_guard::now_ms(){return Ok(());}
+    close_consent();
+    let instance=unsafe{GetModuleHandleW(ptr::null())};
+    let dpi=unsafe{GetDpiForWindow(main)}.max(96) as i32;
+    let scale=|n:i32|n*dpi/96;let width=scale(540);let height=scale(220);
+    let x=unsafe{(GetSystemMetrics(0)-width).max(0)/2};let y=unsafe{(GetSystemMetrics(1)-height).max(0)/2};
+    let hwnd=unsafe{CreateWindowExW(0x00000088,wide(CONSENT_CLASS).as_ptr(),
+        wide("VPS yêu cầu nhận lại Agent chính").as_ptr(),0x00c80000,x,y,width,height,
+        main,ptr::null_mut(),instance,ptr::null_mut())};
+    if hwnd.is_null(){return Err(io::Error::last_os_error());}
+    let controls=(||{
+        let label=child(hwnd,instance,"STATIC","Agent VPS đã sẵn sàng và yêu cầu nhận lại PRIMARY.\r\nPRIMARY hiện tại do quản trị viên chỉ định thủ công.\r\nĐồng ý chỉ cấp phép chuyển khi PickList đang xử lý đã an toàn.",0,0,0)?;
+        let yes=child(hwnd,instance,"BUTTON","Đồng ý",ID_VPS_APPROVE,WS_TABSTOP,0)?;
+        let no=child(hwnd,instance,"BUTTON","Không",ID_VPS_DEFER,WS_TABSTOP,0)?;
+        unsafe{
+            MoveWindow(label,scale(18),scale(18),scale(485),scale(95),1);
+            MoveWindow(yes,scale(276),scale(125),scale(105),scale(34),1);
+            MoveWindow(no,scale(390),scale(125),scale(105),scale(34),1);
+        }
+        Ok::<_,io::Error>((label,yes,no))
+    })();
+    match controls{
+        Ok((label,yes,no))=>{
+            CONSENT_UI.with(|slot|*slot.borrow_mut()=Some(ConsentPopup{hwnd,yes,no,label,notice,tx}));
+            unsafe{ShowWindow(hwnd,5);UpdateWindow(hwnd);}Ok(())
+        },
+        Err(e)=>{unsafe{DestroyWindow(hwnd);}Err(e)},
+    }
 }
 impl Controls{
     fn create(hwnd:H,instance:H)->io::Result<Self>{
@@ -756,7 +866,7 @@ impl Controls{
     }
 }
 struct State{controls:Controls,configured:bool,busy:bool,authenticated:bool,
-    tx:Option<Sender<Action>>,rx:Option<Receiver<Event>>,web_tab:bool,manual_tab:bool,sku_tab:bool,pda_tab:bool,shift_tab:bool,shift:ScheduleView,last_shift_prompt:Option<i64>,network_busy:bool,sku_ready:bool,web_open:bool,web_locked:bool,web_window:Option<HostWindow>,tray_available:bool,tray_recreated:u32,manual_rows:Vec<(String,&'static str)>}
+    tx:Option<Sender<Action>>,rx:Option<Receiver<Event>>,web_tab:bool,manual_tab:bool,sku_tab:bool,pda_tab:bool,shift_tab:bool,shift:ScheduleView,last_shift_prompt:Option<i64>,network_busy:bool,sku_ready:bool,web_open:bool,web_locked:bool,web_window:Option<HostWindow>,tray_available:bool,tray_recreated:u32,manual_rows:Vec<(String,&'static str)>,last_consent_id:Option<String>}
 impl State{
     fn update(&self){
         let usable=self.configured&&!self.busy;
@@ -923,6 +1033,20 @@ impl State{
                     }
                     self.update();
                 },
+                Some(Event::VpsNotice(notice))=>{
+                    match notice{
+                        Some(n) if self.authenticated&&RELEASE_PARITY_READY=>{
+                            if self.last_consent_id.as_deref()!=Some(n.request_id.as_str()){
+                                if let Some(tx)=self.tx.clone(){
+                                    let id=n.request_id.clone();
+                                    if show_consent(hwnd,n,tx).is_ok(){self.last_consent_id=Some(id);}
+                                }
+                            }
+                        },
+                        _=>close_consent(),
+                    }
+                },
+                Some(Event::VpsResult(id,terminal,message))=>consent_result(&id,terminal,message),
                 Some(Event::NetworkStatus(status,busy))=>{self.network_busy=busy;text(self.controls.network,status);self.update();},
                 Some(Event::Observation(rows))=>{
                     unsafe{SendMessageW(self.controls.pda_rows,0x0184,0,0);}
@@ -938,6 +1062,7 @@ impl State{
                     let _=reply.send(yes);
                 },
                 Some(Event::BusinessRevoked{web_open,cleaned})=>{
+                    close_consent();self.last_consent_id=None;
                     self.authenticated=false;self.web_open=web_open;self.web_locked=true;self.web_tab=false;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;self.sku_ready=false;
                     self.shift=Default::default();self.last_shift_prompt=None;text(self.controls.shift_status,&self.shift.status);self.network_busy=false;text(self.controls.network,"Mạng: Chưa xác định");
                     unsafe{SendMessageW(self.controls.sku_rows,0x0184,0,0);SendMessageW(self.controls.pda_rows,0x0184,0,0);}
@@ -960,7 +1085,7 @@ impl State{
                 Some(Event::Finished{authenticated,user,status,close,web_open,web_locked})=>{
                     self.busy=false;self.authenticated=authenticated;self.web_open=web_open;self.web_locked=web_locked;
                     if !web_open{self.web_window=None;}
-                    if !authenticated{self.web_tab=false;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;self.sku_ready=false;self.shift=Default::default();self.last_shift_prompt=None;text(self.controls.shift_status,&self.shift.status);self.network_busy=false;text(self.controls.network,"Mạng: Chưa xác định");unsafe{SendMessageW(self.controls.sku_rows,0x0184,0,0);SendMessageW(self.controls.pda_rows,0x0184,0,0);}}
+                    if !authenticated{close_consent();self.last_consent_id=None;self.web_tab=false;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;self.sku_ready=false;self.shift=Default::default();self.last_shift_prompt=None;text(self.controls.shift_status,&self.shift.status);self.network_busy=false;text(self.controls.network,"Mạng: Chưa xác định");unsafe{SendMessageW(self.controls.sku_rows,0x0184,0,0);SendMessageW(self.controls.pda_rows,0x0184,0,0);}}
                     if let Some(user)=user{text(self.controls.user,&user);}
                     text(self.controls.status,status);self.layout(hwnd,false);self.update();
                     if close{unsafe{DestroyWindow(hwnd);}return;}
@@ -997,7 +1122,7 @@ unsafe extern "system" fn wndproc(hwnd:H,msg:u32,w:usize,l:isize)->isize{
         return DefWindowProcW(hwnd,msg,w,l);
     }
     match msg{
-        WM_DESTROY=>{tray_remove(hwnd);PostQuitMessage(0);return 0;},
+        WM_DESTROY=>{close_consent();tray_remove(hwnd);PostQuitMessage(0);return 0;},
         WM_GETMINMAXINFO if l!=0=>{
             let dpi=GetDpiForWindow(hwnd).max(96) as i32;
             let min=&mut *(l as *mut MinMax);
@@ -1036,6 +1161,7 @@ fn create_window()->io::Result<(H,Controls)>{
         icon:ptr::null_mut(),cursor:unsafe{LoadCursorW(ptr::null_mut(),32512usize as *const u16)},
         background:6usize as H,menu:ptr::null(),class:name.as_ptr()};
     if unsafe{RegisterClassW(&class)}==0{return Err(io::Error::last_os_error());}
+    register_consent(instance)?;
     let hwnd=unsafe{CreateWindowExW(0,name.as_ptr(),wide("SUPRA Inventory - Agent 2.0.0 (nội bộ)").as_ptr(),
         WS_OVERLAPPEDWINDOW,i32::MIN,i32::MIN,950,580,ptr::null_mut(),ptr::null_mut(),instance,ptr::null_mut())};
     if hwnd.is_null(){return Err(io::Error::last_os_error());}
@@ -1054,17 +1180,26 @@ fn startup_smoke()->io::Result<i32>{
     // offline smoke. Exercise the real SC_MINIMIZE, tray restore and SC_CLOSE
     // handlers on one HWND. No authenticated session or provider requests.
     let state=State{controls,configured:false,busy:false,authenticated:false,tx:None,rx:None,
-        web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,sku_ready:false,web_open:false,web_locked:true,web_window:None,tray_available:true,tray_recreated:0,manual_rows:Vec::new()};
+        web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,sku_ready:false,web_open:false,web_locked:true,web_window:None,tray_available:true,tray_recreated:0,manual_rows:Vec::new(),last_consent_id:None};
     STATE.with(|slot|*slot.borrow_mut()=Some(state));
     unsafe{ShowWindow(hwnd,5);SendMessageW(hwnd,WM_SYSCOMMAND,SC_MINIMIZE,0);}
     let hidden=unsafe{IsWindow(hwnd)!=0&&IsWindowVisible(hwnd)==0};
+    // Native modeless popup smoke: explicit button dispatch only, no provider.
+    let (tx,rx)=mpsc::channel();
+    let n=Notice{request_id:"synthetic-smoke".into(),expires_at_ms:usage_guard::now_ms()+120_000};
+    let popup_ok=if show_consent(hwnd,n,tx).is_ok(){
+        let popup=CONSENT_UI.with(|s|s.borrow().as_ref().map(|p|p.hwnd));
+        if let Some(p)=popup{unsafe{SendMessageW(p,WM_COMMAND,ID_VPS_DEFER as usize,0);}}
+        let clicked=matches!(rx.try_recv(),Ok(Action::VpsDecision(id,Decision::Defer)) if id=="synthetic-smoke");
+        close_consent();clicked
+    }else{false};
     unsafe{SendMessageW(hwnd,WM_TRAY,1,0x203);}
     let restored=unsafe{IsWindow(hwnd)!=0&&IsWindowVisible(hwnd)!=0};
     unsafe{SendMessageW(hwnd,WM_SYSCOMMAND,0xf060,0);}
     let closed=unsafe{IsWindow(hwnd)==0};
     if !closed{unsafe{DestroyWindow(hwnd);}}
     STATE.with(|slot|{slot.borrow_mut().take();});
-    Ok(if labels&&hidden&&restored&&closed{0}else{2})
+    Ok(if labels&&hidden&&restored&&closed&&popup_ok{0}else{2})
 }
 fn config()->Option<(&'static str,&'static str)>{
     // Only the existing protected build inputs. Never log these or embed
@@ -1087,7 +1222,7 @@ pub fn run()->io::Result<i32>{
     let (hwnd,controls)=create_window()?;
     let mut state=State{controls,configured:false,busy:false,authenticated:false,tx:None,rx:None,
         web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,sku_ready:false,web_open:false,web_locked:true,web_window:None,
-        tray_available:tray_add(hwnd),tray_recreated:unsafe{RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())},manual_rows:Vec::new()};
+        tray_available:tray_add(hwnd),tray_recreated:unsafe{RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())},manual_rows:Vec::new(),last_consent_id:None};
     let mut worker_handle=None;
     if let Some((key,url))=config(){
         let base=std::env::var_os("LOCALAPPDATA").map(PathBuf::from)

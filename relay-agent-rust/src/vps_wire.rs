@@ -65,13 +65,17 @@ pub fn get_ready(t:&mut impl Transport,s:&AuthenticatedSession)->Result<Option<R
 }
 pub fn get_request(t:&mut impl Transport,s:&AuthenticatedSession)->Result<Option<Reclaim>,Error>{
     let Some(v)=read(t,s,"vps_reclaim","D169_VPS_RECLAIM_READ")?else{return Ok(None);};
-    let f=&v["fields"];
-    let revision=v.get("updateTime").and_then(Value::as_str).filter(|x|!x.trim().is_empty()).ok_or(Error::InvalidRevision)?;
-    Ok(Some(Reclaim{record:ReclaimRecord{request_id:ha_wire::get_string(f,"request_id").into(),
+    let revision=v.get("updateTime").and_then(Value::as_str).ok_or(Error::InvalidRevision)?;
+    parse_request(&v["fields"],revision).map(Some)
+}
+pub(crate) fn parse_request(f:&Value,revision:&str)->Result<Reclaim,Error>{
+    if revision.trim().is_empty(){return Err(Error::InvalidRevision);}
+    if !f.is_object(){return Err(Error::InvalidDocument);}
+    Ok(Reclaim{record:ReclaimRecord{request_id:ha_wire::get_string(f,"request_id").into(),
         status:ha_wire::get_string(f,"status").into(),created_at_ms:ha_wire::get_int(f,"created_at_ms"),
         expires_at_ms:ha_wire::get_int(f,"expires_at_ms"),approved_at_ms:ha_wire::get_int(f,"approved_at_ms"),revision:revision.into()},
         primary:ha_wire::get_string(f,"primary_agent_instance_id").into(),vps:ha_wire::get_string(f,"vps_agent_instance_id").into(),
-        generation:ha_wire::get_string(f,"generation").into(),approved_by:ha_wire::get_string(f,"approved_by_user_id").into()}))
+        generation:ha_wire::get_string(f,"generation").into(),approved_by:ha_wire::get_string(f,"approved_by_user_id").into()})
 }
 pub fn try_request(t:&mut impl Transport,s:&AuthenticatedSession,instance:&str,snapshot:&Snapshot,
     request_id:&str,now:i64)->Result<bool,Error>{
@@ -90,8 +94,15 @@ pub fn try_request(t:&mut impl Transport,s:&AuthenticatedSession,instance:&str,s
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Decision{Approve,Defer}
 pub fn decide(t:&mut impl Transport,s:&AuthenticatedSession,request_id:&str,decision:Decision,now:i64)->Result<bool,Error>{
-    if !vps_reclaim::is_owner(&s.login_name,&s.role,&s.base_role)||request_id.trim().is_empty()||now<=0{return Ok(false);}
+    decide_with_clock(t,s,request_id,decision,||now)
+}
+/// Re-sample after the network read, not before it: expiry and cancellation
+/// during a slow GET cannot authorize a stale Owner decision.
+pub fn decide_with_clock(t:&mut impl Transport,s:&AuthenticatedSession,request_id:&str,decision:Decision,
+    mut clock:impl FnMut()->i64)->Result<bool,Error>{
+    if !vps_reclaim::is_owner(&s.login_name,&s.role,&s.base_role)||request_id.trim().is_empty()||clock()<=0{return Ok(false);}
     let last=get_request(t,s)?;
+    let now=clock();
     let Some(rev)=vps_reclaim::owner_decision_cas(true,request_id,last.as_ref().map(|r|&r.record),now)
         else{return Ok(false);};
     let (status,component)=match decision{Decision::Approve=>("APPROVED","D169_VPS_RECLAIM_APPROVE"),
@@ -163,6 +174,16 @@ mod tests{
         assert!(!try_request(&mut w,&session("vps"),"v",&snapshot(),"r",1000).unwrap());
         assert!(w.calls[1].0.contains("currentDocument.exists=false"));
         assert_eq!(w.calls[1].1.pointer("/fields/expires_at_ms/integerValue").unwrap(),"121000");
+    }
+    #[test]fn consent_expiry_or_cancellation_during_get_never_patches(){
+        let mut w=Wire{calls:vec![],reply:Some(pending()),patch_status:200};
+        let mut times=[2000,121000].into_iter();
+        assert!(!decide_with_clock(&mut w,&session("admin"),"r",Decision::Approve,||times.next().unwrap()).unwrap());
+        assert_eq!(w.calls.len(),1);
+        w.calls.clear();
+        let mut times=[2000,0].into_iter();
+        assert!(!decide_with_clock(&mut w,&session("admin"),"r",Decision::Defer,||times.next().unwrap()).unwrap());
+        assert_eq!(w.calls.len(),1);
     }
     #[test]fn manual_return_requires_stable_ready_and_matching_owner_consent(){
         let read=RoleRead{exists:true,revision:"revision".into(),snapshot:Some(snapshot())};

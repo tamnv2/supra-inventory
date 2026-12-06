@@ -37,6 +37,15 @@ impl NativeHa{
     }
 }
 use crate::history;
+use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
+use crate::vps_reclaim::Notice;
+struct ConsentTask{id:String,cancel:Arc<AtomicBool>,join:Option<std::thread::JoinHandle<Result<bool,Error>>>}
+impl Drop for ConsentTask{
+    fn drop(&mut self){
+        self.cancel.store(true,Ordering::Release);
+        if let Some(join)=self.join.take(){let _=join.join();}
+    }
+}
 /// One owner for native HA, serialized Confirm and local terminal history.
 /// No scheduler or listener is started implicitly.
 pub struct NativeBusiness{
@@ -46,6 +55,7 @@ pub struct NativeBusiness{
     reconnect:crate::windows_realtime::Reconnect,
     picker:PickerRoster,sync:Option<crate::windows_realtime::SyncListener>,sync_next:i64,sync_backoff:i64,
     sync_version:i64,coordination_signal:String,direct_seen:bool,sync_summary:Option<String>,activity:crate::windows_activity::Runtime,summary:crate::windows_summary::Runtime,
+    consent:Option<Notice>,consent_stream:bool,consent_terminal:String,consent_poll:i64,consent_task:Option<ConsentTask>,
 }
 /// v195 D119/FirestoreConfirmationTransport: local generation-fenced
 /// presence projection, used for the accepted active-PDA watchdog cadence.
@@ -165,13 +175,36 @@ impl NativeBusiness{
         if !self.activity.healthy(){out.push("Không lưu được hàng đợi hoạt động; dữ liệu cũ được giữ nguyên.".into());}
         out
     }
+    fn observe_consent(&mut self,record:Option<&crate::vps_wire::Reclaim>,stream:bool){
+        self.consent_stream=stream;
+        self.consent=record.and_then(|r|crate::vps_reclaim::notice(&r.record,now_ms()))
+            .filter(|n|n.request_id!=self.consent_terminal);
+    }
+    pub fn consent_notice(&self)->Option<Notice>{
+        self.consent.as_ref().filter(|n|n.expires_at_ms>now_ms()&&!self.stopping()).cloned()
+    }
+    pub fn reap_consent(&mut self)->Option<(String,Result<bool,Error>)>{
+        if !self.consent_task.as_ref()?.join.as_ref()?.is_finished(){return None;}
+        let mut task=self.consent_task.take()?;
+        let result=task.join.take()?.join().unwrap_or(Err(Error::HaStopUnverified));
+        let id=task.id.clone();
+        if result.is_ok(){
+            self.consent_terminal=id.clone();
+            if self.consent.as_ref().is_some_and(|n|n.request_id==id){self.consent=None;}
+        }
+        Some((id,result))
+    }
+    fn stop_consent(&mut self){
+        self.consent_task=None;self.consent=None;self.consent_stream=false;self.consent_poll=0;
+    }
     fn stop_sync(&mut self)->Result<(),Error>{
         if let Some(p)=self.sync.as_mut(){p.stop().map_err(|_|Error::HaStopUnverified)?;}
-        self.sync=None;self.direct_seen=false;self.sync_summary=None;self.activity.invalidate();Ok(())
+        self.sync=None;self.direct_seen=false;self.sync_summary=None;self.activity.invalidate();
+        if self.consent_stream{self.consent=None;}Ok(())
     }
     pub fn network_transition(&mut self)->Result<(),Error>{
         self.ha.lease.clear();self.ha.coordinator.mark_failure();
-        self.stop_pending()?;self.stop_sync()?;self.activity.stop();self.summary.stop();
+        self.stop_consent();self.stop_pending()?;self.stop_sync()?;self.activity.stop();self.summary.stop();
         self.reconnect=Default::default();self.sync_next=0;self.sync_backoff=2000;
         Ok(())
     }
@@ -200,7 +233,7 @@ impl NativeBusiness{
     }
 }
 impl Drop for NativeBusiness{
-    fn drop(&mut self){let _=self.stop_pending();let _=self.stop_sync();self.activity.stop();self.summary.stop();self.confirm.stop();self.ha.lease.clear();}
+    fn drop(&mut self){self.ha.lease.clear();self.stop_consent();let _=self.stop_pending();let _=self.stop_sync();self.activity.stop();self.summary.stop();self.confirm.stop();}
 }
 fn now_ms()->i64{
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
@@ -345,16 +378,19 @@ impl<'a> SessionRuntime<'a>{
         let mut history=history::History::new(self.paths.data.clone());
         history.load_day(now_ms()).map_err(|_|Error::HistoryStorage)?;
         let activity=crate::windows_activity::Runtime::load(self.paths.data.clone());
-        Ok(NativeBusiness{ha:self.start_ha()?,confirm:crate::confirm_runtime::ConfirmRuntime::default(),history,fleet:Vec::new(),pending:None,reconnect:crate::windows_realtime::Reconnect::default(),picker:PickerRoster::default(),sync:None,sync_next:0,sync_backoff:2000,sync_version:0,coordination_signal:String::new(),direct_seen:false,sync_summary:None,activity,summary:Default::default()})
+        Ok(NativeBusiness{ha:self.start_ha()?,confirm:crate::confirm_runtime::ConfirmRuntime::default(),history,fleet:Vec::new(),pending:None,reconnect:crate::windows_realtime::Reconnect::default(),picker:PickerRoster::default(),sync:None,sync_next:0,sync_backoff:2000,sync_version:0,coordination_signal:String::new(),direct_seen:false,sync_summary:None,activity,summary:Default::default(),
+            consent:None,consent_stream:false,consent_terminal:String::new(),consent_poll:0,consent_task:None})
     }
     /// Exact v195 AgentSync observation, available in all authenticated roles.
     /// Shared signals request an authority refresh; never grant PRIMARY.
-    pub fn business_sync_cycle(&mut self,b:&mut NativeBusiness,wake:std::sync::Arc<dyn Fn()+Send+Sync>)->Result<(),Error>{
+    pub fn business_sync_cycle(&mut self,b:&mut NativeBusiness,wake:std::sync::Arc<dyn Fn()+Send+Sync>,office_fallback:bool)->Result<(),Error>{
         use crate::ha_wire::{get_int,get_string};
         if b.stopping()||!self.session.as_ref().is_some_and(|s|b.ha.matches(&self.instance,s)){return Err(Error::IdentityChanged);}
+        let mut reclaim_event=None;
         if let Some(p)=b.sync.as_mut(){
             if let Some(batch)=p.drain(){
-                if batch.invalidated{b.direct_seen=false;b.sync_summary=None;b.activity.invalidate();}
+                if batch.invalidated{b.direct_seen=false;b.sync_summary=None;b.activity.invalidate();if b.consent_stream{b.consent=None;}}
+                reclaim_event=batch.reclaim;
                 if let Some(f)=batch.picker{b.direct_seen=b.picker.apply_direct(&f);}
                 if let Some(doc)=batch.agent{
                     let f=doc.fields;
@@ -375,12 +411,29 @@ impl<'a> SessionRuntime<'a>{
             }
             if p.connected(){b.sync_backoff=2000;}
             if let Some(code)=p.finished(){
+                reclaim_event=None;
                 b.stop_sync()?;
                 let (wait,next)=crate::windows_realtime::sync_retry(code,b.sync_backoff);
                 b.sync_next=now_ms().saturating_add(wait);b.sync_backoff=next;
                 if code==tonic::Code::Unauthenticated{self.refresh_session(true)?;}
             }
         }
+        let owner=self.session.as_ref().is_some_and(|s|crate::vps_reclaim::is_owner(&s.login_name,&s.role,&s.base_role));
+        if owner{
+            if let Some(record)=reclaim_event{b.observe_consent(record.as_ref(),true);}
+            // v195 Owner-only exact-document fallback once per minute for
+            // non-Internet routes; no additional REST read on Internet.
+            let now=now_ms();
+            if office_fallback&&(b.consent_poll==0||now<b.consent_poll||now.saturating_sub(b.consent_poll)>=60_000){
+                b.consent_poll=now;
+                self.refresh_if_needed()?;
+                if let Some(s)=self.session.as_ref().filter(|s|b.ha.matches(&self.instance,s)){
+                    if let Ok(record)=crate::vps_wire::get_request(&mut WindowsSessionTransport,s){
+                        b.observe_consent(record.as_ref(),false);
+                    }
+                }
+            }
+        }else{b.stop_consent();}
         if b.sync.is_none()&&now_ms()>=b.sync_next{
             self.require_current()?;
             let s=self.session.as_ref().ok_or(Error::NotAuthenticated)?.clone();
@@ -392,6 +445,30 @@ impl<'a> SessionRuntime<'a>{
             }
         }
         Ok(())
+    }
+    /// A modeless consent is a one-shot independent task, not a PRIMARY
+    /// transition. Recheck the shared Agent session and existing exact CAS.
+    /// No thread runs while there is no explicit Owner click.
+    pub fn start_consent_decision(&mut self,b:&mut NativeBusiness,id:&str,decision:crate::vps_wire::Decision,
+        wake:Arc<dyn Fn()+Send+Sync>)->Result<bool,Error>{
+        if b.stopping()||b.consent_task.is_some()||!b.consent_notice().is_some_and(|n|n.request_id==id){return Ok(false);}
+        self.refresh_if_needed()?;
+        let s=self.session.as_ref().ok_or(Error::NotAuthenticated)?.clone();
+        if !b.ha.matches(&self.instance,&s){return Err(Error::IdentityChanged);}
+        if !crate::vps_reclaim::is_owner(&s.login_name,&s.role,&s.base_role){return Ok(false);}
+        let instance=self.instance.clone();let request_id=id.to_owned();let task_id=request_id.clone();
+        let cancel=Arc::new(AtomicBool::new(false));let flag=cancel.clone();
+        let join=std::thread::Builder::new().name("supra-owner-consent".into()).spawn(move||{
+            let result=(||{
+                if flag.load(Ordering::Acquire){return Ok(false);}
+                let mut store=FirestoreStore::new(WindowsSessionTransport);
+                session_lifecycle::require_current(&mut store,&s,&instance).map_err(Error::Shared)?;
+                crate::vps_wire::decide_with_clock(&mut WindowsSessionTransport,&s,&request_id,decision,
+                    ||if flag.load(Ordering::Acquire){0}else{now_ms()}).map_err(Error::Ha)
+            })();
+            wake();result
+        }).map_err(|_|Error::HaStopUnverified)?;
+        b.consent_task=Some(ConsentTask{id:task_id,cancel,join:Some(join)});Ok(true)
     }
     /// Source v195 D129/D149/D161: any current authenticated Agent can
     /// choose the schedule; no click can directly seize PRIMARY.
@@ -586,7 +663,7 @@ impl<'a> SessionRuntime<'a>{
     }
     /// Caller stops ingress before joining REST, lease and shared role.
     pub fn stop_business(&mut self,b:&mut NativeBusiness,generation:impl FnMut()->String)->Result<(),Error>{
-        b.ha.stopping=true;b.ha.lease.clear();b.stop_pending()?;b.stop_sync()?;b.activity.stop();b.summary.stop();b.confirm.stop();self.stop_ha(&mut b.ha,generation)
+        b.ha.stopping=true;b.ha.lease.clear();b.stop_consent();b.stop_pending()?;b.stop_sync()?;b.activity.stop();b.summary.stop();b.confirm.stop();self.stop_ha(&mut b.ha,generation)
     }
     /// Serialized session worker only. Refresh before borrowing session and
     /// bind the production Firestore store to the Confirm authority adapter.
