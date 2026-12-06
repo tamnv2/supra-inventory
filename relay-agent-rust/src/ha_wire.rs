@@ -33,16 +33,16 @@ pub fn role_from_snapshot(s:Option<&Snapshot>,instance:&str)->Role{
         _=>Role::DeepHibernate,
     }
 }
-fn string_field(s:&str)->Value{json!({"stringValue":s})}
-fn int_field(n:i64)->Value{json!({"integerValue":n.to_string()})}
-fn get_string<'a>(fields:&'a Value,k:&str)->&'a str{
+pub(crate) fn string_field(s:&str)->Value{json!({"stringValue":s})}
+pub(crate) fn int_field(n:i64)->Value{json!({"integerValue":n.to_string()})}
+pub(crate) fn get_string<'a>(fields:&'a Value,k:&str)->&'a str{
     fields.get(k).and_then(|v|v.get("stringValue")).and_then(Value::as_str).unwrap_or("")
 }
-fn get_int(fields:&Value,k:&str)->i64{
+pub(crate) fn get_int(fields:&Value,k:&str)->i64{
     fields.get(k).and_then(|v|v.get("integerValue"))
         .and_then(|v|v.as_i64().or_else(||v.as_str()?.parse().ok())).unwrap_or(0)
 }
-fn escape(s:&str)->String{
+pub(crate) fn escape(s:&str)->String{
     const HEX:&[u8;16]=b"0123456789ABCDEF";
     let mut out=String::new();
     for b in s.bytes(){
@@ -51,7 +51,7 @@ fn escape(s:&str)->String{
     }
     out
 }
-fn mask(fields:&Map<String,Value>)->String{
+pub(crate) fn mask(fields:&Map<String,Value>)->String{
     let mut out=String::new();
     for k in fields.keys(){out.push(if out.is_empty(){'?'}else{'&'});
         out.push_str("updateMask.fieldPaths=");out.push_str(k);}
@@ -78,7 +78,7 @@ fn parse_read(body:&[u8])->Result<RoleRead,Error>{
     });
     Ok(RoleRead{exists:true,revision,snapshot})
 }
-fn send(t:&mut impl Transport,s:&Session<'_>,method:&'static str,url:&str,body:Option<&[u8]>,
+pub(crate) fn send(t:&mut impl Transport,s:&Session<'_>,method:&'static str,url:&str,body:Option<&[u8]>,
     timeout_ms:u32,safe:bool,component:&'static str)->Result<Response,Error>{
     if s.id_token.trim().is_empty()||s.firebase_uid.trim().is_empty()||
         !((s.role=="ADMIN"&&s.base_role=="ADMIN")||(s.role=="PICKPACK_ADMIN"&&s.base_role=="PICKPACK_ADMIN")){

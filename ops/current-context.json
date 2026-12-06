@@ -18,27 +18,27 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E325",
+    "checkpoint_id": "D173-E326",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_V2_NATIVE_AGENT_STARTUP_PASS__ELECTION_CI_PENDING",
+    "status": "RUST_V2_CORE78_HOST3_AGENT_SMOKE_PASS__PRESENCE_VPS_CI_PENDING",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c",
-    "source_ci_sha": "1d8d16293d4c7157fc17a25a78064b2ed3f1c81d",
+    "source_ci_sha": "0de9b742e3cd85009febd159863fe086213c4786",
     "source_ci_run_ids": [
-      47672099302,
-      47672099507,
-      47672099446,
-      47672099458
+      47672543772,
+      47672543869,
+      47672544021,
+      47672543853
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "PARTIAL_HA_ELECTION_CAS__NO_BUSINESS_RUNTIME_MUTATION"
+    "scope": "PARTIAL_HA_PRESENCE_VPS_ADAPTERS__NO_BUSINESS_RUNTIME_MUTATION"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",

@@ -70,11 +70,18 @@ fn firestore_path<'a>(url:&'a str,method:&str)->Option<&'a str>{
         return matches!(method,"GET"|"PATCH"|"DELETE").then_some(path);
     }
     let path=url.strip_prefix("https://firestore.googleapis.com")?;
+    if path==crate::presence::QUERY_PATH{return (method=="POST").then_some(path);}
+    if let Some(tail)=path.strip_prefix("/v1/projects/supra-inventory-beta/databases/(default)/documents/relay_poc_agents/"){
+        let id=tail.split('?').next()?;
+        if id.is_empty()||id=="."||id==".."||!id.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'|b'.'|b'~'|b'%'))||
+            path.bytes().any(|b|b<=32||b>=127||matches!(b,b'#'|b'\\')){return None;}
+        return matches!(method,"GET"|"PATCH"|"DELETE").then_some(path);
+    }
     let tail=path.strip_prefix(COORD_PREFIX)?;
     let doc=tail.split('?').next()?;
     if !matches!(method,"GET"|"PATCH")||
         path.bytes().any(|b|b<=32||b>=127||matches!(b,b'#'|b'\\')){return None;}
-    if doc=="roles"{return Some(path);}
+    if matches!(doc,"roles"|"vps_ready"|"vps_reclaim"){return Some(path);}
     let generation=doc.strip_prefix("lease_")?;
     if generation.is_empty()||!generation.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'|b'%')){return None;}
     Some(path)
@@ -139,6 +146,9 @@ fn send_https(host:&str,path:&str,method:&str,token:Option<&str>,content_type:&s
 }
 fn send_once(r:&Request<'_>)->Result<Response,Failure>{
     let path=firestore_path(r.url,r.method).ok_or(Failure::Invalid)?;
+    if path==crate::presence::QUERY_PATH&&!crate::presence::valid_query_body(r.body.unwrap_or(&[])){
+        return Err(Failure::Invalid);
+    }
     send_https(HOST,path,r.method,Some(r.token),"application/json; charset=utf-8",r.user_agent,
         r.body.unwrap_or(&[]),r.timeout_ms,false).map(|r|r.response)
 }
@@ -241,7 +251,8 @@ impl Transport for WindowsSessionTransport{
         for attempt in 1..=3{
             match send_once(&r){
                 Ok(response)=>return Ok(response),
-                Err(e)=>match retry_delay(r.method,r.safe_read_retry,attempt,e){
+                Err(e)=>match retry_delay(if r.method=="POST"&&r.url.ends_with(crate::presence::QUERY_PATH)&&
+                    crate::presence::valid_query_body(r.body.unwrap_or(&[])){"GET"}else{r.method},r.safe_read_retry,attempt,e){
                     Some(delay)=>thread::sleep(Duration::from_millis(delay)),
                     None=>return Err(Error::Transport),
                 }
@@ -314,5 +325,22 @@ impl crate::sku_worker::Wire for WindowsSkuWire{
         let raw=send_https(sku::HOST,&r.path,r.method,Some(token),"application/json; charset=utf-8",
             sku::USER_AGENT,&r.body,sku::TIMEOUT_MS,false).map_err(|_|Error::WorkerTransport)?;
         Ok((raw.response.status,raw.response.body))
+    }
+}
+
+#[cfg(test)]
+mod presence_scope_tests{
+    use super::*;
+    #[test]fn existing_presence_and_vps_paths_only(){
+        for doc in ["vps_ready","vps_reclaim"]{
+            let path=format!("https://{HOST}{COORD_PREFIX}{doc}");
+            assert!(firestore_path(&path,"GET").is_some());assert!(firestore_path(&path,"PATCH").is_some());
+            assert!(firestore_path(&path,"DELETE").is_none());
+        }
+        let p=format!("https://{HOST}/v1/projects/supra-inventory-beta/databases/(default)/documents/relay_poc_agents/test");
+        assert!(firestore_path(&p,"PATCH").is_some());assert!(firestore_path(&p,"DELETE").is_some());
+        assert!(firestore_path(&format!("{p}/nested"),"PATCH").is_none());
+        let q=format!("https://{HOST}{}",crate::presence::QUERY_PATH);
+        assert!(firestore_path(&q,"POST").is_some());assert!(firestore_path(&q,"GET").is_none());
     }
 }

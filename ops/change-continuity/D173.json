@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E325",
+    "id": "D173-E326",
     "date_vn": "2026-12-06",
-    "summary": "E324 native Agent startup PASS; generation-fenced HA election candidate CI pending",
-    "status": "PARTIAL_RUST_ELECTION_CI_PENDING",
+    "summary": "E325 Core78 Host3 Agent smoke PASS; HA presence and VPS adapters candidate CI pending",
+    "status": "PARTIAL_RUST_PRESENCE_VPS_CI_PENDING",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7124,6 +7124,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E326",
+      "date_vn": "2026-12-06",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "HA election CI receipt and mixed-fleet presence/VPS adapters",
+      "status": "CORE78_HOST3_NATIVE_AGENT_PASS__PRESENCE_VPS_CI_PENDING__RELEASE_HOLD",
+      "owner_approval": true,
+      "facts": [
+        "Exact E325 source 0de9b742e3cd85009febd159863fe086213c4786 Windows core 78/78, native Agent startup and Host 3/3 PASS, CI 47672543772 jobs 146154765457/146154765218. Authority 47672543869, state 47672544021 and D172 isolation 47672543853 PASS.",
+        "Ported existing relay_poc_agents bounded read-only presence query, write/release, roles projection and cadence; fixed existing Firestore routes and strict query body allowlist, no other collections. Ported VPS-ready, reclaim request and Owner approval/deferral exact CAS plus stable-ready/manual-consent return planner. Six tests; no live provider calls or resource mutation.",
+        "Numeric compatibility source: existing Firestore rules vps_ready requires integer agent_build >=138 and C# VpsReadyRecord uses >=138; v195 updater uses separate integer release tags. Candidate adapters take explicit wire build; no value selected or published before full compatibility audit. No provider/schema/shared contract changes."
+      ],
+      "unverified": [
+        "New exact-head CI; actual live role/lease/presence/VPS coordinator integration, final numeric build compatibility, full WMS Confirm/Browser, SKU runtime, UI/log/usage/installer/signing/OTA and mixed-version field parity; legacy gates."
+      ],
+      "evidence": "PR1006; CI 47672543772; v195 FirestoreAgentLeaderCoordinator.cs L1859-2046; FirestoreVpsReclaim.cs; firebase/firestore.rules L447-525; ops/project-scope.json existing relay_poc coordination/agents; AgentUpdater.cs.",
+      "next_action": "Verify candidate CI and integrate operational coordinator/Confirm and remaining product gates before release.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -8431,19 +8455,19 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_NATIVE_AGENT_AUTH_HA_ELECTION_HOST_SKU",
-    "ci": "CORE70_AGENT_STARTUP_PASS__ELECTION_CI_PENDING",
+    "code": "PARTIAL_NATIVE_AGENT_AUTH_HA_PRESENCE_VPS_HOST_SKU",
+    "ci": "CORE78_HOST3_AGENT_STARTUP_PASS__PRESENCE_VPS_CI_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47672099302,
-    "core_ci_source_sha": "1d8d16293d4c7157fc17a25a78064b2ed3f1c81d",
+    "core_ci_run": 47672543772,
+    "core_ci_source_sha": "0de9b742e3cd85009febd159863fe086213c4786",
     "legacy_ci": "EXACT_V195_BASELINE_FOUR_FAIL__NO_WAIVER",
-    "host_ci_run": 47671143367,
+    "host_ci_run": 47672543772,
     "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
-    "latest_candidate_sha": "1d8d16293d4c7157fc17a25a78064b2ed3f1c81d",
-    "latest_candidate_ci": 47672099302,
+    "latest_candidate_sha": "0de9b742e3cd85009febd159863fe086213c4786",
+    "latest_candidate_ci": 47672543772,
     "agent_build": "NATIVE_EXE_STARTUP_SMOKE_PASS__NOT_OPERATIONAL_PARITY"
   }
 }
