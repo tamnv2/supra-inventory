@@ -3173,5 +3173,11 @@
     "owner_pass": false,
     "d172": "INDEPENDENT_HOLD",
     "receipt_doc": "docs/D173_E273_WEB3323_PRODUCTION_RELEASE_RECEIPT_2026-11-14.md"
+  },
+  "d173_e298_pickface_sku": {
+    "scope": "EXISTING_WORKER_BETA_AND_INVENTORY_CORE_ONLY",
+    "credential": "D173_PICKFACE_SKU_KEY (protected beta environment) to D173_PICKFACE_SKU_KEY_SHA256 (Worker secret verifier)",
+    "status": "PROVISION_PENDING__NO_SECRET_VALUES_IN_REPOSITORY",
+    "stable_mutation": false
   }
 }

@@ -88,7 +88,9 @@ jobs:
         run: |
           set -euo pipefail
           subject="$(git log -1 --format=%s)"
-          if [[ "$subject" == D173-E278_AGENT194_CONFIRM_INCIDENT_PROD_RELEASE:* ]]; then
+          if [[ "$subject" == D173-E298_PICKFACE_SKU_PRODUCTION_RELEASE:* ]]; then
+            python3 tools/d173_e298_pickface_release_gate.py
+          elif [[ "$subject" == D173-E278_AGENT194_CONFIRM_INCIDENT_PROD_RELEASE:* ]]; then
             python3 tools/d173_e278_release_gate.py --component worker
           elif [[ "$subject" == D173-E294_WEB3323_ROLLBACK_PRODUCTION_RELEASE:* ]]; then
             python3 tools/d173_e294_web3323_rollback_gate.py --component worker
@@ -220,7 +222,7 @@ jobs:
           # E165/E167 Owner-approved Production changes ONLY the Web log cadence.
           # Validate its precise replacement instead of blocking a correct release
           # with obsolete literal source checks.
-          if [[ "$(git log -1 --format=%s)" == D173-E278_AGENT194_CONFIRM_INCIDENT_PROD_RELEASE:* || "$(git log -1 --format=%s)" == D173-E294_WEB3323_ROLLBACK_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E291_WEB3325_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E286_WEB3324_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E270_WEB3323_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E268_WEB3322_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E265_WEB3321_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E262_WEB3320_RECOVERY_RELEASE:* || "$(git log -1 --format=%s)" == D173-E261_WEB3320_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E258_WEB3319_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E253_WEB3318_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E249_WEB3317_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E244_WEB3316_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E237_WEB3315_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E233_WEB3314_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E230_WEB3313_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E227_WEB3312_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E223_WEB3311_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E217_WEB3310_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E214_WEB339_FIELD_REPAIR_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E210_WEB338_FIELD_REPAIR_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E209_WEB337_RESULTS_WORKER_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E185_AGENT184_WEB336_WORKER_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E175_UNIFIED_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E165_FULL_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E170_DIAGNOSTICS_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D172-E057_RELEASE:* || "$(git log -1 --format=%s)" == D172-E059_WORKER_ONLY:* || "$(git log -1 --format=%s)" == D172-E060_WORKER_ONLY:* || "$(git log -1 --format=%s)" == D172-E064_WORKER_ONLY:* ]]; then
+          if [[ "$(git log -1 --format=%s)" == D173-E298_PICKFACE_SKU_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E278_AGENT194_CONFIRM_INCIDENT_PROD_RELEASE:* || "$(git log -1 --format=%s)" == D173-E294_WEB3323_ROLLBACK_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E291_WEB3325_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E286_WEB3324_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E270_WEB3323_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E268_WEB3322_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E265_WEB3321_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E262_WEB3320_RECOVERY_RELEASE:* || "$(git log -1 --format=%s)" == D173-E261_WEB3320_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E258_WEB3319_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E253_WEB3318_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E249_WEB3317_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E244_WEB3316_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E237_WEB3315_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E233_WEB3314_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E230_WEB3313_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E227_WEB3312_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E223_WEB3311_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E217_WEB3310_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E214_WEB339_FIELD_REPAIR_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E210_WEB338_FIELD_REPAIR_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E209_WEB337_RESULTS_WORKER_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E185_AGENT184_WEB336_WORKER_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E175_UNIFIED_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E165_FULL_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E170_DIAGNOSTICS_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D172-E057_RELEASE:* || "$(git log -1 --format=%s)" == D172-E059_WORKER_ONLY:* || "$(git log -1 --format=%s)" == D172-E060_WORKER_ONLY:* || "$(git log -1 --format=%s)" == D172-E064_WORKER_ONLY:* ]]; then
             grep -Fq 'const minuteOfDay = (Number(parts.hour || 0) % 24) * 60 + Number(parts.minute || 0);' web/src/runtime-logger.ts
             grep -Fq 'const candidates = [0, 360, 480, 600, 720, 840, 960, 1080, 1200, 1320];' web/src/runtime-logger.ts
             grep -Fq 'return `${parts.year}${parts.month}${parts.day}-${slot}`;' web/src/runtime-logger.ts
@@ -319,6 +321,11 @@ jobs:
           # cannot reuse Agent158/159 release authority.
           # E140 shares the EXISTING Worker; no Apps Script Gateway or D172
           # mutation, and Worker must deploy before Agent166/Android126.
+          if [[ "$(git log -1 --format=%s)" == D173-E298_PICKFACE_SKU_PRODUCTION_RELEASE:* ]]; then
+            python3 tools/d173_e298_pickface_release_gate.py
+            echo "D173_E298_EXISTING_GATEWAY_UNCHANGED"
+            exit 0
+          fi
           if [[ "$(git log -1 --format=%s)" == D173-E278_AGENT194_CONFIRM_INCIDENT_PROD_RELEASE:* ]]; then
             python3 tools/d173_e278_release_gate.py --component worker
             git diff --quiet 910bbeb400eebcd499a356d392ae500e2320d885 HEAD -- android/ obpp1291/ firebase/ functions/ pda-management/ ops/apps-script/ relay-agent-webview2-host/ web/ service/wrangler.beta.toml || {
@@ -755,6 +762,15 @@ jobs:
             sleep 10
           done
 
+      - name: D173 E298 private credential preflight (no provider mutation)
+        if: startsWith(github.event.head_commit.message, 'D173-E298_PICKFACE_SKU_PRODUCTION_RELEASE:')
+        env:
+          PICKFACE_KEY: ${{ secrets.D173_PICKFACE_SKU_KEY }}
+        run: |
+          set -euo pipefail
+          [[ "${PICKFACE_KEY:-}" =~ ^pfd1291_[a-f0-9]{64}$ ]] || { echo 'D173_E298_PRIVATE_KEY_MISSING_OR_INVALID'; exit 1; }
+          echo 'D173_E298_PRIVATE_CREDENTIAL_CONFIGURED'
+
       - name: Deploy Beta Worker, Web assets and Durable Object
         working-directory: service
         env:
@@ -763,6 +779,19 @@ jobs:
           D173_CF_ZONE_ID: ${{ vars.CF_ZONE_ID }}
           FIREBASE_WEB_API_KEY: ${{ vars.FIREBASE_WEB_API_KEY_BETA || secrets.FIREBASE_WEB_API_KEY_BETA }}
         run: npx --yes wrangler@4 deploy --config wrangler.beta.toml --keep-vars --var "FIREBASE_WEB_API_KEY:${FIREBASE_WEB_API_KEY}" --var "SOURCE_COMMIT:${GITHUB_SHA}" --var "D166_CF_ACCOUNT_ID:${CLOUDFLARE_ACCOUNT_ID}" --var "D173_CF_ZONE_ID:${D173_CF_ZONE_ID}"
+
+      - name: D173 E298 install only dedicated verifier on existing Worker
+        if: startsWith(github.event.head_commit.message, 'D173-E298_PICKFACE_SKU_PRODUCTION_RELEASE:')
+        working-directory: service
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN_INVENTORY_BETA }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID }}
+          PICKFACE_KEY: ${{ secrets.D173_PICKFACE_SKU_KEY }}
+        run: |
+          set -euo pipefail
+          [[ "${PICKFACE_KEY:-}" =~ ^pfd1291_[a-f0-9]{64}$ ]] || exit 1
+          node -e 'process.stdout.write(require("node:crypto").createHash("sha256").update(process.env.PICKFACE_KEY).digest("hex"))' | npx --yes wrangler@4 secret put D173_PICKFACE_SKU_KEY_SHA256 --config wrangler.beta.toml >/dev/null 2>&1
+          echo 'D173_E298_VERIFIER_INSTALLED'
 
       - name: D170 verify official and legacy host map to exact same released Worker
         if: github.event_name == 'push'
@@ -1140,3 +1169,9 @@ jobs:
             [ "$code" = "400" ] && jq -e '.error == "oauth_callback_origin_mismatch"' "$body" >/dev/null || { echo "::error::Legacy callback must fail closed"; exit 1; }
             echo "D170_PHASE3B_OAUTH_OFFICIAL_START_LEGACY_BRIDGE_AND_CALLBACK_FAIL_CLOSED_PASS"
           fi
+
+      - name: D173 E298 authenticated production readback (no data or credential logs)
+        if: startsWith(github.event.head_commit.message, 'D173-E298_PICKFACE_SKU_PRODUCTION_RELEASE:')
+        env:
+          PICKFACE_KEY: ${{ secrets.D173_PICKFACE_SKU_KEY }}
+        run: node tools/d173_e298_pickface_smoke.mjs

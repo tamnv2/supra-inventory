@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "change_id": "D173-E298",
+  "base_main_sha": "6402c6fd1c029ff968a7e233d3662cffc4dbf357",
+  "source_pr": 1001,
+  "owner_production_release_approved": true,
+  "scope": "EXISTING_WORKER_PICKFACE_SKU_READ_ONLY",
+  "d172_isolation_required": true,
+  "stable_mutation": false,
+  "new_provider_resources": false,
+  "release_marker": "D173-E298_PICKFACE_SKU_PRODUCTION_RELEASE:",
+  "source_ci_verified": false,
+  "credential_provisioning_ready": false,
+  "source_ci_sha": null,
+  "pickface_tests_pass": false,
+  "d172_regression_pass": false,
+  "authority_guard_pass": false,
+  "continuity_guard_pass": false,
+  "required_ci_run_ids": [],
+  "field_pass": false,
+  "owner_pass": false
+}

@@ -7,12 +7,12 @@
   "pr": 1001,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E299",
+    "id": "D173-E300",
     "date_vn": "2026-12-06",
-    "summary": "Fix initial E298 source typecheck and continuity schema/pointer failures",
-    "status": "FIX_COMMITTED__SCOPED_CI_RETEST_PENDING",
-    "branch": "docs/d173-e297-sku-read-handover-20261206",
+    "summary": "Prepare protected release and private verifier provisioning gate",
+    "status": "RELEASE_GATE_PREPARED__SECRET_AND_CI_PENDING",
     "pr": 1001,
+    "branch": "docs/d173-e297-sku-read-handover-20261206",
     "field_pass": false,
     "owner_pass": false
   },
@@ -6504,6 +6504,22 @@
       "next_action": "Verify source CI, D172 regression and continuity; keep protected merge/release blocked pending actual credential and gate.",
       "privacy_safe": true,
       "source_main_sha": "6402c6fd1c029ff968a7e233d3662cffc4dbf357"
+    },
+    {
+      "id": "D173-E300",
+      "date_vn": "2026-12-06",
+      "kind": "STATUS",
+      "topic": "Prepare protected release and private verifier provisioning gate",
+      "status": "RELEASE_GATE_PREPARED__SECRET_AND_CI_PENDING",
+      "owner_approval": true,
+      "facts": [
+        "Dedicated release gate requires exact two-parent main merge, source-pinned scoped CI and protected key provisioning.",
+        "Existing Worker secret receives only SHA-256 verifier; source-pinned production smoke does not print payload or credential.",
+        "No protected GitHub/Cloudflare secret write connector is available in this session; key must be provisioned through an authorized private channel."
+      ],
+      "evidence": "PR1001; source retest ebfb7d0c; continuity run47616262336 success; other CI pending",
+      "next_action": "Obtain protected key setup and actual CI receipts before releasing; no main merge while gate fails.",
+      "privacy_safe": true
     }
   ],
   "resume": {
