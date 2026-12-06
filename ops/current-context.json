@@ -18,10 +18,10 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E296",
-    "pr": 996,
-    "branch": "docs/d173-e296-web3323-rollback-release-20261121",
-    "status": "D173_WEB3323_PRODUCTION_ROLLBACK_TECH_PASS__RUN44900247227__FIELD_OWNER_PENDING__D172_HOLD",
+    "checkpoint_id": "D173-E299",
+    "pr": 1001,
+    "branch": "docs/d173-e297-sku-read-handover-20261206",
+    "status": "FIX_COMMITTED__SCOPED_CI_RETEST_PENDING",
     "owner_code_direction": "ROLLBACK_EXACT_WEB3323_TREE_ONLY__KEEP_LATEST_BACKEND",
     "owner_merge_approved": true,
     "owner_release_approved": true,
@@ -30,7 +30,7 @@
     "target_web_version": "3.3.23",
     "field_pass": false,
     "owner_pass": false,
-    "source_main_sha": "e450aef40929076706d92333848202af04f86100",
+    "source_main_sha": "6402c6fd1c029ff968a7e233d3662cffc4dbf357",
     "code_scoped_pass": true,
     "ci_scoped_pass": true,
     "release_technical_pass": true,
@@ -51,7 +51,8 @@
     ],
     "release_run_id": 44900247227,
     "release_run_attempt": 1,
-    "release_job_id": 136834437859
+    "release_job_id": 136834437859,
+    "owner_code_approved": true
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",

@@ -30,10 +30,12 @@ function validate(request: Request, url: URL, action: string): Response | null {
   if (request.method !== "GET") return json({error:"METHOD_NOT_ALLOWED"},405);
   const allowed = action === "/info" ? [] : ["version","after","limit"];
   const seen = new Set<string>();
-  for (const [key] of url.searchParams) {
-    if (!allowed.includes(key) || seen.has(key)) return json({error:"INVALID_QUERY"},400);
+  let badQuery = false;
+  url.searchParams.forEach((_value,key) => {
+    if (!allowed.includes(key) || seen.has(key)) badQuery = true;
     seen.add(key);
-  }
+  });
+  if (badQuery) return json({error:"INVALID_QUERY"},400);
   if (action === "/catalog") {
     const version = url.searchParams.get("version") || "";
     const after = url.searchParams.get("after") || "";
