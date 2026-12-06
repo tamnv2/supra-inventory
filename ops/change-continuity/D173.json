@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E316",
+    "id": "D173-E317",
     "date_vn": "2026-12-06",
-    "summary": "Rust core 23 tests PASS; no deployable application",
-    "status": "PARTIAL_CORE_NO_RELEASE",
+    "summary": "Rust core 41 tests and native WebView2 Host 3 tests + release-profile builds PASS; full Agent not deployable",
+    "status": "PARTIAL_CORE_AND_HOST_NO_RELEASE",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -6900,6 +6900,32 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E317",
+      "date_vn": "2026-12-06",
+      "kind": "TEST",
+      "change_id": "D173",
+      "topic": "Rust v2 migration: SKU parser and publish orchestration, shared Firestore session wire, DPAPI persistence, native WebView2 Host",
+      "status": "WINDOWS_CORE_41_HOST_3_TESTS_PASS__FULL_APP_AND_RELEASE_PENDING",
+      "owner_approval": true,
+      "facts": [
+        "Owner reiterates completion and release; existing release authorization and all parity gates remain unchanged.",
+        "Implemented bounded XLSX sheet1/shared-string parser with Vietnamese header normalization, leading zeros, Base Units conflict/null handling, area classification and v195 fingerprint contract. Implemented six-slot active E140_6 scheduling and claim/stage/preview/publish/status readback orchestration with 500-row chunks; malformed large-hide approval flag fails closed. Transport remains abstract.",
+        "Implemented v195 Firebase UID session document wire adapter with exact fields, patch mask and CAS; Windows DPAPI encrypted refresh-only local persistence and native instance GUID. Atomic writes and malformed-input rejection are defensive additions. Real HTTP/auth integration remains pending.",
+        "Implemented separate Rust Win32 WebView2 COM Host using fixed x64 Runtime, protected-default input shield, isolated profile, loopback CDP, popup opener deferrals, independent hidden SKU view/download allowlist and renderer failure handling. Host requires protected-default and rejects legacy-root or overridden profile/runtime arguments; canonical profile readback verified in code, not field. Host lockfiles and core lockfiles committed from Windows-generated Cargo locks; no local Rust toolchain.",
+        "Exact source 11da1d4ee7ff991e9d8d3603b8362974df616c5e Windows CI 47666818466 core job 146136574508 41 tests PASS + release library build, host job 146136574258 3 tests PASS + native release EXE build. Authority 47666818136, state 47666818217, D172 isolation 47666818293 PASS. No production release or installer. Existing legacy E190, E019, E278 and UI Design Guard failures remain; no test weakened. Existing PR RTDB workflow 47666818437 explicitly reports no Rules mutation; Firestore deploy Rules step skipped."
+      ],
+      "unverified": [
+        "Main Agent executable/native operational UI; real HTTP/auth/OTP/refresh and provider transports, live HA lease/fencing and Confirm orchestration, live SKU transport and runtime download, signed bundle/installer/updater, mixed v195/v2 field parity, resource benchmark, reconciliation of failing legacy gates. Host binary compile alone does not establish browser runtime behavior or full product parity."
+      ],
+      "evidence": "PR1006 exact source 11da1d4ee7ff991e9d8d3603b8362974df616c5e; CI 47666818466 jobs 146136574508 and 146136574258; Authority 47666818136; state 47666818217; D172 47666818293; legacy failures 47666818253,47666818230,47666818372,47666818183; v195 D167SkuWorkbook.cs, D167SkuServiceClient.cs, D167SkuCoordinator.cs, native Host14 and session adapter source.",
+      "next_action": "Complete real authenticated provider transport, HA/Confirm integration, native main Agent UI and full signed independent install/OTA; exercise real WMS/HA and v195 coexistence parity, reconcile legacy gates before release. Do not publish partial Host/library as full Agent 2.0.0.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -8207,14 +8233,16 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_CORE_AND_NATIVE_LOCAL_ISOLATION",
-    "ci": "WINDOWS_CORE_23_TESTS_PASS__FULL_APP_CI_NOT_READY",
+    "code": "PARTIAL_CORE_AND_NATIVE_HOST",
+    "ci": "WINDOWS_CORE_41_HOST_3_TESTS_PASS__FULL_APP_CI_NOT_READY",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47664393982,
-    "core_ci_source_sha": "e32d53545bc8fa7f71d67742cb22661b111ec5c7",
-    "legacy_ci": "E190_FAIL_HISTORICAL_BASELINE_ASSERTIONS"
+    "core_ci_run": 47666818466,
+    "core_ci_source_sha": "11da1d4ee7ff991e9d8d3603b8362974df616c5e",
+    "legacy_ci": "E190_E019_E278_UI_DESIGN_FAIL__RECONCILIATION_PENDING",
+    "host_ci_run": 47666818466,
+    "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED"
   }
 }
