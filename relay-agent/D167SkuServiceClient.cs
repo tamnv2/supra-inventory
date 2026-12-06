@@ -165,7 +165,7 @@ namespace SupraInventoryRelayAgent
                 body["items"] = all.Skip(offset).Take(chunkSize).Select(x =>
                     (object)new Dictionary<string, object> {
                         {"sku",x.Sku},{"product_name",x.ProductName},{"area",x.Area},
-                        {"area_verified",x.AreaVerified},{"area_reason",x.AreaReason}
+                        {"area_verified",x.AreaVerified},{"area_reason",x.AreaReason},{"base_units",x.BaseUnits}
                     }).ToArray();
                 var staged = Send("stage",body);
                 var count = Long(staged,"staged");

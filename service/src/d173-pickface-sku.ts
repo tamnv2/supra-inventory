@@ -77,7 +77,11 @@ export async function handlePickfaceSkuCore(request: Request, state: DurableObje
     const meta = first(state,"SELECT revision,last_full_day,membership_changed_at FROM d167_sku_meta WHERE id=1");
     const fullDay = String(meta.last_full_day || "");
     const day = new Date(Date.now()+2*3600_000).toISOString().slice(0,10);
-    const count = Number(first(state,"SELECT COUNT(*) AS n FROM d167_sku_active a JOIN sku_master s ON s.sku=a.sku WHERE a.active=1").n || 0);
+    const coverage = first(state,`SELECT COUNT(*) AS n,COUNT(u.base_units) AS unit_count,MAX(u.updated_at) AS unit_updated_at
+      FROM d167_sku_active a JOIN sku_master s ON s.sku=a.sku
+      LEFT JOIN d173_sku_base_units u ON u.sku=s.sku WHERE a.active=1`);
+    const count = Number(coverage.n || 0);
+    const unitCount = Number(coverage.unit_count || 0);
     const version = "r"+Number(meta.revision || 0)+":"+count;
     if (action === "/catalog") {
       if (!fullDay || count===0) return json({error:"CATALOG_NOT_READY"},409);
@@ -85,8 +89,10 @@ export async function handlePickfaceSkuCore(request: Request, state: DurableObje
       const after = url.searchParams.get("after") || "";
       const limit = Number(url.searchParams.get("limit") || 1000);
       const rows = state.storage.sql.exec<Row>(
-        "SELECT s.sku,s.product_name,s.updated_at FROM sku_master s JOIN d167_sku_active a ON a.sku=s.sku WHERE a.active=1 AND s.sku>? ORDER BY s.sku ASC LIMIT ?",after,limit+1).toArray();
-      const items = rows.slice(0,limit).map(row=>({sku:String(row.sku),product_name:String(row.product_name),base_units:null,updated_at:row.updated_at}));
+        `SELECT s.sku,s.product_name,u.base_units,CASE WHEN u.updated_at>s.updated_at THEN u.updated_at ELSE s.updated_at END AS updated_at
+        FROM sku_master s JOIN d167_sku_active a ON a.sku=s.sku LEFT JOIN d173_sku_base_units u ON u.sku=s.sku
+        WHERE a.active=1 AND s.sku>? ORDER BY s.sku ASC LIMIT ?`,after,limit+1).toArray();
+      const items = rows.slice(0,limit).map(row=>({sku:String(row.sku),product_name:String(row.product_name),base_units:row.base_units ?? null,updated_at:row.updated_at}));
       return json({version,count,items,next_after:rows.length>limit?items[items.length-1].sku:null});
     }
     const change = first(state,"SELECT max_updated_at FROM sku_catalog_meta WHERE id=1");
@@ -96,7 +102,7 @@ export async function handlePickfaceSkuCore(request: Request, state: DurableObje
       AND CASE WHEN json_valid(metadata_json) THEN
         COALESCE(json_extract(metadata_json,'$.inserted'),0)+COALESCE(json_extract(metadata_json,'$.updated'),0)+COALESCE(json_extract(metadata_json,'$.reactivated'),0)>0 ELSE 0 END
       ORDER BY created_at DESC LIMIT 1`);
-    const dataChangedAt = [change.max_updated_at,meta.membership_changed_at,patch.created_at]
+    const dataChangedAt = [change.max_updated_at,meta.membership_changed_at,patch.created_at,coverage.unit_updated_at]
       .filter(x=>typeof x==="string" && x.length>0).map(String).sort().pop() || null;
     const agent = first(state,"SELECT complete_at,day_vn,slot FROM d167_sku_jobs WHERE state='DONE' AND complete_at IS NOT NULL ORDER BY complete_at DESC,day_vn DESC,slot DESC LIMIT 1");
     return json({source:"D173_SKU_MASTER",version,count,data_changed_at:dataChangedAt,
@@ -104,6 +110,6 @@ export async function handlePickfaceSkuCore(request: Request, state: DurableObje
       last_agent_day_vn:agent.day_vn || null,
       last_agent_slot:typeof agent.slot==="string"?(agent.slot.startsWith("MANUAL_DELTA_")?"MANUAL_DELTA":agent.slot):null,
       effective_day_vn:day,last_full_day:fullDay || null,day_ready:fullDay===day && count>0,
-      base_units_available:false});
+      base_units_available:count>0 && unitCount===count,base_units_count:unitCount,base_units_missing_count:count-unitCount});
   } catch { return json({error:"INTEGRATION_UNAVAILABLE"},503); }
 }

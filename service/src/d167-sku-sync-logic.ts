@@ -20,6 +20,7 @@ export interface D167Sku {
   area: D167Area;
   area_verified: boolean;
   area_reason: string;
+  base_units?: string | null;
 }
 export interface D167CatalogRow extends D167Sku {
   active: boolean;

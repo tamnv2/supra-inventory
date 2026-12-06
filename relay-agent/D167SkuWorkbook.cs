@@ -18,6 +18,7 @@ namespace SupraInventoryRelayAgent
     {
         internal string Sku = "";
         internal string ProductName = "";
+        internal string BaseUnits; // null = no authoritative unit in this export
         internal string Area = "UNKNOWN";
         internal bool AreaVerified;
         internal string AreaReason = "NO_SOURCE_YET";
@@ -42,6 +43,8 @@ namespace SupraInventoryRelayAgent
         private sealed class Group
         {
             internal string Name;
+            internal HashSet<string> BaseUnits = new HashSet<string>(StringComparer.Ordinal);
+            internal bool InvalidBaseUnits;
             internal HashSet<string> Areas = new HashSet<string>(StringComparer.Ordinal);
             internal bool InvalidArea;
             internal int Pickable;
@@ -74,6 +77,7 @@ namespace SupraInventoryRelayAgent
                     StringComparer.Ordinal);
                 foreach (var key in new[] { "sku", "ten san pham", "dc site", "ma vtlt", "tinh chat lt" })
                     if (!headers.ContainsKey(key)) throw new InvalidDataException("D167_WMS_HEADER_MISSING_" + key);
+                var hasBaseUnits = headers.ContainsKey("base units");
                 var groups = new Dictionary<string, Group>(StringComparer.Ordinal);
                 var sourceCount = 0;
                 var pickableCount = 0;
@@ -98,6 +102,15 @@ namespace SupraInventoryRelayAgent
                     if (!groups.TryGetValue(sku, out g)) { g = new Group { Name = name }; groups.Add(sku, g); }
                     if (!string.Equals(g.Name, name, StringComparison.Ordinal))
                         throw new InvalidDataException("D167_WMS_SKU_NAME_CONFLICT");
+                    if (hasBaseUnits)
+                    {
+                        var unit = field("base units");
+                        if (unit.Length > 0)
+                        {
+                            if (Regex.IsMatch(unit, @"\A[A-Z0-9]{1,32}\z")) g.BaseUnits.Add(unit);
+                            else g.InvalidBaseUnits = true;
+                        }
+                    }
                     if (string.Equals(field("tinh chat lt"), "Có thể lấy hàng", StringComparison.OrdinalIgnoreCase))
                     {
                         pickableCount += 1; g.Pickable += 1;
@@ -119,20 +132,62 @@ namespace SupraInventoryRelayAgent
                     return new D167SkuSnapshotItem
                     {
                         Sku = pair.Key, ProductName = g.Name, Area = area,
+                        BaseUnits = !g.InvalidBaseUnits && g.BaseUnits.Count == 1 ? g.BaseUnits.First() : null,
                         AreaVerified = valid, AreaReason = reason
                     };
                 }).ToList();
                 using (var sha = SHA256.Create())
                 {
                     // Same fingerprint contract must be reused by the staging Service.
+                    // Legacy producers and all-unavailable exports retain the original 5-field hash.
+                    var withUnits = items.Any(x => x.BaseUnits != null);
                     var canonical = string.Join("\n", items.Select(x =>
                         x.Sku + "\t" + x.ProductName + "\t" + x.Area + "\t" +
-                        (x.AreaVerified ? "1" : "0") + "\t" + x.AreaReason));
+                        (x.AreaVerified ? "1" : "0") + "\t" + x.AreaReason +
+                        (withUnits ? "\t" + (x.BaseUnits ?? "") : "")));
                     var digest = sha.ComputeHash(Encoding.UTF8.GetBytes(canonical));
                     var fingerprint = BitConverter.ToString(digest).Replace("-", "").ToLowerInvariant();
                     return new D167SkuWorkbook(items, fingerprint, sourceCount, pickableCount);
                 }
             }
+        }
+
+        // Synthetic offline XLSX exercises the actual parser, never real business rows.
+        internal static bool SelfTestBaseUnits()
+        {
+            Func<string[], bool, D167SkuWorkbook> sample = (units, includeHeader) =>
+            {
+                var doc = new XElement(NS + "worksheet", new XElement(NS + "sheetData"));
+                var data = doc.Element(NS + "sheetData");
+                Action<int, string[]> add = (number, values) => data.Add(new XElement(NS + "row",
+                    values.Select((v, i) => new XElement(NS + "c", new XAttribute("r", ((char)(65+i)).ToString()+number),
+                        new XAttribute("t", "inlineStr"), new XElement(NS+"is", new XElement(NS+"t",v))))));
+                var headers = new List<string>{"SKU","Tên sản phẩm","DC Site","Mã VTLT","Tính chất LT"};
+                if (includeHeader) headers.Add("Base Units");
+                add(1, headers.ToArray());
+                for (int i=0;i<units.Length;i++)
+                {
+                    var cells = new List<string>{"00000001","Synthetic","1291 - Urban","1.2.3","Có thể lấy hàng"};
+                    if (includeHeader) cells.Add(units[i]);
+                    add(i+2,cells.ToArray());
+                }
+                using (var stream = new MemoryStream())
+                {
+                    using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, true))
+                    using (var output = zip.CreateEntry("xl/worksheets/sheet1.xml").Open()) doc.Save(output);
+                    return Parse(stream.ToArray());
+                }
+            };
+            var legacy=sample(new[]{""},false);
+            var empty=sample(new[]{""},true);
+            var first=sample(new[]{" G1 ","G1",""},true);
+            var second=sample(new[]{"G2"},true);
+            var conflict=sample(new[]{"G1","G2"},true);
+            var invalid=sample(new[]{"G1","not a code"},true);
+            return first.Items.Count==1 && first.Items[0].Sku=="00000001" && first.Items[0].BaseUnits=="G1"
+                && second.Items[0].BaseUnits=="G2" && first.Fingerprint!=second.Fingerprint
+                && legacy.Fingerprint==empty.Fingerprint && legacy.Fingerprint!=first.Fingerprint
+                && empty.Items[0].BaseUnits==null && conflict.Items[0].BaseUnits==null && invalid.Items[0].BaseUnits==null;
         }
 
         private static string Classify(string location)
