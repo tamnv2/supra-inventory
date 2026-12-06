@@ -4,7 +4,7 @@
   "source_repo": "tamnv2/supra-inventory",
   "change_id": "D173",
   "working_branch": "docs/d173-e309-pickface-coverage-receipt-20261206",
-  "pr": null,
+  "pr": 1005,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
     "id": "D173-E309",
@@ -12,7 +12,7 @@
     "summary": "Production authenticated full active SKU/Base Units coverage PASS; Owner manual sync confirmed",
     "status": "PICKFACE_PRODUCTION_FULL_ACTIVE_COVERAGE_PASS__OWNER_MANUAL_SYNC_CONFIRMED__OTA_ARTIFACT_HASH_UNVERIFIED",
     "branch": "docs/d173-e309-pickface-coverage-receipt-20261206",
-    "pr": null,
+    "pr": 1005,
     "field_pass": false,
     "owner_pass": false
   },
@@ -6738,7 +6738,7 @@
       "evidence": "GitHub tag relay-agent-v195; readback run 47639297514 job 146056711747; PR1003 merge 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c; prior Worker 47640316228",
       "next_action": "Consumer may activate guarded read-only integration; record receipt only; verify OTA artifact SHA and next scheduled cycle when evidence available.",
       "working_branch": "docs/d173-e309-pickface-coverage-receipt-20261206",
-      "pr": null,
+      "pr": 1005,
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true

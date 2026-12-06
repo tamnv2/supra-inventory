@@ -269,7 +269,7 @@
       "otherwise main canonical journal"
     ],
     "active_working_change_id": "D173",
-    "active_working_pr": null,
+    "active_working_pr": 1005,
     "ref_rule": "D173_E309_PRODUCTION_ACTIVE_COVERAGE_PASS__DOCS_RECEIPT_ONLY",
     "freshness": "2026_12_06_D173_E309",
     "conflict_rule": "E126_OWNER_DOCS_BACKLOG_ONLY__NO_CODE_OR_RELEASE__E125_AGENT165_TECH_PASS_UNCHANGED__D172_HOLD__STABLE_OWNER_GATED",

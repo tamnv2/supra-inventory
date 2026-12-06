@@ -7695,7 +7695,7 @@
     "current_change_id": "D173",
     "journal": "ops/change-continuity/D173.json",
     "working_branch": "docs/d173-e309-pickface-coverage-receipt-20261206",
-    "pr": null,
+    "pr": 1005,
     "latest_checkpoint_id": "D173-E309",
     "checkpoint_date_vn": "2026-12-06",
     "capture_policy": "EACH_SUBSTANTIVE_DXXX_TURN_APPEND_AND_VERIFY_GITHUB_COMMIT__READ_ONLY_NO_OP_NO_DUPLICATE",
@@ -7703,7 +7703,7 @@
     "owner_release_gate": "E308_EXACT_AGENT_ONLY_GATE_EXISTING_WORKER_RECEIPT",
     "repo_not_available": "REPO_NOT_VERIFIED__NO_INFERRED_STATUS_OR_MUTATION",
     "write_not_available": "CHECKPOINT_NOT_SAVED__DO_NOT_CLAIM_DURABLE",
-    "working_pr": null,
+    "working_pr": 1005,
     "active_working_branch": "docs/d173-e309-pickface-coverage-receipt-20261206",
     "working_pr_lifecycle": "E309_DOCS_ONLY_RECEIPT"
   },
@@ -15318,7 +15318,7 @@
   },
   "d173_e298_pickface_sku_integration": {
     "change_id": "D173-E298",
-    "pr": null,
+    "pr": 1005,
     "branch": "docs/d173-e309-pickface-coverage-receipt-20261206",
     "status": "PICKFACE_PRODUCTION_FULL_ACTIVE_COVERAGE_PASS__OWNER_MANUAL_SYNC_CONFIRMED__OTA_ARTIFACT_HASH_UNVERIFIED",
     "base_main_sha": "1ad55bb30f65d2e4e374692401f9ae102e0769d8",

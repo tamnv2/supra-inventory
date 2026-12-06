@@ -19,7 +19,7 @@
   },
   "current_governance_work": {
     "checkpoint_id": "D173-E309",
-    "pr": null,
+    "pr": 1005,
     "branch": "docs/d173-e309-pickface-coverage-receipt-20261206",
     "status": "PICKFACE_PRODUCTION_FULL_ACTIVE_COVERAGE_PASS__OWNER_MANUAL_SYNC_CONFIRMED__OTA_ARTIFACT_HASH_UNVERIFIED",
     "owner_code_direction": "VERIFIED_BASE_UNITS_EXISTING_SOURCE_ONLY",
