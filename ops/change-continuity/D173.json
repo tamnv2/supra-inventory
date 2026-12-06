@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E361",
+    "id": "D173-E362",
     "date_vn": "2026-12-07",
-    "summary": "Native tray scoped CI and continuity repair verified; full release held",
-    "status": "RUST_NATIVE_TRAY_SCOPED_CI_PASS__CONTINUITY_REPAIR_PASS__FULL_PARITY_AND_SIGNED_RELEASE_HOLD",
+    "summary": "Owner orders product-first acceleration; verified prior exact candidate CI; full release remains gated",
+    "status": "OWNER_APPROVED_PRODUCT_FIRST_ACCELERATION__PR1006_PRIOR_EXACT_CI_PASS__FULL_PARITY_RELEASE_HOLD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7996,6 +7996,32 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E362",
+      "date_vn": "2026-12-07",
+      "kind": "OWNER_COMMAND",
+      "change_id": "D173",
+      "topic": "Accelerate direct v195-to-Rust whole-application integration",
+      "status": "OWNER_APPROVED_PRODUCT_FIRST_ACCELERATION__PR1006_PRIOR_EXACT_CI_PASS__FULL_PARITY_RELEASE_HOLD",
+      "owner_approval": true,
+      "facts": [
+        "Owner requests materially faster execution and a change in method/principles because complete v195 Agent and Host source already exists.",
+        "Verified PR1006 still open Draft at ea5c6cf70bdb4c18d83a5dc411c866437ac074e9. Exact HEAD Rust candidate CI 47690783663, Authority 47690783849, Project State 47690783880 and D172 isolation 47690783596 SUCCESS; legacy diagnostic 47690784732 FAIL, not waived. Do not repeat completed native tray work or CI setup.",
+        "Actual application entry point still connects only session and protected browser UI; HA/automatic Confirm/SKU activation remains absent. Critical path is full operational integration, not additional standalone modules or minor polish.",
+        "Record stricter product-first execution in working-branch AI contract section 2A and Owner decisions: direct v195 parity map, reuse completed source, integrate main runtime first, parallelize safe independent packaging/tests, one coherent push with prevalidated journal, no receipt-only CI loops, retain exact release gates and stop only on genuine blocker.",
+        "This is process-only on the authorized Rust PR; no change to runtime, C# OTA, Worker/Web/PDA, provider resources, D172 or Stable. No incomplete Rust merge or publication."
+      ],
+      "unverified": [
+        "Actual reduction in elapsed development time and full operational/UI/Host parity; mixed-fleet tests, usage, signed installer and independent OTA still incomplete. No release/field/Owner PASS."
+      ],
+      "evidence": "PR1006 HEAD ea5c6cf70bdb4c18d83a5dc411c866437ac074e9; v195 source 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c; runs 47690783663,47690783849,47690783880,47690783596,47690784732; existing Rust main.rs and agent_window.rs.",
+      "next_action": "Use section 2A immediately: port and wire complete authenticated operational lifecycle and remaining business paths in a substantial integrated candidate, then consolidated native parity/regression and independent signed release after all gates. Avoid new process-only iterations.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -9305,20 +9331,21 @@
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
     "code": "PARTIAL_NATIVE_APPLICATION_TRAY_MESSAGE_LIFECYCLE__NO_LIVE_BUSINESS_ACTIVATION",
-    "ci": "PASS_4_OF_4_EXACT_E359_RUNTIME__E360_AUTHORITY_STATE_ISOLATION_PASS__FINAL_HEAD_RECHECK_PENDING",
+    "ci": "PASS_4_OF_4_AND_REQUIRED_GUARDS_AT_E361_EXACT_HEAD__NEW_POLICY_CHECKPOINT_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47690420885,
-    "core_ci_source_sha": "3e08a5c1b000e908482d0da50b70c070d0d359fb",
-    "legacy_ci": "EXACT_PRIOR_HEAD_LEGACY_FAILURES_RETAINED__NO_WAIVER",
+    "core_ci_run": 47690783663,
+    "core_ci_source_sha": "ea5c6cf70bdb4c18d83a5dc411c866437ac074e9",
+    "legacy_ci": "E361_EXACT_HEAD_DIAGNOSTIC_FAIL_47690784732__NO_WAIVER",
     "host_ci_run": 47680823059,
     "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
-    "latest_candidate_sha": "3e08a5c1b000e908482d0da50b70c070d0d359fb",
-    "latest_candidate_ci": 47690420885,
+    "latest_candidate_sha": "ea5c6cf70bdb4c18d83a5dc411c866437ac074e9",
+    "latest_candidate_ci": 47690783663,
     "agent_build": "NATIVE_EXE_STARTUP_SMOKE_PASS__NOT_OPERATIONAL_PARITY",
     "automation": "PR_CI_BUILD_SMOKE_HASH_ARTIFACT__NO_RELEASE",
-    "toolchain_candidate": "PINNED_PRIOR_EXACT_CI_PASS"
+    "toolchain_candidate": "PINNED_PRIOR_EXACT_CI_PASS",
+    "execution_policy": "D173_E362_PRODUCT_FIRST_CRITICAL_PATH__INTEGRATED_BATCHES"
   }
 }
