@@ -1,0 +1,218 @@
+//! Serialized D160 queue owner, listener/REST arbitration and conditional ACK.
+//! Provider I/O is explicit; no polling thread or live startup in this module.
+use crate::{auth::AuthenticatedSession,firestore_session::{Transport,Error},
+    confirm_wire::{self,Pending,Outcome,Ack,AckContext,Kind,Cycle,MAX_BATCH},
+    confirm_pipeline::{self,Job,Rate,Web,Readiness}};
+use std::collections::HashMap;
+#[derive(Clone,PartialEq,Eq)]
+pub struct Owner{pub firebase_uid:String,pub app_user:String,pub generation:String,pub instance:String}
+impl Owner{
+    pub fn valid_for(&self,s:&AuthenticatedSession,c:&AckContext<'_>)->bool{
+        !self.generation.is_empty()&&!self.instance.is_empty()&&self.instance==c.instance&&
+            self.firebase_uid==s.firebase_uid&&self.app_user==s.app_user_id
+    }
+}
+pub trait Authority{
+    fn owner(&self)->Option<Owner>;
+    fn verify_ingress(&mut self)->bool;
+    fn verify_mutation(&mut self)->bool;
+    fn may_recover(&self,created:i64)->bool;
+}
+pub struct RestResult{pub owner:Owner,pub docs:Vec<Pending>}
+#[derive(Default)]
+pub struct Cadence{last_rest:i64,inflight:Option<Owner>,hot_until:i64}
+impl Cadence{
+    pub fn interval(&self,now:i64,listener:bool,active_pda:bool,resilience:bool)->i64{
+        if listener{if active_pda{10_000}else{30_000}}
+        else if now<self.hot_until{1000}else if !active_pda{15_000}else if resilience{2000}else{3000}
+    }
+    pub fn begin_rest(&mut self,owner:Owner,now:i64,listener:bool,active_pda:bool,resilience:bool,
+        mut reserve:impl FnMut()->bool)->bool{
+        if self.inflight.is_some(){return false;}
+        let mut interval=self.interval(now,listener,active_pda,resilience);
+        if self.last_rest>0&&now>=self.last_rest&&now-self.last_rest<interval{return false;}
+        if interval==2000&&!reserve(){interval=3000;}
+        if self.last_rest>0&&now>=self.last_rest&&now-self.last_rest<interval{return false;}
+        self.inflight=Some(owner);true
+    }
+    /// A result from a different account, generation or instance is dropped.
+    pub fn complete(&mut self,owner:&Owner,current:Option<&Owner>,now:i64,docs:Result<Vec<Pending>,Error>)->Result<Option<RestResult>,Error>{
+        if self.inflight.as_ref()!=Some(owner){return Ok(None);}
+        self.inflight=None;
+        if current!=Some(owner){return Ok(None);}
+        let docs=docs?;self.last_rest=now;Ok(Some(RestResult{owner:owner.clone(),docs}))
+    }
+    pub fn note_processed(&mut self,now:i64,acked:usize,pending:usize){
+        if acked>0{self.hot_until=if pending>=2{now.saturating_add(15_000)}else{0};}
+    }
+}
+struct Terminal{owner:Owner,doc:Pending,outcome:Outcome,at:i64,durable:bool}
+#[derive(Default)]
+pub struct Queue{terminal:HashMap<String,Terminal>,pub cadence:Cadence}
+#[derive(Default,Debug,PartialEq,Eq)]
+pub struct Stats{pub pending:usize,pub acked:usize,pub foreign_terminal:usize,pub deferred:usize,pub control_acked:usize}
+fn same_request(a:&Pending,b:&Pending)->bool{
+    a.work().zip(b.work()).is_some_and(|(x,y)|x.id==y.id&&x.suffix==y.suffix&&x.picker_uid==y.picker_uid&&
+        x.picker_user_id==y.picker_user_id&&x.session_generation==y.session_generation&&x.created_ms==y.created_ms)
+}
+impl Queue{
+    /// Listener payload is consumed first; REST is an independent watchdog.
+    /// Never replay a WMS action merely because terminal ACK was uncertain.
+    /// All mutable provider operations stay on this single authenticated owner.
+    pub fn cycle(&mut self,t:&mut impl Transport,s:&AuthenticatedSession,c:&AckContext<'_>,authority:&mut impl Authority,
+        rates:&mut impl Rate,web:&mut impl Web,ready:Readiness,listener:Vec<Pending>,rest:Option<RestResult>,
+        mut clock:impl FnMut()->i64,mut token:impl FnMut()->String,mut sleep:impl FnMut(u64),
+        mut presence:impl FnMut(&serde_json::Value)->Option<i64>,mut durable:impl FnMut(&Pending,&Outcome))->Stats{
+        let mut stats=Stats::default();let now=clock();
+        self.terminal.retain(|_,x|(0..60_000).contains(&now.saturating_sub(x.at)));
+        let Some(owner)=authority.owner().filter(|o|o.valid_for(s,c))else{return stats;};
+        let mut cycle=Cycle::default();
+        let mut docs=cycle.unique(listener);
+        if let Some(rest)=rest.filter(|r|r.owner==owner){docs.extend(cycle.unique(rest.docs));}
+        let mut work=Vec::new();
+        for d in docs{
+            if let Kind::Presence(fields)=&d.kind{
+                if let Some(count)=presence(fields){
+                    if authority.owner().as_ref()==Some(&owner)&&authority.verify_ingress()&&
+                        confirm_wire::ack_presence(t,s,&d,c,count,clock(),||authority.owner().as_ref()==Some(&owner)).unwrap_or(false){
+                        stats.control_acked+=1;
+                    }
+                }
+                continue;
+            }
+            let Some(w)=d.work()else{continue;};
+            if !confirm_wire::eligible(w,clock(),authority.may_recover(w.created_ms)){continue;}
+            stats.pending+=1;
+            if let Some(old)=self.terminal.get_mut(d.id()){
+                if !same_request(&old.doc,&d)||old.owner!=owner||old.durable{continue;}
+                // Preserve original CAS revision. A conflict is resolved by
+                // readback, not a fresh write using a newer revision.
+                let a=confirm_wire::ack(t,s,&old.doc,&old.outcome,c,clock(),
+                    ||authority.owner().as_ref()==Some(&owner)&&authority.verify_ingress(),&mut sleep);
+                match a{
+                    Ok(Ack::Durable)=>{old.durable=true;stats.acked+=1;durable(&old.doc,&old.outcome);},
+                    Ok(Ack::AlreadyTerminal)=>{old.durable=true;stats.foreign_terminal+=1;},
+                    _=>stats.deferred+=1,
+                }
+                continue;
+            }
+            work.push(d);
+        }
+        for chunk in work.chunks_mut(MAX_BATCH){
+            if authority.owner().as_ref()!=Some(&owner)||!authority.verify_ingress(){stats.deferred+=chunk.len();break;}
+            let mut accepted=Vec::new();
+            for d in chunk{
+                let Some(w)=d.work()else{continue;};
+                let age=clock().saturating_sub(w.created_ms);
+                let recovery=age>=12_000&&w.recovery_protocol==1&&authority.may_recover(w.created_ms);
+                if recovery&&!confirm_wire::grant_recovery(t,s,d,c,&owner.generation,clock(),
+                    ||authority.owner().as_ref()==Some(&owner)&&authority.verify_ingress()).unwrap_or(false){
+                    stats.deferred+=1;continue;
+                }
+                accepted.push((d,recovery));
+            }
+            if accepted.is_empty(){continue;}
+            let jobs=accepted.iter().filter_map(|(d,r)|d.work().map(|w|Job{work:w,recovery_authorized:*r})).collect::<Vec<_>>();
+            let mut outcomes=confirm_pipeline::process(&jobs,rates,web,ready,&mut clock,&mut token,
+                ||authority.owner().as_ref()==Some(&owner)&&authority.verify_mutation());
+            drop(jobs);
+            for (doc,_) in accepted{
+                let Some(out)=outcomes.remove(doc.id())else{stats.deferred+=1;continue;};
+                if !out.should_ack{stats.deferred+=1;continue;}
+                let id=doc.id().to_owned();
+                // Cache terminal evidence BEFORE trying network ACK. The
+                // same request cannot trigger a second WMS action on error.
+                let item=Terminal{owner:owner.clone(),doc:doc.clone(),outcome:out,at:clock(),durable:false};
+                let old=self.terminal.entry(id).or_insert(item);
+                match confirm_wire::ack(t,s,&old.doc,&old.outcome,c,clock(),
+                    ||authority.owner().as_ref()==Some(&owner)&&authority.verify_ingress(),&mut sleep){
+                    Ok(Ack::Durable)=>{old.durable=true;stats.acked+=1;durable(&old.doc,&old.outcome);},
+                    Ok(Ack::AlreadyTerminal)=>{old.durable=true;stats.foreign_terminal+=1;},
+                    _=>stats.deferred+=1,
+                }
+            }
+        }
+        self.cadence.note_processed(clock(),stats.acked,stats.pending);stats
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;use crate::{firestore_session::{Request,Response},rate_limit::{self,Decision},
+        confirm_search::{Search,Row},browser_dom::{BulkResult,ClickEvidence}};
+    use serde_json::{json,Value};use std::collections::VecDeque;
+    fn session()->AuthenticatedSession{AuthenticatedSession{id_token:"synthetic".into(),refresh_token:"test".into(),firebase_uid:"u".into(),
+        app_user_id:"app".into(),login_name:"agent".into(),role:"ADMIN".into(),base_role:"ADMIN".into(),expires_at_ms:i64::MAX}}
+    fn owner()->Owner{Owner{firebase_uid:"u".into(),app_user:"app".into(),generation:"g".into(),instance:"rust".into()}}
+    fn now()->i64{crate::ha_wire::utc_ms("2026-12-07T02:00:01Z").unwrap()}
+    fn pending()->Pending{
+        let b=json!([{"document":{"name":"projects/supra-inventory-beta/databases/(default)/documents/relay_poc_jobs/job-a",
+            "updateTime":"2026-12-07T02:00:00Z","fields":{"status":{"stringValue":"PENDING"},"request_id":{"stringValue":"job-a"},
+            "source":{"stringValue":"ANDROID_CONFIRM_V1"},"created_at":{"timestampValue":"2026-12-07T02:00:00Z"},
+            "suffix":{"stringValue":"12345"},"picker_uid":{"stringValue":"picker"},"picker_user_id":{"stringValue":"user"}}}}]);
+        confirm_wire::decode_query(&serde_json::to_vec(&b).unwrap()).unwrap().pop().unwrap()
+    }
+    struct Auth{current:Option<Owner>,allowed:bool}
+    impl Authority for Auth{
+        fn owner(&self)->Option<Owner>{self.current.clone()}
+        fn verify_ingress(&mut self)->bool{self.allowed}
+        fn verify_mutation(&mut self)->bool{self.allowed}
+        fn may_recover(&self,_:i64)->bool{false}
+    }
+    struct Rates;
+    impl Rate for Rates{
+        fn check(&mut self,_:&confirm_wire::Work,_:i64)->Result<Decision,()>{Ok(rate_limit::decision(&rate_limit::State::default(),false,0))}
+        fn not_found(&mut self,_:&confirm_wire::Work,_:i64)->Result<Decision,()>{panic!("unexpected miss")}
+        fn clear_found(&mut self,_:&confirm_wire::Work)->Result<(),()>{Ok(())}
+    }
+    #[derive(Default)]struct Browser{clicks:usize}
+    impl Web for Browser{
+        fn search(&mut self,_:&[String])->Result<Search,()>{
+            Ok(Search{rows:[("12345".into(),Row{candidates:vec!["PL12345".into()],selectable:vec!["PL12345".into()],confirmed:vec![]})].into(),
+                all_codes:1,fingerprint:"synthetic".into(),clicked:false,reloaded:false})
+        }
+        fn confirm(&mut self,_:&[String],_:u64,_:bool,_:&mut dyn FnMut()->String,f:&mut dyn FnMut()->bool)->BulkResult{
+            assert!(f());self.clicks+=1;BulkResult{result:"CONFIRMED",evidence:ClickEvidence::FinalClicked,recovery_reloaded:false,should_ack:true}
+        }
+        fn readback(&mut self,_:&str,_:&str)->bool{panic!("no readback")}
+    }
+    struct Wire{r:VecDeque<Result<Response,Error>>,calls:usize}
+    impl Transport for Wire{fn send(&mut self,_:Request<'_>)->Result<Response,Error>{self.calls+=1;self.r.pop_front().unwrap_or(Err(Error::Transport))}}
+    fn status(code:u16)->Result<Response,Error>{Ok(Response{status:code,body:vec![]})}
+    fn ready()->Readiness{Readiness{ready:true,login_required:false,ready_standby:false,recent_populated_view:false,degraded:false}}
+    #[test]fn listener_rest_duplicate_and_unknown_ack_never_reclick(){
+        let mut q=Queue::default();let mut auth=Auth{current:Some(owner()),allowed:true};let s=session();
+        let c=AckContext{instance:"rust",machine:"pc",network:"OFFICE"};
+        let mut rates=Rates;let mut web=Browser::default();
+        let mut t=Wire{r:[status(412),status(404),status(200)].into(),calls:0};
+        let mut durable=0;
+        let a=q.cycle(&mut t,&s,&c,&mut auth,&mut rates,&mut web,ready(),vec![pending()],Some(RestResult{owner:owner(),docs:vec![pending()]}),
+            now,||"test".into(),|_|{},|_:&Value|None,|_,_|durable+=1);
+        assert_eq!(a.pending,1);assert_eq!(a.acked,0);assert_eq!(web.clicks,1);
+        let b=q.cycle(&mut t,&s,&c,&mut auth,&mut rates,&mut web,ready(),vec![pending()],None,now,||"test".into(),|_|{},|_|None,|_,_|durable+=1);
+        assert_eq!(b.acked,1);assert_eq!(web.clicks,1);assert_eq!(durable,1);
+    }
+    #[test]fn stale_watchdog_and_nonprimary_never_act(){
+        let mut q=Queue::default();let mut auth=Auth{current:Some(owner()),allowed:false};let s=session();
+        let c=AckContext{instance:"rust",machine:"pc",network:"OFFICE"};
+        let mut rates=Rates;let mut web=Browser::default();let mut t=Wire{r:VecDeque::new(),calls:0};
+        let mut old=owner();old.generation="old".into();
+        let a=q.cycle(&mut t,&s,&c,&mut auth,&mut rates,&mut web,ready(),vec![pending()],Some(RestResult{owner:old,docs:vec![pending()]}),
+            now,||"test".into(),|_|{},|_|None,|_,_|panic!());
+        assert_eq!(a.acked,0);assert_eq!(t.calls,0);assert_eq!(web.clicks,0);
+        auth.current=None;
+        assert_eq!(q.cycle(&mut t,&s,&c,&mut auth,&mut rates,&mut web,ready(),vec![pending()],None,
+            now,||"test".into(),|_|{},|_|None,|_,_|panic!()).pending,0);
+    }
+    #[test]fn watchdog_cadence_and_stale_owner(){
+        let mut c=Cadence::default();let a=owner();let n=now();
+        assert_eq!(c.interval(n,true,true,false),10_000);assert_eq!(c.interval(n,true,false,false),30_000);
+        assert_eq!(c.interval(n,false,false,false),15_000);
+        assert!(c.begin_rest(a.clone(),n,false,true,true,||true));
+        assert!(!c.begin_rest(a.clone(),n+1000,false,true,true,||true));
+        let mut b=a.clone();b.generation="next".into();
+        assert!(c.complete(&a,Some(&b),n,Ok(vec![pending()])).unwrap().is_none());
+        assert!(c.begin_rest(b.clone(),n,false,true,false,||false));
+        assert!(c.complete(&b,Some(&b),n,Ok(vec![pending()])).unwrap().is_some());
+        c.note_processed(n,1,2);assert_eq!(c.interval(n+100,false,true,false),1000);
+    }
+}

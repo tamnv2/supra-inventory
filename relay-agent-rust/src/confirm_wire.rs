@@ -46,7 +46,9 @@ pub fn valid_query_body(b:&[u8])->bool{
 #[derive(Clone)]
 pub struct Work{pub id:String,pub suffix:String,pub picker_uid:String,pub picker_user_id:String,pub employee_code:String,pub display_name:String,
     pub session_generation:i64,pub client_sent_ms:i64,pub created_ms:i64,pub recovery_protocol:i64}
+#[derive(Clone)]
 pub enum Kind{Confirm(Work),Presence(Value)}
+#[derive(Clone)]
 pub struct Pending{name:String,revision:String,pub created_ms:i64,pub kind:Kind}
 impl Pending{
     pub fn id(&self)->&str{resource_id(&self.name).unwrap_or("")}

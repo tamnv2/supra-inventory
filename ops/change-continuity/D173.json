@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E341",
+    "id": "D173-E342",
     "date_vn": "2026-12-07",
-    "summary": "D160 Confirm batch composition and typed DOM search candidate",
-    "status": "PARTIAL_RUST_D160_PIPELINE_CI_PENDING",
+    "summary": "Serialized Confirm queue + ACK composition candidate",
+    "status": "PARTIAL_RUST_QUEUE_RUNTIME_CI_PENDING",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7507,6 +7507,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E342",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Serialized Confirm queue composition and watchdog ownership",
+      "status": "QUEUE_RUNTIME_COMPOSITION_CI_PENDING__RELEASE_HOLD",
+      "owner_approval": true,
+      "facts": [
+        "E340 exact CI 47679104477 PASS, 116/116 tests; E341 core job 146176674878 PASS, Host still in progress at checkpoint observation.",
+        "Composed listener-first and REST watchdog input arbitration, owner/generation binding, D160 age and recovery CAS, batch pipeline and durable ACK. Added separate degraded ingress versus mutation fence. Original cadence 1/2/3/15s fallback and 10/30s healthy listener watchdog, no new provider calls or timer.",
+        "Defensive in-memory 60s terminal outcome cache prevents repeating WMS action after uncertain ACK, retains original CAS, never treats foreign ACK as own success. Three synthetic queue tests cover duplicate input, uncertain ACK, nonprimary and stale watchdog; no live activation."
+      ],
+      "unverified": [
+        "E342 exact CI; actual authenticated native scheduler and independent lease lane, Firestore gRPC listener, presence/history/daily summary, SKU/runtime/UI/usage/logs/independent release packaging and field."
+      ],
+      "evidence": "PR1006; E340 CI 47679104477 job 146175715555; E341 run 47679394967; v195 FirestoreConfirmationTransport.cs L164-290,L291-689; FirestoreAgentLeaderCoordinator.cs L401-444.",
+      "next_action": "Verify exact CI, repair, bind actual session/HA scheduler and live listener; finish all remaining parity/release gates.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -8814,16 +8838,16 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_D160_CONFIRM_BATCH_PIPELINE_COMPOSED",
-    "ci": "E339_CORE_CI_PASS__E340_E341_CI_PENDING",
+    "code": "PARTIAL_SERIALIZED_CONFIRM_QUEUE_AND_ACK_RUNTIME",
+    "ci": "E340_CORE116_PASS__E341_CORE_PASS__E342_CI_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47678926162,
-    "core_ci_source_sha": "38d89db4056cbdc36f07344e9a33127def7e4694",
+    "core_ci_run": 47679104477,
+    "core_ci_source_sha": "80131f10c551f54d23e7b7f8af8849d5a380570c",
     "legacy_ci": "EXACT_V195_BASELINE_FOUR_FAIL__NO_WAIVER",
-    "host_ci_run": 47678926162,
+    "host_ci_run": 47679104477,
     "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
     "latest_candidate_sha": "5f481a4759043c29c2b8792b31d3be10e5a5fb15",
     "latest_candidate_ci": 47678505245,

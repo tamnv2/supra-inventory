@@ -196,12 +196,18 @@ impl Coordinator{
     /// No WMS mutation from cached PRIMARY UI state. Call after current
     /// shared account/session proof, immediately before each business action.
     pub fn verify_confirm(&mut self,t:&mut impl Transport,s:&AuthenticatedSession,l:Local,ack:Option<&AckProof>)->Result<bool,Error>{
+        self.verify_business(t,s,l,ack,true)
+    }
+    pub fn verify_ingress(&mut self,t:&mut impl Transport,s:&AuthenticatedSession,l:Local,ack:Option<&AckProof>)->Result<bool,Error>{
+        self.verify_business(t,s,l,ack,false)
+    }
+    fn verify_business(&mut self,t:&mut impl Transport,s:&AuthenticatedSession,l:Local,ack:Option<&AckProof>,mutation:bool)->Result<bool,Error>{
         if !self.healthy{return Ok(false);}
         let g=self.snapshot().map(|x|x.generation.clone()).unwrap_or_default();
         let Some(ack)=ack.filter(|a|a.matches(&self.instance,&g,l.now))else{return Ok(false);};
         let local=LocalFence{role:self.role(),generation:&g,instance:&self.instance,last_lease_ack_ms:ack.at(),
             relay_enabled:l.relay(self.snapshot()),wms_ready:l.wms_ready};
-        match ha_wire::verify_primary(t,&s.gate_session(),&local,l.now,true,|snap|l.relay(snap)){
+        match ha_wire::verify_primary(t,&s.gate_session(),&local,l.now,mutation,|snap|l.relay(snap)){
             Ok(Fence::Verified)=>Ok(true),
             Ok(_)=>{self.request_refresh();Ok(false)},
             Err(e)=>{self.mark_failure();Err(e)}

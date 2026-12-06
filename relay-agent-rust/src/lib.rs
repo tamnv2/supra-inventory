@@ -45,3 +45,4 @@ pub mod confirm_wire;
 pub mod rate_wire;
 pub mod confirm_search;
 pub mod confirm_pipeline;
+pub mod confirm_queue;
