@@ -73,7 +73,7 @@ test("actual Core migration, FULL, unit-only DELTA, blank and old Agent preserve
  assert.match(core,/if \(this\.isExistingSchemaReady\(\)\) \{\s*this\.startupPhase = "d173_sku_base_units_additive";\s*initializeD173SkuBaseUnitsSchema\(this\.state\);\s*return;/);
  const db=new DatabaseSync(":memory:");try{
  db.exec("CREATE TABLE d167_sku_stage(sku TEXT PRIMARY KEY, product_name TEXT); INSERT INTO d167_sku_stage VALUES('0001','Synthetic'); CREATE TABLE obpp_records(id TEXT PRIMARY KEY); INSERT INTO obpp_records VALUES('untouched');");
- const state={storage:{sql:{exec:(q,...a)=>({toArray:()=>db.prepare(q).all(...a)})}}};
+ const state={storage:{sql:{exec:(q,...a)=>{const result=db.prepare(q).all(...a);return {toArray:()=>result};}}}};
  assert.throws(()=>db.prepare("SELECT base_units FROM d173_sku_base_units"));
  initializeD173SkuBaseUnitsSchema(state);
  db.prepare("INSERT INTO d173_sku_base_units VALUES(?,?,?)").run("0001","CAI","2026-12-06");

@@ -6623,7 +6623,7 @@
     {
       "id": "D173-E305",
       "date_vn": "2026-12-06",
-      "kind": "REPAIR",
+      "kind": "TEST",
       "change_id": "D173",
       "topic": "Production transport HTTP503; source fast-path omission identified; narrow additive repair, CI pending",
       "status": "PRODUCTION_WORKER_DEPLOYED__PICKFACE_AUTHORIZED_HTTP503__E305_FAST_PATH_REPAIR_CI_PENDING",
@@ -6632,7 +6632,8 @@
         "PR1001 merged 82f5c7a8c64a06ac9a0ffbff7c77a498eb2ddc48; Worker run47638987098 deployed, health exact SHA, schema17/17 operational7/7, credential verifier installed, existing auth/business/PDA/OAuth smoke pass; final Pickface transport FAIL.",
         "PR1002 private diagnostic run47639297514 confirms no/wrong bearer 401, POST405, correct bearer GET /info 503 INTEGRATION_UNAVAILABLE.",
         "Source inspection identifies existing-schema fast path bypassing new unit-table and stage migration; repair invokes only additive D173 migration there, without rerunning D172 migrations. Runtime root cause confirmation requires recovery smoke.",
-        "Agent195 run47638987047 blocked before build/publish by same-SHA Worker gate; previous v194 remains. D172 release gate denied unrelated workflow, no D172 OTA."
+        "Agent195 run47638987047 blocked before build/publish by same-SHA Worker gate; previous v194 remains. D172 release gate denied unrelated workflow, no D172 OTA.",
+        "First recovery CI 47639755188 failed in the regression fixture because mock exec deferred execution until toArray; adjusted mock to match eager Durable Object SQL exec. Continuity guard 47639754792 rejected entry kind REPAIR; corrected to TEST. No runtime source changes in this follow-up."
       ],
       "unverified": [
         "Recovery CI, Worker transport readback, Agent195 OTA, physical backfill and 100% active coverage"
