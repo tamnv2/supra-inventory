@@ -15,3 +15,4 @@ pub mod windows_session;
 pub mod sku_coordinator;
 #[cfg(windows)]
 pub mod windows_http;
+pub mod auth;
