@@ -1,0 +1,212 @@
+//! Native Rust orchestration of source-pinned v195 Web Confirm DOM scripts.
+use crate::cdp::{self,Client,Wire,Error};
+use serde_json::Value;
+use std::{thread,time::{Duration,Instant}};
+const READINESS:&str=include_str!("dom/readiness.js");
+const PAGE_SIZE:&str=include_str!("dom/page-size.js");
+const SCAN:&str=include_str!("dom/scan.js");
+const SEARCH:&str=include_str!("dom/search.js");
+const BULK:&str=include_str!("dom/bulk.js");
+const POST:&str=include_str!("dom/post.js");
+const CLEAN:&str=include_str!("dom/clean.js");
+const DOM_TIMEOUT:Duration=Duration::from_secs(12);
+fn yes(v:&Value,k:&str)->bool{v.get(k).and_then(Value::as_bool)==Some(true)}
+fn field<'a>(v:&'a Value,k:&str)->&'a str{v.get(k).and_then(Value::as_str).unwrap_or("")}
+fn ready(v:&Value)->bool{yes(v,"ready")&&yes(v,"pageLoaded")&&
+    !yes(v,"loginMarker")&&cdp::confirm_url(field(v,"url"))}
+fn valid_code(s:&str)->bool{s.strip_prefix("PL").is_some_and(|n|!n.is_empty()&&n.bytes().all(|b|b.is_ascii_digit()))}
+fn valid_token(s:&str)->bool{!s.is_empty()&&s.len()<=64&&s.bytes().all(|b|b.is_ascii_alphanumeric())}
+fn substitute_codes(template:&str,codes:&[String],token:&str)->Result<String,Error>{
+    if !valid_token(token)||codes.is_empty()||codes.len()>15||codes.iter().any(|c|!valid_code(c)){
+        return Err(Error::Protocol);
+    }
+    let list=codes.iter().map(|s|serde_json::to_string(s).unwrap()).collect::<Vec<_>>().join(",");
+    Ok(template.replace("__SUPRA_CODES_JSON__",&list).replace("__SUPRA_TOKEN__",token))
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum ClickEvidence{BeforeFinal,FinalClicked,Unknown}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct BulkResult{pub result:&'static str,pub evidence:ClickEvidence,pub recovery_reloaded:bool,pub should_ack:bool}
+fn result(result:&'static str,evidence:ClickEvidence,recovery:bool,ack:bool)->BulkResult{
+    BulkResult{result,evidence,recovery_reloaded:recovery,should_ack:ack}
+}
+fn prefinal_recovery(reason:&str)->bool{matches!(reason,"DIRTY_DIALOG_PRECLICK"|"FOREIGN_SELECTION"|"TARGET_PRECHECKED"|
+    "CONFIRM_DIALOG_NOT_FOUND"|"CONFIRM_DIALOG_AMBIGUOUS"|"CONFIRM_DIALOG_TITLE_MISMATCH"|
+    "CONFIRM_DIALOG_BODY_MISMATCH"|"CONFIRM_DIALOG_BUTTON_NOT_UNIQUE"|"CONFIRM_DIALOG_CLOSE_NOT_UNIQUE"|
+    "CONFIRM_DIALOG_BUTTON_DISABLED")}
+pub struct Browser<W>{client:Client<W>,arrival_proven:bool}
+impl<W:Wire> Browser<W>{
+    pub fn new(client:Client<W>)->Self{Self{client,arrival_proven:false}}
+    pub fn readiness(&mut self)->Result<Value,Error>{self.client.evaluate(READINESS,DOM_TIMEOUT)}
+    pub fn invalidate(&mut self){self.arrival_proven=false;}
+    fn require_ready(&mut self)->Result<(),Error>{
+        if !self.arrival_proven||!ready(&self.readiness()?){self.arrival_proven=false;Err(Error::NotReady)}else{Ok(())}
+    }
+    /// v195 arrival barrier: 3s stable final route, then one real Page.reload,
+    /// then 1.2s stable hydrated reload. Old NavigationTiming alone is not proof.
+    pub fn establish(&mut self)->Result<(),Error>{
+        self.arrival_proven=false;self.client.enable_page()?;
+        let first=self.readiness()?;
+        if !yes(&first,"pageLoaded")||yes(&first,"loginMarker")||!cdp::confirm_url(field(&first,"url")){
+            return Err(Error::NotReady);
+        }
+        let url=field(&first,"url").to_owned();
+        let until=Instant::now()+Duration::from_secs(3);
+        while Instant::now()<until{
+            thread::sleep(Duration::from_millis(250));
+            let current=self.readiness()?;
+            if !yes(&current,"pageLoaded")||yes(&current,"loginMarker")||field(&current,"url")!=url{return Err(Error::NotReady);}
+        }
+        self.reload_confirm(Duration::from_secs(8))
+    }
+    fn reload_confirm(&mut self,budget:Duration)->Result<(),Error>{
+        self.arrival_proven=false;self.client.reload()?;
+        let deadline=Instant::now()+budget;let mut stable=None;
+        while let Some(remaining)=deadline.checked_duration_since(Instant::now()){
+            if remaining<Duration::from_millis(250){break;}
+            thread::sleep(Duration::from_millis(250));
+            let Some(remaining)=deadline.checked_duration_since(Instant::now())else{break;};
+            let v=self.client.evaluate(READINESS,remaining.min(DOM_TIMEOUT))?;
+            if ready(&v)&&field(&v,"navigationType").eq_ignore_ascii_case("reload"){
+                let first=*stable.get_or_insert_with(Instant::now);
+                if first.elapsed()>=Duration::from_millis(1200){self.arrival_proven=true;return Ok(());}
+            }else{stable=None;}
+        }
+        Err(Error::NotReady)
+    }
+    pub fn page_size_100(&mut self)->Result<(),Error>{
+        self.require_ready()?;
+        let v=self.client.evaluate(PAGE_SIZE,DOM_TIMEOUT)?;
+        if matches!(field(&v,"result"),"ALREADY_100"|"CHANGED_100"){Ok(())}else{Err(Error::NotReady)}
+    }
+    pub fn scan(&mut self,terms:&[String])->Result<Value,Error>{
+        self.require_ready()?;
+        if terms.is_empty()||terms.len()>15||terms.iter().any(|t|t.is_empty()||t.len()>32||!t.bytes().all(|b|b.is_ascii_digit())){
+            return Err(Error::Protocol);
+        }
+        let list=serde_json::to_string(terms).map_err(|_|Error::Protocol)?;
+        self.client.evaluate(&SCAN.replace("__SUPRA_TERMS_JSON__",&list),DOM_TIMEOUT)
+    }
+    pub fn search_click(&mut self)->Result<(),Error>{
+        self.require_ready()?;
+        let v=self.client.evaluate(SEARCH,DOM_TIMEOUT)?;
+        if v.get("count").and_then(Value::as_u64)==Some(1)&&yes(&v,"clicked"){Ok(())}else{Err(Error::NotReady)}
+    }
+    /// The live caller must supply the actual shared session/PRIMARY generation
+    /// fence, not a cached UI flag. Each possible mutation (including a single
+    /// pre-final recovery) rechecks it. Unknown final-click evidence never
+    /// permits a repeated final click. The D160 request-age fence remains caller-owned.
+    pub fn confirm_exact(&mut self,codes:&[String],terminal_wait_ms:u64,allow_recovery:bool,
+        mut token:impl FnMut()->String,mut verify_primary:impl FnMut()->bool)->BulkResult{
+        let mut normalized=Vec::new();
+        for code in codes{
+            let code=code.trim().to_ascii_uppercase();
+            if !valid_code(&code){return result("EXACT_CODE_NOT_RESOLVED",ClickEvidence::BeforeFinal,false,true);}
+            if !normalized.contains(&code){normalized.push(code);}
+        }
+        if normalized.is_empty()||normalized.len()>15{return result("EXACT_CODE_NOT_RESOLVED",ClickEvidence::BeforeFinal,false,true);}
+        if self.page_size_100().is_err(){return result("WMS_SESSION_REQUIRED",ClickEvidence::BeforeFinal,false,false);}
+        let mut recovered=false;
+        let mut current_token=token();
+        let mut step;
+        loop{
+            let Ok(script)=substitute_codes(BULK,&normalized,&current_token)else{return result("CONFIRM_ERROR",ClickEvidence::BeforeFinal,recovered,true);};
+            if !verify_primary(){return result("WMS_SESSION_REQUIRED",ClickEvidence::BeforeFinal,recovered,false);}
+            step=match self.client.evaluate(&script,DOM_TIMEOUT){
+                Ok(v)=>v,Err(_)=>return result("WMS_CONFIRM_RESPONSE_MISSING",ClickEvidence::Unknown,recovered,true),
+            };
+            match step.get("finalClicked").and_then(Value::as_bool){
+                Some(true)=>break,
+                Some(false) if allow_recovery&&!recovered&&prefinal_recovery(field(&step,"result"))=>{
+                    recovered=true;
+                    if self.reload_confirm(Duration::from_secs(5)).is_err()||self.page_size_100().is_err()||self.search_click().is_err(){
+                        return result("WMS_CONFIRM_ACTION_UNAVAILABLE",ClickEvidence::BeforeFinal,recovered,true);
+                    }
+                    thread::sleep(Duration::from_millis(700));current_token=token();
+                },
+                Some(false)=>return result("WMS_CONFIRM_ACTION_UNAVAILABLE",ClickEvidence::BeforeFinal,recovered,true),
+                None=>return result("WMS_CONFIRM_RESPONSE_MISSING",ClickEvidence::Unknown,recovered,true),
+            }
+        }
+        let Ok(post)=substitute_codes(POST,&normalized,&current_token)else{return result("WMS_CONFIRM_RESPONSE_MISSING",ClickEvidence::FinalClicked,recovered,true);};
+        let deadline=Instant::now()+Duration::from_millis(terminal_wait_ms.clamp(800,5200));
+        let mut terminal=None;
+        while let Some(remaining)=deadline.checked_duration_since(Instant::now()){
+            if remaining<Duration::from_millis(120){break;}
+            thread::sleep(Duration::from_millis(120));
+            let Some(remaining)=deadline.checked_duration_since(Instant::now())else{break;};
+            if let Ok(v)=self.client.evaluate(&post,remaining.min(DOM_TIMEOUT)){
+                if yes(&v,"success"){terminal=Some("CONFIRMED");break;}
+                if yes(&v,"rejected"){terminal=Some("WMS_CONFIRM_ERROR_AFTER_CLICK");break;}
+                if yes(&v,"allTargetsConfirmed"){terminal=Some("CONFIRMED");break;}
+            }
+        }
+        if terminal.is_some(){
+            let until=Instant::now()+Duration::from_millis(900);
+            while let Some(remaining)=until.checked_duration_since(Instant::now()){
+                if remaining.is_zero(){break;}
+                if self.client.evaluate(CLEAN,remaining).is_ok_and(|v|yes(&v,"clean")){break;}
+                thread::sleep(Duration::from_millis(120));
+            }
+        }
+        result(terminal.unwrap_or("WMS_CONFIRM_RESPONSE_MISSING"),ClickEvidence::FinalClicked,recovered,true)
+    }
+    /// Read-only exact same-row proof after a missing terminal response. Does
+    /// not click Confirm. The caller must not replay a final mutation.
+    pub fn verify_exact_readback(&mut self,full_code:&str,suffix:&str)->bool{
+        if !valid_code(full_code)||suffix.is_empty()||!full_code.ends_with(suffix){return false;}
+        if self.reload_confirm(Duration::from_secs(5)).is_err()||self.page_size_100().is_err()||self.search_click().is_err(){return false;}
+        let Ok(v)=self.scan(&[suffix.into()])else{return false;};
+        let codes=v.get("candidates").and_then(|x|x.get(suffix)).and_then(Value::as_array);
+        let selectable=v.get("selectable").and_then(|x|x.get(suffix)).and_then(Value::as_array);
+        let confirmed=v.get("alreadyConfirmed").and_then(|x|x.get(suffix)).and_then(Value::as_array);
+        codes.is_some_and(|a|a.len()==1&&a[0].as_str()==Some(full_code))&&
+            selectable.is_some_and(|a|a.is_empty())&&
+            confirmed.is_some_and(|a|a.len()==1&&a[0].as_str()==Some(full_code))
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use serde_json::json;
+    use std::collections::VecDeque;
+    struct Mock{sent:Vec<String>,values:VecDeque<Result<Value,Error>>,id:u64}
+    impl Wire for Mock{
+        fn send(&mut self,s:&str)->Result<(),Error>{
+            let v:Value=serde_json::from_str(s).unwrap();self.id=v["id"].as_u64().unwrap();
+            self.sent.push(v.pointer("/params/expression").and_then(Value::as_str).unwrap_or("").into());Ok(())
+        }
+        fn receive(&mut self,_:Duration)->Result<Option<String>,Error>{
+            let v=self.values.pop_front().ok_or(Error::Timeout)??;
+            Ok(Some(json!({"id":self.id,"result":{"result":{"value":v.to_string()}}}).to_string()))
+        }
+    }
+    fn valid_ready()->Value{json!({"ready":true,"pageLoaded":true,"url":cdp::CONFIRM_URL,"loginMarker":false})}
+    fn browser(values:Vec<Result<Value,Error>>)->Browser<Mock>{
+        Browser{client:Client::new(Mock{sent:vec![],values:values.into(),id:0}),arrival_proven:true}
+    }
+    #[test]fn code_and_token_cannot_inject_script(){
+        assert!(substitute_codes(BULK,&["PL123".into()],"abc123").unwrap().contains("\"PL123\""));
+        assert!(substitute_codes(BULK,&["PL1');".into()],"abc").is_err());
+        assert!(substitute_codes(POST,&["PL1".into()],"x'").is_err());
+    }
+    #[test]fn failed_primary_fence_never_evaluates_bulk(){
+        let mut b=browser(vec![Ok(valid_ready()),Ok(json!({"result":"ALREADY_100"}))]);
+        let out=b.confirm_exact(&["PL1".into()],800,false,||"test".into(),||false);
+        assert_eq!(out,result("WMS_SESSION_REQUIRED",ClickEvidence::BeforeFinal,false,false));
+        assert_eq!(b.client.into_wire().sent.len(),2);
+    }
+    #[test]fn unknown_mutation_response_never_retries_even_if_recovery_enabled(){
+        let mut b=browser(vec![Ok(valid_ready()),Ok(json!({"result":"ALREADY_100"})),Err(Error::Timeout)]);
+        let out=b.confirm_exact(&["PL1".into()],800,true,||"test".into(),||true);
+        assert_eq!(out.evidence,ClickEvidence::Unknown);assert_eq!(out.result,"WMS_CONFIRM_RESPONSE_MISSING");
+        assert_eq!(b.client.into_wire().sent.len(),3);
+    }
+    #[test]fn final_click_requires_fresh_terminal_and_never_replays(){
+        let mut b=browser(vec![Ok(valid_ready()),Ok(json!({"result":"ALREADY_100"})),
+            Ok(json!({"finalClicked":true,"result":"CLICKED"})),Ok(json!({"success":true})),Ok(json!({"clean":true}))]);
+        let out=b.confirm_exact(&["PL1".into()],800,true,||"test".into(),||true);
+        assert_eq!(out,result("CONFIRMED",ClickEvidence::FinalClicked,false,true));
+        assert_eq!(b.client.into_wire().sent.iter().filter(|s|s.contains("const targets = new Set")).count(),1);
+    }
+}

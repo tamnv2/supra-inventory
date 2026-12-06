@@ -14,6 +14,9 @@ jobs:
         working-directory: relay-agent-rust
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - name: Check toolchain
         run: rustc --version
       - name: Test deterministic core
@@ -40,3 +43,16 @@ jobs:
       - name: Build native Host executable (no release)
         run: cargo build --locked --release
 
+
+  dom-syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Syntax check source-pinned Web Confirm DOM expressions
+        run: |
+          set -euo pipefail
+          for file in relay-agent-rust/src/dom/*.js; do node --check "$file"; done
+          node --check relay-agent-rust/tests/mock-cdp.mjs

@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E326",
+    "id": "D173-E327",
     "date_vn": "2026-12-06",
-    "summary": "E325 Core78 Host3 Agent smoke PASS; HA presence and VPS adapters candidate CI pending",
-    "status": "PARTIAL_RUST_PRESENCE_VPS_CI_PENDING",
+    "summary": "E326 Core84 Host3 Agent startup PASS; native CDP/DOM candidate and fixture CI pending",
+    "status": "PARTIAL_RUST_CDP_DOM_CI_PENDING",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7148,6 +7148,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E327",
+      "date_vn": "2026-12-06",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Presence/VPS CI receipt and native Web Confirm CDP/DOM candidate",
+      "status": "CORE84_HOST3_NATIVE_AGENT_PASS__CDP_DOM_CI_PENDING__RELEASE_HOLD",
+      "owner_approval": true,
+      "facts": [
+        "Exact E326 source 02445a83f4c0623e628e6f0e927c303798fb6af2 core 84/84, Host 3/3 and native Agent startup smoke PASS, CI 47672998473 jobs 146156239837/146156239780; Authority 47672998135, state 47672998389, D172 isolation 47672998434 PASS.",
+        "Extracted seven exact v195 DOM expressions for readiness, page size, scan/search, D160 bulk/post/clean, with bounded JSON/code/token substitutions. Native CDP client uses exact loopback target selection, skips marked SKU side tab, dismisses unknown JS dialog; WinHTTP direct local WebSocket adapter, no proxy/remote WMS API/cookie extraction. Native Rust orchestrates arrival/reload, bounded terminal proof, one permitted pre-final recovery, fresh caller-supplied generation fence before mutation, and read-only exact readback. Unknown final-click evidence never retries.",
+        "Added mock CDP tests, synthetic local Node WebSocket fixture for native adapter and independent DOM syntax CI job. Full SearchMany recovery, queue transport and actual Agent runtime coupling are not yet complete. No live WMS/provider requests or deployment."
+      ],
+      "unverified": [
+        "New exact-head CI and native WebSocket timeout behavior; host process lifecycle/embedding, full SearchMany/D160 queue/runtime/HA fence integration and UI, logs/usage/SKU/update/installer/signing/OTA, mixed fleet and field parity; legacy gates."
+      ],
+      "evidence": "PR1006; E326 CI 47672998473; v195 SupraConfirmBrowser.cs L1008-1206,L1275-1308,L1387-1585,L2081-2168,L2362-2985,L3030-3104 and SupraConfirmBrowserD160.cs L23-555; Microsoft WinHTTP documented WebSocket API.",
+      "next_action": "Verify CI including native loopback fixture, repair transport if needed; integrate actual Agent Host and request/HA runtime before gated release.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -8455,19 +8479,19 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_NATIVE_AGENT_AUTH_HA_PRESENCE_VPS_HOST_SKU",
-    "ci": "CORE78_HOST3_AGENT_STARTUP_PASS__PRESENCE_VPS_CI_PENDING",
+    "code": "PARTIAL_NATIVE_AGENT_AUTH_HA_PRESENCE_VPS_CDP_DOM_HOST_SKU",
+    "ci": "CORE84_HOST3_AGENT_STARTUP_PASS__CDP_DOM_CI_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47672543772,
-    "core_ci_source_sha": "0de9b742e3cd85009febd159863fe086213c4786",
+    "core_ci_run": 47672998473,
+    "core_ci_source_sha": "02445a83f4c0623e628e6f0e927c303798fb6af2",
     "legacy_ci": "EXACT_V195_BASELINE_FOUR_FAIL__NO_WAIVER",
-    "host_ci_run": 47672543772,
+    "host_ci_run": 47672998473,
     "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
-    "latest_candidate_sha": "0de9b742e3cd85009febd159863fe086213c4786",
-    "latest_candidate_ci": 47672543772,
+    "latest_candidate_sha": "02445a83f4c0623e628e6f0e927c303798fb6af2",
+    "latest_candidate_ci": 47672998473,
     "agent_build": "NATIVE_EXE_STARTUP_SMOKE_PASS__NOT_OPERATIONAL_PARITY"
   }
 }
