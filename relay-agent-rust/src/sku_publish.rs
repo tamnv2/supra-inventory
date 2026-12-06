@@ -11,7 +11,7 @@ pub trait Worker {
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub enum Error {
     WorkerTransport, WorkerHttp(u16), WorkerRejected, InvalidWorkbook, InvalidGrant,
-    ClaimNotConfirmed, StagingShort, PreviewMissing, ApprovalRequired,
+    ClaimNotConfirmed, StagingShort, PreviewMissing, PreviewInvalid, ApprovalRequired,
     PublishUncertain, DoneReadbackFailed, ReceiptMissing, FingerprintMismatch,
 }
 /// No Debug: grant must remain in RAM and never enter logs.
@@ -25,9 +25,15 @@ fn str_field<'a>(v:&'a Value,key:&str)->&'a str{
 fn number(v:&Value,key:&str)->i64{
     v.get(key).map(|x|x.as_i64().or_else(||x.as_str().and_then(|s|s.parse().ok())).unwrap_or(0)).unwrap_or(0)
 }
-fn bool_field(v:&Value,key:&str)->bool{
-    v.get(key).map(|x|x.as_bool().unwrap_or_else(||x.as_i64().map(|i|i!=0)
-        .unwrap_or_else(||x.as_str().is_some_and(|s|s.eq_ignore_ascii_case("true"))))).unwrap_or(false)
+fn bool_field(v:&Value,key:&str)->Result<bool,Error>{
+    match v.get(key){
+        None|Some(Value::Null)=>Ok(false),
+        Some(Value::Bool(b))=>Ok(*b),
+        Some(Value::Number(n))=>n.as_f64().map(|n|n!=0.0).ok_or(Error::PreviewInvalid),
+        Some(Value::String(s)) if s.trim().eq_ignore_ascii_case("true")=>Ok(true),
+        Some(Value::String(s)) if s.trim().eq_ignore_ascii_case("false")=>Ok(false),
+        _=>Err(Error::PreviewInvalid),
+    }
 }
 fn valid_grant(s:&str)->bool{
     s.len()==64 && s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))
@@ -92,7 +98,7 @@ pub fn upload_and_publish(worker:&mut impl Worker,job:&Job<'_>,workbook:&Workboo
     let preview=worker.send("preview",&p)?;
     if str_field(&preview,"status")!="PREVIEW"{return Err(Error::PreviewMissing);}
     let conflicts=preview.get("conflicts").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
-    let abnormal=bool_field(&preview,"requires_large_hide_approval");
+    let abnormal=bool_field(&preview,"requires_large_hide_approval")?;
     let approved=if abnormal||!conflicts.is_empty(){
         if !approve(&approval_message(&preview,conflicts,abnormal)){return Err(Error::ApprovalRequired);}
         true
@@ -167,6 +173,13 @@ mod tests{
         assert_eq!(upload_and_publish(&mut f,&job(),&workbook(1),|_|true),Ok(()));
         assert_eq!(f.calls[3].1["approve_conflicts"],true);
         assert_eq!(f.calls[3].1["approve_large_hide"],true);
+    }
+    #[test]
+    fn malformed_large_hide_flag_never_publishes(){
+        let mut f=fake(vec![json!({"status":"CLAIMED"}),json!({"staged":1}),
+            json!({"status":"PREVIEW","requires_large_hide_approval":"invalid"})]);
+        assert_eq!(upload_and_publish(&mut f,&job(),&workbook(1),|_|true),Err(Error::PreviewInvalid));
+        assert_eq!(f.calls.len(),3);
     }
     #[test]
     fn no_false_success_on_uncertain_publish(){
