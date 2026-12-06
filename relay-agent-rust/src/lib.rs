@@ -12,3 +12,4 @@ pub mod firestore_session;
 pub mod sku_publish;
 #[cfg(windows)]
 pub mod windows_session;
+pub mod sku_coordinator;
