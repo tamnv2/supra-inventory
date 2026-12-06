@@ -1,0 +1,91 @@
+//! Source: v195 relay-agent-webview2-host/Program.cs.
+//! URL rules retained; profile/runtime roots explicitly isolated for v2.
+use std::path::{Path,PathBuf};
+use url::Url;
+const WMS:&str="wms-supra.winmart.vn";
+const API:&str="api-supra.winmart.vn";
+pub const PROFILE_LEAF:&str="webview2-fixed-profile";
+pub const LOCAL_ROOT:&str="SUPRA Inventory Agent Rust v2";
+pub const INPUT_SHIELD:u32=0x8000+0x341;
+pub const PRESENTATION_SYNC:u32=0x8000+0x342;
+pub const PRESENTATION_STATUS:u32=0x8000+0x343;
+pub const SYNC_QUEUED:u32=0x8000+0x344;
+pub const VIEW_FAILED:u32=0x8000+0x345;
+
+pub struct Options{pub url:String,pub profile:PathBuf,pub runtime:PathBuf,pub debug_port:u16,pub protected:bool}
+impl Options{
+    pub fn parse(args:impl IntoIterator<Item=String>)->Result<Self,&'static str>{
+        let mut out=Self{url:String::new(),profile:PathBuf::new(),runtime:PathBuf::new(),debug_port:0,protected:false};
+        for arg in args{
+            if let Some(v)=arg.strip_prefix("--url="){out.url=v.into();}
+            else if let Some(v)=arg.strip_prefix("--profile="){out.profile=v.into();}
+            else if let Some(v)=arg.strip_prefix("--runtime="){out.runtime=v.into();}
+            else if let Some(v)=arg.strip_prefix("--debug-port="){out.debug_port=v.parse().unwrap_or(0);}
+            else if arg=="--protected-default"{out.protected=true;}
+        }
+        if !allowed_wms(&out.url){return Err("INVALID_WMS_URL");}
+        if out.debug_port==0{return Err("INVALID_DEBUG_PORT");}
+        if !isolated_profile(&out.profile){return Err("INVALID_V2_PROFILE");}
+        if !isolated_runtime(&out.runtime){return Err("INVALID_V2_RUNTIME");}
+        // v2 Agent must always start shielded; no unprotected standalone
+        // invocation is needed for the existing authenticated unlock workflow.
+        if !out.protected{return Err("PROTECTED_DEFAULT_REQUIRED");}
+        Ok(out)
+    }
+}
+pub fn allowed_wms(input:&str)->bool{
+    Url::parse(input).is_ok_and(|u|u.scheme()=="https"&&u.host_str()==Some(WMS))
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Popup{Deny,SkuSide,Normal}
+pub fn popup(input:&str)->Popup{
+    if !allowed_wms(input){return Popup::Deny;}
+    let u=Url::parse(input).unwrap();
+    if u.path().eq_ignore_ascii_case("/sft3/app/saleorder/auto-pickpack-confirm")&&
+        u.fragment()==Some("d167-sku-readonly"){Popup::SkuSide}else{Popup::Normal}
+}
+pub fn permitted_download(uri:&str,filename:&str)->bool{
+    let allowed=Url::parse(uri).is_ok_and(|u|u.scheme()=="https"&&u.host_str()==Some(API)) ||
+        uri.to_ascii_lowercase().starts_with("blob:https://wms-supra.winmart.vn/");
+    let name=filename.to_ascii_uppercase();
+    allowed&&name.ends_with(".XLSX")&&(name.contains("BIN")||name.contains("INVENTORY"))
+}
+fn leaf(path:&Path,name:&str)->bool{
+    path.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.eq_ignore_ascii_case(name))
+}
+pub fn isolated_profile(path:&Path)->bool{
+    path.is_absolute()&&leaf(path,PROFILE_LEAF)&&path.parent().is_some_and(|p|
+        leaf(p,"ConfirmBrowser")&&p.parent().is_some_and(|p|leaf(p,LOCAL_ROOT)))
+}
+pub fn isolated_runtime(path:&Path)->bool{
+    path.is_absolute()&&path.ancestors().any(|p|leaf(p,LOCAL_ROOT))&&
+        !path.ancestors().any(|p|leaf(p,"SUPRA Inventory")||leaf(p,"Agent Auto Confirm Pick Pack"))
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn only_original_wms_popup_and_side_marker(){
+        assert_eq!(popup("https://wms-supra.winmart.vn/sft3/app/saleorder/auto-pickpack-confirm#d167-sku-readonly"),Popup::SkuSide);
+        assert_eq!(popup("https://wms-supra.winmart.vn/sft3/app/saleorder/auto-pickpack-confirm#other"),Popup::Normal);
+        assert_eq!(popup("https://wms-supra.winmart.vn.evil.invalid/"),Popup::Deny);
+        assert_eq!(popup("http://wms-supra.winmart.vn/"),Popup::Deny);
+    }
+    #[test]
+    fn download_allowlist(){
+        assert!(permitted_download("https://api-supra.winmart.vn/report","BIN.xlsx"));
+        assert!(permitted_download("blob:https://wms-supra.winmart.vn/opaque","Inventory.XLSX"));
+        assert!(!permitted_download("https://api-supra.winmart.vn.evil.invalid/report","BIN.xlsx"));
+        assert!(!permitted_download("https://api-supra.winmart.vn/report","other.xlsx"));
+        assert!(!permitted_download("https://api-supra.winmart.vn/report","BIN.exe"));
+    }
+    #[test]
+    fn v195_local_profile_never_accepted(){
+        let root=if cfg!(windows){PathBuf::from(r"C:\Synthetic")}else{PathBuf::from("/synthetic")};
+        let profile=root.join(LOCAL_ROOT).join("ConfirmBrowser").join(PROFILE_LEAF);
+        assert!(isolated_profile(&profile));
+        assert!(!isolated_profile(&root.join("SUPRA Inventory").join("ConfirmBrowser").join(PROFILE_LEAF)));
+        assert!(isolated_runtime(&root.join(LOCAL_ROOT).join("App").join("runtime")));
+        assert!(!isolated_runtime(&root.join("SUPRA Inventory").join("ConfirmBrowser").join("runtime")));
+    }
+}
