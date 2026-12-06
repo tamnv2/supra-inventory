@@ -223,6 +223,8 @@ impl NativeBusiness{
     pub fn request_role_refresh(&mut self){self.ha.coordinator.request_refresh();}
     pub fn stopping(&self)->bool{self.ha.stopping}
     pub fn history_snapshot(&self)->String{self.history.compact_snapshot()}
+    pub fn history_revision(&self)->u64{self.history.revision()}
+    pub fn history_view(&self,now:i64)->history::HistoryView{self.history.view(now)}
     pub fn history_invalid_records(&self)->usize{self.history.invalid_records()}
     fn stop_pending(&mut self)->Result<(),Error>{
         if let Some(p)=self.pending.as_mut(){p.stop().map_err(|_|Error::HaStopUnverified)?;}

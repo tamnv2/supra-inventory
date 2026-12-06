@@ -3,7 +3,7 @@
 //! lifecycle is wired below; incomplete product parity remains release-held.
 use supra_agent_core::{auth,local_identity::{LocalPaths,single_instance::{MainInstance,Launch}},
     windows_runtime::{SessionRuntime,NativeBusiness,Error},windows_session,
-    ha_runtime::Local,ha_wire::Role,usage_guard,vps_reclaim::Notice,vps_wire::Decision,
+    ha_runtime::Local,ha_wire::Role,history::HistoryView,usage_guard,vps_reclaim::Notice,vps_wire::Decision,
     windows_browser_runtime::WebSession,windows_host_window::HostWindow,windows_network::{self,Mode},shared_schedule::{Action as ScheduleAction,View as ScheduleView}};
 use std::{cell::{Cell,RefCell},ffi::c_void,io,path::PathBuf,ptr,
     sync::{mpsc::{self,Sender,Receiver,RecvTimeoutError},Arc,Mutex,atomic::{AtomicBool,AtomicU64,Ordering}},thread,time::{Duration,Instant}};
@@ -92,6 +92,9 @@ const WM_TRAY:u32=0x8000+0x6b;
 const ID_TRAY_OPEN:u16=126;
 const WM_WORKER:u32=0x8000+0x6a;
 const WM_SETFONT:u32=0x30;
+const ID_HISTORY_TAB:u16=170;
+const ID_SKU_APPROVE:u16=171;
+const ID_SKU_REJECT:u16=172;
 const EM_SETLIMITTEXT:u32=0xc5;
 const ID_LOGIN:u16=100;
 const ID_CODE:u16=101;
@@ -185,7 +188,7 @@ enum Event{
     BusinessRevoked{web_open:bool,cleaned:bool},
     ManualRows(Vec<(String,&'static str)>),
     SkuRows(Vec<String>),SkuReady(bool),SkuBusy(bool),SkuApproval(String,Sender<bool>),
-    NetworkStatus(&'static str,bool),Observation(Vec<String>),Schedule(ScheduleView),
+    NetworkStatus(&'static str,bool),Observation(Vec<String>),Schedule(ScheduleView),History(HistoryView),
     VpsNotice(Option<Notice>),VpsResult(String,bool,&'static str),
     HandoffChoices(Vec<(String,String)>),HandoffStatus(&'static str),
     Finished{authenticated:bool,user:Option<String>,status:&'static str,close:bool,web_open:bool,web_locked:bool},
@@ -433,24 +436,24 @@ impl Drop for SkuTask{fn drop(&mut self){self.cancel();self.pending=None;if let 
 
 struct ApplicationBusiness{
     owner:Option<NativeBusiness>,network:Option<windows_network::Runtime>,network_attempted:bool,
-    network_display:Option<(&'static str,bool)>,observation:Vec<String>,shift:ScheduleView,
+    network_display:Option<(&'static str,bool)>,observation:Vec<String>,shift:ScheduleView,history_revision:Option<u64>,
     next_ha:Instant,next_browser:Instant,next_open:Instant,next_start:Instant,
     suppressed:bool,was_ready:bool,last_status:Option<&'static str>,
     sku:supra_agent_core::sku_coordinator::Runtime,sku_lines:Vec<String>,sku_metrics:Option<String>,sku_ready:bool,sku_primary:bool,sku_task:Option<SkuTask>,
     consent:Option<Notice>,
 }
 impl ApplicationBusiness{
-    fn new()->Self{let now=Instant::now();Self{owner:None,network:None,network_attempted:false,network_display:None,observation:Vec::new(),shift:Default::default(),next_ha:now,next_browser:now,
+    fn new()->Self{let now=Instant::now();Self{owner:None,network:None,network_attempted:false,network_display:None,observation:Vec::new(),shift:Default::default(),history_revision:None,next_ha:now,next_browser:now,
         next_open:now,next_start:now,suppressed:false,was_ready:false,last_status:None,
         sku:Default::default(),sku_lines:vec![],sku_metrics:None,sku_ready:false,sku_primary:false,sku_task:None,consent:None}}
-    fn new_session(&mut self){self.sku_task=None;self.network=None;self.network_attempted=false;self.network_display=None;self.observation.clear();self.shift=Default::default();self.suppressed=false;self.was_ready=false;self.next_start=Instant::now();
+    fn new_session(&mut self){self.sku_task=None;self.network=None;self.network_attempted=false;self.network_display=None;self.observation.clear();self.shift=Default::default();self.history_revision=None;self.suppressed=false;self.was_ready=false;self.next_start=Instant::now();
         self.next_open=Instant::now();self.next_browser=Instant::now();self.next_ha=Instant::now();
         self.sku=Default::default();self.sku_lines.clear();self.sku_metrics=None;self.sku_ready=false;self.sku_primary=false;self.consent=None;}
     fn stop(&mut self,runtime:&mut SessionRuntime<'_>)->Result<(),Error>{
         self.sku_task=None;self.network=None;self.network_attempted=false;
         stop_retaining_on_error(&mut self.owner,|b|runtime.stop_business(b,generation))
     }
-    fn revoke_local(&mut self){self.sku_task=None;self.network=None;self.network_attempted=false;self.network_display=None;self.observation.clear();self.shift=Default::default();self.owner=None;self.was_ready=false;self.last_status=None;self.sku=Default::default();self.sku_lines.clear();self.sku_metrics=None;self.sku_ready=false;self.sku_primary=false;self.consent=None;}
+    fn revoke_local(&mut self){self.sku_task=None;self.network=None;self.network_attempted=false;self.network_display=None;self.observation.clear();self.shift=Default::default();self.history_revision=None;self.owner=None;self.was_ready=false;self.last_status=None;self.sku=Default::default();self.sku_lines.clear();self.sku_metrics=None;self.sku_ready=false;self.sku_primary=false;self.consent=None;}
     fn status(&mut self,tx:&Sender<Event>,window:usize,status:&'static str){
         if self.last_status!=Some(status){self.last_status=Some(status);let _=notify(tx,window,Event::BusinessStatus(status));}
     }
@@ -575,6 +578,8 @@ impl ApplicationBusiness{
         }
         runtime.business_activity_cycle(b,wake.clone());
         runtime.business_summary_cycle(b,sample(),wake.clone());
+        let revision=b.history_revision();
+        if self.history_revision!=Some(revision)&&notify(tx,window,Event::History(b.history_view(usage_guard::now_ms()))){self.history_revision=Some(revision);}
         let observed=b.observation_lines();
         if self.observation!=observed{
             self.observation=observed;let _=notify(tx,window,Event::Observation(self.observation.clone()));
@@ -816,7 +821,7 @@ struct Controls{title:H,heading:H,user_label:H,user:H,password_label:H,password:
     login:H,code:H,logout:H,exit:H,status:H,runtime:H,overview_tab:H,web_tab:H,
     web_open:H,web_check:H,web_protect:H,web_stop:H,viewport:H,
     manual_tab:H,manual_label:H,manual_query:H,manual_search:H,manual_rows:H,manual_confirm:H,manual_all:H,
-    sku_tab:H,sku_refresh:H,sku_run:H,sku_rows:H,network:H,network_refresh:H,pda_tab:H,pda_rows:H,shift_tab:H,shift_status:H,shift_yes:H,shift_no:H,shift_extend:H,shift_cancel:H,shift_early:H,handoff_label:H,handoff_rows:H,handoff_refresh:H,handoff_send:H}
+    sku_tab:H,sku_refresh:H,sku_run:H,sku_rows:H,network:H,network_refresh:H,pda_tab:H,pda_rows:H,shift_tab:H,shift_status:H,shift_yes:H,shift_no:H,shift_extend:H,shift_cancel:H,shift_early:H,handoff_label:H,handoff_rows:H,handoff_refresh:H,handoff_send:H,history_tab:H,history_status:H,history_grid:H}
 fn child(parent:H,instance:H,class:&str,title:&str,id:u16,style:u32,ex:u32)->io::Result<H>{
     let hwnd=unsafe{CreateWindowExW(ex,wide(class).as_ptr(),wide(title).as_ptr(),
         WS_CHILD|WS_VISIBLE|style,0,0,1,1,parent,id as usize as H,instance,ptr::null_mut())};
@@ -899,6 +904,99 @@ fn show_consent(main:H,notice:Notice,tx:Sender<Action>)->io::Result<()>{
         Err(e)=>{unsafe{DestroyWindow(hwnd);}Err(e)},
     }
 }
+// Owned modeless SKU approval; cancellation, close and session loss
+// deny rather than implicitly approve. No modal main-window message loop.
+const SKU_APPROVAL_CLASS:&str="SupraInventoryRustV2SkuApproval";
+struct SkuApprovalPopup{hwnd:H,reply:Sender<bool>}
+thread_local!{static SKU_APPROVAL_UI:RefCell<Option<SkuApprovalPopup>>=const{RefCell::new(None)};}
+fn close_sku_approval(approve:bool){
+    let popup=SKU_APPROVAL_UI.with(|s|s.borrow_mut().take());
+    if let Some(p)=popup{let _=p.reply.send(approve);unsafe{DestroyWindow(p.hwnd);}}
+}
+unsafe extern "system" fn sku_approval_wndproc(hwnd:H,msg:u32,w:usize,l:isize)->isize{
+    match msg{
+        WM_CLOSE=>{close_sku_approval(false);return 0;},
+        WM_DESTROY=>{
+            let p=SKU_APPROVAL_UI.with(|s|{let mut slot=s.borrow_mut();if slot.as_ref().is_some_and(|p|p.hwnd==hwnd){slot.take()}else{None}});
+            if let Some(p)=p{let _=p.reply.send(false);}return 0;
+        },
+        WM_COMMAND=>{match (w&0xffff) as u16{ID_SKU_APPROVE=>close_sku_approval(true),ID_SKU_REJECT=>close_sku_approval(false),_=>{}}return 0;},
+        _=>{}
+    }
+    DefWindowProcW(hwnd,msg,w,l)
+}
+fn register_sku_approval(instance:H)->io::Result<()>{
+    let name=wide(SKU_APPROVAL_CLASS);
+    let class=WndClass{style:3,proc:Some(sku_approval_wndproc),cls_extra:0,wnd_extra:0,instance,
+        icon:ptr::null_mut(),cursor:unsafe{LoadCursorW(ptr::null_mut(),32512usize as *const u16)},
+        background:6usize as H,menu:ptr::null_mut(),class:name.as_ptr()};
+    if unsafe{RegisterClassW(&class)}==0{return Err(io::Error::last_os_error());}Ok(())
+}
+fn show_sku_approval(main:H,message:&str,reply:Sender<bool>)->io::Result<()>{
+    close_sku_approval(false);
+    let instance=unsafe{GetModuleHandleW(ptr::null())};
+    let dpi=unsafe{GetDpiForWindow(main)}.max(96) as i32;
+    let scale=|n:i32|n*dpi/96;let width=scale(640);let height=scale(350);
+    let x=unsafe{(GetSystemMetrics(0)-width).max(0)/2};let y=unsafe{(GetSystemMetrics(1)-height).max(0)/2};
+    let hwnd=unsafe{CreateWindowExW(0x00000080,wide(SKU_APPROVAL_CLASS).as_ptr(),
+        wide("Xác nhận thay đổi SKU").as_ptr(),0x00c80000,x,y,width,height,main,ptr::null_mut(),instance,ptr::null_mut())};
+    if hwnd.is_null(){return Err(io::Error::last_os_error());}
+    let created=(||{
+        let content=child(hwnd,instance,"EDIT",message,0,WS_TABSTOP|0x00200000|0x0004|0x0800|0x0040,0x200)?;
+        let yes=child(hwnd,instance,"BUTTON","Đồng ý",ID_SKU_APPROVE,WS_TABSTOP,0)?;
+        let no=child(hwnd,instance,"BUTTON","Không",ID_SKU_REJECT,WS_TABSTOP,0)?;
+        unsafe{
+            MoveWindow(content,scale(16),scale(16),scale(590),scale(230),1);
+            MoveWindow(yes,scale(385),scale(260),scale(105),scale(34),1);
+            MoveWindow(no,scale(500),scale(260),scale(105),scale(34),1);
+        }Ok::<_,io::Error>(no)
+    })();
+    match created{
+        Ok(no)=>{SKU_APPROVAL_UI.with(|s|*s.borrow_mut()=Some(SkuApprovalPopup{hwnd,reply}));
+            unsafe{ShowWindow(hwnd,5);SetFocus(no);UpdateWindow(hwnd);}Ok(())},
+        Err(e)=>{unsafe{DestroyWindow(hwnd);}Err(e)}
+    }
+}
+#[repr(C)]
+struct CommonControls{size:u32,classes:u32}
+#[link(name="comctl32")]
+extern "system"{fn InitCommonControlsEx(info:*const CommonControls)->i32;}
+#[repr(C)]
+struct ListColumn{mask:u32,fmt:i32,cx:i32,text:*mut u16,max:i32,subitem:i32,image:i32,order:i32,min_width:i32,default_width:i32,ideal_width:i32}
+#[repr(C)]
+struct ListItem{mask:u32,item:i32,subitem:i32,state:u32,state_mask:u32,text:*mut u16,max:i32,image:i32,param:isize,indent:i32,group_id:i32,columns:u32,column_ptr:*mut u32,column_fmt:*mut i32,group:i32}
+const HISTORY_COLUMNS:[(&str,i32);11]=[("Thời gian",86),("MNV / User",120),("Họ tên",180),("Nhà thầu",140),("Cụm gửi",100),("Kết quả",210),("PickList đầy đủ",170),("Nhập sai",78),("Khóa",120),("Xử lý",82),("User Agent xử lý",145)];
+fn create_history_grid(parent:H,instance:H)->io::Result<H>{
+    let info=CommonControls{size:std::mem::size_of::<CommonControls>() as u32,classes:1};
+    if unsafe{InitCommonControlsEx(&info)}==0{return Err(io::Error::last_os_error());}
+    let h=child(parent,instance,"SysListView32","",0,WS_TABSTOP|1|4|0x0008,0x200)?;
+    let dpi=unsafe{GetDpiForWindow(parent)}.max(96) as i32;
+    unsafe{SendMessageW(h,0x1036,0,0x00010021);}
+    for (i,(title,width)) in HISTORY_COLUMNS.iter().enumerate(){
+        let mut title=wide(title);
+        let mut col:ListColumn=unsafe{std::mem::zeroed()};
+        col.mask=0x000e;col.cx=width*dpi/96;col.text=title.as_mut_ptr();col.subitem=i as i32;
+        if unsafe{SendMessageW(h,0x1061,i,&col as *const _ as isize)}<0{return Err(io::Error::other("history column insert"));}
+    }
+    Ok(h)
+}
+fn render_history(grid:H,status:H,view:&HistoryView){
+    unsafe{SendMessageW(grid,0x000b,0,0);SendMessageW(grid,0x1009,0,0);}
+    let mut complete=true;
+    'rows:for (i,row) in view.rows.iter().enumerate(){
+        for (j,value) in row.iter().enumerate(){
+            let mut value=wide(value);
+            let mut item:ListItem=unsafe{std::mem::zeroed()};
+            item.mask=1;item.item=i as i32;item.subitem=j as i32;item.text=value.as_mut_ptr();
+            let result=unsafe{if j==0{SendMessageW(grid,0x104d,0,&item as *const _ as isize)}
+                else{SendMessageW(grid,0x1074,i,&item as *const _ as isize)}};
+            if (j==0&&result<0)||(j>0&&result==0){complete=false;break 'rows;}
+        }
+    }
+    unsafe{SendMessageW(grid,0x000b,1,0);UpdateWindow(grid);}
+    if complete{text(status,&format!("Ngày vận hành {} · {} request · reset lúc 05:00 · tự đồng bộ giữa các Agent.",view.day,view.rows.len()));}
+    else{text(status,"Lịch sử tạm lỗi hiển thị. Dữ liệu gốc được giữ nguyên.");}
+}
 impl Controls{
     fn create(hwnd:H,instance:H)->io::Result<Self>{
         let label=|s:&str|child(hwnd,instance,"STATIC",s,0,0,0);
@@ -935,11 +1033,12 @@ impl Controls{
             shift_early:button("Bật sớm trước 05:45",ID_SHIFT_EARLY)?,
             handoff_label:label("Chuyển Agent chính")?,handoff_rows:child(hwnd,instance,"LISTBOX","",ID_HANDOFF_ROWS,WS_TABSTOP|0x00200000|0x00100000,0x200)?,
             handoff_refresh:button("Kiểm tra Agent",ID_HANDOFF_REFRESH)?,handoff_send:button("Chuyển PRIMARY",ID_HANDOFF_SEND)?,
+            history_tab:button("Lịch sử",ID_HISTORY_TAB)?,history_status:label("Lịch sử xác nhận PickList")?,history_grid:create_history_grid(hwnd,instance)?,
         };
         unsafe{SendMessageW(c.user,EM_SETLIMITTEXT,128,0);SendMessageW(c.password,EM_SETLIMITTEXT,1024,0);SendMessageW(c.manual_query,EM_SETLIMITTEXT,240,0);}
         Ok(c)
     }
-    fn layout(&self,hwnd:H,web:bool,manual:bool,sku:bool,pda:bool,shift:bool){
+    fn layout(&self,hwnd:H,web:bool,manual:bool,sku:bool,pda:bool,shift:bool,history:bool){
         let dpi=unsafe{GetDpiForWindow(hwnd)}.max(96);
         let scale=|n:i32|n*dpi as i32/96;
         let mut r=Rect::default();unsafe{GetClientRect(hwnd,&mut r);}
@@ -950,12 +1049,12 @@ impl Controls{
         };
         let field=inner.min(scale(440));let gap=scale(10);let half=(field-gap)/2;
         at(self.title,left,18,inner,28);
-        let tab=(inner-5*gap)/6;
-        for (i,h) in [self.overview_tab,self.web_tab,self.manual_tab,self.sku_tab,self.pda_tab,self.shift_tab].into_iter().enumerate(){
+        let tab=(inner-6*gap)/7;
+        for (i,h) in [self.overview_tab,self.web_tab,self.manual_tab,self.sku_tab,self.pda_tab,self.shift_tab,self.history_tab].into_iter().enumerate(){
             at(h,left+(tab+gap)*i as i32,54,tab,30);
         }
         for h in [self.heading,self.user_label,self.user,self.login,self.code,self.logout,self.exit]{
-            unsafe{ShowWindow(h,if web||manual||sku||pda||shift{0}else{5});}
+            unsafe{ShowWindow(h,if web||manual||sku||pda||shift||history{0}else{5});}
         }
         for h in [self.web_open,self.web_check,self.web_protect,self.web_stop,self.viewport]{
             unsafe{ShowWindow(h,if web{5}else{0});}
@@ -963,15 +1062,19 @@ impl Controls{
         for h in [self.manual_label,self.manual_query,self.manual_search,self.manual_rows,self.manual_confirm,self.manual_all]{
             unsafe{ShowWindow(h,if manual{5}else{0});}
         }
-        for h in [self.password_label,self.password]{unsafe{ShowWindow(h,if manual||pda||shift{0}else{5});}}
+        for h in [self.password_label,self.password]{unsafe{ShowWindow(h,if manual||pda||shift||history{0}else{5});}}
         for h in [self.sku_refresh,self.sku_run,self.sku_rows]{unsafe{ShowWindow(h,if sku{5}else{0});}}
-        for h in [self.network,self.network_refresh]{unsafe{ShowWindow(h,if web||manual||sku||pda||shift{0}else{5});}}
+        for h in [self.network,self.network_refresh]{unsafe{ShowWindow(h,if web||manual||sku||pda||shift||history{0}else{5});}}
         unsafe{ShowWindow(self.pda_rows,if pda{5}else{0});}
         for h in [self.handoff_label,self.handoff_rows,self.handoff_refresh,self.handoff_send]{unsafe{ShowWindow(h,if pda{5}else{0});}}
         for h in [self.shift_status,self.shift_yes,self.shift_no,self.shift_extend,self.shift_cancel,self.shift_early]{
             unsafe{ShowWindow(h,if shift{5}else{0});}
         }
-        if shift{
+        for h in [self.history_status,self.history_grid]{unsafe{ShowWindow(h,if history{5}else{0});}}
+        if history{
+            at(self.history_status,left,96,inner,42);at(self.status,left,142,inner,28);at(self.runtime,left,174,inner,42);
+            unsafe{MoveWindow(self.history_grid,left,scale(220),inner,(r.bottom-scale(240)).max(1),1);}
+        }else if shift{
             at(self.shift_status,left,96,inner,78);
             at(self.shift_yes,left,182,half,34);at(self.shift_no,left+half+gap,182,half,34);
             at(self.shift_extend,left,230,half,34);at(self.shift_cancel,left+half+gap,230,half,34);
@@ -1017,7 +1120,7 @@ impl Controls{
     }
 }
 struct State{controls:Controls,configured:bool,busy:bool,ui_busy:Arc<AtomicBool>,authenticated:bool,
-    tx:Option<Sender<Action>>,rx:Option<Receiver<Event>>,web_tab:bool,manual_tab:bool,sku_tab:bool,pda_tab:bool,shift_tab:bool,shift:ScheduleView,last_shift_prompt:Option<i64>,network_busy:bool,sku_ready:bool,sku_busy:bool,web_open:bool,web_locked:bool,web_window:Option<HostWindow>,tray_available:bool,tray_recreated:u32,manual_rows:Vec<(String,&'static str)>,last_consent_id:Option<String>,handoff_choices:Vec<(String,String)>,handoff_owner:bool}
+    tx:Option<Sender<Action>>,rx:Option<Receiver<Event>>,web_tab:bool,manual_tab:bool,sku_tab:bool,pda_tab:bool,shift_tab:bool,history_tab:bool,history_view:HistoryView,history_dirty:bool,shift:ScheduleView,last_shift_prompt:Option<i64>,network_busy:bool,sku_ready:bool,sku_busy:bool,web_open:bool,web_locked:bool,web_window:Option<HostWindow>,tray_available:bool,tray_recreated:u32,manual_rows:Vec<(String,&'static str)>,last_consent_id:Option<String>,handoff_choices:Vec<(String,String)>,handoff_owner:bool}
 impl State{
     fn update(&self){
         let usable=self.configured&&!self.busy;
@@ -1034,7 +1137,7 @@ impl State{
         enabled(self.controls.pda_tab,usable&&self.authenticated);
         let handoff=RELEASE_PARITY_READY&&usable&&self.authenticated&&self.handoff_owner;
         enabled(self.controls.handoff_refresh,handoff);enabled(self.controls.handoff_send,handoff&&!self.handoff_choices.is_empty());enabled(self.controls.handoff_rows,handoff);
-        enabled(self.controls.shift_tab,usable&&self.authenticated);
+        enabled(self.controls.shift_tab,usable&&self.authenticated);enabled(self.controls.history_tab,usable&&self.authenticated);
         let shift=RELEASE_PARITY_READY&&usable&&self.authenticated;
         enabled(self.controls.shift_yes,shift&&self.shift.prompt.is_some());
         enabled(self.controls.shift_no,shift&&self.shift.prompt.is_some());
@@ -1056,7 +1159,8 @@ impl State{
         text(self.controls.web_protect,if self.web_locked{"Mở khóa Web"}else{"Bảo vệ Web"});
     }
     fn layout(&mut self,hwnd:H,wake:bool){
-        self.controls.layout(hwnd,self.web_tab,self.manual_tab,self.sku_tab,self.pda_tab,self.shift_tab);
+        self.controls.layout(hwnd,self.web_tab,self.manual_tab,self.sku_tab,self.pda_tab,self.shift_tab,self.history_tab);
+        if self.history_tab&&self.history_dirty{render_history(self.controls.history_grid,self.controls.history_status,&self.history_view);self.history_dirty=false;}
         if let Some(window)=self.web_window.as_mut(){
             if self.web_tab{
                 let mut r=Rect::default();unsafe{GetClientRect(self.controls.viewport,&mut r);}
@@ -1098,7 +1202,9 @@ impl State{
     }
     fn command(&mut self,hwnd:H,id:u16){
         if self.busy{return;}
+        if matches!(id,ID_OVERVIEW|ID_WEB_TAB|ID_MANUAL_TAB|ID_SKU_TAB|ID_PDA_TAB|ID_SHIFT_TAB){self.history_tab=false;}
         match id{
+            ID_HISTORY_TAB if self.authenticated=>{self.web_tab=false;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;self.history_tab=true;self.layout(hwnd,false);},
             ID_OVERVIEW=>{self.web_tab=false;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;self.layout(hwnd,false);},
             ID_WEB_TAB if self.authenticated=>{self.web_tab=true;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;self.layout(hwnd,true);},
             ID_MANUAL_TAB if self.authenticated=>{self.web_tab=false;self.manual_tab=true;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;self.layout(hwnd,false);},
@@ -1184,7 +1290,7 @@ impl State{
                     let _=reply.send(yes);
                 },
                 Some(Event::WebOpened(window,select))=>{
-                    self.web_window=Some(window);if select{self.web_tab=true;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;}self.web_open=true;self.web_locked=true;
+                    self.web_window=Some(window);if select{self.history_tab=false;self.web_tab=true;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;}self.web_open=true;self.web_locked=true;
                     self.layout(hwnd,true);self.update();
                 },
                 Some(Event::BusinessStatus(status))=>{text(self.controls.runtime,status);},
@@ -1192,7 +1298,7 @@ impl State{
                     let prompt=view.prompt;
                     self.shift=view;text(self.controls.shift_status,&self.shift.status);
                     if prompt.is_some()&&self.last_shift_prompt!=prompt{
-                        self.last_shift_prompt=prompt;self.web_tab=false;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=true;
+                        self.last_shift_prompt=prompt;self.history_tab=false;self.web_tab=false;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=true;
                         self.restore_from_tray(hwnd);
                     }
                     self.update();
@@ -1222,18 +1328,22 @@ impl State{
                     self.handoff_choices=rows;self.update();
                 },
                 Some(Event::HandoffStatus(message))=>text(self.controls.status,message),
-                Some(Event::SkuBusy(busy))=>{self.sku_busy=busy;self.update();},
+                Some(Event::SkuBusy(busy))=>{self.sku_busy=busy;if !busy{close_sku_approval(false);}self.update();},
                 Some(Event::SkuReady(ready))=>{self.sku_ready=ready;self.update();},
                 Some(Event::SkuRows(rows))=>{
                     unsafe{SendMessageW(self.controls.sku_rows,0x0184,0,0);}
                     for row in rows{let row=wide(&row);unsafe{SendMessageW(self.controls.sku_rows,0x0180,0,row.as_ptr() as isize);}}
                 },
                 Some(Event::SkuApproval(message,reply))=>{
-                    let yes=unsafe{MessageBoxW(hwnd,wide(&message).as_ptr(),wide("Xác nhận thay đổi SKU").as_ptr(),0x00000134)}==6;
-                    let _=reply.send(yes);
+                    if self.authenticated&&self.sku_busy{let _=show_sku_approval(hwnd,&message,reply);}
+                    else{let _=reply.send(false);}
+                },
+                Some(Event::History(view))=>{
+                    if self.authenticated{self.history_view=view;self.history_dirty=true;
+                        if self.history_tab{render_history(self.controls.history_grid,self.controls.history_status,&self.history_view);self.history_dirty=false;}}
                 },
                 Some(Event::BusinessRevoked{web_open,cleaned})=>{
-                    close_consent();self.last_consent_id=None;
+                    close_consent();close_sku_approval(false);self.history_tab=false;self.history_view=Default::default();self.history_dirty=true;unsafe{SendMessageW(self.controls.history_grid,0x1009,0,0);}self.last_consent_id=None;
                     self.authenticated=false;self.handoff_owner=false;self.handoff_choices.clear();unsafe{SendMessageW(self.controls.handoff_rows,0x0184,0,0);}
                     self.web_open=web_open;self.web_locked=true;self.web_tab=false;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;self.sku_ready=false;self.sku_busy=false;
                     self.shift=Default::default();self.last_shift_prompt=None;text(self.controls.shift_status,&self.shift.status);self.network_busy=false;text(self.controls.network,"Mạng: Chưa xác định");
@@ -1257,7 +1367,7 @@ impl State{
                 Some(Event::Finished{authenticated,user,status,close,web_open,web_locked})=>{
                     self.busy=false;self.ui_busy.store(false,Ordering::Release);self.authenticated=authenticated;self.web_open=web_open;self.web_locked=web_locked;
                     if !web_open{self.web_window=None;}
-                    if !authenticated{close_consent();self.last_consent_id=None;self.web_tab=false;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;self.sku_ready=false;self.sku_busy=false;self.shift=Default::default();self.last_shift_prompt=None;text(self.controls.shift_status,&self.shift.status);self.network_busy=false;text(self.controls.network,"Mạng: Chưa xác định");unsafe{SendMessageW(self.controls.sku_rows,0x0184,0,0);SendMessageW(self.controls.pda_rows,0x0184,0,0);}}
+                    if !authenticated{close_consent();close_sku_approval(false);self.history_tab=false;self.history_view=Default::default();self.history_dirty=true;unsafe{SendMessageW(self.controls.history_grid,0x1009,0,0);}self.last_consent_id=None;self.web_tab=false;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;self.sku_ready=false;self.sku_busy=false;self.shift=Default::default();self.last_shift_prompt=None;text(self.controls.shift_status,&self.shift.status);self.network_busy=false;text(self.controls.network,"Mạng: Chưa xác định");unsafe{SendMessageW(self.controls.sku_rows,0x0184,0,0);SendMessageW(self.controls.pda_rows,0x0184,0,0);}}
                     self.handoff_owner=authenticated&&user.as_ref().is_some_and(|u|u.eq_ignore_ascii_case("admin")||u.eq_ignore_ascii_case("tamnv2"));
                     if !authenticated{self.handoff_choices.clear();unsafe{SendMessageW(self.controls.handoff_rows,0x0184,0,0);}}
                     if let Some(user)=user{text(self.controls.user,&user);}
@@ -1296,7 +1406,7 @@ unsafe extern "system" fn wndproc(hwnd:H,msg:u32,w:usize,l:isize)->isize{
         return DefWindowProcW(hwnd,msg,w,l);
     }
     match msg{
-        WM_DESTROY=>{close_consent();tray_remove(hwnd);PostQuitMessage(0);return 0;},
+        WM_DESTROY=>{close_consent();close_sku_approval(false);tray_remove(hwnd);PostQuitMessage(0);return 0;},
         WM_GETMINMAXINFO if l!=0=>{
             let dpi=GetDpiForWindow(hwnd).max(96) as i32;
             let min=&mut *(l as *mut MinMax);
@@ -1335,18 +1445,18 @@ fn create_window()->io::Result<(H,Controls)>{
         icon:ptr::null_mut(),cursor:unsafe{LoadCursorW(ptr::null_mut(),32512usize as *const u16)},
         background:6usize as H,menu:ptr::null(),class:name.as_ptr()};
     if unsafe{RegisterClassW(&class)}==0{return Err(io::Error::last_os_error());}
-    register_consent(instance)?;
+    register_consent(instance)?;register_sku_approval(instance)?;
     let hwnd=unsafe{CreateWindowExW(0,name.as_ptr(),wide("SUPRA Inventory - Agent 2.0.0 (nội bộ)").as_ptr(),
         WS_OVERLAPPEDWINDOW,i32::MIN,i32::MIN,950,580,ptr::null_mut(),ptr::null_mut(),instance,ptr::null_mut())};
     if hwnd.is_null(){return Err(io::Error::last_os_error());}
     match Controls::create(hwnd,instance){
-        Ok(c)=>{c.layout(hwnd,false,false,false,false,false);Ok((hwnd,c))},
+        Ok(c)=>{c.layout(hwnd,false,false,false,false,false,false);Ok((hwnd,c))},
         Err(e)=>{unsafe{DestroyWindow(hwnd);}Err(e)},
     }
 }
 fn startup_smoke()->io::Result<i32>{
     let (hwnd,controls)=create_window()?;
-    controls.layout(hwnd,true,false,false,false,false);
+    controls.layout(hwnd,true,false,false,false,false,false);
     let labels=read_text(controls.login,128)=="Đăng nhập Agent"&&
         read_text(controls.web_open,128)=="Mở Web Agent"&&
         read_text(controls.runtime,256).contains("Không dùng vận hành");
@@ -1354,7 +1464,7 @@ fn startup_smoke()->io::Result<i32>{
     // offline smoke. Exercise the real SC_MINIMIZE, tray restore and SC_CLOSE
     // handlers on one HWND. No authenticated session or provider requests.
     let state=State{controls,configured:false,busy:false,ui_busy:Arc::new(AtomicBool::new(false)),authenticated:false,tx:None,rx:None,
-        web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,sku_ready:false,sku_busy:false,web_open:false,web_locked:true,web_window:None,tray_available:true,tray_recreated:0,manual_rows:Vec::new(),last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false};
+        web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,history_tab:false,history_view:Default::default(),history_dirty:true,shift:Default::default(),last_shift_prompt:None,network_busy:false,sku_ready:false,sku_busy:false,web_open:false,web_locked:true,web_window:None,tray_available:true,tray_recreated:0,manual_rows:Vec::new(),last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false};
     STATE.with(|slot|*slot.borrow_mut()=Some(state));
     unsafe{ShowWindow(hwnd,5);SendMessageW(hwnd,WM_SYSCOMMAND,SC_MINIMIZE,0);}
     let hidden=unsafe{IsWindow(hwnd)!=0&&IsWindowVisible(hwnd)==0};
@@ -1367,13 +1477,19 @@ fn startup_smoke()->io::Result<i32>{
         let clicked=matches!(rx.try_recv(),Ok(Action::VpsDecision(id,Decision::Defer)) if id=="synthetic-smoke");
         close_consent();clicked
     }else{false};
+    let (reply,answer)=mpsc::channel();
+    let sku_popup_ok=if show_sku_approval(hwnd,"Synthetic SKU conflict",reply).is_ok(){
+        let popup=SKU_APPROVAL_UI.with(|s|s.borrow().as_ref().map(|p|p.hwnd));
+        if let Some(p)=popup{unsafe{SendMessageW(p,WM_CLOSE,0,0);}}
+        matches!(answer.try_recv(),Ok(false))
+    }else{false};
     unsafe{SendMessageW(hwnd,WM_TRAY,1,0x203);}
     let restored=unsafe{IsWindow(hwnd)!=0&&IsWindowVisible(hwnd)!=0};
     unsafe{SendMessageW(hwnd,WM_SYSCOMMAND,0xf060,0);}
     let closed=unsafe{IsWindow(hwnd)==0};
     if !closed{unsafe{DestroyWindow(hwnd);}}
     STATE.with(|slot|{slot.borrow_mut().take();});
-    Ok(if labels&&hidden&&restored&&closed&&popup_ok{0}else{2})
+    Ok(if labels&&hidden&&restored&&closed&&popup_ok&&sku_popup_ok{0}else{2})
 }
 fn config()->Option<(&'static str,&'static str)>{
     // Only the existing protected build inputs. Never log these or embed
@@ -1395,7 +1511,7 @@ pub fn run()->io::Result<i32>{
     }
     let (hwnd,controls)=create_window()?;
     let mut state=State{controls,configured:false,busy:false,ui_busy:Arc::new(AtomicBool::new(false)),authenticated:false,tx:None,rx:None,
-        web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,sku_ready:false,sku_busy:false,web_open:false,web_locked:true,web_window:None,
+        web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,history_tab:false,history_view:Default::default(),history_dirty:true,shift:Default::default(),last_shift_prompt:None,network_busy:false,sku_ready:false,sku_busy:false,web_open:false,web_locked:true,web_window:None,
         tray_available:tray_add(hwnd),tray_recreated:unsafe{RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())},manual_rows:Vec::new(),last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false};
     let mut worker_handle=None;
     if let Some((key,url))=config(){

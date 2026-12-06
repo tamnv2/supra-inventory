@@ -36,9 +36,9 @@ fn compact_rows(raw:&str)->io::Result<BTreeMap<String,Value>>{
     }
     Ok(rows)
 }
-fn insert_row(rows:&mut BTreeMap<String,Value>,key:String,row:Value){
-    if rows.get(&key).is_some_and(|old|number(&old["operation_ms"])>number(&row["operation_ms"])&&string(&old["result"])!="Đang xử lý"){return;}
-    rows.insert(key,row);
+fn insert_row(rows:&mut BTreeMap<String,Value>,key:String,row:Value)->bool{
+    if rows.get(&key).is_some_and(|old|old==&row||(number(&old["operation_ms"])>number(&row["operation_ms"])&&string(&old["result"])!="Đang xử lý")){return false;}
+    rows.insert(key,row);true
 }
 fn compact(rows:&BTreeMap<String,Value>)->String{
     let mut rows=rows.values().collect::<Vec<_>>();
@@ -56,9 +56,28 @@ pub(crate) fn merge_compact(shared:&str,local:&str)->io::Result<String>{
     for (key,row) in compact_rows(local)?{insert_row(&mut rows,key,row);}
     Ok(compact(&rows))
 }
-pub struct History{dir:PathBuf,day:String,rows:BTreeMap<String,Value>,invalid:usize}
+#[derive(Debug,Clone,PartialEq,Eq,Default)]
+pub struct HistoryView{pub day:String,pub rows:Vec<[String;11]>}
+fn vn_time(ms:i64)->String{
+    if ms<=0{return "--".into();}
+    let seconds=(ms/1000+7*3600).rem_euclid(86400);
+    format!("{:02}:{:02}:{:02}",seconds/3600,seconds/60%60,seconds%60)
+}
+fn view_row(row:&Value,now:i64)->[String;11]{
+    let user=string(&row["employee_code"]);
+    let level=number(&row["lock_level"]);let minutes=number(&row["lock_minutes"]);let until=number(&row["locked_until_ms"]);
+    let lock=if level==0{String::new()}else if until>now{format!("L{level} · {minutes}p · đến {}",vn_time(until))}
+        else if minutes>0{format!("L{level} · {minutes}p")}else{format!("L{level}")};
+    let wrong=number(&row["wrong_count"]);let operation=number(&row["operation_ms"]);
+    [vn_time(number(&row["sent_at_ms"])),if user.trim().is_empty(){string(&row["user_id"]).into()}else{user.into()},
+        string(&row["display_name"]).into(),string(&row["contractor_name"]).into(),string(&row["input_text"]).into(),
+        string(&row["result"]).into(),string(&row["full_picklist"]).into(),
+        if wrong>0{wrong.to_string()}else{String::new()},lock,
+        if operation>0{format!("{operation} ms")}else{String::new()},string(&row["processing_agent_user"]).into()]
+}
+pub struct History{dir:PathBuf,day:String,rows:BTreeMap<String,Value>,invalid:usize,revision:u64}
 impl History{
-    pub fn new(data:PathBuf)->Self{Self{dir:data.join("picker-history"),day:String::new(),rows:BTreeMap::new(),invalid:0}}
+    pub fn new(data:PathBuf)->Self{Self{dir:data.join("picker-history"),day:String::new(),rows:BTreeMap::new(),invalid:0,revision:0}}
     fn path(&self,day:&str)->PathBuf{self.dir.join(format!("picker-history-{day}.jsonl"))}
     pub fn load_day(&mut self,now:i64)->io::Result<()>{
         let day=shared_schedule::key(now).ok_or_else(invalid)?;
@@ -75,7 +94,7 @@ impl History{
             Err(e) if e.kind()==io::ErrorKind::NotFound=>{},
             Err(e)=>return Err(e),
         }
-        self.rows=rows;self.day=day;self.invalid=bad;Ok(())
+        self.rows=rows;self.day=day;self.invalid=bad;self.revision=self.revision.saturating_add(1);Ok(())
     }
     pub fn invalid_records(&self)->usize{self.invalid}
     pub fn record_ack(&mut self,now:i64,agent:&str,doc:&Pending,o:&Outcome)->io::Result<()>{
@@ -93,21 +112,40 @@ impl History{
         let mut file=OpenOptions::new().create(true).append(true).open(self.path(&self.day))?;
         let mut raw=serde_json::to_vec(&row).map_err(|_|invalid())?;raw.push(b'\n');
         file.write_all(&raw)?;file.flush()?;
-        self.rows.insert(w.id.clone(),row);Ok(())
+        self.rows.insert(w.id.clone(),row);self.revision=self.revision.saturating_add(1);Ok(())
     }
     /// Same current-day merge as v195 D160. Shared observations are not
     /// appended to local durable ACK storage; no disk write on listener replay.
     pub fn merge_shared(&mut self,now:i64,day:&str,raw:&str)->io::Result<()>{
         self.load_day(now)?;
         if self.day!=day{return Ok(());}
-        for (key,row) in compact_rows(raw)?{insert_row(&mut self.rows,key,row);}
+        for (key,row) in compact_rows(raw)?{if insert_row(&mut self.rows,key,row){self.revision=self.revision.saturating_add(1);}}
         Ok(())
+    }
+    pub fn revision(&self)->u64{self.revision}
+    pub fn view(&self,now:i64)->HistoryView{
+        let mut rows=self.rows.values().collect::<Vec<_>>();
+        rows.sort_by_key(|r|std::cmp::Reverse(number(&r["sent_at_ms"])));
+        HistoryView{day:self.day.clone(),rows:rows.into_iter().map(|r|view_row(r,now)).collect()}
     }
     pub fn compact_snapshot(&self)->String{compact(&self.rows)}
 }
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn view_order_and_duplicate_merge_revision(){
+        let now=1_800_000_000_000;
+        let day=shared_schedule::key(now).unwrap();
+        let mut history=History::new(PathBuf::new());history.day=day.clone();
+        let data=r#"[{"r":"a","t":1000,"u":"user-a","m":500,"s":"Đã xác nhận"},{"r":"b","t":2000,"e":"employee-b","m":100,"w":2,"l":1,"q":5,"s":"Lỗi"}]"#;
+        history.merge_shared(now,&day,data).unwrap();
+        let revision=history.revision();assert_eq!(revision,2);
+        history.merge_shared(now,&day,data).unwrap();assert_eq!(history.revision(),revision);
+        let view=history.view(now);assert_eq!(view.day,day);
+        assert_eq!(view.rows[0][1],"employee-b");assert_eq!(view.rows[0][7],"2");
+        assert_eq!(view.rows[0][8],"L1 · 5p");assert_eq!(view.rows[1][0],"07:00:01");
+        assert_eq!(view.rows[1][9],"500 ms");
+    }
     #[test]fn shared_history_merges_request_ids_and_keeps_terminal_detail(){
         let a=r#"[{"r":"a","t":2,"m":500,"s":"Đã xác nhận"},{"r":"b","t":1,"m":1,"s":"Lỗi"}]"#;
         let b=r#"[{"r":"a","t":2,"m":100,"s":"Đang xử lý"},{"r":"c","t":3,"m":2,"s":"Đã xác nhận"}]"#;
