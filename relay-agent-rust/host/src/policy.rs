@@ -54,7 +54,7 @@ fn leaf(path:&Path,name:&str)->bool{
     path.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.eq_ignore_ascii_case(name))
 }
 pub fn isolated_profile(path:&Path)->bool{
-    path.is_absolute()&&leaf(path,PROFILE_LEAF)&&path.parent().is_some_and(|p|
+    path.is_absolute()&&!path.ancestors().any(|p|leaf(p,"SUPRA Inventory")||leaf(p,"Agent Auto Confirm Pick Pack"))&&leaf(path,PROFILE_LEAF)&&path.parent().is_some_and(|p|
         leaf(p,"ConfirmBrowser")&&p.parent().is_some_and(|p|leaf(p,LOCAL_ROOT)))
 }
 pub fn isolated_runtime(path:&Path)->bool{
@@ -85,6 +85,7 @@ mod tests{
         let profile=root.join(LOCAL_ROOT).join("ConfirmBrowser").join(PROFILE_LEAF);
         assert!(isolated_profile(&profile));
         assert!(!isolated_profile(&root.join("SUPRA Inventory").join("ConfirmBrowser").join(PROFILE_LEAF)));
+        assert!(!isolated_profile(&root.join("SUPRA Inventory").join(LOCAL_ROOT).join("ConfirmBrowser").join(PROFILE_LEAF)));
         assert!(isolated_runtime(&root.join(LOCAL_ROOT).join("App").join("runtime")));
         assert!(!isolated_runtime(&root.join("SUPRA Inventory").join("ConfirmBrowser").join("runtime")));
     }
