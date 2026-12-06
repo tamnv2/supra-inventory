@@ -120,7 +120,7 @@ impl Queue{
                     ||authority.owner().as_ref()==Some(&owner)&&authority.verify_ingress()).unwrap_or(false){
                     stats.deferred+=1;continue;
                 }
-                observed(w);
+                if let Some(work)=d.work(){observed(work);}
                 accepted.push((d,recovery));
             }
             if accepted.is_empty(){continue;}

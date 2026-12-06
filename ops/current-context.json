@@ -18,10 +18,10 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E372",
+    "checkpoint_id": "D173-E373",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_CONFIRM_ACTIVITY_OUTBOX_SHARED_CAS_INTEGRATED__NATIVE_CI_PENDING__PARITY_HELD",
+    "status": "RUST_ACTIVITY_RECOVERY_BORROW_REPAIRED__NATIVE_CI_PENDING__PARITY_HELD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,

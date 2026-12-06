@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E372",
+    "id": "D173-E373",
     "date_vn": "2026-12-07",
-    "summary": "Integrate durable shared picker activity with actual Confirm and ACK runtime",
-    "status": "RUST_CONFIRM_ACTIVITY_OUTBOX_SHARED_CAS_INTEGRATED__NATIVE_CI_PENDING__PARITY_HELD",
+    "summary": "Repair Confirm activity recovery borrow",
+    "status": "RUST_ACTIVITY_RECOVERY_BORROW_REPAIRED__NATIVE_CI_PENDING__PARITY_HELD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -8277,6 +8277,28 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E373",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Repair Confirm activity observation borrow across recovery mutation",
+      "status": "RUST_ACTIVITY_RECOVERY_BORROW_REPAIRED__NATIVE_CI_PENDING__PARITY_HELD",
+      "owner_approval": true,
+      "facts": [
+        "E372 run 47704924412: host and DOM PASS; core compile FAIL E0502 in confirm_queue.rs; candidate evidence skipped. Reborrow work after grant_recovery; preserve grant ordering and observer semantics."
+      ],
+      "unverified": [
+        "Exact repaired native CI; remaining product parity and signed distribution."
+      ],
+      "evidence": "E372 core job 146257150257 compiler E0502.",
+      "next_action": "Verify repaired core and continue integrated runtime parity.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -9586,7 +9608,7 @@
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
     "code": "CONFIRM_REQUEST_TERMINAL_ACTIVITY_DURABLE_OUTBOX_SHARED_CAS_INTEGRATED__RELEASE_PARITY_GATE_CLOSED",
-    "ci": "E372_NATIVE_CI_PENDING__E371_NATIVE_4_OF_4_PASS",
+    "ci": "E373_NATIVE_CI_PENDING__E372_CORE_COMPILE_FAIL_E0502",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
