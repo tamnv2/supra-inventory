@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E353",
+    "id": "D173-E354",
     "date_vn": "2026-12-07",
-    "summary": "Exact E352 Rust CI PASS and verified migration process bottleneck; no new policy approval",
-    "status": "RUST_E352_CI_PASS__OPERATIONAL_PARITY_PENDING__PROCESS_REVIEW_PROPOSED",
+    "summary": "Draft streamlined project instructions; existing gates unchanged",
+    "status": "STREAMLINED_PROJECT_INSTRUCTIONS_DRAFT__NOT_ACTIVATED__RUST_PARITY_PENDING",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7793,6 +7793,30 @@
       ],
       "evidence": "PR1006; exact SHA 9ced515e0acbf495ccd23624fb790e6d92f233f8; run 47686437171; legacy 47686437139; state 47686437136; authority 47686436895; isolation 47686436856; agent_window.rs; AI_WORKING_CONTRACT.md; CHANGE_CONTINUITY_PROTOCOL.md.",
       "next_action": "Continue already-authorized E352 implementation; any governance change requires Owner approval. Prioritize native UI runtime integration and complete parity before signed distribution.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
+    },
+    {
+      "id": "D173-E354",
+      "date_vn": "2026-12-07",
+      "kind": "PROPOSAL",
+      "change_id": "D173",
+      "topic": "Draft streamlined project instructions for Owner review",
+      "status": "STREAMLINED_PROJECT_INSTRUCTIONS_DRAFT__NOT_ACTIVATED__RUST_PARITY_PENDING",
+      "owner_approval": false,
+      "facts": [
+        "Owner asks for a rewritten project instruction text after E353 process review; this is a drafting request, not explicit authorization to change canonical governance or enforced CI/merge gates.",
+        "Draft proposes targeted repo-first bootstrap and live PR/SHA checks, atomic batch checkpoints, reuse of existing source, integrated end-to-end delivery, scoped CI with baseline failures classified separately, no repeat approval within explicitly authorized scope, and full release verification.",
+        "Keep D172 HOLD and independent, resource allowlist, Stable Owner gate, no direct main pushes, security/secret protections, exact mandatory release gates and separate CODE/CI/RELEASE/FIELD/OWNER evidence. No runtime or workflow changes in this checkpoint."
+      ],
+      "unverified": [
+        "Owner adoption and canonical governance synchronization; current Rust operational parity and signed independent release."
+      ],
+      "evidence": "E353; PR1006 at d7f6cfd808fa6b8353606b422a058fa52da01bd7; docs/AI_WORKING_CONTRACT.md; docs/CHANGE_CONTINUITY_PROTOCOL.md; ops/project-scope.json.",
+      "next_action": "Continue previously authorized Rust work; streamlined policy remains a proposal until explicitly adopted and canonical governance reconciled.",
       "working_branch": "docs/d173-agent-rust-ui-review-20261206",
       "pr": 1006,
       "field_pass": false,
