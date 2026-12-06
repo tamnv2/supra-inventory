@@ -26,6 +26,8 @@ jobs:
         run: |
           node --experimental-strip-types --test tests/d173-e298-pickface-sku.test.mjs tests/d173-e302-base-units-publish.test.mjs
           node --test tests/d167-sku-provenance.test.mjs tests/d167-three-slot-sku.test.mjs tests/d173-e130-sku-schedule.test.mjs tests/d172-*.test.mjs
+          python3 tools/d173_e298_pickface_release_gate.py --preflight
+          node --check tools/d173_e298_pickface_smoke.mjs
           python3 tools/d173_isolation_guard.py --base "${{ github.event.pull_request.base.sha }}" --head HEAD
 
   agent-base-units-native:

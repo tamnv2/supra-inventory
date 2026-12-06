@@ -1,0 +1,11 @@
+# D173-E303 — Base Units integration candidate (06/12/2026)
+
+**Source verified; CODE/scoped CI PASS for source `42891229ca04ec1a828912157b40a7ac4bc07a75`; release gate final CI pending.** Not a Production PASS or consumer activation receipt.
+
+Owner E302 authorized existing WMS export, Agent, additive SQLite schema, FULL/DELTA, read-only Pickface API and guarded release. Original export inspected locally: 8,598 rows; 2,560 unique SKU, 2,560 with units, 0 conflicting units, 28 distinct codes. Header `Base Units` present. No original data rows, workbook, secret or auth material committed.
+
+- Agent195 uses same download in RAM; nullable unit, consistent per SKU, no guessed conversion. Manifest hash incorporates units and legacy hash remains compatible with all-unavailable data.
+- Existing staging transaction publishes to dedicated D173 unit table; valid stored values survive blank/null and old producers. Unit-only changes advance Pickface revision without Web/PDA cache wake. No extra WMS calls.
+- API uses existing dedicated bearer contract, GET `/info` and `/catalog`; full coverage flag/counts and per-row unit code or null; version/cursor fence; no additional data scope.
+- Exact source CI: [SKU source + native](https://github.com/tamnv2/supra-inventory/actions/runs/47637984516), [D172 boundary](https://github.com/tamnv2/supra-inventory/actions/runs/47637984868), [D172 backend](https://github.com/tamnv2/supra-inventory/actions/runs/47637985161), [authority](https://github.com/tamnv2/supra-inventory/actions/runs/47637983869), [state](https://github.com/tamnv2/supra-inventory/actions/runs/47637983711), [E123](https://github.com/tamnv2/supra-inventory/actions/runs/47637983990). 138/138 node tests, native Win64 build and offline parser/schedule/CDP/safety checks PASS. Final release workflow/gate source still requires exact-head CI.
+- Release sequence: protected key format preflight -> existing Worker schema and dedicated route -> authenticated transport + version-fenced catalog readback (may show units missing) -> Agent195 OTA only after identical Worker SHA successful -> authenticated full active coverage verification. Agent installation and real WMS publication cannot be inferred from OTA. No final production/field/owner pass yet. Any historical SKU absent from WMS export stays unknown, not backfilled by assumption.

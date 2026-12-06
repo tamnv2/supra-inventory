@@ -7696,16 +7696,16 @@
     "journal": "ops/change-continuity/D173.json",
     "working_branch": "docs/d173-e297-sku-read-handover-20261206",
     "pr": 1001,
-    "latest_checkpoint_id": "D173-E302",
+    "latest_checkpoint_id": "D173-E303",
     "checkpoint_date_vn": "2026-12-06",
     "capture_policy": "EACH_SUBSTANTIVE_DXXX_TURN_APPEND_AND_VERIFY_GITHUB_COMMIT__READ_ONLY_NO_OP_NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
-    "owner_release_gate": "E302_VERIFIED_BASE_UNITS_SOURCE_AND_EXACT_AGENT_WORKER_GATES_REQUIRED",
+    "owner_release_gate": "E303_SCOPE_APPROVED__FINAL_EXACT_CI_AND_PROTECTED_KEY_PREFLIGHT_REQUIRED",
     "repo_not_available": "REPO_NOT_VERIFIED__NO_INFERRED_STATUS_OR_MUTATION",
     "write_not_available": "CHECKPOINT_NOT_SAVED__DO_NOT_CLAIM_DURABLE",
     "working_pr": 1001,
     "active_working_branch": "docs/d173-e297-sku-read-handover-20261206",
-    "working_pr_lifecycle": "PR1001_OPEN_DRAFT_BASE_UNITS_SOURCE_BLOCKED"
+    "working_pr_lifecycle": "PR1001_OPEN_DRAFT_E303_RELEASE_GATE_CI_PENDING"
   },
   "d167_web_visual_layout_20261012": {
     "status": "OWNER_APPROVED_BETA_RELEASE__PENDING_MAIN_CI_DEPLOY_HEALTH",
@@ -15320,22 +15320,29 @@
     "change_id": "D173-E298",
     "pr": 1001,
     "branch": "docs/d173-e297-sku-read-handover-20261206",
-    "status": "BASE_UNITS_SOURCE_EVIDENCE_REQUIRED__KEY_OWNER_REPORTED__PRODUCTION_HOLD",
+    "status": "BASE_UNITS_SOURCE_AND_CORE_NATIVE_CI_PASS__PROTECTED_RELEASE_GATE_FINAL_CI_PENDING",
     "base_main_sha": "6402c6fd1c029ff968a7e233d3662cffc4dbf357",
-    "code": "E298_READ_ONLY_SOURCE_SCOPED_PASS__BASE_UNITS_NOT_IMPLEMENTED",
-    "ci": "E298_PRIOR_HEAD_SCOPED_PASS",
-    "release": "HOLD_BASE_UNITS_SOURCE_EVIDENCE_AND_EXACT_GATE",
+    "code": "E302_CORE_AND_AGENT195_SOURCE_PASS",
+    "ci": "E302_SOURCE_SCOPED_PASS__E303_FINAL_GATE_HEAD_PENDING",
+    "release": "PENDING_PROTECTED_WORKER_THEN_AGENT195_THEN_COVERAGE",
     "field_pass": false,
     "owner_pass": false,
-    "source_ci_sha": "0b621496c3a47c751ef53c53acc8ec13be4e6ee0",
+    "source_ci_sha": "42891229ca04ec1a828912157b40a7ac4bc07a75",
     "source_ci_run_ids": [
-      47616711151,
-      47616711157,
-      47616710790,
-      47616711089
+      47637984516,
+      47637984868,
+      47637985161,
+      47637983869,
+      47637983711,
+      47637983990
     ],
     "owner_key_reported_created": true,
     "credential_runtime_verified": false,
-    "base_units_source_verified": false
+    "base_units_source_verified": true,
+    "source_rows": 8598,
+    "source_skus": 2560,
+    "source_units_covered": 2560,
+    "source_unit_conflicts": 0,
+    "target_agent_version": 195
   }
 }

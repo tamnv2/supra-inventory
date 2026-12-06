@@ -1170,8 +1170,8 @@ jobs:
             echo "D170_PHASE3B_OAUTH_OFFICIAL_START_LEGACY_BRIDGE_AND_CALLBACK_FAIL_CLOSED_PASS"
           fi
 
-      - name: D173 E298 authenticated production readback (no data or credential logs)
+      - name: D173 E302 authenticated transport readback before Agent OTA (not full coverage PASS)
         if: startsWith(github.event.head_commit.message, 'D173-E298_PICKFACE_SKU_PRODUCTION_RELEASE:')
         env:
           PICKFACE_KEY: ${{ secrets.D173_PICKFACE_SKU_KEY }}
-        run: node tools/d173_e298_pickface_smoke.mjs
+        run: node tools/d173_e298_pickface_smoke.mjs --transport-only
