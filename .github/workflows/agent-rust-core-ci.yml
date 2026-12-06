@@ -20,3 +20,18 @@ jobs:
         run: cargo test --locked --all-targets
       - name: Build library
         run: cargo build --locked --release
+  host:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: relay-agent-rust/host
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve host lockfile (bootstrap only)
+        run: |
+          cargo generate-lockfile
+          Get-Content Cargo.lock | ForEach-Object { Write-Output ("HOSTLOCK|" + $_) }
+      - name: Test Host policies without WMS or network runtime
+        run: cargo test --locked --all-targets
+      - name: Build native Host executable (no release)
+        run: cargo build --locked --release
