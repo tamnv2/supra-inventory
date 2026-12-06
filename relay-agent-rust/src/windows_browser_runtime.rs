@@ -138,6 +138,23 @@ impl WebSession{
         }
         Ok(results)
     }
+    /// The main worker alone opens the fixed read-only side page. Transfer
+    /// only the verified side socket; never the main browser/client.
+    pub fn begin_sku_side(&mut self)->Result<(),crate::sku_publish::Error>{
+        use crate::sku_publish::Error as E;
+        if !self.operational_ready(){return Err(E::WorkerRejected);}
+        self.close_sku_side()?;
+        self.browser.as_mut().ok_or(E::WorkerRejected)?.open_sku_side().map_err(|_|E::WorkerTransport)
+    }
+    pub fn attach_sku_side(&mut self)->Result<SkuSide,crate::sku_publish::Error>{
+        use crate::sku_publish::Error as E;
+        if !self.operational_ready(){return Err(E::WorkerRejected);}
+        let socket=self.host.attach_sku().map_err(|_|E::WorkerTransport)?;
+        Ok(SkuSide{socket:Some(socket),window:self.window.clone(),closed:false})
+    }
+    pub fn close_sku_side(&mut self)->Result<(),crate::sku_publish::Error>{
+        if self.window.close_sku_side().is_err(){self.operational=false;return Err(crate::sku_publish::Error::WorkerRejected);}Ok(())
+    }
     /// The fixed read-only WMS child uses the same protected profile. Close
     /// its controller on every outcome, including partial creation/timeouts.
     pub fn export_sku(&mut self,mut still:impl FnMut()->bool)->Result<crate::sku_workbook::Workbook,crate::sku_publish::Error>{
@@ -167,6 +184,27 @@ impl WebSession{
         self.browser=None;self.operational=false;self.host.stop().map(|_|()).map_err(|_|Error::BrowserStopUnverified)
     }
 }
+/// Exclusive side socket stays in the Agent process, with fixed capture
+/// and download scope. No authority or raw headers escape this task.
+pub struct SkuSide{socket:Option<Socket>,window:HostWindow,closed:bool}
+impl SkuSide{
+    pub fn export(mut self,mut still:impl FnMut()->bool)->Result<crate::sku_workbook::Workbook,crate::sku_publish::Error>{
+        use crate::sku_publish::Error as E;
+        let result=(||{
+            if !still(){return Err(E::WorkerRejected);}
+            let mut socket=self.socket.take().ok_or(E::WorkerRejected)?;
+            let deadline=Instant::now()+Duration::from_secs(105);
+            let headers=crate::sku_export::capture(&mut socket,&mut still,deadline).map_err(|_|E::WorkerTransport)?;
+            drop(socket);
+            let data=crate::windows_http::download_sku(&headers,&mut still)?;
+            if !still(){return Err(E::WorkerRejected);}
+            crate::sku_workbook::parse(&data).map_err(|_|E::InvalidWorkbook)
+        })();
+        if self.window.close_sku_side().is_err(){return Err(E::WorkerRejected);}
+        self.closed=true;result
+    }
+}
+impl Drop for SkuSide{fn drop(&mut self){self.socket=None;if !self.closed{let _=self.window.close_sku_side();}}}
 #[cfg(test)]
 mod tests{
     use super::*;

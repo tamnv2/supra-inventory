@@ -194,6 +194,7 @@ impl PendingListener{
         if docs.is_empty(){None}else{Some(ListenerBatch{owner:self.owner.clone(),docs})}
     }
     pub fn has_pending(&self)->bool{self.inbox.lock().is_ok_and(|s|!s.docs.is_empty())}
+    pub(crate) fn pending_probe(&self)->Arc<dyn Fn()->bool+Send+Sync>{let inbox=self.inbox.clone();Arc::new(move||inbox.lock().map_or(true,|s|!s.docs.is_empty()||s.done.is_some()))}
     pub fn stop(&mut self)->std::thread::Result<()>{
         if let Some(cancel)=self.cancel.take(){let _=cancel.send(());}
         let result=self.task.take().map_or(Ok(()),JoinHandle::join);

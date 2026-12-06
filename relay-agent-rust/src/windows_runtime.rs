@@ -48,6 +48,9 @@ impl Drop for ConsentTask{
 }
 /// One owner for native HA, serialized Confirm and local terminal history.
 /// No scheduler or listener is started implicitly.
+#[derive(Clone)]
+pub struct SkuPermit{pub session:Arc<AuthenticatedSession>,pub instance:String,pub generation:String,pub until:i64,pub pending:Arc<dyn Fn()->bool+Send+Sync>}
+
 pub struct NativeBusiness{
     ha:NativeHa,confirm:crate::confirm_runtime::ConfirmRuntime,history:history::History,
     fleet:Vec<crate::presence::View>,
@@ -257,6 +260,19 @@ impl<'a> SessionRuntime<'a>{
     pub fn sku_client<'r>(&'r mut self,business:Option<&'r NativeBusiness>,local:crate::ha_runtime::Local)
         ->crate::sku_worker::Client<crate::windows_http::WindowsSkuWire,SkuProof<'r,'a>>{
         crate::sku_worker::Client{wire:crate::windows_http::WindowsSkuWire,proof:SkuProof{runtime:self,business,local}}
+    }
+    /// Local-only snapshot for the independent SKU lane. The actual worker
+    /// rechecks the shared session before using it; no extra provider polling.
+    pub fn sku_permit(&self,b:&NativeBusiness,local:crate::ha_runtime::Local,read_only:bool)->Option<SkuPermit>{
+        let session=self.session.as_ref()?.clone();
+        if b.stopping()||!b.ha.matches(&self.instance,&session)||session.expires_at_ms<=local.now{return None;}
+        let pending=b.pending.as_ref().map(|p|p.pending_probe()).unwrap_or_else(||Arc::new(||false));
+        let (generation,until)=if read_only{(String::new(),session.expires_at_ms)}else{
+            let g=b.sku_generation(local)?;
+            let ack=b.ha.proof(&g,local.now)?;
+            (g,ack.at().saturating_add(crate::ha_wire::FAILOVER_MS).min(session.expires_at_ms))
+        };
+        Some(SkuPermit{session,instance:self.instance.clone(),generation,until,pending})
     }
     pub fn request_code(&mut self,identifier:&str)->Result<(),Error>{
         if self.session.is_some(){return Err(Error::AlreadyAuthenticated);}
@@ -653,7 +669,7 @@ impl<'a> SessionRuntime<'a>{
     /// generation; only durable ACK outcomes enter isolated local history.
     pub fn business_confirm_cycle(&mut self,b:&mut NativeBusiness,web:Option<&mut crate::windows_browser_runtime::WebSession>,
         local:impl Fn()->crate::ha_runtime::Local,
-        wake:std::sync::Arc<dyn Fn()+Send+Sync>,network:&str,token:impl FnMut()->String)
+        wake:std::sync::Arc<dyn Fn()+Send+Sync>,network:&str,token:impl FnMut()->String,sku_cancel:Option<&AtomicBool>)
         ->Result<crate::confirm_runtime::CycleResult,Error>{
         self.refresh_if_needed()?;
         let session=self.session.as_ref().ok_or(Error::NotAuthenticated)?;
@@ -692,6 +708,7 @@ impl<'a> SessionRuntime<'a>{
         let result=self.confirm_cycle(&mut b.confirm,&mut b.ha.coordinator,&mut WindowsSessionTransport,
             sample,proof,browser,ready,poll,listener,network,token,crate::usage_guard::reserve_resilience,
             |fields|picker.borrow_mut().apply(fields),|w|{
+                if let Some(cancel)=sku_cancel{cancel.store(true,Ordering::Release);}
                 if picker.borrow().accepts_activity(w){activity.borrow_mut().observe(w,None,now_ms());}
                 picker.borrow_mut().observe(w);
             },|doc,out|{

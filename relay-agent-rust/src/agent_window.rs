@@ -6,7 +6,7 @@ use supra_agent_core::{auth,local_identity::{LocalPaths,single_instance::{MainIn
     ha_runtime::Local,ha_wire::Role,usage_guard,vps_reclaim::Notice,vps_wire::Decision,
     windows_browser_runtime::WebSession,windows_host_window::HostWindow,windows_network::{self,Mode},shared_schedule::{Action as ScheduleAction,View as ScheduleView}};
 use std::{cell::{Cell,RefCell},ffi::c_void,io,path::PathBuf,ptr,
-    sync::{mpsc::{self,Sender,Receiver,RecvTimeoutError},Arc,atomic::{AtomicBool,Ordering}},thread,time::{Duration,Instant}};
+    sync::{mpsc::{self,Sender,Receiver,RecvTimeoutError},Arc,Mutex,atomic::{AtomicBool,AtomicU64,Ordering}},thread,time::{Duration,Instant}};
 
 type H=*mut c_void;
 #[repr(C)]
@@ -184,7 +184,7 @@ enum Event{
     BusinessStatus(&'static str),
     BusinessRevoked{web_open:bool,cleaned:bool},
     ManualRows(Vec<(String,&'static str)>),
-    SkuRows(Vec<String>),SkuReady(bool),SkuApproval(String,Sender<bool>),
+    SkuRows(Vec<String>),SkuReady(bool),SkuBusy(bool),SkuApproval(String,Sender<bool>),
     NetworkStatus(&'static str,bool),Observation(Vec<String>),Schedule(ScheduleView),
     VpsNotice(Option<Notice>),VpsResult(String,bool,&'static str),
     HandoffChoices(Vec<(String,String)>),HandoffStatus(&'static str),
@@ -321,26 +321,136 @@ fn native_handoff_idle(window:usize,busy:&AtomicBool)->bool{
 fn safe_serial_handoff(primary:bool,protected_or_absent:bool,pending:bool,network_epoch:bool,local_wake:bool,ui_idle:bool)->bool{
     primary&&protected_or_absent&&!pending&&network_epoch&&!local_wake&&ui_idle
 }
+
+type SkuError=supra_agent_core::sku_publish::Error;
+type SkuPermit=supra_agent_core::windows_runtime::SkuPermit;
+type SkuSide=supra_agent_core::windows_browser_runtime::SkuSide;
+type SkuSchedule=supra_agent_core::sku_coordinator::Runtime;
+#[derive(Clone)]
+struct SkuGate{permit:Arc<Mutex<Option<SkuPermit>>>,cancel:Arc<AtomicBool>,
+    epoch:(Arc<AtomicU64>,u64),generation:String,read_only:bool}
+impl SkuGate{
+    fn current(&self,cleanup:bool)->Option<SkuPermit>{
+        if self.epoch.0.load(Ordering::Acquire)!=self.epoch.1{return None;}
+        if !cleanup&&self.cancel.load(Ordering::Acquire){return None;}
+        let p=self.permit.lock().ok()?.clone()?;
+        let now=usage_guard::now_ms();
+        if p.session.expires_at_ms<=now{return None;}
+        if !self.read_only&&!cleanup&&(p.generation!=self.generation||p.until<=now||(p.pending)()){
+            return None;
+        }
+        Some(p)
+    }
+    fn still(&self)->bool{self.current(false).is_some()}
+}
+struct LaneProof{gate:SkuGate,cleanup:bool,verified:bool}
+impl supra_agent_core::sku_worker::SessionProof for LaneProof{
+    fn prepare(&mut self,g:Option<&str>)->Result<String,SkuError>{
+        use supra_agent_core::{firestore_session::FirestoreStore,session_lifecycle,windows_http::WindowsSessionTransport};
+        let p=self.gate.current(self.cleanup).ok_or(SkuError::WorkerRejected)?;
+        if g.is_some_and(|g|g!=self.gate.generation||g!=p.generation){return Err(SkuError::WorkerRejected);}
+        if !self.verified||g.is_some()||self.cleanup{
+            session_lifecycle::require_current(&mut FirestoreStore::new(WindowsSessionTransport),&p.session,&p.instance).map_err(|_|SkuError::WorkerRejected)?;
+            self.verified=true;
+        }
+        let fresh=self.gate.current(self.cleanup).ok_or(SkuError::WorkerRejected)?;
+        if fresh.session.firebase_uid!=p.session.firebase_uid||fresh.session.app_user_id!=p.session.app_user_id{return Err(SkuError::WorkerRejected);}
+        Ok(fresh.session.id_token.clone())
+    }
+}
+struct LaneClient{sup:supra_agent_core::sku_worker::Client<supra_agent_core::windows_http::WindowsSkuWire,LaneProof>}
+impl supra_agent_core::sku_publish::Worker for LaneClient{
+    fn send(&mut self,op:&'static str,data:&serde_json::Value)->Result<serde_json::Value,SkuError>{
+        use supra_agent_core::sku_publish::Worker;
+        self.sup.proof.cleanup=matches!(op,"abort"|"status");
+        self.sup.send(op,data)
+    }
+}
+struct SideRequest{reply:Sender<Result<SkuSide,SkuError>>,started:bool,deadline:Instant}
+struct SkuOutput{schedule:SkuSchedule,lines:Option<Vec<String>>,metrics:Option<String>,message:&'static str}
+struct SkuTask{gate:SkuGate,open:Receiver<SideRequest>,pending:Option<SideRequest>,join:Option<thread::JoinHandle<SkuOutput>>}
+impl SkuTask{
+    fn launch(mut schedule:SkuSchedule,permit:SkuPermit,epoch:(Arc<AtomicU64>,u64),manual:Option<SecretText>,read_only:bool,
+        tx:Sender<Event>,window:usize,wake:Arc<dyn Fn()+Send+Sync>)->io::Result<Self>{
+        let gate=SkuGate{generation:permit.generation.clone(),permit:Arc::new(Mutex::new(Some(permit))),cancel:Arc::new(AtomicBool::new(false)),epoch,read_only};
+        let (open_send,open)=mpsc::channel();let work=gate.clone();
+        let join=thread::Builder::new().name("supra-sku-lane".into()).spawn(move||{
+            use supra_agent_core::sku_coordinator as sku;
+            let mut lines=None;let mut metrics=None;let mut message="";
+            let mut client=LaneClient{sup:supra_agent_core::sku_worker::Client{wire:supra_agent_core::windows_http::WindowsSkuWire,
+                proof:LaneProof{gate:work.clone(),cleanup:false,verified:false}}};
+            let now=usage_guard::now_ms();
+            let result=(||->Result<(),SkuError>{
+                let p=work.current(false).ok_or(SkuError::WorkerRejected)?;
+                let day=sku::day(now)?;
+                if read_only{lines=Some(sku::load(&mut client,&day)?.lines);return Ok(());}
+                let g=&work.generation;let instance=&p.instance;
+                let slot=if let Some(proof)=manual.as_ref(){
+                    sku::manual_slot(&mut client,&day,instance,g,&generation(),&proof.0)?
+                }else{
+                    let v=sku::load(&mut client,&day)?;lines=Some(v.lines);
+                    let Some(slot)=schedule.select(&v.slots,&day,now)else{return Ok(());};slot
+                };
+                let workbook=sku::run_job(&mut client,&day,&slot,instance,g,||{
+                    if !work.still(){return Err(SkuError::WorkerRejected);}
+                    let (reply,answer)=mpsc::channel();let deadline=Instant::now()+Duration::from_secs(25);
+                    open_send.send(SideRequest{reply,started:false,deadline}).map_err(|_|SkuError::WorkerRejected)?;wake();
+                    let side=loop{
+                        if !work.still()||Instant::now()>=deadline{return Err(SkuError::WorkerRejected);}
+                        match answer.recv_timeout(Duration::from_millis(150)){Ok(r)=>break r?,Err(RecvTimeoutError::Timeout)=>{},Err(_)=>return Err(SkuError::WorkerRejected)}
+                    };
+                    side.export(||work.still())
+                },|m|sku_approval(&tx,window,m,||!work.still()))?;
+                metrics=Some(sku_metrics(&workbook));schedule.defer(usage_guard::now_ms(),sku::AFTER_DONE_RECHECK_MS);
+                if work.still(){if let Ok(v)=sku::load(&mut client,&day){lines=Some(v.lines);}}
+                message="Đã cập nhật SKU và xác minh dữ liệu lưu trên hệ thống.";Ok(())
+            })();
+            if let Err(e)=result{if !read_only{schedule.defer(usage_guard::now_ms(),sku::ATTEMPT_COOLDOWN_MS);}message=sku_error(&e);}
+            let out=SkuOutput{schedule,lines,metrics,message};wake();out
+        })?;
+        Ok(Self{gate,open,pending:None,join:Some(join)})
+    }
+    fn cancel(&self){self.gate.cancel.store(true,Ordering::Release);}
+    fn update(&self,permit:Option<SkuPermit>){
+        if permit.as_ref().is_none_or(|p|!self.gate.read_only&&p.generation!=self.gate.generation){self.cancel();}
+        if let Ok(mut slot)=self.gate.permit.lock(){*slot=permit;}
+    }
+    fn serve_side(&mut self,web:&mut Option<WebSession>){
+        if self.pending.is_none(){self.pending=self.open.try_recv().ok();}
+        let Some(mut r)=self.pending.take()else{return;};
+        if !self.gate.still()||Instant::now()>=r.deadline{
+            if r.started{if let Some(w)=web.as_mut(){let _=w.close_sku_side();}}
+            let _=r.reply.send(Err(SkuError::WorkerRejected));return;
+        }
+        let Some(w)=web.as_mut()else{let _=r.reply.send(Err(SkuError::WorkerRejected));return;};
+        if !r.started{if let Err(e)=w.begin_sku_side(){let _=r.reply.send(Err(e));return;}r.started=true;}
+        match w.attach_sku_side(){Ok(side)=>{let _=r.reply.send(Ok(side));},Err(_)=>self.pending=Some(r)}
+    }
+    fn finished(&self)->bool{self.join.as_ref().is_some_and(|j|j.is_finished())}
+    fn finish(mut self)->Option<SkuOutput>{self.join.take()?.join().ok()}
+}
+impl Drop for SkuTask{fn drop(&mut self){self.cancel();self.pending=None;if let Some(j)=self.join.take(){let _=j.join();}}}
+
 struct ApplicationBusiness{
     owner:Option<NativeBusiness>,network:Option<windows_network::Runtime>,network_attempted:bool,
     network_display:Option<(&'static str,bool)>,observation:Vec<String>,shift:ScheduleView,
     next_ha:Instant,next_browser:Instant,next_open:Instant,next_start:Instant,
     suppressed:bool,was_ready:bool,last_status:Option<&'static str>,
-    sku:supra_agent_core::sku_coordinator::Runtime,sku_lines:Vec<String>,sku_metrics:Option<String>,sku_ready:bool,sku_primary:bool,
+    sku:supra_agent_core::sku_coordinator::Runtime,sku_lines:Vec<String>,sku_metrics:Option<String>,sku_ready:bool,sku_primary:bool,sku_task:Option<SkuTask>,
     consent:Option<Notice>,
 }
 impl ApplicationBusiness{
     fn new()->Self{let now=Instant::now();Self{owner:None,network:None,network_attempted:false,network_display:None,observation:Vec::new(),shift:Default::default(),next_ha:now,next_browser:now,
         next_open:now,next_start:now,suppressed:false,was_ready:false,last_status:None,
-        sku:Default::default(),sku_lines:vec![],sku_metrics:None,sku_ready:false,sku_primary:false,consent:None}}
-    fn new_session(&mut self){self.network=None;self.network_attempted=false;self.network_display=None;self.observation.clear();self.shift=Default::default();self.suppressed=false;self.was_ready=false;self.next_start=Instant::now();
+        sku:Default::default(),sku_lines:vec![],sku_metrics:None,sku_ready:false,sku_primary:false,sku_task:None,consent:None}}
+    fn new_session(&mut self){self.sku_task=None;self.network=None;self.network_attempted=false;self.network_display=None;self.observation.clear();self.shift=Default::default();self.suppressed=false;self.was_ready=false;self.next_start=Instant::now();
         self.next_open=Instant::now();self.next_browser=Instant::now();self.next_ha=Instant::now();
         self.sku=Default::default();self.sku_lines.clear();self.sku_metrics=None;self.sku_ready=false;self.sku_primary=false;self.consent=None;}
     fn stop(&mut self,runtime:&mut SessionRuntime<'_>)->Result<(),Error>{
-        self.network=None;self.network_attempted=false;
+        self.sku_task=None;self.network=None;self.network_attempted=false;
         stop_retaining_on_error(&mut self.owner,|b|runtime.stop_business(b,generation))
     }
-    fn revoke_local(&mut self){self.network=None;self.network_attempted=false;self.network_display=None;self.observation.clear();self.shift=Default::default();self.owner=None;self.was_ready=false;self.last_status=None;self.sku=Default::default();self.sku_lines.clear();self.sku_metrics=None;self.sku_ready=false;self.sku_primary=false;self.consent=None;}
+    fn revoke_local(&mut self){self.sku_task=None;self.network=None;self.network_attempted=false;self.network_display=None;self.observation.clear();self.shift=Default::default();self.owner=None;self.was_ready=false;self.last_status=None;self.sku=Default::default();self.sku_lines.clear();self.sku_metrics=None;self.sku_ready=false;self.sku_primary=false;self.consent=None;}
     fn status(&mut self,tx:&Sender<Event>,window:usize,status:&'static str){
         if self.last_status!=Some(status){self.last_status=Some(status);let _=notify(tx,window,Event::BusinessStatus(status));}
     }
@@ -364,6 +474,7 @@ impl ApplicationBusiness{
         }
         if let Some(n)=self.network.as_mut(){
             if n.observe_epoch(){
+                if let Some(task)=self.sku_task.as_ref(){task.cancel();}
                 if let Some(b)=self.owner.as_mut(){b.network_transition()?;}
                 self.next_ha=Instant::now();self.next_browser=Instant::now();
                 self.sku.reset_wake();
@@ -401,6 +512,7 @@ impl ApplicationBusiness{
         let owned=web.as_ref().is_some_and(WebSession::protected);
         let urgent=self.was_ready&&!ready;
         if ready!=self.was_ready{self.was_ready=ready;self.changed_browser();}
+        let sku_active=self.sku_task.as_ref().is_some_and(|t|!t.gate.read_only);
         let b=self.owner.as_mut().ok_or(Error::NotAuthenticated)?;
         if let Some((id,result))=b.reap_consent(){
             match result{
@@ -429,7 +541,7 @@ impl ApplicationBusiness{
         let protected_or_absent=web.as_ref().is_none_or(WebSession::protected);
         let role_sample=||{
             let mut l=sample();
-            l.safe_handoff=safe_serial_handoff(primary,protected_or_absent,pending,
+            l.safe_handoff=!sku_active&&safe_serial_handoff(primary,protected_or_absent,pending,
                 epoch.is_some()&&same_epoch(),signal.load(Ordering::Acquire),
                 primary&&!pending&&native_handoff_idle(window,ui_busy));
             l
@@ -447,16 +559,22 @@ impl ApplicationBusiness{
         }
         if !same_epoch(){b.network_transition()?;return Ok(());}
         let pending=b.pending_confirm();
-        let target_sample=||{let mut l=sample();l.safe_handoff=epoch.is_some()&&same_epoch()&&!pending&&!signal.load(Ordering::Acquire)&&native_handoff_idle(window,ui_busy);l};
+        let target_sample=||{let mut l=sample();l.safe_handoff=!sku_active&&epoch.is_some()&&same_epoch()&&!pending&&!signal.load(Ordering::Acquire)&&native_handoff_idle(window,ui_busy);l};
         runtime.target_handoff_cycle(b,target_sample,||{let ok=web.as_mut().is_some_and(WebSession::targeted_preflight);ready_cell.set(ok);ok&&same_epoch()},generation)?;
         if let Some(message)=runtime.handoff_status(b){let _=notify(tx,window,Event::HandoffStatus(message));}
         if !same_epoch(){b.network_transition()?;return Ok(());}
+        if let Some(task)=self.sku_task.as_ref(){
+            let p=if !same_epoch()||mode.blocks_worker(){None}else{runtime.sku_permit(b,sample(),task.gate.read_only)};
+            task.update(p);
+            if !task.gate.read_only&&b.pending_confirm(){task.cancel();}
+        }
         if runtime.business_confirm_due(b,sample()){
-            let result=runtime.business_confirm_cycle(b,web.as_mut(),sample,wake.clone(),mode.wire(),generation)?;
+            let cancel=self.sku_task.as_ref().filter(|t|!t.gate.read_only).map(|t|t.gate.cancel.as_ref());
+            let result=runtime.business_confirm_cycle(b,web.as_mut(),sample,wake.clone(),mode.wire(),generation,cancel)?;
             if result.rest_error.is_some(){self.next_ha=Instant::now();}
         }
         runtime.business_activity_cycle(b,wake.clone());
-        runtime.business_summary_cycle(b,sample(),wake);
+        runtime.business_summary_cycle(b,sample(),wake.clone());
         let observed=b.observation_lines();
         if self.observation!=observed{
             self.observation=observed;let _=notify(tx,window,Event::Observation(self.observation.clone()));
@@ -481,8 +599,10 @@ impl ApplicationBusiness{
         let shift=b.schedule_view(sample());
         if self.shift!=shift{self.shift=shift;let _=notify(tx,window,Event::Schedule(self.shift.clone()));}
         self.status(tx,window,status);
-        if sku_ready&&self.sku.due(usage_guard::now_ms())&&!signal.load(Ordering::Acquire){
-            if let Err(e)=self.sku_cycle(runtime,web,tx,window,signal,None,false){
+        if let Some(task)=self.sku_task.as_mut(){task.serve_side(web);}
+        self.reap_sku(web,tx,window);
+        if self.sku_task.is_none()&&sku_ready&&self.sku.due(usage_guard::now_ms())&&!signal.load(Ordering::Acquire){
+            if let Err(e)=self.sku_start(runtime,web,tx,window,None,false,wake){
                 if definitive(&e){return Err(e);}
                 if self.sku.due(usage_guard::now_ms()){
                     self.sku.defer(usage_guard::now_ms(),supra_agent_core::sku_coordinator::NOT_READY_RECHECK_MS);
@@ -500,72 +620,27 @@ impl ApplicationBusiness{
     /// All entry points share the serialized owned browser and real session.
     /// Existing Confirm ingress can interrupt the side export; no automatic
     /// SKU request is issued without verified PRIMARY and a due local wake.
-    fn sku_cycle(&mut self,runtime:&mut SessionRuntime<'_>,web:&mut Option<WebSession>,tx:&Sender<Event>,window:usize,
-        signal:&AtomicBool,manual:Option<&str>,read_only:bool)->Result<(),Error>{
-        use supra_agent_core::{sku_coordinator as sku,sku_publish::Error as E};
-        if !RELEASE_PARITY_READY||self.network.as_ref().is_some_and(|n|n.mode().blocks_worker()){return Err(Error::BrowserUnavailable);}
+    fn reap_sku(&mut self,web:&mut Option<WebSession>,tx:&Sender<Event>,window:usize){
+        if !self.sku_task.as_ref().is_some_and(SkuTask::finished){return;}
+        let task=self.sku_task.take().unwrap();let read_only=task.gate.read_only;
+        if !read_only{if let Some(w)=web.as_mut(){let _=w.close_sku_side();}}
+        if let Some(out)=task.finish(){self.sku=out.schedule;if let Some(l)=out.lines{self.sku_lines=l;}if out.metrics.is_some(){self.sku_metrics=out.metrics;}self.sku_render(tx,window,out.message);}
+        else{self.sku.defer(usage_guard::now_ms(),supra_agent_core::sku_coordinator::ATTEMPT_COOLDOWN_MS);self.sku_render(tx,window,"Chưa xác minh được kết quả SKU.");}
+        let _=notify(tx,window,Event::SkuBusy(false));
+    }
+    fn sku_start(&mut self,runtime:&mut SessionRuntime<'_>,web:&mut Option<WebSession>,tx:&Sender<Event>,window:usize,
+        manual:Option<SecretText>,read_only:bool,wake:Arc<dyn Fn()+Send+Sync>)->Result<(),Error>{
+        use supra_agent_core::sku_coordinator as sku;
+        if !RELEASE_PARITY_READY||self.sku_task.is_some()||self.network.as_ref().is_none_or(|n|n.mode().blocks_worker()){return Err(Error::BrowserUnavailable);}
         let now=usage_guard::now_ms();
-        let day=sku::day(now).map_err(|_|Error::BrowserUnavailable)?;
-        let ready=web.as_ref().is_some_and(WebSession::operational_ready);
-        let local=local_proof(ready,web.as_ref().is_some_and(WebSession::protected),false);
-        if read_only{
-            runtime.require_current()?;
-            let mut client=runtime.sku_client(self.owner.as_ref(),local);
-            match sku::load(&mut client,&day){
-                Ok(view)=>{self.sku_lines=view.lines;self.sku_render(tx,window,"");return Ok(())},
-                Err(e)=>{self.sku_render(tx,window,sku_error(&e));return Err(Error::BrowserUnavailable)}
-            }
-        }
-        let Some(b)=self.owner.as_ref()else{return Err(Error::NotAuthenticated);};
-        let Some(g)=b.sku_generation(local)else{return Err(Error::BrowserUnavailable);};
-        if b.pending_confirm()||signal.load(Ordering::Acquire){return Err(Error::BrowserUnavailable);}
-        if manual.is_none()&&(now+7*3600000).rem_euclid(86_400_000)<5*3600000{
-            self.sku.defer(now,sku::Runtime::until_next_05(now));return Ok(());
-        }
-        let instance=runtime.instance_id().to_owned();
-        runtime.require_current()?;
-        let mut client=runtime.sku_client(Some(b),local);
-        let result:Result<Option<supra_agent_core::sku_workbook::Workbook>,E>=(||{
-            let slot=if let Some(proof)=manual{
-                let run=generation();
-                sku::manual_slot(&mut client,&day,&instance,&g,&run,proof)?
-            }else{
-                let view=sku::load(&mut client,&day)?;
-                self.sku_lines=view.lines;
-                let Some(slot)=self.sku.select(&view.slots,&day,now)else{return Ok(None);};
-                slot
-            };
-            let w=web.as_mut().ok_or(E::WorkerRejected)?;
-            let interrupted=||signal.load(Ordering::Acquire)||b.pending_confirm();
-            if interrupted(){return Err(E::WorkerRejected);}
-            let workbook=sku::run_job(&mut client,&day,&slot,&instance,&g,||{
-                let workbook=w.export_sku(||!interrupted()&&b.sku_generation(Local{now:usage_guard::now_ms(),..local}).as_deref()==Some(g.as_str()))?;
-                if interrupted(){return Err(E::WorkerRejected);}
-                Ok(workbook)
-            },|message|sku_approval(tx,window,message,interrupted))?;
-            Ok(Some(workbook))
-        })();
-        match result{
-            Ok(Some(workbook))=>{
-                self.sku_metrics=Some(sku_metrics(&workbook));
-                self.sku.defer(usage_guard::now_ms(),sku::AFTER_DONE_RECHECK_MS);
-                if let Ok(view)=sku::load(&mut client,&day){self.sku_lines=view.lines;}
-                // DONE only comes from verified Worker receipt and fingerprint.
-                let mut lines=self.sku_lines.clone();
-                if let Some(m)=&self.sku_metrics{lines.push(m.clone());}
-                lines.push("Đã cập nhật SKU và xác minh dữ liệu lưu trên hệ thống.".into());
-                let _=notify(tx,window,Event::SkuRows(lines));Ok(())
-            },
-            Ok(None)=>{
-                let mut lines=self.sku_lines.clone();if let Some(m)=&self.sku_metrics{lines.push(m.clone());}
-                let _=notify(tx,window,Event::SkuRows(lines));Ok(())
-            },
-            Err(e)=>{
-                self.sku.defer(usage_guard::now_ms(),sku::ATTEMPT_COOLDOWN_MS);
-                let mut lines=self.sku_lines.clone();lines.push(sku_error(&e).into());
-                let _=notify(tx,window,Event::SkuRows(lines));Err(Error::BrowserUnavailable)
-            }
-        }
+        if !read_only&&manual.is_none()&&(now+7*3600000).rem_euclid(86_400_000)<5*3600000{self.sku.defer(now,sku::Runtime::until_next_05(now));return Ok(());}
+        let local=local_proof(web.as_ref().is_some_and(WebSession::operational_ready),web.as_ref().is_some_and(WebSession::protected),false);
+        let b=self.owner.as_ref().ok_or(Error::NotAuthenticated)?;
+        if !read_only&&b.pending_confirm(){return Err(Error::BrowserUnavailable);}
+        let p=runtime.sku_permit(b,local,read_only).ok_or(Error::BrowserUnavailable)?;
+        let epoch=self.network.as_ref().ok_or(Error::BrowserUnavailable)?.epoch();
+        self.sku_task=Some(SkuTask::launch(std::mem::take(&mut self.sku),p,epoch,manual,read_only,tx.clone(),window,wake).map_err(|_|Error::BrowserUnavailable)?);
+        let _=notify(tx,window,Event::SkuBusy(true));Ok(())
     }
 }
 fn definitive(e:&Error)->bool{
@@ -624,6 +699,12 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
         if invalidate{rows.clear();}
         let authenticating=matches!(&action,Action::Restore|Action::Login(..));
         let browser_change=matches!(&action,Action::OpenWeb|Action::ProtectWeb|Action::UnlockWeb(..)|Action::StopWeb(..));
+        if browser_change{
+            business.sku_task=None;if let Some(w)=web.as_mut(){let _=w.close_sku_side();}
+            let _=notify(&tx,window,Event::SkuBusy(false));
+        }else if matches!(&action,Action::ManualSearch(..)|Action::ManualConfirm(..)){
+            if let Some(task)=business.sku_task.as_ref().filter(|t|!t.gate.read_only){task.cancel();}
+        }
         let (result,ok_text,close)=match action{
             Action::Restore=>(runtime.restore().map(|_|()),"Đã kiểm tra phiên lưu trên máy.",false),
             Action::Code(user)=>(runtime.request_code(&user),"Đã gửi yêu cầu mã xác thực.",false),
@@ -678,8 +759,8 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
             },
             Action::ManualConfirm(index)=>(manual_rows_confirm(&mut runtime,&mut web,&mut rows,index),
                 "Đã xử lý các PickList đã chọn. Xem kết quả từng dòng.",false),
-            Action::SkuRefresh=>(business.sku_cycle(&mut runtime,&mut web,&tx,window,&signal,None,true),"Đã kiểm tra trạng thái SKU từ Worker.",false),
-            Action::SkuManual(proof)=>(business.sku_cycle(&mut runtime,&mut web,&tx,window,&signal,Some(&proof.0),false),"Đã cập nhật và xác minh SKU.",false),
+            Action::SkuRefresh=>(business.sku_start(&mut runtime,&mut web,&tx,window,None,true,wake.clone()),"Đã bắt đầu kiểm tra trạng thái SKU.",false),
+            Action::SkuManual(proof)=>(business.sku_start(&mut runtime,&mut web,&tx,window,Some(proof),false,wake.clone()),"Đã bắt đầu cập nhật SKU.",false),
             Action::Schedule(action)=>{
                 let local=local_proof(web.as_ref().is_some_and(WebSession::operational_ready),
                     web.as_ref().is_some_and(WebSession::protected),false);
@@ -936,7 +1017,7 @@ impl Controls{
     }
 }
 struct State{controls:Controls,configured:bool,busy:bool,ui_busy:Arc<AtomicBool>,authenticated:bool,
-    tx:Option<Sender<Action>>,rx:Option<Receiver<Event>>,web_tab:bool,manual_tab:bool,sku_tab:bool,pda_tab:bool,shift_tab:bool,shift:ScheduleView,last_shift_prompt:Option<i64>,network_busy:bool,sku_ready:bool,web_open:bool,web_locked:bool,web_window:Option<HostWindow>,tray_available:bool,tray_recreated:u32,manual_rows:Vec<(String,&'static str)>,last_consent_id:Option<String>,handoff_choices:Vec<(String,String)>,handoff_owner:bool}
+    tx:Option<Sender<Action>>,rx:Option<Receiver<Event>>,web_tab:bool,manual_tab:bool,sku_tab:bool,pda_tab:bool,shift_tab:bool,shift:ScheduleView,last_shift_prompt:Option<i64>,network_busy:bool,sku_ready:bool,sku_busy:bool,web_open:bool,web_locked:bool,web_window:Option<HostWindow>,tray_available:bool,tray_recreated:u32,manual_rows:Vec<(String,&'static str)>,last_consent_id:Option<String>,handoff_choices:Vec<(String,String)>,handoff_owner:bool}
 impl State{
     fn update(&self){
         let usable=self.configured&&!self.busy;
@@ -961,8 +1042,8 @@ impl State{
         enabled(self.controls.shift_cancel,shift&&self.shift.cancel);
         enabled(self.controls.shift_early,shift&&self.shift.early);
         enabled(self.controls.network_refresh,RELEASE_PARITY_READY&&usable&&self.authenticated&&!self.network_busy);
-        enabled(self.controls.sku_refresh,RELEASE_PARITY_READY&&usable&&self.authenticated);
-        enabled(self.controls.sku_run,RELEASE_PARITY_READY&&usable&&self.authenticated&&self.sku_ready);
+        enabled(self.controls.sku_refresh,RELEASE_PARITY_READY&&usable&&self.authenticated&&!self.sku_busy);
+        enabled(self.controls.sku_run,RELEASE_PARITY_READY&&usable&&self.authenticated&&self.sku_ready&&!self.sku_busy);
         let manual=usable&&self.authenticated&&self.web_open&&self.web_locked;
         enabled(self.controls.manual_query,manual);enabled(self.controls.manual_search,manual);
         enabled(self.controls.manual_rows,manual);
@@ -1042,8 +1123,8 @@ impl State{
                 }}
             },
             ID_NETWORK_REFRESH if RELEASE_PARITY_READY&&self.authenticated=>self.start(Action::NetworkRefresh),
-            ID_SKU_REFRESH if RELEASE_PARITY_READY&&self.authenticated=>self.start(Action::SkuRefresh),
-            ID_SKU_RUN if RELEASE_PARITY_READY&&self.authenticated&&self.sku_ready=>{
+            ID_SKU_REFRESH if RELEASE_PARITY_READY&&self.authenticated&&!self.sku_busy=>self.start(Action::SkuRefresh),
+            ID_SKU_RUN if RELEASE_PARITY_READY&&self.authenticated&&self.sku_ready&&!self.sku_busy=>{
                 let proof=self.password();if proof.0.is_empty(){text(self.controls.status,"Nhập mật khẩu hoặc mã xác thực để cập nhật SKU.");}
                 else{self.start(Action::SkuManual(proof));}
             },
@@ -1141,6 +1222,7 @@ impl State{
                     self.handoff_choices=rows;self.update();
                 },
                 Some(Event::HandoffStatus(message))=>text(self.controls.status,message),
+                Some(Event::SkuBusy(busy))=>{self.sku_busy=busy;self.update();},
                 Some(Event::SkuReady(ready))=>{self.sku_ready=ready;self.update();},
                 Some(Event::SkuRows(rows))=>{
                     unsafe{SendMessageW(self.controls.sku_rows,0x0184,0,0);}
@@ -1153,7 +1235,7 @@ impl State{
                 Some(Event::BusinessRevoked{web_open,cleaned})=>{
                     close_consent();self.last_consent_id=None;
                     self.authenticated=false;self.handoff_owner=false;self.handoff_choices.clear();unsafe{SendMessageW(self.controls.handoff_rows,0x0184,0,0);}
-                    self.web_open=web_open;self.web_locked=true;self.web_tab=false;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;self.sku_ready=false;
+                    self.web_open=web_open;self.web_locked=true;self.web_tab=false;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;self.sku_ready=false;self.sku_busy=false;
                     self.shift=Default::default();self.last_shift_prompt=None;text(self.controls.shift_status,&self.shift.status);self.network_busy=false;text(self.controls.network,"Mạng: Chưa xác định");
                     unsafe{SendMessageW(self.controls.sku_rows,0x0184,0,0);SendMessageW(self.controls.pda_rows,0x0184,0,0);}
                     if !web_open{self.web_window=None;}
@@ -1175,7 +1257,7 @@ impl State{
                 Some(Event::Finished{authenticated,user,status,close,web_open,web_locked})=>{
                     self.busy=false;self.ui_busy.store(false,Ordering::Release);self.authenticated=authenticated;self.web_open=web_open;self.web_locked=web_locked;
                     if !web_open{self.web_window=None;}
-                    if !authenticated{close_consent();self.last_consent_id=None;self.web_tab=false;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;self.sku_ready=false;self.shift=Default::default();self.last_shift_prompt=None;text(self.controls.shift_status,&self.shift.status);self.network_busy=false;text(self.controls.network,"Mạng: Chưa xác định");unsafe{SendMessageW(self.controls.sku_rows,0x0184,0,0);SendMessageW(self.controls.pda_rows,0x0184,0,0);}}
+                    if !authenticated{close_consent();self.last_consent_id=None;self.web_tab=false;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;self.sku_ready=false;self.sku_busy=false;self.shift=Default::default();self.last_shift_prompt=None;text(self.controls.shift_status,&self.shift.status);self.network_busy=false;text(self.controls.network,"Mạng: Chưa xác định");unsafe{SendMessageW(self.controls.sku_rows,0x0184,0,0);SendMessageW(self.controls.pda_rows,0x0184,0,0);}}
                     self.handoff_owner=authenticated&&user.as_ref().is_some_and(|u|u.eq_ignore_ascii_case("admin")||u.eq_ignore_ascii_case("tamnv2"));
                     if !authenticated{self.handoff_choices.clear();unsafe{SendMessageW(self.controls.handoff_rows,0x0184,0,0);}}
                     if let Some(user)=user{text(self.controls.user,&user);}
@@ -1272,7 +1354,7 @@ fn startup_smoke()->io::Result<i32>{
     // offline smoke. Exercise the real SC_MINIMIZE, tray restore and SC_CLOSE
     // handlers on one HWND. No authenticated session or provider requests.
     let state=State{controls,configured:false,busy:false,ui_busy:Arc::new(AtomicBool::new(false)),authenticated:false,tx:None,rx:None,
-        web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,sku_ready:false,web_open:false,web_locked:true,web_window:None,tray_available:true,tray_recreated:0,manual_rows:Vec::new(),last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false};
+        web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,sku_ready:false,sku_busy:false,web_open:false,web_locked:true,web_window:None,tray_available:true,tray_recreated:0,manual_rows:Vec::new(),last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false};
     STATE.with(|slot|*slot.borrow_mut()=Some(state));
     unsafe{ShowWindow(hwnd,5);SendMessageW(hwnd,WM_SYSCOMMAND,SC_MINIMIZE,0);}
     let hidden=unsafe{IsWindow(hwnd)!=0&&IsWindowVisible(hwnd)==0};
@@ -1313,7 +1395,7 @@ pub fn run()->io::Result<i32>{
     }
     let (hwnd,controls)=create_window()?;
     let mut state=State{controls,configured:false,busy:false,ui_busy:Arc::new(AtomicBool::new(false)),authenticated:false,tx:None,rx:None,
-        web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,sku_ready:false,web_open:false,web_locked:true,web_window:None,
+        web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,sku_ready:false,sku_busy:false,web_open:false,web_locked:true,web_window:None,
         tray_available:tray_add(hwnd),tray_recreated:unsafe{RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())},manual_rows:Vec::new(),last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false};
     let mut worker_handle=None;
     if let Some((key,url))=config(){
