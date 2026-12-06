@@ -123,8 +123,23 @@ fn error_text(e:&Error)->&'static str{
         _=>"Không xác minh được phiên Agent. Kiểm tra tài khoản hoặc kết nối.",
     }
 }
+fn stop_retaining_on_error<T,E>(slot:&mut Option<T>,stop:impl FnOnce(&mut T)->Result<(),E>)->Result<(),E>{
+    if let Some(value)=slot.as_mut(){stop(value)?;}
+    *slot=None;Ok(())
+}
 fn stop_web(web:&mut Option<WebSession>)->Result<(),Error>{
-    if let Some(w)=web.take(){w.stop()?;}Ok(())
+    stop_retaining_on_error(web,WebSession::stop)
+}
+#[cfg(test)]
+mod stop_tests{
+    use super::stop_retaining_on_error;
+    #[test]fn unsuccessful_stop_retains_ownership_and_requires_retry(){
+        let mut slot=Some(0u8);
+        assert_eq!(stop_retaining_on_error(&mut slot,|n|{*n+=1;Err("unverified")}),Err("unverified"));
+        assert_eq!(slot,Some(1));
+        assert_eq!(stop_retaining_on_error(&mut slot,|n|{assert_eq!(*n,1);Ok::<(),&str>(())}),Ok(()));
+        assert_eq!(slot,None);
+    }
 }
 fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,tx:Sender<Event>,window:usize){
     let mut web:Option<WebSession>=None;
