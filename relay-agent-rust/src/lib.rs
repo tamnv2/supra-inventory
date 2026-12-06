@@ -7,3 +7,4 @@ pub mod confirm_policy;
 pub mod vps_reclaim;
 pub mod local_identity;
 pub mod update_channel;
+pub mod sku_workbook;
