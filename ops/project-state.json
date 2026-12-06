@@ -7696,16 +7696,16 @@
     "journal": "ops/change-continuity/D173.json",
     "working_branch": "fix/d173-e307-agent195-release-trigger-20261206",
     "pr": 1003,
-    "latest_checkpoint_id": "D173-E307",
+    "latest_checkpoint_id": "D173-E308",
     "checkpoint_date_vn": "2026-12-06",
     "capture_policy": "EACH_SUBSTANTIVE_DXXX_TURN_APPEND_AND_VERIFY_GITHUB_COMMIT__READ_ONLY_NO_OP_NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
-    "owner_release_gate": "E307_EXACT_AGENT_ONLY_GATE_EXISTING_WORKER_RECEIPT",
+    "owner_release_gate": "E308_EXACT_AGENT_ONLY_GATE_EXISTING_WORKER_RECEIPT",
     "repo_not_available": "REPO_NOT_VERIFIED__NO_INFERRED_STATUS_OR_MUTATION",
     "write_not_available": "CHECKPOINT_NOT_SAVED__DO_NOT_CLAIM_DURABLE",
     "working_pr": 1003,
     "active_working_branch": "fix/d173-e307-agent195-release-trigger-20261206",
-    "working_pr_lifecycle": "PR1003_AGENT195_OTA_ONLY_CI_PENDING"
+    "working_pr_lifecycle": "PR1003_EXACT_AGENT_OTA_CI_PASS_MERGE_PENDING"
   },
   "d167_web_visual_layout_20261012": {
     "status": "OWNER_APPROVED_BETA_RELEASE__PENDING_MAIN_CI_DEPLOY_HEALTH",
@@ -15320,21 +15320,19 @@
     "change_id": "D173-E298",
     "pr": 1003,
     "branch": "fix/d173-e307-agent195-release-trigger-20261206",
-    "status": "WORKER_TRANSPORT_PASS_2560_ACTIVE_0_UNITS__AGENT195_TRIGGER_RECOVERY_CI_PENDING",
+    "status": "WORKER_TRANSPORT_PASS__AGENT195_OTA_ONLY_EXACT_CI_PASS_RELEASE_PENDING",
     "base_main_sha": "1ad55bb30f65d2e4e374692401f9ae102e0769d8",
     "code": "PASS_SCOPED_WORKER_TRANSPORT",
-    "ci": "AGENT_ONLY_RELEASE_TRIGGER_CI_PENDING",
-    "release": "WORKER_TRANSPORT_PASS_AGENT195_PENDING",
+    "ci": "PASS_E307_EXACT_FOUR_WORKFLOWS_PLUS_PRIOR_UNCHANGED_RUNTIME_TWO",
+    "release": "WORKER_TRANSPORT_PASS_AGENT195_PROTECTED_MERGE_PENDING",
     "field_pass": false,
     "owner_pass": false,
-    "source_ci_sha": "ac52751f68d32b294460203afecf21b3d4b47e64",
+    "source_ci_sha": "56c060dd4fc13fbe37364f73378b2b2cb729bd82",
     "source_ci_run_ids": [
-      47639982666,
-      47639982751,
-      47639983121,
-      47639983199,
-      47639982878,
-      47639983125
+      47640630933,
+      47640630929,
+      47640630727,
+      47640630787
     ],
     "owner_key_reported_created": true,
     "credential_runtime_verified": true,
@@ -15349,6 +15347,10 @@
     "agent_run_id": 47638987047,
     "diagnostic_run_id": 47639297514,
     "production_active_count": 2560,
-    "production_base_units_count": 0
+    "production_base_units_count": 0,
+    "prior_unchanged_runtime_ci_run_ids": [
+      47639983121,
+      47639983125
+    ]
   }
 }

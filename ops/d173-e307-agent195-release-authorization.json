@@ -12,13 +12,30 @@
   "release_marker": "D173-E307_AGENT195_ONLY_RELEASE:",
   "target_agent_version": 195,
   "host_build_unchanged": 14,
-  "source_ci_verified": false,
-  "source_ci_sha": null,
-  "native_windows_pass": false,
-  "d172_regression_pass": false,
-  "authority_guard_pass": false,
-  "continuity_guard_pass": false,
-  "required_ci_run_ids": [],
+  "source_ci_verified": true,
+  "source_ci_sha": "56c060dd4fc13fbe37364f73378b2b2cb729bd82",
+  "native_windows_pass": true,
+  "d172_regression_pass": true,
+  "authority_guard_pass": true,
+  "continuity_guard_pass": true,
+  "required_ci_run_ids": [
+    47640630933,
+    47640630929,
+    47640630727,
+    47640630787,
+    47639983121,
+    47639983125
+  ],
   "field_pass": false,
-  "owner_pass": false
+  "owner_pass": false,
+  "exact_head_ci_run_ids": [
+    47640630933,
+    47640630929,
+    47640630727,
+    47640630787
+  ],
+  "prior_unchanged_runtime_ci_run_ids": [
+    47639983121,
+    47639983125
+  ]
 }
