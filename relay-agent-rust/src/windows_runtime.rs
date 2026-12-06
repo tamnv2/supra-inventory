@@ -93,6 +93,17 @@ impl<'a> SessionRuntime<'a>{
         session_lifecycle::require_current(&mut self.store,self.session.as_ref().ok_or(Error::NotAuthenticated)?,&self.instance)
             .map_err(Error::Shared)
     }
+    /// Serialized session worker only. Refresh before borrowing session and
+    /// bind the production Firestore store to the Confirm authority adapter.
+    /// No scheduler is started by this operation.
+    pub fn with_confirm_authority<T:crate::firestore_session::Transport,L:Fn()->crate::ha_runtime::Local,
+        A:Fn()->Option<crate::ha_lease::AckProof>,R>(&mut self,roles:&mut T,coordinator:&mut crate::ha_runtime::Coordinator,
+        local:L,ack:A,run:impl FnOnce(&AuthenticatedSession,&mut crate::confirm_authority::Bound<'_,FirestoreStore<WindowsSessionTransport>,T,L,A>)->R)->Result<R,Error>{
+        self.refresh_if_needed()?;
+        let session=self.session.as_ref().ok_or(Error::NotAuthenticated)?;
+        let mut bound=crate::confirm_authority::Bound::new(session,&self.instance,&mut self.store,roles,coordinator,local,ack);
+        Ok(run(session,&mut bound))
+    }
     /// For logout, protected exit, and protected Web unlock. Ordinary
     /// accounts verify locally; privileged accounts use the existing server
     /// proof route. No UI-only bypass and no cached success across actions.

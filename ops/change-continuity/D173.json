@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E342",
+    "id": "D173-E343",
     "date_vn": "2026-12-07",
-    "summary": "Serialized Confirm queue + ACK composition candidate",
-    "status": "PARTIAL_RUST_QUEUE_RUNTIME_CI_PENDING",
+    "summary": "E342 exact 125/125 PASS; E343 actual session/HA Confirm authority binding candidate",
+    "status": "PARTIAL_RUST_CONFIRM_AUTHORITY_CI_PENDING",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7531,6 +7531,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E343",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Bind Confirm authority to shared session and exact-generation lease",
+      "status": "NATIVE_SESSION_AUTHORITY_BINDING_CI_PENDING__RELEASE_HOLD",
+      "owner_approval": true,
+      "facts": [
+        "E341 exact source b375b5b2c7ab17aa6b3234a2903f5020765d0377 all Rust CI jobs PASS, 122/122 core tests. E342 exact source 9cfa0f56ce5fdd85df2372dba80ca0b84f1a4e04 run 47679694063 all Rust CI jobs PASS, 125/125; authority/state/D172 isolation guards PASS.",
+        "Added actual shared session-gate and role/lease authority adapter; Windows SessionRuntime refreshes before providing borrowed session and production Store. Reject session replacement, nonowned browser, changed PRIMARY, stale ACK and expired lease after slow GET. Four synthetic regression tests.",
+        "No live scheduler activation; no release or D172 changes. Defensive post-read local lease check and per-fence session proof; actual provider request cost remains to measure."
+      ],
+      "unverified": [
+        "E343 exact CI, independent lease scheduler and live UI/queue/listener/SKU integration; signed installer, v2 OTA, mixed-fleet field/benchmark, full parity. Legacy baseline diagnostics remain unwaived."
+      ],
+      "evidence": "PR1006; E342 run 47679694063 core job 146177608866; E341 run 47679394967; source session_lifecycle.rs, ha_runtime.rs, confirm_queue.rs and Windows SessionRuntime.",
+      "next_action": "Verify exact E343 CI, repair if necessary, finish live runtime integration and release gates.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -8838,19 +8862,19 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_SERIALIZED_CONFIRM_QUEUE_AND_ACK_RUNTIME",
-    "ci": "E340_CORE116_PASS__E341_CORE_PASS__E342_CI_PENDING",
+    "code": "PARTIAL_NATIVE_SESSION_CONFIRM_AUTHORITY_BINDING",
+    "ci": "E342_CORE125_HOST_DOM_PASS__E343_CI_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47679104477,
-    "core_ci_source_sha": "80131f10c551f54d23e7b7f8af8849d5a380570c",
+    "core_ci_run": 47679694063,
+    "core_ci_source_sha": "9cfa0f56ce5fdd85df2372dba80ca0b84f1a4e04",
     "legacy_ci": "EXACT_V195_BASELINE_FOUR_FAIL__NO_WAIVER",
-    "host_ci_run": 47679104477,
+    "host_ci_run": 47679694063,
     "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
-    "latest_candidate_sha": "5f481a4759043c29c2b8792b31d3be10e5a5fb15",
-    "latest_candidate_ci": 47678505245,
+    "latest_candidate_sha": "9cfa0f56ce5fdd85df2372dba80ca0b84f1a4e04",
+    "latest_candidate_ci": 47679694063,
     "agent_build": "NATIVE_EXE_STARTUP_SMOKE_PASS__NOT_OPERATIONAL_PARITY"
   }
 }
