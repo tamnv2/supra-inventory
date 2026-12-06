@@ -248,6 +248,8 @@ impl LeaseLane{
         s.input=Some(next);s.revision=s.revision.wrapping_add(1);s.proof=None;
         self.mailbox.1.notify_one();
     }
+    #[cfg(test)]
+    pub(crate) fn has_input(&self)->bool{self.mailbox.0.lock().unwrap().input.is_some()}
     pub fn clear(&self){
         let mut s=self.mailbox.0.lock().unwrap();
         if s.input.is_none(){return;}
