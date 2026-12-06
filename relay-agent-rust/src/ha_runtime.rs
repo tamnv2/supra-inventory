@@ -133,6 +133,7 @@ impl Coordinator{
     /// Publish accepted authority to the independent E141 lane. This is a
     /// local mailbox operation, never a provider call on the role worker.
     pub fn update_lease_lane(&self,lane:&crate::ha_lease::LeaseLane,s:std::sync::Arc<AuthenticatedSession>,l:Local){
+        if !self.healthy{lane.clear();return;}
         lane.publish(s,self.applied.snapshot.clone(),self.role(),l);
     }
     pub fn presence_due(&self,l:Local)->bool{
@@ -293,6 +294,21 @@ mod tests{
         assert!(c.verify_confirm(&mut w,&s,local(now),Some(&ack)).unwrap());
         assert!(c.may_recover(now-1000,local(now),Some(&ack)));
         assert!(!c.may_recover(now+1,local(now+1),Some(&ack)));
+    }
+    #[test]fn failed_role_refresh_revokes_lease_mailbox(){
+        let now=time();let mut c=Coordinator::new("rust".into()).unwrap();
+        let s=std::sync::Arc::new(session());
+        // Standby has no periodic lease writes; use the real mailbox and
+        // observe revocation after an explicit role refresh failure.
+        let mut w=wire([snapshot("legacy","rust","g")]);
+        c.refresh_role(&mut w,&s,||local(now),||"new".into()).unwrap();
+        let mut lane=crate::ha_lease::LeaseLane::start(wire([]),"rust".into(),195).unwrap();
+        c.update_lease_lane(&lane,s.clone(),local(now));
+        assert!(lane.has_input());
+        assert!(c.refresh_role(&mut w,&s,||local(now),||"new".into()).is_err());
+        c.update_lease_lane(&lane,s,local(now));
+        assert!(!lane.has_input());
+        lane.stop().unwrap();
     }
     #[test]fn sku_only_window_never_admits_confirm(){
         let now=ha_wire::utc_ms("2026-12-06T22:15:00Z").unwrap();let l=local(now);
