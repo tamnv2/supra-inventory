@@ -3,7 +3,7 @@
 import argparse, json, os, re, subprocess
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
-BASE="6402c6fd1c029ff968a7e233d3662cffc4dbf357"
+BASE="82f5c7a8c64a06ac9a0ffbff7c77a498eb2ddc48"
 MARKER="D173-E298_PICKFACE_SKU_PRODUCTION_RELEASE:"
 AUTH=ROOT/"ops/d173-e298-pickface-release-authorization.json"
 ALLOWED={
@@ -32,7 +32,7 @@ def main():
  args=parser.parse_args()
  a=json.loads(AUTH.read_text(encoding="utf-8"))
  if any(a.get(k)!=v for k,v in {"schema_version":1,"change_id":"D173-E298","base_main_sha":BASE,
-  "source_pr":1001,"owner_production_release_approved":True,"scope":"EXISTING_WORKER_CORE_SKU_AND_AGENT195",
+  "source_pr":1002,"owner_production_release_approved":True,"scope":"EXISTING_WORKER_CORE_SKU_AND_AGENT195",
   "d172_isolation_required":True,"stable_mutation":False,"new_provider_resources":False,"release_marker":MARKER,
   "base_units_source_verified":True,"owner_key_reported_created":True,
   "approved_components":["worker","agent"],"target_agent_version":195,"host_build_unchanged":14}.items()): deny("AUTH_SCOPE_OR_SOURCE")
@@ -45,7 +45,8 @@ def main():
   if len(parents)!=3 or parents[1]!=BASE or not git("log","-1","--format=%s").startswith(MARKER): deny("MERGE_OR_BASE")
  paths=set(git("diff","--name-only",BASE,"HEAD").splitlines())
  if paths-ALLOWED: deny("OUT_OF_SCOPE:"+",".join(sorted(paths-ALLOWED)))
- if not {"service/src/d173-pickface-sku.ts","service/src/d167-sku-sync-core.ts","service/src/index.ts","service/src/core.ts","relay-agent/D167SkuWorkbook.cs","relay-agent/D167SkuServiceClient.cs","relay-agent/VERSION","tests/d173-e298-pickface-sku.test.mjs","tests/d173-e302-base-units-publish.test.mjs",".github/workflows/d173-e302-agent195-ota.yml"}.issubset(paths): deny("SOURCE_MISSING")
+ if not {"service/src/d167-sku-sync-core.ts","service/src/core.ts","tests/d173-e302-base-units-publish.test.mjs",".github/workflows/d173-e302-agent195-ota.yml"}.issubset(paths): deny("SOURCE_MISSING")
+ if git("diff","--name-only",BASE,"HEAD","--","relay-agent/","service/src/d173-pickface-sku.ts","service/src/index.ts"): deny("RECOVERY_SCOPE_DRIFT")
  if args.preflight:
   print("D173_E302_SCOPE_PREFLIGHT_PASS")
   return

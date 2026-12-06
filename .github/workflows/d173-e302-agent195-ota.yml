@@ -2,7 +2,7 @@ name: D173 E302 Agent195 protected OTA release
 on:
   push:
     branches: [main]
-    # This workflow change also triggers deploy-beta.yml at the identical merge SHA.
+    # E305: retry only after the scoped existing-schema migration and same-SHA Worker smoke.
     paths: ["relay-agent/VERSION", ".github/workflows/d173-e302-agent195-ota.yml"]
 permissions:
   contents: write
