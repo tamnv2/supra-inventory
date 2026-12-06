@@ -7,10 +7,10 @@
   "pr": 1002,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E305",
+    "id": "D173-E306",
     "date_vn": "2026-12-06",
-    "summary": "Production transport HTTP503; source fast-path omission identified; narrow additive repair, CI pending",
-    "status": "PRODUCTION_WORKER_DEPLOYED__PICKFACE_AUTHORIZED_HTTP503__E305_FAST_PATH_REPAIR_CI_PENDING",
+    "summary": "E305 isolated migration repair and all six exact-source CI passed",
+    "status": "E305_EXISTING_SCHEMA_RECOVERY_EXACT_SIX_CI_PASS__PROTECTED_RELEASE_PENDING",
     "branch": "fix/d173-e305-pickface-prod-readback-20261206",
     "pr": 1002,
     "field_pass": false,
@@ -6646,6 +6646,29 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E306",
+      "date_vn": "2026-12-06",
+      "kind": "TEST",
+      "change_id": "D173",
+      "topic": "E305 isolated migration repair and all six exact-source CI passed",
+      "status": "E305_EXISTING_SCHEMA_RECOVERY_EXACT_SIX_CI_PASS__PROTECTED_RELEASE_PENDING",
+      "owner_approval": true,
+      "facts": [
+        "All six scoped workflows PASS on ac52751f68d32b294460203afecf21b3d4b47e64: 47639982666,47639982751,47639983121,47639983199,47639982878,47639983125.",
+        "Real existing-schema SQLite migration test and native Agent regression PASS; original D172 tests and fast-path contract unchanged. Auth pin updated only in ops; no runtime drift."
+      ],
+      "unverified": [
+        "Recovery Production transport; Agent195 tag/channel; physical WMS FULL/DELTA coverage; field and Owner PASS"
+      ],
+      "evidence": "PR1002 ac52751f68d32b294460203afecf21b3d4b47e64; runs 47639982666,47639982751,47639983121,47639983199,47639982878,47639983125",
+      "next_action": "Protected two-parent main merge with existing E298 release marker; confirm exact Worker health and authenticated transport before Agent195 publication.",
+      "working_branch": "fix/d173-e305-pickface-prod-readback-20261206",
+      "pr": 1002,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -6728,7 +6751,7 @@
       "D173-E293 2026-11-21 Production Web3.3.25 exact main b566f532, push Worker/Web run 44893780330 attempt1 SUCCESS; live official domain GET/health HTTP200 source match, SQLite17/17 operational7/7, Auth/API/OAuth/PDA smoke PASS; FIELD/OWNER pending."
     ],
     "in_progress": [
-      "E305 scoped additive schema fast-path repair, exact CI and guarded recovery"
+      "E306 exact CI pin PASS; protected scoped recovery release pending"
     ],
     "pending_approval": [
       "E165 2h log cadence 06/08/10/12/14/16/18/20/22/00; Web-to-Service buffered delivery and Service automatic Drive archive; NO LOG CODE until Owner chooses.",
@@ -6745,7 +6768,7 @@
       "D173-E174 proposed full 10-slot log queue/ACK redesign for Android/Agent/Web/Service needs owner review before separate runtime release."
     ],
     "blocked": [
-      "Authorized Pickface /info HTTP503; Agent195 OTA held; full coverage unverified"
+      "Production Pickface transport and Agent195 actual release/coverage not yet verified"
     ],
     "next_actions": [
       "E305 CI; protected Worker transport then Agent195 OTA and real coverage readback"
