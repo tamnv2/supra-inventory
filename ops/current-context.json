@@ -18,28 +18,28 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E355",
+    "checkpoint_id": "D173-E356",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "OWNER_APPROVED_STREAMLINED_PROCESS_AND_RUST_CI__EXACT_CI_PENDING__NO_RELEASE",
+    "status": "GOVERNANCE_MAIN_MERGED__RUST_CI_SETUP_PASS__NEW_BASE_RECHECK_PENDING__NO_RELEASE",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
-    "source_main_sha": "48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c",
-    "source_ci_sha": "9ced515e0acbf495ccd23624fb790e6d92f233f8",
+    "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
+    "source_ci_sha": "42928d5f621160f75f81338c28c79d83d1580783",
     "source_ci_run_ids": [
-      47686437171,
-      47686437136,
-      47686436895,
-      47686436856,
-      47686437139
+      47687944923,
+      47687945066,
+      47687944961,
+      47687944989,
+      47687945610
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": true,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "OWNER_APPROVED_EXECUTION_POLICY_AND_RUST_CI__RUNTIME_UNCHANGED"
+    "scope": "STREAMLINED_EXECUTION_ACTIVE__RUST_CI_SETUP_VERIFIED"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",

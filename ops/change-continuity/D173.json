@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E355",
+    "id": "D173-E356",
     "date_vn": "2026-12-07",
-    "summary": "Owner-approved scoped repository process and Rust CI setup",
-    "status": "OWNER_APPROVED_STREAMLINED_PROCESS_AND_RUST_CI__EXACT_CI_PENDING__NO_RELEASE",
+    "summary": "Governance merged and optimized Rust workflow passed; sync main without runtime change",
+    "status": "GOVERNANCE_MAIN_MERGED__RUST_CI_SETUP_PASS__NEW_BASE_RECHECK_PENDING__NO_RELEASE",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7847,6 +7847,31 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E356",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Verify governance merge and Rust CI setup; reconcile working branch",
+      "status": "GOVERNANCE_MAIN_MERGED__RUST_CI_SETUP_PASS__NEW_BASE_RECHECK_PENDING__NO_RELEASE",
+      "owner_approval": true,
+      "facts": [
+        "Governance-only PR1007 merged through protected merge 6c50cf71150f09ca9fabc7dee5ecd358aa254dee. Exact PR authority 47687824483, state/continuity 47687824516, D172 isolation 47687824522 PASS. Main authority 47688025020 and state 47688025222 PASS. Legacy E278 PR workflow 47687824573 fails VERSION_194_REQUIRED against unchanged v195; no waiver of relevant gates.",
+        "Exact working E355 source 42928d5f621160f75f81338c28c79d83d1580783: Rust core/host/DOM/candidate-evidence 47687944923 all SUCCESS, including dependency cache steps, both builds and candidate hashes. Authority 47687944961, state 47687944989, D172 isolation 47687945610 PASS. Diagnostic 47687945066 reports prior exact-base FAIL; success means receipt job only, not legacy PASS.",
+        "Verified governance-only main diff contains exactly AGENTS, AI working contract, continuity protocol, owner decisions and authority manifest. Working copy contains identical three policy docs and equivalent manifest policy/decision while preserving newer Rust-only journal and decisions. Merge governance main as second parent into working branch; no runtime changes.",
+        "Main has two old workflow failures (verify-relay-agent and verify-d171-agent-code-only); no claim of global PASS. No branch protection mutation or application release."
+      ],
+      "unverified": [
+        "New exact post-merge CI and changed-base diagnostic result; warm cache speedup not measured; operational parity, signed independent Rust release and field acceptance remain pending."
+      ],
+      "evidence": "PR1007 main 6c50cf71150f09ca9fabc7dee5ecd358aa254dee; PR1006 E355 42928d5f621160f75f81338c28c79d83d1580783; runs 47687944923,47687945066,47688025020,47688025222.",
+      "next_action": "Use streamlined workflow for full Rust port; verify post-merge CI, do not repeat legacy diagnostics without base/check change, complete operational parity and signed independent distribution.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -9155,18 +9180,18 @@
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
     "code": "PARTIAL_NATIVE_BUSINESS_COMPOSED__NO_LIVE_ACTIVATION",
-    "ci": "E352_EXACT_RUST_CI_PASS__GLOBAL_LEGACY_FAILURES_REMAIN",
+    "ci": "E355_RUST_WORKFLOW_PASS__POST_GOVERNANCE_BASE_SYNC_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47686437171,
-    "core_ci_source_sha": "9ced515e0acbf495ccd23624fb790e6d92f233f8",
+    "core_ci_run": 47687944923,
+    "core_ci_source_sha": "42928d5f621160f75f81338c28c79d83d1580783",
     "legacy_ci": "EXACT_V195_BASELINE_FOUR_FAIL__NO_WAIVER",
     "host_ci_run": 47680823059,
     "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
-    "latest_candidate_sha": "9ced515e0acbf495ccd23624fb790e6d92f233f8",
-    "latest_candidate_ci": 47686437171,
+    "latest_candidate_sha": "42928d5f621160f75f81338c28c79d83d1580783",
+    "latest_candidate_ci": 47687944923,
     "agent_build": "NATIVE_EXE_STARTUP_SMOKE_PASS__NOT_OPERATIONAL_PARITY",
     "automation": "PR_CI_BUILD_SMOKE_HASH_ARTIFACT__NO_RELEASE"
   }
