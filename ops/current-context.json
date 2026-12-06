@@ -18,10 +18,10 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E308",
-    "pr": 1003,
-    "branch": "fix/d173-e307-agent195-release-trigger-20261206",
-    "status": "WORKER_TRANSPORT_PASS__AGENT195_OTA_ONLY_EXACT_CI_PASS_RELEASE_PENDING",
+    "checkpoint_id": "D173-E309",
+    "pr": null,
+    "branch": "docs/d173-e309-pickface-coverage-receipt-20261206",
+    "status": "PICKFACE_PRODUCTION_FULL_ACTIVE_COVERAGE_PASS__OWNER_MANUAL_SYNC_CONFIRMED__OTA_ARTIFACT_HASH_UNVERIFIED",
     "owner_code_direction": "VERIFIED_BASE_UNITS_EXISTING_SOURCE_ONLY",
     "owner_merge_approved": true,
     "owner_release_approved": true,
@@ -39,7 +39,7 @@
     "source_pr": 1003,
     "previous_release_run_id": 44735679902,
     "source_reference": "tamnv2/pickpack@c9a7730b4307aa085e48e0198e859a3419d1c33e:prototype/assets/{styles.css,app.js}",
-    "candidate_status": "AGENT195_OTA_ONLY_EXACT_CI_PASS_MERGE_PENDING",
+    "candidate_status": "PRODUCTION_ACTIVE_COVERAGE_PASS__RECEIPT_ONLY",
     "source_code_sha": "56c060dd4fc13fbe37364f73378b2b2cb729bd82",
     "source_ci_sha": "56c060dd4fc13fbe37364f73378b2b2cb729bd82",
     "source_ci_run_ids": [
