@@ -95,6 +95,38 @@ impl WebSession{
             recent_populated_view:self.operational&&v.get("picklistCodeCount").and_then(Value::as_u64).unwrap_or(0)>0,degraded:!self.operational};
         Ok((self.browser.as_mut().ok_or(Error::BrowserUnavailable)?,ready))
     }
+    /// The explicit manual operator path shares the same protected CDP
+    /// browser and session fence. A selection is never a permission proof.
+    pub fn manual_search(&mut self,runtime:&mut SessionRuntime<'_>,terms:&[String])
+        ->Result<crate::confirm_search::ManualSelection,Error>{
+        runtime.require_current()?;
+        let (browser,ready)=self.prepare_confirm()?;
+        if !ready.ready{return Err(Error::BrowserUnavailable);}
+        let search=browser.search_many(terms).map_err(|_|Error::BrowserUnavailable)?;
+        runtime.require_current()?;
+        crate::confirm_search::manual_selection(&search,terms).ok_or(Error::BrowserUnavailable)
+    }
+    pub fn manual_confirm(&mut self,runtime:&mut SessionRuntime<'_>,codes:&[String])
+        ->Result<Vec<(String,&'static str)>,Error>{
+        if codes.is_empty()||codes.len()>50{return Err(Error::BrowserUnavailable);}
+        runtime.require_current()?;
+        let (browser,ready)=self.prepare_confirm()?;
+        if !ready.ready{return Err(Error::BrowserUnavailable);}
+        let mut results=Vec::new();
+        let mut seen=std::collections::HashSet::new();
+        for code in codes{
+            if !seen.insert(code.clone()){continue;}
+            // Keep the actual reason so the owner can invalidate a replaced
+            // session. Do not turn a failed fence into a success or retry.
+            let mut failure=None;
+            let status=crate::confirm_search::manual_confirm_one(browser,code,
+                &mut ||crate::windows_session::fresh_guid().unwrap_or_default(),
+                &mut ||match runtime.require_current(){Ok(())=>true,Err(e)=>{failure=Some(e);false}});
+            if let Some(e)=failure{return Err(e);}
+            results.push((code.clone(),status));
+        }
+        Ok(results)
+    }
     pub fn stop(&mut self)->Result<(),Error>{
         self.browser=None;self.operational=false;self.host.stop().map(|_|()).map_err(|_|Error::BrowserStopUnverified)
     }

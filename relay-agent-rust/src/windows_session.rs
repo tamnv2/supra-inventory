@@ -64,7 +64,7 @@ fn dpapi_with_entropy(input:&[u8],decrypt:bool,entropy:Option<&[u8]>)->io::Resul
     }
     Ok(Secret(unsafe{slice::from_raw_parts(out.0.data,out.0.len as usize)}.to_vec()))
 }
-fn fresh_guid()->io::Result<String>{
+pub fn fresh_guid()->io::Result<String>{
     let mut guid=Guid::default();
     let hr=unsafe{CoCreateGuid(&mut guid)};
     if hr<0{return Err(io::Error::from_raw_os_error(hr));}

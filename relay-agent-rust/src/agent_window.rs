@@ -98,6 +98,12 @@ const ID_WEB_OPEN:u16=122;
 const ID_WEB_CHECK:u16=123;
 const ID_WEB_PROTECT:u16=124;
 const ID_WEB_STOP:u16=125;
+const ID_MANUAL_TAB:u16=130;
+const ID_MANUAL_QUERY:u16=131;
+const ID_MANUAL_SEARCH:u16=132;
+const ID_MANUAL_ROWS:u16=133;
+const ID_MANUAL_CONFIRM:u16=134;
+const ID_MANUAL_ALL:u16=135;
 fn wide(s:&str)->Vec<u16>{s.encode_utf16().chain(std::iter::once(0)).collect()}
 fn tray_data(hwnd:H)->NotifyIconData{
     // All-zero is valid for this C ABI structure (raw pointers and integers).
@@ -146,10 +152,12 @@ impl Drop for SecretText{
     }
 }
 enum Action{Restore,Code(String),Login(String,SecretText),Logout(SecretText),Exit(SecretText),
-    OpenWeb,CheckWeb,ProtectWeb,UnlockWeb(SecretText),StopWeb(SecretText)}
+    OpenWeb,CheckWeb,ProtectWeb,UnlockWeb(SecretText),StopWeb(SecretText),
+    ManualSearch(String),ManualConfirm(Option<usize>)}
 enum Event{
     Conflict(Sender<bool>),
     WebOpened(HostWindow),
+    ManualRows(Vec<(String,&'static str)>),
     Finished{authenticated:bool,user:Option<String>,status:&'static str,close:bool,web_open:bool,web_locked:bool},
 }
 fn notify(tx:&Sender<Event>,window:usize,event:Event)->bool{
@@ -189,9 +197,45 @@ mod stop_tests{
         assert_eq!(slot,None);
     }
 }
+fn manual_text(status:&str)->&str{
+    match status{
+        "READY"=>"Sẵn sàng xác nhận",
+        "CONFIRMED"=>"Đã xác nhận thành công",
+        "ALREADY_CONFIRMED"=>"Đã xác nhận trước đó",
+        "PICKLIST_NOT_READY"=>"PickList chưa khả dụng để xác nhận",
+        "WMS_CONFIRM_ACTION_UNAVAILABLE"=>"Nút xác nhận trên WMS chưa khả dụng",
+        "WMS_CONFIRM_RESPONSE_MISSING"|"CONFIRM_IN_PROGRESS_OR_UNCERTAIN"=>"Chưa xác minh được kết quả; tìm lại trước khi thao tác",
+        "WMS_CONFIRM_ERROR_AFTER_CLICK"=>"WMS phản hồi lỗi sau khi xác nhận",
+        "WMS_SESSION_REQUIRED"=>"Web Confirm hoặc phiên Agent chưa sẵn sàng",
+        "NOT_FOUND"=>"Không tìm thấy PickList",
+        "AMBIGUOUS_PICKLIST"=>"Có nhiều PickList trùng số đuôi",
+        "EXACT_CODE_NOT_RESOLVED"=>"PickList đã thay đổi; cần tìm lại",
+        other=>other,
+    }
+}
+fn manual_rows_confirm(runtime:&mut SessionRuntime<'_>,web:&mut Option<WebSession>,
+    rows:&mut [(String,&'static str)],index:Option<usize>)->Result<(),Error>{
+    if rows.is_empty()||rows.len()>50||index.is_some_and(|n|n>=rows.len())||index.is_none()&&rows.len()<2{
+        return Err(Error::BrowserUnavailable);
+    }
+    let w=web.as_mut().ok_or(Error::BrowserUnavailable)?;
+    for (n,(code,status)) in rows.iter_mut().enumerate(){
+        if index.is_some_and(|i|i!=n)||*status!="READY"{continue;}
+        // Serial worker owns the current displayed selection. Keep every
+        // earlier result even if a later request loses the session.
+        match w.manual_confirm(runtime,std::slice::from_ref(code)){
+            Ok(result)=>*status=result.first().map(|(_,s)|*s).unwrap_or("WMS_CONFIRM_RESPONSE_MISSING"),
+            Err(e)=>{*status="WMS_SESSION_REQUIRED";return Err(e);}
+        }
+    }
+    Ok(())
+}
 fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,tx:Sender<Event>,window:usize){
     let mut web:Option<WebSession>=None;
+    let mut rows:Vec<(String,&'static str)>=Vec::new();
     for action in rx{
+        let invalidate=matches!(&action,Action::Restore|Action::Login(..)|Action::Logout(..)|Action::Exit(..)|Action::OpenWeb|Action::ProtectWeb|Action::UnlockWeb(..)|Action::StopWeb(..));
+        if invalidate{rows.clear();}
         let (result,ok_text,close)=match action{
             Action::Restore=>(runtime.restore().map(|_|()),"Đã kiểm tra phiên lưu trên máy.",false),
             Action::Code(user)=>(runtime.request_code(&user),"Đã gửi yêu cầu mã xác thực.",false),
@@ -221,6 +265,30 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,tx:Sender<Even
             Action::ProtectWeb=>(web.as_mut().ok_or(Error::BrowserUnavailable).and_then(WebSession::protect),"Đã bảo vệ Web Agent.",false),
             Action::UnlockWeb(password)=>(web.as_mut().ok_or(Error::BrowserUnavailable).and_then(|w|w.unlock(&mut runtime,&password.0)),"Đã xác minh mở khóa Web Agent.",false),
             Action::StopWeb(password)=>(runtime.verify_action(&password.0).and_then(|_|stop_web(&mut web)),"Đã tắt Web Agent.",false),
+            Action::ManualSearch(raw)=>{
+                rows.clear();
+                let mut message="Đã tìm PickList; chọn dòng cần xác nhận.";
+                let result=(||{
+                    let terms=supra_agent_core::confirm_search::manual_terms(&raw).ok_or(Error::BrowserUnavailable)?;
+                    let w=web.as_mut().ok_or(Error::BrowserUnavailable)?;
+                    let selection=w.manual_search(&mut runtime,&terms)?;
+                    message=if selection.overflow{"Có hơn 50 kết quả; nhập thêm số để thu hẹp."}
+                    else if selection.ambiguous>0{"Có từ khóa khớp nhiều PickList; chọn đúng mã đầy đủ."}
+                    else if selection.codes.is_empty(){"Không tìm thấy PickList phù hợp."}
+                    else if selection.missing>0{"Một số từ khóa không có kết quả; không tự xác nhận."}
+                    else if selection.auto.is_some(){"Đã xử lý kết quả duy nhất; xem trạng thái từng dòng."}
+                    else{"Đã tìm PickList; chọn dòng cần xác nhận."};
+                    rows=selection.codes.into_iter().map(|c|(c,"READY")).collect();
+                    if let Some(code)=selection.auto{
+                        let index=rows.iter().position(|(c,_)|*c==code).ok_or(Error::BrowserUnavailable)?;
+                        manual_rows_confirm(&mut runtime,&mut web,&mut rows,Some(index))?;
+                    }
+                    Ok(())
+                })();
+                (result,message,false)
+            },
+            Action::ManualConfirm(index)=>(manual_rows_confirm(&mut runtime,&mut web,&mut rows,index),
+                "Đã xử lý các PickList đã chọn. Xem kết quả từng dòng.",false),
         };
         let status=if matches!(&result,Err(Error::Shared(supra_agent_core::session_lifecycle::Error::SessionChanged)|Error::IdentityChanged)){
             if let Some(w)=web.as_mut(){let _=w.protect();}
@@ -230,6 +298,8 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,tx:Sender<Even
             else{"Phiên đã mất quyền. Chưa xác minh dọn dẹp cục bộ; không thể tiếp tục nghiệp vụ."}
         }else{match &result{Ok(())=>ok_text,Err(e)=>error_text(e)}};
         let authenticated=runtime.session().is_some();
+        if !authenticated||web.as_ref().is_none_or(|w|!w.protected()){rows.clear();}
+        if !notify(&tx,window,Event::ManualRows(rows.clone())){break;}
         let user=runtime.session().map(|s|s.login_name.clone());
         let web_open=web.is_some();let web_locked=web.as_ref().is_none_or(WebSession::protected);
         if !notify(&tx,window,Event::Finished{authenticated,user,status,close:close&&result.is_ok(),web_open,web_locked}){break;}
@@ -237,7 +307,8 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,tx:Sender<Even
 }
 struct Controls{title:H,heading:H,user_label:H,user:H,password_label:H,password:H,
     login:H,code:H,logout:H,exit:H,status:H,runtime:H,overview_tab:H,web_tab:H,
-    web_open:H,web_check:H,web_protect:H,web_stop:H,viewport:H}
+    web_open:H,web_check:H,web_protect:H,web_stop:H,viewport:H,
+    manual_tab:H,manual_label:H,manual_query:H,manual_search:H,manual_rows:H,manual_confirm:H,manual_all:H}
 fn child(parent:H,instance:H,class:&str,title:&str,id:u16,style:u32,ex:u32)->io::Result<H>{
     let hwnd=unsafe{CreateWindowExW(ex,wide(class).as_ptr(),wide(title).as_ptr(),
         WS_CHILD|WS_VISIBLE|style,0,0,1,1,parent,id as usize as H,instance,ptr::null_mut())};
@@ -263,11 +334,18 @@ impl Controls{
             web_open:button("Mở Web Agent",ID_WEB_OPEN)?,web_check:button("Kiểm tra Web",ID_WEB_CHECK)?,
             web_protect:button("Mở khóa Web",ID_WEB_PROTECT)?,web_stop:button("Tắt Web Agent",ID_WEB_STOP)?,
             viewport:child(hwnd,instance,"STATIC","",0,0x02000000|0x04000000,0)?,
+            manual_tab:button("PickList",ID_MANUAL_TAB)?,
+            manual_label:label("Tìm PickList · 3–20 chữ số, tối đa 10 từ khóa, cách nhau bằng dấu phẩy")?,
+            manual_query:edit(ID_MANUAL_QUERY,0)?,
+            manual_search:button("Tìm kiếm",ID_MANUAL_SEARCH)?,
+            manual_rows:child(hwnd,instance,"LISTBOX","",ID_MANUAL_ROWS,WS_TABSTOP|0x00200000|1|0x0100,0x200)?,
+            manual_confirm:button("Xác nhận dòng chọn",ID_MANUAL_CONFIRM)?,
+            manual_all:button("Xác nhận tất cả",ID_MANUAL_ALL)?,
         };
-        unsafe{SendMessageW(c.user,EM_SETLIMITTEXT,128,0);SendMessageW(c.password,EM_SETLIMITTEXT,1024,0);}
+        unsafe{SendMessageW(c.user,EM_SETLIMITTEXT,128,0);SendMessageW(c.password,EM_SETLIMITTEXT,1024,0);SendMessageW(c.manual_query,EM_SETLIMITTEXT,240,0);}
         Ok(c)
     }
-    fn layout(&self,hwnd:H,web:bool){
+    fn layout(&self,hwnd:H,web:bool,manual:bool){
         let dpi=unsafe{GetDpiForWindow(hwnd)}.max(96);
         let scale=|n:i32|n*dpi as i32/96;
         let mut r=Rect::default();unsafe{GetClientRect(hwnd,&mut r);}
@@ -280,13 +358,28 @@ impl Controls{
         at(self.title,left,18,inner,28);
         at(self.overview_tab,left,54,scale(132),30);
         at(self.web_tab,left+scale(142),54,scale(132),30);
+        at(self.manual_tab,left+scale(284),54,scale(132),30);
         for h in [self.heading,self.user_label,self.user,self.login,self.code,self.logout,self.exit]{
-            unsafe{ShowWindow(h,if web{0}else{5});}
+            unsafe{ShowWindow(h,if web||manual{0}else{5});}
         }
         for h in [self.web_open,self.web_check,self.web_protect,self.web_stop,self.viewport]{
             unsafe{ShowWindow(h,if web{5}else{0});}
         }
-        if web{
+        for h in [self.manual_label,self.manual_query,self.manual_search,self.manual_rows,self.manual_confirm,self.manual_all]{
+            unsafe{ShowWindow(h,if manual{5}else{0});}
+        }
+        for h in [self.password_label,self.password]{unsafe{ShowWindow(h,if manual{0}else{5});}}
+        if manual{
+            let action=scale(140);
+            at(self.manual_label,left,96,inner,34);
+            at(self.manual_query,left,134,inner-action-gap,30);
+            at(self.manual_search,left+inner-action,134,action,30);
+            at(self.manual_confirm,left,178,(inner-gap)/2,32);
+            at(self.manual_all,left+(inner+gap)/2,178,(inner-gap)/2,32);
+            at(self.status,left,220,inner,44);
+            at(self.runtime,left,265,inner,42);
+            unsafe{MoveWindow(self.manual_rows,left,scale(312),inner,(r.bottom-scale(332)).max(1),1);}
+        }else if web{
             let w=(inner-gap*3)/4;
             for (i,h) in [self.web_open,self.web_check,self.web_protect,self.web_stop].into_iter().enumerate(){
                 at(h,left+(w+gap)*i as i32,96,w,32);
@@ -305,7 +398,7 @@ impl Controls{
     }
 }
 struct State{controls:Controls,configured:bool,busy:bool,authenticated:bool,
-    tx:Option<Sender<Action>>,rx:Option<Receiver<Event>>,web_tab:bool,web_open:bool,web_locked:bool,web_window:Option<HostWindow>,tray_available:bool,tray_recreated:u32}
+    tx:Option<Sender<Action>>,rx:Option<Receiver<Event>>,web_tab:bool,manual_tab:bool,web_open:bool,web_locked:bool,web_window:Option<HostWindow>,tray_available:bool,tray_recreated:u32,manual_rows:Vec<(String,&'static str)>}
 impl State{
     fn update(&self){
         let usable=self.configured&&!self.busy;
@@ -317,6 +410,12 @@ impl State{
         enabled(self.controls.exit,!self.busy);
         enabled(self.controls.overview_tab,!self.busy);
         enabled(self.controls.web_tab,usable&&self.authenticated);
+        enabled(self.controls.manual_tab,usable&&self.authenticated);
+        let manual=usable&&self.authenticated&&self.web_open&&self.web_locked;
+        enabled(self.controls.manual_query,manual);enabled(self.controls.manual_search,manual);
+        enabled(self.controls.manual_rows,manual);
+        enabled(self.controls.manual_confirm,manual&&self.manual_rows.iter().any(|(_,s)|*s=="READY"));
+        enabled(self.controls.manual_all,manual&&self.manual_rows.len()>=2&&self.manual_rows.iter().any(|(_,s)|*s=="READY"));
         enabled(self.controls.web_open,usable&&self.authenticated&&!self.web_open);
         for h in [self.controls.web_check,self.controls.web_protect,self.controls.web_stop]{
             enabled(h,usable&&self.authenticated&&self.web_open);
@@ -324,7 +423,7 @@ impl State{
         text(self.controls.web_protect,if self.web_locked{"Mở khóa Web"}else{"Bảo vệ Web"});
     }
     fn layout(&mut self,hwnd:H,wake:bool){
-        self.controls.layout(hwnd,self.web_tab);
+        self.controls.layout(hwnd,self.web_tab,self.manual_tab);
         if let Some(window)=self.web_window.as_mut(){
             if self.web_tab{
                 let mut r=Rect::default();unsafe{GetClientRect(self.controls.viewport,&mut r);}
@@ -364,8 +463,23 @@ impl State{
     fn command(&mut self,hwnd:H,id:u16){
         if self.busy{return;}
         match id{
-            ID_OVERVIEW=>{self.web_tab=false;self.layout(hwnd,false);},
-            ID_WEB_TAB if self.authenticated=>{self.web_tab=true;self.layout(hwnd,true);},
+            ID_OVERVIEW=>{self.web_tab=false;self.manual_tab=false;self.layout(hwnd,false);},
+            ID_WEB_TAB if self.authenticated=>{self.web_tab=true;self.manual_tab=false;self.layout(hwnd,true);},
+            ID_MANUAL_TAB if self.authenticated=>{self.web_tab=false;self.manual_tab=true;self.layout(hwnd,false);},
+            ID_MANUAL_SEARCH if self.authenticated&&self.web_open&&self.web_locked=>{
+                let raw=read_text(self.controls.manual_query,240);
+                if supra_agent_core::confirm_search::manual_terms(&raw).is_none(){text(self.controls.status,"Nhập 3–20 chữ số mỗi từ khóa, tối đa 10 từ khóa.");}
+                else{self.start(Action::ManualSearch(raw));}
+            },
+            ID_MANUAL_CONFIRM if self.authenticated&&self.web_open&&self.web_locked=>{
+                let index=unsafe{SendMessageW(self.controls.manual_rows,0x0188,0,0)};
+                if index>=0&&self.manual_rows.get(index as usize).is_some_and(|(_,s)|*s=="READY"){
+                    self.start(Action::ManualConfirm(Some(index as usize)));
+                }
+            },
+            ID_MANUAL_ALL if self.authenticated&&self.web_open&&self.web_locked&&self.manual_rows.len()>=2=>{
+                self.start(Action::ManualConfirm(None));
+            },
             ID_WEB_OPEN if self.authenticated&&!self.web_open=>self.start(Action::OpenWeb),
             ID_WEB_CHECK if self.authenticated&&self.web_open=>self.start(Action::CheckWeb),
             ID_WEB_PROTECT if self.authenticated&&self.web_open&&!self.web_locked=>self.start(Action::ProtectWeb),
@@ -408,13 +522,23 @@ impl State{
                     let _=reply.send(yes);
                 },
                 Some(Event::WebOpened(window))=>{
-                    self.web_window=Some(window);self.web_tab=true;self.web_open=true;self.web_locked=true;
+                    self.web_window=Some(window);self.web_tab=true;self.manual_tab=false;self.web_open=true;self.web_locked=true;
                     self.layout(hwnd,true);
+                },
+                Some(Event::ManualRows(rows))=>{
+                    if self.manual_rows!=rows{
+                        unsafe{SendMessageW(self.controls.manual_rows,0x0184,0,0);}
+                        for (code,status) in &rows{
+                            let line=wide(&format!("{}  ·  {}",code,manual_text(status)));
+                            unsafe{SendMessageW(self.controls.manual_rows,0x0180,0,line.as_ptr() as isize);}
+                        }
+                        self.manual_rows=rows;
+                    }
                 },
                 Some(Event::Finished{authenticated,user,status,close,web_open,web_locked})=>{
                     self.busy=false;self.authenticated=authenticated;self.web_open=web_open;self.web_locked=web_locked;
                     if !web_open{self.web_window=None;}
-                    if !authenticated{self.web_tab=false;}
+                    if !authenticated{self.web_tab=false;self.manual_tab=false;}
                     if let Some(user)=user{text(self.controls.user,&user);}
                     text(self.controls.status,status);self.layout(hwnd,false);self.update();
                     if close{unsafe{DestroyWindow(hwnd);}return;}
@@ -494,13 +618,13 @@ fn create_window()->io::Result<(H,Controls)>{
         WS_OVERLAPPEDWINDOW,i32::MIN,i32::MIN,950,580,ptr::null_mut(),ptr::null_mut(),instance,ptr::null_mut())};
     if hwnd.is_null(){return Err(io::Error::last_os_error());}
     match Controls::create(hwnd,instance){
-        Ok(c)=>{c.layout(hwnd,false);Ok((hwnd,c))},
+        Ok(c)=>{c.layout(hwnd,false,false);Ok((hwnd,c))},
         Err(e)=>{unsafe{DestroyWindow(hwnd);}Err(e)},
     }
 }
 fn startup_smoke()->io::Result<i32>{
     let (hwnd,controls)=create_window()?;
-    controls.layout(hwnd,true);
+    controls.layout(hwnd,true,false);
     let labels=read_text(controls.login,128)=="Đăng nhập Agent"&&
         read_text(controls.web_open,128)=="Mở Web Agent"&&
         read_text(controls.runtime,256).contains("Không dùng vận hành");
@@ -508,7 +632,7 @@ fn startup_smoke()->io::Result<i32>{
     // offline smoke. Exercise the real SC_MINIMIZE, tray restore and SC_CLOSE
     // handlers on one HWND. No authenticated session or provider requests.
     let state=State{controls,configured:false,busy:false,authenticated:false,tx:None,rx:None,
-        web_tab:false,web_open:false,web_locked:true,web_window:None,tray_available:true,tray_recreated:0};
+        web_tab:false,manual_tab:false,web_open:false,web_locked:true,web_window:None,tray_available:true,tray_recreated:0,manual_rows:Vec::new()};
     STATE.with(|slot|*slot.borrow_mut()=Some(state));
     unsafe{ShowWindow(hwnd,5);SendMessageW(hwnd,WM_SYSCOMMAND,SC_MINIMIZE,0);}
     let hidden=unsafe{IsWindow(hwnd)!=0&&IsWindowVisible(hwnd)==0};
@@ -533,8 +657,8 @@ pub fn run()->io::Result<i32>{
     let instance=match MainInstance::acquire()?{Launch::Existing{..}=>return Ok(0),Launch::First(x)=>x};
     let (hwnd,controls)=create_window()?;
     let mut state=State{controls,configured:false,busy:false,authenticated:false,tx:None,rx:None,
-        web_tab:false,web_open:false,web_locked:true,web_window:None,
-        tray_available:tray_add(hwnd),tray_recreated:unsafe{RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())}};
+        web_tab:false,manual_tab:false,web_open:false,web_locked:true,web_window:None,
+        tray_available:tray_add(hwnd),tray_recreated:unsafe{RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())},manual_rows:Vec::new()};
     let mut worker_handle=None;
     if let Some((key,url))=config(){
         let base=std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
