@@ -10,11 +10,31 @@ use crate::{auth::{self,AuthenticatedSession},firestore_session::{FirestoreStore
 #[derive(Debug,PartialEq,Eq)]
 pub enum Error{AlreadyAuthenticated,NotAuthenticated,Auth(auth::Error),
     Shared(session_lifecycle::Error<StoreError>),LocalStorage,VerificationDenied,
-    IdentityChanged,ReleaseDeferred,BrowserUnavailable,BrowserStopUnverified}
+    IdentityChanged,ReleaseDeferred,BrowserUnavailable,BrowserStopUnverified,
+    Ha(StoreError),HaStopUnverified}
 pub struct SessionRuntime<'a>{
     paths:LocalPaths,instance:String,machine:String,
     auth:WindowsAuthTransport<'a>,store:FirestoreStore<WindowsSessionTransport>,
     session:Option<std::sync::Arc<AuthenticatedSession>>,
+}
+/// Explicit owner of the two v195 HA lanes. Construction does not claim
+/// PRIMARY; a verified role cycle must publish authority. The caller must
+/// serialize business admission and stop ingress before shutdown.
+pub struct NativeHa{
+    coordinator:crate::ha_runtime::Coordinator,
+    lease:crate::ha_lease::LeaseLane,
+    instance:String,firebase_uid:String,app_user_id:String,
+    stopping:bool,
+}
+impl NativeHa{
+    pub fn coordinator(&mut self)->&mut crate::ha_runtime::Coordinator{&mut self.coordinator}
+    pub fn proof(&self,generation:&str,now:i64)->Option<crate::ha_lease::AckProof>{
+        if self.stopping{return None;}
+        self.lease.proof(&self.instance,generation,now)
+    }
+    fn matches(&self,instance:&str,s:&AuthenticatedSession)->bool{
+        self.instance==instance&&self.firebase_uid==s.firebase_uid&&self.app_user_id==s.app_user_id
+    }
 }
 fn now_ms()->i64{
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
@@ -92,6 +112,58 @@ impl<'a> SessionRuntime<'a>{
         self.refresh_if_needed()?;
         session_lifecycle::require_current(&mut self.store,self.session.as_ref().ok_or(Error::NotAuthenticated)?,&self.instance)
             .map_err(Error::Shared)
+    }
+    /// Bind the already authenticated session to the existing HA transport.
+    /// One explicit start per native business owner; no provider writes here.
+    pub fn start_ha(&mut self)->Result<NativeHa,Error>{
+        self.require_current()?;
+        let session=self.session.as_ref().ok_or(Error::NotAuthenticated)?;
+        let coordinator=crate::ha_runtime::Coordinator::new(self.instance.clone()).map_err(Error::Ha)?;
+        let lease=crate::ha_lease::LeaseLane::start(WindowsSessionTransport,self.instance.clone(),195)
+            .map_err(|_|Error::HaStopUnverified)?;
+        Ok(NativeHa{coordinator,lease,instance:self.instance.clone(),firebase_uid:session.firebase_uid.clone(),
+            app_user_id:session.app_user_id.clone(),stopping:false})
+    }
+    /// Serialized role/presence lane; independent lease worker owns only
+    /// lease/VPS-ready writes. Sample real WMS state after provider reads.
+    /// Caller supplies the actual network and readiness; no UI-ready shortcut.
+    pub fn ha_cycle(&mut self,ha:&mut NativeHa,mut local:impl FnMut()->crate::ha_runtime::Local,
+        office:bool,mut probe:impl FnMut()->bool,mut generation:impl FnMut()->String)
+        ->Result<Option<Vec<crate::presence::View>>,Error>{
+        if ha.stopping{ha.lease.clear();return Err(Error::HaStopUnverified);}
+        let result=(||{
+            self.refresh_if_needed()?;
+            let session=self.session.as_ref().ok_or(Error::NotAuthenticated)?.clone();
+            if !ha.matches(&self.instance,&session){return Err(Error::IdentityChanged);}
+            let mut wire=WindowsSessionTransport;
+            if ha.coordinator.role_due(&session,local(),office){
+                self.require_current()?;
+                let current=self.session.as_ref().ok_or(Error::NotAuthenticated)?.clone();
+                if !ha.matches(&self.instance,&current){return Err(Error::IdentityChanged);}
+                ha.coordinator.refresh_role(&mut wire,&current,&mut local,&mut generation).map_err(Error::Ha)?;
+            }
+            let current=self.session.as_ref().ok_or(Error::NotAuthenticated)?.clone();
+            ha.coordinator.update_lease_lane(&ha.lease,current.clone(),local());
+            ha.coordinator.check_standby(&mut wire,&current,&mut local,&mut probe,&mut generation).map_err(Error::Ha)?;
+            // A standby takeover may have changed generation; publish it
+            // before any slow presence/fleet reads.
+            ha.coordinator.update_lease_lane(&ha.lease,current.clone(),local());
+            ha.coordinator.maintain_presence(&mut wire,&current,&self.machine,195,local()).map_err(Error::Ha)?;
+            ha.coordinator.fleet(&mut wire,&current,local().now).map_err(Error::Ha)
+        })();
+        if result.is_err(){ha.coordinator.mark_failure();ha.lease.clear();}
+        result
+    }
+    /// Stop ingress/Confirm before calling this, then stop the lease worker
+    /// before releasing shared HA/presence. Failed release is retryable and
+    /// never silently discards ownership or restarts a stopped lease worker.
+    pub fn stop_ha(&mut self,ha:&mut NativeHa,generation:impl FnMut()->String)->Result<(),Error>{
+        ha.stopping=true;
+        ha.lease.stop().map_err(|_|Error::HaStopUnverified)?;
+        self.refresh_if_needed()?;
+        let session=self.session.as_ref().ok_or(Error::NotAuthenticated)?;
+        if !ha.matches(&self.instance,session){return Err(Error::IdentityChanged);}
+        ha.coordinator.release(&mut WindowsSessionTransport,session,195,now_ms(),generation).map_err(Error::Ha)
     }
     /// Serialized session worker only. Refresh before borrowing session and
     /// bind the production Firestore store to the Confirm authority adapter.
