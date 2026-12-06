@@ -9,14 +9,21 @@
   "stable_mutation": false,
   "new_provider_resources": false,
   "release_marker": "D173-E298_PICKFACE_SKU_PRODUCTION_RELEASE:",
-  "source_ci_verified": false,
+  "source_ci_verified": true,
   "credential_provisioning_ready": false,
-  "source_ci_sha": null,
-  "pickface_tests_pass": false,
-  "d172_regression_pass": false,
-  "authority_guard_pass": false,
-  "continuity_guard_pass": false,
-  "required_ci_run_ids": [],
+  "source_ci_sha": "a82c4bd736e1234d5d6cbafce1d1f7f4f2c22a6c",
+  "pickface_tests_pass": true,
+  "d172_regression_pass": true,
+  "authority_guard_pass": true,
+  "continuity_guard_pass": true,
+  "required_ci_run_ids": [
+    47638503360,
+    47638503299,
+    47638503351,
+    47638503187,
+    47638504715,
+    47638503278
+  ],
   "field_pass": false,
   "owner_pass": false,
   "approved_components": [
@@ -28,5 +35,5 @@
   "base_units_source_verified": true,
   "owner_key_reported_created": true,
   "credential_runtime_verified": false,
-  "native_windows_pass": false
+  "native_windows_pass": true
 }

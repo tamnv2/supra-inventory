@@ -18,10 +18,10 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E303",
+    "checkpoint_id": "D173-E304",
     "pr": 1001,
     "branch": "docs/d173-e297-sku-read-handover-20261206",
-    "status": "BASE_UNITS_SOURCE_AND_CORE_NATIVE_CI_PASS__PROTECTED_RELEASE_GATE_FINAL_CI_PENDING",
+    "status": "EXACT_SOURCE_GATE_CI_PASS__OWNER_RELEASE_APPROVED__PROTECTED_MERGE_PENDING",
     "owner_code_direction": "VERIFIED_BASE_UNITS_EXISTING_SOURCE_ONLY",
     "owner_merge_approved": true,
     "owner_release_approved": true,
@@ -39,16 +39,16 @@
     "source_pr": 1001,
     "previous_release_run_id": 44735679902,
     "source_reference": "tamnv2/pickpack@c9a7730b4307aa085e48e0198e859a3419d1c33e:prototype/assets/{styles.css,app.js}",
-    "candidate_status": "AGENT195_WORKER_SOURCE_CI_PASS_FINAL_GATE_PENDING",
-    "source_code_sha": "42891229ca04ec1a828912157b40a7ac4bc07a75",
-    "source_ci_sha": "42891229ca04ec1a828912157b40a7ac4bc07a75",
+    "candidate_status": "AGENT195_WORKER_EXACT_CI_PIN_PASS_PROTECTED_MERGE_PENDING",
+    "source_code_sha": "a82c4bd736e1234d5d6cbafce1d1f7f4f2c22a6c",
+    "source_ci_sha": "a82c4bd736e1234d5d6cbafce1d1f7f4f2c22a6c",
     "source_ci_run_ids": [
-      47637984516,
-      47637984868,
-      47637985161,
-      47637983869,
-      47637983711,
-      47637983990
+      47638503360,
+      47638503299,
+      47638503351,
+      47638503187,
+      47638504715,
+      47638503278
     ],
     "release_run_id": null,
     "release_run_attempt": null,

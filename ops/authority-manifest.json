@@ -270,8 +270,8 @@
     ],
     "active_working_change_id": "D173",
     "active_working_pr": 1001,
-    "ref_rule": "D173_E303_EXISTING_EXPORT_VERIFIED__AGENT195_CORE_SOURCE_CI_PASS__FINAL_RELEASE_GATE_PENDING",
-    "freshness": "2026_12_06_D173_E303_BASE_UNITS_SOURCE_CI_PASS",
+    "ref_rule": "D173_E304_EXACT_SOURCE_CI_PIN_PASS__PROTECTED_OWNER_RELEASE_PENDING",
+    "freshness": "2026_12_06_D173_E304_EXACT_SOURCE_GATE_CI_PASS",
     "conflict_rule": "E126_OWNER_DOCS_BACKLOG_ONLY__NO_CODE_OR_RELEASE__E125_AGENT165_TECH_PASS_UNCHANGED__D172_HOLD__STABLE_OWNER_GATED",
     "d172_isolated_exception": {
       "approved": "2026-10-22",
@@ -480,7 +480,7 @@
       "stable": "OWNER_GATED",
       "owner_command": "2026-11-10_YEU_CAU_PHAT_HANH"
     },
-    "working_pr_lifecycle": "PR1001_OPEN_DRAFT_E303_RELEASE_GATE_CI_PENDING"
+    "working_pr_lifecycle": "PR1001_SOURCE_GATE_PASS_PROTECTED_MERGE_PENDING"
   },
   "bootstrap_read_policy": {
     "mode": "CURRENT_ESSENTIALS_ONLY__HISTORY_ON_DEMAND",
