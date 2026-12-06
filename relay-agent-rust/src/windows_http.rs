@@ -81,6 +81,7 @@ fn firestore_path<'a>(url:&'a str,method:&str)->Option<&'a str>{
     let doc=tail.split('?').next()?;
     if !matches!(method,"GET"|"PATCH")||
         path.bytes().any(|b|b<=32||b>=127||matches!(b,b'#'|b'\\')){return None;}
+    if doc=="operating_schedule"{return (method=="PATCH").then_some(path);}
     if matches!(doc,"roles"|"vps_ready"|"vps_reclaim"){return Some(path);}
     let generation=doc.strip_prefix("lease_")?;
     if generation.is_empty()||!generation.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'|b'%')){return None;}
@@ -149,6 +150,8 @@ fn send_once(r:&Request<'_>)->Result<Response,Failure>{
     if path==crate::presence::QUERY_PATH&&!crate::presence::valid_query_body(r.body.unwrap_or(&[])){
         return Err(Failure::Invalid);
     }
+    if path.split('?').next()==Some(crate::shared_schedule::PROJECTION_PATH)&&
+        !crate::shared_schedule::valid_projection_request(path,r.body.unwrap_or(&[])){return Err(Failure::Invalid);}
     send_https(HOST,path,r.method,Some(r.token),"application/json; charset=utf-8",r.user_agent,
         r.body.unwrap_or(&[]),r.timeout_ms,false).map(|r|r.response)
 }
@@ -282,7 +285,10 @@ mod tests{
         assert!(firestore_path(&format!("{roles}?currentDocument.exists=false"),"PATCH").is_some());
         assert!(firestore_path(&roles,"DELETE").is_none());
         assert!(firestore_path(&format!("https://{HOST}{COORD_PREFIX}lease_generation"),"PATCH").is_some());
-        assert!(firestore_path(&format!("https://{HOST}{COORD_PREFIX}operating_schedule"),"PATCH").is_none());
+        let projection=format!("https://{HOST}{COORD_PREFIX}operating_schedule");
+        assert!(firestore_path(&projection,"PATCH").is_some());
+        assert!(firestore_path(&projection,"GET").is_none());
+        assert!(firestore_path(&projection,"DELETE").is_none());
     }
     #[test]
     fn gateway_redirect_scope_and_refresh_form(){

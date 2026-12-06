@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E334",
+    "id": "D173-E335",
     "date_vn": "2026-12-06",
-    "summary": "Authenticated Web Agent UI and supervised Host runtime integration candidate",
-    "status": "PARTIAL_RUST_AUTHENTICATED_WEB_UI_CI_PENDING",
+    "summary": "Authenticated Web Agent CI PASS; shared operating schedule CAS candidate",
+    "status": "PARTIAL_RUST_SHARED_SCHEDULE_CI_PENDING",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7340,6 +7340,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E335",
+      "date_vn": "2026-12-06",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Port existing shared operating schedule decision CAS and explicit projection",
+      "status": "CORE101_PASS__SHARED_SCHEDULE_CANDIDATE_CI_PENDING__RELEASE_HOLD",
+      "owner_approval": true,
+      "facts": [
+        "E334 exact source ae01e7727c6ceed098bb3f22a650bab1b3f80c48 verified 101/101 Windows tests, native Agent startup including internal Web tab, Host and DOM jobs PASS in run 47676818727.",
+        "Ported v195 Vietnam business-day schedule authority, first-writer prompt, recomputed +1h CAS, cancel and early-start decisions; four-attempt CAS, only existing roles schedule fields, explicit D149 operating_schedule projection with exact path/body allowlist. No lease or PRIMARY mutation, timer, or provider calls in tests.",
+        "Early-start retains actual v195 coordinator WMS-ready gate. Projection and lease refresh remain separate caller-owned steps; no new provider resources."
+      ],
+      "unverified": [
+        "Exact E335 CI, real coordination signal and lease integration, complete HA and Confirm queue runtime, SKU/usage/log/UI parity, field and signed release. Baseline legacy failures remain unwaived."
+      ],
+      "evidence": "PR1006; E334 CI 47676818727 core job 146168422558; v195 AgentBusinessSchedule.cs, FirestoreAgentLeaderCoordinator.cs L330-350,L446-735,L2299-2435; Program.cs L2055-2232; main ops/project-scope.json existing D149 projection.",
+      "next_action": "Verify exact CI and repair; integrate shared schedule/HA and remaining business runtime, then independent release gates.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -8647,19 +8671,19 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_NATIVE_AUTHENTICATED_WEB_AGENT_UI_RUNTIME",
-    "ci": "E333_CORE_HOST_DOM_PASS__E334_AUTHENTICATED_WEB_UI_CI_PENDING",
+    "code": "PARTIAL_NATIVE_WEB_AGENT_AND_SHARED_SCHEDULE_CAS",
+    "ci": "E334_CORE101_HOST_DOM_NATIVE_STARTUP_PASS__E335_SHARED_SCHEDULE_CI_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47676271417,
-    "core_ci_source_sha": "d569a9db7b59905f819422802cb1dbc8cb0750c7",
+    "core_ci_run": 47676818727,
+    "core_ci_source_sha": "ae01e7727c6ceed098bb3f22a650bab1b3f80c48",
     "legacy_ci": "EXACT_V195_BASELINE_FOUR_FAIL__NO_WAIVER",
-    "host_ci_run": 47676271417,
+    "host_ci_run": 47676818727,
     "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
-    "latest_candidate_sha": "d569a9db7b59905f819422802cb1dbc8cb0750c7",
-    "latest_candidate_ci": 47676271417,
+    "latest_candidate_sha": "ae01e7727c6ceed098bb3f22a650bab1b3f80c48",
+    "latest_candidate_ci": 47676818727,
     "agent_build": "NATIVE_EXE_STARTUP_SMOKE_PASS__NOT_OPERATIONAL_PARITY"
   }
 }
