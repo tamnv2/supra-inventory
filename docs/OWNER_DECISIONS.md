@@ -5510,3 +5510,7 @@ Owner approved implementation and deployment to restore the missing Google Sheet
 ## D173-E298 — Dedicated read-only SKU integration (2026-12-06)
 
 Owner approves implementation, tests and scoped Production deployment of a dedicated PICKFACE DAMAGE 1291 read-only SKU API with independent credential, version/count/data change and verified Agent completion timestamps. Base Units only if retained source supports it; currently unavailable. No Web/PDA/Agent session reuse, no secret in public repository or handover, no other-project mutation. Existing Worker/Core only; D172 regression and exact release gate required; Stable remains OWNER-GATED. FIELD/OWNER PASS not inferred.
+
+## D173-E302 — Verified Base Units integration (2026-12-06)
+
+Owner approves verified Base Units in the existing SKU Master producer, FULL/DELTA storage and dedicated Pickface read-only API, including full backfill, nonblank preservation, catalog revision change and gated Agent/Worker release. Owner reports private key creation; runtime verification pending. The original WMS XLSX is not available in this session; current parser does not retain Base Units. Do not infer units, add unverified WMS routes or deploy an incomplete catalog. Preserve Confirm, Web/PDA sessions, D172, Stable and existing resource boundaries.
