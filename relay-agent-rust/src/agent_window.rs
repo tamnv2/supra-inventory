@@ -4,7 +4,7 @@
 use supra_agent_core::{auth,local_identity::{LocalPaths,single_instance::{MainInstance,Launch}},
     windows_runtime::{SessionRuntime,Error},windows_session,
     windows_browser_runtime::WebSession,windows_host_window::HostWindow};
-use std::{cell::RefCell,ffi::c_void,io,path::PathBuf,ptr,
+use std::{cell::{Cell,RefCell},ffi::c_void,io,path::PathBuf,ptr,
     sync::mpsc::{self,Sender,Receiver},thread,time::Duration};
 
 type H=*mut c_void;
@@ -21,6 +21,11 @@ struct Point{x:i32,y:i32}
 struct Msg{hwnd:H,msg:u32,w:usize,l:isize,time:u32,point:Point,private:u32}
 #[repr(C)]
 struct MinMax{reserved:Point,max_size:Point,max_pos:Point,min_track:Point,max_track:Point}
+// Full NOTIFYICONDATAW layout, including the GUID and balloon icon fields.
+#[repr(C)]
+struct NotifyIconData{size:u32,window:H,id:u32,flags:u32,callback:u32,icon:H,tip:[u16;128],
+    state:u32,state_mask:u32,info:[u16;256],version:u32,info_title:[u16;64],info_flags:u32,
+    guid:[u8;16],balloon_icon:H}
 #[link(name="user32")]
 extern "system"{
     fn RegisterClassW(class:*const WndClass)->u16;
@@ -48,7 +53,17 @@ extern "system"{
     fn LoadCursorW(instance:H,name:*const u16)->H;
     fn SetProcessDPIAware()->i32;
     fn GetDpiForWindow(hwnd:H)->u32;
+    fn LoadIconW(instance:H,name:*const u16)->H;
+    fn RegisterWindowMessageW(name:*const u16)->u32;
+    fn CreatePopupMenu()->H;
+    fn AppendMenuW(menu:H,flags:u32,id:usize,text:*const u16)->i32;
+    fn TrackPopupMenu(menu:H,flags:u32,x:i32,y:i32,reserved:i32,window:H,rect:*const Rect)->i32;
+    fn DestroyMenu(menu:H)->i32;
+    fn GetCursorPos(point:*mut Point)->i32;
+    fn IsWindowVisible(hwnd:H)->i32;
 }
+#[link(name="shell32")]
+extern "system"{fn Shell_NotifyIconW(message:u32,data:*mut NotifyIconData)->i32;}
 #[link(name="kernel32")]
 extern "system"{fn GetModuleHandleW(name:*const u16)->H;}
 #[link(name="gdi32")]
@@ -63,6 +78,10 @@ const WM_DESTROY:u32=2;
 const WM_QUIT:u32=0x12;
 const WM_GETMINMAXINFO:u32=0x24;
 const WM_COMMAND:u32=0x111;
+const WM_SYSCOMMAND:u32=0x112;
+const SC_MINIMIZE:usize=0xf020;
+const WM_TRAY:u32=0x8000+0x6b;
+const ID_TRAY_OPEN:u16=126;
 const WM_WORKER:u32=0x8000+0x6a;
 const WM_SETFONT:u32=0x30;
 const EM_SETLIMITTEXT:u32=0xc5;
@@ -79,6 +98,34 @@ const ID_WEB_CHECK:u16=123;
 const ID_WEB_PROTECT:u16=124;
 const ID_WEB_STOP:u16=125;
 fn wide(s:&str)->Vec<u16>{s.encode_utf16().chain(std::iter::once(0)).collect()}
+fn tray_data(hwnd:H)->NotifyIconData{
+    // All-zero is valid for this C ABI structure (raw pointers and integers).
+    let mut data:NotifyIconData=unsafe{std::mem::zeroed()};
+    data.size=std::mem::size_of::<NotifyIconData>() as u32;data.window=hwnd;data.id=1;
+    data
+}
+fn tray_add(hwnd:H)->bool{
+    let mut data=tray_data(hwnd);data.flags=7;data.callback=WM_TRAY;
+    data.icon=unsafe{LoadIconW(ptr::null_mut(),32512usize as *const u16)};
+    for (out,unit) in data.tip.iter_mut().zip(wide("SUPRA Inventory Agent Rust 2.0.0")){*out=unit;}
+    !data.icon.is_null()&&unsafe{Shell_NotifyIconW(0,&mut data)!=0}
+}
+fn tray_remove(hwnd:H){let mut data=tray_data(hwnd);unsafe{Shell_NotifyIconW(2,&mut data);}}
+fn hide_presentation(hwnd:H){unsafe{ShowWindow(hwnd,0);}}
+fn restore_presentation(hwnd:H){unsafe{ShowWindow(hwnd,3);SetForegroundWindow(hwnd);}}
+fn tray_menu(hwnd:H)->Option<u16>{
+    let mut p=Point::default();
+    unsafe{
+        if GetCursorPos(&mut p)==0{return None;}
+        let menu=CreatePopupMenu();if menu.is_null(){return None;}
+        let ok=AppendMenuW(menu,0,ID_TRAY_OPEN as usize,wide("Mở Agent").as_ptr())!=0&&
+            AppendMenuW(menu,0,ID_EXIT as usize,wide("Tắt Agent…").as_ptr())!=0;
+        SetForegroundWindow(hwnd);
+        let id=if ok{TrackPopupMenu(menu,0x0102,p.x,p.y,0,hwnd,ptr::null())}else{0};
+        DestroyMenu(menu);PostMessageW(hwnd,0,0,0);
+        match id as u16{ID_TRAY_OPEN=>Some(ID_TRAY_OPEN),ID_EXIT=>Some(ID_EXIT),_=>None}
+    }
+}
 fn text(hwnd:H,s:&str){unsafe{SetWindowTextW(hwnd,wide(s).as_ptr());}}
 fn enabled(hwnd:H,yes:bool){unsafe{EnableWindow(hwnd,i32::from(yes));}}
 fn read_text(hwnd:H,max:usize)->String{
@@ -250,7 +297,7 @@ impl Controls{
     }
 }
 struct State{controls:Controls,configured:bool,busy:bool,authenticated:bool,
-    tx:Option<Sender<Action>>,rx:Option<Receiver<Event>>,web_tab:bool,web_open:bool,web_locked:bool,web_window:Option<HostWindow>}
+    tx:Option<Sender<Action>>,rx:Option<Receiver<Event>>,web_tab:bool,web_open:bool,web_locked:bool,web_window:Option<HostWindow>,tray_available:bool,tray_recreated:u32}
 impl State{
     fn update(&self){
         let usable=self.configured&&!self.busy;
@@ -277,6 +324,22 @@ impl State{
                     text(self.controls.status,"Chưa thể ghim Web Agent vào cửa sổ hiện tại.");
                 }else if wake{let _=window.presentation_sync();}
             }else{let _=window.hide();}
+        }
+    }
+    fn restore_from_tray(&mut self,hwnd:H){
+        // Presentation only: keep the original Agent HWND and owned Host/profile.
+        // The Host sync is the existing presentation message, not a navigation.
+        restore_presentation(hwnd);self.layout(hwnd,true);
+    }
+    fn tray_event(&mut self,hwnd:H,event:isize){
+        match event{
+            0x203=>self.restore_from_tray(hwnd), // WM_LBUTTONDBLCLK
+            0x205=>match tray_menu(hwnd){ // WM_RBUTTONUP, legacy notify callback
+                Some(ID_TRAY_OPEN)=>self.restore_from_tray(hwnd),
+                Some(ID_EXIT)=>{self.restore_from_tray(hwnd);self.command(hwnd,ID_EXIT);},
+                _=>{},
+            },
+            _=>{},
         }
     }
     fn start(&mut self,action:Action){
@@ -353,16 +416,32 @@ impl State{
         }
     }
 }
-thread_local!{static STATE:RefCell<Option<State>>=const{RefCell::new(None)};}
+thread_local!{
+    static STATE:RefCell<Option<State>>=const{RefCell::new(None)};
+    // Native modal/control calls may re-enter WndProc while State is lent out.
+    // Preserve the worker notification, without polling or re-posting in a loop.
+    static DEFERRED_WORKER:Cell<bool>=const{Cell::new(false)};
+}
 unsafe extern "system" fn wndproc(hwnd:H,msg:u32,w:usize,l:isize)->isize{
+    let recreated=STATE.with(|slot|slot.borrow().as_ref().is_some_and(|s|s.tray_recreated!=0&&s.tray_recreated==msg));
+    if recreated{
+        let state=STATE.with(|slot|slot.borrow_mut().take());
+        if let Some(mut state)=state{
+            state.tray_available=tray_add(hwnd);
+            if !state.tray_available&&IsWindowVisible(hwnd)==0{state.restore_from_tray(hwnd);}
+            STATE.with(|slot|*slot.borrow_mut()=Some(state));
+            if DEFERRED_WORKER.with(|v|v.replace(false)){PostMessageW(hwnd,WM_WORKER,0,0);}
+            return 0;
+        }
+    }
     match msg{
-        WM_DESTROY=>{PostQuitMessage(0);return 0;},
+        WM_DESTROY=>{tray_remove(hwnd);PostQuitMessage(0);return 0;},
         WM_GETMINMAXINFO if l!=0=>{
             let dpi=GetDpiForWindow(hwnd).max(96) as i32;
             let min=&mut *(l as *mut MinMax);
             min.min_track=Point{x:600*dpi/96,y:560*dpi/96};return 0;
         },
-        WM_COMMAND|WM_SIZE|WM_CLOSE|WM_WORKER=>{
+        WM_COMMAND|WM_SIZE|WM_CLOSE|WM_WORKER|WM_TRAY|WM_SYSCOMMAND=>{
             // Win32 can send nested messages during modal or control updates.
             // Do not hold a RefCell borrow across any native window calls.
             let state=STATE.with(|slot|slot.borrow_mut().take());
@@ -372,12 +451,20 @@ unsafe extern "system" fn wndproc(hwnd:H,msg:u32,w:usize,l:isize)->isize{
                     WM_SIZE=>state.layout(hwnd,false),
                     WM_CLOSE=>state.command(hwnd,ID_EXIT),
                     WM_WORKER=>state.events(hwnd),
+                    WM_TRAY=>state.tray_event(hwnd,l),
+                    WM_SYSCOMMAND=>{
+                        if (w&0xfff0)==SC_MINIMIZE&&state.tray_available&&!state.busy{hide_presentation(hwnd);}
+                        else{DefWindowProcW(hwnd,msg,w,l);}
+                    },
                     _=>{},
                 }
-                STATE.with(|slot|*slot.borrow_mut()=Some(state));return 0;
+                STATE.with(|slot|*slot.borrow_mut()=Some(state));
+                if DEFERRED_WORKER.with(|v|v.replace(false)){PostMessageW(hwnd,WM_WORKER,0,0);}
+                return 0;
             }
             // During modal confirmation do not let a re-entrant close bypass proof.
-            if msg==WM_CLOSE||msg==WM_COMMAND{return 0;}
+            if msg==WM_WORKER{DEFERRED_WORKER.with(|v|v.set(true));return 0;}
+            if msg==WM_CLOSE||msg==WM_COMMAND||msg==WM_TRAY{return 0;}
         },
         _=>{},
     }
@@ -402,7 +489,12 @@ fn create_window()->io::Result<(H,Controls)>{
 fn startup_smoke()->io::Result<i32>{
     let (hwnd,controls)=create_window()?;
     controls.layout(hwnd,true);
-    let ok=read_text(controls.login,128)=="Đăng nhập Agent"&&
+    // Exercise the actual HWND hide/restore path without requiring a shell tray
+    // in CI. No Host launch, login, provider request or production state.
+    unsafe{ShowWindow(hwnd,5);}
+    hide_presentation(hwnd);let hidden=unsafe{IsWindowVisible(hwnd)==0};
+    restore_presentation(hwnd);let restored=unsafe{IsWindowVisible(hwnd)!=0};
+    let ok=hidden&&restored&&read_text(controls.login,128)=="Đăng nhập Agent"&&
         read_text(controls.web_open,128)=="Mở Web Agent"&&
         read_text(controls.runtime,256).contains("Không dùng vận hành");
     unsafe{DestroyWindow(hwnd);}
@@ -421,7 +513,8 @@ pub fn run()->io::Result<i32>{
     let instance=match MainInstance::acquire()?{Launch::Existing{..}=>return Ok(0),Launch::First(x)=>x};
     let (hwnd,controls)=create_window()?;
     let mut state=State{controls,configured:false,busy:false,authenticated:false,tx:None,rx:None,
-        web_tab:false,web_open:false,web_locked:true,web_window:None};
+        web_tab:false,web_open:false,web_locked:true,web_window:None,
+        tray_available:tray_add(hwnd),tray_recreated:unsafe{RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())}};
     let mut worker_handle=None;
     if let Some((key,url))=config(){
         let base=std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
@@ -447,7 +540,12 @@ pub fn run()->io::Result<i32>{
             unsafe{TranslateMessage(&msg);DispatchMessageW(&msg);}
         }
         if instance.wait_ui()?{
-            unsafe{ShowWindow(hwnd,9);SetForegroundWindow(hwnd);}
+            let state=STATE.with(|slot|slot.borrow_mut().take());
+            if let Some(mut state)=state{
+                state.restore_from_tray(hwnd);
+                STATE.with(|slot|*slot.borrow_mut()=Some(state));
+                if DEFERRED_WORKER.with(|v|v.replace(false)){unsafe{PostMessageW(hwnd,WM_WORKER,0,0);}}
+            }
         }
     };
     STATE.with(|slot|{slot.borrow_mut().take();});

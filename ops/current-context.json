@@ -18,28 +18,27 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E357",
+    "checkpoint_id": "D173-E358",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_POST_SYNC_CI_PASS__TOOLCHAIN_RETRY_SETUP_CANDIDATE__RECHECK_PENDING__NO_RELEASE",
+    "status": "RUST_EXACT_PRIOR_CI_PASS__NATIVE_TRAY_LIFECYCLE_INTEGRATED__NEW_CI_PENDING__RELEASE_HOLD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
-    "source_ci_sha": "02ead253214abc0ff52bf15f053a5a23daa573c9",
+    "source_ci_sha": "d590b221549badf9dc07d238f2e4e4e8ced200fc",
     "source_ci_run_ids": [
-      47688251895,
-      47688251654,
-      47688251810,
-      47688251776,
-      47688251650
+      47689161795,
+      47689161650,
+      47689161676,
+      47689161646
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": true,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "RUST_POST_SYNC_CI_VERIFIED__PIN_AND_ARTIFACT_RETRY_CANDIDATE_PENDING"
+    "scope": "RUST_NATIVE_TRAY_LIFECYCLE_INTEGRATION__NEW_CI_PENDING__NO_RELEASE"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",

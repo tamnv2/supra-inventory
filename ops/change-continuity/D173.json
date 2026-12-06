@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E357",
+    "id": "D173-E358",
     "date_vn": "2026-12-07",
-    "summary": "Verified post-sync Rust CI; pin toolchain and fix partial rerun artifact naming; new CI pending",
-    "status": "RUST_POST_SYNC_CI_PASS__TOOLCHAIN_RETRY_SETUP_CANDIDATE__RECHECK_PENDING__NO_RELEASE",
+    "summary": "Verified pinned prior Rust CI; integrated native tray lifecycle and deferred worker notification; new CI pending",
+    "status": "RUST_EXACT_PRIOR_CI_PASS__NATIVE_TRAY_LIFECYCLE_INTEGRATED__NEW_CI_PENDING__RELEASE_HOLD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7897,6 +7897,32 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E358",
+      "date_vn": "2026-12-07",
+      "kind": "IMPLEMENTATION",
+      "change_id": "D173",
+      "topic": "Continue approved integrated Rust 2.0.0 application and independent release",
+      "status": "RUST_EXACT_PRIOR_CI_PASS__NATIVE_TRAY_LIFECYCLE_INTEGRATED__NEW_CI_PENDING__RELEASE_HOLD",
+      "owner_approval": true,
+      "facts": [
+        "Owner reconfirms whole Agent195/Host parity, independent signed install/OTA, usage-first, mixed fleet safety and code/release authority only after mandatory gates.",
+        "PR1006 exact prior HEAD d590b221549badf9dc07d238f2e4e4e8ced200fc: core, host, DOM and candidate-evidence all SUCCESS run47689161795; authority 47689161650, state 47689161676 and D172 isolation 47689161646 SUCCESS. Legacy E019/E190/E278/UI and legacy diagnostic remain FAIL; no gate waiver.",
+        "Source comparison v195 Program.cs 2848-3023 and 1005-1048: existing protected exit and HWND-preserving tray lifecycle. Rust application entry still had no actual shell tray and no business activation. Integrate native notification icon, minimize/hide, restore and protected exit into existing app message loop; no new timer/provider calls; retain owned Host HWND, use existing presentation sync, and recover tray on Explorer restart or show window if tray recreation fails. Preserve deferred worker notifications across reentrant Win32 messages. Extend native startup smoke to exercise actual window hide/restore.",
+        "C#195, shared session/HA/Confirm, Worker/Web/PDA, D172, Stable and production channels unchanged. No activation of incomplete business runtime; no new provider access or release."
+      ],
+      "unverified": [
+        "Exact new native CI and real shell/embedded Host mixed-version behavior; full v195 UI, operational HA/Confirm listener/SKU orchestration, installer/signing and independent OTA remain incomplete. Local runner cannot resolve GitHub DNS and has no cargo/Windows runtime; use existing GitHub candidate CI, not a claim of real field proof.",
+        "No measured Usage improvement; no release/field/Owner PASS."
+      ],
+      "evidence": "Baseline source 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c; previous HEAD d590b221549badf9dc07d238f2e4e4e8ced200fc; run47689161795 and guard runs above.",
+      "next_action": "Verify exact new Rust CI and mandatory guards; complete live operational orchestration and all remaining parity, mixed-fleet, signed installer and independent OTA gates before publication.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -9205,21 +9231,21 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_NATIVE_BUSINESS_COMPOSED__NO_LIVE_ACTIVATION",
-    "ci": "PASS_4_OF_4_AT_POST_SYNC_HEAD__NEW_CI_SETUP_PENDING",
+    "code": "PARTIAL_NATIVE_APPLICATION_TRAY_INTEGRATED__NO_LIVE_BUSINESS_ACTIVATION",
+    "ci": "PASS_4_OF_4_AT_PRIOR_EXACT_HEAD__NEW_RUNTIME_CI_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47688251895,
-    "core_ci_source_sha": "02ead253214abc0ff52bf15f053a5a23daa573c9",
-    "legacy_ci": "POST_GOVERNANCE_BASE_FOUR_FAIL_RUN47688251650__NO_WAIVER",
+    "core_ci_run": 47689161795,
+    "core_ci_source_sha": "d590b221549badf9dc07d238f2e4e4e8ced200fc",
+    "legacy_ci": "EXACT_PRIOR_HEAD_LEGACY_FAILURES_RETAINED__NO_WAIVER",
     "host_ci_run": 47680823059,
     "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
-    "latest_candidate_sha": "02ead253214abc0ff52bf15f053a5a23daa573c9",
-    "latest_candidate_ci": 47688251895,
+    "latest_candidate_sha": "d590b221549badf9dc07d238f2e4e4e8ced200fc",
+    "latest_candidate_ci": 47689161795,
     "agent_build": "NATIVE_EXE_STARTUP_SMOKE_PASS__NOT_OPERATIONAL_PARITY",
     "automation": "PR_CI_BUILD_SMOKE_HASH_ARTIFACT__NO_RELEASE",
-    "toolchain_candidate": "1.100.1_PIN__NEW_CI_PENDING"
+    "toolchain_candidate": "PINNED_PRIOR_EXACT_CI_PASS"
   }
 }
