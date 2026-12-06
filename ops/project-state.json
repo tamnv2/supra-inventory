@@ -7696,7 +7696,7 @@
     "journal": "ops/change-continuity/D173.json",
     "working_branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
-    "latest_checkpoint_id": "D173-E315",
+    "latest_checkpoint_id": "D173-E316",
     "checkpoint_date_vn": "2026-12-06",
     "capture_policy": "EACH_SUBSTANTIVE_DXXX_TURN_APPEND_AND_VERIFY_GITHUB_COMMIT__READ_ONLY_NO_OP_NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
@@ -15360,13 +15360,14 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_CORE",
-    "ci": "WINDOWS_CORE_10_TESTS_PASS__FULL_APP_CI_NOT_READY",
+    "code": "PARTIAL_CORE_AND_NATIVE_LOCAL_ISOLATION",
+    "ci": "WINDOWS_CORE_23_TESTS_PASS__FULL_APP_CI_NOT_READY",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47662155920,
-    "core_ci_source_sha": "40768554b94b666a8f335ed21b1bd0763a675bd9"
+    "core_ci_run": 47664393982,
+    "core_ci_source_sha": "e32d53545bc8fa7f71d67742cb22661b111ec5c7",
+    "legacy_ci": "E190_FAIL_HISTORICAL_BASELINE_ASSERTIONS"
   }
 }
