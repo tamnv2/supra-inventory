@@ -70,7 +70,7 @@ test("actual Core migration, FULL, unit-only DELTA, blank and old Agent preserve
 
  test("E305 existing-schema fast path migrates only the D173 unit table and stage column, idempotently",()=>{
  const core=readFileSync(new URL("../service/src/core.ts",import.meta.url),"utf8");
- assert.match(core,/if \(this\.isExistingSchemaReady\(\)\) \{\s*this\.startupPhase = "d173_sku_base_units_additive";\s*initializeD173SkuBaseUnitsSchema\(this\.state\);\s*return;/);
+ assert.match(core,/if \(this\.hasColumn\("d167_sku_stage", "sku"\)\) \{\s*this\.startupPhase = "d173_sku_base_units_additive";\s*initializeD173SkuBaseUnitsSchema\(this\.state\);\s*this\.startupPhase = "schema_readiness";\s*\}\s*if \(this\.isExistingSchemaReady\(\)\) return;/);
  const db=new DatabaseSync(":memory:");try{
  db.exec("CREATE TABLE d167_sku_stage(sku TEXT PRIMARY KEY, product_name TEXT); INSERT INTO d167_sku_stage VALUES('0001','Synthetic'); CREATE TABLE obpp_records(id TEXT PRIMARY KEY); INSERT INTO obpp_records VALUES('untouched');");
  const state={storage:{sql:{exec:(q,...a)=>{const result=db.prepare(q).all(...a);return {toArray:()=>result};}}}};

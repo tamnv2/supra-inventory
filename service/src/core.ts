@@ -151,7 +151,7 @@ export class InventoryCore {
         ["table", "obpp_record_changes"],
         ["table", "obpp_locations"], ["table", "obpp_outbox"],
         ["table", "obpp_migrations"], ["table", "d167_sku_jobs"],
-        ["table", "d167_sku_active"], ["table", "runtime_log_buffer"],
+        ["table", "d167_sku_active"], ["table", "d167_sku_stage"], ["table", "runtime_log_buffer"],
         ["table", "launcher_log_folder"], ["table", "d173_usage_counters"],
         ["index", "idx_d167_pending_sku_day"],
         ["index", "idx_d167_open_picker_sku_day"],
@@ -222,11 +222,14 @@ export class InventoryCore {
     ).toArray().length === 2;
     if (seedReady) this.seedContractorCatalog();
     this.startupPhase = "schema_readiness";
-    if (this.isExistingSchemaReady()) {
+    // E305: upgrade an existing D173 stage before the unchanged E097 fast-path.
+    // A fresh database (or missing stage) continues through the complete initializer.
+    if (this.hasColumn("d167_sku_stage", "sku")) {
       this.startupPhase = "d173_sku_base_units_additive";
       initializeD173SkuBaseUnitsSchema(this.state);
-      return;
+      this.startupPhase = "schema_readiness";
     }
+    if (this.isExistingSchemaReady()) return;
     this.startupPhase = "base_schema_migration";
     sql.exec(`
       PRAGMA foreign_keys = ON;
