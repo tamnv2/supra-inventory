@@ -10,7 +10,7 @@ pub fn now_ms()->i64{std::time::SystemTime::now().duration_since(std::time::UNIX
     .map(|d|d.as_millis().min(i64::MAX as u128) as i64).unwrap_or(0)}
 // US Pacific rules for 2007 onward (the supported Agent lifecycle).
 // DST starts second Sunday March 10 UTC and ends first Sunday November 09 UTC.
-fn day_key(ms:i64)->Option<i64>{
+fn pacific_ms(ms:i64)->Option<i64>{
     let stamp=crate::confirm_wire::utc_stamp(ms)?;
     let year=stamp.get(..4)?.parse::<i32>().ok()?;
     if year<2007{return None;}
@@ -20,7 +20,16 @@ fn day_key(ms:i64)->Option<i64>{
         Some(start+((7-dow).rem_euclid(7)+if second{7}else{0})*86_400_000)
     };
     let offset=if ms>=sunday(3,10,true)?&&ms<sunday(11,9,false)?{7}else{8};
-    Some((ms-offset*3_600_000).div_euclid(86_400_000))
+    ms.checked_sub(offset*3_600_000)
+}
+fn day_key(ms:i64)->Option<i64>{Some(pacific_ms(ms)?.div_euclid(86_400_000))}
+/// Exact E150 quota day and paced burst allowance, not VN business date.
+pub(crate) fn activity_budget(ms:i64)->Option<(String,i64)>{
+    let local=pacific_ms(ms)?;
+    let stamp=crate::confirm_wire::utc_stamp(local)?;
+    let day=stamp.get(..10)?.replace('-',"");
+    let elapsed=local.rem_euclid(86_400_000);
+    Some((day,(75+1500*elapsed/86_400_000).min(1500)))
 }
 fn with<R>(at:i64,f:impl FnOnce(&mut Counts)->R)->Option<R>{
     let key=day_key(at)?;

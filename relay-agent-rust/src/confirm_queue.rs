@@ -70,7 +70,7 @@ impl Queue{
     pub fn cycle(&mut self,t:&mut impl Transport,s:&AuthenticatedSession,c:&AckContext<'_>,authority:&mut impl Authority,
         rates:&mut impl Rate,web:&mut dyn Web,ready:Readiness,listener:Vec<Pending>,rest:Option<RestResult>,
         mut clock:impl FnMut()->i64,mut token:impl FnMut()->String,mut sleep:impl FnMut(u64),
-        mut presence:impl FnMut(&serde_json::Value)->Option<i64>,mut durable:impl FnMut(&Pending,&Outcome))->Stats{
+        mut presence:impl FnMut(&serde_json::Value)->Option<i64>,mut observed:impl FnMut(&confirm_wire::Work),mut durable:impl FnMut(&Pending,&Outcome))->Stats{
         let mut stats=Stats::default();let now=clock();
         self.terminal.retain(|_,x|(0..60_000).contains(&now.saturating_sub(x.at)));
         let Some(owner)=authority.owner().filter(|o|o.valid_for(s,c))else{return stats;};
@@ -120,6 +120,7 @@ impl Queue{
                     ||authority.owner().as_ref()==Some(&owner)&&authority.verify_ingress()).unwrap_or(false){
                     stats.deferred+=1;continue;
                 }
+                observed(w);
                 accepted.push((d,recovery));
             }
             if accepted.is_empty(){continue;}
@@ -195,11 +196,11 @@ mod tests{
         let c=AckContext{instance:"rust",machine:"pc",network:"OFFICE"};
         let mut rates=Rates;let mut web=Browser::default();
         let mut t=Wire{r:[status(412),status(404),status(200)].into(),calls:0};
-        let mut durable=0;
+        let mut durable=0;let mut observed=0;
         let a=q.cycle(&mut t,&s,&c,&mut auth,&mut rates,&mut web,ready(),vec![pending()],Some(RestResult{owner:owner(),docs:vec![pending()]}),
-            now,||"test".into(),|_|{},|_:&Value|None,|_,_|durable+=1);
-        assert_eq!(a.pending,1);assert_eq!(a.acked,0);assert_eq!(web.clicks,1);
-        let b=q.cycle(&mut t,&s,&c,&mut auth,&mut rates,&mut web,ready(),vec![pending()],None,now,||"test".into(),|_|{},|_|None,|_,_|durable+=1);
+            now,||"test".into(),|_|{},|_:&Value|None,|_|observed+=1,|_,_|durable+=1);
+        assert_eq!(a.pending,1);assert_eq!(a.acked,0);assert_eq!(web.clicks,1);assert_eq!(observed,1);
+        let b=q.cycle(&mut t,&s,&c,&mut auth,&mut rates,&mut web,ready(),vec![pending()],None,now,||"test".into(),|_|{},|_|None,|_|{},|_,_|durable+=1);
         assert_eq!(b.acked,1);assert_eq!(web.clicks,1);assert_eq!(durable,1);
     }
     #[test]fn stale_watchdog_and_nonprimary_never_act(){
@@ -208,11 +209,11 @@ mod tests{
         let mut rates=Rates;let mut web=Browser::default();let mut t=Wire{r:VecDeque::new(),calls:0};
         let mut old=owner();old.generation="old".into();
         let a=q.cycle(&mut t,&s,&c,&mut auth,&mut rates,&mut web,ready(),vec![pending()],Some(RestResult{owner:old,docs:vec![pending()]}),
-            now,||"test".into(),|_|{},|_|None,|_,_|panic!());
+            now,||"test".into(),|_|{},|_|None,|_|{},|_,_|panic!());
         assert_eq!(a.acked,0);assert_eq!(t.calls,0);assert_eq!(web.clicks,0);
         auth.current=None;
         assert_eq!(q.cycle(&mut t,&s,&c,&mut auth,&mut rates,&mut web,ready(),vec![pending()],None,
-            now,||"test".into(),|_|{},|_|None,|_,_|panic!()).pending,0);
+            now,||"test".into(),|_|{},|_|None,|_|{},|_,_|panic!()).pending,0);
     }
     #[test]fn failed_rest_attempt_is_throttled_without_losing_new_generation(){
         let mut c=Cadence::default();let a=owner();let n=now();
@@ -236,7 +237,7 @@ mod tests{
             "created_at":{"timestampValue":"2026-12-07T02:00:00Z"},"schema_version":{"integerValue":"4"}}}}])).unwrap()).unwrap();
         assert_eq!(docs.len(),1);
         let stats=q.cycle(&mut t,&s,&c,&mut auth,&mut rates,&mut web,ready(),docs,None,
-            now,||"test".into(),|_|{},|_|panic!("stale presence must not apply"),|_,_|panic!());
+            now,||"test".into(),|_|{},|_|panic!("stale presence must not apply"),|_|panic!("stale activity must not apply"),|_,_|panic!());
         assert_eq!(stats.control_acked,0);assert_eq!(t.calls,0);
     }
     #[test]fn watchdog_cadence_and_stale_owner(){

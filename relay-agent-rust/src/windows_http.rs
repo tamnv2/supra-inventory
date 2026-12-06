@@ -191,7 +191,8 @@ fn send_once(r:&Request<'_>)->Result<Response,Failure>{
     if path.split('?').next()==Some(crate::shared_schedule::PROJECTION_PATH)&&
         !crate::shared_schedule::valid_projection_request(path,r.body.unwrap_or(&[])){return Err(Failure::Invalid);}
     if path.split('?').next()==Some(crate::shared_schedule::SIGNAL_PATH)&&r.method=="PATCH"&&
-        !crate::shared_schedule::valid_signal_request(path,r.body.unwrap_or(&[])){return Err(Failure::Invalid);}
+        !crate::shared_schedule::valid_signal_request(path,r.body.unwrap_or(&[]))&&
+        !crate::activity::valid_patch(path,r.body.unwrap_or(&[])){return Err(Failure::Invalid);}
     send_https(HOST,path,r.method,Some(r.token),"application/json; charset=utf-8",r.user_agent,
         r.body.unwrap_or(&[]),r.timeout_ms,false).map(|r|r.response)
 }

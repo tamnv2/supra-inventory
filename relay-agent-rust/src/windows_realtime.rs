@@ -229,8 +229,9 @@ fn sync_target()->fs::ListenRequest{
         target_id:SYNC_TARGET,..Default::default()})),..Default::default()}
 }
 #[derive(Default)]
-struct SyncInbox{agent:Option<Value>,picker:Option<Value>,connected:bool,done:Option<Code>,invalidated:bool}
-pub(crate) struct SyncBatch{pub agent:Option<Value>,pub picker:Option<Value>,pub invalidated:bool}
+struct SyncInbox{agent:Option<SyncAgentDoc>,picker:Option<Value>,connected:bool,done:Option<Code>,invalidated:bool}
+pub(crate) struct SyncAgentDoc{pub fields:Value,pub revision:String}
+pub(crate) struct SyncBatch{pub agent:Option<SyncAgentDoc>,pub picker:Option<Value>,pub invalidated:bool}
 async fn sync_listen(session:Arc<AuthenticatedSession>,inbox:Arc<Mutex<SyncInbox>>,wake:Wake)->Result<(),Status>{
     let endpoint=Endpoint::from_static("https://firestore.googleapis.com").connect_timeout(Duration::from_secs(7))
         .tls_config(ClientTlsConfig::new().with_native_roots()).map_err(|_|Status::unavailable("TLS configuration unavailable"))?;
@@ -264,7 +265,9 @@ async fn sync_listen(session:Arc<AuthenticatedSession>,inbox:Arc<Mutex<SyncInbox
                             state.agent=None;state.picker=None;state.invalidated=true;notify=true;
                         }else if d.name==AGENT_SYNC||d.name==PICKER_SYNC{
                             let fields=Value::Object(d.fields.iter().filter_map(|(k,v)|typed(v,0).map(|v|(k.clone(),v))).collect());
-                            if d.name==AGENT_SYNC{state.agent=Some(fields);}else{state.picker=Some(fields);}
+                            if d.name==AGENT_SYNC{
+                                if let Some(revision)=d.update_time.as_ref().and_then(stamp){state.agent=Some(SyncAgentDoc{fields,revision});}
+                            }else{state.picker=Some(fields);}
                             notify=true;
                         }
                     }

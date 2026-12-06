@@ -81,7 +81,7 @@ fn wide(path:&Path)->Vec<u16>{
     use std::os::windows::ffi::OsStrExt;
     path.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
 }
-fn atomic_write(path:&Path,bytes:&[u8])->io::Result<()>{
+pub(crate) fn atomic_write(path:&Path,bytes:&[u8])->io::Result<()>{
     use std::io::Write;
     if let Some(parent)=path.parent(){fs::create_dir_all(parent)?;}
     let tmp=path.with_extension(format!("tmp-{}",fresh_guid()?));

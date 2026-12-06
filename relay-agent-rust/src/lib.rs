@@ -60,3 +60,7 @@ mod sku_export;
 pub mod windows_network;
 
 pub mod distribution;
+
+pub mod activity;
+#[cfg(windows)]
+mod windows_activity;

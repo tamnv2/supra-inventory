@@ -46,7 +46,7 @@ pub struct NativeBusiness{
     pending:Option<crate::windows_realtime::PendingListener>,
     reconnect:crate::windows_realtime::Reconnect,
     picker:PickerRoster,sync:Option<crate::windows_realtime::SyncListener>,sync_next:i64,sync_backoff:i64,
-    sync_version:i64,coordination_signal:String,direct_seen:bool,sync_summary:Option<String>,
+    sync_version:i64,coordination_signal:String,direct_seen:bool,sync_summary:Option<String>,activity:crate::windows_activity::Runtime,
 }
 /// v195 D119/FirestoreConfirmationTransport: local generation-fenced
 /// presence projection, used for the accepted active-PDA watchdog cadence.
@@ -59,6 +59,10 @@ struct PickerRoster{
     removed:std::collections::HashMap<String,i64>,
 }
 impl PickerRoster{
+    fn accepts_activity(&self,w:&crate::confirm_wire::Work)->bool{
+        w.session_generation>0&&self.removed.get(&w.picker_user_id).is_none_or(|g|*g<w.session_generation)&&
+            self.rows.get(&w.picker_user_id).is_none_or(|r|r.generation<=w.session_generation)
+    }
     fn observe(&mut self,w:&crate::confirm_wire::Work){
         let id=&w.picker_user_id;let generation=w.session_generation.max(0);
         if id.is_empty()||self.removed.get(id).is_some_and(|g|generation<=*g){return;}
@@ -152,18 +156,23 @@ impl NativeBusiness{
             else{"PDA: chưa có dữ liệu trực tiếp đã xác minh".into()}];
         if let Some(s)=&self.sync_summary{if self.sync.as_ref().is_some_and(|l|l.connected()){out.push(s.clone());}}
         if verified{
-            let mut rows:Vec<_>=self.picker.rows.values().map(|p|p.label.clone()).collect();
+            let mut rows:Vec<_>=self.picker.rows.iter().map(|(id,p)|{
+                if let Some(a)=self.activity.picker(id,p.generation){
+                    format!("{} · {} · {}",p.label,a.label,crate::shared_schedule::hhmm(a.at))
+                }else{p.label.clone()}
+            }).collect();
             rows.sort();out.extend(rows);
         }
+        if !self.activity.healthy(){out.push("Không lưu được hàng đợi hoạt động; dữ liệu cũ được giữ nguyên.".into());}
         out
     }
     fn stop_sync(&mut self)->Result<(),Error>{
         if let Some(p)=self.sync.as_mut(){p.stop().map_err(|_|Error::HaStopUnverified)?;}
-        self.sync=None;self.direct_seen=false;self.sync_summary=None;Ok(())
+        self.sync=None;self.direct_seen=false;self.sync_summary=None;self.activity.invalidate();Ok(())
     }
     pub fn network_transition(&mut self)->Result<(),Error>{
         self.ha.lease.clear();self.ha.coordinator.mark_failure();
-        self.stop_pending()?;self.stop_sync()?;
+        self.stop_pending()?;self.stop_sync()?;self.activity.stop();
         self.reconnect=Default::default();self.sync_next=0;self.sync_backoff=2000;
         Ok(())
     }
@@ -192,7 +201,7 @@ impl NativeBusiness{
     }
 }
 impl Drop for NativeBusiness{
-    fn drop(&mut self){let _=self.stop_pending();let _=self.stop_sync();self.confirm.stop();self.ha.lease.clear();}
+    fn drop(&mut self){let _=self.stop_pending();let _=self.stop_sync();self.activity.stop();self.confirm.stop();self.ha.lease.clear();}
 }
 fn now_ms()->i64{
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
@@ -336,7 +345,8 @@ impl<'a> SessionRuntime<'a>{
     pub fn start_business(&mut self)->Result<NativeBusiness,Error>{
         let mut history=history::History::new(self.paths.data.clone());
         history.load_day(now_ms()).map_err(|_|Error::HistoryStorage)?;
-        Ok(NativeBusiness{ha:self.start_ha()?,confirm:crate::confirm_runtime::ConfirmRuntime::default(),history,fleet:Vec::new(),pending:None,reconnect:crate::windows_realtime::Reconnect::default(),picker:PickerRoster::default(),sync:None,sync_next:0,sync_backoff:2000,sync_version:0,coordination_signal:String::new(),direct_seen:false,sync_summary:None})
+        let activity=crate::windows_activity::Runtime::load(self.paths.data.clone());
+        Ok(NativeBusiness{ha:self.start_ha()?,confirm:crate::confirm_runtime::ConfirmRuntime::default(),history,fleet:Vec::new(),pending:None,reconnect:crate::windows_realtime::Reconnect::default(),picker:PickerRoster::default(),sync:None,sync_next:0,sync_backoff:2000,sync_version:0,coordination_signal:String::new(),direct_seen:false,sync_summary:None,activity})
     }
     /// Exact v195 AgentSync observation, available in all authenticated roles.
     /// Shared signals request an authority refresh; never grant PRIMARY.
@@ -345,12 +355,14 @@ impl<'a> SessionRuntime<'a>{
         if b.stopping()||!self.session.as_ref().is_some_and(|s|b.ha.matches(&self.instance,s)){return Err(Error::IdentityChanged);}
         if let Some(p)=b.sync.as_mut(){
             if let Some(batch)=p.drain(){
-                if batch.invalidated{b.direct_seen=false;b.sync_summary=None;}
+                if batch.invalidated{b.direct_seen=false;b.sync_summary=None;b.activity.invalidate();}
                 if let Some(f)=batch.picker{b.direct_seen=b.picker.apply_direct(&f);}
-                if let Some(f)=batch.agent{
+                if let Some(doc)=batch.agent{
+                    let f=doc.fields;
                     let version=get_int(&f,"version");
                     if get_int(&f,"schema_version")==4&&version>=b.sync_version&&version>0{
                         b.sync_version=version;
+                        b.activity.update(&f,&doc.revision);
                         let signal=get_string(&f,"coordination_signal");
                         if !signal.is_empty()&&signal!=b.coordination_signal{
                             b.coordination_signal=signal.to_owned();b.ha.coordinator.request_refresh();
@@ -409,6 +421,15 @@ impl<'a> SessionRuntime<'a>{
         // canonical schedule and Android projection remain committed.
         let _=s::signal(&mut wire,&session.gate_session(),&outcome,action,now_ms);
         Ok(true)
+    }
+    /// Activity delivery is independent of Confirm/ACK and starts only for
+    /// pending local events. The worker re-verifies the current shared session.
+    pub fn business_activity_cycle(&self,b:&mut NativeBusiness,wake:std::sync::Arc<dyn Fn()+Send+Sync>){
+        if !b.stopping(){
+            if let Some(s)=self.session.as_ref().filter(|s|b.ha.matches(&self.instance,s)){
+                b.activity.tick(s.clone(),self.instance.clone(),wake,now_ms());
+            }
+        }
     }
     pub fn business_ha_cycle(&mut self,b:&mut NativeBusiness,local:impl FnMut()->crate::ha_runtime::Local,
         office:bool,probe:impl FnMut()->bool,generation:impl FnMut()->String)
@@ -535,19 +556,28 @@ impl<'a> SessionRuntime<'a>{
         let mut history_error=false;
         let history=&mut b.history;
         let picker=std::cell::RefCell::new(&mut b.picker);
+        let activity=std::cell::RefCell::new(&mut b.activity);
         let result=self.confirm_cycle(&mut b.confirm,&mut b.ha.coordinator,&mut WindowsSessionTransport,
             sample,proof,browser,ready,poll,listener,network,token,crate::usage_guard::reserve_resilience,
-            |fields|picker.borrow_mut().apply(fields),|doc,out|{
-                if let Some(w)=doc.work(){picker.borrow_mut().observe(w);}
+            |fields|picker.borrow_mut().apply(fields),|w|{
+                if picker.borrow().accepts_activity(w){activity.borrow_mut().observe(w,None,now_ms());}
+                picker.borrow_mut().observe(w);
+            },|doc,out|{
+                if let Some(w)=doc.work(){
+                    if picker.borrow().accepts_activity(w){activity.borrow_mut().observe(w,Some(&out.result),now_ms());}
+                    picker.borrow_mut().observe(w);
+                }
                 if history.record_ack(now_ms(),&agent,doc,out).is_err(){history_error=true;}
             })?;
+        drop(activity);drop(picker);
+        b.activity.flush();
         if !b.ha.coordinator.coordination_healthy(){lease.clear();b.stop_pending()?;}
         if history_error{return Err(Error::HistoryStorage);}
         Ok(result)
     }
     /// Caller stops ingress before joining REST, lease and shared role.
     pub fn stop_business(&mut self,b:&mut NativeBusiness,generation:impl FnMut()->String)->Result<(),Error>{
-        b.ha.stopping=true;b.ha.lease.clear();b.stop_pending()?;b.stop_sync()?;b.confirm.stop();self.stop_ha(&mut b.ha,generation)
+        b.ha.stopping=true;b.ha.lease.clear();b.stop_pending()?;b.stop_sync()?;b.activity.stop();b.confirm.stop();self.stop_ha(&mut b.ha,generation)
     }
     /// Serialized session worker only. Refresh before borrowing session and
     /// bind the production Firestore store to the Confirm authority adapter.
@@ -569,7 +599,7 @@ impl<'a> SessionRuntime<'a>{
         web:&mut dyn crate::confirm_pipeline::Web,ready:crate::confirm_pipeline::Readiness,
         poll:crate::confirm_runtime::PollState,listener:Option<crate::confirm_runtime::ListenerBatch>,
         network:&str,token:impl FnMut()->String,reserve:impl FnMut()->bool,
-        presence:impl FnMut(&serde_json::Value)->Option<i64>,
+        presence:impl FnMut(&serde_json::Value)->Option<i64>,observed:impl FnMut(&crate::confirm_wire::Work),
         durable:impl FnMut(&crate::confirm_wire::Pending,&crate::confirm_wire::Outcome))
         ->Result<crate::confirm_runtime::CycleResult,Error>{
         self.refresh_if_needed()?;
@@ -578,7 +608,7 @@ impl<'a> SessionRuntime<'a>{
         let mut authority=crate::confirm_authority::Bound::new(&session,&self.instance,&mut self.store,roles,coordinator,local,ack);
         Ok(confirm.cycle(session.clone(),&context,&mut authority,&mut WindowsSessionTransport,
             &mut WindowsSessionTransport,WindowsSessionTransport,web,ready,poll,listener,
-            now_ms,token,|ms|std::thread::sleep(std::time::Duration::from_millis(ms)),reserve,presence,durable))
+            now_ms,token,|ms|std::thread::sleep(std::time::Duration::from_millis(ms)),reserve,presence,observed,durable))
     }
     /// For logout, protected exit, and protected Web unlock. Ordinary
     /// accounts verify locally; privileged accounts use the existing server

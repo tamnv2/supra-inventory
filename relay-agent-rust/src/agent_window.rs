@@ -382,13 +382,14 @@ impl ApplicationBusiness{
         // Sync is observation only, independently authenticated for all roles.
         // Failure never substitutes an unverified role or a stale roster.
         if let Err(e)=runtime.business_sync_cycle(b,wake.clone()){if definitive(&e){return Err(e);}}
+        if runtime.business_confirm_due(b,sample()){
+            let result=runtime.business_confirm_cycle(b,web.as_mut(),sample,wake.clone(),mode.wire(),generation)?;
+            if result.rest_error.is_some(){self.next_ha=Instant::now();}
+        }
+        runtime.business_activity_cycle(b,wake);
         let observed=b.observation_lines();
         if self.observation!=observed{
             self.observation=observed;let _=notify(tx,window,Event::Observation(self.observation.clone()));
-        }
-        if runtime.business_confirm_due(b,sample()){
-            let result=runtime.business_confirm_cycle(b,web.as_mut(),sample,wake,mode.wire(),generation)?;
-            if result.rest_error.is_some(){self.next_ha=Instant::now();}
         }
         let status=if !b.healthy(){"Relay: chưa xác minh được vai trò Agent"}
             else{match b.role(){

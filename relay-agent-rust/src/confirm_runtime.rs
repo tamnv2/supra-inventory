@@ -49,7 +49,7 @@ impl ConfirmRuntime{
         authority:&mut impl Authority,ack_wire:&mut impl Transport,rate_wire:&mut impl Transport,
         rest_wire:T,web:&mut dyn Web,ready:Readiness,state:PollState,listener:Option<ListenerBatch>,
         mut clock:impl FnMut()->i64,token:impl FnMut()->String,sleep:impl FnMut(u64),
-        reserve:impl FnMut()->bool,presence:impl FnMut(&Value)->Option<i64>,
+        reserve:impl FnMut()->bool,presence:impl FnMut(&Value)->Option<i64>,observed:impl FnMut(&confirm_wire::Work),
         durable:impl FnMut(&Pending,&Outcome))->CycleResult{
         let current=authority.owner().filter(|o|o.valid_for(&s,c));
         if self.owner!=current{self.limiter.invalidate_all();self.owner=current.clone();}
@@ -60,7 +60,7 @@ impl ConfirmRuntime{
             Ok(r)=>(r,None),Err(e)=>(None,Some(e))};
         let mut rates=SharedRate{limiter:&mut self.limiter,transport:rate_wire,session:&s};
         let stats=self.queue.cycle(ack_wire,&s,c,authority,&mut rates,web,ready,listener,rest,
-            &mut clock,token,sleep,presence,durable);
+            &mut clock,token,sleep,presence,observed,durable);
         // Listener delivery and any completed REST result have priority.
         // A slow new watchdog admission must not block an already queued
         // listener document; the actual query still runs on its own worker.
@@ -138,7 +138,7 @@ mod tests{
         let (started,observed)=mpsc::channel();let (release,wait)=mpsc::channel();
         let first=runtime.cycle(s.clone(),&c,&mut auth,&mut ack,&mut rate,Slow{started,release:wait},
             &mut web,ready(),poll(),Some(ListenerBatch{owner:owner(),docs:confirm_wire::decode_query(&docs()).unwrap()}),now,
-            ||"test".into(),|_|{},||false,|_|None,|_,_|{});
+            ||"test".into(),|_|{},||false,|_|None,|_|{},|_,_|{});
         assert_eq!(first.stats.acked,1);assert_eq!(web.clicks,1);
         observed.recv_timeout(Duration::from_secs(2)).unwrap();
         release.send(()).unwrap();
@@ -148,7 +148,7 @@ mod tests{
         let rest=runtime.queue.cadence.complete(&w.owner,auth.0.as_ref(),now(),result).unwrap();
         let mut rates=SharedRate{limiter:&mut runtime.limiter,transport:&mut rate,session:&s};
         let result=runtime.queue.cycle(&mut ack,&s,&c,&mut auth,&mut rates,&mut web,
-            ready(),vec![],rest,now,||"test".into(),|_|{},|_|None,|_,_|{});
+            ready(),vec![],rest,now,||"test".into(),|_|{},|_|None,|_|{},|_,_|{});
         assert_eq!(result.acked,0);assert_eq!(web.clicks,1);assert_eq!(ack.calls,1);
     }
     #[test]fn stale_listener_delivery_cannot_reach_browser_or_ack(){
@@ -160,7 +160,7 @@ mod tests{
         assert!(runtime.queue.cadence.complete(&owner(),Some(&owner()),now(),Err(Error::Transport)).is_err());
         let got=runtime.cycle(s,&c,&mut auth,&mut ack,&mut rate,Wire{status:500,calls:0},
             &mut web,ready(),poll(),Some(ListenerBatch{owner:old,docs:confirm_wire::decode_query(&docs()).unwrap()}),now,
-            ||"test".into(),|_|{},||false,|_|None,|_,_|panic!("stale ACK"));
+            ||"test".into(),|_|{},||false,|_|None,|_|{},|_,_|panic!("stale ACK"));
         assert_eq!(got.stats.pending,0);assert_eq!(web.clicks,0);assert_eq!(ack.calls,0);
     }
     #[test]fn degraded_receiver_durable_ack_without_browser_and_defers_for_standby(){
@@ -175,7 +175,7 @@ mod tests{
             let got=runtime.cycle(s,&c,&mut auth,&mut ack,&mut rate,Wire{status:500,calls:0},&mut browser,
                 Readiness{ready:false,login_required:false,ready_standby:standby,recent_populated_view:false,degraded:true},
                 poll(),Some(ListenerBatch{owner:owner(),docs:confirm_wire::decode_query(&docs()).unwrap()}),
-                now,||"test".into(),|_|{},||false,|_|None,|_,out|{
+                now,||"test".into(),|_|{},||false,|_|None,|_|{},|_,out|{
                     assert_eq!(out.result,"WMS_SESSION_REQUIRED");durable+=1;
                 });
             assert_eq!(got.stats.acked,usize::from(!standby));assert_eq!(durable,usize::from(!standby));
