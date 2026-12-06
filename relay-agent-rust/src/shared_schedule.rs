@@ -137,8 +137,118 @@ pub fn valid_projection_request(path:&str,body:&[u8])->bool{
     let expected=projection(&s,instance,now);
     path==format!("{PROJECTION_PATH}{}",ha_wire::mask(expected.as_object().unwrap()))&&v==json!({"fields":expected})
 }
+/// Modeless operator presentation, derived only from the canonical role
+/// snapshot and VN business clock. No parallel Firestore schedule poll.
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct View{
+    pub status:String,pub prompt:Option<i64>,pub extend:bool,pub cancel:bool,pub early:bool,
+}
+impl Default for View{
+    fn default()->Self{Self{status:"Chưa xác minh lịch vận hành.".into(),prompt:None,extend:false,cancel:false,early:false}}
+}
+pub fn hhmm(ms:i64)->String{
+    let m=ms.saturating_add(OFFSET).div_euclid(60000).rem_euclid(1440);
+    format!("{:02}:{:02}",m/60,m%60)
+}
+pub fn view(s:Option<&Snapshot>,ms:i64,wms_ready:bool)->View{
+    let Some(s)=s else{return View::default();};
+    let Some(local)=civil(ms)else{return View::default();};
+    let Some(k)=key(ms)else{return View::default();};
+    let same=s.schedule_key==k;
+    let active=(!schedule::default_relay_allowed(local))&&same&&s.relay_override_until_ms>ms;
+    let running=allowed(Some(s),ms);
+    let until=(same&&s.relay_override_until_ms>ms).then(||civil(s.relay_override_until_ms)).flatten();
+    let prompt=schedule::prompt_boundary(local,until).and_then(utc)
+        .filter(|b|!(same&&s.decision_boundary_ms==*b&&!s.schedule_decision.is_empty()));
+    let early=!running&&schedule::early_start_window(local);
+    let asleep=!running&&schedule::overtime_sleep_window(local);
+    let status=if let Some(b)=prompt{
+        format!("Ca sẽ kết thúc lúc {}. Có tiếp tục tăng ca không? Không trả lời: tự OFF đúng hạn.",hhmm(b))
+    }else if active{
+        format!("Đang tăng ca toàn hệ thống đến {}.{}",hhmm(s.relay_override_until_ms),
+            if s.relay_override_until_ms-ms<=15*60*1000{" Cảnh báo: sắp quay lại trạng thái ngủ."}else{""})
+    }else if asleep{"Relay đang ngủ. Có thể gia hạn thêm 1 giờ.".into()}
+    else if early{"Relay PDA đang ngủ. Có thể bật sớm trước 05:45 khi Web Agent sẵn sàng.".into()}
+    else{schedule::status_text(local).into()};
+    View{status,prompt,extend:active||asleep,cancel:active,early:early&&wms_ready}
+}
+
+// The existing D173 E117 coordination hint must follow an accepted canonical
+// schedule CAS. Update only these three fields, never replace other Agents'
+// roster/history/activity/SKU state. No document creation or arbitrary path.
+pub const SIGNAL_PATH:&str="/v1/projects/supra-inventory-beta/databases/(default)/documents/relay_poc_coordination/agent_sync";
+fn signal_ok(s:&str)->bool{
+    let v:Vec<_>=s.split('|').collect();
+    v.len()==4&&v[0]=="SCHEDULE"&&v[1].len()==8&&v[1].bytes().all(|b|b.is_ascii_digit())&&
+        v[2].parse::<i64>().is_ok_and(|n|n>0)&&matches!(v[3],"CONTINUE"|"STOP"|"EXTEND"|"CANCEL"|"EARLY_START")
+}
+fn signal_fields(signal:&str,version:i64,now:i64)->Value{
+    json!({"coordination_signal":ha_wire::string_field(signal),"version":ha_wire::int_field(version),
+        "updated_at_ms":ha_wire::int_field(now)})
+}
+pub fn valid_signal_request(path:&str,body:&[u8])->bool{
+    let Ok(v)=serde_json::from_slice::<Value>(body)else{return false;};
+    let Some(f)=v.get("fields").and_then(Value::as_object)else{return false;};
+    let f=Value::Object(f.clone());let signal=ha_wire::get_string(&f,"coordination_signal");
+    let version=ha_wire::get_int(&f,"version");let now=ha_wire::get_int(&f,"updated_at_ms");
+    if !signal_ok(signal)||now<=0||version<now{return false;}
+    let expected=signal_fields(signal,version,now);
+    let prefix=format!("{SIGNAL_PATH}{}&currentDocument.updateTime=",ha_wire::mask(expected.as_object().unwrap()));
+    let Some(revision)=path.strip_prefix(&prefix)else{return false;};
+    !revision.is_empty()&&revision.len()<=100&&revision.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'.'|b'%'))&&
+        v==json!({"fields":expected})
+}
+pub fn signal(t:&mut impl Transport,session:&Session<'_>,out:&Outcome,action:Action,clock:impl Fn()->i64)->Result<bool,Error>{
+    if !out.accepted||!out.changed{return Ok(false);}
+    let (key,kind)=match action{
+        Action::Prompt{extend,boundary}=>(boundary,if extend{"CONTINUE"}else{"STOP"}),
+        Action::Extend|Action::ManualAdjust{..}=>(out.state.boundary,"EXTEND"),
+        Action::Cancel=>(out.state.boundary,"CANCEL"),
+        Action::EarlyStart=>(out.state.until,"EARLY_START"),
+    };
+    let signal=format!("SCHEDULE|{}|{key}|{kind}",out.state.key);
+    if !signal_ok(&signal){return Err(Error::InvalidDocument);}
+    for _ in 0..4{
+        let r=ha_wire::send(t,session,"GET",&format!("{BASE}{SIGNAL_PATH}"),None,7000,true,"AGENT_SYNC_COORDINATION_READ")?;
+        if r.status!=200{return Err(Error::Http(r.status));}
+        let v:Value=serde_json::from_slice(&r.body).map_err(|_|Error::InvalidDocument)?;
+        let rev=v["updateTime"].as_str().filter(|s|ha_wire::utc_ms(s).is_some()).ok_or(Error::InvalidRevision)?;
+        let f=&v["fields"];
+        if ha_wire::get_int(f,"schema_version")!=4{return Err(Error::InvalidDocument);}
+        if ha_wire::get_string(f,"coordination_signal")==signal{return Ok(false);}
+        let prior=ha_wire::get_int(f,"version");
+        if prior<=0{return Err(Error::InvalidDocument);}
+        let now=clock();
+        let fields=signal_fields(&signal,prior.checked_add(1).ok_or(Error::InvalidDocument)?.max(now),now);
+        let path=format!("{SIGNAL_PATH}{}&currentDocument.updateTime={}",ha_wire::mask(fields.as_object().unwrap()),ha_wire::escape(rev));
+        let body=serde_json::to_vec(&json!({"fields":fields})).map_err(|_|Error::InvalidDocument)?;
+        if !valid_signal_request(&path,&body){return Err(Error::InvalidDocument);}
+        let response=ha_wire::send(t,session,"PATCH",&format!("{BASE}{path}"),Some(&body),7000,false,"AGENT_SYNC_COORDINATION_SIGNAL")?;
+        match response.status{200..=299=>return Ok(true),409|412=>continue,c=>return Err(Error::Http(c))}
+    }
+    Err(Error::InvalidRevision)
+}
 #[cfg(test)]
 mod tests{
+    #[test]fn operator_view_uses_shared_boundary_and_does_not_infer_authority(){
+        let ms=ts("2026-12-07T14:50:00Z");
+        assert!(view(None,ms,true).prompt.is_none());
+        let mut s=Snapshot::default();
+        assert_eq!(view(Some(&s),ms,true).prompt,Some(ts("2026-12-07T15:15:00Z")));
+        s.schedule_key="20261207".into();s.decision_boundary_ms=ts("2026-12-07T15:15:00Z");
+        s.schedule_decision="CONTINUE".into();s.relay_override_until_ms=ts("2026-12-07T17:00:00Z");
+        assert!(view(Some(&s),ms,true).prompt.is_none());
+        let after=ts("2026-12-07T16:00:00Z");
+        assert!(view(Some(&s),after,true).cancel&&view(Some(&s),after,true).extend);
+    }
+    #[test]fn schedule_signal_mask_rejects_unrelated_fields(){
+        let f=signal_fields("SCHEDULE|20261207|1796656500000|EXTEND",1796656500001,1796656500000);
+        let path=format!("{SIGNAL_PATH}{}&currentDocument.updateTime=2026-12-07T15%3A15%3A00Z",ha_wire::mask(f.as_object().unwrap()));
+        assert!(valid_signal_request(&path,&serde_json::to_vec(&json!({"fields":f})).unwrap()));
+        let mut b=f;b["activity_json"]=ha_wire::string_field("[]");
+        assert!(!valid_signal_request(&path,&serde_json::to_vec(&json!({"fields":b})).unwrap()));
+    }
+
     use super::*;
     use crate::firestore_session::{Request,Response};
     use std::collections::VecDeque;
@@ -180,6 +290,20 @@ mod tests{
         "schedule_key":ha_wire::string_field("20261206"),"schedule_decision":ha_wire::string_field("MANUAL_ADJUST"),
         "relay_override_until_ms":ha_wire::int_field(u)}})).unwrap()}}
     fn status(s:u16)->Response{Response{status:s,body:vec![]}}
+    #[test]fn signal_cas_conflict_preserves_unrelated_fields(){
+        let now=ts("2026-12-07T16:00:00Z");
+        let read=|v:i64|Response{status:200,body:serde_json::to_vec(&json!({"updateTime":"2026-12-07T16:00:00Z","fields":{
+            "schema_version":ha_wire::int_field(4),"version":ha_wire::int_field(v),"activity_json":ha_wire::string_field("[]"),
+            "coordination_signal":ha_wire::string_field("old")}})).unwrap()};
+        let out=Outcome{state:State::new("20261207","MANUAL_ADJUST",now,now+HOUR),accepted:true,changed:true,projection_due:true};
+        let mut w=Wire{replies:[read(now),status(412),read(now+100),status(200)].into(),calls:vec![]};
+        let s=Session{id_token:"synthetic",firebase_uid:"uid",app_user_id:"user",role:"ADMIN",base_role:"ADMIN"};
+        assert_eq!(signal(&mut w,&s,&out,Action::Extend,||now),Ok(true));
+        assert_eq!(w.calls.len(),4);
+        assert_eq!(w.calls[3].1["fields"]["version"]["integerValue"],(now+101).to_string());
+        assert!(w.calls[3].1["fields"].get("activity_json").is_none());
+        assert!(w.calls[3].0.contains("currentDocument.updateTime="));
+    }
     #[test]fn cas_retry_recomputes_and_projection_separate(){
         let now=ts("2026-12-06T16:00:00Z");
         let mut w=Wire{replies:[roles(now+HOUR),status(412),roles(now+2*HOUR),status(200),status(503)].into(),calls:vec![]};

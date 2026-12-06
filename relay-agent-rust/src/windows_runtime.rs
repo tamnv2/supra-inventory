@@ -143,6 +143,9 @@ impl NativeBusiness{
     pub fn role(&self)->crate::ha_wire::Role{self.ha.coordinator.role()}
     pub fn healthy(&self)->bool{!self.ha.stopping&&self.ha.coordinator.coordination_healthy()}
     pub fn active_pda_count(&self)->usize{self.picker.rows.len()}
+    pub fn schedule_view(&self,local:crate::ha_runtime::Local)->crate::shared_schedule::View{
+        crate::shared_schedule::view(self.ha.coordinator.snapshot().filter(|_|self.healthy()),local.now,local.wms_ready&&local.owned_browser)
+    }
     pub fn observation_lines(&self)->Vec<String>{
         let verified=self.direct_seen&&self.sync.as_ref().is_some_and(|s|s.connected());
         let mut out=vec![if verified{format!("PDA_READY: {}",self.picker.rows.len())}
@@ -377,6 +380,35 @@ impl<'a> SessionRuntime<'a>{
             }
         }
         Ok(())
+    }
+    /// Source v195 D129/D149/D161: any current authenticated Agent can
+    /// choose the schedule; no click can directly seize PRIMARY.
+    pub fn schedule_action(&mut self,b:&mut NativeBusiness,action:crate::shared_schedule::Action,
+        mut local:crate::ha_runtime::Local,generation:impl FnMut()->String)->Result<bool,Error>{
+        use crate::shared_schedule as s;
+        self.require_current()?;
+        let session=self.session.as_ref().ok_or(Error::NotAuthenticated)?.clone();
+        if b.stopping()||!b.ha.matches(&self.instance,&session){return Err(Error::IdentityChanged);}
+        local.now=now_ms();let mut wire=WindowsSessionTransport;
+        let outcome=s::execute(&mut wire,&session.gate_session(),&self.instance,action,local.now,
+            local.wms_ready&&local.owned_browser,now_ms).map_err(Error::Ha)?;
+        if !outcome.accepted{b.ha.coordinator.request_refresh();return Ok(false);}
+        // Refresh authority after the canonical write; no stale lease is
+        // usable by the Confirm/SKU lanes while the result is uncertain.
+        b.ha.lease.clear();b.stop_pending()?;b.ha.coordinator.request_refresh();
+        let sample=||crate::ha_runtime::Local{now:now_ms(),..local};
+        b.ha.coordinator.refresh_role(&mut wire,&session,sample,generation).map_err(Error::Ha)?;
+        b.ha.coordinator.update_lease_lane(&b.ha.lease,session.clone(),sample());
+        let snap=b.ha.coordinator.snapshot().ok_or(Error::BrowserUnavailable)?;
+        if snap.schedule_key!=outcome.state.key||snap.relay_override_until_ms!=outcome.state.until||
+            (outcome.changed&&(snap.schedule_decision!=outcome.state.decision||snap.decision_boundary_ms!=outcome.state.boundary)){
+            return Ok(false);
+        }
+        s::project(&mut wire,&session.gate_session(),&self.instance,&outcome,now_ms()).map_err(Error::Ha)?;
+        // An optional hint is never the authority. If it fails, current
+        // canonical schedule and Android projection remain committed.
+        let _=s::signal(&mut wire,&session.gate_session(),&outcome,action,now_ms);
+        Ok(true)
     }
     pub fn business_ha_cycle(&mut self,b:&mut NativeBusiness,local:impl FnMut()->crate::ha_runtime::Local,
         office:bool,probe:impl FnMut()->bool,generation:impl FnMut()->String)

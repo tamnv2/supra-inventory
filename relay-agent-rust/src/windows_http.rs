@@ -114,6 +114,8 @@ fn firestore_path<'a>(url:&'a str,method:&str)->Option<&'a str>{
     if !matches!(method,"GET"|"PATCH")||
         path.bytes().any(|b|b<=32||b>=127||matches!(b,b'#'|b'\\')){return None;}
     if doc=="operating_schedule"{return (method=="PATCH").then_some(path);}
+    if doc=="agent_sync"{return (method=="GET"&&path==crate::shared_schedule::SIGNAL_PATH||
+        method=="PATCH"&&path.starts_with(&format!("{}?",crate::shared_schedule::SIGNAL_PATH))).then_some(path);}
     if matches!(doc,"roles"|"vps_ready"|"vps_reclaim"){return Some(path);}
     let generation=doc.strip_prefix("lease_")?;
     if generation.is_empty()||!generation.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'|b'%')){return None;}
@@ -188,6 +190,8 @@ fn send_once(r:&Request<'_>)->Result<Response,Failure>{
         !crate::rate_wire::valid_patch(path,r.body.unwrap_or(&[])){return Err(Failure::Invalid);}
     if path.split('?').next()==Some(crate::shared_schedule::PROJECTION_PATH)&&
         !crate::shared_schedule::valid_projection_request(path,r.body.unwrap_or(&[])){return Err(Failure::Invalid);}
+    if path.split('?').next()==Some(crate::shared_schedule::SIGNAL_PATH)&&r.method=="PATCH"&&
+        !crate::shared_schedule::valid_signal_request(path,r.body.unwrap_or(&[])){return Err(Failure::Invalid);}
     send_https(HOST,path,r.method,Some(r.token),"application/json; charset=utf-8",r.user_agent,
         r.body.unwrap_or(&[]),r.timeout_ms,false).map(|r|r.response)
 }
@@ -327,6 +331,12 @@ mod tests{
         assert!(firestore_path(&projection,"PATCH").is_some());
         assert!(firestore_path(&projection,"GET").is_none());
         assert!(firestore_path(&projection,"DELETE").is_none());
+        let sync=format!("https://{HOST}{}",crate::shared_schedule::SIGNAL_PATH);
+        assert!(firestore_path(&sync,"GET").is_some());
+        assert!(firestore_path(&sync,"PATCH").is_none());
+        assert!(firestore_path(&sync,"DELETE").is_none());
+        assert!(firestore_path(&format!("{sync}?arbitrary=1"),"GET").is_none());
+        assert!(firestore_path(&format!("{sync}/other"),"GET").is_none());
     }
     #[test]
     fn gateway_redirect_scope_and_refresh_form(){
