@@ -31,6 +31,20 @@ jobs:
           if (-not $p.WaitForExit(20000)) { try { $p.Kill() } catch {}; throw 'Rust Agent startup smoke timed out' }
           if ($p.ExitCode -ne 0) { throw 'Rust Agent startup smoke failed' }
           Write-Host 'RUST_AGENT_NATIVE_STARTUP_SMOKE_PASS__NO_PROVIDER_REQUESTS'
+      - name: Record unsigned agent candidate and checksum (no release)
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path 'target/release/supra-agent-rust.exe').Path
+          $dir = New-Item -ItemType Directory -Force -Path 'target/ci-candidate'
+          Copy-Item $exe $dir.FullName
+          $digest = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant()
+          "$digest  supra-agent-rust.exe" | Set-Content -Encoding ascii (Join-Path $dir.FullName 'SHA256SUMS.txt')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-v2-agent-unsigned-ci-${{ github.run_attempt }}
+          path: relay-agent-rust/target/ci-candidate/
+          if-no-files-found: error
+          retention-days: 3
   host:
     runs-on: windows-latest
     defaults:
@@ -43,6 +57,20 @@ jobs:
       - name: Build native Host executable (no release)
         run: cargo build --locked --release
 
+      - name: Record unsigned host candidate and checksum (no release)
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path 'target/release/supra-agent-webview2-host-rust.exe').Path
+          $dir = New-Item -ItemType Directory -Force -Path 'target/ci-candidate'
+          Copy-Item $exe $dir.FullName
+          $digest = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant()
+          "$digest  supra-agent-webview2-host-rust.exe" | Set-Content -Encoding ascii (Join-Path $dir.FullName 'SHA256SUMS.txt')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-v2-host-unsigned-ci-${{ github.run_attempt }}
+          path: relay-agent-rust/host/target/ci-candidate/
+          if-no-files-found: error
+          retention-days: 3
 
   dom-syntax:
     runs-on: ubuntu-latest
@@ -57,3 +85,32 @@ jobs:
           for file in relay-agent-rust/src/dom/*.js; do node --check "$file"; done
           node --check relay-agent-rust/tests/mock-cdp.mjs
 
+
+  candidate-evidence:
+    needs: [core, host, dom-syntax]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: rust-v2-agent-unsigned-ci-${{ github.run_attempt }}
+          path: candidate/agent
+      - uses: actions/download-artifact@v4
+        with:
+          name: rust-v2-host-unsigned-ci-${{ github.run_attempt }}
+          path: candidate/host
+      - name: Verify exact artifact checksums and retain explicit release hold
+        shell: bash
+        env:
+          SOURCE_HEAD: ${{ github.event.pull_request.head.sha }}
+          TESTED_MERGE: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          (cd candidate/agent && sha256sum -c SHA256SUMS.txt)
+          (cd candidate/host && sha256sum -c SHA256SUMS.txt)
+          {
+            echo "Rust 2.0.0 CI candidate only — NOT FOR OPERATION OR RELEASE"
+            echo "PR source: $SOURCE_HEAD"
+            echo "Tested merge: $TESTED_MERGE"
+            echo "Core/Host/DOM jobs and artifact hashes: PASS"
+            echo "Release: HOLD — parity, signed distribution and mixed-fleet gates are separate."
+          } | tee -a "$GITHUB_STEP_SUMMARY"

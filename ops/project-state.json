@@ -7696,8 +7696,8 @@
     "journal": "ops/change-continuity/D173.json",
     "working_branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
-    "latest_checkpoint_id": "D173-E329",
-    "checkpoint_date_vn": "2026-12-06",
+    "latest_checkpoint_id": "D173-E347",
+    "checkpoint_date_vn": "2026-12-07",
     "capture_policy": "EACH_SUBSTANTIVE_DXXX_TURN_APPEND_AND_VERIFY_GITHUB_COMMIT__READ_ONLY_NO_OP_NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
     "owner_release_gate": "RUST_V2_INDEPENDENT_RELEASE_AUTHORIZED__PARITY_AND_SIGNED_GATE_REQUIRED",
@@ -15361,7 +15361,7 @@
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
     "code": "PARTIAL_NATIVE_SESSION_CONFIRM_AUTHORITY_BINDING__HOST_STOP_RETRY_FIX",
-    "ci": "E345_CORE_HOST_DOM_AUTHORITY_STATE_D172_PASS",
+    "ci": "E347_CANDIDATE_EVIDENCE_AND_CONTINUITY_REPAIR_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
@@ -15373,6 +15373,7 @@
     "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
     "latest_candidate_sha": "5bb9b6ae57276320e1e9b150467814c9025bfddc",
     "latest_candidate_ci": 47680823059,
-    "agent_build": "NATIVE_EXE_STARTUP_SMOKE_PASS__NOT_OPERATIONAL_PARITY"
+    "agent_build": "NATIVE_EXE_STARTUP_SMOKE_PASS__NOT_OPERATIONAL_PARITY",
+    "automation": "PR_CI_BUILD_SMOKE_HASH_ARTIFACT__NO_RELEASE"
   }
 }

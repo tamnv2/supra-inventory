@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E346",
+    "id": "D173-E347",
     "date_vn": "2026-12-07",
-    "summary": "E345 exact Windows CI PASS; native parity and independent release incomplete",
-    "status": "PARTIAL_RUST_HOST_STOP_CI_PASS_RELEASE_HOLD",
+    "summary": "Owner requests independent repo-side execution; fix continuity schema and automate candidate evidence",
+    "status": "RUST_CANDIDATE_CI_ARTIFACT_AUTOMATION_PENDING__RELEASE_HOLD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7583,7 +7583,7 @@
     {
       "id": "D173-E345",
       "date_vn": "2026-12-07",
-      "kind": "OWNER_COMMAND_AND_TECHNICAL_FINDING",
+      "kind": "OWNER_COMMAND",
       "change_id": "D173",
       "topic": "Continue Rust 2.0.0; preserve owned Host until verified shutdown",
       "status": "HOST_STOP_RETRY_FIX_CI_PENDING__RELEASE_HOLD",
@@ -7621,6 +7621,30 @@
       ],
       "evidence": "PR1006; exact CI run 47680823059 jobs 146181202387,146181202712,146181202834; E345 source 5bb9b6ae57276320e1e9b150467814c9025bfddc.",
       "next_action": "Continue independent runtime composition under E312-E314; no partial release.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
+    },
+    {
+      "id": "D173-E347",
+      "date_vn": "2026-12-07",
+      "kind": "OWNER_COMMAND",
+      "change_id": "D173",
+      "topic": "Continue independent Rust release work and run build/evidence on GitHub outside chat",
+      "status": "RUST_CANDIDATE_CI_ARTIFACT_AUTOMATION_PENDING__RELEASE_HOLD",
+      "owner_approval": true,
+      "facts": [
+        "Owner explicitly requests continued implementation through independent Rust 2.0.0 release and repository-side execution independent of chat.",
+        "Live PR1006 remains open draft at 98cdea175ea4e6ae2a236e1838b4fbb8b2bce886; exact-head Rust core CI 47681178304 PASS, D172 isolation 47681178275 PASS, Repo Authority Guard 47681178045 PASS; Project State Guard 47681178065 FAIL due to E345 unsupported kind. Correct E345 kind to OWNER_COMMAND without removing its facts; retain legacy baseline diagnostic failure 47681178296 without waiver.",
+        "Extend the existing read-only PR CI to retain unconfigured unsigned Agent/Host build artifacts and checksums after successful build/smoke and to produce a combined verification receipt only after core, host and DOM jobs pass. No release tags, production secrets, provider mutation, or old-channel changes; GitHub Actions continues independently after the push."
+      ],
+      "unverified": [
+        "New exact-head CI and artifact verification; full v195 parity, live coordinator and HA/Confirm/SKU, signed installer and independent OTA, mixed fleet field test remain incomplete. GitHub Actions runs prescribed jobs and is not an autonomous code-writing agent."
+      ],
+      "evidence": "PR1006; prior head 98cdea175ea4e6ae2a236e1838b4fbb8b2bce886; state guard run 47681178065 job 146182331979; core run 47681178304.",
+      "next_action": "Verify new GitHub Actions results; continue native runtime composition and resolve parity before any protected release. No auto-publish from incomplete PR.",
       "working_branch": "docs/d173-agent-rust-ui-review-20261206",
       "pr": 1006,
       "field_pass": false,
@@ -8934,7 +8958,7 @@
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
     "code": "PARTIAL_NATIVE_SESSION_CONFIRM_AUTHORITY_BINDING__HOST_STOP_RETRY_FIX",
-    "ci": "E345_CORE_HOST_DOM_AUTHORITY_STATE_D172_PASS",
+    "ci": "E347_CANDIDATE_EVIDENCE_AND_CONTINUITY_REPAIR_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
@@ -8946,6 +8970,7 @@
     "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
     "latest_candidate_sha": "5bb9b6ae57276320e1e9b150467814c9025bfddc",
     "latest_candidate_ci": 47680823059,
-    "agent_build": "NATIVE_EXE_STARTUP_SMOKE_PASS__NOT_OPERATIONAL_PARITY"
+    "agent_build": "NATIVE_EXE_STARTUP_SMOKE_PASS__NOT_OPERATIONAL_PARITY",
+    "automation": "PR_CI_BUILD_SMOKE_HASH_ARTIFACT__NO_RELEASE"
   }
 }
