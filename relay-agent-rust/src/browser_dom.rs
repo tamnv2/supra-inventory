@@ -34,11 +34,11 @@ fn prefinal_recovery(reason:&str)->bool{matches!(reason,"DIRTY_DIALOG_PRECLICK"|
     "CONFIRM_DIALOG_NOT_FOUND"|"CONFIRM_DIALOG_AMBIGUOUS"|"CONFIRM_DIALOG_TITLE_MISMATCH"|
     "CONFIRM_DIALOG_BODY_MISMATCH"|"CONFIRM_DIALOG_BUTTON_NOT_UNIQUE"|"CONFIRM_DIALOG_CLOSE_NOT_UNIQUE"|
     "CONFIRM_DIALOG_BUTTON_DISABLED")}
-pub struct Browser<W>{client:Client<W>,arrival_proven:bool}
+pub struct Browser<W>{client:Client<W>,arrival_proven:bool,empty_recovery_used:bool}
 impl<W:Wire> Browser<W>{
-    pub fn new(client:Client<W>)->Self{Self{client,arrival_proven:false}}
+    pub fn new(client:Client<W>)->Self{Self{client,arrival_proven:false,empty_recovery_used:false}}
     pub fn readiness(&mut self)->Result<Value,Error>{self.client.evaluate(READINESS,DOM_TIMEOUT)}
-    pub fn invalidate(&mut self){self.arrival_proven=false;}
+    pub fn invalidate(&mut self){self.arrival_proven=false;self.empty_recovery_used=false;}
     fn require_ready(&mut self)->Result<(),Error>{
         if !self.arrival_proven||!ready(&self.readiness()?){self.arrival_proven=false;Err(Error::NotReady)}else{Ok(())}
     }
@@ -91,6 +91,42 @@ impl<W:Wire> Browser<W>{
         self.require_ready()?;
         let v=self.client.evaluate(SEARCH,DOM_TIMEOUT)?;
         if v.get("count").and_then(Value::as_u64)==Some(1)&&yes(&v,"clicked"){Ok(())}else{Err(Error::NotReady)}
+    }
+    /// v195 fast SearchMany: one Search retry, 4.5s local settle bound,
+    /// then at most one empty-table reload for the current browser lifecycle.
+    /// Never classify an invalid scan as NOT_FOUND. The active E140
+    /// pipeline does not reload unique unselectable rows before classification.
+    pub fn search_many(&mut self,terms:&[String])->Result<crate::confirm_search::Search,Error>{
+        use crate::confirm_search::Search;
+        self.page_size_100()?;
+        let mut result=Search::parse(&self.scan(terms)?,terms)?;
+        let mut clicked=false;let mut reloaded=false;
+        if result.retry(){
+            self.search_click()?;clicked=true;
+            let start=Instant::now();let initial=result.fingerprint.clone();
+            let mut changed=false;let mut stable=0;
+            while start.elapsed()<Duration::from_millis(4500){
+                thread::sleep(Duration::from_millis(200));
+                let next=Search::parse(&self.scan(terms)?,terms)?;
+                changed|=next.fingerprint!=initial;
+                if (changed||next.unselectable_only())&&start.elapsed()>=Duration::from_millis(900){
+                    stable=if next==result{stable+1}else{1};
+                }
+                result=next;
+                if !result.retry()||stable>=4{break;}
+            }
+        }
+        if result.retry()&&result.all_codes==0&&!self.empty_recovery_used{
+            self.empty_recovery_used=true;reloaded=true;
+            if self.reload_confirm(Duration::from_secs(4)).is_ok(){
+                self.page_size_100()?;self.search_click()?;clicked=true;
+                let start=Instant::now();result=Search::parse(&self.scan(terms)?,terms)?;
+                while result.all_codes==0&&result.retry()&&start.elapsed()<Duration::from_secs(4){
+                    thread::sleep(Duration::from_millis(200));result=Search::parse(&self.scan(terms)?,terms)?;
+                }
+            }else{return Err(Error::NotReady);}
+        }
+        result.clicked=clicked;result.reloaded=reloaded;Ok(result)
     }
     /// The live caller must supply the actual shared session/PRIMARY generation
     /// fence, not a cached UI flag. Each possible mutation (including a single
@@ -183,7 +219,7 @@ mod tests{
     }
     fn valid_ready()->Value{json!({"ready":true,"pageLoaded":true,"url":cdp::CONFIRM_URL,"loginMarker":false})}
     fn browser(values:Vec<Result<Value,Error>>)->Browser<Mock>{
-        Browser{client:Client::new(Mock{sent:vec![],values:values.into(),id:0}),arrival_proven:true}
+        Browser{client:Client::new(Mock{sent:vec![],values:values.into(),id:0}),arrival_proven:true,empty_recovery_used:false}
     }
     #[test]fn code_and_token_cannot_inject_script(){
         assert!(substitute_codes(BULK,&["PL123".into()],"abc123").unwrap().contains("\"PL123\""));

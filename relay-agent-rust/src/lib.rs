@@ -43,3 +43,5 @@ pub mod shared_schedule;
 pub mod ha_runtime;
 pub mod confirm_wire;
 pub mod rate_wire;
+pub mod confirm_search;
+pub mod confirm_pipeline;

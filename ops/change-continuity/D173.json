@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E340",
+    "id": "D173-E341",
     "date_vn": "2026-12-07",
-    "summary": "Picker shared rate limiter CAS candidate",
-    "status": "PARTIAL_RUST_RATE_WIRE_CI_PENDING",
+    "summary": "D160 Confirm batch composition and typed DOM search candidate",
+    "status": "PARTIAL_RUST_D160_PIPELINE_CI_PENDING",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7483,6 +7483,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E341",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Compose E140 active D160 batch pipeline with typed DOM search",
+      "status": "D160_PIPELINE_CANDIDATE_CI_PENDING__RELEASE_HOLD",
+      "owner_approval": true,
+      "facts": [
+        "E339 exact queue wire CI 47678926162 PASS. Added typed scan evidence, one local Search retry and bounded one-time empty-table reload; malformed DOM never counts as NOT_FOUND.",
+        "Composed active v195 D160 rate check, same-row/ambiguous/zero-table classification, clear-found, request-age and PRIMARY fences, duplicate full code grouping, single bulk mutation wave and exact terminal readback. No persistent full-code guard, no live execution.",
+        "Six synthetic tests for malformed/confirmed DOM, true NOT_FOUND, same-code batch dedupe, degraded PENDING preservation, failed generation/rate CAS and unknown final response no replay. Runtime callbacks must be bound to actual authenticated authority; no operational parity claim."
+      ],
+      "unverified": [
+        "E340/E341 exact CI; real live listener/REST scheduler, E278 health state, authenticated ACK integration, presence/history/summary, SKU workflow, native UI/log/usage and independent signed release."
+      ],
+      "evidence": "PR1006; v195 D160ConfirmPipeline.cs L39-260,L276-552; SupraConfirmBrowser.cs L1008-1209,L2005-2100,L2222-2232; E339 CI 47678926162.",
+      "next_action": "Verify exact CI and repair; bind live authenticated scheduler and queue ACK, then remaining parity/release gates.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -8790,16 +8814,16 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_CONFIRM_QUEUE_AND_RATE_LIMIT_WIRE",
-    "ci": "E339_E340_EXACT_CI_PENDING",
+    "code": "PARTIAL_D160_CONFIRM_BATCH_PIPELINE_COMPOSED",
+    "ci": "E339_CORE_CI_PASS__E340_E341_CI_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47678505245,
-    "core_ci_source_sha": "5f481a4759043c29c2b8792b31d3be10e5a5fb15",
+    "core_ci_run": 47678926162,
+    "core_ci_source_sha": "38d89db4056cbdc36f07344e9a33127def7e4694",
     "legacy_ci": "EXACT_V195_BASELINE_FOUR_FAIL__NO_WAIVER",
-    "host_ci_run": 47678505245,
+    "host_ci_run": 47678926162,
     "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
     "latest_candidate_sha": "5f481a4759043c29c2b8792b31d3be10e5a5fb15",
     "latest_candidate_ci": 47678505245,
