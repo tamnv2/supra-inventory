@@ -18,24 +18,27 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E315",
+    "checkpoint_id": "D173-E316",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_V2_CORE_10_TESTS_PASS__FULL_PORT_AND_RELEASE_BLOCKED",
+    "status": "RUST_V2_CORE_23_TESTS_PASS__FULL_PORT_AND_RELEASE_BLOCKED",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c",
-    "source_ci_sha": "40768554b94b666a8f335ed21b1bd0763a675bd9",
+    "source_ci_sha": "e32d53545bc8fa7f71d67742cb22661b111ec5c7",
     "source_ci_run_ids": [
-      47662155920
+      47664393982,
+      47664394275,
+      47664394185,
+      47664394308
     ],
     "code_scoped_pass": true,
     "ci_scoped_pass": true,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "DETERMINISTIC_CORE_ONLY__NO_RUNTIME_MUTATION"
+    "scope": "DETERMINISTIC_CORE_AND_NATIVE_LOCAL_MUTEX_ONLY__NO_RUNTIME_MUTATION"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",
