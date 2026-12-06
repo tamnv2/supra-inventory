@@ -229,6 +229,19 @@ impl<'a> SessionRuntime<'a>{
         if b.pending.as_ref().is_some_and(|p|p.owner()!=&owner){b.stop_pending()?;}
         let batch=b.pending.as_mut().and_then(|p|p.drain());
         if !crate::usage_guard::allow_fast_path(){b.stop_pending()?;return Ok((batch,false));}
+        // Deliver already queued work before terminal stream handling,
+        // forced refresh or new network admission. The existing Confirm
+        // authority still verifies the current owner before any mutation.
+        if batch.is_some(){
+            let connected=b.pending.as_ref().is_some_and(|p|p.connected());
+            if connected{b.reconnect.accepted();}
+            if b.pending.as_ref().is_some_and(|p|p.finished().is_some()){
+                // After the last batch, process terminal state promptly.
+                // This is a local signal, not another provider query.
+                wake();
+            }
+            return Ok((batch,connected));
+        }
         if let Some(p)=b.pending.as_ref(){
             if p.connected(){b.reconnect.accepted();}
             if let Some(code)=p.finished(){
@@ -238,13 +251,6 @@ impl<'a> SessionRuntime<'a>{
                     if code==tonic::Code::Unauthenticated{self.refresh_session(true)?;}
                 }
             }
-        }
-        // As in the v195 transport, deliver already queued work before
-        // beginning a new network admission/token proof. A reconnect failure
-        // must not delay or discard an owner-labelled batch already drained.
-        if batch.is_some(){
-            let connected=b.pending.as_ref().is_some_and(|p|p.connected());
-            return Ok((batch,connected));
         }
         if b.pending.is_none()&&b.reconnect.due(&owner,now_ms()){
             self.require_current()?;

@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E366",
+    "id": "D173-E367",
     "date_vn": "2026-12-07",
-    "summary": "E365 exact locked CI verified; native pending inbox drain rearm and delivery ordering",
-    "status": "RUST_PENDING_LISTEN_DRAIN_WAKE_AND_ADMISSION_ORDER_CANDIDATE__CI_PENDING__FULL_PARITY_RELEASE_HOLD",
+    "summary": "Repair authority derived pointer and pending terminal delivery order",
+    "status": "RUST_PENDING_DRAIN_TERMINAL_ORDER_AND_AUTHORITY_INDEX_SYNC__CI_PENDING__FULL_PARITY_RELEASE_HOLD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -8127,6 +8127,31 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E367",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Repair authority checkpoint mismatch and terminal stream delivery order",
+      "status": "RUST_PENDING_DRAIN_TERMINAL_ORDER_AND_AUTHORITY_INDEX_SYNC__CI_PENDING__FULL_PARITY_RELEASE_HOLD",
+      "owner_approval": true,
+      "facts": [
+        "E366 candidate 7d5ea06202217433d94c5bd743bbd61a8e55d74e State 47695894625 and D172 isolation 47695894617 SUCCESS; Authority 47695894727 FAIL: latest checkpoint mismatch (derived current-context pointer omitted from E366 atomic commit). Legacy diagnostic 47695894628 FAIL; native locked CI 47695894610 in progress at observation.",
+        "Synchronize the actual derived checkpoint in current-context.json with journal and state. No guard weakening. Retain original E366 failure as evidence, do not infer PASS.",
+        "Move owner-labelled batch delivery before terminal stream handling and forced auth refresh, not just before opening new stream. Signal a local wake after draining a finished stream so terminal cleanup/auth refresh runs on next cycle. Existing session/PRIMARY/generation/lease verification remains before WMS mutation. No new provider reads or writes introduced by wake.",
+        "No automatic application activation, distribution, runtime resource, D172, Stable, accepted-base or C# OTA changes."
+      ],
+      "unverified": [
+        "New exact-head native and mandatory guard CI, full application parity and signed distribution remain pending."
+      ],
+      "evidence": "E366 7d5ea06202217433d94c5bd743bbd61a8e55d74e; run 47695894727 job 146228668527 AUTHORITY_GUARD_FAIL latest checkpoint mismatch; native source and index in same repair.",
+      "next_action": "Verify exact CI and finish remaining integrated operational lifecycle, SKU/UI/Host and signed distribution only after full parity and mandatory gates.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -9435,8 +9460,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_NATIVE_GRPC_PENDING_LISTEN_AND_CONFIRM_BUSINESS_BOUND__DRAIN_WAKE_REPAIR_CANDIDATE__MANUAL_UI__NO_AUTOMATIC_APPLICATION_ACTIVATION",
-    "ci": "E366_NATIVE_CI_PENDING__E365_EXACT_CORE_AND_REQUIRED_GUARDS_PASS",
+    "code": "PARTIAL_NATIVE_GRPC_PENDING_LISTEN_AND_CONFIRM_BUSINESS_BOUND__DRAIN_TERMINAL_ORDER_REPAIR_CANDIDATE__NO_AUTOMATIC_APPLICATION_ACTIVATION",
+    "ci": "E367_EXACT_CI_PENDING__E366_AUTHORITY_FAIL_REPAIRED_SOURCE__E365_CORE_AND_GUARDS_PASS",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
