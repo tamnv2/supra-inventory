@@ -7696,16 +7696,16 @@
     "journal": "ops/change-continuity/D173.json",
     "working_branch": "docs/d173-e297-sku-read-handover-20261206",
     "pr": 1001,
-    "latest_checkpoint_id": "D173-E301",
+    "latest_checkpoint_id": "D173-E302",
     "checkpoint_date_vn": "2026-12-06",
     "capture_policy": "EACH_SUBSTANTIVE_DXXX_TURN_APPEND_AND_VERIFY_GITHUB_COMMIT__READ_ONLY_NO_OP_NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
-    "owner_release_gate": "E298_EXPLICIT_OWNER_SCOPE__CI_SECRET_PROVISION_AND_EXACT_GATE_PENDING",
+    "owner_release_gate": "E302_VERIFIED_BASE_UNITS_SOURCE_AND_EXACT_AGENT_WORKER_GATES_REQUIRED",
     "repo_not_available": "REPO_NOT_VERIFIED__NO_INFERRED_STATUS_OR_MUTATION",
     "write_not_available": "CHECKPOINT_NOT_SAVED__DO_NOT_CLAIM_DURABLE",
     "working_pr": 1001,
     "active_working_branch": "docs/d173-e297-sku-read-handover-20261206",
-    "working_pr_lifecycle": "PR1001_OPEN_DRAFT_E298_SOURCE_CI_RETEST"
+    "working_pr_lifecycle": "PR1001_OPEN_DRAFT_BASE_UNITS_SOURCE_BLOCKED"
   },
   "d167_web_visual_layout_20261012": {
     "status": "OWNER_APPROVED_BETA_RELEASE__PENDING_MAIN_CI_DEPLOY_HEALTH",
@@ -15320,18 +15320,22 @@
     "change_id": "D173-E298",
     "pr": 1001,
     "branch": "docs/d173-e297-sku-read-handover-20261206",
-    "status": "SKU_SOURCE_AND_D172_CI_PASS__AUTHORITY_RETEST__PRIVATE_PROVISION_BLOCKED",
+    "status": "BASE_UNITS_SOURCE_EVIDENCE_REQUIRED__KEY_OWNER_REPORTED__PRODUCTION_HOLD",
     "base_main_sha": "6402c6fd1c029ff968a7e233d3662cffc4dbf357",
-    "code": "SOURCE_SCOPED_PASS",
-    "ci": "SCOPED_PASS_AUTHORITY_RETEST",
-    "release": "BLOCKED_PRIVATE_CREDENTIAL_AND_EXACT_GATE",
+    "code": "E298_READ_ONLY_SOURCE_SCOPED_PASS__BASE_UNITS_NOT_IMPLEMENTED",
+    "ci": "E298_PRIOR_HEAD_SCOPED_PASS",
+    "release": "HOLD_BASE_UNITS_SOURCE_EVIDENCE_AND_EXACT_GATE",
     "field_pass": false,
     "owner_pass": false,
-    "source_ci_sha": "7788affe63c804530492c2574108d71b722a0c60",
+    "source_ci_sha": "0b621496c3a47c751ef53c53acc8ec13be4e6ee0",
     "source_ci_run_ids": [
-      47616418625,
-      47616418469,
-      47616418575
-    ]
+      47616711151,
+      47616711157,
+      47616710790,
+      47616711089
+    ],
+    "owner_key_reported_created": true,
+    "credential_runtime_verified": false,
+    "base_units_source_verified": false
   }
 }
