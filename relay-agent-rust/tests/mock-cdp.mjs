@@ -25,6 +25,7 @@ server.on('upgrade',(req,socket,head)=>{
       if(opcode===8){socket.end();return;}
       if(opcode!==1){socket.destroy();return;}
       let cmd;try{cmd=JSON.parse(body.toString('utf8'));}catch{socket.destroy();return;}
+      if(cmd.params?.expression==='no-response')continue;
       const response=Buffer.from(JSON.stringify({id:cmd.id,result:cmd.method==='Runtime.evaluate'?{result:{value:'{"ready":true}'}}:{}}));
       const header=response.length<126?Buffer.from([0x81,response.length]):Buffer.from([0x81,126,response.length>>8,response.length&255]);
       socket.write(Buffer.concat([header,response]));

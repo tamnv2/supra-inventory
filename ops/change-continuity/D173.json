@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E327",
+    "id": "D173-E328",
     "date_vn": "2026-12-06",
-    "summary": "E326 Core84 Host3 Agent startup PASS; native CDP/DOM candidate and fixture CI pending",
-    "status": "PARTIAL_RUST_CDP_DOM_CI_PENDING",
+    "summary": "E327 Core91/92 FAIL; repair CDP transport and resolve pinned candidate lock",
+    "status": "PARTIAL_RUST_CDP_REPAIR_LOCK_PENDING",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7172,6 +7172,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E328",
+      "date_vn": "2026-12-06",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Repair reproducible Windows WebSocket receive failure",
+      "status": "CORE91_PASS_1_FAIL__CDP_DEADLINE_TRANSPORT_REPAIR_LOCK_PENDING",
+      "owner_approval": true,
+      "facts": [
+        "E327 exact source efc36ccc6ee8af31764b64184a379c3390db205e: CI 47673660626 core 91 PASS/1 FAIL native loopback WebSocket, Host and DOM syntax PASS; Authority 47673660283, state 47673660702, isolation 47673660267 PASS.",
+        "WinHTTP request receive timeout cannot be assumed supported on upgraded WebSocket handle; replace only upgraded socket transport with pinned tungstenite handshake over preconnected IPv4 loopback TCP, bounded absolute I/O deadline, fail-closed socket after timeout, same target and mutation policies. Keep WinHTTP local discovery; remove mismatched FFI declaration.",
+        "Retain locked core CI; independent read-only lock resolution job generates candidate lock for review and subsequent checked-in exact CI. Extend synthetic fixture with nonresponse and closed-connection test."
+      ],
+      "unverified": [
+        "Dependency lock resolution and exact repaired core CI; all outstanding operational parity and release gates."
+      ],
+      "evidence": "CI 47673660626 job 146158363146; Microsoft WinHTTP option flags; tungstenite 0.28 pinned handshake-only dependency.",
+      "next_action": "Review and commit resolved lock, remove temporary resolver job, run exact CI; no release until integrated parity.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -8480,18 +8504,18 @@
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
     "code": "PARTIAL_NATIVE_AGENT_AUTH_HA_PRESENCE_VPS_CDP_DOM_HOST_SKU",
-    "ci": "CORE84_HOST3_AGENT_STARTUP_PASS__CDP_DOM_CI_PENDING",
+    "ci": "CORE91_PASS_1_FAIL__CDP_DEADLINE_TRANSPORT_REPAIR_LOCK_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47672998473,
-    "core_ci_source_sha": "02445a83f4c0623e628e6f0e927c303798fb6af2",
+    "core_ci_run": 47673660626,
+    "core_ci_source_sha": "efc36ccc6ee8af31764b64184a379c3390db205e",
     "legacy_ci": "EXACT_V195_BASELINE_FOUR_FAIL__NO_WAIVER",
-    "host_ci_run": 47672998473,
+    "host_ci_run": 47673660626,
     "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
-    "latest_candidate_sha": "02445a83f4c0623e628e6f0e927c303798fb6af2",
-    "latest_candidate_ci": 47672998473,
+    "latest_candidate_sha": "efc36ccc6ee8af31764b64184a379c3390db205e",
+    "latest_candidate_ci": 47673660626,
     "agent_build": "NATIVE_EXE_STARTUP_SMOKE_PASS__NOT_OPERATIONAL_PARITY"
   }
 }

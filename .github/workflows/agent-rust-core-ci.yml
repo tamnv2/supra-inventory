@@ -56,3 +56,19 @@ jobs:
           set -euo pipefail
           for file in relay-agent-rust/src/dom/*.js; do node --check "$file"; done
           node --check relay-agent-rust/tests/mock-cdp.mjs
+
+  resolve-candidate-lock:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: relay-agent-rust
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve pinned candidate lockfile for review (no release)
+        shell: pwsh
+        run: |
+          cargo generate-lockfile
+          if ($LASTEXITCODE -ne 0) { throw 'Lock generation failed' }
+          Write-Host 'CANDIDATE_LOCK_BEGIN'
+          Get-Content Cargo.lock
+          Write-Host 'CANDIDATE_LOCK_END'
