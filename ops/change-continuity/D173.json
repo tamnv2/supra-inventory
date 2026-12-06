@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E344",
+    "id": "D173-E345",
     "date_vn": "2026-12-07",
-    "summary": "E343 exact CI 129/129 PASS; actual operational parity and release remain incomplete",
-    "status": "PARTIAL_RUST_CORE129_PASS_RELEASE_HOLD",
+    "summary": "Owner continuation; retain owned Host until shutdown succeeds; CI pending",
+    "status": "PARTIAL_RUST_HOST_STOP_FIX_CI_PENDING_RELEASE_HOLD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7574,6 +7574,30 @@
       ],
       "evidence": "PR1006; exact CI https://github.com/tamnv2/supra-inventory/actions/runs/47680129722 ; core job 146179002718; approved E312-E314.",
       "next_action": "Implement actual independent lease worker and authenticated native runtime composition, complete all source-pinned parity and release gates. Do not tag or publish partial candidate.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
+    },
+    {
+      "id": "D173-E345",
+      "date_vn": "2026-12-07",
+      "kind": "OWNER_COMMAND_AND_TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Continue Rust 2.0.0; preserve owned Host until verified shutdown",
+      "status": "HOST_STOP_RETRY_FIX_CI_PENDING__RELEASE_HOLD",
+      "owner_approval": true,
+      "facts": [
+        "Owner reiterates continue implementation through independent Rust 2.0.0 release under existing E312-E314 scope, without stopping at a progress report.",
+        "PR1006 exact prior HEAD a6e065cb6e84332b7da249a844610812462e64bb core/host/dom CI run 47680421670 three jobs SUCCESS; legacy baseline diagnostic 47680421749 FAIL remains unwaived.",
+        "Found a fail-open retry path: stop_web consumed the WebSession before stop success, so a later protected exit/logout could skip the unverified Host. Changed OwnedHost and WebSession stop to mutable borrow; the UI retains ownership on failure and only clears it on successful retry. Added regression covering failed stop and successful retry. No production calls or shared resource changes."
+      ],
+      "unverified": [
+        "E345 Windows build and regression CI, actual independent lease worker, native live scheduler, real listener, UI and remaining v195 business parity, installer and signed independent OTA, mixed fleet and field."
+      ],
+      "evidence": "PR1006; source pin 5bb9b6ae57276320e1e9b150467814c9025bfddc; prior exact CI 47680421670; host stop source commits 6442a99ed13edc30f1c5851f49733f805cf7e721 and 372ca61d7bfea2193b027c9409928041d332e6a4.",
+      "next_action": "Verify exact E345 CI and continue independent lease/runtime composition; no release until parity and gates PASS.",
       "working_branch": "docs/d173-agent-rust-ui-review-20261206",
       "pr": 1006,
       "field_pass": false,
