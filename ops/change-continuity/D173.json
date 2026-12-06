@@ -6766,6 +6766,34 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-AGENT-RUST-V2-OWNER-APPROVAL-20261206",
+      "date_vn": "2026-12-06",
+      "kind": "OWNER_APPROVAL",
+      "change_id": "D173",
+      "topic": "Rust Agent v2.0.0 independent manual install and coexistence with v195",
+      "status": "OWNER_APPROVED_IMPLEMENTATION__INDEPENDENT_RELEASE_SUBJECT_TO_GATES__NO_CODE_YET",
+      "owner_approval": true,
+      "facts": [
+        "Owner approves Rust Agent and Rust WebView2 Host proposal, keeping WebView2 Runtime and all current business logic/functions.",
+        "Owner selects initial version v2.0.0, manual installation independent of v195, coexistence on same machine, subsequent updates on v2.x only.",
+        "Verified v195 tag published, PR1003 merged, main 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c. PR1006 open. Legacy updater uses integer AgentBuild and existing manifest; legacy mutex, local data and session instance identity need explicit compatibility/isolation checks."
+      ],
+      "proposal": [
+        "Isolate local executable/install path, mutex/activation event, startup entries, logs/config/credentials/browser profile and signed update channel. Keep existing server-side session, PRIMARY/HA, dedupe and security gates; same-user Agent takeover semantics remain unchanged. Different eligible accounts/roles for concurrent authenticated operation where required.",
+        "Use version 2.0.0 for display/release and separately verify existing numeric wire/build compatibility; no changes to v195 manifests, assets or runtime. Test mixed v195/v2.x fleet, same-machine coexistence, rollback, and v2-only OTA. Any new shared runtime resource/contract change requires scoped impact and approval."
+      ],
+      "unverified": [
+        "Rust code/build, native UI parity, full behavior parity, benchmark, mixed-version coexistence, signed independent distribution and v2 OTA. No field or Owner PASS."
+      ],
+      "evidence": "relay-agent-v195; PR1003 merged; PR1006; AgentConfig.cs AgentBuild; AgentUpdater.cs integer build comparison; Program.cs instance mutex/local data; FirestoreAgentSessionGate.cs",
+      "next_action": "Create scoped implementation plan and parity tests before port; no runtime release without required gates.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
