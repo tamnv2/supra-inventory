@@ -7,9 +7,9 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E314",
+    "id": "D173-E315",
     "date_vn": "2026-12-06",
-    "summary": "Owner release order; partial Rust core; release blocked until parity",
+    "summary": "Rust core 10 tests PASS; full application not built",
     "status": "PARTIAL_CORE_NO_RELEASE",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
@@ -6849,6 +6849,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E315",
+      "date_vn": "2026-12-06",
+      "kind": "TEST",
+      "change_id": "D173",
+      "topic": "Rust deterministic core Windows CI and continuity repair",
+      "status": "CORE_10_TESTS_PASS__FULL_APP_NOT_IMPLEMENTED__NO_RELEASE",
+      "owner_approval": true,
+      "facts": [
+        "CI run 47662155920 at 40768554b94b666a8f335ed21b1bd0763a675bd9 built release-profile library and passed 10 tests; schedule/session policy/rate limit modules only. Module blobs unchanged at 597e7fe1257902bf520c62a8c02d1de11d35c2db.",
+        "Project State Guard 47662321508 success after correcting previous malformed journal IDs. Authority Guard 47662321357 failed because compact current-context still pointed to merged PR1003; current working pointer reconciled in same draft change.",
+        "Legacy E190 source CI still failed; no legacy runtime source changes. No full application or live fleet test."
+      ],
+      "unverified": [
+        "Full parity, real Firebase session and HA, WebView2 Host, UI, build installer, signing, separate OTA, and resource benchmarks remain incomplete."
+      ],
+      "evidence": "PR1006; Windows CI 47662155920 job 146121908067; source 40768554b94b666a8f335ed21b1bd0763a675bd9; state guard 47662321508; authority guard 47662321357",
+      "next_action": "Verify corrected working index; implement remaining modules with v195 parity before any gated release.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -8157,10 +8181,12 @@
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
     "code": "PARTIAL_CORE",
-    "ci": "SCHEDULE_ONLY_PASS__COMBINED_PENDING",
+    "ci": "WINDOWS_CORE_10_TESTS_PASS__FULL_APP_CI_NOT_READY",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
-    "pr": 1006
+    "pr": 1006,
+    "core_ci_run": 47662155920,
+    "core_ci_source_sha": "40768554b94b666a8f335ed21b1bd0763a675bd9"
   }
 }
