@@ -7,9 +7,9 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E315",
+    "id": "D173-E316",
     "date_vn": "2026-12-06",
-    "summary": "Rust core 10 tests PASS; full application not built",
+    "summary": "Rust core 23 tests PASS; no deployable application",
     "status": "PARTIAL_CORE_NO_RELEASE",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
@@ -6873,6 +6873,33 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E316",
+      "date_vn": "2026-12-06",
+      "kind": "TEST",
+      "change_id": "D173",
+      "topic": "Continue Rust v2 migration: active Confirm policy, VPS reclaim, native local instance isolation and independent version selection",
+      "status": "WINDOWS_CORE_23_TESTS_PASS__FULL_APP_AND_RELEASE_PENDING",
+      "owner_approval": true,
+      "facts": [
+        "Owner reiterates completion and release; existing release authorization and all parity gates remain unchanged.",
+        "Verified v195 active D160 pipeline E140/E161 intentionally does not use persistent full-PickList guard. Request-ID transport dedupe, live PRIMARY generation verification, exact same-row WMS proof and no final-click replay remain mandatory. New confirm_policy.rs ports deterministic classification, timing and ACK budget only.",
+        "New vps_reclaim.rs ports existing real-role checks, 30-second check cadence, 15-minute request/deferral cadence, 120-second approval TTL and CAS decision admission. Not full live HA.",
+        "New local_identity.rs uses native Windows named mutex and auto-reset event, isolated local path and registry identities; test uses synthetic kernel object names. New update_channel.rs selects only v2.x semantic version tags in proposed independent namespace; no updater/network/signature/install implementation.",
+        "Exact code head e32d53545bc8fa7f71d67742cb22661b111ec5c7 Windows CI 47664393982 passed all 23 tests and release-profile library build; Authority 47664394275, Project State 47664394185, D172 Isolation 47664394308 PASS. PR file list contains new Rust library/CI plus D173 governance only; no C# Agent, service, Web, Android or D172 runtime edits.",
+        "Legacy E190 gate 47664394312 FAIL; earlier exact same failure evidence 47662462257 shows historical tests reference missing AgentFormE190Web.cs and AgentTabWebView2Browser.cs and superseded E192 UI source expressions. Tests/gates not removed or weakened. Local environment lacks Cargo/rustc and cannot resolve GitHub via git; Windows builds are evidenced by GitHub Actions."
+      ],
+      "unverified": [
+        "Full Rust executable and UI, WebView2 Host, real session/provider transport, HA lease and generation fencing, Confirm pipeline orchestration, SKU parser/export/upload, usage, logs, updater/install/signing, mixed v195/v2 field parity and resource benchmark. No release artifact."
+      ],
+      "evidence": "PR1006 exact source e32d53545bc8fa7f71d67742cb22661b111ec5c7; CI 47664393982 job 146128943200; Authority 47664394275; State 47664394185; Isolation 47664394308; E190 47664394312 and 47662462257; v195 D160ConfirmPipeline.cs L275-505 and L529-553, FirestoreVpsReclaim.cs L44-225, FirestoreAgentLeaderCoordinator.cs L1457+, Program.cs L224-365, AgentUpdater.cs",
+      "next_action": "Implement live authenticated adapters and full workflow parity, native executable and Host, secure independent installer/OTA; reconcile historical CI gate with actual baseline before release. Do not publish partial library as Agent v2.0.0.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -8180,13 +8207,14 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_CORE",
-    "ci": "WINDOWS_CORE_10_TESTS_PASS__FULL_APP_CI_NOT_READY",
+    "code": "PARTIAL_CORE_AND_NATIVE_LOCAL_ISOLATION",
+    "ci": "WINDOWS_CORE_23_TESTS_PASS__FULL_APP_CI_NOT_READY",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47662155920,
-    "core_ci_source_sha": "40768554b94b666a8f335ed21b1bd0763a675bd9"
+    "core_ci_run": 47664393982,
+    "core_ci_source_sha": "e32d53545bc8fa7f71d67742cb22661b111ec5c7",
+    "legacy_ci": "E190_FAIL_HISTORICAL_BASELINE_ASSERTIONS"
   }
 }
