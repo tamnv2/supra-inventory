@@ -61,6 +61,7 @@ extern "system"{
     fn DestroyMenu(menu:H)->i32;
     fn GetCursorPos(point:*mut Point)->i32;
     fn IsWindowVisible(hwnd:H)->i32;
+    fn IsWindow(hwnd:H)->i32;
 }
 #[link(name="shell32")]
 extern "system"{fn Shell_NotifyIconW(message:u32,data:*mut NotifyIconData)->i32;}
@@ -434,6 +435,14 @@ unsafe extern "system" fn wndproc(hwnd:H,msg:u32,w:usize,l:isize)->isize{
             return 0;
         }
     }
+    // Only intercept the minimize command that actually uses the tray.
+    // SC_CLOSE/maximize/resize must reach DefWindowProc with State still
+    // available: it can synchronously dispatch WM_CLOSE or WM_SIZE.
+    if msg==WM_SYSCOMMAND{
+        let hide=(w&0xfff0)==SC_MINIMIZE&&STATE.with(|slot|slot.borrow().as_ref().is_some_and(|s|s.tray_available&&!s.busy));
+        if hide{hide_presentation(hwnd);return 0;}
+        return DefWindowProcW(hwnd,msg,w,l);
+    }
     match msg{
         WM_DESTROY=>{tray_remove(hwnd);PostQuitMessage(0);return 0;},
         WM_GETMINMAXINFO if l!=0=>{
@@ -441,7 +450,7 @@ unsafe extern "system" fn wndproc(hwnd:H,msg:u32,w:usize,l:isize)->isize{
             let min=&mut *(l as *mut MinMax);
             min.min_track=Point{x:600*dpi/96,y:560*dpi/96};return 0;
         },
-        WM_COMMAND|WM_SIZE|WM_CLOSE|WM_WORKER|WM_TRAY|WM_SYSCOMMAND=>{
+        WM_COMMAND|WM_SIZE|WM_CLOSE|WM_WORKER|WM_TRAY=>{
             // Win32 can send nested messages during modal or control updates.
             // Do not hold a RefCell borrow across any native window calls.
             let state=STATE.with(|slot|slot.borrow_mut().take());
@@ -452,10 +461,6 @@ unsafe extern "system" fn wndproc(hwnd:H,msg:u32,w:usize,l:isize)->isize{
                     WM_CLOSE=>state.command(hwnd,ID_EXIT),
                     WM_WORKER=>state.events(hwnd),
                     WM_TRAY=>state.tray_event(hwnd,l),
-                    WM_SYSCOMMAND=>{
-                        if (w&0xfff0)==SC_MINIMIZE&&state.tray_available&&!state.busy{hide_presentation(hwnd);}
-                        else{DefWindowProcW(hwnd,msg,w,l);}
-                    },
                     _=>{},
                 }
                 STATE.with(|slot|*slot.borrow_mut()=Some(state));
@@ -489,16 +494,24 @@ fn create_window()->io::Result<(H,Controls)>{
 fn startup_smoke()->io::Result<i32>{
     let (hwnd,controls)=create_window()?;
     controls.layout(hwnd,true);
-    // Exercise the actual HWND hide/restore path without requiring a shell tray
-    // in CI. No Host launch, login, provider request or production state.
-    unsafe{ShowWindow(hwnd,5);}
-    hide_presentation(hwnd);let hidden=unsafe{IsWindowVisible(hwnd)==0};
-    restore_presentation(hwnd);let restored=unsafe{IsWindowVisible(hwnd)!=0};
-    let ok=hidden&&restored&&read_text(controls.login,128)=="Đăng nhập Agent"&&
+    let labels=read_text(controls.login,128)=="Đăng nhập Agent"&&
         read_text(controls.web_open,128)=="Mở Web Agent"&&
         read_text(controls.runtime,256).contains("Không dùng vận hành");
-    unsafe{DestroyWindow(hwnd);}
-    Ok(if ok{0}else{2})
+    // Native message-level regression: fake only shell availability in this
+    // offline smoke. Exercise the real SC_MINIMIZE, tray restore and SC_CLOSE
+    // handlers on one HWND. No authenticated session or provider requests.
+    let state=State{controls,configured:false,busy:false,authenticated:false,tx:None,rx:None,
+        web_tab:false,web_open:false,web_locked:true,web_window:None,tray_available:true,tray_recreated:0};
+    STATE.with(|slot|*slot.borrow_mut()=Some(state));
+    unsafe{ShowWindow(hwnd,5);SendMessageW(hwnd,WM_SYSCOMMAND,SC_MINIMIZE,0);}
+    let hidden=unsafe{IsWindow(hwnd)!=0&&IsWindowVisible(hwnd)==0};
+    unsafe{SendMessageW(hwnd,WM_TRAY,1,0x203);}
+    let restored=unsafe{IsWindow(hwnd)!=0&&IsWindowVisible(hwnd)!=0};
+    unsafe{SendMessageW(hwnd,WM_SYSCOMMAND,0xf060,0);}
+    let closed=unsafe{IsWindow(hwnd)==0};
+    if !closed{unsafe{DestroyWindow(hwnd);}}
+    STATE.with(|slot|{slot.borrow_mut().take();});
+    Ok(if labels&&hidden&&restored&&closed{0}else{2})
 }
 fn config()->Option<(&'static str,&'static str)>{
     // Only the existing protected build inputs. Never log these or embed

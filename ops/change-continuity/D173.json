@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E358",
+    "id": "D173-E359",
     "date_vn": "2026-12-07",
-    "summary": "Verified pinned prior Rust CI; integrated native tray lifecycle and deferred worker notification; new CI pending",
-    "status": "RUST_EXACT_PRIOR_CI_PASS__NATIVE_TRAY_LIFECYCLE_INTEGRATED__NEW_CI_PENDING__RELEASE_HOLD",
+    "summary": "Correct native system-command reentrancy and test actual minimize/restore/close message sequence",
+    "status": "RUST_NATIVE_TRAY_MESSAGE_REGRESSION_CANDIDATE__EXACT_CI_PENDING__RELEASE_HOLD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7923,6 +7923,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E359",
+      "date_vn": "2026-12-07",
+      "kind": "IMPLEMENTATION",
+      "change_id": "D173",
+      "topic": "Review integrated native window system-command dispatch",
+      "status": "RUST_NATIVE_TRAY_MESSAGE_REGRESSION_CANDIDATE__EXACT_CI_PENDING__RELEASE_HOLD",
+      "owner_approval": true,
+      "facts": [
+        "Review of E358 found that forwarding non-minimize WM_SYSCOMMAND while State is temporarily removed can suppress synchronous WM_CLOSE or WM_SIZE. Restrict interception to actual tray minimize and forward all other commands with State available; protected close remains the existing WM_CLOSE handler.",
+        "Native offline startup smoke now dispatches SC_MINIMIZE, tray double-click restore and SC_CLOSE through real WndProc on the same HWND and verifies visibility/destruction; synthetic tray availability avoids dependency on Explorer. No authenticated session, Host launch or provider calls in smoke.",
+        "No C# or other runtime changes, no live business activation, no release."
+      ],
+      "unverified": [
+        "New exact CI and real shell/Host runtime; E358 candidate CI superseded by this correction. Full v195 parity, mixed fleet, signed installer and OTA still required."
+      ],
+      "evidence": "E358 commit d20c8f8faacf220c97d654c1910e504f4b521bdf; v195 Program.cs 2848-3023; prior native CI 47689161795.",
+      "next_action": "Verify consolidated native CI/guards on corrected HEAD; retain release hold until all business and signed distribution gates pass.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -9231,7 +9255,7 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_NATIVE_APPLICATION_TRAY_INTEGRATED__NO_LIVE_BUSINESS_ACTIVATION",
+    "code": "PARTIAL_NATIVE_APPLICATION_TRAY_MESSAGE_LIFECYCLE__NO_LIVE_BUSINESS_ACTIVATION",
     "ci": "PASS_4_OF_4_AT_PRIOR_EXACT_HEAD__NEW_RUNTIME_CI_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
