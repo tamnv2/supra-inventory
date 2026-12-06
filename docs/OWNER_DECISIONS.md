@@ -5506,3 +5506,15 @@ Owner báo Web 3.3.25 không đạt thực tế (FIELD FAIL) và **ra lệnh rol
 ## D172-E064 — 03/12/2026 — Worker-only recovery of OBPP Google Sheets sync
 
 Owner approved implementation and deployment to restore the missing Google Sheet records after a 236-record deletion. Scope: D172 Core/outbox, Sheet Writer and isolated sync response only; exact-source D172 and shared regression, protected merge and existing Worker release required. Preserve signed v12 APK/OTA, D173 business, Firebase and Stable. No new resources, synthetic Production records, reset or direct Sheet edits. Real Core-to-Sheet readback required; FIELD/OWNER PASS not inferred. Source candidate `77d9642f4a540849cc67d5063f7f9dcedf17bc4d`, PR #997.
+
+## D173-E298 — Dedicated read-only SKU integration (2026-12-06)
+
+Owner approves implementation, tests and scoped Production deployment of a dedicated PICKFACE DAMAGE 1291 read-only SKU API with independent credential, version/count/data change and verified Agent completion timestamps. Base Units only if retained source supports it; currently unavailable. No Web/PDA/Agent session reuse, no secret in public repository or handover, no other-project mutation. Existing Worker/Core only; D172 regression and exact release gate required; Stable remains OWNER-GATED. FIELD/OWNER PASS not inferred.
+
+## D173-E302 — Verified Base Units integration (2026-12-06)
+
+Owner approves verified Base Units in the existing SKU Master producer, FULL/DELTA storage and dedicated Pickface read-only API, including full backfill, nonblank preservation, catalog revision change and gated Agent/Worker release. Owner reports private key creation; runtime verification pending. The original WMS XLSX is not available in this session; current parser does not retain Base Units. Do not infer units, add unverified WMS routes or deploy an incomplete catalog. Preserve Confirm, Web/PDA sessions, D172, Stable and existing resource boundaries.
+
+## D173-E303 — Original export verified, Base Units source and release scope (2026-12-06)
+
+Owner supplied the actual HY1 Bin Inventory export requested by E302. Aggregate inspection: 8,598 data rows; 2,560 distinct SKUs; Base Units column present; all 2,560 have one consistent unit, no conflicts. E302 Owner approval covers verified field only and supersedes SKU/name-only restrictions for this unit field. Preserve codes verbatim after trim and validation; use current export/HA and existing FULL/DELTA; no additional WMS route or request. Add isolated D173 SQLite unit table and stage column, separate from legacy Web/PDA cache watermark. Agent195 and existing Worker deployment authorized subject to exact-source native/SQLite/D172/authority CI, protected release gate, key preflight, Worker transport and Agent OTA readback, then authenticated complete active-catalog readback. No D172/Stable/Firebase/Confirm/Web/PDA session or other-project mutation. Historical absent SKUs remain unknown unless authoritative evidence appears. See `docs/D173_E303_BASE_UNITS_INTEGRATION_2026-12-06.md`.

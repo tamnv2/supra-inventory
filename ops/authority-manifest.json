@@ -180,7 +180,9 @@
     "current_d173_web3323_production_receipt": "docs/D173_E273_WEB3323_PRODUCTION_RELEASE_RECEIPT_2026-11-14.md",
     "current_d173_web3324_production_receipt": "docs/D173_E288_WEB3324_PRODUCTION_RELEASE_RECEIPT_2026-11-20.md",
     "current_d173_e289_web3324_field_fail": "docs/D173_E289_WEB3324_FIELD_FAIL_FULL_UI_REBUILD_2026-11-21.md",
-    "current_d173_web3325_production_receipt": "docs/D173_E293_WEB3325_PRODUCTION_RELEASE_RECEIPT_2026-11-21.md"
+    "current_d173_web3325_production_receipt": "docs/D173_E293_WEB3325_PRODUCTION_RELEASE_RECEIPT_2026-11-21.md",
+    "d173_e298_pickface_release_authorization": "ops/d173-e298-pickface-release-authorization.json",
+    "d173_e303_base_units_integration": "docs/D173_E303_BASE_UNITS_INTEGRATION_2026-12-06.md"
   },
   "derived_views": [
     "docs/handovers/HANDOVER_CURRENT.md",
@@ -267,9 +269,9 @@
       "otherwise main canonical journal"
     ],
     "active_working_change_id": "D173",
-    "active_working_pr": 996,
-    "ref_rule": "D173_E296_WEB3323_ROLLBACK_PRODUCTION_TECH_PASS_MAIN_E450AEF_RUN44900247227__RECEIPT_DOCS_PR996_OPEN__FIELD_OWNER_PENDING__D172_HOLD",
-    "freshness": "2026_11_21_D173_E296_WEB3323_ROLLBACK_PRODUCTION_RELEASE_RECEIPT",
+    "active_working_pr": 1001,
+    "ref_rule": "D173_E304_EXACT_SOURCE_CI_PIN_PASS__PROTECTED_OWNER_RELEASE_PENDING",
+    "freshness": "2026_12_06_D173_E304_EXACT_SOURCE_GATE_CI_PASS",
     "conflict_rule": "E126_OWNER_DOCS_BACKLOG_ONLY__NO_CODE_OR_RELEASE__E125_AGENT165_TECH_PASS_UNCHANGED__D172_HOLD__STABLE_OWNER_GATED",
     "d172_isolated_exception": {
       "approved": "2026-10-22",
@@ -399,7 +401,7 @@
       "state": "E063_WORKER_AND_SIGNED_AGENT149_OTA_RELEASE_PASS__FIELD_OWNER_PENDING__D172_HOLD",
       "release_receipt": "docs/D173_E063_AGENT149_VPS_USAGE_PRODUCTION_RELEASE_2026-10-27.md"
     },
-    "active_working_branch": "docs/d173-e296-web3323-rollback-release-20261121",
+    "active_working_branch": "docs/d173-e297-sku-read-handover-20261206",
     "parallel_d173_e162": {
       "branch": "feat/d173-e162-daily-usage-2200-20261107",
       "pr": 866,
@@ -478,7 +480,7 @@
       "stable": "OWNER_GATED",
       "owner_command": "2026-11-10_YEU_CAU_PHAT_HANH"
     },
-    "working_pr_lifecycle": "PR995_OPEN_DRAFT_E294_EXACT_WEB3323_ROLLBACK__CI_RELEASE_PENDING"
+    "working_pr_lifecycle": "PR1001_SOURCE_GATE_PASS_PROTECTED_MERGE_PENDING"
   },
   "bootstrap_read_policy": {
     "mode": "CURRENT_ESSENTIALS_ONLY__HISTORY_ON_DEMAND",

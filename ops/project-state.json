@@ -7694,18 +7694,18 @@
     "protocol": "docs/CHANGE_CONTINUITY_PROTOCOL.md",
     "current_change_id": "D173",
     "journal": "ops/change-continuity/D173.json",
-    "working_branch": "docs/d173-e296-web3323-rollback-release-20261121",
-    "pr": 996,
-    "latest_checkpoint_id": "D173-E296",
-    "checkpoint_date_vn": "2026-11-21",
+    "working_branch": "docs/d173-e297-sku-read-handover-20261206",
+    "pr": 1001,
+    "latest_checkpoint_id": "D173-E304",
+    "checkpoint_date_vn": "2026-12-06",
     "capture_policy": "EACH_SUBSTANTIVE_DXXX_TURN_APPEND_AND_VERIFY_GITHUB_COMMIT__READ_ONLY_NO_OP_NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
-    "owner_release_gate": "D173_E294_WEB3323_ROLLBACK_RELEASE_TECH_PASS_MAIN_E450AEF_RUN44900247227__FIELD_OWNER_PENDING__D172_HOLD",
+    "owner_release_gate": "E304_EXACT_SOURCE_CI_PIN_PASS__PROTECTED_KEY_PREFLIGHT_AND_RUNTIME_REQUIRED",
     "repo_not_available": "REPO_NOT_VERIFIED__NO_INFERRED_STATUS_OR_MUTATION",
     "write_not_available": "CHECKPOINT_NOT_SAVED__DO_NOT_CLAIM_DURABLE",
-    "working_pr": 996,
-    "active_working_branch": "docs/d173-e296-web3323-rollback-release-20261121",
-    "working_pr_lifecycle": "PR996_OPEN_DOCS_ONLY_PRODUCTION_ROLLBACK_RECEIPT__PR995_MERGED"
+    "working_pr": 1001,
+    "active_working_branch": "docs/d173-e297-sku-read-handover-20261206",
+    "working_pr_lifecycle": "PR1001_SOURCE_GATE_PASS_PROTECTED_MERGE_PENDING"
   },
   "d167_web_visual_layout_20261012": {
     "status": "OWNER_APPROVED_BETA_RELEASE__PENDING_MAIN_CI_DEPLOY_HEALTH",
@@ -15315,5 +15315,34 @@
     "release_run_attempt": 1,
     "release_job_id": 136814981694,
     "production_live_health": "HTTP_200_STATUS_OK_SOURCE_B566F532__SQLITE_17_17__OPERATIONAL_7_7__AUTH_API_PDA_OAUTH_SMOKE_PASS"
+  },
+  "d173_e298_pickface_sku_integration": {
+    "change_id": "D173-E298",
+    "pr": 1001,
+    "branch": "docs/d173-e297-sku-read-handover-20261206",
+    "status": "EXACT_SOURCE_GATE_CI_PASS__OWNER_RELEASE_APPROVED__PROTECTED_MERGE_PENDING",
+    "base_main_sha": "6402c6fd1c029ff968a7e233d3662cffc4dbf357",
+    "code": "PASS_SCOPED_AGENT195_WORKER",
+    "ci": "PASS_EXACT_SOURCE_GATE_SIX_WORKFLOWS",
+    "release": "OWNER_APPROVED_PROTECTED_MERGE_PENDING",
+    "field_pass": false,
+    "owner_pass": false,
+    "source_ci_sha": "a82c4bd736e1234d5d6cbafce1d1f7f4f2c22a6c",
+    "source_ci_run_ids": [
+      47638503360,
+      47638503299,
+      47638503351,
+      47638503187,
+      47638504715,
+      47638503278
+    ],
+    "owner_key_reported_created": true,
+    "credential_runtime_verified": false,
+    "base_units_source_verified": true,
+    "source_rows": 8598,
+    "source_skus": 2560,
+    "source_units_covered": 2560,
+    "source_unit_conflicts": 0,
+    "target_agent_version": 195
   }
 }

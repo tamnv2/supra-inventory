@@ -3173,5 +3173,13 @@
     "owner_pass": false,
     "d172": "INDEPENDENT_HOLD",
     "receipt_doc": "docs/D173_E273_WEB3323_PRODUCTION_RELEASE_RECEIPT_2026-11-14.md"
+  },
+  "d173_e298_pickface_sku": {
+    "scope": "EXISTING_WORKER_BETA_INVENTORY_CORE_AND_AGENT_SKU_PRODUCER",
+    "credential": "D173_PICKFACE_SKU_KEY (protected beta environment) to D173_PICKFACE_SKU_KEY_SHA256 (Worker secret verifier)",
+    "status": "OWNER_REPORTED_KEY_CREATED__RUNTIME_VERIFICATION_PENDING",
+    "stable_mutation": false,
+    "data_storage": "D173 d173_sku_base_units table and d167_sku_stage.base_units in existing InventoryCore SQLite",
+    "new_provider_resources": false
   }
 }

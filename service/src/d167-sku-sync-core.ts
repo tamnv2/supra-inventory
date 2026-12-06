@@ -57,8 +57,12 @@ export function initializeD167SkuSyncSchema(state: DurableObjectState): void {
     CREATE TABLE IF NOT EXISTS d167_sku_stage (
       day_vn TEXT NOT NULL, slot TEXT NOT NULL, sku TEXT NOT NULL,
       product_name TEXT NOT NULL, area TEXT NOT NULL, area_verified INTEGER NOT NULL,
-      area_reason TEXT NOT NULL,
+      area_reason TEXT NOT NULL, base_units TEXT,
       PRIMARY KEY (day_vn,slot,sku)
+    );
+    CREATE TABLE IF NOT EXISTS d173_sku_base_units (
+      sku TEXT PRIMARY KEY, base_units TEXT NOT NULL CHECK(length(base_units)>0),
+      updated_at TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS d167_sku_meta (
       id INTEGER PRIMARY KEY CHECK (id=1), revision INTEGER NOT NULL DEFAULT 0,
@@ -89,6 +93,8 @@ export function initializeD167SkuSyncSchema(state: DurableObjectState): void {
     .map(x => x.name);
   if (!columns.includes("operator_id")) state.storage.sql.exec("ALTER TABLE d167_sku_jobs ADD COLUMN operator_id TEXT");
   if (!columns.includes("grant_hash")) state.storage.sql.exec("ALTER TABLE d167_sku_jobs ADD COLUMN grant_hash TEXT");
+  const stageColumns = state.storage.sql.exec<{ name: string }>("PRAGMA table_info(d167_sku_stage)").toArray().map(x => x.name);
+  if (!stageColumns.includes("base_units")) state.storage.sql.exec("ALTER TABLE d167_sku_stage ADD COLUMN base_units TEXT");
 }
 
 function ensureSchedule(state: DurableObjectState, day: string, sixSlots = false): Row[] {
@@ -392,20 +398,23 @@ export async function handleD167SkuCoreRequest(state: DurableObjectState, reques
       const name = String(item.product_name || "").trim();
       const area = String(item.area || "UNKNOWN");
       if (!name || name.length > 500 || !["LTA","SHELVING","UNKNOWN"].includes(area)) return response({ error: "INVALID_SKU_FIELDS" }, 400);
+      const unit = item.base_units;
+      if (unit != null && (typeof unit !== "string" || (unit.trim() !== "" && !/^[A-Z0-9]{1,32}$/.test(unit.trim()))))
+        return response({ error: "INVALID_BASE_UNITS" }, 400);
     }
     state.storage.transactionSync(() => {
       state.storage.sql.exec("UPDATE d167_sku_jobs SET state='STAGING',fingerprint=?,total_rows=?,updated_at=? WHERE day_vn=? AND slot=?",
         String(body.fingerprint || ""), expectedCount, new Date().toISOString(), day, slot);
       for (const item of items as Array<Record<string, unknown>>) {
         state.storage.sql.exec(`INSERT INTO d167_sku_stage
-          (day_vn,slot,sku,product_name,area,area_verified,area_reason)
-          VALUES (?,?,?,?,?,?,?)
+          (day_vn,slot,sku,product_name,area,area_verified,area_reason,base_units)
+          VALUES (?,?,?,?,?,?,?,?)
           ON CONFLICT(day_vn,slot,sku) DO UPDATE SET
           product_name=excluded.product_name,area=excluded.area,
-          area_verified=excluded.area_verified,area_reason=excluded.area_reason`,
+          area_verified=excluded.area_verified,area_reason=excluded.area_reason,base_units=excluded.base_units`,
           day, slot, String(item.sku).trim(), String(item.product_name).trim(),
           String(item.area || "UNKNOWN"), item.area_verified === true ? 1 : 0,
-          String(item.area_reason || "UNKNOWN"));
+          String(item.area_reason || "UNKNOWN"), typeof item.base_units === "string" ? item.base_units.trim() || null : null);
       }
     });
     const staged = row(state,"SELECT COUNT(*) AS n FROM d167_sku_stage WHERE day_vn=? AND slot=?",day,slot);
@@ -413,19 +422,21 @@ export async function handleD167SkuCoreRequest(state: DurableObjectState, reques
   }
   if (action === "preview" || action === "publish") {
     const entries = state.storage.sql.exec<Row>(
-      "SELECT sku,product_name,area,area_verified,area_reason FROM d167_sku_stage WHERE day_vn=? AND slot=? ORDER BY sku",
+      "SELECT sku,product_name,area,area_verified,area_reason,base_units FROM d167_sku_stage WHERE day_vn=? AND slot=? ORDER BY sku",
       day, slot).toArray();
     if (!entries.length || entries.length !== Number(job.total_rows) || !job.fingerprint)
       return response({ error: "INCOMPLETE_SOURCE_MANIFEST" }, 409);
     const staged: D167Sku[] = entries.map(item => ({
       sku:String(item.sku),product_name:String(item.product_name),
       area:String(item.area) as D167Area,area_verified:Number(item.area_verified)===1,
-      area_reason:String(item.area_reason),
+      area_reason:String(item.area_reason),base_units:item.base_units == null ? null : String(item.base_units),
     }));
     // Verify the entire canonical SKU/name/area manifest on the trusted Service,
     // not a client-supplied fingerprint or a sparse three-row readback.
+    const withUnits = staged.some(x => x.base_units != null);
     const canonical = staged.map(x => [
       x.sku, x.product_name, x.area, x.area_verified ? "1" : "0", x.area_reason,
+      ...(withUnits ? [x.base_units ?? ""] : []),
     ].join("\t")).join("\n");
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical));
     const computed = Array.from(new Uint8Array(digest), x => x.toString(16).padStart(2,"0")).join("");
@@ -464,6 +475,7 @@ export async function handleD167SkuCoreRequest(state: DurableObjectState, reques
     const at = new Date().toISOString();
     const firstVerifiedFullToday = slot === "INITIAL_05" && String(meta.last_full_day || "") !== day;
     let catalogChanged = false;
+    let baseUnitsChanged = 0;
     const committed = state.storage.transactionSync(() => {
       // Complete source is staged before any visible mutation. All changes publish together.
       // No WMS stock/bin quantities or browser authentication data are stored.
@@ -531,14 +543,29 @@ export async function handleD167SkuCoreRequest(state: DurableObjectState, reques
             WHERE st.day_vn=? AND st.slot=? AND st.sku=d167_sku_active.sku
           )`,day,slot);
       }
+      // Unit data is separate from legacy name/area watermarks; no extra WMS fetch,
+      // no Web/PDA broadcast for a unit-only update. Old or blank producers never erase it.
+      if (withUnits) {
+        baseUnitsChanged = Number(row(state,`SELECT COUNT(*) AS n FROM d167_sku_stage st
+          LEFT JOIN d173_sku_base_units u ON u.sku=st.sku
+          WHERE st.day_vn=? AND st.slot=? AND st.base_units IS NOT NULL
+          AND (u.sku IS NULL OR u.base_units<>st.base_units)`,day,slot)?.n || 0);
+        if (baseUnitsChanged > 0) state.storage.sql.exec(`INSERT INTO d173_sku_base_units (sku,base_units,updated_at)
+          SELECT st.sku,st.base_units,? FROM d167_sku_stage st
+          WHERE st.day_vn=? AND st.slot=? AND st.base_units IS NOT NULL
+          ON CONFLICT(sku) DO UPDATE SET base_units=excluded.base_units,updated_at=excluded.updated_at
+          WHERE d173_sku_base_units.base_units<>excluded.base_units`,at,day,slot);
+      }
       // Entire staged manifest must be materialized in the active catalog
       // before publishing DONE. This SQL readback occurs inside the same atomic
       // transaction, so failures roll back all catalog and history mutations.
       const bad = row(state,`SELECT COUNT(*) AS n FROM d167_sku_stage st
         LEFT JOIN sku_master s ON s.sku=st.sku
         LEFT JOIN d167_sku_active a ON a.sku=st.sku
+        LEFT JOIN d173_sku_base_units u ON u.sku=st.sku
         WHERE st.day_vn=? AND st.slot=?
-          AND (s.sku IS NULL OR a.sku IS NULL OR a.active!=1)`,day,slot);
+          AND (s.sku IS NULL OR a.sku IS NULL OR a.active!=1
+            OR (st.base_units IS NOT NULL AND (u.base_units IS NULL OR u.base_units<>st.base_units)))`,day,slot);
       if (Number(bad?.n || 0)>0) throw new Error("D167_FULL_MANIFEST_READBACK_MISMATCH");
       if (slot==="INITIAL_05") {
         const unexpected = row(state,`SELECT COUNT(*) AS n FROM d167_sku_active a
@@ -549,6 +576,7 @@ export async function handleD167SkuCoreRequest(state: DurableObjectState, reques
       }
       const receipt = JSON.stringify({ day_vn:day,slot, fingerprint:job.fingerprint,
         source_rows:entries.length,...summary, completed_at:at,
+        base_units_changed:baseUnitsChanged,base_units_source_missing:staged.filter(x=>x.base_units==null).length,
         manual:Boolean(manual),actor_id:actorId,actor_display:actorDisplay,
         area_lta:staged.filter(x=>x.area==="LTA").length,
         area_shelving:staged.filter(x=>x.area==="SHELVING").length,
@@ -557,7 +585,7 @@ export async function handleD167SkuCoreRequest(state: DurableObjectState, reques
         lease_until_ms=0,updated_at=? WHERE day_vn=? AND slot=?`,at,receipt,at,day,slot);
       if (slot==="INITIAL_05") state.storage.sql.exec(
         "UPDATE d167_sku_meta SET last_full_day=?,revision=revision+1,published_at=? WHERE id=1",day,at);
-      else if (summary.created+summary.updated+summary.activated>0)
+      else if (summary.created+summary.updated+summary.activated>0 || baseUnitsChanged>0)
         state.storage.sql.exec("UPDATE d167_sku_meta SET revision=revision+1,published_at=? WHERE id=1",at);
       // Cache item_count tracks the canonical master; hidden rows remain historical.
       state.storage.sql.exec(`INSERT OR IGNORE INTO sku_catalog_meta (id,item_count,max_updated_at)
@@ -583,7 +611,7 @@ export async function handleD167SkuCoreRequest(state: DurableObjectState, reques
     });
     if (!committed) return response({ error:"HA_FENCED" },409);
     return response({ status:"DONE",...summary,day_vn:day,slot,
-      sku_day_first_full:firstVerifiedFullToday,catalog_changed:catalogChanged });
+      sku_day_first_full:firstVerifiedFullToday,catalog_changed:catalogChanged,base_units_changed:baseUnitsChanged });
   }
   return response({ error:"NOT_FOUND" },404);
 }

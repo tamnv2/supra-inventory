@@ -1,3 +1,4 @@
+import { handlePickfaceSkuApi } from "./d173-pickface-sku";
 import { verifyD173SqlAuditSignature, D173_SQL_AUDIT_PATH } from "./d173-sql-audit-auth";
 import { InventoryCore } from "./core";
 import { d173PickerShiftLogoutAtMs, d173PickerShiftIsExpired } from "./d173-picker-shift";
@@ -59,6 +60,7 @@ import {
 export { InventoryCore };
 
 interface Env {
+  D173_PICKFACE_SKU_KEY_SHA256?: string;
   APP_ENV: string;
   PROJECT_KEY: string;
   FIREBASE_PROJECT_ID: string;
@@ -1532,6 +1534,8 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     try {
+      const pickfaceSku = await handlePickfaceSkuApi(request, env);
+      if (pickfaceSku) return pickfaceSku;
       const publicInfoPage = handlePublicInfoPage(request, env.APP_ENV);
       if (publicInfoPage) return publicInfoPage;
 

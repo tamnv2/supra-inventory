@@ -201,6 +201,14 @@ namespace SupraInventoryRelayAgent
                 return;
             }
 
+            if (args != null && Array.Exists(args, item =>
+                string.Equals(item, "--d173-sku-base-units-self-test", StringComparison.OrdinalIgnoreCase)))
+            {
+                try { Environment.ExitCode = D167SkuWorkbook.SelfTestBaseUnits() ? 0 : 51; }
+                catch { Environment.ExitCode = 52; }
+                return;
+            }
+
             // E125: offline test exercises the actual in-memory CDP event parser,
             // including out-of-order ExtraInfo and a blocked foreign origin.
             // No browser, WMS, credential, provider call, or main Agent UI.

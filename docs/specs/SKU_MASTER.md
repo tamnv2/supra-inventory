@@ -4,7 +4,7 @@ Status: **CANONICAL PRODUCT SPEC**.
 
 ## Scope
 
-Master data contains only `SKU` + `product name`. Do not add location/bin/pickface/quantity inventory fields.
+Master data contains `SKU` + `product name`; D173-E302/E303 authorizes verified WMS `Base Units` for the dedicated Pickface read-only integration. Do not add location/bin/pickface/quantity inventory fields.
 
 ## Excel import
 
@@ -232,3 +232,15 @@ Existing `/api/skus`, `/api/skus/catalog-info`, `/api/skus/catalog`, `/api/skus/
 - At 05:00 the new day needs a verified FULL. Until then only new shortage reports are blocked with existing SKU_TODAY_SYNC_PENDING; historical reports, corrections, results, ACK and Confirm remain available.
 - An authorized manual Agent update before 05:00 belongs to preceding effective day. If that day already has FULL it runs MANUAL_DELTA. After 05:00 without verified FULL, a successful manual INITIAL_05 FULL opens the day and suppresses a duplicate automatic FULL. Later manual updates are separate MANUAL_DELTA, never marking 12/19 slots DONE.
 - Retain source validation, HA/PRIMARY generation fencing, conflict approval, atomic readback, FULL-only active-membership hiding, no destructive SKU deletion, and no new background polling. Existing 05 FULL / 12+19 DELTA schedule unchanged. SKU roster day and calendar report/history dates are independent.
+
+## D173-E298 — Dedicated external SKU read contract (2026-12-06)
+
+PICKFACE DAMAGE 1291 only: GET `/api/integrations/pickface1291/v1/sku-master/info` and `/catalog` (version, after, limit <=1000). Dedicated 256-bit bearer key verified against protected SHA-256 binding, separate from all user sessions; missing verifier disables routes. Active SKU/name/updated_at only; `base_units:null` and `base_units_available:false` until authoritative source exists. Version is catalog revision/count; a no-op FULL may advance revision. Source change and latest Agent DONE time are independent. Catalog requires a prior verified FULL; stale-day data explicitly identified by info. No new WMS reads, schema changes, external identities or write routes. Stage, verify version/count, atomically replace consumer cache; no polling on individual PDA devices.
+
+## D173-E302 — Base Units (Owner-approved requirement; not implemented)
+
+Use the existing authorized WMS export if its original header and unit semantics are verified; otherwise identify a separately authorized official product master read-only source. Retain SKU/name and add only verified base unit; normalize without guessing; do not overwrite a valid unit with null/blank. FULL and DELTA must retain compatibility with old producers and existing membership/HA/approval rules. Backfill all existing SKUs from authoritative source and report missing/conflicting units without inventing values. Catalog revision must advance on a real unit change; consumer snapshots must be version-fenced. No extra WMS polling unless separately justified and scoped. Release only after source coverage, regression and authenticated Production readback evidence.
+
+## D173-E303 — Verified existing export; Base Units contract
+
+The original authorized HY1 export contains `Base Units`. Agent195 reads it by normalized header, trims codes and preserves exact uppercase alphanumeric WMS code (1–32 characters); a SKU with no valid unit or conflicting nonblank units emits null, never a guessed conversion. The manifest includes units when any unit is present; entirely unavailable/legacy manifests retain the original fingerprint. Store authoritative nonblank units atomically with existing FULL/DELTA publication; never overwrite a stored valid unit with null/blank. Unit-only change increments `d167_sku_meta.revision`; do not alter the legacy SKU/name watermark or send a Web/PDA broadcast for unit-only changes. Dedicated Pickface `/info` adds `base_units_count`, `base_units_missing_count`, `base_units_available` (true only if all active SKUs have units). `/catalog` provides `base_units` string or null and unit-aware `updated_at`. `version` remains opaque, version fence unchanged. No extra WMS GETs or consumer write rights. Initial Production transport can be tested before OTA, but complete coverage PASS requires new producer readback with all active SKUs having units. No assumption of coverage for historical SKUs absent from the current export.
