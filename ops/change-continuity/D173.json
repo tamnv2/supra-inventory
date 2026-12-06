@@ -7,9 +7,9 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E317",
+    "id": "D173-E318",
     "date_vn": "2026-12-06",
-    "summary": "Rust core 41 tests and native WebView2 Host 3 tests + release-profile builds PASS; full Agent not deployable",
+    "summary": "Native HTTPS/auth and HA wire implemented; 51 core + 3 Host tests verified; latest lifecycle CI pending; full app absent",
     "status": "PARTIAL_CORE_AND_HOST_NO_RELEASE",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
@@ -6926,6 +6926,32 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E318",
+      "date_vn": "2026-12-06",
+      "kind": "TEST",
+      "change_id": "D173",
+      "topic": "Rust native HTTPS, Firebase/OTP authentication, HA wire and mixed-version session lifecycle",
+      "status": "CORE_51_HOST_3_PASS__LATEST_INTEGRATION_CI_PENDING__FULL_AGENT_NOT_RELEASED",
+      "owner_approval": true,
+      "facts": [
+        "Owner again requests full completion and release; prior scope and release gates unchanged.",
+        "Implemented WinHTTP native HTTPS using system automatic proxy, TLS 1.2, bounded safe-read retries and restricted session/role/lease URLs; direct Firebase password and refresh, Worker OTP/privileged reauth, existing scoped Apps Script fallback with Google-only result redirect. Config values remain injected through existing release secrets; no secrets added. Windows automatic-proxy implementation is not yet proven equivalent to v195 default/fresh system proxy behavior on Office networks.",
+        "Implemented shared v195 Firestore roles CAS, generation-specific lease payload, manual/WMS handoff marker clearing and authoritative mutation fence. No full election loop or RTDB liveness implementation; no live business requests performed.",
+        "Implemented login/restore orchestration over shared session gate: explicit consent to replace session; automatic restore must not replace a different instance. Synthetic tests in latest source 995fc53d2ead0818cc84c4c6adb2b656a85ac6e5 are pending CI at checkpoint creation.",
+        "Exact source d7cfd67db9eccf9c4f0bfb07a679c98459a1cf67 CI 47667989271: core job 146140268511 51 tests PASS and release-profile library build, host job 146140268854 3 tests PASS and native Host EXE build. Authority 47667989115, state 47667989342, D172 isolation 47667989407 PASS. E190 47667989159 FAIL remains. Reconciled previous working index mismatch in existing PR head. Main and legacy v195 untouched."
+      ],
+      "unverified": [
+        "Latest lifecycle CI 47668143691; actual Office/proxy/auth/session/HA field behavior; full main Agent EXE, operational UI, full leader election and RTDB liveness, browser CDP Confirm integration, service and usage/logging workflow parity, installer, OTA, full release gates and resource benchmarks. No released v2.0.0."
+      ],
+      "evidence": "PR1006; source d7cfd67db9eccf9c4f0bfb07a679c98459a1cf67; CI 47667989271 jobs 146140268511 and 146140268854; current source 995fc53d2ead0818cc84c4c6adb2b656a85ac6e5, CI 47668143691; v195 Program.cs L4645-4888 L5681-5735; D165PrivilegedAuth.cs; FirestoreAgentLeaderCoordinator.cs L395-451 L2089-2184 L2432-2507; no legacy runtime edits",
+      "next_action": "Finish native main executable and end-to-end parity before release, including live HA/election, CDP, local protected actions, UI, operations, installer and independent updater. No release from partial code.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -8233,16 +8259,18 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_CORE_AND_NATIVE_HOST",
-    "ci": "WINDOWS_CORE_41_HOST_3_TESTS_PASS__FULL_APP_CI_NOT_READY",
+    "code": "PARTIAL_CORE_HOST_AUTH_HA_WIRE",
+    "ci": "WINDOWS_CORE_51_HOST_3_TESTS_PASS__LATEST_LIFECYCLE_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47666818466,
-    "core_ci_source_sha": "11da1d4ee7ff991e9d8d3603b8362974df616c5e",
+    "core_ci_run": 47667989271,
+    "core_ci_source_sha": "d7cfd67db9eccf9c4f0bfb07a679c98459a1cf67",
     "legacy_ci": "E190_E019_E278_UI_DESIGN_FAIL__RECONCILIATION_PENDING",
-    "host_ci_run": 47666818466,
-    "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED"
+    "host_ci_run": 47667989271,
+    "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
+    "latest_candidate_sha": "995fc53d2ead0818cc84c4c6adb2b656a85ac6e5",
+    "latest_candidate_ci": 47668143691
   }
 }
