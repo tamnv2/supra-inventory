@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E320",
+    "id": "D173-E321",
     "date_vn": "2026-12-06",
-    "summary": "D167 SKU Worker wire candidate; full runtime and release still incomplete",
-    "status": "PARTIAL_RUST_SKU_WIRE_CI_PENDING",
+    "summary": "E320 core 58 Host 3 PASS; guard schema repaired; SKU runtime proof CI pending",
+    "status": "PARTIAL_RUST_RUNTIME_PROOF_CI_PENDING",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -6980,7 +6980,7 @@
     {
       "id": "D173-E320",
       "date_vn": "2026-12-06",
-      "kind": "IMPLEMENTATION",
+      "kind": "TECHNICAL_FINDING",
       "change_id": "D173",
       "topic": "Rust v2 D167 SKU Worker wire adapter",
       "status": "SOURCE_CANDIDATE_CI_PENDING__FULL_AGENT_RELEASE_HOLD",
@@ -6995,6 +6995,31 @@
       ],
       "evidence": "PR1006; prior head 78f474d82faf932ac91aa7e883f7cd0a832defd4; CI 47668385624; v195 relay-agent/D167SkuServiceClient.cs at 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c.",
       "next_action": "Verify Windows CI on this commit; integrate actual authenticated session/HA proof and SKU runtime; finish application and release gates before publication.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
+    },
+    {
+      "id": "D173-E321",
+      "date_vn": "2026-12-06",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "E320 Windows CI receipt, continuity schema repair and SKU session/lease proof integration",
+      "status": "CORE58_HOST3_PASS__NEXT_RUNTIME_PROOF_CI_PENDING__NO_RELEASE",
+      "owner_approval": true,
+      "facts": [
+        "Exact E320 source 44baa11b543cf3bcf3afd8b45fbd987318cc19d2 passed Windows core 58/58 (job 146144084526) and Host 3/3 (job 146144084310), CI 47669189636; D172 isolation 47669189756 PASS.",
+        "Project State Guard 47669189828 failed invalid journal kind IMPLEMENTATION; Authority 47669189793 failed stale state latest_checkpoint_id E319. Corrected E320 kind to TECHNICAL_FINDING and aligned state/journal/context to E321; guards themselves untouched.",
+        "Added serialized SKU session proof adapter using v195 on-demand 2-minute refresh and generation-scoped 20-second lease proof cache; denies stale generation and failed refresh, persists rotated session through the supplied persistence adapter. Added four synthetic tests. The live HA lease coordinator and persistence binding remain incomplete; no provider requests executed.",
+        "Owner reiterates completion. Independent manual install and v2-only channel remain required; no legacy application or provider changes."
+      ],
+      "unverified": [
+        "New exact-head CI, live HA coordinator/Persistence binding, full Agent UI/executable, WMS Confirm, remaining workflow parity, installer/signing/OTA and legacy CI reconciliation."
+      ],
+      "evidence": "PR1006; E320 CI 47669189636 jobs 146144084526 and 146144084310; guards 47669189828, 47669189793, 47669189756; v195 Program.cs L5619-5634,L5681-5735; FirestoreAgentLeaderCoordinator.cs L180-211,L2432-2494.",
+      "next_action": "Verify fresh CI, complete real coordinator and full executable before gated publication.",
       "working_branch": "docs/d173-agent-rust-ui-review-20261206",
       "pr": 1006,
       "field_pass": false,
@@ -8307,18 +8332,18 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_CORE_HOST_AUTH_HA_SKU_WIRE",
-    "ci": "PRIOR_CORE_HOST_PASS__NEW_SKU_WIRE_CI_PENDING",
+    "code": "PARTIAL_CORE_HOST_AUTH_HA_SKU_RUNTIME_PROOF",
+    "ci": "CORE58_HOST3_PASS__NEW_RUNTIME_PROOF_CI_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47668143691,
-    "core_ci_source_sha": "995fc53d2ead0818cc84c4c6adb2b656a85ac6e5",
+    "core_ci_run": 47669189636,
+    "core_ci_source_sha": "44baa11b543cf3bcf3afd8b45fbd987318cc19d2",
     "legacy_ci": "E190_E019_E278_UI_DESIGN_FAIL__RECONCILIATION_PENDING",
-    "host_ci_run": 47668143691,
+    "host_ci_run": 47669189636,
     "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
-    "latest_candidate_sha": "995fc53d2ead0818cc84c4c6adb2b656a85ac6e5",
-    "latest_candidate_ci": 47668143691
+    "latest_candidate_sha": "44baa11b543cf3bcf3afd8b45fbd987318cc19d2",
+    "latest_candidate_ci": 47669189636
   }
 }
