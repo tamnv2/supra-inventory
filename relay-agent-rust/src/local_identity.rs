@@ -52,6 +52,11 @@ pub mod single_instance {
         fn CloseHandle(handle:Handle)->i32;
         fn GetLastError()->u32;
     }
+    #[link(name="user32")]
+    extern "system" {
+        fn MsgWaitForMultipleObjects(count:u32,handles:*const Handle,wait_all:i32,
+            millis:u32,wake_mask:u32)->u32;
+    }
     fn wide(s:&str)->Vec<u16>{s.encode_utf16().chain(std::iter::once(0)).collect()}
     struct OwnedHandle(Handle);
     impl Drop for OwnedHandle{
@@ -91,6 +96,14 @@ pub mod single_instance {
                 return Err(error);
             }
             Ok(Launch::First(Self{mutex,activate:OwnedHandle(event),_thread:PhantomData}))
+        }
+        /// Block for either duplicate-instance activation or pending Win32
+        /// messages. Caller drains its queue before entering this wait.
+        pub fn wait_ui(&self)->io::Result<bool>{
+            let handle=self.activate.0;
+            match unsafe{MsgWaitForMultipleObjects(1,&handle,0,u32::MAX,0x04ff)}{
+                WAIT_OBJECT_0=>Ok(true),1=>Ok(false),_=>Err(io::Error::last_os_error())
+            }
         }
         /// Native auto-reset event. A UI integration can wait with other message
         /// handles rather than creating a polling timer.

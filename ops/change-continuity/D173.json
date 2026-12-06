@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E323",
+    "id": "D173-E324",
     "date_vn": "2026-12-06",
-    "summary": "E322 Core69 Host3 PASS; baseline legacy four FAIL; Windows session runtime and protected verifier CI pending",
-    "status": "PARTIAL_RUST_WINDOWS_SESSION_CI_PENDING",
+    "summary": "E323 Core70 Host3 PASS; native Agent authentication application and startup smoke CI pending",
+    "status": "PARTIAL_RUST_NATIVE_AGENT_ENTRY_CI_PENDING",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7075,6 +7075,31 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E324",
+      "date_vn": "2026-12-06",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Build actual native Rust Agent application and bind session UI; Owner reiterates uninterrupted completion",
+      "status": "CORE70_HOST3_PASS__NATIVE_AGENT_ENTRY_CANDIDATE_CI_PENDING__RELEASE_HOLD",
+      "owner_approval": true,
+      "facts": [
+        "Owner explicitly reiterates implement through release, no intermediate signoff; previous separate installation, parity, signed channel, D172 and Stable boundaries unchanged.",
+        "Exact E323 b9a458121f48cb220455724a4442036ab4e98ef8 Windows core 70/70 (job 146150298336) and Host 3/3 (146150298020) CI 47671143367 PASS; authority 47671143257, state 47671143131 and D172 isolation 47671143347 PASS. Legacy baseline diagnostic remains FAIL.",
+        "Added actual Cargo Agent binary and native Win32 authentication controls, wired to Windows session runtime on a single serialized worker. Mask/clear proof input; explicit shared-account conflict prompt; protected logout and exit; independent instance activation via Win32 message wait; missing build config fails closed. No business runtime enabled, no live calls made in this turn.",
+        "Added CI startup-smoke for actual native EXE with no config, provider call, or real session. No distribution, signing, provider mutation, merge, or release. Native authentication window is an intermediate implementation, not final visual parity."
+      ],
+      "unverified": [
+        "New exact-head Agent EXE smoke and all guards; full native layout, UI and tray behavior; HA election/presence, WMS Confirm and SKU runtime, usage/logs, updater/installer/signing, mixed fleet and benchmark. No field or Owner PASS."
+      ],
+      "evidence": "PR1006; E323 CI 47671143367; source b9a458121f48cb220455724a4442036ab4e98ef8; v195 Program.cs L1021-1048,L2848-2873,L3401-3451,L4619-4669,L4783-4900; D173E038Sidebar.cs, D173E179OverviewNoScroll.cs.",
+      "next_action": "Verify Agent EXE CI smoke and fix any compile/startup failure; complete operational runtime and UI, then exact-source release gates.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -8382,18 +8407,18 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_WINDOWS_SESSION_HA_LEASE_HOST_SKU",
-    "ci": "CORE69_HOST3_PASS__WINDOWS_SESSION_CI_PENDING",
+    "code": "PARTIAL_NATIVE_AGENT_ENTRY_AUTH_HA_LEASE_HOST_SKU",
+    "ci": "CORE70_HOST3_PASS__NATIVE_AGENT_SMOKE_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47670694825,
-    "core_ci_source_sha": "b5b4295bd190782118ac650c3a0e56105b94ed52",
+    "core_ci_run": 47671143367,
+    "core_ci_source_sha": "b9a458121f48cb220455724a4442036ab4e98ef8",
     "legacy_ci": "EXACT_V195_BASELINE_FOUR_FAIL__NO_WAIVER",
-    "host_ci_run": 47670694825,
+    "host_ci_run": 47671143367,
     "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
-    "latest_candidate_sha": "b5b4295bd190782118ac650c3a0e56105b94ed52",
-    "latest_candidate_ci": 47670694825
+    "latest_candidate_sha": "b9a458121f48cb220455724a4442036ab4e98ef8",
+    "latest_candidate_ci": 47671143367
   }
 }

@@ -7,6 +7,10 @@ publish = false
 [lib]
 path = "src/lib.rs"
 
+[[bin]]
+name = "supra-agent-rust"
+path = "src/main.rs"
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
