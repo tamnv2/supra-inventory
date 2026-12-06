@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E335",
-    "date_vn": "2026-12-06",
-    "summary": "Authenticated Web Agent CI PASS; shared operating schedule CAS candidate",
-    "status": "PARTIAL_RUST_SHARED_SCHEDULE_CI_PENDING",
+    "id": "D173-E336",
+    "date_vn": "2026-12-07",
+    "summary": "E335 exact CI 104/104, native Agent and Host build PASS; release parity not complete",
+    "status": "PARTIAL_RUST_CORE104_CI_PASS_RELEASE_HOLD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7364,6 +7364,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E336",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Exact E335 verification and Rust v2 release blockers",
+      "status": "CORE104_HOST_DOM_NATIVE_STARTUP_PASS__RELEASE_HOLD",
+      "owner_approval": true,
+      "facts": [
+        "Exact E335 source f0efd3ddc01a3f3df9ae55ce13b6d8c674becf36 Windows core 104/104, Host and DOM jobs, native executable build and no-provider startup smoke PASS in 47677361937; three new shared schedule tests PASS.",
+        "Repo Authority 47677362308, Project State 47677362206, D172 isolation 47677362059 PASS. Legacy baseline diagnostic 47677362016 FAIL, not waived.",
+        "This work remains a draft PR; no merge, production runtime, release, OTA, D172 or Stable change. Supervised native Host and internal Web tab are partial integration, not operational parity."
+      ],
+      "unverified": [
+        "Full live HA coordinator and schedule signal, confirmation queue and ACK/runtime fence, SKU runtime, remaining UI/usage/logs, same-PC mixed-version real field, independent signed installer and OTA. Physical WebView2/WMS field not verified; no OWNER PASS."
+      ],
+      "evidence": "PR1006; E335 f0efd3ddc01a3f3df9ae55ce13b6d8c674becf36; core job 146170167649; Host 146170167198; DOM 146170167581; exact CI/guards as above.",
+      "next_action": "Continue integrating live HA/Confirm/SKU and all remaining parity on the isolated branch; close baseline/regression gates without waiver, verify independent package/signing/channel and field requirements before release.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -8672,18 +8696,18 @@
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
     "code": "PARTIAL_NATIVE_WEB_AGENT_AND_SHARED_SCHEDULE_CAS",
-    "ci": "E334_CORE101_HOST_DOM_NATIVE_STARTUP_PASS__E335_SHARED_SCHEDULE_CI_PENDING",
+    "ci": "E335_CORE104_HOST_DOM_NATIVE_STARTUP_PASS__LEGACY_BASELINE_FAIL_UNWAIVED",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47676818727,
-    "core_ci_source_sha": "ae01e7727c6ceed098bb3f22a650bab1b3f80c48",
+    "core_ci_run": 47677361937,
+    "core_ci_source_sha": "f0efd3ddc01a3f3df9ae55ce13b6d8c674becf36",
     "legacy_ci": "EXACT_V195_BASELINE_FOUR_FAIL__NO_WAIVER",
-    "host_ci_run": 47676818727,
+    "host_ci_run": 47677361937,
     "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
-    "latest_candidate_sha": "ae01e7727c6ceed098bb3f22a650bab1b3f80c48",
-    "latest_candidate_ci": 47676818727,
+    "latest_candidate_sha": "f0efd3ddc01a3f3df9ae55ce13b6d8c674becf36",
+    "latest_candidate_ci": 47677361937,
     "agent_build": "NATIVE_EXE_STARTUP_SMOKE_PASS__NOT_OPERATIONAL_PARITY"
   }
 }
