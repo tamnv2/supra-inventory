@@ -19,6 +19,8 @@ struct Rect{left:i32,top:i32,right:i32,bottom:i32}
 #[derive(Default)]
 struct Point{x:i32,y:i32}
 #[repr(C)]
+struct GuiThreadInfo{size:u32,flags:u32,active:H,focus:H,capture:H,menu_owner:H,move_size:H,caret:H,caret_rect:Rect}
+#[repr(C)]
 struct Msg{hwnd:H,msg:u32,w:usize,l:isize,time:u32,point:Point,private:u32}
 #[repr(C)]
 struct MinMax{reserved:Point,max_size:Point,max_pos:Point,min_track:Point,max_track:Point}
@@ -40,6 +42,9 @@ extern "system"{
     fn EnableWindow(hwnd:H,enable:i32)->i32;
     fn SetFocus(hwnd:H)->H;
     fn GetWindowTextLengthW(hwnd:H)->i32;
+    fn GetWindowThreadProcessId(hwnd:H,process:*mut u32)->u32;
+    fn GetGUIThreadInfo(thread:u32,info:*mut GuiThreadInfo)->i32;
+    fn GetClassNameW(hwnd:H,name:*mut u16,max:i32)->i32;
     fn GetWindowTextW(hwnd:H,text:*mut u16,max:i32)->i32;
     fn SetWindowTextW(hwnd:H,text:*const u16)->i32;
     fn GetClientRect(hwnd:H,rect:*mut Rect)->i32;
@@ -283,10 +288,34 @@ fn sku_approval(tx:&Sender<Event>,window:usize,message:&str,interrupted:impl Fn(
 
 fn generation()->String{windows_session::fresh_guid().unwrap_or_default()}
 fn local_proof(ready:bool,owned:bool,urgent:bool)->Local{
-    // Safe handoff must additionally prove no interactive entry, SKU or
-    // targeted preflight. Never grant that authority from an idle UI alone.
+    // Calls outside the serialized HA cycle cannot grant safe handoff.
     Local{now:usage_guard::now_ms(),wms_ready:ready,owned_browser:owned,
         urgent_wms_failure:urgent,safe_handoff:false}
+}
+fn native_handoff_idle(window:usize,busy:&AtomicBool)->bool{
+    if window==0||busy.load(Ordering::Acquire){return false;}
+    // Read the actual main GUI thread without synchronous cross-thread
+    // window messages. Unknown focus, modal/menu/capture and text entry
+    // fail closed, including while an operator is typing a password.
+    let hwnd=window as H;
+    let tid=unsafe{GetWindowThreadProcessId(hwnd,ptr::null_mut())};
+    if tid==0{return false;}
+    let mut info:GuiThreadInfo=unsafe{std::mem::zeroed()};
+    info.size=std::mem::size_of::<GuiThreadInfo>() as u32;
+    if unsafe{GetGUIThreadInfo(tid,&mut info)}==0{return false;}
+    if info.flags&0x1e!=0||!info.capture.is_null()||
+        (!info.active.is_null()&&info.active!=hwnd){return false;}
+    if !info.focus.is_null(){
+        let mut class=[0u16;64];
+        let n=unsafe{GetClassNameW(info.focus,class.as_mut_ptr(),class.len() as i32)};
+        if n<=0||n as usize>=class.len()-1{return false;}
+        let name=String::from_utf16_lossy(&class[..n as usize]).to_ascii_lowercase();
+        if name=="edit"||name.starts_with("richedit"){return false;}
+    }
+    !busy.load(Ordering::Acquire)
+}
+fn safe_serial_handoff(primary:bool,protected_or_absent:bool,pending:bool,network_epoch:bool,local_wake:bool,ui_idle:bool)->bool{
+    primary&&protected_or_absent&&!pending&&network_epoch&&!local_wake&&ui_idle
 }
 struct ApplicationBusiness{
     owner:Option<NativeBusiness>,network:Option<windows_network::Runtime>,network_attempted:bool,
@@ -317,7 +346,7 @@ impl ApplicationBusiness{
     }
     fn network_refresh(&mut self){if let Some(n)=self.network.as_mut(){n.request_refresh();}else{self.network_attempted=false;}}
     fn tick(&mut self,runtime:&mut SessionRuntime<'_>,web:&mut Option<WebSession>,tx:&Sender<Event>,window:usize,
-        wake:Arc<dyn Fn()+Send+Sync>,signal:&AtomicBool)->Result<(),Error>{
+        wake:Arc<dyn Fn()+Send+Sync>,signal:&AtomicBool,ui_busy:&AtomicBool)->Result<(),Error>{
         if !RELEASE_PARITY_READY||runtime.session().is_none(){return Ok(());}
         if self.owner.as_ref().is_some_and(NativeBusiness::stopping){return Ok(());}
         if self.owner.is_none(){
@@ -387,9 +416,23 @@ impl ApplicationBusiness{
         // managed session. The independent lease thread never uses UI flags.
         let ready_cell=Cell::new(ready);
         let sample=||local_proof(ready_cell.get()&&same_epoch(),owned&&same_epoch(),urgent);
+        // Confirm, manual browser work, SKU and session validation are
+        // serialized on this worker; none can execute inside this HA call.
+        // Do not treat a read-only watchdog as a business mutation. Pending
+        // ingress or a newly queued UI command conservatively defers handoff.
+        let primary=b.healthy()&&b.role()==Role::Primary;
+        let pending=b.pending_confirm();
+        let protected_or_absent=web.as_ref().is_none_or(WebSession::protected);
+        let role_sample=||{
+            let mut l=sample();
+            l.safe_handoff=safe_serial_handoff(primary,protected_or_absent,pending,
+                epoch.is_some()&&same_epoch(),signal.load(Ordering::Acquire),
+                primary&&!pending&&native_handoff_idle(window,ui_busy));
+            l
+        };
         if Instant::now()>=self.next_ha{
             self.next_ha=Instant::now()+Duration::from_secs(1);
-            let role_result=runtime.business_ha_cycle(b,sample,mode==Mode::Office,||{
+            let role_result=runtime.business_ha_cycle(b,role_sample,mode==Mode::Office,||{
                 let verified=web.as_mut().is_some_and(WebSession::refresh_business_readiness);
                 ready_cell.set(verified);verified&&same_epoch()
             },generation);
@@ -519,7 +562,7 @@ impl ApplicationBusiness{
 fn definitive(e:&Error)->bool{
     matches!(e,Error::Shared(supra_agent_core::session_lifecycle::Error::SessionChanged)|Error::IdentityChanged)
 }
-fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sender<Action>,tx:Sender<Event>,window:usize){
+fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sender<Action>,tx:Sender<Event>,window:usize,ui_busy:Arc<AtomicBool>){
     let mut web:Option<WebSession>=None;
     let mut rows:Vec<(String,&'static str)>=Vec::new();
     let mut business=ApplicationBusiness::new();
@@ -537,7 +580,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
         if matches!(&action,Action::Shutdown){break;}
         if matches!(&action,Action::BusinessWake){
             signal.store(false,Ordering::Release);
-            match business.tick(&mut runtime,&mut web,&tx,window,wake.clone(),&signal){
+            match business.tick(&mut runtime,&mut web,&tx,window,wake.clone(),&signal,&ui_busy){
                 Err(e) if definitive(&e)=>{
                     business.revoke_local();
                     if let Some(w)=web.as_mut(){let _=w.protect();}
@@ -865,7 +908,7 @@ impl Controls{
         }
     }
 }
-struct State{controls:Controls,configured:bool,busy:bool,authenticated:bool,
+struct State{controls:Controls,configured:bool,busy:bool,ui_busy:Arc<AtomicBool>,authenticated:bool,
     tx:Option<Sender<Action>>,rx:Option<Receiver<Event>>,web_tab:bool,manual_tab:bool,sku_tab:bool,pda_tab:bool,shift_tab:bool,shift:ScheduleView,last_shift_prompt:Option<i64>,network_busy:bool,sku_ready:bool,web_open:bool,web_locked:bool,web_window:Option<HostWindow>,tray_available:bool,tray_recreated:u32,manual_rows:Vec<(String,&'static str)>,last_consent_id:Option<String>}
 impl State{
     fn update(&self){
@@ -931,9 +974,12 @@ impl State{
     }
     fn start(&mut self,action:Action){
         if self.busy||!self.configured{return;}
+        // Publish admission before enqueueing; a concurrent HA read must
+        // see the operator action even before this worker starts it.
+        self.ui_busy.store(true,Ordering::Release);
         let sent=self.tx.as_ref().is_some_and(|tx|tx.send(action).is_ok());
         if sent{self.busy=true;text(self.controls.status,"Đang xử lý…");}
-        else{self.configured=false;text(self.controls.status,"Tiến trình xác thực không khả dụng.");}
+        else{self.ui_busy.store(false,Ordering::Release);self.configured=false;text(self.controls.status,"Tiến trình xác thực không khả dụng.");}
         self.update();
     }
     fn password(&self)->SecretText{
@@ -1083,7 +1129,7 @@ impl State{
                     }
                 },
                 Some(Event::Finished{authenticated,user,status,close,web_open,web_locked})=>{
-                    self.busy=false;self.authenticated=authenticated;self.web_open=web_open;self.web_locked=web_locked;
+                    self.busy=false;self.ui_busy.store(false,Ordering::Release);self.authenticated=authenticated;self.web_open=web_open;self.web_locked=web_locked;
                     if !web_open{self.web_window=None;}
                     if !authenticated{close_consent();self.last_consent_id=None;self.web_tab=false;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;self.sku_ready=false;self.shift=Default::default();self.last_shift_prompt=None;text(self.controls.shift_status,&self.shift.status);self.network_busy=false;text(self.controls.network,"Mạng: Chưa xác định");unsafe{SendMessageW(self.controls.sku_rows,0x0184,0,0);SendMessageW(self.controls.pda_rows,0x0184,0,0);}}
                     if let Some(user)=user{text(self.controls.user,&user);}
@@ -1179,7 +1225,7 @@ fn startup_smoke()->io::Result<i32>{
     // Native message-level regression: fake only shell availability in this
     // offline smoke. Exercise the real SC_MINIMIZE, tray restore and SC_CLOSE
     // handlers on one HWND. No authenticated session or provider requests.
-    let state=State{controls,configured:false,busy:false,authenticated:false,tx:None,rx:None,
+    let state=State{controls,configured:false,busy:false,ui_busy:Arc::new(AtomicBool::new(false)),authenticated:false,tx:None,rx:None,
         web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,sku_ready:false,web_open:false,web_locked:true,web_window:None,tray_available:true,tray_recreated:0,manual_rows:Vec::new(),last_consent_id:None};
     STATE.with(|slot|*slot.borrow_mut()=Some(state));
     unsafe{ShowWindow(hwnd,5);SendMessageW(hwnd,WM_SYSCOMMAND,SC_MINIMIZE,0);}
@@ -1220,7 +1266,7 @@ pub fn run()->io::Result<i32>{
         return Ok(2);
     }
     let (hwnd,controls)=create_window()?;
-    let mut state=State{controls,configured:false,busy:false,authenticated:false,tx:None,rx:None,
+    let mut state=State{controls,configured:false,busy:false,ui_busy:Arc::new(AtomicBool::new(false)),authenticated:false,tx:None,rx:None,
         web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,sku_ready:false,web_open:false,web_locked:true,web_window:None,
         tray_available:tray_add(hwnd),tray_recreated:unsafe{RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())},manual_rows:Vec::new(),last_consent_id:None};
     let mut worker_handle=None;
@@ -1233,7 +1279,8 @@ pub fn run()->io::Result<i32>{
         let (commands,rx)=mpsc::channel();let (events,results)=mpsc::channel();
         let window=hwnd as usize;
         let wakes=commands.clone();
-        worker_handle=Some(thread::spawn(move||worker(runtime,rx,wakes,events,window)));
+        let ui_busy=state.ui_busy.clone();
+        worker_handle=Some(thread::spawn(move||worker(runtime,rx,wakes,events,window,ui_busy)));
         state.tx=Some(commands);state.rx=Some(results);state.configured=true;
         state.start(Action::Restore);
     }else{
@@ -1264,4 +1311,22 @@ pub fn run()->io::Result<i32>{
     });
     if let Some(handle)=worker_handle{let _=handle.join();}
     Ok(code)
+}
+
+#[cfg(test)]
+mod handoff_tests{
+    use super::*;
+    #[test]
+    fn serialized_handoff_requires_every_local_fence(){
+        assert!(safe_serial_handoff(true,true,false,true,false,true));
+        assert!(!safe_serial_handoff(false,true,false,true,false,true));
+        assert!(!safe_serial_handoff(true,false,false,true,false,true));
+        assert!(!safe_serial_handoff(true,true,true,true,false,true));
+        assert!(!safe_serial_handoff(true,true,false,false,false,true));
+        assert!(!safe_serial_handoff(true,true,false,true,true,true));
+        assert!(!safe_serial_handoff(true,true,false,true,false,false));
+        assert!(!native_handoff_idle(0,&AtomicBool::new(false)));
+        assert!(!native_handoff_idle(1,&AtomicBool::new(true)));
+        assert!(!local_proof(true,true,false).safe_handoff);
+    }
 }
