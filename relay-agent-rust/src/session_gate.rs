@@ -3,7 +3,7 @@
 //! document keyed by Firebase UID, with server-side CAS. No local store is
 //! provided for production. Version or machine name must not enter the key.
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct Session<'a> {
     pub firebase_uid: &'a str,
     pub app_user_id: &'a str,
