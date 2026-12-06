@@ -2,7 +2,8 @@
 //! RestoreSession and protected logout/exit; no HA/Confirm/SKU runtime enabled
 //! until the corresponding integration is present. CI smoke is local-only.
 use supra_agent_core::{auth,local_identity::{LocalPaths,single_instance::{MainInstance,Launch}},
-    windows_runtime::{SessionRuntime,Error},windows_session};
+    windows_runtime::{SessionRuntime,Error},windows_session,
+    windows_browser_runtime::WebSession,windows_host_window::HostWindow};
 use std::{cell::RefCell,ffi::c_void,io,path::PathBuf,ptr,
     sync::mpsc::{self,Sender,Receiver},thread,time::Duration};
 
@@ -71,6 +72,12 @@ const ID_LOGOUT:u16=102;
 const ID_EXIT:u16=103;
 const ID_USER:u16=110;
 const ID_PASSWORD:u16=111;
+const ID_OVERVIEW:u16=120;
+const ID_WEB_TAB:u16=121;
+const ID_WEB_OPEN:u16=122;
+const ID_WEB_CHECK:u16=123;
+const ID_WEB_PROTECT:u16=124;
+const ID_WEB_STOP:u16=125;
 fn wide(s:&str)->Vec<u16>{s.encode_utf16().chain(std::iter::once(0)).collect()}
 fn text(hwnd:H,s:&str){unsafe{SetWindowTextW(hwnd,wide(s).as_ptr());}}
 fn enabled(hwnd:H,yes:bool){unsafe{EnableWindow(hwnd,i32::from(yes));}}
@@ -90,10 +97,12 @@ impl Drop for SecretText{
         std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
     }
 }
-enum Action{Restore,Code(String),Login(String,SecretText),Logout(SecretText),Exit(SecretText)}
+enum Action{Restore,Code(String),Login(String,SecretText),Logout(SecretText),Exit(SecretText),
+    OpenWeb,CheckWeb,ProtectWeb,UnlockWeb(SecretText),StopWeb(SecretText)}
 enum Event{
     Conflict(Sender<bool>),
-    Finished{authenticated:bool,user:Option<String>,status:&'static str,close:bool},
+    WebOpened(HostWindow),
+    Finished{authenticated:bool,user:Option<String>,status:&'static str,close:bool,web_open:bool,web_locked:bool},
 }
 fn notify(tx:&Sender<Event>,window:usize,event:Event)->bool{
     if tx.send(event).is_err(){return false;}
@@ -107,12 +116,18 @@ fn error_text(e:&Error)->&'static str{
         Error::VerificationDenied=>"Xác minh không thành công. Phiên được giữ nguyên.",
         Error::IdentityChanged=>"Thông tin phiên không còn khớp. Không cấp quyền.",
         Error::ReleaseDeferred=>"Đã dừng phiên cục bộ; máy chủ chưa xác nhận giải phóng.",
+        Error::BrowserUnavailable=>"Web Agent chưa khả dụng hoặc chưa xác minh được kết nối.",
+        Error::BrowserStopUnverified=>"Chưa xác minh Web Agent đã dừng. Phiên được giữ nguyên.",
         Error::Shared(supra_agent_core::session_lifecycle::Error::Cancelled)=>"Đã hủy thay thế phiên Agent.",
         Error::Shared(supra_agent_core::session_lifecycle::Error::Conflict)=>"Tài khoản đang được Agent khác sử dụng.",
         _=>"Không xác minh được phiên Agent. Kiểm tra tài khoản hoặc kết nối.",
     }
 }
+fn stop_web(web:&mut Option<WebSession>)->Result<(),Error>{
+    if let Some(w)=web.take(){w.stop()?;}Ok(())
+}
 fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,tx:Sender<Event>,window:usize){
+    let mut web:Option<WebSession>=None;
     for action in rx{
         let (result,ok_text,close)=match action{
             Action::Restore=>(runtime.restore().map(|_|()),"Đã kiểm tra phiên lưu trên máy.",false),
@@ -125,17 +140,34 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,tx:Sender<Even
                 });
                 (result,"Đã xác minh phiên Agent.",false)
             },
-            Action::Logout(password)=>(runtime.logout(&password.0),"Đã đăng xuất Agent.",false),
-            Action::Exit(password)=>(runtime.verify_action(&password.0),"Đã xác minh thoát Agent.",true),
+            Action::Logout(password)=>(runtime.logout_after(&password.0,||stop_web(&mut web)),"Đã đăng xuất Agent.",false),
+            Action::Exit(password)=>(runtime.verify_action(&password.0).and_then(|_|stop_web(&mut web)),"Đã xác minh thoát Agent.",true),
+            Action::OpenWeb=>{
+                let result=if web.is_some(){Err(Error::BrowserUnavailable)}else{
+                    WebSession::open(&mut runtime).and_then(|w|{
+                        if !notify(&tx,window,Event::WebOpened(w.window())){return Err(Error::BrowserUnavailable);}
+                        web=Some(w);Ok(())
+                    })
+                };
+                (result,"Đã mở Web Agent ở chế độ bảo vệ.",false)
+            },
+            Action::CheckWeb=>match web.as_mut().ok_or(Error::BrowserUnavailable).and_then(|w|w.probe(&mut runtime)){
+                Ok(status)=>(Ok(()),status.text(),false),Err(e)=>(Err(e),"",false)
+            },
+            Action::ProtectWeb=>(web.as_mut().ok_or(Error::BrowserUnavailable).and_then(WebSession::protect),"Đã bảo vệ Web Agent.",false),
+            Action::UnlockWeb(password)=>(web.as_mut().ok_or(Error::BrowserUnavailable).and_then(|w|w.unlock(&mut runtime,&password.0)),"Đã xác minh mở khóa Web Agent.",false),
+            Action::StopWeb(password)=>(runtime.verify_action(&password.0).and_then(|_|stop_web(&mut web)),"Đã tắt Web Agent.",false),
         };
         let status=match &result{Ok(())=>ok_text,Err(e)=>error_text(e)};
         let authenticated=runtime.session().is_some();
         let user=runtime.session().map(|s|s.login_name.clone());
-        if !notify(&tx,window,Event::Finished{authenticated,user,status,close:close&&result.is_ok()}){break;}
+        let web_open=web.is_some();let web_locked=web.as_ref().is_none_or(WebSession::protected);
+        if !notify(&tx,window,Event::Finished{authenticated,user,status,close:close&&result.is_ok(),web_open,web_locked}){break;}
     }
 }
 struct Controls{title:H,heading:H,user_label:H,user:H,password_label:H,password:H,
-    login:H,code:H,logout:H,exit:H,status:H,runtime:H}
+    login:H,code:H,logout:H,exit:H,status:H,runtime:H,overview_tab:H,web_tab:H,
+    web_open:H,web_check:H,web_protect:H,web_stop:H,viewport:H}
 fn child(parent:H,instance:H,class:&str,title:&str,id:u16,style:u32,ex:u32)->io::Result<H>{
     let hwnd=unsafe{CreateWindowExW(ex,wide(class).as_ptr(),wide(title).as_ptr(),
         WS_CHILD|WS_VISIBLE|style,0,0,1,1,parent,id as usize as H,instance,ptr::null_mut())};
@@ -156,12 +188,16 @@ impl Controls{
             login:button("Đăng nhập Agent",ID_LOGIN)?,code:button("Gửi mã xác thực",ID_CODE)?,
             logout:button("Đăng xuất User Agent",ID_LOGOUT)?,exit:button("Tắt chương trình Agent",ID_EXIT)?,
             status:label("Chưa đăng nhập Agent.")?,
-            runtime:label("Bản tích hợp nội bộ: HA, Web Confirm, SKU và các nghiệp vụ chưa kích hoạt. Không dùng vận hành.")?,
+            runtime:label("Bản tích hợp nội bộ: HA, Confirm tự động và SKU chưa kích hoạt. Không dùng vận hành.")?,
+            overview_tab:button("Tổng quan",ID_OVERVIEW)?,web_tab:button("Web Agent",ID_WEB_TAB)?,
+            web_open:button("Mở Web Agent",ID_WEB_OPEN)?,web_check:button("Kiểm tra Web",ID_WEB_CHECK)?,
+            web_protect:button("Mở khóa Web",ID_WEB_PROTECT)?,web_stop:button("Tắt Web Agent",ID_WEB_STOP)?,
+            viewport:child(hwnd,instance,"STATIC","",0,0x02000000|0x04000000,0)?,
         };
         unsafe{SendMessageW(c.user,EM_SETLIMITTEXT,128,0);SendMessageW(c.password,EM_SETLIMITTEXT,1024,0);}
         Ok(c)
     }
-    fn layout(&self,hwnd:H){
+    fn layout(&self,hwnd:H,web:bool){
         let dpi=unsafe{GetDpiForWindow(hwnd)}.max(96);
         let scale=|n:i32|n*dpi as i32/96;
         let mut r=Rect::default();unsafe{GetClientRect(hwnd,&mut r);}
@@ -171,16 +207,35 @@ impl Controls{
             unsafe{MoveWindow(h,x,scale(y),w,scale(hh),1);}
         };
         let field=inner.min(scale(440));let gap=scale(10);let half=(field-gap)/2;
-        at(self.title,left,18,inner,28);at(self.heading,left,56,inner,24);
-        at(self.user_label,left,91,field,20);at(self.user,left,114,field,28);
-        at(self.password_label,left,153,field,22);at(self.password,left,177,field,28);
-        at(self.login,left,220,half,32);at(self.code,left+half+gap,220,half,32);
-        at(self.logout,left,260,half,32);at(self.exit,left+half+gap,260,half,32);
-        at(self.status,left,306,inner,44);at(self.runtime,left,356,inner,62);
+        at(self.title,left,18,inner,28);
+        at(self.overview_tab,left,54,scale(132),30);
+        at(self.web_tab,left+scale(142),54,scale(132),30);
+        for h in [self.heading,self.user_label,self.user,self.login,self.code,self.logout,self.exit]{
+            unsafe{ShowWindow(h,if web{0}else{5});}
+        }
+        for h in [self.web_open,self.web_check,self.web_protect,self.web_stop,self.viewport]{
+            unsafe{ShowWindow(h,if web{5}else{0});}
+        }
+        if web{
+            let w=(inner-gap*3)/4;
+            for (i,h) in [self.web_open,self.web_check,self.web_protect,self.web_stop].into_iter().enumerate(){
+                at(h,left+(w+gap)*i as i32,96,w,32);
+            }
+            at(self.password_label,left,142,field,22);at(self.password,left,165,field,28);
+            at(self.status,left,201,inner,26);at(self.runtime,left,230,inner,42);
+            unsafe{MoveWindow(self.viewport,left,scale(274),inner,(r.bottom-scale(294)).max(1),1);}
+        }else{
+            at(self.heading,left,96,inner,24);
+            at(self.user_label,left,131,field,20);at(self.user,left,154,field,28);
+            at(self.password_label,left,193,field,22);at(self.password,left,217,field,28);
+            at(self.login,left,260,half,32);at(self.code,left+half+gap,260,half,32);
+            at(self.logout,left,300,half,32);at(self.exit,left+half+gap,300,half,32);
+            at(self.status,left,346,inner,44);at(self.runtime,left,396,inner,62);
+        }
     }
 }
 struct State{controls:Controls,configured:bool,busy:bool,authenticated:bool,
-    tx:Option<Sender<Action>>,rx:Option<Receiver<Event>>}
+    tx:Option<Sender<Action>>,rx:Option<Receiver<Event>>,web_tab:bool,web_open:bool,web_locked:bool,web_window:Option<HostWindow>}
 impl State{
     fn update(&self){
         let usable=self.configured&&!self.busy;
@@ -190,6 +245,24 @@ impl State{
         enabled(self.controls.code,usable&&!self.authenticated);
         enabled(self.controls.logout,usable&&self.authenticated);
         enabled(self.controls.exit,!self.busy);
+        enabled(self.controls.overview_tab,!self.busy);
+        enabled(self.controls.web_tab,usable&&self.authenticated);
+        enabled(self.controls.web_open,usable&&self.authenticated&&!self.web_open);
+        for h in [self.controls.web_check,self.controls.web_protect,self.controls.web_stop]{
+            enabled(h,usable&&self.authenticated&&self.web_open);
+        }
+        text(self.controls.web_protect,if self.web_locked{"Mở khóa Web"}else{"Bảo vệ Web"});
+    }
+    fn layout(&mut self,hwnd:H,wake:bool){
+        self.controls.layout(hwnd,self.web_tab);
+        if let Some(window)=self.web_window.as_mut(){
+            if self.web_tab{
+                let mut r=Rect::default();unsafe{GetClientRect(self.controls.viewport,&mut r);}
+                if window.embed(self.controls.viewport as usize,r.right-r.left,r.bottom-r.top).is_err(){
+                    text(self.controls.status,"Chưa thể ghim Web Agent vào cửa sổ hiện tại.");
+                }else if wake{let _=window.presentation_sync();}
+            }else{let _=window.hide();}
+        }
     }
     fn start(&mut self,action:Action){
         if self.busy||!self.configured{return;}
@@ -205,6 +278,17 @@ impl State{
     fn command(&mut self,hwnd:H,id:u16){
         if self.busy{return;}
         match id{
+            ID_OVERVIEW=>{self.web_tab=false;self.layout(hwnd,false);},
+            ID_WEB_TAB if self.authenticated=>{self.web_tab=true;self.layout(hwnd,true);},
+            ID_WEB_OPEN if self.authenticated&&!self.web_open=>self.start(Action::OpenWeb),
+            ID_WEB_CHECK if self.authenticated&&self.web_open=>self.start(Action::CheckWeb),
+            ID_WEB_PROTECT if self.authenticated&&self.web_open&&!self.web_locked=>self.start(Action::ProtectWeb),
+            ID_WEB_PROTECT|ID_WEB_STOP if self.authenticated&&self.web_open=>{
+                let pass=self.password();
+                if pass.0.is_empty(){text(self.controls.status,"Nhập mật khẩu hoặc mã xác thực để xác nhận thao tác Web.");}
+                else if id==ID_WEB_PROTECT{self.start(Action::UnlockWeb(pass));}
+                else{self.start(Action::StopWeb(pass));}
+            },
             ID_EXIT if !self.authenticated=>{unsafe{DestroyWindow(hwnd);}},
             ID_LOGIN if self.configured&&!self.authenticated=>{
                 let user=read_text(self.controls.user,128).trim().to_owned();
@@ -237,10 +321,16 @@ impl State{
                         wide("Xác nhận thay thế Agent").as_ptr(),0x00000134)}==6;
                     let _=reply.send(yes);
                 },
-                Some(Event::Finished{authenticated,user,status,close})=>{
-                    self.busy=false;self.authenticated=authenticated;
+                Some(Event::WebOpened(window))=>{
+                    self.web_window=Some(window);self.web_tab=true;self.web_open=true;self.web_locked=true;
+                    self.layout(hwnd,true);
+                },
+                Some(Event::Finished{authenticated,user,status,close,web_open,web_locked})=>{
+                    self.busy=false;self.authenticated=authenticated;self.web_open=web_open;self.web_locked=web_locked;
+                    if !web_open{self.web_window=None;}
+                    if !authenticated{self.web_tab=false;}
                     if let Some(user)=user{text(self.controls.user,&user);}
-                    text(self.controls.status,status);self.update();
+                    text(self.controls.status,status);self.layout(hwnd,false);self.update();
                     if close{unsafe{DestroyWindow(hwnd);}return;}
                 },
                 None=>return,
@@ -255,7 +345,7 @@ unsafe extern "system" fn wndproc(hwnd:H,msg:u32,w:usize,l:isize)->isize{
         WM_GETMINMAXINFO if l!=0=>{
             let dpi=GetDpiForWindow(hwnd).max(96) as i32;
             let min=&mut *(l as *mut MinMax);
-            min.min_track=Point{x:600*dpi/96,y:500*dpi/96};return 0;
+            min.min_track=Point{x:600*dpi/96,y:560*dpi/96};return 0;
         },
         WM_COMMAND|WM_SIZE|WM_CLOSE|WM_WORKER=>{
             // Win32 can send nested messages during modal or control updates.
@@ -264,7 +354,7 @@ unsafe extern "system" fn wndproc(hwnd:H,msg:u32,w:usize,l:isize)->isize{
             if let Some(mut state)=state{
                 match msg{
                     WM_COMMAND=>state.command(hwnd,(w&0xffff) as u16),
-                    WM_SIZE=>state.controls.layout(hwnd),
+                    WM_SIZE=>state.layout(hwnd,false),
                     WM_CLOSE=>state.command(hwnd,ID_EXIT),
                     WM_WORKER=>state.events(hwnd),
                     _=>{},
@@ -290,13 +380,15 @@ fn create_window()->io::Result<(H,Controls)>{
         WS_OVERLAPPEDWINDOW,i32::MIN,i32::MIN,950,580,ptr::null_mut(),ptr::null_mut(),instance,ptr::null_mut())};
     if hwnd.is_null(){return Err(io::Error::last_os_error());}
     match Controls::create(hwnd,instance){
-        Ok(c)=>{c.layout(hwnd);Ok((hwnd,c))},
+        Ok(c)=>{c.layout(hwnd,false);Ok((hwnd,c))},
         Err(e)=>{unsafe{DestroyWindow(hwnd);}Err(e)},
     }
 }
 fn startup_smoke()->io::Result<i32>{
     let (hwnd,controls)=create_window()?;
+    controls.layout(hwnd,true);
     let ok=read_text(controls.login,128)=="Đăng nhập Agent"&&
+        read_text(controls.web_open,128)=="Mở Web Agent"&&
         read_text(controls.runtime,256).contains("Không dùng vận hành");
     unsafe{DestroyWindow(hwnd);}
     Ok(if ok{0}else{2})
@@ -313,7 +405,8 @@ pub fn run()->io::Result<i32>{
     if std::env::args().skip(1).any(|a|a=="--startup-smoke"){return startup_smoke();}
     let instance=match MainInstance::acquire()?{Launch::Existing{..}=>return Ok(0),Launch::First(x)=>x};
     let (hwnd,controls)=create_window()?;
-    let mut state=State{controls,configured:false,busy:false,authenticated:false,tx:None,rx:None};
+    let mut state=State{controls,configured:false,busy:false,authenticated:false,tx:None,rx:None,
+        web_tab:false,web_open:false,web_locked:true,web_window:None};
     let mut worker_handle=None;
     if let Some((key,url))=config(){
         let base=std::env::var_os("LOCALAPPDATA").map(PathBuf::from)

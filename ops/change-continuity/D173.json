@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E333",
+    "id": "D173-E334",
     "date_vn": "2026-12-06",
-    "summary": "Exact owned native Host window identification and embedding candidate",
-    "status": "PARTIAL_RUST_NATIVE_EMBED_CI_PENDING",
+    "summary": "Authenticated Web Agent UI and supervised Host runtime integration candidate",
+    "status": "PARTIAL_RUST_AUTHENTICATED_WEB_UI_CI_PENDING",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7316,6 +7316,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E334",
+      "date_vn": "2026-12-06",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Authenticated Rust Agent-owned Web tab wired to supervised Host",
+      "status": "AUTHENTICATED_WEB_UI_CANDIDATE_CI_PENDING__RELEASE_HOLD",
+      "owner_approval": true,
+      "facts": [
+        "E332 exact native Core 99/99 PASS including supervised synthetic child EOF; Host, DOM and Agent startup PASS in run 47676018268. E333 exact source d569a9db7b59905f819422802cb1dbc8cb0750c7 all three native Core/Host/DOM jobs PASS run 47676271417; Authority, State and D172 isolation PASS.",
+        "Integrated existing v195 open/check/lock/unlock/stop actions into the internal Rust native shell. Host uses only isolated v2 paths, private Job and proven HWND; explicit authenticated open, read-only DOM probe, password/OTP before unlock or stop, one verified logout proof before stopping Host and releasing session. UI tab switches and resize only affect presentation; no automatic Confirm/HA/SKU activation or provider polling added.",
+        "Defensive choice: actual DOM-ready status is not operational readiness. No implicit restart or fallback on CDP loss. Current shell is integration-only, not final approved UI."
+      ],
+      "unverified": [
+        "E334 exact CI, real Windows cross-process embedding, WMS login/host lifecycle in field, complete v195 runtime/HA/Confirm/SKU/usage/log/UI parity, automatic browser startup/Desktop mode, independent package, signing and OTA. No live provider call or application release by this change."
+      ],
+      "evidence": "PR1006; E332 CI 47676018268; E333 CI 47676271417; v195 Program.cs L4268-4475, AgentBrowserBundle.cs L127-153; E312-E314 Owner scope.",
+      "next_action": "Verify exact Windows CI, repair issues, finish authoritative operational coordinator and complete UI/release gates without activating unfinished business code.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -8623,19 +8647,19 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_NATIVE_AGENT_SUPERVISED_HOST_WINDOW_EMBED",
-    "ci": "E332_CORE_HOST_DOM_PASS__E333_NATIVE_EMBED_CI_PENDING",
+    "code": "PARTIAL_NATIVE_AUTHENTICATED_WEB_AGENT_UI_RUNTIME",
+    "ci": "E333_CORE_HOST_DOM_PASS__E334_AUTHENTICATED_WEB_UI_CI_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47676018268,
-    "core_ci_source_sha": "91a82a7dbb7c4c142070a130530c85b0faea5f51",
+    "core_ci_run": 47676271417,
+    "core_ci_source_sha": "d569a9db7b59905f819422802cb1dbc8cb0750c7",
     "legacy_ci": "EXACT_V195_BASELINE_FOUR_FAIL__NO_WAIVER",
-    "host_ci_run": 47676018268,
+    "host_ci_run": 47676271417,
     "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
-    "latest_candidate_sha": "91a82a7dbb7c4c142070a130530c85b0faea5f51",
-    "latest_candidate_ci": 47676018268,
+    "latest_candidate_sha": "d569a9db7b59905f819422802cb1dbc8cb0750c7",
+    "latest_candidate_ci": 47676271417,
     "agent_build": "NATIVE_EXE_STARTUP_SMOKE_PASS__NOT_OPERATIONAL_PARITY"
   }
 }

@@ -37,3 +37,5 @@ pub mod windows_host_owner;
 pub mod windows_host_process;
 #[cfg(windows)]
 pub mod windows_host_window;
+#[cfg(windows)]
+pub mod windows_browser_runtime;

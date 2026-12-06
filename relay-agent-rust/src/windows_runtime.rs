@@ -5,11 +5,12 @@
 #![cfg(windows)]
 use crate::{auth::{self,AuthenticatedSession},firestore_session::{FirestoreStore,Error as StoreError},
     local_identity::LocalPaths,session_gate,session_lifecycle,
-    windows_http::{WindowsAuthTransport,WindowsSessionTransport},windows_session};
+    windows_http::{WindowsAuthTransport,WindowsSessionTransport},windows_session,
+    windows_host_process::OwnedHost,windows_host_window::HostWindow};
 #[derive(Debug,PartialEq,Eq)]
 pub enum Error{AlreadyAuthenticated,NotAuthenticated,Auth(auth::Error),
     Shared(session_lifecycle::Error<StoreError>),LocalStorage,VerificationDenied,
-    IdentityChanged,ReleaseDeferred}
+    IdentityChanged,ReleaseDeferred,BrowserUnavailable,BrowserStopUnverified}
 pub struct SessionRuntime<'a>{
     paths:LocalPaths,instance:String,machine:String,
     auth:WindowsAuthTransport<'a>,store:FirestoreStore<WindowsSessionTransport>,
@@ -107,10 +108,27 @@ impl<'a> SessionRuntime<'a>{
         };
         if verified{Ok(())}else{Err(Error::VerificationDenied)}
     }
+    pub(crate) fn start_owned_host(&mut self)->Result<OwnedHost,Error>{
+        self.require_current()?;
+        let base=self.paths.install.parent().and_then(|p|p.parent()).ok_or(Error::LocalStorage)?;
+        OwnedHost::start(base,&self.paths.runtime).map_err(|_|Error::BrowserUnavailable)
+    }
+    pub(crate) fn unlock_owned_host(&mut self,window:&HostWindow,password:&str)->Result<(),Error>{
+        let session=self.session.as_ref().ok_or(Error::NotAuthenticated)?;
+        if auth::privileged_login(&session.login_name).is_none(){self.require_current()?;}
+        self.verify_action(password)?;
+        window.unlock().map_err(|_|Error::BrowserUnavailable)
+    }
     /// Caller must first stop business work and release HA/presence resources
     /// using the existing coordinator. This method requires fresh proof itself.
     pub fn logout(&mut self,password:&str)->Result<(),Error>{
+        self.logout_after(password,||Ok(()))
+    }
+    /// A single successful password/OTP proof, then stop owned runtime before
+    /// releasing the shared session. Do not consume privileged OTP twice.
+    pub fn logout_after(&mut self,password:&str,stop:impl FnOnce()->Result<(),Error>)->Result<(),Error>{
         self.verify_action(password)?;
+        stop()?;
         let s=self.session.take().ok_or(Error::NotAuthenticated)?;
         let released=session_gate::release(&mut self.store,&s.gate_session(),&self.instance).is_ok();
         let cleared=windows_session::clear_session(&self.paths.session).is_ok();

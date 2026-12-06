@@ -65,6 +65,7 @@ fn set_style(window:H,index:i32,value:i32)->io::Result<()>{
     let e=unsafe{GetLastError()};
     if previous==0&&e!=0{Err(io::Error::from_raw_os_error(e as i32))}else{Ok(())}
 }
+#[derive(Clone)]
 pub struct HostWindow{window:usize,owner:u32,birth:u64,last:Option<(usize,i32,i32)>}
 impl HostWindow{
     pub(crate) fn find(owner:u32,birth:u64)->io::Result<Self>{
@@ -122,6 +123,9 @@ impl HostWindow{
     }
     pub fn protect(&self)->io::Result<()>{
         if self.message(INPUT_SHIELD,1)?!=1{Err(denied())}else{Ok(())}
+    }
+    pub(crate) fn unlock(&self)->io::Result<()>{
+        if self.message(INPUT_SHIELD,0)?!=1{Err(denied())}else{Ok(())}
     }
     /// Repaint on explicit visibility/geometry transitions only, not on
     /// a periodic readiness check. The ACK is not actual pixel proof.
