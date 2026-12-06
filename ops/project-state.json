@@ -15315,5 +15315,17 @@
     "release_run_attempt": 1,
     "release_job_id": 136814981694,
     "production_live_health": "HTTP_200_STATUS_OK_SOURCE_B566F532__SQLITE_17_17__OPERATIONAL_7_7__AUTH_API_PDA_OAUTH_SMOKE_PASS"
+  },
+  "d173_e298_pickface_sku_integration": {
+    "change_id": "D173-E298",
+    "pr": 1001,
+    "branch": "docs/d173-e297-sku-read-handover-20261206",
+    "status": "SOURCE_CANDIDATE__CI_PENDING__SECRET_PROVISIONING_AND_PRODUCTION_GATE_PENDING",
+    "base_main_sha": "6402c6fd1c029ff968a7e233d3662cffc4dbf357",
+    "code": "CANDIDATE",
+    "ci": "PENDING",
+    "release": "BLOCKED_UNTIL_PROVISION_AND_EXACT_GATE",
+    "field_pass": false,
+    "owner_pass": false
   }
 }

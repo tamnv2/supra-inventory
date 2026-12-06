@@ -4,14 +4,15 @@
   "source_repo": "tamnv2/supra-inventory",
   "change_id": "D173",
   "working_branch": "docs/d173-e297-sku-read-handover-20261206",
-  "pr": null,
+  "pr": 1001,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E297",
+    "id": "D173-E298",
     "date_vn": "2026-12-06",
-    "summary": "Owner requested read-only SKU catalog integration handover for an independent consumer",
-    "status": "SOURCE_CONTRACT_REVIEWED__CONSUMER_AUTH_AND_FIELD_UNVERIFIED__NO_RUNTIME_CHANGE",
+    "summary": "Dedicated read-only SKU integration for PICKFACE DAMAGE 1291",
+    "status": "SOURCE_CANDIDATE__CI_PENDING__SECRET_PROVISIONING_AND_PRODUCTION_GATE_PENDING",
     "branch": "docs/d173-e297-sku-read-handover-20261206",
+    "pr": 1001,
     "source_main_sha": "6402c6fd1c029ff968a7e233d3662cffc4dbf357",
     "field_pass": false,
     "owner_pass": false
@@ -6449,6 +6450,33 @@
       "code": "NO_CHANGE",
       "ci": "NOT_RUN",
       "release": "NO_CHANGE",
+      "field_pass": false,
+      "owner_pass": false,
+      "d172": "INDEPENDENT_PENDING_HOLD",
+      "stable": "OWNER_GATED",
+      "privacy_safe": true
+    },
+    {
+      "id": "D173-E298",
+      "date_vn": "2026-12-06",
+      "kind": "OWNER_APPROVED_IMPLEMENTATION",
+      "change_id": "D173",
+      "topic": "Dedicated read-only SKU integration for PICKFACE DAMAGE 1291",
+      "status": "SOURCE_CANDIDATE__CI_PENDING__SECRET_PROVISIONING_AND_PRODUCTION_GATE_PENDING",
+      "decision": "OWNER_APPROVED_DEDICATED_READ_ONLY_SKU_API_CODE_TEST_PRODUCTION__NO_ADMIN_AGENT_SESSION_OR_SECRET_DISCLOSURE",
+      "facts": [
+        "Existing registered Worker/InventoryCore only; new isolated GET namespace and dedicated verifier binding; no database schema changes.",
+        "Current retained SKU source has no Base Units, so null/unavailable; no speculative quantity or new WMS capture.",
+        "Catalog version/count fenced pagination and latest DONE receipt, no actor or credential payload."
+      ],
+      "unverified": [
+        "Exact source CI",
+        "Secure verifier provisioning",
+        "Authenticated production readback and release gate"
+      ],
+      "source_main_sha": "6402c6fd1c029ff968a7e233d3662cffc4dbf357",
+      "working_branch": "docs/d173-e297-sku-read-handover-20261206",
+      "pr": 1001,
       "field_pass": false,
       "owner_pass": false,
       "d172": "INDEPENDENT_PENDING_HOLD",

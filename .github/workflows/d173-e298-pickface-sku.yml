@@ -1,0 +1,29 @@
+name: D173 E298 Pickface SKU read-only integration
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  pickface-sku-source:
+    if: contains(github.head_ref, 'd173-e297-sku-read-handover')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Source typecheck
+        working-directory: service
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund
+          npm run typecheck
+      - name: Real SQLite and authentication regressions
+        run: |
+          node --experimental-strip-types --test tests/d173-e298-pickface-sku.test.mjs
+          node --test tests/d167-sku-provenance.test.mjs tests/d167-three-slot-sku.test.mjs tests/d173-e130-sku-schedule.test.mjs tests/d172-*.test.mjs
+          python3 tools/d173_isolation_guard.py --base "${{ github.event.pull_request.base.sha }}" --head HEAD

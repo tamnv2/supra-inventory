@@ -870,5 +870,16 @@
     "release": "REQUIRES_D172_APPROVED_RECEIPT_PINNED_EXACT_CI_SOURCE_AND_BACKEND_READY",
     "stable": "OWNER_GATED_UNTOUCHED",
     "closure": "D172_PENDING_UNTIL_OWNER_EXPLICITLY_REQUESTS_CLOSE"
+  },
+  "d173_e298_pickface_sku_integration": {
+    "owner_approved": "2026-12-06",
+    "resource_scope": "EXISTING_WORKER_BETA_AND_INVENTORY_CORE_READ_ONLY",
+    "consumer": "PICKFACE_DAMAGE_1291",
+    "secret_binding_name": "D173_PICKFACE_SKU_KEY_SHA256",
+    "secret_values_in_repo": false,
+    "base_units": "UNAVAILABLE_IN_CURRENT_PERSISTED_SOURCE",
+    "d172_isolation_required": true,
+    "stable_mutation": false,
+    "other_project_mutation": false
   }
 }

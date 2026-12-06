@@ -1,3 +1,4 @@
+import { handlePickfaceSkuCore } from "./d173-pickface-sku";
 import { handleBusinessRequest, initializeBusinessSchema } from "./business-core";
 import { d173PickerShiftLogoutAtMs, d173PickerShiftIsExpired } from "./d173-picker-shift";
 import { initializeObppSchema, handleObppCoreRequest } from "./obpp1291-core";
@@ -44,6 +45,7 @@ const D173_E128_LEGACY_HTTP_OPERATIONS = true;
 const SCHEMA_VERSION = 17;
 
 interface CoreEnv {
+  D173_PICKFACE_SKU_KEY_SHA256?: string;
   APP_ENV: string;
   PROJECT_KEY: string;
   FIREBASE_PROJECT_ID: string;
@@ -1142,6 +1144,8 @@ export class InventoryCore {
   }
 
   async fetch(request: Request): Promise<Response> {
+    const pickfaceSku = await handlePickfaceSkuCore(request, this.state, this.env);
+    if (pickfaceSku) return pickfaceSku;
     return this.handleRequest(request);
   }
 

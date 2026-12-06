@@ -5506,3 +5506,7 @@ Owner báo Web 3.3.25 không đạt thực tế (FIELD FAIL) và **ra lệnh rol
 ## D172-E064 — 03/12/2026 — Worker-only recovery of OBPP Google Sheets sync
 
 Owner approved implementation and deployment to restore the missing Google Sheet records after a 236-record deletion. Scope: D172 Core/outbox, Sheet Writer and isolated sync response only; exact-source D172 and shared regression, protected merge and existing Worker release required. Preserve signed v12 APK/OTA, D173 business, Firebase and Stable. No new resources, synthetic Production records, reset or direct Sheet edits. Real Core-to-Sheet readback required; FIELD/OWNER PASS not inferred. Source candidate `77d9642f4a540849cc67d5063f7f9dcedf17bc4d`, PR #997.
+
+## D173-E298 — Dedicated read-only SKU integration (2026-12-06)
+
+Owner approves implementation, tests and scoped Production deployment of a dedicated PICKFACE DAMAGE 1291 read-only SKU API with independent credential, version/count/data change and verified Agent completion timestamps. Base Units only if retained source supports it; currently unavailable. No Web/PDA/Agent session reuse, no secret in public repository or handover, no other-project mutation. Existing Worker/Core only; D172 regression and exact release gate required; Stable remains OWNER-GATED. FIELD/OWNER PASS not inferred.
