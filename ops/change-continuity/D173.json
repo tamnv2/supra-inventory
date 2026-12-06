@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E319",
+    "id": "D173-E320",
     "date_vn": "2026-12-06",
-    "summary": "54 core tests PASS; full application and release incomplete",
-    "status": "PARTIAL_CORE_AND_HOST_NO_RELEASE",
+    "summary": "D167 SKU Worker wire candidate; full runtime and release still incomplete",
+    "status": "PARTIAL_RUST_SKU_WIRE_CI_PENDING",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -6976,6 +6976,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E320",
+      "date_vn": "2026-12-06",
+      "kind": "IMPLEMENTATION",
+      "change_id": "D173",
+      "topic": "Rust v2 D167 SKU Worker wire adapter",
+      "status": "SOURCE_CANDIDATE_CI_PENDING__FULL_AGENT_RELEASE_HOLD",
+      "owner_approval": true,
+      "facts": [
+        "Owner reiterates completion of Rust 2.0.0. Existing independent release and parity gates unchanged.",
+        "Ported the v195 D167SkuServiceClient route, GET schedule/status and POST operation allowlist, E140_6 profile, body limit, fresh-token and PRIMARY/lease proof interface, response validation and no mutation retries. Native WinHTTP adapter fixed to existing registered Worker host. Four synthetic tests added; no live requests.",
+        "Prior exact PR head 78f474d82faf932ac91aa7e883f7cd0a832defd4 core/Host CI 47668385624 success; authority 47668385688, state 47668385693, D172 isolation 47668385329 success. Historical E190/E019/E278/UI Design failures still present. Full application remains incomplete."
+      ],
+      "unverified": [
+        "New adapter CI; actual session-proof implementation integration, live SKU transport/export, main Agent executable/UI, HA/Confirm runtime, installer/signing/OTA and full parity."
+      ],
+      "evidence": "PR1006; prior head 78f474d82faf932ac91aa7e883f7cd0a832defd4; CI 47668385624; v195 relay-agent/D167SkuServiceClient.cs at 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c.",
+      "next_action": "Verify Windows CI on this commit; integrate actual authenticated session/HA proof and SKU runtime; finish application and release gates before publication.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -8283,8 +8307,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_CORE_HOST_AUTH_HA_WIRE",
-    "ci": "WINDOWS_CORE_54_TESTS_PASS__HOST_3_TESTS_PASS__FULL_APP_NOT_READY",
+    "code": "PARTIAL_CORE_HOST_AUTH_HA_SKU_WIRE",
+    "ci": "PRIOR_CORE_HOST_PASS__NEW_SKU_WIRE_CI_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,

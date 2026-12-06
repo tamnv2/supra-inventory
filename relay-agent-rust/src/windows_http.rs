@@ -294,3 +294,25 @@ mod tests{
         assert_eq!(retry_delay("GET",true,1,Failure::Invalid),None);
     }
 }
+
+// D167 uses the same native HTTPS primitive, but never the Firestore URL
+// adapter. The fixed Worker origin and route whitelist prevent arbitrary
+// token forwarding. No automatic redirects or retries, including POST.
+#[derive(Default)]
+pub struct WindowsSkuWire;
+impl crate::sku_worker::Wire for WindowsSkuWire{
+    fn send(&mut self,r:&crate::sku_worker::Request,token:&str)
+        ->Result<(u16,Vec<u8>),crate::sku_publish::Error>{
+        use crate::{sku_worker as sku,sku_publish::Error};
+        let op=r.path.strip_prefix("/api/agent/d167/skus/").ok_or(Error::WorkerRejected)?;
+        let valid=match r.method{
+            "GET"=>r.body.is_empty()&&(op.starts_with("schedule?day_vn=")||op.starts_with("status?day_vn=")),
+            "POST"=>matches!(op,"reserve"|"manual-start"|"abort"|"claim"|"stage"|"preview"|"publish"),
+            _=>false,
+        };
+        if !valid||r.body.len()>sku::MAX_REQUEST||token.is_empty(){return Err(Error::WorkerRejected);}
+        let raw=send_https(sku::HOST,&r.path,r.method,Some(token),"application/json; charset=utf-8",
+            sku::USER_AGENT,&r.body,sku::TIMEOUT_MS,false).map_err(|_|Error::WorkerTransport)?;
+        Ok((raw.response.status,raw.response.body))
+    }
+}

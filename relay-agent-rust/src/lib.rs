@@ -18,3 +18,4 @@ pub mod windows_http;
 pub mod auth;
 pub mod ha_wire;
 pub mod session_lifecycle;
+pub mod sku_worker;
