@@ -23,3 +23,4 @@ pub mod runtime_proof;
 pub mod ha_lease;
 #[cfg(windows)]
 pub mod windows_runtime;
+pub mod ha_election;

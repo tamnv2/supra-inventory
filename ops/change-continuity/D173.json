@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E324",
+    "id": "D173-E325",
     "date_vn": "2026-12-06",
-    "summary": "E323 Core70 Host3 PASS; native Agent authentication application and startup smoke CI pending",
-    "status": "PARTIAL_RUST_NATIVE_AGENT_ENTRY_CI_PENDING",
+    "summary": "E324 native Agent startup PASS; generation-fenced HA election candidate CI pending",
+    "status": "PARTIAL_RUST_ELECTION_CI_PENDING",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7100,6 +7100,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E325",
+      "date_vn": "2026-12-06",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Native Agent startup smoke receipt and generation-fenced HA role election",
+      "status": "NATIVE_AGENT_STARTUP_PASS__ELECTION_CANDIDATE_CI_PENDING__RELEASE_HOLD",
+      "owner_approval": true,
+      "facts": [
+        "Exact E324 source 1d8d16293d4c7157fc17a25a78064b2ed3f1c81d core job 146153354091 run 47672099302 passed 70/70 and native Agent EXE startup smoke (no provider requests). Authority 47672099507, state 47672099446, D172 isolation 47672099458 PASS; Host job still in progress when first receipt observed.",
+        "Ported existing RefreshRole ordinary selection, schedule sleep, degraded receiver, NEXT_A/NEXT_B selection/removal, 15-second/two-sample WMS handoff, fresh presence ordering and in-flight guard. Bounded four-attempt roles read/CAS integration and stale common lease takeover planning; eight synthetic tests. No election started on the live Agent.",
+        "Defensive deviations: malformed existing role document without revision/snapshot or duplicate role identities fails closed; no new role generation accepted if same/empty. Shared roles fields/routes unchanged. VPS readiness/consent, presence wire, WMS probe and live loop still must be integrated before any operational activation."
+      ],
+      "unverified": [
+        "Exact new-head CI, final E324 Host job, live HA loop/VPS and schedule control, all operational UI and WMS/Confirm/SKU/presence runtime, logs/usage/installer/signing/OTA and mixed fleet parity."
+      ],
+      "evidence": "PR1006; E324 CI 47672099302 job 146153354091; v195 FirestoreAgentLeaderCoordinator.cs L860-931,L1456-1840,L1841-1858,L2089-2180,L2504-2621 at main 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c.",
+      "next_action": "Verify exact CI, finish live coordinator integrations and complete other runtime/release prerequisites; no premature publication.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -8407,18 +8431,19 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_NATIVE_AGENT_ENTRY_AUTH_HA_LEASE_HOST_SKU",
-    "ci": "CORE70_HOST3_PASS__NATIVE_AGENT_SMOKE_PENDING",
+    "code": "PARTIAL_NATIVE_AGENT_AUTH_HA_ELECTION_HOST_SKU",
+    "ci": "CORE70_AGENT_STARTUP_PASS__ELECTION_CI_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47671143367,
-    "core_ci_source_sha": "b9a458121f48cb220455724a4442036ab4e98ef8",
+    "core_ci_run": 47672099302,
+    "core_ci_source_sha": "1d8d16293d4c7157fc17a25a78064b2ed3f1c81d",
     "legacy_ci": "EXACT_V195_BASELINE_FOUR_FAIL__NO_WAIVER",
     "host_ci_run": 47671143367,
     "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
-    "latest_candidate_sha": "b9a458121f48cb220455724a4442036ab4e98ef8",
-    "latest_candidate_ci": 47671143367
+    "latest_candidate_sha": "1d8d16293d4c7157fc17a25a78064b2ed3f1c81d",
+    "latest_candidate_ci": 47672099302,
+    "agent_build": "NATIVE_EXE_STARTUP_SMOKE_PASS__NOT_OPERATIONAL_PARITY"
   }
 }

@@ -238,7 +238,7 @@ pub struct LeaseRead{
 }
 /// Firestore emits UTC RFC3339 timestamps with up to nine fractional digits.
 /// Reject malformed timestamps instead of treating them as stale owner proof.
-fn utc_ms(s:&str)->Option<i64>{
+pub(crate) fn utc_ms(s:&str)->Option<i64>{
     let b=s.as_bytes();
     if b.len()<20||!s.ends_with('Z')||b[4]!=b'-'||b[7]!=b'-'||b[10]!=b'T'||b[13]!=b':'||b[16]!=b':'{return None;}
     let num=|a:usize,z:usize|->Option<i64>{
