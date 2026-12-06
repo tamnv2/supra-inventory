@@ -3,7 +3,7 @@
   "project_key": "supra-inventory",
   "repository": "tamnv2/supra-inventory",
   "snapshot_kind": "DERIVED_READ_OPTIMIZED_INDEX__VERIFY_AGAINST_LIVE_GITHUB",
-  "as_of_vn": "2026-11-21",
+  "as_of_vn": "2026-12-06",
   "accepted_base_change_id": "D171",
   "active_change_id": "D173",
   "pending_web_rollback": {
@@ -18,40 +18,24 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E308",
-    "pr": 1003,
-    "branch": "fix/d173-e307-agent195-release-trigger-20261206",
-    "status": "WORKER_TRANSPORT_PASS__AGENT195_OTA_ONLY_EXACT_CI_PASS_RELEASE_PENDING",
-    "owner_code_direction": "VERIFIED_BASE_UNITS_EXISTING_SOURCE_ONLY",
-    "owner_merge_approved": true,
+    "checkpoint_id": "D173-E315",
+    "pr": 1006,
+    "branch": "docs/d173-agent-rust-ui-review-20261206",
+    "status": "RUST_V2_CORE_10_TESTS_PASS__FULL_PORT_AND_RELEASE_BLOCKED",
+    "owner_code_approved": true,
     "owner_release_approved": true,
-    "source_doc": "docs/D173_E303_BASE_UNITS_INTEGRATION_2026-12-06.md",
-    "production_web_version": "3.3.23",
-    "target_web_version": "3.3.23",
     "field_pass": false,
     "owner_pass": false,
-    "source_main_sha": "1ad55bb30f65d2e4e374692401f9ae102e0769d8",
+    "source_main_sha": "48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c",
+    "source_ci_sha": "40768554b94b666a8f335ed21b1bd0763a675bd9",
+    "source_ci_run_ids": [
+      47662155920
+    ],
     "code_scoped_pass": true,
     "ci_scoped_pass": true,
     "release_technical_pass": false,
-    "previous_production_release_technical_pass": true,
-    "worker_technical_release_pass": true,
-    "source_pr": 1003,
-    "previous_release_run_id": 44735679902,
-    "source_reference": "tamnv2/pickpack@c9a7730b4307aa085e48e0198e859a3419d1c33e:prototype/assets/{styles.css,app.js}",
-    "candidate_status": "AGENT195_OTA_ONLY_EXACT_CI_PASS_MERGE_PENDING",
-    "source_code_sha": "56c060dd4fc13fbe37364f73378b2b2cb729bd82",
-    "source_ci_sha": "56c060dd4fc13fbe37364f73378b2b2cb729bd82",
-    "source_ci_run_ids": [
-      47640630933,
-      47640630929,
-      47640630727,
-      47640630787
-    ],
-    "release_run_id": 47640316228,
-    "release_run_attempt": null,
-    "release_job_id": 146052967933,
-    "owner_code_approved": true
+    "target_agent_version": "2.0.0",
+    "scope": "DETERMINISTIC_CORE_ONLY__NO_RUNTIME_MUTATION"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",
@@ -309,5 +293,41 @@
     "stable": "OWNER_GATED",
     "ui_source_exists_in_pickpack": true,
     "ui_source_status": "PICKPACK_UI_EXISTS__NOT_YET_INTEGRATED_INTO_INVENTORY"
+  },
+  "previous_governance_work_agent195": {
+    "checkpoint_id": "D173-E308",
+    "pr": 1003,
+    "branch": "fix/d173-e307-agent195-release-trigger-20261206",
+    "status": "WORKER_TRANSPORT_PASS__AGENT195_OTA_ONLY_EXACT_CI_PASS_RELEASE_PENDING",
+    "owner_code_direction": "VERIFIED_BASE_UNITS_EXISTING_SOURCE_ONLY",
+    "owner_merge_approved": true,
+    "owner_release_approved": true,
+    "source_doc": "docs/D173_E303_BASE_UNITS_INTEGRATION_2026-12-06.md",
+    "production_web_version": "3.3.23",
+    "target_web_version": "3.3.23",
+    "field_pass": false,
+    "owner_pass": false,
+    "source_main_sha": "1ad55bb30f65d2e4e374692401f9ae102e0769d8",
+    "code_scoped_pass": true,
+    "ci_scoped_pass": true,
+    "release_technical_pass": false,
+    "previous_production_release_technical_pass": true,
+    "worker_technical_release_pass": true,
+    "source_pr": 1003,
+    "previous_release_run_id": 44735679902,
+    "source_reference": "tamnv2/pickpack@c9a7730b4307aa085e48e0198e859a3419d1c33e:prototype/assets/{styles.css,app.js}",
+    "candidate_status": "AGENT195_OTA_ONLY_EXACT_CI_PASS_MERGE_PENDING",
+    "source_code_sha": "56c060dd4fc13fbe37364f73378b2b2cb729bd82",
+    "source_ci_sha": "56c060dd4fc13fbe37364f73378b2b2cb729bd82",
+    "source_ci_run_ids": [
+      47640630933,
+      47640630929,
+      47640630727,
+      47640630787
+    ],
+    "release_run_id": 47640316228,
+    "release_run_attempt": null,
+    "release_job_id": 146052967933,
+    "owner_code_approved": true
   }
 }
