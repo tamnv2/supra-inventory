@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E329",
+    "id": "D173-E330",
     "date_vn": "2026-12-06",
-    "summary": "Pinned CDP repair lock resolved; exact locked CI pending",
-    "status": "PARTIAL_RUST_CDP_REPAIR_CI_PENDING",
+    "summary": "Exact CDP repair CI PASS; isolated Host launch preflight candidate",
+    "status": "PARTIAL_RUST_HOST_PREFLIGHT_CI_PENDING",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7220,6 +7220,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E330",
+      "date_vn": "2026-12-06",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Exact CDP repair CI receipt and isolated Host launch preflight",
+      "status": "CORE92_HOST_DOM_NATIVE_STARTUP_PASS__HOST_PREFLIGHT_CI_PENDING__RELEASE_HOLD",
+      "owner_approval": true,
+      "facts": [
+        "Owner requests continued completion of independent Rust 2.0.0 under existing E312-E314 scope.",
+        "Exact E329 head 3a363e24d13e9f3766216fecb97c33736c8eb4c2 core 92/92 PASS, synthetic Windows WebSocket timeout and closed-socket regression PASS, native Agent startup smoke PASS; Host and DOM jobs PASS; CI 47674291969. Authority, state and D172 isolation guards PASS.",
+        "Ported source-backed Host command preparation: exact v2 executable/runtime/profile paths, read-only preflight, protected default, direct OsString arguments, no legacy fallback. Added synthetic tests for exact arguments and denial of missing/legacy runtime, invalid port and profile redirects. No process launched or live connection enabled."
+      ],
+      "unverified": [
+        "New exact-head CI, Host process lifecycle/port ownership/embedding, operational HA/Confirm/SKU/UI, complete legacy parity, mixed fleet, usage, independent signed release and field verification. Historic baseline failures have not been waived."
+      ],
+      "evidence": "PR1006; CI 47674291969 core job 146160366241, Host 146160365861, DOM 146160366254; v195 SupraConfirmBrowser.cs L1275-1306; v2 host policy and local_identity.rs.",
+      "next_action": "Verify exact new-head CI; integrate owned Host process lifecycle, port/PID ownership, embedding and operational coordinator before any WMS activation or release.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -8527,19 +8551,19 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_NATIVE_AGENT_AUTH_HA_PRESENCE_VPS_CDP_DOM_HOST_SKU",
-    "ci": "CDP_REPAIR_LOCK_RESOLVED__EXACT_CI_PENDING",
+    "code": "PARTIAL_NATIVE_AGENT_AUTH_HA_PRESENCE_VPS_CDP_DOM_HOST_SKU__HOST_LAUNCH_PREFLIGHT",
+    "ci": "CORE92_HOST_DOM_NATIVE_STARTUP_PASS__HOST_PREFLIGHT_CANDIDATE_CI_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47673660626,
-    "core_ci_source_sha": "efc36ccc6ee8af31764b64184a379c3390db205e",
+    "core_ci_run": 47674291969,
+    "core_ci_source_sha": "3a363e24d13e9f3766216fecb97c33736c8eb4c2",
     "legacy_ci": "EXACT_V195_BASELINE_FOUR_FAIL__NO_WAIVER",
-    "host_ci_run": 47673660626,
+    "host_ci_run": 47674291969,
     "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
-    "latest_candidate_sha": "07d8e11aa48ca4197b87bb6d96a24ed653dc0f57",
-    "latest_candidate_ci": 47674119090,
+    "latest_candidate_sha": "3a363e24d13e9f3766216fecb97c33736c8eb4c2",
+    "latest_candidate_ci": 47674291969,
     "agent_build": "NATIVE_EXE_STARTUP_SMOKE_PASS__NOT_OPERATIONAL_PARITY"
   }
 }

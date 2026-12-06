@@ -30,3 +30,4 @@ pub mod cdp;
 pub mod browser_dom;
 #[cfg(windows)]
 pub mod windows_cdp;
+pub mod host_launch;
