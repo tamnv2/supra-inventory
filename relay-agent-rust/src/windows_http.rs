@@ -434,3 +434,23 @@ pub(crate) fn download_sku(headers:&crate::sku_export::Headers,mut still:impl Fn
     let mut run=run;
     run().map_err(|_|Error::WorkerTransport)
 }
+
+// E175: fixed authenticated read-only capability endpoints, no retries.
+fn classify_capability(result:Result<RawResponse,Failure>)->crate::windows_network::Reachability{
+    use crate::windows_network::Reachability as R;
+    match result{
+        Ok(r) if r.response.status==200=>R::Ready,
+        Err(Failure::Windows(12002|12007|12029|12167))=>R::Unreachable,
+        _=>R::Unknown,
+    }
+}
+pub(crate) fn probe_firestore_capability(token:&str)->crate::windows_network::Reachability{
+    let result=send_https(HOST,"/v1/projects/supra-inventory-beta/databases/(default)/documents/relay_poc_coordination/agent_sync",
+        "GET",Some(token),"application/json","SUPRA-Agent/NetworkCapability",&[],5000,false);
+    crate::usage_guard::record_request("GET",false);
+    classify_capability(result)
+}
+pub(crate) fn probe_worker_capability(token:&str)->crate::windows_network::Reachability{
+    classify_capability(send_https(crate::sku_worker::HOST,"/api/agent/d168/network-capability",
+        "GET",Some(token),"application/json","SUPRA-Agent/NetworkCapability",&[],5500,false))
+}

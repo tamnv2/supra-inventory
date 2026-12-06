@@ -55,3 +55,6 @@ pub mod windows_realtime;
 
 #[cfg(any(windows,test))]
 mod sku_export;
+
+#[cfg(windows)]
+pub mod windows_network;

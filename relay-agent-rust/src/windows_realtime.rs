@@ -218,8 +218,124 @@ impl Reconnect{
         self.backoff=if permanent(code)||code==Code::Unauthenticated{2000}else{(wait*2).min(60_000)};
     }
 }
+// v195 AgentSync uses one exact two-document target independent of HA role.
+// No collection scan, polling fallback, provider mutation or new dependency.
+const SYNC_TARGET:i32=134;
+const AGENT_SYNC:&str="projects/supra-inventory-beta/databases/(default)/documents/relay_poc_coordination/agent_sync";
+const PICKER_SYNC:&str="projects/supra-inventory-beta/databases/(default)/documents/picker_presence_projection/current";
+fn sync_target()->fs::ListenRequest{
+    fs::ListenRequest{database:DATABASE.into(),target_change:Some(listen_request::TargetChange::AddTarget(fs::Target{
+        target_type:Some(target::TargetType::Documents(target::DocumentsTarget{documents:vec![AGENT_SYNC.into(),PICKER_SYNC.into()]})),
+        target_id:SYNC_TARGET,..Default::default()})),..Default::default()}
+}
+#[derive(Default)]
+struct SyncInbox{agent:Option<Value>,picker:Option<Value>,connected:bool,done:Option<Code>,invalidated:bool}
+pub(crate) struct SyncBatch{pub agent:Option<Value>,pub picker:Option<Value>,pub invalidated:bool}
+async fn sync_listen(session:Arc<AuthenticatedSession>,inbox:Arc<Mutex<SyncInbox>>,wake:Wake)->Result<(),Status>{
+    let endpoint=Endpoint::from_static("https://firestore.googleapis.com").connect_timeout(Duration::from_secs(7))
+        .tls_config(ClientTlsConfig::new().with_native_roots()).map_err(|_|Status::unavailable("TLS configuration unavailable"))?;
+    let channel=endpoint.connect().await.map_err(|_|Status::unavailable("Firestore route unavailable"))?;
+    let mut client=FirestoreClient::new(channel).max_decoding_message_size(2*1024*1024);
+    let (send,recv)=mpsc::channel(1);
+    send.send(sync_target()).await.map_err(|_|Status::cancelled("Listen request closed"))?;
+    let mut request=Request::new(ReceiverStream::new(recv));
+    let mut auth=format!("Bearer {}",session.id_token).parse::<tonic::metadata::MetadataValue<_>>()
+        .map_err(|_|Status::unauthenticated("Invalid token metadata"))?;
+    auth.set_sensitive(true);request.metadata_mut().insert("authorization",auth);
+    request.metadata_mut().insert("google-cloud-resource-prefix",DATABASE.parse().map_err(|_|Status::internal("Invalid database"))?);
+    request.metadata_mut().insert("x-goog-request-params",format!("database={}",ha_wire::escape(DATABASE)).parse()
+        .map_err(|_|Status::internal("Invalid routing metadata"))?);
+    let mut stream=tokio::time::timeout(Duration::from_secs(12),client.listen(request)).await
+        .map_err(|_|Status::deadline_exceeded("Listen open timeout"))??.into_inner();
+    while let Some(response)=stream.message().await?{
+        let mut notify=false;
+        {
+            let mut state=inbox.lock().map_err(|_|Status::internal("Inbox unavailable"))?;
+            match response.response_type{
+                Some(listen_response::ResponseType::TargetChange(t))=>{
+                    if let Some(c)=t.cause{if c.code!=0{return Err(Status::new(Code::from_i32(c.code),"Sync target rejected"));}}
+                    if t.target_change_type==2{return Err(Status::unavailable("Sync target removed"));}
+                    if t.target_change_type==4{state.agent=None;state.picker=None;state.invalidated=true;notify=true;}
+                },
+                Some(listen_response::ResponseType::DocumentChange(c))=>{
+                    usage_guard::record_listener();
+                    if let Some(d)=c.document{
+                        if c.removed_target_ids.contains(&SYNC_TARGET){
+                            state.agent=None;state.picker=None;state.invalidated=true;notify=true;
+                        }else if d.name==AGENT_SYNC||d.name==PICKER_SYNC{
+                            let fields=Value::Object(d.fields.iter().filter_map(|(k,v)|typed(v,0).map(|v|(k.clone(),v))).collect());
+                            if d.name==AGENT_SYNC{state.agent=Some(fields);}else{state.picker=Some(fields);}
+                            notify=true;
+                        }
+                    }
+                },
+                Some(listen_response::ResponseType::DocumentDelete(_))|Some(listen_response::ResponseType::DocumentRemove(_))=>{
+                    usage_guard::record_listener();state.agent=None;state.picker=None;state.invalidated=true;notify=true;
+                },
+                _=>{},
+            }
+            if !state.connected{state.connected=true;notify=true;}
+        }
+        if notify{wake();}
+    }
+    drop(send);Err(Status::unavailable("Sync stream ended"))
+}
+pub(crate) struct SyncListener{inbox:Arc<Mutex<SyncInbox>>,cancel:Option<oneshot::Sender<()>>,task:Option<JoinHandle<()>>}
+impl SyncListener{
+    pub(crate) fn start(session:Arc<AuthenticatedSession>,wake:Wake)->std::io::Result<Self>{
+        if session.firebase_uid.is_empty()||session.app_user_id.is_empty()||session.expires_at_ms<=usage_guard::now_ms(){
+            return Err(std::io::Error::other("SYNC_SESSION_UNVERIFIED"));
+        }
+        let inbox=Arc::new(Mutex::new(SyncInbox::default()));let inner=inbox.clone();
+        let (cancel,mut stop)=oneshot::channel();
+        let task=thread::Builder::new().name("supra-agent-sync".into()).spawn(move||{
+            let code=if !crate::windows_http::direct_firestore_allowed(){Code::Unavailable}
+            else{match tokio::runtime::Builder::new_current_thread().enable_all().build(){
+                Ok(runtime)=>{
+                    let code=runtime.block_on(async{tokio::select!{
+                        _=&mut stop=>Code::Cancelled,
+                        r=sync_listen(session,inner.clone(),wake.clone())=>r.err().map_or(Code::Unavailable,|e|e.code())
+                    }});
+                    runtime.shutdown_timeout(Duration::from_millis(1500));code
+                },
+                Err(_)=>Code::Unavailable,
+            }};
+            if let Ok(mut s)=inner.lock(){s.connected=false;s.done=Some(code);}
+            wake();
+        })?;
+        Ok(Self{inbox,cancel:Some(cancel),task:Some(task)})
+    }
+    pub(crate) fn connected(&self)->bool{self.inbox.lock().is_ok_and(|s|s.connected)}
+    pub(crate) fn finished(&self)->Option<Code>{self.inbox.lock().ok().and_then(|s|s.done)}
+    pub(crate) fn drain(&mut self)->Option<SyncBatch>{
+        let mut s=self.inbox.lock().ok()?;
+        if s.agent.is_none()&&s.picker.is_none()&&!s.invalidated{return None;}
+        Some(SyncBatch{agent:s.agent.take(),picker:s.picker.take(),invalidated:std::mem::take(&mut s.invalidated)})
+    }
+    pub(crate) fn stop(&mut self)->std::thread::Result<()>{
+        if let Some(cancel)=self.cancel.take(){let _=cancel.send(());}
+        let result=self.task.take().map_or(Ok(()),JoinHandle::join);
+        if let Ok(mut s)=self.inbox.lock(){*s=SyncInbox::default();}
+        result
+    }
+}
+impl Drop for SyncListener{fn drop(&mut self){let _=self.stop();}}
+pub(crate) fn sync_retry(code:Code,backoff:i64)->(i64,i64){
+    if permanent(code){(300_000,2000)}else if code==Code::Unauthenticated{(2000,2000)}
+    else{let wait=backoff.clamp(2000,60_000);(wait,(wait*2).min(60_000))}
+}
 #[cfg(test)]
 mod tests{
+    #[test]fn sync_target_is_exact_and_retry_is_bounded(){
+        let r=super::sync_target();
+        let Some(super::listen_request::TargetChange::AddTarget(t))=r.target_change else{panic!()};
+        assert_eq!(t.target_id,134);
+        let Some(super::target::TargetType::Documents(d))=t.target_type else{panic!()};
+        assert_eq!(d.documents,vec![super::AGENT_SYNC.to_owned(),super::PICKER_SYNC.to_owned()]);
+        assert_eq!(super::sync_retry(tonic::Code::PermissionDenied,2000),(300000,2000));
+        assert_eq!(super::sync_retry(tonic::Code::Unavailable,60000),(60000,60000));
+    }
+
     use super::*;
     fn at()->i64{ha_wire::utc_ms("2026-12-07T02:00:00Z").unwrap()}
     fn owner()->Owner{Owner{firebase_uid:"u".into(),app_user:"a".into(),generation:"g".into(),instance:"rust".into()}}

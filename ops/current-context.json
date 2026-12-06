@@ -18,27 +18,27 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E369",
+    "checkpoint_id": "D173-E370",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_SKU_DIRECT_EXPORT_AND_SCHEDULE_MANUAL_APP_INTEGRATED__PARITY_ACTIVATION_HELD__NATIVE_CI_PENDING",
+    "status": "RUST_NATIVE_NETWORK_EPOCH_AND_AGENT_SYNC_PDA_OBSERVATION_INTEGRATED__PARITY_ACTIVATION_HELD__NATIVE_CI_PENDING",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
-    "source_ci_sha": "7434107eb64f0aa303249b521b37e783e04eb374",
+    "source_ci_sha": "c60c56eaaed0e3094a33931f34869de62241bbd9",
     "source_ci_run_ids": [
-      47697185362,
-      47697185458,
-      47697185567,
-      47697185364
+      47699928677,
+      47699928597,
+      47699928582,
+      47699928884
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "AUTHENTICATED_NATIVE_APP_HA_CONFIRM_SKU_EXPORT_SCHEDULER_MANUAL_UI__PARITY_ACTIVATION_HELD"
+    "scope": "AUTHENTICATED_NATIVE_APP_HA_CONFIRM_SKU_NETWORK_SYNC_PDA__PARITY_ACTIVATION_HELD"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",
