@@ -56,6 +56,7 @@ pub struct NativeBusiness{
     picker:PickerRoster,sync:Option<crate::windows_realtime::SyncListener>,sync_next:i64,sync_backoff:i64,
     sync_version:i64,coordination_signal:String,direct_seen:bool,sync_summary:Option<String>,activity:crate::windows_activity::Runtime,summary:crate::windows_summary::Runtime,
     consent:Option<Notice>,consent_stream:bool,consent_terminal:String,consent_poll:i64,consent_task:Option<ConsentTask>,
+    handoff:Option<crate::handoff::Handoff>,handoff_seen:String,handoff_receipt:Option<(crate::handoff::Handoff,String)>,handoff_sent:Option<(String,i64)>,
 }
 /// v195 D119/FirestoreConfirmationTransport: local generation-fenced
 /// presence projection, used for the accepted active-PDA watchdog cadence.
@@ -199,7 +200,7 @@ impl NativeBusiness{
     }
     fn stop_sync(&mut self)->Result<(),Error>{
         if let Some(p)=self.sync.as_mut(){p.stop().map_err(|_|Error::HaStopUnverified)?;}
-        self.sync=None;self.direct_seen=false;self.sync_summary=None;self.activity.invalidate();
+        self.sync=None;self.direct_seen=false;self.sync_summary=None;self.activity.invalidate();self.handoff=None;self.handoff_receipt=None;
         if self.consent_stream{self.consent=None;}Ok(())
     }
     pub fn network_transition(&mut self)->Result<(),Error>{
@@ -379,7 +380,8 @@ impl<'a> SessionRuntime<'a>{
         history.load_day(now_ms()).map_err(|_|Error::HistoryStorage)?;
         let activity=crate::windows_activity::Runtime::load(self.paths.data.clone());
         Ok(NativeBusiness{ha:self.start_ha()?,confirm:crate::confirm_runtime::ConfirmRuntime::default(),history,fleet:Vec::new(),pending:None,reconnect:crate::windows_realtime::Reconnect::default(),picker:PickerRoster::default(),sync:None,sync_next:0,sync_backoff:2000,sync_version:0,coordination_signal:String::new(),direct_seen:false,sync_summary:None,activity,summary:Default::default(),
-            consent:None,consent_stream:false,consent_terminal:String::new(),consent_poll:0,consent_task:None})
+            consent:None,consent_stream:false,consent_terminal:String::new(),consent_poll:0,consent_task:None,
+            handoff:None,handoff_seen:String::new(),handoff_receipt:None,handoff_sent:None})
     }
     /// Exact v195 AgentSync observation, available in all authenticated roles.
     /// Shared signals request an authority refresh; never grant PRIMARY.
@@ -389,7 +391,8 @@ impl<'a> SessionRuntime<'a>{
         let mut reclaim_event=None;
         if let Some(p)=b.sync.as_mut(){
             if let Some(batch)=p.drain(){
-                if batch.invalidated{b.direct_seen=false;b.sync_summary=None;b.activity.invalidate();if b.consent_stream{b.consent=None;}}
+                if batch.invalidated{b.direct_seen=false;b.sync_summary=None;b.activity.invalidate();b.handoff=None;b.handoff_receipt=None;if b.consent_stream{b.consent=None;}}
+                if let Some(h)=batch.handoff{b.handoff=h;}
                 reclaim_event=batch.reclaim;
                 if let Some(f)=batch.picker{b.direct_seen=b.picker.apply_direct(&f);}
                 if let Some(doc)=batch.agent{
@@ -445,6 +448,50 @@ impl<'a> SessionRuntime<'a>{
             }
         }
         Ok(())
+    }
+    pub fn discover_handoff(&mut self,b:&NativeBusiness,local:crate::ha_runtime::Local)->Result<Vec<crate::presence::View>,Error>{
+        self.require_current()?;let s=self.session.as_ref().ok_or(Error::NotAuthenticated)?;
+        if !b.healthy()||!b.ha.matches(&self.instance,s)||!crate::handoff::owner(s)||!local.relay(b.ha.coordinator.snapshot()){return Err(Error::VerificationDenied);}
+        let mut rows=crate::presence::query_fresh(&mut WindowsSessionTransport,&s.gate_session(),b.ha.coordinator.snapshot(),now_ms(),50,"D157_HANDOFF_DISCOVERY").map_err(Error::Ha)?;
+        rows.retain(|v|v.presence.wms_ready);rows.sort_by(|a,b|a.machine.cmp(&b.machine).then(a.user.cmp(&b.user)));Ok(rows)
+    }
+    pub fn request_handoff(&mut self,b:&mut NativeBusiness,target:&str,local:crate::ha_runtime::Local,id:&str)->Result<(),Error>{
+        let rows=self.discover_handoff(b,local)?;
+        let row=rows.iter().find(|v|v.presence.instance==target).ok_or(Error::BrowserUnavailable)?;
+        let s=self.session.as_ref().ok_or(Error::NotAuthenticated)?;
+        if !crate::handoff::create(&mut WindowsSessionTransport,s,&self.instance,id,row,now_ms).map_err(Error::Ha)?{return Err(Error::VerificationDenied);}
+        b.handoff_sent=Some((id.into(),now_ms().saturating_add(crate::handoff::TTL)));Ok(())
+    }
+    pub fn handoff_status(&self,b:&mut NativeBusiness)->Option<&'static str>{
+        let (id,deadline)=b.handoff_sent.as_ref()?;
+        if let Some(h)=b.handoff.as_ref().filter(|h|&h.id==id&&h.requester==self.instance){
+            let message=match h.status.as_str(){"SUCCESS" if !h.generation.is_empty()=>Some("Đã nhận xác nhận chuyển Agent chính."),"FAILED"=>Some("Máy đích chưa chuyển được Agent chính."),_=>None};
+            if message.is_some(){b.handoff_sent=None;return message;}
+        }
+        if now_ms()>=*deadline{b.handoff_sent=None;return Some("Chưa nhận được kết quả chuyển Agent chính.");}None
+    }
+    pub fn target_handoff_cycle(&mut self,b:&mut NativeBusiness,mut local:impl FnMut()->crate::ha_runtime::Local,
+        mut preflight:impl FnMut()->bool,generation:impl FnMut()->String)->Result<(),Error>{
+        use crate::handoff;
+        if let Some((r,g))=b.handoff_receipt.clone(){
+            let l=local();
+            if !r.pending(l.now)||b.handoff.as_ref().is_none_or(|h|!h.same_request(&r)||h.status!="PENDING"){b.handoff_receipt=None;return Ok(());}
+            if !l.wms_ready||!l.owned_browser||!l.safe_handoff||b.ha.proof(&g,l.now).is_none(){return Ok(());}
+            self.require_current()?;let s=self.session.as_ref().ok_or(Error::NotAuthenticated)?;
+            if !b.ha.matches(&self.instance,s){return Err(Error::IdentityChanged);}
+            b.handoff_receipt=None;
+            let _=handoff::complete(&mut WindowsSessionTransport,s,&r,&self.instance,Some(&g),"PRIMARY_TRANSFERRED",now_ms).map_err(Error::Ha)?;return Ok(());
+        }
+        let Some(r)=b.handoff.clone().filter(|r|r.target==self.instance&&r.pending(now_ms())&&r.id!=b.handoff_seen)else{return Ok(());};
+        if !local().safe_handoff||b.pending_confirm(){return Ok(());}
+        self.require_current()?;let s=self.session.as_ref().ok_or(Error::NotAuthenticated)?.clone();
+        if !b.ha.matches(&self.instance,&s){return Err(Error::IdentityChanged);}
+        b.handoff_seen=r.id.clone();
+        match b.ha.coordinator.targeted(&mut WindowsSessionTransport,&s,&r,&mut local,&mut preflight,generation){
+            Ok(Some(g))=>{b.ha.coordinator.update_lease_lane(&b.ha.lease,s.clone(),local());b.handoff_receipt=Some((r,g));Ok(())},
+            Ok(None)=>{let _=handoff::complete(&mut WindowsSessionTransport,&s,&r,&self.instance,None,"TARGET_NOT_READY",now_ms).map_err(Error::Ha)?;Ok(())},
+            Err(e)=>{b.ha.coordinator.mark_failure();b.ha.lease.clear();Err(Error::Ha(e))}
+        }
     }
     /// A modeless consent is a one-shot independent task, not a PRIMARY
     /// transition. Recheck the shared Agent session and existing exact CAS.

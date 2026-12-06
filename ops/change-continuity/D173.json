@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E377",
+    "id": "D173-E378",
     "date_vn": "2026-12-07",
-    "summary": "Verify E376 native candidate CI, preserve parity and release hold",
-    "status": "RUST_E376_NATIVE_4_OF_4_PASS__PRODUCT_PARITY_AND_RELEASE_HELD",
+    "summary": "Integrate native D157 targeted PRIMARY workflow with F5 and generation receipt",
+    "status": "RUST_D157_TARGETED_HANDOFF_REAL_F5_CAS_LEASE_RECEIPT_INTEGRATED__NATIVE_CI_PENDING__PARITY_HELD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -8396,6 +8396,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E378",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Native D157 targeted PRIMARY UI, real F5, generation CAS and lease result",
+      "status": "RUST_D157_TARGETED_HANDOFF_REAL_F5_CAS_LEASE_RECEIPT_INTEGRATED__NATIVE_CI_PENDING__PARITY_HELD",
+      "owner_approval": true,
+      "facts": [
+        "Owner reiterates complete existing approved Rust integration and release; no gate waiver. Live PR1006 E377 native CI 47713220513 4/4 PASS; Authority 47713220674, State 47713220662, D172 isolation 47713220531 PASS; legacy and E019/E190/E278/UI failures remain.",
+        "Port existing primary_handoff document into existing sync connection, no new provider resource or separate listener. Owner ready-agent selection and explicit confirmation, 30s request, field-mask CAS preserves support fields; target actual protected F5, current request/schedule/role/presence/lease and generation CAS; SUCCESS requires fresh matching lease and current PRIMARY. UI placed in existing PDA view. Native startup remains parity-held.",
+        "Do not invalidate independent lease proof solely for transient local handoff safety change. No legacy, D172, Stable, shared rules, existing OTA mutation."
+      ],
+      "unverified": [
+        "Exact E378 native CI; mixed-fleet request/lease and security proof, support-log workflow, independent SKU/Confirm lane, Office, remaining admin/fleet/UI/Host parity, signed independent setup/OTA and usage delta."
+      ],
+      "evidence": "v195 D157AgentFeatures.cs 182–299 and 512–594; FirestoreAgentLeaderCoordinator.cs 1126–1285; FirestoreD157Realtime.cs 691–811; AgentConfig exact primary_handoff and existing agent-operator rules. Added expiry, identity and generation tests.",
+      "next_action": "Verify exact native CI and repair defects; continue integrated remaining parity and signed distribution. No release until all applicable gates.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -9704,8 +9728,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "AUTOMATIC_HANDOFF_LOCAL_FENCES_INTEGRATED__RELEASE_PARITY_GATE_CLOSED",
-    "ci": "E376_NATIVE_4_OF_4_PASS",
+    "code": "D157_TARGETED_HANDOFF_INTEGRATED__RELEASE_PARITY_GATE_CLOSED",
+    "ci": "E378_NATIVE_CI_PENDING__E377_NATIVE_4_OF_4_PASS",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,

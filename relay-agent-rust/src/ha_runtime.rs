@@ -199,6 +199,42 @@ impl Coordinator{
         }
         self.request_refresh();Err(Error::InvalidRevision)
     }
+    /// Existing D157 manual target promotion. Actual protected F5 and fresh
+    /// request/schedule/generation proof precede role CAS.
+    pub fn targeted(&mut self,t:&mut impl Transport,s:&AuthenticatedSession,r:&crate::handoff::Handoff,
+        mut local:impl FnMut()->Local,mut preflight:impl FnMut()->bool,mut generation:impl FnMut()->String)->Result<Option<String>,Error>{
+        use crate::handoff;
+        let l=local();
+        if !l.owned_browser||!l.wms_ready||!l.relay(self.snapshot())||!l.safe_handoff||r.target!=self.instance{return Ok(None);}
+        if handoff::current(t,s,r,&self.instance,crate::usage_guard::now_ms)?.is_none()||!preflight(){return Ok(None);}
+        let gate=s.gate_session();
+        for _ in 0..4{
+            let read=ha_wire::read_roles(t,&gate)?;
+            let l=local();
+            if !l.owned_browser||!l.wms_ready||!l.safe_handoff||!l.relay(read.snapshot.as_ref())||!r.pending(l.now){return Ok(None);}
+            if let Some(old)=read.snapshot.as_ref().filter(|v|v.primary==self.instance){
+                let g=old.generation.clone();if g.is_empty(){return Err(Error::InvalidDocument);}
+                if handoff::current(t,s,r,&self.instance,crate::usage_guard::now_ms)?.is_none(){return Ok(None);}
+                let fresh=local();if !fresh.safe_handoff||!fresh.wms_ready||!fresh.relay(read.snapshot.as_ref()){return Ok(None);}
+                self.apply(Applied{role:Role::Primary,snapshot:Some(old.clone()),reason:"D157_HANDOFF_ALREADY_PRIMARY",renew_lease:true,recovery_authorized:false},fresh.now);
+                self.healthy=true;return Ok(Some(g));
+            }
+            let rows=presence::query_fresh(t,&gate,read.snapshot.as_ref(),l.now,50,"D157_HANDOFF_TARGET_DISCOVERY")?;
+            let lease=if let Some(old)=read.snapshot.as_ref().filter(|v|!v.primary.is_empty()&&!v.generation.is_empty()){
+                ha_wire::read_lease(t,&gate,&old.generation)?
+            }else{None};
+            if handoff::current(t,s,r,&self.instance,crate::usage_guard::now_ms)?.is_none(){return Ok(None);}
+            let fresh=local();
+            if !fresh.owned_browser||!fresh.wms_ready||!fresh.safe_handoff||!fresh.relay(read.snapshot.as_ref())||!r.pending(fresh.now){return Ok(None);}
+            let next=handoff::plan(&read,&self.instance,&rows,lease.as_ref(),fresh.now,&generation())?;
+            if ha_wire::write_roles(t,&gate,&next,&read,true,false)?{
+                let g=next.generation.clone();
+                self.apply(Applied{role:Role::Primary,snapshot:Some(next),reason:"D157_TARGETED_OWNER_HANDOFF",renew_lease:true,recovery_authorized:false},fresh.now);
+                self.healthy=true;self.request_refresh();return Ok(Some(g));
+            }
+        }
+        Err(Error::InvalidRevision)
+    }
     /// No WMS mutation from cached PRIMARY UI state. Call after current
     /// shared account/session proof, immediately before each business action.
     pub fn verify_confirm(&mut self,t:&mut impl Transport,s:&AuthenticatedSession,l:Local,ack:Option<&AckProof>)->Result<bool,Error>{

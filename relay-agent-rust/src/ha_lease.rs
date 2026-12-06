@@ -166,7 +166,7 @@ impl LaneInput{
     fn same(&self,b:&Self)->bool{
         Arc::ptr_eq(&self.session,&b.session)&&self.snapshot==b.snapshot&&self.role==b.role&&
             self.local.wms_ready==b.local.wms_ready&&self.local.owned_browser==b.local.owned_browser&&
-            self.local.urgent_wms_failure==b.local.urgent_wms_failure&&self.local.safe_handoff==b.local.safe_handoff
+            self.local.urgent_wms_failure==b.local.urgent_wms_failure
     }
     fn at(&self,now:i64)->Local{Local{now,..self.local}}
     fn allowed(&self,now:i64)->bool{

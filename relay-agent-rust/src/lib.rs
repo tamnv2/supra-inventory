@@ -26,6 +26,7 @@ pub mod windows_runtime;
 pub mod ha_election;
 pub mod presence;
 pub mod vps_wire;
+pub mod handoff;
 pub mod cdp;
 pub mod browser_dom;
 #[cfg(windows)]

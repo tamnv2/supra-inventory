@@ -122,6 +122,9 @@ const ID_SHIFT_NO:u16=147;
 const ID_SHIFT_EXTEND:u16=148;
 const ID_SHIFT_CANCEL:u16=149;
 const ID_SHIFT_EARLY:u16=150;
+const ID_HANDOFF_REFRESH:u16=152;
+const ID_HANDOFF_SEND:u16=153;
+const ID_HANDOFF_ROWS:u16=154;
 const ID_VPS_APPROVE:u16=160;
 const ID_VPS_DEFER:u16=161;
 fn wide(s:&str)->Vec<u16>{s.encode_utf16().chain(std::iter::once(0)).collect()}
@@ -174,7 +177,7 @@ impl Drop for SecretText{
 enum Action{Restore,Code(String),Login(String,SecretText),Logout(SecretText),Exit(SecretText),
     OpenWeb,CheckWeb,ProtectWeb,UnlockWeb(SecretText),StopWeb(SecretText),
     ManualSearch(String),ManualConfirm(Option<usize>),SkuRefresh,SkuManual(SecretText),NetworkRefresh,Schedule(ScheduleAction),
-    VpsDecision(String,Decision),BusinessWake,Shutdown}
+    HandoffRefresh,HandoffSend(String),VpsDecision(String,Decision),BusinessWake,Shutdown}
 enum Event{
     Conflict(Sender<bool>),
     WebOpened(HostWindow,bool),
@@ -184,6 +187,7 @@ enum Event{
     SkuRows(Vec<String>),SkuReady(bool),SkuApproval(String,Sender<bool>),
     NetworkStatus(&'static str,bool),Observation(Vec<String>),Schedule(ScheduleView),
     VpsNotice(Option<Notice>),VpsResult(String,bool,&'static str),
+    HandoffChoices(Vec<(String,String)>),HandoffStatus(&'static str),
     Finished{authenticated:bool,user:Option<String>,status:&'static str,close:bool,web_open:bool,web_locked:bool},
 }
 fn notify(tx:&Sender<Event>,window:usize,event:Event)->bool{
@@ -442,6 +446,11 @@ impl ApplicationBusiness{
             }
         }
         if !same_epoch(){b.network_transition()?;return Ok(());}
+        let pending=b.pending_confirm();
+        let target_sample=||{let mut l=sample();l.safe_handoff=epoch.is_some()&&same_epoch()&&!pending&&!signal.load(Ordering::Acquire)&&native_handoff_idle(window,ui_busy);l};
+        runtime.target_handoff_cycle(b,target_sample,||{let ok=web.as_mut().is_some_and(WebSession::targeted_preflight);ready_cell.set(ok);ok&&same_epoch()},generation)?;
+        if let Some(message)=runtime.handoff_status(b){let _=notify(tx,window,Event::HandoffStatus(message));}
+        if !same_epoch(){b.network_transition()?;return Ok(());}
         if runtime.business_confirm_due(b,sample()){
             let result=runtime.business_confirm_cycle(b,web.as_mut(),sample,wake.clone(),mode.wire(),generation)?;
             if result.rest_error.is_some(){self.next_ha=Instant::now();}
@@ -682,6 +691,18 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
                 business.next_ha=Instant::now();
                 (result,"Đã xác nhận lịch vận hành chung.",false)
             },
+            Action::HandoffRefresh=>{
+                let local=local_proof(web.as_ref().is_some_and(WebSession::operational_ready),web.as_ref().is_some_and(WebSession::protected),false);
+                let result=business.owner.as_ref().ok_or(Error::NotAuthenticated).and_then(|b|runtime.discover_handoff(b,local)).map(|rows|{
+                    let rows=rows.into_iter().map(|v|(v.presence.instance,format!("{} · {}",v.machine,v.user))).collect();
+                    let _=notify(&tx,window,Event::HandoffChoices(rows));
+                });(result,"Đã kiểm tra Agent đích đang sẵn sàng.",false)
+            },
+            Action::HandoffSend(target)=>{
+                let local=local_proof(web.as_ref().is_some_and(WebSession::operational_ready),web.as_ref().is_some_and(WebSession::protected),false);
+                let result=business.owner.as_mut().ok_or(Error::NotAuthenticated).and_then(|b|runtime.request_handoff(b,&target,local,&generation()));
+                (result,"Đã gửi yêu cầu; chờ máy đích xác nhận PRIMARY.",false)
+            },
             Action::NetworkRefresh=>{business.network_refresh();(Ok(()),"Đã yêu cầu kiểm tra lại kết nối.",false)},
             Action::VpsDecision(..)|Action::BusinessWake|Action::Shutdown=>unreachable!(),
         };
@@ -714,7 +735,7 @@ struct Controls{title:H,heading:H,user_label:H,user:H,password_label:H,password:
     login:H,code:H,logout:H,exit:H,status:H,runtime:H,overview_tab:H,web_tab:H,
     web_open:H,web_check:H,web_protect:H,web_stop:H,viewport:H,
     manual_tab:H,manual_label:H,manual_query:H,manual_search:H,manual_rows:H,manual_confirm:H,manual_all:H,
-    sku_tab:H,sku_refresh:H,sku_run:H,sku_rows:H,network:H,network_refresh:H,pda_tab:H,pda_rows:H,shift_tab:H,shift_status:H,shift_yes:H,shift_no:H,shift_extend:H,shift_cancel:H,shift_early:H}
+    sku_tab:H,sku_refresh:H,sku_run:H,sku_rows:H,network:H,network_refresh:H,pda_tab:H,pda_rows:H,shift_tab:H,shift_status:H,shift_yes:H,shift_no:H,shift_extend:H,shift_cancel:H,shift_early:H,handoff_label:H,handoff_rows:H,handoff_refresh:H,handoff_send:H}
 fn child(parent:H,instance:H,class:&str,title:&str,id:u16,style:u32,ex:u32)->io::Result<H>{
     let hwnd=unsafe{CreateWindowExW(ex,wide(class).as_ptr(),wide(title).as_ptr(),
         WS_CHILD|WS_VISIBLE|style,0,0,1,1,parent,id as usize as H,instance,ptr::null_mut())};
@@ -831,6 +852,8 @@ impl Controls{
             shift_yes:button("Có tăng ca",ID_SHIFT_YES)?,shift_no:button("Không tăng ca",ID_SHIFT_NO)?,
             shift_extend:button("Gia hạn +1 giờ",ID_SHIFT_EXTEND)?,shift_cancel:button("Kết thúc tăng ca",ID_SHIFT_CANCEL)?,
             shift_early:button("Bật sớm trước 05:45",ID_SHIFT_EARLY)?,
+            handoff_label:label("Chuyển Agent chính")?,handoff_rows:child(hwnd,instance,"LISTBOX","",ID_HANDOFF_ROWS,WS_TABSTOP|0x00200000|0x00100000,0x200)?,
+            handoff_refresh:button("Kiểm tra Agent",ID_HANDOFF_REFRESH)?,handoff_send:button("Chuyển PRIMARY",ID_HANDOFF_SEND)?,
         };
         unsafe{SendMessageW(c.user,EM_SETLIMITTEXT,128,0);SendMessageW(c.password,EM_SETLIMITTEXT,1024,0);SendMessageW(c.manual_query,EM_SETLIMITTEXT,240,0);}
         Ok(c)
@@ -863,6 +886,7 @@ impl Controls{
         for h in [self.sku_refresh,self.sku_run,self.sku_rows]{unsafe{ShowWindow(h,if sku{5}else{0});}}
         for h in [self.network,self.network_refresh]{unsafe{ShowWindow(h,if web||manual||sku||pda||shift{0}else{5});}}
         unsafe{ShowWindow(self.pda_rows,if pda{5}else{0});}
+        for h in [self.handoff_label,self.handoff_rows,self.handoff_refresh,self.handoff_send]{unsafe{ShowWindow(h,if pda{5}else{0});}}
         for h in [self.shift_status,self.shift_yes,self.shift_no,self.shift_extend,self.shift_cancel,self.shift_early]{
             unsafe{ShowWindow(h,if shift{5}else{0});}
         }
@@ -873,7 +897,10 @@ impl Controls{
             at(self.shift_early,left,278,field,34);at(self.status,left,330,inner,44);at(self.runtime,left,380,inner,42);
         }else if pda{
             at(self.status,left,96,inner,44);at(self.runtime,left,144,inner,42);
-            unsafe{MoveWindow(self.pda_rows,left,scale(190),inner,(r.bottom-scale(210)).max(1),1);}
+            let column=(inner-gap)/2;let right=left+column+gap;
+            unsafe{MoveWindow(self.pda_rows,left,scale(190),column,(r.bottom-scale(210)).max(1),1);}
+            at(self.handoff_label,right,190,column,24);at(self.handoff_refresh,right,218,column,30);at(self.handoff_send,right,254,column,30);
+            unsafe{MoveWindow(self.handoff_rows,right,scale(290),column,(r.bottom-scale(310)).max(1),1);}
         }else if sku{
             at(self.password_label,left,96,field,22);at(self.password,left,120,field,28);
             at(self.sku_refresh,left,162,half,32);at(self.sku_run,left+half+gap,162,half,32);
@@ -909,7 +936,7 @@ impl Controls{
     }
 }
 struct State{controls:Controls,configured:bool,busy:bool,ui_busy:Arc<AtomicBool>,authenticated:bool,
-    tx:Option<Sender<Action>>,rx:Option<Receiver<Event>>,web_tab:bool,manual_tab:bool,sku_tab:bool,pda_tab:bool,shift_tab:bool,shift:ScheduleView,last_shift_prompt:Option<i64>,network_busy:bool,sku_ready:bool,web_open:bool,web_locked:bool,web_window:Option<HostWindow>,tray_available:bool,tray_recreated:u32,manual_rows:Vec<(String,&'static str)>,last_consent_id:Option<String>}
+    tx:Option<Sender<Action>>,rx:Option<Receiver<Event>>,web_tab:bool,manual_tab:bool,sku_tab:bool,pda_tab:bool,shift_tab:bool,shift:ScheduleView,last_shift_prompt:Option<i64>,network_busy:bool,sku_ready:bool,web_open:bool,web_locked:bool,web_window:Option<HostWindow>,tray_available:bool,tray_recreated:u32,manual_rows:Vec<(String,&'static str)>,last_consent_id:Option<String>,handoff_choices:Vec<(String,String)>,handoff_owner:bool}
 impl State{
     fn update(&self){
         let usable=self.configured&&!self.busy;
@@ -924,6 +951,8 @@ impl State{
         enabled(self.controls.manual_tab,usable&&self.authenticated);
         enabled(self.controls.sku_tab,usable&&self.authenticated);
         enabled(self.controls.pda_tab,usable&&self.authenticated);
+        let handoff=RELEASE_PARITY_READY&&usable&&self.authenticated&&self.handoff_owner;
+        enabled(self.controls.handoff_refresh,handoff);enabled(self.controls.handoff_send,handoff&&!self.handoff_choices.is_empty());enabled(self.controls.handoff_rows,handoff);
         enabled(self.controls.shift_tab,usable&&self.authenticated);
         let shift=RELEASE_PARITY_READY&&usable&&self.authenticated;
         enabled(self.controls.shift_yes,shift&&self.shift.prompt.is_some());
@@ -1003,6 +1032,14 @@ impl State{
             ID_SHIFT_CANCEL if RELEASE_PARITY_READY&&self.authenticated&&self.shift.cancel=>{
                 if unsafe{MessageBoxW(hwnd,wide("Huỷ tăng ca ngay? App/PDA và Web sẽ chuyển sang trạng thái nghỉ sau khi lệnh được đồng bộ.").as_ptr(),
                     wide("Kết thúc tăng ca").as_ptr(),0x00000134)}==6{self.start(Action::Schedule(ScheduleAction::Cancel));}
+            },
+            ID_HANDOFF_REFRESH if RELEASE_PARITY_READY&&self.authenticated&&self.handoff_owner=>self.start(Action::HandoffRefresh),
+            ID_HANDOFF_SEND if RELEASE_PARITY_READY&&self.authenticated&&self.handoff_owner=>{
+                let index=unsafe{SendMessageW(self.controls.handoff_rows,0x0188,0,0)};
+                if index>=0{if let Some((id,label))=self.handoff_choices.get(index as usize).cloned(){
+                    let prompt=format!("Chuyển PRIMARY sang {}? Máy đích phải reload Web Confirm thật và xác minh lease.",label);
+                    if unsafe{MessageBoxW(hwnd,wide(&prompt).as_ptr(),wide("Chuyển Agent chính").as_ptr(),0x00000134)}==6{self.start(Action::HandoffSend(id));}
+                }}
             },
             ID_NETWORK_REFRESH if RELEASE_PARITY_READY&&self.authenticated=>self.start(Action::NetworkRefresh),
             ID_SKU_REFRESH if RELEASE_PARITY_READY&&self.authenticated=>self.start(Action::SkuRefresh),
@@ -1098,6 +1135,12 @@ impl State{
                     unsafe{SendMessageW(self.controls.pda_rows,0x0184,0,0);}
                     for row in rows{let row=wide(&row);unsafe{SendMessageW(self.controls.pda_rows,0x0180,0,row.as_ptr() as isize);}}
                 },
+                Some(Event::HandoffChoices(rows))=>{
+                    unsafe{SendMessageW(self.controls.handoff_rows,0x0184,0,0);}
+                    for (_,label) in &rows{let line=wide(label);unsafe{SendMessageW(self.controls.handoff_rows,0x0180,0,line.as_ptr() as isize);}}
+                    self.handoff_choices=rows;self.update();
+                },
+                Some(Event::HandoffStatus(message))=>text(self.controls.status,message),
                 Some(Event::SkuReady(ready))=>{self.sku_ready=ready;self.update();},
                 Some(Event::SkuRows(rows))=>{
                     unsafe{SendMessageW(self.controls.sku_rows,0x0184,0,0);}
@@ -1109,7 +1152,8 @@ impl State{
                 },
                 Some(Event::BusinessRevoked{web_open,cleaned})=>{
                     close_consent();self.last_consent_id=None;
-                    self.authenticated=false;self.web_open=web_open;self.web_locked=true;self.web_tab=false;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;self.sku_ready=false;
+                    self.authenticated=false;self.handoff_owner=false;self.handoff_choices.clear();unsafe{SendMessageW(self.controls.handoff_rows,0x0184,0,0);}
+                    self.web_open=web_open;self.web_locked=true;self.web_tab=false;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;self.sku_ready=false;
                     self.shift=Default::default();self.last_shift_prompt=None;text(self.controls.shift_status,&self.shift.status);self.network_busy=false;text(self.controls.network,"Mạng: Chưa xác định");
                     unsafe{SendMessageW(self.controls.sku_rows,0x0184,0,0);SendMessageW(self.controls.pda_rows,0x0184,0,0);}
                     if !web_open{self.web_window=None;}
@@ -1132,6 +1176,8 @@ impl State{
                     self.busy=false;self.ui_busy.store(false,Ordering::Release);self.authenticated=authenticated;self.web_open=web_open;self.web_locked=web_locked;
                     if !web_open{self.web_window=None;}
                     if !authenticated{close_consent();self.last_consent_id=None;self.web_tab=false;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;self.sku_ready=false;self.shift=Default::default();self.last_shift_prompt=None;text(self.controls.shift_status,&self.shift.status);self.network_busy=false;text(self.controls.network,"Mạng: Chưa xác định");unsafe{SendMessageW(self.controls.sku_rows,0x0184,0,0);SendMessageW(self.controls.pda_rows,0x0184,0,0);}}
+                    self.handoff_owner=authenticated&&user.as_ref().is_some_and(|u|u.eq_ignore_ascii_case("admin")||u.eq_ignore_ascii_case("tamnv2"));
+                    if !authenticated{self.handoff_choices.clear();unsafe{SendMessageW(self.controls.handoff_rows,0x0184,0,0);}}
                     if let Some(user)=user{text(self.controls.user,&user);}
                     text(self.controls.status,status);self.layout(hwnd,false);self.update();
                     if close{unsafe{DestroyWindow(hwnd);}return;}
@@ -1226,7 +1272,7 @@ fn startup_smoke()->io::Result<i32>{
     // offline smoke. Exercise the real SC_MINIMIZE, tray restore and SC_CLOSE
     // handlers on one HWND. No authenticated session or provider requests.
     let state=State{controls,configured:false,busy:false,ui_busy:Arc::new(AtomicBool::new(false)),authenticated:false,tx:None,rx:None,
-        web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,sku_ready:false,web_open:false,web_locked:true,web_window:None,tray_available:true,tray_recreated:0,manual_rows:Vec::new(),last_consent_id:None};
+        web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,sku_ready:false,web_open:false,web_locked:true,web_window:None,tray_available:true,tray_recreated:0,manual_rows:Vec::new(),last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false};
     STATE.with(|slot|*slot.borrow_mut()=Some(state));
     unsafe{ShowWindow(hwnd,5);SendMessageW(hwnd,WM_SYSCOMMAND,SC_MINIMIZE,0);}
     let hidden=unsafe{IsWindow(hwnd)!=0&&IsWindowVisible(hwnd)==0};
@@ -1268,7 +1314,7 @@ pub fn run()->io::Result<i32>{
     let (hwnd,controls)=create_window()?;
     let mut state=State{controls,configured:false,busy:false,ui_busy:Arc::new(AtomicBool::new(false)),authenticated:false,tx:None,rx:None,
         web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,sku_ready:false,web_open:false,web_locked:true,web_window:None,
-        tray_available:tray_add(hwnd),tray_recreated:unsafe{RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())},manual_rows:Vec::new(),last_consent_id:None};
+        tray_available:tray_add(hwnd),tray_recreated:unsafe{RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())},manual_rows:Vec::new(),last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false};
     let mut worker_handle=None;
     if let Some((key,url))=config(){
         let base=std::env::var_os("LOCALAPPDATA").map(PathBuf::from)

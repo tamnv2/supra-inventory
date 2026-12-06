@@ -118,7 +118,7 @@ fn firestore_path<'a>(url:&'a str,method:&str)->Option<&'a str>{
     if doc=="operating_schedule"{return (method=="PATCH").then_some(path);}
     if doc=="agent_sync"{return (method=="GET"&&path==crate::shared_schedule::SIGNAL_PATH||
         method=="PATCH"&&path.starts_with(&format!("{}?",crate::shared_schedule::SIGNAL_PATH))).then_some(path);}
-    if matches!(doc,"roles"|"vps_ready"|"vps_reclaim"){return Some(path);}
+    if matches!(doc,"roles"|"vps_ready"|"vps_reclaim"|"primary_handoff"){return Some(path);}
     let generation=doc.strip_prefix("lease_")?;
     if generation.is_empty()||!generation.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'|b'%')){return None;}
     Some(path)
@@ -392,7 +392,7 @@ impl crate::sku_worker::Wire for WindowsSkuWire{
 mod presence_scope_tests{
     use super::*;
     #[test]fn existing_presence_and_vps_paths_only(){
-        for doc in ["vps_ready","vps_reclaim"]{
+        for doc in ["vps_ready","vps_reclaim","primary_handoff"]{
             let path=format!("https://{HOST}{COORD_PREFIX}{doc}");
             assert!(firestore_path(&path,"GET").is_some());assert!(firestore_path(&path,"PATCH").is_some());
             assert!(firestore_path(&path,"DELETE").is_none());

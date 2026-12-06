@@ -60,6 +60,7 @@ impl<W:Wire> Browser<W>{
         }
         self.reload_confirm(Duration::from_secs(8))
     }
+    pub(crate) fn targeted_preflight(&mut self)->Result<(),Error>{self.require_ready()?;self.reload_confirm(Duration::from_secs(12))}
     fn reload_confirm(&mut self,budget:Duration)->Result<(),Error>{
         self.arrival_proven=false;self.client.reload()?;
         let deadline=Instant::now()+budget;let mut stable=None;

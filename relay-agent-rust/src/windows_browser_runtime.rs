@@ -47,6 +47,10 @@ impl WebSession{
     pub fn refresh_business_readiness(&mut self)->bool{
         self.prepare_confirm().is_ok_and(|(_,proof)|proof.ready)
     }
+    pub fn targeted_preflight(&mut self)->bool{
+        if !self.operational_ready(){return false;}
+        let ok=self.browser.as_mut().is_some_and(|b|b.targeted_preflight().is_ok());self.operational=ok;ok
+    }
     pub fn protect(&mut self)->Result<(),Error>{
         self.window.protect().map_err(|_|Error::BrowserUnavailable)?;
         self.protected=true;self.operational=false;
