@@ -7,9 +7,9 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E318",
+    "id": "D173-E319",
     "date_vn": "2026-12-06",
-    "summary": "Native HTTPS/auth and HA wire implemented; 51 core + 3 Host tests verified; latest lifecycle CI pending; full app absent",
+    "summary": "54 core tests PASS; full application and release incomplete",
     "status": "PARTIAL_CORE_AND_HOST_NO_RELEASE",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
@@ -6952,6 +6952,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E319",
+      "date_vn": "2026-12-06",
+      "kind": "TEST",
+      "change_id": "D173",
+      "topic": "Verify integrated session lifecycle on Windows",
+      "status": "CORE_54_TESTS_PASS__NO_FULL_AGENT_RELEASE",
+      "owner_approval": true,
+      "facts": [
+        "Core job 146140762451 on run 47668143691, exact candidate 995fc53d2ead0818cc84c4c6adb2b656a85ac6e5, verified 54/54 tests and release-profile library build. Added mixed-version conflict cancellation, explicit replacement and no forced restore tests.",
+        "Same run Host job 146140762657 success.",
+        "Full Agent application, operational UI and live end-to-end parity remain incomplete; no publication or merge."
+      ],
+      "unverified": [
+        "Field auth and mixed-version live coordination, WMS Confirm workflow, full installer/OTA and complete product parity; legacy CI gate reconciliation."
+      ],
+      "evidence": "PR1006; CI 47668143691 job 146140762451; prior Host CI 47667989271; source 995fc53d2ead0818cc84c4c6adb2b656a85ac6e5",
+      "next_action": "Complete remaining implementation and prove release gates before publishing.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -8260,15 +8284,15 @@
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
     "code": "PARTIAL_CORE_HOST_AUTH_HA_WIRE",
-    "ci": "WINDOWS_CORE_51_HOST_3_TESTS_PASS__LATEST_LIFECYCLE_PENDING",
+    "ci": "WINDOWS_CORE_54_TESTS_PASS__HOST_3_TESTS_PASS__FULL_APP_NOT_READY",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47667989271,
-    "core_ci_source_sha": "d7cfd67db9eccf9c4f0bfb07a679c98459a1cf67",
+    "core_ci_run": 47668143691,
+    "core_ci_source_sha": "995fc53d2ead0818cc84c4c6adb2b656a85ac6e5",
     "legacy_ci": "E190_E019_E278_UI_DESIGN_FAIL__RECONCILIATION_PENDING",
-    "host_ci_run": 47667989271,
+    "host_ci_run": 47668143691,
     "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
     "latest_candidate_sha": "995fc53d2ead0818cc84c4c6adb2b656a85ac6e5",
     "latest_candidate_ci": 47668143691
