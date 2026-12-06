@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E351",
+    "id": "D173-E352",
     "date_vn": "2026-12-07",
-    "summary": "Owner continue; native authenticated HA lifecycle and failed-refresh mailbox revocation",
-    "status": "RUST_NATIVE_HA_LIFECYCLE_SOURCE__CI_PENDING__RELEASE_HOLD",
+    "summary": "Consolidated native business composition and isolated history",
+    "status": "RUST_NATIVE_BUSINESS_COMPOSITION__CI_PENDING__RELEASE_HOLD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7746,6 +7746,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E352",
+      "date_vn": "2026-12-07",
+      "kind": "OWNER_COMMAND",
+      "change_id": "D173",
+      "topic": "Owner requests consolidated implementation and verification through Rust 2.0.0 release",
+      "status": "RUST_NATIVE_BUSINESS_COMPOSITION__CI_PENDING__RELEASE_HOLD",
+      "owner_approval": true,
+      "facts": [
+        "Owner directs fewer isolated tests and complete direct v195 migration; mandatory parity, signed distribution and isolation gates unchanged.",
+        "Single change set binds native HA/Confirm to real protected browser arrival/reload proof and isolated D160 terminal history; no scheduler activation or shared resource mutation.",
+        "E351 exact CI unavailable from GitHub connector; E350 verified run 47684889265 remains last proven."
+      ],
+      "unverified": [
+        "Native compile and integrated CI; listener, quota/presence, actual UI scheduler, SKU, history sync, telemetry, installer/signature/OTA, mixed fleet and four baseline failures."
+      ],
+      "evidence": "PR1006; prior head d0224f090dc633a1537cbf8c6beffda8be45dd56; v195 D160UiHistory.cs and existing source-pinned Confirm DOM barrier.",
+      "next_action": "Complete application runtime parity and consolidated verification before independent signed release.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -9053,8 +9077,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_NATIVE_HA_LIFECYCLE_COMPOSED__NO_LIVE_ACTIVATION",
-    "ci": "E351_EXACT_CI_PENDING",
+    "code": "PARTIAL_NATIVE_BUSINESS_COMPOSED__NO_LIVE_ACTIVATION",
+    "ci": "E352_CONSOLIDATED_CI_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,

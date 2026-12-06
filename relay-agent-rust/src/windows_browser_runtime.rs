@@ -26,7 +26,7 @@ impl ViewStatus{
     }
 }
 pub struct WebSession{
-    host:OwnedHost,window:HostWindow,protected:bool,browser:Option<Browser<Socket>>,
+    host:OwnedHost,window:HostWindow,protected:bool,browser:Option<Browser<Socket>>,operational:bool,
 }
 impl WebSession{
     pub fn open(runtime:&mut SessionRuntime<'_>)->Result<Self,Error>{
@@ -38,7 +38,7 @@ impl WebSession{
             thread::sleep(Duration::from_millis(100));
         };
         window.protect().map_err(|_|Error::BrowserUnavailable)?;
-        Ok(Self{host,window,protected:true,browser:None})
+        Ok(Self{host,window,protected:true,browser:None,operational:false})
     }
     pub fn window(&self)->HostWindow{self.window.clone()}
     pub fn protected(&self)->bool{self.protected}
@@ -48,13 +48,15 @@ impl WebSession{
     }
     pub fn unlock(&mut self,runtime:&mut SessionRuntime<'_>,password:&str)->Result<(),Error>{
         runtime.unlock_owned_host(&self.window,password)?;
-        self.protected=false;Ok(())
+        self.protected=false;self.operational=false;
+        if let Some(b)=self.browser.as_mut(){b.invalidate();}
+        Ok(())
     }
     /// Only a user-requested, read-only DOM probe. Keep the current Host
     /// alive on CDP loss; do not relaunch, reload, or infer operational READY.
     pub fn probe(&mut self,runtime:&mut SessionRuntime<'_>)->Result<ViewStatus,Error>{
         if let Err(e)=runtime.require_current(){
-            let _=self.protect();self.browser=None;return Err(e);
+            let _=self.protect();self.browser=None;self.operational=false;return Err(e);
         }
         if self.browser.is_none(){
             let client=self.host.attach().map_err(|_|Error::BrowserUnavailable)?;
@@ -62,11 +64,32 @@ impl WebSession{
         }
         match self.browser.as_mut().ok_or(Error::BrowserUnavailable)?.readiness(){
             Ok(v)=>Ok(ViewStatus::classify(&v)),
-            Err(_)=>{self.browser=None;Err(Error::BrowserUnavailable)}
+            Err(_)=>{self.browser=None;self.operational=false;Err(Error::BrowserUnavailable)}
         }
     }
+    /// Use v195's real arrival/reload barrier, not displayed DOM status.
+    /// Only the protected owned Host can admit native Confirm processing.
+    pub(crate) fn prepare_confirm(&mut self)->Result<(&mut Browser<Socket>,crate::confirm_pipeline::Readiness),Error>{
+        if !self.protected{return Err(Error::BrowserUnavailable);}
+        if self.browser.is_none(){
+            let client=self.host.attach().map_err(|_|Error::BrowserUnavailable)?;
+            self.browser=Some(Browser::new(client));self.operational=false;
+        }
+        let proof=(||{
+            let b=self.browser.as_mut().ok_or(Error::BrowserUnavailable)?;
+            if !self.operational{b.establish().map_err(|_|Error::BrowserUnavailable)?;}
+            let v=b.readiness().map_err(|_|Error::BrowserUnavailable)?;
+            if ViewStatus::classify(&v)!=ViewStatus::ConfirmDomReady{return Err(Error::BrowserUnavailable);}
+            Ok(v)
+        })();
+        let v=match proof{Ok(v)=>v,Err(e)=>{self.browser=None;self.operational=false;return Err(e);}};
+        self.operational=true;
+        let ready=crate::confirm_pipeline::Readiness{ready:true,login_required:false,ready_standby:false,
+            recent_populated_view:v.get("picklistCodeCount").and_then(Value::as_u64).unwrap_or(0)>0,degraded:false};
+        Ok((self.browser.as_mut().ok_or(Error::BrowserUnavailable)?,ready))
+    }
     pub fn stop(&mut self)->Result<(),Error>{
-        self.browser=None;self.host.stop().map(|_|()).map_err(|_|Error::BrowserStopUnverified)
+        self.browser=None;self.operational=false;self.host.stop().map(|_|()).map_err(|_|Error::BrowserStopUnverified)
     }
 }
 #[cfg(test)]

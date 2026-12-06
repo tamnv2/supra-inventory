@@ -11,7 +11,7 @@ use crate::{auth::{self,AuthenticatedSession},firestore_session::{FirestoreStore
 pub enum Error{AlreadyAuthenticated,NotAuthenticated,Auth(auth::Error),
     Shared(session_lifecycle::Error<StoreError>),LocalStorage,VerificationDenied,
     IdentityChanged,ReleaseDeferred,BrowserUnavailable,BrowserStopUnverified,
-    Ha(StoreError),HaStopUnverified}
+    Ha(StoreError),HaStopUnverified,HistoryStorage}
 pub struct SessionRuntime<'a>{
     paths:LocalPaths,instance:String,machine:String,
     auth:WindowsAuthTransport<'a>,store:FirestoreStore<WindowsSessionTransport>,
@@ -35,6 +35,17 @@ impl NativeHa{
     fn matches(&self,instance:&str,s:&AuthenticatedSession)->bool{
         self.instance==instance&&self.firebase_uid==s.firebase_uid&&self.app_user_id==s.app_user_id
     }
+}
+#[path="history.rs"]
+mod history;
+/// One owner for native HA, serialized Confirm and local terminal history.
+/// No scheduler or listener is started implicitly.
+pub struct NativeBusiness{
+    ha:NativeHa,confirm:crate::confirm_runtime::ConfirmRuntime,history:history::History,
+}
+impl NativeBusiness{
+    pub fn history_snapshot(&self)->String{self.history.compact_snapshot()}
+    pub fn history_invalid_records(&self)->usize{self.history.invalid_records()}
 }
 fn now_ms()->i64{
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
@@ -164,6 +175,49 @@ impl<'a> SessionRuntime<'a>{
         let session=self.session.as_ref().ok_or(Error::NotAuthenticated)?;
         if !ha.matches(&self.instance,session){return Err(Error::IdentityChanged);}
         ha.coordinator.release(&mut WindowsSessionTransport,session,195,now_ms(),generation).map_err(Error::Ha)
+    }
+    pub fn start_business(&mut self)->Result<NativeBusiness,Error>{
+        let mut history=history::History::new(self.paths.data.clone());
+        history.load_day(now_ms()).map_err(|_|Error::HistoryStorage)?;
+        Ok(NativeBusiness{ha:self.start_ha()?,confirm:crate::confirm_runtime::ConfirmRuntime::default(),history})
+    }
+    pub fn business_ha_cycle(&mut self,b:&mut NativeBusiness,local:impl FnMut()->crate::ha_runtime::Local,
+        office:bool,probe:impl FnMut()->bool,generation:impl FnMut()->String)
+        ->Result<Option<Vec<crate::presence::View>>,Error>{
+        self.ha_cycle(&mut b.ha,local,office,probe,generation)
+    }
+    /// Bind native Confirm to the real protected browser and accepted HA
+    /// generation; only durable ACK outcomes enter isolated local history.
+    pub fn business_confirm_cycle(&mut self,b:&mut NativeBusiness,web:&mut crate::windows_browser_runtime::WebSession,
+        local:impl Fn()->crate::ha_runtime::Local,poll:crate::confirm_runtime::PollState,
+        listener:Vec<crate::confirm_wire::Pending>,network:&str,token:impl FnMut()->String,
+        reserve:impl FnMut()->bool,presence:impl FnMut(&serde_json::Value)->Option<i64>)
+        ->Result<crate::confirm_runtime::CycleResult,Error>{
+        self.refresh_if_needed()?;
+        let session=self.session.as_ref().ok_or(Error::NotAuthenticated)?;
+        if b.ha.stopping||!b.ha.matches(&self.instance,session){return Err(Error::IdentityChanged);}
+        let agent=session.login_name.clone();
+        let generation=b.ha.coordinator.snapshot().map(|s|s.generation.clone()).unwrap_or_default();
+        let instance=b.ha.instance.clone();
+        let lease=&b.ha.lease;
+        let (browser,ready)=match web.prepare_confirm(){
+            Ok(x)=>x,Err(e)=>{lease.clear();b.ha.coordinator.mark_failure();return Err(e);}
+        };
+        let proof=||lease.proof(&instance,&generation,now_ms());
+        let sample=||{let mut l=local();l.now=now_ms();l};
+        let mut history_error=false;
+        let history=&mut b.history;
+        let result=self.confirm_cycle(&mut b.confirm,&mut b.ha.coordinator,&mut WindowsSessionTransport,
+            sample,proof,browser,ready,poll,listener,network,token,reserve,presence,|doc,out|{
+                if history.record_ack(now_ms(),&agent,doc,out).is_err(){history_error=true;}
+            })?;
+        if !b.ha.coordinator.coordination_healthy(){lease.clear();}
+        if history_error{return Err(Error::HistoryStorage);}
+        Ok(result)
+    }
+    /// Caller stops ingress before joining REST, lease and shared role.
+    pub fn stop_business(&mut self,b:&mut NativeBusiness,generation:impl FnMut()->String)->Result<(),Error>{
+        b.confirm.stop();self.stop_ha(&mut b.ha,generation)
     }
     /// Serialized session worker only. Refresh before borrowing session and
     /// bind the production Firestore store to the Confirm authority adapter.
