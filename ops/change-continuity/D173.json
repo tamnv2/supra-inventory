@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E328",
+    "id": "D173-E329",
     "date_vn": "2026-12-06",
-    "summary": "E327 Core91/92 FAIL; repair CDP transport and resolve pinned candidate lock",
-    "status": "PARTIAL_RUST_CDP_REPAIR_LOCK_PENDING",
+    "summary": "Pinned CDP repair lock resolved; exact locked CI pending",
+    "status": "PARTIAL_RUST_CDP_REPAIR_CI_PENDING",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7196,6 +7196,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E329",
+      "date_vn": "2026-12-06",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Pin reviewed loopback WebSocket dependency lock",
+      "status": "CDP_REPAIR_LOCK_RESOLVED__EXACT_CI_PENDING",
+      "owner_approval": true,
+      "facts": [
+        "E328 exact source 07d8e11aa48ca4197b87bb6d96a24ed653dc0f57 resolver job 146159806951 PASS, CI 47674119090. Core --locked fails as expected until lock update; no release action.",
+        "Checked generated lock package name/version diff: no previous package versions removed; 20 new transitive entries including pinned tungstenite 0.28.0, handshake only. No remote TLS or proxy use introduced in CDP.",
+        "Commit exact generated Cargo.lock and remove temporary resolver. Retain original locked core/host build and test gates, DOM syntax and native loopback deadline fixture."
+      ],
+      "unverified": [
+        "Exact locked Windows repair CI and full runtime/business/UI/installer parity, mixed fleet, release signing and field verification."
+      ],
+      "evidence": "PR1006; CI 47674119090 job 146159806951; lock marker and reviewed package delta.",
+      "next_action": "Verify new exact locked Windows core and native loopback timeout behavior; continue operational integration before gated release.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -8504,7 +8528,7 @@
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
     "code": "PARTIAL_NATIVE_AGENT_AUTH_HA_PRESENCE_VPS_CDP_DOM_HOST_SKU",
-    "ci": "CORE91_PASS_1_FAIL__CDP_DEADLINE_TRANSPORT_REPAIR_LOCK_PENDING",
+    "ci": "CDP_REPAIR_LOCK_RESOLVED__EXACT_CI_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
@@ -8514,8 +8538,8 @@
     "legacy_ci": "EXACT_V195_BASELINE_FOUR_FAIL__NO_WAIVER",
     "host_ci_run": 47673660626,
     "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
-    "latest_candidate_sha": "efc36ccc6ee8af31764b64184a379c3390db205e",
-    "latest_candidate_ci": 47673660626,
+    "latest_candidate_sha": "07d8e11aa48ca4197b87bb6d96a24ed653dc0f57",
+    "latest_candidate_ci": 47674119090,
     "agent_build": "NATIVE_EXE_STARTUP_SMOKE_PASS__NOT_OPERATIONAL_PARITY"
   }
 }

@@ -18,21 +18,21 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E328",
+    "checkpoint_id": "D173-E329",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "CORE91_PASS_1_FAIL__CDP_DEADLINE_TRANSPORT_REPAIR_LOCK_PENDING",
+    "status": "CDP_REPAIR_LOCK_RESOLVED__EXACT_CI_PENDING",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c",
-    "source_ci_sha": "efc36ccc6ee8af31764b64184a379c3390db205e",
+    "source_ci_sha": "07d8e11aa48ca4197b87bb6d96a24ed653dc0f57",
     "source_ci_run_ids": [
-      47673660626,
-      47673660283,
-      47673660702,
-      47673660267
+      47674119090,
+      47674118752,
+      47674118807,
+      47674119292
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": false,
