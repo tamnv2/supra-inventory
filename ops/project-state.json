@@ -15360,8 +15360,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_NATIVE_SESSION_CONFIRM_AUTHORITY_BINDING",
-    "ci": "E343_CORE129_HOST_DOM_AUTHORITY_STATE_D172_PASS",
+    "code": "PARTIAL_NATIVE_SESSION_CONFIRM_AUTHORITY_BINDING__HOST_STOP_RETRY_FIX",
+    "ci": "E344_CORE_HOST_DOM_PASS__E345_PENDING",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
@@ -15371,8 +15371,8 @@
     "legacy_ci": "EXACT_V195_BASELINE_FOUR_FAIL__NO_WAIVER",
     "host_ci_run": 47680129722,
     "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",
-    "latest_candidate_sha": "97cb7b5650e170186f6ee2a4fc66bc91c0eda5b9",
-    "latest_candidate_ci": 47680129722,
+    "latest_candidate_sha": "5bb9b6ae57276320e1e9b150467814c9025bfddc",
+    "latest_candidate_ci": null,
     "agent_build": "NATIVE_EXE_STARTUP_SMOKE_PASS__NOT_OPERATIONAL_PARITY"
   }
 }
