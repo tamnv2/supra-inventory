@@ -127,7 +127,7 @@ impl OwnedHost{
         self.process.verify(self.port)?;
         Ok(client)
     }
-    pub fn stop(mut self)->io::Result<ExitStatus>{self.process.stop()}
+    pub fn stop(&mut self)->io::Result<ExitStatus>{self.process.stop()}
 }
 #[cfg(test)]
 mod tests{
