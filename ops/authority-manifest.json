@@ -269,9 +269,9 @@
       "otherwise main canonical journal"
     ],
     "active_working_change_id": "D173",
-    "active_working_pr": 1002,
-    "ref_rule": "D173_E306_E305_RECOVERY_EXACT_CI_PIN_PASS__PROTECTED_RELEASE_PENDING",
-    "freshness": "2026_12_06_D173_E306",
+    "active_working_pr": 1003,
+    "ref_rule": "D173_E307_AGENT195_OTA_ONLY_TRIGGER_RECOVERY__WORKER_TRANSPORT_PASS",
+    "freshness": "2026_12_06_D173_E307",
     "conflict_rule": "E126_OWNER_DOCS_BACKLOG_ONLY__NO_CODE_OR_RELEASE__E125_AGENT165_TECH_PASS_UNCHANGED__D172_HOLD__STABLE_OWNER_GATED",
     "d172_isolated_exception": {
       "approved": "2026-10-22",

@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   pickface-sku-source:
-    if: github.head_ref == 'fix/d173-e305-pickface-prod-readback-20261206'
+    if: github.head_ref == 'fix/d173-e305-pickface-prod-readback-20261206' || github.head_ref == 'fix/d173-e307-agent195-release-trigger-20261206'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -26,12 +26,12 @@ jobs:
         run: |
           node --experimental-strip-types --test tests/d173-e298-pickface-sku.test.mjs tests/d173-e302-base-units-publish.test.mjs
           node --test tests/d167-sku-provenance.test.mjs tests/d167-three-slot-sku.test.mjs tests/d173-e130-sku-schedule.test.mjs tests/d172-*.test.mjs
-          python3 tools/d173_e298_pickface_release_gate.py --preflight
+          if [ "$GITHUB_HEAD_REF" = 'fix/d173-e307-agent195-release-trigger-20261206' ]; then python3 tools/d173_e307_agent195_release_gate.py --preflight; else python3 tools/d173_e298_pickface_release_gate.py --preflight; fi
           node --check tools/d173_e298_pickface_smoke.mjs
           python3 tools/d173_isolation_guard.py --base "${{ github.event.pull_request.base.sha }}" --head HEAD
 
   agent-base-units-native:
-    if: github.head_ref == 'fix/d173-e305-pickface-prod-readback-20261206'
+    if: github.head_ref == 'fix/d173-e305-pickface-prod-readback-20261206' || github.head_ref == 'fix/d173-e307-agent195-release-trigger-20261206'
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
