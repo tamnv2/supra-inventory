@@ -6794,6 +6794,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-AGENT-RUST-V2-MIXED-FLEET-OWNER-CLARIFICATION-20261206",
+      "date_vn": "2026-12-06",
+      "kind": "OWNER_CLARIFICATION",
+      "change_id": "D173",
+      "topic": "Mixed v195 and Rust v2.x simultaneous operation with global per-account Agent session uniqueness",
+      "status": "OWNER_CONFIRMED_REQUIREMENT__PARITY_TEST_PENDING",
+      "owner_approval": true,
+      "facts": [
+        "Owner clarifies both executables may run and authenticate concurrently on the same PC using different eligible accounts; same account must not have two valid Agent sessions across versions.",
+        "Both versions participate in the same existing fleet coordination and priority order; eligible VPS PRIMARY handles Confirm independent of version. Preserve existing WMS readiness, lease, reclaim/Owner approval, fallback and dedupe rules; no unconditional takeover.",
+        "Verified v195 FirestoreAgentSessionGate Claim checks conflicting instance and IsCurrent requires exact instance; FirestoreAgentLeaderCoordinator uses shared role/lease and VPS reclaim logic."
+      ],
+      "unverified": [
+        "Mixed-version Windows runtime, same-account cross-version conflict, priority, failover and dedupe behavior not tested in Rust."
+      ],
+      "evidence": "relay-agent-v195: FirestoreAgentSessionGate.cs L33-70; FirestoreAgentLeaderCoordinator.cs L1335-1455; PR1006 prior Owner decision",
+      "next_action": "Add mixed-version same-PC tests with separate local identity/profile and shared authoritative session/HA; test both login directions, no version-based priority, VPS readiness/reclaim and exactly-once Confirm. No runtime change yet.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
