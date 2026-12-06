@@ -6715,6 +6715,32 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-AGENT-RUST-UI-REVIEW-20261206",
+      "date_vn": "2026-12-06",
+      "kind": "OWNER_REQUEST_DESIGN_REVIEW",
+      "change_id": "D173",
+      "topic": "Rust Agent migration design; preserve all current business behavior",
+      "status": "DESIGN_ONLY__NATIVE_RENDER_AND_PARITY_NOT_VERIFIED",
+      "owner_approval": false,
+      "facts": [
+        "Owner requested source-grounded complete UI design before implementation: retain current business logic, reduce local resource usage and UI stalls.",
+        "Verified main 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c, PR1003 closed and merged, relay-agent-v195 published 2026-12-06. Agent WinForms source and separate WebView2 host present.",
+        "Reviewed overview/sidebar, restricted history, SKU scheduling, Usage 33 metrics, performance, unlock, network, exit and contact dialogs. No real data used."
+      ],
+      "unverified": [
+        "Exact native Windows Rust screenshots and DPI parity; complete dynamic notification string census; CPU/RAM before-after; migration and OTA compatibility; channel readback"
+      ],
+      "proposal": [
+        "Native Rust UI with retained WebView2 runtime; event-driven redraw, existing cadence and RBAC; no business or provider change. Preview is layout reference, not executable or verified Rust rendering."
+      ],
+      "evidence": "relay-agent-v195; PR1003; main 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c; relay-agent/Program.cs, D173E179OverviewNoScroll.cs, D173E038Sidebar.cs, D167SkuUi.cs, D160UiHistory.cs, D173E089UsageCards.cs",
+      "next_action": "Owner review visual proposal only; build and compare native UI before claiming pixel parity. No production mutation.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
