@@ -7696,7 +7696,7 @@
     "journal": "ops/change-continuity/D173.json",
     "working_branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
-    "latest_checkpoint_id": "D173-E316",
+    "latest_checkpoint_id": "D173-E317",
     "checkpoint_date_vn": "2026-12-06",
     "capture_policy": "EACH_SUBSTANTIVE_DXXX_TURN_APPEND_AND_VERIFY_GITHUB_COMMIT__READ_ONLY_NO_OP_NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
@@ -7705,7 +7705,7 @@
     "write_not_available": "CHECKPOINT_NOT_SAVED__DO_NOT_CLAIM_DURABLE",
     "working_pr": 1006,
     "active_working_branch": "docs/d173-agent-rust-ui-review-20261206",
-    "working_pr_lifecycle": "PR1006_OPEN_DRAFT_PARTIAL_CORE"
+    "working_pr_lifecycle": "PR1006_OPEN_DRAFT_PARTIAL_CORE_AND_HOST"
   },
   "d167_web_visual_layout_20261012": {
     "status": "OWNER_APPROVED_BETA_RELEASE__PENDING_MAIN_CI_DEPLOY_HEALTH",
@@ -15360,14 +15360,16 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "PARTIAL_CORE_AND_NATIVE_LOCAL_ISOLATION",
-    "ci": "WINDOWS_CORE_23_TESTS_PASS__FULL_APP_CI_NOT_READY",
+    "code": "PARTIAL_CORE_AND_NATIVE_HOST",
+    "ci": "WINDOWS_CORE_41_HOST_3_TESTS_PASS__FULL_APP_CI_NOT_READY",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47664393982,
-    "core_ci_source_sha": "e32d53545bc8fa7f71d67742cb22661b111ec5c7",
-    "legacy_ci": "E190_FAIL_HISTORICAL_BASELINE_ASSERTIONS"
+    "core_ci_run": 47666818466,
+    "core_ci_source_sha": "11da1d4ee7ff991e9d8d3603b8362974df616c5e",
+    "legacy_ci": "E190_E019_E278_UI_DESIGN_FAIL__RECONCILIATION_PENDING",
+    "host_ci_run": 47666818466,
+    "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED"
   }
 }
