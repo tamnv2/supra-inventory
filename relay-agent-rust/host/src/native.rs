@@ -224,7 +224,9 @@ fn finish_view(view:View,kind:Kind,epoch:usize,pending:Option<Pending>)->Result<
         let core=state(|s|s.main.as_ref().map(|v|v.core.clone())).flatten().ok_or_else(fail)?;
         let url=wide(&url);unsafe{core.Navigate(PCWSTR(url.as_ptr()))?;}
     }
-    apply_shield();queue_sync();Ok(())
+    // SKU side view must not alter Confirm focus or presentation.
+    if kind!=Kind::Sku{apply_shield();queue_sync();}
+    Ok(())
 }
 fn begin_view(kind:Kind,pending:Option<Pending>){
     let info=state(|s|{
@@ -297,22 +299,53 @@ fn runtime_permissions(runtime:&Path){
         }
     }
 }
+fn resolve_before_create(path:&Path)->Result<PathBuf>{
+    let mut existing=path;
+    let mut suffix=Vec::new();
+    loop{
+        match existing.canonicalize(){
+            Ok(mut resolved)=>{
+                for leaf in suffix.iter().rev(){resolved.push(leaf);}
+                return Ok(resolved);
+            }
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{
+                suffix.push(existing.file_name().ok_or_else(fail)?.to_os_string());
+                existing=existing.parent().ok_or_else(fail)?;
+            }
+            Err(_)=>return Err(fail()),
+        }
+    }
+}
 fn prepare(mut options:Options)->Result<Options>{
     if !cfg!(target_pointer_width="64"){return Err(fail());}
     let runtime=options.runtime.canonicalize().map_err(|_|fail())?;
     if !isolated_runtime(&runtime)||!runtime.join("msedgewebview2.exe").is_file(){return Err(fail());}
-    // Validate existing parent before creating a fresh profile (junction safety).
-    if let Some(parent)=options.profile.parent(){
-        fs::create_dir_all(parent).map_err(|_|fail())?;
-        let actual=parent.canonicalize().map_err(|_|fail())?.join(PROFILE_LEAF);
-        if !isolated_profile(&actual){return Err(fail());}
-    }
+    // Validate the canonical existing ancestor and uncreated suffix before
+    // any mkdir, then verify the actual final path again.
+    if !isolated_profile(&resolve_before_create(&options.profile)?){return Err(fail());}
     fs::create_dir_all(&options.profile).map_err(|_|fail())?;
     let profile=options.profile.canonicalize().map_err(|_|fail())?;
     if !isolated_profile(&profile){return Err(fail());}
     options.runtime=runtime;options.profile=profile;Ok(options)
 }
+fn environment_matches_profile(env:&ICoreWebView2Environment)->bool{
+    let result=(||->Result<bool>{
+        let extended=env.cast::<ICoreWebView2Environment7>()?;
+        let folder=text_from(|p|unsafe{extended.UserDataFolder(p)})?;
+        let actual=PathBuf::from(folder).canonicalize().map_err(|_|fail())?;
+        let expected=state(|s|s.options.profile.clone()).ok_or_else(fail)?;
+        Ok(isolated_profile(&actual)&&actual==expected)
+    })();
+    result.unwrap_or(false)
+}
 pub fn run()->Result<i32>{
+    // Loader environment overrides can otherwise replace the fixed runtime,
+    // profile or loopback CDP arguments. Never launch under those overrides.
+    for key in ["WEBVIEW2_BROWSER_EXECUTABLE_FOLDER","WEBVIEW2_USER_DATA_FOLDER",
+        "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS","WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER",
+        "WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER"]{
+        if std::env::var_os(key).is_some_and(|v|!v.is_empty()){return Err(fail());}
+    }
     let options=Options::parse(std::env::args().skip(1)).map_err(|_|fail())?;
     let options=prepare(options)?;
     runtime_permissions(&options.runtime);
@@ -336,7 +369,9 @@ pub fn run()->Result<i32>{
     let arguments=wide(&format!("--remote-debugging-address=127.0.0.1 --remote-debugging-port={port}"));
     unsafe{env_options.SetAdditionalBrowserArguments(PCWSTR(arguments.as_ptr()))?;}
     let handler=CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(|hr,env|{
-        if hr.is_err()||env.is_none(){log_event("ENV_INIT_FAILED");close_with(2);return Ok(());}
+        if hr.is_err()||!env.as_ref().is_some_and(environment_matches_profile){
+            log_event("ENV_INIT_OR_PROFILE_FAILED");close_with(2);return Ok(());
+        }
         state(|s|s.environment=env);
         begin_view(Kind::Main,None);Ok(())
     }));
