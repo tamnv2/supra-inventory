@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E347",
+    "id": "D173-E348",
     "date_vn": "2026-12-07",
-    "summary": "Owner requests independent repo-side execution; fix continuity schema and automate candidate evidence",
-    "status": "RUST_CANDIDATE_CI_ARTIFACT_AUTOMATION_PENDING__RELEASE_HOLD",
+    "summary": "Diagnose migration delay, verify candidate CI and reconcile stale authority index",
+    "status": "RUST_CANDIDATE_BUILD_PASS__OPERATIONAL_PARITY_INCOMPLETE__RELEASE_HOLD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -7650,6 +7650,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E348",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Explain migration delay against existing v195 source; reconcile stale checkpoint index",
+      "status": "RUST_CANDIDATE_BUILD_PASS__OPERATIONAL_PARITY_INCOMPLETE__RELEASE_HOLD",
+      "owner_approval": true,
+      "facts": [
+        "Owner questions repeated progress without release and emphasizes porting existing source rather than inventing new business logic. Existing E312-E314 scope unchanged.",
+        "At PR1006 head 77fdc9483ae71868aa9851cc3a96fd617f08b7d6, 107 commits and 64 changed files. Rust CI 47682985470 core, host, dom and candidate-evidence jobs all SUCCESS. Project State Guard 47682985684 and D172 isolation 47682985430 SUCCESS. Authority Guard 47682985720 failed latest checkpoint mismatch: current-context E329 versus project-state E347. Correct derived index without changing guard. Legacy baseline diagnostic 47682985741 remains FAIL.",
+        "Current agent_window.rs explicitly says HA, auto Confirm and SKU are not activated; worker handles auth and manual Web lifecycle, not full business runtime. Existing v195 C# source and WebView2 Host source remain available at base 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c. Core/host build success is not end-to-end parity."
+      ],
+      "unverified": [
+        "Full operational parity, signed installer and separate OTA, mixed-fleet field proof; signing capability not yet verified. No new runtime code in this diagnostic checkpoint."
+      ],
+      "evidence": "PR1006; exact head 77fdc9483ae71868aa9851cc3a96fd617f08b7d6; CI 47682985470; authority job 146188079340; source relay-agent-rust/src/agent_window.rs; existing v195 relay-agent/ and relay-agent-webview2-host/.",
+      "next_action": "Prioritize direct v195 source-to-runtime integration by operational workflow; compare parity and resource consumption end-to-end instead of repeating isolated CI. Existing release gates remain in effect.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -8958,13 +8982,13 @@
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
     "code": "PARTIAL_NATIVE_SESSION_CONFIRM_AUTHORITY_BINDING__HOST_STOP_RETRY_FIX",
-    "ci": "E347_CANDIDATE_EVIDENCE_AND_CONTINUITY_REPAIR_PENDING",
+    "ci": "E347_CANDIDATE_BUILD_HASH_PASS__STATE_D172_PASS__AUTHORITY_INDEX_REPAIR_PENDING__LEGACY_FAIL",
     "release": "HOLD_PARITY_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47680823059,
-    "core_ci_source_sha": "5bb9b6ae57276320e1e9b150467814c9025bfddc",
+    "core_ci_run": 47682985470,
+    "core_ci_source_sha": "77fdc9483ae71868aa9851cc3a96fd617f08b7d6",
     "legacy_ci": "EXACT_V195_BASELINE_FOUR_FAIL__NO_WAIVER",
     "host_ci_run": 47680823059,
     "host_build": "NATIVE_EXE_BUILD_PASS__RUNTIME_FIELD_NOT_VERIFIED",

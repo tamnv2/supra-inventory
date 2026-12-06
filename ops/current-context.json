@@ -18,27 +18,28 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E329",
+    "checkpoint_id": "D173-E348",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "CDP_REPAIR_LOCK_RESOLVED__EXACT_CI_PENDING",
+    "status": "RUST_CANDIDATE_BUILD_PASS__OPERATIONAL_PARITY_INCOMPLETE__RELEASE_HOLD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c",
-    "source_ci_sha": "07d8e11aa48ca4197b87bb6d96a24ed653dc0f57",
+    "source_ci_sha": "77fdc9483ae71868aa9851cc3a96fd617f08b7d6",
     "source_ci_run_ids": [
-      47674119090,
-      47674118752,
-      47674118807,
-      47674119292
+      47682985470,
+      47682985684,
+      47682985430,
+      47682985720,
+      47682985741
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "PARTIAL_NATIVE_CDP_DOM__NO_LIVE_WMS_MUTATION"
+    "scope": "PARTIAL_RUST_AGENT_HOST__FULL_RUNTIME_PARITY_PENDING"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",
