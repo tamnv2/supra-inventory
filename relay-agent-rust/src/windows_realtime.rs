@@ -354,6 +354,102 @@ impl SyncListener{
     }
 }
 impl Drop for SyncListener{fn drop(&mut self){let _=self.stop();}}
+
+const LOCK_TARGET:i32=140;
+use std::sync::atomic::{AtomicU64,Ordering};
+use crate::rate_wire::LockView;
+fn lock_target(now:i64)->fs::ListenRequest{
+    let query=fs::StructuredQuery{
+        from:vec![q::CollectionSelector{collection_id:"relay_poc_rate_limits".into(),all_descendants:false}],
+        r#where:Some(q::Filter{filter_type:Some(q::filter::FilterType::FieldFilter(q::FieldFilter{
+            field:Some(q::FieldReference{field_path:"locked_until_ms".into()}),op:3,
+            value:Some(fs::Value{value_type:Some(value::ValueType::IntegerValue(now))})}))}),..Default::default()};
+    fs::ListenRequest{database:DATABASE.into(),target_change:Some(listen_request::TargetChange::AddTarget(fs::Target{
+        target_type:Some(target::TargetType::Query(target::QueryTarget{parent:format!("{DATABASE}/documents"),
+            query_type:Some(target::query_target::QueryType::StructuredQuery(query))})),target_id:LOCK_TARGET,..Default::default()})),..Default::default()}
+}
+#[derive(Default)]struct LockInbox{docs:HashMap<String,LockView>,ready:bool,done:Option<Code>}
+fn lock_revision(epoch:&AtomicU64,ready:bool){let _=epoch.fetch_update(Ordering::AcqRel,Ordering::Acquire,|v|Some((v.wrapping_add(2)&!1)|u64::from(ready)));}
+async fn lock_listen(session:Arc<AuthenticatedSession>,inbox:Arc<Mutex<LockInbox>>,epoch:Arc<AtomicU64>,wake:Wake)->Result<(),Status>{
+    let endpoint=Endpoint::from_static("https://firestore.googleapis.com").connect_timeout(Duration::from_secs(7))
+        .tls_config(ClientTlsConfig::new().with_native_roots()).map_err(|_|Status::unavailable("TLS configuration unavailable"))?;
+    let channel=endpoint.connect().await.map_err(|_|Status::unavailable("Firestore route unavailable"))?;
+    let mut client=FirestoreClient::new(channel).max_decoding_message_size(2*1024*1024);
+    let (send,recv)=mpsc::channel(1);
+    send.send(lock_target(usage_guard::now_ms())).await.map_err(|_|Status::cancelled("Listen request closed"))?;
+    let mut request=Request::new(ReceiverStream::new(recv));
+    let mut auth=format!("Bearer {}",session.id_token).parse::<tonic::metadata::MetadataValue<_>>()
+        .map_err(|_|Status::unauthenticated("Invalid token metadata"))?;
+    auth.set_sensitive(true);request.metadata_mut().insert("authorization",auth);
+    request.metadata_mut().insert("google-cloud-resource-prefix",DATABASE.parse().map_err(|_|Status::internal("Invalid database"))?);
+    request.metadata_mut().insert("x-goog-request-params",format!("database={}",ha_wire::escape(DATABASE)).parse()
+        .map_err(|_|Status::internal("Invalid routing metadata"))?);
+    let mut stream=tokio::time::timeout(Duration::from_secs(12),client.listen(request)).await
+        .map_err(|_|Status::deadline_exceeded("Listen open timeout"))??.into_inner();
+    while let Some(response)=stream.message().await?{
+        let mut notify=false;
+        {
+            let mut state=inbox.lock().map_err(|_|Status::internal("Inbox unavailable"))?;
+            match response.response_type{
+                Some(listen_response::ResponseType::TargetChange(t))=>{
+                    if let Some(c)=t.cause{if c.code!=0{return Err(Status::new(Code::from_i32(c.code),"Lock target rejected"));}}
+                    if t.target_change_type==2{return Err(Status::unavailable("Lock target removed"));}
+                    if t.target_change_type==4{state.docs.clear();state.ready=false;notify=true;}
+                    if t.target_change_type==3&&!state.ready{state.ready=true;notify=true;}
+                },
+                Some(listen_response::ResponseType::DocumentChange(c))=>{
+                    usage_guard::record_listener();
+                    if let Some(d)=c.document{
+                        if c.removed_target_ids.contains(&LOCK_TARGET){state.docs.remove(&d.name);notify=true;}
+                        else if c.target_ids.contains(&LOCK_TARGET){
+                            let fields=Value::Object(d.fields.iter().filter_map(|(k,v)|typed(v,0).map(|v|(k.clone(),v))).collect());
+                            if let Some(v)=crate::rate_wire::parse_lock(&d.name,&fields){state.docs.insert(d.name,v);}else{state.docs.remove(&d.name);}
+                            // Even unchanged display fields can mean rate-state revision changed.
+                            notify=true;
+                        }
+                    }
+                },
+                Some(listen_response::ResponseType::DocumentRemove(d))=>{usage_guard::record_listener();state.docs.remove(&d.document);notify=true;},
+                Some(listen_response::ResponseType::DocumentDelete(d))=>{usage_guard::record_listener();state.docs.remove(&d.document);notify=true;},
+                _=>{},
+            }
+            if notify{lock_revision(&epoch,state.ready);}
+        }
+        if notify{wake();}
+    }
+    drop(send);Err(Status::unavailable("Lock stream ended"))
+}
+pub(crate) struct LockListener{inbox:Arc<Mutex<LockInbox>>,cancel:Option<oneshot::Sender<()>>,task:Option<JoinHandle<()>>}
+impl LockListener{
+    pub(crate) fn start(session:Arc<AuthenticatedSession>,epoch:Arc<AtomicU64>,wake:Wake)->std::io::Result<Self>{
+        if session.firebase_uid.is_empty()||session.app_user_id.is_empty()||!matches!(session.role.as_str(),"ADMIN"|"PICKPACK_ADMIN")||session.role!=session.base_role||session.expires_at_ms<=usage_guard::now_ms(){return Err(std::io::Error::other("LOCK_SESSION_UNVERIFIED"));}
+        let inbox=Arc::new(Mutex::new(LockInbox::default()));let inner=inbox.clone();let (cancel,mut stop)=oneshot::channel();
+        let task=thread::Builder::new().name("supra-picker-locks".into()).spawn(move||{
+            let code=if !crate::windows_http::direct_firestore_allowed(){Code::Unavailable}
+            else{match tokio::runtime::Builder::new_current_thread().enable_all().build(){
+                Ok(runtime)=>{let code=runtime.block_on(async{tokio::select!{_=&mut stop=>Code::Cancelled,
+                    r=lock_listen(session,inner.clone(),epoch.clone(),wake.clone())=>r.err().map_or(Code::Unavailable,|e|e.code())}});
+                    runtime.shutdown_timeout(Duration::from_millis(1500));code},
+                Err(_)=>Code::Unavailable,
+            }};
+            if let Ok(mut s)=inner.lock(){s.ready=false;s.docs.clear();s.done=Some(code);}
+            lock_revision(&epoch,false);wake();
+        })?;
+        Ok(Self{inbox,cancel:Some(cancel),task:Some(task)})
+    }
+    pub(crate) fn ready(&self)->bool{self.inbox.lock().is_ok_and(|s|s.ready)}
+    pub(crate) fn finished(&self)->Option<Code>{self.inbox.lock().ok().and_then(|s|s.done)}
+    pub(crate) fn snapshot(&self,now:i64)->Vec<LockView>{
+        let Ok(s)=self.inbox.lock()else{return vec![];};if !s.ready{return vec![];}
+        let mut v:Vec<_>=s.docs.values().filter(|v|v.until>now).cloned().collect();
+        v.sort_by(|a,b|a.until.cmp(&b.until).then(a.key.cmp(&b.key)));v
+    }
+    pub(crate) fn stop(&mut self)->std::thread::Result<()>{
+        if let Some(c)=self.cancel.take(){let _=c.send(());}self.task.take().map_or(Ok(()),JoinHandle::join)
+    }
+}
+impl Drop for LockListener{fn drop(&mut self){let _=self.stop();}}
+
 pub(crate) fn sync_retry(code:Code,backoff:i64)->(i64,i64){
     if permanent(code){(300_000,2000)}else if code==Code::Unauthenticated{(2000,2000)}
     else{let wait=backoff.clamp(2000,60_000);(wait,(wait*2).min(60_000))}
@@ -382,6 +478,17 @@ mod tests{
             "fields":{"status":{"stringValue":"PENDING"},"request_id":{"stringValue":id},"source":{"stringValue":"ANDROID_CONFIRM_V1"},
             "created_at":{"timestampValue":"2026-12-07T02:00:00Z"},"suffix":{"stringValue":"123"},
             "picker_uid":{"stringValue":"synthetic"},"picker_user_id":{"stringValue":"synthetic"}}})).unwrap()
+    }
+    #[test]fn exact_lock_query_and_epoch(){
+        let req=lock_target(at());let Some(listen_request::TargetChange::AddTarget(t))=req.target_change else{panic!()};
+        assert_eq!(t.target_id,140);
+        let Some(target::TargetType::Query(q))=t.target_type else{panic!()};
+        let Some(target::query_target::QueryType::StructuredQuery(query))=q.query_type else{panic!()};
+        assert_eq!(query.from[0].collection_id,"relay_poc_rate_limits");
+        let Some(q::filter::FilterType::FieldFilter(f))=query.r#where.unwrap().filter_type else{panic!()};
+        assert_eq!(f.op,3);assert_eq!(f.field.unwrap().field_path,"locked_until_ms");
+        let e=AtomicU64::new(0);lock_revision(&e,true);assert_eq!(e.load(Ordering::Acquire),3);
+        lock_revision(&e,false);assert_eq!(e.load(Ordering::Acquire),4);
     }
     #[test]fn exact_query_and_revision(){
         let req=pending_target(at());assert_eq!(req.database,DATABASE);

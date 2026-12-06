@@ -18,6 +18,7 @@ pub struct ConfirmRuntime{
 }
 pub struct CycleResult{pub stats:Stats,pub rest_error:Option<Error>}
 impl ConfirmRuntime{
+    pub fn attach_rate_revision(&mut self,revision:Arc<std::sync::atomic::AtomicU64>){self.limiter.attach_revision(revision);}
     /// Local scheduling only: the existing cadence remains the authority
     /// for the actual REST admission and quota reservation.
     pub fn needs_cycle(&self,owner:Option<&Owner>,now:i64,state:PollState)->bool{

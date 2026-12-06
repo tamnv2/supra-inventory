@@ -37,7 +37,7 @@ impl NativeHa{
     }
 }
 use crate::history;
-use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
+use std::sync::{Arc,atomic::{AtomicBool,AtomicU64,Ordering}};
 use crate::vps_reclaim::Notice;
 struct ConsentTask{id:String,cancel:Arc<AtomicBool>,join:Option<std::thread::JoinHandle<Result<bool,Error>>>}
 impl Drop for ConsentTask{
@@ -54,6 +54,7 @@ pub struct SkuPermit{pub session:Arc<AuthenticatedSession>,pub instance:String,p
 pub struct NativeBusiness{
     ha:NativeHa,confirm:crate::confirm_runtime::ConfirmRuntime,history:history::History,
     fleet:Vec<crate::presence::View>,
+    locks:Option<crate::windows_realtime::LockListener>,rate_epoch:Arc<AtomicU64>,lock_next:i64,lock_backoff:i64,unlock_task:Option<ConsentTask>,
     pending:Option<crate::windows_realtime::PendingListener>,
     reconnect:crate::windows_realtime::Reconnect,
     picker:PickerRoster,sync:Option<crate::windows_realtime::SyncListener>,sync_next:i64,sync_backoff:i64,
@@ -206,9 +207,14 @@ impl NativeBusiness{
         self.sync=None;self.direct_seen=false;self.sync_summary=None;self.activity.invalidate();self.handoff=None;self.handoff_receipt=None;
         if self.consent_stream{self.consent=None;}Ok(())
     }
+    fn stop_locks(&mut self){self.unlock_task=None;self.locks=None;self.lock_next=0;self.lock_backoff=2000;}
+    pub fn lock_view(&self,now:i64)->Vec<crate::rate_wire::LockView>{self.locks.as_ref().map_or_else(Vec::new,|l|l.snapshot(now))}
+    pub fn lock_revision(&self)->u64{self.rate_epoch.load(Ordering::Acquire)}
+    pub fn unlock_busy(&self)->bool{self.unlock_task.is_some()}
+    pub fn reap_unlock(&mut self)->Option<Result<bool,Error>>{if !self.unlock_task.as_ref()?.join.as_ref()?.is_finished(){return None;}let mut t=self.unlock_task.take()?;Some(t.join.take()?.join().unwrap_or(Err(Error::HaStopUnverified)))}
     pub fn network_transition(&mut self)->Result<(),Error>{
         self.ha.lease.clear();self.ha.coordinator.mark_failure();
-        self.stop_consent();self.stop_pending()?;self.stop_sync()?;self.activity.stop();self.summary.stop();
+        self.stop_consent();self.stop_locks();self.stop_pending()?;self.stop_sync()?;self.activity.stop();self.summary.stop();
         self.reconnect=Default::default();self.sync_next=0;self.sync_backoff=2000;
         Ok(())
     }
@@ -239,7 +245,7 @@ impl NativeBusiness{
     }
 }
 impl Drop for NativeBusiness{
-    fn drop(&mut self){self.ha.lease.clear();self.stop_consent();let _=self.stop_pending();let _=self.stop_sync();self.activity.stop();self.summary.stop();self.confirm.stop();}
+    fn drop(&mut self){self.ha.lease.clear();self.stop_consent();self.stop_locks();let _=self.stop_pending();let _=self.stop_sync();self.activity.stop();self.summary.stop();self.confirm.stop();}
 }
 fn now_ms()->i64{
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
@@ -397,7 +403,8 @@ impl<'a> SessionRuntime<'a>{
         let mut history=history::History::new(self.paths.data.clone());
         history.load_day(now_ms()).map_err(|_|Error::HistoryStorage)?;
         let activity=crate::windows_activity::Runtime::load(self.paths.data.clone());
-        Ok(NativeBusiness{ha:self.start_ha()?,confirm:crate::confirm_runtime::ConfirmRuntime::default(),history,fleet:Vec::new(),pending:None,reconnect:crate::windows_realtime::Reconnect::default(),picker:PickerRoster::default(),sync:None,sync_next:0,sync_backoff:2000,sync_version:0,coordination_signal:String::new(),direct_seen:false,sync_summary:None,activity,summary:Default::default(),
+        let rate_epoch=Arc::new(AtomicU64::new(0));let mut confirm=crate::confirm_runtime::ConfirmRuntime::default();confirm.attach_rate_revision(rate_epoch.clone());
+        Ok(NativeBusiness{ha:self.start_ha()?,confirm,history,locks:None,rate_epoch,lock_next:0,lock_backoff:2000,unlock_task:None,fleet:Vec::new(),pending:None,reconnect:crate::windows_realtime::Reconnect::default(),picker:PickerRoster::default(),sync:None,sync_next:0,sync_backoff:2000,sync_version:0,coordination_signal:String::new(),direct_seen:false,sync_summary:None,activity,summary:Default::default(),
             consent:None,consent_stream:false,consent_terminal:String::new(),consent_poll:0,consent_task:None,
             handoff:None,handoff_seen:String::new(),handoff_receipt:None,handoff_sent:None})
     }
@@ -466,6 +473,43 @@ impl<'a> SessionRuntime<'a>{
             }
         }
         Ok(())
+    }
+    pub fn business_lock_cycle(&mut self,b:&mut NativeBusiness,wake:Arc<dyn Fn()+Send+Sync>)->Result<(),Error>{
+        if b.stopping()||!self.session.as_ref().is_some_and(|s|b.ha.matches(&self.instance,s)){return Err(Error::IdentityChanged);}
+        if let Some(l)=b.locks.as_ref(){
+            if l.ready(){b.lock_backoff=2000;}
+            if let Some(code)=l.finished(){
+                b.locks=None;let(wait,next)=crate::windows_realtime::sync_retry(code,b.lock_backoff);
+                b.lock_next=now_ms().saturating_add(wait);b.lock_backoff=next;
+                if code==tonic::Code::Unauthenticated{self.refresh_session(true)?;}
+            }
+        }
+        if b.locks.is_none()&&now_ms()>=b.lock_next{
+            self.require_current()?;let s=self.session.as_ref().ok_or(Error::NotAuthenticated)?.clone();
+            if !b.ha.matches(&self.instance,&s){return Err(Error::IdentityChanged);}
+            match crate::windows_realtime::LockListener::start(s,b.rate_epoch.clone(),wake){
+                Ok(l)=>b.locks=Some(l),
+                Err(_)=>{let(wait,next)=crate::windows_realtime::sync_retry(tonic::Code::Unavailable,b.lock_backoff);b.lock_next=now_ms().saturating_add(wait);b.lock_backoff=next;}
+            }
+        }Ok(())
+    }
+    pub fn start_unlock(&mut self,b:&mut NativeBusiness,key:&str,wake:Arc<dyn Fn()+Send+Sync>)->Result<bool,Error>{
+        if b.stopping()||b.unlock_task.is_some()||!b.lock_view(now_ms()).iter().any(|v|v.key==key){return Ok(false);}
+        self.refresh_if_needed()?;let s=self.session.as_ref().ok_or(Error::NotAuthenticated)?.clone();
+        if !b.ha.matches(&self.instance,&s){return Err(Error::IdentityChanged);}
+        let instance=self.instance.clone();let key=key.to_owned();let id=key.clone();
+        let epoch=b.rate_epoch.clone();let cancel=Arc::new(AtomicBool::new(false));let flag=cancel.clone();
+        let join=std::thread::Builder::new().name("supra-picker-unlock".into()).spawn(move||{
+            let result=(||{
+                if flag.load(Ordering::Acquire){return Ok(false);}
+                let mut store=FirestoreStore::new(WindowsSessionTransport);
+                session_lifecycle::require_current(&mut store,&s,&instance).map_err(Error::Shared)?;
+                let ok=crate::rate_wire::Limiter::default().unlock_guarded(&mut WindowsSessionTransport,&s,&key,now_ms,
+                    ||!flag.load(Ordering::Acquire)&&epoch.load(Ordering::Acquire)%2==1).map_err(Error::Ha)?;
+                if ok{epoch.fetch_add(2,Ordering::AcqRel);}Ok(ok)
+            })();wake();result
+        }).map_err(|_|Error::HaStopUnverified)?;
+        b.unlock_task=Some(ConsentTask{id,cancel,join:Some(join)});Ok(true)
     }
     pub fn discover_handoff(&mut self,b:&NativeBusiness,local:crate::ha_runtime::Local)->Result<Vec<crate::presence::View>,Error>{
         self.require_current()?;let s=self.session.as_ref().ok_or(Error::NotAuthenticated)?;
@@ -729,7 +773,7 @@ impl<'a> SessionRuntime<'a>{
     }
     /// Caller stops ingress before joining REST, lease and shared role.
     pub fn stop_business(&mut self,b:&mut NativeBusiness,generation:impl FnMut()->String)->Result<(),Error>{
-        b.ha.stopping=true;b.ha.lease.clear();b.stop_consent();b.stop_pending()?;b.stop_sync()?;b.activity.stop();b.summary.stop();b.confirm.stop();self.stop_ha(&mut b.ha,generation)
+        b.ha.stopping=true;b.ha.lease.clear();b.stop_consent();b.stop_locks();b.stop_pending()?;b.stop_sync()?;b.activity.stop();b.summary.stop();b.confirm.stop();self.stop_ha(&mut b.ha,generation)
     }
     /// Serialized session worker only. Refresh before borrowing session and
     /// bind the production Firestore store to the Confirm authority adapter.

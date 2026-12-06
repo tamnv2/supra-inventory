@@ -5,7 +5,7 @@ use crate::{auth::AuthenticatedSession,firestore_session::{Transport,Request,Res
     rate_limit::{self,State,Decision,RecordNotFound}};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
-use std::collections::HashMap;
+use std::{collections::HashMap,sync::{Arc,atomic::{AtomicU64,Ordering}}};
 const HOST:&str="https://firestore.googleapis.com";
 const PATH:&str="/v1/projects/supra-inventory-beta/databases/(default)/documents/relay_poc_rate_limits/";
 const STRS:&[&str]=&["picker_user_id","picker_uid","last_request_id"];
@@ -90,10 +90,14 @@ fn write(t:&mut impl Transport,s:&AuthenticatedSession,k:&str,f:Value,rev:Option
     parse(&r.body).map(Some)
 }
 #[derive(Default)]
-pub struct Limiter{cache:HashMap<String,Read>}
+pub struct Limiter{cache:HashMap<String,Read>,revision:Option<Arc<AtomicU64>>,seen:u64}
 impl Limiter{
     pub fn invalidate_all(&mut self){self.cache.clear();}
+    pub fn attach_revision(&mut self,revision:Arc<AtomicU64>){self.revision=Some(revision);self.invalidate_all();}
     fn get(&mut self,t:&mut impl Transport,s:&AuthenticatedSession,k:&str,fresh:bool)->Result<Read,Error>{
+        // Even epoch means no current listener: use the authoritative exact document.
+        let mut fresh=fresh;
+        if let Some(revision)=self.revision.as_ref(){let v=revision.load(Ordering::Acquire);if v!=self.seen{self.cache.clear();self.seen=v;}fresh|=v%2==0;}
         if !fresh{if let Some(v)=self.cache.get(k){return Ok(v.clone());}}
         let r=read(t,s,k)?;self.cache.insert(k.into(),r.clone());Ok(r)
     }
@@ -141,16 +145,29 @@ impl Limiter{
         if resp.status==404||success(resp.status){Ok(())}else{Err(Error::Http(resp.status))}
     }
     /// Existing authenticated, explicit unlock action only. No new history.
-    pub fn unlock(&mut self,t:&mut impl Transport,s:&AuthenticatedSession,k:&str,mut clock:impl FnMut()->i64)->Result<bool,Error>{
+    pub fn unlock(&mut self,t:&mut impl Transport,s:&AuthenticatedSession,k:&str,clock:impl FnMut()->i64)->Result<bool,Error>{self.unlock_guarded(t,s,k,clock,||true)}
+    pub fn unlock_guarded(&mut self,t:&mut impl Transport,s:&AuthenticatedSession,k:&str,mut clock:impl FnMut()->i64,mut allowed:impl FnMut()->bool)->Result<bool,Error>{
         if !key_ok(k){return Err(Error::InvalidDocument);}
         self.invalidate_all();
         for _ in 0..4{
-            let r=read(t,s,k)?;let now=clock();
+            if !allowed(){return Ok(false);}let r=read(t,s,k)?;let now=clock();
+            if !allowed(){return Ok(false);}
             if r.revision.is_none()||r.state.locked_until_ms<=now{return Ok(true);}
             if write(t,s,k,reset(now),r.revision.as_deref(),"PICKER_LOCK_RESET_CAS")?.is_some(){return Ok(true);}
         }
         Ok(false)
     }
+}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct LockView{pub key:String,pub user:String,pub level:i64,pub until:i64}
+pub fn parse_lock(name:&str,fields:&Value)->Option<LockView>{
+    let k=name.strip_prefix("projects/supra-inventory-beta/databases/(default)/documents/relay_poc_rate_limits/")?;
+    if !key_ok(k){return None;}
+    let user=ha_wire::get_string(fields,"picker_user_id");
+    let uid=ha_wire::get_string(fields,"picker_uid");
+    let level=ha_wire::get_int(fields,"lock_level");let until=ha_wire::get_int(fields,"locked_until_ms");
+    if user.is_empty()||(!uid.is_empty()&&key(uid).ok().as_deref()!=Some(k))||!(1..=3).contains(&level)||until<=0{return None;}
+    Some(LockView{key:k.into(),user:user.into(),level,until})
 }
 #[cfg(test)]
 mod tests{
@@ -179,6 +196,17 @@ mod tests{
         assert_eq!(l.clear_found(&mut w,&session(),"abc"),Err(Error::Http(412)));
         assert!(valid_path(w.calls[1].1.strip_prefix(HOST).unwrap(),"DELETE"));
         assert!(!valid_path(&format!("{PATH}{}",key("abc").unwrap()),"DELETE"));
+    }
+    #[test]fn listener_revision_invalidates_and_guard_prevents_write(){
+        let mut w=wire([document(&state(1,"old")),document(&state(2,"other"))]);let mut l=Limiter::default();
+        let revision=Arc::new(AtomicU64::new(1));l.attach_revision(revision.clone());
+        assert_eq!(l.check(&mut w,&session(),"abc","p",now()).unwrap().strike_count,1);
+        revision.store(3,Ordering::Release);
+        assert_eq!(l.check(&mut w,&session(),"abc","p",now()).unwrap().strike_count,2);
+        let mut locked=state(0,"old");locked.lock_level=1;locked.locked_until_ms=now()+5000;
+        let mut w=wire([document(&locked)]);let mut checks=0;
+        assert!(!l.unlock_guarded(&mut w,&session(),&key("abc").unwrap(),now,||{checks+=1;checks==1}).unwrap());
+        assert_eq!(w.calls.len(),1);
     }
     #[test]fn explicit_unlock_resets_only_registered_fields(){
         let mut locked=state(0,"old");locked.locked_until_ms=now()+5000;locked.lock_level=1;
