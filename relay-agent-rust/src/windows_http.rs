@@ -65,7 +65,7 @@ fn session_path(url:&str)->Option<&str>{
     if p.bytes().any(|b|b<=32||b>=127||matches!(b,b'#'|b'\\')){return None;}
     Some(p)
 }
-fn firestore_path(url:&str,method:&str)->Option<&str>{
+fn firestore_path<'a>(url:&'a str,method:&str)->Option<&'a str>{
     if let Some(path)=session_path(url){
         return matches!(method,"GET"|"PATCH"|"DELETE").then_some(path);
     }
