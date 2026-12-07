@@ -18,18 +18,20 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E384",
+    "checkpoint_id": "D173-E385",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_E383_NATIVE_TEST_BUILD_SMOKE_PASS__PACKAGE_HARNESS_DISCOVERY_REPAIRED__EXACT_CI_PENDING__PARITY_HELD",
+    "status": "RUST_AUTHENTICODE_SETUP_AGENT_HOST_SIGNER_GATE_IMPLEMENTED__EXACT_CI_PENDING__PARITY_HELD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
-    "source_ci_sha": "1494b41ec0e0f9726218bb83997dff302cbdfd93",
+    "source_ci_sha": "75a91d51304dc6b851e19228549b3e0169e2a2cb",
     "source_ci_run_ids": [
-      47721130225
+      47721647130,
+      47721646972,
+      47721647168
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": false,

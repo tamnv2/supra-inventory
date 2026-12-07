@@ -7696,7 +7696,7 @@
     "journal": "ops/change-continuity/D173.json",
     "working_branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
-    "latest_checkpoint_id": "D173-E384",
+    "latest_checkpoint_id": "D173-E385",
     "checkpoint_date_vn": "2026-12-07",
     "capture_policy": "AGGREGATE_ALL_MATERIAL_FACTS_IN_ATOMIC_BATCH__VERIFY_READBACK__NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
@@ -7705,7 +7705,7 @@
     "write_not_available": "CHECKPOINT_NOT_SAVED__DO_NOT_CLAIM_DURABLE",
     "working_pr": 1006,
     "active_working_branch": "docs/d173-agent-rust-ui-review-20261206",
-    "working_pr_lifecycle": "PR1006_OPEN_DRAFT_PACKAGE_HARNESS_REPAIR_PARITY_HELD"
+    "working_pr_lifecycle": "PR1006_OPEN_DRAFT_NATIVE_SIGNER_GATE_PARITY_HELD"
   },
   "d167_web_visual_layout_20261012": {
     "status": "OWNER_APPROVED_BETA_RELEASE__PENDING_MAIN_CI_DEPLOY_HEALTH",
@@ -15360,9 +15360,9 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_E383_NATIVE_TEST_BUILD_SMOKE_PASS__PACKAGE_HARNESS_DISCOVERY_REPAIRED__EXACT_CI_PENDING__PARITY_HELD",
-    "ci": "E384_EXACT_CI_PENDING__E383_NATIVE_TEST_BUILD_SMOKE_PASS_PACKAGE_TEST_SKIPPED",
-    "release": "HOLD_PARITY_NOT_COMPLETE",
+    "code": "RUST_AUTHENTICODE_SETUP_AGENT_HOST_SIGNER_GATE_IMPLEMENTED__EXACT_CI_PENDING__PARITY_HELD",
+    "ci": "E385_EXACT_CI_PENDING__E384_GUARDS_PASS",
+    "release": "HOLD_PARITY_AND_SIGNED_DISTRIBUTION_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
@@ -15381,6 +15381,7 @@
     "grpc_lock_sha256": "1917f501191fec16ed5f0c4f85c07241b7848515f35a2819db932dd5631c70ad",
     "baseline_release_target_sha": "1ad55bb30f65d2e4e374692401f9ae102e0769d8",
     "field_wms_policy": "OWNER_FIELD_TEST_AFTER_TECHNICAL_RELEASE__NO_PRE_RELEASE_LIVE_WMS_REQUIRED",
-    "continuation": "OWNER_HOURLY_D173_RUST_COMPLETION__NO_GATE_WAIVER"
+    "continuation": "OWNER_HOURLY_D173_RUST_COMPLETION__NO_GATE_WAIVER",
+    "signature_policy": "WINDOWS_TRUST_AND_APPROVED_CERT_SHA256_PIN_REQUIRED__SIGNER_RESOURCE_UNVERIFIED"
   }
 }

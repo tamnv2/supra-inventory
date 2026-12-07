@@ -148,9 +148,9 @@ pub fn startup_allowed(base:&Path)->io::Result<bool>{
     if !normal_dir(&p.updates)?{return Ok(true);}
     Ok(!regular(&p.updates.join(MARKER))?)
 }
-/// Acquire the independent Agent mutex before invoking. Caller verifies
-/// signed setup identity; payload is verified before any installed file moves.
-pub fn install(base:&Path,payload:&Path,expected:&str,version:Version)->io::Result<()>{
+/// Acquire the independent Agent mutex before invoking. All staged Agent
+/// and Host signatures must be verified before either live directory moves.
+fn install_inner(base:&Path,payload:&Path,expected:&str,version:Version,verify:impl Fn(&Path)->io::Result<()>)->io::Result<()>{
     if version.major!=2||!digest_ok(expected){return Err(denied());}
     let(root,updates)=root_dirs(base)?;
     cleanup(&root,&updates)?;
@@ -165,7 +165,11 @@ pub fn install(base:&Path,payload:&Path,expected:&str,version:Version)->io::Resu
     }
     let stage=updates.join(STAGE);let backup=updates.join(BACKUP);let marker=updates.join(MARKER);
     ensure_dir(&stage)?;
-    if let Err(e)=extract(payload,expected,&stage,version){let _=remove_owned_dir(&stage);return Err(e);}
+    let checked=extract(payload,expected,&stage,version).and_then(|_|{
+        verify(&stage.join("App").join(EXE_NAME))?;
+        verify(&stage.join("App").join(HOST_EXE_NAME))
+    });
+    if let Err(e)=checked{let _=remove_owned_dir(&stage);return Err(e);}
     ensure_dir(&backup)?;
     let flags=format!("{}|{}",u8::from(old_app),u8::from(old_runtime));
     write_marker(&marker,&format!("PREPARED|{flags}"),true)?;
@@ -185,6 +189,16 @@ pub fn install(base:&Path,payload:&Path,expected:&str,version:Version)->io::Resu
     let _=remove_owned_dir(&backup);let _=remove_owned_dir(&stage);Ok(())
 }
 
+#[cfg(windows)]
+pub fn install_signed(base:&Path,payload:&Path,expected:&str,version:Version,signer_sha256:&str)->io::Result<()>{
+    install_inner(base,payload,expected,version,|path|crate::windows_signing::verify(path,signer_sha256))
+}
+// Only test builds can exercise synthetic payloads without a signing key.
+// The actual setup binary has no unsigned-install path.
+#[cfg(test)]
+fn install(base:&Path,payload:&Path,expected:&str,version:Version)->io::Result<()>{
+    install_inner(base,payload,expected,version,|_|Ok(()))
+}
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -219,6 +233,16 @@ mod tests{
         assert_eq!(fs::read(legacy.join("keep")).unwrap(),b"legacy");
         assert!(install(&t.0,&p,&hash,Version::CURRENT).is_err());
         assert_eq!(fs::read_to_string(paths.install.join(VERSION_FILE)).unwrap(),"2.0.1");
+    }
+    #[test]fn rejected_signer_cannot_replace_live_pair(){
+        let t=Temp::new();let(p,h)=pack(&t,"good.zip",None);install(&t.0,&p,&h,Version::CURRENT).unwrap();
+        let paths=LocalPaths::from_local_app_data(&t.0).unwrap();
+        let before=fs::read(paths.install.join(EXE_NAME)).unwrap();
+        let v=Version{patch:1,..Version::CURRENT};
+        assert!(install_inner(&t.0,&p,&h,v,|_|Err(denied())).is_err());
+        assert_eq!(fs::read(paths.install.join(EXE_NAME)).unwrap(),before);
+        assert_eq!(fs::read_to_string(paths.install.join(VERSION_FILE)).unwrap(),"2.0.0");
+        assert!(startup_allowed(&t.0).unwrap());
     }
     #[test]fn tampering_and_paths_do_not_change_existing_pair(){
         let t=Temp::new();let(p,h)=pack(&t,"good.zip",None);install(&t.0,&p,&h,Version::CURRENT).unwrap();

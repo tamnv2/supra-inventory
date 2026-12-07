@@ -70,3 +70,6 @@ pub mod daily_summary;
 mod windows_summary;
 #[cfg(windows)]
 mod windows_activity;
+
+#[cfg(windows)]
+pub mod windows_signing;

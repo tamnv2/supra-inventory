@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E384",
+    "id": "D173-E385",
     "date_vn": "2026-12-07",
-    "summary": "E383 native build/test/smoke passed; fixed Cargo metadata harness discovery",
-    "status": "RUST_E383_NATIVE_TEST_BUILD_SMOKE_PASS__PACKAGE_HARNESS_DISCOVERY_REPAIRED__EXACT_CI_PENDING__PARITY_HELD",
+    "summary": "Native Authenticode and exact signer enforcement in actual Rust setup",
+    "status": "RUST_AUTHENTICODE_SETUP_AGENT_HOST_SIGNER_GATE_IMPLEMENTED__EXACT_CI_PENDING__PARITY_HELD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -8563,6 +8563,31 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E385",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Enforce trusted Authenticode identity across independent setup and staged native pair",
+      "status": "RUST_AUTHENTICODE_SETUP_AGENT_HOST_SIGNER_GATE_IMPLEMENTED__EXACT_CI_PENDING__PARITY_HELD",
+      "owner_approval": true,
+      "facts": [
+        "E384 HEAD 75a91d51304dc6b851e19228549b3e0169e2a2cb Authority 47721647130, State 47721646972 and D172 isolation 47721647168 PASS. Candidate CI 47721647177 in progress at source preparation; new exact HEAD CI must verify combined harness fix and signing gate.",
+        "v195 actual E302 workflow verifies SHA-256 and GitHub tag/channel readback, but no Authenticode signing step is present in that workflow; no trusted Windows signing certificate/identity was verified in the registered resource records. Do not equate digest with executable signature.",
+        "Implement native WinVerifyTrust with chain revocation checks and exact SHA-256 certificate pin, no trust-store change or secret. Setup verifies itself and the extracted Agent/Host before transaction marker/live-pair movement. Actual setup has no unsigned-install path; synthetic package test stays test-build only. Compile-time public signer pin SUPRA_RUST_SIGNER_SHA256 is required alongside payload hash. Add unsigned/wrong-pin rejection and no-live-pair-mutation regression.",
+        "This is a stricter independent Rust distribution requirement, no legacy signature/channel modification, certificate creation, live provider change, new secret value, or premature release. Signed setup/OTA and full operational parity still held."
+      ],
+      "unverified": [
+        "Exact new native CI, real trusted signing identity, signature-success test with authorized signed binaries, genuine runtime payload, complete OTA and mixed-version operational parity. Current signed-release workflow/credentials not established; no certificate or secret provisioned."
+      ],
+      "evidence": "v195 .github/workflows/d173-e302-agent195-ota.yml SHA verification; existing Rust transaction setup; WinVerifyTrust chain and exact signer gate; E384 guard receipts.",
+      "next_action": "Verify combined CI and repair; continue remaining product parity and independent signed packaging/OTA. Confirm approved existing signing identity before signing; no bypass.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -9871,9 +9896,9 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_E383_NATIVE_TEST_BUILD_SMOKE_PASS__PACKAGE_HARNESS_DISCOVERY_REPAIRED__EXACT_CI_PENDING__PARITY_HELD",
-    "ci": "E384_EXACT_CI_PENDING__E383_NATIVE_TEST_BUILD_SMOKE_PASS_PACKAGE_TEST_SKIPPED",
-    "release": "HOLD_PARITY_NOT_COMPLETE",
+    "code": "RUST_AUTHENTICODE_SETUP_AGENT_HOST_SIGNER_GATE_IMPLEMENTED__EXACT_CI_PENDING__PARITY_HELD",
+    "ci": "E385_EXACT_CI_PENDING__E384_GUARDS_PASS",
+    "release": "HOLD_PARITY_AND_SIGNED_DISTRIBUTION_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
@@ -9891,6 +9916,7 @@
     "grpc_lock_resolution_run": 47693816643,
     "grpc_lock_sha256": "1917f501191fec16ed5f0c4f85c07241b7848515f35a2819db932dd5631c70ad",
     "baseline_release_target_sha": "1ad55bb30f65d2e4e374692401f9ae102e0769d8",
-    "field_wms_policy": "OWNER_FIELD_TEST_AFTER_TECHNICAL_RELEASE__NO_PRE_RELEASE_LIVE_WMS_REQUIRED"
+    "field_wms_policy": "OWNER_FIELD_TEST_AFTER_TECHNICAL_RELEASE__NO_PRE_RELEASE_LIVE_WMS_REQUIRED",
+    "signature_policy": "WINDOWS_TRUST_AND_APPROVED_CERT_SHA256_PIN_REQUIRED__SIGNER_RESOURCE_UNVERIFIED"
   }
 }
