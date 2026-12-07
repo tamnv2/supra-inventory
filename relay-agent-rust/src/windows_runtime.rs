@@ -151,8 +151,10 @@ struct RemoteIssueTask{cancel:Arc<AtomicBool>,join:Option<std::thread::JoinHandl
 impl Drop for RemoteIssueTask{fn drop(&mut self){self.cancel.store(true,Ordering::Release);if let Some(j)=self.join.take(){let _=j.join();}}}
 struct RemoteClaimTask{cancel:Arc<AtomicBool>,hint:crate::remote_control::Hint,join:Option<std::thread::JoinHandle<Result<crate::remote_control::Permit,Error>>>}
 impl Drop for RemoteClaimTask{fn drop(&mut self){self.cancel.store(true,Ordering::Release);if let Some(j)=self.join.take(){let _=j.join();}}}
+struct IncidentTask{cancel:Arc<AtomicBool>,report:crate::confirm_incident::Report,join:Option<std::thread::JoinHandle<bool>>}
+impl Drop for IncidentTask{fn drop(&mut self){self.cancel.store(true,Ordering::Release);if let Some(j)=self.join.take(){let _=j.join();}}}
 pub struct NativeBusiness{
-    ha:NativeHa,confirm:crate::confirm_runtime::ConfirmRuntime,history:history::History,
+    ha:NativeHa,confirm:crate::confirm_runtime::ConfirmRuntime,history:history::History,incident:crate::confirm_incident::Health,incident_task:Option<IncidentTask>,
     fleet:Vec<crate::presence::View>,
     locks:Option<crate::windows_realtime::LockListener>,rate_epoch:Arc<AtomicU64>,lock_next:i64,lock_backoff:i64,unlock_task:Option<ConsentTask>,
     pending:Option<crate::windows_realtime::PendingListener>,
@@ -440,6 +442,7 @@ impl NativeBusiness{
     pub fn unlock_busy(&self)->bool{self.unlock_task.is_some()}
     pub fn reap_unlock(&mut self)->Option<Result<bool,Error>>{if !self.unlock_task.as_ref()?.join.as_ref()?.is_finished(){return None;}let mut t=self.unlock_task.take()?;Some(t.join.take()?.join().unwrap_or(Err(Error::HaStopUnverified)))}
     pub fn network_transition(&mut self)->Result<(),Error>{
+        if let Some(t)=&self.incident_task{t.cancel.store(true,Ordering::Release);}self.incident.observe_view(now_ms(),None);
         self.roster_task=None;self.roster_snapshot.clear();self.reporter_task=None;self.reporter_rows=None;self.reporter_at=0;if let Some(k)=self.kick_task.as_ref(){k.cancel.store(true,Ordering::Release);}if let Some(k)=self.call_close_task.as_ref(){k.cancel.store(true,Ordering::Release);}if let Some(k)=self.contact_task.as_ref(){k.cancel.store(true,Ordering::Release);}self.bulk_preview=None;if let Some(k)=self.bulk_task.as_ref(){k.cancel.store(true,Ordering::Release);}if let Some(k)=self.remote_issue.as_ref(){k.cancel.store(true,Ordering::Release);}if let Some(k)=self.remote_claim.as_ref(){k.cancel.store(true,Ordering::Release);}
         self.ha.lease.clear();self.ha.coordinator.mark_failure();
         self.stop_consent();self.stop_locks();self.stop_pending()?;self.stop_sync()?;self.activity.stop();self.summary.stop();
@@ -457,6 +460,8 @@ impl NativeBusiness{
         self.stopping()||self.healthy()&&(self.role()!=crate::ha_wire::Role::Primary||
             self.ha.coordinator.snapshot().is_none_or(|s|s.primary!=self.ha.instance||s.generation!=generation))
     }
+    pub fn confirm_degraded(&self)->bool{self.incident.degraded()}
+    pub fn observe_confirm_view(&mut self,view:Option<(bool,bool,bool)>){self.incident.observe_view(now_ms(),view);}
     pub fn pending_confirm(&self)->bool{self.pending.as_ref().is_some_and(|p|p.has_pending())}
     pub fn request_role_refresh(&mut self){self.ha.coordinator.request_refresh();}
     pub fn stopping(&self)->bool{self.ha.stopping}
@@ -477,7 +482,7 @@ impl NativeBusiness{
     }
 }
 impl Drop for NativeBusiness{
-    fn drop(&mut self){self.ha.lease.clear();self.stop_consent();self.stop_locks();let _=self.stop_pending();let _=self.stop_sync();self.activity.stop();self.summary.stop();self.confirm.stop();}
+    fn drop(&mut self){self.ha.lease.clear();self.incident_task=None;self.stop_consent();self.stop_locks();let _=self.stop_pending();let _=self.stop_sync();self.activity.stop();self.summary.stop();self.confirm.stop();}
 }
 fn now_ms()->i64{
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
@@ -661,7 +666,7 @@ impl<'a> SessionRuntime<'a>{
         history.load_day(now_ms()).map_err(|_|Error::HistoryStorage)?;
         let activity=crate::windows_activity::Runtime::load(self.paths.data.clone());
         let rate_epoch=Arc::new(AtomicU64::new(0));let mut confirm=crate::confirm_runtime::ConfirmRuntime::default();confirm.attach_rate_revision(rate_epoch.clone());
-        Ok(NativeBusiness{ha:self.start_ha()?,confirm,history,locks:None,rate_epoch,lock_next:0,lock_backoff:2000,unlock_task:None,fleet:Vec::new(),pending:None,reconnect:crate::windows_realtime::Reconnect::default(),picker:PickerRoster::default(),sync:None,sync_next:0,sync_backoff:2000,sync_version:0,coordination_signal:String::new(),direct_seen:false,sync_summary:None,activity,summary:Default::default(),
+        Ok(NativeBusiness{ha:self.start_ha()?,confirm,history,incident:Default::default(),incident_task:None,locks:None,rate_epoch,lock_next:0,lock_backoff:2000,unlock_task:None,fleet:Vec::new(),pending:None,reconnect:crate::windows_realtime::Reconnect::default(),picker:PickerRoster::default(),sync:None,sync_next:0,sync_backoff:2000,sync_version:0,coordination_signal:String::new(),direct_seen:false,sync_summary:None,activity,summary:Default::default(),
             consent:None,consent_stream:false,consent_terminal:String::new(),consent_poll:0,consent_task:None,
             handoff:None,handoff_seen:String::new(),handoff_receipt:None,handoff_sent:None,support_started:now_ms(),support_seen:String::new(),support_request:None,log_receipts:Default::default(),roster_task:None,roster_last:0,roster_snapshot:vec![],reporter_task:None,reporter_last:0,reporter_at:0,reporter_rows:None,picker_serial:0,kick_task:None,kick_circuit:0,call_close_task:None,contact_task:None,bulk_task:None,bulk_preview:None,own_calls:vec![],remote_inbox:Default::default(),remote_issue:None,remote_claim:None})
     }
@@ -1080,6 +1085,32 @@ impl<'a> SessionRuntime<'a>{
     }
     /// Wake the single application worker for actual pending work, owner
     /// changes, completed REST or a due watchdog/reconnect; no network I/O.
+    pub fn confirm_incident_cycle(&mut self,b:&mut NativeBusiness,local:crate::ha_runtime::Local,allow_worker:bool,wake:Arc<dyn Fn()+Send+Sync>)->Option<bool>{
+        let mut result=None;
+        if b.incident_task.as_ref().and_then(|t|t.join.as_ref()).is_some_and(|j|j.is_finished()){
+            if let Some(mut task)=b.incident_task.take(){
+                let ok=task.join.take().is_some_and(|j|j.join().unwrap_or(false));
+                b.incident.complete(&task.report,ok);result=Some(ok);
+            }
+        }
+        if !allow_worker||b.stopping()||b.incident_task.is_some(){return result;}
+        let Some(owner)=self.pending_owner(b,local)else{return result;};
+        let Some(s)=self.session.as_ref().cloned()else{return result;};
+        let standby=b.ready_standby(local.now);
+        let Some(report)=b.incident.begin(local.now,local.wms_ready,||windows_session::fresh_guid().ok())else{return result;};
+        let sent=report.clone();let instance=self.instance.clone();let machine=self.machine.clone();
+        let cancel=Arc::new(AtomicBool::new(false));let flag=cancel.clone();
+        match std::thread::Builder::new().name("supra-confirm-incident".into()).spawn(move||{
+            let current=||!flag.load(Ordering::Acquire)&&s.expires_at_ms>now_ms();
+            let accepted=current()&&session_lifecycle::require_current(&mut FirestoreStore::new(WindowsSessionTransport),&s,&instance).is_ok()&&current()&&
+                crate::windows_http::confirm_incident(&s,&instance,&owner.generation,&machine,standby,&sent);
+            wake();accepted
+        }){
+            Ok(join)=>b.incident_task=Some(IncidentTask{cancel,report,join:Some(join)}),
+            Err(_)=>{b.incident.complete(&report,false);result=Some(false);}
+        }
+        result
+    }
     pub fn business_confirm_due(&self,b:&mut NativeBusiness,local:crate::ha_runtime::Local)->bool{
         if b.ha.stopping{return false;}
         let owner=self.pending_owner(b,local);
@@ -1167,8 +1198,10 @@ impl<'a> SessionRuntime<'a>{
                     ready_standby:false,recent_populated_view:false,degraded:true}),
             };
         ready.ready_standby=standby;
+        ready.recent_populated_view|=b.incident.recent_populated(now_ms());
+        ready.degraded|=b.incident.degraded();
         let sample_ready=local();
-        ready.ready=ready.ready&&sample_ready.owned_browser&&sample_ready.wms_ready;
+        ready.ready=ready.ready&&!b.incident.degraded()&&sample_ready.owned_browser&&sample_ready.wms_ready;
         ready.degraded|=!ready.ready;
         let wms_ready=ready.ready;
         let proof=||lease.proof(&instance,&generation,now_ms());
@@ -1182,8 +1215,10 @@ impl<'a> SessionRuntime<'a>{
         let summary=&mut b.summary;
         let picker=std::cell::RefCell::new(&mut b.picker);
         let activity=std::cell::RefCell::new(&mut b.activity);
+        let was_degraded=b.incident.degraded();
+        let mut browser=crate::confirm_incident::ObservedWeb{inner:browser,health:&mut b.incident,now:now_ms};
         let result=self.confirm_cycle(&mut b.confirm,&mut b.ha.coordinator,&mut WindowsSessionTransport,
-            sample,proof,browser,ready,poll,listener,network,token,crate::usage_guard::reserve_resilience,
+            sample,proof,&mut browser,ready,poll,listener,network,token,crate::usage_guard::reserve_resilience,
             |fields|picker.borrow_mut().apply(fields),|w|{
                 if let Some(cancel)=sku_cancel{cancel.store(true,Ordering::Release);}
                 if picker.borrow().accepts_activity(w){activity.borrow_mut().observe(w,None,now_ms());}
@@ -1196,7 +1231,8 @@ impl<'a> SessionRuntime<'a>{
                 }
                 if history.record_ack(now_ms(),&agent,doc,out).is_err(){history_error=true;}
             })?;
-        drop(activity);drop(picker);
+        drop(activity);drop(picker);drop(browser);
+        if b.incident.degraded()!=was_degraded{b.ha.coordinator.request_refresh();}
         b.activity.flush();
         if !b.ha.coordinator.coordination_healthy(){lease.clear();b.stop_pending()?;}
         if history_error{return Err(Error::HistoryStorage);}
@@ -1204,7 +1240,7 @@ impl<'a> SessionRuntime<'a>{
     }
     /// Caller stops ingress before joining REST, lease and shared role.
     pub fn stop_business(&mut self,b:&mut NativeBusiness,generation:impl FnMut()->String)->Result<(),Error>{
-        b.roster_task=None;b.roster_snapshot.clear();b.reporter_task=None;b.reporter_rows=None;b.reporter_at=0;b.kick_task=None;b.call_close_task=None;b.contact_task=None;b.bulk_task=None;b.bulk_preview=None;b.remote_issue=None;b.remote_claim=None;b.ha.stopping=true;b.ha.lease.clear();b.stop_consent();b.stop_locks();b.stop_pending()?;b.stop_sync()?;b.activity.stop();b.summary.stop();b.confirm.stop();self.stop_ha(&mut b.ha,generation)
+        b.roster_task=None;b.roster_snapshot.clear();b.reporter_task=None;b.reporter_rows=None;b.reporter_at=0;b.kick_task=None;b.call_close_task=None;b.contact_task=None;b.bulk_task=None;b.bulk_preview=None;b.remote_issue=None;b.remote_claim=None;b.incident_task=None;b.ha.stopping=true;b.ha.lease.clear();b.stop_consent();b.stop_locks();b.stop_pending()?;b.stop_sync()?;b.activity.stop();b.summary.stop();b.confirm.stop();self.stop_ha(&mut b.ha,generation)
     }
     /// Serialized session worker only. Refresh before borrowing session and
     /// bind the production Firestore store to the Confirm authority adapter.

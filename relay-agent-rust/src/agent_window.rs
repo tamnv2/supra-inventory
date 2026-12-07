@@ -653,7 +653,9 @@ impl ApplicationBusiness{
             self.next_browser=Instant::now()+Duration::from_secs(1);
             if let Some(w)=web.as_mut(){if w.protected(){w.refresh_business_readiness();}}
         }
-        let ready=!route_blocked&&web.as_ref().is_some_and(WebSession::operational_ready);
+        if let Some(b)=self.owner.as_mut(){b.observe_confirm_view(if route_blocked{None}else{web.as_ref().and_then(WebSession::health_view)});}
+        let degraded=self.owner.as_ref().is_some_and(NativeBusiness::confirm_degraded);
+        let ready=!route_blocked&&!degraded&&web.as_ref().is_some_and(WebSession::operational_ready);
         let owned=web.as_ref().is_some_and(WebSession::protected);
         let urgent=!route_blocked&&self.was_ready&&!ready;
         if ready!=self.was_ready{self.was_ready=ready;self.changed_browser();}
@@ -694,6 +696,7 @@ impl ApplicationBusiness{
         // managed session. The independent lease thread never uses UI flags.
         let ready_cell=Cell::new(ready);
         let sample=||local_proof(ready_cell.get()&&same_epoch(),owned&&same_epoch(),urgent);
+        if let Some(ok)=runtime.confirm_incident_cycle(b,sample(),!route_blocked&&!mode.blocks_worker()&&same_epoch(),wake.clone()){log.record(LogCode::ConfirmIncident,u64::from(ok));}
         // Confirm, manual browser work, SKU and session validation are
         // serialized on this worker; none can execute inside this HA call.
         // Do not treat a read-only watchdog as a business mutation. Pending
@@ -711,7 +714,7 @@ impl ApplicationBusiness{
         if Instant::now()>=self.next_ha{
             self.next_ha=Instant::now()+Duration::from_secs(1);
             let role_result=runtime.business_ha_cycle(b,role_sample,mode==Mode::Office,||{
-                let verified=!route_blocked&&web.as_mut().is_some_and(WebSession::refresh_business_readiness);
+                let verified=!route_blocked&&!degraded&&web.as_mut().is_some_and(WebSession::refresh_business_readiness);
                 ready_cell.set(verified);verified&&same_epoch()
             },generation);
             if let Err(e)=role_result{
@@ -722,7 +725,7 @@ impl ApplicationBusiness{
         if !same_epoch(){b.network_transition()?;return Ok(());}
         let pending=b.pending_confirm();
         let target_sample=||{let mut l=sample();l.safe_handoff=!sku_active&&epoch.is_some()&&same_epoch()&&!pending&&!signal.load(Ordering::Acquire)&&native_handoff_idle(window,ui_busy);l};
-        runtime.target_handoff_cycle(b,target_sample,||{let ok=!route_blocked&&web.as_mut().is_some_and(WebSession::targeted_preflight);ready_cell.set(ok);ok&&same_epoch()},generation)?;
+        runtime.target_handoff_cycle(b,target_sample,||{let ok=!route_blocked&&!degraded&&web.as_mut().is_some_and(WebSession::targeted_preflight);ready_cell.set(ok);ok&&same_epoch()},generation)?;
         if let Some(message)=runtime.handoff_status(b){let _=notify(tx,window,Event::HandoffStatus(message));}
         if !same_epoch(){b.network_transition()?;return Ok(());}
         if let Some(task)=self.sku_task.as_ref(){
@@ -748,6 +751,11 @@ impl ApplicationBusiness{
             let cancel=self.sku_task.as_ref().filter(|t|!t.gate.read_only).map(|t|t.gate.cancel.as_ref());
             let confirm_web=if route_blocked{None}else{web.as_mut()};
             let result=runtime.business_confirm_cycle(b,confirm_web,sample,wake.clone(),mode.wire(),generation,cancel)?;
+            if b.confirm_degraded(){
+                ready_cell.set(false);self.next_ha=Instant::now();
+                if let Some(ok)=runtime.confirm_incident_cycle(b,sample(),!route_blocked&&!mode.blocks_worker()&&same_epoch(),wake.clone()){log.record(LogCode::ConfirmIncident,u64::from(ok));}
+                if !degraded{log.record(LogCode::ConfirmDegraded,1);wake();}
+            }
             if route_blocked&&result.stats.pending>0{if let Some(task)=self.sku_task.as_ref(){task.cancel();}}
             for (code,count) in [(LogCode::ConfirmPending,result.stats.pending),(LogCode::ConfirmAcked,result.stats.acked),(LogCode::ConfirmDeferred,result.stats.deferred),(LogCode::ConfirmForeignTerminal,result.stats.foreign_terminal),(LogCode::ConfirmControlAck,result.stats.control_acked)]{if count>0{log.record(code,count as u64);}}
             if result.rest_error.is_some(){log.record(LogCode::ConfirmRestError,1);self.next_ha=Instant::now();}

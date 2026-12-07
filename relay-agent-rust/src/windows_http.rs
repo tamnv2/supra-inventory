@@ -562,6 +562,24 @@ pub(crate) fn probe_worker_capability(token:&str)->crate::windows_network::Reach
         "GET",Some(token),"application/json","SUPRA-Agent/NetworkCapability",&[],5500,false))
 }
 
+/// E278 registered failure/recovery endpoint. Server verifies PRIMARY
+/// lease and deduplicates the global incident. No retry, token or body logs.
+pub(crate) fn confirm_incident(s:&crate::auth::AuthenticatedSession,instance:&str,generation:&str,machine:&str,standby:bool,report:&crate::confirm_incident::Report)->bool{
+    use crate::confirm_incident::{Kind,Reason,valid_id};
+    let allowed=|x:&str,min:usize,max:usize,extra:&[u8]|(min..=max).contains(&x.len())&&x.bytes().all(|b|b.is_ascii_alphanumeric()||extra.contains(&b));
+    if s.expires_at_ms<=crate::usage_guard::now_ms()||!matches!((s.role.as_str(),s.base_role.as_str()),("ADMIN","ADMIN")|("PICKPACK_ADMIN","PICKPACK_ADMIN"))||
+        !valid_id(&report.id)||!allowed(instance,6,150,b":_-")||!allowed(generation,16,150,b"-")||!allowed(machine,1,64,b"._-"){return false;}
+    let (action,reason,standby,healthy)=match report.kind{
+        Kind::Failed(reason)=>("FAILED",reason.wire(),if standby{"NOT_TRANSFERRED"}else{"NO_READY_STANDBY"},0),
+        Kind::Recovered if report.healthy_for_ms>=300_000=>("RECOVERED",Reason::Unavailable.wire(),"NOT_TRANSFERRED",report.healthy_for_ms),
+        _=>return false,
+    };
+    let Ok(body)=serde_json::to_vec(&serde_json::json!({"action":action,"incident_id":report.id,"agent_instance_id":instance,"generation":generation,"machine":machine,
+        "reason":reason,"standby":standby,"healthy_for_ms":healthy}))else{return false;};
+    send_https("inventory.supra.cc.cd","/api/agent/d173/confirm-incident","POST",Some(&s.id_token),"application/json; charset=utf-8",
+        "SUPRA-Inventory-Relay-Agent/195",&body,10_000,false).is_ok_and(|r|(200..300).contains(&r.response.status))
+}
+
 /// E148 explicit existing read-only Worker roster route. Never forward on redirect.
 pub(crate) fn fetch_reporter_roster(s:&crate::auth::AuthenticatedSession)->Option<Vec<crate::picker_admin::Row>>{
     if s.expires_at_ms<=crate::usage_guard::now_ms()||!matches!((s.role.as_str(),s.base_role.as_str()),("ADMIN","ADMIN")|("PICKPACK_ADMIN","PICKPACK_ADMIN")){return None;}
