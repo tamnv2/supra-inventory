@@ -18,27 +18,27 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E443",
+    "checkpoint_id": "D173-E444",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_V195_E179_PICKLIST_PAGING_CANDIDATE__PARITY_HELD",
+    "status": "RUST_V195_CONSOLIDATED_USAGE_ROSTER_HISTORY_DIAGNOSTICS_CANDIDATE__PARITY_HELD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
-    "source_ci_sha": "2b10e94bd847e9fadd7fca54768123fad6e8c834",
+    "source_ci_sha": "4b93eac06ed51b8364f0c8053361da91c24d5f0f",
     "source_ci_run_ids": [
-      47866525217,
-      47866526100,
-      47866525470,
-      47866526461
+      47939278442,
+      47939278839,
+      47939278424,
+      47939278838
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "D173 E443 native PickList paging and stale row fence; legacy exact baseline failure comparison; no release or accepted-base promotion"
+    "scope": "D173 E444 consolidated v195 Usage export, roster, history, diagnostics; exact E443 CI verified; no release or accepted-base promotion"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",

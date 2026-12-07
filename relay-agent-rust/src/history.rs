@@ -94,7 +94,39 @@ impl History{
             Err(e) if e.kind()==io::ErrorKind::NotFound=>{},
             Err(e)=>return Err(e),
         }
-        self.rows=rows;self.day=day;self.invalid=bad;self.revision=self.revision.saturating_add(1);Ok(())
+        self.rows=rows;self.day=day;self.invalid=bad;self.revision=self.revision.saturating_add(1);
+        self.cleanup_old_days();Ok(())
+    }
+    fn cleanup_old_days(&self){
+        // v195 keeps current business day only. Never follow a redirected
+        // directory, symlink, unrelated filename or delete a future date.
+        let Ok(meta)=fs::symlink_metadata(&self.dir)else{return;};
+        if !meta.is_dir()||meta.file_type().is_symlink(){return;}
+        #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if meta.file_attributes()&0x400!=0{return;}}
+        let Ok(entries)=fs::read_dir(&self.dir)else{return;};
+        for entry in entries.flatten(){
+            let name=entry.file_name();let Some(name)=name.to_str()else{continue;};
+            let Some(day)=name.strip_prefix("picker-history-").and_then(|s|s.strip_suffix(".jsonl"))else{continue;};
+            if day.len()!=8||!day.bytes().all(|b|b.is_ascii_digit())||day>=self.day.as_str(){continue;}
+            let Ok(m)=fs::symlink_metadata(entry.path())else{continue;};if !m.is_file()||m.file_type().is_symlink(){continue;}
+            #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if m.file_attributes()&0x400!=0{continue;}}
+            let _=fs::remove_file(entry.path());
+        }
+    }
+    fn append(&self,row:&Value)->io::Result<()>{
+        fs::create_dir_all(&self.dir)?;
+        let mut file=OpenOptions::new().create(true).append(true).open(self.path(&self.day))?;
+        let mut raw=serde_json::to_vec(row).map_err(|_|invalid())?;raw.push(b'\n');file.write_all(&raw)?;file.flush()
+    }
+    pub fn record_pending(&mut self,now:i64,agent:&str,w:&crate::confirm_wire::Work)->io::Result<()>{
+        self.load_day(now)?;
+        if w.id.is_empty()||agent.trim().is_empty(){return Err(invalid());}
+        if self.rows.contains_key(&w.id){return Ok(());}
+        let row=json!({"request_id":w.id,"sent_at_ms":if w.client_sent_ms>0{w.client_sent_ms}else{w.created_ms},
+            "user_id":w.picker_user_id,"employee_code":w.employee_code,"display_name":w.display_name,
+            "contractor_name":"","input_text":w.suffix,"result":"Đang xử lý","full_picklist":"","operation_ms":0,
+            "wrong_count":0,"lock_level":0,"lock_minutes":0,"locked_until_ms":0,"processing_agent_user":agent});
+        self.append(&row)?;self.rows.insert(w.id.clone(),row);self.revision=self.revision.saturating_add(1);Ok(())
     }
     pub fn invalid_records(&self)->usize{self.invalid}
     pub fn record_ack(&mut self,now:i64,agent:&str,doc:&Pending,o:&Outcome)->io::Result<()>{
@@ -108,10 +140,7 @@ impl History{
         "lock_level":o.rate.lock_level.max(0),"lock_minutes":o.rate.lock_minutes.max(0),
         "locked_until_ms":o.rate.locked_until_ms.max(0),"processing_agent_user":agent});
         if self.rows.get(&w.id)==Some(&row){return Ok(());}
-        fs::create_dir_all(&self.dir)?;
-        let mut file=OpenOptions::new().create(true).append(true).open(self.path(&self.day))?;
-        let mut raw=serde_json::to_vec(&row).map_err(|_|invalid())?;raw.push(b'\n');
-        file.write_all(&raw)?;file.flush()?;
+        self.append(&row)?;
         self.rows.insert(w.id.clone(),row);self.revision=self.revision.saturating_add(1);Ok(())
     }
     /// Same current-day merge as v195 D160. Shared observations are not
@@ -145,6 +174,15 @@ mod tests{
         assert_eq!(view.rows[0][1],"employee-b");assert_eq!(view.rows[0][7],"2");
         assert_eq!(view.rows[0][8],"L1 · 5p");assert_eq!(view.rows[1][0],"07:00:01");
         assert_eq!(view.rows[1][9],"500 ms");
+    }
+    #[test]fn pending_history_survives_restart_and_only_older_owned_days_are_pruned(){
+        let base=std::env::temp_dir().join(format!("rust-history-pending-{}",std::process::id()));
+        let _=fs::remove_dir_all(&base);let now=1800000000000;let mut h=History::new(base.clone());h.load_day(now).unwrap();
+        fs::create_dir_all(&h.dir).unwrap();fs::write(h.path("20000101"),b"old").unwrap();fs::write(h.dir.join("unrelated.jsonl"),b"keep").unwrap();
+        let w=crate::confirm_wire::Work{id:"fixture".into(),suffix:"123".into(),picker_uid:"uid".into(),picker_user_id:"user".into(),employee_code:"E".into(),display_name:"Fixture".into(),session_generation:1,client_sent_ms:now,created_ms:now,recovery_protocol:0};
+        h.record_pending(now,"agent",&w).unwrap();let revision=h.revision();h.record_pending(now,"agent",&w).unwrap();assert_eq!(h.revision(),revision);
+        let mut reopened=History::new(base.clone());reopened.load_day(now).unwrap();assert_eq!(reopened.view(now).rows[0][5],"Đang xử lý");
+        assert!(!h.path("20000101").exists());assert!(h.dir.join("unrelated.jsonl").exists());fs::remove_dir_all(base).unwrap();
     }
     #[test]fn shared_history_merges_request_ids_and_keeps_terminal_detail(){
         let a=r#"[{"r":"a","t":2,"m":500,"s":"Đã xác nhận"},{"r":"b","t":1,"m":1,"s":"Lỗi"}]"#;

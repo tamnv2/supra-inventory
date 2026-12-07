@@ -5,6 +5,30 @@ pub const PICKER_PATH:&str="/v1/projects/supra-inventory-beta/databases/(default
 fn clean(s:&str,max:usize)->Option<String>{
     let s=s.trim();if s.encode_utf16().count()>max||s.chars().any(char::is_control){return None;}Some(s.to_owned())
 }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Filter{All,Agent,Web,Picker,Reporter}
+impl Filter{
+    pub const ALL:[Self;5]=[Self::All,Self::Agent,Self::Web,Self::Picker,Self::Reporter];
+    pub fn name(self)->&'static str{match self{Self::All=>"Tất cả",Self::Agent=>"Agent",Self::Web=>"Web",Self::Picker=>"Picker",Self::Reporter=>"Reporter"}}
+}
+pub fn kind(label:&str)->Option<Filter>{
+    if label.starts_with("AGENT · "){Some(Filter::Agent)}
+    else if label.starts_with("PDA · PICKER · "){Some(Filter::Picker)}
+    else if label.starts_with("WEB · "){Some(Filter::Web)}
+    else if label.starts_with("ANDROID · ")||label.starts_with("ANDROID+WEB · "){Some(Filter::Reporter)}
+    else{None}
+}
+pub fn visible(label:&str,filter:Filter,query:&str)->bool{
+    let k=kind(label);
+    if filter!=Filter::All&&k!=Some(filter){return false;}
+    let query=query.trim().to_lowercase();
+    query.is_empty()||k.is_some()&&label.to_lowercase().contains(&query)
+}
+pub fn counts(rows:&[crate::picker_admin::Row])->[usize;5]{
+    let mut result=[0;5];for (label,_,_) in rows{
+        if let Some(k)=kind(label){let i=Filter::ALL.iter().position(|v|*v==k).unwrap();result[i]+=1;result[0]+=1;}
+    }result
+}
 pub fn picker_lines(f:&Value)->Option<Vec<String>>{
     if get_int(f,"schema_version")!=4||get_string(f,"presence_source")!="ANDROID_SESSION_AUTHORITY"{return None;}
     let a=f.pointer("/pickers/arrayValue")?.as_object()?;
@@ -41,7 +65,8 @@ pub fn reporter_rows(body:&[u8])->Option<Vec<crate::picker_admin::Row>>{
             let state=if schema==1{"Đã kết nối"}else{match row.get("connected").and_then(Value::as_bool){Some(true)=>"Đã kết nối",Some(false)=>"Không kết nối",None=>"Chưa xác minh"}};
             let generation=row.get("session_generation").and_then(|x|x.as_i64().or_else(||x.as_str()?.parse().ok())).unwrap_or(0);
             let target=if channel=="WEB"&&(schema==1||row.get("connected").and_then(Value::as_bool)==Some(true)){crate::remote_control::Target::web(val("user_id"),generation)}else{None};
-            out.push((format!("{channel} · {role} · {code} {name} · {version} · {state}"),None,target));
+            let contractor=clean(val("contractor_name"),96).unwrap_or_default();let login=clean(val("login_at"),64).unwrap_or_default();
+            out.push((format!("{channel} · {role} · {code} {name} · {contractor} · {version} · {state} · {login}"),None,target));
         }
     }else{
         for row in v.get("reporters")?.as_array()?.iter().take(100){
@@ -65,12 +90,17 @@ pub fn fleet_rows(mut rows:Vec<crate::presence::View>,instance:&str)->Vec<crate:
     rows.sort_by(|a,b|rank(a.role).cmp(&rank(b.role)).then(a.machine.cmp(&b.machine)));
     rows.into_iter().filter_map(|r|{
         let target=if r.presence.instance!=instance{crate::remote_control::Target::agent(&r.presence.instance,&r.user)}else{None};
-        Some((format!("{:?} · {} · {} · v{}",r.role,clean(&r.machine,160)?,clean(&r.user,160)?,r.build),None,target))
+        Some((format!("AGENT · {} · {} · {:?} · {} · v{} · {}",clean(&r.user,160)?,clean(&r.machine,160)?,r.role,if r.presence.wms_ready{"Web sẵn sàng"}else{"Web chưa sẵn sàng"},r.build,crate::shared_schedule::hhmm(r.presence.heartbeat_ms)),None,target))
     }).collect()
 }
 #[cfg(test)]
 mod tests{
     use super::*;use serde_json::json;
+    #[test]fn filters_are_local_and_do_not_change_authority(){
+        let rows=vec![("PDA · PICKER · E1 · Nhà thầu A".into(),None,None),("WEB · ADMIN · E2".into(),None,None),("AGENT · admin".into(),None,None),("ANDROID · REPORTER · E3".into(),None,None),("Chưa xác minh".into(),None,None)];
+        assert_eq!(counts(&rows),[4,1,1,1,1]);assert!(visible(&rows[0].0,Filter::Picker,"nhà thầu"));
+        assert!(!visible(&rows[0].0,Filter::Web,""));assert!(!visible(&rows[4].0,Filter::All,"abc"));
+    }
     #[test]fn reporter_never_confuses_android_picker_or_missing_connection(){
         let b=json!({"schema_version":2,"source":"AUTHENTICATED_INTERACTIVE_SESSION","sessions":[
             {"role":"PICKER","channel":"ANDROID","employee_code":"P1","connected":true},

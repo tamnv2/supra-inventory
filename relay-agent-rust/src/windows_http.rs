@@ -134,9 +134,10 @@ fn retry_delay(method:&str,safe:bool,attempt:usize,error:Failure)->Option<u64>{
 }
 fn send_https(host:&str,path:&str,method:&str,token:Option<&str>,content_type:&str,
     user_agent:&str,body:&[u8],timeout_ms:u32,read_location:bool)->Result<RawResponse,Failure>{
+    let d166=user_agent=="Agent-Auto-Confirm-Pick-Pack/D166"&&matches!(host,"script.google.com"|"script.googleusercontent.com");
     if !matches!(method,"GET"|"POST"|"PATCH"|"DELETE") ||
         token.is_some_and(|t|t.is_empty()||!t.bytes().all(|b|b.is_ascii_graphic())) ||
-        timeout_ms==0||timeout_ms>if matches!(host,"script.google.com"|"script.googleusercontent.com"){35_000}else{30_000}||body.len()>MAX_BODY{return Err(Failure::Invalid);}
+        timeout_ms==0||timeout_ms>if d166{90_000}else if matches!(host,"script.google.com"|"script.googleusercontent.com"){35_000}else{30_000}||body.len()>MAX_BODY{return Err(Failure::Invalid);}
     if !path.starts_with('/')||path.bytes().any(|b|b<=32||b>=127||matches!(b,b'#'|b'\\')){
         return Err(Failure::Invalid);
     }
@@ -172,7 +173,7 @@ fn send_https(host:&str,path:&str,method:&str,token:Option<&str>,content_type:&s
         let end=buffer.0.iter().position(|&x|x==0).unwrap_or(buffer.0.len());
         Some(String::from_utf16(&buffer.0[..end]).map_err(|_|Failure::Invalid)?)
     }else{None};
-    let response_limit=if host=="inventory.supra.cc.cd"&&method=="GET"&&crate::usage_view::Window::ALL.iter().any(|w|w.path()==path){12*1024*1024}else{MAX_BODY};
+    let response_limit=if d166{crate::usage_export::MAX}else if host=="inventory.supra.cc.cd"&&method=="GET"&&crate::usage_view::Window::ALL.iter().any(|w|w.path()==path){12*1024*1024}else{MAX_BODY};
     let mut out=Vec::new();let mut buffer=[0u8;8192];
     loop {
         let mut read=0u32;
@@ -303,6 +304,24 @@ impl auth::Transport for WindowsAuthTransport<'_>{
         Ok(auth::Response{status,body})
     }
 }
+/// D166: one explicitly selected read-only export, existing gateway only.
+pub fn fetch_usage_export(gateway:&str,s:&crate::auth::AuthenticatedSession,mode:crate::usage_export::Mode)->Option<Vec<u8>>{
+    if !crate::usage_view::allowed(&s.login_name,&s.app_user_id)||s.expires_at_ms<=crate::usage_guard::now_ms(){return None;}
+    let path=gateway_path(gateway)?;
+    let mut v=serde_json::json!({"action":"get_usage_export","id_token":s.id_token,"window":mode.wire()});
+    let bytes=serde_json::to_vec(&v);
+    if let Some(Value::String(token))=v.get_mut("id_token"){unsafe{for b in token.as_bytes_mut(){ptr::write_volatile(b,0);}}}
+    let payload=SecretBytes(bytes.ok()?);
+    let ua="Agent-Auto-Confirm-Pick-Pack/D166";
+    let mut r=send_https("script.google.com",path,"POST",None,"application/json; charset=utf-8",ua,&payload.0,90_000,true).ok()?;
+    if matches!(r.response.status,302|303){
+        let location=r.location.take()?;let path=gateway_result_path(&location)?;
+        r=send_https("script.googleusercontent.com",path,"GET",None,"application/json",ua,&[],90_000,false).ok()?;
+    }
+    if r.response.status!=200{return None;}
+    let raw=SecretBytes(r.response.body);
+    crate::usage_export::build(&raw.0,mode,crate::usage_guard::now_ms()).ok()
+}
 /// Existing v195 Apps Script log gateway. The token is supplied only to
 /// the configured Google endpoint, never forwarded across its redirect.
 pub(crate) fn upload_agent_log(gateway:&str,token:&str,bundle:&Value)->bool{
@@ -388,15 +407,17 @@ pub(crate) fn stage_agent_log(s:&auth::AuthenticatedSession,bundle:&Value)->bool
 pub struct WindowsSessionTransport;
 impl Transport for WindowsSessionTransport{
     fn send(&mut self,r:Request<'_>)->Result<Response,Error>{
+        use crate::connection_diagnostics::{self as diag,Lane,Reason};
+        let lane=if r.component.starts_with("ROLE_"){Some(Lane::Role)}else if r.component.starts_with("PRESENCE_"){Some(Lane::Presence)}else if r.component.contains("LEASE"){Some(Lane::Lease)}else if r.component.starts_with("SESSION_"){Some(Lane::Session)}else{None};
         let query=r.method=="POST"&&(r.url.ends_with(":runQuery")||r.url.ends_with(":runAggregationQuery"));
         for attempt in 1..=3{
             crate::usage_guard::record_request(r.method,query);
             match send_once(&r){
-                Ok(response)=>return Ok(response),
+                Ok(response)=>{if let Some(lane)=lane{if let Some(reason)=Reason::http(response.status){diag::report(lane,Some(reason));}else if (200..300).contains(&response.status)||matches!(response.status,404|409|412){diag::report(lane,None);}}return Ok(response);},
                 Err(e)=>match retry_delay(if r.method=="POST"&&((r.url.ends_with(crate::presence::QUERY_PATH)&&
                     (crate::presence::valid_query_body(r.body.unwrap_or(&[]))||crate::picker_admin::valid_call_query(r.body.unwrap_or(&[]))))||(r.url.ends_with(crate::daily_summary::AGG_PATH)&&crate::daily_summary::valid_query(r.body.unwrap_or(&[])))){"GET"}else{r.method},r.safe_read_retry,attempt,e){
                     Some(delay)=>thread::sleep(Duration::from_millis(delay)),
-                    None=>return Err(Error::Transport),
+                    None=>{if let Some(lane)=lane{diag::report(lane,Some(match e{Failure::Windows(n)=>Reason::winhttp(n),Failure::Invalid=>Reason::Other}));}return Err(Error::Transport);},
                 }
             }
         }
