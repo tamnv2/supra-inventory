@@ -566,6 +566,20 @@ pub(crate) fn fetch_reporter_roster(s:&crate::auth::AuthenticatedSession)->Optio
     if raw.response.status!=200{return None;}crate::roster_view::reporter_lines(&raw.response.body)
 }
 
+/// D161 original Worker endpoints only; no direct session writes or fallback.
+pub(crate) fn bulk_picker(s:&crate::auth::AuthenticatedSession,id:Option<&str>)->Result<crate::picker_admin::BulkOutcome,auth::Error>{
+    use crate::picker_admin as a;
+    if !a::bulk_privileged(s)||s.expires_at_ms<=crate::usage_guard::now_ms(){return Err(auth::Error::Unauthorized);}
+    let (method,path,body)=match id{
+        Some(id) if a::bulk_id(id)=>("POST","/api/agent/picker-session/revoke-all",serde_json::to_vec(&serde_json::json!({"request_id":id})).map_err(|_|auth::Error::InvalidResponse)?),
+        None=>("GET","/api/agent/picker-session/revoke-all-preview",vec![]),
+        _=>return Err(auth::Error::InvalidProof),
+    };
+    let r=send_https("inventory.supra.cc.cd",path,method,Some(&s.id_token),"application/json; charset=utf-8","Agent-Auto-Confirm-Pick-Pack/D161",&body,7000,false).map_err(auth_failure)?;
+    if r.response.status!=200{return Err(auth::Error::Http(r.response.status));}
+    match id{Some(id)=>a::bulk_receipt(&r.response.body,id),None=>a::bulk_preview(&r.response.body).map(a::BulkOutcome::Preview)}.ok_or(auth::Error::InvalidResponse)
+}
+
 /// Existing D173 usage route only. No credential forwarding on redirect,
 /// no automatic retry, no Firestore write or new service.
 pub fn fetch_usage(window:crate::usage_view::Window,session:&crate::auth::AuthenticatedSession,cache_dir:&std::path::Path)->Option<crate::usage_view::Snapshot>{

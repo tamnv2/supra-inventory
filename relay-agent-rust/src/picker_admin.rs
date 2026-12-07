@@ -115,7 +115,7 @@ pub fn valid_call_patch(path:&str,body:&[u8])->bool{
     identity(user)&&identity(agent)&&(8..=160).contains(&agent.len())&&now>0&&v==json!({"fields":resolve_fields(user,agent,now)})
 }
 #[derive(Debug,Default,PartialEq,Eq)]
-pub struct CallCloseResult{pub resolved:usize,pub failed:usize,pub skipped:usize,pub interrupted:bool}
+pub struct CallCloseResult{pub resolved:usize,pub failed:usize,pub skipped:usize,pub interrupted:bool,pub secondary_deferred:usize}
 struct ActiveCall{target:String,revision:String,until:i64}
 fn active_calls(body:&[u8],now:i64)->Result<Vec<ActiveCall>,Error>{
     let rows:Vec<Value>=serde_json::from_slice(body).map_err(|_|Error::InvalidDocument)?;
@@ -308,6 +308,79 @@ pub fn contact_batch(w:&mut impl Transport,s:&Session<'_>,instance:&str,targets:
     }
     Ok(result)
 }
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct CallRef{pub user:String,pub id:String,pub sender:String,pub until:i64}
+pub fn own_calls(f:&Value,instance:&str,now:i64)->Option<Vec<CallRef>>{
+    let mut out=vec![];
+    for c in array(f,"calls_json",500)?{
+        let g=|k|c.get(k).and_then(Value::as_str).unwrap_or("");
+        let (user,id,sender,until)=(g("target_user_id"),g("call_id"),g("sender_agent_id"),num(&c,"lock_until_ms"));
+        if sender==instance&&c.get("active").and_then(Value::as_bool)==Some(true)&&until>now&&segment(user)&&command_id(id,"call-"){
+            out.push(CallRef{user:user.into(),id:id.into(),sender:sender.into(),until});
+        }
+    }
+    out.sort_by(|a,b|a.user.cmp(&b.user));Some(out)
+}
+fn resolved_projection(f:&Value,c:&CallRef,now:i64)->Option<Option<Value>>{
+    if h::get_int(f,"schema_version")!=4||h::get_int(f,"version")<=0{return None;}
+    let mut calls=array(f,"calls_json",500)?;
+    let Some(v)=calls.iter_mut().find(|v|matches_str(v,"target_user_id",&c.user)&&matches_str(v,"call_id",&c.id))else{return Some(None);};
+    if v.get("active").and_then(Value::as_bool)==Some(false){return Some(None);}
+    v["active"]=json!(false);
+    Some(Some(json!({"version":h::int_field(h::get_int(f,"version").checked_add(1)?.max(now)),"updated_at_ms":h::int_field(now),"calls_json":h::string_field(&serde_json::to_string(&calls).ok()?)})))
+}
+// Resolve only the observed call, never a newer call or another sender.
+pub fn resolve_one_call(w:&mut impl Transport,s:&Session<'_>,instance:&str,c:&CallRef,clock:impl Fn()->i64,mut current:impl FnMut()->bool)->Result<CallCloseResult,Error>{
+    if !actor(s.app_user_id,instance)||!segment(&c.user)||!command_id(&c.id,"call-")||c.sender!=instance||c.until<=clock()||!current(){return Err(Error::InvalidDocument);}
+    let path=format!("{CALL_PREFIX}{}",c.user);
+    let r=h::send(w,s,"GET",&format!("{HOST}{path}"),None,7000,true,"PICKER_CALL_RESOLVE_READ")?;
+    if r.status!=200{return Err(Error::Http(r.status));}
+    let doc:Value=serde_json::from_slice(&r.body).map_err(|_|Error::InvalidDocument)?;
+    let f=doc.get("fields").ok_or(Error::InvalidDocument)?;let now=clock();
+    if h::get_string(f,"call_id")!=c.id||h::get_string(f,"target_user_id")!=c.user||h::get_string(f,"sender_agent_id")!=instance||
+        h::get_string(f,"status")!="ACTIVE"||h::get_int(f,"lock_until_ms")!=c.until||c.until<=now{return Err(Error::InvalidDocument);}
+    let rev=doc.get("updateTime").and_then(Value::as_str).filter(|v|revision(v)).ok_or(Error::InvalidRevision)?;
+    let fields=resolve_fields(s.app_user_id,instance,now);
+    let path=format!("{path}{}&currentDocument.updateTime={}",h::mask(fields.as_object().ok_or(Error::InvalidDocument)?),h::escape(rev));
+    let body=serde_json::to_vec(&json!({"fields":fields})).map_err(|_|Error::InvalidDocument)?;
+    if !valid_call_patch(&path,&body)||!current(){return Err(Error::InvalidDocument);}
+    let r=h::send(w,s,"PATCH",&format!("{HOST}{path}"),Some(&body),10000,false,"PICKER_CALL_RESOLVE")?;
+    if !(200..300).contains(&r.status){return Err(Error::Http(r.status));}
+    let shared=(||->Result<(),Error>{
+        for _ in 0..4{
+            if !current(){return Err(Error::InvalidDocument);}
+            let r=h::send(w,s,"GET",&format!("{HOST}{PATH}"),None,7000,true,"AGENT_SYNC_CALL_RESOLVE_READ")?;
+            if r.status!=200{return Err(Error::Http(r.status));}
+            let doc:Value=serde_json::from_slice(&r.body).map_err(|_|Error::InvalidDocument)?;
+            let rev=doc.get("updateTime").and_then(Value::as_str).filter(|v|revision(v)).ok_or(Error::InvalidRevision)?;
+            let Some(f)=resolved_projection(doc.get("fields").ok_or(Error::InvalidDocument)?,c,clock()).ok_or(Error::InvalidDocument)?else{return Ok(());};
+            let path=format!("{PATH}{}&currentDocument.updateTime={}",h::mask(f.as_object().ok_or(Error::InvalidDocument)?),h::escape(rev));
+            let body=serde_json::to_vec(&json!({"fields":f})).map_err(|_|Error::InvalidDocument)?;
+            if !valid_call_projection(&path,&body)||!current(){return Err(Error::InvalidDocument);}
+            let r=h::send(w,s,"PATCH",&format!("{HOST}{path}"),Some(&body),7000,false,"AGENT_SYNC_CALL_RESOLVE")?;
+            match r.status{200..=299=>return Ok(()),409|412=>continue,n=>return Err(Error::Http(n))}
+        }
+        Err(Error::InvalidRevision)
+    })();
+    Ok(CallCloseResult{resolved:1,secondary_deferred:usize::from(shared.is_err()),..Default::default()})
+}
+pub fn bulk_privileged(s:&crate::auth::AuthenticatedSession)->bool{
+    crate::auth::privileged_login(&s.login_name).is_some()&&sender_role(&s.gate_session()).is_some()
+}
+pub fn bulk_id(id:&str)->bool{command_id(id,"bulk-")}
+pub fn bulk_preview(body:&[u8])->Option<usize>{
+    let v:Value=serde_json::from_slice(body).ok()?;
+    let n=v.get("authenticated_picker_android_sessions")?.as_u64()?;
+    (n<=2000).then_some(n as usize)
+}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub enum BulkOutcome{Preview(usize),Applied{affected:usize,replay:bool}}
+pub fn bulk_receipt(body:&[u8],id:&str)->Option<BulkOutcome>{
+    let v:Value=serde_json::from_slice(body).ok()?;
+    if !bulk_id(id)||v.get("status")?.as_str()?!="bulk_picker_android_sessions_revoked"||v.get("request_id")?.as_str()?!=id{return None;}
+    let n=v.get("affected")?.as_u64()?;let replay=v.get("idempotent_replay")?.as_bool()?;
+    (n<=2000).then_some(BulkOutcome::Applied{affected:n as usize,replay})
+}
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -342,6 +415,21 @@ mod tests{
         assert!(call_projection(&f,&t,"call-id","agent-fixture","INVENTORY",999,100).is_none());
         let f=call_projection(&f,&t,"call-id","agent-fixture","INVENTORY",1001,100).unwrap();
         assert_eq!(array(&f,"calls_json",500).unwrap().len(),2);assert_eq!(f.as_object().unwrap().len(),3);
+    }
+    #[test]fn exact_resolve_and_bulk_receipt(){
+        let f=json!({"schema_version":h::int_field(4),"version":h::int_field(7),"calls_json":h::string_field(r#"[{"target_user_id":"picker-fixture","call_id":"call-0123456789abcdef0123456789abcdef","sender_agent_id":"agent-fixture","active":true,"lock_until_ms":1000}]"#)});
+        let c=own_calls(&f,"agent-fixture",100).unwrap().pop().unwrap();
+        assert!(own_calls(&f,"other-agent",100).unwrap().is_empty());
+        let v=resolved_projection(&f,&c,101).unwrap().unwrap();
+        assert_eq!(array(&v,"calls_json",500).unwrap()[0]["lock_until_ms"],1000);
+        assert_eq!(array(&v,"calls_json",500).unwrap()[0]["active"],false);
+        let mut stale=c.clone();stale.id="other".into();assert!(resolved_projection(&f,&stale,101).unwrap().is_none());
+        let id="bulk-0123456789abcdef0123456789abcdef";
+        assert_eq!(bulk_preview(br#"{"authenticated_picker_android_sessions":0}"#),Some(0));
+        assert!(bulk_preview(br#"{"authenticated_picker_android_sessions":2001}"#).is_none());
+        let v=json!({"status":"bulk_picker_android_sessions_revoked","request_id":id,"affected":5,"idempotent_replay":false});
+        assert_eq!(bulk_receipt(v.to_string().as_bytes(),id),Some(BulkOutcome::Applied{affected:5,replay:false}));
+        assert!(bulk_receipt(v.to_string().as_bytes(),"bulk-ffffffffffffffffffffffffffffffff").is_none());
     }
     fn target()->Target{Target{user:"picker-fixture".into(),uid:"uid-fixture".into(),generation:5,label:"Fixture".into()}}
     #[test]fn authority_receipt_binds_request_target_generation_and_signal(){
