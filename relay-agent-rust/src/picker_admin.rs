@@ -11,7 +11,7 @@ impl Target{
     pub fn valid(&self)->bool{identity(&self.user)&&identity(&self.uid)&&(1..=9_007_199_254_740_991).contains(&self.generation)}
     pub fn same(&self,other:&Self)->bool{self.user==other.user&&self.uid==other.uid&&self.generation==other.generation}
 }
-pub type Row=(String,Option<Target>);
+pub type Row=(String,Option<Target>,Option<crate::remote_control::Target>);
 pub fn request_id(s:&str)->bool{s.len()==39&&s.starts_with("single-")&&s[7..].bytes().all(|b|b.is_ascii_hexdigit())}
 pub fn body(t:&Target,instance:&str,id:&str)->Option<Value>{
     if !t.valid()||!identity(instance)||!request_id(id){return None;}

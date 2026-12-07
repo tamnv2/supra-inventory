@@ -10,7 +10,7 @@ const PROJECT:&str="supra-inventory-beta";
 const ADMIN:&str="ADMIN";
 const PICKPACK:&str="PICKPACK_ADMIN";
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Endpoint { Password, Refresh, PrivilegedCode, PrivilegedLogin, PrivilegedReauth, PickerRevoke, Gateway }
+pub enum Endpoint { Password, Refresh, PrivilegedCode, PrivilegedLogin, PrivilegedReauth, PickerRevoke, RemoteIssue, RemoteClaim, WebKick, Gateway }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Error { Network, Http(u16), InvalidLogin, InvalidProof, InvalidResponse, Unauthorized, GatewayUnavailable }
 pub struct Response {pub status:u16,pub body:Value}
@@ -173,6 +173,28 @@ pub fn reauth_privileged(t:&mut impl Transport,session:&AuthenticatedSession,pro
     let r=gateway_first(t,Endpoint::PrivilegedReauth,"privileged_agent_reauth",
         json!({"proof":proof}),Some(&session.id_token))?;
     Ok(r.body.get("ok").and_then(Value::as_bool).unwrap_or(successful(r.status)&&str_field(&r.body,"status")=="verified"))
+}
+pub struct RemoteProof(String);
+impl RemoteProof{pub fn new(value:String)->Self{Self(value)}}
+impl Drop for RemoteProof{fn drop(&mut self){wipe_string(&mut self.0);}}
+pub fn issue_remote(t:&mut impl Transport,s:&AuthenticatedSession,instance:&str,target:&crate::remote_control::Target,action:Option<crate::remote_control::Action>,proof:&RemoteProof)->Result<(),Error>{
+    use crate::remote_control::Target;
+    if !allowed_role(&s.role,&s.base_role)||s.id_token.is_empty()||proof.0.trim().is_empty()||proof.0.encode_utf16().count()>1024||!target.valid(){return Err(Error::Unauthorized);}
+    let (endpoint,body)=match (target,action){
+        (Target::Web{user,generation},None)=>(Endpoint::WebKick,json!({"user_id":user,"session_generation":generation,"proof":proof.0})),
+        (Target::Agent{instance:target,login},Some(action)) if target!=instance&&privileged_login(&s.login_name).is_some()=>
+            (Endpoint::RemoteIssue,json!({"target_agent_id":target,"target_agent_user_id":login,"action":action.wire(),"proof":proof.0})),
+        _=>return Err(Error::Unauthorized),
+    };
+    let body=Sensitive(body);let r=t.post(endpoint,&body.0,Some(&s.id_token))?;
+    if !successful(r.status){return Err(Error::Http(r.status));}
+    if crate::remote_control::issue_receipt(&r.body,target){Ok(())}else{Err(Error::InvalidResponse)}
+}
+pub fn claim_remote(t:&mut impl Transport,s:&AuthenticatedSession,instance:&str,h:&crate::remote_control::Hint,now:i64)->Result<crate::remote_control::Permit,Error>{
+    if !allowed_role(&s.role,&s.base_role)||privileged_login(&s.login_name).is_none()||s.id_token.is_empty()||h.target!=instance||h.expires<=now||!crate::remote_control::command_id(&h.id){return Err(Error::Unauthorized);}
+    let r=t.post(Endpoint::RemoteClaim,&json!({"command_id":h.id,"agent_instance_id":instance}),Some(&s.id_token))?;
+    if !successful(r.status){return Err(Error::Http(r.status));}
+    crate::remote_control::Permit::from_receipt(&r.body,h,s,instance,now).ok_or(Error::InvalidResponse)
 }
 #[cfg(test)]
 mod tests{

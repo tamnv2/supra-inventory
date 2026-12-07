@@ -275,6 +275,9 @@ impl auth::Transport for WindowsAuthTransport<'_>{
             PrivilegedLogin=>("inventory.supra.cc.cd","/api/auth/privileged-agent-login".into(),"SUPRA-Inventory-Agent/D165","application/json; charset=utf-8"),
             PrivilegedReauth=>("inventory.supra.cc.cd","/api/agent/reauth".into(),"SUPRA-Inventory-Agent/D165","application/json; charset=utf-8"),
             PickerRevoke=>("inventory.supra.cc.cd","/api/agent/picker-session/revoke".into(),"Agent-Auto-Confirm-Pick-Pack/D161","application/json; charset=utf-8"),
+            RemoteIssue=>("inventory.supra.cc.cd","/api/agent/remote-control/issue".into(),"SUPRA-Inventory-Agent/D165","application/json; charset=utf-8"),
+            RemoteClaim=>("inventory.supra.cc.cd","/api/agent/remote-control/claim".into(),"SUPRA-Inventory-Agent/D165","application/json; charset=utf-8"),
+            WebKick=>("inventory.supra.cc.cd","/api/agent/web-session/kick".into(),"SUPRA-Inventory-Agent/D165","application/json; charset=utf-8"),
             Gateway=>("script.google.com",gateway_path(self.gateway_url).ok_or(auth::Error::GatewayUnavailable)?.into(),
                 "SUPRA-Inventory-Agent/D165","application/json; charset=utf-8"),
         };
@@ -560,10 +563,10 @@ pub(crate) fn probe_worker_capability(token:&str)->crate::windows_network::Reach
 }
 
 /// E148 explicit existing read-only Worker roster route. Never forward on redirect.
-pub(crate) fn fetch_reporter_roster(s:&crate::auth::AuthenticatedSession)->Option<Vec<String>>{
+pub(crate) fn fetch_reporter_roster(s:&crate::auth::AuthenticatedSession)->Option<Vec<crate::picker_admin::Row>>{
     if s.expires_at_ms<=crate::usage_guard::now_ms()||!matches!((s.role.as_str(),s.base_role.as_str()),("ADMIN","ADMIN")|("PICKPACK_ADMIN","PICKPACK_ADMIN")){return None;}
     let raw=send_https("inventory.supra.cc.cd","/api/agent/d173/reporter-online","GET",Some(&s.id_token),"application/json","SUPRA-Inventory-Relay-Agent/195",&[],10_000,false).ok()?;
-    if raw.response.status!=200{return None;}crate::roster_view::reporter_lines(&raw.response.body)
+    if raw.response.status!=200{return None;}crate::roster_view::reporter_rows(&raw.response.body)
 }
 
 /// D161 original Worker endpoints only; no direct session writes or fallback.

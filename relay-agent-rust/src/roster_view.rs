@@ -24,7 +24,7 @@ pub fn picker_lines(f:&Value)->Option<Vec<String>>{
     let mut out=vec![format!("PDA_READY tại lần đọc: {}",rows.len())];
     let mut names:Vec<_>=rows.into_values().map(|(_,s)|s).collect();names.sort();out.extend(names);Some(out)
 }
-pub fn reporter_lines(body:&[u8])->Option<Vec<String>>{
+pub fn reporter_rows(body:&[u8])->Option<Vec<crate::picker_admin::Row>>{
     let v:Value=serde_json::from_slice(body).ok()?;
     let schema=v.get("schema_version").and_then(Value::as_i64)?;
     let source=v.get("source")?.as_str()?;
@@ -39,7 +39,9 @@ pub fn reporter_lines(body:&[u8])->Option<Vec<String>>{
             let (Some(code),Some(name),Some(version))=(clean(val("employee_code"),36),clean(val("display_name"),96),clean(val("app_version"),24))else{continue;};
             if code.is_empty()&&name.is_empty(){continue;}
             let state=if schema==1{"Đã kết nối"}else{match row.get("connected").and_then(Value::as_bool){Some(true)=>"Đã kết nối",Some(false)=>"Không kết nối",None=>"Chưa xác minh"}};
-            out.push(format!("{channel} · {role} · {code} {name} · {version} · {state}"));
+            let generation=row.get("session_generation").and_then(|x|x.as_i64().or_else(||x.as_str()?.parse().ok())).unwrap_or(0);
+            let target=if channel=="WEB"{crate::remote_control::Target::web(val("user_id"),generation)}else{None};
+            out.push((format!("{channel} · {role} · {code} {name} · {version} · {state}"),None,target));
         }
     }else{
         for row in v.get("reporters")?.as_array()?.iter().take(100){
@@ -47,20 +49,24 @@ pub fn reporter_lines(body:&[u8])->Option<Vec<String>>{
             let channel=val("channel");if !matches!(channel,"ANDROID"|"WEB"|"ANDROID+WEB"){continue;}
             let (Some(code),Some(name),Some(a),Some(w))=(clean(val("employee_code"),36),clean(val("display_name"),96),clean(val("android_version"),24),clean(val("web_version"),24))else{continue;};
             if code.is_empty()&&name.is_empty(){continue;}
-            out.push(format!("{channel} · REPORTER · {code} {name} · {a} {w} · Chưa xác minh"));
+            out.push((format!("{channel} · REPORTER · {code} {name} · {a} {w} · Chưa xác minh"),None,None));
         }
     }
-    out.sort();Some(out)
+    out.sort_by(|a,b|a.0.cmp(&b.0));Some(out)
 }
+pub fn reporter_lines(body:&[u8])->Option<Vec<String>>{Some(reporter_rows(body)?.into_iter().map(|r|r.0).collect())}
 pub fn sync_lines(f:&Value)->Option<Vec<String>>{
     if get_int(f,"schema_version")!=4||get_int(f,"version")<=0{return None;}
     let day=clean(get_string(f,"counter_business_day"),32)?;
     Some(vec![format!("Ngày {day} · nhận {} · xác nhận {} · lỗi {}",get_int(f,"received_total").max(0),get_int(f,"confirmed_total").max(0),get_int(f,"error_total").max(0))])
 }
-pub fn fleet_lines(mut rows:Vec<crate::presence::View>)->Vec<String>{
+pub fn fleet_rows(mut rows:Vec<crate::presence::View>,instance:&str)->Vec<crate::picker_admin::Row>{
     fn rank(r:Role)->u8{match r{Role::Primary=>0,Role::NextA=>1,Role::NextB=>2,Role::DeepHibernate=>3}}
     rows.sort_by(|a,b|rank(a.role).cmp(&rank(b.role)).then(a.machine.cmp(&b.machine)));
-    rows.into_iter().filter_map(|r|Some(format!("{:?} · {} · {} · v{}",r.role,clean(&r.machine,160)?,clean(&r.user,160)?,r.build))).collect()
+    rows.into_iter().filter_map(|r|{
+        let target=if r.presence.instance!=instance{crate::remote_control::Target::agent(&r.presence.instance,&r.user)}else{None};
+        Some((format!("{:?} · {} · {} · v{}",r.role,clean(&r.machine,160)?,clean(&r.user,160)?,r.build),None,target))
+    }).collect()
 }
 #[cfg(test)]
 mod tests{

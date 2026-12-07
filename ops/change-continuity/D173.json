@@ -9557,6 +9557,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E427",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Integrate protected Web/Agent remote control issue and authorized receive",
+      "status": "RUST_REMOTE_CONTROL_CANDIDATE__PARITY_HELD",
+      "owner_approval": true,
+      "facts": [
+        "Owner requests remaining v195 port and release. E426 exact candidate CI 47818547390 in progress at preparation; no PASS asserted for it.",
+        "Reuse existing manual four-source roster read; typed Web user/generation and privileged Agent instance/login from existing sources. Explicit selected row, masked proof, exact Worker web-session/kick and remote-control/issue; no automatic retry on uncertain issue, dispatch is not execution. No new provider endpoint or mutation outside original action.",
+        "Existing agent_sync remote_agent_commands_json hints: target/expiry/action/dedup bounded, one transient claim retry only on next hint; exact Worker claim receipt required, permit non-cloneable and bound to current session/instance; serialized existing stop and logout path with no second local proof, no unauthenticated shutdown. Independent one-shot task and cancellation; no polling or new dependencies."
+      ],
+      "evidence": "PR1006; v195 D119AgentFeatures.cs, D173ReporterPresence.cs, service/src/index.ts/core.ts/firestore-projection.ts exact baseline 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c. New exact-source CI mandatory.",
+      "unverified": [
+        "New build and end-to-end mixed-version remote action delivery, full active call/legacy listener and roster/visual parity, Usage, operational/mixed-fleet mandatory checks, protected signing/OTA. Manual refresh is currently the source of actionable Web/Agent rows; v195 automatic roster cadence not established. No production activation."
+      ],
+      "next_action": "Verify consolidated native CI, repair issues, close remaining actual workflow/operational gates and independent signed distribution.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {

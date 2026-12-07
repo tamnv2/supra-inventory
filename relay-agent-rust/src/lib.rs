@@ -86,3 +86,5 @@ pub mod windows_log_delivery;
 pub mod roster_view;
 
 pub mod picker_admin;
+
+pub mod remote_control;

@@ -51,7 +51,7 @@ impl Drop for ConsentTask{
 #[derive(Clone)]
 pub struct SkuPermit{pub session:Arc<AuthenticatedSession>,pub instance:String,pub generation:String,pub until:i64,pub pending:Arc<dyn Fn()->bool+Send+Sync>}
 
-struct RosterRead{lines:Vec<String>,sync:Option<crate::windows_realtime::SyncAgentDoc>,picker:Option<serde_json::Value>}
+struct RosterRead{lines:Vec<crate::picker_admin::Row>,sync:Option<crate::windows_realtime::SyncAgentDoc>,picker:Option<serde_json::Value>}
 struct RosterTask{cancel:Arc<AtomicBool>,picker_serial:u64,picker_revision:u64,join:Option<std::thread::JoinHandle<Option<RosterRead>>>}
 impl Drop for RosterTask{fn drop(&mut self){self.cancel.store(true,Ordering::Release);if let Some(j)=self.join.take(){let _=j.join();}}}
 fn roster_snapshot(s:&AuthenticatedSession,instance:&str,cancel:&AtomicBool)->Option<RosterRead>{
@@ -75,15 +75,16 @@ fn roster_snapshot(s:&AuthenticatedSession,instance:&str,cancel:&AtomicBool)->Op
             if cancel.load(Ordering::Acquire){return None;}
             let roles=ha_wire::read_roles(&mut WindowsSessionTransport,&session).ok()?.snapshot?;
             if cancel.load(Ordering::Acquire){return None;}
-            crate::presence::query_fresh(&mut WindowsSessionTransport,&session,Some(&roles),now_ms(),10,"ROSTER_FLEET").ok().map(view::fleet_lines)
+            crate::presence::query_fresh(&mut WindowsSessionTransport,&session,Some(&roles),now_ms(),10,"ROSTER_FLEET").ok().map(|rows|view::fleet_rows(rows,instance))
         });
         (a.join().ok().flatten(),b.join().ok().flatten(),c.join().ok().flatten(),d.join().ok().flatten())
     });
     if !current(){return None;}
-    let sources=[("Đồng bộ Agent",sync.as_ref().and_then(|d|view::sync_lines(&d.fields))),("PDA",picker.as_ref().and_then(view::picker_lines)),("Web / Reporter",reporter),("Agent",fleet)];
+    let plain=|v:Vec<String>|v.into_iter().map(|s|(s,None,None)).collect::<Vec<crate::picker_admin::Row>>();
+    let sources=[("Đồng bộ Agent",sync.as_ref().and_then(|d|view::sync_lines(&d.fields)).map(plain)),("PDA",picker.as_ref().and_then(view::picker_lines).map(plain)),("Web / Reporter",reporter),("Agent",fleet)];
     let count=sources.iter().filter(|(_,v)|v.is_some()).count();
-    let mut out=vec![format!("Làm mới {count}/4 nguồn · ảnh chụp lúc {}",crate::shared_schedule::hhmm(now_ms()))];
-    for (label,rows) in sources{out.push(format!("— {label} —"));match rows{Some(r) if r.is_empty()=>out.push("Không có dữ liệu".into()),Some(r)=>out.extend(r),None=>out.push("Chưa xác minh được nguồn".into())}}
+    let mut out=vec![(format!("Làm mới {count}/4 nguồn · ảnh chụp lúc {}",crate::shared_schedule::hhmm(now_ms())),None,None)];
+    for (label,rows) in sources{out.push((format!("— {label} —"),None,None));match rows{Some(r) if r.is_empty()=>out.push(("Không có dữ liệu".into(),None,None)),Some(r)=>out.extend(r),None=>out.push(("Chưa xác minh được nguồn".into(),None,None))}}
     Some(RosterRead{lines:out,sync,picker})
 }
 #[derive(Clone)]
@@ -144,6 +145,10 @@ fn launch_bulk(s:Arc<AuthenticatedSession>,instance:String,command:BulkCommand,w
     }).map_err(|_|Error::LocalStorage)?;
     Ok(BulkTask{cancel,command,join:Some(join)})
 }
+struct RemoteIssueTask{cancel:Arc<AtomicBool>,join:Option<std::thread::JoinHandle<Result<(),Error>>>}
+impl Drop for RemoteIssueTask{fn drop(&mut self){self.cancel.store(true,Ordering::Release);if let Some(j)=self.join.take(){let _=j.join();}}}
+struct RemoteClaimTask{cancel:Arc<AtomicBool>,hint:crate::remote_control::Hint,join:Option<std::thread::JoinHandle<Result<crate::remote_control::Permit,Error>>>}
+impl Drop for RemoteClaimTask{fn drop(&mut self){self.cancel.store(true,Ordering::Release);if let Some(j)=self.join.take(){let _=j.join();}}}
 pub struct NativeBusiness{
     ha:NativeHa,confirm:crate::confirm_runtime::ConfirmRuntime,history:history::History,
     fleet:Vec<crate::presence::View>,
@@ -156,8 +161,8 @@ pub struct NativeBusiness{
     handoff:Option<crate::handoff::Handoff>,handoff_seen:String,handoff_receipt:Option<(crate::handoff::Handoff,String)>,handoff_sent:Option<(String,i64)>,
     support_started:i64,support_seen:String,support_request:Option<crate::handoff::SupportRequest>,
     log_receipts:crate::windows_log_delivery::ReceiptQueue,
-    roster_task:Option<RosterTask>,roster_last:i64,roster_snapshot:Vec<String>,picker_serial:u64,
-    kick_task:Option<KickTask>,kick_circuit:i64,call_close_task:Option<CallCloseTask>,contact_task:Option<ContactTask>,bulk_task:Option<BulkTask>,bulk_preview:Option<(i64,usize)>,own_calls:Vec<crate::picker_admin::CallRef>,
+    roster_task:Option<RosterTask>,roster_last:i64,roster_snapshot:Vec<crate::picker_admin::Row>,picker_serial:u64,
+    kick_task:Option<KickTask>,kick_circuit:i64,call_close_task:Option<CallCloseTask>,contact_task:Option<ContactTask>,bulk_task:Option<BulkTask>,bulk_preview:Option<(i64,usize)>,own_calls:Vec<crate::picker_admin::CallRef>,remote_inbox:crate::remote_control::Inbox,remote_issue:Option<RemoteIssueTask>,remote_claim:Option<RemoteClaimTask>,
 }
 /// v195 D119/FirestoreConfirmationTransport: local generation-fenced
 /// presence projection, used for the accepted active-PDA watchdog cadence.
@@ -334,7 +339,7 @@ impl NativeBusiness{
                     }
                 }
                 self.roster_snapshot=read.lines;
-            }else{self.roster_snapshot=vec!["Không xác minh được phiên đọc danh sách".into()];}
+            }else{self.roster_snapshot=vec![("Không xác minh được phiên đọc danh sách".into(),None,None)];}
         }
     }
     fn apply_sync_doc(&mut self,doc:crate::windows_realtime::SyncAgentDoc){
@@ -345,6 +350,7 @@ impl NativeBusiness{
         // independent sync fields are still consumed from the exact doc.
         if self.picker.apply_shared(&f,self.direct_seen).is_some(){self.picker_serial=self.picker_serial.wrapping_add(1);}
         self.own_calls=crate::picker_admin::own_calls(&f,&self.ha.instance,now_ms()).unwrap_or_default();
+        self.remote_inbox.observe(get_string(&f,"remote_agent_commands_json"),&self.ha.instance,now_ms());
         self.sync_version=version;self.activity.update(&f,&doc.revision);
         let signal=get_string(&f,"coordination_signal");
         if !signal.is_empty()&&signal!=self.coordination_signal{self.coordination_signal=signal.into();self.ha.coordinator.request_refresh();}
@@ -364,7 +370,7 @@ impl NativeBusiness{
     pub fn schedule_view(&self,local:crate::ha_runtime::Local)->crate::shared_schedule::View{
         crate::shared_schedule::view(self.ha.coordinator.snapshot().filter(|_|self.healthy()),local.now,local.wms_ready&&local.owned_browser)
     }
-    pub fn kick_busy(&self)->bool{self.kick_task.is_some()||self.call_close_task.is_some()||self.contact_task.is_some()||self.bulk_task.is_some()}
+    pub fn kick_busy(&self)->bool{self.kick_task.is_some()||self.call_close_task.is_some()||self.contact_task.is_some()||self.bulk_task.is_some()||self.remote_issue.is_some()}
     pub fn own_calls(&self)->Vec<crate::picker_admin::CallRef>{
         if !self.sync.as_ref().is_some_and(|s|s.connected()){return vec![];}
         let now=now_ms();self.own_calls.iter().filter(|c|c.until>now).cloned().collect()
@@ -372,20 +378,20 @@ impl NativeBusiness{
     pub fn observation_lines(&self)->Vec<crate::picker_admin::Row>{
         let verified=self.direct_seen&&self.sync.as_ref().is_some_and(|s|s.connected());
         let mut out=vec![(if verified{format!("PDA_READY: {}",self.picker.rows.len())}
-            else{"PDA: chưa có dữ liệu trực tiếp đã xác minh".into()},None)];
-        if let Some(s)=&self.sync_summary{if self.sync.as_ref().is_some_and(|l|l.connected()){out.push((s.clone(),None));}}
+            else{"PDA: chưa có dữ liệu trực tiếp đã xác minh".into()},None,None)];
+        if let Some(s)=&self.sync_summary{if self.sync.as_ref().is_some_and(|l|l.connected()){out.push((s.clone(),None,None));}}
         if verified{
             let mut rows:Vec<_>=self.picker.rows.iter().map(|(id,p)|{
                 let label=if let Some(a)=self.activity.picker(id,p.generation){
                     format!("{} · {} · {}",p.label,a.label,crate::shared_schedule::hhmm(a.at))
                 }else{p.label.clone()};
-                (label,self.picker.target(id))
+                (label,self.picker.target(id),None)
             }).collect();
             rows.sort_by(|a,b|a.0.cmp(&b.0).then(a.1.as_ref().map(|t|&t.user).cmp(&b.1.as_ref().map(|t|&t.user))));out.extend(rows);
         }
-        if self.roster_task.is_some(){out.push(("Đang đọc danh sách từ 4 nguồn…".into(),None));}
-        out.extend(self.roster_snapshot.iter().cloned().map(|s|(s,None)));
-        if !self.activity.healthy(){out.push(("Không lưu được hàng đợi hoạt động; dữ liệu cũ được giữ nguyên.".into(),None));}
+        if self.roster_task.is_some(){out.push(("Đang đọc danh sách từ 4 nguồn…".into(),None,None));}
+        out.extend(self.roster_snapshot.iter().cloned());
+        if !self.activity.healthy(){out.push(("Không lưu được hàng đợi hoạt động; dữ liệu cũ được giữ nguyên.".into(),None,None));}
         out
     }
     fn observe_consent(&mut self,record:Option<&crate::vps_wire::Reclaim>,stream:bool){
@@ -421,7 +427,7 @@ impl NativeBusiness{
     pub fn unlock_busy(&self)->bool{self.unlock_task.is_some()}
     pub fn reap_unlock(&mut self)->Option<Result<bool,Error>>{if !self.unlock_task.as_ref()?.join.as_ref()?.is_finished(){return None;}let mut t=self.unlock_task.take()?;Some(t.join.take()?.join().unwrap_or(Err(Error::HaStopUnverified)))}
     pub fn network_transition(&mut self)->Result<(),Error>{
-        self.roster_task=None;self.roster_snapshot.clear();if let Some(k)=self.kick_task.as_ref(){k.cancel.store(true,Ordering::Release);}if let Some(k)=self.call_close_task.as_ref(){k.cancel.store(true,Ordering::Release);}if let Some(k)=self.contact_task.as_ref(){k.cancel.store(true,Ordering::Release);}self.bulk_preview=None;if let Some(k)=self.bulk_task.as_ref(){k.cancel.store(true,Ordering::Release);}
+        self.roster_task=None;self.roster_snapshot.clear();if let Some(k)=self.kick_task.as_ref(){k.cancel.store(true,Ordering::Release);}if let Some(k)=self.call_close_task.as_ref(){k.cancel.store(true,Ordering::Release);}if let Some(k)=self.contact_task.as_ref(){k.cancel.store(true,Ordering::Release);}self.bulk_preview=None;if let Some(k)=self.bulk_task.as_ref(){k.cancel.store(true,Ordering::Release);}if let Some(k)=self.remote_issue.as_ref(){k.cancel.store(true,Ordering::Release);}if let Some(k)=self.remote_claim.as_ref(){k.cancel.store(true,Ordering::Release);}
         self.ha.lease.clear();self.ha.coordinator.mark_failure();
         self.stop_consent();self.stop_locks();self.stop_pending()?;self.stop_sync()?;self.activity.stop();self.summary.stop();
         self.reconnect=Default::default();self.sync_next=0;self.sync_backoff=2000;
@@ -644,7 +650,7 @@ impl<'a> SessionRuntime<'a>{
         let rate_epoch=Arc::new(AtomicU64::new(0));let mut confirm=crate::confirm_runtime::ConfirmRuntime::default();confirm.attach_rate_revision(rate_epoch.clone());
         Ok(NativeBusiness{ha:self.start_ha()?,confirm,history,locks:None,rate_epoch,lock_next:0,lock_backoff:2000,unlock_task:None,fleet:Vec::new(),pending:None,reconnect:crate::windows_realtime::Reconnect::default(),picker:PickerRoster::default(),sync:None,sync_next:0,sync_backoff:2000,sync_version:0,coordination_signal:String::new(),direct_seen:false,sync_summary:None,activity,summary:Default::default(),
             consent:None,consent_stream:false,consent_terminal:String::new(),consent_poll:0,consent_task:None,
-            handoff:None,handoff_seen:String::new(),handoff_receipt:None,handoff_sent:None,support_started:now_ms(),support_seen:String::new(),support_request:None,log_receipts:Default::default(),roster_task:None,roster_last:0,roster_snapshot:vec![],picker_serial:0,kick_task:None,kick_circuit:0,call_close_task:None,contact_task:None,bulk_task:None,bulk_preview:None,own_calls:vec![]})
+            handoff:None,handoff_seen:String::new(),handoff_receipt:None,handoff_sent:None,support_started:now_ms(),support_seen:String::new(),support_request:None,log_receipts:Default::default(),roster_task:None,roster_last:0,roster_snapshot:vec![],picker_serial:0,kick_task:None,kick_circuit:0,call_close_task:None,contact_task:None,bulk_task:None,bulk_preview:None,own_calls:vec![],remote_inbox:Default::default(),remote_issue:None,remote_claim:None})
     }
     /// Exact v195 AgentSync observation, available in all authenticated roles.
     /// Shared signals request an authority refresh; never grant PRIMARY.
@@ -693,6 +699,49 @@ impl<'a> SessionRuntime<'a>{
         if !b.contact_task.as_ref()?.join.as_ref()?.is_finished(){return None;}
         let mut task=b.contact_task.take()?;let result=task.join.take()?.join().unwrap_or(Err(Error::HaStopUnverified));
         if !b.ha.matches(&self.instance,self.session.as_ref()?)||b.stopping(){return Some(Err(Error::IdentityChanged));}Some(result)
+    }
+    pub fn start_remote_issue(&mut self,b:&mut NativeBusiness,target:crate::remote_control::Target,action:Option<crate::remote_control::Action>,proof:auth::RemoteProof,wake:Arc<dyn Fn()+Send+Sync>)->Result<(),Error>{
+        let now=now_ms();
+        if b.stopping()||b.kick_busy()||!target.valid()||b.roster_last<=0||now<b.roster_last||now-b.roster_last>300_000||
+            !b.roster_snapshot.iter().any(|r|r.2.as_ref()==Some(&target)){return Err(Error::VerificationDenied);}
+        self.refresh_if_needed()?;let s=self.session.as_ref().ok_or(Error::NotAuthenticated)?.clone();
+        if !b.ha.matches(&self.instance,&s){return Err(Error::IdentityChanged);}
+        let instance=self.instance.clone();let cancel=Arc::new(AtomicBool::new(false));let flag=cancel.clone();
+        let join=std::thread::Builder::new().name("supra-remote-issue".into()).spawn(move||{
+            let mut store=FirestoreStore::new(WindowsSessionTransport);
+            let result=if flag.load(Ordering::Acquire)||s.expires_at_ms<=now_ms()||session_lifecycle::require_current(&mut store,&s,&instance).is_err()||flag.load(Ordering::Acquire){Err(Error::VerificationDenied)}
+                else{auth::issue_remote(&mut WindowsAuthTransport::new("",""),&s,&instance,&target,action,&proof).map_err(Error::Auth)};
+            wake();result
+        }).map_err(|_|Error::LocalStorage)?;
+        b.remote_issue=Some(RemoteIssueTask{cancel,join:Some(join)});Ok(())
+    }
+    pub fn reap_remote_issue(&mut self,b:&mut NativeBusiness)->Option<Result<(),Error>>{
+        if !b.remote_issue.as_ref()?.join.as_ref()?.is_finished(){return None;}
+        let mut t=b.remote_issue.take()?;let result=t.join.take()?.join().unwrap_or(Err(Error::HaStopUnverified));
+        if !b.ha.matches(&self.instance,self.session.as_ref()?)||b.stopping(){return Some(Err(Error::IdentityChanged));}Some(result)
+    }
+    pub fn remote_cycle(&mut self,b:&mut NativeBusiness,wake:Arc<dyn Fn()+Send+Sync>)->Option<crate::remote_control::Permit>{
+        if b.stopping(){return None;}
+        if b.remote_claim.as_ref().and_then(|t|t.join.as_ref()).is_some_and(|j|j.is_finished()){
+            let mut t=b.remote_claim.take()?;let result=t.join.take()?.join().unwrap_or(Err(Error::HaStopUnverified));
+            match result{
+                Ok(p) if self.session.as_ref().is_some_and(|s|b.ha.matches(&self.instance,s)&&p.valid_for(s,&self.instance,now_ms()))=>return Some(p),
+                Err(Error::Auth(auth::Error::Network|auth::Error::Http(408|429|500..=599)))=>b.remote_inbox.transient(&t.hint),
+                _=>{}
+            }
+        }
+        if b.remote_claim.is_some()||!b.sync.as_ref().is_some_and(|l|l.connected()){return None;}
+        let s=self.session.as_ref()?.clone();
+        if !b.ha.matches(&self.instance,&s)||auth::privileged_login(&s.login_name).is_none(){return None;}
+        let hint=b.remote_inbox.next(now_ms())?;
+        let instance=self.instance.clone();let cancel=Arc::new(AtomicBool::new(false));let flag=cancel.clone();let h=hint.clone();
+        let join=std::thread::Builder::new().name("supra-remote-claim".into()).spawn(move||{
+            let mut store=FirestoreStore::new(WindowsSessionTransport);
+            let result=if flag.load(Ordering::Acquire)||s.expires_at_ms<=now_ms()||session_lifecycle::require_current(&mut store,&s,&instance).is_err()||flag.load(Ordering::Acquire){Err(Error::VerificationDenied)}
+                else{auth::claim_remote(&mut WindowsAuthTransport::new("",""),&s,&instance,&h,now_ms()).map_err(Error::Auth)};
+            wake();result
+        }).ok()?;
+        b.remote_claim=Some(RemoteClaimTask{cancel,hint,join:Some(join)});None
     }
     pub fn start_bulk_preview(&mut self,b:&mut NativeBusiness,wake:Arc<dyn Fn()+Send+Sync>)->Result<(),Error>{
         if b.stopping()||b.kick_busy(){return Err(Error::VerificationDenied);}
@@ -1118,7 +1167,7 @@ impl<'a> SessionRuntime<'a>{
     }
     /// Caller stops ingress before joining REST, lease and shared role.
     pub fn stop_business(&mut self,b:&mut NativeBusiness,generation:impl FnMut()->String)->Result<(),Error>{
-        b.roster_task=None;b.roster_snapshot.clear();b.kick_task=None;b.call_close_task=None;b.contact_task=None;b.bulk_task=None;b.bulk_preview=None;b.ha.stopping=true;b.ha.lease.clear();b.stop_consent();b.stop_locks();b.stop_pending()?;b.stop_sync()?;b.activity.stop();b.summary.stop();b.confirm.stop();self.stop_ha(&mut b.ha,generation)
+        b.roster_task=None;b.roster_snapshot.clear();b.kick_task=None;b.call_close_task=None;b.contact_task=None;b.bulk_task=None;b.bulk_preview=None;b.remote_issue=None;b.remote_claim=None;b.ha.stopping=true;b.ha.lease.clear();b.stop_consent();b.stop_locks();b.stop_pending()?;b.stop_sync()?;b.activity.stop();b.summary.stop();b.confirm.stop();self.stop_ha(&mut b.ha,generation)
     }
     /// Serialized session worker only. Refresh before borrowing session and
     /// bind the production Firestore store to the Confirm authority adapter.
@@ -1194,6 +1243,14 @@ impl<'a> SessionRuntime<'a>{
     /// releasing the shared session. Do not consume privileged OTP twice.
     pub fn logout_after(&mut self,password:&str,stop:impl FnOnce(&mut Self)->Result<(),Error>)->Result<(),Error>{
         self.verify_action(password)?;
+        self.finish_logout(stop)
+    }
+    pub fn execute_remote(&mut self,permit:crate::remote_control::Permit,stop:impl FnOnce(&mut Self)->Result<(),Error>)->Result<bool,Error>{
+        self.require_current()?;
+        if !self.session.as_ref().is_some_and(|s|permit.valid_for(s,&self.instance,now_ms())){return Err(Error::VerificationDenied);}
+        match permit.action(){crate::remote_control::Action::Logout=>{self.finish_logout(stop)?;Ok(false)},crate::remote_control::Action::Exit=>{stop(self)?;Ok(true)}}
+    }
+    fn finish_logout(&mut self,stop:impl FnOnce(&mut Self)->Result<(),Error>)->Result<(),Error>{
         stop(self)?;
         let s=self.session.take().ok_or(Error::NotAuthenticated)?;
         let released=session_gate::release(&mut self.store,&s.gate_session(),&self.instance).is_ok();
