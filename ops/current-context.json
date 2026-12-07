@@ -18,27 +18,27 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E400",
+    "checkpoint_id": "D173-E402",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_LOG_SESSION_BOUNDARY_AND_WRITER_ORDER_HARDENED__KEY_FALLBACK_PARITY_HELD",
+    "status": "RUST_DRIVE_RECEIPT_PRUNE_AUTHORITY_INDEX_REPAIRED__PARITY_HELD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
-    "source_ci_sha": "db345f5247480426084d85096618788f7bc4707c",
+    "source_ci_sha": "d60b5395c056efc621263b21aea0996ae7c03b62",
     "source_ci_run_ids": [
-      47741358774,
-      47741358870,
-      47741358797,
-      47741358846
+      47742811012,
+      47742810662,
+      47742810649,
+      47742810667
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "D173 Rust integrated log delivery hardening; production key, fallback and parity held"
+    "scope": "D173 Rust exact Drive-receipt local prune; key, fallback and full parity held"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",
