@@ -18,27 +18,27 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E439",
+    "checkpoint_id": "D173-E440",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_V195_USAGE_CARDS_AND_COMBO_FIX_CANDIDATE__PARITY_HELD",
+    "status": "RUST_V195_E199_ROSTER_NOTICE_CANDIDATE__PARITY_HELD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
-    "source_ci_sha": "5c9947f0e8cb96584ed8a448e8a9ba895c5da061",
+    "source_ci_sha": "fa7e9edef6c12b072b545e23d2719a08f4919078",
     "source_ci_run_ids": [
-      47829295910,
-      47829296460,
-      47829296179,
-      47829296017
+      47836087352,
+      47836087237,
+      47836087283,
+      47836087666
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "D173 E439 native Usage cards / theme correction; no release or accepted-base promotion"
+    "scope": "D173 E440 E199 native roster result notices; exact E439 Rust CI verified; no release or accepted-base promotion"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",

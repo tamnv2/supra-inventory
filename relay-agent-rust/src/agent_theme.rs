@@ -33,6 +33,7 @@ extern "system"{
 #[link(name="user32")]
 extern "system"{
     fn FillRect(dc:H,r:*const Rect,brush:H)->i32;
+    fn GetDlgCtrlID(hwnd:H)->i32;
     fn FrameRect(dc:H,r:*const Rect,brush:H)->i32;
     fn DrawFocusRect(dc:H,r:*const Rect)->i32;
     fn DrawTextW(dc:H,text:*const u16,count:i32,r:*mut Rect,flags:u32)->i32;
@@ -46,11 +47,12 @@ extern "system"{fn GetCurrentThreadId()->u32;}
 extern "system"{fn DwmSetWindowAttribute(hwnd:H,attribute:u32,data:*const i32,size:u32)->i32;}
 #[link(name="uxtheme")]
 extern "system"{fn SetWindowTheme(hwnd:H,application:*const u16,id:*const u16)->i32;}
-struct Brushes{window:H,sidebar:H,input:H,card:H,border:H,accent:H,disabled:H,selection:H}
+struct Brushes{window:H,sidebar:H,input:H,card:H,border:H,accent:H,disabled:H,selection:H,roster_notice:H}
+fn roster_notice_colors()->(u32,u32){if DARK.with(Cell::get){(rgb(41,73,99),rgb(235,244,253))}else{(rgb(218,236,246),rgb(26,52,75))}}
 impl Brushes{
-    fn new(p:Palette)->Self{unsafe{Self{window:CreateSolidBrush(p.window),sidebar:CreateSolidBrush(p.sidebar),input:CreateSolidBrush(p.input),card:CreateSolidBrush(p.card),border:CreateSolidBrush(p.border),accent:CreateSolidBrush(p.accent),disabled:CreateSolidBrush(p.disabled),selection:CreateSolidBrush(p.selection)}}}
+    fn new(p:Palette)->Self{unsafe{Self{window:CreateSolidBrush(p.window),sidebar:CreateSolidBrush(p.sidebar),input:CreateSolidBrush(p.input),card:CreateSolidBrush(p.card),border:CreateSolidBrush(p.border),accent:CreateSolidBrush(p.accent),disabled:CreateSolidBrush(p.disabled),selection:CreateSolidBrush(p.selection),roster_notice:CreateSolidBrush(roster_notice_colors().0)}}}
 }
-impl Drop for Brushes{fn drop(&mut self){for h in [self.window,self.sidebar,self.input,self.card,self.border,self.accent,self.disabled,self.selection]{if !h.is_null(){unsafe{DeleteObject(h);}}}}}
+impl Drop for Brushes{fn drop(&mut self){for h in [self.window,self.sidebar,self.input,self.card,self.border,self.accent,self.disabled,self.selection,self.roster_notice]{if !h.is_null(){unsafe{DeleteObject(h);}}}}}
 thread_local!{
     static MODE:Cell<Choice>=const{Cell::new(Choice::Auto)};
     static DARK:Cell<bool>=const{Cell::new(false)};
@@ -193,6 +195,14 @@ pub(super) unsafe fn message(hwnd:H,msg:u32,w:usize,l:isize,main:bool)->Option<i
         },
         0x133|0x134|0x135|0x138=>{
             let p=palette();let dc=w as H;
+            if msg==0x138&&l!=0{
+                let id=GetDlgCtrlID(l as H);
+                let first=super::ROSTER_NOTICE_FIRST as i32;
+                if (first..first+super::ROSTER_NOTICE_COUNT as i32).contains(&id){
+                    let (bg,fg)=roster_notice_colors();SetTextColor(dc,fg);SetBkColor(dc,bg);SetBkMode(dc,2);
+                    return Some(brush(|b|b.roster_notice)as isize);
+                }
+            }
             let input=matches!(msg,0x133|0x134);
             SetTextColor(dc,p.text);SetBkColor(dc,if input{p.input}else{p.window});SetBkMode(dc,2);
             Some(brush(|b|if input{b.input}else{b.window})as isize)
