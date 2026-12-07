@@ -18,27 +18,27 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E388",
+    "checkpoint_id": "D173-E389",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_INDEPENDENT_NATIVE_OTA_DOWNLOAD_APPLY_AND_STARTUP_ROLLBACK_INTEGRATED__EXACT_CI_PENDING__PARITY_HELD",
+    "status": "RUST_OTA_PAYLOAD_IMMUTABILITY_REPAIR__EXACT_CI_PENDING__PARITY_HELD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
-    "source_ci_sha": "8d8d1537f49efcc63493d5284f0bc72f8c25b479",
+    "source_ci_sha": "5f2d5ef0e81775ceaac46098798ae6dc87b874e1",
     "source_ci_run_ids": [
-      47724320052,
-      47724319951,
-      47724320073,
-      47724320284
+      47725062486,
+      47725062801,
+      47725062714,
+      47725062457
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "RUST_V2_INDEPENDENT_NATIVE_OTA_DOWNLOAD_APPLY_STARTUP_ROLLBACK__PARITY_HELD"
+    "scope": "RUST_V2_OTA_PAYLOAD_IMMUTABILITY__PARITY_HELD"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",

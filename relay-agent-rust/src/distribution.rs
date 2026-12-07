@@ -64,11 +64,23 @@ fn hash_reader(reader:&mut impl Read)->io::Result<String>{
     }
     Ok(format!("{:x}",hash.finalize()))
 }
+/// Keep the verified ZIP immutable across hashing and extraction. Windows
+/// File::open normally permits concurrent writers and deletion; the signed
+/// setup pins the entire archive, including the unsigned-by-us runtime.
+fn open_payload(path:&Path)->io::Result<File>{
+    let mut options=OpenOptions::new();options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(1); // FILE_SHARE_READ only
+    }
+    options.open(path)
+}
 fn extract(payload:&Path,expected:&str,stage:&Path,version:Version)->io::Result<()>{
     if !digest_ok(expected){return Err(denied());}
     let source=payload.canonicalize()?;
     if !regular(&source)?{return Err(denied());}
-    let mut file=File::open(source)?;
+    let mut file=open_payload(&source)?;
     if file.metadata()?.len()>MAX_PACK||hash_reader(&mut file)?!=expected{return Err(denied());}
     file.seek(SeekFrom::Start(0))?;
     let mut zip=zip::ZipArchive::new(file).map_err(io_zip)?;
@@ -269,6 +281,19 @@ mod tests{
         }
         if let Some(path)=extra{z.start_file(path,SimpleFileOptions::default()).unwrap();z.write_all(b"bad").unwrap();}
         z.finish().unwrap();let hash=hash_reader(&mut File::open(&p).unwrap()).unwrap();(p,hash)
+    }
+    #[cfg(windows)]
+    #[test]fn verified_payload_handle_excludes_writers_and_delete(){
+        let t=Temp::new();let(p,h)=pack(&t,"locked.zip",None);
+        let mut f=open_payload(&p).unwrap();
+        assert_eq!(hash_reader(&mut f).unwrap(),h);
+        assert!(OpenOptions::new().write(true).open(&p).is_err());
+        assert!(fs::rename(&p,t.0.join("replaced.zip")).is_err());
+        assert!(fs::remove_file(&p).is_err());
+        f.seek(SeekFrom::Start(0)).unwrap();
+        assert!(zip::ZipArchive::new(f).is_ok());
+        assert!(OpenOptions::new().write(true).open(&p).is_ok());
+        install(&t.0,&p,&h,Version::CURRENT).unwrap();
     }
     #[test]fn install_upgrade_preserves_data_and_legacy(){
         let t=Temp::new();let(p,hash)=pack(&t,"a.zip",None);
