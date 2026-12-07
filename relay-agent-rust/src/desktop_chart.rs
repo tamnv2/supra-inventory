@@ -2,7 +2,7 @@
 //! native counter reads or timers. Unknown samples leave gaps. A double-buffered
 //! Win32 child paints independently of the application State borrow.
 use super::{H,Rect,Point,WndClass,wide,child,RegisterClassW,DefWindowProcW,GetClientRect,GetDpiForWindow};
-use std::{cell::RefCell,collections::VecDeque,io,ptr};
+use std::{cell::{Cell,RefCell},collections::VecDeque,io,ptr};
 const CLASS:&str="SupraInventoryRustV2DesktopChart";
 #[repr(C)]
 struct Paint{dc:H,erase:i32,rect:Rect,restore:i32,update:i32,reserved:[u8;32]}
@@ -33,9 +33,9 @@ extern "system"{
     fn GetStockObject(index:i32)->H;
 }
 const LIMIT:usize=60;
-struct History{points:VecDeque<[Option<f64>;6]>,network_scale:f64}
+struct History{points:VecDeque<[Option<f64>;6]>,network_scale:f64,detail_network_scale:f64,details:[String;5]}
 impl Default for History{
-    fn default()->Self{Self{points:VecDeque::with_capacity(LIMIT),network_scale:1.0}}
+    fn default()->Self{Self{points:VecDeque::with_capacity(LIMIT),network_scale:1.0,detail_network_scale:1.0,details:["CPU","RAM","GPU","Ổ đĩa","Mạng"].map(|s|format!("{s} · Đang thu thập"))}}
 }
 impl History{
     fn push(&mut self,mut row:[Option<f64>;6]){
@@ -46,12 +46,25 @@ impl History{
         self.points.push_back(row);
         let max=self.points.iter().flat_map(|p|[p[4],p[5]]).flatten().fold(0.0f64,f64::max);
         self.network_scale=(max*1.10).max(self.network_scale*0.98).max(1.0);
+        let total=self.points.iter().filter_map(|p|series_value(p,6)).fold(0.0f64,f64::max);
+        self.detail_network_scale=(total*1.10).max(self.detail_network_scale*0.98).max(1.0);
     }
 }
-thread_local!{static HISTORY:RefCell<History>=RefCell::new(History::default());}
-pub(super) fn push(window:H,row:[Option<f64>;6]){
-    HISTORY.with(|h|h.borrow_mut().push(row));
+thread_local!{
+    static HISTORY:RefCell<History>=RefCell::new(History::default());
+    static DETAIL:Cell<bool>=const{Cell::new(false)};
+}
+pub(super) fn detail_active()->bool{DETAIL.with(Cell::get)}
+pub(super) fn set_detail(window:H,enabled:bool){
+    if DETAIL.with(|d|d.replace(enabled))!=enabled{unsafe{InvalidateRect(window,ptr::null(),0);}}
+}
+pub(super) fn push(window:H,row:[Option<f64>;6],details:[String;5]){
+    HISTORY.with(|h|{let mut h=h.borrow_mut();h.push(row);h.details=details;});
     unsafe{InvalidateRect(window,ptr::null(),0);}
+}
+fn series_value(row:&[Option<f64>;6],idx:usize)->Option<f64>{
+    if idx==6{let total=row[4]?+row[5]?;total.is_finite().then_some(total)}
+    else{row.get(idx).copied().flatten()}
 }
 pub(super) fn register(instance:H)->io::Result<()>{
     let name=wide(CLASS);
@@ -74,7 +87,7 @@ unsafe fn series(dc:H,h:&History,idx:usize,rect:&Rect,scale:f64,color:u32){
     lines(dc,0,2,color,||{
         let mut previous=false;
         for (i,p) in h.points.iter().enumerate(){
-            if let Some(n)=p[idx]{
+            if let Some(n)=series_value(p,idx){
                 let x=rect.left+(rect.right-rect.left)*i as i32/(LIMIT as i32-1);
                 let y=rect.bottom-((n/scale).clamp(0.0,1.0)*(rect.bottom-rect.top) as f64).round()as i32;
                 if previous{LineTo(dc,x,y);}else{MoveToEx(dc,x,y,ptr::null_mut());}
@@ -91,6 +104,28 @@ unsafe fn draw(dc:H,w:i32,h:i32,dpi:u32){
     let old_font=SelectObject(dc,GetStockObject(17));
     SetBkMode(dc,1);
     SetTextColor(dc,palette.text);
+    if detail_active(){
+        // v195 Performance Details: five vertical rows, labels 24%,
+        // graphs 76%; 60 points, percent axes and autoscaled total Mbps.
+        HISTORY.with(|history|{
+            let hist=history.borrow();
+            for (i,idx) in [0,2,1,3,6].into_iter().enumerate(){
+                let top=h*i as i32/5;let bottom=h*(i as i32+1)/5;
+                let split=w*24/100;
+                let mut title=Rect{left:scale(12),top:top+scale(4),right:(split-scale(8)).max(scale(12)),bottom:bottom-scale(4)};
+                let label=wide(&hist.details[i]);DrawTextW(dc,label.as_ptr(),(label.len()-1)as i32,&mut title,0x20|0x4|0x8000);
+                let rect=Rect{left:split+scale(5),top:top+scale(8),right:w-scale(12),bottom:bottom-scale(8)};
+                if rect.right<=rect.left||rect.bottom<=rect.top{continue;}
+                lines(dc,2,1,palette.border,||{
+                    for k in 1..4{let y=rect.top+(rect.bottom-rect.top)*k/4;MoveToEx(dc,rect.left,y,ptr::null_mut());LineTo(dc,rect.right,y);}
+                });
+                series(dc,&hist,idx,&rect,if idx==6{hist.detail_network_scale}else{100.0},rgb(0,142,136));
+                if i<4{lines(dc,0,1,palette.border,||{MoveToEx(dc,0,bottom-1,ptr::null_mut());LineTo(dc,w,bottom-1);});}
+            }
+        });
+        if selected(old_font){SelectObject(dc,old_font);}
+        return;
+    }
     let cols=if w>=scale(420){3}else{2};let rows=(5+cols-1)/cols;
     let cell_w=w/cols;let cell_h=h/rows;
     if cell_w>=scale(44)&&cell_h>=scale(28){
@@ -161,6 +196,8 @@ mod tests{
         assert_eq!(h.points[0][0],Some(100.0));assert_eq!(h.points[0][1],None);
         assert_eq!(h.points[0][2],None);assert_eq!(h.points[0][3],None);
         assert!(h.network_scale>=220.0);
+        assert_eq!(series_value(&h.points[0],6),Some(201.0));assert!(h.detail_network_scale>=221.0);
+        assert_eq!(series_value(&[None,None,None,None,Some(1.0),None],6),None);
         for _ in 0..60{h.push([None,None,None,None,Some(1.0),Some(0.0)]);}
         assert_eq!(h.points.len(),60);assert!(h.network_scale>1.1);
         assert!(h.points.iter().all(|p|p[0].is_none()));

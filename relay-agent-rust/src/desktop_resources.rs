@@ -147,7 +147,7 @@ fn cpu_delta(before:Cpu,now:Cpu)->Option<f64>{
     if total==0{return None;}
     Some(100.0*total.saturating_sub(idle) as f64/total as f64)
 }
-pub(super) struct Sample{pub text:String,pub values:[Option<f64>;6]}
+pub(super) struct Sample{pub text:String,pub values:[Option<f64>;6],pub details:[String;5]}
 #[derive(Default)]
 pub(super) struct Sampler{system:Option<Cpu>,process:Option<(u64,Instant)>,disk:Option<PerfQuery>,gpu:Option<PerfQuery>,disk_attempted:bool,gpu_attempted:bool,gpu_at:Option<Instant>,gpu_value:Option<f64>,net:Option<(NetSample,Instant)>,net_enumerated:Option<Instant>}
 impl Sampler{
@@ -206,7 +206,8 @@ impl Sampler{
         let pct=|value:Option<f64>|value.map(|v|format!("{v:.1}%")).unwrap_or_else(||"--".into());
         Sample{text:format!("Máy: CPU {} · {} · RAM {}\r\nỔ đĩa {} · GPU {}\r\nMạng {} ↓{} ↑{} Mb/s · Internet (Windows): {}\r\nAgent: CPU {} · RAM {}",
             pct(cpu),freq,ram,pct(disk),pct(self.gpu_value),kind,mbps(speed.map(|v|v.0)),mbps(speed.map(|v|v.1)),connected,pct(proc_cpu),working),
-            values:[cpu,self.gpu_value,ram_percent,disk,speed.map(|v|v.0),speed.map(|v|v.1)]}
+            values:[cpu,self.gpu_value,ram_percent,disk,speed.map(|v|v.0),speed.map(|v|v.1)],
+            details:[format!("CPU · {}",pct(cpu)),format!("RAM · {ram}"),format!("GPU · {}",pct(self.gpu_value)),format!("Ổ đĩa · {}",pct(disk)),format!("Mạng · ↓{} ↑{} Mb/s",mbps(speed.map(|v|v.0)),mbps(speed.map(|v|v.1)))]}
     }
 }
 // This lane is idle-blocking, with at most one sample in flight. Native

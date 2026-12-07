@@ -154,7 +154,7 @@ struct NotifyHeader{hwnd:H,id:usize,code:i32}
 struct CustomDraw{header:NotifyHeader,stage:u32,dc:H,rect:Rect,item:usize,state:u32,data:isize}
 #[repr(C)]
 struct ListDraw{base:CustomDraw,text:u32,bk:u32,subitem:i32}
-fn is_nav(id:u32)->bool{[super::ID_OVERVIEW,super::ID_WEB_TAB,super::ID_MANUAL_TAB,super::ID_SKU_TAB,super::ID_PDA_TAB,super::ID_SHIFT_TAB,super::ID_HISTORY_TAB,super::ID_LOCK_TAB,super::ID_USAGE_TAB].contains(&(id as u16))}
+fn is_nav(id:u32)->bool{[super::ID_OVERVIEW,super::ID_WEB_TAB,super::ID_MANUAL_TAB,super::ID_SKU_TAB,super::ID_PDA_TAB,super::ID_SHIFT_TAB,super::ID_HISTORY_TAB,super::ID_LOCK_TAB,super::ID_USAGE_TAB,super::ID_PERFORMANCE_TAB].contains(&(id as u16))}
 unsafe fn draw_item(item:&DrawItem)->bool{
     if !matches!(item.kind,3|4){return false;} // combo or button
     let p=palette();

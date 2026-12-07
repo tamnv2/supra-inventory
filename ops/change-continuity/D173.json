@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E440",
+    "id": "D173-E441",
     "date_vn": "2026-12-07",
-    "summary": "Integrated E199 native roster result notices; E439 Rust five jobs PASS; E440 CI pending",
-    "status": "RUST_V195_E199_ROSTER_NOTICE_CANDIDATE__PARITY_HELD",
+    "summary": "Integrated v195 detailed performance page with shared local sampler; native CI pending",
+    "status": "RUST_V195_PERFORMANCE_DETAILS_NATIVE_CANDIDATE__PARITY_HELD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -9900,6 +9900,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E441",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Port v195 detailed desktop performance page using existing local sampler and history",
+      "status": "RUST_V195_PERFORMANCE_DETAILS_NATIVE_CANDIDATE__PARITY_HELD",
+      "owner_approval": true,
+      "facts": [
+        "E440 1112d6328a20bc7dfbd45ee736ea20a05b5b9e2c confirmed on PR1006; Authority 47865932858, Project State 47865932870 and D172 Isolation 47865932806 PASS. Native CI 47865932879 observed dom-syntax PASS, host/core in progress; no native PASS inferred.",
+        "Direct v195 D173PerformanceDetails.cs and D173DesktopResources.cs: five CPU/RAM/GPU/Disk/Network rows, 60 samples, label 24% / graph 76%, percent axes and autoscaled aggregate Mbps; verified E090 current default 1s with selectable 1/2/5/10s, not obsolete 5s comment.",
+        "Add native Hiệu năng tab with actual labels and graphs using the existing one visible-only sampling lane and bounded history. Shared overview/detail history is intentional to avoid duplicate native counter reads, timers and memory; unknown data retains gaps, no provider traffic. Responsive navigation fits additional tab without theme footer overlap. Native message smoke exercises tab routing; deterministic chart test covers aggregate network and unknown gaps."
+      ],
+      "evidence": "PR1006 E440 exact CI observation; v195 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c D173PerformanceDetails.cs and D173DesktopResources.cs; Rust agent_window.rs, agent_theme.rs, desktop_resources.rs, desktop_chart.rs.",
+      "unverified": [
+        "E440 and E441 complete exact native CI, actual performance visual/DPI parity and before-after Usage, remaining v195 integrated runtime parity, mixed fleet, required check applicability and protected signed release."
+      ],
+      "next_action": "Verify E441 exact consolidated CI and E440 result; correct any failures; continue remaining integrated direct port and operational/mixed-fleet proof before independent signed release.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -11208,8 +11232,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "E440_ROSTER_NOTICE_NATIVE_CANDIDATE",
-    "ci": "E440_PENDING__E439_EXACT_RUST_5_JOBS_PASS",
+    "code": "E441_PERFORMANCE_DETAILS_NATIVE_CANDIDATE",
+    "ci": "E441_PENDING__E440_NATIVE_IN_PROGRESS",
     "release": "HOLD_PARITY_AND_REQUIRED_GATES",
     "field_pass": false,
     "owner_pass": false,
