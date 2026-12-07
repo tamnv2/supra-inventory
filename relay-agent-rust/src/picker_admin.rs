@@ -218,11 +218,66 @@ pub fn valid_contact_patch(path:&str,body:&[u8])->bool{
     }
     false
 }
+// v195 PRIMARY periodically repairs shared call visibility from the exact
+// bounded active-call query. Never treat a failed/truncated query as empty.
+fn reconcile_call_fields(f:&Value,rows:&[Value],now:i64)->Option<Option<Value>>{
+    if h::get_int(f,"schema_version")!=4||h::get_int(f,"version")<=0||now<=0||rows.len()>501{return None;}
+    let previous=array(f,"calls_json",500)?;
+    let mut calls=std::collections::BTreeMap::<String,Value>::new();
+    for mut row in previous.iter().cloned(){
+        if num(&row,"lock_until_ms")<=now{continue;}
+        let user=row.get("target_user_id")?.as_str()?.to_owned();
+        if !segment(&user)||calls.contains_key(&user){return None;}
+        row["active"]=json!(false);calls.insert(user,row);
+    }
+    let mut seen=std::collections::HashSet::new();
+    let mut docs=0usize;
+    for row in rows{
+        let Some(doc)=row.get("document")else{continue;};
+        docs+=1;if docs>=500{return None;} // limit reached: absence is not evidence
+        let fields=doc.get("fields")?;
+        let user=h::get_string(fields,"target_user_id");
+        let id=h::get_string(fields,"call_id");
+        let sender=h::get_string(fields,"sender_agent_id");
+        let role=h::get_string(fields,"sender_role");
+        let until=h::get_int(fields,"lock_until_ms");
+        if !segment(user)||!seen.insert(user)||doc.get("name").and_then(Value::as_str)!=Some(format!("projects/supra-inventory-beta/databases/(default)/documents/picker_active_calls/{user}").as_str())||
+            !command_id(id,"call-")||!identity(sender)||!matches!(role,"INVENTORY"|"PICK_PACK")||!matches!(h::get_string(fields,"status"),"ACTIVE"|"RESOLVED"){return None;}
+        if until<=now{continue;}
+        if calls.get(user).is_some_and(|x|num(x,"lock_until_ms")>until){continue;}
+        calls.insert(user.into(),json!({"target_user_id":user,"call_id":id,"sender_agent_id":sender,"sender_role":role,"active":h::get_string(fields,"status")=="ACTIVE","lock_until_ms":until}));
+    }
+    if calls.len()>500{return None;}
+    let repaired:Vec<Value>=calls.into_values().collect();
+    if repaired==previous{return Some(None);}
+    Some(Some(json!({"version":h::int_field(h::get_int(f,"version").checked_add(1)?.max(now)),"updated_at_ms":h::int_field(now),"calls_json":h::string_field(&serde_json::to_string(&repaired).ok()?)})))
+}
+pub fn reconcile_calls(w:&mut impl Transport,s:&Session<'_>,clock:impl Fn()->i64,mut primary:impl FnMut()->bool)->Result<bool,Error>{
+    if !primary(){return Err(Error::InvalidDocument);}
+    // Read the CAS base before querying. Concurrent shared changes cause
+    // a conflict, not an overwrite or an additional retry storm.
+    let r=h::send(w,s,"GET",&format!("{HOST}{PATH}"),None,7000,true,"AGENT_SYNC_CALL_RECONCILE_READ")?;
+    if r.status!=200{return Err(Error::Http(r.status));}
+    let doc:Value=serde_json::from_slice(&r.body).map_err(|_|Error::InvalidDocument)?;
+    let rev=doc.get("updateTime").and_then(Value::as_str).filter(|x|revision(x)).ok_or(Error::InvalidRevision)?;
+    let q=serde_json::to_vec(&call_query(clock())).map_err(|_|Error::InvalidDocument)?;
+    if !valid_call_query(&q)||!primary(){return Err(Error::InvalidDocument);}
+    let r=h::send(w,s,"POST",&format!("{HOST}{}",crate::presence::QUERY_PATH),Some(&q),10000,true,"PICKER_CALL_QUERY")?;
+    if r.status!=200{return Err(Error::Http(r.status));}
+    let rows:Vec<Value>=serde_json::from_slice(&r.body).map_err(|_|Error::InvalidDocument)?;
+    crate::usage_guard::record_query_rows(rows.iter().filter(|r|r.get("document").is_some()).count());
+    let Some(next)=reconcile_call_fields(doc.get("fields").ok_or(Error::InvalidDocument)?,&rows,clock()).ok_or(Error::InvalidDocument)?else{return Ok(false);};
+    let path=format!("{PATH}{}&currentDocument.updateTime={}",h::mask(next.as_object().ok_or(Error::InvalidDocument)?),h::escape(rev));
+    let bytes=serde_json::to_vec(&json!({"fields":next})).map_err(|_|Error::InvalidDocument)?;
+    if !valid_call_projection(&path,&bytes)||!primary(){return Err(Error::InvalidDocument);}
+    let r=h::send(w,s,"PATCH",&format!("{HOST}{path}"),Some(&bytes),7000,false,"AGENT_SYNC_CALL_RECONCILE")?;
+    if (200..300).contains(&r.status){Ok(true)}else{Err(Error::Http(r.status))}
+}
 fn call_projection(f:&Value,t:&Target,id:&str,instance:&str,role:&str,until:i64,now:i64)->Option<Value>{
     if h::get_int(f,"schema_version")!=4||h::get_int(f,"version")<=0||until<=now{return None;}
     let mut calls=array(f,"calls_json",500)?;
     if calls.iter().any(|v|matches_str(v,"target_user_id",&t.user)&&
-        v.get("active").and_then(Value::as_bool)==Some(true)&&num(v,"lock_until_ms")>until){return None;}
+        num(v,"lock_until_ms")>until){return None;}
     calls.retain(|v|!matches_str(v,"target_user_id",&t.user));
     if calls.len()>=500{return None;}
     calls.push(json!({"target_user_id":t.user,"call_id":id,"sender_agent_id":instance,"sender_role":role,"active":true,"lock_until_ms":until}));
@@ -418,6 +473,18 @@ mod tests{
         assert!(call_projection(&f,&t,"call-id","agent-fixture","INVENTORY",999,100).is_none());
         let f=call_projection(&f,&t,"call-id","agent-fixture","INVENTORY",1001,100).unwrap();
         assert_eq!(array(&f,"calls_json",500).unwrap().len(),2);assert_eq!(f.as_object().unwrap().len(),3);
+    }
+    #[test]fn primary_reconcile_preserves_cooldown_and_ignores_noop(){
+        let id="call-0123456789abcdef0123456789abcdef";
+        let row=json!({"target_user_id":"picker-fixture","call_id":id,"sender_agent_id":"agent-fixture","sender_role":"INVENTORY","active":true,"lock_until_ms":1000});
+        let f=json!({"schema_version":h::int_field(4),"version":h::int_field(7),"calls_json":h::string_field(&json!([row]).to_string())});
+        let next=reconcile_call_fields(&f,&[],100).unwrap().unwrap();let rows=array(&next,"calls_json",500).unwrap();
+        assert_eq!(rows[0]["active"],false);assert_eq!(rows[0]["lock_until_ms"],1000);
+        let mut f=f;f["calls_json"]=next["calls_json"].clone();assert!(reconcile_call_fields(&f,&[],101).unwrap().is_none());
+        let fields=json!({"target_user_id":h::string_field("picker-fixture"),"call_id":h::string_field(id),"sender_agent_id":h::string_field("agent-fixture"),"sender_role":h::string_field("INVENTORY"),"status":h::string_field("ACTIVE"),"lock_until_ms":h::int_field(1000)});
+        let doc=json!({"document":{"name":"projects/supra-inventory-beta/databases/(default)/documents/picker_active_calls/picker-fixture","fields":fields}});
+        assert_eq!(array(&reconcile_call_fields(&f,&[doc.clone()],102).unwrap().unwrap(),"calls_json",500).unwrap()[0]["active"],true);
+        assert!(reconcile_call_fields(&f,&[doc.clone(),doc],102).is_none());
     }
     #[test]fn resolved_call_retains_original_cooldown(){
         let f=json!({"status":h::string_field("RESOLVED"),"lock_until_ms":h::int_field(1000)});

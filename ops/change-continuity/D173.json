@@ -9605,6 +9605,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E429",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Port primary active-call reconciliation into existing summary lane",
+      "status": "RUST_PRIMARY_CALL_RECONCILE_CANDIDATE__PARITY_HELD",
+      "owner_approval": true,
+      "facts": [
+        "v195 FirestorePickerContact.LoadOpen reads active calls only; legacy alert records are explicitly not consumed as active-call locks. FirestoreAgentSync.Reconcile preserves unexpired cooldown and repairs active state from direct source.",
+        "Reuse one existing summary task, separate five-minute attempt throttle from ACK summary, current session/PRIMARY generation/lease/schedule fences. Exact bounded query with usage accounting, refuse malformed or saturated result, preserve cooldown, partial CAS against shared revision captured before query, no-op skips writes; conflict defers rather than retry storm.",
+        "Deterministic regression covers resolved cooldown, active recovery, duplicate rejection and no-op. E427 exact native CI PASS; E428 native build was still running at preparation. No provider, dependency, D172 or Stable modification."
+      ],
+      "evidence": "PR1006; source v195 FirestorePickerContact.cs lines 33-121 and FirestoreAgentSync.cs lines 373-443 at 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c. New exact candidate CI required.",
+      "unverified": [
+        "Integrated live mixed fleet and operational parity, complete visual/usage parity, protected signing and OTA. No release readiness or Owner PASS."
+      ],
+      "next_action": "Verify consolidated exact-head CI and remaining operational/mixed-fleet requirements; do not waive protected release gate.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
