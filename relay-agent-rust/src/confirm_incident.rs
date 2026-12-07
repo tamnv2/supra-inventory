@@ -23,8 +23,8 @@ impl Health{
     pub fn recent_populated(&self,now:i64)->bool{age(now,self.last_nonempty).is_some_and(|n|n<=7_200_000)}
     fn restore(&mut self){self.degraded=false;self.strikes=0;self.last_empty=0;}
     fn invalidate_healthy(&mut self){
-        if self.confirmed_since!=0||self.rearmed{self.serial=self.serial.wrapping_add(1);}
-        self.confirmed_since=0;self.rearmed=false;
+        if self.confirmed_since!=0{self.serial=self.serial.wrapping_add(1);}
+        self.confirmed_since=0;
     }
     /// Only an actual protected browser DOM sample qualifies; unknown/
     /// operator-unlocked or intentionally blocked routing is not a login error.
@@ -34,6 +34,7 @@ impl Health{
         if login{
             if self.login_first==0||now<self.login_first{self.login_first=now;}
             self.invalidate_healthy();
+            if age(now,self.login_first).is_some_and(|n|n>=5000){self.rearmed=false;}
         }else{
             self.login_first=0;
             if !ready{self.invalidate_healthy();}
@@ -44,7 +45,7 @@ impl Health{
         if codes>0{self.last_nonempty=now;self.restore();return;}
         if !clicked||!self.recent_populated(now){return;}
         if age(now,self.last_empty).is_none_or(|n|n>60_000){self.strikes=0;}
-        self.last_empty=now;self.strikes=self.strikes.saturating_add(1);self.invalidate_healthy();
+        self.last_empty=now;self.strikes=self.strikes.saturating_add(1);self.invalidate_healthy();self.rearmed=false;
         if self.strikes>=2{self.degraded=true;}
     }
     pub fn confirmed(&mut self,now:i64){self.restore();if self.confirmed_since==0{self.confirmed_since=now;}}

@@ -9653,6 +9653,31 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E431",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Complete v195 autostart and crash restart lifecycle in isolated Rust namespace; fence stale Confirm samples",
+      "status": "RUST_LOCAL_LIFECYCLE_CANDIDATE__PARITY_HELD",
+      "owner_approval": true,
+      "facts": [
+        "Owner requests remaining direct v195 port and gated release. E430 source a8fe41d4cae3934de66df21fde91bffb8ccba064 native core, Host and DOM jobs in run 47822285646 PASS at observation; full run not yet asserted.",
+        "v195 Program.cs explicitly makes OTA manual-only (D161), not startup/30-minute automatic polling. Retain current independent signed Rust manual OTA. Port UserStartupRegistration default enabled, persistent per-user choice, default-No confirmation, exact HKCU Run readback and best-effort rollback, write only changed owned values, no admin or shell. Registration limited to installed exact Rust v2 executable after protected live admission. Existing Rust constants isolate both keys from C#. Autostart starts hidden only if tray registration succeeded; ordinary window launch unchanged.",
+        "Port AgentRuntimeGuard 60-second guard refresh after authenticated session, exact installed parent image and creation-time check, unique Rust-only event, child blocks on kernel process/plan handles, planned normal/OTA/remote exit suppresses restart, unexpected process death restarts through the normal v2 mutex and auth gate after 750ms; no provider traffic, new timer, process killing or PID-only authority. Actual Win32 registry tests use only a generated synthetic HKCU key; actual kernel-event wait regression checks planned exit priority. Full installed watchdog restart not verified.",
+        "E430 follow-up: consume fresh DOM health sample only after the existing real browser probe, not pre-search stale cached view; retain successful rearm across temporary unknown view unless real failure. Keep production status accurate if release flag is eventually authorized. No production activation, C# channel or provider change."
+      ],
+      "evidence": "PR1006; exact v195 source relay-agent/UserStartupRegistration.cs, AgentRuntimeGuard.cs, Program.cs (D161 manual update, guard timer and sidebar confirmation) at 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c; E430 CI 47822285646; E431 exact CI required.",
+      "unverified": [
+        "E431 native CI; actual installed autostart/abrupt restart and simultaneous C#/Rust behavior, whole-application visual/Usage parity, operational and mixed-fleet gate, protected signing and OTA. Watchdog child is event-driven and same-user; Windows logoff/process termination integration requires actual runtime evidence."
+      ],
+      "next_action": "Verify consolidated candidate tests, repair failures and complete operational/mixed-version evidence before protected initial release.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -10961,8 +10986,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_CONFIRM_INCIDENT_CANDIDATE__PARITY_HELD",
-    "ci": "E429_NATIVE_5_OF_5_PASS__E430_PENDING",
+    "code": "RUST_LOCAL_LIFECYCLE_CANDIDATE__PARITY_HELD",
+    "ci": "E430_CORE_HOST_DOM_PASS__E431_PENDING",
     "release": "HOLD_PARITY_AND_SIGNED_DISTRIBUTION_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,

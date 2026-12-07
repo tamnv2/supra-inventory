@@ -9,6 +9,16 @@ fn main(){
     if std::env::args().skip(1).eq(["--offline-host-smoke".to_owned()]){
         std::process::exit(if supra_agent_core::windows_host_process::offline_host_smoke().is_ok(){0}else{2});
     }
+    let args:Vec<_>=std::env::args().skip(1).collect();
+    if args.first().is_some_and(|x|x=="--watchdog-v2"){
+        let result=if agent_window::watchdog_allowed()&&args.len()==4{
+            match (args[1].parse::<u32>(),args[2].parse::<u64>()){
+                (Ok(pid),Ok(created))=>supra_agent_core::windows_watchdog::run(pid,created,&args[3]).is_ok(),
+                _=>false,
+            }
+        }else{false};
+        std::process::exit(if result{0}else{2});
+    }
     std::process::exit(agent_window::run().unwrap_or(2));
 }
 #[cfg(not(windows))]

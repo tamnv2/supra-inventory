@@ -89,3 +89,8 @@ pub mod roster_view;
 pub mod picker_admin;
 
 pub mod remote_control;
+
+#[cfg(windows)]
+pub mod windows_startup;
+#[cfg(windows)]
+pub mod windows_watchdog;
