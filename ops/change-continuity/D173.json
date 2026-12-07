@@ -9344,6 +9344,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E418",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Cross-version shared session regression using actual v195 source",
+      "status": "RUST_EXACT_CSHARP_SESSION_CAS_TEST_CANDIDATE__PARITY_HELD",
+      "owner_approval": true,
+      "facts": [
+        "Owner continuation and E413 isolated-test authorization remain active. E417 input 96086f25f4fb4fc6f636814321792ede28b7835a native run 47803413260 core deterministic tests advanced to native release build; final full CI not yet verified.",
+        "Add a test-only loopback CAS server and compile unmodified v195 FirestoreAgentSessionGate.cs (exact blob b9dbbe956928bf2f9fbce846a6ddcafdd3aa7269) against a restricted synthetic transport/session DTO. The existing Rust FirestoreStore/session_gate and actual compiled C# policy share the same fixture document state. Verify both directions of explicit replacement, stale release, separate UID, rejected role, and concurrent non-force claim. No external provider access, credentials, or production source activation; test binaries not shipped.",
+        "Integrate this test into the existing consolidated core CI; no new dependencies or separate build workflow. This only establishes session contract evidence if it passes, not full C#/Rust HA/Confirm/WMS runtime parity or a release receipt."
+      ],
+      "evidence": "PR1006; v195 baseline 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c; new exact-source CI required.",
+      "unverified": [
+        "Native cross-version session test result; actual full mixed-fleet/operational workflow, UI/Usage parity and protected signer/OTA."
+      ],
+      "next_action": "Verify consolidated exact-source CI and complete remaining real application parity; no release flag change.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {

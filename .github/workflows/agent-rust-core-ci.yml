@@ -50,6 +50,25 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Release gate parser failure' }
       - name: Test deterministic core
         run: cargo test --locked --all-targets
+      - name: Verify actual v195 and Rust shared session CAS on isolated loopback
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $source = (Resolve-Path '../relay-agent/FirestoreAgentSessionGate.cs').Path
+          if ((git hash-object $source).Trim() -cne 'b9dbbe956928bf2f9fbce846a6ddcafdd3aa7269') { throw 'Exact v195 session gate source mismatch' }
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+          if (-not (Test-Path -LiteralPath $csc -PathType Leaf)) { throw 'Legacy compiler unavailable' }
+          $dir = New-Item -ItemType Directory -Force -Path 'target/ci-mixed-session'
+          $fixture = Join-Path $dir.FullName 'legacy-session-fixture.exe'
+          & $csc /nologo /target:exe /reference:System.Web.Extensions.dll "/out:$fixture" $source (Resolve-Path 'tests/legacy-session-fixture.cs').Path
+          if ($LASTEXITCODE -ne 0) { throw 'Exact v195 session fixture build failed' }
+          $env:SUPRA_CI_LEGACY_SESSION_FIXTURE = $fixture
+          try {
+            cargo test --locked --test mixed_session -- --ignored --exact actual_v195_rust_shared_session_cas
+            if ($LASTEXITCODE -ne 0) { throw 'Cross-version session CAS failed' }
+          } finally { Remove-Item Env:SUPRA_CI_LEGACY_SESSION_FIXTURE -ErrorAction SilentlyContinue }
+          Write-Host 'ACTUAL_V195_RUST_SESSION_CAS_PASS__ISOLATED_TRANSPORT__NOT_FULL_MIXED_FLEET'
       - name: Build native Agent and library (no release)
         run: cargo build --locked --release
       - name: Smoke native Agent window with no network or live session
