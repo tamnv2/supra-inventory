@@ -148,8 +148,14 @@ jobs:
   package-smoke:
     needs: [core, host]
     runs-on: windows-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
+      - uses: actions/checkout@v4
+      - name: Verify legacy v195 kernel names without running legacy business
+        shell: pwsh
+        run: |
+          $src = Get-Content -Raw relay-agent/Program.cs
+          if (-not $src.Contains('MainInstanceMutexName = @"Local\AgentAutoConfirmPickPack.MainInstance"') -or -not $src.Contains('MainInstanceActivateEventName = @"Local\AgentAutoConfirmPickPack.Activate"')) { throw 'Legacy namespace drift' }
       - uses: actions/download-artifact@v4
         with:
           name: rust-v2-agent-unsigned-ci
@@ -164,7 +170,7 @@ jobs:
           path: candidate/test
       - name: Verify same-run native pair and test actual isolated installation
         shell: pwsh
-        timeout-minutes: 2
+        timeout-minutes: 4
         run: |
           $ErrorActionPreference = 'Stop'
           $agent = (Resolve-Path 'candidate/agent/supra-agent-rust.exe').Path
@@ -176,9 +182,22 @@ jobs:
           }
           $env:SUPRA_CI_AGENT_EXE = $agent
           $env:SUPRA_CI_HOST_EXE = $hostExe
-          & $harness distribution::tests::ci_built_pair_roundtrip --ignored --exact --nocapture
-          if ($LASTEXITCODE -ne 0) { throw 'Isolated package smoke failed' }
-          Write-Host 'CI_NATIVE_PAIR_INSTALL_SMOKE_PASS__SYNTHETIC_RUNTIME_FIXTURE__NOT_RELEASE'
+          $legacyMutexName = 'Local\AgentAutoConfirmPickPack.MainInstance'
+          $legacyEventName = 'Local\AgentAutoConfirmPickPack.Activate'
+          $created = $false
+          $legacyMutex = [Threading.Mutex]::new($true,$legacyMutexName,[ref]$created)
+          if (-not $created) { $legacyMutex.Dispose(); throw 'Unexpected existing legacy mutex on isolated CI runner' }
+          $legacyEvent = [Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::AutoReset,$legacyEventName)
+          try {
+            & $harness distribution::tests::ci_built_pair_roundtrip --ignored --exact --nocapture
+            if ($LASTEXITCODE -ne 0) { throw 'Isolated signed package smoke failed' }
+            if ($legacyEvent.WaitOne(0)) { throw 'Rust unexpectedly activated legacy namespace' }
+          } finally {
+            $legacyEvent.Dispose()
+            $legacyMutex.ReleaseMutex()
+            $legacyMutex.Dispose()
+          }
+          Write-Host 'CI_SIGNED_NATIVE_PAIR_INSTALL_SMOKE_AND_LEGACY_MUTEX_ISOLATION_PASS__EPHEMERAL_KEY__SYNTHETIC_RUNTIME__NOT_RELEASE'
   candidate-evidence:
     needs: [core, host, dom-syntax, package-smoke]
     runs-on: ubuntu-latest
@@ -204,6 +223,6 @@ jobs:
             echo "Rust 2.0.0 CI candidate only — NOT FOR OPERATION OR RELEASE"
             echo "PR source: $SOURCE_HEAD"
             echo "Tested merge: $TESTED_MERGE"
-            echo "Core/Host/DOM/isolated native-pair install smoke and artifact hashes: PASS"
+            echo "Core/Host/DOM/ephemeral-signed native-pair install and local legacy mutex isolation, artifact hashes: PASS"
             echo "Release: HOLD — parity, signed distribution and mixed-fleet gates are separate."
           } | tee -a "$GITHUB_STEP_SUMMARY"

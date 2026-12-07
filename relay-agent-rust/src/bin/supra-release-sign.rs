@@ -5,6 +5,10 @@ use supra_agent_core::release_signing::{signing_bytes,verify,MANIFEST_DOMAIN,PAY
 fn hex(bytes:&[u8])->String{bytes.iter().map(|b|format!("{b:02x}")).collect()}
 fn run()->Result<(),()>{
     let args:Vec<String>=std::env::args().skip(1).collect();
+    if args.len()==3&&args[0]=="verify-dist"{
+        return supra_agent_core::release_signing::verify_distribution(std::path::Path::new(&args[1]),
+            supra_agent_core::release_signing::RELEASE_PUBLIC_KEY,supra_agent_core::update_channel::Version::CURRENT,&args[2]).map_err(|_|());
+    }
     let check_only=args.len()==2&&args[0]=="check-key";
     if !check_only&&args.len()!=3{return Err(());}
     let domain=if check_only{None}else{Some(match args[0].as_str(){"manifest"=>MANIFEST_DOMAIN,"payload"=>PAYLOAD_DOMAIN,_=>return Err(())})};

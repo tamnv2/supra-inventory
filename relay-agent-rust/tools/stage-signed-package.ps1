@@ -138,7 +138,42 @@ try {
     $statement = $manifest | ConvertTo-Json -Compress
     $signature = Sign-Statement 'manifest' $statement
     [ordered]@{statement=$statement;signature=$signature} | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $dist 'agent-rust-latest.json') -Encoding utf8NoBOM
-    # No publication; signed installation/upgrade, mixed-fleet and release gates remain.
+    # Read back the exact signed manifest and actual distribution bytes.
+    & $signTool 'verify-dist' $dist $SourceSha
+    if ($LASTEXITCODE -ne 0) { throw 'Signed distribution readback failed' }
+    $isolated = Join-Path $work 'isolated-localappdata'
+    $null = New-Item -ItemType Directory -Path $isolated
+    $priorLocal = $env:LOCALAPPDATA
+    try {
+        $env:LOCALAPPDATA = $isolated
+        $rustRoot = Join-Path $isolated 'SUPRA Inventory Agent Rust v2'
+        $legacy = Join-Path $isolated 'SUPRA Inventory'
+        $null = New-Item -ItemType Directory -Path $legacy
+        [IO.File]::WriteAllText((Join-Path $legacy 'keep.txt'),'legacy sentinel')
+        function Invoke-SignedSetup {
+            $proc = Start-Process -FilePath $stagedSetup -ArgumentList '--quiet' -PassThru
+            if (-not $proc.WaitForExit(120000)) { try {$proc.Kill()} catch {}; throw 'Signed setup timed out' }
+            if ($proc.ExitCode -ne 0) { throw 'Signed setup failed' }
+        }
+        Invoke-SignedSetup
+        $data = Join-Path $rustRoot 'Data'
+        $null = New-Item -ItemType Directory -Force -Path $data
+        [IO.File]::WriteAllText((Join-Path $data 'session.bin'),'synthetic sentinel')
+        Invoke-SignedSetup
+        $proof = $payloadStatement | ConvertFrom-Json
+        $expected = @{
+            'App/SUPRA.Inventory.Agent.Rust.exe' = $proof.agent_sha256
+            'App/SUPRA.Inventory.WebView2Host.Rust.exe' = $proof.host_sha256
+        }
+        foreach ($name in $expected.Keys) {
+            if ((Get-FileHash -LiteralPath (Join-Path $rustRoot $name) -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected[$name]) { throw 'Installed native pair hash mismatch' }
+        }
+        if ((Get-Content -Raw (Join-Path $data 'session.bin')) -cne 'synthetic sentinel' -or (Get-Content -Raw (Join-Path $legacy 'keep.txt')) -cne 'legacy sentinel') { throw 'Install isolation failed' }
+        $installedRuntime = Join-Path $rustRoot 'Runtime/msedgewebview2.exe'
+        if ((Get-AuthenticodeSignature -LiteralPath $installedRuntime).Status -ne 'Valid') { throw 'Installed runtime signature mismatch' }
+        Write-Host 'SIGNED_SETUP_INSTALL_REINSTALL_AND_ISOLATION_PASS'
+    } finally { $env:LOCALAPPDATA = $priorLocal }
+    # No publication; mixed-fleet and release gates remain.
     Move-Item -LiteralPath $dist -Destination $output
     Write-Host 'SIGNED_RUST_PACKAGE_STAGED__INSTALL_OTA_RELEASE_GATES_REMAIN'
 } finally {

@@ -8,7 +8,8 @@ fn main(){
     fn msg(s:&str,error:bool){let w=|x:&str|x.encode_utf16().chain(std::iter::once(0)).collect::<Vec<_>>();
         unsafe{MessageBoxW(std::ptr::null_mut(),w(s).as_ptr(),w("SUPRA Inventory Agent Rust").as_ptr(),if error{0x10}else{0x40});}}
     let args:Vec<String>=std::env::args().skip(1).collect();
-    let ota=!args.is_empty();
+    let quiet=args.len()==1&&args[0]=="--quiet";
+    let ota=!args.is_empty()&&!quiet;
     let result=(||->io::Result<()>{
         let key=supra_agent_core::release_signing::configured_release_key().ok_or_else(||io::Error::other("UNPINNED_RELEASE_KEY"))?;
         let statement=option_env!("SUPRA_RUST_PAYLOAD_STATEMENT").ok_or_else(||io::Error::other("UNPINNED_CI_SETUP"))?;
@@ -35,8 +36,8 @@ fn main(){
         }
         Ok(())
     })();
-    if result.is_ok(){if !ota{msg("Đã cài Agent Rust vào thư mục riêng. Dữ liệu phiên và bản C# được giữ nguyên.",false);}}
-    else{msg("Chưa cài được Agent Rust. Hãy thoát Agent Rust bằng thao tác được bảo vệ và kiểm tra bộ cài nguyên vẹn. Không ảnh hưởng bản C#.",true);std::process::exit(2);}
+    if result.is_ok(){if !ota&&!quiet{msg("Đã cài Agent Rust vào thư mục riêng. Dữ liệu phiên và bản C# được giữ nguyên.",false);}}
+    else{if !quiet{msg("Chưa cài được Agent Rust. Hãy thoát Agent Rust bằng thao tác được bảo vệ và kiểm tra bộ cài nguyên vẹn. Không ảnh hưởng bản C#.",true);}std::process::exit(2);}
 }
 #[cfg(not(windows))]
 fn main(){std::process::exit(2);}

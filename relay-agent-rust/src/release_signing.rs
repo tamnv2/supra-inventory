@@ -40,13 +40,27 @@ pub fn verify(key:&str,domain:&[u8],statement:&[u8],signature:&str)->Result<(),&
     let data=signing_bytes(domain,statement).ok_or("UPDATE_STATEMENT_INVALID")?;
     UnparsedPublicKey::new(&ED25519,key).verify(&data,&sig).map_err(|_|"UPDATE_SIGNATURE_INVALID")
 }
-pub fn signed_manifest(raw:&[u8],key:&str,current:crate::update_channel::Version)->Result<Option<crate::update_channel::Manifest>,&'static str>{
+fn verified_statement(raw:&[u8],key:&str)->Result<String,&'static str>{
     if raw.len()as u64>crate::update_channel::MANIFEST_MAX{return Err("UPDATE_MANIFEST_INVALID");}
     let e:serde_json::Value=serde_json::from_slice(raw).map_err(|_|"UPDATE_MANIFEST_INVALID")?;
     let s=e.get("statement").and_then(|v|v.as_str()).ok_or("UPDATE_SIGNATURE_INVALID")?;
     let sig=e.get("signature").and_then(|v|v.as_str()).ok_or("UPDATE_SIGNATURE_INVALID")?;
     verify(key,MANIFEST_DOMAIN,s.as_bytes(),sig)?;
-    crate::update_channel::Manifest::parse(s.as_bytes(),current)
+    Ok(s.to_owned())
+}
+pub fn signed_manifest(raw:&[u8],key:&str,current:crate::update_channel::Version)->Result<Option<crate::update_channel::Manifest>,&'static str>{
+    let statement=verified_statement(raw,key)?;
+    crate::update_channel::Manifest::parse(statement.as_bytes(),current)
+}
+/// Release readback checks the exact version/source, not OTA's strictly-newer rule.
+pub fn verify_distribution(dir:&Path,key:&str,version:crate::update_channel::Version,source:&str)->io::Result<()>{
+    use crate::update_channel::{Manifest,MANIFEST_ASSET,MANIFEST_MAX,SETUP_ASSET,SETUP_MAX,PAYLOAD_ASSET,PAYLOAD_MAX};
+    let mut raw=Vec::new();open_locked(&dir.join(MANIFEST_ASSET))?.take(MANIFEST_MAX+1).read_to_end(&mut raw)?;
+    let statement=verified_statement(&raw,key).map_err(io::Error::other)?;
+    let m=Manifest::decode(statement.as_bytes()).map_err(io::Error::other)?;
+    if m.version!=version||m.source!=source{return Err(io::Error::other("RELEASE_IDENTITY_MISMATCH"));}
+    verify_reader(open_locked(&dir.join(SETUP_ASSET))?,&m.setup_sha256,SETUP_MAX,Some(m.setup_bytes))?;
+    verify_reader(open_locked(&dir.join(PAYLOAD_ASSET))?,&m.payload_sha256,PAYLOAD_MAX,Some(m.payload_bytes))
 }
 #[derive(Debug)]
 pub struct PayloadProof{version:crate::update_channel::Version,payload:String,agent:String,host:String}
@@ -110,6 +124,25 @@ mod tests{
         assert!(signed_manifest(s.as_bytes(),&p,current).is_err());
         assert!(signed_manifest(envelope(&s,&sign(&k,PAYLOAD_DOMAIN,&s)).as_bytes(),&p,current).is_err());
         let lower=Version{patch:next.patch+1,..current};assert!(signed_manifest(envelope(&s,&sig).as_bytes(),&p,lower).is_err());
+    }
+    #[test]fn release_readback_checks_equal_version_source_and_actual_bytes(){
+        use crate::update_channel::{MANIFEST_ASSET,SETUP_ASSET,PAYLOAD_ASSET};
+        let(k,p)=fixture();let v=Version::CURRENT;let source="a".repeat(40);
+        let dir=std::env::temp_dir().join(format!("supra-verify-dist-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&dir).unwrap();
+        let setup=b"synthetic setup";let payload=b"synthetic payload";
+        std::fs::write(dir.join(SETUP_ASSET),setup).unwrap();std::fs::write(dir.join(PAYLOAD_ASSET),payload).unwrap();
+        let s=serde_json::json!({"schema_version":1,"channel":"agent-rust-v2","tag":v.tag(),"version":v.number(),"source":source,
+            "setup_sha256":format!("{:x}",Sha256::digest(setup)),"setup_size_bytes":setup.len(),"payload_sha256":format!("{:x}",Sha256::digest(payload)),"payload_size_bytes":payload.len()}).to_string();
+        let sig=sign(&k,MANIFEST_DOMAIN,&s);
+        let envelope=serde_json::json!({"statement":s,"signature":sig}).to_string();
+        std::fs::write(dir.join(MANIFEST_ASSET),&envelope).unwrap();
+        assert!(verify_distribution(&dir,&p,v,&source).is_ok());
+        assert!(verify_distribution(&dir,&p,v,&"b".repeat(40)).is_err());
+        assert!(signed_manifest(envelope.as_bytes(),&p,v).unwrap().is_none());
+        std::fs::write(dir.join(PAYLOAD_ASSET),b"tampered").unwrap();
+        assert!(verify_distribution(&dir,&p,v,&source).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
     #[test]fn setup_proof_rejects_wrong_version_and_changed_binary(){
         let(k,p)=fixture();let v=Version::CURRENT;

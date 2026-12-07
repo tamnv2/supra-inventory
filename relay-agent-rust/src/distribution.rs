@@ -375,7 +375,28 @@ mod tests{
         z.write_all(b"synthetic offline CI runtime fixture; never distributable").unwrap();
         z.finish().unwrap();
         let hash=hash_reader(&mut File::open(&p).unwrap()).unwrap();
-        install(&t.0,&p,&hash,Version::CURRENT).unwrap();
+        // Real signed installer path, ephemeral CI-only key, native same-run pair.
+        use ring::{rand::SystemRandom,signature::{Ed25519KeyPair,KeyPair}};
+        use crate::release_signing::{PayloadProof,signing_bytes,PAYLOAD_DOMAIN};
+        let hex=|v:&[u8]|v.iter().map(|b|format!("{b:02x}")).collect::<String>();
+        let der=Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+        let key=Ed25519KeyPair::from_pkcs8(der.as_ref()).unwrap();
+        let pubkey=hex(key.public_key().as_ref());
+        let version=Version::CURRENT;
+        let statement=serde_json::json!({"schema_version":1,"channel":"agent-rust-v2","tag":version.tag(),"version":version.number(),"source":"a".repeat(40),
+            "payload_sha256":hash,"agent_sha256":hash_reader(&mut File::open(&agent).unwrap()).unwrap(),
+            "host_sha256":hash_reader(&mut File::open(&host).unwrap()).unwrap()}).to_string();
+        let signature=hex(key.sign(&signing_bytes(PAYLOAD_DOMAIN,statement.as_bytes()).unwrap()).as_ref());
+        let proof=PayloadProof::verified(&pubkey,&statement,&signature,version).unwrap();
+        #[cfg(windows)]
+        let _instance=match crate::local_identity::single_instance::MainInstance::acquire().unwrap(){
+            crate::local_identity::single_instance::Launch::First(i)=>i,
+            _=>panic!("Rust namespace blocked by legacy fixture"),
+        };
+        #[cfg(windows)]
+        install_signed(&t.0,&p,&proof).unwrap();
+        #[cfg(not(windows))]
+        install_inner(&t.0,&p,proof.payload_hash(),version,|p|proof.verify_binary(p),|_|Ok(())).unwrap();
         let paths=LocalPaths::from_local_app_data(&t.0).unwrap();
         let verify=||{
             for (name,source) in [(EXE_NAME,&agent),(HOST_EXE_NAME,&host)]{
@@ -388,7 +409,19 @@ mod tests{
         fs::write(&paths.session,b"synthetic session sentinel").unwrap();
         let legacy=t.0.join("SUPRA Inventory");fs::create_dir(&legacy).unwrap();
         fs::write(legacy.join("keep"),b"legacy sentinel").unwrap();
-        assert!(install(&t.0,&p,&"0".repeat(64),Version::CURRENT).is_err());verify();
+        assert!(PayloadProof::verified(&pubkey,&statement,&"0".repeat(128),version).is_err());
+        let tampered=t.0.join("tampered-native.zip");fs::copy(&p,&tampered).unwrap();
+        fs::OpenOptions::new().append(true).open(&tampered).unwrap().write_all(b"tampered").unwrap();
+        #[cfg(windows)]
+        assert!(install_signed(&t.0,&tampered,&proof).is_err());
+        #[cfg(not(windows))]
+        assert!(install_inner(&t.0,&tampered,proof.payload_hash(),version,|p|proof.verify_binary(p),|_|Ok(())).is_err());
+        verify();
+        #[cfg(windows)]
+        install_signed(&t.0,&p,&proof).unwrap();
+        #[cfg(not(windows))]
+        install_inner(&t.0,&p,proof.payload_hash(),version,|p|proof.verify_binary(p),|_|Ok(())).unwrap();
+        verify();
         assert_eq!(fs::read(&paths.session).unwrap(),b"synthetic session sentinel");
         assert_eq!(fs::read(legacy.join("keep")).unwrap(),b"legacy sentinel");
         assert!(startup_allowed(&t.0).unwrap());

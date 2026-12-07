@@ -61,18 +61,24 @@ impl Manifest{
     /// Only strictly newer v2 packages can be staged. Equal is up-to-date;
     /// a lower version is rejected, not a prompt to downgrade.
     pub fn parse(bytes:&[u8],current:Version)->Result<Option<Self>,&'static str>{
+        if current.major!=2{return Err("UPDATE_MANIFEST_INVALID");}
+        let m=Self::decode(bytes)?;
+        if m.version<current{return Err("UPDATE_VERSION_REJECTED");}
+        if m.version==current{return Ok(None);}
+        Ok(Some(m))
+    }
+    pub(crate) fn decode(bytes:&[u8])->Result<Self,&'static str>{
         if bytes.len()as u64>MANIFEST_MAX{return Err("UPDATE_MANIFEST_INVALID");}
         let v:serde_json::Value=serde_json::from_slice(bytes).map_err(|_|"UPDATE_MANIFEST_INVALID")?;
         let field=|k:&str|v.get(k).and_then(serde_json::Value::as_str).ok_or("UPDATE_MANIFEST_INVALID");
         let size=|k:&str,max:u64|v.get(k).and_then(serde_json::Value::as_u64).filter(|n|*n>0&&*n<=max).ok_or("UPDATE_MANIFEST_INVALID");
-        if v.get("schema_version").and_then(serde_json::Value::as_u64)!=Some(1)||field("channel")?!=CHANNEL||current.major!=2{return Err("UPDATE_MANIFEST_INVALID");}
+        if v.get("schema_version").and_then(serde_json::Value::as_u64)!=Some(1)||field("channel")?!=CHANNEL{return Err("UPDATE_MANIFEST_INVALID");}
         let version=Version::parse_tag(field("tag")?).ok_or("UPDATE_MANIFEST_INVALID")?;
-        if version.number()!=field("version")?||version<current{return Err("UPDATE_VERSION_REJECTED");}
+        if version.number()!=field("version")?{return Err("UPDATE_VERSION_REJECTED");}
         let source=field("source")?;let setup=field("setup_sha256")?;let payload=field("payload_sha256")?;
         if !hex(source,40)||!hex(setup,64)||!hex(payload,64){return Err("UPDATE_MANIFEST_INVALID");}
         let setup_bytes=size("setup_size_bytes",SETUP_MAX)?;let payload_bytes=size("payload_size_bytes",PAYLOAD_MAX)?;
-        if version==current{return Ok(None);}
-        Ok(Some(Self{version,source:source.into(),setup_sha256:setup.into(),setup_bytes,payload_sha256:payload.into(),payload_bytes}))
+        Ok(Self{version,source:source.into(),setup_sha256:setup.into(),setup_bytes,payload_sha256:payload.into(),payload_bytes})
     }
 }
 #[cfg(test)]
