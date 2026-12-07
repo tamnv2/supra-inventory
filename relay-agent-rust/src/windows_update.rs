@@ -23,10 +23,19 @@ impl Drop for Prepared{
     fn drop(&mut self){if !self.preserve{let _=distribution::discard_ota_stage(&self.base,&self.stage);}}
 }
 pub fn prepare(base:PathBuf,signer:&str,cancel:&AtomicBool)->Result<Option<Prepared>,&'static str>{
+    prepare_mode(base,signer,cancel,false)
+}
+pub fn prepare_repair(base:PathBuf,signer:&str,cancel:&AtomicBool)->Result<Option<Prepared>,&'static str>{
+    if distribution::web_bundle_available(&base){return Ok(None);}
+    prepare_mode(base,signer,cancel,true)
+}
+fn prepare_mode(base:PathBuf,signer:&str,cancel:&AtomicBool,repair:bool)->Result<Option<Prepared>,&'static str>{
     if release_signing::decode::<32>(signer).is_none_or(|v|v.iter().all(|b|*b==0)){return Err("UPDATE_KEY_UNAVAILABLE");}
     let mut raw=Vec::new();
-    windows_http::download_rust_asset(Asset::Manifest,&mut raw,MANIFEST_MAX,cancel).map_err(|_|"UPDATE_CHANNEL_UNAVAILABLE")?;
-    let Some(manifest)=release_signing::signed_manifest(&raw,signer,Version::CURRENT)?else{return Ok(None);};
+    let asset=if repair{Asset::VersionManifest(Version::CURRENT)}else{Asset::Manifest};
+    windows_http::download_rust_asset(asset,&mut raw,MANIFEST_MAX,cancel).map_err(|_|"UPDATE_CHANNEL_UNAVAILABLE")?;
+    let manifest=if repair{release_signing::signed_manifest_for_repair(&raw,signer,Version::CURRENT)?}
+        else{let Some(m)=release_signing::signed_manifest(&raw,signer,Version::CURRENT)?else{return Ok(None);};m};
     let stage=distribution::create_ota_stage(&base).map_err(|_|"UPDATE_STORAGE_UNAVAILABLE")?;
     let candidate=Prepared{base,stage,manifest,preserve:false};
     let m=&candidate.manifest;

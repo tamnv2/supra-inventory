@@ -153,6 +153,21 @@ fn write_marker(path:&Path,text:&str,create:bool)->io::Result<()>{
 }
 /// A stopped installer may have left an incomplete pair. Do not start
 /// authenticated runtime from it; rerun the verified installer to roll back.
+/// Lightweight local preflight for the v195-equivalent "Tải Web Agent"
+/// control. Integrity of downloaded bytes is enforced by the signed installer,
+/// not by this existence/version check. No profile or legacy reads.
+#[cfg(windows)]
+pub fn web_bundle_available(base:&Path)->bool{
+    (||->io::Result<bool>{
+        let base=base.canonicalize()?;
+        let p=LocalPaths::from_local_app_data(&base).ok_or_else(denied)?;
+        if !normal_dir(p.install.parent().ok_or_else(denied)?)?||!normal_dir(&p.install)?||
+            !normal_dir(&p.runtime)?||!regular(&p.install.join(HOST_EXE_NAME))?||
+            !regular(&p.runtime.join("msedgewebview2.exe"))?||!regular(&p.install.join(VERSION_FILE))?{return Ok(false);}
+        let mut version=String::new();File::open(p.install.join(VERSION_FILE))?.take(64).read_to_string(&mut version)?;
+        Ok(version==version_text(Version::CURRENT))
+    })().unwrap_or(false)
+}
 pub fn startup_allowed(base:&Path)->io::Result<bool>{
     let base=base.canonicalize()?;
     let p=LocalPaths::from_local_app_data(&base).ok_or_else(denied)?;
@@ -322,6 +337,19 @@ mod tests{
         install_inner(&t.0,&payload,proof.payload_hash(),proof.version(),|p|proof.verify_binary(p),|_|Ok(())).unwrap();
         let paths=LocalPaths::from_local_app_data(&t.0).unwrap();
         assert!(proof.verify_binary(&paths.install.join(EXE_NAME)).is_ok());
+        // Repair the exact same signed version after a missing Host/runtime.
+        // Keep local profile/session and the separate v195 data untouched.
+        fs::create_dir_all(&paths.data).unwrap();fs::write(&paths.session,b"synthetic-session").unwrap();
+        fs::create_dir_all(&paths.browser_profile).unwrap();fs::write(paths.browser_profile.join("cache"),b"synthetic-profile").unwrap();
+        let legacy=t.0.join("SUPRA Inventory");fs::create_dir(&legacy).unwrap();fs::write(legacy.join("keep"),b"legacy").unwrap();
+        fs::remove_file(paths.install.join(HOST_EXE_NAME)).unwrap();
+        fs::remove_file(paths.runtime.join("msedgewebview2.exe")).unwrap();
+        install_inner(&t.0,&payload,proof.payload_hash(),proof.version(),|p|proof.verify_binary(p),|_|Ok(())).unwrap();
+        assert!(proof.verify_binary(&paths.install.join(HOST_EXE_NAME)).is_ok());
+        assert!(paths.runtime.join("msedgewebview2.exe").is_file());
+        assert_eq!(fs::read(&paths.session).unwrap(),b"synthetic-session");
+        assert_eq!(fs::read(paths.browser_profile.join("cache")).unwrap(),b"synthetic-profile");
+        assert_eq!(fs::read(legacy.join("keep")).unwrap(),b"legacy");
         let (different,_)=pack(&t,"different.zip",Some("Runtime/new-file"));
         assert!(install_inner(&t.0,&different,proof.payload_hash(),proof.version(),|p|proof.verify_binary(p),|_|Ok(())).is_err());
         assert!(proof.verify_binary(&paths.install.join(EXE_NAME)).is_ok());

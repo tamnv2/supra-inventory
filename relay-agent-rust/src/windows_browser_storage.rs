@@ -156,15 +156,19 @@ fn set_config(p:&LocalPaths,root:&Path)->io::Result<()>{
 }
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
 struct Stats{bytes:u64,files:u64}
-fn traverse(root:&Path,copy:Option<&Path>)->io::Result<Stats>{
+fn traverse(root:&Path,copy:Option<&Path>)->io::Result<Stats>{traverse_cancel(root,copy,None)}
+fn traverse_cancel(root:&Path,copy:Option<&Path>,cancel:Option<&std::sync::atomic::AtomicBool>)->io::Result<Stats>{
+    let stopped=||cancel.is_some_and(|c|c.load(std::sync::atomic::Ordering::Acquire));
     let mut stats=Stats::default();
     let Some(meta)=checked_meta(root)? else{return Ok(stats);};
     if !meta.is_dir(){return Err(denied());}
     let mut stack=vec![PathBuf::new()];
     while let Some(rel)=stack.pop(){
+        if stopped(){return Err(io::ErrorKind::Interrupted.into());}
         let dir=root.join(&rel);
         if !checked_meta(&dir)?.is_some_and(|m|m.is_dir()){return Err(denied());}
         for entry in fs::read_dir(dir)?{
+            if stopped(){return Err(io::ErrorKind::Interrupted.into());}
             let e=entry?;let relative=rel.join(e.file_name());
             // The ownership marker is regenerated, not copied as user data.
             if rel.as_os_str().is_empty()&&leaf(&relative,MARK){continue;}
@@ -286,6 +290,37 @@ pub fn migrate_closed(p:&LocalPaths,target:&Path)->io::Result<Option<Migration>>
     }
     operation
 }
+/// Same v195 categories, limited to Rust-owned paths. One metadata traversal
+/// per category, no file-content reads, no C# data or periodic disk scans.
+pub fn measure(p:&LocalPaths,cancel:&std::sync::atomic::AtomicBool)->io::Result<String>{
+    use std::sync::atomic::Ordering;
+    let root=current_root(p)?;
+    let scan=|path:&Path|->io::Result<u64>{Ok(traverse_cancel(&resolved(path)?,None,Some(cancel))?.bytes)};
+    let runtime=scan(&p.runtime)?;
+    let profile=scan(&root.join("webview2-fixed-profile"))?;
+    let mut other=0u64;
+    if checked_meta(&root)?.is_some(){
+        for entry in fs::read_dir(&root)?{
+            if cancel.load(Ordering::Acquire){return Err(io::ErrorKind::Interrupted.into());}
+            let path=entry?.path();
+            if leaf(&path,MARK)||leaf(&path,"webview2-fixed-profile"){continue;}
+            let m=checked_meta(&path)?.ok_or_else(denied)?;
+            let bytes=if m.is_dir(){scan(&path)?}else if m.is_file(){m.len()}else{return Err(denied());};
+            other=other.checked_add(bytes).ok_or_else(denied)?;
+        }
+    }
+    for path in [&p.install,&p.data,&p.logs,&p.updates]{
+        other=other.checked_add(scan(path)?).ok_or_else(denied)?;
+    }
+    let total=runtime.checked_add(profile).and_then(|v|v.checked_add(other)).ok_or_else(denied)?;
+    Ok(format!("Runtime cài {} · Profile/cache {} · Khác {} · Tổng {}",format_bytes(runtime),format_bytes(profile),format_bytes(other),format_bytes(total)))
+}
+fn format_bytes(n:u64)->String{
+    if n>=1024*MIB{format!("{:.2} GB",n as f64/(1024*MIB)as f64)}
+    else if n>=MIB{format!("{:.1} MB",n as f64/MIB as f64)}
+    else if n>=1024{format!("{:.1} KB",n as f64/1024.0)}
+    else{format!("{n} B")}
+}
 pub fn open_root(p:&LocalPaths)->io::Result<()>{
     let root=current_root(p)?;
     fs::create_dir_all(&root)?;
@@ -345,6 +380,18 @@ mod tests{
         assert!(target_root(&p,&legacy).is_err());
         assert!(target_root(&p,&p.browser_profile).is_err());
         assert!(same(&current_root(&p).unwrap(),&p.browser_root));
+    }
+    #[test]
+    fn measure_only_own_categories_and_honors_cancel(){
+        use std::sync::atomic::{AtomicBool,Ordering};
+        let (f,p,_)=fixture();
+        let legacy=f.0.join("SUPRA Inventory");fs::create_dir(&legacy).unwrap();fs::write(legacy.join("legacy"),[0u8;200]).unwrap();
+        fs::create_dir_all(&p.runtime).unwrap();fs::write(p.runtime.join("fixture"),[0u8;32]).unwrap();
+        let cancel=AtomicBool::new(false);
+        let result=measure(&p,&cancel).unwrap();
+        assert!(result.contains("Runtime cài 32 B"));assert!(result.contains("Profile/cache 7 B"));
+        assert!(result.contains("Tổng 39 B"));
+        cancel.store(true,Ordering::Release);assert!(measure(&p,&cancel).is_err());
     }
     #[test]
     fn configured_root_requires_marker_and_host_uses_it(){

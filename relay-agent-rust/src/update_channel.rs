@@ -33,11 +33,12 @@ pub const MANIFEST_MAX:u64=64*1024;
 pub const SETUP_MAX:u64=64*1024*1024;
 pub const PAYLOAD_MAX:u64=1024*1024*1024;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Asset{Manifest,Setup(Version),Payload(Version)}
+pub enum Asset{Manifest,VersionManifest(Version),Setup(Version),Payload(Version)}
 impl Asset{
     pub fn path(self)->String{
         let(tag,name)=match self{
             Self::Manifest=>(CHANNEL.to_owned(),MANIFEST_ASSET),
+            Self::VersionManifest(v)=>(v.tag(),MANIFEST_ASSET),
             Self::Setup(v)=>(v.tag(),SETUP_ASSET),Self::Payload(v)=>(v.tag(),PAYLOAD_ASSET)
         };
         format!("/tamnv2/supra-inventory/releases/download/{tag}/{name}")
@@ -118,6 +119,10 @@ mod tests{
     fn download_policy_rejects_cross_channel_and_arbitrary_redirects(){
         let a=Asset::Manifest;
         assert!(download_target(a,&a.url(),false).is_some());
+        let repair=Asset::VersionManifest(Version::CURRENT);
+        assert!(download_target(repair,&repair.url(),false).is_some());
+        assert!(download_target(repair,&a.url(),false).is_none());
+        assert!(download_target(a,&repair.url(),false).is_none());
         assert!(download_target(a,"https://release-assets.githubusercontent.com/asset?sig=synthetic",true).is_some());
         for bad in ["http://github.com/x","https://github.com/tamnv2/supra-inventory/releases/download/inventory-channel/agent-latest.json",
             "https://github.com.evil.invalid/x","https://github.com@evil.invalid/x","https://release-assets.githubusercontent.com.evil.invalid/x",

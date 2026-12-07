@@ -52,6 +52,14 @@ pub fn signed_manifest(raw:&[u8],key:&str,current:crate::update_channel::Version
     let statement=verified_statement(raw,key)?;
     crate::update_channel::Manifest::parse(statement.as_bytes(),current)
 }
+/// Explicit Web bundle repair accepts only the same installed Rust version
+/// from its versioned release. Regular OTA remains strictly-newer.
+pub fn signed_manifest_for_repair(raw:&[u8],key:&str,current:crate::update_channel::Version)->Result<crate::update_channel::Manifest,&'static str>{
+    let statement=verified_statement(raw,key)?;
+    let m=crate::update_channel::Manifest::decode(statement.as_bytes())?;
+    if m.version!=current||current.major!=2{return Err("UPDATE_VERSION_REJECTED");}
+    Ok(m)
+}
 /// Release readback checks the exact version/source, not OTA's strictly-newer rule.
 pub fn verify_distribution(dir:&Path,key:&str,version:crate::update_channel::Version,source:&str)->io::Result<()>{
     use crate::update_channel::{Manifest,MANIFEST_ASSET,MANIFEST_MAX,SETUP_ASSET,SETUP_MAX,PAYLOAD_ASSET,PAYLOAD_MAX};
@@ -140,6 +148,10 @@ mod tests{
         assert!(verify_distribution(&dir,&p,v,&source).is_ok());
         assert!(verify_distribution(&dir,&p,v,&"b".repeat(40)).is_err());
         assert!(signed_manifest(envelope.as_bytes(),&p,v).unwrap().is_none());
+        assert_eq!(signed_manifest_for_repair(envelope.as_bytes(),&p,v).unwrap().version,v);
+        assert!(signed_manifest_for_repair(envelope.as_bytes(),&p,Version{patch:1,..v}).is_err());
+        assert!(signed_manifest_for_repair(envelope.as_bytes(),&p,Version{major:1,..v}).is_err());
+        assert!(signed_manifest_for_repair(envelope.as_bytes(),&"a".repeat(64),v).is_err());
         std::fs::write(dir.join(PAYLOAD_ASSET),b"tampered").unwrap();
         assert!(verify_distribution(&dir,&p,v,&source).is_err());
         std::fs::remove_dir_all(&dir).unwrap();

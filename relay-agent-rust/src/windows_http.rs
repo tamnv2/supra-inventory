@@ -630,7 +630,7 @@ pub fn download_rust_asset(asset:crate::update_channel::Asset,out:&mut impl std:
     use sha2::{Digest,Sha256};
     use std::sync::atomic::Ordering;
     let denied=||std::io::Error::other("RUST_UPDATE_DOWNLOAD_REJECTED");
-    let limit=match asset{crate::update_channel::Asset::Manifest=>crate::update_channel::MANIFEST_MAX,
+    let limit=match asset{crate::update_channel::Asset::Manifest|crate::update_channel::Asset::VersionManifest(_)=>crate::update_channel::MANIFEST_MAX,
         crate::update_channel::Asset::Setup(_)=>crate::update_channel::SETUP_MAX,crate::update_channel::Asset::Payload(_)=>crate::update_channel::PAYLOAD_MAX};
     if max==0||max>limit{return Err(denied());}
     let deadline=std::time::Instant::now()+Duration::from_secs(900);

@@ -156,6 +156,8 @@ const ID_REMOTE_ISSUE:u16=202;
 const ID_AUTOSTART:u16=203;
 const ID_STORAGE_OPEN:u16=204;
 const ID_STORAGE_MOVE:u16=205;
+const ID_STORAGE_MEASURE:u16=206;
+const ID_WEB_REPAIR:u16=207;
 const ID_SHIFT_TAB:u16=145;
 const ID_SHIFT_YES:u16=146;
 const ID_SHIFT_NO:u16=147;
@@ -218,7 +220,7 @@ impl Drop for SecretText{
     }
 }
 enum Action{Restore,Code(String),Login(String,SecretText),Logout(SecretText),Exit(SecretText),
-    OpenWeb,CheckWeb,ProtectWeb,UnlockWeb(SecretText),StopWeb(SecretText),StorageMove(PathBuf),
+    OpenWeb,CheckWeb,ProtectWeb,UnlockWeb(SecretText),StopWeb(SecretText),StorageMove(PathBuf),StorageMeasure,WebRepair,
     ManualSearch(String),ManualConfirm(Option<usize>),SkuRefresh,SkuManual(SecretText),NetworkRefresh,NetworkProfiles,NetworkSave(windows_network::Profiles),NetworkTest,Schedule(ScheduleAction),
     HandoffRefresh,HandoffSend(String),RosterRefresh,PickerKick(supra_agent_core::picker_admin::Target),CallClose,CallResolve(supra_agent_core::picker_admin::CallRef),BulkPreview,BulkApply(usize,SecretText),RemoteIssue(supra_agent_core::remote_control::Target,Option<supra_agent_core::remote_control::Action>,SecretText),PickerContact(Vec<supra_agent_core::picker_admin::Target>,supra_agent_core::picker_admin::ContactKind),PickerUnlock(String),VpsDecision(String,Decision),UsageFetch(UsageWindow),UsageDone(UsageWindow,Arc<auth::AuthenticatedSession>,Option<UsageSnapshot>),UsageCacheDone(Arc<auth::AuthenticatedSession>,Vec<(UsageWindow,UsageSnapshot)>),UpdateCheck,UpdateDone(Result<Option<supra_agent_core::windows_update::Prepared>,&'static str>),UpdateApply,LogSend,SupportSend,SupportDone{actor:Arc<auth::AuthenticatedSession>,id:String,retried:bool,result:Result<String,u16>},BusinessWake,Shutdown}
 enum Event{
@@ -235,7 +237,8 @@ enum Event{
     HandoffChoices(Vec<(String,String)>),HandoffStatus(&'static str),
     UsageBusy(bool),UsageResult(UsageWindow,Option<UsageSnapshot>,&'static str),UsageRestored(Vec<(UsageWindow,UsageSnapshot)>),
     SupportResult(Option<String>,&'static str),
-    UpdateStatus(&'static str),UpdateReady(String),UpdateApplied{close:bool,web_open:bool,status:&'static str},
+    StorageMeasureBusy,StorageMeasured(Option<String>,bool),
+    UpdateStatus(&'static str),UpdateReady(String,bool),UpdateApplied{close:bool,web_open:bool,status:&'static str},
     Finished{authenticated:bool,user:Option<String>,status:&'static str,close:bool,web_open:bool,web_locked:bool},
 }
 fn notify(tx:&Sender<Event>,window:usize,event:Event)->bool{
@@ -932,9 +935,16 @@ impl Drop for UsageLane{fn drop(&mut self){self.complete();}}
 #[derive(Default)]
 struct UpdateLane{task:Option<thread::JoinHandle<()>>,cancel:Arc<AtomicBool>,ready:Option<supra_agent_core::windows_update::Prepared>}
 impl UpdateLane{
-    fn check(&mut self,mode:Mode,commands:&Sender<Action>,tx:&Sender<Event>,window:usize){
+    fn check(&mut self,mode:Mode,commands:&Sender<Action>,tx:&Sender<Event>,window:usize,repair:bool){
         if self.task.is_some(){return;}
-        if let Some(p)=self.ready.as_ref(){let _=notify(tx,window,Event::UpdateReady(p.version().number()));return;}
+        if let Some(p)=self.ready.as_ref(){
+            if (p.version()==supra_agent_core::update_channel::Version::CURRENT)==repair{
+                let _=notify(tx,window,Event::UpdateReady(p.version().number(),repair));return;
+            }
+        }
+        // Explicitly choosing the other operation discards only its private
+        // uninstalled staged package, not an active or legacy installation.
+        self.ready.take();
         let Some(signer)=supra_agent_core::release_signing::configured_release_key()else{
             let _=notify(tx,window,Event::UpdateStatus("Chưa có cấu hình người ký Rust được xác minh."));return;
         };
@@ -947,7 +957,8 @@ impl UpdateLane{
         self.cancel.store(false,Ordering::Release);
         let cancel=self.cancel.clone();let commands=commands.clone();
         match thread::Builder::new().name("supra-rust-ota".into()).spawn(move||{
-            let result=supra_agent_core::windows_update::prepare(base,signer,&cancel);
+            let result=if repair{supra_agent_core::windows_update::prepare_repair(base,signer,&cancel)}
+                else{supra_agent_core::windows_update::prepare(base,signer,&cancel)};
             let _=commands.send(Action::UpdateDone(result));
         }){
             Ok(task)=>self.task=Some(task),
@@ -1036,6 +1047,8 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
     };
     let mut usage=UsageLane::default();let usage_commands=commands.clone();
     let mut update=UpdateLane::default();
+    let mut storage_scan:Option<thread::JoinHandle<()>>=None;
+    let storage_cancel=Arc::new(AtomicBool::new(false));
     let mut watchdog=supra_agent_core::windows_watchdog::Guard::default();let mut watchdog_next=Instant::now();
     let log=Log::start(runtime.logs_dir());let mut log_warned=false;
     let mut delivery=runtime.log_delivery();let mut support_inflight:Option<String>=None;
@@ -1089,15 +1102,44 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
                 let message=if accepted.is_some(){"Máy chủ đã tiếp nhận yêu cầu log."}else{"Chưa xác minh được máy chủ tiếp nhận yêu cầu log."};
                 let _=notify(&tx,window,Event::SupportResult(accepted,message));wake();continue;
             },
+            Action::StorageMeasure=>{
+                if storage_scan.as_ref().is_some_and(|t|!t.is_finished()){continue;}
+                if let Some(t)=storage_scan.take(){let _=t.join();}
+                let base=std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+                let ready=base.as_ref().is_some_and(|b|supra_agent_core::distribution::web_bundle_available(b));
+                if update.task.is_some(){
+                    let _=notify(&tx,window,Event::StorageMeasured(None,ready));continue;
+                }
+                let _=notify(&tx,window,Event::StorageMeasureBusy);
+                storage_cancel.store(false,Ordering::Release);
+                let cancel=storage_cancel.clone();let events=tx.clone();
+                match thread::Builder::new().name("supra-rust-storage-measure".into()).spawn(move||{
+                    let result=base.and_then(|b|LocalPaths::from_local_app_data(&b)).and_then(|p|supra_agent_core::windows_browser_storage::measure(&p,&cancel).ok());
+                    let _=notify(&events,window,Event::StorageMeasured(result,ready));
+                }){
+                    Ok(t)=>storage_scan=Some(t),
+                    Err(_)=>{let _=notify(&tx,window,Event::StorageMeasured(None,ready));}
+                }
+                continue;
+            },
+            Action::WebRepair=>{
+                let available=std::env::var_os("LOCALAPPDATA").map(PathBuf::from).is_some_and(|b|supra_agent_core::distribution::web_bundle_available(&b));
+                if !RELEASE_PARITY_READY||runtime.session().is_none()||web.is_some()||business.storage_hold||available{
+                    let _=notify(&tx,window,Event::UpdateStatus(if available{"Web Agent đang khả dụng; không tải lại."}else{"Chưa đủ điều kiện khôi phục Web Agent."}));
+                }else{
+                    update.check(business.network.as_ref().map_or(Mode::Unknown,|n|n.mode()),&usage_commands,&tx,window,true);
+                }
+                continue;
+            },
             Action::UpdateCheck=>{
-                update.check(business.network.as_ref().map_or(Mode::Unknown,|n|n.mode()),&usage_commands,&tx,window);
+                update.check(business.network.as_ref().map_or(Mode::Unknown,|n|n.mode()),&usage_commands,&tx,window,false);
                 continue;
             },
             Action::UpdateDone(result)=>{
                 update.complete();
                 match result{
-                    Ok(Some(p))=>{let version=p.version().number();update.ready=Some(p);let _=notify(&tx,window,Event::UpdateReady(version));},
-                    Ok(None)=>{let _=notify(&tx,window,Event::UpdateStatus("Agent Rust đang ở phiên bản mới nhất."));},
+                    Ok(Some(p))=>{let repair=p.version()==supra_agent_core::update_channel::Version::CURRENT;let version=p.version().number();update.ready=Some(p);let _=notify(&tx,window,Event::UpdateReady(version,repair));},
+                    Ok(None)=>{let _=notify(&tx,window,Event::UpdateStatus("Agent Rust đang ở phiên bản mới nhất hoặc Web Agent đã khả dụng."));},
                     Err(_)=>{let _=notify(&tx,window,Event::UpdateStatus("Không tải/xác minh được gói Rust. Bản đang chạy được giữ nguyên."));},
                 }
                 continue;
@@ -1106,6 +1148,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
                 let signer=supra_agent_core::release_signing::configured_release_key();
                 let mut close=false;
                 let status=if !RELEASE_PARITY_READY||signer.is_none()||update.ready.is_none(){"Chưa có gói cập nhật Rust được xác minh."}
+                else if business.storage_hold||storage_scan.as_ref().is_some_and(|t|!t.is_finished()){"Chờ kiểm tra dung lượng hoàn tất hoặc khôi phục nơi lưu Web Agent trước khi cài."}
                 else if business.stop(&mut runtime).and_then(|_|stop_web(&mut web)).is_err(){"Chưa xác minh dừng nghiệp vụ/Web Agent. Không cài cập nhật."}
                 else if update.ready.as_mut().unwrap().launch().is_err(){"Chưa khởi chạy được bộ cài. Gói đã tải vẫn được giữ."}
                 else{close=true;"Đã bàn giao bộ cài Rust đã xác minh; Agent sẽ khởi động lại sau khi cài."};
@@ -1262,7 +1305,8 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
             Action::UnlockWeb(password)=>(if business.route_blocked(){Err(Error::BrowserUnavailable)}else{web.as_mut().ok_or(Error::BrowserUnavailable).and_then(|w|w.unlock(&mut runtime,&password.0))},"Đã xác minh mở khóa Web Agent.",false),
             Action::StopWeb(password)=>(runtime.verify_action(&password.0).and_then(|_|stop_web(&mut web)).map(|_|{business.suppressed=true;}),"Đã tắt Web Agent.",false),
             Action::StorageMove(target)=>{
-                let result=move_browser_storage(&mut runtime,&mut business,&mut web,&target,&tx,window);
+                let result=if storage_scan.as_ref().is_some_and(|t|!t.is_finished())||update.task.is_some()||update.ready.is_some(){Err(Error::LocalStorage)}
+                    else{move_browser_storage(&mut runtime,&mut business,&mut web,&target,&tx,window)};
                 let message=match &result{
                     Ok(true)=>"Đã chuyển và xác minh dữ liệu Web Agent Rust.",
                     Ok(false)=>"Đã giữ nguyên nơi lưu hoặc chuyển xong; bản sao cũ được giữ để tránh mất dữ liệu.",
@@ -1383,7 +1427,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
                 (result,"Đã lưu danh sách Wi-Fi của Agent Rust.",false)
             },
             Action::NetworkTest=>(business.sku_start(&mut runtime,&mut web,&tx,window,None,true,true,wake.clone()),"Đang kiểm tra kết nối Worker.",false),
-            Action::VpsDecision(..)|Action::UsageFetch(..)|Action::UsageDone(..)|Action::UsageCacheDone(..)|Action::UpdateCheck|Action::UpdateDone(..)|Action::UpdateApply|Action::LogSend|Action::SupportSend|Action::SupportDone{..}|Action::BusinessWake|Action::Shutdown=>unreachable!(),
+            Action::VpsDecision(..)|Action::UsageFetch(..)|Action::UsageDone(..)|Action::UsageCacheDone(..)|Action::UpdateCheck|Action::UpdateDone(..)|Action::UpdateApply|Action::StorageMeasure|Action::WebRepair|Action::LogSend|Action::SupportSend|Action::SupportDone{..}|Action::BusinessWake|Action::Shutdown=>unreachable!(),
         };
         log.record(log_code,if result.is_ok(){1}else{0});
         if result.is_err(){log.record(LogCode::ActionFailed,1);}
@@ -1410,9 +1454,11 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
         let web_open=web.is_some();let web_locked=web.as_ref().is_none_or(WebSession::protected);
         if !notify(&tx,window,Event::Finished{authenticated,user,status,close:close&&result.is_ok(),web_open,web_locked}){break;}
         if close&&result.is_ok(){break;}
+        if RELEASE_PARITY_READY&&result.is_ok()&&(authenticating||storage_change){let _=usage_commands.send(Action::StorageMeasure);}
         if RELEASE_PARITY_READY&&authenticated{if usage.restore_pending{usage.restore(&mut runtime,&usage_commands,&tx,window);}wake();}
     }
     watchdog.planned_exit();
+    storage_cancel.store(true,Ordering::Release);if let Some(t)=storage_scan.take(){let _=t.join();}
     // Process shutdown cannot leave the independent local lease/listener
     // workers alive. Explicit logout/exit already attempted remote release;
     // a lost session is never used to delete another Agent's shared record.
@@ -1423,7 +1469,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
 }
 struct Controls{title:H,heading:H,user_label:H,user:H,password_label:H,password:H,
     login:H,code:H,logout:H,exit:H,status:H,runtime:H,overview_tab:H,web_tab:H,
-    web_open:H,web_check:H,web_protect:H,web_stop:H,storage_open:H,storage_move:H,viewport:H,
+    web_open:H,web_check:H,web_protect:H,web_stop:H,storage_open:H,storage_move:H,storage_refresh:H,storage_size:H,repair_button:H,viewport:H,
     manual_tab:H,manual_label:H,manual_query:H,manual_search:H,manual_rows:H,manual_confirm:H,manual_all:H,
     sku_tab:H,sku_refresh:H,sku_run:H,sku_rows:H,network:H,network_refresh:H,network_config:H,network_test:H,pda_tab:H,pda_refresh:H,pda_kick:H,pda_close:H,pda_call:H,pda_chat:H,pda_message:H,pda_resolve:H,pda_bulk:H,pda_bulk_proof:H,pda_remote:H,pda_rows:H,shift_tab:H,shift_status:H,shift_yes:H,shift_no:H,shift_extend:H,shift_cancel:H,shift_early:H,handoff_label:H,handoff_rows:H,handoff_refresh:H,handoff_send:H,history_tab:H,history_status:H,history_grid:H,lock_tab:H,lock_status:H,lock_grid:H,lock_unlock:H,desktop_title:H,desktop_interval:H,desktop_values:H,desktop_chart:H,usage_tab:H,usage_range:H,usage_refresh:H,usage_status:H,usage_local:H,usage_grid:H,update_button:H,autostart:H}
 fn child(parent:H,instance:H,class:&str,title:&str,id:u16,style:u32,ex:u32)->io::Result<H>{
@@ -1705,6 +1751,8 @@ impl Controls{
             web_open:button("Mở Web Agent",ID_WEB_OPEN)?,web_check:button("Kiểm tra Web",ID_WEB_CHECK)?,
             web_protect:button("Mở khóa Web",ID_WEB_PROTECT)?,web_stop:button("Tắt Web Agent",ID_WEB_STOP)?,
             storage_open:button("Mở thư mục dữ liệu",ID_STORAGE_OPEN)?,storage_move:button("Đổi nơi lưu",ID_STORAGE_MOVE)?,
+            storage_refresh:button("Làm mới dung lượng",ID_STORAGE_MEASURE)?,storage_size:label("Dung lượng Web Agent: chưa đọc")?,
+            repair_button:button("Tải Web Agent",ID_WEB_REPAIR)?,
             viewport:child(hwnd,instance,"STATIC","",0,0x02000000|0x04000000,0)?,
             manual_tab:button("PickList",ID_MANUAL_TAB)?,
             manual_label:label("Tìm PickList · 3–20 chữ số, tối đa 10 từ khóa, cách nhau bằng dấu phẩy")?,
@@ -1764,7 +1812,7 @@ impl Controls{
         for h in [self.heading,self.user_label,self.user,self.login,self.code,self.logout,self.exit,self.update_button,self.autostart]{
             unsafe{ShowWindow(h,if web||manual||sku||pda||shift||history||locks||usage{0}else{5});}
         }
-        for h in [self.storage_open,self.storage_move]{
+        for h in [self.storage_open,self.storage_move,self.storage_refresh,self.storage_size,self.repair_button]{
             unsafe{ShowWindow(h,if web||!(manual||sku||pda||shift||history||locks||usage){5}else{0});}
         }
         for h in [self.web_open,self.web_check,self.web_protect,self.web_stop,self.viewport]{
@@ -1832,9 +1880,11 @@ impl Controls{
                 at(h,left+(w+gap)*i as i32,96,w,32);
             }
             at(self.storage_open,left,136,half,32);at(self.storage_move,left+half+gap,136,half,32);
-            at(self.password_label,left,177,field,22);at(self.password,left,200,field,28);
-            at(self.status,left,236,inner,26);at(self.runtime,left,265,inner,42);
-            unsafe{MoveWindow(self.viewport,left,scale(309),inner,(r.bottom-scale(329)).max(1),1);}
+            at(self.repair_button,left,176,half,32);at(self.storage_refresh,left+half+gap,176,half,32);
+            at(self.storage_size,left,214,inner,42);
+            at(self.password_label,left,258,field,22);at(self.password,left,281,field,28);
+            at(self.status,left,317,inner,26);at(self.runtime,left,346,inner,42);
+            unsafe{MoveWindow(self.viewport,left,scale(390),inner,(r.bottom-scale(410)).max(1),1);}
         }else{
             // Keep actual desktop telemetry in its own right-hand column at
             // all supported widths; never overlap business status or controls.
@@ -1849,6 +1899,8 @@ impl Controls{
             at(self.status,left,346,field,44);at(self.runtime,left,392,field,48);
             at(self.network,left,446,field,42);at(self.network_refresh,left,492,half,30);at(self.autostart,left+half+gap,492,half,30);
             at(self.storage_open,left,532,half,32);at(self.storage_move,left+half+gap,532,half,32);
+            at(self.repair_button,left,570,half,30);at(self.storage_refresh,left+half+gap,570,half,30);
+            at(self.storage_size,left,604,field,44);
             at(self.desktop_title,x,131,w,24);at(self.desktop_interval,x,158,w.min(scale(130)),128);
             at(self.desktop_values,x,202,w,126);
             unsafe{MoveWindow(self.desktop_chart,x,scale(332),w,(r.bottom-scale(350)).max(1),1);}
@@ -1856,7 +1908,7 @@ impl Controls{
     }
 }
 struct State{admission:UiAdmission,controls:Controls,configured:bool,busy:bool,ui_busy:Arc<AtomicBool>,authenticated:bool,
-    tx:Option<Sender<Action>>,rx:Option<Receiver<Event>>,web_tab:bool,manual_tab:bool,sku_tab:bool,pda_tab:bool,shift_tab:bool,history_tab:bool,history_view:HistoryView,history_dirty:bool,lock_tab:bool,lock_rows:Vec<supra_agent_core::rate_wire::LockView>,lock_busy:bool,shift:ScheduleView,last_shift_prompt:Option<i64>,network_busy:bool,roster_busy:bool,kick_busy:bool,pda_targets:Vec<Option<supra_agent_core::picker_admin::Target>>,pda_remote_targets:Vec<Option<supra_agent_core::remote_control::Target>>,own_calls:Vec<supra_agent_core::picker_admin::CallRef>,sku_ready:bool,sku_busy:bool,web_open:bool,web_locked:bool,web_window:Option<HostWindow>,tray_available:bool,tray_recreated:u32,manual_rows:Vec<(String,&'static str)>,last_consent_id:Option<String>,handoff_choices:Vec<(String,String)>,handoff_owner:bool,desktop:Option<desktop_resources::Lane>,desktop_ms:u32,desktop_active:bool,desktop_epoch:u64,usage_tab:bool,usage_allowed:bool,usage_busy:bool,usage_range:UsageWindow,usage_cache:std::collections::HashMap<UsageWindow,UsageSnapshot>,update_busy:bool,update_ready:bool,support_busy:bool,autostart:Option<bool>}
+    tx:Option<Sender<Action>>,rx:Option<Receiver<Event>>,web_tab:bool,manual_tab:bool,sku_tab:bool,pda_tab:bool,shift_tab:bool,history_tab:bool,history_view:HistoryView,history_dirty:bool,lock_tab:bool,lock_rows:Vec<supra_agent_core::rate_wire::LockView>,lock_busy:bool,shift:ScheduleView,last_shift_prompt:Option<i64>,network_busy:bool,roster_busy:bool,kick_busy:bool,pda_targets:Vec<Option<supra_agent_core::picker_admin::Target>>,pda_remote_targets:Vec<Option<supra_agent_core::remote_control::Target>>,own_calls:Vec<supra_agent_core::picker_admin::CallRef>,sku_ready:bool,sku_busy:bool,web_open:bool,web_locked:bool,web_window:Option<HostWindow>,tray_available:bool,tray_recreated:u32,manual_rows:Vec<(String,&'static str)>,last_consent_id:Option<String>,handoff_choices:Vec<(String,String)>,handoff_owner:bool,desktop:Option<desktop_resources::Lane>,desktop_ms:u32,desktop_active:bool,desktop_epoch:u64,usage_tab:bool,usage_allowed:bool,usage_busy:bool,usage_range:UsageWindow,usage_cache:std::collections::HashMap<UsageWindow,UsageSnapshot>,update_busy:bool,update_ready:bool,repair_ready:bool,bundle_ready:bool,storage_measure_busy:bool,support_busy:bool,autostart:Option<bool>}
 impl State{
     fn business_ready(&self)->bool{RELEASE_PARITY_READY||matches!(self.admission,UiAdmission::IsolatedSmoke)}
     fn desktop_visible(&self)->bool{!(self.web_tab||self.manual_tab||self.sku_tab||self.pda_tab||self.shift_tab||self.history_tab||self.lock_tab||self.usage_tab)}
@@ -1961,7 +2013,10 @@ impl State{
         enabled(self.controls.manual_confirm,manual&&self.manual_rows.iter().any(|(_,s)|*s=="READY"));
         enabled(self.controls.manual_all,manual&&self.manual_rows.len()>=2&&self.manual_rows.iter().any(|(_,s)|*s=="READY"));
         enabled(self.controls.storage_open,!self.busy);
-        enabled(self.controls.storage_move,RELEASE_PARITY_READY&&usable&&self.authenticated&&!self.sku_busy);
+        enabled(self.controls.storage_move,RELEASE_PARITY_READY&&usable&&self.authenticated&&!self.sku_busy&&!self.update_busy&&!self.storage_measure_busy&&!self.update_ready&&!self.repair_ready);
+        enabled(self.controls.storage_refresh,RELEASE_PARITY_READY&&usable&&!self.storage_measure_busy&&!self.update_busy);
+        enabled(self.controls.repair_button,RELEASE_PARITY_READY&&usable&&self.authenticated&&!self.web_open&&!self.bundle_ready&&!self.update_busy);
+        text(self.controls.repair_button,if self.repair_ready{"Cài lại Web Agent"}else{"Tải Web Agent"});
         enabled(self.controls.web_open,usable&&self.authenticated&&!self.web_open);
         for h in [self.controls.web_check,self.controls.web_protect,self.controls.web_stop]{
             enabled(h,usable&&self.authenticated&&self.web_open);
@@ -2058,7 +2113,7 @@ impl State{
                 else if unsafe{MessageBoxW(hwnd,wide("Kiểm tra kênh Rust 2.x độc lập? Nếu có bản mới đã ký, Agent sẽ tải, xác minh, dừng nghiệp vụ an toàn và khởi động lại. Bản C# không bị thay đổi.").as_ptr(),
                     wide("Cập nhật Agent Rust").as_ptr(),0x00000134)}==6{
                     if self.tx.as_ref().is_some_and(|tx|tx.send(Action::UpdateCheck).is_ok()){
-                        self.update_busy=true;text(self.controls.status,"Đang kiểm tra/tải bản Rust mới · không chặn nghiệp vụ.");self.update();
+                        self.repair_ready=false;self.update_busy=true;text(self.controls.status,"Đang kiểm tra/tải bản Rust mới · không chặn nghiệp vụ.");self.update();
                     }
                 }
             },
@@ -2193,7 +2248,20 @@ impl State{
                     text(self.controls.status,"Không mở được thư mục dữ liệu Web Agent Rust.");
                 }
             },
-            ID_STORAGE_MOVE if RELEASE_PARITY_READY&&self.authenticated&&!self.sku_busy=>{
+            ID_STORAGE_MEASURE if RELEASE_PARITY_READY&&self.configured&&!self.storage_measure_busy&&!self.update_busy=>{
+                if self.tx.as_ref().is_some_and(|tx|tx.send(Action::StorageMeasure).is_ok()){
+                    self.storage_measure_busy=true;text(self.controls.storage_size,"Đang kiểm tra dung lượng…");self.update();
+                }
+            },
+            ID_WEB_REPAIR if RELEASE_PARITY_READY&&self.configured&&self.authenticated&&!self.bundle_ready&&!self.web_open&&!self.update_busy=>{
+                if self.repair_ready{self.start(Action::UpdateApply);}
+                else if unsafe{MessageBoxW(hwnd,wide("Tải bộ cài Rust đã ký đúng phiên bản hiện tại để khôi phục Web Agent? Dữ liệu profile, phiên và bản C# giữ nguyên; Agent sẽ khởi động lại sau khi xác minh và cài đặt.").as_ptr(),wide("Khôi phục Web Agent").as_ptr(),0x134)}==6{
+                    if self.tx.as_ref().is_some_and(|tx|tx.send(Action::WebRepair).is_ok()){
+                        self.update_ready=false;self.update_busy=true;text(self.controls.status,"Đang tải gói khôi phục Web Agent đã ký…");self.update();
+                    }
+                }
+            },
+            ID_STORAGE_MOVE if RELEASE_PARITY_READY&&self.authenticated&&!self.sku_busy&&!self.update_busy&&!self.storage_measure_busy&&!self.update_ready&&!self.repair_ready=>{
                 use supra_agent_core::windows_browser_storage as storage;
                 let Some(paths)=std::env::var_os("LOCALAPPDATA").and_then(|p|LocalPaths::from_local_app_data(&PathBuf::from(p)))else{return;};
                 match storage::choose_folder(hwnd as usize){
@@ -2253,19 +2321,30 @@ impl State{
                     let _=reply.send(yes);
                 },
                 Some(Event::WebOpened(window,select))=>{
-                    self.web_window=Some(window);if select{self.usage_tab=false;self.lock_tab=false;self.history_tab=false;self.web_tab=true;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;}self.web_open=true;self.web_locked=true;
+                    self.bundle_ready=true;self.web_window=Some(window);if select{self.usage_tab=false;self.lock_tab=false;self.history_tab=false;self.web_tab=true;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;}self.web_open=true;self.web_locked=true;
                     self.layout(hwnd,true);self.update();
                 },
-                Some(Event::UpdateStatus(message))=>{self.update_busy=false;self.update_ready=false;text(self.controls.update_button,"Cập nhật Agent");text(self.controls.status,message);self.update();},
-                Some(Event::UpdateReady(version))=>{
-                    self.update_busy=false;self.update_ready=true;text(self.controls.update_button,"Cài bản mới");
-                    text(self.controls.status,&format!("Đã tải và xác minh Rust {version}."));
+                Some(Event::StorageMeasureBusy)=>{self.storage_measure_busy=true;text(self.controls.storage_size,"Đang kiểm tra dung lượng…");self.update();},
+                Some(Event::StorageMeasured(value,ready))=>{
+                    self.storage_measure_busy=false;self.bundle_ready=ready;
+                    text(self.controls.storage_size,value.as_deref().unwrap_or("Dung lượng Web Agent: chưa đọc được"));
+                    self.update();
+                },
+                Some(Event::UpdateStatus(message))=>{
+                    self.update_busy=false;self.update_ready=false;self.repair_ready=false;
+                    self.bundle_ready=std::env::var_os("LOCALAPPDATA").map(PathBuf::from).is_some_and(|b|supra_agent_core::distribution::web_bundle_available(&b));
+                    text(self.controls.update_button,"Cập nhật Agent");text(self.controls.status,message);self.update();
+                },
+                Some(Event::UpdateReady(version,repair))=>{
+                    self.update_busy=false;self.update_ready=!repair;self.repair_ready=repair;
+                    text(self.controls.update_button,if repair{"Cập nhật Agent"}else{"Cài bản mới"});
+                    text(self.controls.status,&if repair{format!("Đã tải và xác minh gói khôi phục Web Agent Rust {version}.")}else{format!("Đã tải và xác minh Rust {version}.")});
                     if !self.busy{self.start(Action::UpdateApply);}else{self.update();}
                 },
                 Some(Event::UpdateApplied{close,web_open,status})=>{
                     self.busy=false;self.ui_busy.store(false,Ordering::Release);self.update_busy=false;
                     self.web_open=web_open;if !web_open{self.web_window=None;self.web_locked=true;}
-                    if close{self.update_ready=false;}
+                    if close{self.update_ready=false;self.repair_ready=false;}
                     text(self.controls.status,status);self.layout(hwnd,false);self.update();
                     if close{unsafe{DestroyWindow(hwnd);}return;}
                 },
@@ -2579,12 +2658,13 @@ fn startup_smoke()->io::Result<i32>{
     let labels=read_text(controls.login,128)=="Đăng nhập Agent"&&
         read_text(controls.web_open,128)=="Mở Web Agent"&&
         read_text(controls.storage_open,128)=="Mở thư mục dữ liệu"&&read_text(controls.storage_move,128)=="Đổi nơi lưu"&&
+        read_text(controls.repair_button,128)=="Tải Web Agent"&&read_text(controls.storage_refresh,128)=="Làm mới dung lượng"&&
         (if RELEASE_PARITY_READY{read_text(controls.runtime,256).contains("chưa xác minh")}else{read_text(controls.runtime,256).contains("Không dùng vận hành")});
     // Native message-level regression: fake only shell availability in this
     // offline smoke. Exercise the real SC_MINIMIZE, tray restore and SC_CLOSE
     // handlers on one HWND. No authenticated session or provider requests.
     let mut state=State{admission:UiAdmission::Live,controls,configured:false,busy:false,ui_busy:Arc::new(AtomicBool::new(false)),authenticated:false,tx:None,rx:None,
-        web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,history_tab:false,history_view:Default::default(),history_dirty:true,lock_tab:false,lock_rows:vec![],lock_busy:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,roster_busy:false,kick_busy:false,pda_targets:vec![],pda_remote_targets:vec![],own_calls:vec![],sku_ready:false,sku_busy:false,web_open:false,web_locked:true,web_window:None,tray_available:true,tray_recreated:0,manual_rows:Vec::new(),last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false,desktop:None,desktop_ms:1000,desktop_active:false,desktop_epoch:0,usage_tab:false,usage_allowed:false,usage_busy:false,usage_range:UsageWindow::Day,usage_cache:Default::default(),update_busy:false,update_ready:false,support_busy:false,autostart:None};
+        web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,history_tab:false,history_view:Default::default(),history_dirty:true,lock_tab:false,lock_rows:vec![],lock_busy:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,roster_busy:false,kick_busy:false,pda_targets:vec![],pda_remote_targets:vec![],own_calls:vec![],sku_ready:false,sku_busy:false,web_open:false,web_locked:true,web_window:None,tray_available:true,tray_recreated:0,manual_rows:Vec::new(),last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false,desktop:None,desktop_ms:1000,desktop_active:false,desktop_epoch:0,usage_tab:false,usage_allowed:false,usage_busy:false,usage_range:UsageWindow::Day,usage_cache:Default::default(),update_busy:false,update_ready:false,repair_ready:false,bundle_ready:false,storage_measure_busy:false,support_busy:false,autostart:None};
     let business_ui_ok=isolated_business_ui_smoke(&mut state,hwnd);
     STATE.with(|slot|*slot.borrow_mut()=Some(state));
     unsafe{ShowWindow(hwnd,5);SendMessageW(hwnd,WM_SYSCOMMAND,SC_MINIMIZE,0);}
@@ -2638,7 +2718,8 @@ pub fn run()->io::Result<i32>{
     let (hwnd,controls)=create_window()?;
     let mut state=State{admission:UiAdmission::Live,controls,configured:false,busy:false,ui_busy:Arc::new(AtomicBool::new(false)),authenticated:false,tx:None,rx:None,
         web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,history_tab:false,history_view:Default::default(),history_dirty:true,lock_tab:false,lock_rows:vec![],lock_busy:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,roster_busy:false,kick_busy:false,pda_targets:vec![],pda_remote_targets:vec![],own_calls:vec![],sku_ready:false,sku_busy:false,web_open:false,web_locked:true,web_window:None,
-        tray_available:tray_add(hwnd),tray_recreated:unsafe{RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())},manual_rows:Vec::new(),last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false,desktop:None,desktop_ms:1000,desktop_active:false,desktop_epoch:0,usage_tab:false,usage_allowed:false,usage_busy:false,usage_range:UsageWindow::Day,usage_cache:Default::default(),update_busy:false,update_ready:false,support_busy:false,autostart:None};
+        tray_available:tray_add(hwnd),tray_recreated:unsafe{RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())},manual_rows:Vec::new(),last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false,desktop:None,desktop_ms:1000,desktop_active:false,desktop_epoch:0,usage_tab:false,usage_allowed:false,usage_busy:false,usage_range:UsageWindow::Day,usage_cache:Default::default(),update_busy:false,update_ready:false,repair_ready:false,bundle_ready:false,storage_measure_busy:false,support_busy:false,autostart:None};
+    state.bundle_ready=supra_agent_core::distribution::web_bundle_available(&local_base);
     let mut worker_handle=None;
     // A held candidate never constructs a live authenticated worker, even
     // if protected build inputs were supplied. Offline smoke returns above.
