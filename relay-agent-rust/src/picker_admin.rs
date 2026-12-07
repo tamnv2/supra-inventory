@@ -119,6 +119,7 @@ pub struct CallCloseResult{pub resolved:usize,pub failed:usize,pub skipped:usize
 struct ActiveCall{target:String,revision:String,until:i64}
 fn active_calls(body:&[u8],now:i64)->Result<Vec<ActiveCall>,Error>{
     let rows:Vec<Value>=serde_json::from_slice(body).map_err(|_|Error::InvalidDocument)?;
+    crate::usage_guard::record_query_rows(rows.iter().filter(|r|r.get("document").is_some()).count());
     if rows.len()>501{return Err(Error::InvalidDocument);}
     let mut seen=std::collections::HashSet::new();let mut result=Vec::new();
     for row in rows{
@@ -257,6 +258,8 @@ fn contact_write(w:&mut impl Transport,s:&Session<'_>,path:&str,f:Value,componen
     let r=h::send(w,s,"PATCH",&format!("{HOST}{path}"),Some(&bytes),10000,false,component)?;
     if (200..300).contains(&r.status){Ok(())}else{Err(Error::Http(r.status))}
 }
+// v195 retains the original lock even after RESOLVED.
+fn call_locked(fields:&Value,now:i64)->bool{h::get_int(fields,"lock_until_ms")>now}
 pub fn contact_batch(w:&mut impl Transport,s:&Session<'_>,instance:&str,targets:&[Target],kind:&ContactKind,clock:impl Fn()->i64,mut current:impl FnMut()->bool,mut guid:impl FnMut()->Option<String>,mut pace:impl FnMut())->Result<ContactResult,Error>{
     let role=sender_role(s).ok_or(Error::InvalidDocument)?;
     if !actor(s.app_user_id,instance)||targets.is_empty()||targets.len()>500||
@@ -281,7 +284,7 @@ pub fn contact_batch(w:&mut impl Transport,s:&Session<'_>,instance:&str,targets:
                         200=>{let d:Value=serde_json::from_slice(&r.body).map_err(|_|Error::InvalidDocument)?;
                             let f=d.get("fields").ok_or(Error::InvalidDocument)?;
                             if h::get_string(f,"target_user_id")!=t.user{return Err(Error::InvalidDocument);}
-                            if h::get_string(f,"status")=="ACTIVE"&&h::get_int(f,"lock_until_ms")>now{return Ok(None);}
+                            if call_locked(f,now){return Ok(None);}
                             let rev=d.get("updateTime").and_then(Value::as_str).filter(|x|revision(x)).ok_or(Error::InvalidRevision)?;
                             format!("&currentDocument.updateTime={}",h::escape(rev))
                         },n=>return Err(Error::Http(n))};
@@ -415,6 +418,10 @@ mod tests{
         assert!(call_projection(&f,&t,"call-id","agent-fixture","INVENTORY",999,100).is_none());
         let f=call_projection(&f,&t,"call-id","agent-fixture","INVENTORY",1001,100).unwrap();
         assert_eq!(array(&f,"calls_json",500).unwrap().len(),2);assert_eq!(f.as_object().unwrap().len(),3);
+    }
+    #[test]fn resolved_call_retains_original_cooldown(){
+        let f=json!({"status":h::string_field("RESOLVED"),"lock_until_ms":h::int_field(1000)});
+        assert!(call_locked(&f,999));assert!(!call_locked(&f,1000));
     }
     #[test]fn exact_resolve_and_bulk_receipt(){
         let f=json!({"schema_version":h::int_field(4),"version":h::int_field(7),"calls_json":h::string_field(r#"[{"target_user_id":"picker-fixture","call_id":"call-0123456789abcdef0123456789abcdef","sender_agent_id":"agent-fixture","active":true,"lock_until_ms":1000}]"#)});

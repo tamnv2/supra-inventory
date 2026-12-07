@@ -9581,6 +9581,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E428",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Restore v195 call cooldown and existing Reporter roster cadence",
+      "status": "RUST_CALL_AND_ROSTER_CANDIDATE__PARITY_HELD",
+      "owner_approval": true,
+      "facts": [
+        "Source D119AgentFeatures.cs retains original 60-second shared call lock even after RESOLVED; direct read now rejects both active and resolved unexpired calls, with deterministic regression test.",
+        "Existing D173 Reporter reads at most every five minutes on each Agent via operational tick. Reuse current Rust business wake, one bounded task, same manual-attempt throttle, exact token comparison, clear failed or stale rows, no additional timer or fleet query. Reuse already loaded HA fleet rows for remote target fallback; exact Web target requires verified connected session.",
+        "Count actual direct active-call query rows using existing usage counter. E426 native CI cancelled as superseded; E427 core native build in progress when prepared; no gate waiver."
+      ],
+      "evidence": "PR1006; exact v195 baseline 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c D119AgentFeatures.cs lines 1382-1410, 1758-1826. E427 authority, state and D172 isolation PASS. New candidate CI required.",
+      "unverified": [
+        "Live cross-version behavior and complete active call/legacy reconciliation, UI and usage parity, operational and mixed-fleet gates, release signing and OTA."
+      ],
+      "next_action": "Verify exact head CI, fix failures, complete missing release parity evidence without activating production.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {

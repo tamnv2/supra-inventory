@@ -781,7 +781,7 @@ impl ApplicationBusiness{
             }
         }
         let calls=b.own_calls();if self.own_calls!=calls{self.own_calls=calls;let _=notify(tx,window,Event::OwnCalls(self.own_calls.clone()));}
-        b.reap_roster();let busy=b.roster_busy();if self.roster_busy!=busy{self.roster_busy=busy;let _=notify(tx,window,Event::RosterBusy(busy));}
+        b.reap_roster(runtime.session());if !mode.blocks_worker(){runtime.reporter_cycle(b,wake.clone());}let busy=b.roster_busy();if self.roster_busy!=busy{self.roster_busy=busy;let _=notify(tx,window,Event::RosterBusy(busy));}
         let observed=b.observation_lines();
         if self.observation!=observed{
             self.observation=observed;let _=notify(tx,window,Event::Observation(self.observation.clone()));

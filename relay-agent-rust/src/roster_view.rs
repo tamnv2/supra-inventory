@@ -40,7 +40,7 @@ pub fn reporter_rows(body:&[u8])->Option<Vec<crate::picker_admin::Row>>{
             if code.is_empty()&&name.is_empty(){continue;}
             let state=if schema==1{"Đã kết nối"}else{match row.get("connected").and_then(Value::as_bool){Some(true)=>"Đã kết nối",Some(false)=>"Không kết nối",None=>"Chưa xác minh"}};
             let generation=row.get("session_generation").and_then(|x|x.as_i64().or_else(||x.as_str()?.parse().ok())).unwrap_or(0);
-            let target=if channel=="WEB"{crate::remote_control::Target::web(val("user_id"),generation)}else{None};
+            let target=if channel=="WEB"&&(schema==1||row.get("connected").and_then(Value::as_bool)==Some(true)){crate::remote_control::Target::web(val("user_id"),generation)}else{None};
             out.push((format!("{channel} · {role} · {code} {name} · {version} · {state}"),None,target));
         }
     }else{
