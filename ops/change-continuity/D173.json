@@ -9509,6 +9509,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E425",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Integrate v195 individual/group Picker contact into native PDA runtime",
+      "status": "RUST_PICKER_CONTACT_CANDIDATE__PARITY_HELD",
+      "owner_approval": true,
+      "facts": [
+        "Owner continues remaining v195 port and protected release. E424 exact source adef32297f30cfc51af03b25c69dd269bac1b02f: native CI 47814346403 all five jobs PASS including actual C# session CAS; authority 47814346357, continuity 47814346434, D172 isolation 47814346356 PASS; legacy diagnostic 47814346544 FAIL remains visible.",
+        "Port FirestorePickerContact.SendActiveCall and SendChatMessage with exact existing collections, role/message/expiry, active-call CAS and shared calls_json projection; legacy chat fallback uses same alert id, distinguish secondary not confirmed. Explicit target selection and all-scope confirmation, multi-select native list; Reporter-only selection never expands to all. One bounded explicit worker, mutual exclusion with kick/close, exact current session and direct generation preflight per recipient, no polling or provider changes. No logs of chat contents; clear local edit after submit or session revocation.",
+        "UI uses inline text input and separate call/chat buttons in existing PDA tab rather than the v195 two modal dialogs; exact visual parity and full workflow verification remain pending. Additional on-demand session/presence checks are safety fences; usage not measured."
+      ],
+      "evidence": "PR1006; v195 FirestorePickerContact.cs, FirestoreAgentSync.cs, D168GroupPickerContact.cs and firebase/firestore.rules at 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c; prior CI above.",
+      "unverified": [
+        "New exact-source build/CI, actual recipient delivery, per-call resolve, bulk revoke, protected Web/remote Agent controls, operational/mixed-fleet, UI/Usage and signed distribution. Existing server contact documents do not carry target generation; preflight does not eliminate server-side generation race. No provider mutation authorized."
+      ],
+      "next_action": "Run consolidated CI, repair failures and complete remaining runtime flows; retain release hold.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {

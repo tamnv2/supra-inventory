@@ -154,6 +154,160 @@ pub fn close_active_calls(w:&mut impl Transport,s:&Session<'_>,instance:&str,clo
     }
     Ok(result)
 }
+// D144/D168 v195 contact: exact existing document contracts, no new route,
+// no background queries; direct delivery is distinct from secondary projection.
+const CHAT_PREFIX:&str="/v1/projects/supra-inventory-beta/databases/(default)/documents/picker_session_controls/";
+const ALERT_PREFIX:&str="/v1/projects/supra-inventory-beta/databases/(default)/documents/picker_alerts/";
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub enum ContactKind{Call,Chat(String)}
+#[derive(Default,Debug)]
+pub struct ContactResult{pub sent:usize,pub secondary_deferred:usize,pub skipped:usize,pub failed:usize,pub interrupted:bool}
+fn segment(s:&str)->bool{identity(s)&&s!="."&&s!=".."}
+fn command_id(s:&str,prefix:&str)->bool{s.strip_prefix(prefix).is_some_and(|v|v.len()==32&&v.bytes().all(|b|b.is_ascii_hexdigit()))}
+fn actor(user:&str,instance:&str)->bool{segment(user)&&segment(instance)&&(8..=160).contains(&instance.len())}
+fn sender_role(s:&Session<'_>)->Option<&'static str>{match (s.role,s.base_role){("ADMIN","ADMIN")=>Some("INVENTORY"),("PICKPACK_ADMIN","PICKPACK_ADMIN")=>Some("PICK_PACK"),_=>None}}
+fn call_message(role:&str)->&'static str{if role=="PICK_PACK"{"Vui lòng di chuyển về bàn chuyên viên Pick Pack để phối hợp xử lý công việc."}else{"Vui lòng di chuyển về bàn chuyên viên Inventory để phối hợp xử lý công việc."}}
+pub fn valid_message(s:&str)->bool{!s.trim().is_empty()&&s.trim()==s&&s.encode_utf16().count()<=200&&!s.contains('\0')}
+fn call_fields(user:&str,instance:&str,role:&str,target:&str,id:&str,now:i64)->Value{json!({
+    "call_id":h::string_field(id),"target_user_id":h::string_field(target),"command_type":h::string_field("CALL_SPECIALIST"),
+    "message":h::string_field(call_message(role)),"status":h::string_field("ACTIVE"),"source":h::string_field("AGENT_PICKER_ACTIVE_CALL_V2"),
+    "sender_user_id":h::string_field(user),"sender_agent_id":h::string_field(instance),"sender_role":h::string_field(role),
+    "created_at_ms":h::int_field(now),"lock_until_ms":h::int_field(now.saturating_add(60_000))})}
+fn chat_fields(user:&str,instance:&str,role:&str,target:&str,uid:&str,id:&str,msg:&str,now:i64)->Value{json!({
+    "firebase_uid":h::string_field(uid),"user_id":h::string_field(target),"chat_id":h::string_field(id),"chat_command_type":h::string_field("CHAT_MESSAGE"),
+    "chat_message":h::string_field(msg),"chat_sender_user_id":h::string_field(user),"chat_sender_agent_id":h::string_field(instance),
+    "chat_sender_role":h::string_field(role),"chat_created_at_ms":h::int_field(now),"chat_expires_at_ms":h::int_field(now.saturating_add(1_800_000))})}
+fn alert_fields(user:&str,instance:&str,target:&str,id:&str,msg:&str,expires:i64)->Value{json!({
+    "alert_id":h::string_field(id),"target_user_id":h::string_field(target),"command_type":h::string_field("CHAT_MESSAGE"),
+    "message":h::string_field(msg),"status":h::string_field("PENDING"),"source":h::string_field("AGENT_PICKER_CONTACT_V1"),
+    "sender_user_id":h::string_field(user),"sender_agent_id":h::string_field(instance),"expires_at_ms":h::int_field(expires)})}
+fn rev_suffix(s:&str)->bool{s.strip_prefix("&currentDocument.updateTime=").is_some_and(|v|!v.is_empty()&&v.len()<=300&&v.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'-'|b'%')))}
+fn mask_tail<'a>(query:&'a str,f:&Value)->Option<&'a str>{let mask=h::mask(f.as_object()?);query.strip_prefix(mask.as_str())}
+pub fn contact_path(path:&str,method:&str)->bool{
+    if method=="GET"{return path.strip_prefix(CALL_PREFIX).is_some_and(segment);}
+    if method!="PATCH"{return false;}
+    let Some((doc,query))=path.split_once('?')else{return false;};
+    if query.is_empty()||query.bytes().any(|b|b<=32||b>=127||matches!(b,b'#'|b'\\')){return false;}
+    if let Some(id)=doc.strip_prefix(CALL_PREFIX){return segment(id);}
+    if let Some(uid)=doc.strip_prefix(CHAT_PREFIX){return segment(uid);}
+    if let Some(id)=doc.strip_prefix(ALERT_PREFIX){return command_id(id,"alert-");}
+    false
+}
+pub fn valid_contact_patch(path:&str,body:&[u8])->bool{
+    if !contact_path(path,"PATCH"){return false;}
+    let Some((doc,query))=path.split_once('?')else{return false;};
+    let query=format!("?{query}");
+    let Ok(v)=serde_json::from_slice::<Value>(body)else{return false;};
+    let Some(f)=v.get("fields")else{return false;};
+    let g=|k|h::get_string(f,k);let n=|k|h::get_int(f,k);
+    if let Some(target)=doc.strip_prefix(CALL_PREFIX){
+        let (user,instance,role,id,now)=(g("sender_user_id"),g("sender_agent_id"),g("sender_role"),g("call_id"),n("created_at_ms"));
+        return actor(user,instance)&&matches!(role,"INVENTORY"|"PICK_PACK")&&command_id(id,"call-")&&now>0&&
+            v==json!({"fields":call_fields(user,instance,role,target,id,now)})&&mask_tail(&query,f).is_some_and(|s|s=="&currentDocument.exists=false"||rev_suffix(s));
+    }
+    if let Some(uid)=doc.strip_prefix(CHAT_PREFIX){
+        let (user,instance,role,target,id,msg,now)=(g("chat_sender_user_id"),g("chat_sender_agent_id"),g("chat_sender_role"),g("user_id"),g("chat_id"),g("chat_message"),n("chat_created_at_ms"));
+        return actor(user,instance)&&segment(target)&&matches!(role,"INVENTORY"|"PICK_PACK")&&command_id(id,"alert-")&&valid_message(msg)&&now>0&&
+            v==json!({"fields":chat_fields(user,instance,role,target,uid,id,msg,now)})&&mask_tail(&query,f)==Some("");
+    }
+    if let Some(id)=doc.strip_prefix(ALERT_PREFIX){
+        let (user,instance,target,msg,expires)=(g("sender_user_id"),g("sender_agent_id"),g("target_user_id"),g("message"),n("expires_at_ms"));
+        return actor(user,instance)&&segment(target)&&valid_message(msg)&&expires>0&&query=="?currentDocument.exists=false"&&
+            v==json!({"fields":alert_fields(user,instance,target,id,msg,expires)});
+    }
+    false
+}
+fn call_projection(f:&Value,t:&Target,id:&str,instance:&str,role:&str,until:i64,now:i64)->Option<Value>{
+    if h::get_int(f,"schema_version")!=4||h::get_int(f,"version")<=0||until<=now{return None;}
+    let mut calls=array(f,"calls_json",500)?;
+    if calls.iter().any(|v|matches_str(v,"target_user_id",&t.user)&&
+        v.get("active").and_then(Value::as_bool)==Some(true)&&num(v,"lock_until_ms")>until){return None;}
+    calls.retain(|v|!matches_str(v,"target_user_id",&t.user));
+    if calls.len()>=500{return None;}
+    calls.push(json!({"target_user_id":t.user,"call_id":id,"sender_agent_id":instance,"sender_role":role,"active":true,"lock_until_ms":until}));
+    calls.sort_by(|a,b|a["target_user_id"].as_str().cmp(&b["target_user_id"].as_str()));
+    Some(json!({"version":h::int_field(h::get_int(f,"version").checked_add(1)?.max(now)),"updated_at_ms":h::int_field(now),"calls_json":h::string_field(&serde_json::to_string(&calls).ok()?)}))
+}
+pub fn valid_call_projection(path:&str,body:&[u8])->bool{
+    let Ok(v)=serde_json::from_slice::<Value>(body)else{return false;};
+    let Some(f)=v.get("fields")else{return false;};
+    let Some(o)=f.as_object()else{return false;};
+    if v.as_object().is_none_or(|m|m.len()!=1)||o.len()!=3||h::get_int(f,"updated_at_ms")<=0||h::get_int(f,"version")<h::get_int(f,"updated_at_ms")||array(f,"calls_json",500).is_none(){return false;}
+    let prefix=format!("{PATH}{}",h::mask(o));path.strip_prefix(&prefix).is_some_and(rev_suffix)
+}
+fn publish_call(w:&mut impl Transport,s:&Session<'_>,t:&Target,id:&str,instance:&str,role:&str,until:i64,clock:&impl Fn()->i64,current:&mut impl FnMut()->bool)->Result<(),Error>{
+    for _ in 0..4{
+        if !current(){return Err(Error::InvalidDocument);}
+        let r=h::send(w,s,"GET",&format!("{HOST}{PATH}"),None,7000,true,"AGENT_SYNC_CALL_READ")?;
+        if r.status!=200{return Err(Error::Http(r.status));}
+        let doc:Value=serde_json::from_slice(&r.body).map_err(|_|Error::InvalidDocument)?;
+        let rev=doc.get("updateTime").and_then(Value::as_str).filter(|x|revision(x)).ok_or(Error::InvalidRevision)?;
+        let f=call_projection(doc.get("fields").ok_or(Error::InvalidDocument)?,t,id,instance,role,until,clock()).ok_or(Error::InvalidDocument)?;
+        let path=format!("{PATH}{}&currentDocument.updateTime={}",h::mask(f.as_object().ok_or(Error::InvalidDocument)?),h::escape(rev));
+        let bytes=serde_json::to_vec(&json!({"fields":f})).map_err(|_|Error::InvalidDocument)?;
+        if !valid_call_projection(&path,&bytes)||!current(){return Err(Error::InvalidDocument);}
+        let r=h::send(w,s,"PATCH",&format!("{HOST}{path}"),Some(&bytes),7000,false,"AGENT_SYNC_CALL")?;
+        match r.status{200..=299=>return Ok(()),409|412=>continue,n=>return Err(Error::Http(n))}
+    }
+    Err(Error::InvalidRevision)
+}
+fn contact_write(w:&mut impl Transport,s:&Session<'_>,path:&str,f:Value,component:&'static str)->Result<(),Error>{
+    let bytes=serde_json::to_vec(&json!({"fields":f})).map_err(|_|Error::InvalidDocument)?;
+    if !valid_contact_patch(path,&bytes){return Err(Error::InvalidDocument);}
+    let r=h::send(w,s,"PATCH",&format!("{HOST}{path}"),Some(&bytes),10000,false,component)?;
+    if (200..300).contains(&r.status){Ok(())}else{Err(Error::Http(r.status))}
+}
+pub fn contact_batch(w:&mut impl Transport,s:&Session<'_>,instance:&str,targets:&[Target],kind:&ContactKind,clock:impl Fn()->i64,mut current:impl FnMut()->bool,mut guid:impl FnMut()->Option<String>,mut pace:impl FnMut())->Result<ContactResult,Error>{
+    let role=sender_role(s).ok_or(Error::InvalidDocument)?;
+    if !actor(s.app_user_id,instance)||targets.is_empty()||targets.len()>500||
+        matches!(kind,ContactKind::Chat(msg) if !valid_message(msg))||!current(){return Err(Error::InvalidDocument);}
+    let mut seen=std::collections::HashSet::new();
+    if targets.iter().any(|t|!t.valid()||!segment(&t.user)||!segment(&t.uid)||!seen.insert(t.user.as_str())){return Err(Error::InvalidDocument);}
+    let mut result=ContactResult::default();
+    for (i,t) in targets.iter().enumerate(){
+        if !current(){result.interrupted=true;result.skipped+=targets.len()-i;break;}
+        let one=(||->Result<Option<bool>,Error>{
+            let r=h::send(w,s,"GET",&format!("{HOST}{}",crate::roster_view::PICKER_PATH),None,7000,false,"PICKER_CONTACT_PREFLIGHT")?;
+            if r.status!=200{return Err(Error::Http(r.status));}
+            let d:Value=serde_json::from_slice(&r.body).map_err(|_|Error::InvalidDocument)?;
+            if !d.get("fields").is_some_and(|f|present(f,t)){return Ok(None);}
+            let g=guid().ok_or(Error::InvalidDocument)?;
+            match kind{
+                ContactKind::Call=>{
+                    let url=format!("{CALL_PREFIX}{}",t.user);
+                    let r=h::send(w,s,"GET",&format!("{HOST}{url}"),None,7000,true,"PICKER_CALL_READ")?;
+                    let now=clock();let suffix=match r.status{
+                        404=>"&currentDocument.exists=false".to_owned(),
+                        200=>{let d:Value=serde_json::from_slice(&r.body).map_err(|_|Error::InvalidDocument)?;
+                            let f=d.get("fields").ok_or(Error::InvalidDocument)?;
+                            if h::get_string(f,"target_user_id")!=t.user{return Err(Error::InvalidDocument);}
+                            if h::get_string(f,"status")=="ACTIVE"&&h::get_int(f,"lock_until_ms")>now{return Ok(None);}
+                            let rev=d.get("updateTime").and_then(Value::as_str).filter(|x|revision(x)).ok_or(Error::InvalidRevision)?;
+                            format!("&currentDocument.updateTime={}",h::escape(rev))
+                        },n=>return Err(Error::Http(n))};
+                    let id=format!("call-{g}");let fields=call_fields(s.app_user_id,instance,role,&t.user,&id,now);
+                    let path=format!("{url}{}{suffix}",h::mask(fields.as_object().ok_or(Error::InvalidDocument)?));
+                    if !current(){return Err(Error::InvalidDocument);}
+                    contact_write(w,s,&path,fields,"PICKER_CALL_UPSERT")?;
+                    Ok(Some(publish_call(w,s,t,&id,instance,role,now.saturating_add(60_000),&clock,&mut current).is_ok()))
+                },
+                ContactKind::Chat(msg)=>{
+                    let id=format!("alert-{g}");let now=clock();
+                    let fields=chat_fields(s.app_user_id,instance,role,&t.user,&t.uid,&id,msg,now);
+                    let path=format!("{CHAT_PREFIX}{}{}",t.uid,h::mask(fields.as_object().ok_or(Error::InvalidDocument)?));
+                    if !current(){return Err(Error::InvalidDocument);}
+                    contact_write(w,s,&path,fields,"PICKER_CHAT_DIRECT")?;
+                    let legacy=current()&&contact_write(w,s,&format!("{ALERT_PREFIX}{id}?currentDocument.exists=false"),
+                        alert_fields(s.app_user_id,instance,&t.user,&id,msg,now.saturating_add(1_800_000)),"PICKER_CHAT_FCM").is_ok();
+                    Ok(Some(legacy))
+                }
+            }
+        })();
+        match one{Ok(Some(secondary))=>{result.sent+=1;if !secondary{result.secondary_deferred+=1;}},Ok(None)=>result.skipped+=1,Err(_)=>result.failed+=1}
+        if i+1<targets.len(){pace();}
+    }
+    Ok(result)
+}
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -170,6 +324,24 @@ mod tests{
         let mut bad=body;bad["fields"]["status"]=h::string_field("ACTIVE");assert!(!valid_call_patch(&path,bad.to_string().as_bytes()));
         let q=call_query(100);assert!(valid_call_query(q.to_string().as_bytes()));
         let mut q=q;q["structuredQuery"]["limit"]=json!(501);assert!(!valid_call_query(q.to_string().as_bytes()));
+    }
+    #[test]fn contact_paths_are_exact_and_never_allow_kick_fields(){
+        let t=target();let id="alert-0123456789abcdef0123456789abcdef";let f=chat_fields("operator","agent-fixture","INVENTORY",&t.user,&t.uid,id,"Tin nhắn",100);
+        let path=format!("{CHAT_PREFIX}{}{}",t.uid,h::mask(f.as_object().unwrap()));
+        let body=json!({"fields":f});assert!(valid_contact_patch(&path,body.to_string().as_bytes()));
+        let mut bad=body.clone();bad["fields"]["revoked_generation"]=h::int_field(5);assert!(!valid_contact_patch(&path,bad.to_string().as_bytes()));
+        assert!(!valid_contact_patch(&path.replace("uid-fixture","other"),body.to_string().as_bytes()));
+        assert!(!contact_path(&path,"DELETE"));
+        let f=call_fields("operator","agent-fixture","PICK_PACK",&t.user,"call-0123456789abcdef0123456789abcdef",100);
+        let path=format!("{CALL_PREFIX}{}{}&currentDocument.exists=false",t.user,h::mask(f.as_object().unwrap()));
+        let body=json!({"fields":f});assert!(valid_contact_patch(&path,body.to_string().as_bytes()));assert!(!valid_contact_patch(path.split("&currentDocument").next().unwrap(),body.to_string().as_bytes()));
+        assert!(valid_message("Tiếng Việt"));assert!(!valid_message(&"x".repeat(201)));
+    }
+    #[test]fn call_projection_never_overwrites_newer_lock(){
+        let t=target();let f=json!({"schema_version":h::int_field(4),"version":h::int_field(7),"calls_json":h::string_field(r#"[{"target_user_id":"picker-fixture","active":true,"lock_until_ms":1000},{"target_user_id":"other"}]"#)});
+        assert!(call_projection(&f,&t,"call-id","agent-fixture","INVENTORY",999,100).is_none());
+        let f=call_projection(&f,&t,"call-id","agent-fixture","INVENTORY",1001,100).unwrap();
+        assert_eq!(array(&f,"calls_json",500).unwrap().len(),2);assert_eq!(f.as_object().unwrap().len(),3);
     }
     fn target()->Target{Target{user:"picker-fixture".into(),uid:"uid-fixture".into(),generation:5,label:"Fixture".into()}}
     #[test]fn authority_receipt_binds_request_target_generation_and_signal(){

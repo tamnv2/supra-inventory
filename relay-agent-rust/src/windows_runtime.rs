@@ -128,6 +128,8 @@ fn launch_kick(s:Arc<AuthenticatedSession>,instance:String,gateway:&'static str,
 }
 struct CallCloseTask{cancel:Arc<AtomicBool>,join:Option<std::thread::JoinHandle<Result<crate::picker_admin::CallCloseResult,Error>>>}
 impl Drop for CallCloseTask{fn drop(&mut self){self.cancel.store(true,Ordering::Release);if let Some(j)=self.join.take(){let _=j.join();}}}
+struct ContactTask{cancel:Arc<AtomicBool>,join:Option<std::thread::JoinHandle<Result<crate::picker_admin::ContactResult,Error>>>}
+impl Drop for ContactTask{fn drop(&mut self){self.cancel.store(true,Ordering::Release);if let Some(j)=self.join.take(){let _=j.join();}}}
 pub struct NativeBusiness{
     ha:NativeHa,confirm:crate::confirm_runtime::ConfirmRuntime,history:history::History,
     fleet:Vec<crate::presence::View>,
@@ -141,7 +143,7 @@ pub struct NativeBusiness{
     support_started:i64,support_seen:String,support_request:Option<crate::handoff::SupportRequest>,
     log_receipts:crate::windows_log_delivery::ReceiptQueue,
     roster_task:Option<RosterTask>,roster_last:i64,roster_snapshot:Vec<String>,picker_serial:u64,
-    kick_task:Option<KickTask>,kick_circuit:i64,call_close_task:Option<CallCloseTask>,
+    kick_task:Option<KickTask>,kick_circuit:i64,call_close_task:Option<CallCloseTask>,contact_task:Option<ContactTask>,
 }
 /// v195 D119/FirestoreConfirmationTransport: local generation-fenced
 /// presence projection, used for the accepted active-PDA watchdog cadence.
@@ -347,7 +349,7 @@ impl NativeBusiness{
     pub fn schedule_view(&self,local:crate::ha_runtime::Local)->crate::shared_schedule::View{
         crate::shared_schedule::view(self.ha.coordinator.snapshot().filter(|_|self.healthy()),local.now,local.wms_ready&&local.owned_browser)
     }
-    pub fn kick_busy(&self)->bool{self.kick_task.is_some()||self.call_close_task.is_some()}
+    pub fn kick_busy(&self)->bool{self.kick_task.is_some()||self.call_close_task.is_some()||self.contact_task.is_some()}
     pub fn observation_lines(&self)->Vec<crate::picker_admin::Row>{
         let verified=self.direct_seen&&self.sync.as_ref().is_some_and(|s|s.connected());
         let mut out=vec![(if verified{format!("PDA_READY: {}",self.picker.rows.len())}
@@ -400,7 +402,7 @@ impl NativeBusiness{
     pub fn unlock_busy(&self)->bool{self.unlock_task.is_some()}
     pub fn reap_unlock(&mut self)->Option<Result<bool,Error>>{if !self.unlock_task.as_ref()?.join.as_ref()?.is_finished(){return None;}let mut t=self.unlock_task.take()?;Some(t.join.take()?.join().unwrap_or(Err(Error::HaStopUnverified)))}
     pub fn network_transition(&mut self)->Result<(),Error>{
-        self.roster_task=None;self.roster_snapshot.clear();if let Some(k)=self.kick_task.as_ref(){k.cancel.store(true,Ordering::Release);}if let Some(k)=self.call_close_task.as_ref(){k.cancel.store(true,Ordering::Release);}
+        self.roster_task=None;self.roster_snapshot.clear();if let Some(k)=self.kick_task.as_ref(){k.cancel.store(true,Ordering::Release);}if let Some(k)=self.call_close_task.as_ref(){k.cancel.store(true,Ordering::Release);}if let Some(k)=self.contact_task.as_ref(){k.cancel.store(true,Ordering::Release);}
         self.ha.lease.clear();self.ha.coordinator.mark_failure();
         self.stop_consent();self.stop_locks();self.stop_pending()?;self.stop_sync()?;self.activity.stop();self.summary.stop();
         self.reconnect=Default::default();self.sync_next=0;self.sync_backoff=2000;
@@ -623,7 +625,7 @@ impl<'a> SessionRuntime<'a>{
         let rate_epoch=Arc::new(AtomicU64::new(0));let mut confirm=crate::confirm_runtime::ConfirmRuntime::default();confirm.attach_rate_revision(rate_epoch.clone());
         Ok(NativeBusiness{ha:self.start_ha()?,confirm,history,locks:None,rate_epoch,lock_next:0,lock_backoff:2000,unlock_task:None,fleet:Vec::new(),pending:None,reconnect:crate::windows_realtime::Reconnect::default(),picker:PickerRoster::default(),sync:None,sync_next:0,sync_backoff:2000,sync_version:0,coordination_signal:String::new(),direct_seen:false,sync_summary:None,activity,summary:Default::default(),
             consent:None,consent_stream:false,consent_terminal:String::new(),consent_poll:0,consent_task:None,
-            handoff:None,handoff_seen:String::new(),handoff_receipt:None,handoff_sent:None,support_started:now_ms(),support_seen:String::new(),support_request:None,log_receipts:Default::default(),roster_task:None,roster_last:0,roster_snapshot:vec![],picker_serial:0,kick_task:None,kick_circuit:0,call_close_task:None})
+            handoff:None,handoff_seen:String::new(),handoff_receipt:None,handoff_sent:None,support_started:now_ms(),support_seen:String::new(),support_request:None,log_receipts:Default::default(),roster_task:None,roster_last:0,roster_snapshot:vec![],picker_serial:0,kick_task:None,kick_circuit:0,call_close_task:None,contact_task:None})
     }
     /// Exact v195 AgentSync observation, available in all authenticated roles.
     /// Shared signals request an authority refresh; never grant PRIMARY.
@@ -652,6 +654,26 @@ impl<'a> SessionRuntime<'a>{
             },
             Err(e)=>{if matches!(e,Error::Auth(auth::Error::Http(401))){b.kick_circuit=now_ms().saturating_add(60_000);}Some(Err(e))}
         }
+    }
+    pub fn start_contact(&mut self,b:&mut NativeBusiness,targets:Vec<crate::picker_admin::Target>,kind:crate::picker_admin::ContactKind,wake:Arc<dyn Fn()+Send+Sync>)->Result<(),Error>{
+        if b.stopping()||b.kick_busy()||!b.direct_seen||!b.sync.as_ref().is_some_and(|l|l.connected())||targets.is_empty()||targets.len()>500||
+            targets.iter().any(|t|!b.picker.target(&t.user).is_some_and(|v|v.same(t))){return Err(Error::VerificationDenied);}
+        self.refresh_if_needed()?;let s=self.session.as_ref().ok_or(Error::NotAuthenticated)?.clone();
+        if !b.ha.matches(&self.instance,&s){return Err(Error::IdentityChanged);}
+        let instance=self.instance.clone();let cancel=Arc::new(AtomicBool::new(false));let flag=cancel.clone();
+        let join=std::thread::Builder::new().name("supra-picker-contact".into()).spawn(move||{
+            let mut store=FirestoreStore::new(WindowsSessionTransport);
+            let current=||!flag.load(Ordering::Acquire)&&s.expires_at_ms>now_ms()&&session_lifecycle::require_current(&mut store,&s,&instance).is_ok()&&!flag.load(Ordering::Acquire);
+            let result=crate::picker_admin::contact_batch(&mut WindowsSessionTransport,&s.gate_session(),&instance,&targets,&kind,now_ms,current,
+                ||windows_session::fresh_guid().ok().map(|g|g.replace("-","")),||std::thread::sleep(std::time::Duration::from_millis(100))).map_err(Error::Ha);
+            wake();result
+        }).map_err(|_|Error::LocalStorage)?;
+        b.contact_task=Some(ContactTask{cancel,join:Some(join)});Ok(())
+    }
+    pub fn reap_contact(&mut self,b:&mut NativeBusiness)->Option<Result<crate::picker_admin::ContactResult,Error>>{
+        if !b.contact_task.as_ref()?.join.as_ref()?.is_finished(){return None;}
+        let mut task=b.contact_task.take()?;let result=task.join.take()?.join().unwrap_or(Err(Error::HaStopUnverified));
+        if !b.ha.matches(&self.instance,self.session.as_ref()?)||b.stopping(){return Some(Err(Error::IdentityChanged));}Some(result)
     }
     pub fn start_call_close(&mut self,b:&mut NativeBusiness,wake:Arc<dyn Fn()+Send+Sync>)->Result<(),Error>{
         if b.stopping()||b.kick_busy(){return Err(Error::VerificationDenied);}
@@ -1027,7 +1049,7 @@ impl<'a> SessionRuntime<'a>{
     }
     /// Caller stops ingress before joining REST, lease and shared role.
     pub fn stop_business(&mut self,b:&mut NativeBusiness,generation:impl FnMut()->String)->Result<(),Error>{
-        b.roster_task=None;b.roster_snapshot.clear();b.kick_task=None;b.call_close_task=None;b.ha.stopping=true;b.ha.lease.clear();b.stop_consent();b.stop_locks();b.stop_pending()?;b.stop_sync()?;b.activity.stop();b.summary.stop();b.confirm.stop();self.stop_ha(&mut b.ha,generation)
+        b.roster_task=None;b.roster_snapshot.clear();b.kick_task=None;b.call_close_task=None;b.contact_task=None;b.ha.stopping=true;b.ha.lease.clear();b.stop_consent();b.stop_locks();b.stop_pending()?;b.stop_sync()?;b.activity.stop();b.summary.stop();b.confirm.stop();self.stop_ha(&mut b.ha,generation)
     }
     /// Serialized session worker only. Refresh before borrowing session and
     /// bind the production Firestore store to the Confirm authority adapter.
