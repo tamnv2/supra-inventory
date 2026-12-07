@@ -684,7 +684,7 @@ fn definitive(e:&Error)->bool{
 // Separate single-flight read-only lane. Never performs HTTP on the serialized
 // Confirm worker. Late results from replaced/refreshed sessions are discarded.
 #[derive(Default)]
-struct UsageLane{task:Option<thread::JoinHandle<()>>,last_boundary:Option<i64>}
+struct UsageLane{task:Option<thread::JoinHandle<()>>,last_boundary:Option<i64>,cycle:usage_view::CycleRefresh}
 impl UsageLane{
     fn start(&mut self,range:UsageWindow,runtime:&mut SessionRuntime<'static>,mode:Mode,commands:&Sender<Action>,tx:&Sender<Event>,window:usize){
         if self.task.is_some(){return;}
@@ -701,7 +701,7 @@ impl UsageLane{
             let result=supra_agent_core::windows_http::fetch_usage(range,&session);
             let _=commands.send(Action::UsageDone(range,session,result));
         }){
-            Ok(task)=>{self.task=Some(task);if range==UsageWindow::Day{self.last_boundary=Some(now.div_euclid(300_000));}let _=notify(tx,window,Event::UsageBusy(true));},
+            Ok(task)=>{self.task=Some(task);if range==UsageWindow::Day{self.last_boundary=Some(now.div_euclid(300_000));}else if range==UsageWindow::Cycle{self.cycle.started(now);}let _=notify(tx,window,Event::UsageBusy(true));},
             Err(_)=>{let _=notify(tx,window,Event::UsageResult(range,None,"Chưa khởi chạy được luồng Usage."));}
         }
     }
@@ -800,8 +800,13 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
                 // A token refresh may also change Arc identity. Discard rather
                 // than presenting stale-session data; the next slot can retry.
                 if runtime.session().is_some_and(|s|std::ptr::eq(s,actor.as_ref())){
-                    let msg=if result.is_some(){"Đã tải số liệu nguồn."}else{"Dữ liệu nguồn chậm hoặc lỗi · giữ số liệu lần trước."};
+                    let success=result.is_some();let now=usage_guard::now_ms();
+                    if success&&range==UsageWindow::Cycle{usage.cycle.succeeded(now);}
+                    let msg=if success{"Đã tải số liệu nguồn."}else{"Dữ liệu nguồn chậm hoặc lỗi · giữ số liệu lần trước."};
                     let _=notify(&tx,window,Event::UsageResult(range,result,msg));
+                    if success&&range==UsageWindow::Day&&usage.cycle.due(now){
+                        usage.start(UsageWindow::Cycle,&mut runtime,business.network.as_ref().map_or(Mode::Unknown,|n|n.mode()),&usage_commands,&tx,window);
+                    }
                 }
                 continue;
             },
@@ -1190,7 +1195,7 @@ impl Controls{
             usage_range:child(hwnd,instance,"COMBOBOX","",ID_USAGE_RANGE,WS_TABSTOP|3|0x00200000,0)?,
             usage_refresh:button("Cập nhật ngay",ID_USAGE_REFRESH)?,update_button:button("Cập nhật Agent",ID_UPDATE)?,
             usage_status:label("Chưa có số liệu Usage.")?,usage_local:label("")?,
-            usage_grid:create_report_grid(hwnd,instance,&[("Chỉ số",240),("Nguồn",120),("Phạm vi",165),("Giá trị",130),("Trạng thái",125),("Mẫu mới nhất",175)])?,
+            usage_grid:create_report_grid(hwnd,instance,&[("Chỉ số",240),("Nguồn",120),("Phạm vi",165),("Giá trị",130),("Trạng thái",125),("Mẫu mới nhất",175),("Hôm nay",130),("Target ngày",170),("% target",100),("Dự báo",220)])?,
         };
         for interval in ["1 giây","2 giây","5 giây","10 giây"]{unsafe{SendMessageW(c.desktop_interval,0x0143,0,wide(interval).as_ptr() as isize);}}
         unsafe{SendMessageW(c.desktop_interval,0x014e,0,0);}
@@ -1306,7 +1311,8 @@ impl State{
     fn show_usage(&self){
         if !self.usage_allowed{return;}
         if let Some(s)=self.usage_cache.get(&self.usage_range){
-            if render_report(self.controls.usage_grid,&s.rows){
+            let view=s.display_rows(self.usage_cache.get(&UsageWindow::Day));
+            if render_report(self.controls.usage_grid,&view){
                 text(self.controls.usage_status,&format!("{} · Đồng bộ: {} · {} chỉ số; nguồn có thể trễ.",self.usage_range.name(),s.collected,s.rows.len()));
             }else{text(self.controls.usage_status,"Lỗi hiển thị số liệu. Dữ liệu gốc được giữ nguyên.");}
         }else{
@@ -1572,7 +1578,7 @@ impl State{
                 Some(Event::UsageResult(range,result,message))=>{
                     self.usage_busy=false;
                     if self.usage_allowed&&self.authenticated{
-                        if let Some(snapshot)=result{let changed=self.usage_cache.get(&range)!=Some(&snapshot);self.usage_cache.insert(range,snapshot);if self.usage_tab&&range==self.usage_range{if changed{self.show_usage();}else{text(self.controls.usage_status,"Đã kiểm tra · số liệu nguồn chưa thay đổi.");}}}
+                        if let Some(snapshot)=result{let changed=self.usage_cache.get(&range)!=Some(&snapshot);self.usage_cache.insert(range,snapshot);if self.usage_tab&&(range==self.usage_range||range==UsageWindow::Day){if changed{self.show_usage();}else if range==self.usage_range{text(self.controls.usage_status,"Đã kiểm tra · số liệu nguồn chưa thay đổi.");}}}
                         else if self.usage_tab&&range==self.usage_range{text(self.controls.usage_status,message);}
                     }
                     self.update();
