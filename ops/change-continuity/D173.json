@@ -9229,6 +9229,28 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E18804",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Owner-requested Rust migration delay review and continue-or-cancel decision",
+      "status": "RUST_NATIVE_CI_PASS__OPERATIONAL_GATE_MISSING__CONTINUE_OR_CANCEL_PROPOSED",
+      "owner_approval": null,
+      "facts": [
+        "Exact reviewed PR1006 HEAD 016706f23c12d50bf7131f6fe23aefb8754206a7 remains open Draft; 180 commits, 94 files, 21637 additions. Native run 47783948286 all five jobs SUCCESS; authority 47783948156, state 47783948356, D172 isolation 47783947899 SUCCESS; legacy diagnostic 47783947763 FAIL, no global PASS.",
+        "Source agent_window.rs line 298 RELEASE_PARITY_READY=false; release gate requires operational-parity and mixed-fleet jobs, but agent-rust-operational-parity.yml absent at reviewed HEAD. Core CI package uses ephemeral signer and isolated no-live-WMS smoke, not production signing or actual mixed fleet. Journal E413 also lists Office route restoration, visual parity, log fallback and production key-match as unverified.",
+        "C# v195 baseline tree contains 77 Agent C# files (2165487 bytes) and one Host C# file (19867 bytes). E353 records native CI 137s; repeated fragmented work/checkpoint repairs rather than compiler throughput is a material execution concern. C# v195 release exists; Rust release remains held.",
+        "Recommendation only: one bounded integrated parity completion attempt, with explicit remaining end-to-end evidence and independent signing/OTA; if unsuccessful, Owner may cancel Rust migration only and retain C# v195 and PR history. No cancellation, release, gate waiver, runtime or resource change authorized by this review."
+      ],
+      "evidence": "PR1006 reviewed SHA above; runs 47783948286/47783948156/47783948356/47783947899/47783947763; relay-agent-rust/src/agent_window.rs, relay-agent-rust/tools/check-protected-release.py; E348/E353/E362/E413; baseline tree 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c; main ruleset 23574276.",
+      "next_action": "Await Owner decision on bounded final attempt versus cancellation. Maintain current technical checkpoint and hold; no runtime work from this analysis-only request.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
