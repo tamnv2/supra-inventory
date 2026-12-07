@@ -9486,6 +9486,29 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E424",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Set accepted Windows fixture sockets to explicit bounded blocking mode",
+      "status": "RUST_MIXED_SESSION_FIXTURE_SOCKET_REPAIR__PARITY_HELD",
+      "owner_approval": true,
+      "facts": [
+        "E423 exact source 8242beec819693a411cd72f83eff32ec7b85d933 run 47813862687: core 208/0/1 ignored, native main tests 7/0, signer CLI, host and DOM PASS; actual C# Rust mixed session reaches final assertion with fixture I/O WouldBlock (Winsock 10035), 1 vs 0. Package/evidence skipped. Authority/state/D172 isolation PASS. Legacy diagnostic and other legacy checks fail; no waiver.",
+        "Listener is nonblocking for bounded accept loop. Explicitly reset each accepted socket to blocking before existing six-second read/write timeouts; prevents inherited nonblocking Winsock behavior on fragmented request I/O. Preserve every CAS, role, isolation and invalid counter assertion. Test fixture only; no production change."
+      ],
+      "evidence": "PR1006 job 146610904972, tests/mixed_session.rs; new exact-source CI required.",
+      "unverified": [
+        "Socket fix CI result, native build/package smoke and full operational/mixed-fleet parity, signed OTA."
+      ],
+      "next_action": "Verify exact-source CI; continue integrated remaining v195 parity; keep release hold.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {

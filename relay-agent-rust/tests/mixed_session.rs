@@ -77,6 +77,9 @@ impl Documents{
     }
 }
 fn serve(mut stream:TcpStream,docs:&mut Documents)->std::io::Result<u16>{
+    // Winsock accepted sockets can inherit the listener's nonblocking mode.
+    // Each accepted connection must use bounded blocking I/O, not a timing race.
+    stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(6)))?;
     stream.set_write_timeout(Some(Duration::from_secs(6)))?;
     let mut reader=BufReader::new(&mut stream);
