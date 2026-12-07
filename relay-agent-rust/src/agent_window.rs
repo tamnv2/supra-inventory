@@ -743,7 +743,7 @@ impl UpdateLane{
     fn check(&mut self,mode:Mode,commands:&Sender<Action>,tx:&Sender<Event>,window:usize){
         if self.task.is_some(){return;}
         if let Some(p)=self.ready.as_ref(){let _=notify(tx,window,Event::UpdateReady(p.version().number()));return;}
-        let Some(signer)=option_env!("SUPRA_RUST_SIGNER_SHA256").filter(|s|!s.is_empty())else{
+        let Some(signer)=option_env!("SUPRA_RUST_RELEASE_PUBLIC_KEY").filter(|s|!s.is_empty())else{
             let _=notify(tx,window,Event::UpdateStatus("Chưa có cấu hình người ký Rust được xác minh."));return;
         };
         if !RELEASE_PARITY_READY||mode.blocks_worker(){
@@ -799,11 +799,11 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
                 continue;
             },
             Action::UpdateApply=>{
-                let signer=option_env!("SUPRA_RUST_SIGNER_SHA256");
+                let signer=option_env!("SUPRA_RUST_RELEASE_PUBLIC_KEY");
                 let mut close=false;
                 let status=if !RELEASE_PARITY_READY||signer.is_none()||update.ready.is_none(){"Chưa có gói cập nhật Rust được xác minh."}
                 else if business.stop(&mut runtime).and_then(|_|stop_web(&mut web)).is_err(){"Chưa xác minh dừng nghiệp vụ/Web Agent. Không cài cập nhật."}
-                else if update.ready.as_mut().unwrap().launch(signer.unwrap()).is_err(){"Chưa khởi chạy được bộ cài. Gói đã tải vẫn được giữ."}
+                else if update.ready.as_mut().unwrap().launch().is_err(){"Chưa khởi chạy được bộ cài. Gói đã tải vẫn được giữ."}
                 else{close=true;"Đã bàn giao bộ cài Rust đã xác minh; Agent sẽ khởi động lại sau khi cài."};
                 let _=notify(&tx,window,Event::UpdateApplied{close,web_open:web.is_some(),status});
                 if close{break;}

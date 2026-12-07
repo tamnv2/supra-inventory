@@ -1,7 +1,7 @@
 #![cfg_attr(windows,windows_subsystem="windows")]
 #[cfg(windows)]
 fn main(){
-    use supra_agent_core::{distribution,local_identity::{LocalPaths,EXE_NAME,single_instance::{MainInstance,Launch}},update_channel::Version,windows_signing};
+    use supra_agent_core::{distribution,local_identity::{LocalPaths,EXE_NAME,single_instance::{MainInstance,Launch}},update_channel::Version,release_signing::PayloadProof};
     use std::{ffi::c_void,io::{self,Read},path::PathBuf,process::{Command,Stdio}};
     #[link(name="user32")]
     extern "system"{fn MessageBoxW(hwnd:*mut c_void,text:*const u16,title:*const u16,style:u32)->i32;}
@@ -10,10 +10,12 @@ fn main(){
     let args:Vec<String>=std::env::args().skip(1).collect();
     let ota=!args.is_empty();
     let result=(||->io::Result<()>{
-        let hash=option_env!("SUPRA_RUST_PAYLOAD_SHA256").ok_or_else(||io::Error::other("UNPINNED_CI_SETUP"))?;
-        let signer=option_env!("SUPRA_RUST_SIGNER_SHA256").ok_or_else(||io::Error::other("UNPINNED_SIGNER"))?;
+        let key=option_env!("SUPRA_RUST_RELEASE_PUBLIC_KEY").ok_or_else(||io::Error::other("UNPINNED_RELEASE_KEY"))?;
+        let statement=option_env!("SUPRA_RUST_PAYLOAD_STATEMENT").ok_or_else(||io::Error::other("UNPINNED_CI_SETUP"))?;
+        let signature=option_env!("SUPRA_RUST_PAYLOAD_SIGNATURE").ok_or_else(||io::Error::other("UNSIGNED_PAYLOAD"))?;
+        let proof=PayloadProof::verified(key,statement,signature,Version::CURRENT).map_err(io::Error::other)?;
+        let hash=proof.payload_hash();
         let exe=std::env::current_exe()?;
-        windows_signing::verify(&exe,signer)?;
         if ota{
             if args.len()!=3||args[0]!="--ota-apply"||args[1]!=Version::CURRENT.tag()||args[2]!=hash{return Err(io::Error::other("OTA_PACKAGE_IDENTITY_MISMATCH"));}
             let mut byte=[0u8;1];io::stdin().read_exact(&mut byte)?;
@@ -24,11 +26,11 @@ fn main(){
         let guard=if ota{MainInstance::acquire_for_update(90_000)?}else{
             match MainInstance::acquire()?{Launch::First(x)=>x,Launch::Existing{..}=>return Err(io::Error::other("AGENT_RUNNING"))}
         };
-        distribution::install_signed(&base,&payload,hash,Version::CURRENT,signer)?;
+        distribution::install_signed(&base,&payload,&proof)?;
         drop(guard);
         if ota{
             let installed=LocalPaths::from_local_app_data(&base).ok_or_else(||io::Error::other("INSTALL_PATH"))?.install.join(EXE_NAME);
-            windows_signing::verify(&installed,signer)?;
+            proof.verify_binary(&installed)?;
             Command::new(installed).arg("--updated").stdin(Stdio::null()).spawn()?;
         }
         Ok(())

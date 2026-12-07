@@ -852,6 +852,7 @@ dependencies = [
  "googleapis-tonic-google-firestore-v1",
  "prost-types",
  "regex",
+ "ring",
  "roxmltree",
  "serde_json",
  "sha2",

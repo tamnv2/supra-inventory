@@ -249,8 +249,8 @@ pub fn cleanup_ota_stages(base:&Path)->io::Result<()>{
     Ok(())
 }
 #[cfg(windows)]
-pub fn install_signed(base:&Path,payload:&Path,expected:&str,version:Version,signer_sha256:&str)->io::Result<()>{
-    install_inner(base,payload,expected,version,|path|crate::windows_signing::verify(path,signer_sha256),smoke_installed_agent)
+pub fn install_signed(base:&Path,payload:&Path,proof:&crate::release_signing::PayloadProof)->io::Result<()>{
+    install_inner(base,payload,proof.payload_hash(),proof.version(),|path|proof.verify_binary(path),smoke_installed_agent)
 }
 // Only test builds can exercise synthetic payloads without a signing key.
 // The actual setup binary has no unsigned-install path.

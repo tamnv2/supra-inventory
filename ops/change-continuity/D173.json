@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E395",
+    "id": "D173-E396",
     "date_vn": "2026-12-07",
-    "summary": "E394 exact CI verified; legacy classification and signed staging source, signer and parity still held",
-    "status": "RUST_SIGNED_PACKAGE_STAGING_SOURCE__SIGNER_AND_PARITY_HELD",
+    "summary": "Owner-approved Ed25519 policy integrated; E395 CI PASS; key and parity held",
+    "status": "RUST_OWNER_APPROVED_ED25519_RELEASE_POLICY_INTEGRATED__KEY_AND_PARITY_HELD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -8834,6 +8834,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E396",
+      "date_vn": "2026-12-07",
+      "kind": "OWNER_DECISION_AND_IMPLEMENTATION",
+      "change_id": "D173",
+      "topic": "Replace mandatory Windows Authenticode with Rust-only pinned release signatures",
+      "status": "RUST_OWNER_APPROVED_ED25519_RELEASE_POLICY_INTEGRATED__KEY_AND_PARITY_HELD",
+      "owner_approval": true,
+      "facts": [
+        "Owner explicitly approved v195-style controlled GitHub release and SHA-256 plus independent cryptographic OTA signature; no mandatory Authenticode for Rust Agent/Host/setup. Windows publisher/SmartScreen warning may remain; initial installer trust is official GitHub distribution, not Windows publisher identity. C# v195, Web, PDA, Stable, D172 unchanged.",
+        "E395 exact CI 47738611598 success, Authority 47738611954, State 47738611858, D172 isolation 47738611595 PASS. Prior legacy baseline failures remain recorded without waiver.",
+        "Reuse locked ring 0.17.14 (no dependency version changes) for Ed25519. Signed statement envelope binds channel, source, version, setup and payload hashes/sizes; separate domain-separated signed payload proof binds Agent/Host hashes, version, source and payload digest. Setup verifies proof; OTA checks signature before download and setup hash again under immutable handle before launch. Preserves archive safety, rollback, version and isolation. Staging signs statements; keeps Microsoft runtime signature check. Tests cover tampering, wrong key/domain/version and hash/size mismatch.",
+        "Production private key not created or exposed; GitHub connector has no secret provisioning tool. Dedicated protected key must be provisioned securely outside chat. Parity hold remains, no release or merge."
+      ],
+      "unverified": [
+        "E396 exact CI; key provisioning and custody; real signed package/runtime/OTA; integrated v195 parity and mixed fleet. No FIELD/OWNER PASS."
+      ],
+      "next_action": "Verify E396 CI, provision dedicated protected GitHub signing key via authorized secure mechanism, finish product parity, mixed-fleet and signed release gates.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -10142,20 +10166,20 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_SIGNED_PACKAGE_STAGING_SOURCE__SIGNER_AND_PARITY_HELD",
-    "ci": "E395_EXACT_CI_PENDING__E394_NATIVE_5_OF_5_PASS",
+    "code": "RUST_OWNER_APPROVED_ED25519_RELEASE_POLICY_INTEGRATED__KEY_AND_PARITY_HELD",
+    "ci": "E396_EXACT_CI_PENDING__E395_NATIVE_5_OF_5_PASS",
     "release": "HOLD_PARITY_AND_SIGNED_DISTRIBUTION_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47732596302,
-    "core_ci_source_sha": "29189a7832a505f0ea47cc7529cb36995cb96de3",
+    "core_ci_run": 47738611598,
+    "core_ci_source_sha": "01393470b9e6223dfce52a1cd901190fa7a59c03",
     "legacy_ci": "E394_EXACT_BASE_6c50cf711_LEGACY_DIAGNOSTIC_FAIL_47732596072__NO_WAIVER",
-    "host_ci_run": 47732596302,
-    "host_build": "E394_NATIVE_BUILD_PASS",
-    "latest_candidate_sha": "29189a7832a505f0ea47cc7529cb36995cb96de3",
-    "latest_candidate_ci": 47732596302,
-    "agent_build": "E394_NATIVE_BUILD_STARTUP_SMOKE_PASS",
+    "host_ci_run": 47738611598,
+    "host_build": "E395_NATIVE_BUILD_PASS",
+    "latest_candidate_sha": "01393470b9e6223dfce52a1cd901190fa7a59c03",
+    "latest_candidate_ci": 47738611598,
+    "agent_build": "E395_NATIVE_BUILD_STARTUP_SMOKE_PASS",
     "automation": "PR_CI_BUILD_SMOKE_HASH_AND_ISOLATED_NATIVE_PAIR_INSTALL__NO_RELEASE",
     "toolchain_candidate": "PINNED_PRIOR_EXACT_CI_PASS",
     "execution_policy": "D173_E362_PRODUCT_FIRST_CRITICAL_PATH__INTEGRATED_BATCHES",
@@ -10163,7 +10187,7 @@
     "grpc_lock_sha256": "1917f501191fec16ed5f0c4f85c07241b7848515f35a2819db932dd5631c70ad",
     "baseline_release_target_sha": "1ad55bb30f65d2e4e374692401f9ae102e0769d8",
     "field_wms_policy": "OWNER_FIELD_TEST_AFTER_TECHNICAL_RELEASE__NO_PRE_RELEASE_LIVE_WMS_REQUIRED",
-    "signature_policy": "WINDOWS_TRUST_AND_APPROVED_CERT_SHA256_PIN_REQUIRED__STAGING_SOURCE__SIGNER_RESOURCE_UNVERIFIED",
-    "ota_policy": "INDEPENDENT_GITHUB_AGENT_RUST_V2_CHANNEL__STRICT_SIGNED_SETUP_AND_VERSIONED_PAYLOAD__NOT_PUBLISHED"
+    "signature_policy": "OWNER_E396_ED25519_PINNED_KEY_DOMAIN_SEPARATED_MANIFEST_AND_PAYLOAD__NO_MANDATORY_AUTHENTICODE__KEY_UNPROVISIONED",
+    "ota_policy": "INDEPENDENT_GITHUB_AGENT_RUST_V2_CHANNEL__SIGNED_MANIFEST_SETUP_HASH_SIGNED_PAYLOAD__NOT_PUBLISHED"
   }
 }

@@ -5537,3 +5537,8 @@ Owner authorizes aligning repository governance and the Rust build workflow with
 ## D173-E362 — 07/12/2026: Owner orders product-first accelerated Rust integration
 
 Owner requires a change in execution method to shorten the remaining Agent Rust 2.0.0 migration, given complete v195 Agent and WebView2 Host source. Prioritize direct end-to-end port and existing runtime integration over isolated modules, repetitive checkpoints, CI tuning or minor UI work. Batch source, integrated tests and required records; reuse exact verified evidence; no repeat approval within existing scope. The stricter execution policy is recorded in docs/AI_WORKING_CONTRACT.md section 2A on PR1006. No additional provider/Stable/D172 scope or release waiver; full operational parity, mixed-version safety, exact required gates and signed independent distribution remain mandatory. No new CODE/RELEASE/FIELD/OWNER PASS is asserted.
+
+
+## D173-E396 — 07/12/2026: Owner approves independent cryptographic Rust release signatures
+
+Owner approves retaining C# v195 controlled GitHub Release and SHA-256 distribution, with a dedicated pinned Ed25519 release key for Rust 2.x. Mandatory Windows Authenticode for Rust Agent, Host and setup is replaced by signed manifests and signed payload proofs; Windows publisher reputation/SmartScreen warnings may remain. No Windows trust-store modification, no C# or Android signer/channel change, no new provider, D172 or Stable mutation. Private key must be provisioned securely in protected GitHub Secrets, never chat/source/logs. Exact-source CI, operational parity, mixed-fleet, signed installation/OTA and protected release remain mandatory; no release waiver or Owner PASS.

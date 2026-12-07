@@ -5,8 +5,7 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$SourceSha,
     [Parameter(Mandatory)][string]$RuntimeArchive,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$RuntimeSha256,
-    [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$SignerSha256,
-    [Parameter(Mandatory)][uri]$TimestampServer,
+    [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$ReleasePublicKey,
     [Parameter(Mandatory)][string]$OutputDirectory
 )
 Set-StrictMode -Version Latest
@@ -25,29 +24,22 @@ $approvedRuntimeSha = 'f7f758131e025eb367b4e97bda59d4bf7f5506fcc703bf862d000daf2
 if ($RuntimeSha256 -cne $approvedRuntimeSha) { throw 'Unapproved fixed runtime digest' }
 $runtimeZip = (Resolve-Path -LiteralPath $RuntimeArchive).Path
 if ((Get-FileHash -LiteralPath $runtimeZip -Algorithm SHA256).Hash.ToLowerInvariant() -cne $RuntimeSha256) { throw 'Fixed runtime digest mismatch' }
-if ($TimestampServer.Scheme -ne 'https' -or $TimestampServer.UserInfo -or $TimestampServer.Fragment) { throw 'Approved HTTPS timestamp service required' }
 if ([string]::IsNullOrWhiteSpace($env:FIREBASE_API_KEY_BETA) -or $env:FIREBASE_API_KEY_BETA.Contains('__')) { throw 'Existing Firebase configuration required' }
 $gateway = $null
 if (-not [uri]::TryCreate($env:AGENT_LOG_GATEWAY_URL_BETA,[UriKind]::Absolute,[ref]$gateway) -or
     $gateway.Scheme -ne 'https' -or $gateway.Host -ne 'script.google.com' -or
     $gateway.AbsolutePath -notmatch '^/macros/s/[A-Za-z0-9_-]+/exec$' -or
     $gateway.Query -or $gateway.Fragment -or $gateway.UserInfo) { throw 'Existing protected gateway configuration required' }
-function Cert-Sha256($certificate) {
-    $certificate.GetCertHashString([System.Security.Cryptography.HashAlgorithmName]::SHA256).ToLowerInvariant()
-}
-$certificates = @(Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert | Where-Object {
-    $_.HasPrivateKey -and (Cert-Sha256 $_) -ceq $SignerSha256
-})
-if ($certificates.Count -ne 1) { throw 'Approved signing certificate unavailable or ambiguous' }
-$certificate = $certificates[0]
-if ($certificate.NotBefore -gt (Get-Date) -or $certificate.NotAfter -le (Get-Date)) { throw 'Approved certificate not currently valid' }
-function Sign-Checked([string]$path) {
-    $null = Set-AuthenticodeSignature -FilePath $path -Certificate $certificate -HashAlgorithm SHA256 -TimestampServer $TimestampServer.AbsoluteUri
-    $signed = Get-AuthenticodeSignature -LiteralPath $path
-    if ($signed.Status -ne 'Valid' -or -not $signed.SignerCertificate -or
-        (Cert-Sha256 $signed.SignerCertificate) -cne $SignerSha256 -or -not $signed.TimeStamperCertificate) {
-        throw 'Authenticode trust, signer pin or timestamp verification failed'
-    }
+# Protected key is provided via stdin to the signer, not inherited by Cargo.
+$privateKey = $env:SUPRA_RUST_RELEASE_PRIVATE_PKCS8_HEX
+Remove-Item Env:SUPRA_RUST_RELEASE_PRIVATE_PKCS8_HEX -ErrorAction SilentlyContinue
+if ([string]::IsNullOrWhiteSpace($privateKey)) { throw 'Protected Rust release key unavailable' }
+function Sign-Statement([string]$kind,[string]$statement) {
+    $file = Join-Path $work "$kind-statement.json"
+    [IO.File]::WriteAllText($file,$statement,[Text.UTF8Encoding]::new($false))
+    $signature = @($privateKey | & $signTool $kind $file $ReleasePublicKey)
+    if ($LASTEXITCODE -ne 0 -or $signature.Count -ne 1 -or $signature[0] -cnotmatch '^[0-9a-f]{128}$') { throw 'Release signature verification failed' }
+    return $signature[0]
 }
 function Build-Binary([string]$dir,[string]$target,[string]$bin) {
     Push-Location $dir
@@ -77,11 +69,13 @@ $output = [IO.Path]::GetFullPath($OutputDirectory)
 if (Test-Path -LiteralPath $output) { throw 'Output already exists; never overwrite' }
 $work = Join-Path ([IO.Path]::GetTempPath()) ("supra-rust-sign-" + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $work
-$priorSigner = $env:SUPRA_RUST_SIGNER_SHA256
-$priorPayload = $env:SUPRA_RUST_PAYLOAD_SHA256
+$priorSigner = $env:SUPRA_RUST_RELEASE_PUBLIC_KEY
+$priorStatement = $env:SUPRA_RUST_PAYLOAD_STATEMENT
+$priorSignature = $env:SUPRA_RUST_PAYLOAD_SIGNATURE
 try {
-    $env:SUPRA_RUST_SIGNER_SHA256 = $SignerSha256
-    Remove-Item Env:SUPRA_RUST_PAYLOAD_SHA256 -ErrorAction SilentlyContinue
+    $env:SUPRA_RUST_RELEASE_PUBLIC_KEY = $ReleasePublicKey
+    Remove-Item Env:SUPRA_RUST_PAYLOAD_STATEMENT,Env:SUPRA_RUST_PAYLOAD_SIGNATURE -ErrorAction SilentlyContinue
+    $signTool = Build-Binary $root (Join-Path $work 'agent-target') 'supra-release-sign'
     $agent = Build-Binary $root (Join-Path $work 'agent-target') 'supra-agent-rust'
     $hostExe = Build-Binary (Join-Path $root 'host') (Join-Path $work 'host-target') 'supra-agent-webview2-host-rust'
     $tree = Join-Path $work 'payload'
@@ -91,8 +85,6 @@ try {
     $stagedHost = Join-Path $app 'SUPRA.Inventory.WebView2Host.Rust.exe'
     Copy-Item -LiteralPath $agent -Destination $stagedAgent
     Copy-Item -LiteralPath $hostExe -Destination $stagedHost
-    Sign-Checked $stagedAgent
-    Sign-Checked $stagedHost
     $legacy = Join-Path $work 'verified-runtime-source'
     [IO.Compression.ZipFile]::ExtractToDirectory($runtimeZip,$legacy)
     $runtime = Join-Path $legacy 'runtime'
@@ -117,11 +109,17 @@ try {
     $payloadLength = (Get-Item -LiteralPath $payload).Length
     if ($payloadLength -le 0 -or $payloadLength -gt 1073741824) { throw 'Payload size outside OTA policy' }
     $payloadHash = (Get-FileHash -LiteralPath $payload -Algorithm SHA256).Hash.ToLowerInvariant()
-    $env:SUPRA_RUST_PAYLOAD_SHA256 = $payloadHash
+    $payloadStatement = [ordered]@{
+        schema_version=1; channel='agent-rust-v2'; tag="relay-agent-rust-v$version"; version=$version; source=$SourceSha
+        payload_sha256=$payloadHash
+        agent_sha256=(Get-FileHash -LiteralPath $stagedAgent -Algorithm SHA256).Hash.ToLowerInvariant()
+        host_sha256=(Get-FileHash -LiteralPath $stagedHost -Algorithm SHA256).Hash.ToLowerInvariant()
+    } | ConvertTo-Json -Compress
+    $env:SUPRA_RUST_PAYLOAD_STATEMENT = $payloadStatement
+    $env:SUPRA_RUST_PAYLOAD_SIGNATURE = Sign-Statement 'payload' $payloadStatement
     $setup = Build-Binary $root (Join-Path $work 'agent-target') 'supra-agent-setup'
     $stagedSetup = Join-Path $dist 'supra-agent-setup.exe'
     Copy-Item -LiteralPath $setup -Destination $stagedSetup
-    Sign-Checked $stagedSetup
     $setupLength = (Get-Item -LiteralPath $stagedSetup).Length
     if ($setupLength -le 0 -or $setupLength -gt 67108864) { throw 'Setup size outside OTA policy' }
     $manifest = [ordered]@{
@@ -130,12 +128,16 @@ try {
         setup_sha256=(Get-FileHash -LiteralPath $stagedSetup -Algorithm SHA256).Hash.ToLowerInvariant()
         setup_size_bytes=$setupLength; payload_sha256=$payloadHash; payload_size_bytes=$payloadLength
     }
-    $manifest | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $dist 'agent-rust-latest.json') -Encoding utf8NoBOM
+    $statement = $manifest | ConvertTo-Json -Compress
+    $signature = Sign-Statement 'manifest' $statement
+    [ordered]@{statement=$statement;signature=$signature} | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $dist 'agent-rust-latest.json') -Encoding utf8NoBOM
     # No publication; signed installation/upgrade, mixed-fleet and release gates remain.
     Move-Item -LiteralPath $dist -Destination $output
     Write-Host 'SIGNED_RUST_PACKAGE_STAGED__INSTALL_OTA_RELEASE_GATES_REMAIN'
 } finally {
-    $env:SUPRA_RUST_SIGNER_SHA256 = $priorSigner
-    $env:SUPRA_RUST_PAYLOAD_SHA256 = $priorPayload
+    $env:SUPRA_RUST_RELEASE_PUBLIC_KEY = $priorSigner
+    $env:SUPRA_RUST_PAYLOAD_STATEMENT = $priorStatement
+    $env:SUPRA_RUST_PAYLOAD_SIGNATURE = $priorSignature
+    $privateKey = $null
     Remove-Item -LiteralPath $work -Recurse -Force
 }

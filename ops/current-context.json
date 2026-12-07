@@ -18,27 +18,27 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E395",
+    "checkpoint_id": "D173-E396",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_SIGNED_PACKAGE_STAGING_SOURCE__SIGNER_AND_PARITY_HELD",
+    "status": "RUST_OWNER_APPROVED_ED25519_RELEASE_POLICY_INTEGRATED__KEY_AND_PARITY_HELD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
-    "source_ci_sha": "29189a7832a505f0ea47cc7529cb36995cb96de3",
+    "source_ci_sha": "01393470b9e6223dfce52a1cd901190fa7a59c03",
     "source_ci_run_ids": [
-      47732596302,
-      47732596039,
-      47732596150,
-      47732596217
+      47738611598,
+      47738611954,
+      47738611858,
+      47738611595
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "D173 Rust signed package staging and release blocker classification, no release"
+    "scope": "D173 Rust-only Ed25519 release trust, no mandatory Authenticode; key and parity held"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",
