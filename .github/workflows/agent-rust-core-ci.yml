@@ -63,10 +63,19 @@ jobs:
       - name: Retain the already-built test harness for isolated package verification
         shell: pwsh
         run: |
-          $harness = @(Get-ChildItem 'target/debug/deps/supra_agent_core-*.exe' -File)
-          if ($harness.Count -ne 1) { throw 'Expected exactly one core test harness' }
+          # Cargo's build directory layout is toolchain-dependent. Query the
+          # exact already-built lib test executable from Cargo, never guess it.
+          $records = @(cargo test --locked --all-targets --no-run --message-format=json)
+          if ($LASTEXITCODE -ne 0) { throw 'Cargo test artifact metadata unavailable' }
+          $harness = @($records | ForEach-Object { if ($_.StartsWith('{')) { $_ | ConvertFrom-Json } } | Where-Object {
+            $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'supra_agent_core' -and
+            $_.target.kind -contains 'lib' -and $_.profile.test -eq $true -and $_.executable
+          } | ForEach-Object { $_.executable } | Select-Object -Unique)
+          if ($harness.Count -ne 1 -or -not (Test-Path -LiteralPath $harness[0] -PathType Leaf)) { throw 'Expected exactly one Cargo core test executable' }
+          $listed = @(& $harness[0] --list)
+          if ($LASTEXITCODE -ne 0 -or -not ($listed -contains 'distribution::tests::ci_built_pair_roundtrip: test')) { throw 'Wrong package test executable' }
           $dir = New-Item -ItemType Directory -Force -Path 'target/ci-package-test'
-          Copy-Item $harness[0].FullName (Join-Path $dir.FullName 'package-tests.exe')
+          Copy-Item -LiteralPath $harness[0] -Destination (Join-Path $dir.FullName 'package-tests.exe')
           $digest = (Get-FileHash -Algorithm SHA256 (Join-Path $dir.FullName 'package-tests.exe')).Hash.ToLowerInvariant()
           $digest | Set-Content -Encoding ascii (Join-Path $dir.FullName 'SHA256.txt')
       - uses: actions/upload-artifact@v4
