@@ -171,12 +171,13 @@ fn send_https(host:&str,path:&str,method:&str,token:Option<&str>,content_type:&s
         let end=buffer.0.iter().position(|&x|x==0).unwrap_or(buffer.0.len());
         Some(String::from_utf16(&buffer.0[..end]).map_err(|_|Failure::Invalid)?)
     }else{None};
+    let response_limit=if host=="inventory.supra.cc.cd"&&method=="GET"&&crate::usage_view::Window::ALL.iter().any(|w|w.path()==path){12*1024*1024}else{MAX_BODY};
     let mut out=Vec::new();let mut buffer=[0u8;8192];
     loop {
         let mut read=0u32;
         check(unsafe{WinHttpReadData(q.0,buffer.as_mut_ptr().cast(),buffer.len() as u32,&mut read)})?;
         if read==0{break;}
-        if out.len()+read as usize>MAX_BODY{return Err(Failure::Invalid);}
+        if out.len()+read as usize>response_limit{return Err(Failure::Invalid);}
         out.extend_from_slice(&buffer[..read as usize]);
     }
     Ok(RawResponse{response:Response{status:status as u16,body:out},location})
@@ -469,4 +470,14 @@ pub(crate) fn probe_firestore_capability(token:&str)->crate::windows_network::Re
 pub(crate) fn probe_worker_capability(token:&str)->crate::windows_network::Reachability{
     classify_capability(send_https(crate::sku_worker::HOST,"/api/agent/d168/network-capability",
         "GET",Some(token),"application/json","SUPRA-Agent/NetworkCapability",&[],5500,false))
+}
+
+/// Existing D173 usage route only. No credential forwarding on redirect,
+/// no automatic retry, no Firestore write or new service.
+pub fn fetch_usage(window:crate::usage_view::Window,session:&crate::auth::AuthenticatedSession)->Option<crate::usage_view::Snapshot>{
+    if !crate::usage_view::allowed(&session.login_name,&session.app_user_id)||session.expires_at_ms<=crate::usage_guard::now_ms()||
+        !crate::usage_view::sync_allowed(crate::usage_guard::now_ms()){return None;}
+    let raw=send_https("inventory.supra.cc.cd",window.path(),"GET",Some(&session.id_token),"application/json","SUPRA-Inventory-Agent/Rust2.0",&[],30_000,false).ok()?;
+    if raw.response.status!=200{return None;}
+    crate::usage_view::parse(&raw.response.body)
 }
