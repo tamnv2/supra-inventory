@@ -1,6 +1,7 @@
 //! Native Win32 Agent candidate. Source baseline v195 Program.cs PairLogin,
 //! RestoreSession and protected logout/exit. The authenticated HA/Confirm
 //! lifecycle is wired below; incomplete product parity remains release-held.
+use supra_agent_core::windows_logs::{self,Code as LogCode,Log};
 use supra_agent_core::{auth,usage_view::{self,Window as UsageWindow,Snapshot as UsageSnapshot},local_identity::{LocalPaths,single_instance::{MainInstance,Launch}},
     windows_runtime::{SessionRuntime,NativeBusiness,Error},windows_session,
     ha_runtime::Local,ha_wire::Role,HistoryView,usage_guard,vps_reclaim::Notice,vps_wire::Decision,
@@ -97,6 +98,7 @@ const ID_USAGE_TAB:u16=176;
 const ID_USAGE_RANGE:u16=177;
 const ID_USAGE_REFRESH:u16=178;
 const ID_UPDATE:u16=179;
+const ID_LOG_OPEN:u16=180;
 const WM_CLOSE:u32=0x10;
 const WM_DESTROY:u32=2;
 const WM_QUIT:u32=0x12;
@@ -170,11 +172,12 @@ fn tray_menu(hwnd:H)->Option<u16>{
         if GetCursorPos(&mut p)==0{return None;}
         let menu=CreatePopupMenu();if menu.is_null(){return None;}
         let ok=AppendMenuW(menu,0,ID_TRAY_OPEN as usize,wide("Mở Agent").as_ptr())!=0&&
+            AppendMenuW(menu,0,ID_LOG_OPEN as usize,wide("Mở nhật ký Rust").as_ptr())!=0&&
             AppendMenuW(menu,0,ID_EXIT as usize,wide("Tắt Agent…").as_ptr())!=0;
         SetForegroundWindow(hwnd);
         let id=if ok{TrackPopupMenu(menu,0x0102,p.x,p.y,0,hwnd,ptr::null())}else{0};
         DestroyMenu(menu);PostMessageW(hwnd,0,0,0);
-        match id as u16{ID_TRAY_OPEN=>Some(ID_TRAY_OPEN),ID_EXIT=>Some(ID_EXIT),_=>None}
+        match id as u16{ID_TRAY_OPEN=>Some(ID_TRAY_OPEN),ID_LOG_OPEN=>Some(ID_LOG_OPEN),ID_EXIT=>Some(ID_EXIT),_=>None}
     }
 }
 fn text(hwnd:H,s:&str){unsafe{SetWindowTextW(hwnd,wide(s).as_ptr());}}
@@ -484,7 +487,7 @@ impl ApplicationBusiness{
     }
     fn network_refresh(&mut self){if let Some(n)=self.network.as_mut(){n.request_refresh();}else{self.network_attempted=false;}}
     fn tick(&mut self,runtime:&mut SessionRuntime<'_>,web:&mut Option<WebSession>,tx:&Sender<Event>,window:usize,
-        wake:Arc<dyn Fn()+Send+Sync>,signal:&AtomicBool,ui_busy:&AtomicBool)->Result<(),Error>{
+        wake:Arc<dyn Fn()+Send+Sync>,signal:&AtomicBool,ui_busy:&AtomicBool,log:&Log)->Result<(),Error>{
         if !RELEASE_PARITY_READY||runtime.session().is_none(){return Ok(());}
         if self.owner.as_ref().is_some_and(NativeBusiness::stopping){return Ok(());}
         if self.owner.is_none(){
@@ -510,7 +513,7 @@ impl ApplicationBusiness{
         let working=self.network.as_ref().is_some_and(|n|n.working());
         let display=(mode.text(),working);
         if self.network_display!=Some(display){
-            self.network_display=Some(display);let _=notify(tx,window,Event::NetworkStatus(display.0,display.1));
+            self.network_display=Some(display);log.record(LogCode::NetworkTransition,1);let _=notify(tx,window,Event::NetworkStatus(display.0,display.1));
         }
         let epoch=self.network.as_ref().map(|n|n.epoch());
         let same_epoch=||epoch.as_ref().is_none_or(|(e,v)|e.load(Ordering::Acquire)==*v);
@@ -606,7 +609,8 @@ impl ApplicationBusiness{
         if runtime.business_confirm_due(b,sample()){
             let cancel=self.sku_task.as_ref().filter(|t|!t.gate.read_only).map(|t|t.gate.cancel.as_ref());
             let result=runtime.business_confirm_cycle(b,web.as_mut(),sample,wake.clone(),mode.wire(),generation,cancel)?;
-            if result.rest_error.is_some(){self.next_ha=Instant::now();}
+            for (code,count) in [(LogCode::ConfirmPending,result.stats.pending),(LogCode::ConfirmAcked,result.stats.acked),(LogCode::ConfirmDeferred,result.stats.deferred),(LogCode::ConfirmForeignTerminal,result.stats.foreign_terminal),(LogCode::ConfirmControlAck,result.stats.control_acked)]{if count>0{log.record(code,count as u64);}}
+            if result.rest_error.is_some(){log.record(LogCode::ConfirmRestError,1);self.next_ha=Instant::now();}
         }
         runtime.business_activity_cycle(b,wake.clone());
         runtime.business_summary_cycle(b,sample(),wake.clone());
@@ -635,6 +639,7 @@ impl ApplicationBusiness{
         }
         let shift=b.schedule_view(sample());
         if self.shift!=shift{self.shift=shift;let _=notify(tx,window,Event::Schedule(self.shift.clone()));}
+        if self.last_status!=Some(status){log.record(LogCode::HaTransition,1);}
         self.status(tx,window,status);
         if let Some(task)=self.sku_task.as_mut(){task.serve_side(web);}
         self.reap_sku(web,tx,window);
@@ -766,6 +771,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
     let mut business=ApplicationBusiness::new();
     let mut usage=UsageLane::default();let usage_commands=commands.clone();
     let mut update=UpdateLane::default();
+    let log=Log::start(runtime.logs_dir());let mut log_warned=false;
     let signal=Arc::new(AtomicBool::new(false));let flag=signal.clone();
     let wake:Arc<dyn Fn()+Send+Sync>=Arc::new(move||{
         if !flag.swap(true,Ordering::AcqRel)&&commands.send(Action::BusinessWake).is_err(){flag.store(false,Ordering::Release);}
@@ -846,9 +852,9 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
         };
         if matches!(&action,Action::BusinessWake){
             signal.store(false,Ordering::Release);
-            match business.tick(&mut runtime,&mut web,&tx,window,wake.clone(),&signal,&ui_busy){
+            match business.tick(&mut runtime,&mut web,&tx,window,wake.clone(),&signal,&ui_busy,&log){
                 Err(e) if definitive(&e)=>{
-                    business.revoke_local();
+                    log.record(LogCode::SessionRevoked,1);business.revoke_local();
                     if let Some(w)=web.as_mut(){let _=w.protect();}
                     let stopped=stop_web(&mut web).is_ok();let cleared=runtime.expire_local().is_ok();
                     rows.clear();
@@ -857,6 +863,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
                 Err(_)=>business.status(&tx,window,"Relay: chưa xác minh được nghiệp vụ; không thực hiện Confirm thiếu quyền."),
                 Ok(())=>{},
             }
+            if log.failed()&&!log_warned{log_warned=true;let _=notify(&tx,window,Event::BusinessStatus("Nhật ký Rust gặp lỗi ghi cục bộ; cần kiểm tra dung lượng/quyền thư mục."));}
             if RELEASE_PARITY_READY{usage.auto(&mut runtime,business.network.as_ref().map_or(Mode::Unknown,|n|n.mode()),&usage_commands,&tx,window);}
             continue;
         }
@@ -869,7 +876,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
                 Ok(true)=>{},
                 Ok(false)=>{let _=notify(&tx,window,Event::VpsResult(id.clone(),true,"Yêu cầu không còn hợp lệ."));},
                 Err(e) if definitive(&e)=>{
-                    business.revoke_local();
+                    log.record(LogCode::SessionRevoked,1);business.revoke_local();
                     if let Some(w)=web.as_mut(){let _=w.protect();}
                     let stopped=stop_web(&mut web).is_ok();let cleared=runtime.expire_local().is_ok();
                     rows.clear();let _=notify(&tx,window,Event::BusinessRevoked{web_open:web.is_some(),cleaned:stopped&&cleared});
@@ -878,6 +885,10 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
             }
             continue;
         }
+        let log_code=match &action{
+            Action::Restore=>LogCode::Restore,Action::Code(..)=>LogCode::CodeRequest,Action::Login(..)=>LogCode::Login,Action::Logout(..)=>LogCode::Logout,Action::Exit(..)=>LogCode::Exit,
+            Action::OpenWeb=>LogCode::WebOpen,Action::CheckWeb=>LogCode::WebCheck,Action::ProtectWeb=>LogCode::WebProtect,Action::UnlockWeb(..)=>LogCode::WebUnlock,Action::StopWeb(..)=>LogCode::WebStop,
+            Action::ManualSearch(..)=>LogCode::ManualSearch,Action::ManualConfirm(..)=>LogCode::ManualConfirm,Action::SkuRefresh=>LogCode::SkuRefresh,Action::SkuManual(..)=>LogCode::SkuManual,Action::NetworkRefresh=>LogCode::NetworkRefresh,Action::Schedule(..)=>LogCode::Schedule,Action::HandoffRefresh=>LogCode::HandoffRefresh,Action::HandoffSend(..)=>LogCode::HandoffSend,Action::PickerUnlock(..)=>LogCode::PickerUnlock,_=>LogCode::ActionFailed};
         let invalidate=matches!(&action,Action::Restore|Action::Login(..)|Action::Logout(..)|Action::Exit(..)|Action::OpenWeb|Action::ProtectWeb|Action::UnlockWeb(..)|Action::StopWeb(..));
         if invalidate{rows.clear();}
         let authenticating=matches!(&action,Action::Restore|Action::Login(..));
@@ -974,10 +985,12 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
             Action::NetworkRefresh=>{business.network_refresh();(Ok(()),"Đã yêu cầu kiểm tra lại kết nối.",false)},
             Action::VpsDecision(..)|Action::UsageFetch(..)|Action::UsageDone(..)|Action::UsageCacheDone(..)|Action::UpdateCheck|Action::UpdateDone(..)|Action::UpdateApply|Action::BusinessWake|Action::Shutdown=>unreachable!(),
         };
+        log.record(log_code,if result.is_ok(){1}else{0});
+        if result.is_err(){log.record(LogCode::ActionFailed,1);}
         if result.is_ok()&&authenticating&&runtime.session().is_some(){business.new_session();usage.last_boundary=None;usage.restore_pending=true;}
         if browser_change{business.changed_browser();}
         let status=if result.as_ref().err().is_some_and(definitive){
-            business.revoke_local();
+            log.record(LogCode::SessionRevoked,1);business.revoke_local();
             if let Some(w)=web.as_mut(){let _=w.protect();}
             let stopped=stop_web(&mut web).is_ok();
             let cleared=runtime.expire_local().is_ok();
@@ -1458,6 +1471,7 @@ impl State{
             0x203=>self.restore_from_tray(hwnd), // WM_LBUTTONDBLCLK
             0x205=>match tray_menu(hwnd){ // WM_RBUTTONUP, legacy notify callback
                 Some(ID_TRAY_OPEN)=>self.restore_from_tray(hwnd),
+                Some(ID_LOG_OPEN)=>{if std::env::var_os("LOCALAPPDATA").and_then(|p|LocalPaths::from_local_app_data(&PathBuf::from(p))).is_none_or(|p|windows_logs::open_folder(&p.logs).is_err()){self.restore_from_tray(hwnd);text(self.controls.status,"Không mở được thư mục nhật ký Rust.");}},
                 Some(ID_EXIT)=>{self.restore_from_tray(hwnd);self.command(hwnd,ID_EXIT);},
                 _=>{},
             },

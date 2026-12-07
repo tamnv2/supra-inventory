@@ -78,3 +78,6 @@ pub mod usage_view;
 
 #[cfg(windows)]
 pub mod windows_update;
+
+#[cfg(windows)]
+pub mod windows_logs;

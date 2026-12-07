@@ -1,0 +1,94 @@
+//! Local diagnostic stream. v195 uses agent-complete.log, 2 MiB and four rolled files.
+//! Only fixed event codes and numeric counters cross this boundary: no account,
+//! WMS payload, token, password, raw error, or browser content is accepted.
+use std::{fs::{self,OpenOptions},io::{self,Write},path::{Path,PathBuf},sync::{Arc,mpsc::{self,SyncSender,TrySendError},atomic::{AtomicBool,AtomicU64,Ordering}},thread};
+const LIMIT:u64=2*1024*1024;
+const ROLLED:usize=4;
+#[derive(Clone,Copy,Debug)]
+pub enum Code{Start,Stop,Restore,CodeRequest,Login,Logout,Exit,WebOpen,WebCheck,WebProtect,WebUnlock,WebStop,ManualSearch,ManualConfirm,SkuRefresh,SkuManual,NetworkRefresh,Schedule,HandoffRefresh,HandoffSend,PickerUnlock,HaTransition,NetworkTransition,ConfirmPending,ConfirmAcked,ConfirmDeferred,ConfirmForeignTerminal,ConfirmControlAck,ConfirmRestError,SessionRevoked,ActionFailed,LogDropped}
+fn name(i:usize)->String{if i==0{"agent-complete.log".into()}else{format!("agent-complete.log.{i}")}}
+struct Writer{dir:PathBuf,limit:u64}
+impl Writer{
+    fn append(&self,bytes:&[u8])->io::Result<()>{
+        fs::create_dir_all(&self.dir)?;
+        let p=self.dir.join(name(0));
+        let len=match fs::metadata(&p){Ok(m)=>m.len(),Err(e) if e.kind()==io::ErrorKind::NotFound=>0,Err(e)=>return Err(e)};
+        if len.saturating_add(bytes.len() as u64)>self.limit&&len>0{
+            for i in (0..ROLLED).rev(){
+                let a=self.dir.join(name(i));let b=self.dir.join(name(i+1));
+                if a.exists(){
+                    match fs::remove_file(&b){Ok(())=>{},Err(e) if e.kind()==io::ErrorKind::NotFound=>{},Err(e)=>return Err(e)}
+                    fs::rename(a,b)?;
+                }
+            }
+        }
+        let mut f=OpenOptions::new().create(true).append(true).open(p)?;
+        f.write_all(bytes)?;f.flush()
+    }
+}
+type Record=(i64,Code,u64);
+fn line(out:&mut Vec<u8>,(at,code,count):Record){
+    let stamp=crate::confirm_wire::utc_stamp(at).unwrap_or_else(||at.to_string());
+    let _=writeln!(out,"{} RUST {:?} count={}",stamp,code,count);
+}
+pub struct Log{sender:Option<SyncSender<Record>>,join:Option<thread::JoinHandle<()>>,dropped:Arc<AtomicU64>,failed:Arc<AtomicBool>}
+impl Log{
+    pub fn start(dir:PathBuf)->Self{
+        let(tx,rx)=mpsc::sync_channel::<Record>(256);
+        let dropped=Arc::new(AtomicU64::new(0));let failed=Arc::new(AtomicBool::new(false));
+        let d=dropped.clone();let f=failed.clone();
+        let join=thread::Builder::new().name("supra-rust-diagnostics".into()).spawn(move||{
+            let writer=Writer{dir,limit:LIMIT};
+            let mut batch=Vec::with_capacity(16*1024);
+            while let Ok(first)=rx.recv(){
+                batch.clear();line(&mut batch,first);
+                for r in rx.try_iter().take(127){line(&mut batch,r);}
+                let lost=d.swap(0,Ordering::AcqRel);
+                if lost>0{line(&mut batch,(crate::usage_guard::now_ms(),Code::LogDropped,lost));}
+                if writer.append(&batch).is_err(){f.store(true,Ordering::Release);}
+            }
+        }).ok();
+        if join.is_none(){failed.store(true,Ordering::Release);}
+        let x=Self{sender:Some(tx),join,dropped,failed};x.record(Code::Start,1);x
+    }
+    pub fn record(&self,code:Code,count:u64){
+        if let Some(tx)=&self.sender{
+            match tx.try_send((crate::usage_guard::now_ms(),code,count)){
+                Ok(())=>{},Err(TrySendError::Full(_))=>{self.dropped.fetch_add(1,Ordering::Relaxed);},
+                Err(TrySendError::Disconnected(_))=>{self.failed.store(true,Ordering::Release);}
+            }
+        }
+    }
+    pub fn failed(&self)->bool{self.failed.load(Ordering::Acquire)}
+}
+impl Drop for Log{
+    fn drop(&mut self){self.record(Code::Stop,1);self.sender.take();if let Some(j)=self.join.take(){let _=j.join();}}
+}
+pub fn open_folder(dir:&Path)->io::Result<()>{
+    fs::create_dir_all(dir)?;
+    std::process::Command::new("explorer.exe").arg(dir).spawn().map(|_|())
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn bounded_roll_and_only_typed_records(){
+        let dir=std::env::temp_dir().join(format!("supra-rust-log-{}-{}",std::process::id(),crate::usage_guard::now_ms()));
+        let w=Writer{dir:dir.clone(),limit:64};
+        for _ in 0..8{w.append(&[b'x';48]).unwrap();}
+        assert_eq!(fs::read_dir(&dir).unwrap().count(),5);
+        assert!(fs::metadata(dir.join(name(0))).unwrap().len()<=64);
+        let mut b=Vec::new();line(&mut b,(1700000000000,Code::Login,1));
+        assert!(String::from_utf8(b).unwrap().contains("RUST Login count=1"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn event_lane_flushes_on_shutdown(){
+        let dir=std::env::temp_dir().join(format!("supra-rust-log-lane-{}",std::process::id()));
+        let _=fs::remove_dir_all(&dir);
+        {let log=Log::start(dir.clone());log.record(Code::ConfirmAcked,3);}
+        let out=fs::read_to_string(dir.join(name(0))).unwrap();
+        assert!(out.contains("ConfirmAcked count=3"));assert!(out.contains("Stop count=1"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
