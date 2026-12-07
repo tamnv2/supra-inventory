@@ -8,6 +8,9 @@ use supra_agent_core::{auth,local_identity::{LocalPaths,single_instance::{MainIn
 use std::{cell::{Cell,RefCell},ffi::c_void,io,path::PathBuf,ptr,
     sync::{mpsc::{self,Sender,Receiver,RecvTimeoutError},Arc,Mutex,atomic::{AtomicBool,AtomicU64,Ordering}},thread,time::{Duration,Instant}};
 
+#[path="desktop_resources.rs"]
+mod desktop_resources;
+
 type H=*mut c_void;
 #[repr(C)]
 struct WndClass{style:u32,proc:Option<unsafe extern "system" fn(H,u32,usize,isize)->isize>,
@@ -69,6 +72,9 @@ extern "system"{
     fn GetSystemMetrics(index:i32)->i32;
     fn IsWindowVisible(hwnd:H)->i32;
     fn IsWindow(hwnd:H)->i32;
+    fn IsIconic(hwnd:H)->i32;
+    fn SetTimer(hwnd:H,id:usize,ms:u32,callback:usize)->usize;
+    fn KillTimer(hwnd:H,id:usize)->i32;
 }
 #[link(name="shell32")]
 extern "system"{fn Shell_NotifyIconW(message:u32,data:*mut NotifyIconData)->i32;}
@@ -81,6 +87,10 @@ const WS_VISIBLE:u32=0x10000000;
 const WS_TABSTOP:u32=0x00010000;
 const WS_OVERLAPPEDWINDOW:u32=0x00cf0000;
 const WM_SIZE:u32=5;
+const WM_SHOWWINDOW:u32=0x18;
+const WM_TIMER:u32=0x113;
+const DESKTOP_TIMER:usize=201;
+const ID_DESKTOP_INTERVAL:u16=175;
 const WM_CLOSE:u32=0x10;
 const WM_DESTROY:u32=2;
 const WM_QUIT:u32=0x12;
@@ -839,7 +849,7 @@ struct Controls{title:H,heading:H,user_label:H,user:H,password_label:H,password:
     login:H,code:H,logout:H,exit:H,status:H,runtime:H,overview_tab:H,web_tab:H,
     web_open:H,web_check:H,web_protect:H,web_stop:H,viewport:H,
     manual_tab:H,manual_label:H,manual_query:H,manual_search:H,manual_rows:H,manual_confirm:H,manual_all:H,
-    sku_tab:H,sku_refresh:H,sku_run:H,sku_rows:H,network:H,network_refresh:H,pda_tab:H,pda_rows:H,shift_tab:H,shift_status:H,shift_yes:H,shift_no:H,shift_extend:H,shift_cancel:H,shift_early:H,handoff_label:H,handoff_rows:H,handoff_refresh:H,handoff_send:H,history_tab:H,history_status:H,history_grid:H,lock_tab:H,lock_status:H,lock_grid:H,lock_unlock:H}
+    sku_tab:H,sku_refresh:H,sku_run:H,sku_rows:H,network:H,network_refresh:H,pda_tab:H,pda_rows:H,shift_tab:H,shift_status:H,shift_yes:H,shift_no:H,shift_extend:H,shift_cancel:H,shift_early:H,handoff_label:H,handoff_rows:H,handoff_refresh:H,handoff_send:H,history_tab:H,history_status:H,history_grid:H,lock_tab:H,lock_status:H,lock_grid:H,lock_unlock:H,desktop_title:H,desktop_interval:H,desktop_values:H}
 fn child(parent:H,instance:H,class:&str,title:&str,id:u16,style:u32,ex:u32)->io::Result<H>{
     let hwnd=unsafe{CreateWindowExW(ex,wide(class).as_ptr(),wide(title).as_ptr(),
         WS_CHILD|WS_VISIBLE|style,0,0,1,1,parent,id as usize as H,instance,ptr::null_mut())};
@@ -1056,7 +1066,12 @@ impl Controls{
             handoff_refresh:button("Kiểm tra Agent",ID_HANDOFF_REFRESH)?,handoff_send:button("Chuyển PRIMARY",ID_HANDOFF_SEND)?,
             history_tab:button("Lịch sử",ID_HISTORY_TAB)?,history_status:label("Lịch sử xác nhận PickList")?,history_grid:create_report_grid(hwnd,instance,&HISTORY_COLUMNS)?,
             lock_tab:button("Picker bị khóa",ID_LOCK_TAB)?,lock_status:label("Picker bị khóa")?,lock_grid:create_report_grid(hwnd,instance,&[("Picker",240),("Mức khóa",120),("Mở khóa lúc",180),("Còn lại",150)])?,lock_unlock:button("Mở khóa Picker",ID_LOCK_UNLOCK)?,
+            desktop_title:label("Tài nguyên máy · chỉ lấy mẫu cục bộ")?,
+            desktop_interval:child(hwnd,instance,"COMBOBOX","",ID_DESKTOP_INTERVAL,WS_TABSTOP|3|0x00200000,0)?,
+            desktop_values:label("Máy: CPU -- · RAM --\r\nAgent: CPU -- · RAM --")?,
         };
+        for interval in ["1 giây","2 giây","5 giây","10 giây"]{unsafe{SendMessageW(c.desktop_interval,0x0143,0,wide(interval).as_ptr() as isize);}}
+        unsafe{SendMessageW(c.desktop_interval,0x014e,0,0);}
         unsafe{SendMessageW(c.user,EM_SETLIMITTEXT,128,0);SendMessageW(c.password,EM_SETLIMITTEXT,1024,0);SendMessageW(c.manual_query,EM_SETLIMITTEXT,240,0);}
         Ok(c)
     }
@@ -1088,6 +1103,7 @@ impl Controls{
         for h in [self.password_label,self.password]{unsafe{ShowWindow(h,if manual||pda||shift||history||locks{0}else{5});}}
         for h in [self.sku_refresh,self.sku_run,self.sku_rows]{unsafe{ShowWindow(h,if sku{5}else{0});}}
         for h in [self.network,self.network_refresh]{unsafe{ShowWindow(h,if web||manual||sku||pda||shift||history||locks{0}else{5});}}
+        for h in [self.desktop_title,self.desktop_interval,self.desktop_values]{unsafe{ShowWindow(h,if web||manual||sku||pda||shift||history||locks{0}else{5});}}
         unsafe{ShowWindow(self.pda_rows,if pda{5}else{0});}
         for h in [self.handoff_label,self.handoff_rows,self.handoff_refresh,self.handoff_send]{unsafe{ShowWindow(h,if pda{5}else{0});}}
         for h in [self.shift_status,self.shift_yes,self.shift_no,self.shift_extend,self.shift_cancel,self.shift_early]{
@@ -1141,12 +1157,27 @@ impl Controls{
             at(self.logout,left,300,half,32);at(self.exit,left+half+gap,300,half,32);
             at(self.status,left,346,inner,44);at(self.runtime,left,392,inner,48);
             at(self.network,left,446,(inner-gap-scale(130)).max(1),30);at(self.network_refresh,left+inner-scale(130),446,scale(130),30);
+            if inner>=scale(760){let x=left+field+gap;let w=inner-field-gap;at(self.desktop_title,x,131,w,24);at(self.desktop_interval,x,158,w.min(scale(130)),128);at(self.desktop_values,x,202,w,70);}
+            else{at(self.desktop_title,left,480,(inner-scale(130)-gap).max(1),24);at(self.desktop_interval,left+inner-scale(130),480,scale(130),128);at(self.desktop_values,left,514,inner,48);}
         }
     }
 }
 struct State{controls:Controls,configured:bool,busy:bool,ui_busy:Arc<AtomicBool>,authenticated:bool,
-    tx:Option<Sender<Action>>,rx:Option<Receiver<Event>>,web_tab:bool,manual_tab:bool,sku_tab:bool,pda_tab:bool,shift_tab:bool,history_tab:bool,history_view:HistoryView,history_dirty:bool,lock_tab:bool,lock_rows:Vec<supra_agent_core::rate_wire::LockView>,lock_busy:bool,shift:ScheduleView,last_shift_prompt:Option<i64>,network_busy:bool,sku_ready:bool,sku_busy:bool,web_open:bool,web_locked:bool,web_window:Option<HostWindow>,tray_available:bool,tray_recreated:u32,manual_rows:Vec<(String,&'static str)>,last_consent_id:Option<String>,handoff_choices:Vec<(String,String)>,handoff_owner:bool}
+    tx:Option<Sender<Action>>,rx:Option<Receiver<Event>>,web_tab:bool,manual_tab:bool,sku_tab:bool,pda_tab:bool,shift_tab:bool,history_tab:bool,history_view:HistoryView,history_dirty:bool,lock_tab:bool,lock_rows:Vec<supra_agent_core::rate_wire::LockView>,lock_busy:bool,shift:ScheduleView,last_shift_prompt:Option<i64>,network_busy:bool,sku_ready:bool,sku_busy:bool,web_open:bool,web_locked:bool,web_window:Option<HostWindow>,tray_available:bool,tray_recreated:u32,manual_rows:Vec<(String,&'static str)>,last_consent_id:Option<String>,handoff_choices:Vec<(String,String)>,handoff_owner:bool,desktop:desktop_resources::Sampler,desktop_ms:u32,desktop_active:bool}
 impl State{
+    fn desktop_visible(&self)->bool{!(self.web_tab||self.manual_tab||self.sku_tab||self.pda_tab||self.shift_tab||self.history_tab||self.lock_tab)}
+    fn desktop_sample(&mut self){let v=self.desktop.sample();if read_text(self.controls.desktop_values,512)!=v{text(self.controls.desktop_values,&v);}}
+    fn desktop_sync(&mut self,hwnd:H,shown:bool){
+        let active=shown&&unsafe{IsIconic(hwnd)==0}&&self.desktop_visible();
+        if !active{if self.desktop_active{unsafe{KillTimer(hwnd,DESKTOP_TIMER);}self.desktop_active=false;self.desktop.reset();}return;}
+        let sel=unsafe{SendMessageW(self.controls.desktop_interval,0x0147,0,0)};
+        let ms=[1000,2000,5000,10000].get(sel as usize).copied().unwrap_or(1000);
+        if !self.desktop_active||self.desktop_ms!=ms{
+            if self.desktop_active{unsafe{KillTimer(hwnd,DESKTOP_TIMER);}}
+            self.desktop_ms=ms;self.desktop_active=unsafe{SetTimer(hwnd,DESKTOP_TIMER,ms,0)!=0};
+            self.desktop.reset();self.desktop_sample();
+        }
+    }
     fn update(&self){
         let usable=self.configured&&!self.busy;
         enabled(self.controls.user,usable&&!self.authenticated);
@@ -1187,6 +1218,7 @@ impl State{
     }
     fn layout(&mut self,hwnd:H,wake:bool){
         self.controls.layout(hwnd,self.web_tab,self.manual_tab,self.sku_tab,self.pda_tab,self.shift_tab,self.history_tab,self.lock_tab,!self.lock_rows.is_empty());
+        self.desktop_sync(hwnd,unsafe{IsWindowVisible(hwnd)!=0});
         if self.history_tab&&self.history_dirty{render_history(self.controls.history_grid,self.controls.history_status,&self.history_view);self.history_dirty=false;}
         if let Some(window)=self.web_window.as_mut(){
             if self.web_tab{
@@ -1463,19 +1495,22 @@ unsafe extern "system" fn wndproc(hwnd:H,msg:u32,w:usize,l:isize)->isize{
         return DefWindowProcW(hwnd,msg,w,l);
     }
     match msg{
-        WM_DESTROY=>{close_consent();close_sku_approval(false);tray_remove(hwnd);PostQuitMessage(0);return 0;},
+        WM_DESTROY=>{KillTimer(hwnd,DESKTOP_TIMER);close_consent();close_sku_approval(false);tray_remove(hwnd);PostQuitMessage(0);return 0;},
         WM_GETMINMAXINFO if l!=0=>{
             let dpi=GetDpiForWindow(hwnd).max(96) as i32;
             let min=&mut *(l as *mut MinMax);
-            min.min_track=Point{x:600*dpi/96,y:560*dpi/96};return 0;
+            min.min_track=Point{x:600*dpi/96,y:640*dpi/96};return 0;
         },
-        WM_COMMAND|WM_SIZE|WM_CLOSE|WM_WORKER|WM_TRAY=>{
+        WM_COMMAND|WM_SIZE|WM_CLOSE|WM_WORKER|WM_TRAY|WM_SHOWWINDOW|WM_TIMER=>{
             // Win32 can send nested messages during modal or control updates.
             // Do not hold a RefCell borrow across any native window calls.
             let state=STATE.with(|slot|slot.borrow_mut().take());
             if let Some(mut state)=state{
                 match msg{
+                    WM_COMMAND if (w&0xffff) as u16==ID_DESKTOP_INTERVAL=>state.desktop_sync(hwnd,IsWindowVisible(hwnd)!=0),
                     WM_COMMAND=>state.command(hwnd,(w&0xffff) as u16),
+                    WM_SHOWWINDOW=>state.desktop_sync(hwnd,w!=0),
+                    WM_TIMER if w==DESKTOP_TIMER&&state.desktop_active=>{if IsWindowVisible(hwnd)!=0&&IsIconic(hwnd)==0&&state.desktop_visible(){state.desktop_sample();}else{state.desktop_sync(hwnd,false);}},
                     WM_SIZE=>state.layout(hwnd,false),
                     WM_CLOSE=>state.command(hwnd,ID_EXIT),
                     WM_WORKER=>state.events(hwnd),
@@ -1533,10 +1568,11 @@ fn startup_smoke()->io::Result<i32>{
     // offline smoke. Exercise the real SC_MINIMIZE, tray restore and SC_CLOSE
     // handlers on one HWND. No authenticated session or provider requests.
     let state=State{controls,configured:false,busy:false,ui_busy:Arc::new(AtomicBool::new(false)),authenticated:false,tx:None,rx:None,
-        web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,history_tab:false,history_view:Default::default(),history_dirty:true,lock_tab:false,lock_rows:vec![],lock_busy:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,sku_ready:false,sku_busy:false,web_open:false,web_locked:true,web_window:None,tray_available:true,tray_recreated:0,manual_rows:Vec::new(),last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false};
+        web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,history_tab:false,history_view:Default::default(),history_dirty:true,lock_tab:false,lock_rows:vec![],lock_busy:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,sku_ready:false,sku_busy:false,web_open:false,web_locked:true,web_window:None,tray_available:true,tray_recreated:0,manual_rows:Vec::new(),last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false,desktop:Default::default(),desktop_ms:1000,desktop_active:false};
     STATE.with(|slot|*slot.borrow_mut()=Some(state));
     unsafe{ShowWindow(hwnd,5);SendMessageW(hwnd,WM_SYSCOMMAND,SC_MINIMIZE,0);}
     let hidden=unsafe{IsWindow(hwnd)!=0&&IsWindowVisible(hwnd)==0};
+    let desktop_hidden=STATE.with(|s|s.borrow().as_ref().is_some_and(|s|!s.desktop_active));
     // Native modeless popup smoke: explicit button dispatch only, no provider.
     let (tx,rx)=mpsc::channel();
     let n=Notice{request_id:"synthetic-smoke".into(),expires_at_ms:usage_guard::now_ms()+120_000};
@@ -1554,11 +1590,12 @@ fn startup_smoke()->io::Result<i32>{
     }else{false};
     unsafe{SendMessageW(hwnd,WM_TRAY,1,0x203);}
     let restored=unsafe{IsWindow(hwnd)!=0&&IsWindowVisible(hwnd)!=0};
+    let desktop_restored=STATE.with(|s|s.borrow().as_ref().is_some_and(|s|s.desktop_active&&read_text(s.controls.desktop_values,512).contains("Agent: CPU")));
     unsafe{SendMessageW(hwnd,WM_SYSCOMMAND,0xf060,0);}
     let closed=unsafe{IsWindow(hwnd)==0};
     if !closed{unsafe{DestroyWindow(hwnd);}}
     STATE.with(|slot|{slot.borrow_mut().take();});
-    Ok(if labels&&hidden&&restored&&closed&&popup_ok&&sku_popup_ok&&history_ok{0}else{2})
+    Ok(if labels&&hidden&&restored&&closed&&popup_ok&&sku_popup_ok&&history_ok&&desktop_hidden&&desktop_restored{0}else{2})
 }
 fn config()->Option<(&'static str,&'static str)>{
     // Only the existing protected build inputs. Never log these or embed
@@ -1581,7 +1618,7 @@ pub fn run()->io::Result<i32>{
     let (hwnd,controls)=create_window()?;
     let mut state=State{controls,configured:false,busy:false,ui_busy:Arc::new(AtomicBool::new(false)),authenticated:false,tx:None,rx:None,
         web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,history_tab:false,history_view:Default::default(),history_dirty:true,lock_tab:false,lock_rows:vec![],lock_busy:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,sku_ready:false,sku_busy:false,web_open:false,web_locked:true,web_window:None,
-        tray_available:tray_add(hwnd),tray_recreated:unsafe{RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())},manual_rows:Vec::new(),last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false};
+        tray_available:tray_add(hwnd),tray_recreated:unsafe{RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())},manual_rows:Vec::new(),last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false,desktop:Default::default(),desktop_ms:1000,desktop_active:false};
     let mut worker_handle=None;
     if let Some((key,url))=config(){
         let base=std::env::var_os("LOCALAPPDATA").map(PathBuf::from)

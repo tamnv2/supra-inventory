@@ -60,6 +60,22 @@ jobs:
           path: relay-agent-rust/target/ci-candidate/
           if-no-files-found: error
           retention-days: 3
+      - name: Retain the already-built test harness for isolated package verification
+        shell: pwsh
+        run: |
+          $harness = @(Get-ChildItem 'target/debug/deps/supra_agent_core-*.exe' -File)
+          if ($harness.Count -ne 1) { throw 'Expected exactly one core test harness' }
+          $dir = New-Item -ItemType Directory -Force -Path 'target/ci-package-test'
+          Copy-Item $harness[0].FullName (Join-Path $dir.FullName 'package-tests.exe')
+          $digest = (Get-FileHash -Algorithm SHA256 (Join-Path $dir.FullName 'package-tests.exe')).Hash.ToLowerInvariant()
+          $digest | Set-Content -Encoding ascii (Join-Path $dir.FullName 'SHA256.txt')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-v2-package-test-harness-ci
+          overwrite: true
+          path: relay-agent-rust/target/ci-package-test/
+          if-no-files-found: error
+          retention-days: 3
   host:
     runs-on: windows-latest
     defaults:
@@ -113,8 +129,42 @@ jobs:
           node --check relay-agent-rust/tests/mock-cdp.mjs
 
 
+  package-smoke:
+    needs: [core, host]
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: rust-v2-agent-unsigned-ci
+          path: candidate/agent
+      - uses: actions/download-artifact@v4
+        with:
+          name: rust-v2-host-unsigned-ci
+          path: candidate/host
+      - uses: actions/download-artifact@v4
+        with:
+          name: rust-v2-package-test-harness-ci
+          path: candidate/test
+      - name: Verify same-run native pair and test actual isolated installation
+        shell: pwsh
+        timeout-minutes: 2
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $agent = (Resolve-Path 'candidate/agent/supra-agent-rust.exe').Path
+          $hostExe = (Resolve-Path 'candidate/host/supra-agent-webview2-host-rust.exe').Path
+          $harness = (Resolve-Path 'candidate/test/package-tests.exe').Path
+          foreach ($pair in @(@($agent, 'candidate/agent/SHA256SUMS.txt'), @($hostExe, 'candidate/host/SHA256SUMS.txt'), @($harness, 'candidate/test/SHA256.txt'))) {
+            $expected = ((Get-Content -Raw $pair[1]).Trim() -split '\s+')[0].ToLowerInvariant()
+            if ((Get-FileHash -Algorithm SHA256 $pair[0]).Hash.ToLowerInvariant() -ne $expected) { throw 'Candidate checksum mismatch' }
+          }
+          $env:SUPRA_CI_AGENT_EXE = $agent
+          $env:SUPRA_CI_HOST_EXE = $hostExe
+          & $harness distribution::tests::ci_built_pair_roundtrip --ignored --exact --nocapture
+          if ($LASTEXITCODE -ne 0) { throw 'Isolated package smoke failed' }
+          Write-Host 'CI_NATIVE_PAIR_INSTALL_SMOKE_PASS__SYNTHETIC_RUNTIME_FIXTURE__NOT_RELEASE'
   candidate-evidence:
-    needs: [core, host, dom-syntax]
+    needs: [core, host, dom-syntax, package-smoke]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -138,6 +188,6 @@ jobs:
             echo "Rust 2.0.0 CI candidate only — NOT FOR OPERATION OR RELEASE"
             echo "PR source: $SOURCE_HEAD"
             echo "Tested merge: $TESTED_MERGE"
-            echo "Core/Host/DOM jobs and artifact hashes: PASS"
+            echo "Core/Host/DOM/isolated native-pair install smoke and artifact hashes: PASS"
             echo "Release: HOLD — parity, signed distribution and mixed-fleet gates are separate."
           } | tee -a "$GITHUB_STEP_SUMMARY"

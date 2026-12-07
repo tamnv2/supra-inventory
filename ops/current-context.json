@@ -18,27 +18,27 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E375",
+    "checkpoint_id": "D173-E383",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_D169_OWNER_CONSENT_LISTEN_REST_MODELESS_CAS_INTEGRATED__NATIVE_CI_PENDING__PARITY_HELD",
+    "status": "RUST_LOCAL_CPU_MEMORY_UI_AND_NATIVE_PAIR_INSTALL_CI_INTEGRATED__EXACT_CI_PENDING__PARITY_HELD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
-    "source_ci_sha": "3f41d8a93f7c8f0062096ce29fb5e59b0b156d0f",
+    "source_ci_sha": "90cf07fd09203e17ca60258192a18cc3eca91287",
     "source_ci_run_ids": [
-      47705697920,
-      47705697942,
-      47705698148,
-      47705698233
+      47717322215,
+      47717322422,
+      47717322353,
+      47717322140
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "AUTHENTICATED_NATIVE_APP_CONFIRM_ACTIVITY_D157_COUNTERS_HISTORY_SCHEDULE_SETUP_NETWORK_SYNC_HA_SKU_D169_OWNER_CONSENT__PARITY_HELD"
+    "scope": "RUST_V2_INTEGRATED_LOCAL_CPU_RAM_AND_NATIVE_PAIR_PACKAGE_SMOKE__PARITY_HELD"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",

@@ -229,6 +229,46 @@ mod tests{
         assert!(paths.install.join(EXE_NAME).is_file());assert!(!paths.install.parent().unwrap().join("escape").exists());
         for n in ["Runtime/CON.txt","Runtime/a:stream","Runtime/foo.","Runtime/../a","App/other.exe","Runtime/a\\b"]{assert!(entry_path(n,false).is_err());}
     }
+    // Invoked explicitly by CI with the exact native Agent and Host artifacts
+    // of the same run. The Runtime entry is a synthetic offline fixture only;
+    // this does not attest WebView2 runtime packaging or signed release.
+    #[test]
+    #[ignore = "requires exact native CI artifact paths"]
+    fn ci_built_pair_roundtrip(){
+        let t=Temp::new();
+        let agent=PathBuf::from(std::env::var_os("SUPRA_CI_AGENT_EXE").expect("Agent artifact path"));
+        let host=PathBuf::from(std::env::var_os("SUPRA_CI_HOST_EXE").expect("Host artifact path"));
+        assert!(agent.is_file()&&host.is_file());
+        let p=t.0.join("ci-native-pair.zip");
+        let mut z=zip::ZipWriter::new(File::create(&p).unwrap());
+        for (name,source) in [(EXE_NAME,&agent),(HOST_EXE_NAME,&host)]{
+            z.start_file(format!("App/{name}"),SimpleFileOptions::default()).unwrap();
+            io::copy(&mut File::open(source).unwrap(),&mut z).unwrap();
+        }
+        z.start_file("Runtime/msedgewebview2.exe",SimpleFileOptions::default()).unwrap();
+        z.write_all(b"synthetic offline CI runtime fixture; never distributable").unwrap();
+        z.finish().unwrap();
+        let hash=hash_reader(&mut File::open(&p).unwrap()).unwrap();
+        install(&t.0,&p,&hash,Version::CURRENT).unwrap();
+        let paths=LocalPaths::from_local_app_data(&t.0).unwrap();
+        let verify=||{
+            for (name,source) in [(EXE_NAME,&agent),(HOST_EXE_NAME,&host)]{
+                assert_eq!(hash_reader(&mut File::open(paths.install.join(name)).unwrap()).unwrap(),
+                    hash_reader(&mut File::open(source).unwrap()).unwrap());
+            }
+        };
+        verify();
+        fs::create_dir_all(&paths.data).unwrap();
+        fs::write(&paths.session,b"synthetic session sentinel").unwrap();
+        let legacy=t.0.join("SUPRA Inventory");fs::create_dir(&legacy).unwrap();
+        fs::write(legacy.join("keep"),b"legacy sentinel").unwrap();
+        assert!(install(&t.0,&p,&"0".repeat(64),Version::CURRENT).is_err());verify();
+        assert_eq!(fs::read(&paths.session).unwrap(),b"synthetic session sentinel");
+        assert_eq!(fs::read(legacy.join("keep")).unwrap(),b"legacy sentinel");
+        assert!(startup_allowed(&t.0).unwrap());
+        #[cfg(windows)]
+        assert!(std::process::Command::new(paths.install.join(EXE_NAME)).arg("--startup-smoke").status().unwrap().success());
+    }
     #[test]fn interrupted_pair_restores_prior_install(){
         let t=Temp::new();let(p,h)=pack(&t,"good.zip",None);install(&t.0,&p,&h,Version::CURRENT).unwrap();
         let (root,updates)=root_dirs(&t.0).unwrap();
