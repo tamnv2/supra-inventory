@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E404",
+    "id": "D173-E405",
     "date_vn": "2026-12-07",
-    "summary": "Privileged global log sender and receiver integrated; E404 exact CI pending; fallback/key/full parity held",
-    "status": "RUST_GLOBAL_SUPPORT_SENDER_RECEIVER_INTEGRATED__FALLBACK_KEY_PARITY_HELD",
+    "summary": "Owner Rust public key received, main-only environment secret creation attested; E404 native 5/5 PASS; matching/signing/parity remain gated",
+    "status": "RUST_OWNER_KEY_PROVISIONING_RECORDED__KEY_MATCH_AND_PARITY_RELEASE_HELD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -9029,6 +9029,31 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E405",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Owner-provisioned Rust release signing identity and E404 exact CI",
+      "status": "RUST_OWNER_KEY_PROVISIONING_RECORDED__KEY_MATCH_AND_PARITY_RELEASE_HELD",
+      "owner_approval": true,
+      "facts": [
+        "Owner reports encrypted Ed25519 key created locally; Owner-provided GitHub settings screenshot shows rust-release environment, main-only branch rule and environment secret SUPRA_RUST_RELEASE_PRIVATE_PKCS8_HEX. Secret value not accessed or verified.",
+        "Owner-supplied raw Ed25519 public key (public only): 98e4ab05510f608f5a0a8d4939d274fe57fc3781a7b28f27f9684cbad8c125c0. Valid lowercase 64-hex format; cryptographic match with protected private key pending. Use this pinned public key for independent Rust release per E396; no private material in repo or logs.",
+        "E404 exact native CI 47748240315 all five jobs success; Authority 47748240398, State 47748240327, D172 isolation 47748240268 success. Legacy diagnostic 47748240326 failed; no waiver. Other historical component failures remain visible; no global CI PASS.",
+        "No change to executable source, signing guard, release, main, C# v195, D172 or Stable. No new manual key provisioning required unless protected key verification fails."
+      ],
+      "unverified": [
+        "Actual protected secret content and public-key match, workflow protected release execution, complete v195 operational parity, mixed fleet, real signed installer and OTA distribution."
+      ],
+      "next_action": "Integrate pinned public key into protected main-only Rust release workflow, verify key match without exposing key, finish remaining parity and distribution gates. Preserve E396 and fail closed on mismatch.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true,
+      "evidence": "E404 source a669db3625c4145e17d3998cc0d87d34404601ee; native CI 47748240315 (5/5), Authority 47748240398, State 47748240327, isolation 47748240268. Owner attestation and settings screenshot; public key only."
     }
   ],
   "resume": {
