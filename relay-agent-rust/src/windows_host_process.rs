@@ -137,6 +137,46 @@ impl OwnedHost{
     }
     pub fn stop(&mut self)->io::Result<ExitStatus>{self.process.stop()}
 }
+/// Run the actual installed native pair and genuine fixed WebView2 runtime
+/// in a disposable directory. No authentication, WMS request, or test token.
+pub fn offline_host_smoke()->io::Result<()>{
+    let base=std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or_else(denied)?).canonicalize()?;
+    if !base.starts_with(std::env::temp_dir().canonicalize()?)||
+        !base.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.starts_with("supra-rust-host-smoke-")&&n.len()>22){return Err(denied());}
+    let paths=crate::local_identity::LocalPaths::from_local_app_data(&base).ok_or_else(denied)?;
+    if std::env::current_exe()?.canonicalize()!=paths.install.join(crate::local_identity::EXE_NAME).canonicalize()?||
+        std::fs::symlink_metadata(&paths.browser_profile).is_ok(){return Err(denied());}
+    let reservation=TcpListener::bind(("127.0.0.1",0))?;
+    let port=reservation.local_addr()?.port();
+    let launch=HostLaunch::prepare(&base,&paths.runtime,port)?;
+    let mut host=OwnedHost{process:Supervisor::spawn(launch.smoke_command(),move||drop(reservation))?,port};
+    let deadline=Instant::now()+Duration::from_secs(40);
+    loop{
+        host.process.running()?;
+        if Instant::now()>=deadline{return Err(io::Error::new(io::ErrorKind::TimedOut,"OFFLINE_HOST_SMOKE_TIMEOUT"));}
+        if let Ok(window)=host.window(){
+            if window.presentation_status().ok()==Some(6)&&host.process.verify(port).is_ok(){
+                if let Ok(target)=windows_cdp::discover_smoke(port){
+                    host.process.verify(port)?;
+                    let socket=Socket::connect(port,&target).map_err(|_|denied())?;
+                    host.process.verify(port)?;
+                    let mut client=Client::new(socket);
+                    client.enable_page().map_err(|_|denied())?;
+                    let value=client.evaluate("JSON.stringify({url:location.href,ready:document.readyState})",Duration::from_secs(5)).map_err(|_|denied())?;
+                    if value["url"].as_str()==Some("about:blank")&&value["ready"].as_str()==Some("complete"){
+                        window.protect()?;
+                        if window.unlock().is_ok(){return Err(denied());}
+                        host.process.verify(port)?;
+                        drop(client);
+                        if !host.stop()?.success(){return Err(denied());}
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+}
 #[cfg(test)]
 mod tests{
     use super::*;

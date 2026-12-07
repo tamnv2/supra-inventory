@@ -68,6 +68,7 @@ fn target_list(port:u16)->Result<Vec<u8>,Error>{
 }
 pub fn discover(port:u16)->Result<Target,Error>{cdp::select_target(&target_list(port)?,port)}
 pub(crate) fn discover_sku(port:u16)->Result<Target,Error>{cdp::select_sku_target(&target_list(port)?,port)}
+pub(crate) fn discover_smoke(port:u16)->Result<Target,Error>{cdp::select_smoke_target(&target_list(port)?,port)}
 // All I/O is confined to a pre-connected IPv4 loopback stream. The
 // deadline is absolute, including fragmented frames and control traffic.
 struct DeadlineStream{tcp:TcpStream,deadline:Instant}

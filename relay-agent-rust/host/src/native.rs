@@ -124,6 +124,7 @@ fn renderer_failed(kind:Kind,id:usize){
 }
 fn on_new_window(args:ICoreWebView2NewWindowRequestedEventArgs)->Result<()>{
     unsafe{args.SetHandled(true)?;}
+    if state(|s|s.options.offline_smoke).unwrap_or(true){return Ok(());}
     let uri=text_from(|p|unsafe{args.Uri(p)})?;
     let kind=match popup(&uri){Popup::Deny=>return Ok(()),Popup::SkuSide=>Kind::Sku,Popup::Normal=>Kind::Child};
     let deferral=unsafe{args.GetDeferral()?};
@@ -158,13 +159,24 @@ fn on_download(args:ICoreWebView2DownloadStartingEventArgs)->Result<()>{
 }
 fn configure(view:&View,kind:Kind)->Result<()>{
     let mut token=0;
+    let smoke=state(|s|s.options.offline_smoke).ok_or_else(fail)?;
     unsafe{
         let settings=view.core.Settings()?;
         settings.SetAreDefaultContextMenusEnabled(false)?;
         settings.SetIsStatusBarEnabled(false)?;
         let extended=settings.cast::<ICoreWebView2Settings4>()?;
-        extended.SetIsPasswordAutosaveEnabled(true)?;
-        extended.SetIsGeneralAutofillEnabled(true)?;
+        extended.SetIsPasswordAutosaveEnabled(!smoke)?;
+        extended.SetIsGeneralAutofillEnabled(!smoke)?;
+        if smoke{
+            // Never navigate outside the blank document during offline smoke,
+            // even if a local input or debugger attempts to navigate.
+            view.core.add_NavigationStarting(&NavigationStartingEventHandler::create(Box::new(|_,args|{
+                if let Some(args)=args{
+                    let uri=text_from(|p|args.Uri(p)).unwrap_or_default();
+                    if uri!="about:blank"{args.SetCancel(true)?;}
+                }Ok(())
+            })),&mut token)?;
+        }
         view.core.add_NewWindowRequested(&NewWindowRequestedEventHandler::create(Box::new(|_,args|{
             if let Some(args)=args{let _=on_new_window(args);}Ok(())
         })),&mut token)?;
@@ -261,7 +273,10 @@ unsafe extern "system" fn wndproc(hwnd:HWND,msg:u32,w:WPARAM,l:LPARAM)->LRESULT{
     match msg{
         SUPERVISOR_CLOSED=>{close_with(0);LRESULT(0)}
         INPUT_SHIELD=>{
-            if state(|s|s.protected=w.0!=0).is_none(){return LRESULT(0);}
+            if state(|s|{
+                if s.options.offline_smoke&&w.0==0{return false;}
+                s.protected=w.0!=0;true
+            })!=Some(true){return LRESULT(0);}
             apply_shield();LRESULT(1)
         }
         CLOSE_SKU_SIDE=>{
@@ -326,6 +341,14 @@ fn prepare(mut options:Options)->Result<Options>{
     if !cfg!(target_pointer_width="64"){return Err(fail());}
     let runtime=options.runtime.canonicalize().map_err(|_|fail())?;
     if !isolated_runtime(&runtime)||!runtime.join("msedgewebview2.exe").is_file(){return Err(fail());}
+    if options.offline_smoke{
+        let base=PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or_else(fail)?).canonicalize().map_err(|_|fail())?;
+        let root=base.join(LOCAL_ROOT);
+        let expected=root.join("ConfirmBrowser").join(PROFILE_LEAF);
+        if !smoke_root(&base)||runtime!=root.join("Runtime")||
+            resolve_before_create(&options.profile)?!=expected||
+            fs::symlink_metadata(&expected).is_ok(){return Err(fail());}
+    }
     // Validate the canonical existing ancestor and uncreated suffix before
     // any mkdir, then verify the actual final path again.
     if !isolated_profile(&resolve_before_create(&options.profile)?){return Err(fail());}
@@ -380,7 +403,9 @@ pub fn run()->Result<i32>{
     }).is_err(){close_with(2);return Err(fail());}
     unsafe{let _=ShowWindow(hwnd,SW_SHOW);let _=UpdateWindow(hwnd);}
     let env_options:ICoreWebView2EnvironmentOptions=CoreWebView2EnvironmentOptions::default().into();
-    let arguments=wide(&format!("--remote-debugging-address=127.0.0.1 --remote-debugging-port={port}"));
+    let smoke=state(|s|s.options.offline_smoke).unwrap_or(false);
+    let suffix=if smoke{" --disable-background-networking --disable-sync --disable-component-update --no-first-run"}else{""};
+    let arguments=wide(&format!("--remote-debugging-address=127.0.0.1 --remote-debugging-port={port}{suffix}"));
     unsafe{env_options.SetAdditionalBrowserArguments(PCWSTR(arguments.as_ptr()))?;}
     let handler=CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(|hr,env|{
         if hr.is_err()||!env.as_ref().is_some_and(environment_matches_profile){

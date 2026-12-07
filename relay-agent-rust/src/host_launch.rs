@@ -47,14 +47,18 @@ impl HostLaunch{
     /// Direct executable invocation; OsString preserves spaces and Unicode.
     /// Caller must still reserve/verify port ownership and supervise the child
     /// before enabling the browser or attaching CDP.
-    pub fn command(&self)->Command{
+    pub fn command(&self)->Command{self.command_url(CONFIRM_URL,false)}
+    #[cfg(windows)]
+    pub(crate) fn smoke_command(&self)->Command{self.command_url("about:blank",true)}
+    fn command_url(&self,url:&str,smoke:bool)->Command{
         let mut cmd=Command::new(&self.executable);
         cmd.current_dir(&self.working_dir)
-            .arg(format!("--url={CONFIRM_URL}"))
+            .arg(format!("--url={url}"))
             .arg(path_arg("--profile=",&self.profile))
             .arg(path_arg("--runtime=",&self.runtime))
             .arg(format!("--debug-port={}",self.port))
             .arg("--protected-default").arg("--supervised");
+        if smoke{cmd.arg("--offline-smoke");}
         cmd
     }
 }

@@ -141,7 +141,7 @@ try {
     # Read back the exact signed manifest and actual distribution bytes.
     & $signTool 'verify-dist' $dist $SourceSha
     if ($LASTEXITCODE -ne 0) { throw 'Signed distribution readback failed' }
-    $isolated = Join-Path $work 'isolated-localappdata'
+    $isolated = Join-Path $work ('supra-rust-host-smoke-'+[guid]::NewGuid().ToString('N'))
     $null = New-Item -ItemType Directory -Path $isolated
     $priorLocal = $env:LOCALAPPDATA
     try {
@@ -171,7 +171,11 @@ try {
         if ((Get-Content -Raw (Join-Path $data 'session.bin')) -cne 'synthetic sentinel' -or (Get-Content -Raw (Join-Path $legacy 'keep.txt')) -cne 'legacy sentinel') { throw 'Install isolation failed' }
         $installedRuntime = Join-Path $rustRoot 'Runtime/msedgewebview2.exe'
         if ((Get-AuthenticodeSignature -LiteralPath $installedRuntime).Status -ne 'Valid') { throw 'Installed runtime signature mismatch' }
-        Write-Host 'SIGNED_SETUP_INSTALL_REINSTALL_AND_ISOLATION_PASS'
+        $installedAgent = Join-Path $rustRoot 'App/SUPRA.Inventory.Agent.Rust.exe'
+        $hostSmoke = Start-Process -FilePath $installedAgent -ArgumentList '--offline-host-smoke' -PassThru
+        if (-not $hostSmoke.WaitForExit(90000)) { try {$hostSmoke.Kill()} catch {}; throw 'Signed native Host smoke timed out' }
+        if ($hostSmoke.ExitCode -ne 0) { throw 'Signed native Host runtime smoke failed' }
+        Write-Host 'SIGNED_SETUP_INSTALL_REINSTALL_AND_REAL_FIXED_HOST_SMOKE_PASS'
     } finally { $env:LOCALAPPDATA = $priorLocal }
     # No publication; mixed-fleet and release gates remain.
     Move-Item -LiteralPath $dist -Destination $output

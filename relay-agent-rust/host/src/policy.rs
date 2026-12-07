@@ -14,10 +14,10 @@ pub const VIEW_FAILED:u32=0x8000+0x345;
 pub const SUPERVISOR_CLOSED:u32=0x8000+0x346;
 pub const CLOSE_SKU_SIDE:u32=0x8000+0x347;
 
-pub struct Options{pub url:String,pub profile:PathBuf,pub runtime:PathBuf,pub debug_port:u16,pub protected:bool,pub supervised:bool}
+pub struct Options{pub url:String,pub profile:PathBuf,pub runtime:PathBuf,pub debug_port:u16,pub protected:bool,pub supervised:bool,pub offline_smoke:bool}
 impl Options{
     pub fn parse(args:impl IntoIterator<Item=String>)->Result<Self,&'static str>{
-        let mut out=Self{url:String::new(),profile:PathBuf::new(),runtime:PathBuf::new(),debug_port:0,protected:false,supervised:false};
+        let mut out=Self{url:String::new(),profile:PathBuf::new(),runtime:PathBuf::new(),debug_port:0,protected:false,supervised:false,offline_smoke:false};
         for arg in args{
             if let Some(v)=arg.strip_prefix("--url="){out.url=v.into();}
             else if let Some(v)=arg.strip_prefix("--profile="){out.profile=v.into();}
@@ -25,8 +25,11 @@ impl Options{
             else if let Some(v)=arg.strip_prefix("--debug-port="){out.debug_port=v.parse().unwrap_or(0);}
             else if arg=="--protected-default"{out.protected=true;}
             else if arg=="--supervised"{out.supervised=true;}
+            else if arg=="--offline-smoke"{out.offline_smoke=true;}
         }
-        if !allowed_wms(&out.url){return Err("INVALID_WMS_URL");}
+        if out.offline_smoke{
+            if out.url!="about:blank"{return Err("INVALID_SMOKE_URL");}
+        }else if !allowed_wms(&out.url){return Err("INVALID_WMS_URL");}
         if out.debug_port==0{return Err("INVALID_DEBUG_PORT");}
         if !isolated_profile(&out.profile){return Err("INVALID_V2_PROFILE");}
         if !isolated_runtime(&out.runtime){return Err("INVALID_V2_RUNTIME");}
@@ -36,6 +39,12 @@ impl Options{
         if !out.supervised{return Err("SUPERVISOR_REQUIRED");}
         Ok(out)
     }
+}
+/// Smoke never reuses an installed user's browser profile. The caller must
+/// create a new explicitly named disposable local-data directory under TEMP.
+pub fn smoke_root(base:&Path)->bool{
+    base.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.starts_with("supra-rust-host-smoke-")&&n.len()>22)&&
+        std::env::temp_dir().canonicalize().is_ok_and(|t|base.starts_with(t))
 }
 pub fn read_start(mut input:impl std::io::Read)->std::io::Result<()>{
     let mut byte=[0u8;1];input.read_exact(&mut byte)?;
@@ -72,6 +81,20 @@ pub fn isolated_runtime(path:&Path)->bool{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn smoke_only_accepts_blank_and_protected_supervisor(){
+        let base=std::env::temp_dir().join("supra-rust-host-smoke-fixture").join(LOCAL_ROOT);
+        let args=|url:&str,smoke:bool,protected:bool|{
+            let mut a=vec![format!("--url={url}"),format!("--profile={}",base.join("ConfirmBrowser").join(PROFILE_LEAF).display()),
+                format!("--runtime={}",base.join("Runtime").display()),"--debug-port=12345".into(),"--supervised".into()];
+            if smoke{a.push("--offline-smoke".into());}
+            if protected{a.push("--protected-default".into());}a
+        };
+        assert!(Options::parse(args("about:blank",true,true)).is_ok());
+        assert!(Options::parse(args("about:blank",false,true)).is_err());
+        assert!(Options::parse(args("https://wms-supra.winmart.vn/",true,true)).is_err());
+        assert!(Options::parse(args("about:blank",true,false)).is_err());
+    }
     #[test]
     fn inherited_start_barrier(){
         assert!(read_start(&b"R"[..]).is_ok());

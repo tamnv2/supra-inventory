@@ -55,6 +55,24 @@ pub(crate) fn select_sku_target(data:&[u8],port:u16)->Result<Target,Error>{
     }
     found.ok_or(Error::InvalidTarget)
 }
+/// Separate offline-smoke selector; never used by normal WMS attachment.
+#[cfg(windows)]
+pub(crate) fn select_smoke_target(data:&[u8],port:u16)->Result<Target,Error>{
+    if port==0||data.len()>MAX_MESSAGE{return Err(Error::InvalidTarget);}
+    let v:Value=serde_json::from_slice(data).map_err(|_|Error::Protocol)?;
+    let mut found=None;
+    for item in v.as_array().ok_or(Error::Protocol)?{
+        if item["type"].as_str()!=Some("page"){continue;}
+        if item["url"].as_str()!=Some("about:blank")||found.is_some(){return Err(Error::InvalidTarget);}
+        let ws=item["webSocketDebuggerUrl"].as_str().ok_or(Error::InvalidTarget)?;
+        let a=format!("ws://127.0.0.1:{port}/devtools/page/");
+        let b=format!("ws://localhost:{port}/devtools/page/");
+        let id=ws.strip_prefix(&a).or_else(||ws.strip_prefix(&b)).ok_or(Error::InvalidTarget)?;
+        if id.is_empty()||id.len()>200||!id.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_')){return Err(Error::InvalidTarget);}
+        found=Some(Target{path:format!("/devtools/page/{id}")});
+    }
+    found.ok_or(Error::InvalidTarget)
+}
 pub trait Wire{
     fn send(&mut self,message:&str)->Result<(),Error>;
     /// Return a complete UTF-8 message, not an arbitrary WebSocket fragment.

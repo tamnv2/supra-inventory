@@ -157,7 +157,7 @@ jobs:
   package-smoke:
     needs: [core, host]
     runs-on: windows-latest
-    timeout-minutes: 8
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Verify legacy v195 kernel names without running legacy business
@@ -207,6 +207,43 @@ jobs:
             $legacyMutex.Dispose()
           }
           Write-Host 'CI_SIGNED_NATIVE_PAIR_INSTALL_SMOKE_AND_LEGACY_MUTEX_ISOLATION_PASS__EPHEMERAL_KEY__SYNTHETIC_RUNTIME__NOT_RELEASE'
+      - name: Test actual same-run Agent and Host on approved fixed WebView2 runtime
+        shell: pwsh
+        timeout-minutes: 8
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $agent = (Resolve-Path 'candidate/agent/supra-agent-rust.exe').Path
+          $hostExe = (Resolve-Path 'candidate/host/supra-agent-webview2-host-rust.exe').Path
+          $base = Join-Path ([IO.Path]::GetTempPath()) ('supra-rust-host-smoke-'+[guid]::NewGuid().ToString('N'))
+          $null = New-Item -ItemType Directory -Path $base
+          $prior = $env:LOCALAPPDATA
+          try {
+            gh release download inventory-channel --repo $env:GITHUB_REPOSITORY --pattern 'Agent.WebView2.FixedRuntime.x64.zip' --dir $base
+            if ($LASTEXITCODE -ne 0) { throw 'Approved runtime unavailable' }
+            $zip = Join-Path $base 'Agent.WebView2.FixedRuntime.x64.zip'
+            if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'f7f758131e025eb367b4e97bda59d4bf7f5506fcc703bf862d000daf25d45af2') { throw 'Approved runtime SHA mismatch' }
+            $unpack = Join-Path $base 'unpack'
+            [IO.Compression.ZipFile]::ExtractToDirectory($zip,$unpack)
+            $root = Join-Path $base 'SUPRA Inventory Agent Rust v2'
+            $app = Join-Path $root 'App'
+            $null = New-Item -ItemType Directory -Path $app -Force
+            Move-Item -LiteralPath (Join-Path $unpack 'runtime') -Destination (Join-Path $root 'Runtime')
+            $runtime = Join-Path $root 'Runtime/msedgewebview2.exe'
+            if ((Get-AuthenticodeSignature -LiteralPath $runtime).Status -ne 'Valid') { throw 'Genuine fixed runtime required' }
+            $installedAgent = Join-Path $app 'SUPRA.Inventory.Agent.Rust.exe'
+            Copy-Item -LiteralPath $agent -Destination $installedAgent
+            Copy-Item -LiteralPath $hostExe -Destination (Join-Path $app 'SUPRA.Inventory.WebView2Host.Rust.exe')
+            $env:LOCALAPPDATA = $base
+            $p = Start-Process -FilePath $installedAgent -ArgumentList '--offline-host-smoke' -PassThru
+            if (-not $p.WaitForExit(90000)) { try {$p.Kill()} catch {}; throw 'Real Host smoke timed out' }
+            if ($p.ExitCode -ne 0) { throw 'Actual native Host runtime smoke failed' }
+            Write-Host 'REAL_FIXED_WEBVIEW2_HOST_PROTECTED_LOOPBACK_CDP_SMOKE_PASS__NO_WMS'
+          } finally {
+            $env:LOCALAPPDATA = $prior
+            Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
+          }
   candidate-evidence:
     needs: [core, host, dom-syntax, package-smoke]
     runs-on: ubuntu-latest
@@ -232,6 +269,6 @@ jobs:
             echo "Rust 2.0.0 CI candidate only — NOT FOR OPERATION OR RELEASE"
             echo "PR source: $SOURCE_HEAD"
             echo "Tested merge: $TESTED_MERGE"
-            echo "Core/Host/DOM/ephemeral-signed native-pair install and local legacy mutex isolation, artifact hashes: PASS"
+            echo "Core/Host/DOM/ephemeral-signed native-pair install, local legacy mutex isolation and real fixed WebView2 offline smoke, artifact hashes: PASS"
             echo "Release: HOLD — parity, signed distribution and mixed-fleet gates are separate."
           } | tee -a "$GITHUB_STEP_SUMMARY"

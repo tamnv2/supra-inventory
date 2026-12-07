@@ -18,27 +18,27 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E410",
+    "checkpoint_id": "D173-E411",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_USAGE_V195_TARGET_AND_COMPLETE_BILLING_CYCLE_INTEGRATED__PARITY_HELD",
+    "status": "RUST_REAL_FIXED_WEBVIEW2_NATIVE_PAIR_SMOKE_INTEGRATED__PARITY_HELD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
-    "source_ci_sha": "4ecff487037cf06622f70c5eca4c58bdcc042a43",
+    "source_ci_sha": "cc0a9971fc98e2272904a12b1ed82cbebf4a6b7f",
     "source_ci_run_ids": [
-      47771023733,
-      47771023907,
-      47771023832,
-      47771023774
+      47779014883,
+      47779014930,
+      47779015010,
+      47779014764
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "D173 Rust Usage target and cycle readback; full parity held"
+    "scope": "D173 Rust actual fixed Host runtime smoke; operational parity held"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",
