@@ -98,8 +98,11 @@ fn serve(mut stream:TcpStream,docs:&mut Documents)->std::io::Result<u16>{
     let (status,value)=docs.request(&request[0],&request[1],&auth,&body);
     let body=serde_json::to_vec(&value).map_err(std::io::Error::other)?;
     let reason=match status{200=>"OK",404=>"Not Found",412=>"Precondition Failed",403=>"Forbidden",_=>"Bad Request"};
-    write!(stream,"HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len())?;
-    stream.write_all(&body)?;stream.flush()?;Ok(status)
+    // A single response buffer prevents the exact C# WebException path from
+    // disposing its 404/412 response between separate header/body writes.
+    let mut response=format!("HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()).into_bytes();
+    response.extend_from_slice(&body);
+    stream.write_all(&response)?;stream.flush()?;Ok(status)
 }
 struct Server{port:u16,stop:Arc<AtomicBool>,requests:Arc<AtomicUsize>,invalid:Arc<AtomicUsize>,task:Option<JoinHandle<()>>}
 impl Server{
@@ -114,7 +117,11 @@ impl Server{
                 match listener.accept(){
                     Ok((stream,_))=>{
                         r.fetch_add(1,Ordering::Relaxed);
-                        if !matches!(serve(stream,&mut docs),Ok(200|404|412)){i.fetch_add(1,Ordering::Relaxed);}
+                        match serve(stream,&mut docs){
+                            Ok(200|404|412)=>{},
+                            Ok(status)=>{eprintln!("fixture rejected HTTP status={status}");i.fetch_add(1,Ordering::Relaxed);},
+                            Err(e)=>{eprintln!("fixture I/O kind={:?} os={:?}",e.kind(),e.raw_os_error());i.fetch_add(1,Ordering::Relaxed);},
+                        }
                     },
                     Err(e) if e.kind()==std::io::ErrorKind::WouldBlock=>thread::sleep(Duration::from_millis(5)),
                     Err(_)=>{i.fetch_add(1,Ordering::Relaxed);break;},

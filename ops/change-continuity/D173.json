@@ -9463,6 +9463,29 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E423",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Repair mixed-session loopback HTTP response framing; retain CAS assertions",
+      "status": "RUST_MIXED_SESSION_FIXTURE_REPAIR_CANDIDATE__PARITY_HELD",
+      "owner_approval": true,
+      "facts": [
+        "E422 exact source 33531c44c8472b051a3e218be3eabb6d316138b2 core run 47813274135: deterministic core 208 passed/0 failed/1 ignored, seven additional tests and release-sign CLI passed; host and DOM PASS; cross-language session test failed at final server.invalid assertion (2 vs 0), package/evidence skipped. All preceding ownership/role/concurrent CAS assertions reached. No claim of full CI PASS.",
+        "Exact C# gate disposes WebException 404/412 responses. Fixture previously sends header/body with separate writes; possible client disconnect after header explains I/O errors but root cause remains unconfirmed because original fixture aggregated HTTP and I/O errors. Coalesce header/body in one response buffer; add status/error-kind-only diagnostics without changing allowed requests, expected statuses, or any assertions. No production code or gate change in this repair."
+      ],
+      "evidence": "PR1006; failed job 146608881928; tests/mixed_session.rs line 201; exact v195 FirestoreAgentSessionGate.cs; verify new native CI.",
+      "unverified": [
+        "Fixture root cause and rerun result, E422 native UI/build/package, remaining functional and operational parity, protected signing/OTA."
+      ],
+      "next_action": "Recheck exact-source CI; use new diagnostic if failure persists. Continue v195 contact/control port; retain release hold.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
