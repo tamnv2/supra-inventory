@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E397",
+    "id": "D173-E398",
     "date_vn": "2026-12-07",
-    "summary": "Continuity repair and executable signature/installation proof test coverage; key and parity held",
-    "status": "RUST_SIGNING_CLI_AND_INSTALL_PROOF_TESTS__CONTINUITY_REPAIR_KEY_PARITY_HELD",
+    "summary": "Continuity required evidence repaired, no Rust source change; production key and parity held",
+    "status": "RUST_RELEASE_POLICY_CONTINUITY_SCHEMA_REPAIRED__KEY_AND_PARITY_HELD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -8857,7 +8857,8 @@
       "pr": 1006,
       "field_pass": false,
       "owner_pass": false,
-      "privacy_safe": true
+      "privacy_safe": true,
+      "evidence": "Owner decision recorded in docs/OWNER_DECISIONS.md; source commit 78bedff44f2e4dcd7ab0b3bf9fddcd13e0dd7696; E395 CI 47738611598, Authority 47738611954, State 47738611858, D172 47738611595."
     },
     {
       "id": "D173-E397",
@@ -8876,6 +8877,27 @@
         "E397 exact CI, production key provisioning, actual signed runtime package/OTA, v195 operational parity and mixed-fleet."
       ],
       "next_action": "Verify exact candidate CI, securely provision protected key, continue integrated runtime parity and release gates.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true,
+      "evidence": "E396 Authority 47740726115, D172 47740726210, continuity failure 47740726409; test and repair source 6ae2e18e80860d71744ba42b89df0f1967417b43; E397 core run 47741111225 pending at checkpoint."
+    },
+    {
+      "id": "D173-E398",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Repair missing required evidence fields after E397 continuity failure",
+      "status": "RUST_RELEASE_POLICY_CONTINUITY_SCHEMA_REPAIRED__KEY_AND_PARITY_HELD",
+      "owner_approval": true,
+      "facts": [
+        "E397 continuity run 47741111100 failed on missing evidence at E396. Read exact guard schema, fill missing evidence in E396/E397 with immutable commit and run references, validate every journal entry against required fields before write. No modification to guard, tests, scope or prior results.",
+        "E397 Authority 47741111135 and D172 isolation 47741111191 PASS; E397 native core 47741111225 still running. This repair changes governance data only, no Rust binary source changes. No production key, release, FIELD or OWNER PASS."
+      ],
+      "evidence": "E397 run 47741111100 (continuity failure), 47741111135 (Authority success), 47741111191 (D172 success); tools/change_continuity_guard.py at 6ae2e18e80860d71744ba42b89df0f1967417b43.",
+      "next_action": "Verify continuity on new HEAD and actual E397 Rust CI results; finish production key custody, integrated parity, signed release and mixed-fleet gates.",
       "working_branch": "docs/d173-agent-rust-ui-review-20261206",
       "pr": 1006,
       "field_pass": false,
@@ -10189,8 +10211,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_SIGNING_CLI_AND_INSTALL_PROOF_TESTS__CONTINUITY_REPAIR_KEY_PARITY_HELD",
-    "ci": "E397_EXACT_CI_PENDING__E396_CONTINUITY_FAILED_KIND_REPAIRED__E395_NATIVE_5_OF_5_PASS",
+    "code": "RUST_RELEASE_POLICY_CONTINUITY_SCHEMA_REPAIRED__KEY_AND_PARITY_HELD",
+    "ci": "E398_GOVERNANCE_CI_PENDING__E397_NATIVE_CI_PENDING__NO_BINARY_SOURCE_CHANGE",
     "release": "HOLD_PARITY_AND_SIGNED_DISTRIBUTION_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,

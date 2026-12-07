@@ -18,10 +18,10 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E397",
+    "checkpoint_id": "D173-E398",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_SIGNING_CLI_AND_INSTALL_PROOF_TESTS__CONTINUITY_REPAIR_KEY_PARITY_HELD",
+    "status": "RUST_RELEASE_POLICY_CONTINUITY_SCHEMA_REPAIRED__KEY_AND_PARITY_HELD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
@@ -38,7 +38,7 @@
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "D173 Ed25519 CLI and installation proof tests, continuity repair; production key and parity held"
+    "scope": "D173 continuity evidence repair only; Rust signed release policy and key/parity hold unchanged"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",
