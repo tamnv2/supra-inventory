@@ -62,6 +62,7 @@ pub struct NativeBusiness{
     consent:Option<Notice>,consent_stream:bool,consent_terminal:String,consent_poll:i64,consent_task:Option<ConsentTask>,
     handoff:Option<crate::handoff::Handoff>,handoff_seen:String,handoff_receipt:Option<(crate::handoff::Handoff,String)>,handoff_sent:Option<(String,i64)>,
     support_started:i64,support_seen:String,support_request:Option<crate::handoff::SupportRequest>,
+    log_receipt:Option<crate::windows_log_delivery::DriveReceipt>,
 }
 /// v195 D119/FirestoreConfirmationTransport: local generation-fenced
 /// presence projection, used for the accepted active-PDA watchdog cadence.
@@ -159,6 +160,7 @@ impl PickerRoster{
     }
 }
 impl NativeBusiness{
+    pub fn take_log_receipt(&mut self)->Option<crate::windows_log_delivery::DriveReceipt>{self.log_receipt.take()}
     pub fn pending_support(&self,now:i64)->Option<&crate::handoff::SupportRequest>{
         self.support_request.as_ref().filter(|r|r.id!=self.support_seen&&r.fresh(now,self.support_started))
     }
@@ -211,7 +213,7 @@ impl NativeBusiness{
     }
     fn stop_sync(&mut self)->Result<(),Error>{
         if let Some(p)=self.sync.as_mut(){p.stop().map_err(|_|Error::HaStopUnverified)?;}
-        self.sync=None;self.direct_seen=false;self.sync_summary=None;self.activity.invalidate();self.handoff=None;self.handoff_receipt=None;self.support_request=None;
+        self.sync=None;self.direct_seen=false;self.sync_summary=None;self.activity.invalidate();self.handoff=None;self.handoff_receipt=None;self.support_request=None;self.log_receipt=None;
         if self.consent_stream{self.consent=None;}Ok(())
     }
     fn stop_locks(&mut self){self.unlock_task=None;self.locks=None;self.lock_next=0;self.lock_backoff=2000;}
@@ -231,6 +233,10 @@ impl NativeBusiness{
             snapshot.primary!=self.ha.instance||!local.ha(Some(snapshot))||!local.wms_ready||!local.owned_browser||
             self.ha.proof(&snapshot.generation,local.now).is_none(){return None;}
         Some(snapshot.generation.clone())
+    }
+    pub fn sku_route_authority_lost(&self,generation:&str)->bool{
+        self.stopping()||self.healthy()&&(self.role()!=crate::ha_wire::Role::Primary||
+            self.ha.coordinator.snapshot().is_none_or(|s|s.primary!=self.ha.instance||s.generation!=generation))
     }
     pub fn pending_confirm(&self)->bool{self.pending.as_ref().is_some_and(|p|p.has_pending())}
     pub fn request_role_refresh(&mut self){self.ha.coordinator.request_refresh();}
@@ -300,6 +306,19 @@ impl<'a> SessionRuntime<'a>{
             (g,ack.at().saturating_add(crate::ha_wire::FAILOVER_MS).min(session.expires_at_ms))
         };
         Some(SkuPermit{session,instance:self.instance.clone(),generation,until,pending})
+    }
+    /// Only a pre-exported Office SKU task can request this permit. It
+    /// never authorizes WMS mutation or changes role/lease authority.
+    pub fn sku_worker_route_permit(&self,b:&NativeBusiness,local:crate::ha_runtime::Local,generation:&str)->Option<SkuPermit>{
+        let session=self.session.as_ref()?.clone();
+        let snapshot=b.ha.coordinator.snapshot()?;
+        if b.sku_route_authority_lost(generation)||!b.healthy()||!b.ha.matches(&self.instance,&session)||
+            snapshot.primary!=self.instance||snapshot.generation!=generation||!local.relay(Some(snapshot))||
+            !local.owned_browser||session.expires_at_ms<=local.now||b.pending_confirm(){return None;}
+        let ack=b.ha.proof(generation,local.now)?;
+        let pending=b.pending.as_ref().map(|p|p.pending_probe()).unwrap_or_else(||Arc::new(||false));
+        Some(SkuPermit{session:session.clone(),instance:self.instance.clone(),generation:generation.into(),
+            until:ack.at().saturating_add(crate::ha_wire::FAILOVER_MS).min(session.expires_at_ms),pending})
     }
     pub fn request_code(&mut self,identifier:&str)->Result<(),Error>{
         if self.session.is_some(){return Err(Error::AlreadyAuthenticated);}
@@ -425,7 +444,7 @@ impl<'a> SessionRuntime<'a>{
         let rate_epoch=Arc::new(AtomicU64::new(0));let mut confirm=crate::confirm_runtime::ConfirmRuntime::default();confirm.attach_rate_revision(rate_epoch.clone());
         Ok(NativeBusiness{ha:self.start_ha()?,confirm,history,locks:None,rate_epoch,lock_next:0,lock_backoff:2000,unlock_task:None,fleet:Vec::new(),pending:None,reconnect:crate::windows_realtime::Reconnect::default(),picker:PickerRoster::default(),sync:None,sync_next:0,sync_backoff:2000,sync_version:0,coordination_signal:String::new(),direct_seen:false,sync_summary:None,activity,summary:Default::default(),
             consent:None,consent_stream:false,consent_terminal:String::new(),consent_poll:0,consent_task:None,
-            handoff:None,handoff_seen:String::new(),handoff_receipt:None,handoff_sent:None,support_started:now_ms(),support_seen:String::new(),support_request:None})
+            handoff:None,handoff_seen:String::new(),handoff_receipt:None,handoff_sent:None,support_started:now_ms(),support_seen:String::new(),support_request:None,log_receipt:None})
     }
     /// Exact v195 AgentSync observation, available in all authenticated roles.
     /// Shared signals request an authority refresh; never grant PRIMARY.
@@ -435,8 +454,9 @@ impl<'a> SessionRuntime<'a>{
         let mut reclaim_event=None;
         if let Some(p)=b.sync.as_mut(){
             if let Some(batch)=p.drain(){
-                if batch.invalidated{b.direct_seen=false;b.sync_summary=None;b.activity.invalidate();b.handoff=None;b.handoff_receipt=None;b.support_request=None;if b.consent_stream{b.consent=None;}}
+                if batch.invalidated{b.direct_seen=false;b.sync_summary=None;b.activity.invalidate();b.handoff=None;b.handoff_receipt=None;b.support_request=None;b.log_receipt=None;if b.consent_stream{b.consent=None;}}
                 if let Some(h)=batch.handoff{b.handoff=h;}
+                if let Some(r)=batch.drive{b.log_receipt=Some(r);}
                 if let Some(r)=batch.support{b.support_request=r.filter(|r|r.id!=b.support_seen&&r.fresh(now_ms(),b.support_started));}
                 reclaim_event=batch.reclaim;
                 if let Some(f)=batch.picker{b.direct_seen=b.picker.apply_direct(&f);}

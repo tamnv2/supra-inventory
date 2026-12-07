@@ -87,6 +87,8 @@ pub fn day(now:i64)->Result<String,Error>{
     let key=shared_schedule::key(now).ok_or(Error::WorkerRejected)?;
     Ok(format!("{}-{}-{}",&key[..4],&key[4..6],&key[6..]))
 }
+/// D167SkuCoordinator.RunManual uses VNNow().AddHours(-5).
+pub fn manual_day(now:i64)->Result<String,Error>{day(now.checked_sub(5*3_600_000).ok_or(Error::WorkerRejected)?)}
 fn text<'a>(v:&'a Value,k:&str)->&'a str{v[k].as_str().unwrap_or("")}
 fn number(v:&Value,k:&str)->Option<i64>{v[k].as_i64().or_else(||v[k].as_str()?.parse().ok())}
 fn display_state(s:&str)->&str{match s{
@@ -190,6 +192,13 @@ mod transaction_tests{
         let mut f=Fake{responses:[json!({"status":"AUTHORIZED","slot":"DELTA_07"})].into(),calls:vec![]};
         assert!(manual_slot(&mut f,"2026-12-07","agent","g",&"a".repeat(32),"synthetic").is_err());
         assert_eq!(f.calls,vec!["manual-start"]);
+    }
+    #[test]fn manual_sku_day_changes_at_05_vn_not_midnight(){
+        let before=crate::ha_wire::utc_ms("2026-12-06T21:59:59Z").unwrap();
+        let after=crate::ha_wire::utc_ms("2026-12-06T22:00:00Z").unwrap();
+        assert_eq!(day(before).unwrap(),"2026-12-07");
+        assert_eq!(manual_day(before).unwrap(),"2026-12-06");
+        assert_eq!(manual_day(after).unwrap(),"2026-12-07");
     }
     #[test]fn duplicates_rejected_and_wake_is_next_boundary(){
         let s=Slot{slot:"INITIAL_05".into(),state:"DONE".into(),scheduled_at_ms:1};

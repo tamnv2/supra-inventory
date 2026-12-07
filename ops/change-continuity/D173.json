@@ -9273,6 +9273,29 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E415",
+      "date_vn": "2026-12-07",
+      "kind": "OWNER_COMMAND",
+      "change_id": "D173",
+      "topic": "Owner directs whole-application direct port; consolidated v195 source parity batch",
+      "status": "RUST_OFFICE_SKU_LOG_RECEIPT_UI_INTEGRATION_CANDIDATE__PARITY_HELD",
+      "owner_approval": true,
+      "facts": [
+        "Owner supersedes cancellation recommendation and requires direct full v195/Host port in coherent source batches before consolidated verification; no new business design, no small isolated build loops. Existing scoped release authorization and mandatory gates retained.",
+        "Exact input PR1006 HEAD 58945ec0779e52fb6a855bc0b33f115bfd5a7315; source CI 47792405327, Authority 47792405395, State 47792405276, D172 isolation 47792405441 SUCCESS. Legacy diagnostic FAIL remains visible.",
+        "Port D168 saved WLAN selection/order, Office classification, bounded original-profile restoration and modeless network-only consent into actual SKU and Worker-test workflow. WMS is read-only exported before WLAN switch; controlled route pauses WMS, invalidates network epoch, requires same generation/current lease before Worker mutations and restores original profile before resuming; failed restore remains held. No profile names sent to diagnostics or shared provider.",
+        "Port existing D157/D158 log staging when gateway absent, exact same registered collection and direct-function Drive receipt via current primary_handoff listener; retain pending files until exact local instance/bundle receipt, no transient-gateway dual write; atomic create-only part commit avoids partial staging. Preserve typed log privacy and exact-byte pruning.",
+        "Correct v195 RunManual effective day at 05:00 VN and mutually exclusive native tabs. Consolidated source candidate only; full Windows runtime/mixed-fleet/visual parity, signing key match and independent signed release remain unverified. No release flag, C# channel, Worker/Web/Android, provider, D172 or Stable mutation."
+      ],
+      "evidence": "v195 source 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c: D168NetworkRoute.cs, D168SkuNetworkUi.cs, D167SkuCoordinator.cs, AgentLogUploadBridge.cs, FirestoreAgentLeaderCoordinator.cs, firebase/firestore.rules, functions/src/index.ts; Rust application runtime and existing exact CI above.",
+      "next_action": "Run consolidated exact-source native CI for the integrated candidate; repair failures in coherent batch. Full operational and actual mixed-fleet evidence, UI/Usage parity and signed distribution remain required before release.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {

@@ -97,6 +97,182 @@ impl Runtime{
 impl Drop for Runtime{
     fn drop(&mut self){if let Some(t)=self.task.take(){let _=t.join();}}
 }
+// v195 D168: only Windows-saved, locally approved profiles. A route is
+// scoped to the SKU operation; restoration is verified before WMS resumes.
+use std::{fs,io::Read,path::{Path,PathBuf},process::{Command,Stdio},os::windows::process::CommandExt,sync::Mutex,time::{Duration,Instant}};
+#[link(name="kernel32")]
+extern "system"{
+    fn GetSystemDirectoryW(buffer:*mut u16,size:u32)->u32;
+    fn MultiByteToWideChar(code_page:u32,flags:u32,bytes:*const u8,len:i32,out:*mut u16,capacity:i32)->i32;
+}
+fn route_error(code:&'static str)->io::Error{io::Error::other(code)}
+fn netsh_path()->io::Result<PathBuf>{
+    let mut buf=[0u16;1024];
+    let n=unsafe{GetSystemDirectoryW(buf.as_mut_ptr(),buf.len()as u32)}as usize;
+    if n==0||n>=buf.len(){return Err(route_error("NETWORK_SYSTEM_DIRECTORY"));}
+    let path=PathBuf::from(String::from_utf16_lossy(&buf[..n])).join("netsh.exe");
+    if !path.is_absolute(){return Err(route_error("NETWORK_SYSTEM_DIRECTORY"));}
+    Ok(path)
+}
+fn console_text(bytes:&[u8])->Option<String>{
+    if let Ok(s)=std::str::from_utf8(bytes){return Some(s.trim_start_matches('\u{feff}').into());}
+    let len=i32::try_from(bytes.len()).ok()?;
+    let n=unsafe{MultiByteToWideChar(1,0,bytes.as_ptr(),len,ptr::null_mut(),0)};
+    if n<=0{return None;}
+    let mut buf=vec![0u16;n as usize];
+    if unsafe{MultiByteToWideChar(1,0,bytes.as_ptr(),len,buf.as_mut_ptr(),n)}!=n{return None;}
+    String::from_utf16(&buf).ok()
+}
+fn wlan(args:&[&str],timeout_ms:u64,capture:bool)->io::Result<String>{
+    let mut cmd=Command::new(netsh_path()?);
+    cmd.args(args).creation_flags(0x08000000).stdin(Stdio::null()).stderr(Stdio::null())
+        .stdout(if capture{Stdio::piped()}else{Stdio::null()});
+    let mut child=cmd.spawn().map_err(|_|route_error("NETWORK_COMMAND_START"))?;
+    let reader=child.stdout.take().map(|p|thread::spawn(move||{
+        let mut data=Vec::new();p.take(128*1024+1).read_to_end(&mut data)?;Ok::<_,io::Error>(data)
+    }));
+    let deadline=Instant::now()+Duration::from_millis(timeout_ms);
+    let status=loop{
+        match child.try_wait(){
+            Ok(Some(status))=>break Some(status),
+            Ok(None) if Instant::now()<deadline=>thread::sleep(Duration::from_millis(50)),
+            _=>{let _=child.kill();let _=child.wait();break None;}
+        }
+    };
+    let bytes=if let Some(r)=reader{r.join().map_err(|_|route_error("NETWORK_COMMAND_READ"))??}else{Vec::new()};
+    if !status.is_some_and(|s|s.success())||bytes.len()>128*1024{return Err(route_error("NETWORK_COMMAND_FAILED"));}
+    if capture{console_text(&bytes).ok_or_else(||route_error("NETWORK_COMMAND_ENCODING"))}else{Ok(String::new())}
+}
+fn valid_profile(s:&str)->bool{
+    !s.trim().is_empty()&&s.encode_utf16().count()<=64&&s.chars().all(|c|c.is_alphanumeric()||matches!(c,' '|'.'|'_'|'+'|'@'|'('|')'|'#'|'-'))
+}
+fn same_profile(a:&str,b:&str)->bool{a.to_lowercase()==b.to_lowercase()}
+fn parse_profiles(s:&str,labels:&[&str])->Vec<String>{
+    let mut found:Vec<String>=Vec::new();
+    for line in s.lines(){
+        let Some((label,name))=line.split_once(':')else{continue;};
+        let name=name.trim();
+        if labels.iter().any(|l|same_profile(label.trim(),l))&&valid_profile(name)&&!found.iter().any(|p|same_profile(p,name)){found.push(name.into());}
+    }
+    found
+}
+pub fn saved_profiles()->io::Result<Vec<String>>{
+    Ok(parse_profiles(&wlan(&["wlan","show","profiles"],6000,true)?,
+        &["All User Profile","Current User Profile","Hồ sơ tất cả người dùng","Hồ sơ người dùng hiện tại"]))
+}
+pub fn current_profile()->Option<String>{
+    let text=wlan(&["wlan","show","interfaces"],5000,true).ok()?;
+    // Count actual interface profile records, not distinct names.
+    let mut values=text.lines().filter_map(|line|{
+        let (label,name)=line.split_once(':')?;
+        (["Profile","Hồ sơ"].iter().any(|l|same_profile(label.trim(),l))).then_some(name.trim())
+    });
+    let name=values.next()?;if values.next().is_some()||!valid_profile(name){return None;}Some(name.into())
+}
+pub fn profile_restored(original:&str)->bool{current_profile().is_some_and(|p|same_profile(&p,original))}
+fn has_saved_profile(name:&str)->bool{
+    valid_profile(name)&&wlan(&["wlan","show","profile",&format!("name={name}")],5000,false).is_ok()
+}
+fn connect_saved(name:&str)->bool{
+    has_saved_profile(name)&&wlan(&["wlan","connect",&format!("name={name}")],10000,false).is_ok()
+}
+#[derive(Clone,Debug,Default,serde::Serialize,serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Profiles{pub internet:Vec<String>,pub office:Vec<String>}
+impl Profiles{
+    fn path(data:&Path)->PathBuf{data.join("worker-wifi-profiles.json")}
+    fn valid(&self)->bool{
+        let valid=|v:&Vec<String>|v.len()<=6&&v.iter().enumerate().all(|(i,s)|valid_profile(s)&&!v[..i].iter().any(|p|same_profile(p,s)));
+        valid(&self.internet)&&valid(&self.office)&&!self.internet.iter().any(|s|self.office.iter().any(|p|same_profile(p,s)))
+    }
+    pub fn load(data:&Path)->io::Result<Self>{
+        let f=match fs::File::open(Self::path(data)){Ok(f)=>f,Err(e)if e.kind()==io::ErrorKind::NotFound=>return Ok(Self::default()),Err(e)=>return Err(e)};
+        let mut raw=Vec::new();f.take(16385).read_to_end(&mut raw)?;
+        if raw.len()>16384{return Err(route_error("NETWORK_PROFILES_INVALID"));}
+        let p:Self=serde_json::from_slice(&raw).map_err(|_|route_error("NETWORK_PROFILES_INVALID"))?;
+        if !p.valid(){return Err(route_error("NETWORK_PROFILES_INVALID"));}Ok(p)
+    }
+    pub fn save(&self,data:&Path)->io::Result<()>{
+        if !self.valid(){return Err(route_error("NETWORK_PROFILES_INVALID"));}
+        let saved=saved_profiles()?;
+        if self.internet.iter().chain(self.office.iter()).any(|p|!saved.iter().any(|s|same_profile(s,p))){
+            return Err(route_error("NETWORK_PROFILES_NOT_SAVED"));
+        }
+        crate::windows_session::atomic_write(&Self::path(data),&serde_json::to_vec(self).map_err(|_|route_error("NETWORK_PROFILES_INVALID"))?)
+    }
+    pub fn has_fallback(&self)->bool{
+        if !self.valid(){return false;}
+        let Some(original)=current_profile()else{return false;};
+        has_saved_profile(&original)&&self.internet.iter().any(|p|!same_profile(p,&original)&&has_saved_profile(p))
+    }
+}
+fn restore_original(original:&str)->bool{
+    if profile_restored(original){return true;}
+    if !connect_saved(original){return false;}
+    for _ in 0..8{if profile_restored(original){return true;}thread::sleep(Duration::from_millis(750));}
+    false
+}
+pub fn worker_ready(token:&str)->bool{
+    crate::windows_http::probe_worker_capability(token)==Reachability::Ready
+}
+/// Single local SKU lane holds this scope. The original profile is retained
+/// only in memory; a failed restore remains visible to the application gate.
+pub struct WorkerRoute{original:Option<String>,target:Option<String>,restore:Arc<Mutex<Option<String>>>}
+impl WorkerRoute{
+    pub fn switched(&self)->bool{self.original.is_some()}
+    fn set_restore(&self,value:Option<String>){if let Ok(mut s)=self.restore.lock(){*s=value;}}
+    fn restore_now(&self)->bool{
+        let Some(original)=self.original.as_deref()else{return true;};
+        let ok=restore_original(original);
+        if ok{self.set_restore(None);}else{self.set_restore(Some(original.into()));}
+        ok
+    }
+    pub fn verify(&self,token:&str)->bool{
+        self.target.as_ref().is_none_or(|t|profile_restored(t))&&worker_ready(token)
+    }
+    pub fn open(profiles:&Profiles,token:&str,restore:Arc<Mutex<Option<String>>>,
+        mut allowed:impl FnMut()->bool,permission:impl FnOnce()->bool,begin:impl FnOnce())->io::Result<Self>{
+        let mut scope=Self{original:None,target:None,restore};
+        match crate::windows_http::probe_worker_capability(token){
+            Reachability::Ready=>return Ok(scope),
+            Reachability::Unreachable=>{},
+            _=>return Err(route_error("NETWORK_WORKER_UNAVAILABLE")),
+        }
+        if !profiles.valid()||!allowed(){return Err(route_error("NETWORK_SWITCH_BUSY"));}
+        let original=current_profile().ok_or_else(||route_error("NETWORK_PROFILES_NOT_APPROVED"))?;
+        if !has_saved_profile(&original)||!profiles.internet.iter().any(|p|!same_profile(p,&original)&&has_saved_profile(p)){
+            return Err(route_error("NETWORK_PROFILES_NOT_APPROVED"));
+        }
+        if !permission()||!allowed(){return Err(route_error("NETWORK_SWITCH_DEFERRED"));}
+        begin();
+        scope.original=Some(original.clone());
+        for target in &profiles.internet{
+            if same_profile(target,&original)||!has_saved_profile(target){continue;}
+            if !allowed(){return Err(route_error("NETWORK_SWITCH_BUSY"));}
+            scope.set_restore(Some(original.clone()));
+            if connect_saved(target){
+                for _ in 0..3{
+                    if !allowed(){return Err(route_error("NETWORK_SWITCH_BUSY"));}
+                    if profile_restored(target){
+                        match crate::windows_http::probe_worker_capability(token){
+                            Reachability::Ready=>{scope.target=Some(target.clone());return Ok(scope);},
+                            Reachability::Unknown=>return Err(route_error("NETWORK_WORKER_UNAVAILABLE")),
+                            Reachability::Unreachable=>{},
+                        }
+                    }
+                    thread::sleep(Duration::from_millis(1500));
+                }
+            }
+            if !scope.restore_now(){return Err(route_error("NETWORK_RESTORE_FAILED"));}
+        }
+        Err(route_error("NETWORK_WORKER_NOT_READY"))
+    }
+    pub fn finish(mut self)->io::Result<()>{
+        let ok=self.restore_now();self.original=None;
+        if ok{Ok(())}else{Err(route_error("NETWORK_RESTORE_FAILED"))}
+    }
+}
+impl Drop for WorkerRoute{fn drop(&mut self){let _=self.restore_now();}}
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -108,5 +284,13 @@ mod tests{
         assert_eq!(Mode::classify(Unreachable,Unreachable),Mode::Unavailable);
         assert_eq!(Mode::classify(Ready,Ready).wire(),"INTERNET");
         assert!(Mode::Office.blocks_worker());
+    }
+    #[test]fn local_profile_validation_and_order(){
+        let input="    All User Profile : Network A\n    Hồ sơ người dùng hiện tại : Mạng B\n    All User Profile : network a\n    User profiles : ignored";
+        assert_eq!(parse_profiles(input,&["All User Profile","Hồ sơ người dùng hiện tại"]),vec!["Network A","Mạng B"]);
+        assert!(!valid_profile("bad\";command"));
+        let p=Profiles{internet:vec!["A".into(),"B".into()],office:vec!["a".into()]};
+        assert!(!p.valid());
+        assert!(Profiles{internet:vec!["B".into(),"A".into()],office:vec!["C".into()]}.valid());
     }
 }

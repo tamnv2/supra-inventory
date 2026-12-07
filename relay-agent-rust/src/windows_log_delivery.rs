@@ -154,6 +154,31 @@ fn queue(log:&Log,who:Identity,kind:&'static str,cutoff:i64)->Option<mpsc::Recei
 // older than a timestamp. A late record, clock reversal or partially rolled
 // interval must never be pruned. Run on the existing serialized writer lane.
 struct Receipt{first:i64,last:i64,hash:String}
+#[derive(Clone)]
+pub struct DriveReceipt{upload_id:String,instance:String,at:i64}
+pub(crate) fn parse_drive_receipt(fields:&Value)->Option<DriveReceipt>{
+    use crate::ha_wire::{get_int,get_string};
+    let id=get_string(fields,"log_drive_synced_upload_id");
+    let instance=get_string(fields,"log_drive_synced_agent_instance_id");
+    let at=get_int(fields,"log_drive_synced_at_ms");
+    if id.len()!=32||!id.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))||
+        instance.len()<8||instance.len()>160||!instance.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'))||at<=0{return None;}
+    Some(DriveReceipt{upload_id:id.into(),instance:instance.into(),at})
+}
+fn staged_path(who:&Identity,b:&Bundle)->PathBuf{who.pending().join(format!("{}.staged",b.id))}
+fn confirm_fallback(who:&Identity,r:&DriveReceipt,cancel:&AtomicBool,receipts:&mut Vec<Receipt>)->io::Result<bool>{
+    if r.instance!=who.instance||cancel.load(Ordering::Acquire){return Ok(false);}
+    let mut matches=list(who)?.into_iter().filter(|(p,_,_)|p.file_stem().and_then(|s|s.to_str()).is_some_and(|s|s.starts_with(&r.upload_id)));
+    let Some((path,_,_))=matches.next()else{return Ok(true);};
+    if matches.next().is_some(){return Err(invalid());}
+    let b=Bundle::read(who,&path)?;
+    if b.last>r.at||cancel.load(Ordering::Acquire){return Ok(false);}
+    let local=local_payload(b.value["kind"].as_str().ok_or_else(invalid)?,b.value["content"].as_str().ok_or_else(invalid)?)?;
+    if !local.is_empty(){receipts.push(Receipt{first:b.first,last:b.last,hash:digest(local)});}
+    fs::remove_file(path)?;
+    let _=fs::remove_file(staged_path(who,&b));
+    Ok(true)
+}
 fn read_log(path:&Path)->io::Result<Option<String>>{
     let f=match File::open(path){Ok(f)=>f,Err(e)if e.kind()==io::ErrorKind::NotFound=>return Ok(None),Err(e)=>return Err(e)};
     let cap=windows_logs::LIMIT+16*1024;
@@ -203,19 +228,30 @@ fn flush(who:&Identity,s:&AuthenticatedSession,gateway:&str,cancel:&AtomicBool,r
     for (path,_,_) in files.iter().take(24){
         if cancel.load(Ordering::Acquire)||s.expires_at_ms<=usage_guard::now_ms().saturating_add(60_000){return Ok(false);}
         let b=Bundle::read(who,path)?;
+        if gateway.is_empty(){
+            // Staging is not a Drive receipt. Keep the exact local bundle,
+            // and use the shared handoff receipt; no duplicate staging loop.
+            let marker=staged_path(who,&b);
+            if !marker.exists(){
+                if !crate::windows_http::stage_agent_log(s,&b.value){return Ok(false);}
+                windows_session::atomic_write(&marker,b.id.as_bytes())?;
+            }
+            return Ok(false);
+        }
         if !crate::windows_http::upload_agent_log(gateway,&s.id_token,&b.value){return Ok(false);}
         let local=local_payload(b.value["kind"].as_str().ok_or_else(invalid)?,b.value["content"].as_str().ok_or_else(invalid)?)?;
         if !local.is_empty(){receipts.push(Receipt{first:b.first,last:b.last,hash:digest(local)});}
         fs::remove_file(path)?; // only after explicit Drive receipt
+        let _=fs::remove_file(staged_path(who,&b));
     }
     Ok(files.len()<=24)
 }
 struct Task{cancel:Arc<AtomicBool>,join:JoinHandle<(io::Result<bool>,Vec<Receipt>)>}
 struct SupportSend{uid:String,user:String,due:i64,seal:mpsc::Receiver<io::Result<()>>,sealed:bool}
-pub struct Delivery{who:Identity,slot:Option<i64>,retry_at:i64,retries:u8,task:Option<Task>,prune_result:Option<mpsc::Receiver<io::Result<usize>>>,support:Option<SupportSend>}
+pub struct Delivery{who:Identity,slot:Option<i64>,retry_at:i64,retries:u8,task:Option<Task>,prune_result:Option<mpsc::Receiver<io::Result<usize>>>,support:Option<SupportSend>,fallback_receipt:Option<DriveReceipt>}
 impl Delivery{
     pub fn new(data:PathBuf,instance:String,machine:String)->Self{
-        Self{who:Identity{dir:data,instance,machine},slot:None,retry_at:0,retries:0,task:None,prune_result:None,support:None}
+        Self{who:Identity{dir:data,instance,machine},slot:None,retry_at:0,retries:0,task:None,prune_result:None,support:None,fallback_receipt:None}
     }
     pub fn seal_local(&self,log:&Log,kind:&'static str){
         let _=queue(log,self.who.clone(),kind,usage_guard::now_ms());
@@ -269,8 +305,19 @@ impl Delivery{
         if !log.snapshot(move|dir|{let _=tx.send(seal_with_support(dir,&who,"manual",now,Some(&request)));}){return false;}
         self.support=Some(SupportSend{uid:session.firebase_uid.clone(),user:session.app_user_id.clone(),due,seal:rx,sealed:false});true
     }
+    pub fn observe_receipt(&mut self,r:DriveReceipt){
+        if r.instance==self.who.instance&&self.fallback_receipt.as_ref().is_none_or(|old|old.at<=r.at){self.fallback_receipt=Some(r);}
+    }
     pub fn tick(&mut self,log:&Log,session:Option<Arc<AuthenticatedSession>>,gateway:&'static str,wake:Arc<dyn Fn()+Send+Sync>)->Option<bool>{
-        let now=usage_guard::now_ms();let result=self.reap(log,now);let Some(session)=session else{self.support=None;return result;};
+        let now=usage_guard::now_ms();let result=self.reap(log,now);let Some(session)=session else{self.support=None;self.fallback_receipt=None;return result;};
+        if self.task.is_none()&&self.prune_result.is_none(){
+            if let Some(r)=self.fallback_receipt.take(){
+                let cancel=Arc::new(AtomicBool::new(false));let stop=cancel.clone();let who=self.who.clone();let notify=wake.clone();
+                if let Ok(join)=thread::Builder::new().name("supra-log-drive-receipt".into()).spawn(move||{
+                    let mut receipts=Vec::new();let result=confirm_fallback(&who,&r,&stop,&mut receipts);notify();(result,receipts)
+                }){self.task=Some(Task{cancel,join});return result;}
+            }
+        }
         if let Some(mut pending)=self.support.take(){
             if pending.uid==session.firebase_uid&&pending.user==session.app_user_id{
                 let keep=if pending.sealed{true}else{match pending.seal.try_recv(){
@@ -302,7 +349,7 @@ impl Delivery{
         let now=usage_guard::now_ms();let _=self.reap(log,now);
         self.start(log,session,gateway,wake,Some("manual"),now)
     }
-    pub fn cancel(&mut self){self.support=None;if let Some(t)=self.task.as_ref(){t.cancel.store(true,Ordering::Release);}}
+    pub fn cancel(&mut self){self.support=None;self.fallback_receipt=None;if let Some(t)=self.task.as_ref(){t.cancel.store(true,Ordering::Release);}}
 }
 impl Drop for Delivery{fn drop(&mut self){self.cancel();}}
 #[cfg(test)]
@@ -343,6 +390,23 @@ mod tests{
         assert_eq!(fs::read_to_string(&current).unwrap(),format!("{late}{unconfirmed}"));
         let replay=Receipt{first:at,last:at+2,hash:digest(&format!("{first}{second}"))};
         assert_eq!(prune(&root,&[replay]).unwrap(),0);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]fn fallback_receipt_requires_exact_instance_and_bundle(){
+        let root=std::env::temp_dir().join(format!("supra-log-fallback-{}-{}",std::process::id(),usage_guard::now_ms()));
+        let who=Identity{dir:root.join("Data"),instance:"fixture-1234".into(),machine:"fixture".into()};
+        fs::create_dir_all(who.pending()).unwrap();
+        let at=crate::ha_wire::utc_ms("2026-12-07T02:00:00Z").unwrap();
+        let row=format!("{} RUST Login count=1\n",stamp(at).unwrap());
+        let b=Bundle::new(&who,"checkpoint",at,at+1,&row).unwrap();
+        let path=who.pending().join(format!("{}.json",b.id));fs::write(&path,serde_json::to_vec(&b.value).unwrap()).unwrap();
+        let mut r=DriveReceipt{upload_id:b.id[..32].into(),instance:"foreign-1234".into(),at:at+2};
+        let mut receipts=Vec::new();let cancel=AtomicBool::new(false);
+        assert!(!confirm_fallback(&who,&r,&cancel,&mut receipts).unwrap());assert!(path.exists());
+        r.instance=who.instance.clone();r.at=at;
+        assert!(!confirm_fallback(&who,&r,&cancel,&mut receipts).unwrap());assert!(path.exists());
+        r.at=at+2;assert!(confirm_fallback(&who,&r,&cancel,&mut receipts).unwrap());assert!(!path.exists());
+        assert_eq!(receipts.len(),1);assert_eq!(receipts[0].hash,digest(&row));
         fs::remove_dir_all(root).unwrap();
     }
     #[test]fn seal_and_recover_without_credentials_or_unconfirmed_deletion(){

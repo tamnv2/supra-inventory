@@ -321,6 +321,56 @@ pub(crate) fn upload_agent_log(gateway:&str,token:&str,bundle:&Value)->bool{
     body.get("ok").and_then(Value::as_bool)==Some(true)&&body.get("drive_synced").and_then(Value::as_bool)==Some(true)&&
         body.get("file_id").and_then(Value::as_str).is_some_and(|s|!s.is_empty())
 }
+// D157/D158 legacy log staging is used ONLY when the configured Apps
+// Script route is absent, never on a transient rejection of that route.
+// The existing collection accepts create-only parts and a server receipt.
+fn log_commit(s:&auth::AuthenticatedSession,bundle:&Value)->Option<(Vec<u8>,usize)>{
+    use crate::ha_wire::{string_field as sf,int_field as int};
+    use serde_json::json;
+    if !((s.role=="ADMIN"&&s.base_role=="ADMIN")||(s.role=="PICKPACK_ADMIN"&&s.base_role=="PICKPACK_ADMIN"))||
+        s.app_user_id.is_empty()||s.firebase_uid.is_empty()||s.expires_at_ms<=crate::usage_guard::now_ms(){return None;}
+    let get=|k:&str|bundle.get(k).and_then(Value::as_str);
+    let id=get("bundle_id")?;
+    if id.len()!=64||!id.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){return None;}
+    let upload=&id[..32];let instance=get("agent_instance_id")?;let machine=get("machine")?;
+    if instance.len()<8||instance.len()>160||!instance.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'))||
+        machine.is_empty()||machine.chars().count()>160||machine.chars().any(char::is_control)||get("source")?!="AGENT"{return None;}
+    let kind=get("kind")?;let tail=get("file_name")?.strip_prefix(&format!("{kind}_agent_"))?;
+    // Registered legacy function/rules accept these names (not the newer
+    // checkpoint/manual/session gateway filename). Preserve the payload.
+    let stem=tail.strip_suffix(".log")?;
+    let (head,time)=stem.rsplit_once('_')?;let (slug,date)=head.rsplit_once('_')?;
+    if slug.is_empty()||!slug.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'_'|b'-'))||
+        date.len()!=8||time.len()!=6||!date.bytes().chain(time.bytes()).all(|b|b.is_ascii_digit()){return None;}
+    let prefix=match kind{"checkpoint"=>"scheduled_agent_","manual"|"session"|"recovery"=>"agent_",_=>return None};
+    let filename=format!("{prefix}{tail}");if filename.len()>160{return None;}
+    let generated=bundle.get("last_at_ms")?.as_i64()?;if generated<=0{return None;}
+    let content=get("content")?;if content.is_empty()||content.len()>512*1024{return None;}
+    let mut chunks=Vec::new();let mut start=0;
+    while start<content.len(){let mut end=(start+320_000).min(content.len());while !content.is_char_boundary(end){end-=1;}
+        chunks.push(&content[start..end]);start=end;}
+    let count=chunks.len();if count==0||count>64{return None;}
+    let writes=chunks.into_iter().enumerate().map(|(i,content)|json!({
+        "update":{"name":format!("projects/supra-inventory-beta/databases/(default)/documents/relay_agent_log_uploads/{upload}-{i:03}"),
+        "fields":{"upload_id":sf(upload),"part_index":int(i as i64),"part_count":int(count as i64),
+            "status":sf(if i+1==count{"DIRECT_PENDING"}else{"DIRECT_PART"}),"source":sf("AGENT"),
+            "admin_user_id":sf(&s.app_user_id),"agent_instance_id":sf(instance),"machine":sf(machine),
+            "generated_at_ms":int(generated),"crash":{"booleanValue":false},"filename":sf(&filename),"content":sf(content)}},
+        "currentDocument":{"exists":false}
+    })).collect::<Vec<_>>();
+    Some((serde_json::to_vec(&json!({"writes":writes})).ok()?,count))
+}
+pub(crate) fn stage_agent_log(s:&auth::AuthenticatedSession,bundle:&Value)->bool{
+    let Some((body,count))=log_commit(s,bundle)else{return false;};
+    if s.id_token.is_empty()||!s.id_token.bytes().all(|b|b.is_ascii_graphic()){return false;}
+    // No generic Firestore path expansion. This exact source constructs all
+    // fields and create preconditions, and never retries an uncertain commit.
+    for _ in 0..count{crate::usage_guard::record_request("PATCH",false);}
+    let Ok(r)=send_https(HOST,crate::confirm_wire::COMMIT_PATH,"POST",Some(&s.id_token),"application/json; charset=utf-8",
+        "Agent-Auto-Confirm-Pick-Pack/D158",&body,10000,false)else{return false;};
+    (200..300).contains(&r.response.status)&&serde_json::from_slice::<Value>(&r.response.body).ok()
+        .and_then(|v|v.get("writeResults").and_then(Value::as_array).map(|a|a.len()))==Some(count)
+}
 /// A fresh Windows automatic-proxy session per attempt. Only safe GET network
 /// failures are retried; HTTP denial or mutation errors are never retried here.
 #[derive(Default)]
