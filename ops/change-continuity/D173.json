@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E433",
+    "id": "D173-E434",
     "date_vn": "2026-12-07",
-    "summary": "Integrated v195 browser storage move with isolated Rust profile and protected reopen; native CI pending",
-    "status": "RUST_BROWSER_STORAGE_INTEGRATED_CANDIDATE__PARITY_HELD",
+    "summary": "Storage revalidation repaired, fail-closed runtime hold and real native relocation smoke added",
+    "status": "RUST_STORAGE_REVALIDATION_AND_NATIVE_REOPEN_CANDIDATE__PARITY_HELD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -9729,6 +9729,31 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E434",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Repair storage target revalidation and add actual native profile move/reopen regression",
+      "status": "RUST_STORAGE_REVALIDATION_AND_NATIVE_REOPEN_CANDIDATE__PARITY_HELD",
+      "owner_approval": true,
+      "facts": [
+        "E433 committed 795a0471640483ebd890dc8da9b1b24e82ae9f4e; direct readback confirms storage source and E433 journal; Authority 47828661400, State 47828661323 and D172 isolation 47828661593 PASS; E433 native CI 47828661105 still running. E433 source audit found resolved managed target may not yet exist, so the repeated worker preflight incorrectly rejected a legitimate new destination.",
+        "Correct revalidation: only raw user-selected parent must exist; derived exact managed target may be absent, and all existing namespace, drive, reparse and empty checks still apply. On any unverified migration stop/rollback/reopen, retain a hard local business hold (including automatic and manual WMS actions) until verified resume or restart. No lease/listener is intentionally retained during copy; cleanup failures preserve recoverable old data.",
+        "Extend existing same-run native Agent+genuine fixed WebView2 offline smoke: start protected blank Host, close owned Host, copy actual created disposable profile to a strictly predetermined isolated target, reopen protected Host, verify CDP, finalize and check active config/old data cleanup. Existing synthetic rollback and path-denial tests retained. Host smoke accepts only this new predetermined TEMP fixture with exact marker/config/test file, no real profile or WMS navigation. Use same already downloaded runtime and CI job, no new provider request or job family. Signed staging uses same extended check.",
+        "No claim of runtime or CI success until exact new source tests finish. Production flag, protected operational/mixed-fleet gate, signed release, accepted base, D172, Stable and legacy channel unchanged."
+      ],
+      "evidence": "PR1006 E433 source and exact guard runs above; Rust storage, application worker, actual offline Host supervisor/native policy and existing package smoke; v195 D149 AgentBrowserStorage and Program remain behavior reference.",
+      "unverified": [
+        "E434 native compile and real profile migration smoke; actual installed authenticated mixed-fleet behavior, whole UI/Usage parity, remaining operational parity jobs, signing/OTA. No release PASS."
+      ],
+      "next_action": "Inspect consolidated exact-head native CI, repair any failure and continue remaining v195 parity and release gates without waiver.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -11037,8 +11062,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_BROWSER_STORAGE_INTEGRATED_CANDIDATE__PARITY_HELD",
-    "ci": "E433_NATIVE_CI_PENDING__E431_EXACT_CORE_PASS",
+    "code": "RUST_STORAGE_REVALIDATION_AND_NATIVE_REOPEN_CANDIDATE__PARITY_HELD",
+    "ci": "E434_NATIVE_CI_PENDING__E433_AUTHORITY_STATE_D172_PASS",
     "release": "HOLD_PARITY_AND_SIGNED_DISTRIBUTION_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,

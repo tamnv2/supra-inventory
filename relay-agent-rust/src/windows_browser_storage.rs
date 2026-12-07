@@ -122,8 +122,14 @@ pub fn current_root(p:&LocalPaths)->io::Result<PathBuf>{
 }
 pub fn target_root(p:&LocalPaths,selected:&Path)->io::Result<PathBuf>{
     let selected=resolved(selected)?;
-    if !checked_meta(&selected)?.is_some_and(|m|m.is_dir()){return Err(denied());}
-    let target=if leaf(&selected,ROOT)&&selected.parent().is_some_and(|a|leaf(a,NS)){selected}else{selected.join(NS).join(ROOT)};
+    // UI selects an existing parent. The worker revalidates the resolved
+    // managed target, which intentionally need not exist before migration.
+    let target=if leaf(&selected,ROOT)&&selected.parent().is_some_and(|a|leaf(a,NS)){
+        selected
+    }else{
+        if !checked_meta(&selected)?.is_some_and(|m|m.is_dir()){return Err(denied());}
+        selected.join(NS).join(ROOT)
+    };
     let target=managed(&target)?;
     let default=managed(&p.browser_root)?;
     let source=current_root(p)?;
@@ -230,7 +236,7 @@ impl Migration{
     pub fn finalize(self,p:&LocalPaths)->io::Result<bool>{
         if !same(&current_root(p)?,&self.target){return Err(denied());}
         if checked_meta(&self.source)?.is_none(){return Ok(true);}
-        if traverse(&self.source,None)?!=self.source_stats{return Ok(false);}
+        if traverse(&self.source,None).ok()!=Some(self.source_stats){return Ok(false);}
         // Default source pre-dates markers; exact isolated root only.
         let default=managed(&p.browser_root)?;
         if same(&default,&self.source){return Ok(fs::remove_dir_all(&self.source).is_ok());}
@@ -273,7 +279,11 @@ pub fn migrate_closed(p:&LocalPaths,target:&Path)->io::Result<Option<Migration>>
         }
         Ok(Some(Migration{source,target,source_stats:stats}))
     })();
-    if operation.is_err(){let _=cleanup_owned(&stage);}
+    if operation.is_err(){
+        // A failure before creating the marker can leave only an empty
+        // private directory. Never recursively delete an unmarked tree.
+        if cleanup_owned(&stage).is_err(){let _=fs::remove_dir(&stage);}
+    }
     operation
 }
 pub fn open_root(p:&LocalPaths)->io::Result<()>{

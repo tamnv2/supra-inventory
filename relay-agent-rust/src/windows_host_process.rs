@@ -145,10 +145,31 @@ pub fn offline_host_smoke()->io::Result<()>{
         !base.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.starts_with("supra-rust-host-smoke-")&&n.len()>22){return Err(denied());}
     let paths=crate::local_identity::LocalPaths::from_local_app_data(&base).ok_or_else(denied)?;
     if std::env::current_exe()?.canonicalize()?!=paths.install.join(crate::local_identity::EXE_NAME).canonicalize()?||
-        std::fs::symlink_metadata(&paths.browser_profile).is_ok(){return Err(denied());}
+        std::fs::symlink_metadata(&paths.browser_profile).is_ok()||
+        std::fs::symlink_metadata(&paths.browser_storage_config).is_ok(){return Err(denied());}
+    // One consolidated native roundtrip: real signed fixed WebView2 profile,
+    // then a closed-profile migration and a second protected real Host open.
+    offline_blank_roundtrip(&base,&paths.runtime)?;
+    let source=crate::windows_browser_storage::current_root(&paths)?;
+    let probe=source.join("synthetic-storage-smoke.txt");
+    std::fs::write(&probe,b"offline-migration-fixture")?;
+    let selected=base.join("storage-target");
+    std::fs::create_dir(&selected)?;
+    let target=crate::windows_browser_storage::target_root(&paths,&selected)?;
+    let migration=crate::windows_browser_storage::migrate_closed(&paths,&target)?.ok_or_else(denied)?;
+    if !probe.is_file()||std::fs::read(target.join("synthetic-storage-smoke.txt"))?!=b"offline-migration-fixture"{return Err(denied());}
+    if let Err(e)=offline_blank_roundtrip(&base,&paths.runtime){
+        migration.rollback(&paths)?;
+        return Err(e);
+    }
+    if !migration.finalize(&paths)?||source.exists()||
+        crate::windows_browser_storage::current_root(&paths)?!=target{return Err(denied());}
+    Ok(())
+}
+fn offline_blank_roundtrip(base:&Path,runtime:&Path)->io::Result<()>{
     let reservation=TcpListener::bind(("127.0.0.1",0))?;
     let port=reservation.local_addr()?.port();
-    let launch=HostLaunch::prepare(&base,&paths.runtime,port)?;
+    let launch=HostLaunch::prepare(base,runtime,port)?;
     let mut host=OwnedHost{process:Supervisor::spawn(launch.smoke_command(),move||drop(reservation))?,port};
     let deadline=Instant::now()+Duration::from_secs(40);
     loop{

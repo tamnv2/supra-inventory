@@ -173,7 +173,7 @@ try {
         if ((Get-AuthenticodeSignature -LiteralPath $installedRuntime).Status -ne 'Valid') { throw 'Installed runtime signature mismatch' }
         $installedAgent = Join-Path $rustRoot 'App/SUPRA.Inventory.Agent.Rust.exe'
         $hostSmoke = Start-Process -FilePath $installedAgent -ArgumentList '--offline-host-smoke' -PassThru
-        if (-not $hostSmoke.WaitForExit(90000)) { try {$hostSmoke.Kill()} catch {}; throw 'Signed native Host smoke timed out' }
+        if (-not $hostSmoke.WaitForExit(150000)) { try {$hostSmoke.Kill()} catch {}; throw 'Signed native Host migration smoke timed out' }
         if ($hostSmoke.ExitCode -ne 0) { throw 'Signed native Host runtime smoke failed' }
         Write-Host 'SIGNED_SETUP_INSTALL_REINSTALL_AND_REAL_FIXED_HOST_SMOKE_PASS'
     } finally { $env:LOCALAPPDATA = $priorLocal }

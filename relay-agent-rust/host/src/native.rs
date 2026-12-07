@@ -345,9 +345,22 @@ fn prepare(mut options:Options)->Result<Options>{
         let base=PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or_else(fail)?).canonicalize().map_err(|_|fail())?;
         let root=base.join(LOCAL_ROOT);
         let expected=root.join("ConfirmBrowser").join(PROFILE_LEAF);
-        if !smoke_root(&base)||runtime!=root.join("Runtime")||
-            resolve_before_create(&options.profile)?!=expected||
-            fs::symlink_metadata(&expected).is_ok(){return Err(fail());}
+        let moved_root=base.join("storage-target").join(LOCAL_ROOT).join("ConfirmBrowser");
+        let moved=moved_root.join(PROFILE_LEAF);
+        let actual=resolve_before_create(&options.profile)?;
+        if !smoke_root(&base)||runtime!=root.join("Runtime"){return Err(fail());}
+        if actual==expected{
+            if fs::symlink_metadata(&expected).is_ok(){return Err(fail());}
+        }else if actual==moved{
+            // Only the predetermined disposable migrated fixture is allowed.
+            // Not an arbitrary existing real user profile or a WMS URL.
+            let config=root.join("Data").join("browser-storage-root.txt");
+            let configured=fs::read_to_string(&config).map_err(|_|fail())?;
+            if Path::new(configured.trim())!=moved_root.as_path()||
+                fs::read(moved_root.join(".supra-rust-browser-root")).map_err(|_|fail())?!=b"SUPRA_RUST_V2_BROWSER_ROOT\n"||
+                fs::read(moved_root.join("synthetic-storage-smoke.txt")).map_err(|_|fail())?!=b"offline-migration-fixture"||
+                !expected.is_dir()||!moved.is_dir(){return Err(fail());}
+        }else{return Err(fail());}
     }
     // Validate the canonical existing ancestor and uncreated suffix before
     // any mkdir, then verify the actual final path again.

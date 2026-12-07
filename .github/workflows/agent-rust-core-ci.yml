@@ -256,9 +256,9 @@ jobs:
             Copy-Item -LiteralPath $hostExe -Destination (Join-Path $app 'SUPRA.Inventory.WebView2Host.Rust.exe')
             $env:LOCALAPPDATA = $base
             $p = Start-Process -FilePath $installedAgent -ArgumentList '--offline-host-smoke' -PassThru
-            if (-not $p.WaitForExit(90000)) { try {$p.Kill()} catch {}; throw 'Real Host smoke timed out' }
+            if (-not $p.WaitForExit(150000)) { try {$p.Kill()} catch {}; throw 'Real Host migration smoke timed out' }
             if ($p.ExitCode -ne 0) { throw 'Actual native Host runtime smoke failed' }
-            Write-Host 'REAL_FIXED_WEBVIEW2_HOST_PROTECTED_LOOPBACK_CDP_SMOKE_PASS__NO_WMS'
+            Write-Host 'REAL_FIXED_WEBVIEW2_HOST_PROTECTED_LOOPBACK_CDP_AND_STORAGE_REOPEN_SMOKE_PASS__NO_WMS'
           } finally {
             $env:LOCALAPPDATA = $prior
             Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue

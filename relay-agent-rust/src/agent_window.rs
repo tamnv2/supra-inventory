@@ -565,13 +565,13 @@ struct ApplicationBusiness{
     owner:Option<NativeBusiness>,network:Option<windows_network::Runtime>,network_attempted:bool,
     network_display:Option<(&'static str,bool)>,observation:Vec<supra_agent_core::picker_admin::Row>,own_calls:Vec<supra_agent_core::picker_admin::CallRef>,remote_permit:Option<supra_agent_core::remote_control::Permit>,roster_busy:bool,shift:ScheduleView,history_revision:Option<u64>,lock_revision:Option<u64>,lock_display:Vec<supra_agent_core::rate_wire::LockView>,lock_busy:bool,next_lock:Instant,
     next_ha:Instant,next_browser:Instant,next_open:Instant,next_start:Instant,
-    suppressed:bool,was_ready:bool,last_status:Option<&'static str>,
+    suppressed:bool,storage_hold:bool,was_ready:bool,last_status:Option<&'static str>,
     sku:supra_agent_core::sku_coordinator::Runtime,sku_lines:Vec<String>,sku_metrics:Option<String>,sku_ready:bool,sku_primary:bool,sku_task:Option<SkuTask>,
     consent:Option<Notice>,restore_target:Option<String>,
 }
 impl ApplicationBusiness{
     fn new()->Self{let now=Instant::now();Self{owner:None,network:None,network_attempted:false,network_display:None,observation:Vec::new(),own_calls:vec![],remote_permit:None,roster_busy:false,shift:Default::default(),history_revision:None,lock_revision:None,lock_display:vec![],lock_busy:false,next_lock:now,next_ha:now,next_browser:now,
-        next_open:now,next_start:now,suppressed:false,was_ready:false,last_status:None,
+        next_open:now,next_start:now,suppressed:false,storage_hold:false,was_ready:false,last_status:None,
         sku:Default::default(),sku_lines:vec![],sku_metrics:None,sku_ready:false,sku_primary:false,sku_task:None,consent:None,restore_target:None}}
     fn new_session(&mut self){self.stop_sku();self.network=None;self.network_attempted=false;self.network_display=None;self.observation.clear();self.own_calls.clear();self.remote_permit=None;self.roster_busy=false;self.shift=Default::default();self.history_revision=None;self.lock_revision=None;self.lock_display.clear();self.lock_busy=false;self.suppressed=false;self.was_ready=false;self.next_start=Instant::now();
         self.next_open=Instant::now();self.next_browser=Instant::now();self.next_ha=Instant::now();
@@ -581,7 +581,7 @@ impl ApplicationBusiness{
         stop_retaining_on_error(&mut self.owner,|b|runtime.stop_business(b,generation))
     }
     fn revoke_local(&mut self){self.stop_sku();self.network=None;self.network_attempted=false;self.network_display=None;self.observation.clear();self.own_calls.clear();self.remote_permit=None;self.roster_busy=false;self.shift=Default::default();self.history_revision=None;self.lock_revision=None;self.lock_display.clear();self.lock_busy=false;self.owner=None;self.was_ready=false;self.last_status=None;self.sku=Default::default();self.sku_lines.clear();self.sku_metrics=None;self.sku_ready=false;self.sku_primary=false;self.consent=None;}
-    fn route_blocked(&self)->bool{self.restore_target.is_some()||self.sku_task.as_ref().is_some_and(|t|t.gate.route_active())}
+    fn route_blocked(&self)->bool{self.storage_hold||self.restore_target.is_some()||self.sku_task.as_ref().is_some_and(|t|t.gate.route_active())}
     fn stop_sku(&mut self){
         if let Some(task)=self.sku_task.take(){
             let restore=task.gate.restore.clone();drop(task);
@@ -606,6 +606,10 @@ impl ApplicationBusiness{
     fn tick(&mut self,runtime:&mut SessionRuntime<'_>,web:&mut Option<WebSession>,tx:&Sender<Event>,window:usize,
         wake:Arc<dyn Fn()+Send+Sync>,signal:&AtomicBool,ui_busy:&AtomicBool,log:&Log)->Result<(),Error>{
         if !RELEASE_PARITY_READY||runtime.session().is_none(){return Ok(());}
+        if self.storage_hold{
+            self.status(tx,window,"Tạm dừng nghiệp vụ: chưa xác minh được nơi lưu Web Agent. Kiểm tra và khởi động lại Agent.");
+            return Ok(());
+        }
         if self.owner.as_ref().is_some_and(NativeBusiness::stopping){return Ok(());}
         if self.owner.is_none(){
             if Instant::now()<self.next_start{return Ok(());}
@@ -974,7 +978,7 @@ fn move_browser_storage(runtime:&mut SessionRuntime<'static>,business:&mut Appli
     let target=storage::target_root(&paths,selected).map_err(|_|Error::LocalStorage)?;
     if source==target{return Ok(false);}
     let was_active=web.is_some();let suppressed=business.suppressed;
-    business.suppressed=true;
+    business.suppressed=true;business.storage_hold=true;
     // Clear the lease/listeners before any potentially long disk operation.
     if let Err(e)=business.stop(runtime){return Err(e);}
     if let Err(e)=stop_web(web){return Err(e);}
@@ -996,11 +1000,11 @@ fn move_browser_storage(runtime:&mut SessionRuntime<'static>,business:&mut Appli
     let migration=match storage::migrate_closed(&paths,&target){
         Ok(Some(m))=>m,
         Ok(None)=>{
-            reopen(runtime,web)?;business.suppressed=suppressed;business.changed_browser();return Ok(false);
+            reopen(runtime,web)?;business.suppressed=suppressed;business.storage_hold=false;business.changed_browser();return Ok(false);
         },
         Err(_)=>{
             if storage::current_root(&paths).is_ok_and(|p|p==source){
-                reopen(runtime,web)?;business.suppressed=suppressed;business.changed_browser();
+                reopen(runtime,web)?;business.suppressed=suppressed;business.storage_hold=false;business.changed_browser();
             }
             return Err(Error::LocalStorage);
         }
@@ -1011,11 +1015,14 @@ fn move_browser_storage(runtime:&mut SessionRuntime<'static>,business:&mut Appli
         // A replaced session cannot reopen a browser. Keep the old root.
         if definitive(&e){return Err(e);}
         reopen(runtime,web)?;
-        business.suppressed=suppressed;business.changed_browser();
+        business.suppressed=suppressed;business.storage_hold=false;business.changed_browser();
         return Err(e);
     }
-    let cleanup=migration.finalize(&paths).map_err(|_|Error::LocalStorage)?;
-    business.suppressed=suppressed;business.changed_browser();
+    let cleanup=match migration.finalize(&paths){
+        Ok(cleanup)=>cleanup,
+        Err(_)=>{stop_web(web)?;return Err(Error::LocalStorage);}
+    };
+    business.suppressed=suppressed;business.storage_hold=false;business.changed_browser();
     Ok(cleanup)
 }
 fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sender<Action>,tx:Sender<Event>,window:usize,ui_busy:Arc<AtomicBool>){
@@ -1215,6 +1222,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
             Action::ManualSearch(..)=>LogCode::ManualSearch,Action::ManualConfirm(..)=>LogCode::ManualConfirm,Action::SkuRefresh=>LogCode::SkuRefresh,Action::SkuManual(..)=>LogCode::SkuManual,Action::NetworkRefresh|Action::NetworkProfiles|Action::NetworkSave(..)|Action::NetworkTest=>LogCode::NetworkRefresh,Action::Schedule(..)=>LogCode::Schedule,Action::PickerKick(..)=>LogCode::PickerKick,Action::RosterRefresh=>LogCode::RosterRefresh,Action::HandoffRefresh=>LogCode::HandoffRefresh,Action::HandoffSend(..)=>LogCode::HandoffSend,Action::PickerUnlock(..)=>LogCode::PickerUnlock,_=>LogCode::ActionFailed};
         let invalidate=matches!(&action,Action::Restore|Action::Login(..)|Action::Logout(..)|Action::Exit(..)|Action::OpenWeb|Action::ProtectWeb|Action::UnlockWeb(..)|Action::StopWeb(..)|Action::StorageMove(..));
         if invalidate{rows.clear();}
+        let storage_change=matches!(&action,Action::StorageMove(..));
         let authenticating=matches!(&action,Action::Restore|Action::Login(..));
         let browser_change=matches!(&action,Action::OpenWeb|Action::ProtectWeb|Action::UnlockWeb(..)|Action::StopWeb(..));
         if browser_change{
@@ -1388,7 +1396,12 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
             let cleared=runtime.expire_local().is_ok();
             if stopped&&cleared{"Phiên Agent đã bị thay thế hoặc không còn hợp lệ. Vui lòng đăng nhập lại."}
             else{"Phiên đã mất quyền. Chưa xác minh dọn dẹp cục bộ; không thể tiếp tục nghiệp vụ."}
-        }else{match &result{Ok(())=>ok_text,Err(e)=>error_text(e)}};
+        }else{match &result{
+            Ok(())=>ok_text,
+            Err(_) if storage_change&&business.storage_hold=>"Không xác minh đổi nơi lưu. Đã giữ trạng thái tạm dừng nghiệp vụ; kiểm tra và khởi động lại Agent.",
+            Err(_) if storage_change=>"Không hoàn tất đổi nơi lưu Web Agent. Kiểm tra thư mục đích hoặc thử lại khi Agent rảnh.",
+            Err(e)=>error_text(e)
+        }};
         let authenticated=runtime.session().is_some();
         if (was_authenticated&&!authenticated)||(close&&result.is_ok()){delivery.cancel();delivery.seal_local(&log,"session");}
         if !authenticated||web.as_ref().is_none_or(|w|!w.protected()){rows.clear();}
