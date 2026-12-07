@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E394",
+    "id": "D173-E395",
     "date_vn": "2026-12-07",
-    "summary": "E393 native 5/5 verified; bounded typed local logging wired, remote delivery held",
-    "status": "RUST_LOCAL_DIAGNOSTICS_WIRED_GATEWAY_AND_PARITY_HELD",
+    "summary": "E394 exact CI verified; legacy classification and signed staging source, signer and parity still held",
+    "status": "RUST_SIGNED_PACKAGE_STAGING_SOURCE__SIGNER_AND_PARITY_HELD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -8808,6 +8808,32 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E395",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Classify release blockers and stage independent signed package",
+      "status": "RUST_SIGNED_PACKAGE_STAGING_SOURCE__SIGNER_AND_PARITY_HELD",
+      "owner_approval": true,
+      "facts": [
+        "Owner orders completion of release blockers and parallel independent work without removing mandatory gates. Exact E394 HEAD 29189a7832a505f0ea47cc7529cb36995cb96de3 Rust CI 47732596302 5/5 PASS; Authority 47732596039, State 47732596150, D172 isolation 47732596217 PASS.",
+        "Main ruleset 23574276 requires authority and continuity with strict up-to-date checks; classic branch protection readback disabled. Legacy diagnostic 47732596072 reproduced four failures on base 6c50cf711: E278 VERSION_194_REQUIRED, E019 historical D170/D171 Web-version assertion, E190 legacy C# browser/roster assertions and UI legacy invariants. No source/test/guard change or waiver.",
+        "E302 C# v195 actual workflow verifies SHA-256 tag/channel readback, not Authenticode signing. Approved Windows signing identity not verified in registry. Existing inventory-channel fixed runtime archive metadata SHA-256 f7f758131e025eb367b4e97bda59d4bf7f5506fcc703bf862d000daf25d45af2 verified; bytes and signature not yet verified.",
+        "Add Windows signed-package staging script: clean exact source, locked builds, existing config, pre-existing explicitly pinned certificate and approved timestamp endpoint, signed Agent/Host, exact existing runtime archive (runtime subtree only), signed setup with embedded payload hash and independent OTA manifest. Refuse when parity false or signer/config/digest/signature missing. No signing resource provision, publication or C# channel mutation.",
+        "Existing core CI adds PowerShell parser check, not a signed build test. Actual release and remaining product parity held."
+      ],
+      "unverified": [
+        "Exact new-head CI, signed script execution on authorized runner, trusted certificate and timestamp service, actual pinned runtime bytes and signed install/OTA, full v195 parity and mixed fleet. No FIELD/OWNER PASS."
+      ],
+      "evidence": "E394 Actions 47732596302/47732596039/47732596150/47732596217; legacy 47732596072; main ruleset 23574276; E302 workflow and existing runtime metadata.",
+      "next_action": "Verify exact new CI; identify existing approved signer or separately approve provisioning if unavailable; continue product parity, mixed-fleet and signed release gates without incomplete merge.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -10116,20 +10142,20 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_LOCAL_DIAGNOSTICS_WIRED_GATEWAY_AND_PARITY_HELD",
-    "ci": "E394_EXACT_CI_PENDING__E393_NATIVE_5_OF_5_PASS",
+    "code": "RUST_SIGNED_PACKAGE_STAGING_SOURCE__SIGNER_AND_PARITY_HELD",
+    "ci": "E395_EXACT_CI_PENDING__E394_NATIVE_5_OF_5_PASS",
     "release": "HOLD_PARITY_AND_SIGNED_DISTRIBUTION_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47731335919,
-    "core_ci_source_sha": "ca0f6042e0778c16953c12a42ba231e3dc96ed28",
-    "legacy_ci": "E393_EXACT_BASE_6c50cf711_LEGACY_DIAGNOSTIC_FAIL_47731335713__NO_WAIVER",
-    "host_ci_run": 47731335919,
-    "host_build": "E393_NATIVE_BUILD_PASS",
-    "latest_candidate_sha": "ca0f6042e0778c16953c12a42ba231e3dc96ed28",
-    "latest_candidate_ci": 47731335919,
-    "agent_build": "E393_NATIVE_BUILD_STARTUP_SMOKE_PASS",
+    "core_ci_run": 47732596302,
+    "core_ci_source_sha": "29189a7832a505f0ea47cc7529cb36995cb96de3",
+    "legacy_ci": "E394_EXACT_BASE_6c50cf711_LEGACY_DIAGNOSTIC_FAIL_47732596072__NO_WAIVER",
+    "host_ci_run": 47732596302,
+    "host_build": "E394_NATIVE_BUILD_PASS",
+    "latest_candidate_sha": "29189a7832a505f0ea47cc7529cb36995cb96de3",
+    "latest_candidate_ci": 47732596302,
+    "agent_build": "E394_NATIVE_BUILD_STARTUP_SMOKE_PASS",
     "automation": "PR_CI_BUILD_SMOKE_HASH_AND_ISOLATED_NATIVE_PAIR_INSTALL__NO_RELEASE",
     "toolchain_candidate": "PINNED_PRIOR_EXACT_CI_PASS",
     "execution_policy": "D173_E362_PRODUCT_FIRST_CRITICAL_PATH__INTEGRATED_BATCHES",
@@ -10137,7 +10163,7 @@
     "grpc_lock_sha256": "1917f501191fec16ed5f0c4f85c07241b7848515f35a2819db932dd5631c70ad",
     "baseline_release_target_sha": "1ad55bb30f65d2e4e374692401f9ae102e0769d8",
     "field_wms_policy": "OWNER_FIELD_TEST_AFTER_TECHNICAL_RELEASE__NO_PRE_RELEASE_LIVE_WMS_REQUIRED",
-    "signature_policy": "WINDOWS_TRUST_AND_APPROVED_CERT_SHA256_PIN_REQUIRED__SIGNER_RESOURCE_UNVERIFIED",
+    "signature_policy": "WINDOWS_TRUST_AND_APPROVED_CERT_SHA256_PIN_REQUIRED__STAGING_SOURCE__SIGNER_RESOURCE_UNVERIFIED",
     "ota_policy": "INDEPENDENT_GITHUB_AGENT_RUST_V2_CHANNEL__STRICT_SIGNED_SETUP_AND_VERSIONED_PAYLOAD__NOT_PUBLISHED"
   }
 }

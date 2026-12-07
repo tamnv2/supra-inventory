@@ -1,0 +1,141 @@
+# Prepare a signed independent v2 package on an authorized Windows signing runner.
+# No publication, certificate provisioning or legacy channel modification.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$SourceSha,
+    [Parameter(Mandatory)][string]$RuntimeArchive,
+    [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$RuntimeSha256,
+    [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$SignerSha256,
+    [Parameter(Mandatory)][uri]$TimestampServer,
+    [Parameter(Mandatory)][string]$OutputDirectory
+)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+if (-not $IsWindows) { throw 'Windows signing runner required' }
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$repo = (Resolve-Path (Join-Path $root '..')).Path
+$actualSource = (& git -C $repo rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0 -or $actualSource -cne $SourceSha) { throw 'Exact source mismatch' }
+$dirty = @(& git -C $repo status --porcelain)
+if ($LASTEXITCODE -ne 0 -or $dirty.Count -ne 0) { throw 'Clean exact checkout required' }
+$window = Get-Content -Raw -LiteralPath (Join-Path $root 'src/agent_window.rs')
+if ($window -notmatch '(?m)^const RELEASE_PARITY_READY:bool=true;\s*$') { throw 'RUST_RELEASE_PARITY_HELD' }
+# Reuse only the existing Host14 archive at its observed digest; do not copy C# Host.
+$approvedRuntimeSha = 'f7f758131e025eb367b4e97bda59d4bf7f5506fcc703bf862d000daf25d45af2'
+if ($RuntimeSha256 -cne $approvedRuntimeSha) { throw 'Unapproved fixed runtime digest' }
+$runtimeZip = (Resolve-Path -LiteralPath $RuntimeArchive).Path
+if ((Get-FileHash -LiteralPath $runtimeZip -Algorithm SHA256).Hash.ToLowerInvariant() -cne $RuntimeSha256) { throw 'Fixed runtime digest mismatch' }
+if ($TimestampServer.Scheme -ne 'https' -or $TimestampServer.UserInfo -or $TimestampServer.Fragment) { throw 'Approved HTTPS timestamp service required' }
+if ([string]::IsNullOrWhiteSpace($env:FIREBASE_API_KEY_BETA) -or $env:FIREBASE_API_KEY_BETA.Contains('__')) { throw 'Existing Firebase configuration required' }
+$gateway = $null
+if (-not [uri]::TryCreate($env:AGENT_LOG_GATEWAY_URL_BETA,[UriKind]::Absolute,[ref]$gateway) -or
+    $gateway.Scheme -ne 'https' -or $gateway.Host -ne 'script.google.com' -or
+    $gateway.AbsolutePath -notmatch '^/macros/s/[A-Za-z0-9_-]+/exec$' -or
+    $gateway.Query -or $gateway.Fragment -or $gateway.UserInfo) { throw 'Existing protected gateway configuration required' }
+function Cert-Sha256($certificate) {
+    $certificate.GetCertHashString([System.Security.Cryptography.HashAlgorithmName]::SHA256).ToLowerInvariant()
+}
+$certificates = @(Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert | Where-Object {
+    $_.HasPrivateKey -and (Cert-Sha256 $_) -ceq $SignerSha256
+})
+if ($certificates.Count -ne 1) { throw 'Approved signing certificate unavailable or ambiguous' }
+$certificate = $certificates[0]
+if ($certificate.NotBefore -gt (Get-Date) -or $certificate.NotAfter -le (Get-Date)) { throw 'Approved certificate not currently valid' }
+function Sign-Checked([string]$path) {
+    $null = Set-AuthenticodeSignature -FilePath $path -Certificate $certificate -HashAlgorithm SHA256 -TimestampServer $TimestampServer.AbsoluteUri
+    $signed = Get-AuthenticodeSignature -LiteralPath $path
+    if ($signed.Status -ne 'Valid' -or -not $signed.SignerCertificate -or
+        (Cert-Sha256 $signed.SignerCertificate) -cne $SignerSha256 -or -not $signed.TimeStamperCertificate) {
+        throw 'Authenticode trust, signer pin or timestamp verification failed'
+    }
+}
+function Build-Binary([string]$dir,[string]$target,[string]$bin) {
+    Push-Location $dir
+    try {
+        & cargo build --locked --release --target-dir $target --bin $bin
+        if ($LASTEXITCODE -ne 0) { throw 'Pinned native build failed' }
+    } finally { Pop-Location }
+    $file = Join-Path $target "release/$bin.exe"
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw 'Expected native executable missing' }
+    $file
+}
+function Test-PayloadPath([string]$name) {
+    $parts = $name.Split('/')
+    if ($name.Length -gt 512 -or $parts.Count -gt 12) { throw 'Runtime path outside installer policy' }
+    foreach ($part in $parts) {
+        if ($part.Length -gt 180 -or $part -cnotmatch '^[A-Za-z0-9_. -]+$' -or
+            $part.EndsWith('.') -or $part.EndsWith(' ') -or
+            $part.Split('.')[0] -match '^(|CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$') { throw 'Runtime path outside installer policy' }
+    }
+}
+$match = [regex]::Match((Get-Content -Raw -LiteralPath (Join-Path $root 'Cargo.toml')), '(?m)^version = "(2\.[0-9]+\.[0-9]+)"$')
+if (-not $match.Success) { throw 'Rust v2 version unavailable' }
+$version = $match.Groups[1].Value
+$v = $version.Split('.')
+if (-not (Get-Content -Raw -LiteralPath (Join-Path $root 'src/update_channel.rs')).Contains("major:$($v[0]),minor:$($v[1]),patch:$($v[2])")) { throw 'OTA version mismatch' }
+$output = [IO.Path]::GetFullPath($OutputDirectory)
+if (Test-Path -LiteralPath $output) { throw 'Output already exists; never overwrite' }
+$work = Join-Path ([IO.Path]::GetTempPath()) ("supra-rust-sign-" + [guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path $work
+$priorSigner = $env:SUPRA_RUST_SIGNER_SHA256
+$priorPayload = $env:SUPRA_RUST_PAYLOAD_SHA256
+try {
+    $env:SUPRA_RUST_SIGNER_SHA256 = $SignerSha256
+    Remove-Item Env:SUPRA_RUST_PAYLOAD_SHA256 -ErrorAction SilentlyContinue
+    $agent = Build-Binary $root (Join-Path $work 'agent-target') 'supra-agent-rust'
+    $hostExe = Build-Binary (Join-Path $root 'host') (Join-Path $work 'host-target') 'supra-agent-webview2-host-rust'
+    $tree = Join-Path $work 'payload'
+    $app = Join-Path $tree 'App'
+    $null = New-Item -ItemType Directory -Path $app
+    $stagedAgent = Join-Path $app 'SUPRA.Inventory.Agent.Rust.exe'
+    $stagedHost = Join-Path $app 'SUPRA.Inventory.WebView2Host.Rust.exe'
+    Copy-Item -LiteralPath $agent -Destination $stagedAgent
+    Copy-Item -LiteralPath $hostExe -Destination $stagedHost
+    Sign-Checked $stagedAgent
+    Sign-Checked $stagedHost
+    $legacy = Join-Path $work 'verified-runtime-source'
+    [IO.Compression.ZipFile]::ExtractToDirectory($runtimeZip,$legacy)
+    $runtime = Join-Path $legacy 'runtime'
+    $runtimeExe = Join-Path $runtime 'msedgewebview2.exe'
+    if (-not (Test-Path -LiteralPath $runtimeExe -PathType Leaf) -or
+        (Get-AuthenticodeSignature -LiteralPath $runtimeExe).Status -ne 'Valid') { throw 'Genuine signed fixed runtime required' }
+    $all = @(Get-ChildItem -LiteralPath $runtime -Recurse -Force)
+    if ($all.Count -eq 0 -or $all.Count -gt 19996) { throw 'Runtime entry bound exceeded' }
+    $total = [int64]((Get-Item -LiteralPath $stagedAgent).Length + (Get-Item -LiteralPath $stagedHost).Length)
+    foreach ($entry in $all) {
+        if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Runtime reparse point rejected' }
+        $relative = [IO.Path]::GetRelativePath($runtime,$entry.FullName).Replace('\','/')
+        Test-PayloadPath ("Runtime/" + $relative)
+        if (-not $entry.PSIsContainer) { $total += $entry.Length }
+        if ($total -gt 2147483648) { throw 'Expanded payload bound exceeded' }
+    }
+    Move-Item -LiteralPath $runtime -Destination (Join-Path $tree 'Runtime')
+    $dist = Join-Path $work 'dist'
+    $null = New-Item -ItemType Directory -Path $dist
+    $payload = Join-Path $dist 'agent-rust-payload.zip'
+    [IO.Compression.ZipFile]::CreateFromDirectory($tree,$payload,[IO.Compression.CompressionLevel]::Optimal,$false)
+    $payloadLength = (Get-Item -LiteralPath $payload).Length
+    if ($payloadLength -le 0 -or $payloadLength -gt 1073741824) { throw 'Payload size outside OTA policy' }
+    $payloadHash = (Get-FileHash -LiteralPath $payload -Algorithm SHA256).Hash.ToLowerInvariant()
+    $env:SUPRA_RUST_PAYLOAD_SHA256 = $payloadHash
+    $setup = Build-Binary $root (Join-Path $work 'agent-target') 'supra-agent-setup'
+    $stagedSetup = Join-Path $dist 'supra-agent-setup.exe'
+    Copy-Item -LiteralPath $setup -Destination $stagedSetup
+    Sign-Checked $stagedSetup
+    $setupLength = (Get-Item -LiteralPath $stagedSetup).Length
+    if ($setupLength -le 0 -or $setupLength -gt 67108864) { throw 'Setup size outside OTA policy' }
+    $manifest = [ordered]@{
+        schema_version=1; channel='agent-rust-v2'; tag="relay-agent-rust-v$version"; version=$version
+        source=$SourceSha
+        setup_sha256=(Get-FileHash -LiteralPath $stagedSetup -Algorithm SHA256).Hash.ToLowerInvariant()
+        setup_size_bytes=$setupLength; payload_sha256=$payloadHash; payload_size_bytes=$payloadLength
+    }
+    $manifest | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $dist 'agent-rust-latest.json') -Encoding utf8NoBOM
+    # No publication; signed installation/upgrade, mixed-fleet and release gates remain.
+    Move-Item -LiteralPath $dist -Destination $output
+    Write-Host 'SIGNED_RUST_PACKAGE_STAGED__INSTALL_OTA_RELEASE_GATES_REMAIN'
+} finally {
+    $env:SUPRA_RUST_SIGNER_SHA256 = $priorSigner
+    $env:SUPRA_RUST_PAYLOAD_SHA256 = $priorPayload
+    Remove-Item -LiteralPath $work -Recurse -Force
+}

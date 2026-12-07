@@ -32,6 +32,13 @@ jobs:
         run: |
           rustc --version
           cargo --version
+      - name: Parse signed package staging script (no signing or provider access)
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Get-Location) 'tools/stage-signed-package.ps1'), [ref]$tokens, [ref]$errors)
+          if ($errors.Count -ne 0) { throw 'Signed packaging script parser failure' }
       - name: Test deterministic core
         run: cargo test --locked --all-targets
       - name: Build native Agent and library (no release)
