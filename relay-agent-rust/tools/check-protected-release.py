@@ -44,10 +44,14 @@ def check():
     main=git("rev-parse","HEAD")
     if main!=os.environ.get("GITHUB_SHA"): deny("MAIN_SHA")
     parents=git("rev-list","--parents","-n","1","HEAD").split()
-    if len(parents)!=3 or parents[2]!=source: deny("EXACT_TWO_PARENT_MERGE")
+    if len(parents)!=3: deny("EXACT_TWO_PARENT_MERGE")
+    head=parents[2]
+    if git("merge-base",source,head)!=source or git("merge-base",parents[1],source)!=parents[1]: deny("SOURCE_ANCESTRY")
+    receipt_only={RECEIPT,"ops/change-continuity/D173.json","ops/project-state.json","ops/current-context.json"}
+    if set(git("diff","--name-only",source,head).splitlines())-receipt_only: deny("SOURCE_DRIFT_AFTER_CI")
+    if git("diff","--name-only",head,main): deny("MERGE_TREE_DRIFT")
     pr=api(f"pulls/{PR}")
-    if not pr.get("merged") or pr.get("merge_commit_sha")!=main or pr.get("head",{}).get("sha")!=source or pr.get("base",{}).get("ref")!="main": deny("PR_RECEIPT")
-    if git("diff","--name-only",source,main): deny("SOURCE_DRIFT_AFTER_CI")
+    if not pr.get("merged") or pr.get("merge_commit_sha")!=main or pr.get("head",{}).get("sha")!=head or pr.get("base",{}).get("ref")!="main": deny("PR_RECEIPT")
     allowed={
         ".github/workflows/agent-rust-core-ci.yml",".github/workflows/agent-rust-legacy-baseline.yml",
         ".github/workflows/agent-rust-protected-release.yml",".github/workflows/agent-rust-operational-parity.yml",
@@ -64,13 +68,22 @@ def check():
       "continuity":(".github/workflows/project-state-guard.yml",["continuity"]),
       "isolation":(".github/workflows/d173-d172-isolation.yml",None),
       "operational":(".github/workflows/agent-rust-operational-parity.yml",["operational-parity","mixed-fleet"])}
+    # Receipt is committed after source CI; never require a commit to contain its own SHA.
     runs=a.get("required_runs")
-    if not isinstance(runs,dict) or set(runs)!=set(expected) or len(set(runs.values()))!=len(expected): deny("REQUIRED_EVIDENCE")
+    if not isinstance(runs,dict) or set(runs)!=set(expected) or any(type(n) is not int or n<=0 for n in runs.values()) or len(set(runs.values()))!=len(expected): deny("REQUIRED_EVIDENCE")
+    final_runs=api(f"actions/runs?head_sha={head}&event=pull_request&per_page=100").get("workflow_runs",[])
     for k,(workflow,jobs) in expected.items():
         n=runs[k]
-        if type(n) is not int or n<=0: deny("RUN_ID")
         run=api(f"actions/runs/{n}")
         if not validate_run(run,source,workflow): deny("EXACT_RUN_"+k)
+        if not any(p.get("number")==PR and p.get("base",{}).get("sha")==parents[1] for p in run.get("pull_requests",[])): deny("RUN_PR_BASE_"+k)
+        if k in ("authority","continuity","isolation"):
+            candidates=[r for r in final_runs if validate_run(r,head,workflow)]
+            if not candidates: deny("FINAL_GUARD_"+k)
+            n=max(candidates,key=lambda r:r["id"])["id"]
+            run=api(f"actions/runs/{n}")
+            if not validate_run(run,head,workflow): deny("FINAL_GUARD_RUN_"+k)
+            if not any(p.get("number")==PR and p.get("base",{}).get("sha")==parents[1] for p in run.get("pull_requests",[])): deny("FINAL_GUARD_BASE_"+k)
         actual=api(f"actions/runs/{n}/jobs?per_page=100").get("jobs",[])
         if not actual or (jobs is not None and not validate_jobs(actual,jobs)) or any(j.get("conclusion") not in ("success","skipped") for j in actual): deny("JOB_"+k)
         if jobs is None and not any(j.get("conclusion")=="success" for j in actual): deny("ISOLATION_NOT_EXECUTED")

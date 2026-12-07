@@ -18,10 +18,10 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E408",
+    "checkpoint_id": "D173-E409",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_PROTECTED_INITIAL_RELEASE_PIPELINE_PREPARED__OPERATIONAL_PARITY_HELD",
+    "status": "RUST_RELEASE_GATE_SOURCE_PIN_REPAIRED__OPERATIONAL_PARITY_HELD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
@@ -38,7 +38,7 @@
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "D173 Rust protected initial release pipeline; operational/mixed-fleet evidence and production key verification held"
+    "scope": "D173 Rust release gate source pin repair; operational/mixed-fleet evidence and production signing held"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",

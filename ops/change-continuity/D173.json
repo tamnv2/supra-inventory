@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E408",
+    "id": "D173-E409",
     "date_vn": "2026-12-07",
-    "summary": "Protected initial Rust release workflow prepared; E407 signed native CI PASS; actual operational and mixed-fleet gates held",
-    "status": "RUST_PROTECTED_INITIAL_RELEASE_PIPELINE_PREPARED__OPERATIONAL_PARITY_HELD",
+    "summary": "Fix release authorization source pin and final guard evidence; parity held",
+    "status": "RUST_RELEASE_GATE_SOURCE_PIN_REPAIRED__OPERATIONAL_PARITY_HELD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -9119,6 +9119,27 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E409",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Correct protected release evidence pin without self-referential SHA",
+      "status": "RUST_RELEASE_GATE_SOURCE_PIN_REPAIRED__OPERATIONAL_PARITY_HELD",
+      "owner_approval": true,
+      "facts": [
+        "E408 exact HEAD 79cb08c2689524a73cfd25db1ee234d5e94ce72e; Authority 47770637485, continuity/state 47770637139, isolation 47770638052 success; native 47770638266 in progress at observation; legacy diagnostic 47770637239 FAIL, no waiver.",
+        "The initial gate incorrectly required the authorization receipt to contain its own commit SHA. Corrected: tested source must be ancestor of final PR head and include first merge parent; only authorization receipt, D173 journal, state and current index may differ after pinned CI. Merge tree must exactly match final PR head. Actual source CI and final head mandatory guard runs verified via live GitHub and PR/base identity. No release gate removed.",
+        "Operational/mixed-fleet tests, parity activation and production signing still held. No receipt fabricated, no main merge or release."
+      ],
+      "evidence": "E407 exact native CI 47769646178 PASS; E408 exact workflow runs above; E409 release gate source.",
+      "next_action": "Complete integrated parity and mixed fleet tests; verify latest candidate CI; only then authorize exact tested source and publish via protected release workflow.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -10427,8 +10448,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_PROTECTED_INITIAL_RELEASE_PIPELINE_PREPARED__OPERATIONAL_PARITY_HELD",
-    "ci": "E407_EXACT_NATIVE_5_OF_5_PASS__E408_CI_PENDING",
+    "code": "RUST_RELEASE_GATE_SOURCE_PIN_REPAIRED__OPERATIONAL_PARITY_HELD",
+    "ci": "E407_EXACT_NATIVE_5_OF_5_PASS__E408_NATIVE_PENDING_AT_OBSERVATION__E409_PENDING",
     "release": "HOLD_PARITY_AND_SIGNED_DISTRIBUTION_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
@@ -10441,7 +10462,7 @@
     "latest_candidate_sha": "dc963aeeb42396c6d522938c3d6beb426ef4e964",
     "latest_candidate_ci": 47769646178,
     "agent_build": "E407_NATIVE_BUILD_STARTUP_SMOKE_PASS",
-    "automation": "PROTECTED_INITIAL_RELEASE_WORKFLOW_PREPARED__MISSING_OPERATIONAL_AND_MIXED_FLEET_EVIDENCE__NO_RELEASE",
+    "automation": "PROTECTED_RELEASE_PIN_REPAIRED__OPERATIONAL_AND_MIXED_FLEET_EVIDENCE_REQUIRED",
     "toolchain_candidate": "PINNED_PRIOR_EXACT_CI_PASS",
     "execution_policy": "D173_E362_PRODUCT_FIRST_CRITICAL_PATH__INTEGRATED_BATCHES",
     "grpc_lock_resolution_run": 47693816643,
