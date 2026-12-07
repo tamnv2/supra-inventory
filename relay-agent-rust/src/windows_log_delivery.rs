@@ -18,7 +18,7 @@ fn typed_line(s:&str)->Option<i64>{
     let (at,tail)=s.split_once(" RUST ")?;
     let (code,count)=tail.split_once(" count=")?;
     if !matches!(code,"Start"|"Stop"|"Restore"|"CodeRequest"|"Login"|"Logout"|"Exit"|"WebOpen"|"WebCheck"|"WebProtect"|"WebUnlock"|"WebStop"|
-        "ManualSearch"|"ManualConfirm"|"SkuRefresh"|"SkuManual"|"NetworkRefresh"|"Schedule"|"RosterRefresh"|"HandoffRefresh"|"HandoffSend"|"PickerUnlock"|
+        "ManualSearch"|"ManualConfirm"|"SkuRefresh"|"SkuManual"|"NetworkRefresh"|"Schedule"|"RosterRefresh"|"PickerKick"|"HandoffRefresh"|"HandoffSend"|"PickerUnlock"|
         "HaTransition"|"NetworkTransition"|"ConfirmPending"|"ConfirmAcked"|"ConfirmDeferred"|"ConfirmForeignTerminal"|"ConfirmControlAck"|
         "ConfirmRestError"|"SessionRevoked"|"ActionFailed"|"LogDropped"|"LogPruned"|"LogPruneDeferred"|"SupportRequest"){return None;}
     if count.is_empty()||!count.bytes().all(|b|b.is_ascii_digit())||count.parse::<u64>().is_err(){return None;}

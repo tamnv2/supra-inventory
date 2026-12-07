@@ -10,7 +10,7 @@ const PROJECT:&str="supra-inventory-beta";
 const ADMIN:&str="ADMIN";
 const PICKPACK:&str="PICKPACK_ADMIN";
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Endpoint { Password, Refresh, PrivilegedCode, PrivilegedLogin, PrivilegedReauth, Gateway }
+pub enum Endpoint { Password, Refresh, PrivilegedCode, PrivilegedLogin, PrivilegedReauth, PickerRevoke, Gateway }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Error { Network, Http(u16), InvalidLogin, InvalidProof, InvalidResponse, Unauthorized, GatewayUnavailable }
 pub struct Response {pub status:u16,pub body:Value}
@@ -129,6 +129,13 @@ fn gateway_first(t:&mut impl Transport,endpoint:Endpoint,action:&str,body:Value,
     }
 }
 fn gateway_ok(r:&Response)->bool{r.body.get("ok").and_then(Value::as_bool).unwrap_or(successful(r.status))}
+pub fn revoke_picker(t:&mut impl Transport,s:&AuthenticatedSession,target:&crate::picker_admin::Target,instance:&str,id:&str)->Result<i64,Error>{
+    if !allowed_role(&s.role,&s.base_role)||s.id_token.is_empty(){return Err(Error::Unauthorized);}
+    let body=crate::picker_admin::body(target,instance,id).ok_or(Error::InvalidProof)?;
+    let r=gateway_first(t,Endpoint::PickerRevoke,"agent_picker_revoke_one",body,Some(&s.id_token))?;
+    if !successful(r.status){return Err(Error::Http(r.status));}
+    crate::picker_admin::receipt(&r.body,target,id).ok_or(Error::InvalidResponse)
+}
 pub fn request_code(t:&mut impl Transport,identifier:&str)->Result<(),Error>{
     let username=privileged_login(identifier).ok_or(Error::InvalidLogin)?;
     let r=gateway_first(t,Endpoint::PrivilegedCode,"request_privileged_auth_code",json!({"username":username}),None)?;
@@ -206,6 +213,18 @@ mod tests{
         assert_eq!(f.calls[1].0,Endpoint::Gateway);assert_eq!(f.calls[1].1["action"],"privileged_agent_login");
         let mut f=fake(vec![Ok(Response{status:401,body:Value::Null})]);
         assert_eq!(login(&mut f,"VPS","synthetic",None,0).err(),Some(Error::Http(401)));assert_eq!(f.calls.len(),1);
+    }
+    #[test]fn picker_revoke_transport_fallback_and_exact_receipt(){
+        let t=crate::picker_admin::Target{user:"test-user".into(),uid:"test-uid".into(),generation:5,label:"test".into()};
+        let id="single-0123456789abcdef0123456789abcdef";
+        let s=AuthenticatedSession{id_token:"synthetic".into(),refresh_token:"synthetic".into(),firebase_uid:"operator".into(),app_user_id:"operator".into(),login_name:"test".into(),role:ADMIN.into(),base_role:ADMIN.into(),expires_at_ms:1000};
+        let receipt=json!({"status":"android_session_revoked","user_id":t.user,"firebase_uid":t.uid,"request_id":id,"revoked_generation":6,"session_signal":"PUBLISHED_AFTER_AUTHORITY","ok":true});
+        let mut f=fake(vec![Err(Error::Network),Ok(Response{status:200,body:receipt})]);
+        assert_eq!(revoke_picker(&mut f,&s,&t,"synthetic-instance",id),Ok(6));
+        assert_eq!(f.calls[0].0,Endpoint::PickerRevoke);assert_eq!(f.calls[1].0,Endpoint::Gateway);
+        assert_eq!(f.calls[0].1["request_id"],f.calls[1].1["request_id"]);
+        let mut f=fake(vec![Ok(Response{status:403,body:Value::Null})]);
+        assert_eq!(revoke_picker(&mut f,&s,&t,"synthetic-instance",id),Err(Error::Http(403)));assert_eq!(f.calls.len(),1);
     }
     #[test]fn refresh_and_role_project_checks(){
         let mut f=fake(vec![Ok(response(ADMIN,ADMIN,PROJECT,false))]);

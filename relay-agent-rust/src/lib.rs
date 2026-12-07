@@ -84,3 +84,5 @@ pub mod windows_logs;
 pub mod windows_log_delivery;
 
 pub mod roster_view;
+
+pub mod picker_admin;

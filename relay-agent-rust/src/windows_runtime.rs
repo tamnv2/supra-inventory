@@ -86,6 +86,46 @@ fn roster_snapshot(s:&AuthenticatedSession,instance:&str,cancel:&AtomicBool)->Op
     for (label,rows) in sources{out.push(format!("— {label} —"));match rows{Some(r) if r.is_empty()=>out.push("Không có dữ liệu".into()),Some(r)=>out.extend(r),None=>out.push("Chưa xác minh được nguồn".into())}}
     Some(RosterRead{lines:out,sync,picker})
 }
+#[derive(Clone)]
+struct KickCommand{target:crate::picker_admin::Target,id:String,refreshed:bool}
+struct KickTask{cancel:Arc<AtomicBool>,command:KickCommand,join:Option<std::thread::JoinHandle<Result<(i64,bool),Error>>>}
+impl Drop for KickTask{fn drop(&mut self){self.cancel.store(true,Ordering::Release);if let Some(j)=self.join.take(){let _=j.join();}}}
+fn run_picker_kick(s:&AuthenticatedSession,instance:&str,gateway:&str,command:&KickCommand,cancel:&AtomicBool)->Result<(i64,bool),Error>{
+    use crate::{picker_admin as admin,ha_wire as h};
+    let mut store=FirestoreStore::new(WindowsSessionTransport);
+    let mut current=||!cancel.load(Ordering::Acquire)&&s.expires_at_ms>now_ms()&&
+        session_lifecycle::require_current(&mut store,s,instance).is_ok()&&!cancel.load(Ordering::Acquire);
+    if !current(){return Err(Error::VerificationDenied);}
+    // First admission verifies the selected generation against the direct
+    // Android authority. Retries reuse the exact command even if Worker
+    // already revoked it and the response was lost.
+    if !command.refreshed{
+        let url=format!("https://firestore.googleapis.com{}",crate::roster_view::PICKER_PATH);
+        let r=h::send(&mut WindowsSessionTransport,&s.gate_session(),"GET",&url,None,7000,false,"PICKER_KICK_PREFLIGHT").map_err(Error::Ha)?;
+        if r.status!=200{return Err(Error::Ha(StoreError::Http(r.status)));}
+        let doc:serde_json::Value=serde_json::from_slice(&r.body).map_err(|_|Error::Ha(StoreError::InvalidDocument))?;
+        if !doc.get("fields").is_some_and(|f|admin::present(f,&command.target)){return Err(Error::VerificationDenied);}
+    }
+    let mut wire=WindowsAuthTransport::new("",gateway);
+    if !current(){return Err(Error::VerificationDenied);}
+    let mut result=auth::revoke_picker(&mut wire,s,&command.target,instance,&command.id);
+    if matches!(result,Err(auth::Error::Network|auth::Error::Http(0|408|429|500|502|503|504))){
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        if !current(){return Err(Error::VerificationDenied);}
+        result=auth::revoke_picker(&mut wire,s,&command.target,instance,&command.id);
+    }
+    let generation=result.map_err(Error::Auth)?;
+    // Receipt is authoritative even if secondary shared display write fails.
+    let shared=admin::publish_kick(&mut WindowsSessionTransport,&s.gate_session(),&command.target,generation,now_ms,&mut current).is_ok();
+    Ok((generation,shared))
+}
+fn launch_kick(s:Arc<AuthenticatedSession>,instance:String,gateway:&'static str,command:KickCommand,wake:Arc<dyn Fn()+Send+Sync>)->Result<KickTask,Error>{
+    let cancel=Arc::new(AtomicBool::new(false));let flag=cancel.clone();let work=command.clone();
+    let join=std::thread::Builder::new().name("supra-picker-kick".into()).spawn(move||{
+        let result=run_picker_kick(&s,&instance,gateway,&work,&flag);wake();result
+    }).map_err(|_|Error::LocalStorage)?;
+    Ok(KickTask{cancel,command,join:Some(join)})
+}
 pub struct NativeBusiness{
     ha:NativeHa,confirm:crate::confirm_runtime::ConfirmRuntime,history:history::History,
     fleet:Vec<crate::presence::View>,
@@ -99,12 +139,13 @@ pub struct NativeBusiness{
     support_started:i64,support_seen:String,support_request:Option<crate::handoff::SupportRequest>,
     log_receipts:crate::windows_log_delivery::ReceiptQueue,
     roster_task:Option<RosterTask>,roster_last:i64,roster_snapshot:Vec<String>,picker_serial:u64,
+    kick_task:Option<KickTask>,kick_circuit:i64,
 }
 /// v195 D119/FirestoreConfirmationTransport: local generation-fenced
 /// presence projection, used for the accepted active-PDA watchdog cadence.
 /// Direct presence and shared Agent sync remain separate source contracts.
 #[derive(Clone,Debug,PartialEq,Eq)]
-struct PickerEntry{generation:i64,picklist:bool,label:String}
+struct PickerEntry{generation:i64,picklist:bool,label:String,uid:String}
 #[derive(Default,Clone,PartialEq,Eq)]
 struct PickerRoster{
     rows:std::collections::HashMap<String,PickerEntry>,
@@ -123,7 +164,7 @@ impl PickerRoster{
         if self.rows.get(id).is_some_and(|r|generation<=0||r.generation>=generation){return;}
         self.removed.remove(id);
         if self.rows.len()<2000||self.rows.contains_key(id){
-            self.rows.insert(id.clone(),PickerEntry{generation,picklist:true,label:id.clone()});self.revision=self.revision.wrapping_add(1);
+            self.rows.insert(id.clone(),PickerEntry{generation,picklist:true,label:id.clone(),uid:w.picker_uid.clone()});self.revision=self.revision.wrapping_add(1);
         }
     }
     fn apply(&mut self,f:&serde_json::Value)->Option<i64>{
@@ -146,7 +187,7 @@ impl PickerRoster{
                 count+=1;
                 let code=get_string(row,"employee_code");let name=get_string(row,"display_name");
                 let label=format!("{} · {}",if code.is_empty(){id}else{code},name).trim_end_matches(" · ").to_owned();
-                let p=PickerEntry{generation:get_int(row,"session_generation").max(0),picklist:get_string(row,"source")=="PICKLIST",label};
+                let p=PickerEntry{generation:get_int(row,"session_generation").max(0),picklist:get_string(row,"source")=="PICKLIST",label,uid:get_string(row,"firebase_uid").into()};
                 if incoming.get(id).is_none_or(|old|p.generation>old.generation||
                     p.generation==old.generation&&old.picklist&&!p.picklist){incoming.insert(id.into(),p);}
             }
@@ -184,6 +225,15 @@ impl PickerRoster{
     // v195 D161: shared presence changes are a second event path, not
     // a replacement for a newer direct observation. Every kick is fenced
     // by the revoked generation; unrelated counters must not repaint.
+    fn target(&self,id:&str)->Option<crate::picker_admin::Target>{
+        let row=self.rows.get(id)?;let t=crate::picker_admin::Target{user:id.into(),uid:row.uid.clone(),generation:row.generation,label:row.label.clone()};
+        (t.valid()&&self.removed.get(id).is_none_or(|g|t.generation>*g)).then_some(t)
+    }
+    fn revoke(&mut self,t:&crate::picker_admin::Target,g:i64){
+        let old=self.removed.entry(t.user.clone()).or_default();*old=(*old).max(g);
+        self.rows.retain(|id,row|!(id==&t.user&&row.generation<=g));
+        self.revision=self.revision.wrapping_add(1);
+    }
     fn apply_shared(&mut self,f:&serde_json::Value,direct_seen:bool)->Option<()>{
         use crate::ha_wire::{get_int,get_string};
         use serde_json::Value;
@@ -204,7 +254,7 @@ impl PickerRoster{
             let g=v.get("session_generation").and_then(|v|v.as_i64().or_else(||v.as_str()?.parse().ok())).unwrap_or(0).max(0);
             let code=get("employee_code");let name=get("display_name");
             let label=format!("{} · {}",if code.is_empty(){id}else{code},name).trim_end_matches(" · ").to_owned();
-            let p=PickerEntry{generation:g,picklist:get("source")=="PICKLIST",label};
+            let p=PickerEntry{generation:g,picklist:get("source")=="PICKLIST",label,uid:get("firebase_uid").into()};
             if incoming.get(id).is_none_or(|old|p.generation>old.generation||p.generation==old.generation&&old.picklist&&!p.picklist){incoming.insert(id.into(),p);}
         }
         for k in kicks{
@@ -295,22 +345,24 @@ impl NativeBusiness{
     pub fn schedule_view(&self,local:crate::ha_runtime::Local)->crate::shared_schedule::View{
         crate::shared_schedule::view(self.ha.coordinator.snapshot().filter(|_|self.healthy()),local.now,local.wms_ready&&local.owned_browser)
     }
-    pub fn observation_lines(&self)->Vec<String>{
+    pub fn kick_busy(&self)->bool{self.kick_task.is_some()}
+    pub fn observation_lines(&self)->Vec<crate::picker_admin::Row>{
         let verified=self.direct_seen&&self.sync.as_ref().is_some_and(|s|s.connected());
-        let mut out=vec![if verified{format!("PDA_READY: {}",self.picker.rows.len())}
-            else{"PDA: chưa có dữ liệu trực tiếp đã xác minh".into()}];
-        if let Some(s)=&self.sync_summary{if self.sync.as_ref().is_some_and(|l|l.connected()){out.push(s.clone());}}
+        let mut out=vec![(if verified{format!("PDA_READY: {}",self.picker.rows.len())}
+            else{"PDA: chưa có dữ liệu trực tiếp đã xác minh".into()},None)];
+        if let Some(s)=&self.sync_summary{if self.sync.as_ref().is_some_and(|l|l.connected()){out.push((s.clone(),None));}}
         if verified{
             let mut rows:Vec<_>=self.picker.rows.iter().map(|(id,p)|{
-                if let Some(a)=self.activity.picker(id,p.generation){
+                let label=if let Some(a)=self.activity.picker(id,p.generation){
                     format!("{} · {} · {}",p.label,a.label,crate::shared_schedule::hhmm(a.at))
-                }else{p.label.clone()}
+                }else{p.label.clone()};
+                (label,self.picker.target(id))
             }).collect();
-            rows.sort();out.extend(rows);
+            rows.sort_by(|a,b|a.0.cmp(&b.0).then(a.1.as_ref().map(|t|&t.user).cmp(&b.1.as_ref().map(|t|&t.user))));out.extend(rows);
         }
-        if self.roster_task.is_some(){out.push("Đang đọc danh sách từ 4 nguồn…".into());}
-        out.extend(self.roster_snapshot.iter().cloned());
-        if !self.activity.healthy(){out.push("Không lưu được hàng đợi hoạt động; dữ liệu cũ được giữ nguyên.".into());}
+        if self.roster_task.is_some(){out.push(("Đang đọc danh sách từ 4 nguồn…".into(),None));}
+        out.extend(self.roster_snapshot.iter().cloned().map(|s|(s,None)));
+        if !self.activity.healthy(){out.push(("Không lưu được hàng đợi hoạt động; dữ liệu cũ được giữ nguyên.".into(),None));}
         out
     }
     fn observe_consent(&mut self,record:Option<&crate::vps_wire::Reclaim>,stream:bool){
@@ -346,7 +398,7 @@ impl NativeBusiness{
     pub fn unlock_busy(&self)->bool{self.unlock_task.is_some()}
     pub fn reap_unlock(&mut self)->Option<Result<bool,Error>>{if !self.unlock_task.as_ref()?.join.as_ref()?.is_finished(){return None;}let mut t=self.unlock_task.take()?;Some(t.join.take()?.join().unwrap_or(Err(Error::HaStopUnverified)))}
     pub fn network_transition(&mut self)->Result<(),Error>{
-        self.roster_task=None;self.roster_snapshot.clear();
+        self.roster_task=None;self.roster_snapshot.clear();if let Some(k)=self.kick_task.as_ref(){k.cancel.store(true,Ordering::Release);}
         self.ha.lease.clear();self.ha.coordinator.mark_failure();
         self.stop_consent();self.stop_locks();self.stop_pending()?;self.stop_sync()?;self.activity.stop();self.summary.stop();
         self.reconnect=Default::default();self.sync_next=0;self.sync_backoff=2000;
@@ -569,10 +621,36 @@ impl<'a> SessionRuntime<'a>{
         let rate_epoch=Arc::new(AtomicU64::new(0));let mut confirm=crate::confirm_runtime::ConfirmRuntime::default();confirm.attach_rate_revision(rate_epoch.clone());
         Ok(NativeBusiness{ha:self.start_ha()?,confirm,history,locks:None,rate_epoch,lock_next:0,lock_backoff:2000,unlock_task:None,fleet:Vec::new(),pending:None,reconnect:crate::windows_realtime::Reconnect::default(),picker:PickerRoster::default(),sync:None,sync_next:0,sync_backoff:2000,sync_version:0,coordination_signal:String::new(),direct_seen:false,sync_summary:None,activity,summary:Default::default(),
             consent:None,consent_stream:false,consent_terminal:String::new(),consent_poll:0,consent_task:None,
-            handoff:None,handoff_seen:String::new(),handoff_receipt:None,handoff_sent:None,support_started:now_ms(),support_seen:String::new(),support_request:None,log_receipts:Default::default(),roster_task:None,roster_last:0,roster_snapshot:vec![],picker_serial:0})
+            handoff:None,handoff_seen:String::new(),handoff_receipt:None,handoff_sent:None,support_started:now_ms(),support_seen:String::new(),support_request:None,log_receipts:Default::default(),roster_task:None,roster_last:0,roster_snapshot:vec![],picker_serial:0,kick_task:None,kick_circuit:0})
     }
     /// Exact v195 AgentSync observation, available in all authenticated roles.
     /// Shared signals request an authority refresh; never grant PRIMARY.
+    pub fn start_picker_kick(&mut self,b:&mut NativeBusiness,target:crate::picker_admin::Target,gateway:&'static str,wake:Arc<dyn Fn()+Send+Sync>)->Result<(),Error>{
+        if b.stopping()||b.kick_busy()||now_ms()<b.kick_circuit||!b.direct_seen||!b.sync.as_ref().is_some_and(|l|l.connected())||
+            !b.picker.target(&target.user).is_some_and(|t|t.same(&target)){return Err(Error::VerificationDenied);}
+        self.refresh_if_needed()?;let s=self.session.as_ref().ok_or(Error::NotAuthenticated)?.clone();
+        if !b.ha.matches(&self.instance,&s){return Err(Error::IdentityChanged);}
+        let guid=windows_session::fresh_guid().map_err(|_|Error::LocalStorage)?.replace("-","");
+        let command=KickCommand{target,id:format!("single-{guid}"),refreshed:false};
+        if !crate::picker_admin::request_id(&command.id){return Err(Error::LocalStorage);}
+        b.kick_task=Some(launch_kick(s,self.instance.clone(),gateway,command,wake)?);Ok(())
+    }
+    pub fn reap_picker_kick(&mut self,b:&mut NativeBusiness,gateway:&'static str,wake:Arc<dyn Fn()+Send+Sync>)->Option<Result<bool,Error>>{
+        if !b.kick_task.as_ref()?.join.as_ref()?.is_finished(){return None;}
+        let mut task=b.kick_task.take()?;let result=task.join.take()?.join().unwrap_or(Err(Error::HaStopUnverified));
+        if !b.ha.matches(&self.instance,self.session.as_ref()?)||b.stopping(){return Some(Err(Error::IdentityChanged));}
+        match result{
+            Ok((g,shared))=>{b.picker.revoke(&task.command.target,g);b.picker_serial=b.picker_serial.wrapping_add(1);Some(Ok(shared))},
+            Err(Error::Auth(auth::Error::Http(401))) if !task.command.refreshed&&!task.cancel.load(Ordering::Acquire)=>{
+                let retry=(||{self.refresh_session(true)?;let s=self.session.as_ref().ok_or(Error::NotAuthenticated)?.clone();
+                    if !b.ha.matches(&self.instance,&s){return Err(Error::IdentityChanged);}
+                    let mut command=task.command.clone();command.refreshed=true;
+                    b.kick_task=Some(launch_kick(s,self.instance.clone(),gateway,command,wake)?);Ok(())})();
+                match retry{Ok(())=>None,Err(e)=>Some(Err(e))}
+            },
+            Err(e)=>{if matches!(e,Error::Auth(auth::Error::Http(401))){b.kick_circuit=now_ms().saturating_add(60_000);}Some(Err(e))}
+        }
+    }
     pub fn start_roster_refresh(&mut self,b:&mut NativeBusiness,wake:Arc<dyn Fn()+Send+Sync>)->Result<(),Error>{
         let now=now_ms();if b.stopping()||b.roster_busy()||(b.roster_last>0&&now.saturating_sub(b.roster_last)<10_000){return Err(Error::VerificationDenied);}
         self.refresh_if_needed()?;let s=self.session.as_ref().ok_or(Error::NotAuthenticated)?.clone();
@@ -929,7 +1007,7 @@ impl<'a> SessionRuntime<'a>{
     }
     /// Caller stops ingress before joining REST, lease and shared role.
     pub fn stop_business(&mut self,b:&mut NativeBusiness,generation:impl FnMut()->String)->Result<(),Error>{
-        b.roster_task=None;b.roster_snapshot.clear();b.ha.stopping=true;b.ha.lease.clear();b.stop_consent();b.stop_locks();b.stop_pending()?;b.stop_sync()?;b.activity.stop();b.summary.stop();b.confirm.stop();self.stop_ha(&mut b.ha,generation)
+        b.roster_task=None;b.roster_snapshot.clear();b.kick_task=None;b.ha.stopping=true;b.ha.lease.clear();b.stop_consent();b.stop_locks();b.stop_pending()?;b.stop_sync()?;b.activity.stop();b.summary.stop();b.confirm.stop();self.stop_ha(&mut b.ha,generation)
     }
     /// Serialized session worker only. Refresh before borrowing session and
     /// bind the production Firestore store to the Confirm authority adapter.

@@ -199,7 +199,8 @@ fn send_once(r:&Request<'_>)->Result<Response,Failure>{
     if path.split('?').next()==Some(crate::shared_schedule::SIGNAL_PATH)&&r.method=="PATCH"&&
         !crate::shared_schedule::valid_signal_request(path,r.body.unwrap_or(&[]))&&
         !crate::activity::valid_patch(path,r.body.unwrap_or(&[]))&&
-        !crate::daily_summary::valid_sync_patch(path,r.body.unwrap_or(&[])){return Err(Failure::Invalid);}
+        !crate::daily_summary::valid_sync_patch(path,r.body.unwrap_or(&[]))&&
+        !crate::picker_admin::valid_patch(path,r.body.unwrap_or(&[])){return Err(Failure::Invalid);}
     send_https(HOST,path,r.method,Some(r.token),"application/json; charset=utf-8",r.user_agent,
         r.body.unwrap_or(&[]),r.timeout_ms,false).map(|r|r.response)
 }
@@ -268,6 +269,7 @@ impl auth::Transport for WindowsAuthTransport<'_>{
             PrivilegedCode=>("inventory.supra.cc.cd","/api/auth/privileged-code".into(),"SUPRA-Inventory-Agent/D165","application/json; charset=utf-8"),
             PrivilegedLogin=>("inventory.supra.cc.cd","/api/auth/privileged-agent-login".into(),"SUPRA-Inventory-Agent/D165","application/json; charset=utf-8"),
             PrivilegedReauth=>("inventory.supra.cc.cd","/api/agent/reauth".into(),"SUPRA-Inventory-Agent/D165","application/json; charset=utf-8"),
+            PickerRevoke=>("inventory.supra.cc.cd","/api/agent/picker-session/revoke".into(),"Agent-Auto-Confirm-Pick-Pack/D161","application/json; charset=utf-8"),
             Gateway=>("script.google.com",gateway_path(self.gateway_url).ok_or(auth::Error::GatewayUnavailable)?.into(),
                 "SUPRA-Inventory-Agent/D165","application/json; charset=utf-8"),
         };
@@ -275,7 +277,7 @@ impl auth::Transport for WindowsAuthTransport<'_>{
             let token=body.get("refresh_token").and_then(Value::as_str).ok_or(auth::Error::InvalidProof)?;
             format!("grant_type=refresh_token&refresh_token={}",encode_form(token)).into_bytes()
         }else{serde_json::to_vec(body).map_err(|_|auth::Error::InvalidResponse)?});
-        let mut raw=send_https(host,&path,"POST",bearer,content_type,ua,&payload.0,10000,e==Gateway).map_err(auth_failure)?;
+        let mut raw=send_https(host,&path,"POST",bearer,content_type,ua,&payload.0,if e==PickerRevoke{5000}else{10000},e==Gateway).map_err(auth_failure)?;
         if e==Gateway && matches!(raw.response.status,302|303){
             // Apps Script ContentService returns a one-time Google redirect.
             // Fetch its result with GET only; never forward password, token,

@@ -9416,6 +9416,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E421",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Worker-authoritative single Picker kick in native roster",
+      "status": "RUST_SINGLE_PICKER_KICK_INTEGRATED_CANDIDATE__PARITY_HELD",
+      "owner_approval": true,
+      "facts": [
+        "Owner continues existing D173 Rust scope. E420 exact HEAD 07765c2d20a82de0a6b7c30e0cc300cf4a006532 native CI 47806873352 all five jobs PASS; authority 47806872812, continuity 47806873619, isolation 47806873752 PASS; legacy diagnostic 47806873380 FAIL remains visible.",
+        "Port v195 D119/D160 single Picker kick into existing native PDA list with exact UID/user/generation metadata and two confirmations. Snapshot/header rows have no target. Recheck direct Android projection and current Agent session before first command. Use registered Worker /api/agent/picker-session/revoke and existing Apps Script action only on network failure; require matching request/user/UID and positive generation with PUBLISHED_AFTER_AUTHORITY. Preserve v195 Worker force_current behavior and idempotency; same ID bounded transient retry and 401 refresh, 60s circuit on second 401.",
+        "Worker receipt drives local generation tombstone before reporting completion; secondary shared agent_sync CAS uses only pickers_json, kicks_json, calls_json and version/time, retains newer generation/unrelated fields, no direct session-control write. Independent one-shot task, no new endpoint/dependency/polling, cancellation/joins; distinguish confirmed revocation from failed secondary sync. Native command stays release-held. Tests cover exact receipt, denied HTTP no fallback, same-ID fallback and generation-preserving CAS payload."
+      ],
+      "evidence": "PR1006; v195 D119AgentFeatures.cs, D160Resilience.cs, FirestoreAgentSync.cs, service/src/index.ts, service/src/core.ts and ops/apps-script/agent-log-gateway/Code.gs at baseline 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c. E420 exact CI above.",
+      "unverified": [
+        "E421 native build/CI and real provider runtime; call/chat individual/group, active call close/bulk, bulk revoke, protected Web kick, remote Agent controls; whole operational/mixed-fleet parity, visual/Usage, protected signer/OTA. Existing server force_current may revoke a generation advanced after preflight; no server mutation authorized."
+      ],
+      "next_action": "Verify exact native CI and complete remaining v195 contact/control flows and mandatory operational release evidence.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
