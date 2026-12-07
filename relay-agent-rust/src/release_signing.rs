@@ -7,6 +7,22 @@ use std::{io::{self,Read},path::Path};
 pub const MANIFEST_DOMAIN:&[u8]=b"SUPRA-RUST-V2-MANIFEST\0";
 pub const PAYLOAD_DOMAIN:&[u8]=b"SUPRA-RUST-V2-PAYLOAD\0";
 pub const MAX_STATEMENT:usize=32*1024;
+// E396/E405 Owner-approved public identity; never accept a build-supplied replacement.
+pub const RELEASE_PUBLIC_KEY:&str="98e4ab05510f608f5a0a8d4939d274fe57fc3781a7b28f27f9684cbad8c125c0";
+fn approved_key(candidate:Option<&str>)->Option<&'static str>{
+    (candidate==Some(RELEASE_PUBLIC_KEY)).then_some(RELEASE_PUBLIC_KEY)
+}
+/// A CI build without explicit release configuration stays unconfigured.
+pub fn configured_release_key()->Option<&'static str>{
+    approved_key(option_env!("SUPRA_RUST_RELEASE_PUBLIC_KEY"))
+}
+#[cfg(test)]
+#[test]fn owner_release_pin_rejects_missing_and_alternate_keys(){
+    assert!(decode::<32>(RELEASE_PUBLIC_KEY).is_some());
+    assert_eq!(approved_key(Some(RELEASE_PUBLIC_KEY)),Some(RELEASE_PUBLIC_KEY));
+    assert_eq!(approved_key(None),None);
+    assert_eq!(approved_key(Some(&"a".repeat(64))),None);
+}
 pub fn decode<const N:usize>(s:&str)->Option<[u8;N]>{
     if s.len()!=N*2||!s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){return None;}
     let mut out=[0u8;N];

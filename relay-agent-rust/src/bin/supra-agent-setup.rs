@@ -10,7 +10,7 @@ fn main(){
     let args:Vec<String>=std::env::args().skip(1).collect();
     let ota=!args.is_empty();
     let result=(||->io::Result<()>{
-        let key=option_env!("SUPRA_RUST_RELEASE_PUBLIC_KEY").ok_or_else(||io::Error::other("UNPINNED_RELEASE_KEY"))?;
+        let key=supra_agent_core::release_signing::configured_release_key().ok_or_else(||io::Error::other("UNPINNED_RELEASE_KEY"))?;
         let statement=option_env!("SUPRA_RUST_PAYLOAD_STATEMENT").ok_or_else(||io::Error::other("UNPINNED_CI_SETUP"))?;
         let signature=option_env!("SUPRA_RUST_PAYLOAD_SIGNATURE").ok_or_else(||io::Error::other("UNSIGNED_PAYLOAD"))?;
         let proof=PayloadProof::verified(key,statement,signature,Version::CURRENT).map_err(io::Error::other)?;

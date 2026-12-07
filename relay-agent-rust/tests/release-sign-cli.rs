@@ -27,4 +27,15 @@ impl Drop for Temp{fn drop(&mut self){let _=fs::remove_file(&self.0);}}
     assert_eq!(signed_manifest(envelope.as_bytes(),&key,v).unwrap().unwrap().version,next);
     let bad=sign(&"a".repeat(64),&secret);assert!(!bad.status.success());assert!(bad.stdout.is_empty());
     let absent=sign(&key,"");assert!(!absent.status.success());assert!(absent.stdout.is_empty());
+    let check=|pubkey:&str,secret:&str|{
+        let mut child=Command::new(env!("CARGO_BIN_EXE_supra-release-sign")).args(["check-key",pubkey])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        {let mut input=child.stdin.take().unwrap();input.write_all(secret.as_bytes()).unwrap();}
+        child.wait_with_output().unwrap()
+    };
+    let matched=check(&key,&secret);assert!(matched.status.success());assert!(matched.stdout.is_empty());assert!(matched.stderr.is_empty());
+    for denied in [check(&"a".repeat(64),&secret),check(&key,""),check(&key,"invalid")]{
+        assert!(!denied.status.success());assert!(denied.stdout.is_empty());
+        assert_eq!(String::from_utf8_lossy(&denied.stderr).trim(),"RUST_RELEASE_SIGNING_FAILED");
+    }
 }

@@ -20,6 +20,9 @@ $actualSource = (& git -C $repo rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0 -or $actualSource -cne $SourceSha) { throw 'Exact source mismatch' }
 $dirty = @(& git -C $repo status --porcelain)
 if ($LASTEXITCODE -ne 0 -or $dirty.Count -ne 0) { throw 'Clean exact checkout required' }
+$pinSource = Get-Content -Raw -LiteralPath (Join-Path $root 'src/release_signing.rs')
+$pin = [regex]::Match($pinSource,'(?m)^pub const RELEASE_PUBLIC_KEY:&str="([0-9a-f]{64})";\s*$')
+if (-not $pin.Success -or $ReleasePublicKey -cne $pin.Groups[1].Value) { throw 'Unapproved Rust release public key' }
 $window = Get-Content -Raw -LiteralPath (Join-Path $root 'src/agent_window.rs')
 if ($window -notmatch '(?m)^const RELEASE_PARITY_READY:bool=true;\s*$') { throw 'RUST_RELEASE_PARITY_HELD' }
 # Reuse only the existing Host14 archive at its observed digest; do not copy C# Host.
@@ -76,6 +79,10 @@ try {
     $env:SUPRA_RUST_RELEASE_PUBLIC_KEY = $ReleasePublicKey
     Remove-Item Env:SUPRA_RUST_PAYLOAD_STATEMENT,Env:SUPRA_RUST_PAYLOAD_SIGNATURE -ErrorAction SilentlyContinue
     $signTool = Build-Binary $root (Join-Path $work 'agent-target') 'supra-release-sign'
+    # Verify protected identity before building the distributed pair or setup.
+    $keyCheck = @($privateKey | & $signTool 'check-key' $ReleasePublicKey)
+    if ($LASTEXITCODE -ne 0 -or $keyCheck.Count -ne 0) { throw 'Protected Rust release key mismatch' }
+    Write-Host 'RUST_RELEASE_KEY_MATCH_PASS'
     $agent = Build-Binary $root (Join-Path $work 'agent-target') 'supra-agent-rust'
     $hostExe = Build-Binary (Join-Path $root 'host') (Join-Path $work 'host-target') 'supra-agent-webview2-host-rust'
     $tree = Join-Path $work 'payload'
