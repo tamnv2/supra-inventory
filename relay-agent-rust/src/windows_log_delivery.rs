@@ -20,7 +20,7 @@ fn typed_line(s:&str)->Option<i64>{
     if !matches!(code,"Start"|"Stop"|"Restore"|"CodeRequest"|"Login"|"Logout"|"Exit"|"WebOpen"|"WebCheck"|"WebProtect"|"WebUnlock"|"WebStop"|
         "ManualSearch"|"ManualConfirm"|"SkuRefresh"|"SkuManual"|"NetworkRefresh"|"Schedule"|"HandoffRefresh"|"HandoffSend"|"PickerUnlock"|
         "HaTransition"|"NetworkTransition"|"ConfirmPending"|"ConfirmAcked"|"ConfirmDeferred"|"ConfirmForeignTerminal"|"ConfirmControlAck"|
-        "ConfirmRestError"|"SessionRevoked"|"ActionFailed"|"LogDropped"){return None;}
+        "ConfirmRestError"|"SessionRevoked"|"ActionFailed"|"LogDropped"|"LogPruned"|"LogPruneDeferred"){return None;}
     if count.is_empty()||!count.bytes().all(|b|b.is_ascii_digit())||count.parse::<u64>().is_err(){return None;}
     crate::ha_wire::utc_ms(at).filter(|v|*v>0)
 }
@@ -136,29 +136,97 @@ fn queue(log:&Log,who:Identity,kind:&'static str,cutoff:i64)->Option<mpsc::Recei
     let(tx,rx)=mpsc::channel();
     log.snapshot(move|dir|{let _=tx.send(seal(dir,&who,kind,cutoff));}).then_some(rx)
 }
-fn flush(who:&Identity,s:&AuthenticatedSession,gateway:&str,cancel:&AtomicBool)->io::Result<bool>{
+// Drive receipts authorize only the exact sealed bytes, not arbitrary records
+// older than a timestamp. A late record, clock reversal or partially rolled
+// interval must never be pruned. Run on the existing serialized writer lane.
+struct Receipt{first:i64,last:i64,hash:String}
+fn read_log(path:&Path)->io::Result<Option<String>>{
+    let f=match File::open(path){Ok(f)=>f,Err(e)if e.kind()==io::ErrorKind::NotFound=>return Ok(None),Err(e)=>return Err(e)};
+    let cap=windows_logs::LIMIT+16*1024;
+    let mut raw=String::new();f.take(cap+1).read_to_string(&mut raw)?;
+    if raw.len()as u64>cap{return Err(invalid());}
+    Ok(Some(raw))
+}
+fn receipt_index(receipts:&[Receipt],at:i64)->Option<usize>{
+    let i=receipts.partition_point(|r|r.last<=at);
+    receipts.get(i).filter(|r|r.first<=at&&at<r.last).map(|_|i)
+}
+fn prune(dir:&Path,receipts:&[Receipt])->io::Result<usize>{
+    if receipts.is_empty(){return Ok(0);}
+    if receipts.iter().any(|r|r.first<=0||r.last<=r.first)||
+        receipts.windows(2).any(|r|r[0].last>r[1].first){return Err(invalid());}
+    let mut hashes:Vec<Sha256>=(0..receipts.len()).map(|_|Sha256::new()).collect();
+    // First pass checks the full sealed interval in original rotation order.
+    // Keep bounded memory (one file plus small hashes), no provider reads.
+    for i in (0..=windows_logs::ROLLED).rev(){
+        let Some(raw)=read_log(&dir.join(windows_logs::name(i)))?else{continue;};
+        for line in raw.split_inclusive('\n'){
+            let body=line.strip_suffix('\n').ok_or_else(invalid)?;
+            let at=typed_line(body).ok_or_else(invalid)?;
+            if let Some(n)=receipt_index(receipts,at){hashes[n].update(line.as_bytes());}
+        }
+    }
+    let exact:Vec<bool>=hashes.into_iter().zip(receipts).map(|(h,r)|format!("{:x}",h.finalize())==r.hash).collect();
+    if !exact.iter().any(|x|*x){return Ok(0);}
+    let mut removed=0;
+    // Never delete/recreate all logs as one destructive operation. Replace
+    // each changed file atomically, leaving unrelated files and bytes intact.
+    // An interrupted partial prune cannot turn another interval into a match.
+    for i in (0..=windows_logs::ROLLED).rev(){
+        let path=dir.join(windows_logs::name(i));
+        let Some(raw)=read_log(&path)?else{continue;};
+        let mut keep=String::with_capacity(raw.len());let mut n=0;
+        for line in raw.split_inclusive('\n'){
+            let at=typed_line(line.strip_suffix('\n').ok_or_else(invalid)?).ok_or_else(invalid)?;
+            if receipt_index(receipts,at).is_some_and(|j|exact[j]){n+=1;}else{keep.push_str(line);}
+        }
+        if n>0{windows_session::atomic_write(&path,keep.as_bytes())?;removed+=n;}
+    }
+    Ok(removed)
+}
+fn flush(who:&Identity,s:&AuthenticatedSession,gateway:&str,cancel:&AtomicBool,receipts:&mut Vec<Receipt>)->io::Result<bool>{
     let files=list(who)?;
     for (path,_,_) in files.iter().take(24){
         if cancel.load(Ordering::Acquire)||s.expires_at_ms<=usage_guard::now_ms().saturating_add(60_000){return Ok(false);}
         let b=Bundle::read(who,path)?;
         if !crate::windows_http::upload_agent_log(gateway,&s.id_token,&b.value){return Ok(false);}
+        receipts.push(Receipt{first:b.first,last:b.last,hash:b.value.get("content_hash").and_then(Value::as_str).ok_or_else(invalid)?.into()});
         fs::remove_file(path)?; // only after explicit Drive receipt
     }
     Ok(files.len()<=24)
 }
-struct Task{cancel:Arc<AtomicBool>,join:JoinHandle<io::Result<bool>>}
-pub struct Delivery{who:Identity,slot:Option<i64>,retry_at:i64,retries:u8,task:Option<Task>}
+struct Task{cancel:Arc<AtomicBool>,join:JoinHandle<(io::Result<bool>,Vec<Receipt>)>}
+pub struct Delivery{who:Identity,slot:Option<i64>,retry_at:i64,retries:u8,task:Option<Task>,prune_result:Option<mpsc::Receiver<io::Result<usize>>>}
 impl Delivery{
     pub fn new(data:PathBuf,instance:String,machine:String)->Self{
-        Self{who:Identity{dir:data,instance,machine},slot:None,retry_at:0,retries:0,task:None}
+        Self{who:Identity{dir:data,instance,machine},slot:None,retry_at:0,retries:0,task:None,prune_result:None}
     }
     pub fn seal_local(&self,log:&Log,kind:&'static str){
         let _=queue(log,self.who.clone(),kind,usage_guard::now_ms());
     }
-    fn reap(&mut self,now:i64)->Option<bool>{
+    fn reap(&mut self,log:&Log,now:i64)->Option<bool>{
+        if let Some(r)=self.prune_result.as_ref(){
+            match r.try_recv(){
+                Ok(Ok(n))=>{log.record(windows_logs::Code::LogPruned,n as u64);self.prune_result=None;},
+                Ok(Err(_))|Err(mpsc::TryRecvError::Disconnected)=>{log.record(windows_logs::Code::LogPruneDeferred,1);self.prune_result=None;},
+                Err(mpsc::TryRecvError::Empty)=>{}
+            }
+        }
         if !self.task.as_ref().is_some_and(|t|t.join.is_finished()){return None;}
         let t=self.task.take().unwrap();
-        let ok=matches!(t.join.join(),Ok(Ok(true)));
+        let ok=match t.join.join(){
+            Ok((result,receipts))=>{
+                if !receipts.is_empty(){
+                    if self.prune_result.is_none(){
+                        let(tx,rx)=mpsc::channel();
+                        if log.snapshot(move|dir|{let _=tx.send(prune(dir,&receipts));}){self.prune_result=Some(rx);}
+                        else{log.record(windows_logs::Code::LogPruneDeferred,1);}
+                    }else{log.record(windows_logs::Code::LogPruneDeferred,1);}
+                }
+                matches!(result,Ok(true))
+            },
+            Err(_)=>false
+        };
         self.retry_at=if ok{0}else{now.saturating_add(RETRY)};Some(ok)
     }
     fn start(&mut self,log:&Log,session:Arc<AuthenticatedSession>,gateway:&'static str,wake:Arc<dyn Fn()+Send+Sync>,kind:Option<&'static str>,now:i64)->bool{
@@ -166,17 +234,18 @@ impl Delivery{
         let receipt=if let Some(kind)=kind{let Some(r)=queue(log,self.who.clone(),kind,now)else{return false;};Some(r)}else{None};
         let cancel=Arc::new(AtomicBool::new(false));let stop=cancel.clone();let who=self.who.clone();
         let result=thread::Builder::new().name("supra-agent-log-delivery".into()).spawn(move||{
+            let mut receipts=Vec::new();
             let result=(||{
                 if let Some(r)=receipt{r.recv_timeout(Duration::from_secs(20)).map_err(|_|invalid())??;}
                 if stop.load(Ordering::Acquire){return Ok(false);}
-                flush(&who,&session,gateway,&stop)
+                flush(&who,&session,gateway,&stop,&mut receipts)
             })();
-            wake();result
+            wake();(result,receipts)
         });
         match result{Ok(join)=>{self.task=Some(Task{cancel,join});true},Err(_)=>false}
     }
     pub fn tick(&mut self,log:&Log,session:Option<Arc<AuthenticatedSession>>,gateway:&'static str,wake:Arc<dyn Fn()+Send+Sync>)->Option<bool>{
-        let now=usage_guard::now_ms();let result=self.reap(now);let Some(session)=session else{return result;};
+        let now=usage_guard::now_ms();let result=self.reap(log,now);let Some(session)=session else{return result;};
         let Some(slot)=due_slot(now,&self.who.instance)else{return result;};
         if self.task.is_some(){return result;}
         if self.slot!=Some(slot){
@@ -190,7 +259,7 @@ impl Delivery{
         result
     }
     pub fn manual(&mut self,log:&Log,session:Arc<AuthenticatedSession>,gateway:&'static str,wake:Arc<dyn Fn()+Send+Sync>)->bool{
-        let now=usage_guard::now_ms();let _=self.reap(now);
+        let now=usage_guard::now_ms();let _=self.reap(log,now);
         self.start(log,session,gateway,wake,Some("manual"),now)
     }
     pub fn cancel(&mut self){if let Some(t)=self.task.as_ref(){t.cancel.store(true,Ordering::Release);}}
@@ -203,6 +272,24 @@ mod tests{
         let day=crate::ha_wire::utc_ms("2026-12-07T00:00:00Z").unwrap()-7*3600000;
         for hour in SLOTS{let t=day+hour*3600000;assert_eq!(due_slot(t+601000,"fixture"),Some(t));}
         assert_eq!(due_slot(day+5*3600000,"fixture"),Some(day));
+    }
+    #[test]fn prune_only_exact_drive_confirmed_bytes_across_rotation(){
+        let root=std::env::temp_dir().join(format!("supra-log-prune-{}-{}",std::process::id(),usage_guard::now_ms()));
+        fs::create_dir_all(&root).unwrap();
+        let at=crate::ha_wire::utc_ms("2026-12-07T02:00:00Z").unwrap();
+        let row=|n:i64|format!("{} RUST Login count=1\n",stamp(at+n).unwrap());
+        let first=row(0);let second=row(1);let late=row(2);let unconfirmed=row(3);
+        let rolled=root.join(windows_logs::name(1));let current=root.join(windows_logs::name(0));
+        fs::write(&rolled,&first).unwrap();fs::write(&current,format!("{second}{late}{unconfirmed}")).unwrap();
+        let wrong=Receipt{first:at,last:at+3,hash:digest(&format!("{first}{second}"))};
+        assert_eq!(prune(&root,&[wrong]).unwrap(),0); // unexpected late record survives
+        let exact=Receipt{first:at,last:at+2,hash:digest(&format!("{first}{second}"))};
+        assert_eq!(prune(&root,&[exact]).unwrap(),2);
+        assert_eq!(fs::read_to_string(&rolled).unwrap(),"");
+        assert_eq!(fs::read_to_string(&current).unwrap(),format!("{late}{unconfirmed}"));
+        let replay=Receipt{first:at,last:at+2,hash:digest(&format!("{first}{second}"))};
+        assert_eq!(prune(&root,&[replay]).unwrap(),0);
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]fn seal_and_recover_without_credentials_or_unconfirmed_deletion(){
         let root=std::env::temp_dir().join(format!("supra-log-delivery-{}-{}",std::process::id(),usage_guard::now_ms()));
