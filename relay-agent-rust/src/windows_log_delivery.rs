@@ -44,12 +44,24 @@ impl Identity{
     fn valid(&self)->bool{!self.instance.is_empty()&&self.instance.len()<=128&&self.instance.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'))&&
         !self.machine.is_empty()&&self.machine.len()<=128&&!self.machine.chars().any(char::is_control)}
 }
+// Only the exact server-issued support identifier may enter diagnostic
+// content. No arbitrary support text or credential is accepted.
+fn support_prefix(id:&str)->String{format!("GLOBAL_SUPPORT_REQUEST_ID={id}\nTRACE_ID={id}\n")}
+fn local_payload<'a>(kind:&str,content:&'a str)->io::Result<&'a str>{
+    if !content.starts_with("GLOBAL_SUPPORT_REQUEST_ID="){return Ok(content);}
+    if kind!="manual"{return Err(invalid());}
+    let (first,rest)=content.split_once('\n').ok_or_else(invalid)?;
+    let (second,body)=rest.split_once('\n').ok_or_else(invalid)?;
+    let id=first.strip_prefix("GLOBAL_SUPPORT_REQUEST_ID=").ok_or_else(invalid)?;
+    if !crate::handoff::support_id(id)||second.strip_prefix("TRACE_ID=")!=Some(id){return Err(invalid());}
+    Ok(body)
+}
 struct Bundle{first:i64,last:i64,id:String,value:Value}
 impl Bundle{
     fn new(who:&Identity,kind:&str,first:i64,last:i64,content:&str)->io::Result<Self>{
         if !who.valid()||!matches!(kind,"checkpoint"|"manual"|"session"|"recovery")||first<=0||last<=first||
             content.is_empty()||content.len()>MAX_CONTENT{return Err(invalid());}
-        for l in content.lines(){if typed_line(l).is_none_or(|at|at<first||at>=last){return Err(invalid());}}
+        for l in local_payload(kind,content)?.lines(){if typed_line(l).is_none_or(|at|at<first||at>=last){return Err(invalid());}}
         let hash=digest(content);let id=digest(&format!("AGENT|{}|{}|{}|{}|{}",who.instance,who.machine,first,last,hash));
         let slug:String=who.machine.chars().map(|ch|if ch.is_ascii_alphanumeric()||matches!(ch,'-'|'_'){ch}else{'-'}).take(48).collect();
         let slug=slug.trim_matches('-');let slug=if slug.is_empty(){"agent"}else{slug};
@@ -102,7 +114,8 @@ fn save(who:&Identity,kind:&str,first:i64,last:i64,content:&str,count:&mut usize
     // checkpoint on restart before the next scan; never prune unconfirmed data.
     save_checkpoint(who,last)
 }
-fn seal(dir:&Path,who:&Identity,kind:&str,cutoff:i64)->io::Result<()>{
+fn seal(dir:&Path,who:&Identity,kind:&str,cutoff:i64)->io::Result<()>{seal_with_support(dir,who,kind,cutoff,None)}
+fn seal_with_support(dir:&Path,who:&Identity,kind:&str,cutoff:i64,support:Option<&crate::handoff::SupportRequest>)->io::Result<()>{
     if !who.valid()||cutoff<=0{return Err(invalid());}
     let files=list(who)?;let mut count=files.len();
     let mut first=checkpoint(who)?.or_else(||files.first().map(|x|x.1));
@@ -110,8 +123,9 @@ fn seal(dir:&Path,who:&Identity,kind:&str,cutoff:i64)->io::Result<()>{
         for (_,a,b) in &files{if *a<=cursor&&*b>cursor{cursor=*b;}}
         first=Some(cursor);
     }
-    if first.is_some_and(|v|v>=cutoff){return Ok(());}
-    let mut content=String::new();let mut prior=0i64;
+    if first.is_some_and(|v|v>=cutoff){return if support.is_some(){Err(invalid())}else{Ok(())};}
+    let prefix=support.map_or_else(String::new,|r|support_prefix(&r.id));
+    let mut content=prefix.clone();let mut prior=0i64;
     for i in (0..=windows_logs::ROLLED).rev(){
         let f=match File::open(dir.join(windows_logs::name(i))){Ok(f)=>f,Err(e)if e.kind()==io::ErrorKind::NotFound=>continue,Err(e)=>return Err(e)};
         if f.metadata()?.len()>windows_logs::LIMIT+16*1024{return Err(invalid());}
@@ -123,12 +137,12 @@ fn seal(dir:&Path,who:&Identity,kind:&str,cutoff:i64)->io::Result<()>{
             if content.len()+l.len()+1>MAX_CONTENT{
                 if prior>=at{return Err(invalid());}
                 save(who,kind,first.ok_or_else(invalid)?,at,&content,&mut count)?;
-                first=Some(at);content.clear();
+                first=Some(at);content.clear();content.push_str(&prefix);
             }
             content.push_str(&l);content.push('\n');prior=at;
         }
     }
-    if !content.is_empty(){save(who,kind,first.ok_or_else(invalid)?,cutoff,&content,&mut count)?;}
+    if !content.is_empty(){save(who,kind,first.or_else(||support.map(|_|cutoff.saturating_sub(1))).ok_or_else(invalid)?,cutoff,&content,&mut count)?;}
     else{save_checkpoint(who,cutoff)?;}
     Ok(())
 }
@@ -190,16 +204,18 @@ fn flush(who:&Identity,s:&AuthenticatedSession,gateway:&str,cancel:&AtomicBool,r
         if cancel.load(Ordering::Acquire)||s.expires_at_ms<=usage_guard::now_ms().saturating_add(60_000){return Ok(false);}
         let b=Bundle::read(who,path)?;
         if !crate::windows_http::upload_agent_log(gateway,&s.id_token,&b.value){return Ok(false);}
-        receipts.push(Receipt{first:b.first,last:b.last,hash:b.value.get("content_hash").and_then(Value::as_str).ok_or_else(invalid)?.into()});
+        let local=local_payload(b.value["kind"].as_str().ok_or_else(invalid)?,b.value["content"].as_str().ok_or_else(invalid)?)?;
+        if !local.is_empty(){receipts.push(Receipt{first:b.first,last:b.last,hash:digest(local)});}
         fs::remove_file(path)?; // only after explicit Drive receipt
     }
     Ok(files.len()<=24)
 }
 struct Task{cancel:Arc<AtomicBool>,join:JoinHandle<(io::Result<bool>,Vec<Receipt>)>}
-pub struct Delivery{who:Identity,slot:Option<i64>,retry_at:i64,retries:u8,task:Option<Task>,prune_result:Option<mpsc::Receiver<io::Result<usize>>>}
+struct SupportSend{uid:String,user:String,due:i64,seal:mpsc::Receiver<io::Result<()>>,sealed:bool}
+pub struct Delivery{who:Identity,slot:Option<i64>,retry_at:i64,retries:u8,task:Option<Task>,prune_result:Option<mpsc::Receiver<io::Result<usize>>>,support:Option<SupportSend>}
 impl Delivery{
     pub fn new(data:PathBuf,instance:String,machine:String)->Self{
-        Self{who:Identity{dir:data,instance,machine},slot:None,retry_at:0,retries:0,task:None,prune_result:None}
+        Self{who:Identity{dir:data,instance,machine},slot:None,retry_at:0,retries:0,task:None,prune_result:None,support:None}
     }
     pub fn seal_local(&self,log:&Log,kind:&'static str){
         let _=queue(log,self.who.clone(),kind,usage_guard::now_ms());
@@ -244,8 +260,32 @@ impl Delivery{
         });
         match result{Ok(join)=>{self.task=Some(Task{cancel,join});true},Err(_)=>false}
     }
+    pub fn support(&mut self,log:&Log,session:&AuthenticatedSession,request:crate::handoff::SupportRequest,now:i64)->bool{
+        if self.support.is_some()||session.expires_at_ms<=now||!crate::handoff::support_id(&request.id)||now>=request.expires{return false;}
+        let mut hash=2166136261u32;
+        for ch in format!("{}|{}",request.id,self.who.instance).encode_utf16(){hash=(hash^u32::from(ch)).wrapping_mul(16777619);}
+        let due=now.saturating_add(i64::from(hash%180001));
+        let (tx,rx)=mpsc::channel();let who=self.who.clone();
+        if !log.snapshot(move|dir|{let _=tx.send(seal_with_support(dir,&who,"manual",now,Some(&request)));}){return false;}
+        self.support=Some(SupportSend{uid:session.firebase_uid.clone(),user:session.app_user_id.clone(),due,seal:rx,sealed:false});true
+    }
     pub fn tick(&mut self,log:&Log,session:Option<Arc<AuthenticatedSession>>,gateway:&'static str,wake:Arc<dyn Fn()+Send+Sync>)->Option<bool>{
-        let now=usage_guard::now_ms();let result=self.reap(log,now);let Some(session)=session else{return result;};
+        let now=usage_guard::now_ms();let result=self.reap(log,now);let Some(session)=session else{self.support=None;return result;};
+        if let Some(mut pending)=self.support.take(){
+            if pending.uid==session.firebase_uid&&pending.user==session.app_user_id{
+                let keep=if pending.sealed{true}else{match pending.seal.try_recv(){
+                    Ok(Ok(()))=>{pending.sealed=true;true},
+                    Err(mpsc::TryRecvError::Empty)=>true,
+                    _=>{log.record(windows_logs::Code::ActionFailed,1);false}
+                }};
+                if keep{
+                    if pending.sealed&&now>=pending.due&&self.task.is_none()&&self.start(log,session.clone(),gateway,wake.clone(),None,now){
+                        return result;
+                    }
+                    self.support=Some(pending);
+                }
+            }
+        }
         let Some(slot)=due_slot(now,&self.who.instance)else{return result;};
         if self.task.is_some(){return result;}
         if self.slot!=Some(slot){
@@ -262,7 +302,7 @@ impl Delivery{
         let now=usage_guard::now_ms();let _=self.reap(log,now);
         self.start(log,session,gateway,wake,Some("manual"),now)
     }
-    pub fn cancel(&mut self){if let Some(t)=self.task.as_ref(){t.cancel.store(true,Ordering::Release);}}
+    pub fn cancel(&mut self){self.support=None;if let Some(t)=self.task.as_ref(){t.cancel.store(true,Ordering::Release);}}
 }
 impl Drop for Delivery{fn drop(&mut self){self.cancel();}}
 #[cfg(test)]
@@ -272,6 +312,20 @@ mod tests{
         let day=crate::ha_wire::utc_ms("2026-12-07T00:00:00Z").unwrap()-7*3600000;
         for hour in SLOTS{let t=day+hour*3600000;assert_eq!(due_slot(t+601000,"fixture"),Some(t));}
         assert_eq!(due_slot(day+5*3600000,"fixture"),Some(day));
+    }
+    #[test]fn support_marker_is_bounded_and_survives_local_seal(){
+        let root=std::env::temp_dir().join(format!("supra-log-support-{}-{}",std::process::id(),usage_guard::now_ms()));
+        let logdir=root.join("Logs");fs::create_dir_all(&logdir).unwrap();
+        let who=Identity{dir:root.join("Data"),instance:"fixture".into(),machine:"fixture".into()};
+        let at=crate::ha_wire::utc_ms("2026-12-07T02:00:00Z").unwrap();
+        let req=crate::handoff::SupportRequest{id:"support-0123456789abcdef".into(),issued:at,expires:at+120000};
+        seal_with_support(&logdir,&who,"manual",at+1,Some(&req)).unwrap();
+        let files=list(&who).unwrap();assert_eq!(files.len(),1);
+        let b=Bundle::read(&who,&files[0].0).unwrap();let body=b.value["content"].as_str().unwrap();
+        assert_eq!(body,support_prefix(&req.id));assert_eq!(local_payload("manual",body).unwrap(),"");
+        assert!(local_payload("checkpoint",body).is_err());
+        assert!(local_payload("manual","GLOBAL_SUPPORT_REQUEST_ID=invalid\nTRACE_ID=invalid\n").is_err());
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]fn prune_only_exact_drive_confirmed_bytes_across_rotation(){
         let root=std::env::temp_dir().join(format!("supra-log-prune-{}-{}",std::process::id(),usage_guard::now_ms()));

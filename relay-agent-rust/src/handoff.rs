@@ -12,6 +12,27 @@ pub(crate) fn parse(f:&Value,revision:&str)->Result<Handoff,Error>{
         requester:s(f,"requester_agent_instance_id").into(),login:s(f,"requester_login").into(),created:i(f,"created_at_ms"),
         expires:i(f,"expires_at_ms"),generation:s(f,"primary_generation").into(),revision:revision.into()})
 }
+// D161 support is an independent field family piggybacked on the
+// existing primary_handoff document. It never grants PRIMARY authority.
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct SupportRequest{pub id:String,pub issued:i64,pub expires:i64}
+pub(crate) fn support_id(id:&str)->bool{
+    id.strip_prefix("support-").is_some_and(|s|(16..=80).contains(&s.len())&&s.bytes().all(|b|b.is_ascii_alphanumeric()))
+}
+pub(crate) fn parse_support(f:&Value)->Option<SupportRequest>{
+    use ha_wire::{get_string as s,get_int as i};
+    let id=s(f,"support_request_id");let trace=s(f,"support_trace_id");
+    let issued=i(f,"support_issued_at_ms");let expires=i(f,"support_expires_at_ms");
+    let login=s(f,"support_issued_by_login");
+    if !support_id(id)||trace!=id||issued<=0||expires<=issued||expires>issued.saturating_add(300_000)||
+        !["admin","tamnv2","vps"].iter().any(|x|login.eq_ignore_ascii_case(x))||s(f,"support_issued_by_user_id").is_empty(){return None;}
+    Some(SupportRequest{id:id.into(),issued,expires})
+}
+impl SupportRequest{
+    pub fn fresh(&self,now:i64,started:i64)->bool{
+        started>0&&self.issued.saturating_add(2000)>=started&&self.issued<=now.saturating_add(5000)&&now<self.expires
+    }
+}
 pub fn owner(s:&AuthenticatedSession)->bool{crate::vps_reclaim::is_owner(&s.login_name,&s.role,&s.base_role)}
 impl Handoff{
     pub fn pending(&self,now:i64)->bool{
@@ -88,5 +109,21 @@ mod tests{
         let r=RoleRead{exists:true,revision:"r".into(),snapshot:Some(Snapshot{primary:"old".into(),standby:"target".into(),generation:"g".into(),schedule_key:"shift".into(),..Default::default()})};
         let n=plan(&r,"target",&[],None,1000,"new").unwrap();assert_eq!(n.primary,"target");assert_eq!(n.generation,"new");assert_eq!(n.manual_holder,"target");assert_eq!(n.schedule_key,"shift");
         assert!(plan(&r,"target",&[],None,1000,"g").is_err());assert_eq!(plan(&r,"old",&[],None,1000,"new").unwrap().generation,"g");
+    }
+}
+
+#[cfg(test)]
+mod support_tests{
+    use super::*;
+    #[test]fn support_request_is_independent_fresh_and_server_shaped(){
+        use ha_wire::{string_field as s,int_field as i};
+        let id="support-0123456789abcdef";
+        let mut f=json!({"support_request_id":s(id),"support_trace_id":s(id),"support_issued_at_ms":i(10000),
+            "support_expires_at_ms":i(130000),"support_issued_by_login":s("vps"),"support_issued_by_user_id":s("fixture")});
+        let r=parse_support(&f).unwrap();
+        assert!(r.fresh(11000,10000));assert!(!r.fresh(11000,13000));assert!(!r.fresh(130000,10000));
+        assert!(!r.fresh(1000,1000));
+        f["support_trace_id"]=s("support-aaaaaaaaaaaaaaaa");assert!(parse_support(&f).is_none());
+        f["support_trace_id"]=s(id);f["support_issued_by_login"]=s("picker");assert!(parse_support(&f).is_none());
     }
 }

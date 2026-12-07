@@ -236,10 +236,10 @@ fn sync_target(owner:bool)->fs::ListenRequest{
 }
 #[derive(Default)]
 struct SyncInbox{agent:Option<SyncAgentDoc>,picker:Option<Value>,reclaim:Option<Option<crate::vps_wire::Reclaim>>,
-    handoff:Option<Option<crate::handoff::Handoff>>,connected:bool,done:Option<Code>,invalidated:bool}
+    handoff:Option<Option<crate::handoff::Handoff>>,support:Option<Option<crate::handoff::SupportRequest>>,connected:bool,done:Option<Code>,invalidated:bool}
 pub(crate) struct SyncAgentDoc{pub fields:Value,pub revision:String}
 pub(crate) struct SyncBatch{pub agent:Option<SyncAgentDoc>,pub picker:Option<Value>,
-    pub reclaim:Option<Option<crate::vps_wire::Reclaim>>,pub handoff:Option<Option<crate::handoff::Handoff>>,pub invalidated:bool}
+    pub reclaim:Option<Option<crate::vps_wire::Reclaim>>,pub handoff:Option<Option<crate::handoff::Handoff>>,pub support:Option<Option<crate::handoff::SupportRequest>>,pub invalidated:bool}
 async fn sync_listen(session:Arc<AuthenticatedSession>,inbox:Arc<Mutex<SyncInbox>>,wake:Wake)->Result<(),Status>{
     let endpoint=Endpoint::from_static("https://firestore.googleapis.com").connect_timeout(Duration::from_secs(7))
         .tls_config(ClientTlsConfig::new().with_native_roots()).map_err(|_|Status::unavailable("TLS configuration unavailable"))?;
@@ -265,19 +265,20 @@ async fn sync_listen(session:Arc<AuthenticatedSession>,inbox:Arc<Mutex<SyncInbox
                 Some(listen_response::ResponseType::TargetChange(t))=>{
                     if let Some(c)=t.cause{if c.code!=0{return Err(Status::new(Code::from_i32(c.code),"Sync target rejected"));}}
                     if t.target_change_type==2{return Err(Status::unavailable("Sync target removed"));}
-                    if t.target_change_type==4{state.agent=None;state.picker=None;state.reclaim=None;state.handoff=Some(None);state.invalidated=true;notify=true;}
+                    if t.target_change_type==4{state.agent=None;state.picker=None;state.reclaim=None;state.handoff=Some(None);state.support=Some(None);state.invalidated=true;notify=true;}
                 },
                 Some(listen_response::ResponseType::DocumentChange(c))=>{
                     usage_guard::record_listener();
                     if let Some(d)=c.document{
                         if c.removed_target_ids.contains(&SYNC_TARGET){
-                            if d.name==PRIMARY_HANDOFF{state.handoff=Some(None);}
+                            if d.name==PRIMARY_HANDOFF{state.handoff=Some(None);state.support=Some(None);}
                             else if owner&&d.name==VPS_RECLAIM{state.reclaim=Some(None);}
                             else{state.agent=None;state.picker=None;state.invalidated=true;}
                             notify=true;
                         }else if d.name==PRIMARY_HANDOFF{
                             let fields=Value::Object(d.fields.iter().filter_map(|(k,v)|typed(v,0).map(|v|(k.clone(),v))).collect());
-                            state.handoff=Some(d.update_time.as_ref().and_then(stamp).and_then(|rev|crate::handoff::parse(&fields,&rev).ok()));notify=true;
+                            state.handoff=Some(d.update_time.as_ref().and_then(stamp).and_then(|rev|crate::handoff::parse(&fields,&rev).ok()));
+                            state.support=Some(crate::handoff::parse_support(&fields));notify=true;
                         }else if owner&&d.name==VPS_RECLAIM{
                             let fields=Value::Object(d.fields.iter().filter_map(|(k,v)|typed(v,0).map(|v|(k.clone(),v))).collect());
                             state.reclaim=Some(d.update_time.as_ref().and_then(stamp)
@@ -294,14 +295,14 @@ async fn sync_listen(session:Arc<AuthenticatedSession>,inbox:Arc<Mutex<SyncInbox
                 },
                 Some(listen_response::ResponseType::DocumentDelete(d))=>{
                     usage_guard::record_listener();
-                    if d.document==PRIMARY_HANDOFF{state.handoff=Some(None);}
+                    if d.document==PRIMARY_HANDOFF{state.handoff=Some(None);state.support=Some(None);}
                     else if owner&&d.document==VPS_RECLAIM{state.reclaim=Some(None);}
                     else{state.agent=None;state.picker=None;state.invalidated=true;}
                     notify=true;
                 },
                 Some(listen_response::ResponseType::DocumentRemove(d))=>{
                     usage_guard::record_listener();
-                    if d.document==PRIMARY_HANDOFF{state.handoff=Some(None);}
+                    if d.document==PRIMARY_HANDOFF{state.handoff=Some(None);state.support=Some(None);}
                     else if owner&&d.document==VPS_RECLAIM{state.reclaim=Some(None);}
                     else{state.agent=None;state.picker=None;state.invalidated=true;}
                     notify=true;
@@ -343,8 +344,8 @@ impl SyncListener{
     pub(crate) fn finished(&self)->Option<Code>{self.inbox.lock().ok().and_then(|s|s.done)}
     pub(crate) fn drain(&mut self)->Option<SyncBatch>{
         let mut s=self.inbox.lock().ok()?;
-        if s.agent.is_none()&&s.picker.is_none()&&s.reclaim.is_none()&&s.handoff.is_none()&&!s.invalidated{return None;}
-        Some(SyncBatch{agent:s.agent.take(),picker:s.picker.take(),reclaim:s.reclaim.take(),handoff:s.handoff.take(),invalidated:std::mem::take(&mut s.invalidated)})
+        if s.agent.is_none()&&s.picker.is_none()&&s.reclaim.is_none()&&s.handoff.is_none()&&s.support.is_none()&&!s.invalidated{return None;}
+        Some(SyncBatch{agent:s.agent.take(),picker:s.picker.take(),reclaim:s.reclaim.take(),handoff:s.handoff.take(),support:s.support.take(),invalidated:std::mem::take(&mut s.invalidated)})
     }
     pub(crate) fn stop(&mut self)->std::thread::Result<()>{
         if let Some(cancel)=self.cancel.take(){let _=cancel.send(());}

@@ -875,7 +875,17 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
             if log.failed()&&!log_warned{log_warned=true;let _=notify(&tx,window,Event::BusinessStatus("Nhật ký Rust gặp lỗi ghi cục bộ; cần kiểm tra dung lượng/quyền thư mục."));}
             if RELEASE_PARITY_READY{
                 usage.auto(&mut runtime,business.network.as_ref().map_or(Mode::Unknown,|n|n.mode()),&usage_commands,&tx,window);
-                if let Some((_,gateway))=config(){let _=delivery.tick(&log,runtime.log_session(),gateway,wake.clone());}
+                if let Some((_,gateway))=config(){
+                    if let Some(s)=runtime.log_session(){
+                        if let Some(b)=business.owner.as_mut(){
+                            let now=usage_guard::now_ms();
+                            if let Some(r)=b.pending_support(now).cloned(){
+                                let id=r.id.clone();if delivery.support(&log,&s,r,now){b.mark_support_queued(&id);}
+                            }
+                        }
+                    }
+                    let _=delivery.tick(&log,runtime.log_session(),gateway,wake.clone());
+                }
             }
             continue;
         }
