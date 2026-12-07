@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E387",
+    "id": "D173-E388",
     "date_vn": "2026-12-07",
-    "summary": "E386 verified 5/5; native desktop disk/GPU/network metrics and independent sampling lane integrated",
-    "status": "RUST_DESKTOP_DISK_GPU_NETWORK_NATIVE_SAMPLER_LANE_INTEGRATED__EXACT_CI_PENDING__PARITY_HELD",
+    "summary": "E387 verified 5/5; actual v2-only OTA downloader/setup handoff and transactional startup rollback",
+    "status": "RUST_INDEPENDENT_NATIVE_OTA_DOWNLOAD_APPLY_AND_STARTUP_ROLLBACK_INTEGRATED__EXACT_CI_PENDING__PARITY_HELD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -8638,6 +8638,31 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E388",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Integrate independent v2 OTA download, protected restart and transactional startup rollback",
+      "status": "RUST_INDEPENDENT_NATIVE_OTA_DOWNLOAD_APPLY_AND_STARTUP_ROLLBACK_INTEGRATED__EXACT_CI_PENDING__PARITY_HELD",
+      "owner_approval": true,
+      "facts": [
+        "E387 exact HEAD 8d8d1537f49efcc63493d5284f0bc72f8c25b479 native CI 47724320052 5/5 PASS (174 library, 6 binary tests; actual native build/startup and isolated package smoke). Authority 47724319951, State 47724320073 and D172 isolation 47724320284 PASS; legacy 47724320043 FAIL without waiver.",
+        "Port v195 explicit update confirmation and asynchronous download using dedicated GitHub channel tag agent-rust-v2 and immutable versioned relay-agent-rust-v2.x.y assets. Decision: exact independent GitHub route, no shared Worker/C# channel or credentials. Manifest strict schema/version/source/hash/length, exact HTTPS repository path and two GitHub CDN hosts, no redirects with tokens, incremental SHA-256 streaming with bounded size/deadline/cancel, verify setup signature before downloading payload. No remote resources created or live update request.",
+        "Actual native Agent update button and separate single-flight download lane; ready package automatically applied only if UI not busy, otherwise retained for explicit later action. Serialized business/Host stop must succeed before launching verified setup. Setup validates its own signed version/pinned payload identity, inherited one-byte start barrier and waits bounded for independent Rust mutex; no legacy process kill. Preserve session/local data and restart new Agent after install.",
+        "Keep PREPARED transaction and previous App/Runtime until actual offline startup smoke of installed native Agent succeeds; restore previous pair on failure. Add strict manifest/redirect, mutex exclusion and post-swap rollback tests. Stage cleanup restricted to generated Rust Updates paths under own mutex. Production setup signature-success and real OTA integration still require an approved signer and actual release assets; CI remains unsigned and parity gate unchanged."
+      ],
+      "unverified": [
+        "Exact E388 native compile/CI, real signed setup/Agent/Host, genuine WebView2 package, authenticated/actual v2 OTA end-to-end, full operational/UI/logging/mixed-fleet parity, actual usage performance."
+      ],
+      "evidence": "v195 relay-agent/AgentUpdater.cs, Program.cs manual update and protected application lifetime; existing Rust update_channel/distribution/WinTrust/WinHTTP and local mutex. E387 5/5 CI.",
+      "next_action": "Verify E388 native CI and repair. Continue signed package workflow and remaining approved runtime parity, logging, Office route, usage/UI, mixed fleet. No publication without required gates and verified signer.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -9946,20 +9971,20 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_DESKTOP_DISK_GPU_NETWORK_NATIVE_SAMPLER_LANE_INTEGRATED__EXACT_CI_PENDING__PARITY_HELD",
-    "ci": "E387_EXACT_CI_PENDING__E386_NATIVE_AND_PACKAGE_5_OF_5_PASS",
+    "code": "RUST_INDEPENDENT_NATIVE_OTA_DOWNLOAD_APPLY_AND_STARTUP_ROLLBACK_INTEGRATED__EXACT_CI_PENDING__PARITY_HELD",
+    "ci": "E388_EXACT_CI_PENDING__E387_NATIVE_AND_PACKAGE_5_OF_5_PASS",
     "release": "HOLD_PARITY_AND_SIGNED_DISTRIBUTION_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47723579170,
-    "core_ci_source_sha": "c8d18d4a5a7263c02ea0f935ba89d7371b95be94",
+    "core_ci_run": 47724320052,
+    "core_ci_source_sha": "8d8d1537f49efcc63493d5284f0bc72f8c25b479",
     "legacy_ci": "E378_EXACT_BASE_6c50cf711_LEGACY_DIAGNOSTIC_FAIL_47714826648__NO_WAIVER",
-    "host_ci_run": 47723579170,
-    "host_build": "E386_NATIVE_BUILD_PASS",
-    "latest_candidate_sha": "c8d18d4a5a7263c02ea0f935ba89d7371b95be94",
-    "latest_candidate_ci": 47723579170,
-    "agent_build": "E386_NATIVE_BUILD_STARTUP_SMOKE_PASS",
+    "host_ci_run": 47724320052,
+    "host_build": "E387_NATIVE_BUILD_PASS",
+    "latest_candidate_sha": "8d8d1537f49efcc63493d5284f0bc72f8c25b479",
+    "latest_candidate_ci": 47724320052,
+    "agent_build": "E387_NATIVE_BUILD_STARTUP_SMOKE_PASS",
     "automation": "PR_CI_BUILD_SMOKE_HASH_AND_ISOLATED_NATIVE_PAIR_INSTALL__NO_RELEASE",
     "toolchain_candidate": "PINNED_PRIOR_EXACT_CI_PASS",
     "execution_policy": "D173_E362_PRODUCT_FIRST_CRITICAL_PATH__INTEGRATED_BATCHES",
@@ -9967,6 +9992,7 @@
     "grpc_lock_sha256": "1917f501191fec16ed5f0c4f85c07241b7848515f35a2819db932dd5631c70ad",
     "baseline_release_target_sha": "1ad55bb30f65d2e4e374692401f9ae102e0769d8",
     "field_wms_policy": "OWNER_FIELD_TEST_AFTER_TECHNICAL_RELEASE__NO_PRE_RELEASE_LIVE_WMS_REQUIRED",
-    "signature_policy": "WINDOWS_TRUST_AND_APPROVED_CERT_SHA256_PIN_REQUIRED__SIGNER_RESOURCE_UNVERIFIED"
+    "signature_policy": "WINDOWS_TRUST_AND_APPROVED_CERT_SHA256_PIN_REQUIRED__SIGNER_RESOURCE_UNVERIFIED",
+    "ota_policy": "INDEPENDENT_GITHUB_AGENT_RUST_V2_CHANNEL__STRICT_SIGNED_SETUP_AND_VERSIONED_PAYLOAD__NOT_PUBLISHED"
   }
 }

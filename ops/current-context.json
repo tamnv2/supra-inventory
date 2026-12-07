@@ -18,27 +18,27 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E387",
+    "checkpoint_id": "D173-E388",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_DESKTOP_DISK_GPU_NETWORK_NATIVE_SAMPLER_LANE_INTEGRATED__EXACT_CI_PENDING__PARITY_HELD",
+    "status": "RUST_INDEPENDENT_NATIVE_OTA_DOWNLOAD_APPLY_AND_STARTUP_ROLLBACK_INTEGRATED__EXACT_CI_PENDING__PARITY_HELD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
-    "source_ci_sha": "c8d18d4a5a7263c02ea0f935ba89d7371b95be94",
+    "source_ci_sha": "8d8d1537f49efcc63493d5284f0bc72f8c25b479",
     "source_ci_run_ids": [
-      47723579170,
-      47723578952,
-      47723578752,
-      47723578802
+      47724320052,
+      47724319951,
+      47724320073,
+      47724320284
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "RUST_V2_DESKTOP_NATIVE_DISK_GPU_NETWORK_ASYNC_SAMPLER__PARITY_HELD"
+    "scope": "RUST_V2_INDEPENDENT_NATIVE_OTA_DOWNLOAD_APPLY_STARTUP_ROLLBACK__PARITY_HELD"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",

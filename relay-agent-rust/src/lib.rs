@@ -75,3 +75,6 @@ mod windows_activity;
 pub mod windows_signing;
 
 pub mod usage_view;
+
+#[cfg(windows)]
+pub mod windows_update;

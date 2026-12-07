@@ -72,6 +72,23 @@ pub mod single_instance {
     pub enum Launch { First(MainInstance), Existing{activation_sent:bool} }
     impl MainInstance {
         pub fn acquire()->io::Result<Launch>{Self::acquire_named(MAIN_MUTEX,ACTIVATE_EVENT)}
+        /// The already signature-verified OTA setup waits for normal Agent
+        /// shutdown. It never kills or attaches to a legacy/C# process.
+        pub fn acquire_for_update(timeout_ms:u32)->io::Result<Self>{Self::acquire_update_named(MAIN_MUTEX,ACTIVATE_EVENT,timeout_ms)}
+        fn acquire_update_named(mutex_name:&str,event_name:&str,timeout_ms:u32)->io::Result<Self>{
+            let mutex_name=wide(mutex_name);let event_name=wide(event_name);
+            let raw=unsafe{CreateMutexW(ptr::null(),0,mutex_name.as_ptr())};
+            if raw.is_null(){return Err(io::Error::last_os_error());}
+            let mutex=OwnedHandle(raw);
+            match unsafe{WaitForSingleObject(mutex.0,timeout_ms)}{
+                WAIT_OBJECT_0|0x80=>{},
+                WAIT_TIMEOUT=>return Err(io::Error::new(io::ErrorKind::TimedOut,"RUST_AGENT_STILL_RUNNING")),
+                _=>return Err(io::Error::last_os_error()),
+            }
+            let event=unsafe{CreateEventW(ptr::null(),0,0,event_name.as_ptr())};
+            if event.is_null(){let error=io::Error::last_os_error();unsafe{ReleaseMutex(mutex.0);}return Err(error);}
+            Ok(Self{mutex,activate:OwnedHandle(event),_thread:PhantomData})
+        }
         fn acquire_named(mutex_name:&str,event_name:&str)->io::Result<Launch>{
             let mutex_name=wide(mutex_name);
             let event_name=wide(event_name);
@@ -120,6 +137,16 @@ pub mod single_instance {
     #[cfg(test)]
     mod tests{
         use super::*;
+        #[test]
+        fn ota_wait_does_not_take_an_owned_mutex(){
+            let name=format!(r"Local\SUPRA-Rust-CI-OTA-{}",std::process::id());
+            let event=format!("{name}.event");
+            let first=match MainInstance::acquire_named(&name,&event).unwrap(){Launch::First(x)=>x,_=>panic!("first")};
+            let(n,e)=(name.clone(),event.clone());
+            assert!(std::thread::spawn(move||MainInstance::acquire_update_named(&n,&e,20).err().is_some_and(|e|e.kind()==io::ErrorKind::TimedOut)).join().unwrap());
+            drop(first);
+            assert!(MainInstance::acquire_update_named(&name,&event,1000).is_ok());
+        }
         #[test]
         fn independent_names_and_duplicate_activation(){
             // Synthetic kernel objects only, never the live v195 or v2 mutex.

@@ -481,3 +481,54 @@ pub fn fetch_usage(window:crate::usage_view::Window,session:&crate::auth::Authen
     if raw.response.status!=200{return None;}
     crate::usage_view::parse(&raw.response.body)
 }
+
+/// Streaming anonymous GitHub download for the independent Rust channel.
+/// Uses bounded response bytes, SHA-256 in the same read pass and a total
+/// deadline. Never forwards a Firebase or repository credential.
+pub fn download_rust_asset(asset:crate::update_channel::Asset,out:&mut impl std::io::Write,max:u64,cancel:&std::sync::atomic::AtomicBool)->std::io::Result<(u64,String)>{
+    use sha2::{Digest,Sha256};
+    use std::sync::atomic::Ordering;
+    let denied=||std::io::Error::other("RUST_UPDATE_DOWNLOAD_REJECTED");
+    let limit=match asset{crate::update_channel::Asset::Manifest=>crate::update_channel::MANIFEST_MAX,
+        crate::update_channel::Asset::Setup(_)=>crate::update_channel::SETUP_MAX,crate::update_channel::Asset::Payload(_)=>crate::update_channel::PAYLOAD_MAX};
+    if max==0||max>limit{return Err(denied());}
+    let deadline=std::time::Instant::now()+Duration::from_secs(900);
+    let allowed=||!cancel.load(Ordering::Acquire)&&std::time::Instant::now()<deadline;
+    let mut url=asset.url();
+    for redirects in 0..6{
+        if !allowed(){return Err(denied());}
+        let(host,path)=crate::update_channel::download_target(asset,&url,redirects>0).ok_or_else(denied)?;
+        let s=handle(unsafe{WinHttpOpen(wide("SUPRA-Inventory-Agent-Rust-OTA/2").as_ptr(),AUTO_PROXY,ptr::null(),ptr::null(),0)}).map_err(|_|denied())?;
+        set_u32(s.0,OPTION_SECURE_PROTOCOLS,TLS12).map_err(|_|denied())?;
+        check(unsafe{WinHttpSetTimeouts(s.0,30000,30000,30000,30000)}).map_err(|_|denied())?;
+        let c=handle(unsafe{WinHttpConnect(s.0,wide(host).as_ptr(),443,0)}).map_err(|_|denied())?;
+        let q=handle(unsafe{WinHttpOpenRequest(c.0,wide("GET").as_ptr(),wide(path).as_ptr(),ptr::null(),ptr::null(),ptr::null(),SECURE)}).map_err(|_|denied())?;
+        set_u32(q.0,OPTION_DISABLE_FEATURE,DISABLE_REDIRECTS|DISABLE_KEEP_ALIVE).map_err(|_|denied())?;
+        check(unsafe{WinHttpSendRequest(q.0,ptr::null(),0,ptr::null(),0,0,0)}).map_err(|_|denied())?;
+        check(unsafe{WinHttpReceiveResponse(q.0,ptr::null_mut())}).map_err(|_|denied())?;
+        let mut status=0u32;let mut length=4u32;
+        check(unsafe{WinHttpQueryHeaders(q.0,QUERY_STATUS_NUMBER,ptr::null(),(&mut status as *mut u32).cast(),&mut length,ptr::null_mut())}).map_err(|_|denied())?;
+        if matches!(status,301|302|303|307|308){
+            let mut buffer=vec![0u16;8192];let mut bytes=(buffer.len()*2)as u32;
+            check(unsafe{WinHttpQueryHeaders(q.0,QUERY_CUSTOM,wide("Location").as_ptr(),buffer.as_mut_ptr().cast(),&mut bytes,ptr::null_mut())}).map_err(|_|denied())?;
+            if bytes as usize>buffer.len()*2||bytes%2!=0{return Err(denied());}
+            let end=buffer.iter().position(|u|*u==0).ok_or_else(denied)?;
+            url=String::from_utf16(&buffer[..end]).map_err(|_|denied())?;
+            continue;
+        }
+        if status!=200{return Err(denied());}
+        let mut sha=Sha256::new();let mut count=0u64;let mut buffer=[0u8;65536];
+        loop{
+            if !allowed(){return Err(denied());}
+            let mut read=0u32;
+            check(unsafe{WinHttpReadData(q.0,buffer.as_mut_ptr().cast(),buffer.len()as u32,&mut read)}).map_err(|_|denied())?;
+            if read==0{break;}
+            count=count.checked_add(u64::from(read)).ok_or_else(denied)?;
+            if count>max||read as usize>buffer.len(){return Err(denied());}
+            let part=&buffer[..read as usize];out.write_all(part)?;sha.update(part);
+        }
+        if count==0{return Err(denied());}
+        return Ok((count,format!("{:x}",sha.finalize())));
+    }
+    Err(denied())
+}

@@ -150,7 +150,7 @@ pub fn startup_allowed(base:&Path)->io::Result<bool>{
 }
 /// Acquire the independent Agent mutex before invoking. All staged Agent
 /// and Host signatures must be verified before either live directory moves.
-fn install_inner(base:&Path,payload:&Path,expected:&str,version:Version,verify:impl Fn(&Path)->io::Result<()>)->io::Result<()>{
+fn install_inner(base:&Path,payload:&Path,expected:&str,version:Version,verify:impl Fn(&Path)->io::Result<()>,validate_pair:impl Fn(&Path)->io::Result<()>)->io::Result<()>{
     if version.major!=2||!digest_ok(expected){return Err(denied());}
     let(root,updates)=root_dirs(base)?;
     cleanup(&root,&updates)?;
@@ -179,6 +179,9 @@ fn install_inner(base:&Path,payload:&Path,expected:&str,version:Version,verify:i
             if [old_app,old_runtime][idx]{fs::rename(&live,backup.join(name))?;}
             fs::rename(stage.join(name),live)?;
         }
+        // Keep PREPARED and the previous pair until the new native Agent
+        // passes the actual offline startup check. A failed check rolls back.
+        validate_pair(&app.join(EXE_NAME))?;
         // The complete pair is already installed. Remove the prepared marker
         // atomically; cleanup of the old pair cannot affect the active pair.
         fs::remove_file(&marker)?;
@@ -190,14 +193,58 @@ fn install_inner(base:&Path,payload:&Path,expected:&str,version:Version,verify:i
 }
 
 #[cfg(windows)]
+fn smoke_installed_agent(path:&Path)->io::Result<()>{
+    use std::{process::{Command,Stdio},time::{Duration,Instant},thread};
+    let mut child=Command::new(path).arg("--startup-smoke").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    let deadline=Instant::now()+Duration::from_secs(20);
+    loop{
+        match child.try_wait(){
+            Ok(Some(status))=>return if status.success(){Ok(())}else{Err(denied())},
+            Ok(None) if Instant::now()<deadline=>thread::sleep(Duration::from_millis(50)),
+            _=>{let _=child.kill();let _=child.wait();return Err(denied());}
+        }
+    }
+}
+#[cfg(windows)]
+pub fn create_ota_stage(base:&Path)->io::Result<PathBuf>{
+    let(_,updates)=root_dirs(base)?;
+    let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(io::Error::other)?.as_nanos();
+    let path=updates.join(format!("ota-stage-{}-{stamp}",std::process::id()));
+    fs::create_dir(&path)?;
+    if !normal_dir(&path)?{return Err(denied());}
+    Ok(path)
+}
+#[cfg(windows)]
+fn ota_stage_name(path:&Path)->bool{
+    path.file_name().and_then(|x|x.to_str()).and_then(|n|n.strip_prefix("ota-stage-")).is_some_and(|s|{
+        let Some((pid,stamp))=s.split_once('-')else{return false;};
+        !pid.is_empty()&&!stamp.is_empty()&&pid.bytes().all(|b|b.is_ascii_digit())&&stamp.bytes().all(|b|b.is_ascii_digit())
+    })
+}
+#[cfg(windows)]
+pub fn discard_ota_stage(base:&Path,path:&Path)->io::Result<()>{
+    let(_,updates)=root_dirs(base)?;
+    if path.parent()!=Some(updates.as_path())||!ota_stage_name(path){return Err(denied());}
+    remove_owned_dir(path)
+}
+#[cfg(windows)]
+pub fn cleanup_ota_stages(base:&Path)->io::Result<()>{
+    let(_,updates)=root_dirs(base)?;
+    // Called only while the Agent owns its v2 mutex, before any download.
+    for entry in fs::read_dir(&updates)?.take(128){
+        if let Ok(entry)=entry{let p=entry.path();if ota_stage_name(&p){let _=discard_ota_stage(base,&p);}}
+    }
+    Ok(())
+}
+#[cfg(windows)]
 pub fn install_signed(base:&Path,payload:&Path,expected:&str,version:Version,signer_sha256:&str)->io::Result<()>{
-    install_inner(base,payload,expected,version,|path|crate::windows_signing::verify(path,signer_sha256))
+    install_inner(base,payload,expected,version,|path|crate::windows_signing::verify(path,signer_sha256),smoke_installed_agent)
 }
 // Only test builds can exercise synthetic payloads without a signing key.
 // The actual setup binary has no unsigned-install path.
 #[cfg(test)]
 fn install(base:&Path,payload:&Path,expected:&str,version:Version)->io::Result<()>{
-    install_inner(base,payload,expected,version,|_|Ok(()))
+    install_inner(base,payload,expected,version,|_|Ok(()),|_|Ok(()))
 }
 #[cfg(test)]
 mod tests{
@@ -239,10 +286,20 @@ mod tests{
         let paths=LocalPaths::from_local_app_data(&t.0).unwrap();
         let before=fs::read(paths.install.join(EXE_NAME)).unwrap();
         let v=Version{patch:1,..Version::CURRENT};
-        assert!(install_inner(&t.0,&p,&h,v,|_|Err(denied())).is_err());
+        assert!(install_inner(&t.0,&p,&h,v,|_|Err(denied()),|_|Ok(())).is_err());
         assert_eq!(fs::read(paths.install.join(EXE_NAME)).unwrap(),before);
         assert_eq!(fs::read_to_string(paths.install.join(VERSION_FILE)).unwrap(),"2.0.0");
         assert!(startup_allowed(&t.0).unwrap());
+    }
+    #[test]fn startup_validation_failure_rolls_back_both_directories(){
+        let t=Temp::new();let(p,h)=pack(&t,"good.zip",None);install(&t.0,&p,&h,Version::CURRENT).unwrap();
+        let paths=LocalPaths::from_local_app_data(&t.0).unwrap();
+        let original=fs::read(paths.install.join(EXE_NAME)).unwrap();
+        let version=Version{patch:1,..Version::CURRENT};
+        assert!(install_inner(&t.0,&p,&h,version,|_|Ok(()),|_|Err(denied())).is_err());
+        assert_eq!(fs::read(paths.install.join(EXE_NAME)).unwrap(),original);
+        assert_eq!(fs::read_to_string(paths.install.join(VERSION_FILE)).unwrap(),version_text(Version::CURRENT));
+        assert!(paths.runtime.join("msedgewebview2.exe").is_file());assert!(startup_allowed(&t.0).unwrap());
     }
     #[test]fn tampering_and_paths_do_not_change_existing_pair(){
         let t=Temp::new();let(p,h)=pack(&t,"good.zip",None);install(&t.0,&p,&h,Version::CURRENT).unwrap();
