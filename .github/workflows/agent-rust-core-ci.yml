@@ -39,6 +39,15 @@ jobs:
           $errors = $null
           $null = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Get-Location) 'tools/stage-signed-package.ps1'), [ref]$tokens, [ref]$errors)
           if ($errors.Count -ne 0) { throw 'Signed packaging script parser failure' }
+      - name: Parse protected release publication script (no signing or provider access)
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Get-Location) 'tools/publish-initial-release.ps1'), [ref]$tokens, [ref]$errors)
+          if ($errors.Count -ne 0) { throw 'Protected release script parser failure' }
+          python -c "import ast,pathlib; ast.parse(pathlib.Path('tools/check-protected-release.py').read_text(encoding='utf-8'))"
+          if ($LASTEXITCODE -ne 0) { throw 'Release gate parser failure' }
       - name: Test deterministic core
         run: cargo test --locked --all-targets
       - name: Build native Agent and library (no release)
