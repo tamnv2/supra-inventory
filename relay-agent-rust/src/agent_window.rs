@@ -10,6 +10,8 @@ use std::{cell::{Cell,RefCell},ffi::c_void,io,path::PathBuf,ptr,
 
 #[path="desktop_resources.rs"]
 mod desktop_resources;
+#[path="desktop_chart.rs"]
+mod desktop_chart;
 
 type H=*mut c_void;
 #[repr(C)]
@@ -1001,7 +1003,7 @@ struct Controls{title:H,heading:H,user_label:H,user:H,password_label:H,password:
     login:H,code:H,logout:H,exit:H,status:H,runtime:H,overview_tab:H,web_tab:H,
     web_open:H,web_check:H,web_protect:H,web_stop:H,viewport:H,
     manual_tab:H,manual_label:H,manual_query:H,manual_search:H,manual_rows:H,manual_confirm:H,manual_all:H,
-    sku_tab:H,sku_refresh:H,sku_run:H,sku_rows:H,network:H,network_refresh:H,pda_tab:H,pda_rows:H,shift_tab:H,shift_status:H,shift_yes:H,shift_no:H,shift_extend:H,shift_cancel:H,shift_early:H,handoff_label:H,handoff_rows:H,handoff_refresh:H,handoff_send:H,history_tab:H,history_status:H,history_grid:H,lock_tab:H,lock_status:H,lock_grid:H,lock_unlock:H,desktop_title:H,desktop_interval:H,desktop_values:H,usage_tab:H,usage_range:H,usage_refresh:H,usage_status:H,usage_local:H,usage_grid:H,update_button:H}
+    sku_tab:H,sku_refresh:H,sku_run:H,sku_rows:H,network:H,network_refresh:H,pda_tab:H,pda_rows:H,shift_tab:H,shift_status:H,shift_yes:H,shift_no:H,shift_extend:H,shift_cancel:H,shift_early:H,handoff_label:H,handoff_rows:H,handoff_refresh:H,handoff_send:H,history_tab:H,history_status:H,history_grid:H,lock_tab:H,lock_status:H,lock_grid:H,lock_unlock:H,desktop_title:H,desktop_interval:H,desktop_values:H,desktop_chart:H,usage_tab:H,usage_range:H,usage_refresh:H,usage_status:H,usage_local:H,usage_grid:H,update_button:H}
 fn child(parent:H,instance:H,class:&str,title:&str,id:u16,style:u32,ex:u32)->io::Result<H>{
     let hwnd=unsafe{CreateWindowExW(ex,wide(class).as_ptr(),wide(title).as_ptr(),
         WS_CHILD|WS_VISIBLE|style,0,0,1,1,parent,id as usize as H,instance,ptr::null_mut())};
@@ -1221,6 +1223,7 @@ impl Controls{
             desktop_title:label("Tài nguyên máy · chỉ lấy mẫu cục bộ")?,
             desktop_interval:child(hwnd,instance,"COMBOBOX","",ID_DESKTOP_INTERVAL,WS_TABSTOP|3|0x00200000,0)?,
             desktop_values:label("Máy: CPU -- · RAM --\r\nỔ đĩa -- · GPU --\r\nMạng --\r\nAgent: CPU -- · RAM --")?,
+            desktop_chart:desktop_chart::create(hwnd,instance)?,
             usage_tab:button("Usage",ID_USAGE_TAB)?,
             usage_range:child(hwnd,instance,"COMBOBOX","",ID_USAGE_RANGE,WS_TABSTOP|3|0x00200000,0)?,
             usage_refresh:button("Cập nhật ngay",ID_USAGE_REFRESH)?,update_button:button("Cập nhật Agent",ID_UPDATE)?,
@@ -1263,7 +1266,7 @@ impl Controls{
         for h in [self.password_label,self.password]{unsafe{ShowWindow(h,if manual||pda||shift||history||locks||usage{0}else{5});}}
         for h in [self.sku_refresh,self.sku_run,self.sku_rows]{unsafe{ShowWindow(h,if sku{5}else{0});}}
         for h in [self.network,self.network_refresh]{unsafe{ShowWindow(h,if web||manual||sku||pda||shift||history||locks||usage{0}else{5});}}
-        for h in [self.desktop_title,self.desktop_interval,self.desktop_values]{unsafe{ShowWindow(h,if web||manual||sku||pda||shift||history||locks||usage{0}else{5});}}
+        for h in [self.desktop_title,self.desktop_interval,self.desktop_values,self.desktop_chart]{unsafe{ShowWindow(h,if web||manual||sku||pda||shift||history||locks||usage{0}else{5});}}
         unsafe{ShowWindow(self.pda_rows,if pda{5}else{0});}
         for h in [self.handoff_label,self.handoff_rows,self.handoff_refresh,self.handoff_send]{unsafe{ShowWindow(h,if pda{5}else{0});}}
         for h in [self.shift_status,self.shift_yes,self.shift_no,self.shift_extend,self.shift_cancel,self.shift_early]{
@@ -1316,16 +1319,21 @@ impl Controls{
             at(self.status,left,201,inner,26);at(self.runtime,left,230,inner,42);
             unsafe{MoveWindow(self.viewport,left,scale(274),inner,(r.bottom-scale(294)).max(1),1);}
         }else{
+            // Keep actual desktop telemetry in its own right-hand column at
+            // all supported widths; never overlap business status or controls.
+            let field=(inner-gap)*55/100;let half=(field-gap)/2;
+            let x=left+field+gap;let w=(inner-field-gap).max(1);
             at(self.heading,left,96,inner,24);
             at(self.user_label,left,131,field,20);at(self.user,left,154,field,28);
             at(self.password_label,left,193,field,22);at(self.password,left,217,field,28);
             at(self.login,left,260,half,32);at(self.code,left+half+gap,260,half,32);
             let third=(field-2*gap)/3;
             at(self.logout,left,300,third,32);at(self.exit,left+third+gap,300,third,32);at(self.update_button,left+2*(third+gap),300,third,32);
-            at(self.status,left,346,inner,44);at(self.runtime,left,392,inner,48);
-            at(self.network,left,446,(inner-gap-scale(130)).max(1),30);at(self.network_refresh,left+inner-scale(130),446,scale(130),30);
-            if inner>=scale(760){let x=left+field+gap;let w=inner-field-gap;at(self.desktop_title,x,131,w,24);at(self.desktop_interval,x,158,w.min(scale(130)),128);at(self.desktop_values,x,202,w,126);}
-            else{at(self.desktop_title,left,480,(inner-scale(130)-gap).max(1),24);at(self.desktop_interval,left+inner-scale(130),480,scale(130),128);at(self.desktop_values,left,514,inner,110);}
+            at(self.status,left,346,field,44);at(self.runtime,left,392,field,48);
+            at(self.network,left,446,field,42);at(self.network_refresh,left,492,field.min(scale(150)),30);
+            at(self.desktop_title,x,131,w,24);at(self.desktop_interval,x,158,w.min(scale(130)),128);
+            at(self.desktop_values,x,202,w,126);
+            unsafe{MoveWindow(self.desktop_chart,x,scale(332),w,(r.bottom-scale(350)).max(1),1);}
         }
     }
 }
@@ -1371,7 +1379,8 @@ impl State{
     fn desktop_reap(&mut self,hwnd:H){
         if let Some((epoch,value))=self.desktop.as_mut().and_then(|lane|lane.reap()){
             if self.desktop_active&&epoch==self.desktop_epoch&&self.desktop_visible()&&unsafe{IsWindowVisible(hwnd)!=0&&IsIconic(hwnd)==0}{
-                if read_text(self.controls.desktop_values,512)!=value{text(self.controls.desktop_values,&value);}
+                if read_text(self.controls.desktop_values,512)!=value.text{text(self.controls.desktop_values,&value.text);}
+                desktop_chart::push(self.controls.desktop_chart,value.values);
             }else if self.desktop_active{self.desktop_sample(hwnd);}
         }
     }
@@ -1803,9 +1812,9 @@ fn create_window()->io::Result<(H,Controls)>{
         icon:ptr::null_mut(),cursor:unsafe{LoadCursorW(ptr::null_mut(),32512usize as *const u16)},
         background:6usize as H,menu:ptr::null(),class:name.as_ptr()};
     if unsafe{RegisterClassW(&class)}==0{return Err(io::Error::last_os_error());}
-    register_consent(instance)?;register_sku_approval(instance)?;
+    register_consent(instance)?;register_sku_approval(instance)?;desktop_chart::register(instance)?;
     let hwnd=unsafe{CreateWindowExW(0,name.as_ptr(),wide("SUPRA Inventory - Agent 2.0.0 (nội bộ)").as_ptr(),
-        WS_OVERLAPPEDWINDOW,i32::MIN,i32::MIN,950,580,ptr::null_mut(),ptr::null_mut(),instance,ptr::null_mut())};
+        WS_OVERLAPPEDWINDOW,i32::MIN,i32::MIN,950,690,ptr::null_mut(),ptr::null_mut(),instance,ptr::null_mut())};
     if hwnd.is_null(){return Err(io::Error::last_os_error());}
     match Controls::create(hwnd,instance){
         Ok(c)=>{c.layout(hwnd,false,false,false,false,false,false,false,false,false,false);Ok((hwnd,c))},
@@ -1861,7 +1870,7 @@ fn startup_smoke()->io::Result<i32>{
     }else{false};
     unsafe{SendMessageW(hwnd,WM_TRAY,1,0x203);}
     let restored=unsafe{IsWindow(hwnd)!=0&&IsWindowVisible(hwnd)!=0};
-    let desktop_restored=STATE.with(|s|s.borrow().as_ref().is_some_and(|s|s.desktop_active&&read_text(s.controls.desktop_values,512).contains("Agent: CPU")));
+    let desktop_restored=STATE.with(|s|s.borrow().as_ref().is_some_and(|s|s.desktop_active&&read_text(s.controls.desktop_values,512).contains("Agent: CPU")&&unsafe{IsWindowVisible(s.controls.desktop_chart)!=0}));
     unsafe{SendMessageW(hwnd,WM_SYSCOMMAND,0xf060,0);}
     let closed=unsafe{IsWindow(hwnd)==0};
     if !closed{unsafe{DestroyWindow(hwnd);}}

@@ -147,11 +147,12 @@ fn cpu_delta(before:Cpu,now:Cpu)->Option<f64>{
     if total==0{return None;}
     Some(100.0*total.saturating_sub(idle) as f64/total as f64)
 }
+pub(super) struct Sample{pub text:String,pub values:[Option<f64>;6]}
 #[derive(Default)]
 pub(super) struct Sampler{system:Option<Cpu>,process:Option<(u64,Instant)>,disk:Option<PerfQuery>,gpu:Option<PerfQuery>,disk_attempted:bool,gpu_attempted:bool,gpu_at:Option<Instant>,gpu_value:Option<f64>,net:Option<(NetSample,Instant)>,net_enumerated:Option<Instant>}
 impl Sampler{
     pub(super) fn reset(&mut self){*self=Self::default();}
-    pub(super) fn sample(&mut self)->String{
+    pub(super) fn sample(&mut self)->Sample{
         let(mut idle,mut kernel,mut user)=(FileTime::default(),FileTime::default(),FileTime::default());
         let cpu=if unsafe{GetSystemTimes(&mut idle,&mut kernel,&mut user)}!=0{
             let now=Cpu{idle:idle.ticks(),kernel:kernel.ticks(),user:user.ticks()};
@@ -159,9 +160,9 @@ impl Sampler{
         }else{self.system=None;None};
         let mut m:MemoryStatus=unsafe{std::mem::zeroed()};
         m.length=size_of::<MemoryStatus>() as u32;
-        let ram=if unsafe{GlobalMemoryStatusEx(&mut m)}!=0&&m.total>0&&m.available<=m.total{
-            format!("{:.1}/{:.1} GB",(m.total-m.available) as f64/1073741824.0,m.total as f64/1073741824.0)
-        }else{"--".into()};
+        let ram_ok=unsafe{GlobalMemoryStatusEx(&mut m)}!=0&&m.total>0&&m.available<=m.total;
+        let ram_percent=ram_ok.then(||(m.total-m.available) as f64*100.0/m.total as f64);
+        let ram=if ram_ok{format!("{:.1}/{:.1} GB",(m.total-m.available) as f64/1073741824.0,m.total as f64/1073741824.0)}else{"--".into()};
         let handle=unsafe{GetCurrentProcess()};
         let(mut creation,mut exit,mut pk,mut pu)=(FileTime::default(),FileTime::default(),FileTime::default(),FileTime::default());
         let proc_cpu=if unsafe{GetProcessTimes(handle,&mut creation,&mut exit,&mut pk,&mut pu)}!=0{
@@ -203,14 +204,15 @@ impl Sampler{
         let connected=if unsafe{InternetGetConnectedState(&mut flags,0)}!=0{"ON"}else{"OFF"};
         let freq=current_mhz().map(|v|format!("{v} MHz")).unwrap_or_else(||"-- MHz".into());
         let pct=|value:Option<f64>|value.map(|v|format!("{v:.1}%")).unwrap_or_else(||"--".into());
-        format!("Máy: CPU {} · {} · RAM {}\r\nỔ đĩa {} · GPU {}\r\nMạng {} ↓{} ↑{} Mb/s · Internet (Windows): {}\r\nAgent: CPU {} · RAM {}",
-            pct(cpu),freq,ram,pct(disk),pct(self.gpu_value),kind,mbps(speed.map(|v|v.0)),mbps(speed.map(|v|v.1)),connected,pct(proc_cpu),working)
+        Sample{text:format!("Máy: CPU {} · {} · RAM {}\r\nỔ đĩa {} · GPU {}\r\nMạng {} ↓{} ↑{} Mb/s · Internet (Windows): {}\r\nAgent: CPU {} · RAM {}",
+            pct(cpu),freq,ram,pct(disk),pct(self.gpu_value),kind,mbps(speed.map(|v|v.0)),mbps(speed.map(|v|v.1)),connected,pct(proc_cpu),working),
+            values:[cpu,self.gpu_value,ram_percent,disk,speed.map(|v|v.0),speed.map(|v|v.1)]}
     }
 }
 // This lane is idle-blocking, with at most one sample in flight. Native
 // PDH/adapter queries never run on the UI/Confirm thread. Reset drops handles.
 enum Command{Sample(u64),Reset}
-pub(super) struct Lane{tx:Option<mpsc::SyncSender<Command>>,rx:mpsc::Receiver<(u64,String)>,join:Option<thread::JoinHandle<()>>,busy:bool}
+pub(super) struct Lane{tx:Option<mpsc::SyncSender<Command>>,rx:mpsc::Receiver<(u64,Sample)>,join:Option<thread::JoinHandle<()>>,busy:bool}
 impl Lane{
     pub(super) fn start(wake:impl Fn()+Send+'static)->std::io::Result<Self>{
         let(tx,commands)=mpsc::sync_channel(2);
@@ -235,7 +237,7 @@ impl Lane{
         if !self.busy&&self.tx.as_ref().is_some_and(|tx|tx.try_send(Command::Sample(epoch)).is_ok()){self.busy=true;}
     }
     pub(super) fn reset(&mut self){if let Some(tx)=self.tx.as_ref(){let _=tx.try_send(Command::Reset);}}
-    pub(super) fn reap(&mut self)->Option<(u64,String)>{
+    pub(super) fn reap(&mut self)->Option<(u64,Sample)>{
         let result=self.rx.try_recv().ok()?;self.busy=false;Some(result)
     }
 }
@@ -264,7 +266,7 @@ mod tests{
         let mut lane=Lane::start(move||{let _=tx.send(());}).unwrap();
         lane.sample(1);lane.sample(2);
         rx.recv_timeout(Duration::from_secs(15)).unwrap();
-        let(epoch,text)=lane.reap().unwrap();assert_eq!(epoch,1);assert!(text.contains("Ổ đĩa")&&text.contains("GPU"));
+        let(epoch,text)=lane.reap().unwrap();assert_eq!(epoch,1);assert!(text.text.contains("Ổ đĩa")&&text.text.contains("GPU"));
         assert!(lane.reap().is_none());
         lane.reset();lane.sample(3);
         rx.recv_timeout(Duration::from_secs(15)).unwrap();
@@ -272,8 +274,9 @@ mod tests{
     }
     #[test]fn native_local_sample_has_both_scopes(){
         let mut s=Sampler::default();let v=s.sample();
-        assert!(v.contains("Máy: CPU"));assert!(v.contains("Agent: CPU"));
-        assert!(v.contains("GB")&&v.contains("MB"));
-        s.reset();assert!(s.sample().contains("CPU --"));
+        assert!(v.text.contains("Máy: CPU"));assert!(v.text.contains("Agent: CPU"));
+        assert!(v.text.contains("GB")&&v.text.contains("MB"));
+        assert!(v.values[0].is_none()&&v.values[4].is_none()&&v.values[5].is_none());
+        s.reset();assert!(s.sample().text.contains("CPU --"));
     }
 }
