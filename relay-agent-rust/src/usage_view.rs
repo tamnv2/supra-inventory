@@ -14,7 +14,7 @@ impl Window{
 pub fn allowed(login:&str,app_id:&str)->bool{!app_id.is_empty()&&crate::auth::privileged_login(login).is_some()}
 pub fn sync_allowed(ms:i64)->bool{ms>0&&((ms.div_euclid(60_000)+7*60).rem_euclid(1440))>=360}
 #[derive(Clone,Debug,PartialEq,Eq)]
-pub struct Snapshot{pub collected:String,pub rows:Vec<[String;6]>,ids:Vec<String>,day:std::collections::BTreeMap<String,[String;4]>,day_key:i64,pub received_ms:i64,cycle:std::collections::BTreeMap<String,[String;3]>,cycle_bounds:Option<(i64,i64)>,cycle_collected:i64}
+pub struct Snapshot{pub collected:String,pub rows:Vec<[String;6]>,ids:Vec<String>,day:std::collections::BTreeMap<String,[String;4]>,day_key:i64,pub received_ms:i64,cycle:std::collections::BTreeMap<String,[String;3]>,cycle_bounds:Option<(i64,i64)>,cycle_collected:i64,series:std::collections::BTreeMap<String,Series>}
 impl Snapshot{
     pub fn fresh(&self,now:i64)->bool{self.received_ms>0&&now>=self.received_ms&&now-self.received_ms<300_000}
     pub fn display_rows(&self,day:Option<&Self>,cycle:Option<&Self>)->Vec<[String;13]>{
@@ -39,6 +39,76 @@ impl Snapshot{
             })
         }).collect()
     }
+}
+/// Source v195 D173E089UsageCards: fixed card ordering, independent of
+/// provider response order. Missing metrics remain visible as unavailable.
+pub const CARD_GROUPS:[(&str,&[&str]);3]=[
+    ("Cloudflare · Workers / Durable Objects",&["cf_do_requests","cf_do_rows_read","cf_do_rows_written","cf_worker_requests","cf_do_duration","cf_worker_cpu","cf_d1_rows_read","cf_d1_storage","cf_emails_sent","cf_do_sql_storage"]),
+    ("Firebase · Firestore / Realtime Database",&["firestore_reads","firestore_writes","firestore_deletes","firestore_connections","firestore_listeners","firestore_rules","firestore_storage","rtdb_api_hits","rtdb_https_requests","rtdb_connections","rtdb_monthly_sent","rtdb_sent_bytes","rtdb_payload_bytes","rtdb_protocol_bytes","rtdb_storage_bytes","rtdb_rules"]),
+    ("Google / Other · API / Cloud Run",&["cloud_run_requests","cloud_run_billable_time","fcm_requests","auth_identity_requests","auth_secure_requests","drive_requests","sheets_requests"])
+];
+#[derive(Clone,Debug,PartialEq,Eq)]
+struct Series{cadence:i64,points:Vec<(i64,u64)>,unit:String}
+fn cadence(id:&str)->i64{
+    match id{
+        "cf_do_sql_storage"=>1440,
+        "firestore_reads"|"firestore_writes"|"firestore_deletes"|"cf_do_requests"|"cf_do_rows_read"|"cf_do_rows_written"|"cf_worker_requests"|"cf_do_duration"|"cf_worker_cpu"=>5,
+        "cf_d1_rows_read"|"rtdb_https_requests"|"rtdb_api_hits"=>15,
+        "drive_requests"|"sheets_requests"|"fcm_requests"|"auth_identity_requests"|"auth_secure_requests"|"cf_emails_sent"=>30,
+        _ if id.starts_with("cloud_run_")=>30,_=>60
+    }
+}
+fn chart_series(item:&Value,id:&str,now:i64)->Series{
+    let cadence=item.get("sync_minutes").and_then(numeric).filter(|v|*v>=5.0&&*v<=1440.0).map(|v|v as i64).unwrap_or_else(||cadence(id));
+    let mut points=std::collections::BTreeMap::new();
+    let midnight=day_key(now)*DAY-7*HOUR;
+    if matches!(item["status"].as_str(),Some("OK"|"BILLING_PERIOD")){
+        if let Some(raw)=item["points"].as_array(){
+            if raw.len()<=20_000{
+                for p in raw{
+                    let Some(at)=p["at"].as_str().and_then(stamp)else{continue;};
+                    if at<midnight||at>now{continue;}
+                    let Some(n)=numeric(&p["value"])else{continue;};
+                    if points.insert(at-midnight,n.to_bits()).is_some()||points.len()>1440{points.clear();break;}
+                }
+            }
+        }
+    }
+    Series{cadence,points:points.into_iter().collect(),unit:text(item,"unit",48).unwrap_or_default()}
+}
+#[derive(Clone,Debug)]
+pub struct Card{
+    pub group:usize,pub title:String,pub amount:String,pub scope:String,pub status:String,pub source:String,
+    pub target:String,pub percent:Option<f64>,pub cycle:Option<(String,Option<f64>)>,pub forecast:String,
+    pub points:Vec<(i64,f64)>,pub gap_ms:i64
+}
+fn percent(s:&str)->Option<f64>{let p=s.split('%').next()?.parse::<f64>().ok()?;(p.is_finite()&&p>=0.0&&s.contains('%')).then_some(p)}
+pub fn cards(day:Option<&Snapshot>,cycle:Option<&Snapshot>,now:i64)->Vec<Card>{
+    let day=day.filter(|s|s.day_key==day_key(now));
+    let display=day.map(|s|s.display_at(Some(s),cycle,now)).unwrap_or_default();
+    let mut out=Vec::with_capacity(33);
+    for (group,(_,ids)) in CARD_GROUPS.iter().enumerate(){for &id in *ids{
+        let row=day.and_then(|s|s.ids.iter().position(|v|v==id)).and_then(|i|display.get(i));
+        let series=day.and_then(|s|s.series.get(id));
+        let field=|i:usize|row.map(|r|r[i].clone()).unwrap_or_else(||"N/A".into());
+        let cadence=series.map(|s|s.cadence).unwrap_or_else(||cadence(id));
+        let unit=series.map(|s|s.unit.as_str()).unwrap_or("");
+        let mut target=field(7);
+        if target=="N/A"{if let Some(n)=daily_target(id,now,None){target=format!("{} (tham chiếu)",amount(n,unit));}}
+        let mut ratio=percent(&field(8));
+        if id=="rtdb_monthly_sent"{target=calendar_days(now).map(|d|format!("{} / ngày (tham chiếu)",amount(10_000_000_000.0/d,"bytes"))).unwrap_or_else(||"N/A".into());ratio=None;}
+        let cycle=month_target(id).map(|n|{
+            let mut target=field(11);if target=="N/A"{target=amount(n,unit);}
+            let used=field(10);let p=percent(&field(12));
+            (format!("{used} / {target}"),p)
+        });
+        let label=row.map(|r|r[0].as_str()).unwrap_or(id);
+        let scope=if row.is_none()&&group==0{"Cloudflare · TK chung".into()}else{field(2)};
+        let status=if row.is_none(){"NO_DATA".into()}else{field(4)};
+        out.push(Card{group,title:format!("{label} · {cadence} phút"),amount:field(6),scope,status,source:field(5),target,percent:ratio,cycle,forecast:field(9),
+            points:series.map(|s|s.points.iter().map(|&(t,n)|(t,f64::from_bits(n))).collect()).unwrap_or_default(),gap_ms:cadence.saturating_mul(3).max(20)*60_000});
+    }}
+    out
 }
 const HOUR:i64=3_600_000;
 const DAY:i64=24*HOUR;
@@ -213,12 +283,13 @@ fn parse_at(body:&[u8],now:i64)->Option<Snapshot>{
     let cycle_bounds=cycle_window(items);
     let cycle_days=cycle_bounds.filter(|(a,b)|now>=*a&&now<*b).map(|(a,b)|(b-a)as f64/DAY as f64);
     let cycle_collected=stamp(&collected)?;
-    let mut cycle=std::collections::BTreeMap::new();
+    let mut cycle=std::collections::BTreeMap::new();let mut series=std::collections::BTreeMap::new();
     for item in items{
         let id=text(item,"id",96)?;
         if !id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_')||!ids.insert(id.clone()){return None;}
         if let Some(metrics)=day_metrics(item,&id,now,cycle_days){day.insert(id.clone(),metrics);}
         if let Some(metrics)=cycle_metric(item,&id,now,cycle_bounds){cycle.insert(id.clone(),metrics);}
+        if CARD_GROUPS.iter().any(|(_,ids)|ids.contains(&id.as_str())){series.insert(id.clone(),chart_series(item,&id,now));}
         row_ids.push(id);
         let label=text(item,"label",200)?;
         let provider=text(item,"provider",80).unwrap_or_else(||"N/A".into());
@@ -234,7 +305,7 @@ fn parse_at(body:&[u8],now:i64)->Option<Snapshot>{
         let at=text(item,"latest_at",64).unwrap_or_else(||"Chưa có mẫu".into());
         rows.push([label,provider,scope,value,status,at]);
     }
-    Some(Snapshot{collected,rows,ids:row_ids,day,day_key:day_key(now),received_ms:now,cycle,cycle_bounds,cycle_collected})
+    Some(Snapshot{collected,rows,ids:row_ids,day,day_key:day_key(now),received_ms:now,cycle,cycle_bounds,cycle_collected,series})
 }
 /// Persist only the provider's aggregate schema. Unknown keys (including any
 /// unexpected account/session metadata) never reach disk. Keep real numeric
@@ -320,6 +391,16 @@ pub mod cache{
 mod tests{
     use super::*;
     use serde_json::json;
+    #[test]fn source_order_cards_keep_missing_and_actual_points(){
+        let now=crate::ha_wire::utc_ms("2026-12-07T01:00:00Z").unwrap();
+        let raw=json!({"schema":"D173_VPS_USAGE_V1","collected_at":"2026-12-07T01:00:00Z","items":[{"id":"firestore_reads","label":"Reads","status":"OK","sync_minutes":5,"points":[{"at":"2026-12-06T17:00:00Z","value":0},{"at":"2026-12-07T00:00:00Z","value":8},{"at":"2026-12-07T00:05:00Z","value":null},{"at":"2026-12-07T02:00:00Z","value":100}]}]});
+        let snap=parse_at(&serde_json::to_vec(&raw).unwrap(),now).unwrap();
+        let c=cards(Some(&snap),None,now);
+        assert_eq!(c.len(),33);assert_eq!(c[0].group,0);assert_eq!(c[0].amount,"N/A");
+        assert_eq!(c[10].points,vec![(0,0.0),(7*HOUR,8.0)]);
+        assert_eq!(c[10].gap_ms,20*60_000);
+        assert!(cards(Some(&snap),None,now+DAY).iter().all(|c|c.points.is_empty()&&c.amount=="N/A"));
+    }
     #[test]fn usage_access_and_vietnam_pause(){
         assert!(allowed("tamnv2","synthetic"));assert!(allowed("ADMIN","synthetic"));
         assert!(allowed("vps","synthetic"));assert!(!allowed("picker","synthetic"));assert!(!allowed("admin",""));

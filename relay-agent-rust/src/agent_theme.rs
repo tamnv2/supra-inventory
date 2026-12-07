@@ -65,7 +65,7 @@ fn brush(f:impl FnOnce(&Brushes)->H)->H{
 pub(super) fn choice()->Choice{MODE.with(Cell::get)}
 pub(super) fn load(base:&Path){
     let path=super::LocalPaths::from_local_app_data(base).map(|p|p.data.join("theme-choice.txt"));
-    let value=path.and_then(|p|std::fs::read_to_string(p).ok()).filter(|s|s.len()<=32).map(|s|Choice::parse(&s)).unwrap_or(Choice::Auto);
+    let value=path.and_then(|p|{use std::io::Read;let mut s=String::new();std::fs::File::open(p).ok()?.take(33).read_to_string(&mut s).ok()?;Some(s)}).filter(|s|s.len()<=32).map(|s|Choice::parse(&s)).unwrap_or(Choice::Auto);
     MODE.with(|c|c.set(value));update_palette();
 }
 pub(super) fn choose(hwnd:H,value:Choice)->std::io::Result<()>{
@@ -154,7 +154,7 @@ struct CustomDraw{header:NotifyHeader,stage:u32,dc:H,rect:Rect,item:usize,state:
 struct ListDraw{base:CustomDraw,text:u32,bk:u32,subitem:i32}
 fn is_nav(id:u32)->bool{[super::ID_OVERVIEW,super::ID_WEB_TAB,super::ID_MANUAL_TAB,super::ID_SKU_TAB,super::ID_PDA_TAB,super::ID_SHIFT_TAB,super::ID_HISTORY_TAB,super::ID_LOCK_TAB,super::ID_USAGE_TAB].contains(&(id as u16))}
 unsafe fn draw_item(item:&DrawItem)->bool{
-    if !matches!(item.kind,2|4){return false;} // combo or button
+    if !matches!(item.kind,3|4){return false;} // combo or button
     let p=palette();
     let disabled=item.state&4!=0;let selected=SELECTED.with(|s|s.get().contains(&(item.hwnd as usize)));
     let pressed=item.state&1!=0;
@@ -175,7 +175,7 @@ unsafe fn draw_item(item:&DrawItem)->bool{
     };
     let mut r=Rect{left:item.rect.left+6,top:item.rect.top,right:item.rect.right-6,bottom:item.rect.bottom};
     let font=font(item.hwnd);let old=SelectObject(item.dc,font);SetBkMode(item.dc,1);SetTextColor(item.dc,fg);
-    let label=wide(&label);let flags=if item.kind==2||nav{0x20|0x4|0x8000}else{0x1|0x4|0x20|0x8000};
+    let label=wide(&label);let flags=if item.kind==3||nav{0x20|0x4|0x8000}else{0x1|0x4|0x20|0x8000};
     DrawTextW(item.dc,label.as_ptr(),(label.len()-1)as i32,&mut r,flags);
     if !old.is_null()&&old as isize!=-1{SelectObject(item.dc,old);}
     if item.state&0x10!=0&&!disabled{let r=Rect{left:item.rect.left+3,top:item.rect.top+3,right:item.rect.right-3,bottom:item.rect.bottom-3};DrawFocusRect(item.dc,&r);}
@@ -200,7 +200,7 @@ pub(super) unsafe fn message(hwnd:H,msg:u32,w:usize,l:isize,main:bool)->Option<i
         0x2b if l!=0=>draw_item(&*(l as *const DrawItem)).then_some(1),
         0x2c if l!=0=>{
             let m=&mut *(l as *mut MeasureItem);
-            if m.kind==2{m.height=(22*GetDpiForWindow(hwnd).max(96)/96).max(18);Some(1)}else{None}
+            if m.kind==3{m.height=(22*GetDpiForWindow(hwnd).max(96)/96).max(18);Some(1)}else{None}
         },
         0x4e if l!=0=>{
             let header=&*(l as *const NotifyHeader);

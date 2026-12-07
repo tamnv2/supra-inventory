@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E438",
+    "id": "D173-E439",
     "date_vn": "2026-12-07",
-    "summary": "Integrated native global E036 themes and E038 sidebar; candidate CI pending",
-    "status": "RUST_V195_GLOBAL_THEME_SIDEBAR_CANDIDATE__PARITY_HELD",
+    "summary": "Integrated E089 native Usage cards and combobox correction; candidate CI pending",
+    "status": "RUST_V195_USAGE_CARDS_AND_COMBO_FIX_CANDIDATE__PARITY_HELD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -9852,6 +9852,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E439",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Port active v195 E089 Usage cards and correct native combobox owner-draw type",
+      "status": "RUST_V195_USAGE_CARDS_AND_COMBO_FIX_CANDIDATE__PARITY_HELD",
+      "owner_approval": true,
+      "facts": [
+        "E438 11c8214f594d690f7100ba69782d4efe97927724 CI 47834760380 observed dom-syntax:success, host:success, core:success, package-smoke:success, candidate-evidence:success.",
+        "Direct v195 D173E089UsageCards.cs: fixed 33 metrics in three provider groups, 2/3/4 responsive columns, daily and applicable billing-period bars, actual VN-day chart coordinates, unavailable hatch, cadence and real point gaps. Uses existing authorized snapshot/cache only, no added fetches or timer. Card view defaults; existing Rust detail table/range remains optional. Local estimate stays separate. Model rejects duplicate timestamps, bounds point memory, never turns null or future samples into zero.",
+        "Correct ODT_COMBOBOX value to 3 for native themed controls; cap preference file reads. Native smoke exercises actual card child and scroll/reset; deterministic fixture checks order, missing, true zero and future points. Existing provider, HA, WMS, D172, C# and accepted base unchanged."
+      ],
+      "evidence": "PR1006 exact E438 CI observation; v195 baseline 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c D173E089UsageCards.cs and D173VpsUsage.cs; Rust usage_view.rs, agent_usage_cards.rs, agent_window.rs, agent_theme.rs.",
+      "unverified": [
+        "E439 native build/test, exact screenshot parity, genuine Host migration/reset package smoke, integrated operational/mixed-fleet parity, measured Usage and signed release."
+      ],
+      "next_action": "Inspect exact E439 native CI; diagnose package stage and repair; complete remaining source differences and protected release gates.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -11160,9 +11184,9 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_V195_GLOBAL_THEME_SIDEBAR_CANDIDATE__PARITY_HELD",
-    "ci": "E438_NATIVE_CI_PENDING__E437_OBSERVED_core:success, host:in_progress, dom-syntax:success",
-    "release": "HOLD_PARITY_AND_SIGNED_DISTRIBUTION_NOT_COMPLETE",
+    "code": "E439_USAGE_CARDS_NATIVE_CANDIDATE",
+    "ci": "E439_PENDING",
+    "release": "HOLD_PARITY_AND_REQUIRED_GATES",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
