@@ -3,7 +3,7 @@
   "project_key": "supra-inventory",
   "repository": "tamnv2/supra-inventory",
   "snapshot_kind": "DERIVED_READ_OPTIMIZED_INDEX__VERIFY_AGAINST_LIVE_GITHUB",
-  "as_of_vn": "2026-12-07",
+  "as_of_vn": "2026-12-08",
   "accepted_base_change_id": "D171",
   "active_change_id": "D173",
   "pending_web_rollback": {
@@ -18,27 +18,27 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E441",
+    "checkpoint_id": "D173-E442",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_V195_PERFORMANCE_DETAILS_NATIVE_CANDIDATE__PARITY_HELD",
+    "status": "RUST_V195_E196_VISUAL_PROBE_NATIVE_CANDIDATE__PARITY_HELD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
-    "source_ci_sha": "fa7e9edef6c12b072b545e23d2719a08f4919078",
+    "source_ci_sha": "2b10e94bd847e9fadd7fca54768123fad6e8c834",
     "source_ci_run_ids": [
-      47836087352,
-      47836087237,
-      47836087283,
-      47836087666
+      47866525217,
+      47866526100,
+      47866525470,
+      47866526461
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "D173 E441 performance detail UI using existing local sampler; no release or accepted-base promotion"
+    "scope": "D173 E442 Web visual classification via exact owned Host; E441 native CI verified; no release or accepted-base promotion"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",

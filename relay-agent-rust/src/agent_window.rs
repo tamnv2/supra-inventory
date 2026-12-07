@@ -5,7 +5,7 @@ use supra_agent_core::windows_logs::{self,Code as LogCode,Log};
 use supra_agent_core::{auth,usage_view::{self,Window as UsageWindow,Snapshot as UsageSnapshot},local_identity::{LocalPaths,single_instance::{MainInstance,Launch}},
     windows_runtime::{SessionRuntime,NativeBusiness,Error},windows_session,
     ha_runtime::Local,ha_wire::Role,HistoryView,usage_guard,vps_reclaim::Notice,vps_wire::Decision,
-    windows_browser_runtime::WebSession,windows_host_window::HostWindow,windows_network::{self,Mode},shared_schedule::{Action as ScheduleAction,View as ScheduleView}};
+    windows_browser_runtime::WebSession,windows_host_window::{HostWindow,VisualProbe},windows_network::{self,Mode},shared_schedule::{Action as ScheduleAction,View as ScheduleView}};
 use std::{cell::{Cell,RefCell},ffi::c_void,io,path::PathBuf,ptr,
     sync::{mpsc::{self,Sender,Receiver,RecvTimeoutError},Arc,Mutex,atomic::{AtomicBool,AtomicU64,Ordering}},thread,time::{Duration,Instant}};
 
@@ -99,6 +99,7 @@ const WM_SHOWWINDOW:u32=0x18;
 const WM_TIMER:u32=0x113;
 const DESKTOP_TIMER:usize=201;
 const ROSTER_NOTICE_TIMER:usize=203;
+const VISUAL_PROBE_TIMER:usize=204;
 const ROSTER_NOTICE_FIRST:u16=214;
 const ROSTER_NOTICE_COUNT:usize=5;
 const ID_DESKTOP_INTERVAL:u16=175;
@@ -237,11 +238,12 @@ impl Drop for SecretText{
 enum Action{Restore,Code(String),Login(String,SecretText),Logout(SecretText),Exit(SecretText),
     OpenWeb,CheckWeb,ProtectWeb,UnlockWeb(SecretText),StopWeb(SecretText),ResetWeb(SecretText),ToggleWebMonitor,StorageMove(PathBuf),StorageMeasure,WebRepair,
     ManualSearch(String),ManualConfirm(Option<usize>),SkuRefresh,SkuManual(SecretText),NetworkRefresh,NetworkProfiles,NetworkSave(windows_network::Profiles),NetworkTest,Schedule(ScheduleAction),
-    HandoffRefresh,HandoffSend(String),RosterRefresh,PickerKick(supra_agent_core::picker_admin::Target),CallClose,CallResolve(supra_agent_core::picker_admin::CallRef),BulkPreview,BulkApply(usize,SecretText),RemoteIssue(supra_agent_core::remote_control::Target,Option<supra_agent_core::remote_control::Action>,SecretText),PickerContact(Vec<supra_agent_core::picker_admin::Target>,supra_agent_core::picker_admin::ContactKind),PickerUnlock(String),VpsDecision(String,Decision),UsageFetch(UsageWindow),UsageDone(UsageWindow,Arc<auth::AuthenticatedSession>,Option<UsageSnapshot>),UsageCacheDone(Arc<auth::AuthenticatedSession>,Vec<(UsageWindow,UsageSnapshot)>),UpdateCheck,UpdateDone(Result<Option<supra_agent_core::windows_update::Prepared>,&'static str>),UpdateApply,LogSend,SupportSend,SupportDone{actor:Arc<auth::AuthenticatedSession>,id:String,retried:bool,result:Result<String,u16>},BusinessWake,Shutdown}
+    HandoffRefresh,HandoffSend(String),RosterRefresh,PickerKick(supra_agent_core::picker_admin::Target),CallClose,CallResolve(supra_agent_core::picker_admin::CallRef),BulkPreview,BulkApply(usize,SecretText),RemoteIssue(supra_agent_core::remote_control::Target,Option<supra_agent_core::remote_control::Action>,SecretText),PickerContact(Vec<supra_agent_core::picker_admin::Target>,supra_agent_core::picker_admin::ContactKind),PickerUnlock(String),VpsDecision(String,Decision),UsageFetch(UsageWindow),UsageDone(UsageWindow,Arc<auth::AuthenticatedSession>,Option<UsageSnapshot>),UsageCacheDone(Arc<auth::AuthenticatedSession>,Vec<(UsageWindow,UsageSnapshot)>),UpdateCheck,UpdateDone(Result<Option<supra_agent_core::windows_update::Prepared>,&'static str>),UpdateApply,LogSend,SupportSend,SupportDone{actor:Arc<auth::AuthenticatedSession>,id:String,retried:bool,result:Result<String,u16>},VisualDiagnostic(HostWindow,VisualProbe),BusinessWake,Shutdown}
 enum Event{
     Conflict(Sender<bool>),
     WebOpened(HostWindow,bool),
     WebMonitor(Option<bool>),
+    WebDomReady(HostWindow),
     BusinessStatus(&'static str),
     BusinessRevoked{web_open:bool,cleaned:bool},
     ManualRows(Vec<(String,&'static str)>),
@@ -1088,6 +1090,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
     let mut update=UpdateLane::default();
     let mut monitor=supra_agent_core::windows_web_monitor::Monitor::default();
     let mut monitor_pid=None;
+    let mut visual_ready:Option<HostWindow>=None;
     let mut storage_scan:Option<thread::JoinHandle<()>>=None;
     let storage_cancel=Arc::new(AtomicBool::new(false));
     let mut watchdog=supra_agent_core::windows_watchdog::Guard::default();let mut watchdog_next=Instant::now();
@@ -1107,6 +1110,24 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
         if matches!(&action,Action::Shutdown){break;}
         let was_authenticated=runtime.session().is_some();
         let action=match action{
+            Action::VisualDiagnostic(host,report)=>{
+                if RELEASE_PARITY_READY&&runtime.session().is_some()&&web.as_ref().is_some_and(|w|w.window().same_instance(&host)){
+                    // Typed values only, no extra CDP, provider call or HA authority.
+                    match report{
+                        VisualProbe::Sample(p)=>{
+                            log.record(LogCode::WebVisualClass,p.class());
+                            log.record(LogCode::WebVisualWhite,u64::from(p.white));
+                            log.record(LogCode::WebVisualDark,u64::from(p.dark));
+                            log.record(LogCode::WebVisualDominant,u64::from(p.dominant));
+                            log.record(LogCode::WebVisualDomReady,u64::from(web.as_ref().is_some_and(WebSession::operational_ready)));
+                        },
+                        VisualProbe::NotForeground=>log.record(LogCode::WebVisualSkipped,1),
+                        VisualProbe::SmallViewport=>log.record(LogCode::WebVisualSkipped,2),
+                        VisualProbe::OccludedOrUnavailable=>log.record(LogCode::WebVisualSkipped,3),
+                    }
+                }
+                continue;
+            },
             Action::LogSend=>{
                 let ok=RELEASE_PARITY_READY&&config().is_some_and(|(_,gateway)|runtime.log_session().is_some_and(|s|delivery.manual(&log,s,gateway,wake.clone())));
                 let _=notify(&tx,window,Event::BusinessStatus(if ok{"Đã xếp hàng gửi nhật ký."}else{"Chưa đủ điều kiện gửi nhật ký hoặc đang gửi."}));
@@ -1262,6 +1283,9 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
                     business.owner.as_ref().map(NativeBusiness::role),
                     ||web.as_ref().and_then(WebSession::monitor_resource),Instant::now(),&log);
             }
+            let ready=web.as_ref().filter(|w|runtime.session().is_some()&&w.operational_ready()).map(WebSession::window);
+            if let Some(host)=ready.as_ref(){if !visual_ready.as_ref().is_some_and(|old|old.same_instance(host)){let _=notify(&tx,window,Event::WebDomReady(host.clone()));}}
+            visual_ready=ready;
             if let Some(permit)=business.remote_permit.take(){
                 let result=runtime.execute_remote(permit,|r|business.stop(r).and_then(|_|stop_web(&mut web)));
                 let close=matches!(result,Ok(true));let authenticated=runtime.session().is_some();
@@ -1496,7 +1520,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
                 (result,"Đã lưu danh sách Wi-Fi của Agent Rust.",false)
             },
             Action::NetworkTest=>(business.sku_start(&mut runtime,&mut web,&tx,window,None,true,true,wake.clone()),"Đang kiểm tra kết nối Worker.",false),
-            Action::VpsDecision(..)|Action::UsageFetch(..)|Action::UsageDone(..)|Action::UsageCacheDone(..)|Action::UpdateCheck|Action::UpdateDone(..)|Action::UpdateApply|Action::StorageMeasure|Action::WebRepair|Action::LogSend|Action::SupportSend|Action::SupportDone{..}|Action::BusinessWake|Action::Shutdown=>unreachable!(),
+            Action::VpsDecision(..)|Action::UsageFetch(..)|Action::UsageDone(..)|Action::UsageCacheDone(..)|Action::UpdateCheck|Action::UpdateDone(..)|Action::UpdateApply|Action::StorageMeasure|Action::WebRepair|Action::LogSend|Action::SupportSend|Action::SupportDone{..}|Action::VisualDiagnostic(..)|Action::BusinessWake|Action::Shutdown=>unreachable!(),
         };
         log.record(log_code,if result.is_ok(){1}else{0});
         if result.is_err(){log.record(LogCode::ActionFailed,1);}
@@ -2017,7 +2041,7 @@ impl Controls{
     }
 }
 struct State{admission:UiAdmission,controls:Controls,configured:bool,busy:bool,ui_busy:Arc<AtomicBool>,authenticated:bool,
-    tx:Option<Sender<Action>>,rx:Option<Receiver<Event>>,web_tab:bool,manual_tab:bool,sku_tab:bool,pda_tab:bool,shift_tab:bool,history_tab:bool,history_view:HistoryView,history_dirty:bool,lock_tab:bool,lock_rows:Vec<supra_agent_core::rate_wire::LockView>,lock_busy:bool,shift:ScheduleView,last_shift_prompt:Option<i64>,network_busy:bool,roster_busy:bool,kick_busy:bool,roster_notices:Vec<(String,Instant)>,pda_targets:Vec<Option<supra_agent_core::picker_admin::Target>>,pda_remote_targets:Vec<Option<supra_agent_core::remote_control::Target>>,own_calls:Vec<supra_agent_core::picker_admin::CallRef>,sku_ready:bool,sku_busy:bool,web_open:bool,web_locked:bool,web_window:Option<HostWindow>,tray_available:bool,tray_recreated:u32,manual_rows:Vec<(String,&'static str)>,last_consent_id:Option<String>,handoff_choices:Vec<(String,String)>,handoff_owner:bool,desktop:Option<desktop_resources::Lane>,performance_tab:bool,desktop_ms:u32,desktop_active:bool,desktop_epoch:u64,usage_tab:bool,usage_allowed:bool,usage_busy:bool,usage_range:UsageWindow,usage_details:bool,usage_cache:std::collections::HashMap<UsageWindow,UsageSnapshot>,update_busy:bool,update_ready:bool,repair_ready:bool,bundle_ready:bool,storage_measure_busy:bool,support_busy:bool,autostart:Option<bool>,web_monitor:Option<bool>}
+    tx:Option<Sender<Action>>,rx:Option<Receiver<Event>>,web_tab:bool,manual_tab:bool,sku_tab:bool,pda_tab:bool,shift_tab:bool,history_tab:bool,history_view:HistoryView,history_dirty:bool,lock_tab:bool,lock_rows:Vec<supra_agent_core::rate_wire::LockView>,lock_busy:bool,shift:ScheduleView,last_shift_prompt:Option<i64>,network_busy:bool,roster_busy:bool,kick_busy:bool,roster_notices:Vec<(String,Instant)>,pda_targets:Vec<Option<supra_agent_core::picker_admin::Target>>,pda_remote_targets:Vec<Option<supra_agent_core::remote_control::Target>>,own_calls:Vec<supra_agent_core::picker_admin::CallRef>,sku_ready:bool,sku_busy:bool,web_open:bool,web_locked:bool,web_window:Option<HostWindow>,visual_due:bool,visual_last:Option<Instant>,tray_available:bool,tray_recreated:u32,manual_rows:Vec<(String,&'static str)>,last_consent_id:Option<String>,handoff_choices:Vec<(String,String)>,handoff_owner:bool,desktop:Option<desktop_resources::Lane>,performance_tab:bool,desktop_ms:u32,desktop_active:bool,desktop_epoch:u64,usage_tab:bool,usage_allowed:bool,usage_busy:bool,usage_range:UsageWindow,usage_details:bool,usage_cache:std::collections::HashMap<UsageWindow,UsageSnapshot>,update_busy:bool,update_ready:bool,repair_ready:bool,bundle_ready:bool,storage_measure_busy:bool,support_busy:bool,autostart:Option<bool>,web_monitor:Option<bool>}
 impl State{
     fn business_ready(&self)->bool{RELEASE_PARITY_READY||matches!(self.admission,UiAdmission::IsolatedSmoke)}
     fn desktop_visible(&self)->bool{!(self.web_tab||self.manual_tab||self.sku_tab||self.pda_tab||self.shift_tab||self.history_tab||self.lock_tab||self.usage_tab)}
@@ -2186,6 +2210,24 @@ impl State{
         }
         text(self.controls.web_protect,if self.web_locked{"Mở khóa Web"}else{"Bảo vệ Web"});
     }
+    fn cancel_visual_probe(&mut self,hwnd:H){
+        if self.visual_due{unsafe{KillTimer(hwnd,VISUAL_PROBE_TIMER);}self.visual_due=false;}
+    }
+    fn schedule_visual_probe(&mut self,hwnd:H){
+        if !RELEASE_PARITY_READY||!self.authenticated||!self.web_tab||self.web_window.is_none()||
+            self.visual_due||unsafe{IsWindowVisible(hwnd)}==0||unsafe{IsIconic(hwnd)}!=0||
+            self.visual_last.is_some_and(|at|at.elapsed()<Duration::from_secs(120)){return;}
+        self.visual_due=unsafe{SetTimer(hwnd,VISUAL_PROBE_TIMER,1600,0)}!=0;
+    }
+    fn run_visual_probe(&mut self,hwnd:H){
+        if !self.visual_due{return;}self.cancel_visual_probe(hwnd);
+        if !RELEASE_PARITY_READY||!self.authenticated||!self.web_tab||unsafe{IsWindowVisible(hwnd)}==0||
+            unsafe{IsIconic(hwnd)}!=0{return;}
+        let Some(host)=self.web_window.as_ref()else{return;};
+        self.visual_last=Some(Instant::now());
+        let report=host.visual_probe(self.controls.viewport as usize,hwnd as usize);
+        if let Some(tx)=self.tx.as_ref(){let _=tx.send(Action::VisualDiagnostic(host.clone(),report));}
+    }
     fn layout(&mut self,hwnd:H,wake:bool){
         if !self.desktop_visible(){self.performance_tab=false;}
         desktop_chart::set_detail(self.controls.desktop_chart,self.performance_tab);
@@ -2200,6 +2242,7 @@ impl State{
         self.layout_roster_notices(hwnd);
         self.desktop_sync(hwnd,unsafe{IsWindowVisible(hwnd)!=0});
         if self.history_tab&&self.history_dirty{render_history(self.controls.history_grid,self.controls.history_status,&self.history_view);self.history_dirty=false;}
+        if !self.web_tab||!self.authenticated||self.web_window.is_none(){self.cancel_visual_probe(hwnd);}
         if let Some(window)=self.web_window.as_mut(){
             if self.web_tab{
                 let mut r=Rect::default();unsafe{GetClientRect(self.controls.viewport,&mut r);}
@@ -2208,6 +2251,7 @@ impl State{
                 }else if wake{let _=window.presentation_sync();}
             }else{let _=window.hide();}
         }
+        if wake{self.schedule_visual_probe(hwnd);}
     }
     fn restore_from_tray(&mut self,hwnd:H){
         // Presentation only: keep the original Agent HWND and owned Host/profile.
@@ -2507,9 +2551,10 @@ impl State{
                         wide("Xác nhận thay thế Agent").as_ptr(),0x00000134)}==6;
                     let _=reply.send(yes);
                 },
+                Some(Event::WebDomReady(host))=>{if self.web_window.as_ref().is_some_and(|w|w.same_instance(&host)){self.schedule_visual_probe(hwnd);}},
                 Some(Event::WebMonitor(value))=>{self.web_monitor=value;self.layout(hwnd,false);self.update();},
                 Some(Event::WebOpened(window,select))=>{
-                    self.bundle_ready=true;self.web_window=Some(window);if select{self.usage_tab=false;self.lock_tab=false;self.history_tab=false;self.web_tab=true;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;}self.web_open=true;self.web_locked=true;
+                    self.cancel_visual_probe(hwnd);self.bundle_ready=true;self.web_window=Some(window);if select{self.usage_tab=false;self.lock_tab=false;self.history_tab=false;self.web_tab=true;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;}self.web_open=true;self.web_locked=true;
                     self.layout(hwnd,true);self.update();
                 },
                 Some(Event::StorageMeasureBusy)=>{self.storage_measure_busy=true;text(self.controls.storage_size,"Đang kiểm tra dung lượng…");self.update();},
@@ -2731,7 +2776,7 @@ unsafe extern "system" fn wndproc(hwnd:H,msg:u32,w:usize,l:isize)->isize{
         return DefWindowProcW(hwnd,msg,w,l);
     }
     match msg{
-        WM_DESTROY=>{KillTimer(hwnd,agent_theme::TIMER);KillTimer(hwnd,DESKTOP_TIMER);KillTimer(hwnd,ROSTER_NOTICE_TIMER);close_consent();close_sku_approval(false);close_network_editor();tray_remove(hwnd);PostQuitMessage(0);return 0;},
+        WM_DESTROY=>{KillTimer(hwnd,agent_theme::TIMER);KillTimer(hwnd,DESKTOP_TIMER);KillTimer(hwnd,ROSTER_NOTICE_TIMER);KillTimer(hwnd,VISUAL_PROBE_TIMER);close_consent();close_sku_approval(false);close_network_editor();tray_remove(hwnd);PostQuitMessage(0);return 0;},
         WM_GETMINMAXINFO if l!=0=>{
             let dpi=GetDpiForWindow(hwnd).max(96) as i32;
             let min=&mut *(l as *mut MinMax);
@@ -2745,7 +2790,8 @@ unsafe extern "system" fn wndproc(hwnd:H,msg:u32,w:usize,l:isize)->isize{
                 match msg{
                     WM_COMMAND if (w&0xffff) as u16==ID_DESKTOP_INTERVAL=>state.desktop_sync(hwnd,IsWindowVisible(hwnd)!=0),
                     WM_COMMAND=>state.command(hwnd,(w&0xffff) as u16),
-                    WM_SHOWWINDOW=>state.desktop_sync(hwnd,w!=0),
+                    WM_SHOWWINDOW=>{state.desktop_sync(hwnd,w!=0);if w==0{state.cancel_visual_probe(hwnd);}},
+                    WM_TIMER if w==VISUAL_PROBE_TIMER=>state.run_visual_probe(hwnd),
                     WM_TIMER if w==ROSTER_NOTICE_TIMER=>state.expire_roster_notices(hwnd),
                     WM_TIMER if w==DESKTOP_TIMER&&state.desktop_active=>{if IsWindowVisible(hwnd)!=0&&IsIconic(hwnd)==0&&state.desktop_visible(){state.desktop_sample(hwnd);}else{state.desktop_sync(hwnd,false);}},
                     WM_SIZE=>state.layout(hwnd,false),
@@ -2872,7 +2918,7 @@ fn startup_smoke()->io::Result<i32>{
     // offline smoke. Exercise the real SC_MINIMIZE, tray restore and SC_CLOSE
     // handlers on one HWND. No authenticated session or provider requests.
     let mut state=State{admission:UiAdmission::Live,controls,configured:false,busy:false,ui_busy:Arc::new(AtomicBool::new(false)),authenticated:false,tx:None,rx:None,
-        web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,history_tab:false,history_view:Default::default(),history_dirty:true,lock_tab:false,lock_rows:vec![],lock_busy:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,roster_busy:false,kick_busy:false,roster_notices:Vec::new(),pda_targets:vec![],pda_remote_targets:vec![],own_calls:vec![],sku_ready:false,sku_busy:false,web_open:false,web_locked:true,web_window:None,tray_available:true,tray_recreated:0,manual_rows:Vec::new(),last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false,desktop:None,performance_tab:false,desktop_ms:1000,desktop_active:false,desktop_epoch:0,usage_tab:false,usage_allowed:false,usage_busy:false,usage_range:UsageWindow::Day,usage_details:false,usage_cache:Default::default(),update_busy:false,update_ready:false,repair_ready:false,bundle_ready:false,storage_measure_busy:false,support_busy:false,autostart:None,web_monitor:None};
+        web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,history_tab:false,history_view:Default::default(),history_dirty:true,lock_tab:false,lock_rows:vec![],lock_busy:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,roster_busy:false,kick_busy:false,roster_notices:Vec::new(),pda_targets:vec![],pda_remote_targets:vec![],own_calls:vec![],sku_ready:false,sku_busy:false,web_open:false,web_locked:true,web_window:None,visual_due:false,visual_last:None,tray_available:true,tray_recreated:0,manual_rows:Vec::new(),last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false,desktop:None,performance_tab:false,desktop_ms:1000,desktop_active:false,desktop_epoch:0,usage_tab:false,usage_allowed:false,usage_busy:false,usage_range:UsageWindow::Day,usage_details:false,usage_cache:Default::default(),update_busy:false,update_ready:false,repair_ready:false,bundle_ready:false,storage_measure_busy:false,support_busy:false,autostart:None,web_monitor:None};
     let business_ui_ok=isolated_business_ui_smoke(&mut state,hwnd);
     STATE.with(|slot|*slot.borrow_mut()=Some(state));
     unsafe{ShowWindow(hwnd,5);SendMessageW(hwnd,WM_SYSCOMMAND,SC_MINIMIZE,0);}
@@ -2926,7 +2972,7 @@ pub fn run()->io::Result<i32>{
     agent_theme::load(&local_base);
     let (hwnd,controls)=create_window()?;
     let mut state=State{admission:UiAdmission::Live,controls,configured:false,busy:false,ui_busy:Arc::new(AtomicBool::new(false)),authenticated:false,tx:None,rx:None,
-        web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,history_tab:false,history_view:Default::default(),history_dirty:true,lock_tab:false,lock_rows:vec![],lock_busy:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,roster_busy:false,kick_busy:false,roster_notices:Vec::new(),pda_targets:vec![],pda_remote_targets:vec![],own_calls:vec![],sku_ready:false,sku_busy:false,web_open:false,web_locked:true,web_window:None,
+        web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,history_tab:false,history_view:Default::default(),history_dirty:true,lock_tab:false,lock_rows:vec![],lock_busy:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,roster_busy:false,kick_busy:false,roster_notices:Vec::new(),pda_targets:vec![],pda_remote_targets:vec![],own_calls:vec![],sku_ready:false,sku_busy:false,web_open:false,web_locked:true,web_window:None,visual_due:false,visual_last:None,
         tray_available:tray_add(hwnd),tray_recreated:unsafe{RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())},manual_rows:Vec::new(),last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false,desktop:None,performance_tab:false,desktop_ms:1000,desktop_active:false,desktop_epoch:0,usage_tab:false,usage_allowed:false,usage_busy:false,usage_range:UsageWindow::Day,usage_details:false,usage_cache:Default::default(),update_busy:false,update_ready:false,repair_ready:false,bundle_ready:false,storage_measure_busy:false,support_busy:false,autostart:None,web_monitor:None};
     state.bundle_ready=supra_agent_core::distribution::web_bundle_available(&local_base);
     let mut worker_handle=None;

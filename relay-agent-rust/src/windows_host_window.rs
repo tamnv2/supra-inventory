@@ -14,6 +14,14 @@ const SWP_SHOWWINDOW:u32=0x40;
 const INPUT_SHIELD:u32=0x8000+0x341;
 const PRESENTATION_SYNC:u32=0x8000+0x342;
 const PRESENTATION_STATUS:u32=0x8000+0x343;
+#[repr(C)]
+#[derive(Default,Clone,Copy)]
+struct Point{x:i32,y:i32}
+#[repr(C)]
+#[derive(Default)]
+struct Rect{left:i32,top:i32,right:i32,bottom:i32}
+#[link(name="gdi32")]
+extern "system"{fn GetPixel(dc:H,x:i32,y:i32)->u32;}
 #[link(name="user32")]
 extern "system"{
     fn EnumWindows(callback:unsafe extern "system" fn(H,isize)->i32,param:isize)->i32;
@@ -25,6 +33,14 @@ extern "system"{
     fn GetWindowLongW(window:H,index:i32)->i32;
     fn SetWindowLongW(window:H,index:i32,value:i32)->i32;
     fn GetParent(window:H)->H;
+    fn GetForegroundWindow()->H;
+    fn GetAncestor(window:H,flags:u32)->H;
+    fn GetClientRect(window:H,rect:*mut Rect)->i32;
+    fn ClientToScreen(window:H,point:*mut Point)->i32;
+    fn WindowFromPoint(point:Point)->H;
+    fn IsChild(parent:H,window:H)->i32;
+    fn GetDC(window:H)->H;
+    fn ReleaseDC(window:H,dc:H)->i32;
     fn SetParent(window:H,parent:H)->H;
     fn ShowWindow(window:H,command:i32)->i32;
     fn SetWindowPos(window:H,after:H,x:i32,y:i32,width:i32,height:i32,flags:u32)->i32;
@@ -64,6 +80,32 @@ fn set_style(window:H,index:i32,value:i32)->io::Result<()>{
     let previous=unsafe{SetWindowLongW(window,index,value)};
     let e=unsafe{GetLastError()};
     if previous==0&&e!=0{Err(io::Error::from_raw_os_error(e as i32))}else{Ok(())}
+}
+// E196: only aggregate numeric pixel classes may leave this diagnostic.
+// No image, raw color, URL, HWND, PID or WMS content is logged.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct PixelSummary{pub white:u8,pub dark:u8,pub dominant:u8}
+impl PixelSummary{
+    pub fn class(self)->u64{if self.white>=95{1}else if self.dominant>=98{2}else{3}}
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum VisualProbe{Sample(PixelSummary),NotForeground,SmallViewport,OccludedOrUnavailable}
+struct Pixels{buckets:[u8;512],white:u8,dark:u8,dominant:u8,count:u8}
+impl Default for Pixels{fn default()->Self{Self{buckets:[0;512],white:0,dark:0,dominant:0,count:0}}}
+impl Pixels{
+    fn add(&mut self,color:u32)->bool{
+        if color==u32::MAX||self.count>=96{return false;}
+        let(r,g,b)=(color&255,(color>>8)&255,(color>>16)&255);
+        if r>=245&&g>=245&&b>=245{self.white+=1;}
+        if r<=20&&g<=20&&b<=20{self.dark+=1;}
+        let idx=((r/32)<<6|(g/32)<<3|b/32)as usize;
+        self.buckets[idx]+=1;self.dominant=self.dominant.max(self.buckets[idx]);self.count+=1;true
+    }
+    fn summary(&self)->Option<PixelSummary>{
+        if self.count!=96{return None;}
+        let pct=|n:u8|(u16::from(n)*100/96)as u8;
+        Some(PixelSummary{white:pct(self.white),dark:pct(self.dark),dominant:pct(self.dominant)})
+    }
 }
 #[derive(Clone)]
 pub struct HostWindow{window:usize,owner:u32,birth:u64,last:Option<(usize,i32,i32)>}
@@ -112,6 +154,40 @@ impl HostWindow{
             self.last=Some((parent,width,height));
         }
         Ok(())
+    }
+    pub fn same_instance(&self,other:&Self)->bool{
+        self.window==other.window&&self.owner==other.owner&&self.birth==other.birth
+    }
+    /// Direct E196 screen classification. Sample only the exact embedded
+    /// owned Host, only while its Agent is foreground; abandon on occlusion
+    /// or unverifiable window/point. No bitmap allocation or screen storage.
+    pub fn visual_probe(&self,parent:usize,main:usize)->VisualProbe{
+        let Ok(w)=self.checked()else{return VisualProbe::OccludedOrUnavailable};
+        let p=parent as H;let m=main as H;
+        if p.is_null()||m.is_null()||pid(p)!=std::process::id()||pid(m)!=std::process::id()||
+            unsafe{GetParent(w)}!=p||unsafe{GetAncestor(p,2)}!=m||
+            unsafe{IsWindowVisible(p)}==0||unsafe{IsWindowVisible(w)}==0{return VisualProbe::OccludedOrUnavailable;}
+        let foreground=||unsafe{GetAncestor(GetForegroundWindow(),2)}==m;
+        if !foreground(){return VisualProbe::NotForeground;}
+        let mut rect=Rect::default();let mut origin=Point::default();
+        if unsafe{GetClientRect(p,&mut rect)}==0||unsafe{ClientToScreen(p,&mut origin)}==0{return VisualProbe::OccludedOrUnavailable;}
+        let width=rect.right-rect.left;let height=rect.bottom-rect.top;
+        if width<100||height<100{return VisualProbe::SmallViewport;}
+        let dc=unsafe{GetDC(ptr::null_mut())};
+        if dc.is_null(){return VisualProbe::OccludedOrUnavailable;}
+        let mut pixels=Pixels::default();
+        let mut valid=true;
+        'sample:for y in 0..8{for x in 0..12{
+            let pt=Point{x:origin.x+(2*x+1)*(width-1)/24,y:origin.y+(2*y+1)*(height-1)/16};
+            let hit=unsafe{WindowFromPoint(pt)};
+            if !foreground()||hit.is_null()||(hit!=w&&unsafe{IsChild(w,hit)}==0)||
+                !pixels.add(unsafe{GetPixel(dc,pt.x,pt.y)}){
+                valid=false;break 'sample;
+            }
+        }}
+        unsafe{ReleaseDC(ptr::null_mut(),dc);}
+        if !valid||!foreground()||self.checked().is_err()||unsafe{GetParent(w)}!=p{return VisualProbe::OccludedOrUnavailable;}
+        pixels.summary().map(VisualProbe::Sample).unwrap_or(VisualProbe::OccludedOrUnavailable)
     }
     pub fn hide(&mut self)->io::Result<()>{
         let w=self.checked()?;unsafe{ShowWindow(w,0);}self.last=None;Ok(())
@@ -162,6 +238,17 @@ mod tests{
     }
     struct Window(H);
     impl Drop for Window{fn drop(&mut self){unsafe{DestroyWindow(self.0);}}}
+    #[test]fn e196_pixel_classes_require_complete_sample(){
+        let mut p=Pixels::default();assert_eq!(p.summary(),None);
+        for _ in 0..96{assert!(p.add(0xffffff));}
+        assert_eq!(p.summary(),Some(PixelSummary{white:100,dark:0,dominant:100}));
+        assert_eq!(p.summary().unwrap().class(),1);assert!(!p.add(0));
+        let mut p=Pixels::default();assert!(!p.add(u32::MAX));
+        for _ in 0..96{assert!(p.add(0));}assert_eq!(p.summary().unwrap().class(),2);
+        let mut p=Pixels::default();for i in 0..96{assert!(p.add(if i%2==0{0}else{0xffffff}));}
+        assert_eq!(p.summary().unwrap(),PixelSummary{white:50,dark:50,dominant:50});
+        assert_eq!(p.summary().unwrap().class(),3);
+    }
     #[test]fn synthetic_native_embed_checks_exact_class_and_parent(){
         let instance=unsafe{GetModuleHandleW(ptr::null())};
         let class=wide(HOST_CLASS);
@@ -180,6 +267,7 @@ mod tests{
         assert_eq!(found.window,host.0 as usize);
         assert!(HostWindow::find(owner,birth-1).is_err());
         assert!(found.embed(0,200,150).is_err());
+        assert_eq!(found.visual_probe(0,parent.0 as usize),VisualProbe::OccludedOrUnavailable);
         found.embed(parent.0 as usize,200,150).unwrap();
         assert_eq!(unsafe{GetParent(host.0)},parent.0);
         assert_ne!(style(host.0,-16).unwrap()&WS_CHILD,0);
