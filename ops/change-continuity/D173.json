@@ -9207,7 +9207,7 @@
     {
       "id": "D173-E413",
       "date_vn": "2026-12-07",
-      "kind": "OWNER_APPROVED_IMPLEMENTATION_AND_TECHNICAL_FINDING",
+      "kind": "OWNER_COMMAND",
       "change_id": "D173",
       "topic": "Separate isolated test admission from production release parity",
       "status": "RUST_ISOLATED_UI_ADMISSION_AND_CONFIRM_FENCE_CANDIDATE__PARITY_HELD",
@@ -9216,9 +9216,10 @@
         "Owner explicitly approves isolated integrated test activation independent of RELEASE_PARITY_READY, concurrent independent work and reuse of valid v195 source-pinned evidence; no pre-release live WMS field requirement, no security/mixed-fleet/signing/OTA gate waiver. Set the release flag true only after evidence, without repeat approval.",
         "E412 exact HEAD 9eb710091a40c607448fa95a43ac65295ebd395e native CI 47780418600 five jobs PASS, including actual fixed WebView2 runtime and isolated install; Authority 47780418308, State 47780418459, D172 isolation 47780419140 PASS. Legacy diagnostic 47780418283 FAIL; no global PASS or waiver.",
         "Private UI-only isolated smoke admission routes actual native commands to a local in-memory channel; no authenticated runtime or provider transport. Test held live admission, duplicate suppression, SKU/network/schedule/handoff/Usage dispatch and authentication denial. Held ordinary startup never constructs a live worker even with protected build inputs. Production release flag and signed/OTA gates unchanged.",
-        "Add ConfirmRuntime regression with synthetic boundary adapters: foreign instance and stale listener batches denied before/after authority transfer; current instance invokes real pipeline and ACK path once. Not actual C# runtime or full mixed-fleet proof."
+        "Add ConfirmRuntime regression with synthetic boundary adapters: foreign instance and stale listener batches denied before/after authority transfer; current instance invokes real pipeline and ACK path once. Not actual C# runtime or full mixed-fleet proof.",
+        "E413 source 68769ca7ddfab4b1836a10a6990f8d08ed3cbb33 Authority 47783390851 and D172 Isolation 47783390813 PASS; continuity run 47783390557 failed only at journal entry kind schema (unsupported combined kind). Correct E413 to canonical OWNER_COMMAND; no guard modification or waiver. Native CI 47783390528 still running at observation. Legacy diagnostic 47783390422 FAIL remains visible."
       ],
-      "evidence": "E412 run 47780418600 (5/5) and source-pinned guard runs above; agent_window.rs, confirm_runtime.rs; existing protected release gate unchanged.",
+      "evidence": "E412 run 47780418600 (5/5) and source-pinned guard runs above; agent_window.rs, confirm_runtime.rs; existing protected release gate unchanged.; continuity failure log job 146507531704 and tools/change_continuity_guard.py canonical KINDS.",
       "unverified": [
         "New candidate native CI; complete Office route switching/restoration, UI/Usage visual parity, safe log fallback, full operational and mixed-fleet jobs; protected key match and signed initial release."
       ],
