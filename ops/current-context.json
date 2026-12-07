@@ -18,27 +18,27 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E409",
+    "checkpoint_id": "D173-E410",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_RELEASE_GATE_SOURCE_PIN_REPAIRED__OPERATIONAL_PARITY_HELD",
+    "status": "RUST_USAGE_V195_TARGET_AND_COMPLETE_BILLING_CYCLE_INTEGRATED__PARITY_HELD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
-    "source_ci_sha": "dc963aeeb42396c6d522938c3d6beb426ef4e964",
+    "source_ci_sha": "4ecff487037cf06622f70c5eca4c58bdcc042a43",
     "source_ci_run_ids": [
-      47769646178,
-      47769645681,
-      47769645661,
-      47769646123
+      47771023733,
+      47771023907,
+      47771023832,
+      47771023774
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "D173 Rust release gate source pin repair; operational/mixed-fleet evidence and production signing held"
+    "scope": "D173 Rust Usage target and cycle readback; full parity held"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",

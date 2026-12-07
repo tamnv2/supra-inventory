@@ -1309,7 +1309,7 @@ impl Controls{
             usage_range:child(hwnd,instance,"COMBOBOX","",ID_USAGE_RANGE,WS_TABSTOP|3|0x00200000,0)?,
             usage_refresh:button("Cập nhật ngay",ID_USAGE_REFRESH)?,update_button:button("Cập nhật Agent",ID_UPDATE)?,
             usage_status:label("Chưa có số liệu Usage.")?,usage_local:label("")?,
-            usage_grid:create_report_grid(hwnd,instance,&[("Chỉ số",240),("Nguồn",120),("Phạm vi",165),("Giá trị",130),("Trạng thái",125),("Mẫu mới nhất",175),("Hôm nay",130),("Target ngày",170),("% target",100),("Dự báo",220)])?,
+            usage_grid:create_report_grid(hwnd,instance,&[("Chỉ số",240),("Nguồn",120),("Phạm vi",165),("Giá trị",130),("Trạng thái",125),("Mẫu mới nhất",175),("Hôm nay",130),("Target ngày",170),("% target",100),("Dự báo",220),("Đã dùng kỳ",150),("Target kỳ",150),("% kỳ",140)])?,
         };
         for interval in ["1 giây","2 giây","5 giây","10 giây"]{unsafe{SendMessageW(c.desktop_interval,0x0143,0,wide(interval).as_ptr() as isize);}}
         unsafe{SendMessageW(c.desktop_interval,0x014e,0,0);}
@@ -1430,7 +1430,7 @@ impl State{
     fn show_usage(&self){
         if !self.usage_allowed{return;}
         if let Some(s)=self.usage_cache.get(&self.usage_range){
-            let view=s.display_rows(self.usage_cache.get(&UsageWindow::Day));
+            let view=s.display_rows(self.usage_cache.get(&UsageWindow::Day),self.usage_cache.get(&UsageWindow::Cycle));
             if render_report(self.controls.usage_grid,&view){
                 text(self.controls.usage_status,&format!("{} · Đồng bộ: {} · {} chỉ số; nguồn có thể trễ.",self.usage_range.name(),s.collected,s.rows.len()));
             }else{text(self.controls.usage_status,"Lỗi hiển thị số liệu. Dữ liệu gốc được giữ nguyên.");}
@@ -1720,7 +1720,7 @@ impl State{
                 Some(Event::UsageResult(range,result,message))=>{
                     self.usage_busy=false;
                     if self.usage_allowed&&self.authenticated{
-                        if let Some(snapshot)=result{let changed=self.usage_cache.get(&range)!=Some(&snapshot);self.usage_cache.insert(range,snapshot);if self.usage_tab&&(range==self.usage_range||range==UsageWindow::Day){if changed{self.show_usage();}else if range==self.usage_range{text(self.controls.usage_status,"Đã kiểm tra · số liệu nguồn chưa thay đổi.");}}}
+                        if let Some(snapshot)=result{let changed=self.usage_cache.get(&range)!=Some(&snapshot);self.usage_cache.insert(range,snapshot);if self.usage_tab&&(range==self.usage_range||range==UsageWindow::Day||range==UsageWindow::Cycle){if changed{self.show_usage();}else if range==self.usage_range{text(self.controls.usage_status,"Đã kiểm tra · số liệu nguồn chưa thay đổi.");}}}
                         else if self.usage_tab&&range==self.usage_range{text(self.controls.usage_status,message);}
                     }
                     self.update();
@@ -1940,7 +1940,7 @@ fn startup_smoke()->io::Result<i32>{
     let history_ok=history_ok&&unsafe{SendMessageW(controls.history_grid,0x1004,0,0)==0};
     // Verify actual native Usage report controls with a provider-shaped offline
     // snapshot. No network, session or business mutation in startup smoke.
-    let usage_row:[String;6]=["Metric","Firestore","PROJECT","N/A","NO_DATA","Chưa có mẫu"].map(str::to_owned);
+    let usage_row:[String;13]=["Metric","Firestore","PROJECT","N/A","NO_DATA","Chưa có mẫu","N/A","N/A","N/A","N/A","N/A","N/A","N/A"].map(str::to_owned);
     let usage_ok=render_report(controls.usage_grid,&[usage_row])&&unsafe{SendMessageW(controls.usage_grid,0x1004,0,0)==1};
     unsafe{SendMessageW(controls.usage_grid,0x1009,0,0);}
     let labels=read_text(controls.login,128)=="Đăng nhập Agent"&&
