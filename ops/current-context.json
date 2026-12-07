@@ -18,10 +18,10 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E411",
+    "checkpoint_id": "D173-E412",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_REAL_FIXED_WEBVIEW2_NATIVE_PAIR_SMOKE_INTEGRATED__PARITY_HELD",
+    "status": "RUST_FIXED_HOST_SMOKE_COMPILE_REPAIR__RETEST_PENDING__PARITY_HELD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
@@ -38,7 +38,7 @@
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "D173 Rust actual fixed Host runtime smoke; operational parity held"
+    "scope": "D173 Rust actual fixed Host smoke compile repair; operational parity held"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",

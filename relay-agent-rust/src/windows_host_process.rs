@@ -144,7 +144,7 @@ pub fn offline_host_smoke()->io::Result<()>{
     if !base.starts_with(std::env::temp_dir().canonicalize()?)||
         !base.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.starts_with("supra-rust-host-smoke-")&&n.len()>22){return Err(denied());}
     let paths=crate::local_identity::LocalPaths::from_local_app_data(&base).ok_or_else(denied)?;
-    if std::env::current_exe()?.canonicalize()!=paths.install.join(crate::local_identity::EXE_NAME).canonicalize()?||
+    if std::env::current_exe()?.canonicalize()?!=paths.install.join(crate::local_identity::EXE_NAME).canonicalize()?||
         std::fs::symlink_metadata(&paths.browser_profile).is_ok(){return Err(denied());}
     let reservation=TcpListener::bind(("127.0.0.1",0))?;
     let port=reservation.local_addr()?.port();
