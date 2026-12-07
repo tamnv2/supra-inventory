@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E399",
+    "id": "D173-E400",
     "date_vn": "2026-12-07",
-    "summary": "E398 exact CI PASS; integrated scheduled/manual log gateway durable queue; fallback and key/parity held",
-    "status": "RUST_SCHEDULED_MANUAL_LOG_GATEWAY_DURABLE_QUEUE_WIRED__FALLBACK_PARITY_KEY_HELD",
+    "summary": "Hardened integrated log session and writer boundaries; exact CI pending; key/fallback/parity held",
+    "status": "RUST_LOG_SESSION_BOUNDARY_AND_WRITER_ORDER_HARDENED__KEY_FALLBACK_PARITY_HELD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -8924,6 +8924,27 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E400",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Harden Rust log delivery session boundary and snapshot lane",
+      "status": "RUST_LOG_SESSION_BOUNDARY_AND_WRITER_ORDER_HARDENED__KEY_FALLBACK_PARITY_HELD",
+      "owner_approval": true,
+      "facts": [
+        "E399 HEAD 7f8d09d53a65f7dbd83836ffffdb5201e87706f3 Authority 47742455682, State/continuity 47742455520 and D172 isolation 47742455612 PASS; core 47742455495 still running at inspection; legacy diagnostic 47742455701 FAIL baseline; no waiver.",
+        "Source review found redundant unauthenticated snapshots, missing immediate cancellation on definitive revocation, batch retry after partial write risk, timestamp ordering of dropped-record markers and pending-file deletion race. Restrict session snapshot to actual session transition/successful exit; cancel on definitive revocation and before shutdown; clear a failed batch without replay; use last dequeued record timestamp for drop markers; tolerate pending file disappearing only after receipt-driven removal by single delivery lane.",
+        "Release parity remains disabled. Production key not provisioned; Firestore fallback, global support, full attribution/receipt pruning, mixed fleet and signed release still held. No production, C# v195, D172 or Stable change."
+      ],
+      "evidence": "E399 exact PR HEAD and Actions run IDs above; targeted source review of agent_window.rs, windows_logs.rs, windows_log_delivery.rs.",
+      "next_action": "Verify latest exact CI and resolve any regression; continue remaining parity and provision production signing key securely before signed distribution.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -10232,8 +10253,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_SCHEDULED_MANUAL_LOG_GATEWAY_DURABLE_QUEUE_WIRED__FALLBACK_PARITY_KEY_HELD",
-    "ci": "E399_EXACT_CI_PENDING__E398_NATIVE_5_OF_5_PASS",
+    "code": "RUST_LOG_SESSION_BOUNDARY_AND_WRITER_ORDER_HARDENED__KEY_FALLBACK_PARITY_HELD",
+    "ci": "E400_EXACT_CI_PENDING__E398_NATIVE_5_OF_5_PASS",
     "release": "HOLD_PARITY_AND_SIGNED_DISTRIBUTION_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,

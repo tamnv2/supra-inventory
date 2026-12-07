@@ -787,6 +787,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
             }
         }else{match rx.recv(){Ok(a)=>a,Err(_)=>break}};
         if matches!(&action,Action::Shutdown){break;}
+        let was_authenticated=runtime.session().is_some();
         let action=match action{
             Action::LogSend=>{
                 let ok=RELEASE_PARITY_READY&&config().is_some_and(|(_,gateway)|runtime.log_session().is_some_and(|s|delivery.manual(&log,s,gateway,wake.clone())));
@@ -862,7 +863,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
             signal.store(false,Ordering::Release);
             match business.tick(&mut runtime,&mut web,&tx,window,wake.clone(),&signal,&ui_busy,&log){
                 Err(e) if definitive(&e)=>{
-                    log.record(LogCode::SessionRevoked,1);business.revoke_local();
+                    delivery.cancel();log.record(LogCode::SessionRevoked,1);delivery.seal_local(&log,"session");business.revoke_local();
                     if let Some(w)=web.as_mut(){let _=w.protect();}
                     let stopped=stop_web(&mut web).is_ok();let cleared=runtime.expire_local().is_ok();
                     rows.clear();
@@ -887,7 +888,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
                 Ok(true)=>{},
                 Ok(false)=>{let _=notify(&tx,window,Event::VpsResult(id.clone(),true,"Yêu cầu không còn hợp lệ."));},
                 Err(e) if definitive(&e)=>{
-                    log.record(LogCode::SessionRevoked,1);business.revoke_local();
+                    delivery.cancel();log.record(LogCode::SessionRevoked,1);delivery.seal_local(&log,"session");business.revoke_local();
                     if let Some(w)=web.as_mut(){let _=w.protect();}
                     let stopped=stop_web(&mut web).is_ok();let cleared=runtime.expire_local().is_ok();
                     rows.clear();let _=notify(&tx,window,Event::BusinessRevoked{web_open:web.is_some(),cleaned:stopped&&cleared});
@@ -1001,7 +1002,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
         if result.is_ok()&&authenticating&&runtime.session().is_some(){business.new_session();usage.last_boundary=None;usage.restore_pending=true;}
         if browser_change{business.changed_browser();}
         let status=if result.as_ref().err().is_some_and(definitive){
-            log.record(LogCode::SessionRevoked,1);business.revoke_local();
+            delivery.cancel();log.record(LogCode::SessionRevoked,1);business.revoke_local();
             if let Some(w)=web.as_mut(){let _=w.protect();}
             let stopped=stop_web(&mut web).is_ok();
             let cleared=runtime.expire_local().is_ok();
@@ -1009,7 +1010,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
             else{"Phiên đã mất quyền. Chưa xác minh dọn dẹp cục bộ; không thể tiếp tục nghiệp vụ."}
         }else{match &result{Ok(())=>ok_text,Err(e)=>error_text(e)}};
         let authenticated=runtime.session().is_some();
-        if !authenticated||close{delivery.cancel();delivery.seal_local(&log,"session");}
+        if (was_authenticated&&!authenticated)||(close&&result.is_ok()){delivery.cancel();delivery.seal_local(&log,"session");}
         if !authenticated||web.as_ref().is_none_or(|w|!w.protected()){rows.clear();}
         if !notify(&tx,window,Event::ManualRows(rows.clone())){break;}
         let user=runtime.session().map(|s|s.login_name.clone());
@@ -1021,8 +1022,9 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
     // Process shutdown cannot leave the independent local lease/listener
     // workers alive. Explicit logout/exit already attempted remote release;
     // a lost session is never used to delete another Agent's shared record.
+    delivery.cancel();
     if runtime.session().is_some(){let _=business.stop(&mut runtime);}
-    delivery.cancel();delivery.seal_local(&log,"session");
+    delivery.seal_local(&log,"session");
     business.revoke_local();let _=stop_web(&mut web);
 }
 struct Controls{title:H,heading:H,user_label:H,user:H,password_label:H,password:H,

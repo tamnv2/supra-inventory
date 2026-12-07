@@ -76,7 +76,12 @@ fn list(who:&Identity)->io::Result<Vec<(PathBuf,i64,i64)>>{
     for e in fs::read_dir(who.pending())?{
         let e=e?;let path=e.path();if path.extension().and_then(|s|s.to_str())!=Some("json"){continue;}
         if !e.file_type()?.is_file()||files.len()>=MAX_PENDING{return Err(invalid());}
-        let b=Bundle::read(who,&path)?;files.push((path,b.first,b.last));
+        match Bundle::read(who,&path){
+            Ok(b)=>files.push((path,b.first,b.last)),
+            // The single delivery lane can remove a file after its durable Drive receipt.
+            Err(e) if e.kind()==io::ErrorKind::NotFound=>continue,
+            Err(e)=>return Err(e),
+        }
     }
     files.sort_by_key(|(p,a,b)|(*a,*b,p.clone()));Ok(files)
 }

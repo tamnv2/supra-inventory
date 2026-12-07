@@ -42,22 +42,25 @@ impl Log{
         let join=thread::Builder::new().name("supra-rust-diagnostics".into()).spawn(move||{
             let writer=Writer{dir,limit:LIMIT};
             let mut batch=Vec::with_capacity(16*1024);
+            let mut last_record_at=0;
             while let Ok(first)=rx.recv(){
                 batch.clear();
                 for message in std::iter::once(first).chain(rx.try_iter().take(127)){
                     match message{
-                        Message::Record(r)=>line(&mut batch,r),
+                        Message::Record(r)=>{last_record_at=r.0;line(&mut batch,r);},
                         Message::Snapshot(seal)=>{
                             if !batch.is_empty(){
-                                if writer.append(&batch).is_err(){f.store(true,Ordering::Release);continue;}
-                                batch.clear();
+                                let wrote=writer.append(&batch).is_ok();batch.clear();
+                                if !wrote{f.store(true,Ordering::Release);continue;}
                             }
                             seal(&writer.dir);
                         }
                     }
                 }
                 let lost=d.swap(0,Ordering::AcqRel);
-                if lost>0{line(&mut batch,(crate::usage_guard::now_ms(),Code::LogDropped,lost));}
+                // Use the last dequeued timestamp, not the wall clock after a potentially slow seal.
+                if lost>0&&last_record_at>0{line(&mut batch,(last_record_at,Code::LogDropped,lost));}
+                else if lost>0{d.fetch_add(lost,Ordering::Relaxed);}
                 if !batch.is_empty()&&writer.append(&batch).is_err(){f.store(true,Ordering::Release);}
             }
         }).ok();
