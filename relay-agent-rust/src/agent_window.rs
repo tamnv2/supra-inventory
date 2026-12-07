@@ -48,6 +48,7 @@ extern "system"{
     fn DestroyWindow(hwnd:H)->i32;
     fn ShowWindow(hwnd:H,command:i32)->i32;
     fn UpdateWindow(hwnd:H)->i32;
+    fn InvalidateRect(hwnd:H,rect:*const Rect,erase:i32)->i32;
     fn SetForegroundWindow(hwnd:H)->i32;
     fn EnableWindow(hwnd:H,enable:i32)->i32;
     fn SetFocus(hwnd:H)->H;
@@ -174,6 +175,8 @@ const ID_THEME_AUTO:u16=211;
 const ID_THEME_DARK:u16=212;
 const ID_USAGE_DETAILS:u16=213;
 const ID_PERFORMANCE_TAB:u16=219;
+const ID_MANUAL_PREV:u16=220;
+const ID_MANUAL_NEXT:u16=221;
 const ID_SHIFT_TAB:u16=145;
 const ID_SHIFT_YES:u16=146;
 const ID_SHIFT_NO:u16=147;
@@ -237,7 +240,7 @@ impl Drop for SecretText{
 }
 enum Action{Restore,Code(String),Login(String,SecretText),Logout(SecretText),Exit(SecretText),
     OpenWeb,CheckWeb,ProtectWeb,UnlockWeb(SecretText),StopWeb(SecretText),ResetWeb(SecretText),ToggleWebMonitor,StorageMove(PathBuf),StorageMeasure,WebRepair,
-    ManualSearch(String),ManualConfirm(Option<usize>),SkuRefresh,SkuManual(SecretText),NetworkRefresh,NetworkProfiles,NetworkSave(windows_network::Profiles),NetworkTest,Schedule(ScheduleAction),
+    ManualSearch(String),ManualConfirm(Option<(usize,String)>),SkuRefresh,SkuManual(SecretText),NetworkRefresh,NetworkProfiles,NetworkSave(windows_network::Profiles),NetworkTest,Schedule(ScheduleAction),
     HandoffRefresh,HandoffSend(String),RosterRefresh,PickerKick(supra_agent_core::picker_admin::Target),CallClose,CallResolve(supra_agent_core::picker_admin::CallRef),BulkPreview,BulkApply(usize,SecretText),RemoteIssue(supra_agent_core::remote_control::Target,Option<supra_agent_core::remote_control::Action>,SecretText),PickerContact(Vec<supra_agent_core::picker_admin::Target>,supra_agent_core::picker_admin::ContactKind),PickerUnlock(String),VpsDecision(String,Decision),UsageFetch(UsageWindow),UsageDone(UsageWindow,Arc<auth::AuthenticatedSession>,Option<UsageSnapshot>),UsageCacheDone(Arc<auth::AuthenticatedSession>,Vec<(UsageWindow,UsageSnapshot)>),UpdateCheck,UpdateDone(Result<Option<supra_agent_core::windows_update::Prepared>,&'static str>),UpdateApply,LogSend,SupportSend,SupportDone{actor:Arc<auth::AuthenticatedSession>,id:String,retried:bool,result:Result<String,u16>},VisualDiagnostic(HostWindow,VisualProbe),BusinessWake,Shutdown}
 enum Event{
     Conflict(Sender<bool>),
@@ -1430,8 +1433,11 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
                 })();
                 (result,message,false)
             },
-            Action::ManualConfirm(index)=>(if business.route_blocked(){Err(Error::BrowserUnavailable)}else{manual_rows_confirm(&mut runtime,&mut web,&mut rows,index)},
-                "Đã xử lý các PickList đã chọn. Xem kết quả từng dòng.",false),
+            Action::ManualConfirm(selected)=>{
+                let valid=selected.as_ref().is_none_or(|(i,code)|rows.get(*i).is_some_and(|(current,status)|current==code&&*status=="READY"));
+                let result=if business.route_blocked()||!valid{Err(Error::BrowserUnavailable)}else{manual_rows_confirm(&mut runtime,&mut web,&mut rows,selected.map(|(i,_)|i))};
+                (result,"Đã xử lý các PickList đã chọn. Xem kết quả từng dòng.",false)
+            },
             Action::SkuRefresh=>(business.sku_start(&mut runtime,&mut web,&tx,window,None,true,false,wake.clone()),"Đã bắt đầu kiểm tra trạng thái SKU.",false),
             Action::SkuManual(proof)=>(business.sku_start(&mut runtime,&mut web,&tx,window,Some(proof),false,false,wake.clone()),"Đã bắt đầu cập nhật SKU.",false),
             Action::Schedule(action)=>{
@@ -1569,7 +1575,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
 struct Controls{title:H,heading:H,user_label:H,user:H,password_label:H,password:H,
     login:H,code:H,logout:H,exit:H,status:H,runtime:H,overview_tab:H,web_tab:H,
     web_open:H,web_check:H,web_protect:H,web_stop:H,web_reset:H,web_monitor:H,storage_open:H,storage_move:H,storage_refresh:H,storage_size:H,repair_button:H,viewport:H,
-    manual_tab:H,manual_label:H,manual_query:H,manual_search:H,manual_rows:H,manual_confirm:H,manual_all:H,
+    manual_tab:H,manual_label:H,manual_query:H,manual_search:H,manual_rows:H,manual_confirm:H,manual_all:H,manual_prev:H,manual_next:H,manual_page_text:H,
     sku_tab:H,sku_refresh:H,sku_run:H,sku_rows:H,network:H,network_refresh:H,network_config:H,network_test:H,pda_tab:H,pda_refresh:H,pda_kick:H,pda_close:H,pda_call:H,pda_chat:H,pda_message:H,pda_resolve:H,pda_bulk:H,pda_bulk_proof:H,pda_remote:H,pda_rows:H,roster_notices:[H;ROSTER_NOTICE_COUNT],shift_tab:H,shift_status:H,shift_yes:H,shift_no:H,shift_extend:H,shift_cancel:H,shift_early:H,handoff_label:H,handoff_rows:H,handoff_refresh:H,handoff_send:H,history_tab:H,history_status:H,history_grid:H,lock_tab:H,lock_status:H,lock_grid:H,lock_unlock:H,performance_tab:H,desktop_title:H,desktop_interval:H,desktop_values:H,desktop_chart:H,usage_tab:H,usage_range:H,usage_refresh:H,usage_status:H,usage_local:H,usage_grid:H,usage_cards:H,usage_details:H,update_button:H,autostart:H,theme_label:H,theme_light:H,theme_auto:H,theme_dark:H}
 fn child(parent:H,instance:H,class:&str,title:&str,id:u16,style:u32,ex:u32)->io::Result<H>{
     let style=if class=="BUTTON"{style|0x0b}else if class=="COMBOBOX"{style|0x10|0x200}else{style};
@@ -1866,9 +1872,10 @@ impl Controls{
             manual_label:label("Tìm PickList · 3–20 chữ số, tối đa 10 từ khóa, cách nhau bằng dấu phẩy")?,
             manual_query:edit(ID_MANUAL_QUERY,0)?,
             manual_search:button("Tìm kiếm",ID_MANUAL_SEARCH)?,
-            manual_rows:child(hwnd,instance,"LISTBOX","",ID_MANUAL_ROWS,WS_TABSTOP|0x00200000|1|0x0100,0x200)?,
+            manual_rows:child(hwnd,instance,"LISTBOX","",ID_MANUAL_ROWS,WS_TABSTOP|1|0x0100,0x200)?,
             manual_confirm:button("Xác nhận dòng chọn",ID_MANUAL_CONFIRM)?,
             manual_all:button("Xác nhận tất cả",ID_MANUAL_ALL)?,
+            manual_prev:button("Trước",ID_MANUAL_PREV)?,manual_next:button("Tiếp",ID_MANUAL_NEXT)?,manual_page_text:label("")?,
             sku_tab:button("Đồng bộ danh mục SKU",ID_SKU_TAB)?,sku_refresh:button("Kiểm tra trạng thái",ID_SKU_REFRESH)?,
             sku_run:button("Cập nhật thủ công",ID_SKU_RUN)?,
             sku_rows:child(hwnd,instance,"LISTBOX","",0,WS_TABSTOP|0x00200000|0x00100000,0x200)?,
@@ -1943,7 +1950,7 @@ impl Controls{
         for h in [self.web_open,self.web_check,self.web_protect,self.web_stop,self.web_reset,self.viewport]{
             unsafe{ShowWindow(h,if web{5}else{0});}
         }
-        for h in [self.manual_label,self.manual_query,self.manual_search,self.manual_rows,self.manual_confirm,self.manual_all]{
+        for h in [self.manual_label,self.manual_query,self.manual_search,self.manual_rows,self.manual_confirm,self.manual_all,self.manual_prev,self.manual_next,self.manual_page_text]{
             unsafe{ShowWindow(h,if manual{5}else{0});}
         }
         for h in [self.password_label,self.password]{unsafe{ShowWindow(h,if manual||pda||shift||history||locks||usage||performance{0}else{5});}}
@@ -2005,7 +2012,12 @@ impl Controls{
             at(self.manual_all,left+(inner+gap)/2,178,(inner-gap)/2,32);
             at(self.status,left,220,inner,44);
             at(self.runtime,left,265,inner,42);
-            unsafe{MoveWindow(self.manual_rows,left,scale(312),inner,(r.bottom-scale(332)).max(1),1);}
+            let pager_y=(r.bottom*96/dpi as i32-47).max(314);
+            let pager_w=scale(62);let edge=left+inner;
+            at(self.manual_prev,edge-scale(196),pager_y,pager_w,26);
+            at(self.manual_page_text,edge-scale(128),pager_y+4,pager_w,22);
+            at(self.manual_next,edge-pager_w,pager_y,pager_w,26);
+            unsafe{MoveWindow(self.manual_rows,left,scale(312),inner,(scale(pager_y-318)).max(1),1);}
         }else if web{
             let w=(inner-gap*4)/5;
             for (i,h) in [self.web_open,self.web_check,self.web_protect,self.web_stop,self.web_reset].into_iter().enumerate(){
@@ -2041,7 +2053,7 @@ impl Controls{
     }
 }
 struct State{admission:UiAdmission,controls:Controls,configured:bool,busy:bool,ui_busy:Arc<AtomicBool>,authenticated:bool,
-    tx:Option<Sender<Action>>,rx:Option<Receiver<Event>>,web_tab:bool,manual_tab:bool,sku_tab:bool,pda_tab:bool,shift_tab:bool,history_tab:bool,history_view:HistoryView,history_dirty:bool,lock_tab:bool,lock_rows:Vec<supra_agent_core::rate_wire::LockView>,lock_busy:bool,shift:ScheduleView,last_shift_prompt:Option<i64>,network_busy:bool,roster_busy:bool,kick_busy:bool,roster_notices:Vec<(String,Instant)>,pda_targets:Vec<Option<supra_agent_core::picker_admin::Target>>,pda_remote_targets:Vec<Option<supra_agent_core::remote_control::Target>>,own_calls:Vec<supra_agent_core::picker_admin::CallRef>,sku_ready:bool,sku_busy:bool,web_open:bool,web_locked:bool,web_window:Option<HostWindow>,visual_due:bool,visual_last:Option<Instant>,tray_available:bool,tray_recreated:u32,manual_rows:Vec<(String,&'static str)>,last_consent_id:Option<String>,handoff_choices:Vec<(String,String)>,handoff_owner:bool,desktop:Option<desktop_resources::Lane>,performance_tab:bool,desktop_ms:u32,desktop_active:bool,desktop_epoch:u64,usage_tab:bool,usage_allowed:bool,usage_busy:bool,usage_range:UsageWindow,usage_details:bool,usage_cache:std::collections::HashMap<UsageWindow,UsageSnapshot>,update_busy:bool,update_ready:bool,repair_ready:bool,bundle_ready:bool,storage_measure_busy:bool,support_busy:bool,autostart:Option<bool>,web_monitor:Option<bool>}
+    tx:Option<Sender<Action>>,rx:Option<Receiver<Event>>,web_tab:bool,manual_tab:bool,sku_tab:bool,pda_tab:bool,shift_tab:bool,history_tab:bool,history_view:HistoryView,history_dirty:bool,lock_tab:bool,lock_rows:Vec<supra_agent_core::rate_wire::LockView>,lock_busy:bool,shift:ScheduleView,last_shift_prompt:Option<i64>,network_busy:bool,roster_busy:bool,kick_busy:bool,roster_notices:Vec<(String,Instant)>,pda_targets:Vec<Option<supra_agent_core::picker_admin::Target>>,pda_remote_targets:Vec<Option<supra_agent_core::remote_control::Target>>,own_calls:Vec<supra_agent_core::picker_admin::CallRef>,sku_ready:bool,sku_busy:bool,web_open:bool,web_locked:bool,web_window:Option<HostWindow>,visual_due:bool,visual_last:Option<Instant>,tray_available:bool,tray_recreated:u32,manual_rows:Vec<(String,&'static str)>,manual_page:usize,manual_slots:usize,manual_rendered:usize,manual_dirty:bool,last_consent_id:Option<String>,handoff_choices:Vec<(String,String)>,handoff_owner:bool,desktop:Option<desktop_resources::Lane>,performance_tab:bool,desktop_ms:u32,desktop_active:bool,desktop_epoch:u64,usage_tab:bool,usage_allowed:bool,usage_busy:bool,usage_range:UsageWindow,usage_details:bool,usage_cache:std::collections::HashMap<UsageWindow,UsageSnapshot>,update_busy:bool,update_ready:bool,repair_ready:bool,bundle_ready:bool,storage_measure_busy:bool,support_busy:bool,autostart:Option<bool>,web_monitor:Option<bool>}
 impl State{
     fn business_ready(&self)->bool{RELEASE_PARITY_READY||matches!(self.admission,UiAdmission::IsolatedSmoke)}
     fn desktop_visible(&self)->bool{!(self.web_tab||self.manual_tab||self.sku_tab||self.pda_tab||self.shift_tab||self.history_tab||self.lock_tab||self.usage_tab)}
@@ -2094,6 +2106,56 @@ impl State{
                 if !read_text(h,2048).is_empty(){text(h,"");}
             }
         }
+    }
+    fn manual_selected(&self)->Option<(usize,String)>{
+        let list=self.controls.manual_rows;
+        let n=unsafe{SendMessageW(list,0x0188,0,0)};
+        if n<0||n as usize>=self.manual_rendered||self.manual_dirty||
+            unsafe{SendMessageW(list,0x018b,0,0)}!=self.manual_rendered as isize{return None;}
+        let i=self.manual_page.checked_mul(self.manual_slots)?.checked_add(n as usize)?;
+        let (code,status)=self.manual_rows.get(i)?;
+        (*status=="READY").then(||(i,code.clone()))
+    }
+    fn manual_pager(&mut self){
+        let list=self.controls.manual_rows;
+        let pages=(self.manual_rows.len().div_ceil(self.manual_slots.max(1))).max(1);
+        let show=self.manual_tab&&pages>1;
+        for h in [self.controls.manual_prev,self.controls.manual_next,self.controls.manual_page_text]{
+            unsafe{ShowWindow(h,if show{5}else{0});}
+        }
+        if !self.manual_tab{return;}
+        let mut r=Rect::default();
+        unsafe{GetClientRect(list,&mut r);}
+        let row_height=unsafe{SendMessageW(list,0x01a1,0,0)};
+        let slots=if row_height>0{((r.bottom-r.top).max(0)as usize/row_height as usize).max(1)}else{1};
+        let old_start=self.manual_page.saturating_mul(self.manual_slots);
+        if slots!=self.manual_slots{self.manual_slots=slots;self.manual_page=old_start/slots;self.manual_dirty=true;}
+        let pages=self.manual_rows.len().div_ceil(slots).max(1);
+        self.manual_page=self.manual_page.min(pages-1);
+        if self.manual_dirty{
+            let start=self.manual_page*slots;let end=(start+slots).min(self.manual_rows.len());
+            unsafe{SendMessageW(list,0x000b,0,0);SendMessageW(list,0x0184,0,0);}
+            self.manual_rendered=0;
+            for (code,status) in &self.manual_rows[start.min(end)..end]{
+                let line=wide(&format!("{code}  ·  {}",manual_text(status)));
+                let added=unsafe{SendMessageW(list,0x0180,0,line.as_ptr() as isize)};
+                if added!=self.manual_rendered as isize{
+                    unsafe{SendMessageW(list,0x0184,0,0);}self.manual_rendered=0;break;
+                }
+                self.manual_rendered+=1;
+            }
+            unsafe{SendMessageW(list,0x000b,1,0);InvalidateRect(list,ptr::null(),1);}
+            self.manual_dirty=self.manual_rendered!=end-start;
+            if self.manual_dirty{text(self.controls.status,"Chưa hiển thị đủ trang kết quả PickList; không xác nhận dòng chưa hiển thị.");}
+        }
+        let visible=pages>1;
+        for h in [self.controls.manual_prev,self.controls.manual_next,self.controls.manual_page_text]{unsafe{ShowWindow(h,if visible{5}else{0});}}
+        text(self.controls.manual_page_text,&format!("{}/{}",self.manual_page+1,pages));
+        self.update();
+    }
+    fn clear_manual_rows(&mut self){
+        self.manual_rows.clear();self.manual_page=0;self.manual_rendered=0;self.manual_dirty=true;
+        unsafe{SendMessageW(self.controls.manual_rows,0x0184,0,0);}
     }
     fn clear_usage(&mut self){
         self.usage_tab=false;self.usage_allowed=false;self.usage_busy=false;self.usage_details=false;self.usage_range=UsageWindow::Day;self.usage_cache.clear();agent_usage_cards::set(self.controls.usage_cards,vec![]);
@@ -2194,7 +2256,10 @@ impl State{
         let manual=usable&&self.authenticated&&self.web_open&&self.web_locked;
         enabled(self.controls.manual_query,manual);enabled(self.controls.manual_search,manual);
         enabled(self.controls.manual_rows,manual);
-        enabled(self.controls.manual_confirm,manual&&self.manual_rows.iter().any(|(_,s)|*s=="READY"));
+        enabled(self.controls.manual_confirm,manual&&self.manual_selected().is_some());
+        let pages=self.manual_rows.len().div_ceil(self.manual_slots.max(1)).max(1);
+        enabled(self.controls.manual_prev,manual&&!self.manual_dirty&&self.manual_page>0);
+        enabled(self.controls.manual_next,manual&&!self.manual_dirty&&self.manual_page+1<pages);
         enabled(self.controls.manual_all,manual&&self.manual_rows.len()>=2&&self.manual_rows.iter().any(|(_,s)|*s=="READY"));
         enabled(self.controls.storage_open,!self.busy);
         enabled(self.controls.web_monitor,RELEASE_PARITY_READY&&usable&&self.authenticated&&self.web_monitor.is_some());
@@ -2240,6 +2305,7 @@ impl State{
         unsafe{ShowWindow(self.controls.web_monitor,if self.web_tab&&self.authenticated&&self.web_monitor.is_some(){5}else{0});}
         unsafe{ShowWindow(self.controls.pda_bulk,if self.pda_tab&&self.authenticated&&self.usage_allowed{5}else{0});}
         self.layout_roster_notices(hwnd);
+        self.manual_pager();
         self.desktop_sync(hwnd,unsafe{IsWindowVisible(hwnd)!=0});
         if self.history_tab&&self.history_dirty{render_history(self.controls.history_grid,self.controls.history_status,&self.history_view);self.history_dirty=false;}
         if !self.web_tab||!self.authenticated||self.web_window.is_none(){self.cancel_visual_probe(hwnd);}
@@ -2457,11 +2523,14 @@ impl State{
                 if supra_agent_core::confirm_search::manual_terms(&raw).is_none(){text(self.controls.status,"Nhập 3–20 chữ số mỗi từ khóa, tối đa 10 từ khóa.");}
                 else{self.start(Action::ManualSearch(raw));}
             },
-            ID_MANUAL_CONFIRM if self.authenticated&&self.web_open&&self.web_locked=>{
-                let index=unsafe{SendMessageW(self.controls.manual_rows,0x0188,0,0)};
-                if index>=0&&self.manual_rows.get(index as usize).is_some_and(|(_,s)|*s=="READY"){
-                    self.start(Action::ManualConfirm(Some(index as usize)));
-                }
+            ID_MANUAL_ROWS=>self.update(),
+            ID_MANUAL_PREV|ID_MANUAL_NEXT if self.authenticated&&self.web_open&&self.web_locked&&self.manual_tab&&!self.manual_dirty=>{
+                let pages=self.manual_rows.len().div_ceil(self.manual_slots.max(1)).max(1);
+                let next=if id==ID_MANUAL_PREV{self.manual_page.saturating_sub(1)}else{(self.manual_page+1).min(pages-1)};
+                if next!=self.manual_page{self.manual_page=next;self.manual_dirty=true;self.manual_pager();}
+            },
+            ID_MANUAL_CONFIRM if self.authenticated&&self.web_open&&self.web_locked&&self.manual_tab=>{
+                if let Some(selected)=self.manual_selected(){self.start(Action::ManualConfirm(Some(selected)));}
             },
             ID_MANUAL_ALL if self.authenticated&&self.web_open&&self.web_locked&&self.manual_rows.len()>=2=>{
                 self.start(Action::ManualConfirm(None));
@@ -2714,25 +2783,23 @@ impl State{
                     self.shift=Default::default();self.last_shift_prompt=None;text(self.controls.shift_status,&self.shift.status);self.network_busy=false;self.roster_busy=false;self.kick_busy=false;text(self.controls.pda_message,"");text(self.controls.pda_bulk_proof,"");self.own_calls.clear();self.pda_remote_targets.clear();self.pda_targets.clear();text(self.controls.pda_kick,"Kích User");text(self.controls.pda_refresh,"Làm mới danh sách");text(self.controls.network,"Mạng: Chưa xác định");
                     unsafe{SendMessageW(self.controls.sku_rows,0x0184,0,0);SendMessageW(self.controls.pda_rows,0x0184,0,0);}
                     if !web_open{self.web_window=None;}
-                    self.manual_rows.clear();unsafe{SendMessageW(self.controls.manual_rows,0x0184,0,0);}
+                    self.clear_manual_rows();
                     text(self.controls.status,if cleaned{"Phiên Agent đã bị thay thế; vui lòng đăng nhập lại."}
                         else{"Phiên mất quyền; chưa xác minh dọn dẹp cục bộ."});
                     self.layout(hwnd,false);self.update();
                 },
                 Some(Event::ManualRows(rows))=>{
                     if self.manual_rows!=rows{
-                        unsafe{SendMessageW(self.controls.manual_rows,0x0184,0,0);}
-                        for (code,status) in &rows{
-                            let line=wide(&format!("{}  ·  {}",code,manual_text(status)));
-                            unsafe{SendMessageW(self.controls.manual_rows,0x0180,0,line.as_ptr() as isize);}
-                        }
-                        self.manual_rows=rows;
+                        let same_codes=self.manual_rows.len()==rows.len()&&self.manual_rows.iter().zip(&rows).all(|(a,b)|a.0==b.0);
+                        if !same_codes{self.manual_page=0;}
+                        self.manual_rows=rows;self.manual_dirty=true;
+                        self.manual_pager();
                     }
                 },
                 Some(Event::Finished{authenticated,user,status,close,web_open,web_locked})=>{
                     self.busy=false;self.ui_busy.store(false,Ordering::Release);self.authenticated=authenticated;self.web_open=web_open;self.web_locked=web_locked;
                     if !web_open{self.web_window=None;}
-                    if !authenticated{self.clear_roster_notices(hwnd);self.web_monitor=None;close_consent();close_sku_approval(false);close_network_editor();self.lock_tab=false;self.lock_rows.clear();self.lock_busy=false;unsafe{SendMessageW(self.controls.lock_grid,0x1009,0,0);}self.history_tab=false;self.history_view=Default::default();self.history_dirty=true;unsafe{SendMessageW(self.controls.history_grid,0x1009,0,0);}self.last_consent_id=None;self.web_tab=false;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;self.sku_ready=false;self.sku_busy=false;self.shift=Default::default();self.last_shift_prompt=None;text(self.controls.shift_status,&self.shift.status);self.network_busy=false;self.roster_busy=false;self.kick_busy=false;text(self.controls.pda_message,"");text(self.controls.pda_bulk_proof,"");self.own_calls.clear();self.pda_remote_targets.clear();self.pda_targets.clear();text(self.controls.pda_kick,"Kích User");text(self.controls.pda_refresh,"Làm mới danh sách");text(self.controls.network,"Mạng: Chưa xác định");unsafe{SendMessageW(self.controls.sku_rows,0x0184,0,0);SendMessageW(self.controls.pda_rows,0x0184,0,0);}}
+                    if !authenticated{self.clear_manual_rows();self.clear_roster_notices(hwnd);self.web_monitor=None;close_consent();close_sku_approval(false);close_network_editor();self.lock_tab=false;self.lock_rows.clear();self.lock_busy=false;unsafe{SendMessageW(self.controls.lock_grid,0x1009,0,0);}self.history_tab=false;self.history_view=Default::default();self.history_dirty=true;unsafe{SendMessageW(self.controls.history_grid,0x1009,0,0);}self.last_consent_id=None;self.web_tab=false;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;self.sku_ready=false;self.sku_busy=false;self.shift=Default::default();self.last_shift_prompt=None;text(self.controls.shift_status,&self.shift.status);self.network_busy=false;self.roster_busy=false;self.kick_busy=false;text(self.controls.pda_message,"");text(self.controls.pda_bulk_proof,"");self.own_calls.clear();self.pda_remote_targets.clear();self.pda_targets.clear();text(self.controls.pda_kick,"Kích User");text(self.controls.pda_refresh,"Làm mới danh sách");text(self.controls.network,"Mạng: Chưa xác định");unsafe{SendMessageW(self.controls.sku_rows,0x0184,0,0);SendMessageW(self.controls.pda_rows,0x0184,0,0);}}
                     let usage_allowed=authenticated&&user.as_ref().is_some_and(|u|auth::privileged_login(u).is_some());
                     if !usage_allowed{self.clear_usage();self.support_busy=false;}else{self.usage_allowed=true;}
                     self.handoff_owner=authenticated&&user.as_ref().is_some_and(|u|u.eq_ignore_ascii_case("admin")||u.eq_ignore_ascii_case("tamnv2"));
@@ -2876,6 +2943,17 @@ fn isolated_business_ui_smoke(state:&mut State,hwnd:H)->bool{
     state.expire_roster_notices(hwnd);
     ok&=state.roster_notices.is_empty()&&state.controls.roster_notices.iter().all(|h|read_text(*h,128).is_empty());
     state.pda_tab=false;state.layout(hwnd,false);
+    // E179: page and exact global row mapping; no live WMS or provider.
+    state.web_open=true;state.web_locked=true;state.command(hwnd,ID_MANUAL_TAB);
+    state.manual_rows=(0..50).map(|i|(format!("100000{i:02}"),"READY")).collect();state.manual_dirty=true;state.manual_pager();
+    ok&=state.manual_rendered>0&&state.manual_rendered<50;
+    state.command(hwnd,ID_MANUAL_NEXT);let expected=state.manual_slots;
+    ok&=state.manual_page==1&&state.manual_rendered>0;
+    unsafe{SendMessageW(state.controls.manual_rows,0x0186,0,0);}
+    state.command(hwnd,ID_MANUAL_CONFIRM);
+    ok&=matches!(rx.try_recv(),Ok(Action::ManualConfirm(Some((i,code)))) if i==expected&&code==format!("100000{expected:02}"));
+    state.busy=false;state.ui_busy.store(false,Ordering::Release);state.clear_manual_rows();state.web_open=false;
+    state.command(hwnd,ID_OVERVIEW);
     state.authenticated=false;state.usage_busy=false;
     state.command(hwnd,ID_NETWORK_CONFIG);state.command(hwnd,ID_NETWORK_TEST);
     state.command(hwnd,ID_NETWORK_REFRESH);state.command(hwnd,ID_SKU_REFRESH);
@@ -2918,7 +2996,7 @@ fn startup_smoke()->io::Result<i32>{
     // offline smoke. Exercise the real SC_MINIMIZE, tray restore and SC_CLOSE
     // handlers on one HWND. No authenticated session or provider requests.
     let mut state=State{admission:UiAdmission::Live,controls,configured:false,busy:false,ui_busy:Arc::new(AtomicBool::new(false)),authenticated:false,tx:None,rx:None,
-        web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,history_tab:false,history_view:Default::default(),history_dirty:true,lock_tab:false,lock_rows:vec![],lock_busy:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,roster_busy:false,kick_busy:false,roster_notices:Vec::new(),pda_targets:vec![],pda_remote_targets:vec![],own_calls:vec![],sku_ready:false,sku_busy:false,web_open:false,web_locked:true,web_window:None,visual_due:false,visual_last:None,tray_available:true,tray_recreated:0,manual_rows:Vec::new(),last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false,desktop:None,performance_tab:false,desktop_ms:1000,desktop_active:false,desktop_epoch:0,usage_tab:false,usage_allowed:false,usage_busy:false,usage_range:UsageWindow::Day,usage_details:false,usage_cache:Default::default(),update_busy:false,update_ready:false,repair_ready:false,bundle_ready:false,storage_measure_busy:false,support_busy:false,autostart:None,web_monitor:None};
+        web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,history_tab:false,history_view:Default::default(),history_dirty:true,lock_tab:false,lock_rows:vec![],lock_busy:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,roster_busy:false,kick_busy:false,roster_notices:Vec::new(),pda_targets:vec![],pda_remote_targets:vec![],own_calls:vec![],sku_ready:false,sku_busy:false,web_open:false,web_locked:true,web_window:None,visual_due:false,visual_last:None,tray_available:true,tray_recreated:0,manual_rows:Vec::new(),manual_page:0,manual_slots:1,manual_rendered:0,manual_dirty:true,last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false,desktop:None,performance_tab:false,desktop_ms:1000,desktop_active:false,desktop_epoch:0,usage_tab:false,usage_allowed:false,usage_busy:false,usage_range:UsageWindow::Day,usage_details:false,usage_cache:Default::default(),update_busy:false,update_ready:false,repair_ready:false,bundle_ready:false,storage_measure_busy:false,support_busy:false,autostart:None,web_monitor:None};
     let business_ui_ok=isolated_business_ui_smoke(&mut state,hwnd);
     STATE.with(|slot|*slot.borrow_mut()=Some(state));
     unsafe{ShowWindow(hwnd,5);SendMessageW(hwnd,WM_SYSCOMMAND,SC_MINIMIZE,0);}
@@ -2973,7 +3051,7 @@ pub fn run()->io::Result<i32>{
     let (hwnd,controls)=create_window()?;
     let mut state=State{admission:UiAdmission::Live,controls,configured:false,busy:false,ui_busy:Arc::new(AtomicBool::new(false)),authenticated:false,tx:None,rx:None,
         web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,history_tab:false,history_view:Default::default(),history_dirty:true,lock_tab:false,lock_rows:vec![],lock_busy:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,roster_busy:false,kick_busy:false,roster_notices:Vec::new(),pda_targets:vec![],pda_remote_targets:vec![],own_calls:vec![],sku_ready:false,sku_busy:false,web_open:false,web_locked:true,web_window:None,visual_due:false,visual_last:None,
-        tray_available:tray_add(hwnd),tray_recreated:unsafe{RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())},manual_rows:Vec::new(),last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false,desktop:None,performance_tab:false,desktop_ms:1000,desktop_active:false,desktop_epoch:0,usage_tab:false,usage_allowed:false,usage_busy:false,usage_range:UsageWindow::Day,usage_details:false,usage_cache:Default::default(),update_busy:false,update_ready:false,repair_ready:false,bundle_ready:false,storage_measure_busy:false,support_busy:false,autostart:None,web_monitor:None};
+        tray_available:tray_add(hwnd),tray_recreated:unsafe{RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())},manual_rows:Vec::new(),manual_page:0,manual_slots:1,manual_rendered:0,manual_dirty:true,last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false,desktop:None,performance_tab:false,desktop_ms:1000,desktop_active:false,desktop_epoch:0,usage_tab:false,usage_allowed:false,usage_busy:false,usage_range:UsageWindow::Day,usage_details:false,usage_cache:Default::default(),update_busy:false,update_ready:false,repair_ready:false,bundle_ready:false,storage_measure_busy:false,support_busy:false,autostart:None,web_monitor:None};
     state.bundle_ready=supra_agent_core::distribution::web_bundle_available(&local_base);
     let mut worker_handle=None;
     // A held candidate never constructs a live authenticated worker, even

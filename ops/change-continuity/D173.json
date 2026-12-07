@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E442",
+    "id": "D173-E443",
     "date_vn": "2026-12-08",
-    "summary": "E441 native five jobs PASS; integrated E196 Web screen classification diagnostics; new CI pending",
-    "status": "RUST_V195_E196_VISUAL_PROBE_NATIVE_CANDIDATE__PARITY_HELD",
+    "summary": "Integrated E179 native PickList paging and exact row identity; legacy failures reproduced on main baseline; CI pending",
+    "status": "RUST_V195_E179_PICKLIST_PAGING_CANDIDATE__PARITY_HELD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -9948,6 +9948,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E443",
+      "date_vn": "2026-12-08",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Port v195 E179 manual PickList paging and fence exact selected code; compare legacy failures on exact base",
+      "status": "RUST_V195_E179_PICKLIST_PAGING_CANDIDATE__PARITY_HELD",
+      "owner_approval": true,
+      "facts": [
+        "E442 exact f7a3a185efc4da45bb610aa8a6765ba37528d2c0 on PR1006; Authority 47938778558, Project State 47938778602 and D172 Isolation 47938778554 PASS; native run 47938778300 in progress at observation. No native PASS inferred.",
+        "Direct v195 D173E179OverviewNoScroll.cs uses viewport-height page slots, Previous/Next and current/total, no scrollbar, all existing manual results retained. Rust now pages actual native listbox, recalculates on resize, retains complete worker result list, maps visible selection to exact full-list index and code; worker rejects stale index/code and non-READY selection. Bulk confirmation still uses whole list and existing auth/WMS fences. Native isolated smoke exercises page two and exact routed row identity; no provider or WMS call from test.",
+        "E441 baseline diagnostic run 47866525508 checked out exact current main base 6c50cf71150f09ca9fabc7dee5ecd358aa254dee. Job pairs reproduce identical E190 three failed tests (146794207816 vs 146794209894), E019 one failure among 29 (146794208454 vs 146794206856), UI eight same named legacy invariants (146794208400 vs 146794208095), E278 VERSION_194_REQUIRED (146794208647 vs 146794209706). Confirmed pre-existing on same baseline, not PASS. Main branch protection GET returned 403 and effective rules endpoint unavailable; required-check applicability not independently verified, no waiver or merge attempt."
+      ],
+      "evidence": "PR1006 E442 native run and guard IDs above; exact baseline v195 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c D173E179OverviewNoScroll.cs; E441 baseline and candidate job IDs above; Rust agent_window.rs.",
+      "unverified": [
+        "E442 complete native CI, E443 exact native build and paging regression; remaining full v195 overview/roster UI parity, operational/mixed-fleet jobs, effective mandatory branch checks, protected signing and independent release."
+      ],
+      "next_action": "Verify consolidated new-head native CI, fix failures, complete remaining direct v195 integration and operational/mixed fleet proof before protected signed release; preserve all required checks.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -11256,15 +11280,15 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "E442_NATIVE_E196_VISUAL_PROBE_CANDIDATE",
-    "ci": "E442_PENDING__E441_EXACT_RUST_5_JOBS_PASS",
+    "code": "E443_NATIVE_E179_PICKLIST_PAGING_CANDIDATE",
+    "ci": "E443_PENDING__E442_NATIVE_IN_PROGRESS",
     "release": "HOLD_PARITY_AND_REQUIRED_GATES",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
     "core_ci_run": 47866525217,
     "core_ci_source_sha": "2b10e94bd847e9fadd7fca54768123fad6e8c834",
-    "legacy_ci": "E441_LEGACY_DIAGNOSTIC_FAIL_47866525508__OTHER_FAILS_REQUIRE_APPLICABILITY_REVIEW",
+    "legacy_ci": "E441_EXACT_MAIN_BASE_6C50CF7_REPRODUCES_FOUR_FAILURE_FAMILIES__REQUIRED_APPLICABILITY_UNVERIFIED",
     "host_ci_run": 47866525217,
     "host_build": "E441_NATIVE_HOST_PASS",
     "latest_candidate_sha": "2b10e94bd847e9fadd7fca54768123fad6e8c834",
