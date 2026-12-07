@@ -18,10 +18,10 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E308",
-    "pr": 1003,
-    "branch": "fix/d173-e307-agent195-release-trigger-20261206",
-    "status": "WORKER_TRANSPORT_PASS__AGENT195_OTA_ONLY_EXACT_CI_PASS_RELEASE_PENDING",
+    "checkpoint_id": "D173-E309",
+    "pr": 1004,
+    "branch": "fix/d173-e309-agent195-baseline-readback-20261206",
+    "status": "WORKER_TRANSPORT_AND_AGENT195_OTA_READBACK_PASS__FIELD_BASE_UNITS_0_OF_2560_PENDING",
     "owner_code_direction": "VERIFIED_BASE_UNITS_EXISTING_SOURCE_ONLY",
     "owner_merge_approved": true,
     "owner_release_approved": true,
@@ -33,13 +33,13 @@
     "source_main_sha": "1ad55bb30f65d2e4e374692401f9ae102e0769d8",
     "code_scoped_pass": true,
     "ci_scoped_pass": true,
-    "release_technical_pass": false,
+    "release_technical_pass": true,
     "previous_production_release_technical_pass": true,
     "worker_technical_release_pass": true,
-    "source_pr": 1003,
+    "source_pr": 1004,
     "previous_release_run_id": 44735679902,
     "source_reference": "tamnv2/pickpack@c9a7730b4307aa085e48e0198e859a3419d1c33e:prototype/assets/{styles.css,app.js}",
-    "candidate_status": "AGENT195_OTA_ONLY_EXACT_CI_PASS_MERGE_PENDING",
+    "candidate_status": "AGENT195_TAG_CHANNEL_READBACK_PASS_FIELD_COVERAGE_PENDING",
     "source_code_sha": "56c060dd4fc13fbe37364f73378b2b2cb729bd82",
     "source_ci_sha": "56c060dd4fc13fbe37364f73378b2b2cb729bd82",
     "source_ci_run_ids": [
@@ -48,9 +48,9 @@
       47640630727,
       47640630787
     ],
-    "release_run_id": 47640316228,
+    "release_run_id": 47641164172,
     "release_run_attempt": null,
-    "release_job_id": 146052967933,
+    "release_job_id": 146055655387,
     "owner_code_approved": true
   },
   "web3311_release_candidate": {
@@ -67,16 +67,16 @@
     "hostname": "inventory.supra.cc.cd",
     "technical_worker_name": "supra-inventory-beta",
     "agent": {
-      "tag": "relay-agent-v194",
-      "release": "https://github.com/tamnv2/supra-inventory/releases/tag/relay-agent-v194",
-      "source_change_id": "D173-E278",
-      "ci_release": "PASS_SIGNED_AGENT194_TAG_CHANNEL_SHA_MATCH__WORKER_SAME_SHA_RUN43873539040__FIELD_OWNER_PENDING",
-      "field": "MULTI_AGENT_HA_OWNER_MAIL_REAL_FIELD_PENDING",
+      "tag": "relay-agent-v195",
+      "release": "https://github.com/tamnv2/supra-inventory/releases/tag/relay-agent-v195",
+      "source_change_id": "D173-E302/E305/E309",
+      "ci_release": "PASS_ACTUAL_TAG_AND_CHANNEL_DIGEST_EXACT_APPROVED_SOURCE__PUBLISH_RUN_UNVERIFIED",
+      "field": "PENDING_ACTUAL_PRIMARY_INSTALL_AND_SKU_BASE_UNITS",
       "owner_pass": "PENDING",
-      "sha256": "4b7ad70a096d08fa7bebfefa009a4eacd7d1be3f04ca1e9b4acbea4b5ad2beed",
-      "release_run": "https://github.com/tamnv2/supra-inventory/actions/runs/43873539169",
-      "source_main_sha": "9ff6560959a14b24a9128b7fdd2e57a5009f1017",
-      "host_build": 14
+      "sha256": "a89da5c1550054d472c530ee47beb7eb611a473c46157b9f1ed7e2c40ec52c16",
+      "source_main_sha": "1ad55bb30f65d2e4e374692401f9ae102e0769d8",
+      "host_build": 14,
+      "ota_readback_run": "https://github.com/tamnv2/supra-inventory/actions/runs/47641164172"
     },
     "web": {
       "version": "3.3.23",
@@ -106,8 +106,9 @@
       "active": 2560,
       "base_units_count": 0,
       "missing": 2560,
-      "agent195": "NOT_PUBLISHED",
-      "field": "PENDING",
+      "agent195": "OTA_TAG_CHANNEL_DIGEST_VERIFIED",
+      "coverage_readback_run": 47641164172,
+      "field": "PENDING_REAL_WMS_BASE_UNITS_PUBLICATION",
       "owner_pass": false
     }
   },

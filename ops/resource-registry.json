@@ -3177,7 +3177,7 @@
   "d173_e298_pickface_sku": {
     "scope": "EXISTING_WORKER_BETA_INVENTORY_CORE_AND_AGENT_SKU_PRODUCER",
     "credential": "D173_PICKFACE_SKU_KEY (protected beta environment) to D173_PICKFACE_SKU_KEY_SHA256 (Worker secret verifier)",
-    "status": "VERIFIER_INSTALLED__CORRECT_BEARER_TRANSPORT_HTTP503__RECOVERY_PENDING",
+    "status": "WORKER_VERIFIER_AND_AUTHENTICATED_TRANSPORT_PASS__AGENT195_OTA_VERIFIED__FIELD_COVERAGE_0_OF_2560_PENDING",
     "stable_mutation": false,
     "data_storage": "D173 d173_sku_base_units table and d167_sku_stage.base_units in existing InventoryCore SQLite",
     "new_provider_resources": false

@@ -1,0 +1,72 @@
+name: D173 E309 public OTA baseline readback
+on:
+  pull_request:
+    branches: [main]
+    paths: [".github/workflows/d173-e309-ota-baseline-readback.yml"]
+permissions:
+  contents: read
+jobs:
+  ota-readback:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/d173-e309-agent195-baseline-readback-20261206'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Read public OTA version and digests only
+        run: |
+          set -euo pipefail
+          d=$(mktemp -d)
+          gh release download inventory-channel --repo "$GITHUB_REPOSITORY" --pattern 'agent-latest.json' --pattern 'agent-browser-latest.json' --pattern 'Agent.Auto.Confirm.Pick.Pack.exe.sha256' --dir "$d"
+          node --input-type=module - "$d" <<'NODE'
+          import fs from "node:fs";
+          const d=process.argv[2], a=JSON.parse(fs.readFileSync(d+"/agent-latest.json","utf8").replace(/^\uFEFF/,"")),h=JSON.parse(fs.readFileSync(d+"/agent-browser-latest.json","utf8").replace(/^\uFEFF/,""));
+          const tag=x=>typeof x==="string"&&/^relay-agent-v[0-9]+$/.test(x)?x:"missing_or_invalid";
+          const hash=x=>typeof x==="string"&&/^[a-f0-9]{64}$/i.test(x)?x.toLowerCase():"missing_or_invalid";
+          console.log("E309_CHANNEL agent_tag="+tag(a.tag)+" agent_release_tag="+tag(a.release_tag)+" agent_sha256="+hash(a.sha256)+" source="+((typeof a.source==='string'&&/^[a-f0-9]{40}$/.test(a.source))?a.source:'missing_or_invalid')+" host_build="+(Number.isSafeInteger(Number(h.host_build))?Number(h.host_build):"missing_or_invalid")+" host_sha256="+hash(h.sha256));
+          console.log("E309_CHANNEL_KEYS agent="+Object.keys(a).filter(x=>/^[a-zA-Z0-9_]+$/.test(x)).join(",")+" host="+Object.keys(h).filter(x=>/^[a-zA-Z0-9_]+$/.test(x)).join(","));
+          NODE
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 400 --json tagName --jq '[.[].tagName|select(test("^relay-agent-v(19[0-9]|2[0-9][0-9])$"))]|join(",")' | sed 's/^/E309_RELEASE_TAGS /'
+          for tag in relay-agent-v195 inventory-channel; do
+            mkdir -p "$d/$tag"
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern 'Agent.Auto.Confirm.Pick.Pack.exe' --pattern 'Agent.Auto.Confirm.Pick.Pack.exe.sha256' --dir "$d/$tag"
+            actual=$(sha256sum "$d/$tag/Agent.Auto.Confirm.Pick.Pack.exe" | cut -d' ' -f1)
+            expected=$(tr -d '\r\n' < "$d/$tag/Agent.Auto.Confirm.Pick.Pack.exe.sha256" | sed 's/^\xef\xbb\xbf//' | cut -d' ' -f1)
+            [[ "$actual" =~ ^[a-f0-9]{64}$ ]]
+            echo "E309_ASSET tag=$tag sha256=$actual checksum_match=$([[ "$actual" == "$expected" ]] && echo true || echo false)"
+          done
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/relay-agent-v195" --jq '"E309_TAG_REF object="+.object.sha+" type="+.object.type'
+          rm -rf "$d"
+  coverage-readback:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/d173-e309-agent195-baseline-readback-20261206'
+    runs-on: ubuntu-latest
+    environment: beta
+    timeout-minutes: 5
+    steps:
+      - name: Production authenticated aggregate-only readback
+        env:
+          PICKFACE_KEY: ${{ secrets.D173_PICKFACE_SKU_KEY }}
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          const origin="https://inventory.supra.cc.cd", root="/api/integrations/pickface1291/v1/sku-master";
+          const key=process.env.PICKFACE_KEY||"";
+          try {
+            assert.match(key,/^pfd1291_[a-f0-9]{64}$/);
+            const health=await fetch(origin+"/health",{redirect:"error",signal:AbortSignal.timeout(15000)});
+            const h=await health.json();
+            console.log("E309_HEALTH exact="+(h.source_commit==="1ad55bb30f65d2e4e374692401f9ae102e0769d8")+" storage="+(h.storage?.ok===true));
+            assert.ok(health.ok&&h.storage?.ok===true&&h.source_commit==="1ad55bb30f65d2e4e374692401f9ae102e0769d8");
+            const get=async p=>{const r=await fetch(origin+root+p,{headers:{Authorization:"Bearer "+key},redirect:"error",signal:AbortSignal.timeout(15000)});assert.equal(r.status,200);return r.json()};
+            const a=await get("/info");assert.ok(a.count>0&&Number.isInteger(a.count));
+            let after="",seen=new Set(),covered=0,ended=false;
+            for(let n=0;n<100;n++){
+              const p=await get("/catalog?"+new URLSearchParams({version:a.version,after,limit:"1000"}));
+              assert.equal(p.version,a.version);assert.equal(p.count,a.count);
+              for(const x of p.items){assert.ok(typeof x.sku==="string"&&x.sku.length>0&&typeof x.product_name==="string"&&x.product_name.length>0&&!seen.has(x.sku));seen.add(x.sku);assert.ok(x.base_units===null||(typeof x.base_units==="string"&&/^[A-Z0-9]{1,32}$/.test(x.base_units)));if(x.base_units!==null)covered++}
+              if(p.next_after===null){ended=true;break}assert.ok(p.items.length>0&&p.next_after===p.items.at(-1).sku&&p.next_after>after);after=p.next_after;
+            }
+            const b=await get("/info");assert.ok(ended);assert.equal(a.version,b.version);assert.equal(a.count,b.count);assert.equal(seen.size,a.count);assert.equal(covered,a.base_units_count);assert.equal(covered,b.base_units_count);assert.equal(b.base_units_missing_count,a.count-covered);
+            console.log("E309_COVERAGE active="+a.count+" covered="+covered+" missing="+(a.count-covered)+" day_ready="+(b.day_ready===true)+" full_pass="+(covered===a.count&&b.day_ready===true)+" agent_done="+Boolean(b.last_agent_success_at));
+          } catch { console.error("E309_READBACK_FAILED_NO_BODY_OR_KEY_LOG"); process.exit(1); }
+          NODE
