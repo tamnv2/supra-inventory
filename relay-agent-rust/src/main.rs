@@ -7,7 +7,9 @@ mod agent_window;
 #[cfg(windows)]
 fn main(){
     if std::env::args().skip(1).eq(["--offline-host-smoke".to_owned()]){
-        std::process::exit(if supra_agent_core::windows_host_process::offline_host_smoke().is_ok(){0}else{2});
+        std::process::exit(match supra_agent_core::windows_host_process::offline_host_smoke(){
+            Ok(())=>0,Err(e)=>e.raw_os_error().filter(|n|(11..=17).contains(n)).unwrap_or(2)
+        });
     }
     let args:Vec<_>=std::env::args().skip(1).collect();
     if args.first().is_some_and(|x|x=="--watchdog-v2"){

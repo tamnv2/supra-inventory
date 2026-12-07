@@ -257,7 +257,7 @@ jobs:
             $env:LOCALAPPDATA = $base
             $p = Start-Process -FilePath $installedAgent -ArgumentList '--offline-host-smoke' -PassThru
             if (-not $p.WaitForExit(150000)) { try {$p.Kill()} catch {}; throw 'Real Host migration smoke timed out' }
-            if ($p.ExitCode -ne 0) { throw 'Actual native Host runtime smoke failed' }
+            if ($p.ExitCode -ne 0) { throw ('Actual native Host runtime smoke failed; stage=' + $p.ExitCode) }
             Write-Host 'REAL_FIXED_WEBVIEW2_HOST_PROTECTED_LOOPBACK_CDP_AND_STORAGE_REOPEN_SMOKE_PASS__NO_WMS'
           } finally {
             $env:LOCALAPPDATA = $prior

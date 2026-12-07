@@ -26,7 +26,7 @@ impl ViewStatus{
     }
 }
 pub struct WebSession{
-    host:OwnedHost,window:HostWindow,protected:bool,browser:Option<Browser<Socket>>,operational:bool,health_view:Option<(bool,bool,bool)>,
+    host:OwnedHost,window:HostWindow,protected:bool,browser:Option<Browser<Socket>>,operational:bool,health_view:Option<(bool,bool,bool)>,monitor_health:Option<crate::windows_web_monitor::Health>,
 }
 impl WebSession{
     pub fn open(runtime:&mut SessionRuntime<'_>)->Result<Self,Error>{
@@ -38,7 +38,7 @@ impl WebSession{
             thread::sleep(Duration::from_millis(100));
         };
         window.protect().map_err(|_|Error::BrowserUnavailable)?;
-        Ok(Self{host,window,protected:true,browser:None,operational:false,health_view:None})
+        Ok(Self{host,window,protected:true,browser:None,operational:false,health_view:None,monitor_health:None})
     }
     /// Confirm the owned local Host/CDP is actually usable after a storage
     /// move. This does not assert logged-in WMS or operational PRIMARY.
@@ -58,6 +58,9 @@ impl WebSession{
     pub fn protected(&self)->bool{self.protected}
     pub fn operational_ready(&self)->bool{self.protected&&self.operational}
     pub fn health_view(&self)->Option<(bool,bool,bool)>{if self.protected{self.health_view}else{None}}
+    pub fn monitor_health(&self)->Option<crate::windows_web_monitor::Health>{if self.protected{self.monitor_health}else{None}}
+    pub fn monitor_pid(&self)->u32{self.host.pid()}
+    pub fn monitor_resource(&self)->Option<crate::windows_host_process::ResourceSample>{self.host.resource_sample().ok()}
     /// Real DOM/reload proof, not the displayed status or a login flag.
     pub fn refresh_business_readiness(&mut self)->bool{
         self.prepare_confirm().is_ok_and(|(_,proof)|proof.ready)
@@ -68,13 +71,13 @@ impl WebSession{
     }
     pub fn protect(&mut self)->Result<(),Error>{
         self.window.protect().map_err(|_|Error::BrowserUnavailable)?;
-        self.protected=true;self.operational=false;self.health_view=None;
+        self.protected=true;self.operational=false;self.health_view=None;self.monitor_health=None;
         if let Some(b)=self.browser.as_mut(){b.invalidate();}
         Ok(())
     }
     pub fn unlock(&mut self,runtime:&mut SessionRuntime<'_>,password:&str)->Result<(),Error>{
         runtime.unlock_owned_host(&self.window,password)?;
-        self.protected=false;self.operational=false;self.health_view=None;
+        self.protected=false;self.operational=false;self.health_view=None;self.monitor_health=None;
         if let Some(b)=self.browser.as_mut(){b.invalidate();}
         Ok(())
     }
@@ -96,7 +99,7 @@ impl WebSession{
     /// Use v195's real arrival/reload barrier, not displayed DOM status.
     /// Only the protected owned Host can admit native Confirm processing.
     pub(crate) fn prepare_confirm(&mut self)->Result<(&mut Browser<Socket>,crate::confirm_pipeline::Readiness),Error>{
-        self.health_view=None;
+        self.health_view=None;self.monitor_health=None;
         if !self.protected{return Err(Error::BrowserUnavailable);}
         if self.browser.is_none(){
             let client=self.host.attach().map_err(|_|Error::BrowserUnavailable)?;
@@ -117,6 +120,7 @@ impl WebSession{
         let v=match proof{Ok(v)=>v,Err(e)=>{self.browser=None;self.operational=false;return Err(e);}};
         let status=ViewStatus::classify(&v);
         self.operational=status==ViewStatus::ConfirmDomReady;
+        self.monitor_health=Some(crate::windows_web_monitor::Health::from_dom(&v,self.operational));
         self.health_view=Some((self.operational,status==ViewStatus::LoginRequired,self.operational&&v.get("picklistCodeCount").and_then(Value::as_u64).unwrap_or(0)>0));
         if !self.operational{if let Some(b)=self.browser.as_mut(){b.invalidate();}}
         let ready=crate::confirm_pipeline::Readiness{ready:self.operational,login_required:status==ViewStatus::LoginRequired,ready_standby:false,

@@ -96,3 +96,5 @@ pub mod windows_startup;
 pub mod windows_watchdog;
 #[cfg(windows)]
 pub mod windows_browser_storage;
+#[cfg(windows)]
+pub mod windows_web_monitor;

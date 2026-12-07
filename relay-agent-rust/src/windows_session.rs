@@ -96,6 +96,21 @@ pub(crate) fn atomic_write(path:&Path,bytes:&[u8])->io::Result<()>{
     if result.is_err(){let _=fs::remove_file(&tmp);}
     result
 }
+/// E141 local opt-in only: encrypted exact binding, never session credentials.
+pub(crate) fn monitor_opt_in(path:&Path,binding:&[u8])->bool{
+    use std::io::Read;
+    (||->io::Result<bool>{
+        let mut bytes=Vec::new();fs::File::open(path)?.take(8193).read_to_end(&mut bytes)?;
+        if bytes.len()>8192{return Ok(false);}
+        Ok(dpapi(&bytes,true)?.0==binding)
+    })().unwrap_or(false)
+}
+pub(crate) fn set_monitor_opt_in(path:&Path,binding:&[u8],enabled:bool)->io::Result<()>{
+    if enabled{atomic_write(path,&dpapi(binding,false)?.0)?;}
+    else{match fs::remove_file(path){Ok(())=>{},Err(e) if e.kind()==io::ErrorKind::NotFound=>{},Err(e)=>return Err(e)}}
+    if monitor_opt_in(path,binding)!=enabled{return Err(io::Error::other("WEB_MONITOR_SETTING_NOT_VERIFIED"));}
+    Ok(())
+}
 /// Call only after acquiring the independent v2 named mutex.
 pub fn load_or_create_instance_id(path:&Path)->io::Result<String>{
     let result=(||{

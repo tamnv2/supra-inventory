@@ -18,11 +18,24 @@ struct IoCounters{read_ops:u64,write_ops:u64,other_ops:u64,read_bytes:u64,write_
 #[repr(C)]
 struct Limits{basic:BasicLimits,io:IoCounters,process_memory:usize,job_memory:usize,
     peak_process:usize,peak_job:usize}
+#[repr(C)]
+#[derive(Default)]
+struct Accounting{user:i64,kernel:i64,period_user:i64,period_kernel:i64,faults:u32,total:u32,active:u32,terminated:u32}
+#[repr(C)]
+struct PidList{assigned:u32,listed:u32,pids:[usize;512]}
+#[repr(C)]
+struct ProcessMemory{length:u32,faults:u32,peak_working:usize,working:usize,quota_peak_paged:usize,quota_paged:usize,quota_peak_nonpaged:usize,quota_nonpaged:usize,pagefile:usize,peak_pagefile:usize}
+#[derive(Clone,Copy,Debug)]
+pub struct ResourceSample{pub ticks:u64,pub bytes:u64,pub count:u32,pub processors:u32}
 #[link(name="kernel32")]
 extern "system"{
     fn CreateJobObjectW(attributes:*const c_void,name:*const u16)->H;
     fn SetInformationJobObject(job:H,class:u32,info:*const c_void,len:u32)->i32;
     fn AssignProcessToJobObject(job:H,process:H)->i32;
+    fn QueryInformationJobObject(job:H,class:u32,info:*mut c_void,len:u32,returned:*mut u32)->i32;
+    fn TerminateJobObject(job:H,code:u32)->i32;
+    fn K32GetProcessMemoryInfo(process:H,counters:*mut ProcessMemory,size:u32)->i32;
+    fn GetActiveProcessorCount(group:u16)->u32;
     fn IsProcessInJob(process:H,job:H,result:*mut i32)->i32;
     fn OpenProcess(access:u32,inherit:i32,pid:u32)->H;
     fn CloseHandle(handle:H)->i32;
@@ -44,6 +57,40 @@ impl Job{
     fn assign(&self,child:&Child)->io::Result<()>{
         checked(unsafe{AssignProcessToJobObject(self.0.0,child.as_raw_handle())})?;
         self.contains(child.id())
+    }
+    fn accounting(&self)->io::Result<Accounting>{
+        let mut info=Accounting::default();
+        checked(unsafe{QueryInformationJobObject(self.0.0,1,(&mut info as *mut Accounting).cast(),mem::size_of::<Accounting>()as u32,ptr::null_mut())})?;
+        Ok(info)
+    }
+    fn wait_empty(&self,timeout:Duration)->io::Result<bool>{
+        let deadline=Instant::now()+timeout;
+        loop{
+            if self.accounting()?.active==0{return Ok(true);}
+            if Instant::now()>=deadline{return Ok(false);}
+            thread::sleep(Duration::from_millis(40));
+        }
+    }
+    fn sample(&self)->io::Result<ResourceSample>{
+        let a=self.accounting()?;
+        let mut ids:PidList=unsafe{mem::zeroed()};
+        checked(unsafe{QueryInformationJobObject(self.0.0,3,(&mut ids as *mut PidList).cast(),mem::size_of::<PidList>()as u32,ptr::null_mut())})?;
+        if ids.assigned!=ids.listed||ids.listed as usize>ids.pids.len()||ids.listed==0{return Err(denied());}
+        let mut bytes=0u64;
+        for &id in &ids.pids[..ids.listed as usize]{
+            let pid=u32::try_from(id).map_err(|_|denied())?;
+            let process=handle(unsafe{OpenProcess(0x1000,0,pid)})?;
+            let mut belongs=0;
+            checked(unsafe{IsProcessInJob(process.0,self.0.0,&mut belongs)})?;
+            if belongs==0{return Err(denied());}
+            let mut m:ProcessMemory=unsafe{mem::zeroed()};m.length=mem::size_of::<ProcessMemory>()as u32;
+            checked(unsafe{K32GetProcessMemoryInfo(process.0,&mut m,m.length)})?;
+            bytes=bytes.checked_add(m.working as u64).ok_or_else(denied)?;
+        }
+        let processors=unsafe{GetActiveProcessorCount(0xffff)};
+        if processors==0{return Err(denied());}
+        let ticks=u64::try_from(a.user.checked_add(a.kernel).ok_or_else(denied)?).map_err(|_|denied())?;
+        Ok(ResourceSample{ticks,bytes,count:ids.listed,processors})
     }
     fn contains(&self,pid:u32)->io::Result<()>{
         let process=handle(unsafe{OpenProcess(0x1000,0,pid)})?;
@@ -89,7 +136,15 @@ impl Supervisor{
     fn stop(&mut self)->io::Result<ExitStatus>{
         drop(self.pipe.take()); // EOF; no input-shield unlock.
         let graceful=self.wait_for_exit(Duration::from_millis(1200));
-        // Always close only our Job, including any lingering WebView2 children.
+        // The Host exiting is not proof its WebView2 children released their
+        // handles. Keep the owned Job until its active count is actually zero.
+        // Termination is scoped to this Job, never another browser/process.
+        if let Some(job)=self.job.as_ref(){
+            if !job.wait_empty(Duration::from_millis(800))?{
+                checked(unsafe{TerminateJobObject(job.0.0,2)})?;
+                if !job.wait_empty(Duration::from_secs(3))?{return Err(io::ErrorKind::TimedOut.into());}
+            }
+        }
         drop(self.job.take());
         if let Some(s)=graceful?{return Ok(s);}
         self.wait_for_exit(Duration::from_millis(1200))?.ok_or_else(||io::ErrorKind::TimedOut.into())
@@ -110,6 +165,7 @@ impl OwnedHost{
         Ok(Self{process,port})
     }
     pub fn pid(&self)->u32{self.process.child.id()}
+    pub fn resource_sample(&self)->io::Result<ResourceSample>{self.process.job.as_ref().ok_or_else(denied)?.sample()}
     pub fn window(&mut self)->io::Result<crate::windows_host_window::HostWindow>{
         self.process.running()?;
         crate::windows_host_window::HostWindow::find(self.pid(),self.process.birth)
@@ -139,6 +195,8 @@ impl OwnedHost{
 }
 /// Run the actual installed native pair and genuine fixed WebView2 runtime
 /// in a disposable directory. No authentication, WMS request, or test token.
+// Fixed stage codes only: no path, user data, raw OS error or URL in CI.
+fn smoke_stage<T>(code:i32,result:io::Result<T>)->io::Result<T>{result.map_err(|_|io::Error::from_raw_os_error(code))}
 pub fn offline_host_smoke()->io::Result<()>{
     let base=std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or_else(denied)?).canonicalize()?;
     if !base.starts_with(std::env::temp_dir().canonicalize()?)||
@@ -149,31 +207,31 @@ pub fn offline_host_smoke()->io::Result<()>{
         std::fs::symlink_metadata(&paths.browser_storage_config).is_ok(){return Err(denied());}
     // One consolidated native roundtrip: real signed fixed WebView2 profile,
     // then a closed-profile migration and a second protected real Host open.
-    offline_blank_roundtrip(&base,&paths.runtime)?;
+    smoke_stage(11,offline_blank_roundtrip(&base,&paths.runtime))?;
     let source=crate::windows_browser_storage::current_root(&paths)?;
     let probe=source.join("synthetic-storage-smoke.txt");
     std::fs::write(&probe,b"offline-migration-fixture")?;
     let selected=base.join("storage-target");
     std::fs::create_dir(&selected)?;
     let target=crate::windows_browser_storage::target_root(&paths,&selected)?;
-    let migration=crate::windows_browser_storage::migrate_closed(&paths,&target)?.ok_or_else(denied)?;
+    let migration=smoke_stage(12,crate::windows_browser_storage::migrate_closed(&paths,&target))?.ok_or_else(||io::Error::from_raw_os_error(12))?;
     if !probe.is_file()||std::fs::read(target.join("synthetic-storage-smoke.txt"))?!=b"offline-migration-fixture"{return Err(denied());}
     if let Err(e)=offline_blank_roundtrip(&base,&paths.runtime){
-        migration.rollback(&paths)?;
-        return Err(e);
+        smoke_stage(17,migration.rollback(&paths))?;
+        let _=e;return Err(io::Error::from_raw_os_error(13));
     }
     // Reset the actual closed migrated WebView2 profile and reopen it fresh.
     let profile=target.join("webview2-fixed-profile");
     let reset_probe=profile.join("synthetic-reset-smoke.txt");
     std::fs::write(&reset_probe,b"offline-reset-fixture")?;
-    crate::windows_browser_storage::reset_closed_profile(&paths)?;
+    smoke_stage(14,crate::windows_browser_storage::reset_closed_profile(&paths))?;
     if std::fs::symlink_metadata(&profile).is_ok()||!probe.is_file()||
         std::fs::read(target.join("synthetic-storage-smoke.txt"))?!=b"offline-migration-fixture"{return Err(denied());}
     std::fs::write(target.join("synthetic-reset-smoke.txt"),b"offline-reset-fixture")?;
-    if let Err(e)=offline_blank_roundtrip(&base,&paths.runtime){migration.rollback(&paths)?;return Err(e);}
-    if !profile.is_dir()||reset_probe.exists(){return Err(denied());}
-    if !migration.finalize(&paths)?||source.exists()||
-        crate::windows_browser_storage::current_root(&paths)?!=target{return Err(denied());}
+    if offline_blank_roundtrip(&base,&paths.runtime).is_err(){smoke_stage(17,migration.rollback(&paths))?;return Err(io::Error::from_raw_os_error(15));}
+    if !profile.is_dir()||reset_probe.exists(){return Err(io::Error::from_raw_os_error(16));}
+    if !smoke_stage(16,migration.finalize(&paths))?||source.exists()||
+        smoke_stage(16,crate::windows_browser_storage::current_root(&paths))?!=target{return Err(io::Error::from_raw_os_error(16));}
     Ok(())
 }
 fn offline_blank_roundtrip(base:&Path,runtime:&Path)->io::Result<()>{

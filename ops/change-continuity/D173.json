@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E436",
+    "id": "D173-E437",
     "date_vn": "2026-12-07",
-    "summary": "Port v195 E196 protected owned Web profile reset and native fresh reopen",
-    "status": "RUST_WEB_PROFILE_RESET_CANDIDATE__FULL_PARITY_HELD",
+    "summary": "Integrated v195 E141 monitoring and verified private Job drain before profile operations",
+    "status": "RUST_V195_WEB_MONITOR_AND_OWNED_JOB_DRAIN_CANDIDATE__PARITY_HELD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -9803,6 +9803,31 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E437",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Port E141 Web monitoring and fix unverified native Host descendant shutdown",
+      "status": "RUST_V195_WEB_MONITOR_AND_OWNED_JOB_DRAIN_CANDIDATE__PARITY_HELD",
+      "owner_approval": true,
+      "facts": [
+        "E436 exact 178d45264f8813fa80d1e2a8f2e38baa6d3aa6e3: CI 47831892203 core/host/dom PASS, package-smoke FAIL at genuine WebView2 step, candidate-evidence skipped. Signed ephemeral package fixture passed. Authority 47831891719, state 47831892351, D172 isolation 47831892413 PASS; legacy diagnostic 47831891665 FAIL. Existing smoke did not expose failing stage; root cause not established.",
+        "Direct E141 source at v195 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c: authorized Owner/VPS opt-in only, DPAPI current-user + machine/instance/account binding, ordinary authenticated health observation, safe numeric state/flags/counters on change or 60 seconds, HA role transition, owned process resources every five minutes. Integrated existing serialized worker, native Web toolbar, existing typed logs and delivery whitelist; no extra CDP/provider calls, no new timer/log stream, no raw URL or WMS data. CPU calculated only after two samples; unavailable resource indicated explicitly.",
+        "Verified source risk: prior Supervisor.stop only waited parent, then closed private Job; descendants could still hold profile handles. Now verify Job active process count zero before releasing it, bounded graceful wait then terminate only the owned Job if required; no broad process kill. Add stage-specific numeric smoke exit codes and CI failure message; no weaker assertion or gate. This is a candidate repair, not confirmed root cause.",
+        "Tests added for privilege and DPAPI binding, safe health and cadence. All native compilation and real smoke pending exact new candidate CI. No new provider, C# mutation, D172/Stable/base change or release."
+      ],
+      "evidence": "PR1006 E436 exact CI jobs 146672643632/146672644193/146672644315/146675087413; v195 D173E141VpsWebMonitor.cs; Rust owned Job supervisor, browser runtime, typed log delivery and native UI.",
+      "unverified": [
+        "E437 compilation, real migration/reset smoke, E141 operational UI and sample evidence; full remaining v195 UI/Usage and operational/mixed-fleet gates; signing and release."
+      ],
+      "next_action": "Read exact E437 CI; if failure inspect stage code and repair; continue remaining port and operational mixed fleet before protected release.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -11111,8 +11136,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_WEB_PROFILE_RESET_CANDIDATE__FULL_PARITY_HELD",
-    "ci": "E436_NATIVE_CI_PENDING__E435_OBSERVED_core:success, dom-syntax:success, host:success, package-smoke:failure, candidate-evidence:skipped",
+    "code": "RUST_V195_WEB_MONITOR_AND_OWNED_JOB_DRAIN_CANDIDATE__PARITY_HELD",
+    "ci": "E437_NATIVE_CI_PENDING__E436_REAL_HOST_SMOKE_FAIL",
     "release": "HOLD_PARITY_AND_SIGNED_DISTRIBUTION_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
