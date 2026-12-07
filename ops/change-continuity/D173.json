@@ -9298,12 +9298,26 @@
       "privacy_safe": true
     },
     {
-      "id": "E416",
+      "id": "D173-E416",
       "date_vn": "2026-12-07",
       "kind": "TECHNICAL_FINDING",
-      "summary": "E415 integrated Windows CI run 47798657130: host/DOM PASS, core compile FAIL (undeclared direct serde dependency); package and candidate skipped. Repair without changing lock/dependencies, serialize WLAN transition acknowledgement at WMS worker, require observed epoch change before route permit, fence manual Web actions while restoration pending, keep log upload retry independent of receipt-only completion. Whole-product parity and release HOLD; exact candidate retest required.",
-      "source_sha": "c9e736d13990f5eebab3fa937c4bbb423540e6b0",
-      "ci_run_id": 47798657130,
+      "change_id": "D173",
+      "topic": "Consolidated candidate compile and transition safety repair",
+      "status": "RUST_E415_COMPILE_REPAIR__CONSOLIDATED_RETEST_REQUIRED",
+      "owner_approval": true,
+      "facts": [
+        "E415 integrated CI 47798657130: host and DOM PASS, core compile FAIL due to undeclared serde derive dependency; package and candidate skipped. E416 replaces derives with strict serde_json parsing, retaining Cargo.lock and existing dependencies.",
+        "WLAN transition requires serialized worker acknowledgement and actual network epoch change before Worker route permit. Web open/check/unlock held during pending route restoration. Drive receipt-only processing does not change upload retry schedule.",
+        "E416 first journal entry had invalid entry ID E416, causing continuity guard 47799652335 FAIL. Correct record schema without weakening guard. Native run 47799651965 started; no technical PASS claimed."
+      ],
+      "evidence": "E415 c9e736d13990f5eebab3fa937c4bbb423540e6b0, E416 0c5769e365962eb3337c293d0266d42ce34bb105; exact CI and guard evidence above.",
+      "unverified": [
+        "Full integrated runtime, C#/Rust mixed fleet including same-machine WLAN interaction, UI/Usage parity, release signer and signed OTA."
+      ],
+      "next_action": "Complete source candidate and mandatory consolidated operational/mixed-fleet verification; no release or accepted-base promotion before gates. No other component mutation.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
     }
