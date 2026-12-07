@@ -429,7 +429,7 @@ struct SkuOutput{schedule:SkuSchedule,lines:Option<Vec<String>>,metrics:Option<S
 struct SkuTask{gate:SkuGate,open:Receiver<SideRequest>,pending:Option<SideRequest>,join:Option<thread::JoinHandle<SkuOutput>>}
 impl SkuTask{
     fn launch(mut schedule:SkuSchedule,permit:SkuPermit,epoch:(Arc<AtomicU64>,u64),manual:Option<SecretText>,read_only:bool,
-        profiles:Option<windows_network::Profiles>,test_route:bool,
+        profiles:Option<windows_network::Profiles>,test_route:bool,data:PathBuf,
         tx:Sender<Event>,window:usize,wake:Arc<dyn Fn()+Send+Sync>)->io::Result<Self>{
         let gate=SkuGate{generation:permit.generation.clone(),permit:Arc::new(Mutex::new(Some(permit))),cancel:Arc::new(AtomicBool::new(false)),
             epoch:(epoch.0,Arc::new(AtomicU64::new(epoch.1))),read_only,route:Arc::new(AtomicU64::new(0)),restore:Arc::new(Mutex::new(None))};
@@ -460,7 +460,7 @@ impl SkuTask{
                 let office_workbook=if let Some(profiles)=profiles.as_ref(){
                     if !profiles.has_fallback()&&!windows_network::worker_ready(&p.session.id_token){return Err(SkuError::WorkerTransport);}
                     let workbook=if test_route{None}else{Some(export()?)};
-                    let route=windows_network::WorkerRoute::open(profiles,&p.session.id_token,work.restore.clone(),
+                    let route=windows_network::WorkerRoute::open(profiles,&p.session.id_token,work.restore.clone(),&data,
                         ||if work.route_active(){!work.cancel.load(Ordering::Acquire)&&!(p.pending)()&&p.session.expires_at_ms>usage_guard::now_ms()}else{work.still()},
                         ||network_permission(&tx,window,||work.still()),
                         ||{work.route_phase_set(1);wake();
@@ -581,8 +581,10 @@ impl ApplicationBusiness{
         let now=Instant::now();self.next_browser=now;self.next_ha=now;
         if let Some(b)=self.owner.as_mut(){b.request_role_refresh();}
     }
-    fn network_refresh(&mut self){
-        if self.restore_target.as_ref().is_some_and(|p|windows_network::profile_restored(p)){
+    fn network_refresh(&mut self,data:&std::path::Path){
+        // Readback may clear a durable record, but no repair path changes
+        // Wi-Fi automatically after process loss.
+        if self.restore_target.is_some()&&self.sku_task.is_none()&&windows_network::verify_pending_restore(data).unwrap_or(false){
             self.restore_target=None;self.changed_browser();
         }
         if let Some(n)=self.network.as_mut(){n.request_refresh();}else{self.network_attempted=false;}
@@ -764,7 +766,7 @@ impl ApplicationBusiness{
         self.status(tx,window,if self.restore_target.is_some(){"Chưa khôi phục Wi-Fi ban đầu · tạm dừng WMS."}else{status});
         if let Some(task)=self.sku_task.as_mut(){task.serve_side(web);}
         self.reap_sku(web,tx,window);
-        if self.sku_task.is_none()&&sku_ready&&self.sku.due(usage_guard::now_ms())&&!signal.load(Ordering::Acquire){
+        if self.sku_task.is_none()&&!self.route_blocked()&&sku_ready&&self.sku.due(usage_guard::now_ms())&&!signal.load(Ordering::Acquire){
             if let Err(e)=self.sku_start(runtime,web,tx,window,None,false,false,wake){
                 if definitive(&e){return Err(e);}
                 if self.sku.due(usage_guard::now_ms()){
@@ -809,7 +811,7 @@ impl ApplicationBusiness{
         if !read_only&&b.pending_confirm(){return Err(Error::BrowserUnavailable);}
         let p=runtime.sku_permit(b,local,read_only).ok_or(Error::BrowserUnavailable)?;
         let epoch=self.network.as_ref().ok_or(Error::BrowserUnavailable)?.epoch();
-        self.sku_task=Some(SkuTask::launch(std::mem::take(&mut self.sku),p,epoch,manual,read_only,profiles,test_route,tx.clone(),window,wake).map_err(|_|Error::BrowserUnavailable)?);
+        self.sku_task=Some(SkuTask::launch(std::mem::take(&mut self.sku),p,epoch,manual,read_only,profiles,test_route,runtime.usage_cache_dir().to_owned(),tx.clone(),window,wake).map_err(|_|Error::BrowserUnavailable)?);
         let _=notify(tx,window,Event::SkuBusy(true));Ok(())
     }
 }
@@ -906,6 +908,11 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
     let mut web:Option<WebSession>=None;
     let mut rows:Vec<(String,&'static str)>=Vec::new();
     let mut business=ApplicationBusiness::new();
+    // A malformed/unreadable marker also holds WMS. Never assume a
+    // successful restore after a crash or silently delete the record.
+    business.restore_target=match windows_network::pending_restore(runtime.usage_cache_dir()){
+        Ok(v)=>v,Err(_)=>Some(String::new())
+    };
     let mut usage=UsageLane::default();let usage_commands=commands.clone();
     let mut update=UpdateLane::default();
     let log=Log::start(runtime.logs_dir());let mut log_warned=false;
@@ -1172,7 +1179,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
                 let result=business.owner.as_mut().ok_or(Error::NotAuthenticated).and_then(|b|runtime.request_handoff(b,&target,local,&generation()));
                 (result,"Đã gửi yêu cầu; chờ máy đích xác nhận PRIMARY.",false)
             },
-            Action::NetworkRefresh=>{business.network_refresh();(Ok(()),"Đã yêu cầu kiểm tra lại kết nối.",false)},
+            Action::NetworkRefresh=>{business.network_refresh(runtime.usage_cache_dir());(Ok(()),"Đã yêu cầu kiểm tra lại kết nối.",false)},
             Action::NetworkProfiles=>{
                 let result=if runtime.session().is_some()&&business.sku_task.is_none(){
                     windows_network::saved_profiles().and_then(|saved|windows_network::Profiles::load(runtime.usage_cache_dir()).map(|p|(saved,p)))
@@ -2169,11 +2176,12 @@ fn isolated_business_ui_smoke(state:&mut State,hwnd:H)->bool{
     ok&=state.busy&&matches!(rx.try_recv(),Ok(Action::NetworkRefresh));
     state.command(hwnd,ID_NETWORK_REFRESH);
     ok&=matches!(rx.try_recv(),Err(mpsc::TryRecvError::Empty));
-    for (id,expected) in [(ID_SKU_REFRESH,0),(ID_SHIFT_EXTEND,1),(ID_HANDOFF_REFRESH,2)]{
+    for (id,expected) in [(ID_SKU_REFRESH,0),(ID_SHIFT_EXTEND,1),(ID_HANDOFF_REFRESH,2),(ID_NETWORK_CONFIG,3),(ID_NETWORK_TEST,4)]{
         state.busy=false;state.ui_busy.store(false,Ordering::Release);
         state.command(hwnd,id);
         ok&=state.busy&&matches!((expected,rx.try_recv()),
-            (0,Ok(Action::SkuRefresh))|(1,Ok(Action::Schedule(ScheduleAction::Extend)))|(2,Ok(Action::HandoffRefresh)));
+            (0,Ok(Action::SkuRefresh))|(1,Ok(Action::Schedule(ScheduleAction::Extend)))|(2,Ok(Action::HandoffRefresh))|
+            (3,Ok(Action::NetworkProfiles))|(4,Ok(Action::NetworkTest)));
     }
     state.busy=false;state.ui_busy.store(false,Ordering::Release);
     state.usage_tab=true;
@@ -2181,7 +2189,12 @@ fn isolated_business_ui_smoke(state:&mut State,hwnd:H)->bool{
     ok&=state.usage_busy&&matches!(rx.try_recv(),Ok(Action::UsageFetch(UsageWindow::Day)));
     state.command(hwnd,ID_USAGE_REFRESH);
     ok&=matches!(rx.try_recv(),Err(mpsc::TryRecvError::Empty));
+    // Actual tab routing must not leave history/usage/locks overlaid.
+    state.command(hwnd,ID_HISTORY_TAB);ok&=state.history_tab&&!state.usage_tab&&!state.lock_tab;
+    state.command(hwnd,ID_SKU_TAB);ok&=state.sku_tab&&!state.history_tab&&!state.usage_tab&&!state.lock_tab;
+    state.command(hwnd,ID_OVERVIEW);ok&=state.desktop_visible();
     state.authenticated=false;state.usage_busy=false;
+    state.command(hwnd,ID_NETWORK_CONFIG);state.command(hwnd,ID_NETWORK_TEST);
     state.command(hwnd,ID_NETWORK_REFRESH);state.command(hwnd,ID_SKU_REFRESH);
     state.command(hwnd,ID_SHIFT_EXTEND);state.command(hwnd,ID_HANDOFF_REFRESH);
     state.command(hwnd,ID_USAGE_REFRESH);

@@ -9320,6 +9320,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E417",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Consolidated date semantics and crash-safe route recovery",
+      "status": "RUST_INTEGRATED_CANDIDATE_DATE_AND_RECOVERY_REPAIR__PARITY_HELD",
+      "owner_approval": true,
+      "facts": [
+        "Owner directs continuation until complete. Exact input 2d70d6902b786b2a0f71ca501e06fa43f00713b1: Authority 47799943651, continuity 47799943695 and D172 isolation 47799944038 PASS; native CI 47799944101 core 197 passed/1 failed/1 ignored, host/DOM PASS, downstream package/evidence skipped. Legacy diagnostic 47799943873 FAIL remains visible.",
+        "D167SkuCoordinator.RequestStatus uses VN calendar day, RunManual uses VN day minus five hours, automatic EvaluateOnce runs after 05:00. Existing shared_schedule::key already uses effective business day, so double subtraction was incorrect. Restore distinct dates and retain midnight/05:00 regression assertions.",
+        "Persist original WLAN recovery record locally before any switch, verify exact restoration before clearing, retain recovery hold across process loss; no automatic reconnect after restart. Existing saved/approved profiles only; no extra polling, cloud data or dependencies. Add native UI command admission and exclusive-tab checks to existing smoke. No production flag activation."
+      ],
+      "evidence": "PR1006 exact input and workflow/job 146563162450; v195 source D167SkuCoordinator.cs and D168NetworkRoute.cs at 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c.",
+      "unverified": [
+        "Actual WLAN transition and cross-version shared runtime parity, visual/Usage parity, protected signing/OTA. Offline smoke is not operational parity."
+      ],
+      "next_action": "Run consolidated exact-source CI; complete integrated business and mixed-fleet evidence prior to release.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {

@@ -220,24 +220,48 @@ fn restore_original(original:&str)->bool{
 pub fn worker_ready(token:&str)->bool{
     crate::windows_http::probe_worker_capability(token)==Reachability::Ready
 }
-/// Single local SKU lane holds this scope. The original profile is retained
-/// only in memory; a failed restore remains visible to the application gate.
-pub struct WorkerRoute{original:Option<String>,target:Option<String>,restore:Arc<Mutex<Option<String>>>}
+// Local-only recovery record for the isolated Rust installation. A crash
+// cannot erase the evidence that the original Wi-Fi still needs readback.
+fn restore_path(data:&Path)->PathBuf{data.join("worker-wifi-restore-pending.txt")}
+pub fn pending_restore(data:&Path)->io::Result<Option<String>>{
+    let f=match fs::File::open(restore_path(data)){Ok(f)=>f,Err(e)if e.kind()==io::ErrorKind::NotFound=>return Ok(None),Err(e)=>return Err(e)};
+    let mut raw=String::new();f.take(1025).read_to_string(&mut raw)?;
+    if raw.len()>1024||!valid_profile(&raw){return Err(route_error("NETWORK_RESTORE_RECORD_INVALID"));}
+    Ok(Some(raw))
+}
+fn record_restore(data:&Path,original:&str)->io::Result<()>{
+    if !valid_profile(original)||pending_restore(data)?.is_some(){return Err(route_error("NETWORK_RESTORE_PENDING"));}
+    crate::windows_session::atomic_write(&restore_path(data),original.as_bytes())
+}
+fn clear_restore(data:&Path,original:&str)->io::Result<()>{
+    if pending_restore(data)?.as_deref()!=Some(original){return Err(route_error("NETWORK_RESTORE_RECORD_INVALID"));}
+    fs::remove_file(restore_path(data))
+}
+/// Explicit readback only, not an automatic Wi-Fi switch after restart.
+pub fn verify_pending_restore(data:&Path)->io::Result<bool>{
+    let Some(original)=pending_restore(data)?else{return Ok(true);};
+    if !profile_restored(&original){return Ok(false);}
+    clear_restore(data,&original)?;Ok(true)
+}
+/// Single local SKU lane holds this scope. Restoration evidence survives
+/// process loss and never leaves the isolated local data directory.
+pub struct WorkerRoute{original:Option<String>,target:Option<String>,restore:Arc<Mutex<Option<String>>>,data:PathBuf}
 impl WorkerRoute{
     pub fn switched(&self)->bool{self.original.is_some()}
     fn set_restore(&self,value:Option<String>){if let Ok(mut s)=self.restore.lock(){*s=value;}}
     fn restore_now(&self)->bool{
         let Some(original)=self.original.as_deref()else{return true;};
-        let ok=restore_original(original);
+        let ok=restore_original(original)&&clear_restore(&self.data,original).is_ok();
         if ok{self.set_restore(None);}else{self.set_restore(Some(original.into()));}
         ok
     }
     pub fn verify(&self,token:&str)->bool{
         self.target.as_ref().is_none_or(|t|profile_restored(t))&&worker_ready(token)
     }
-    pub fn open(profiles:&Profiles,token:&str,restore:Arc<Mutex<Option<String>>>,
+    pub fn open(profiles:&Profiles,token:&str,restore:Arc<Mutex<Option<String>>>,data:&Path,
         mut allowed:impl FnMut()->bool,permission:impl FnOnce()->bool,begin:impl FnOnce()->bool)->io::Result<Self>{
-        let mut scope=Self{original:None,target:None,restore};
+        if pending_restore(data)?.is_some(){return Err(route_error("NETWORK_RESTORE_PENDING"));}
+        let mut scope=Self{original:None,target:None,restore,data:data.to_owned()};
         match crate::windows_http::probe_worker_capability(token){
             Reachability::Ready=>return Ok(scope),
             Reachability::Unreachable=>{},
@@ -250,10 +274,13 @@ impl WorkerRoute{
         }
         if !permission()||!allowed(){return Err(route_error("NETWORK_SWITCH_DEFERRED"));}
         if !begin()||!allowed()||!profile_restored(&original){return Err(route_error("NETWORK_SWITCH_DEFERRED"));}
-        scope.original=Some(original.clone());
         for target in &profiles.internet{
             if same_profile(target,&original)||!has_saved_profile(target){continue;}
             if !allowed(){return Err(route_error("NETWORK_SWITCH_BUSY"));}
+            // Persist before touching WLAN. Do not attempt a second candidate
+            // without exact restoration of the first candidate's original.
+            record_restore(data,&original)?;
+            scope.original=Some(original.clone());
             scope.set_restore(Some(original.clone()));
             if connect_saved(target){
                 for _ in 0..3{
@@ -268,7 +295,8 @@ impl WorkerRoute{
                     thread::sleep(Duration::from_millis(1500));
                 }
             }
-            if !scope.restore_now(){return Err(route_error("NETWORK_RESTORE_FAILED"));}
+            let restored=scope.restore_now();scope.original=None;
+            if !restored{return Err(route_error("NETWORK_RESTORE_FAILED"));}
         }
         Err(route_error("NETWORK_WORKER_NOT_READY"))
     }
@@ -289,6 +317,20 @@ mod tests{
         assert_eq!(Mode::classify(Unreachable,Unreachable),Mode::Unavailable);
         assert_eq!(Mode::classify(Ready,Ready).wire(),"INTERNET");
         assert!(Mode::Office.blocks_worker());
+    }
+    #[test]fn crash_recovery_record_is_exact_local_and_fail_closed(){
+        let data=std::env::temp_dir().join(format!("supra-wlan-restore-{}-{}",std::process::id(),crate::usage_guard::now_ms()));
+        assert!(pending_restore(&data).unwrap().is_none());
+        record_restore(&data,"Synthetic Office").unwrap();
+        assert_eq!(pending_restore(&data).unwrap().as_deref(),Some("Synthetic Office"));
+        assert!(record_restore(&data,"Synthetic Other").is_err());
+        assert!(clear_restore(&data,"Synthetic Other").is_err());
+        assert_eq!(pending_restore(&data).unwrap().as_deref(),Some("Synthetic Office"));
+        clear_restore(&data,"Synthetic Office").unwrap();
+        assert!(pending_restore(&data).unwrap().is_none());
+        fs::write(restore_path(&data),b"invalid\nprofile").unwrap();
+        assert!(pending_restore(&data).is_err());
+        fs::remove_dir_all(data).unwrap();
     }
     #[test]fn local_profile_validation_and_order(){
         let input="    All User Profile : Network A\n    Hồ sơ người dùng hiện tại : Mạng B\n    All User Profile : network a\n    User profiles : ignored";

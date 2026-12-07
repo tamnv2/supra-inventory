@@ -83,12 +83,19 @@ mod tests{
 use crate::{sku_publish::{self,Error,Worker},sku_workbook::Workbook,shared_schedule};
 use serde_json::{json,Value};
 const DAY:i64=86_400_000;
+/// D167 RequestStatus and EvaluateOnce use the VN calendar date.
+/// The automatic caller already defers until 05:00.
 pub fn day(now:i64)->Result<String,Error>{
+    let civil=now.checked_add(7*3_600_000).ok_or(Error::WorkerRejected)?;
+    let stamp=crate::confirm_wire::utc_stamp(civil).ok_or(Error::WorkerRejected)?;
+    Ok(stamp[..10].to_owned())
+}
+/// D167 RunManual uses VNNow().AddHours(-5), already implemented by
+/// the shared HA business-day key. Do not subtract five hours twice.
+pub fn manual_day(now:i64)->Result<String,Error>{
     let key=shared_schedule::key(now).ok_or(Error::WorkerRejected)?;
     Ok(format!("{}-{}-{}",&key[..4],&key[4..6],&key[6..]))
 }
-/// D167SkuCoordinator.RunManual uses VNNow().AddHours(-5).
-pub fn manual_day(now:i64)->Result<String,Error>{day(now.checked_sub(5*3_600_000).ok_or(Error::WorkerRejected)?)}
 fn text<'a>(v:&'a Value,k:&str)->&'a str{v[k].as_str().unwrap_or("")}
 fn number(v:&Value,k:&str)->Option<i64>{v[k].as_i64().or_else(||v[k].as_str()?.parse().ok())}
 fn display_state(s:&str)->&str{match s{
@@ -199,12 +206,17 @@ mod transaction_tests{
         assert_eq!(day(before).unwrap(),"2026-12-07");
         assert_eq!(manual_day(before).unwrap(),"2026-12-06");
         assert_eq!(manual_day(after).unwrap(),"2026-12-07");
+        let midnight=crate::ha_wire::utc_ms("2026-12-06T17:00:00Z").unwrap();
+        assert_eq!(day(midnight-1).unwrap(),"2026-12-06");
+        assert_eq!(day(midnight).unwrap(),"2026-12-07");
+        assert_eq!(manual_day(midnight).unwrap(),"2026-12-06");
     }
     #[test]fn duplicates_rejected_and_wake_is_next_boundary(){
         let s=Slot{slot:"INITIAL_05".into(),state:"DONE".into(),scheduled_at_ms:1};
         assert!(!valid_service_slots(&vec![s;6]));
         let now=crate::ha_wire::utc_ms("2026-12-06T21:00:00Z").unwrap();
         assert_eq!(Runtime::until_next_05(now),3600000);
-        assert_eq!(day(now).unwrap(),"2026-12-06");
+        assert_eq!(day(now).unwrap(),"2026-12-07");
+        assert_eq!(manual_day(now).unwrap(),"2026-12-06");
     }
 }
