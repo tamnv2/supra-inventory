@@ -16,6 +16,10 @@ pub(crate) fn parse(f:&Value,revision:&str)->Result<Handoff,Error>{
 // existing primary_handoff document. It never grants PRIMARY authority.
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct SupportRequest{pub id:String,pub issued:i64,pub expires:i64}
+pub fn support_privileged(s:&AuthenticatedSession)->bool{
+    !s.firebase_uid.is_empty()&&!s.app_user_id.is_empty()&&s.role==s.base_role&&
+        matches!(s.role.as_str(),"ADMIN"|"PICKPACK_ADMIN")&&crate::auth::privileged_login(&s.login_name).is_some()
+}
 pub(crate) fn support_id(id:&str)->bool{
     id.strip_prefix("support-").is_some_and(|s|(16..=80).contains(&s.len())&&s.bytes().all(|b|b.is_ascii_alphanumeric()))
 }
@@ -27,6 +31,13 @@ pub(crate) fn parse_support(f:&Value)->Option<SupportRequest>{
     if !support_id(id)||trace!=id||issued<=0||expires<=issued||expires>issued.saturating_add(300_000)||
         !["admin","tamnv2","vps"].iter().any(|x|login.eq_ignore_ascii_case(x))||s(f,"support_issued_by_user_id").is_empty(){return None;}
     Some(SupportRequest{id:id.into(),issued,expires})
+}
+// The Worker reports acceptance, not delivery to all devices.
+pub(crate) fn support_receipt(raw:&[u8],id:&str)->Option<String>{
+    if !support_id(id){return None;}
+    let v:Value=serde_json::from_slice(raw).ok()?;
+    if v["status"].as_str()!=Some("support_log_request_accepted")||v["request_id"].as_str()!=Some(id)||v["trace_id"].as_str()!=Some(id){return None;}
+    Some(id.into())
 }
 impl SupportRequest{
     pub fn fresh(&self,now:i64,started:i64)->bool{
@@ -115,6 +126,13 @@ mod tests{
 #[cfg(test)]
 mod support_tests{
     use super::*;
+    #[test]fn support_receipt_requires_exact_worker_acceptance(){
+        let id="support-0123456789abcdef";
+        let ok=json!({"status":"support_log_request_accepted","request_id":id,"trace_id":id});
+        assert_eq!(support_receipt(&serde_json::to_vec(&ok).unwrap(),id).as_deref(),Some(id));
+        assert!(support_receipt(br#"{"ok":true}"#,id).is_none());
+        assert!(support_receipt(&serde_json::to_vec(&ok).unwrap(),"support-aaaaaaaaaaaaaaaa").is_none());
+    }
     #[test]fn support_request_is_independent_fresh_and_server_shaped(){
         use ha_wire::{string_field as s,int_field as i};
         let id="support-0123456789abcdef";

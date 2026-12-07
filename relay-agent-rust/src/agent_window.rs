@@ -100,6 +100,7 @@ const ID_USAGE_REFRESH:u16=178;
 const ID_UPDATE:u16=179;
 const ID_LOG_OPEN:u16=180;
 const ID_LOG_SEND:u16=181;
+const ID_SUPPORT_LOG:u16=182;
 const WM_CLOSE:u32=0x10;
 const WM_DESTROY:u32=2;
 const WM_QUIT:u32=0x12;
@@ -167,7 +168,7 @@ fn tray_add(hwnd:H)->bool{
 fn tray_remove(hwnd:H){let mut data=tray_data(hwnd);unsafe{Shell_NotifyIconW(2,&mut data);}}
 fn hide_presentation(hwnd:H){unsafe{ShowWindow(hwnd,0);}}
 fn restore_presentation(hwnd:H){unsafe{ShowWindow(hwnd,3);SetForegroundWindow(hwnd);}}
-fn tray_menu(hwnd:H)->Option<u16>{
+fn tray_menu(hwnd:H,support:bool,support_busy:bool)->Option<u16>{
     let mut p=Point::default();
     unsafe{
         if GetCursorPos(&mut p)==0{return None;}
@@ -175,11 +176,12 @@ fn tray_menu(hwnd:H)->Option<u16>{
         let ok=AppendMenuW(menu,0,ID_TRAY_OPEN as usize,wide("Mở Agent").as_ptr())!=0&&
             AppendMenuW(menu,0,ID_LOG_OPEN as usize,wide("Mở nhật ký Rust").as_ptr())!=0&&
             AppendMenuW(menu,0,ID_LOG_SEND as usize,wide("Gửi nhật ký").as_ptr())!=0&&
+            (!support||AppendMenuW(menu,if support_busy{1}else{0},ID_SUPPORT_LOG as usize,wide("Yêu cầu log toàn hệ thống…").as_ptr())!=0)&&
             AppendMenuW(menu,0,ID_EXIT as usize,wide("Tắt Agent…").as_ptr())!=0;
         SetForegroundWindow(hwnd);
         let id=if ok{TrackPopupMenu(menu,0x0102,p.x,p.y,0,hwnd,ptr::null())}else{0};
         DestroyMenu(menu);PostMessageW(hwnd,0,0,0);
-        match id as u16{ID_TRAY_OPEN=>Some(ID_TRAY_OPEN),ID_LOG_OPEN=>Some(ID_LOG_OPEN),ID_LOG_SEND=>Some(ID_LOG_SEND),ID_EXIT=>Some(ID_EXIT),_=>None}
+        match id as u16{ID_TRAY_OPEN=>Some(ID_TRAY_OPEN),ID_LOG_OPEN=>Some(ID_LOG_OPEN),ID_LOG_SEND=>Some(ID_LOG_SEND),ID_SUPPORT_LOG if support&&!support_busy=>Some(ID_SUPPORT_LOG),ID_EXIT=>Some(ID_EXIT),_=>None}
     }
 }
 fn text(hwnd:H,s:&str){unsafe{SetWindowTextW(hwnd,wide(s).as_ptr());}}
@@ -203,7 +205,7 @@ impl Drop for SecretText{
 enum Action{Restore,Code(String),Login(String,SecretText),Logout(SecretText),Exit(SecretText),
     OpenWeb,CheckWeb,ProtectWeb,UnlockWeb(SecretText),StopWeb(SecretText),
     ManualSearch(String),ManualConfirm(Option<usize>),SkuRefresh,SkuManual(SecretText),NetworkRefresh,Schedule(ScheduleAction),
-    HandoffRefresh,HandoffSend(String),PickerUnlock(String),VpsDecision(String,Decision),UsageFetch(UsageWindow),UsageDone(UsageWindow,Arc<auth::AuthenticatedSession>,Option<UsageSnapshot>),UsageCacheDone(Arc<auth::AuthenticatedSession>,Vec<(UsageWindow,UsageSnapshot)>),UpdateCheck,UpdateDone(Result<Option<supra_agent_core::windows_update::Prepared>,&'static str>),UpdateApply,LogSend,BusinessWake,Shutdown}
+    HandoffRefresh,HandoffSend(String),PickerUnlock(String),VpsDecision(String,Decision),UsageFetch(UsageWindow),UsageDone(UsageWindow,Arc<auth::AuthenticatedSession>,Option<UsageSnapshot>),UsageCacheDone(Arc<auth::AuthenticatedSession>,Vec<(UsageWindow,UsageSnapshot)>),UpdateCheck,UpdateDone(Result<Option<supra_agent_core::windows_update::Prepared>,&'static str>),UpdateApply,LogSend,SupportSend,SupportDone{actor:Arc<auth::AuthenticatedSession>,id:String,retried:bool,result:Result<String,u16>},BusinessWake,Shutdown}
 enum Event{
     Conflict(Sender<bool>),
     WebOpened(HostWindow,bool),
@@ -216,6 +218,7 @@ enum Event{
     VpsNotice(Option<Notice>),VpsResult(String,bool,&'static str),
     HandoffChoices(Vec<(String,String)>),HandoffStatus(&'static str),
     UsageBusy(bool),UsageResult(UsageWindow,Option<UsageSnapshot>,&'static str),UsageRestored(Vec<(UsageWindow,UsageSnapshot)>),
+    SupportResult(Option<String>,&'static str),
     UpdateStatus(&'static str),UpdateReady(String),UpdateApplied{close:bool,web_open:bool,status:&'static str},
     Finished{authenticated:bool,user:Option<String>,status:&'static str,close:bool,web_open:bool,web_locked:bool},
 }
@@ -767,6 +770,15 @@ impl UpdateLane{
     fn complete(&mut self){if let Some(task)=self.task.take(){let _=task.join();}}
 }
 impl Drop for UpdateLane{fn drop(&mut self){self.cancel.store(true,Ordering::Release);self.complete();}}
+fn submit_support_async(actor:Arc<auth::AuthenticatedSession>,id:String,retried:bool,commands:Sender<Action>)->bool{
+    thread::Builder::new().name("supra-support-request".into()).spawn(move||{
+        let result=supra_agent_core::windows_http::submit_support_request(&actor,&id);
+        let _=commands.send(Action::SupportDone{actor,id,retried,result});
+    }).is_ok()
+}
+fn same_support_actor(a:&auth::AuthenticatedSession,b:&auth::AuthenticatedSession)->bool{
+    a.firebase_uid==b.firebase_uid&&a.app_user_id==b.app_user_id&&a.login_name==b.login_name&&a.role==b.role&&a.base_role==b.base_role
+}
 fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sender<Action>,tx:Sender<Event>,window:usize,ui_busy:Arc<AtomicBool>){
     let mut web:Option<WebSession>=None;
     let mut rows:Vec<(String,&'static str)>=Vec::new();
@@ -774,7 +786,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
     let mut usage=UsageLane::default();let usage_commands=commands.clone();
     let mut update=UpdateLane::default();
     let log=Log::start(runtime.logs_dir());let mut log_warned=false;
-    let mut delivery=runtime.log_delivery();
+    let mut delivery=runtime.log_delivery();let mut support_inflight:Option<String>=None;
     let signal=Arc::new(AtomicBool::new(false));let flag=signal.clone();
     let wake:Arc<dyn Fn()+Send+Sync>=Arc::new(move||{
         if !flag.swap(true,Ordering::AcqRel)&&commands.send(Action::BusinessWake).is_err(){flag.store(false,Ordering::Release);}
@@ -793,6 +805,37 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
                 let ok=RELEASE_PARITY_READY&&config().is_some_and(|(_,gateway)|runtime.log_session().is_some_and(|s|delivery.manual(&log,s,gateway,wake.clone())));
                 let _=notify(&tx,window,Event::BusinessStatus(if ok{"Đã xếp hàng gửi nhật ký."}else{"Chưa đủ điều kiện gửi nhật ký hoặc đang gửi."}));
                 continue;
+            },
+            Action::SupportSend=>{
+                if support_inflight.is_some(){continue;}
+                let queued=if RELEASE_PARITY_READY{
+                    match (runtime.support_actor(false),windows_session::fresh_guid()){
+                        (Ok(actor),Ok(guid))=>{
+                            let id=format!("support-{guid}");
+                            if submit_support_async(actor,id.clone(),false,usage_commands.clone()){support_inflight=Some(id);true}else{false}
+                        },
+                        _=>false
+                    }
+                }else{false};
+                if !queued{
+                    let _=notify(&tx,window,Event::SupportResult(None,"Chưa đủ quyền hoặc chưa xác minh được phiên Agent."));
+                    wake();
+                }
+                continue;
+            },
+            Action::SupportDone{actor,id,retried,result}=>{
+                if support_inflight.as_deref()!=Some(id.as_str()){continue;}
+                let current=runtime.session().is_some_and(|s|same_support_actor(s,&actor));
+                if current&&!retried&&matches!(&result,Err(401)){
+                    if let Ok(next)=runtime.support_actor(true){
+                        if same_support_actor(&next,&actor)&&submit_support_async(next,id.clone(),true,usage_commands.clone()){continue;}
+                    }
+                }
+                support_inflight=None;
+                let accepted=if current{result.ok()}else{None};
+                log.record(LogCode::SupportRequest,if accepted.is_some(){1}else{0});
+                let message=if accepted.is_some(){"Máy chủ đã tiếp nhận yêu cầu log."}else{"Chưa xác minh được máy chủ tiếp nhận yêu cầu log."};
+                let _=notify(&tx,window,Event::SupportResult(accepted,message));wake();continue;
             },
             Action::UpdateCheck=>{
                 update.check(business.network.as_ref().map_or(Mode::Unknown,|n|n.mode()),&usage_commands,&tx,window);
@@ -1005,7 +1048,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
                 (result,"Đã gửi yêu cầu; chờ máy đích xác nhận PRIMARY.",false)
             },
             Action::NetworkRefresh=>{business.network_refresh();(Ok(()),"Đã yêu cầu kiểm tra lại kết nối.",false)},
-            Action::VpsDecision(..)|Action::UsageFetch(..)|Action::UsageDone(..)|Action::UsageCacheDone(..)|Action::UpdateCheck|Action::UpdateDone(..)|Action::UpdateApply|Action::LogSend|Action::BusinessWake|Action::Shutdown=>unreachable!(),
+            Action::VpsDecision(..)|Action::UsageFetch(..)|Action::UsageDone(..)|Action::UsageCacheDone(..)|Action::UpdateCheck|Action::UpdateDone(..)|Action::UpdateApply|Action::LogSend|Action::SupportSend|Action::SupportDone{..}|Action::BusinessWake|Action::Shutdown=>unreachable!(),
         };
         log.record(log_code,if result.is_ok(){1}else{0});
         if result.is_err(){log.record(LogCode::ActionFailed,1);}
@@ -1376,7 +1419,7 @@ impl Controls{
     }
 }
 struct State{controls:Controls,configured:bool,busy:bool,ui_busy:Arc<AtomicBool>,authenticated:bool,
-    tx:Option<Sender<Action>>,rx:Option<Receiver<Event>>,web_tab:bool,manual_tab:bool,sku_tab:bool,pda_tab:bool,shift_tab:bool,history_tab:bool,history_view:HistoryView,history_dirty:bool,lock_tab:bool,lock_rows:Vec<supra_agent_core::rate_wire::LockView>,lock_busy:bool,shift:ScheduleView,last_shift_prompt:Option<i64>,network_busy:bool,sku_ready:bool,sku_busy:bool,web_open:bool,web_locked:bool,web_window:Option<HostWindow>,tray_available:bool,tray_recreated:u32,manual_rows:Vec<(String,&'static str)>,last_consent_id:Option<String>,handoff_choices:Vec<(String,String)>,handoff_owner:bool,desktop:Option<desktop_resources::Lane>,desktop_ms:u32,desktop_active:bool,desktop_epoch:u64,usage_tab:bool,usage_allowed:bool,usage_busy:bool,usage_range:UsageWindow,usage_cache:std::collections::HashMap<UsageWindow,UsageSnapshot>,update_busy:bool,update_ready:bool}
+    tx:Option<Sender<Action>>,rx:Option<Receiver<Event>>,web_tab:bool,manual_tab:bool,sku_tab:bool,pda_tab:bool,shift_tab:bool,history_tab:bool,history_view:HistoryView,history_dirty:bool,lock_tab:bool,lock_rows:Vec<supra_agent_core::rate_wire::LockView>,lock_busy:bool,shift:ScheduleView,last_shift_prompt:Option<i64>,network_busy:bool,sku_ready:bool,sku_busy:bool,web_open:bool,web_locked:bool,web_window:Option<HostWindow>,tray_available:bool,tray_recreated:u32,manual_rows:Vec<(String,&'static str)>,last_consent_id:Option<String>,handoff_choices:Vec<(String,String)>,handoff_owner:bool,desktop:Option<desktop_resources::Lane>,desktop_ms:u32,desktop_active:bool,desktop_epoch:u64,usage_tab:bool,usage_allowed:bool,usage_busy:bool,usage_range:UsageWindow,usage_cache:std::collections::HashMap<UsageWindow,UsageSnapshot>,update_busy:bool,update_ready:bool,support_busy:bool}
 impl State{
     fn desktop_visible(&self)->bool{!(self.web_tab||self.manual_tab||self.sku_tab||self.pda_tab||self.shift_tab||self.history_tab||self.lock_tab||self.usage_tab)}
     fn clear_usage(&mut self){
@@ -1494,10 +1537,19 @@ impl State{
     fn tray_event(&mut self,hwnd:H,event:isize){
         match event{
             0x203=>self.restore_from_tray(hwnd), // WM_LBUTTONDBLCLK
-            0x205=>match tray_menu(hwnd){ // WM_RBUTTONUP, legacy notify callback
+            0x205=>match tray_menu(hwnd,RELEASE_PARITY_READY&&self.authenticated&&self.usage_allowed,self.support_busy){ // WM_RBUTTONUP, legacy notify callback
                 Some(ID_TRAY_OPEN)=>self.restore_from_tray(hwnd),
                 Some(ID_LOG_OPEN)=>{if std::env::var_os("LOCALAPPDATA").and_then(|p|LocalPaths::from_local_app_data(&PathBuf::from(p))).is_none_or(|p|windows_logs::open_folder(&p.logs).is_err()){self.restore_from_tray(hwnd);text(self.controls.status,"Không mở được thư mục nhật ký Rust.");}},
                 Some(ID_LOG_SEND)=>{self.restore_from_tray(hwnd);if !self.authenticated||self.tx.as_ref().is_none_or(|tx|tx.send(Action::LogSend).is_err()){text(self.controls.status,"Cần đăng nhập để gửi nhật ký.");}},
+                Some(ID_SUPPORT_LOG)=>{
+                    self.restore_from_tray(hwnd);
+                    if self.authenticated&&self.usage_allowed&&!self.support_busy&&
+                        unsafe{MessageBoxW(hwnd,wide("Yêu cầu toàn bộ log hệ thống Báo hàng và xác nhận đơn từ các phiên đang đăng nhập? Các thiết bị gửi gói chẩn đoán với cùng mã truy vết.").as_ptr(),
+                            wide("Xác nhận yêu cầu log hệ thống").as_ptr(),0x00000124)}==6{
+                        self.support_busy=self.tx.as_ref().is_some_and(|tx|tx.send(Action::SupportSend).is_ok());
+                        text(self.controls.status,if self.support_busy{"Đang gửi yêu cầu log hệ thống…"}else{"Không gửi được yêu cầu log hệ thống."});
+                    }
+                },
                 Some(ID_EXIT)=>{self.restore_from_tray(hwnd);self.command(hwnd,ID_EXIT);},
                 _=>{},
             },
@@ -1744,9 +1796,19 @@ impl State{
                     if self.authenticated{self.history_view=view;self.history_dirty=true;
                         if self.history_tab{render_history(self.controls.history_grid,self.controls.history_status,&self.history_view);self.history_dirty=false;}}
                 },
+                Some(Event::SupportResult(trace,status))=>{
+                    self.support_busy=false;
+                    if self.authenticated&&self.usage_allowed{
+                        text(self.controls.status,status);
+                        if let Some(trace)=trace{
+                            let msg=format!("Máy chủ đã tiếp nhận yêu cầu log.\r\nMã truy vết: {trace}\r\nĐã tiếp nhận không đồng nghĩa tất cả thiết bị đã gửi thành công.");
+                            unsafe{MessageBoxW(hwnd,wide(&msg).as_ptr(),wide("Yêu cầu log hệ thống").as_ptr(),0x40);}
+                        }
+                    }
+                },
                 Some(Event::BusinessRevoked{web_open,cleaned})=>{
                     self.clear_usage();close_consent();close_sku_approval(false);self.lock_tab=false;self.lock_rows.clear();self.lock_busy=false;unsafe{SendMessageW(self.controls.lock_grid,0x1009,0,0);}self.history_tab=false;self.history_view=Default::default();self.history_dirty=true;unsafe{SendMessageW(self.controls.history_grid,0x1009,0,0);}self.last_consent_id=None;
-                    self.authenticated=false;self.handoff_owner=false;self.handoff_choices.clear();unsafe{SendMessageW(self.controls.handoff_rows,0x0184,0,0);}
+                    self.authenticated=false;self.support_busy=false;self.handoff_owner=false;self.handoff_choices.clear();unsafe{SendMessageW(self.controls.handoff_rows,0x0184,0,0);}
                     self.web_open=web_open;self.web_locked=true;self.web_tab=false;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;self.sku_ready=false;self.sku_busy=false;
                     self.shift=Default::default();self.last_shift_prompt=None;text(self.controls.shift_status,&self.shift.status);self.network_busy=false;text(self.controls.network,"Mạng: Chưa xác định");
                     unsafe{SendMessageW(self.controls.sku_rows,0x0184,0,0);SendMessageW(self.controls.pda_rows,0x0184,0,0);}
@@ -1771,7 +1833,7 @@ impl State{
                     if !web_open{self.web_window=None;}
                     if !authenticated{close_consent();close_sku_approval(false);self.lock_tab=false;self.lock_rows.clear();self.lock_busy=false;unsafe{SendMessageW(self.controls.lock_grid,0x1009,0,0);}self.history_tab=false;self.history_view=Default::default();self.history_dirty=true;unsafe{SendMessageW(self.controls.history_grid,0x1009,0,0);}self.last_consent_id=None;self.web_tab=false;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;self.sku_ready=false;self.sku_busy=false;self.shift=Default::default();self.last_shift_prompt=None;text(self.controls.shift_status,&self.shift.status);self.network_busy=false;text(self.controls.network,"Mạng: Chưa xác định");unsafe{SendMessageW(self.controls.sku_rows,0x0184,0,0);SendMessageW(self.controls.pda_rows,0x0184,0,0);}}
                     let usage_allowed=authenticated&&user.as_ref().is_some_and(|u|auth::privileged_login(u).is_some());
-                    if !usage_allowed{self.clear_usage();}else{self.usage_allowed=true;}
+                    if !usage_allowed{self.clear_usage();self.support_busy=false;}else{self.usage_allowed=true;}
                     self.handoff_owner=authenticated&&user.as_ref().is_some_and(|u|u.eq_ignore_ascii_case("admin")||u.eq_ignore_ascii_case("tamnv2"));
                     if !authenticated{self.handoff_choices.clear();unsafe{SendMessageW(self.controls.handoff_rows,0x0184,0,0);}}
                     if let Some(user)=user{text(self.controls.user,&user);}
@@ -1888,7 +1950,7 @@ fn startup_smoke()->io::Result<i32>{
     // offline smoke. Exercise the real SC_MINIMIZE, tray restore and SC_CLOSE
     // handlers on one HWND. No authenticated session or provider requests.
     let state=State{controls,configured:false,busy:false,ui_busy:Arc::new(AtomicBool::new(false)),authenticated:false,tx:None,rx:None,
-        web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,history_tab:false,history_view:Default::default(),history_dirty:true,lock_tab:false,lock_rows:vec![],lock_busy:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,sku_ready:false,sku_busy:false,web_open:false,web_locked:true,web_window:None,tray_available:true,tray_recreated:0,manual_rows:Vec::new(),last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false,desktop:None,desktop_ms:1000,desktop_active:false,desktop_epoch:0,usage_tab:false,usage_allowed:false,usage_busy:false,usage_range:UsageWindow::Day,usage_cache:Default::default(),update_busy:false,update_ready:false};
+        web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,history_tab:false,history_view:Default::default(),history_dirty:true,lock_tab:false,lock_rows:vec![],lock_busy:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,sku_ready:false,sku_busy:false,web_open:false,web_locked:true,web_window:None,tray_available:true,tray_recreated:0,manual_rows:Vec::new(),last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false,desktop:None,desktop_ms:1000,desktop_active:false,desktop_epoch:0,usage_tab:false,usage_allowed:false,usage_busy:false,usage_range:UsageWindow::Day,usage_cache:Default::default(),update_busy:false,update_ready:false,support_busy:false};
     STATE.with(|slot|*slot.borrow_mut()=Some(state));
     unsafe{ShowWindow(hwnd,5);SendMessageW(hwnd,WM_SYSCOMMAND,SC_MINIMIZE,0);}
     let hidden=unsafe{IsWindow(hwnd)!=0&&IsWindowVisible(hwnd)==0};
@@ -1939,7 +2001,7 @@ pub fn run()->io::Result<i32>{
     let (hwnd,controls)=create_window()?;
     let mut state=State{controls,configured:false,busy:false,ui_busy:Arc::new(AtomicBool::new(false)),authenticated:false,tx:None,rx:None,
         web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,history_tab:false,history_view:Default::default(),history_dirty:true,lock_tab:false,lock_rows:vec![],lock_busy:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,sku_ready:false,sku_busy:false,web_open:false,web_locked:true,web_window:None,
-        tray_available:tray_add(hwnd),tray_recreated:unsafe{RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())},manual_rows:Vec::new(),last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false,desktop:None,desktop_ms:1000,desktop_active:false,desktop_epoch:0,usage_tab:false,usage_allowed:false,usage_busy:false,usage_range:UsageWindow::Day,usage_cache:Default::default(),update_busy:false,update_ready:false};
+        tray_available:tray_add(hwnd),tray_recreated:unsafe{RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())},manual_rows:Vec::new(),last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false,desktop:None,desktop_ms:1000,desktop_active:false,desktop_epoch:0,usage_tab:false,usage_allowed:false,usage_busy:false,usage_range:UsageWindow::Day,usage_cache:Default::default(),update_busy:false,update_ready:false,support_busy:false};
     let mut worker_handle=None;
     if let Some((key,url))=config(){
         let base=std::env::var_os("LOCALAPPDATA").map(PathBuf::from)

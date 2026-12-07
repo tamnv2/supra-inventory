@@ -5,7 +5,7 @@ use std::{fs::{self,OpenOptions},io::{self,Write},path::{Path,PathBuf},sync::{Ar
 pub(crate) const LIMIT:u64=2*1024*1024;
 pub(crate) const ROLLED:usize=4;
 #[derive(Clone,Copy,Debug)]
-pub enum Code{Start,Stop,Restore,CodeRequest,Login,Logout,Exit,WebOpen,WebCheck,WebProtect,WebUnlock,WebStop,ManualSearch,ManualConfirm,SkuRefresh,SkuManual,NetworkRefresh,Schedule,HandoffRefresh,HandoffSend,PickerUnlock,HaTransition,NetworkTransition,ConfirmPending,ConfirmAcked,ConfirmDeferred,ConfirmForeignTerminal,ConfirmControlAck,ConfirmRestError,SessionRevoked,ActionFailed,LogDropped,LogPruned,LogPruneDeferred}
+pub enum Code{Start,Stop,Restore,CodeRequest,Login,Logout,Exit,WebOpen,WebCheck,WebProtect,WebUnlock,WebStop,ManualSearch,ManualConfirm,SkuRefresh,SkuManual,NetworkRefresh,Schedule,HandoffRefresh,HandoffSend,PickerUnlock,HaTransition,NetworkTransition,ConfirmPending,ConfirmAcked,ConfirmDeferred,ConfirmForeignTerminal,ConfirmControlAck,ConfirmRestError,SessionRevoked,ActionFailed,LogDropped,LogPruned,LogPruneDeferred,SupportRequest}
 pub(crate) fn name(i:usize)->String{if i==0{"agent-complete.log".into()}else{format!("agent-complete.log.{i}")}}
 struct Writer{dir:PathBuf,limit:u64}
 impl Writer{

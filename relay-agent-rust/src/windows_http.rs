@@ -513,6 +513,16 @@ pub fn fetch_usage(window:crate::usage_view::Window,session:&crate::auth::Authen
     Some(snapshot)
 }
 
+/// One explicitly requested privileged support operation on the registered
+/// Worker. The caller alone can retry the same id on a verified HTTP 401.
+pub fn submit_support_request(s:&crate::auth::AuthenticatedSession,id:&str)->Result<String,u16>{
+    if !crate::handoff::support_privileged(s)||!crate::handoff::support_id(id)||s.expires_at_ms<=crate::usage_guard::now_ms(){return Err(403);}
+    let raw=serde_json::to_vec(&serde_json::json!({"request_id":id})).map_err(|_|0u16)?;
+    let r=send_https("inventory.supra.cc.cd","/api/agent/support-log-request","POST",Some(&s.id_token),
+        "application/json; charset=utf-8","SUPRA-Inventory-Agent/D161",&raw,30_000,false).map_err(|_|0u16)?;
+    if r.response.status!=200{return Err(r.response.status);}
+    crate::handoff::support_receipt(&r.response.body,id).ok_or(0)
+}
 /// Streaming anonymous GitHub download for the independent Rust channel.
 /// Uses bounded response bytes, SHA-256 in the same read pass and a total
 /// deadline. Never forwards a Firebase or repository credential.

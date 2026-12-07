@@ -275,6 +275,12 @@ impl<'a> SessionRuntime<'a>{
         crate::windows_log_delivery::Delivery::new(self.paths.data.clone(),self.instance.clone(),self.machine.clone())
     }
     pub fn log_session(&self)->Option<std::sync::Arc<AuthenticatedSession>>{self.session.clone()}
+    pub fn support_actor(&mut self,refresh:bool)->Result<Arc<AuthenticatedSession>,Error>{
+        if !self.session.as_ref().is_some_and(|s|crate::handoff::support_privileged(s)){return Err(Error::VerificationDenied);}
+        if refresh{self.refresh_session(true)?;}
+        self.require_current()?;
+        self.session.clone().filter(|s|crate::handoff::support_privileged(s)).ok_or(Error::VerificationDenied)
+    }
     /// The existing Worker owns job grants, account proof and catalog CAS.
     /// Authenticated read and reserved job operations never substitute a UI
     /// role flag. Reserve/manual-start require the same native HA lease.
