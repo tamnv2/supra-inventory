@@ -1,0 +1,220 @@
+//! D173: v195 AgentLogUploadBridge scheduled/manual gateway delivery.
+//! No extra polling, no credential on disk, no C# log path access. Only
+//! the existing typed Rust diagnostic records and confirmed Drive receipts.
+#![cfg(windows)]
+use crate::{auth::AuthenticatedSession,windows_logs::{self,Log},windows_session,usage_guard};
+use serde_json::{Value,json};
+use sha2::{Sha256,Digest};
+use std::{fs::{self,File},io::{self,BufRead,BufReader,Read},path::{Path,PathBuf},sync::{Arc,mpsc,atomic::{AtomicBool,Ordering}},thread::{self,JoinHandle},time::Duration};
+const MAX_CONTENT:usize=512*1024;
+const MAX_FILE:u64=MAX_CONTENT as u64*2+4096;
+const MAX_PENDING:usize=128;
+const SLOTS:[i64;10]=[0,6,8,10,12,14,16,18,20,22];
+const RETRY:i64=15*60_000;
+fn invalid()->io::Error{io::Error::other("AGENT_LOG_PENDING_INVALID")}
+fn digest(s:&str)->String{format!("{:x}",Sha256::digest(s.as_bytes()))}
+fn stamp(ms:i64)->io::Result<String>{crate::confirm_wire::utc_stamp(ms).ok_or_else(invalid)}
+fn typed_line(s:&str)->Option<i64>{
+    let (at,tail)=s.split_once(" RUST ")?;
+    let (code,count)=tail.split_once(" count=")?;
+    if !matches!(code,"Start"|"Stop"|"Restore"|"CodeRequest"|"Login"|"Logout"|"Exit"|"WebOpen"|"WebCheck"|"WebProtect"|"WebUnlock"|"WebStop"|
+        "ManualSearch"|"ManualConfirm"|"SkuRefresh"|"SkuManual"|"NetworkRefresh"|"Schedule"|"HandoffRefresh"|"HandoffSend"|"PickerUnlock"|
+        "HaTransition"|"NetworkTransition"|"ConfirmPending"|"ConfirmAcked"|"ConfirmDeferred"|"ConfirmForeignTerminal"|"ConfirmControlAck"|
+        "ConfirmRestError"|"SessionRevoked"|"ActionFailed"|"LogDropped"){return None;}
+    if count.is_empty()||!count.bytes().all(|b|b.is_ascii_digit())||count.parse::<u64>().is_err(){return None;}
+    crate::ha_wire::utc_ms(at).filter(|v|*v>0)
+}
+fn due_slot(now:i64,instance:&str)->Option<i64>{
+    if now<=0{return None;}
+    let local=now.checked_add(7*3600000)?;
+    let day=local.div_euclid(86_400_000)*86_400_000;
+    let hour=local.rem_euclid(86_400_000)/3_600_000;
+    let slot=day+SLOTS.into_iter().filter(|h|*h<=hour).max()?*3_600_000;
+    let dt=stamp(slot).ok()?;
+    let id=format!("{}{}{}-{}00|{}", &dt[0..4],&dt[5..7],&dt[8..10],&dt[11..13],instance);
+    let mut hash=2166136261u32;for ch in id.encode_utf16(){hash=(hash^u32::from(ch)).wrapping_mul(16777619);}
+    let nominal=slot-7*3_600_000;
+    (now>=nominal+i64::from(hash%601)*1000).then_some(nominal)
+}
+#[derive(Clone)]
+struct Identity{dir:PathBuf,instance:String,machine:String}
+impl Identity{
+    fn pending(&self)->PathBuf{self.dir.join("agent-log-pending")}
+    fn checkpoint(&self)->PathBuf{self.dir.join("agent-log-upload-checkpoint.txt")}
+    fn valid(&self)->bool{!self.instance.is_empty()&&self.instance.len()<=128&&self.instance.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'))&&
+        !self.machine.is_empty()&&self.machine.len()<=128&&!self.machine.chars().any(char::is_control)}
+}
+struct Bundle{first:i64,last:i64,id:String,value:Value}
+impl Bundle{
+    fn new(who:&Identity,kind:&str,first:i64,last:i64,content:&str)->io::Result<Self>{
+        if !who.valid()||!matches!(kind,"checkpoint"|"manual"|"session"|"recovery")||first<=0||last<=first||
+            content.is_empty()||content.len()>MAX_CONTENT{return Err(invalid());}
+        for l in content.lines(){if typed_line(l).is_none_or(|at|at<first||at>=last){return Err(invalid());}}
+        let hash=digest(content);let id=digest(&format!("AGENT|{}|{}|{}|{}|{}",who.instance,who.machine,first,last,hash));
+        let slug:String=who.machine.chars().map(|ch|if ch.is_ascii_alphanumeric()||matches!(ch,'-'|'_'){ch}else{'-'}).take(48).collect();
+        let slug=slug.trim_matches('-');let slug=if slug.is_empty(){"agent"}else{slug};
+        let dt=stamp(last.checked_add(7*3_600_000).ok_or_else(invalid)?)?;
+        let filename=format!("{kind}_agent_{slug}_{}{}{}_{}{}{}.log",&dt[0..4],&dt[5..7],&dt[8..10],&dt[11..13],&dt[14..16],&dt[17..19]);
+        let value=json!({"schema_version":2,"bundle_id":id,"source":"AGENT","kind":kind,"file_name":filename,"machine":who.machine,
+            "agent_instance_id":who.instance,"first_at_ms":first,"last_at_ms":last,"content_hash":hash,"content":content});
+        Ok(Self{first,last,id,value})
+    }
+    fn read(who:&Identity,path:&Path)->io::Result<Self>{
+        let mut raw=Vec::new();File::open(path)?.take(MAX_FILE+1).read_to_end(&mut raw)?;
+        if raw.len()as u64>MAX_FILE{return Err(invalid());}
+        let v:Value=serde_json::from_slice(&raw).map_err(|_|invalid())?;
+        let get=|k:&str|v.get(k).and_then(Value::as_str).ok_or_else(invalid);
+        let time=|k:&str|v.get(k).and_then(Value::as_i64).ok_or_else(invalid);
+        let b=Self::new(who,get("kind")?,time("first_at_ms")?,time("last_at_ms")?,get("content")?)?;
+        if b.value!=v||path.file_stem().and_then(|s|s.to_str())!=Some(b.id.as_str()){return Err(invalid());}
+        Ok(b)
+    }
+}
+fn list(who:&Identity)->io::Result<Vec<(PathBuf,i64,i64)>>{
+    fs::create_dir_all(who.pending())?;
+    let mut files=Vec::new();
+    for e in fs::read_dir(who.pending())?{
+        let e=e?;let path=e.path();if path.extension().and_then(|s|s.to_str())!=Some("json"){continue;}
+        if !e.file_type()?.is_file()||files.len()>=MAX_PENDING{return Err(invalid());}
+        let b=Bundle::read(who,&path)?;files.push((path,b.first,b.last));
+    }
+    files.sort_by_key(|(p,a,b)|(*a,*b,p.clone()));Ok(files)
+}
+fn checkpoint(who:&Identity)->io::Result<Option<i64>>{
+    let f=match File::open(who.checkpoint()){Ok(f)=>f,Err(e)if e.kind()==io::ErrorKind::NotFound=>return Ok(None),Err(e)=>return Err(e)};
+    let mut s=String::new();f.take(32).read_to_string(&mut s)?;
+    s.trim().parse::<i64>().ok().filter(|v|*v>0).map(Some).ok_or_else(invalid)
+}
+fn save_checkpoint(who:&Identity,at:i64)->io::Result<()>{windows_session::atomic_write(&who.checkpoint(),at.to_string().as_bytes())}
+fn save(who:&Identity,kind:&str,first:i64,last:i64,content:&str,count:&mut usize)->io::Result<()>{
+    if *count>=MAX_PENDING{return Err(io::Error::other("AGENT_LOG_PENDING_FULL"));}
+    let b=Bundle::new(who,kind,first,last,content)?;
+    let path=who.pending().join(format!("{}.json",b.id));
+    if path.exists(){Bundle::read(who,&path)?;}else{
+        windows_session::atomic_write(&path,&serde_json::to_vec(&b.value).map_err(|_|invalid())?)?;*count+=1;
+    }
+    // Advance only after durable bundle. Pending metadata repairs a torn
+    // checkpoint on restart before the next scan; never prune unconfirmed data.
+    save_checkpoint(who,last)
+}
+fn seal(dir:&Path,who:&Identity,kind:&str,cutoff:i64)->io::Result<()>{
+    if !who.valid()||cutoff<=0{return Err(invalid());}
+    let files=list(who)?;let mut count=files.len();
+    let mut first=checkpoint(who)?.or_else(||files.first().map(|x|x.1));
+    if let Some(mut cursor)=first{
+        for (_,a,b) in &files{if *a<=cursor&&*b>cursor{cursor=*b;}}
+        first=Some(cursor);
+    }
+    if first.is_some_and(|v|v>=cutoff){return Ok(());}
+    let mut content=String::new();let mut prior=0i64;
+    for i in (0..=windows_logs::ROLLED).rev(){
+        let f=match File::open(dir.join(windows_logs::name(i))){Ok(f)=>f,Err(e)if e.kind()==io::ErrorKind::NotFound=>continue,Err(e)=>return Err(e)};
+        if f.metadata()?.len()>windows_logs::LIMIT+16*1024{return Err(invalid());}
+        for l in BufReader::new(f.take(windows_logs::LIMIT+16*1024)).lines(){
+            let l=l?;let at=typed_line(&l).ok_or_else(invalid)?;
+            if first.is_some_and(|v|at<v)||at>=cutoff{continue;}
+            if prior>at{return Err(invalid());} // a clock reversal cannot silently advance the cursor
+            if first.is_none(){first=Some(at);}
+            if content.len()+l.len()+1>MAX_CONTENT{
+                if prior>=at{return Err(invalid());}
+                save(who,kind,first.ok_or_else(invalid)?,at,&content,&mut count)?;
+                first=Some(at);content.clear();
+            }
+            content.push_str(&l);content.push('\n');prior=at;
+        }
+    }
+    if !content.is_empty(){save(who,kind,first.ok_or_else(invalid)?,cutoff,&content,&mut count)?;}
+    else{save_checkpoint(who,cutoff)?;}
+    Ok(())
+}
+fn queue(log:&Log,who:Identity,kind:&'static str,cutoff:i64)->Option<mpsc::Receiver<io::Result<()>>>{
+    let(tx,rx)=mpsc::channel();
+    log.snapshot(move|dir|{let _=tx.send(seal(dir,&who,kind,cutoff));}).then_some(rx)
+}
+fn flush(who:&Identity,s:&AuthenticatedSession,gateway:&str,cancel:&AtomicBool)->io::Result<bool>{
+    let files=list(who)?;
+    for (path,_,_) in files.iter().take(24){
+        if cancel.load(Ordering::Acquire)||s.expires_at_ms<=usage_guard::now_ms().saturating_add(60_000){return Ok(false);}
+        let b=Bundle::read(who,path)?;
+        if !crate::windows_http::upload_agent_log(gateway,&s.id_token,&b.value){return Ok(false);}
+        fs::remove_file(path)?; // only after explicit Drive receipt
+    }
+    Ok(files.len()<=24)
+}
+struct Task{cancel:Arc<AtomicBool>,join:JoinHandle<io::Result<bool>>}
+pub struct Delivery{who:Identity,slot:Option<i64>,retry_at:i64,retries:u8,task:Option<Task>}
+impl Delivery{
+    pub fn new(data:PathBuf,instance:String,machine:String)->Self{
+        Self{who:Identity{dir:data,instance,machine},slot:None,retry_at:0,retries:0,task:None}
+    }
+    pub fn seal_local(&self,log:&Log,kind:&'static str){
+        let _=queue(log,self.who.clone(),kind,usage_guard::now_ms());
+    }
+    fn reap(&mut self,now:i64)->Option<bool>{
+        if !self.task.as_ref().is_some_and(|t|t.join.is_finished()){return None;}
+        let t=self.task.take().unwrap();
+        let ok=matches!(t.join.join(),Ok(Ok(true)));
+        self.retry_at=if ok{0}else{now.saturating_add(RETRY)};Some(ok)
+    }
+    fn start(&mut self,log:&Log,session:Arc<AuthenticatedSession>,gateway:&'static str,wake:Arc<dyn Fn()+Send+Sync>,kind:Option<&'static str>,now:i64)->bool{
+        if self.task.is_some()||session.expires_at_ms<=now.saturating_add(60_000){return false;}
+        let receipt=if let Some(kind)=kind{let Some(r)=queue(log,self.who.clone(),kind,now)else{return false;};Some(r)}else{None};
+        let cancel=Arc::new(AtomicBool::new(false));let stop=cancel.clone();let who=self.who.clone();
+        let result=thread::Builder::new().name("supra-agent-log-delivery".into()).spawn(move||{
+            let result=(||{
+                if let Some(r)=receipt{r.recv_timeout(Duration::from_secs(20)).map_err(|_|invalid())??;}
+                if stop.load(Ordering::Acquire){return Ok(false);}
+                flush(&who,&session,gateway,&stop)
+            })();
+            wake();result
+        });
+        match result{Ok(join)=>{self.task=Some(Task{cancel,join});true},Err(_)=>false}
+    }
+    pub fn tick(&mut self,log:&Log,session:Option<Arc<AuthenticatedSession>>,gateway:&'static str,wake:Arc<dyn Fn()+Send+Sync>)->Option<bool>{
+        let now=usage_guard::now_ms();let result=self.reap(now);let Some(session)=session else{return result;};
+        let Some(slot)=due_slot(now,&self.who.instance)else{return result;};
+        if self.task.is_some(){return result;}
+        if self.slot!=Some(slot){
+            if self.start(log,session,gateway,wake,Some("checkpoint"),now){self.slot=Some(slot);self.retries=0;self.retry_at=0;}
+            else{self.slot=Some(slot);self.retries=0;self.retry_at=now.saturating_add(RETRY);}
+        }else if self.retry_at>0&&now>=self.retry_at&&self.retries<4{
+            self.retries+=1;self.retry_at=now.saturating_add(RETRY);
+            // Re-seal safely, including a snapshot that failed before persistence.
+            self.start(log,session,gateway,wake,Some("checkpoint"),now);
+        }
+        result
+    }
+    pub fn manual(&mut self,log:&Log,session:Arc<AuthenticatedSession>,gateway:&'static str,wake:Arc<dyn Fn()+Send+Sync>)->bool{
+        let now=usage_guard::now_ms();let _=self.reap(now);
+        self.start(log,session,gateway,wake,Some("manual"),now)
+    }
+    pub fn cancel(&mut self){if let Some(t)=self.task.as_ref(){t.cancel.store(true,Ordering::Release);}}
+}
+impl Drop for Delivery{fn drop(&mut self){self.cancel();}}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn ten_vn_slots_and_stagger(){
+        let day=crate::ha_wire::utc_ms("2026-12-07T00:00:00Z").unwrap()-7*3600000;
+        for hour in SLOTS{let t=day+hour*3600000;assert_eq!(due_slot(t+601000,"fixture"),Some(t));}
+        assert_eq!(due_slot(day+5*3600000,"fixture"),Some(day));
+    }
+    #[test]fn seal_and_recover_without_credentials_or_unconfirmed_deletion(){
+        let root=std::env::temp_dir().join(format!("supra-log-delivery-{}-{}",std::process::id(),usage_guard::now_ms()));
+        fs::create_dir_all(&root).unwrap();let logdir=root.join("Logs");fs::create_dir_all(&logdir).unwrap();
+        let who=Identity{dir:root.join("Data"),instance:"fixture".into(),machine:"fixture".into()};
+        let at=crate::ha_wire::utc_ms("2026-12-07T02:00:00Z").unwrap();
+        let l=format!("{} RUST Login count=1\n{} RUST ConfirmAcked count=2\n",stamp(at).unwrap(),stamp(at+1).unwrap());
+        fs::write(logdir.join(windows_logs::name(0)),l).unwrap();
+        seal(&logdir,&who,"checkpoint",at+2).unwrap();
+        let items=list(&who).unwrap();assert_eq!(items.len(),1);
+        let b=Bundle::read(&who,&items[0].0).unwrap();
+        assert!(b.value.get("id_token").is_none());
+        assert_eq!(checkpoint(&who).unwrap(),Some(at+2));
+        save_checkpoint(&who,at).unwrap();
+        seal(&logdir,&who,"checkpoint",at+3).unwrap();assert_eq!(list(&who).unwrap().len(),1);
+        fs::write(logdir.join(windows_logs::name(0)),format!("{} RUST unexpected-sensitive-value count=1\n",stamp(at+4).unwrap())).unwrap();
+        assert!(seal(&logdir,&who,"checkpoint",at+5).is_err());assert_eq!(list(&who).unwrap().len(),1);
+        fs::remove_dir_all(root).unwrap();
+    }
+}

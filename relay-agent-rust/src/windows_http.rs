@@ -135,7 +135,7 @@ fn send_https(host:&str,path:&str,method:&str,token:Option<&str>,content_type:&s
     user_agent:&str,body:&[u8],timeout_ms:u32,read_location:bool)->Result<RawResponse,Failure>{
     if !matches!(method,"GET"|"POST"|"PATCH"|"DELETE") ||
         token.is_some_and(|t|t.is_empty()||!t.bytes().all(|b|b.is_ascii_graphic())) ||
-        timeout_ms==0||timeout_ms>30_000||body.len()>MAX_BODY{return Err(Failure::Invalid);}
+        timeout_ms==0||timeout_ms>if matches!(host,"script.google.com"|"script.googleusercontent.com"){35_000}else{30_000}||body.len()>MAX_BODY{return Err(Failure::Invalid);}
     if !path.starts_with('/')||path.bytes().any(|b|b<=32||b>=127||matches!(b,b'#'|b'\\')){
         return Err(Failure::Invalid);
     }
@@ -291,6 +291,35 @@ impl auth::Transport for WindowsAuthTransport<'_>{
         })?;
         Ok(auth::Response{status,body})
     }
+}
+/// Existing v195 Apps Script log gateway. The token is supplied only to
+/// the configured Google endpoint, never forwarded across its redirect.
+pub(crate) fn upload_agent_log(gateway:&str,token:&str,bundle:&Value)->bool{
+    let Some(path)=gateway_path(gateway)else{return false;};
+    if token.is_empty()||!token.bytes().all(|b|b.is_ascii_graphic()){return false;}
+    let mut v=bundle.clone();
+    let Some(o)=v.as_object_mut()else{return false;};
+    let Some(content)=o.remove("content")else{return false;};
+    o.remove("schema_version");o.insert("payload".into(),content);
+    o.insert("action".into(),Value::String("upload_agent_log".into()));
+    o.insert("id_token".into(),Value::String(token.into()));
+    let raw=serde_json::to_vec(&v);
+    if let Some(Value::String(s))=v.get_mut("id_token"){
+        unsafe{for b in s.as_bytes_mut(){ptr::write_volatile(b,0);}}
+    }
+    let Ok(raw)=raw else{return false;};let payload=SecretBytes(raw);
+    let ua="Agent-Auto-Confirm-Pick-Pack/D161";
+    let Ok(mut response)=send_https("script.google.com",path,"POST",None,"application/json; charset=utf-8",ua,&payload.0,35_000,true)else{return false;};
+    if matches!(response.response.status,302|303){
+        let Some(location)=response.location.take()else{return false;};
+        let Some(path)=gateway_result_path(&location)else{return false;};
+        let Ok(next)=send_https("script.googleusercontent.com",path,"GET",None,"application/json",ua,&[],35_000,false)else{return false;};
+        response=next;
+    }
+    if !(200..300).contains(&response.response.status){return false;}
+    let Ok(body)=serde_json::from_slice::<Value>(&response.response.body)else{return false;};
+    body.get("ok").and_then(Value::as_bool)==Some(true)&&body.get("drive_synced").and_then(Value::as_bool)==Some(true)&&
+        body.get("file_id").and_then(Value::as_str).is_some_and(|s|!s.is_empty())
 }
 /// A fresh Windows automatic-proxy session per attempt. Only safe GET network
 /// failures are retried; HTTP denial or mutation errors are never retried here.

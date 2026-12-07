@@ -2,11 +2,11 @@
 //! Only fixed event codes and numeric counters cross this boundary: no account,
 //! WMS payload, token, password, raw error, or browser content is accepted.
 use std::{fs::{self,OpenOptions},io::{self,Write},path::{Path,PathBuf},sync::{Arc,mpsc::{self,SyncSender,TrySendError},atomic::{AtomicBool,AtomicU64,Ordering}},thread};
-const LIMIT:u64=2*1024*1024;
-const ROLLED:usize=4;
+pub(crate) const LIMIT:u64=2*1024*1024;
+pub(crate) const ROLLED:usize=4;
 #[derive(Clone,Copy,Debug)]
 pub enum Code{Start,Stop,Restore,CodeRequest,Login,Logout,Exit,WebOpen,WebCheck,WebProtect,WebUnlock,WebStop,ManualSearch,ManualConfirm,SkuRefresh,SkuManual,NetworkRefresh,Schedule,HandoffRefresh,HandoffSend,PickerUnlock,HaTransition,NetworkTransition,ConfirmPending,ConfirmAcked,ConfirmDeferred,ConfirmForeignTerminal,ConfirmControlAck,ConfirmRestError,SessionRevoked,ActionFailed,LogDropped}
-fn name(i:usize)->String{if i==0{"agent-complete.log".into()}else{format!("agent-complete.log.{i}")}}
+pub(crate) fn name(i:usize)->String{if i==0{"agent-complete.log".into()}else{format!("agent-complete.log.{i}")}}
 struct Writer{dir:PathBuf,limit:u64}
 impl Writer{
     fn append(&self,bytes:&[u8])->io::Result<()>{
@@ -27,25 +27,38 @@ impl Writer{
     }
 }
 type Record=(i64,Code,u64);
+type Snapshot=Box<dyn FnOnce(&Path)+Send+'static>;
+enum Message{Record(Record),Snapshot(Snapshot)}
 fn line(out:&mut Vec<u8>,(at,code,count):Record){
     let stamp=crate::confirm_wire::utc_stamp(at).unwrap_or_else(||at.to_string());
     let _=writeln!(out,"{} RUST {:?} count={}",stamp,code,count);
 }
-pub struct Log{sender:Option<SyncSender<Record>>,join:Option<thread::JoinHandle<()>>,dropped:Arc<AtomicU64>,failed:Arc<AtomicBool>}
+pub struct Log{sender:Option<SyncSender<Message>>,join:Option<thread::JoinHandle<()>>,dropped:Arc<AtomicU64>,failed:Arc<AtomicBool>}
 impl Log{
     pub fn start(dir:PathBuf)->Self{
-        let(tx,rx)=mpsc::sync_channel::<Record>(256);
+        let(tx,rx)=mpsc::sync_channel::<Message>(256);
         let dropped=Arc::new(AtomicU64::new(0));let failed=Arc::new(AtomicBool::new(false));
         let d=dropped.clone();let f=failed.clone();
         let join=thread::Builder::new().name("supra-rust-diagnostics".into()).spawn(move||{
             let writer=Writer{dir,limit:LIMIT};
             let mut batch=Vec::with_capacity(16*1024);
             while let Ok(first)=rx.recv(){
-                batch.clear();line(&mut batch,first);
-                for r in rx.try_iter().take(127){line(&mut batch,r);}
+                batch.clear();
+                for message in std::iter::once(first).chain(rx.try_iter().take(127)){
+                    match message{
+                        Message::Record(r)=>line(&mut batch,r),
+                        Message::Snapshot(seal)=>{
+                            if !batch.is_empty(){
+                                if writer.append(&batch).is_err(){f.store(true,Ordering::Release);continue;}
+                                batch.clear();
+                            }
+                            seal(&writer.dir);
+                        }
+                    }
+                }
                 let lost=d.swap(0,Ordering::AcqRel);
                 if lost>0{line(&mut batch,(crate::usage_guard::now_ms(),Code::LogDropped,lost));}
-                if writer.append(&batch).is_err(){f.store(true,Ordering::Release);}
+                if !batch.is_empty()&&writer.append(&batch).is_err(){f.store(true,Ordering::Release);}
             }
         }).ok();
         if join.is_none(){failed.store(true,Ordering::Release);}
@@ -53,11 +66,14 @@ impl Log{
     }
     pub fn record(&self,code:Code,count:u64){
         if let Some(tx)=&self.sender{
-            match tx.try_send((crate::usage_guard::now_ms(),code,count)){
+            match tx.try_send(Message::Record((crate::usage_guard::now_ms(),code,count))){
                 Ok(())=>{},Err(TrySendError::Full(_))=>{self.dropped.fetch_add(1,Ordering::Relaxed);},
                 Err(TrySendError::Disconnected(_))=>{self.failed.store(true,Ordering::Release);}
             }
         }
+    }
+    pub(crate) fn snapshot(&self,seal:impl FnOnce(&Path)+Send+'static)->bool{
+        self.sender.as_ref().is_some_and(|tx|tx.try_send(Message::Snapshot(Box::new(seal))).is_ok())
     }
     pub fn failed(&self)->bool{self.failed.load(Ordering::Acquire)}
 }

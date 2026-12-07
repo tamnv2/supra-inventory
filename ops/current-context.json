@@ -18,27 +18,27 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E398",
+    "checkpoint_id": "D173-E399",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_RELEASE_POLICY_CONTINUITY_SCHEMA_REPAIRED__KEY_AND_PARITY_HELD",
+    "status": "RUST_SCHEDULED_MANUAL_LOG_GATEWAY_DURABLE_QUEUE_WIRED__FALLBACK_PARITY_KEY_HELD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
-    "source_ci_sha": "01393470b9e6223dfce52a1cd901190fa7a59c03",
+    "source_ci_sha": "db345f5247480426084d85096618788f7bc4707c",
     "source_ci_run_ids": [
-      47738611598,
-      47738611954,
-      47738611858,
-      47738611595
+      47741358774,
+      47741358870,
+      47741358797,
+      47741358846
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "D173 continuity evidence repair only; Rust signed release policy and key/parity hold unchanged"
+    "scope": "D173 Rust actual scheduled/manual log gateway delivery; production key, fallback and parity held"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",

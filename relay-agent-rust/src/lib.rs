@@ -80,3 +80,5 @@ pub mod windows_update;
 
 #[cfg(windows)]
 pub mod windows_logs;
+#[cfg(windows)]
+pub mod windows_log_delivery;

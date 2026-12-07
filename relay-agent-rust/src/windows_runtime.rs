@@ -264,6 +264,10 @@ impl<'a> SessionRuntime<'a>{
     pub fn instance_id(&self)->&str{&self.instance}
     pub fn usage_cache_dir(&self)->&std::path::Path{&self.paths.data}
     pub fn logs_dir(&self)->std::path::PathBuf{self.paths.logs.clone()}
+    pub fn log_delivery(&self)->crate::windows_log_delivery::Delivery{
+        crate::windows_log_delivery::Delivery::new(self.paths.data.clone(),self.instance.clone(),self.machine.clone())
+    }
+    pub fn log_session(&self)->Option<std::sync::Arc<AuthenticatedSession>>{self.session.clone()}
     /// The existing Worker owns job grants, account proof and catalog CAS.
     /// Authenticated read and reserved job operations never substitute a UI
     /// role flag. Reserve/manual-start require the same native HA lease.

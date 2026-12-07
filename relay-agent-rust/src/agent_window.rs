@@ -99,6 +99,7 @@ const ID_USAGE_RANGE:u16=177;
 const ID_USAGE_REFRESH:u16=178;
 const ID_UPDATE:u16=179;
 const ID_LOG_OPEN:u16=180;
+const ID_LOG_SEND:u16=181;
 const WM_CLOSE:u32=0x10;
 const WM_DESTROY:u32=2;
 const WM_QUIT:u32=0x12;
@@ -173,11 +174,12 @@ fn tray_menu(hwnd:H)->Option<u16>{
         let menu=CreatePopupMenu();if menu.is_null(){return None;}
         let ok=AppendMenuW(menu,0,ID_TRAY_OPEN as usize,wide("Mở Agent").as_ptr())!=0&&
             AppendMenuW(menu,0,ID_LOG_OPEN as usize,wide("Mở nhật ký Rust").as_ptr())!=0&&
+            AppendMenuW(menu,0,ID_LOG_SEND as usize,wide("Gửi nhật ký").as_ptr())!=0&&
             AppendMenuW(menu,0,ID_EXIT as usize,wide("Tắt Agent…").as_ptr())!=0;
         SetForegroundWindow(hwnd);
         let id=if ok{TrackPopupMenu(menu,0x0102,p.x,p.y,0,hwnd,ptr::null())}else{0};
         DestroyMenu(menu);PostMessageW(hwnd,0,0,0);
-        match id as u16{ID_TRAY_OPEN=>Some(ID_TRAY_OPEN),ID_LOG_OPEN=>Some(ID_LOG_OPEN),ID_EXIT=>Some(ID_EXIT),_=>None}
+        match id as u16{ID_TRAY_OPEN=>Some(ID_TRAY_OPEN),ID_LOG_OPEN=>Some(ID_LOG_OPEN),ID_LOG_SEND=>Some(ID_LOG_SEND),ID_EXIT=>Some(ID_EXIT),_=>None}
     }
 }
 fn text(hwnd:H,s:&str){unsafe{SetWindowTextW(hwnd,wide(s).as_ptr());}}
@@ -201,7 +203,7 @@ impl Drop for SecretText{
 enum Action{Restore,Code(String),Login(String,SecretText),Logout(SecretText),Exit(SecretText),
     OpenWeb,CheckWeb,ProtectWeb,UnlockWeb(SecretText),StopWeb(SecretText),
     ManualSearch(String),ManualConfirm(Option<usize>),SkuRefresh,SkuManual(SecretText),NetworkRefresh,Schedule(ScheduleAction),
-    HandoffRefresh,HandoffSend(String),PickerUnlock(String),VpsDecision(String,Decision),UsageFetch(UsageWindow),UsageDone(UsageWindow,Arc<auth::AuthenticatedSession>,Option<UsageSnapshot>),UsageCacheDone(Arc<auth::AuthenticatedSession>,Vec<(UsageWindow,UsageSnapshot)>),UpdateCheck,UpdateDone(Result<Option<supra_agent_core::windows_update::Prepared>,&'static str>),UpdateApply,BusinessWake,Shutdown}
+    HandoffRefresh,HandoffSend(String),PickerUnlock(String),VpsDecision(String,Decision),UsageFetch(UsageWindow),UsageDone(UsageWindow,Arc<auth::AuthenticatedSession>,Option<UsageSnapshot>),UsageCacheDone(Arc<auth::AuthenticatedSession>,Vec<(UsageWindow,UsageSnapshot)>),UpdateCheck,UpdateDone(Result<Option<supra_agent_core::windows_update::Prepared>,&'static str>),UpdateApply,LogSend,BusinessWake,Shutdown}
 enum Event{
     Conflict(Sender<bool>),
     WebOpened(HostWindow,bool),
@@ -772,6 +774,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
     let mut usage=UsageLane::default();let usage_commands=commands.clone();
     let mut update=UpdateLane::default();
     let log=Log::start(runtime.logs_dir());let mut log_warned=false;
+    let mut delivery=runtime.log_delivery();
     let signal=Arc::new(AtomicBool::new(false));let flag=signal.clone();
     let wake:Arc<dyn Fn()+Send+Sync>=Arc::new(move||{
         if !flag.swap(true,Ordering::AcqRel)&&commands.send(Action::BusinessWake).is_err(){flag.store(false,Ordering::Release);}
@@ -785,6 +788,11 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
         }else{match rx.recv(){Ok(a)=>a,Err(_)=>break}};
         if matches!(&action,Action::Shutdown){break;}
         let action=match action{
+            Action::LogSend=>{
+                let ok=RELEASE_PARITY_READY&&config().is_some_and(|(_,gateway)|runtime.log_session().is_some_and(|s|delivery.manual(&log,s,gateway,wake.clone())));
+                let _=notify(&tx,window,Event::BusinessStatus(if ok{"Đã xếp hàng gửi nhật ký."}else{"Chưa đủ điều kiện gửi nhật ký hoặc đang gửi."}));
+                continue;
+            },
             Action::UpdateCheck=>{
                 update.check(business.network.as_ref().map_or(Mode::Unknown,|n|n.mode()),&usage_commands,&tx,window);
                 continue;
@@ -864,7 +872,10 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
                 Ok(())=>{},
             }
             if log.failed()&&!log_warned{log_warned=true;let _=notify(&tx,window,Event::BusinessStatus("Nhật ký Rust gặp lỗi ghi cục bộ; cần kiểm tra dung lượng/quyền thư mục."));}
-            if RELEASE_PARITY_READY{usage.auto(&mut runtime,business.network.as_ref().map_or(Mode::Unknown,|n|n.mode()),&usage_commands,&tx,window);}
+            if RELEASE_PARITY_READY{
+                usage.auto(&mut runtime,business.network.as_ref().map_or(Mode::Unknown,|n|n.mode()),&usage_commands,&tx,window);
+                if let Some((_,gateway))=config(){let _=delivery.tick(&log,runtime.log_session(),gateway,wake.clone());}
+            }
             continue;
         }
         if let Action::VpsDecision(id,decision)=&action{
@@ -983,7 +994,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
                 (result,"Đã gửi yêu cầu; chờ máy đích xác nhận PRIMARY.",false)
             },
             Action::NetworkRefresh=>{business.network_refresh();(Ok(()),"Đã yêu cầu kiểm tra lại kết nối.",false)},
-            Action::VpsDecision(..)|Action::UsageFetch(..)|Action::UsageDone(..)|Action::UsageCacheDone(..)|Action::UpdateCheck|Action::UpdateDone(..)|Action::UpdateApply|Action::BusinessWake|Action::Shutdown=>unreachable!(),
+            Action::VpsDecision(..)|Action::UsageFetch(..)|Action::UsageDone(..)|Action::UsageCacheDone(..)|Action::UpdateCheck|Action::UpdateDone(..)|Action::UpdateApply|Action::LogSend|Action::BusinessWake|Action::Shutdown=>unreachable!(),
         };
         log.record(log_code,if result.is_ok(){1}else{0});
         if result.is_err(){log.record(LogCode::ActionFailed,1);}
@@ -998,6 +1009,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
             else{"Phiên đã mất quyền. Chưa xác minh dọn dẹp cục bộ; không thể tiếp tục nghiệp vụ."}
         }else{match &result{Ok(())=>ok_text,Err(e)=>error_text(e)}};
         let authenticated=runtime.session().is_some();
+        if !authenticated||close{delivery.cancel();delivery.seal_local(&log,"session");}
         if !authenticated||web.as_ref().is_none_or(|w|!w.protected()){rows.clear();}
         if !notify(&tx,window,Event::ManualRows(rows.clone())){break;}
         let user=runtime.session().map(|s|s.login_name.clone());
@@ -1010,6 +1022,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
     // workers alive. Explicit logout/exit already attempted remote release;
     // a lost session is never used to delete another Agent's shared record.
     if runtime.session().is_some(){let _=business.stop(&mut runtime);}
+    delivery.cancel();delivery.seal_local(&log,"session");
     business.revoke_local();let _=stop_web(&mut web);
 }
 struct Controls{title:H,heading:H,user_label:H,user:H,password_label:H,password:H,
@@ -1472,6 +1485,7 @@ impl State{
             0x205=>match tray_menu(hwnd){ // WM_RBUTTONUP, legacy notify callback
                 Some(ID_TRAY_OPEN)=>self.restore_from_tray(hwnd),
                 Some(ID_LOG_OPEN)=>{if std::env::var_os("LOCALAPPDATA").and_then(|p|LocalPaths::from_local_app_data(&PathBuf::from(p))).is_none_or(|p|windows_logs::open_folder(&p.logs).is_err()){self.restore_from_tray(hwnd);text(self.controls.status,"Không mở được thư mục nhật ký Rust.");}},
+                Some(ID_LOG_SEND)=>{self.restore_from_tray(hwnd);if !self.authenticated||self.tx.as_ref().is_none_or(|tx|tx.send(Action::LogSend).is_err()){text(self.controls.status,"Cần đăng nhập để gửi nhật ký.");}},
                 Some(ID_EXIT)=>{self.restore_from_tray(hwnd);self.command(hwnd,ID_EXIT);},
                 _=>{},
             },
