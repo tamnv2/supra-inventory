@@ -389,7 +389,7 @@ impl SkuGate{
         self.route.store(phase,Ordering::Release);
     }
     fn current(&self,cleanup:bool)->Option<SkuPermit>{
-        if !self.same_epoch()||matches!(self.route_phase(),1|3){return None;}
+        if !self.same_epoch()||matches!(self.route_phase(),1|3|4){return None;}
         if !cleanup&&self.cancel.load(Ordering::Acquire){return None;}
         let p=self.permit.lock().ok()?.clone()?;
         let now=usage_guard::now_ms();
@@ -463,9 +463,20 @@ impl SkuTask{
                     let route=windows_network::WorkerRoute::open(profiles,&p.session.id_token,work.restore.clone(),
                         ||if work.route_active(){!work.cancel.load(Ordering::Acquire)&&!(p.pending)()&&p.session.expires_at_ms>usage_guard::now_ms()}else{work.still()},
                         ||network_permission(&tx,window,||work.still()),
-                        ||{work.route_phase_set(1);wake();}).map_err(|_|SkuError::WorkerTransport)?;
+                        ||{work.route_phase_set(1);wake();
+                            let deadline=Instant::now()+Duration::from_secs(30);
+                            loop{
+                                if work.cancel.load(Ordering::Acquire)||!work.same_epoch()||Instant::now()>=deadline{return false;}
+                                if work.route_phase()==4{return true;}
+                                thread::sleep(Duration::from_millis(150));
+                            }}).map_err(|_|SkuError::WorkerTransport)?;
                     let switched=route.switched();route_scope=Some(route);
                     if switched{
+                        let deadline=Instant::now()+Duration::from_secs(10);
+                        while work.same_epoch(){
+                            if work.cancel.load(Ordering::Acquire)||Instant::now()>=deadline{return Err(SkuError::WorkerRejected);}
+                            thread::sleep(Duration::from_millis(150));
+                        }
                         let epoch=work.epoch.0.load(Ordering::Acquire);
                         if !route_scope.as_ref().is_some_and(|r|r.verify(&p.session.id_token))||work.epoch.0.load(Ordering::Acquire)!=epoch{
                             return Err(SkuError::WorkerTransport);
@@ -560,7 +571,7 @@ impl ApplicationBusiness{
     fn stop_sku(&mut self){
         if let Some(task)=self.sku_task.take(){
             let restore=task.gate.restore.clone();drop(task);
-            if let Ok(target)=restore.lock(){if target.is_some(){self.restore_target=target.clone();}}
+            if let Ok(target)=restore.lock(){if target.is_some(){self.restore_target=target.clone();}};
         }
     }
     fn status(&mut self,tx:&Sender<Event>,window:usize,status:&'static str){
@@ -697,6 +708,13 @@ impl ApplicationBusiness{
         if !same_epoch(){b.network_transition()?;return Ok(());}
         if let Some(task)=self.sku_task.as_ref(){
             if task.gate.route_active(){
+                // A lane may change machine network only after this serialized
+                // worker has observed its request and fenced every WMS action.
+                if route_blocked&&task.gate.route_phase()==1&&same_epoch()&&task.gate.same_epoch()
+                    &&!task.gate.cancel.load(Ordering::Acquire)&&!b.pending_confirm()
+                    &&runtime.sku_worker_route_permit(b,sample(),&task.gate.generation).is_some(){
+                    task.gate.route.store(4,Ordering::Release);
+                }
                 let p=if task.gate.route_phase()==2&&same_epoch()&&matches!(mode,Mode::Full|Mode::Restricted){
                     runtime.sku_worker_route_permit(b,sample(),&task.gate.generation)
                 }else{None};
@@ -1085,7 +1103,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
             Action::Logout(password)=>(runtime.logout_after(&password.0,|r|business.stop(r).and_then(|_|stop_web(&mut web))),"Đã đăng xuất Agent.",false),
             Action::Exit(password)=>(runtime.verify_action(&password.0).and_then(|_|business.stop(&mut runtime)).and_then(|_|stop_web(&mut web)),"Đã xác minh thoát Agent.",true),
             Action::OpenWeb=>{
-                let result=if web.is_some(){Err(Error::BrowserUnavailable)}else{
+                let result=if business.route_blocked()||web.is_some(){Err(Error::BrowserUnavailable)}else{
                     WebSession::open(&mut runtime).and_then(|w|{
                         let shown=w.window();web=Some(w);business.suppressed=false;
                         if !notify(&tx,window,Event::WebOpened(shown,true)){return Err(Error::BrowserUnavailable);}
@@ -1094,11 +1112,11 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
                 };
                 (result,"Đã mở Web Agent ở chế độ bảo vệ.",false)
             },
-            Action::CheckWeb=>match web.as_mut().ok_or(Error::BrowserUnavailable).and_then(|w|w.probe(&mut runtime)){
+            Action::CheckWeb=>match if business.route_blocked(){Err(Error::BrowserUnavailable)}else{web.as_mut().ok_or(Error::BrowserUnavailable).and_then(|w|w.probe(&mut runtime))}{
                 Ok(status)=>(Ok(()),status.text(),false),Err(e)=>(Err(e),"",false)
             },
             Action::ProtectWeb=>(web.as_mut().ok_or(Error::BrowserUnavailable).and_then(WebSession::protect),"Đã bảo vệ Web Agent.",false),
-            Action::UnlockWeb(password)=>(web.as_mut().ok_or(Error::BrowserUnavailable).and_then(|w|w.unlock(&mut runtime,&password.0)),"Đã xác minh mở khóa Web Agent.",false),
+            Action::UnlockWeb(password)=>(if business.route_blocked(){Err(Error::BrowserUnavailable)}else{web.as_mut().ok_or(Error::BrowserUnavailable).and_then(|w|w.unlock(&mut runtime,&password.0))},"Đã xác minh mở khóa Web Agent.",false),
             Action::StopWeb(password)=>(runtime.verify_action(&password.0).and_then(|_|stop_web(&mut web)).map(|_|{business.suppressed=true;}),"Đã tắt Web Agent.",false),
             Action::ManualSearch(raw)=>{
                 rows.clear();

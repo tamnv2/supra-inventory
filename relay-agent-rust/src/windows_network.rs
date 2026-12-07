@@ -176,8 +176,7 @@ fn has_saved_profile(name:&str)->bool{
 fn connect_saved(name:&str)->bool{
     has_saved_profile(name)&&wlan(&["wlan","connect",&format!("name={name}")],10000,false).is_ok()
 }
-#[derive(Clone,Debug,Default,serde::Serialize,serde::Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone,Debug,Default)]
 pub struct Profiles{pub internet:Vec<String>,pub office:Vec<String>}
 impl Profiles{
     fn path(data:&Path)->PathBuf{data.join("worker-wifi-profiles.json")}
@@ -189,7 +188,13 @@ impl Profiles{
         let f=match fs::File::open(Self::path(data)){Ok(f)=>f,Err(e)if e.kind()==io::ErrorKind::NotFound=>return Ok(Self::default()),Err(e)=>return Err(e)};
         let mut raw=Vec::new();f.take(16385).read_to_end(&mut raw)?;
         if raw.len()>16384{return Err(route_error("NETWORK_PROFILES_INVALID"));}
-        let p:Self=serde_json::from_slice(&raw).map_err(|_|route_error("NETWORK_PROFILES_INVALID"))?;
+        let value:serde_json::Value=serde_json::from_slice(&raw).map_err(|_|route_error("NETWORK_PROFILES_INVALID"))?;
+        let obj=value.as_object().filter(|o|o.len()==2).ok_or_else(||route_error("NETWORK_PROFILES_INVALID"))?;
+        let read=|key:&str|->io::Result<Vec<String>>{
+            obj.get(key).and_then(serde_json::Value::as_array).ok_or_else(||route_error("NETWORK_PROFILES_INVALID"))?
+                .iter().map(|v|v.as_str().map(str::to_owned).ok_or_else(||route_error("NETWORK_PROFILES_INVALID"))).collect()
+        };
+        let p=Self{internet:read("internet")?,office:read("office")?};
         if !p.valid(){return Err(route_error("NETWORK_PROFILES_INVALID"));}Ok(p)
     }
     pub fn save(&self,data:&Path)->io::Result<()>{
@@ -198,7 +203,7 @@ impl Profiles{
         if self.internet.iter().chain(self.office.iter()).any(|p|!saved.iter().any(|s|same_profile(s,p))){
             return Err(route_error("NETWORK_PROFILES_NOT_SAVED"));
         }
-        crate::windows_session::atomic_write(&Self::path(data),&serde_json::to_vec(self).map_err(|_|route_error("NETWORK_PROFILES_INVALID"))?)
+        crate::windows_session::atomic_write(&Self::path(data),&serde_json::to_vec(&serde_json::json!({"internet":&self.internet,"office":&self.office})).map_err(|_|route_error("NETWORK_PROFILES_INVALID"))?)
     }
     pub fn has_fallback(&self)->bool{
         if !self.valid(){return false;}
@@ -231,7 +236,7 @@ impl WorkerRoute{
         self.target.as_ref().is_none_or(|t|profile_restored(t))&&worker_ready(token)
     }
     pub fn open(profiles:&Profiles,token:&str,restore:Arc<Mutex<Option<String>>>,
-        mut allowed:impl FnMut()->bool,permission:impl FnOnce()->bool,begin:impl FnOnce())->io::Result<Self>{
+        mut allowed:impl FnMut()->bool,permission:impl FnOnce()->bool,begin:impl FnOnce()->bool)->io::Result<Self>{
         let mut scope=Self{original:None,target:None,restore};
         match crate::windows_http::probe_worker_capability(token){
             Reachability::Ready=>return Ok(scope),
@@ -244,7 +249,7 @@ impl WorkerRoute{
             return Err(route_error("NETWORK_PROFILES_NOT_APPROVED"));
         }
         if !permission()||!allowed(){return Err(route_error("NETWORK_SWITCH_DEFERRED"));}
-        begin();
+        if !begin()||!allowed()||!profile_restored(&original){return Err(route_error("NETWORK_SWITCH_DEFERRED"));}
         scope.original=Some(original.clone());
         for target in &profiles.internet{
             if same_profile(target,&original)||!has_saved_profile(target){continue;}

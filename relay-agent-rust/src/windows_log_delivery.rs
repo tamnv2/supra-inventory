@@ -246,7 +246,7 @@ fn flush(who:&Identity,s:&AuthenticatedSession,gateway:&str,cancel:&AtomicBool,r
     }
     Ok(files.len()<=24)
 }
-struct Task{cancel:Arc<AtomicBool>,join:JoinHandle<(io::Result<bool>,Vec<Receipt>)>}
+struct Task{cancel:Arc<AtomicBool>,join:JoinHandle<(io::Result<bool>,Vec<Receipt>)>,receipt_only:bool}
 struct SupportSend{uid:String,user:String,due:i64,seal:mpsc::Receiver<io::Result<()>>,sealed:bool}
 pub struct Delivery{who:Identity,slot:Option<i64>,retry_at:i64,retries:u8,task:Option<Task>,prune_result:Option<mpsc::Receiver<io::Result<usize>>>,support:Option<SupportSend>,fallback_receipt:Option<DriveReceipt>}
 impl Delivery{
@@ -266,6 +266,7 @@ impl Delivery{
         }
         if !self.task.as_ref().is_some_and(|t|t.join.is_finished()){return None;}
         let t=self.task.take().unwrap();
+        let receipt_only=t.receipt_only;
         let ok=match t.join.join(){
             Ok((result,receipts))=>{
                 if !receipts.is_empty(){
@@ -279,7 +280,7 @@ impl Delivery{
             },
             Err(_)=>false
         };
-        self.retry_at=if ok{0}else{now.saturating_add(RETRY)};Some(ok)
+        if !receipt_only{self.retry_at=if ok{0}else{now.saturating_add(RETRY)};Some(ok)}else{None}
     }
     fn start(&mut self,log:&Log,session:Arc<AuthenticatedSession>,gateway:&'static str,wake:Arc<dyn Fn()+Send+Sync>,kind:Option<&'static str>,now:i64)->bool{
         if self.task.is_some()||session.expires_at_ms<=now.saturating_add(60_000){return false;}
@@ -294,7 +295,7 @@ impl Delivery{
             })();
             wake();(result,receipts)
         });
-        match result{Ok(join)=>{self.task=Some(Task{cancel,join});true},Err(_)=>false}
+        match result{Ok(join)=>{self.task=Some(Task{cancel,join,receipt_only:false});true},Err(_)=>false}
     }
     pub fn support(&mut self,log:&Log,session:&AuthenticatedSession,request:crate::handoff::SupportRequest,now:i64)->bool{
         if self.support.is_some()||session.expires_at_ms<=now||!crate::handoff::support_id(&request.id)||now>=request.expires{return false;}
@@ -315,7 +316,7 @@ impl Delivery{
                 let cancel=Arc::new(AtomicBool::new(false));let stop=cancel.clone();let who=self.who.clone();let notify=wake.clone();
                 if let Ok(join)=thread::Builder::new().name("supra-log-drive-receipt".into()).spawn(move||{
                     let mut receipts=Vec::new();let result=confirm_fallback(&who,&r,&stop,&mut receipts);notify();(result,receipts)
-                }){self.task=Some(Task{cancel,join});return result;}
+                }){self.task=Some(Task{cancel,join,receipt_only:true});return result;}
             }
         }
         if let Some(mut pending)=self.support.take(){

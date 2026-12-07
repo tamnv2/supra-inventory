@@ -9296,6 +9296,16 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "E416",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "summary": "E415 integrated Windows CI run 47798657130: host/DOM PASS, core compile FAIL (undeclared direct serde dependency); package and candidate skipped. Repair without changing lock/dependencies, serialize WLAN transition acknowledgement at WMS worker, require observed epoch change before route permit, fence manual Web actions while restoration pending, keep log upload retry independent of receipt-only completion. Whole-product parity and release HOLD; exact candidate retest required.",
+      "source_sha": "c9e736d13990f5eebab3fa937c4bbb423540e6b0",
+      "ci_run_id": 47798657130,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
