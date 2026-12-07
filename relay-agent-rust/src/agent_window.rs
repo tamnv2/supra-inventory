@@ -13,6 +13,8 @@ use std::{cell::{Cell,RefCell},ffi::c_void,io,path::PathBuf,ptr,
 mod desktop_resources;
 #[path="desktop_chart.rs"]
 mod desktop_chart;
+#[path="agent_theme.rs"]
+mod agent_theme;
 
 type H=*mut c_void;
 #[repr(C)]
@@ -160,6 +162,9 @@ const ID_STORAGE_MEASURE:u16=206;
 const ID_WEB_REPAIR:u16=207;
 const ID_WEB_RESET:u16=208;
 const ID_WEB_MONITOR:u16=209;
+const ID_THEME_LIGHT:u16=210;
+const ID_THEME_AUTO:u16=211;
+const ID_THEME_DARK:u16=212;
 const ID_SHIFT_TAB:u16=145;
 const ID_SHIFT_YES:u16=146;
 const ID_SHIFT_NO:u16=147;
@@ -1531,12 +1536,13 @@ struct Controls{title:H,heading:H,user_label:H,user:H,password_label:H,password:
     login:H,code:H,logout:H,exit:H,status:H,runtime:H,overview_tab:H,web_tab:H,
     web_open:H,web_check:H,web_protect:H,web_stop:H,web_reset:H,web_monitor:H,storage_open:H,storage_move:H,storage_refresh:H,storage_size:H,repair_button:H,viewport:H,
     manual_tab:H,manual_label:H,manual_query:H,manual_search:H,manual_rows:H,manual_confirm:H,manual_all:H,
-    sku_tab:H,sku_refresh:H,sku_run:H,sku_rows:H,network:H,network_refresh:H,network_config:H,network_test:H,pda_tab:H,pda_refresh:H,pda_kick:H,pda_close:H,pda_call:H,pda_chat:H,pda_message:H,pda_resolve:H,pda_bulk:H,pda_bulk_proof:H,pda_remote:H,pda_rows:H,shift_tab:H,shift_status:H,shift_yes:H,shift_no:H,shift_extend:H,shift_cancel:H,shift_early:H,handoff_label:H,handoff_rows:H,handoff_refresh:H,handoff_send:H,history_tab:H,history_status:H,history_grid:H,lock_tab:H,lock_status:H,lock_grid:H,lock_unlock:H,desktop_title:H,desktop_interval:H,desktop_values:H,desktop_chart:H,usage_tab:H,usage_range:H,usage_refresh:H,usage_status:H,usage_local:H,usage_grid:H,update_button:H,autostart:H}
+    sku_tab:H,sku_refresh:H,sku_run:H,sku_rows:H,network:H,network_refresh:H,network_config:H,network_test:H,pda_tab:H,pda_refresh:H,pda_kick:H,pda_close:H,pda_call:H,pda_chat:H,pda_message:H,pda_resolve:H,pda_bulk:H,pda_bulk_proof:H,pda_remote:H,pda_rows:H,shift_tab:H,shift_status:H,shift_yes:H,shift_no:H,shift_extend:H,shift_cancel:H,shift_early:H,handoff_label:H,handoff_rows:H,handoff_refresh:H,handoff_send:H,history_tab:H,history_status:H,history_grid:H,lock_tab:H,lock_status:H,lock_grid:H,lock_unlock:H,desktop_title:H,desktop_interval:H,desktop_values:H,desktop_chart:H,usage_tab:H,usage_range:H,usage_refresh:H,usage_status:H,usage_local:H,usage_grid:H,update_button:H,autostart:H,theme_label:H,theme_light:H,theme_auto:H,theme_dark:H}
 fn child(parent:H,instance:H,class:&str,title:&str,id:u16,style:u32,ex:u32)->io::Result<H>{
+    let style=if class=="BUTTON"{style|0x0b}else if class=="COMBOBOX"{style|0x10|0x200}else{style};
     let hwnd=unsafe{CreateWindowExW(ex,wide(class).as_ptr(),wide(title).as_ptr(),
         WS_CHILD|WS_VISIBLE|style,0,0,1,1,parent,id as usize as H,instance,ptr::null_mut())};
     if hwnd.is_null(){return Err(io::Error::last_os_error());}
-    unsafe{SendMessageW(hwnd,WM_SETFONT,GetStockObject(17) as usize,1);}
+    unsafe{SendMessageW(hwnd,WM_SETFONT,agent_theme::font(hwnd) as usize,1);}
     Ok(hwnd)
 }
 // Modeless native D169 consent; the main window and Confirm worker keep
@@ -1557,6 +1563,7 @@ fn consent_result(id:&str,terminal:bool,message:&str){
     }
 }
 unsafe extern "system" fn consent_wndproc(hwnd:H,msg:u32,w:usize,l:isize)->isize{
+    if let Some(result)=agent_theme::message(hwnd,msg,w,l,false){return result;}
     match msg{
         WM_CLOSE=>{close_consent();return 0;},
         WM_DESTROY=>{CONSENT_UI.with(|slot|{
@@ -1609,7 +1616,7 @@ fn show_consent(main:H,notice:Notice,tx:Sender<Action>)->io::Result<()>{
     match controls{
         Ok((label,yes,no))=>{
             CONSENT_UI.with(|slot|*slot.borrow_mut()=Some(ConsentPopup{hwnd,yes,no,label,notice,tx}));
-            unsafe{ShowWindow(hwnd,5);UpdateWindow(hwnd);}Ok(())
+            agent_theme::apply_window(hwnd);unsafe{ShowWindow(hwnd,5);UpdateWindow(hwnd);}Ok(())
         },
         Err(e)=>{unsafe{DestroyWindow(hwnd);}Err(e)},
     }
@@ -1624,6 +1631,7 @@ fn close_sku_approval(approve:bool){
     if let Some(p)=popup{let _=p.reply.send(approve);unsafe{DestroyWindow(p.hwnd);}}
 }
 unsafe extern "system" fn sku_approval_wndproc(hwnd:H,msg:u32,w:usize,l:isize)->isize{
+    if let Some(result)=agent_theme::message(hwnd,msg,w,l,false){return result;}
     match msg{
         WM_CLOSE=>{close_sku_approval(false);return 0;},
         0x0113 if SKU_APPROVAL_UI.with(|s|s.borrow().as_ref().is_some_and(|p|p.hwnd==hwnd&&p.network))=>{close_sku_approval(true);return 0;},
@@ -1684,6 +1692,7 @@ fn profile_list(h:H,rows:&[String],selected:Option<usize>){
 fn profile_selected(h:H)->Option<usize>{let n=unsafe{SendMessageW(h,0x0188,0,0)};(n>=0).then_some(n as usize)}
 fn profile_eq(a:&str,b:&str)->bool{a.to_lowercase()==b.to_lowercase()}
 unsafe extern "system" fn network_editor_wndproc(hwnd:H,msg:u32,w:usize,l:isize)->isize{
+    if let Some(result)=agent_theme::message(hwnd,msg,w,l,false){return result;}
     match msg{
         WM_CLOSE=>{close_network_editor();return 0;},
         WM_DESTROY=>{NETWORK_EDITOR.with(|s|{let mut p=s.borrow_mut();if p.as_ref().is_some_and(|p|p.hwnd==hwnd){p.take();}});return 0;},
@@ -1747,7 +1756,7 @@ fn show_network_editor(main:H,saved:Vec<String>,profiles:windows_network::Profil
         }
         Ok::<_,io::Error>(NetworkEditor{hwnd,available,internet,office,saved,profiles,tx})
     })();
-    match result{Ok(p)=>{NETWORK_EDITOR.with(|s|*s.borrow_mut()=Some(p));unsafe{ShowWindow(hwnd,5);UpdateWindow(hwnd);}Ok(())},
+    match result{Ok(p)=>{NETWORK_EDITOR.with(|s|*s.borrow_mut()=Some(p));agent_theme::apply_window(hwnd);unsafe{ShowWindow(hwnd,5);UpdateWindow(hwnd);}Ok(())},
         Err(e)=>{unsafe{DestroyWindow(hwnd);}Err(e)}}
 }
 #[repr(C)]
@@ -1807,7 +1816,7 @@ impl Controls{
             logout:button("Đăng xuất User Agent",ID_LOGOUT)?,exit:button("Tắt chương trình Agent",ID_EXIT)?,
             status:label("Chưa đăng nhập Agent.")?,
             runtime:label(if RELEASE_PARITY_READY{"Relay: chưa xác minh phiên và vai trò Agent."}else{"Bản tích hợp nội bộ: HA, Confirm tự động và SKU chưa kích hoạt. Không dùng vận hành."})?,
-            overview_tab:button("Tổng quan",ID_OVERVIEW)?,web_tab:button("Web Agent",ID_WEB_TAB)?,
+            overview_tab:button("Tổng quan vận hành",ID_OVERVIEW)?,web_tab:button("Trình duyệt xác nhận PickList",ID_WEB_TAB)?,
             web_open:button("Mở Web Agent",ID_WEB_OPEN)?,web_check:button("Kiểm tra Web",ID_WEB_CHECK)?,
             web_protect:button("Mở khóa Web",ID_WEB_PROTECT)?,web_stop:button("Tắt Web Agent",ID_WEB_STOP)?,web_reset:button("Xóa phiên Web",ID_WEB_RESET)?,web_monitor:button("Giám sát Web: TẮT",ID_WEB_MONITOR)?,
             storage_open:button("Mở thư mục dữ liệu",ID_STORAGE_OPEN)?,storage_move:button("Đổi nơi lưu",ID_STORAGE_MOVE)?,
@@ -1821,7 +1830,7 @@ impl Controls{
             manual_rows:child(hwnd,instance,"LISTBOX","",ID_MANUAL_ROWS,WS_TABSTOP|0x00200000|1|0x0100,0x200)?,
             manual_confirm:button("Xác nhận dòng chọn",ID_MANUAL_CONFIRM)?,
             manual_all:button("Xác nhận tất cả",ID_MANUAL_ALL)?,
-            sku_tab:button("Cập nhật SKU",ID_SKU_TAB)?,sku_refresh:button("Kiểm tra trạng thái",ID_SKU_REFRESH)?,
+            sku_tab:button("Đồng bộ danh mục SKU",ID_SKU_TAB)?,sku_refresh:button("Kiểm tra trạng thái",ID_SKU_REFRESH)?,
             sku_run:button("Cập nhật thủ công",ID_SKU_RUN)?,
             sku_rows:child(hwnd,instance,"LISTBOX","",0,WS_TABSTOP|0x00200000|0x00100000,0x200)?,
             network:label("Mạng: Chưa xác định")?,network_refresh:button("Kiểm tra mạng",ID_NETWORK_REFRESH)?,
@@ -1839,9 +1848,10 @@ impl Controls{
             desktop_interval:child(hwnd,instance,"COMBOBOX","",ID_DESKTOP_INTERVAL,WS_TABSTOP|3|0x00200000,0)?,
             desktop_values:label("Máy: CPU -- · RAM --\r\nỔ đĩa -- · GPU --\r\nMạng --\r\nAgent: CPU -- · RAM --")?,
             desktop_chart:desktop_chart::create(hwnd,instance)?,
-            usage_tab:button("Usage",ID_USAGE_TAB)?,
+            usage_tab:button("Giám sát mức sử dụng",ID_USAGE_TAB)?,
             usage_range:child(hwnd,instance,"COMBOBOX","",ID_USAGE_RANGE,WS_TABSTOP|3|0x00200000,0)?,
             usage_refresh:button("Cập nhật ngay",ID_USAGE_REFRESH)?,update_button:button("Cập nhật Agent",ID_UPDATE)?,autostart:button("Tự khởi động: chưa xác minh",ID_AUTOSTART)?,
+            theme_label:label("Giao diện")?,theme_light:button("Sáng",ID_THEME_LIGHT)?,theme_auto:button("Auto",ID_THEME_AUTO)?,theme_dark:button("Tối",ID_THEME_DARK)?,
             usage_status:label("Chưa có số liệu Usage.")?,usage_local:label("")?,
             usage_grid:create_report_grid(hwnd,instance,&[("Chỉ số",240),("Nguồn",120),("Phạm vi",165),("Giá trị",130),("Trạng thái",125),("Mẫu mới nhất",175),("Hôm nay",130),("Target ngày",170),("% target",100),("Dự báo",220),("Đã dùng kỳ",150),("Target kỳ",150),("% kỳ",140)])?,
         };
@@ -1857,19 +1867,28 @@ impl Controls{
         let scale=|n:i32|n*dpi as i32/96;
         let mut r=Rect::default();unsafe{GetClientRect(hwnd,&mut r);}
         let width=r.right-r.left;
-        let left=scale(24);let inner=(width-left*2).max(scale(280));
+        let sidebar=agent_theme::sidebar_width(width,dpi);
+        let left=sidebar+scale(34);let inner=(width-left-scale(18)).max(scale(280));
         let at=|h:H,x:i32,y:i32,w:i32,hh:i32|{
             unsafe{MoveWindow(h,x,scale(y),w,scale(hh),1);}
         };
         let field=inner.min(scale(440));let gap=scale(10);let half=(field-gap)/2;
-        at(self.title,left,18,inner,28);
-        let tab_count=7+i32::from(has_locks)+i32::from(has_usage);let tab=(inner-(tab_count-1)*gap)/tab_count;
-        unsafe{ShowWindow(self.usage_tab,if has_usage{5}else{0});}if has_usage{at(self.usage_tab,left+(tab+gap)*(7+i32::from(has_locks)),54,tab,30);}
-        unsafe{ShowWindow(self.lock_tab,if has_locks{5}else{0});}if has_locks{at(self.lock_tab,left+(tab+gap)*7,54,tab,30);}
-        for (i,h) in [self.overview_tab,self.web_tab,self.manual_tab,self.sku_tab,self.pda_tab,self.shift_tab,self.history_tab].into_iter().enumerate(){
-            at(h,left+(tab+gap)*i as i32,54,tab,30);
+        at(self.title,scale(20),18,width-scale(40),28);
+        let nav_x=scale(10);let nav_w=sidebar+scale(4);let mut y=64;
+        for h in [self.overview_tab,self.web_tab,self.manual_tab,self.sku_tab,self.pda_tab,self.shift_tab,self.history_tab]{
+            at(h,nav_x,y,nav_w,38);y+=42;
         }
-        for h in [self.heading,self.user_label,self.user,self.login,self.code,self.logout,self.exit,self.update_button,self.autostart]{
+        unsafe{ShowWindow(self.lock_tab,if has_locks{5}else{0});}if has_locks{at(self.lock_tab,nav_x,y,nav_w,38);y+=42;}
+        unsafe{ShowWindow(self.usage_tab,if has_usage{5}else{0});}if has_usage{at(self.usage_tab,nav_x,y,nav_w,38);}
+        // Permanent footer: one global theme choice, never per-tab.
+        let footer=(r.bottom*96/dpi as i32-102).max(455);
+        at(self.theme_label,nav_x,footer,nav_w,22);
+        let third=(nav_w-scale(6))/3;
+        at(self.theme_light,nav_x,footer+24,third,30);
+        at(self.theme_auto,nav_x+third+scale(3),footer+24,third,30);
+        at(self.theme_dark,nav_x+2*(third+scale(3)),footer+24,third,30);
+        at(self.autostart,nav_x,footer+59,nav_w,30);
+        for h in [self.heading,self.user_label,self.user,self.login,self.code,self.logout,self.exit,self.update_button]{
             unsafe{ShowWindow(h,if web||manual||sku||pda||shift||history||locks||usage{0}else{5});}
         }
         for h in [self.storage_open,self.storage_move,self.storage_refresh,self.storage_size,self.repair_button]{
@@ -1958,7 +1977,7 @@ impl Controls{
             let third=(field-2*gap)/3;
             at(self.logout,left,300,third,32);at(self.exit,left+third+gap,300,third,32);at(self.update_button,left+2*(third+gap),300,third,32);
             at(self.status,left,346,field,44);at(self.runtime,left,392,field,48);
-            at(self.network,left,446,field,42);at(self.network_refresh,left,492,half,30);at(self.autostart,left+half+gap,492,half,30);
+            at(self.network,left,446,field,42);at(self.network_refresh,left,492,field,30);
             at(self.storage_open,left,532,half,32);at(self.storage_move,left+half+gap,532,half,32);
             at(self.repair_button,left,570,half,30);at(self.storage_refresh,left+half+gap,570,half,30);
             at(self.storage_size,left,604,field,44);
@@ -2089,6 +2108,9 @@ impl State{
     }
     fn layout(&mut self,hwnd:H,wake:bool){
         self.controls.layout(hwnd,self.web_tab,self.manual_tab,self.sku_tab,self.pda_tab,self.shift_tab,self.history_tab,self.lock_tab,!self.lock_rows.is_empty(),self.usage_tab,self.usage_allowed);
+        let nav=if self.web_tab{self.controls.web_tab}else if self.manual_tab{self.controls.manual_tab}else if self.sku_tab{self.controls.sku_tab}else if self.pda_tab{self.controls.pda_tab}else if self.shift_tab{self.controls.shift_tab}else if self.history_tab{self.controls.history_tab}else if self.lock_tab{self.controls.lock_tab}else if self.usage_tab{self.controls.usage_tab}else{self.controls.overview_tab};
+        let mode=match agent_theme::choice(){agent_theme::Choice::Light=>self.controls.theme_light,agent_theme::Choice::Auto=>self.controls.theme_auto,agent_theme::Choice::Dark=>self.controls.theme_dark};
+        agent_theme::select(nav,mode);
         unsafe{ShowWindow(self.controls.web_monitor,if self.web_tab&&self.authenticated&&self.web_monitor.is_some(){5}else{0});}
         unsafe{ShowWindow(self.controls.pda_bulk,if self.pda_tab&&self.authenticated&&self.usage_allowed{5}else{0});}
         self.desktop_sync(hwnd,unsafe{IsWindowVisible(hwnd)!=0});
@@ -2155,6 +2177,11 @@ impl State{
         text(self.controls.password,"");result
     }
     fn command(&mut self,hwnd:H,id:u16){
+        if matches!(id,ID_THEME_LIGHT|ID_THEME_AUTO|ID_THEME_DARK){
+            let mode=match id{ID_THEME_LIGHT=>agent_theme::Choice::Light,ID_THEME_DARK=>agent_theme::Choice::Dark,_=>agent_theme::Choice::Auto};
+            if agent_theme::choose(hwnd,mode).is_err(){text(self.controls.status,"Không lưu được lựa chọn giao diện.");}else{self.layout(hwnd,false);}
+            return;
+        }
         if self.busy{return;}
         if matches!(id,ID_OVERVIEW|ID_WEB_TAB|ID_MANUAL_TAB|ID_SKU_TAB|ID_PDA_TAB|ID_SHIFT_TAB|ID_HISTORY_TAB|ID_LOCK_TAB){self.usage_tab=false;}
         if matches!(id,ID_OVERVIEW|ID_WEB_TAB|ID_MANUAL_TAB|ID_SKU_TAB|ID_PDA_TAB|ID_SHIFT_TAB|ID_LOCK_TAB){self.history_tab=false;}
@@ -2593,6 +2620,7 @@ thread_local!{
     static DEFERRED_WORKER:Cell<bool>=const{Cell::new(false)};
 }
 unsafe extern "system" fn wndproc(hwnd:H,msg:u32,w:usize,l:isize)->isize{
+    if let Some(result)=agent_theme::message(hwnd,msg,w,l,true){return result;}
     let recreated=STATE.with(|slot|slot.borrow().as_ref().is_some_and(|s|s.tray_recreated!=0&&s.tray_recreated==msg));
     if recreated{
         let state=STATE.with(|slot|slot.borrow_mut().take());
@@ -2604,6 +2632,8 @@ unsafe extern "system" fn wndproc(hwnd:H,msg:u32,w:usize,l:isize)->isize{
             return 0;
         }
     }
+    if msg==WM_SHOWWINDOW{agent_theme::visible(hwnd,w!=0);}
+    if msg==WM_TIMER&&w==agent_theme::TIMER{agent_theme::refresh(hwnd);return 0;}
     // Only intercept the minimize command that actually uses the tray.
     // SC_CLOSE/maximize/resize must reach DefWindowProc with State still
     // available: it can synchronously dispatch WM_CLOSE or WM_SIZE.
@@ -2613,11 +2643,11 @@ unsafe extern "system" fn wndproc(hwnd:H,msg:u32,w:usize,l:isize)->isize{
         return DefWindowProcW(hwnd,msg,w,l);
     }
     match msg{
-        WM_DESTROY=>{KillTimer(hwnd,DESKTOP_TIMER);close_consent();close_sku_approval(false);close_network_editor();tray_remove(hwnd);PostQuitMessage(0);return 0;},
+        WM_DESTROY=>{KillTimer(hwnd,agent_theme::TIMER);KillTimer(hwnd,DESKTOP_TIMER);close_consent();close_sku_approval(false);close_network_editor();tray_remove(hwnd);PostQuitMessage(0);return 0;},
         WM_GETMINMAXINFO if l!=0=>{
             let dpi=GetDpiForWindow(hwnd).max(96) as i32;
             let min=&mut *(l as *mut MinMax);
-            min.min_track=Point{x:600*dpi/96,y:690*dpi/96};return 0;
+            min.min_track=Point{x:900*dpi/96,y:740*dpi/96};return 0;
         },
         WM_COMMAND|WM_SIZE|WM_CLOSE|WM_WORKER|WM_TRAY|WM_SHOWWINDOW|WM_TIMER=>{
             // Win32 can send nested messages during modal or control updates.
@@ -2657,10 +2687,10 @@ fn create_window()->io::Result<(H,Controls)>{
     if unsafe{RegisterClassW(&class)}==0{return Err(io::Error::last_os_error());}
     register_consent(instance)?;register_sku_approval(instance)?;register_network_editor(instance)?;desktop_chart::register(instance)?;
     let hwnd=unsafe{CreateWindowExW(0,name.as_ptr(),wide("SUPRA Inventory - Agent 2.0.0 (nội bộ)").as_ptr(),
-        WS_OVERLAPPEDWINDOW,i32::MIN,i32::MIN,950,690,ptr::null_mut(),ptr::null_mut(),instance,ptr::null_mut())};
+        WS_OVERLAPPEDWINDOW,i32::MIN,i32::MIN,1120,790,ptr::null_mut(),ptr::null_mut(),instance,ptr::null_mut())};
     if hwnd.is_null(){return Err(io::Error::last_os_error());}
     match Controls::create(hwnd,instance){
-        Ok(c)=>{c.layout(hwnd,false,false,false,false,false,false,false,false,false,false);Ok((hwnd,c))},
+        Ok(c)=>{c.layout(hwnd,false,false,false,false,false,false,false,false,false,false);agent_theme::apply_window(hwnd);Ok((hwnd,c))},
         Err(e)=>{unsafe{DestroyWindow(hwnd);}Err(e)},
     }
 }
@@ -2733,6 +2763,7 @@ fn startup_smoke()->io::Result<i32>{
         read_text(controls.web_open,128)=="Mở Web Agent"&&read_text(controls.web_reset,128)=="Xóa phiên Web"&&
         read_text(controls.storage_open,128)=="Mở thư mục dữ liệu"&&read_text(controls.storage_move,128)=="Đổi nơi lưu"&&
         read_text(controls.repair_button,128)=="Tải Web Agent"&&read_text(controls.storage_refresh,128)=="Làm mới dung lượng"&&
+        read_text(controls.theme_light,128)=="Sáng"&&read_text(controls.theme_auto,128)=="Auto"&&read_text(controls.theme_dark,128)=="Tối"&&
         (if RELEASE_PARITY_READY{read_text(controls.runtime,256).contains("chưa xác minh")}else{read_text(controls.runtime,256).contains("Không dùng vận hành")});
     // Native message-level regression: fake only shell availability in this
     // offline smoke. Exercise the real SC_MINIMIZE, tray restore and SC_CLOSE
@@ -2789,6 +2820,7 @@ pub fn run()->io::Result<i32>{
         return Ok(2);
     }
     let _=supra_agent_core::distribution::cleanup_ota_stages(&local_base);
+    agent_theme::load(&local_base);
     let (hwnd,controls)=create_window()?;
     let mut state=State{admission:UiAdmission::Live,controls,configured:false,busy:false,ui_busy:Arc::new(AtomicBool::new(false)),authenticated:false,tx:None,rx:None,
         web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,history_tab:false,history_view:Default::default(),history_dirty:true,lock_tab:false,lock_rows:vec![],lock_busy:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,roster_busy:false,kick_busy:false,pda_targets:vec![],pda_remote_targets:vec![],own_calls:vec![],sku_ready:false,sku_busy:false,web_open:false,web_locked:true,web_window:None,
@@ -2839,6 +2871,7 @@ pub fn run()->io::Result<i32>{
         }
     });
     if let Some(handle)=worker_handle{let _=handle.join();}
+    agent_theme::clear();
     Ok(code)
 }
 

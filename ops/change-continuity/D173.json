@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E437",
+    "id": "D173-E438",
     "date_vn": "2026-12-07",
-    "summary": "Integrated v195 E141 monitoring and verified private Job drain before profile operations",
-    "status": "RUST_V195_WEB_MONITOR_AND_OWNED_JOB_DRAIN_CANDIDATE__PARITY_HELD",
+    "summary": "Integrated native global E036 themes and E038 sidebar; candidate CI pending",
+    "status": "RUST_V195_GLOBAL_THEME_SIDEBAR_CANDIDATE__PARITY_HELD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -9828,6 +9828,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E438",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Port source v195 global Sample 2 themes and responsive sidebar to native Rust",
+      "status": "RUST_V195_GLOBAL_THEME_SIDEBAR_CANDIDATE__PARITY_HELD",
+      "owner_approval": true,
+      "facts": [
+        "E437 24f38b60acd91af380fee3501e105e01c301c699, native run 47833787895 observed core:success, host:in_progress, dom-syntax:success; no PASS inferred.",
+        "Direct v195 D173E036Theme.cs and D173E038Sidebar.cs: exact light/dark Sample 2 palette, AUTO Vietnam 18:00–06:00, per-installation setting, one permanent sidebar theme control, selected teal nav, 165/195/225 responsive sidebar. Native owner-drawn button/combobox, edit/list color and listview alternating body rows, DWM titlebar, shared Segoe UI font, desktop chart palette, existing Agent-owned popups. Existing tab/command routing and auth unchanged. No additional provider calls; theme timer only when visible in AUTO, redraw only on transition. No foreign Host recoloring or new dependencies.",
+        "Native Windows list/header chrome may depend on OS theme implementation; exact screenshot parity, all card/Usage layouts, and DPI validation still require actual tests. Native smoke checks labels; pure tests check VN time boundaries and palette. Minimum 900x740 and default 1120x790 candidate preserve sidebar/content fit; not field validated. D172, C#, Stable and accepted base unchanged."
+      ],
+      "evidence": "PR1006 E437 exact CI observation; baseline v195 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c D173E036Theme.cs, D173E038Sidebar.cs, Program.cs; Rust agent_theme.rs, agent_window.rs, desktop_chart.rs and local preference writer.",
+      "unverified": [
+        "E438 exact compilation, native actual rendering, real Host migration/reset smoke, operational/mixed-fleet parity, Usage card presentation and signed release."
+      ],
+      "next_action": "Read exact E438 CI and E437 failure evidence, repair actual failing stages; finish remaining v195 source parity, gated operational/mixed fleet and signed distribution.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -11136,8 +11160,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_V195_WEB_MONITOR_AND_OWNED_JOB_DRAIN_CANDIDATE__PARITY_HELD",
-    "ci": "E437_NATIVE_CI_PENDING__E436_REAL_HOST_SMOKE_FAIL",
+    "code": "RUST_V195_GLOBAL_THEME_SIDEBAR_CANDIDATE__PARITY_HELD",
+    "ci": "E438_NATIVE_CI_PENDING__E437_OBSERVED_core:success, host:in_progress, dom-syntax:success",
     "release": "HOLD_PARITY_AND_SIGNED_DISTRIBUTION_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,

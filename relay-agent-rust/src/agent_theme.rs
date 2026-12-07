@@ -1,0 +1,230 @@
+//! Native E036/E038 presentation, source-pinned Sample 2 palette.
+//! The mode is per-installation; AUTO follows Vietnam 06:00/18:00.
+//! No provider, WMS, extra process or business authorization changes.
+use super::{H,Rect,wide,read_text,GetClientRect,GetDpiForWindow,GetClassNameW,GetWindowThreadProcessId,SendMessageW,SetTimer,KillTimer,IsWindowVisible};
+use std::{cell::{Cell,RefCell},path::Path,ptr};
+pub(super) const TIMER:usize=202;
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(super) enum Choice{Light,Auto,Dark}
+impl Choice{
+    fn text(self)->&'static str{match self{Self::Light=>"LIGHT",Self::Auto=>"AUTO",Self::Dark=>"DARK"}}
+    fn parse(s:&str)->Self{match s.trim(){"LIGHT"=>Self::Light,"DARK"=>Self::Dark,_=>Self::Auto}}
+    fn dark_at(self,ms:i64)->bool{match self{Self::Light=>false,Self::Dark=>true,Self::Auto=>{let hour=(ms.div_euclid(3_600_000)+7).rem_euclid(24);!(6..18).contains(&hour)}}}
+}
+const fn rgb(r:u32,g:u32,b:u32)->u32{r|(g<<8)|(b<<16)}
+#[derive(Clone,Copy)]
+pub(super) struct Palette{pub window:u32,pub sidebar:u32,pub card:u32,pub input:u32,pub text:u32,pub muted:u32,pub border:u32,pub header:u32,pub row:u32,pub alternate:u32,pub selection:u32,pub accent:u32,pub disabled:u32,pub disabled_text:u32}
+fn colors(dark:bool)->Palette{if dark{
+    Palette{window:rgb(14,23,38),sidebar:rgb(16,30,48),card:rgb(25,39,58),input:rgb(27,44,65),text:rgb(228,236,247),muted:rgb(155,173,194),border:rgb(52,68,90),header:rgb(34,53,77),row:rgb(25,39,58),alternate:rgb(20,34,54),selection:rgb(24,48,76),accent:rgb(0,142,136),disabled:rgb(27,44,65),disabled_text:rgb(123,140,160)}
+}else{
+    Palette{window:rgb(247,249,252),sidebar:rgb(254,254,254),card:rgb(255,255,255),input:rgb(255,255,255),text:rgb(37,56,80),muted:rgb(101,119,141),border:rgb(220,229,238),header:rgb(237,242,248),row:rgb(255,255,255),alternate:rgb(247,249,252),selection:rgb(237,244,255),accent:rgb(0,142,136),disabled:rgb(237,242,248),disabled_text:rgb(136,150,167)}
+}}
+#[link(name="gdi32")]
+extern "system"{
+    fn CreateSolidBrush(color:u32)->H;
+    fn DeleteObject(object:H)->i32;
+    fn SetTextColor(dc:H,color:u32)->u32;
+    fn SetBkColor(dc:H,color:u32)->u32;
+    fn SetBkMode(dc:H,mode:i32)->i32;
+    fn SelectObject(dc:H,object:H)->H;
+    fn GetStockObject(index:i32)->H;
+    fn CreateFontW(height:i32,width:i32,escapement:i32,orientation:i32,weight:i32,italic:u32,underline:u32,strike:u32,charset:u32,out_precision:u32,clip_precision:u32,quality:u32,pitch:u32,face:*const u16)->H;
+}
+#[link(name="user32")]
+extern "system"{
+    fn FillRect(dc:H,r:*const Rect,brush:H)->i32;
+    fn FrameRect(dc:H,r:*const Rect,brush:H)->i32;
+    fn DrawFocusRect(dc:H,r:*const Rect)->i32;
+    fn DrawTextW(dc:H,text:*const u16,count:i32,r:*mut Rect,flags:u32)->i32;
+    fn InvalidateRect(hwnd:H,r:*const Rect,erase:i32)->i32;
+    fn EnumChildWindows(parent:H,callback:unsafe extern "system" fn(H,isize)->i32,param:isize)->i32;
+    fn EnumThreadWindows(thread:u32,callback:unsafe extern "system" fn(H,isize)->i32,param:isize)->i32;
+}
+#[link(name="kernel32")]
+extern "system"{fn GetCurrentThreadId()->u32;}
+#[link(name="dwmapi")]
+extern "system"{fn DwmSetWindowAttribute(hwnd:H,attribute:u32,data:*const i32,size:u32)->i32;}
+#[link(name="uxtheme")]
+extern "system"{fn SetWindowTheme(hwnd:H,application:*const u16,id:*const u16)->i32;}
+struct Brushes{window:H,sidebar:H,input:H,card:H,border:H,accent:H,disabled:H,selection:H}
+impl Brushes{
+    fn new(p:Palette)->Self{unsafe{Self{window:CreateSolidBrush(p.window),sidebar:CreateSolidBrush(p.sidebar),input:CreateSolidBrush(p.input),card:CreateSolidBrush(p.card),border:CreateSolidBrush(p.border),accent:CreateSolidBrush(p.accent),disabled:CreateSolidBrush(p.disabled),selection:CreateSolidBrush(p.selection)}}}
+}
+impl Drop for Brushes{fn drop(&mut self){for h in [self.window,self.sidebar,self.input,self.card,self.border,self.accent,self.disabled,self.selection]{if !h.is_null(){unsafe{DeleteObject(h);}}}}}
+thread_local!{
+    static MODE:Cell<Choice>=const{Cell::new(Choice::Auto)};
+    static DARK:Cell<bool>=const{Cell::new(false)};
+    static BRUSHES:RefCell<Option<Brushes>>=const{RefCell::new(None)};
+    static SELECTED:Cell<[usize;2]>=const{Cell::new([0,0])};
+    static FONTS:RefCell<Vec<(u32,usize)>>=const{RefCell::new(Vec::new())};
+}
+pub(super) fn palette()->Palette{colors(DARK.with(Cell::get))}
+fn brush(f:impl FnOnce(&Brushes)->H)->H{
+    BRUSHES.with(|b|{let mut b=b.borrow_mut();let value=f(b.get_or_insert_with(||Brushes::new(palette())));if value.is_null(){unsafe{GetStockObject(0)}}else{value}})
+}
+pub(super) fn choice()->Choice{MODE.with(Cell::get)}
+pub(super) fn load(base:&Path){
+    let path=super::LocalPaths::from_local_app_data(base).map(|p|p.data.join("theme-choice.txt"));
+    let value=path.and_then(|p|std::fs::read_to_string(p).ok()).filter(|s|s.len()<=32).map(|s|Choice::parse(&s)).unwrap_or(Choice::Auto);
+    MODE.with(|c|c.set(value));update_palette();
+}
+pub(super) fn choose(hwnd:H,value:Choice)->std::io::Result<()>{
+    let base=std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from).and_then(|p|super::LocalPaths::from_local_app_data(&p)).ok_or_else(||std::io::Error::other("THEME_PATH"))?;
+    supra_agent_core::windows_session::save_theme_choice(&base.data,value.text())?;
+    MODE.with(|c|c.set(value));refresh(hwnd);visible(hwnd,unsafe{IsWindowVisible(hwnd)!=0});Ok(())
+}
+fn update_palette()->bool{
+    let dark=choice().dark_at(supra_agent_core::usage_guard::now_ms());
+    if DARK.with(|d|d.replace(dark))==dark{return false;}
+    BRUSHES.with(|b|*b.borrow_mut()=None);true
+}
+pub(super) fn visible(hwnd:H,shown:bool){
+    unsafe{KillTimer(hwnd,TIMER);}
+    if shown{refresh(hwnd);if choice()==Choice::Auto{unsafe{SetTimer(hwnd,TIMER,60_000,0);}}}
+}
+pub(super) fn refresh(hwnd:H){if update_palette(){apply_all(hwnd);}}
+pub(super) fn select(nav:H,mode:H){
+    let next=[nav as usize,mode as usize];
+    let old=SELECTED.with(|s|s.replace(next));
+    if old!=next{for h in old.into_iter().chain(next){if h!=0{unsafe{InvalidateRect(h as H,ptr::null(),0);}}}}
+}
+pub(super) fn font(hwnd:H)->H{
+    let dpi=unsafe{GetDpiForWindow(hwnd)}.max(96);
+    FONTS.with(|f|{
+        let mut f=f.borrow_mut();
+        if let Some((_,h))=f.iter().find(|(d,_)|*d==dpi){return *h as H;}
+        let h=unsafe{CreateFontW(-(13*dpi as i32/96),0,0,0,400,0,0,0,1,0,0,5,0,wide("Segoe UI").as_ptr())};
+        if h.is_null(){unsafe{GetStockObject(17)}}else{f.push((dpi,h as usize));h}
+    })
+}
+pub(super) fn clear(){
+    SELECTED.with(|s|s.set([0,0]));
+    BRUSHES.with(|b|*b.borrow_mut()=None);
+    FONTS.with(|f|for (_,h) in f.borrow_mut().drain(..){unsafe{DeleteObject(h as H);}});
+}
+fn class(hwnd:H)->String{
+    let mut out=[0u16;128];let n=unsafe{GetClassNameW(hwnd,out.as_mut_ptr(),out.len()as i32)};
+    String::from_utf16_lossy(&out[..n.max(0)as usize])
+}
+pub(super) fn sidebar_width(client_width:i32,dpi:u32)->i32{
+    let width=client_width*96/dpi.max(96)as i32;
+    let wanted=if width<920{165}else if width<1340{195}else{225};
+    wanted*dpi as i32/96
+}
+unsafe extern "system" fn apply_child(hwnd:H,_:isize)->i32{
+    let mut pid=0;GetWindowThreadProcessId(hwnd,&mut pid);
+    if pid!=std::process::id(){return 1;} // Never touch the embedded Host process.
+    let p=palette();
+    let c=class(hwnd);
+    let dark=DARK.with(Cell::get);
+    if c=="SysListView32"{
+        let mode=wide(if dark{"DarkMode_Explorer"}else{"Explorer"});
+        SetWindowTheme(hwnd,mode.as_ptr(),ptr::null());
+        SendMessageW(hwnd,0x1001,0,p.row as isize);
+        SendMessageW(hwnd,0x1024,0,p.text as isize);
+        SendMessageW(hwnd,0x1026,0,p.row as isize);
+        let header=SendMessageW(hwnd,0x101f,0,0)as H;
+        if !header.is_null(){SetWindowTheme(header,mode.as_ptr(),ptr::null());}
+    }else if c=="ComboBox"||c=="COMBOBOX"||c=="Edit"||c=="EDIT"||c=="ListBox"||c=="LISTBOX"{
+        let mode=wide(if dark{"DarkMode_Explorer"}else{"Explorer"});SetWindowTheme(hwnd,mode.as_ptr(),ptr::null());
+    }
+    InvalidateRect(hwnd,ptr::null(),1);1
+}
+pub(super) fn apply_window(hwnd:H){
+    let dark=i32::from(DARK.with(Cell::get));
+    unsafe{
+        if DwmSetWindowAttribute(hwnd,20,&dark,4)!=0{DwmSetWindowAttribute(hwnd,19,&dark,4);}
+        EnumChildWindows(hwnd,apply_child,0);
+        InvalidateRect(hwnd,ptr::null(),1);
+    }
+}
+unsafe extern "system" fn apply_top(hwnd:H,_:isize)->i32{
+    if class(hwnd).starts_with("SupraInventoryRustV2"){apply_window(hwnd);}1
+}
+fn apply_all(hwnd:H){apply_window(hwnd);unsafe{EnumThreadWindows(GetCurrentThreadId(),apply_top,0);}}
+#[repr(C)]
+struct DrawItem{kind:u32,id:u32,item:u32,action:u32,state:u32,hwnd:H,dc:H,rect:Rect,data:usize}
+#[repr(C)]
+struct MeasureItem{kind:u32,id:u32,item:u32,width:u32,height:u32,data:usize}
+#[repr(C)]
+struct NotifyHeader{hwnd:H,id:usize,code:i32}
+#[repr(C)]
+struct CustomDraw{header:NotifyHeader,stage:u32,dc:H,rect:Rect,item:usize,state:u32,data:isize}
+#[repr(C)]
+struct ListDraw{base:CustomDraw,text:u32,bk:u32,subitem:i32}
+fn is_nav(id:u32)->bool{[super::ID_OVERVIEW,super::ID_WEB_TAB,super::ID_MANUAL_TAB,super::ID_SKU_TAB,super::ID_PDA_TAB,super::ID_SHIFT_TAB,super::ID_HISTORY_TAB,super::ID_LOCK_TAB,super::ID_USAGE_TAB].contains(&(id as u16))}
+unsafe fn draw_item(item:&DrawItem)->bool{
+    if !matches!(item.kind,2|4){return false;} // combo or button
+    let p=palette();
+    let disabled=item.state&4!=0;let selected=SELECTED.with(|s|s.get().contains(&(item.hwnd as usize)));
+    let pressed=item.state&1!=0;
+    let nav=is_nav(item.id);
+    let (bg,fg)=if disabled{(brush(|b|b.disabled),p.disabled_text)}
+        else if selected{(brush(|b|b.accent),0xffffff)}
+        else if pressed{(brush(|b|b.selection),p.text)}
+        else if nav{(brush(|b|b.sidebar),p.text)}
+        else{(brush(|b|b.card),p.text)};
+    FillRect(item.dc,&item.rect,bg);
+    if !nav&&!selected{FrameRect(item.dc,&item.rect,brush(|b|b.border));}
+    let label=if item.kind==4{read_text(item.hwnd,2048)}else if item.item==u32::MAX{String::new()}else{
+        let n=SendMessageW(item.hwnd,0x0149,item.item as usize,0);
+        if !(0..=2048).contains(&n){String::new()}else{
+            let mut s=vec![0u16;n as usize+1];let count=SendMessageW(item.hwnd,0x0148,item.item as usize,s.as_mut_ptr()as isize);
+            if count<0{String::new()}else{String::from_utf16_lossy(&s[..(count as usize).min(n as usize)])}
+        }
+    };
+    let mut r=Rect{left:item.rect.left+6,top:item.rect.top,right:item.rect.right-6,bottom:item.rect.bottom};
+    let font=font(item.hwnd);let old=SelectObject(item.dc,font);SetBkMode(item.dc,1);SetTextColor(item.dc,fg);
+    let label=wide(&label);let flags=if item.kind==2||nav{0x20|0x4|0x8000}else{0x1|0x4|0x20|0x8000};
+    DrawTextW(item.dc,label.as_ptr(),(label.len()-1)as i32,&mut r,flags);
+    if !old.is_null()&&old as isize!=-1{SelectObject(item.dc,old);}
+    if item.state&0x10!=0&&!disabled{let r=Rect{left:item.rect.left+3,top:item.rect.top+3,right:item.rect.right-3,bottom:item.rect.bottom-3};DrawFocusRect(item.dc,&r);}
+    true
+}
+/// Called before taking main State so synchronous control painting cannot
+/// borrow it recursively. Never sends application actions.
+pub(super) unsafe fn message(hwnd:H,msg:u32,w:usize,l:isize,main:bool)->Option<isize>{
+    match msg{
+        0x14=>{
+            let mut r=Rect::default();GetClientRect(hwnd,&mut r);
+            FillRect(w as H,&r,brush(|b|b.window));
+            if main{let dpi=GetDpiForWindow(hwnd).max(96);r.top=54*dpi as i32/96;r.right=sidebar_width(r.right-r.left,dpi)+24*dpi as i32/96;FillRect(w as H,&r,brush(|b|b.sidebar));}
+            Some(1)
+        },
+        0x133|0x134|0x135|0x138=>{
+            let p=palette();let dc=w as H;
+            let input=matches!(msg,0x133|0x134);
+            SetTextColor(dc,p.text);SetBkColor(dc,if input{p.input}else{p.window});SetBkMode(dc,2);
+            Some(brush(|b|if input{b.input}else{b.window})as isize)
+        },
+        0x2b if l!=0=>draw_item(&*(l as *const DrawItem)).then_some(1),
+        0x2c if l!=0=>{
+            let m=&mut *(l as *mut MeasureItem);
+            if m.kind==2{m.height=(22*GetDpiForWindow(hwnd).max(96)/96).max(18);Some(1)}else{None}
+        },
+        0x4e if l!=0=>{
+            let header=&*(l as *const NotifyHeader);
+            if header.code!=-12||class(header.hwnd)!="SysListView32"{return None;}
+            let draw=&mut *(l as *mut ListDraw);
+            if draw.base.stage==1{Some(0x20)}
+            else if draw.base.stage==0x10001{
+                let p=palette();
+                if draw.base.state&1==0{draw.text=p.text;draw.bk=if draw.base.item%2==0{p.row}else{p.alternate};Some(2)}else{Some(0)}
+            }else{Some(0)}
+        },
+        _=>None
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn vn_auto_boundaries_and_palette(){
+        assert!(!Choice::Auto.dark_at(-3_600_000)); // UTC 23:00 = VN 06:00
+        assert!(!Choice::Auto.dark_at(10*3_600_000));
+        assert!(Choice::Auto.dark_at(11*3_600_000));
+        assert!(Choice::Auto.dark_at(-2*3_600_000));
+        assert_eq!(Choice::parse("unknown"),Choice::Auto);
+        assert_eq!(colors(true).window,rgb(14,23,38));
+        assert_eq!(colors(false).row,0xffffff);
+    }
+}

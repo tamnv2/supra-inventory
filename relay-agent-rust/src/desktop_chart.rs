@@ -27,6 +27,7 @@ extern "system"{
     fn SetBkMode(dc:H,mode:i32)->i32;
     fn SetTextColor(dc:H,color:u32)->u32;
     fn CreatePen(style:i32,width:i32,color:u32)->H;
+    fn CreateSolidBrush(color:u32)->H;
     fn MoveToEx(dc:H,x:i32,y:i32,old:*mut Point)->i32;
     fn LineTo(dc:H,x:i32,y:i32)->i32;
     fn GetStockObject(index:i32)->H;
@@ -84,11 +85,12 @@ unsafe fn series(dc:H,h:&History,idx:usize,rect:&Rect,scale:f64,color:u32){
 }
 unsafe fn draw(dc:H,w:i32,h:i32,dpi:u32){
     let area=Rect{left:0,top:0,right:w,bottom:h};
-    FillRect(dc,&area,GetSysColorBrush(5));
+    let palette=super::agent_theme::palette();
+    let brush=CreateSolidBrush(palette.card);if brush.is_null(){FillRect(dc,&area,GetSysColorBrush(5));}else{FillRect(dc,&area,brush);DeleteObject(brush);}
     let scale=|v:i32|(v*dpi as i32/96).max(1);
     let old_font=SelectObject(dc,GetStockObject(17));
     SetBkMode(dc,1);
-    SetTextColor(dc,GetSysColor(8));
+    SetTextColor(dc,palette.text);
     let cols=if w>=scale(420){3}else{2};let rows=(5+cols-1)/cols;
     let cell_w=w/cols;let cell_h=h/rows;
     if cell_w>=scale(44)&&cell_h>=scale(28){
@@ -100,7 +102,7 @@ unsafe fn draw(dc:H,w:i32,h:i32,dpi:u32){
                 let label=wide(label);DrawTextW(dc,label.as_ptr(),(label.len()-1)as i32,&mut title,0x20|0x8000);
                 let rect=Rect{left:x+scale(5),top:y+scale(19),right:x+cell_w-scale(6),bottom:y+cell_h-scale(5)};
                 if rect.right<=rect.left||rect.bottom<=rect.top{continue;}
-                lines(dc,2,1,rgb(170,180,190),||{
+                lines(dc,2,1,palette.border,||{
                     for k in 1..4{
                         let y=rect.top+(rect.bottom-rect.top)*k/4;
                         MoveToEx(dc,rect.left,y,ptr::null_mut());LineTo(dc,rect.right,y);

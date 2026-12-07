@@ -111,6 +111,11 @@ pub(crate) fn set_monitor_opt_in(path:&Path,binding:&[u8],enabled:bool)->io::Res
     if monitor_opt_in(path,binding)!=enabled{return Err(io::Error::other("WEB_MONITOR_SETTING_NOT_VERIFIED"));}
     Ok(())
 }
+/// E036 per-installation UI preference. No authentication or provider data.
+pub fn save_theme_choice(data:&Path,mode:&str)->io::Result<()>{
+    if !matches!(mode,"LIGHT"|"AUTO"|"DARK"){return Err(io::Error::other("THEME_CHOICE_INVALID"));}
+    atomic_write(&data.join("theme-choice.txt"),mode.as_bytes())
+}
 /// Call only after acquiring the independent v2 named mutex.
 pub fn load_or_create_instance_id(path:&Path)->io::Result<String>{
     let result=(||{
