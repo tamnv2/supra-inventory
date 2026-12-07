@@ -101,6 +101,7 @@ fn firestore_path<'a>(url:&'a str,method:&str)->Option<&'a str>{
         return matches!(method,"GET"|"PATCH"|"DELETE").then_some(path);
     }
     let path=url.strip_prefix("https://firestore.googleapis.com")?;
+    if path==crate::roster_view::PICKER_PATH{return (method=="GET").then_some(path);}
     if crate::daily_summary::daily_path(path,method){return Some(path);}
     if path==crate::daily_summary::AGG_PATH{return (method=="POST").then_some(path);}
     if path==crate::presence::QUERY_PATH||path==crate::confirm_wire::COMMIT_PATH{return (method=="POST").then_some(path);}
@@ -549,6 +550,13 @@ pub(crate) fn probe_firestore_capability(token:&str)->crate::windows_network::Re
 pub(crate) fn probe_worker_capability(token:&str)->crate::windows_network::Reachability{
     classify_capability(send_https(crate::sku_worker::HOST,"/api/agent/d168/network-capability",
         "GET",Some(token),"application/json","SUPRA-Agent/NetworkCapability",&[],5500,false))
+}
+
+/// E148 explicit existing read-only Worker roster route. Never forward on redirect.
+pub(crate) fn fetch_reporter_roster(s:&crate::auth::AuthenticatedSession)->Option<Vec<String>>{
+    if s.expires_at_ms<=crate::usage_guard::now_ms()||!matches!((s.role.as_str(),s.base_role.as_str()),("ADMIN","ADMIN")|("PICKPACK_ADMIN","PICKPACK_ADMIN")){return None;}
+    let raw=send_https("inventory.supra.cc.cd","/api/agent/d173/reporter-online","GET",Some(&s.id_token),"application/json","SUPRA-Inventory-Relay-Agent/195",&[],10_000,false).ok()?;
+    if raw.response.status!=200{return None;}crate::roster_view::reporter_lines(&raw.response.body)
 }
 
 /// Existing D173 usage route only. No credential forwarding on redirect,

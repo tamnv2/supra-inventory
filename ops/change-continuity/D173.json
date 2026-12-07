@@ -9368,6 +9368,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E419",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "E148 read-only roster snapshot and remaining v195 runtime parity gaps",
+      "status": "RUST_ROSTER_READ_CANDIDATE__PARITY_HELD",
+      "owner_approval": true,
+      "facts": [
+        "E418 b4c0c02e native core CI 47804059674 completed success; cross-language C# v195/Rust session CAS fixture PASS; authority 47804060647, state 47804060634, D172 isolation 47804059746 PASS. Legacy diagnostic remains FAIL; no whole mixed-fleet evidence.",
+        "Audit exact v195 D173E148ManualRosterRefresh, D173ReporterPresence, FirestorePickerPresence, FirestorePickerContact and D119AgentFeatures. Port explicit four-source read snapshot into native PDA tab, use existing authenticated Worker and Firestore exact read routes, independent bounded task, no periodic polling, no provider writes, same-session checks before/after, cancellation on route/stop, 10s admission limit, distinguish unavailable and empty. Snapshot deliberately read-only; not HA/session/control authority and does not overwrite live listener state. Source contract parser tests added.",
+        "Remaining parity blockers: apply complete v195 shared/roster reconciliation; individual/group call/chat and resolve, bulk close, Worker-authoritative Picker kick, protected Web kick and remote Agent exit/logout; full operational/mixed-fleet, UI/Usage parity, production signer and OTA. Do not activate runtime or release until complete."
+      ],
+      "evidence": "PR1006; E418 exact SHA b4c0c02eab2249c2794324d30c923f00e38a3404; v195 baseline 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c.",
+      "unverified": [
+        "E419 compilation and exact-source CI; production provider behavior; complete roster/action parity."
+      ],
+      "next_action": "Run integrated candidate gates; finish actual v195 roster actions and operational parity, then protected signing and release only after mandatory gates.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {

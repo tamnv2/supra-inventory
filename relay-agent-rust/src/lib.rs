@@ -82,3 +82,5 @@ pub mod windows_update;
 pub mod windows_logs;
 #[cfg(windows)]
 pub mod windows_log_delivery;
+
+pub mod roster_view;
