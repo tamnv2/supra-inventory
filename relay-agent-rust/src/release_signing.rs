@@ -49,15 +49,16 @@ impl PayloadProof{
     }
     pub fn version(&self)->crate::update_channel::Version{self.version}
     pub fn payload_hash(&self)->&str{&self.payload}
-    pub fn verify_binary(&self,path:&Path)->io::Result<()>{
+    pub fn lock_verified_binary(&self,path:&Path)->io::Result<std::fs::File>{
         let expected=match path.file_name().and_then(|s|s.to_str()){
             Some(crate::local_identity::EXE_NAME)=>&self.agent,
             Some(crate::local_identity::HOST_EXE_NAME)=>&self.host,
             _=>return Err(io::Error::other("PAYLOAD_BINARY_IDENTITY_INVALID"))
         };
         let f=open_locked(path)?;
-        verify_reader(f,expected,64*1024*1024,None)
+        verify_reader(&f,expected,64*1024*1024,None)?;Ok(f)
     }
+    pub fn verify_binary(&self,path:&Path)->io::Result<()>{self.lock_verified_binary(path).map(|_|())}
 }
 pub fn open_locked(path:&Path)->io::Result<std::fs::File>{
     let mut opts=std::fs::OpenOptions::new();opts.read(true);

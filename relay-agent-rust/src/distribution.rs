@@ -306,6 +306,26 @@ mod tests{
         assert!(install(&t.0,&p,&hash,Version::CURRENT).is_err());
         assert_eq!(fs::read_to_string(paths.install.join(VERSION_FILE)).unwrap(),"2.0.1");
     }
+    #[test]fn signed_proof_installs_exact_archive_and_rejects_replacement(){
+        use ring::signature::{Ed25519KeyPair,KeyPair};
+        use crate::release_signing::{PayloadProof,PAYLOAD_DOMAIN,signing_bytes};
+        let t=Temp::new();let (payload,hash)=pack(&t,"signed-proof.zip",None);let v=Version::CURRENT;
+        let k=Ed25519KeyPair::from_seed_unchecked(&[19;32]).unwrap();
+        let hex=|b:&[u8]|b.iter().map(|x|format!("{x:02x}")).collect::<String>();
+        let key=hex(k.public_key().as_ref());
+        let binary_hash=format!("{:x}",Sha256::digest(b"synthetic offline test"));
+        let statement=serde_json::json!({"schema_version":1,"channel":crate::update_channel::CHANNEL,"tag":v.tag(),"version":v.number(),
+            "source":"a".repeat(40),"payload_sha256":hash,"agent_sha256":binary_hash,"host_sha256":binary_hash}).to_string();
+        let sig=hex(k.sign(&signing_bytes(PAYLOAD_DOMAIN,statement.as_bytes()).unwrap()).as_ref());
+        assert!(PayloadProof::verified(&key,&statement,&"0".repeat(128),v).is_err());
+        let proof=PayloadProof::verified(&key,&statement,&sig,v).unwrap();
+        install_inner(&t.0,&payload,proof.payload_hash(),proof.version(),|p|proof.verify_binary(p),|_|Ok(())).unwrap();
+        let paths=LocalPaths::from_local_app_data(&t.0).unwrap();
+        assert!(proof.verify_binary(&paths.install.join(EXE_NAME)).is_ok());
+        let (different,_)=pack(&t,"different.zip",Some("Runtime/new-file"));
+        assert!(install_inner(&t.0,&different,proof.payload_hash(),proof.version(),|p|proof.verify_binary(p),|_|Ok(())).is_err());
+        assert!(proof.verify_binary(&paths.install.join(EXE_NAME)).is_ok());
+    }
     #[test]fn rejected_signer_cannot_replace_live_pair(){
         let t=Temp::new();let(p,h)=pack(&t,"good.zip",None);install(&t.0,&p,&h,Version::CURRENT).unwrap();
         let paths=LocalPaths::from_local_app_data(&t.0).unwrap();

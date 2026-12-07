@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E396",
+    "id": "D173-E397",
     "date_vn": "2026-12-07",
-    "summary": "Owner-approved Ed25519 policy integrated; E395 CI PASS; key and parity held",
-    "status": "RUST_OWNER_APPROVED_ED25519_RELEASE_POLICY_INTEGRATED__KEY_AND_PARITY_HELD",
+    "summary": "Continuity repair and executable signature/installation proof test coverage; key and parity held",
+    "status": "RUST_SIGNING_CLI_AND_INSTALL_PROOF_TESTS__CONTINUITY_REPAIR_KEY_PARITY_HELD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -8838,7 +8838,7 @@
     {
       "id": "D173-E396",
       "date_vn": "2026-12-07",
-      "kind": "OWNER_DECISION_AND_IMPLEMENTATION",
+      "kind": "DECISION",
       "change_id": "D173",
       "topic": "Replace mandatory Windows Authenticode with Rust-only pinned release signatures",
       "status": "RUST_OWNER_APPROVED_ED25519_RELEASE_POLICY_INTEGRATED__KEY_AND_PARITY_HELD",
@@ -8853,6 +8853,29 @@
         "E396 exact CI; key provisioning and custody; real signed package/runtime/OTA; integrated v195 parity and mixed fleet. No FIELD/OWNER PASS."
       ],
       "next_action": "Verify E396 CI, provision dedicated protected GitHub signing key via authorized secure mechanism, finish product parity, mixed-fleet and signed release gates.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
+    },
+    {
+      "id": "D173-E397",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Repair invalid E396 journal enum and exercise signing CLI with ephemeral test key",
+      "status": "RUST_SIGNING_CLI_AND_INSTALL_PROOF_TESTS__CONTINUITY_REPAIR_KEY_PARITY_HELD",
+      "owner_approval": true,
+      "facts": [
+        "E396 continuity run 47740726409 failed on unsupported journal kind OWNER_DECISION_AND_IMPLEMENTATION; correct record kind to DECISION without changing guard or results. E396 Authority 47740726115 and D172 isolation 47740726210 passed; core 47740726365 was still running at correction preparation, no inference.",
+        "Add an end-to-end process signing test with a random ephemeral test-only Ed25519 key, no key output/artifact; verify exact signed manifest via runtime verifier and reject wrong key or absent key. Add signed installation proof test against existing transactional package test path with tampered payload proof and valid signed archive. Keep release key isolated from Git/Cargo by clearing env before any child; correct staging build output capture and recheck installed executable under held read lock before OTA launch.",
+        "No production key generated, no secret write, no release, no parity gate unlock. Existing public-repo scope, C# v195, D172 and Stable unchanged."
+      ],
+      "unverified": [
+        "E397 exact CI, production key provisioning, actual signed runtime package/OTA, v195 operational parity and mixed-fleet."
+      ],
+      "next_action": "Verify exact candidate CI, securely provision protected key, continue integrated runtime parity and release gates.",
       "working_branch": "docs/d173-agent-rust-ui-review-20261206",
       "pr": 1006,
       "field_pass": false,
@@ -10166,8 +10189,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_OWNER_APPROVED_ED25519_RELEASE_POLICY_INTEGRATED__KEY_AND_PARITY_HELD",
-    "ci": "E396_EXACT_CI_PENDING__E395_NATIVE_5_OF_5_PASS",
+    "code": "RUST_SIGNING_CLI_AND_INSTALL_PROOF_TESTS__CONTINUITY_REPAIR_KEY_PARITY_HELD",
+    "ci": "E397_EXACT_CI_PENDING__E396_CONTINUITY_FAILED_KIND_REPAIRED__E395_NATIVE_5_OF_5_PASS",
     "release": "HOLD_PARITY_AND_SIGNED_DISTRIBUTION_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,

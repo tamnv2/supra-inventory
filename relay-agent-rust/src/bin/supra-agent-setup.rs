@@ -30,7 +30,7 @@ fn main(){
         drop(guard);
         if ota{
             let installed=LocalPaths::from_local_app_data(&base).ok_or_else(||io::Error::other("INSTALL_PATH"))?.install.join(EXE_NAME);
-            proof.verify_binary(&installed)?;
+            let _installed_lock=proof.lock_verified_binary(&installed)?;
             Command::new(installed).arg("--updated").stdin(Stdio::null()).spawn()?;
         }
         Ok(())

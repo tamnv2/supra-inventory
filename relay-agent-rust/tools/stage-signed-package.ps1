@@ -10,6 +10,9 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+$privateKey = $env:SUPRA_RUST_RELEASE_PRIVATE_PKCS8_HEX
+Remove-Item Env:SUPRA_RUST_RELEASE_PRIVATE_PKCS8_HEX -ErrorAction SilentlyContinue
+if ([string]::IsNullOrWhiteSpace($privateKey)) { throw 'Protected Rust release key unavailable' }
 if (-not $IsWindows) { throw 'Windows signing runner required' }
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $repo = (Resolve-Path (Join-Path $root '..')).Path
@@ -31,9 +34,6 @@ if (-not [uri]::TryCreate($env:AGENT_LOG_GATEWAY_URL_BETA,[UriKind]::Absolute,[r
     $gateway.AbsolutePath -notmatch '^/macros/s/[A-Za-z0-9_-]+/exec$' -or
     $gateway.Query -or $gateway.Fragment -or $gateway.UserInfo) { throw 'Existing protected gateway configuration required' }
 # Protected key is provided via stdin to the signer, not inherited by Cargo.
-$privateKey = $env:SUPRA_RUST_RELEASE_PRIVATE_PKCS8_HEX
-Remove-Item Env:SUPRA_RUST_RELEASE_PRIVATE_PKCS8_HEX -ErrorAction SilentlyContinue
-if ([string]::IsNullOrWhiteSpace($privateKey)) { throw 'Protected Rust release key unavailable' }
 function Sign-Statement([string]$kind,[string]$statement) {
     $file = Join-Path $work "$kind-statement.json"
     [IO.File]::WriteAllText($file,$statement,[Text.UTF8Encoding]::new($false))
@@ -44,7 +44,7 @@ function Sign-Statement([string]$kind,[string]$statement) {
 function Build-Binary([string]$dir,[string]$target,[string]$bin) {
     Push-Location $dir
     try {
-        & cargo build --locked --release --target-dir $target --bin $bin
+        & cargo build --locked --release --target-dir $target --bin $bin | Out-Host
         if ($LASTEXITCODE -ne 0) { throw 'Pinned native build failed' }
     } finally { Pop-Location }
     $file = Join-Path $target "release/$bin.exe"
