@@ -196,7 +196,7 @@ impl Drop for SecretText{
 enum Action{Restore,Code(String),Login(String,SecretText),Logout(SecretText),Exit(SecretText),
     OpenWeb,CheckWeb,ProtectWeb,UnlockWeb(SecretText),StopWeb(SecretText),
     ManualSearch(String),ManualConfirm(Option<usize>),SkuRefresh,SkuManual(SecretText),NetworkRefresh,Schedule(ScheduleAction),
-    HandoffRefresh,HandoffSend(String),PickerUnlock(String),VpsDecision(String,Decision),UsageFetch(UsageWindow),UsageDone(UsageWindow,Arc<auth::AuthenticatedSession>,Option<UsageSnapshot>),UpdateCheck,UpdateDone(Result<Option<supra_agent_core::windows_update::Prepared>,&'static str>),UpdateApply,BusinessWake,Shutdown}
+    HandoffRefresh,HandoffSend(String),PickerUnlock(String),VpsDecision(String,Decision),UsageFetch(UsageWindow),UsageDone(UsageWindow,Arc<auth::AuthenticatedSession>,Option<UsageSnapshot>),UsageCacheDone(Arc<auth::AuthenticatedSession>,Vec<(UsageWindow,UsageSnapshot)>),UpdateCheck,UpdateDone(Result<Option<supra_agent_core::windows_update::Prepared>,&'static str>),UpdateApply,BusinessWake,Shutdown}
 enum Event{
     Conflict(Sender<bool>),
     WebOpened(HostWindow,bool),
@@ -208,7 +208,7 @@ enum Event{
     PickerLocks(Vec<supra_agent_core::rate_wire::LockView>,bool),
     VpsNotice(Option<Notice>),VpsResult(String,bool,&'static str),
     HandoffChoices(Vec<(String,String)>),HandoffStatus(&'static str),
-    UsageBusy(bool),UsageResult(UsageWindow,Option<UsageSnapshot>,&'static str),
+    UsageBusy(bool),UsageResult(UsageWindow,Option<UsageSnapshot>,&'static str),UsageRestored(Vec<(UsageWindow,UsageSnapshot)>),
     UpdateStatus(&'static str),UpdateReady(String),UpdateApplied{close:bool,web_open:bool,status:&'static str},
     Finished{authenticated:bool,user:Option<String>,status:&'static str,close:bool,web_open:bool,web_locked:bool},
 }
@@ -684,8 +684,19 @@ fn definitive(e:&Error)->bool{
 // Separate single-flight read-only lane. Never performs HTTP on the serialized
 // Confirm worker. Late results from replaced/refreshed sessions are discarded.
 #[derive(Default)]
-struct UsageLane{task:Option<thread::JoinHandle<()>>,last_boundary:Option<i64>,cycle:usage_view::CycleRefresh}
+struct UsageLane{task:Option<thread::JoinHandle<()>>,last_boundary:Option<i64>,cycle:usage_view::CycleRefresh,restore_pending:bool}
 impl UsageLane{
+    fn restore(&mut self,runtime:&mut SessionRuntime<'static>,commands:&Sender<Action>,tx:&Sender<Event>,window:usize){
+        if !self.restore_pending||self.task.is_some(){return;}
+        self.restore_pending=false;
+        if !runtime.session().is_some_and(|s|usage_view::allowed(&s.login_name,&s.app_user_id)){return;}
+        let Ok(session)=runtime.network_session()else{return;};
+        let cache_dir=runtime.usage_cache_dir().to_owned();let commands=commands.clone();
+        if let Ok(task)=thread::Builder::new().name("supra-usage-cache".into()).spawn(move||{
+            let snapshots=usage_view::cache::restore(&cache_dir,usage_guard::now_ms());
+            let _=commands.send(Action::UsageCacheDone(session,snapshots));
+        }){self.task=Some(task);let _=notify(tx,window,Event::UsageBusy(true));}
+    }
     fn start(&mut self,range:UsageWindow,runtime:&mut SessionRuntime<'static>,mode:Mode,commands:&Sender<Action>,tx:&Sender<Event>,window:usize){
         if self.task.is_some(){return;}
         let now=usage_guard::now_ms();
@@ -696,9 +707,9 @@ impl UsageLane{
         if !message.is_empty(){let _=notify(tx,window,Event::UsageResult(range,None,message));return;}
         let Ok(session)=runtime.network_session()else{let _=notify(tx,window,Event::UsageResult(range,None,"Chưa xác minh được phiên Usage."));return;};
         if !usage_view::allowed(&session.login_name,&session.app_user_id){return;}
-        let commands=commands.clone();
+        let commands=commands.clone();let cache_dir=runtime.usage_cache_dir().to_owned();
         match thread::Builder::new().name("supra-usage-read".into()).spawn(move||{
-            let result=supra_agent_core::windows_http::fetch_usage(range,&session);
+            let result=supra_agent_core::windows_http::fetch_usage(range,&session,&cache_dir);
             let _=commands.send(Action::UsageDone(range,session,result));
         }){
             Ok(task)=>{self.task=Some(task);if range==UsageWindow::Day{self.last_boundary=Some(now.div_euclid(300_000));}else if range==UsageWindow::Cycle{self.cycle.started(now);}let _=notify(tx,window,Event::UsageBusy(true));},
@@ -706,6 +717,7 @@ impl UsageLane{
         }
     }
     fn auto(&mut self,runtime:&mut SessionRuntime<'static>,mode:Mode,commands:&Sender<Action>,tx:&Sender<Event>,window:usize){
+        if self.restore_pending{self.restore(runtime,commands,tx,window);return;}
         let now=usage_guard::now_ms();let slot=now.div_euclid(300_000);
         if self.task.is_some()||self.last_boundary==Some(slot)||!usage_view::sync_allowed(now)||mode.blocks_worker()||
             !runtime.session().is_some_and(|s|usage_view::allowed(&s.login_name,&s.app_user_id)){return;}
@@ -804,10 +816,28 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
                     if success&&range==UsageWindow::Cycle{usage.cycle.succeeded(now);}
                     let msg=if success{"Đã tải số liệu nguồn."}else{"Dữ liệu nguồn chậm hoặc lỗi · giữ số liệu lần trước."};
                     let _=notify(&tx,window,Event::UsageResult(range,result,msg));
-                    if success&&range==UsageWindow::Day&&usage.cycle.due(now){
+                    if success&&range==UsageWindow::Day&&!usage.restore_pending&&usage.cycle.due(now){
                         usage.start(UsageWindow::Cycle,&mut runtime,business.network.as_ref().map_or(Mode::Unknown,|n|n.mode()),&usage_commands,&tx,window);
                     }
                 }
+                if usage.restore_pending{usage.restore(&mut runtime,&usage_commands,&tx,window);}
+                continue;
+            },
+            Action::UsageCacheDone(actor,snapshots)=>{
+                usage.complete();let _=notify(&tx,window,Event::UsageBusy(false));
+                if runtime.session().is_some_and(|s|std::ptr::eq(s,actor.as_ref())){
+                    let now=usage_guard::now_ms();
+                    for (range,snapshot) in &snapshots{
+                        if *range==UsageWindow::Cycle{usage.cycle.succeeded(snapshot.received_ms);}
+                        if *range==UsageWindow::Day&&snapshot.fresh(now)&&snapshot.received_ms.div_euclid(300_000)==now.div_euclid(300_000){
+                            usage.last_boundary=Some(now.div_euclid(300_000));
+                        }
+                    }
+                    let _=notify(&tx,window,Event::UsageRestored(snapshots));
+                }else if runtime.session().is_some_and(|s|usage_view::allowed(&s.login_name,&s.app_user_id)){
+                    usage.restore_pending=true;
+                }
+                if usage.restore_pending{usage.restore(&mut runtime,&usage_commands,&tx,window);}
                 continue;
             },
             action=>action,
@@ -940,9 +970,9 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
                 (result,"Đã gửi yêu cầu; chờ máy đích xác nhận PRIMARY.",false)
             },
             Action::NetworkRefresh=>{business.network_refresh();(Ok(()),"Đã yêu cầu kiểm tra lại kết nối.",false)},
-            Action::VpsDecision(..)|Action::UsageFetch(..)|Action::UsageDone(..)|Action::UpdateCheck|Action::UpdateDone(..)|Action::UpdateApply|Action::BusinessWake|Action::Shutdown=>unreachable!(),
+            Action::VpsDecision(..)|Action::UsageFetch(..)|Action::UsageDone(..)|Action::UsageCacheDone(..)|Action::UpdateCheck|Action::UpdateDone(..)|Action::UpdateApply|Action::BusinessWake|Action::Shutdown=>unreachable!(),
         };
-        if result.is_ok()&&authenticating&&runtime.session().is_some(){business.new_session();usage.last_boundary=None;}
+        if result.is_ok()&&authenticating&&runtime.session().is_some(){business.new_session();usage.last_boundary=None;usage.restore_pending=true;}
         if browser_change{business.changed_browser();}
         let status=if result.as_ref().err().is_some_and(definitive){
             business.revoke_local();
@@ -959,7 +989,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
         let web_open=web.is_some();let web_locked=web.as_ref().is_none_or(WebSession::protected);
         if !notify(&tx,window,Event::Finished{authenticated,user,status,close:close&&result.is_ok(),web_open,web_locked}){break;}
         if close&&result.is_ok(){break;}
-        if RELEASE_PARITY_READY&&authenticated{wake();}
+        if RELEASE_PARITY_READY&&authenticated{if usage.restore_pending{usage.restore(&mut runtime,&usage_commands,&tx,window);}wake();}
     }
     // Process shutdown cannot leave the independent local lease/listener
     // workers alive. Explicit logout/exit already attempted remote release;
@@ -1457,11 +1487,11 @@ impl State{
             ID_USAGE_TAB if self.authenticated&&self.usage_allowed=>{
                 self.web_tab=false;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;self.history_tab=false;self.lock_tab=false;self.usage_tab=true;
                 self.layout(hwnd,false);self.show_usage();
-                if !self.usage_cache.contains_key(&self.usage_range){self.request_usage();}
+                if !self.usage_cache.get(&self.usage_range).is_some_and(|s|s.fresh(usage_guard::now_ms())){self.request_usage();}
             },
             ID_USAGE_RANGE if self.usage_allowed&&self.usage_tab=>{
                 let selected=unsafe{SendMessageW(self.controls.usage_range,0x0147,0,0)};
-                if let Some(&range)=UsageWindow::ALL.get(selected as usize){if range!=self.usage_range{self.usage_range=range;self.show_usage();if !self.usage_cache.contains_key(&range){self.request_usage();}}}
+                if let Some(&range)=UsageWindow::ALL.get(selected as usize){if range!=self.usage_range{self.usage_range=range;self.show_usage();if !self.usage_cache.get(&range).is_some_and(|s|s.fresh(usage_guard::now_ms())){self.request_usage();}}}
             },
             ID_USAGE_REFRESH if self.usage_tab=>self.request_usage(),
             ID_LOCK_TAB if self.authenticated&&!self.lock_rows.is_empty()=>{self.web_tab=false;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;self.history_tab=false;self.lock_tab=true;self.layout(hwnd,false);},
@@ -1575,6 +1605,17 @@ impl State{
                     if close{unsafe{DestroyWindow(hwnd);}return;}
                 },
                 Some(Event::UsageBusy(busy))=>{self.usage_busy=busy;self.update();},
+                Some(Event::UsageRestored(snapshots))=>{
+                    if self.usage_allowed&&self.authenticated{
+                        for (range,snapshot) in snapshots{
+                            if self.usage_cache.get(&range).is_none_or(|old|old.received_ms<=snapshot.received_ms){
+                                self.usage_cache.insert(range,snapshot);
+                            }
+                        }
+                        if self.usage_tab{self.show_usage();}
+                    }
+                    self.update();
+                },
                 Some(Event::UsageResult(range,result,message))=>{
                     self.usage_busy=false;
                     if self.usage_allowed&&self.authenticated{

@@ -8,14 +8,17 @@ impl Window{
     pub fn path(self)->&'static str{match self{
         Self::Day=>"/api/agent/vps-usage?window=24h",Self::Week=>"/api/agent/vps-usage?window=7d",
         Self::Month=>"/api/agent/vps-usage?window=30d",Self::Cycle=>"/api/agent/vps-usage?window=cycle"}}
+    fn file(self)->&'static str{match self{Self::Day=>"usage-vps-24h.json",Self::Week=>"usage-vps-7d.json",Self::Month=>"usage-vps-30d.json",Self::Cycle=>"usage-vps-cycle.json"}}
     pub fn name(self)->&'static str{match self{Self::Day=>"24 giờ",Self::Week=>"7 ngày",Self::Month=>"30 ngày",Self::Cycle=>"Kỳ billing"}}
 }
 pub fn allowed(login:&str,app_id:&str)->bool{!app_id.is_empty()&&crate::auth::privileged_login(login).is_some()}
 pub fn sync_allowed(ms:i64)->bool{ms>0&&((ms.div_euclid(60_000)+7*60).rem_euclid(1440))>=360}
 #[derive(Clone,Debug,PartialEq,Eq)]
-pub struct Snapshot{pub collected:String,pub rows:Vec<[String;6]>,ids:Vec<String>,day:std::collections::BTreeMap<String,[String;4]>}
+pub struct Snapshot{pub collected:String,pub rows:Vec<[String;6]>,ids:Vec<String>,day:std::collections::BTreeMap<String,[String;4]>,day_key:i64,pub received_ms:i64}
 impl Snapshot{
+    pub fn fresh(&self,now:i64)->bool{self.received_ms>0&&now>=self.received_ms&&now-self.received_ms<300_000}
     pub fn display_rows(&self,day:Option<&Self>)->Vec<[String;10]>{
+        let day=day.filter(|s|s.day_key==day_key(crate::usage_guard::now_ms()));
         self.rows.iter().zip(&self.ids).map(|(row,id)|{
             let metrics=day.and_then(|d|d.day.get(id));
             std::array::from_fn(|i|if i<6{row[i].clone()}else{
@@ -26,6 +29,7 @@ impl Snapshot{
 }
 const HOUR:i64=3_600_000;
 const DAY:i64=24*HOUR;
+fn day_key(now:i64)->i64{now.saturating_add(7*HOUR).div_euclid(DAY)}
 /// Check cycle freshness only after a successful 24h read, not another timer.
 #[derive(Default)]
 pub struct CycleRefresh{last_success:Option<i64>,last_attempt_slot:Option<i64>}
@@ -154,7 +158,87 @@ fn parse_at(body:&[u8],now:i64)->Option<Snapshot>{
         let at=text(item,"latest_at",64).unwrap_or_else(||"Chưa có mẫu".into());
         rows.push([label,provider,scope,value,status,at]);
     }
-    Some(Snapshot{collected,rows,ids:row_ids,day})
+    Some(Snapshot{collected,rows,ids:row_ids,day,day_key:day_key(now),received_ms:now})
+}
+/// Persist only the provider's aggregate schema. Unknown keys (including any
+/// unexpected account/session metadata) never reach disk. Keep real numeric
+/// buckets for later date-boundary and chart calculations.
+fn cache_projection(body:&[u8])->Option<Vec<u8>>{
+    if body.len()>12*1024*1024{return None;}
+    let root:Value=serde_json::from_slice(body).ok()?;
+    let collected=text(&root,"collected_at",64)?;
+    crate::ha_wire::utc_ms(&collected)?;
+    if root.get("schema")?.as_str()? != "D173_VPS_USAGE_V1"{return None;}
+    let items=root.get("items")?.as_array()?;
+    if items.is_empty()||items.len()>256{return None;}
+    let mut projected=Vec::with_capacity(items.len());
+    for item in items{
+        let mut m=serde_json::Map::new();
+        for (k,cap) in [("id",96),("label",200),("provider",80),("scope",96),("status",96),("unit",48),("latest_at",64),("last_success_at",64)]{
+            if let Some(s)=text(item,k,cap){m.insert(k.into(),Value::String(s));}
+        }
+        if let Some(v)=item.get("total").and_then(numeric){m.insert("total".into(),serde_json::json!(v));}
+        if let Some(v)=item.get("sync_minutes").and_then(numeric).filter(|v|*v>=5.0&&*v<=1440.0){m.insert("sync_minutes".into(),serde_json::json!(v));}
+        if let Some(points)=item.get("points").and_then(Value::as_array){
+            if points.len()>20_000{return None;}
+            let mut p=Vec::with_capacity(points.len());
+            for point in points{
+                let Some(at)=text(point,"at",64).filter(|s|crate::ha_wire::utc_ms(s).is_some())else{continue;};
+                // Preserve invalid/missing values as null, never turn them into zero.
+                p.push(serde_json::json!({"at":at,"value":point.get("value").and_then(numeric)}));
+            }
+            m.insert("points".into(),Value::Array(p));
+        }
+        projected.push(Value::Object(m));
+    }
+    let bytes=serde_json::to_vec(&serde_json::json!({"schema":"D173_VPS_USAGE_V1","collected_at":collected,"items":projected})).ok()?;
+    if bytes.len()>12*1024*1024{return None;}
+    Some(bytes)
+}
+#[cfg(windows)]
+pub mod cache{
+    use super::*;
+    use std::{fs,io::Read,path::Path,time::UNIX_EPOCH};
+    /// Called only on the existing single-flight privileged Usage lane.
+    /// A local storage failure does not discard the valid in-memory response.
+    pub fn save(dir:&Path,range:Window,body:&[u8]){
+        let Some(bytes)=cache_projection(body)else{return;};
+        if parse(&bytes).is_none(){return;}
+        let _=crate::windows_session::atomic_write(&dir.join(range.file()),&bytes);
+    }
+    fn load(dir:&Path,range:Window,now:i64)->Option<Snapshot>{
+        let path=dir.join(range.file());
+        let f=fs::File::open(path).ok()?;
+        let meta=f.metadata().ok()?;
+        if !meta.is_file()||meta.len()>12*1024*1024{return None;}
+        let stamp:i64=meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_millis().try_into().ok()?;
+        if stamp<=0||stamp>now{return None;}
+        let mut bytes=Vec::new();
+        f.take(12*1024*1024+1).read_to_end(&mut bytes).ok()?;
+        if bytes.len()>12*1024*1024{return None;}
+        let mut snapshot=parse_at(&bytes,now)?;
+        snapshot.received_ms=stamp;
+        Some(snapshot)
+    }
+    pub fn restore(dir:&Path,now:i64)->Vec<(Window,Snapshot)>{
+        Window::ALL.into_iter().filter_map(|range|load(dir,range,now).map(|s|(range,s))).collect()
+    }
+    #[cfg(test)]
+    #[test]fn cache_roundtrip_and_corruption(){
+        let dir=std::env::temp_dir().join(format!("supra-rust-usage-{}",crate::windows_session::fresh_guid().unwrap()));
+        let body=serde_json::json!({"schema":"D173_VPS_USAGE_V1","collected_at":"2026-12-07T00:00:00Z","items":[{"id":"firestore_reads","label":"Reads","status":"OK","total":0}],"refresh_token":"synthetic-never-persist"});
+        let raw=serde_json::to_vec(&body).unwrap();
+        save(&dir,Window::Cycle,&raw);
+        let stored=fs::read(dir.join(Window::Cycle.file())).unwrap();
+        assert!(!String::from_utf8_lossy(&stored).contains("synthetic-never-persist"));
+        let now=crate::usage_guard::now_ms()+1000;
+        let rows=restore(&dir,now);assert_eq!(rows.len(),1);
+        assert_eq!(rows[0].0,Window::Cycle);assert!(rows[0].1.fresh(now));
+        assert_eq!(rows[0].1.rows[0][3],"0");
+        fs::write(dir.join(Window::Cycle.file()),b"corrupted").unwrap();
+        assert!(restore(&dir,now+1000).is_empty());
+        let _=fs::remove_dir_all(dir);
+    }
 }
 #[cfg(test)]
 mod tests{

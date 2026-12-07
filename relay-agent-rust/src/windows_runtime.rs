@@ -262,6 +262,7 @@ impl<'a> SessionRuntime<'a>{
     pub fn session(&self)->Option<&AuthenticatedSession>{self.session.as_deref()}
     pub fn network_session(&mut self)->Result<std::sync::Arc<AuthenticatedSession>,Error>{self.refresh_if_needed()?;self.session.clone().ok_or(Error::NotAuthenticated)}
     pub fn instance_id(&self)->&str{&self.instance}
+    pub fn usage_cache_dir(&self)->&std::path::Path{&self.paths.data}
     /// The existing Worker owns job grants, account proof and catalog CAS.
     /// Authenticated read and reserved job operations never substitute a UI
     /// role flag. Reserve/manual-start require the same native HA lease.

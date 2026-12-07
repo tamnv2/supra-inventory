@@ -474,12 +474,14 @@ pub(crate) fn probe_worker_capability(token:&str)->crate::windows_network::Reach
 
 /// Existing D173 usage route only. No credential forwarding on redirect,
 /// no automatic retry, no Firestore write or new service.
-pub fn fetch_usage(window:crate::usage_view::Window,session:&crate::auth::AuthenticatedSession)->Option<crate::usage_view::Snapshot>{
+pub fn fetch_usage(window:crate::usage_view::Window,session:&crate::auth::AuthenticatedSession,cache_dir:&std::path::Path)->Option<crate::usage_view::Snapshot>{
     if !crate::usage_view::allowed(&session.login_name,&session.app_user_id)||session.expires_at_ms<=crate::usage_guard::now_ms()||
         !crate::usage_view::sync_allowed(crate::usage_guard::now_ms()){return None;}
     let raw=send_https("inventory.supra.cc.cd",window.path(),"GET",Some(&session.id_token),"application/json","SUPRA-Inventory-Agent/Rust2.0",&[],30_000,false).ok()?;
     if raw.response.status!=200{return None;}
-    crate::usage_view::parse(&raw.response.body)
+    let snapshot=crate::usage_view::parse(&raw.response.body)?;
+    crate::usage_view::cache::save(cache_dir,window,&raw.response.body);
+    Some(snapshot)
 }
 
 /// Streaming anonymous GitHub download for the independent Rust channel.

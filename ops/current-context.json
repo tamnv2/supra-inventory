@@ -18,27 +18,27 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E391",
+    "checkpoint_id": "D173-E392",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_USAGE_E390_AUTHORITY_INDEX_RECONCILED__EXACT_CI_PENDING__PARITY_HELD",
+    "status": "RUST_USAGE_PERSISTENT_AGGREGATE_CACHE_AND_RESTART_CADENCE_INTEGRATED__EXACT_CI_PENDING__PARITY_HELD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
-    "source_ci_sha": "5f2d5ef0e81775ceaac46098798ae6dc87b874e1",
+    "source_ci_sha": "1177a38b8e1338789eb4bd1b123d09dcf17ed2db",
     "source_ci_run_ids": [
-      47725062486,
-      47725062801,
-      47725062714,
-      47725062457
+      47728181597,
+      47728182111,
+      47728181808,
+      47728181844
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "RUST_V2_USAGE_FORECAST_CYCLE_AND_OTA_IMMUTABILITY__PARITY_HELD"
+    "scope": "RUST_V2_USAGE_PERSISTENT_CACHE__PARITY_HELD"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",
