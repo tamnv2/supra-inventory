@@ -158,6 +158,7 @@ const ID_STORAGE_OPEN:u16=204;
 const ID_STORAGE_MOVE:u16=205;
 const ID_STORAGE_MEASURE:u16=206;
 const ID_WEB_REPAIR:u16=207;
+const ID_WEB_RESET:u16=208;
 const ID_SHIFT_TAB:u16=145;
 const ID_SHIFT_YES:u16=146;
 const ID_SHIFT_NO:u16=147;
@@ -220,7 +221,7 @@ impl Drop for SecretText{
     }
 }
 enum Action{Restore,Code(String),Login(String,SecretText),Logout(SecretText),Exit(SecretText),
-    OpenWeb,CheckWeb,ProtectWeb,UnlockWeb(SecretText),StopWeb(SecretText),StorageMove(PathBuf),StorageMeasure,WebRepair,
+    OpenWeb,CheckWeb,ProtectWeb,UnlockWeb(SecretText),StopWeb(SecretText),ResetWeb(SecretText),StorageMove(PathBuf),StorageMeasure,WebRepair,
     ManualSearch(String),ManualConfirm(Option<usize>),SkuRefresh,SkuManual(SecretText),NetworkRefresh,NetworkProfiles,NetworkSave(windows_network::Profiles),NetworkTest,Schedule(ScheduleAction),
     HandoffRefresh,HandoffSend(String),RosterRefresh,PickerKick(supra_agent_core::picker_admin::Target),CallClose,CallResolve(supra_agent_core::picker_admin::CallRef),BulkPreview,BulkApply(usize,SecretText),RemoteIssue(supra_agent_core::remote_control::Target,Option<supra_agent_core::remote_control::Action>,SecretText),PickerContact(Vec<supra_agent_core::picker_admin::Target>,supra_agent_core::picker_admin::ContactKind),PickerUnlock(String),VpsDecision(String,Decision),UsageFetch(UsageWindow),UsageDone(UsageWindow,Arc<auth::AuthenticatedSession>,Option<UsageSnapshot>),UsageCacheDone(Arc<auth::AuthenticatedSession>,Vec<(UsageWindow,UsageSnapshot)>),UpdateCheck,UpdateDone(Result<Option<supra_agent_core::windows_update::Prepared>,&'static str>),UpdateApply,LogSend,SupportSend,SupportDone{actor:Arc<auth::AuthenticatedSession>,id:String,retried:bool,result:Result<String,u16>},BusinessWake,Shutdown}
 enum Event{
@@ -610,7 +611,7 @@ impl ApplicationBusiness{
         wake:Arc<dyn Fn()+Send+Sync>,signal:&AtomicBool,ui_busy:&AtomicBool,log:&Log)->Result<(),Error>{
         if !RELEASE_PARITY_READY||runtime.session().is_none(){return Ok(());}
         if self.storage_hold{
-            self.status(tx,window,"Tạm dừng nghiệp vụ: chưa xác minh được nơi lưu Web Agent. Kiểm tra và khởi động lại Agent.");
+            self.status(tx,window,"Tạm dừng nghiệp vụ: chưa xác minh được nơi lưu hoặc phiên Web Agent. Kiểm tra và khởi động lại Agent.");
             return Ok(());
         }
         if self.owner.as_ref().is_some_and(NativeBusiness::stopping){return Ok(());}
@@ -1036,6 +1037,29 @@ fn move_browser_storage(runtime:&mut SessionRuntime<'static>,business:&mut Appli
     business.suppressed=suppressed;business.storage_hold=false;business.changed_browser();
     Ok(cleanup)
 }
+fn reset_browser_profile(runtime:&mut SessionRuntime<'static>,business:&mut ApplicationBusiness,web:&mut Option<WebSession>,proof:&SecretText,tx:&Sender<Event>,window:usize)->Result<(),Error>{
+    if !RELEASE_PARITY_READY||business.route_blocked()||business.sku_task.is_some()||
+        business.owner.as_ref().is_some_and(NativeBusiness::pending_confirm){return Err(Error::BrowserUnavailable);}
+    runtime.require_current()?;
+    runtime.verify_action(&proof.0)?;
+    runtime.require_current()?;
+    if business.owner.as_ref().is_some_and(NativeBusiness::pending_confirm){return Err(Error::BrowserUnavailable);}
+    let paths=runtime.usage_cache_dir().parent().and_then(|p|p.parent()).and_then(LocalPaths::from_local_app_data).ok_or(Error::LocalStorage)?;
+    business.suppressed=true;business.storage_hold=true;
+    business.stop(runtime)?;
+    stop_web(web)?;
+    business.changed_browser();
+    supra_agent_core::windows_browser_storage::reset_closed_profile(&paths).map_err(|_|Error::LocalStorage)?;
+    runtime.require_current()?;
+    let mut fresh=WebSession::open(runtime)?;
+    let verified=fresh.verify_storage_reopen();
+    *web=Some(fresh);
+    if let Err(e)=verified{stop_web(web)?;return Err(e);}
+    let shown=web.as_ref().ok_or(Error::BrowserUnavailable)?.window();
+    if !notify(tx,window,Event::WebOpened(shown,true)){stop_web(web)?;return Err(Error::BrowserUnavailable);}
+    business.suppressed=false;business.storage_hold=false;business.changed_browser();
+    Ok(())
+}
 fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sender<Action>,tx:Sender<Event>,window:usize,ui_busy:Arc<AtomicBool>){
     let mut web:Option<WebSession>=None;
     let mut rows:Vec<(String,&'static str)>=Vec::new();
@@ -1261,11 +1285,12 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
         }
         let log_code=match &action{
             Action::Restore=>LogCode::Restore,Action::Code(..)=>LogCode::CodeRequest,Action::Login(..)=>LogCode::Login,Action::Logout(..)=>LogCode::Logout,Action::Exit(..)=>LogCode::Exit,
-            Action::OpenWeb=>LogCode::WebOpen,Action::CheckWeb=>LogCode::WebCheck,Action::ProtectWeb=>LogCode::WebProtect,Action::UnlockWeb(..)=>LogCode::WebUnlock,Action::StopWeb(..)|Action::StorageMove(..)=>LogCode::WebStop,
+            Action::OpenWeb=>LogCode::WebOpen,Action::CheckWeb=>LogCode::WebCheck,Action::ProtectWeb=>LogCode::WebProtect,Action::UnlockWeb(..)=>LogCode::WebUnlock,Action::StopWeb(..)|Action::ResetWeb(..)|Action::StorageMove(..)=>LogCode::WebStop,
             Action::ManualSearch(..)=>LogCode::ManualSearch,Action::ManualConfirm(..)=>LogCode::ManualConfirm,Action::SkuRefresh=>LogCode::SkuRefresh,Action::SkuManual(..)=>LogCode::SkuManual,Action::NetworkRefresh|Action::NetworkProfiles|Action::NetworkSave(..)|Action::NetworkTest=>LogCode::NetworkRefresh,Action::Schedule(..)=>LogCode::Schedule,Action::PickerKick(..)=>LogCode::PickerKick,Action::RosterRefresh=>LogCode::RosterRefresh,Action::HandoffRefresh=>LogCode::HandoffRefresh,Action::HandoffSend(..)=>LogCode::HandoffSend,Action::PickerUnlock(..)=>LogCode::PickerUnlock,_=>LogCode::ActionFailed};
-        let invalidate=matches!(&action,Action::Restore|Action::Login(..)|Action::Logout(..)|Action::Exit(..)|Action::OpenWeb|Action::ProtectWeb|Action::UnlockWeb(..)|Action::StopWeb(..)|Action::StorageMove(..));
+        let invalidate=matches!(&action,Action::Restore|Action::Login(..)|Action::Logout(..)|Action::Exit(..)|Action::OpenWeb|Action::ProtectWeb|Action::UnlockWeb(..)|Action::StopWeb(..)|Action::ResetWeb(..)|Action::StorageMove(..));
         if invalidate{rows.clear();}
         let storage_change=matches!(&action,Action::StorageMove(..));
+        let profile_reset=matches!(&action,Action::ResetWeb(..));
         let authenticating=matches!(&action,Action::Restore|Action::Login(..));
         let browser_change=matches!(&action,Action::OpenWeb|Action::ProtectWeb|Action::UnlockWeb(..)|Action::StopWeb(..));
         if browser_change{
@@ -1304,6 +1329,11 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
             Action::ProtectWeb=>(web.as_mut().ok_or(Error::BrowserUnavailable).and_then(WebSession::protect),"Đã bảo vệ Web Agent.",false),
             Action::UnlockWeb(password)=>(if business.route_blocked(){Err(Error::BrowserUnavailable)}else{web.as_mut().ok_or(Error::BrowserUnavailable).and_then(|w|w.unlock(&mut runtime,&password.0))},"Đã xác minh mở khóa Web Agent.",false),
             Action::StopWeb(password)=>(runtime.verify_action(&password.0).and_then(|_|stop_web(&mut web)).map(|_|{business.suppressed=true;}),"Đã tắt Web Agent.",false),
+            Action::ResetWeb(proof)=>{
+                let result=if storage_scan.as_ref().is_some_and(|t|!t.is_finished())||update.task.is_some()||update.ready.is_some(){Err(Error::LocalStorage)}
+                    else{reset_browser_profile(&mut runtime,&mut business,&mut web,&proof,&tx,window)};
+                (result,"Đã xóa dữ liệu Web Agent Rust và mở phiên mới. Đăng nhập WMS lại.",false)
+            },
             Action::StorageMove(target)=>{
                 let result=if storage_scan.as_ref().is_some_and(|t|!t.is_finished())||update.task.is_some()||update.ready.is_some(){Err(Error::LocalStorage)}
                     else{move_browser_storage(&mut runtime,&mut business,&mut web,&target,&tx,window)};
@@ -1442,6 +1472,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
             else{"Phiên đã mất quyền. Chưa xác minh dọn dẹp cục bộ; không thể tiếp tục nghiệp vụ."}
         }else{match &result{
             Ok(())=>ok_text,
+            Err(_) if profile_reset&&business.storage_hold=>"Không hoàn tất xóa phiên Web. Dữ liệu có thể đã bị xóa; nghiệp vụ được giữ tạm dừng.",
             Err(_) if storage_change&&business.storage_hold=>"Không xác minh đổi nơi lưu. Đã giữ trạng thái tạm dừng nghiệp vụ; kiểm tra và khởi động lại Agent.",
             Err(_) if storage_change=>"Không hoàn tất đổi nơi lưu Web Agent. Kiểm tra thư mục đích hoặc thử lại khi Agent rảnh.",
             Err(e)=>error_text(e)
@@ -1454,7 +1485,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
         let web_open=web.is_some();let web_locked=web.as_ref().is_none_or(WebSession::protected);
         if !notify(&tx,window,Event::Finished{authenticated,user,status,close:close&&result.is_ok(),web_open,web_locked}){break;}
         if close&&result.is_ok(){break;}
-        if RELEASE_PARITY_READY&&result.is_ok()&&(authenticating||storage_change){let _=usage_commands.send(Action::StorageMeasure);}
+        if RELEASE_PARITY_READY&&result.is_ok()&&(authenticating||storage_change||profile_reset){let _=usage_commands.send(Action::StorageMeasure);}
         if RELEASE_PARITY_READY&&authenticated{if usage.restore_pending{usage.restore(&mut runtime,&usage_commands,&tx,window);}wake();}
     }
     watchdog.planned_exit();
@@ -1469,7 +1500,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
 }
 struct Controls{title:H,heading:H,user_label:H,user:H,password_label:H,password:H,
     login:H,code:H,logout:H,exit:H,status:H,runtime:H,overview_tab:H,web_tab:H,
-    web_open:H,web_check:H,web_protect:H,web_stop:H,storage_open:H,storage_move:H,storage_refresh:H,storage_size:H,repair_button:H,viewport:H,
+    web_open:H,web_check:H,web_protect:H,web_stop:H,web_reset:H,storage_open:H,storage_move:H,storage_refresh:H,storage_size:H,repair_button:H,viewport:H,
     manual_tab:H,manual_label:H,manual_query:H,manual_search:H,manual_rows:H,manual_confirm:H,manual_all:H,
     sku_tab:H,sku_refresh:H,sku_run:H,sku_rows:H,network:H,network_refresh:H,network_config:H,network_test:H,pda_tab:H,pda_refresh:H,pda_kick:H,pda_close:H,pda_call:H,pda_chat:H,pda_message:H,pda_resolve:H,pda_bulk:H,pda_bulk_proof:H,pda_remote:H,pda_rows:H,shift_tab:H,shift_status:H,shift_yes:H,shift_no:H,shift_extend:H,shift_cancel:H,shift_early:H,handoff_label:H,handoff_rows:H,handoff_refresh:H,handoff_send:H,history_tab:H,history_status:H,history_grid:H,lock_tab:H,lock_status:H,lock_grid:H,lock_unlock:H,desktop_title:H,desktop_interval:H,desktop_values:H,desktop_chart:H,usage_tab:H,usage_range:H,usage_refresh:H,usage_status:H,usage_local:H,usage_grid:H,update_button:H,autostart:H}
 fn child(parent:H,instance:H,class:&str,title:&str,id:u16,style:u32,ex:u32)->io::Result<H>{
@@ -1749,7 +1780,7 @@ impl Controls{
             runtime:label(if RELEASE_PARITY_READY{"Relay: chưa xác minh phiên và vai trò Agent."}else{"Bản tích hợp nội bộ: HA, Confirm tự động và SKU chưa kích hoạt. Không dùng vận hành."})?,
             overview_tab:button("Tổng quan",ID_OVERVIEW)?,web_tab:button("Web Agent",ID_WEB_TAB)?,
             web_open:button("Mở Web Agent",ID_WEB_OPEN)?,web_check:button("Kiểm tra Web",ID_WEB_CHECK)?,
-            web_protect:button("Mở khóa Web",ID_WEB_PROTECT)?,web_stop:button("Tắt Web Agent",ID_WEB_STOP)?,
+            web_protect:button("Mở khóa Web",ID_WEB_PROTECT)?,web_stop:button("Tắt Web Agent",ID_WEB_STOP)?,web_reset:button("Xóa phiên Web",ID_WEB_RESET)?,
             storage_open:button("Mở thư mục dữ liệu",ID_STORAGE_OPEN)?,storage_move:button("Đổi nơi lưu",ID_STORAGE_MOVE)?,
             storage_refresh:button("Làm mới dung lượng",ID_STORAGE_MEASURE)?,storage_size:label("Dung lượng Web Agent: chưa đọc")?,
             repair_button:button("Tải Web Agent",ID_WEB_REPAIR)?,
@@ -1815,7 +1846,7 @@ impl Controls{
         for h in [self.storage_open,self.storage_move,self.storage_refresh,self.storage_size,self.repair_button]{
             unsafe{ShowWindow(h,if web||!(manual||sku||pda||shift||history||locks||usage){5}else{0});}
         }
-        for h in [self.web_open,self.web_check,self.web_protect,self.web_stop,self.viewport]{
+        for h in [self.web_open,self.web_check,self.web_protect,self.web_stop,self.web_reset,self.viewport]{
             unsafe{ShowWindow(h,if web{5}else{0});}
         }
         for h in [self.manual_label,self.manual_query,self.manual_search,self.manual_rows,self.manual_confirm,self.manual_all]{
@@ -1875,8 +1906,8 @@ impl Controls{
             at(self.runtime,left,265,inner,42);
             unsafe{MoveWindow(self.manual_rows,left,scale(312),inner,(r.bottom-scale(332)).max(1),1);}
         }else if web{
-            let w=(inner-gap*3)/4;
-            for (i,h) in [self.web_open,self.web_check,self.web_protect,self.web_stop].into_iter().enumerate(){
+            let w=(inner-gap*4)/5;
+            for (i,h) in [self.web_open,self.web_check,self.web_protect,self.web_stop,self.web_reset].into_iter().enumerate(){
                 at(h,left+(w+gap)*i as i32,96,w,32);
             }
             at(self.storage_open,left,136,half,32);at(self.storage_move,left+half+gap,136,half,32);
@@ -2013,6 +2044,7 @@ impl State{
         enabled(self.controls.manual_confirm,manual&&self.manual_rows.iter().any(|(_,s)|*s=="READY"));
         enabled(self.controls.manual_all,manual&&self.manual_rows.len()>=2&&self.manual_rows.iter().any(|(_,s)|*s=="READY"));
         enabled(self.controls.storage_open,!self.busy);
+        enabled(self.controls.web_reset,RELEASE_PARITY_READY&&usable&&self.authenticated&&!self.sku_busy&&!self.update_busy&&!self.storage_measure_busy&&!self.update_ready&&!self.repair_ready);
         enabled(self.controls.storage_move,RELEASE_PARITY_READY&&usable&&self.authenticated&&!self.sku_busy&&!self.update_busy&&!self.storage_measure_busy&&!self.update_ready&&!self.repair_ready);
         enabled(self.controls.storage_refresh,RELEASE_PARITY_READY&&usable&&!self.storage_measure_busy&&!self.update_busy);
         enabled(self.controls.repair_button,RELEASE_PARITY_READY&&usable&&self.authenticated&&!self.web_open&&!self.bundle_ready&&!self.update_busy);
@@ -2276,6 +2308,13 @@ impl State{
                     },
                     Ok(None)=>{},
                     Err(_)=>text(self.controls.status,"Không mở được hộp chọn thư mục.")
+                }
+            },
+            ID_WEB_RESET if RELEASE_PARITY_READY&&self.authenticated&&!self.sku_busy&&!self.update_busy&&!self.storage_measure_busy&&!self.update_ready&&!self.repair_ready=>{
+                if unsafe{MessageBoxW(hwnd,wide("Xóa cookie, phiên đăng nhập và cache WMS của Web Agent Rust trên máy này? Dữ liệu Agent, C# và bộ cài giữ nguyên. Agent sẽ tạm dừng, đóng Web và mở phiên mới; cần đăng nhập WMS lại.").as_ptr(),wide("Xác nhận xóa phiên Web").as_ptr(),0x134)}==6{
+                    let proof=self.password();
+                    if proof.0.is_empty(){text(self.controls.status,"Nhập mật khẩu hoặc mã xác thực để xác nhận xóa phiên Web.");}
+                    else{self.start(Action::ResetWeb(proof));}
                 }
             },
             ID_WEB_OPEN if self.authenticated&&!self.web_open=>self.start(Action::OpenWeb),
@@ -2656,7 +2695,7 @@ fn startup_smoke()->io::Result<i32>{
     let usage_ok=render_report(controls.usage_grid,&[usage_row])&&unsafe{SendMessageW(controls.usage_grid,0x1004,0,0)==1};
     unsafe{SendMessageW(controls.usage_grid,0x1009,0,0);}
     let labels=read_text(controls.login,128)=="Đăng nhập Agent"&&
-        read_text(controls.web_open,128)=="Mở Web Agent"&&
+        read_text(controls.web_open,128)=="Mở Web Agent"&&read_text(controls.web_reset,128)=="Xóa phiên Web"&&
         read_text(controls.storage_open,128)=="Mở thư mục dữ liệu"&&read_text(controls.storage_move,128)=="Đổi nơi lưu"&&
         read_text(controls.repair_button,128)=="Tải Web Agent"&&read_text(controls.storage_refresh,128)=="Làm mới dung lượng"&&
         (if RELEASE_PARITY_READY{read_text(controls.runtime,256).contains("chưa xác minh")}else{read_text(controls.runtime,256).contains("Không dùng vận hành")});

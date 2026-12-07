@@ -359,7 +359,10 @@ fn prepare(mut options:Options)->Result<Options>{
             if Path::new(configured.trim())!=moved_root.as_path()||
                 fs::read(moved_root.join(".supra-rust-browser-root")).map_err(|_|fail())?!=b"SUPRA_RUST_V2_BROWSER_ROOT\n"||
                 fs::read(moved_root.join("synthetic-storage-smoke.txt")).map_err(|_|fail())?!=b"offline-migration-fixture"||
-                !expected.is_dir()||!moved.is_dir(){return Err(fail());}
+                !expected.is_dir(){return Err(fail());}
+            if !moved.is_dir(){
+                if fs::symlink_metadata(&moved).is_ok()||fs::read(moved_root.join("synthetic-reset-smoke.txt")).map_err(|_|fail())?!=b"offline-reset-fixture"{return Err(fail());}
+            }
         }else{return Err(fail());}
     }
     // Validate the canonical existing ancestor and uncreated suffix before

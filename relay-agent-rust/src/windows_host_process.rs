@@ -162,6 +162,16 @@ pub fn offline_host_smoke()->io::Result<()>{
         migration.rollback(&paths)?;
         return Err(e);
     }
+    // Reset the actual closed migrated WebView2 profile and reopen it fresh.
+    let profile=target.join("webview2-fixed-profile");
+    let reset_probe=profile.join("synthetic-reset-smoke.txt");
+    std::fs::write(&reset_probe,b"offline-reset-fixture")?;
+    crate::windows_browser_storage::reset_closed_profile(&paths)?;
+    if std::fs::symlink_metadata(&profile).is_ok()||!probe.is_file()||
+        std::fs::read(target.join("synthetic-storage-smoke.txt"))?!=b"offline-migration-fixture"{return Err(denied());}
+    std::fs::write(target.join("synthetic-reset-smoke.txt"),b"offline-reset-fixture")?;
+    if let Err(e)=offline_blank_roundtrip(&base,&paths.runtime){migration.rollback(&paths)?;return Err(e);}
+    if !profile.is_dir()||reset_probe.exists(){return Err(denied());}
     if !migration.finalize(&paths)?||source.exists()||
         crate::windows_browser_storage::current_root(&paths)?!=target{return Err(denied());}
     Ok(())

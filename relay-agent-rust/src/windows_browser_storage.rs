@@ -343,6 +343,28 @@ pub fn choose_folder(owner:usize)->io::Result<Option<PathBuf>>{
     if ok==0||len==0{return Err(denied());}
     Ok(Some(PathBuf::from(OsString::from_wide(&path[..len]))))
 }
+/// E196: remove only the exact owned WMS profile after verified Host shutdown.
+/// Preserve the browser root/config, runtime, app and Agent session. Revalidate
+/// the full tree before every bounded retry; never follow a reparse point.
+pub fn reset_closed_profile(p:&LocalPaths)->io::Result<()>{
+    let root=current_root(p)?;
+    let profile=root.join("webview2-fixed-profile");
+    for attempt in 0..6{
+        if !same(&current_root(p)?,&root)||!same(&resolved(&profile)?,&profile){return Err(denied());}
+        let Some(meta)=checked_meta(&profile)? else{return Ok(());};
+        if !meta.is_dir(){return Err(denied());}
+        // No marker exception for the profile itself.
+        checked_meta(&profile.join(MARK))?;
+        traverse(&profile,None)?;
+        match fs::remove_dir_all(&profile){
+            Ok(())=>{if checked_meta(&profile)?.is_none(){return Ok(());}},
+            Err(e) if matches!(e.kind(),io::ErrorKind::PermissionDenied|io::ErrorKind::Other|io::ErrorKind::DirectoryNotEmpty)&&attempt<5=>{},
+            Err(e)=>return Err(e),
+        }
+        if attempt<5{std::thread::sleep(std::time::Duration::from_millis(400));}
+    }
+    Err(io::Error::other("PROFILE_CLEAR_INCOMPLETE"))
+}
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -392,6 +414,28 @@ mod tests{
         assert!(result.contains("Runtime cài 32 B"));assert!(result.contains("Profile/cache 7 B"));
         assert!(result.contains("Tổng 39 B"));
         cancel.store(true,Ordering::Release);assert!(measure(&p,&cancel).is_err());
+    }
+    #[test]
+    fn reset_only_active_owned_profile_and_reject_file_collision(){
+        let (f,p,selected)=fixture();
+        let old=current_root(&p).unwrap();
+        let target=target_root(&p,&selected).unwrap();
+        let migration=migrate_closed(&p,&target).unwrap().unwrap();
+        fs::write(target.join("other-data"),b"keep").unwrap();
+        fs::write(p.data.join("agent-session-fixture"),b"keep").unwrap();
+        let legacy=f.0.join("SUPRA Inventory");fs::create_dir(&legacy).unwrap();fs::write(legacy.join("legacy"),b"keep").unwrap();
+        reset_closed_profile(&p).unwrap();
+        assert!(!target.join("webview2-fixed-profile").exists());
+        assert!(old.join("webview2-fixed-profile/synthetic-cache").is_file());
+        assert_eq!(fs::read(target.join("other-data")).unwrap(),b"keep");
+        assert_eq!(fs::read(p.data.join("agent-session-fixture")).unwrap(),b"keep");
+        assert_eq!(fs::read(legacy.join("legacy")).unwrap(),b"keep");
+        assert_eq!(current_root(&p).unwrap(),target);
+        reset_closed_profile(&p).unwrap();
+        fs::write(target.join("webview2-fixed-profile"),b"collision").unwrap();
+        assert!(reset_closed_profile(&p).is_err());
+        assert_eq!(fs::read(target.join("webview2-fixed-profile")).unwrap(),b"collision");
+        migration.rollback(&p).unwrap();
     }
     #[test]
     fn configured_root_requires_marker_and_host_uses_it(){

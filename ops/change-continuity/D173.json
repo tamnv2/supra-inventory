@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E435",
+    "id": "D173-E436",
     "date_vn": "2026-12-07",
-    "summary": "Verified E434 full native storage smoke; integrate v195 signed Web repair and on-demand size display",
-    "status": "RUST_WEB_BUNDLE_REPAIR_AND_STORAGE_MEASURE_CANDIDATE__PARITY_HELD",
+    "summary": "Port v195 E196 protected owned Web profile reset and native fresh reopen",
+    "status": "RUST_WEB_PROFILE_RESET_CANDIDATE__FULL_PARITY_HELD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -9779,6 +9779,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E436",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Port v195 E196 protected owned Web profile reset and native fresh reopen",
+      "status": "RUST_WEB_PROFILE_RESET_CANDIDATE__FULL_PARITY_HELD",
+      "owner_approval": true,
+      "facts": [
+        "E435 exact d2915c61ab021edc336668181bb48ec1418b52b7, CI 47830717019 observed core:success, dom-syntax:success, host:success, package-smoke:failure, candidate-evidence:skipped. New candidate requires consolidated CI; no full PASS inferred.",
+        "Direct v195 D173E196BrowserSession.cs and SupraConfirmBrowser.cs ResetOwnedAgentWmsProfile: default-No confirmation, current Agent authentication, pending Confirm/SKU idle fence, stop business/owned Host before deletion, only active WMS profile, bounded six attempts/400 ms, reject reparse/file collisions, new protected owned Host/CDP, no WMS login proof assumed. Failure after shutdown retains local business hold. No C# profile, Agent session, runtime, OTA, provider, D172 or Stable changes.",
+        "Native offline genuine WebView2 smoke now also resets migrated profile and opens a fresh protected blank Host, proving fixture removed and other storage preserved; test active root, legacy/session preservation and file collision. UI layout remains candidate, not approved parity."
+      ],
+      "evidence": "PR1006 E435 exact CI; E436 direct v195 source 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c; agent_window, windows_browser_storage, windows_host_process, Host native test admission.",
+      "unverified": [
+        "E436 native CI and consolidated package smoke; full v195 UI/Usage/monitoring parity, operational/mixed fleet and independent signed release."
+      ],
+      "next_action": "Verify new exact CI, fix failures, continue remaining v195 runtime/UI parity and operational/mixed fleet gates; sign and publish only when all mandatory gates satisfied.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -11087,8 +11111,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_WEB_BUNDLE_REPAIR_AND_STORAGE_MEASURE_CANDIDATE__PARITY_HELD",
-    "ci": "E435_NATIVE_CI_PENDING__E434_CORE_5_OF_5_PASS",
+    "code": "RUST_WEB_PROFILE_RESET_CANDIDATE__FULL_PARITY_HELD",
+    "ci": "E436_NATIVE_CI_PENDING__E435_OBSERVED_core:success, dom-syntax:success, host:success, package-smoke:failure, candidate-evidence:skipped",
     "release": "HOLD_PARITY_AND_SIGNED_DISTRIBUTION_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
