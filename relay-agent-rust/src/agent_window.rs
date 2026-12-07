@@ -297,6 +297,13 @@ fn manual_rows_confirm(runtime:&mut SessionRuntime<'_>,web:&mut Option<WebSessio
 // are implemented and verified. The real lifecycle below is compiled.
 const RELEASE_PARITY_READY:bool=false;
 
+// Only the private offline smoke owns IsolatedSmoke. It has an in-memory
+// command receiver, never SessionRuntime, provider credentials or a worker.
+// This admission is deliberately UI-only; the live worker and release gate
+// still require the exact compile-time release parity flag.
+#[derive(Clone,Copy)]
+enum UiAdmission{Live,IsolatedSmoke}
+
 fn sku_error(error:&supra_agent_core::sku_publish::Error)->&'static str{
     use supra_agent_core::sku_publish::Error::*;
     match error{
@@ -1418,9 +1425,10 @@ impl Controls{
         }
     }
 }
-struct State{controls:Controls,configured:bool,busy:bool,ui_busy:Arc<AtomicBool>,authenticated:bool,
+struct State{admission:UiAdmission,controls:Controls,configured:bool,busy:bool,ui_busy:Arc<AtomicBool>,authenticated:bool,
     tx:Option<Sender<Action>>,rx:Option<Receiver<Event>>,web_tab:bool,manual_tab:bool,sku_tab:bool,pda_tab:bool,shift_tab:bool,history_tab:bool,history_view:HistoryView,history_dirty:bool,lock_tab:bool,lock_rows:Vec<supra_agent_core::rate_wire::LockView>,lock_busy:bool,shift:ScheduleView,last_shift_prompt:Option<i64>,network_busy:bool,sku_ready:bool,sku_busy:bool,web_open:bool,web_locked:bool,web_window:Option<HostWindow>,tray_available:bool,tray_recreated:u32,manual_rows:Vec<(String,&'static str)>,last_consent_id:Option<String>,handoff_choices:Vec<(String,String)>,handoff_owner:bool,desktop:Option<desktop_resources::Lane>,desktop_ms:u32,desktop_active:bool,desktop_epoch:u64,usage_tab:bool,usage_allowed:bool,usage_busy:bool,usage_range:UsageWindow,usage_cache:std::collections::HashMap<UsageWindow,UsageSnapshot>,update_busy:bool,update_ready:bool,support_busy:bool}
 impl State{
+    fn business_ready(&self)->bool{RELEASE_PARITY_READY||matches!(self.admission,UiAdmission::IsolatedSmoke)}
     fn desktop_visible(&self)->bool{!(self.web_tab||self.manual_tab||self.sku_tab||self.pda_tab||self.shift_tab||self.history_tab||self.lock_tab||self.usage_tab)}
     fn clear_usage(&mut self){
         self.usage_tab=false;self.usage_allowed=false;self.usage_busy=false;self.usage_cache.clear();
@@ -1442,7 +1450,7 @@ impl State{
         text(self.controls.usage_local,&local);
     }
     fn request_usage(&mut self){
-        if self.usage_allowed&&self.authenticated&&!self.usage_busy&&RELEASE_PARITY_READY{
+        if self.usage_allowed&&self.authenticated&&!self.usage_busy&&self.business_ready(){
             if self.tx.as_ref().is_some_and(|tx|tx.send(Action::UsageFetch(self.usage_range)).is_ok()){
                 self.usage_busy=true;text(self.controls.usage_status,"Đang tải số liệu · không chặn Confirm.");
             }
@@ -1486,25 +1494,25 @@ impl State{
         enabled(self.controls.exit,!self.busy);
         enabled(self.controls.overview_tab,!self.busy);
         enabled(self.controls.update_button,RELEASE_PARITY_READY&&usable&&!self.update_busy);
-        enabled(self.controls.usage_tab,usable&&self.usage_allowed);enabled(self.controls.usage_refresh,RELEASE_PARITY_READY&&usable&&self.usage_allowed&&!self.usage_busy);enabled(self.controls.usage_range,usable&&self.usage_allowed&&!self.usage_busy);
+        enabled(self.controls.usage_tab,usable&&self.usage_allowed);enabled(self.controls.usage_refresh,self.business_ready()&&usable&&self.usage_allowed&&!self.usage_busy);enabled(self.controls.usage_range,usable&&self.usage_allowed&&!self.usage_busy);
         enabled(self.controls.web_tab,usable&&self.authenticated);
         enabled(self.controls.manual_tab,usable&&self.authenticated);
         enabled(self.controls.sku_tab,usable&&self.authenticated);
         enabled(self.controls.pda_tab,usable&&self.authenticated);
-        let handoff=RELEASE_PARITY_READY&&usable&&self.authenticated&&self.handoff_owner;
+        let handoff=self.business_ready()&&usable&&self.authenticated&&self.handoff_owner;
         enabled(self.controls.handoff_refresh,handoff);enabled(self.controls.handoff_send,handoff&&!self.handoff_choices.is_empty());enabled(self.controls.handoff_rows,handoff);
         enabled(self.controls.shift_tab,usable&&self.authenticated);enabled(self.controls.history_tab,usable&&self.authenticated);
         enabled(self.controls.lock_tab,usable&&self.authenticated&&!self.lock_rows.is_empty());
-        enabled(self.controls.lock_unlock,RELEASE_PARITY_READY&&usable&&self.authenticated&&!self.lock_busy&&!self.lock_rows.is_empty());
-        let shift=RELEASE_PARITY_READY&&usable&&self.authenticated;
+        enabled(self.controls.lock_unlock,self.business_ready()&&usable&&self.authenticated&&!self.lock_busy&&!self.lock_rows.is_empty());
+        let shift=self.business_ready()&&usable&&self.authenticated;
         enabled(self.controls.shift_yes,shift&&self.shift.prompt.is_some());
         enabled(self.controls.shift_no,shift&&self.shift.prompt.is_some());
         enabled(self.controls.shift_extend,shift&&self.shift.extend);
         enabled(self.controls.shift_cancel,shift&&self.shift.cancel);
         enabled(self.controls.shift_early,shift&&self.shift.early);
-        enabled(self.controls.network_refresh,RELEASE_PARITY_READY&&usable&&self.authenticated&&!self.network_busy);
-        enabled(self.controls.sku_refresh,RELEASE_PARITY_READY&&usable&&self.authenticated&&!self.sku_busy);
-        enabled(self.controls.sku_run,RELEASE_PARITY_READY&&usable&&self.authenticated&&self.sku_ready&&!self.sku_busy);
+        enabled(self.controls.network_refresh,self.business_ready()&&usable&&self.authenticated&&!self.network_busy);
+        enabled(self.controls.sku_refresh,self.business_ready()&&usable&&self.authenticated&&!self.sku_busy);
+        enabled(self.controls.sku_run,self.business_ready()&&usable&&self.authenticated&&self.sku_ready&&!self.sku_busy);
         let manual=usable&&self.authenticated&&self.web_open&&self.web_locked;
         enabled(self.controls.manual_query,manual);enabled(self.controls.manual_search,manual);
         enabled(self.controls.manual_rows,manual);
@@ -1596,7 +1604,7 @@ impl State{
             },
             ID_USAGE_REFRESH if self.usage_tab=>self.request_usage(),
             ID_LOCK_TAB if self.authenticated&&!self.lock_rows.is_empty()=>{self.web_tab=false;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;self.history_tab=false;self.lock_tab=true;self.layout(hwnd,false);},
-            ID_LOCK_UNLOCK if RELEASE_PARITY_READY&&self.authenticated&&!self.lock_busy=>{
+            ID_LOCK_UNLOCK if self.business_ready()&&self.authenticated&&!self.lock_busy=>{
                 let index=unsafe{SendMessageW(self.controls.lock_grid,0x100c,usize::MAX,2)};
                 if index>=0{if let Some(v)=self.lock_rows.get(index as usize).filter(|v|v.until>usage_guard::now_ms()).cloned(){
                     if unsafe{MessageBoxW(hwnd,wide(&format!("Mở khóa Picker {}?",v.user)).as_ptr(),wide("Xác nhận mở khóa").as_ptr(),0x00000134)}==6{self.start(Action::PickerUnlock(v.key));}
@@ -1609,26 +1617,26 @@ impl State{
             ID_SKU_TAB if self.authenticated=>{self.web_tab=false;self.manual_tab=false;self.sku_tab=true;self.pda_tab=false;self.shift_tab=false;self.layout(hwnd,false);},
             ID_PDA_TAB if self.authenticated=>{self.web_tab=false;self.manual_tab=false;self.sku_tab=false;self.pda_tab=true;self.shift_tab=false;self.layout(hwnd,false);},
             ID_SHIFT_TAB if self.authenticated=>{self.web_tab=false;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=true;self.layout(hwnd,false);},
-            ID_SHIFT_YES|ID_SHIFT_NO if RELEASE_PARITY_READY&&self.authenticated=>{
+            ID_SHIFT_YES|ID_SHIFT_NO if self.business_ready()&&self.authenticated=>{
                 if let Some(boundary)=self.shift.prompt{self.start(Action::Schedule(ScheduleAction::Prompt{extend:id==ID_SHIFT_YES,boundary}));}
             },
-            ID_SHIFT_EXTEND if RELEASE_PARITY_READY&&self.authenticated&&self.shift.extend=>self.start(Action::Schedule(ScheduleAction::Extend)),
-            ID_SHIFT_EARLY if RELEASE_PARITY_READY&&self.authenticated&&self.shift.early=>self.start(Action::Schedule(ScheduleAction::EarlyStart)),
-            ID_SHIFT_CANCEL if RELEASE_PARITY_READY&&self.authenticated&&self.shift.cancel=>{
+            ID_SHIFT_EXTEND if self.business_ready()&&self.authenticated&&self.shift.extend=>self.start(Action::Schedule(ScheduleAction::Extend)),
+            ID_SHIFT_EARLY if self.business_ready()&&self.authenticated&&self.shift.early=>self.start(Action::Schedule(ScheduleAction::EarlyStart)),
+            ID_SHIFT_CANCEL if self.business_ready()&&self.authenticated&&self.shift.cancel=>{
                 if unsafe{MessageBoxW(hwnd,wide("Huỷ tăng ca ngay? App/PDA và Web sẽ chuyển sang trạng thái nghỉ sau khi lệnh được đồng bộ.").as_ptr(),
                     wide("Kết thúc tăng ca").as_ptr(),0x00000134)}==6{self.start(Action::Schedule(ScheduleAction::Cancel));}
             },
-            ID_HANDOFF_REFRESH if RELEASE_PARITY_READY&&self.authenticated&&self.handoff_owner=>self.start(Action::HandoffRefresh),
-            ID_HANDOFF_SEND if RELEASE_PARITY_READY&&self.authenticated&&self.handoff_owner=>{
+            ID_HANDOFF_REFRESH if self.business_ready()&&self.authenticated&&self.handoff_owner=>self.start(Action::HandoffRefresh),
+            ID_HANDOFF_SEND if self.business_ready()&&self.authenticated&&self.handoff_owner=>{
                 let index=unsafe{SendMessageW(self.controls.handoff_rows,0x0188,0,0)};
                 if index>=0{if let Some((id,label))=self.handoff_choices.get(index as usize).cloned(){
                     let prompt=format!("Chuyển PRIMARY sang {}? Máy đích phải reload Web Confirm thật và xác minh lease.",label);
                     if unsafe{MessageBoxW(hwnd,wide(&prompt).as_ptr(),wide("Chuyển Agent chính").as_ptr(),0x00000134)}==6{self.start(Action::HandoffSend(id));}
                 }}
             },
-            ID_NETWORK_REFRESH if RELEASE_PARITY_READY&&self.authenticated=>self.start(Action::NetworkRefresh),
-            ID_SKU_REFRESH if RELEASE_PARITY_READY&&self.authenticated&&!self.sku_busy=>self.start(Action::SkuRefresh),
-            ID_SKU_RUN if RELEASE_PARITY_READY&&self.authenticated&&self.sku_ready&&!self.sku_busy=>{
+            ID_NETWORK_REFRESH if self.business_ready()&&self.authenticated=>self.start(Action::NetworkRefresh),
+            ID_SKU_REFRESH if self.business_ready()&&self.authenticated&&!self.sku_busy=>self.start(Action::SkuRefresh),
+            ID_SKU_RUN if self.business_ready()&&self.authenticated&&self.sku_ready&&!self.sku_busy=>{
                 let proof=self.password();if proof.0.is_empty(){text(self.controls.status,"Nhập mật khẩu hoặc mã xác thực để cập nhật SKU.");}
                 else{self.start(Action::SkuManual(proof));}
             },
@@ -1737,7 +1745,7 @@ impl State{
                 },
                 Some(Event::VpsNotice(notice))=>{
                     match notice{
-                        Some(n) if self.authenticated&&RELEASE_PARITY_READY=>{
+                        Some(n) if self.authenticated&&self.business_ready()=>{
                             if self.last_consent_id.as_deref()!=Some(n.request_id.as_str()){
                                 if let Some(tx)=self.tx.clone(){
                                     let id=n.request_id.clone();
@@ -1923,6 +1931,45 @@ fn create_window()->io::Result<(H,Controls)>{
         Err(e)=>{unsafe{DestroyWindow(hwnd);}Err(e)},
     }
 }
+// Exercise actual UI dispatch and admission independently of release parity.
+// No worker is created; the only destination is this function's local channel.
+// This is command-routing evidence, not an operational or mixed-fleet receipt.
+fn isolated_business_ui_smoke(state:&mut State,hwnd:H)->bool{
+    let (tx,rx)=mpsc::channel();
+    state.tx=Some(tx);state.configured=true;state.authenticated=true;
+    state.usage_allowed=true;state.handoff_owner=true;state.shift.extend=true;
+    let mut ok=true;
+    if !RELEASE_PARITY_READY{
+        state.command(hwnd,ID_NETWORK_REFRESH);
+        ok&=!state.busy&&matches!(rx.try_recv(),Err(mpsc::TryRecvError::Empty));
+    }
+    state.admission=UiAdmission::IsolatedSmoke;state.update();
+    state.command(hwnd,ID_NETWORK_REFRESH);
+    ok&=state.busy&&matches!(rx.try_recv(),Ok(Action::NetworkRefresh));
+    state.command(hwnd,ID_NETWORK_REFRESH);
+    ok&=matches!(rx.try_recv(),Err(mpsc::TryRecvError::Empty));
+    for (id,expected) in [(ID_SKU_REFRESH,0),(ID_SHIFT_EXTEND,1),(ID_HANDOFF_REFRESH,2)]{
+        state.busy=false;state.ui_busy.store(false,Ordering::Release);
+        state.command(hwnd,id);
+        ok&=state.busy&&matches!((expected,rx.try_recv()),
+            (0,Ok(Action::SkuRefresh))|(1,Ok(Action::Schedule(ScheduleAction::Extend)))|(2,Ok(Action::HandoffRefresh)));
+    }
+    state.busy=false;state.ui_busy.store(false,Ordering::Release);
+    state.usage_tab=true;
+    state.command(hwnd,ID_USAGE_REFRESH);
+    ok&=state.usage_busy&&matches!(rx.try_recv(),Ok(Action::UsageFetch(UsageWindow::Day)));
+    state.command(hwnd,ID_USAGE_REFRESH);
+    ok&=matches!(rx.try_recv(),Err(mpsc::TryRecvError::Empty));
+    state.authenticated=false;state.usage_busy=false;
+    state.command(hwnd,ID_NETWORK_REFRESH);state.command(hwnd,ID_SKU_REFRESH);
+    state.command(hwnd,ID_SHIFT_EXTEND);state.command(hwnd,ID_HANDOFF_REFRESH);
+    state.command(hwnd,ID_USAGE_REFRESH);
+    ok&=!state.busy&&!state.usage_busy&&matches!(rx.try_recv(),Err(mpsc::TryRecvError::Empty));
+    // Drop the fixture sender before entering the ordinary window smoke.
+    state.tx=None;state.configured=false;state.usage_allowed=false;state.usage_tab=false;
+    state.handoff_owner=false;state.shift=Default::default();state.admission=UiAdmission::Live;
+    state.update();ok
+}
 fn startup_smoke()->io::Result<i32>{
     let (hwnd,controls)=create_window()?;
     controls.layout(hwnd,true,false,false,false,false,false,false,false,false,false);
@@ -1949,8 +1996,9 @@ fn startup_smoke()->io::Result<i32>{
     // Native message-level regression: fake only shell availability in this
     // offline smoke. Exercise the real SC_MINIMIZE, tray restore and SC_CLOSE
     // handlers on one HWND. No authenticated session or provider requests.
-    let state=State{controls,configured:false,busy:false,ui_busy:Arc::new(AtomicBool::new(false)),authenticated:false,tx:None,rx:None,
+    let mut state=State{admission:UiAdmission::Live,controls,configured:false,busy:false,ui_busy:Arc::new(AtomicBool::new(false)),authenticated:false,tx:None,rx:None,
         web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,history_tab:false,history_view:Default::default(),history_dirty:true,lock_tab:false,lock_rows:vec![],lock_busy:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,sku_ready:false,sku_busy:false,web_open:false,web_locked:true,web_window:None,tray_available:true,tray_recreated:0,manual_rows:Vec::new(),last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false,desktop:None,desktop_ms:1000,desktop_active:false,desktop_epoch:0,usage_tab:false,usage_allowed:false,usage_busy:false,usage_range:UsageWindow::Day,usage_cache:Default::default(),update_busy:false,update_ready:false,support_busy:false};
+    let business_ui_ok=isolated_business_ui_smoke(&mut state,hwnd);
     STATE.with(|slot|*slot.borrow_mut()=Some(state));
     unsafe{ShowWindow(hwnd,5);SendMessageW(hwnd,WM_SYSCOMMAND,SC_MINIMIZE,0);}
     let hidden=unsafe{IsWindow(hwnd)!=0&&IsWindowVisible(hwnd)==0};
@@ -1977,7 +2025,7 @@ fn startup_smoke()->io::Result<i32>{
     let closed=unsafe{IsWindow(hwnd)==0};
     if !closed{unsafe{DestroyWindow(hwnd);}}
     STATE.with(|slot|{slot.borrow_mut().take();});
-    Ok(if labels&&hidden&&restored&&closed&&popup_ok&&sku_popup_ok&&history_ok&&desktop_hidden&&desktop_restored&&usage_ok{0}else{2})
+    Ok(if labels&&hidden&&restored&&closed&&popup_ok&&sku_popup_ok&&history_ok&&desktop_hidden&&desktop_restored&&usage_ok&&business_ui_ok{0}else{2})
 }
 fn config()->Option<(&'static str,&'static str)>{
     // Only the existing protected build inputs. Never log these or embed
@@ -1999,11 +2047,13 @@ pub fn run()->io::Result<i32>{
     }
     let _=supra_agent_core::distribution::cleanup_ota_stages(&local_base);
     let (hwnd,controls)=create_window()?;
-    let mut state=State{controls,configured:false,busy:false,ui_busy:Arc::new(AtomicBool::new(false)),authenticated:false,tx:None,rx:None,
+    let mut state=State{admission:UiAdmission::Live,controls,configured:false,busy:false,ui_busy:Arc::new(AtomicBool::new(false)),authenticated:false,tx:None,rx:None,
         web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,history_tab:false,history_view:Default::default(),history_dirty:true,lock_tab:false,lock_rows:vec![],lock_busy:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,sku_ready:false,sku_busy:false,web_open:false,web_locked:true,web_window:None,
         tray_available:tray_add(hwnd),tray_recreated:unsafe{RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())},manual_rows:Vec::new(),last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false,desktop:None,desktop_ms:1000,desktop_active:false,desktop_epoch:0,usage_tab:false,usage_allowed:false,usage_busy:false,usage_range:UsageWindow::Day,usage_cache:Default::default(),update_busy:false,update_ready:false,support_busy:false};
     let mut worker_handle=None;
-    if let Some((key,url))=config(){
+    // A held candidate never constructs a live authenticated worker, even
+    // if protected build inputs were supplied. Offline smoke returns above.
+    if let Some((key,url))=if RELEASE_PARITY_READY{config()}else{None}{
         let base=std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
             .and_then(|p|LocalPaths::from_local_app_data(&p)).ok_or_else(||io::Error::other("LOCAL_APP_DATA_INVALID"))?;
         let id=windows_session::load_or_create_instance_id(&base.instance_id)?;
@@ -2017,7 +2067,7 @@ pub fn run()->io::Result<i32>{
         state.tx=Some(commands);state.rx=Some(results);state.configured=true;
         state.start(Action::Restore);
     }else{
-        text(state.controls.status,"Bản CI chưa có cấu hình xác thực; không kết nối máy chủ.");
+        text(state.controls.status,if RELEASE_PARITY_READY{"Bản CI chưa có cấu hình xác thực; không kết nối máy chủ."}else{"Bản nội bộ chưa đạt điều kiện vận hành; không kết nối máy chủ."});
     }
     state.update();
     STATE.with(|slot|*slot.borrow_mut()=Some(state));

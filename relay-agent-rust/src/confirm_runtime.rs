@@ -183,6 +183,33 @@ mod tests{
             assert_eq!(ack.calls,usize::from(!standby));
         }
     }
+    #[test]fn foreign_instance_listener_is_fenced_before_and_after_authority_transfer(){
+        // Synthetic boundary adapters; real ConfirmRuntime/Queue/ACK path.
+        // Models a v195-labelled instance, not an executed C# fleet test.
+        let mut runtime=ConfirmRuntime::default();let s=session();
+        let mut legacy=owner();legacy.instance="legacy-v195".into();
+        let mut auth=Auth(Some(legacy.clone()));
+        let c=AckContext{instance:"rust",machine:"pc",network:"OFFICE"};
+        let mut ack=Wire{status:200,calls:0};let mut rate=Wire{status:404,calls:0};let mut web=Browser::default();
+        let denied=runtime.cycle(s.clone(),&c,&mut auth,&mut ack,&mut rate,Wire{status:500,calls:0},
+            &mut web,ready(),poll(),Some(ListenerBatch{owner:legacy.clone(),docs:confirm_wire::decode_query(&docs()).unwrap()}),
+            now,||"test".into(),|_|{},||false,|_|None,|_|{},|_,_|panic!("foreign ACK"));
+        assert_eq!(denied.stats.pending,0);assert_eq!(web.clicks,0);assert_eq!(ack.calls,0);
+        auth.0=Some(owner());
+        // Keep the deterministic test on the listener path; record one
+        // prior REST attempt so no asynchronous watchdog is needed.
+        assert!(runtime.queue.cadence.begin_rest(owner(),now(),true,true,false,||false));
+        assert!(runtime.queue.cadence.complete(&owner(),Some(&owner()),now(),Err(Error::Transport)).is_err());
+        let stale=runtime.cycle(s.clone(),&c,&mut auth,&mut ack,&mut rate,Wire{status:500,calls:0},
+            &mut web,ready(),poll(),Some(ListenerBatch{owner:legacy,docs:confirm_wire::decode_query(&docs()).unwrap()}),
+            now,||"test".into(),|_|{},||false,|_|None,|_|{},|_,_|panic!("stale ACK"));
+        assert_eq!(stale.stats.pending,0);assert_eq!(web.clicks,0);assert_eq!(ack.calls,0);
+        let mut durable=0;
+        let fresh=runtime.cycle(s,&c,&mut auth,&mut ack,&mut rate,Wire{status:500,calls:0},
+            &mut web,ready(),poll(),Some(ListenerBatch{owner:owner(),docs:confirm_wire::decode_query(&docs()).unwrap()}),
+            now,||"test".into(),|_|{},||false,|_|None,|_|{},|_,_|durable+=1);
+        assert_eq!(fresh.stats.acked,1);assert_eq!(web.clicks,1);assert_eq!(ack.calls,1);assert_eq!(durable,1);
+    }
     #[test]fn old_generation_rest_result_is_discarded(){
         let mut runtime=ConfirmRuntime::default();let s=session();
         let (started,observed)=mpsc::channel();let (release,wait)=mpsc::channel();

@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E412",
+    "id": "D173-E413",
     "date_vn": "2026-12-07",
-    "summary": "Fix E411 native smoke path comparison compile error; exact retest pending",
-    "status": "RUST_FIXED_HOST_SMOKE_COMPILE_REPAIR__RETEST_PENDING__PARITY_HELD",
+    "summary": "Owner-approved isolated UI test admission and ConfirmRuntime foreign-instance regression; release gate retained",
+    "status": "RUST_ISOLATED_UI_ADMISSION_AND_CONFIRM_FENCE_CANDIDATE__PARITY_HELD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -9203,6 +9203,31 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E413",
+      "date_vn": "2026-12-07",
+      "kind": "OWNER_APPROVED_IMPLEMENTATION_AND_TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Separate isolated test admission from production release parity",
+      "status": "RUST_ISOLATED_UI_ADMISSION_AND_CONFIRM_FENCE_CANDIDATE__PARITY_HELD",
+      "owner_approval": true,
+      "facts": [
+        "Owner explicitly approves isolated integrated test activation independent of RELEASE_PARITY_READY, concurrent independent work and reuse of valid v195 source-pinned evidence; no pre-release live WMS field requirement, no security/mixed-fleet/signing/OTA gate waiver. Set the release flag true only after evidence, without repeat approval.",
+        "E412 exact HEAD 9eb710091a40c607448fa95a43ac65295ebd395e native CI 47780418600 five jobs PASS, including actual fixed WebView2 runtime and isolated install; Authority 47780418308, State 47780418459, D172 isolation 47780419140 PASS. Legacy diagnostic 47780418283 FAIL; no global PASS or waiver.",
+        "Private UI-only isolated smoke admission routes actual native commands to a local in-memory channel; no authenticated runtime or provider transport. Test held live admission, duplicate suppression, SKU/network/schedule/handoff/Usage dispatch and authentication denial. Held ordinary startup never constructs a live worker even with protected build inputs. Production release flag and signed/OTA gates unchanged.",
+        "Add ConfirmRuntime regression with synthetic boundary adapters: foreign instance and stale listener batches denied before/after authority transfer; current instance invokes real pipeline and ACK path once. Not actual C# runtime or full mixed-fleet proof."
+      ],
+      "evidence": "E412 run 47780418600 (5/5) and source-pinned guard runs above; agent_window.rs, confirm_runtime.rs; existing protected release gate unchanged.",
+      "unverified": [
+        "New candidate native CI; complete Office route switching/restoration, UI/Usage visual parity, safe log fallback, full operational and mixed-fleet jobs; protected key match and signed initial release."
+      ],
+      "next_action": "Verify new exact native CI. Complete v195 integrated operational workflows and actual mixed-fleet evidence; do not mark UI dispatch/synthetic runtime tests as full parity. Set production flag true only after mandatory evidence; protected merge/sign/publish/readback under existing Owner approval.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -10511,20 +10536,20 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_FIXED_HOST_SMOKE_COMPILE_REPAIR__RETEST_PENDING__PARITY_HELD",
-    "ci": "E410_NATIVE_PASS__E411_CORE_COMPILE_FAIL__E412_PENDING",
+    "code": "RUST_ISOLATED_UI_ADMISSION_AND_CONFIRM_FENCE_CANDIDATE__PARITY_HELD",
+    "ci": "E412_NATIVE_5_OF_5_PASS__E413_PENDING",
     "release": "HOLD_PARITY_AND_SIGNED_DISTRIBUTION_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47779014883,
-    "core_ci_source_sha": "cc0a9971fc98e2272904a12b1ed82cbebf4a6b7f",
-    "legacy_ci": "E411_LEGACY_DIAGNOSTIC_FAIL_47779828570__NO_WAIVER",
-    "host_ci_run": 47779828892,
-    "host_build": "E411_NATIVE_HOST_BUILD_PASS_ONLY",
-    "latest_candidate_sha": "cc0a9971fc98e2272904a12b1ed82cbebf4a6b7f",
-    "latest_candidate_ci": 47779014883,
-    "agent_build": "E410_NATIVE_BUILD_STARTUP_SMOKE_PASS",
+    "core_ci_run": 47780418600,
+    "core_ci_source_sha": "9eb710091a40c607448fa95a43ac65295ebd395e",
+    "legacy_ci": "E412_LEGACY_DIAGNOSTIC_FAIL_47780418283__NO_WAIVER",
+    "host_ci_run": 47780418600,
+    "host_build": "E412_REAL_FIXED_WEBVIEW2_OFFLINE_SMOKE_PASS",
+    "latest_candidate_sha": "9eb710091a40c607448fa95a43ac65295ebd395e",
+    "latest_candidate_ci": 47780418600,
+    "agent_build": "E412_NATIVE_BUILD_STARTUP_AND_ISOLATED_INSTALL_SMOKE_PASS",
     "automation": "PROTECTED_RELEASE_PIN_REPAIRED__OPERATIONAL_AND_MIXED_FLEET_EVIDENCE_REQUIRED",
     "toolchain_candidate": "PINNED_PRIOR_EXACT_CI_PASS",
     "execution_policy": "D173_E362_PRODUCT_FIRST_CRITICAL_PATH__INTEGRATED_BATCHES",
@@ -10538,6 +10563,7 @@
     "release_public_key": "98e4ab05510f608f5a0a8d4939d274fe57fc3781a7b28f27f9684cbad8c125c0",
     "release_signing_environment": "rust-release",
     "release_signing_secret_name": "SUPRA_RUST_RELEASE_PRIVATE_PKCS8_HEX",
-    "release_key_verification": "OWNER_PUBLIC_PIN_ENFORCED__PROTECTED_SECRET_MATCH_PENDING"
+    "release_key_verification": "OWNER_PUBLIC_PIN_ENFORCED__PROTECTED_SECRET_MATCH_PENDING",
+    "isolated_test_policy": "E413_OWNER_APPROVED_PRIVATE_OFFLINE_TEST_ADMISSION__NO_LIVE_WORKER__PRODUCTION_PARITY_UNCHANGED"
   }
 }

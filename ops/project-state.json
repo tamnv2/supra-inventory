@@ -7696,7 +7696,7 @@
     "journal": "ops/change-continuity/D173.json",
     "working_branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
-    "latest_checkpoint_id": "D173-E412",
+    "latest_checkpoint_id": "D173-E413",
     "checkpoint_date_vn": "2026-12-07",
     "capture_policy": "AGGREGATE_ALL_MATERIAL_FACTS_IN_ATOMIC_BATCH__VERIFY_READBACK__NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
@@ -7705,7 +7705,7 @@
     "write_not_available": "CHECKPOINT_NOT_SAVED__DO_NOT_CLAIM_DURABLE",
     "working_pr": 1006,
     "active_working_branch": "docs/d173-agent-rust-ui-review-20261206",
-    "working_pr_lifecycle": "PR1006_OPEN_DRAFT_HOST_SMOKE_COMPILE_REPAIR_PARITY_HELD"
+    "working_pr_lifecycle": "PR1006_OPEN_DRAFT_ISOLATED_TEST_ADMISSION_PARITY_HELD"
   },
   "d167_web_visual_layout_20261012": {
     "status": "OWNER_APPROVED_BETA_RELEASE__PENDING_MAIN_CI_DEPLOY_HEALTH",
@@ -15360,20 +15360,20 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_FIXED_HOST_SMOKE_COMPILE_REPAIR__RETEST_PENDING__PARITY_HELD",
-    "ci": "E410_NATIVE_PASS__E411_CORE_COMPILE_FAIL__E412_PENDING",
+    "code": "RUST_ISOLATED_UI_ADMISSION_AND_CONFIRM_FENCE_CANDIDATE__PARITY_HELD",
+    "ci": "E412_NATIVE_5_OF_5_PASS__E413_PENDING",
     "release": "HOLD_PARITY_AND_SIGNED_DISTRIBUTION_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47779014883,
-    "core_ci_source_sha": "cc0a9971fc98e2272904a12b1ed82cbebf4a6b7f",
-    "legacy_ci": "E411_LEGACY_DIAGNOSTIC_FAIL_47779828570__NO_WAIVER",
-    "host_ci_run": 47779828892,
-    "host_build": "E411_NATIVE_HOST_BUILD_PASS_ONLY",
-    "latest_candidate_sha": "cc0a9971fc98e2272904a12b1ed82cbebf4a6b7f",
-    "latest_candidate_ci": 47779014883,
-    "agent_build": "E410_NATIVE_BUILD_STARTUP_SMOKE_PASS",
+    "core_ci_run": 47780418600,
+    "core_ci_source_sha": "9eb710091a40c607448fa95a43ac65295ebd395e",
+    "legacy_ci": "E412_LEGACY_DIAGNOSTIC_FAIL_47780418283__NO_WAIVER",
+    "host_ci_run": 47780418600,
+    "host_build": "E412_REAL_FIXED_WEBVIEW2_OFFLINE_SMOKE_PASS",
+    "latest_candidate_sha": "9eb710091a40c607448fa95a43ac65295ebd395e",
+    "latest_candidate_ci": 47780418600,
+    "agent_build": "E412_NATIVE_BUILD_STARTUP_AND_ISOLATED_INSTALL_SMOKE_PASS",
     "automation": "PROTECTED_RELEASE_PIN_REPAIRED__OPERATIONAL_AND_MIXED_FLEET_EVIDENCE_REQUIRED",
     "toolchain_candidate": "PINNED_PRIOR_EXACT_CI_PASS",
     "execution_policy": "D173_E362_PRODUCT_FIRST_CRITICAL_PATH__INTEGRATED_BATCHES",
@@ -15387,6 +15387,7 @@
     "release_public_key": "98e4ab05510f608f5a0a8d4939d274fe57fc3781a7b28f27f9684cbad8c125c0",
     "release_signing_environment": "rust-release",
     "release_signing_secret_name": "SUPRA_RUST_RELEASE_PRIVATE_PKCS8_HEX",
-    "release_key_verification": "OWNER_PUBLIC_PIN_ENFORCED__PROTECTED_SECRET_MATCH_PENDING"
+    "release_key_verification": "OWNER_PUBLIC_PIN_ENFORCED__PROTECTED_SECRET_MATCH_PENDING",
+    "isolated_test_policy": "E413_OWNER_APPROVED_PRIVATE_OFFLINE_TEST_ADMISSION__NO_LIVE_WORKER__PRODUCTION_PARITY_UNCHANGED"
   }
 }

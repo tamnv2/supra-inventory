@@ -5542,3 +5542,8 @@ Owner requires a change in execution method to shorten the remaining Agent Rust 
 ## D173-E396 — 07/12/2026: Owner approves independent cryptographic Rust release signatures
 
 Owner approves retaining C# v195 controlled GitHub Release and SHA-256 distribution, with a dedicated pinned Ed25519 release key for Rust 2.x. Mandatory Windows Authenticode for Rust Agent, Host and setup is replaced by signed manifests and signed payload proofs; Windows publisher reputation/SmartScreen warnings may remain. No Windows trust-store modification, no C# or Android signer/channel change, no new provider, D172 or Stable mutation. Private key must be provisioned securely in protected GitHub Secrets, never chat/source/logs. Exact-source CI, operational parity, mixed-fleet, signed installation/OTA and protected release remain mandatory; no release waiver or Owner PASS.
+
+
+## D173-E413 — 07/12/2026: Owner approves isolated Rust integrated testing
+
+Owner authorizes separation of isolated test activation from RELEASE_PARITY_READY, parallel independent work and reuse of valid exact-source v195 evidence. Test paths must remain isolated from live provider/business mutations, credentials and production session authority. Live WMS field testing remains after technical release; full operational parity, actual C#/Rust mixed-fleet security, exact mandatory CI, signed independent setup and OTA gates are unchanged. Once all required evidence exists, set RELEASE_PARITY_READY true and complete protected independent release without repeated approval. No D172, Stable, provider, C# channel or accepted-base promotion. This decision does not establish CODE/CI/RELEASE/FIELD/OWNER PASS.
