@@ -145,6 +145,7 @@ const ID_NETWORK_REFRESH:u16=143;
 const ID_PDA_TAB:u16=144;
 const ID_ROSTER_REFRESH:u16=193;
 const ID_PICKER_KICK:u16=194;
+const ID_CALL_CLOSE:u16=195;
 const ID_SHIFT_TAB:u16=145;
 const ID_SHIFT_YES:u16=146;
 const ID_SHIFT_NO:u16=147;
@@ -209,7 +210,7 @@ impl Drop for SecretText{
 enum Action{Restore,Code(String),Login(String,SecretText),Logout(SecretText),Exit(SecretText),
     OpenWeb,CheckWeb,ProtectWeb,UnlockWeb(SecretText),StopWeb(SecretText),
     ManualSearch(String),ManualConfirm(Option<usize>),SkuRefresh,SkuManual(SecretText),NetworkRefresh,NetworkProfiles,NetworkSave(windows_network::Profiles),NetworkTest,Schedule(ScheduleAction),
-    HandoffRefresh,HandoffSend(String),RosterRefresh,PickerKick(supra_agent_core::picker_admin::Target),PickerUnlock(String),VpsDecision(String,Decision),UsageFetch(UsageWindow),UsageDone(UsageWindow,Arc<auth::AuthenticatedSession>,Option<UsageSnapshot>),UsageCacheDone(Arc<auth::AuthenticatedSession>,Vec<(UsageWindow,UsageSnapshot)>),UpdateCheck,UpdateDone(Result<Option<supra_agent_core::windows_update::Prepared>,&'static str>),UpdateApply,LogSend,SupportSend,SupportDone{actor:Arc<auth::AuthenticatedSession>,id:String,retried:bool,result:Result<String,u16>},BusinessWake,Shutdown}
+    HandoffRefresh,HandoffSend(String),RosterRefresh,PickerKick(supra_agent_core::picker_admin::Target),CallClose,PickerUnlock(String),VpsDecision(String,Decision),UsageFetch(UsageWindow),UsageDone(UsageWindow,Arc<auth::AuthenticatedSession>,Option<UsageSnapshot>),UsageCacheDone(Arc<auth::AuthenticatedSession>,Vec<(UsageWindow,UsageSnapshot)>),UpdateCheck,UpdateDone(Result<Option<supra_agent_core::windows_update::Prepared>,&'static str>),UpdateApply,LogSend,SupportSend,SupportDone{actor:Arc<auth::AuthenticatedSession>,id:String,retried:bool,result:Result<String,u16>},BusinessWake,Shutdown}
 enum Event{
     Conflict(Sender<bool>),
     WebOpened(HostWindow,bool),
@@ -219,7 +220,7 @@ enum Event{
     SkuRows(Vec<String>),SkuReady(bool),SkuBusy(bool),SkuApproval(String,Sender<bool>),
     NetworkStatus(&'static str,bool),NetworkProfiles(Vec<String>,windows_network::Profiles),NetworkPermission(Sender<bool>),Observation(Vec<supra_agent_core::picker_admin::Row>),Schedule(ScheduleView),History(HistoryView),
     PickerLocks(Vec<supra_agent_core::rate_wire::LockView>,bool),
-    RosterBusy(bool),PickerKickBusy(bool),
+    RosterBusy(bool),PickerKickBusy(bool),CallCloseResult(String),
     VpsNotice(Option<Notice>),VpsResult(String,bool,&'static str),
     HandoffChoices(Vec<(String,String)>),HandoffStatus(&'static str),
     UsageBusy(bool),UsageResult(UsageWindow,Option<UsageSnapshot>,&'static str),UsageRestored(Vec<(UsageWindow,UsageSnapshot)>),
@@ -747,6 +748,11 @@ impl ApplicationBusiness{
             let message=match result{Ok(true)=>{log.record(LogCode::PickerKick,1);"Đã thu hồi phiên PDA và đồng bộ Agent."},Ok(false)=>{log.record(LogCode::PickerKick,1);"Đã thu hồi phiên PDA; đồng bộ danh sách Agent chưa xác nhận."},Err(_)=>{log.record(LogCode::PickerKick,0);"Chưa xác minh thu hồi phiên PDA. Không coi là thành công."}};
             let _=notify(tx,window,Event::BusinessStatus(message));
         }}
+        if let Some(result)=runtime.reap_call_close(b){
+            let _=notify(tx,window,Event::PickerKickBusy(false));
+            let message=match result{Ok(r)=>format!("Đã kết thúc {} yêu cầu gọi. Lỗi: {} · bỏ qua: {}{}",r.resolved,r.failed,r.skipped,if r.interrupted{" · phiên hoặc mạng đã thay đổi"}else{""}),Err(_)=>"Chưa xác minh kết thúc yêu cầu gọi. Không coi là thành công.".into()};
+            let _=notify(tx,window,Event::CallCloseResult(message));
+        }
         b.reap_roster();let busy=b.roster_busy();if self.roster_busy!=busy{self.roster_busy=busy;let _=notify(tx,window,Event::RosterBusy(busy));}
         let observed=b.observation_lines();
         if self.observation!=observed{
@@ -1184,6 +1190,11 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
                 if result.is_ok(){let _=notify(&tx,window,Event::PickerKickBusy(true));}
                 (result,"Đang yêu cầu máy chủ thu hồi đúng phiên PDA.",false)
             },
+            Action::CallClose=>{
+                let result=if RELEASE_PARITY_READY&&!business.route_blocked(){business.owner.as_mut().ok_or(Error::NotAuthenticated).and_then(|b|runtime.start_call_close(b,wake.clone()))}else{Err(Error::VerificationDenied)};
+                if result.is_ok(){let _=notify(&tx,window,Event::PickerKickBusy(true));}
+                (result,"Đang kết thúc yêu cầu gọi Picker còn hiệu lực.",false)
+            },
             Action::RosterRefresh=>{
                 let result=if RELEASE_PARITY_READY{business.owner.as_mut().ok_or(Error::NotAuthenticated).and_then(|b|runtime.start_roster_refresh(b,wake.clone()))}else{Err(Error::VerificationDenied)};
                 if result.is_ok(){business.roster_busy=true;let _=notify(&tx,window,Event::RosterBusy(true));}
@@ -1250,7 +1261,7 @@ struct Controls{title:H,heading:H,user_label:H,user:H,password_label:H,password:
     login:H,code:H,logout:H,exit:H,status:H,runtime:H,overview_tab:H,web_tab:H,
     web_open:H,web_check:H,web_protect:H,web_stop:H,viewport:H,
     manual_tab:H,manual_label:H,manual_query:H,manual_search:H,manual_rows:H,manual_confirm:H,manual_all:H,
-    sku_tab:H,sku_refresh:H,sku_run:H,sku_rows:H,network:H,network_refresh:H,network_config:H,network_test:H,pda_tab:H,pda_refresh:H,pda_kick:H,pda_rows:H,shift_tab:H,shift_status:H,shift_yes:H,shift_no:H,shift_extend:H,shift_cancel:H,shift_early:H,handoff_label:H,handoff_rows:H,handoff_refresh:H,handoff_send:H,history_tab:H,history_status:H,history_grid:H,lock_tab:H,lock_status:H,lock_grid:H,lock_unlock:H,desktop_title:H,desktop_interval:H,desktop_values:H,desktop_chart:H,usage_tab:H,usage_range:H,usage_refresh:H,usage_status:H,usage_local:H,usage_grid:H,update_button:H}
+    sku_tab:H,sku_refresh:H,sku_run:H,sku_rows:H,network:H,network_refresh:H,network_config:H,network_test:H,pda_tab:H,pda_refresh:H,pda_kick:H,pda_close:H,pda_rows:H,shift_tab:H,shift_status:H,shift_yes:H,shift_no:H,shift_extend:H,shift_cancel:H,shift_early:H,handoff_label:H,handoff_rows:H,handoff_refresh:H,handoff_send:H,history_tab:H,history_status:H,history_grid:H,lock_tab:H,lock_status:H,lock_grid:H,lock_unlock:H,desktop_title:H,desktop_interval:H,desktop_values:H,desktop_chart:H,usage_tab:H,usage_range:H,usage_refresh:H,usage_status:H,usage_local:H,usage_grid:H,update_button:H}
 fn child(parent:H,instance:H,class:&str,title:&str,id:u16,style:u32,ex:u32)->io::Result<H>{
     let hwnd=unsafe{CreateWindowExW(ex,wide(class).as_ptr(),wide(title).as_ptr(),
         WS_CHILD|WS_VISIBLE|style,0,0,1,1,parent,id as usize as H,instance,ptr::null_mut())};
@@ -1542,7 +1553,7 @@ impl Controls{
             sku_rows:child(hwnd,instance,"LISTBOX","",0,WS_TABSTOP|0x00200000|0x00100000,0x200)?,
             network:label("Mạng: Chưa xác định")?,network_refresh:button("Kiểm tra mạng",ID_NETWORK_REFRESH)?,
             network_config:button("Chọn mạng / Ưu tiên",ID_NETWORK_CONFIG)?,network_test:button("Thử kết nối Worker",ID_NETWORK_TEST)?,
-            pda_tab:button("PDA",ID_PDA_TAB)?,pda_refresh:button("Làm mới danh sách",ID_ROSTER_REFRESH)?,pda_kick:button("Kích User",ID_PICKER_KICK)?,pda_rows:child(hwnd,instance,"LISTBOX","",0,WS_TABSTOP|0x00200000|0x00100000,0x200)?,
+            pda_tab:button("PDA",ID_PDA_TAB)?,pda_refresh:button("Làm mới danh sách",ID_ROSTER_REFRESH)?,pda_kick:button("Kích User",ID_PICKER_KICK)?,pda_close:button("Dừng gọi",ID_CALL_CLOSE)?,pda_rows:child(hwnd,instance,"LISTBOX","",0,WS_TABSTOP|0x00200000|0x00100000,0x200)?,
             shift_tab:button("Ca vận hành",ID_SHIFT_TAB)?,shift_status:label("Chưa xác minh lịch vận hành.")?,
             shift_yes:button("Có tăng ca",ID_SHIFT_YES)?,shift_no:button("Không tăng ca",ID_SHIFT_NO)?,
             shift_extend:button("Gia hạn +1 giờ",ID_SHIFT_EXTEND)?,shift_cancel:button("Kết thúc tăng ca",ID_SHIFT_CANCEL)?,
@@ -1598,7 +1609,7 @@ impl Controls{
         for h in [self.sku_refresh,self.sku_run,self.sku_rows,self.network_config,self.network_test]{unsafe{ShowWindow(h,if sku{5}else{0});}}
         for h in [self.network,self.network_refresh]{unsafe{ShowWindow(h,if web||manual||sku||pda||shift||history||locks||usage{0}else{5});}}
         for h in [self.desktop_title,self.desktop_interval,self.desktop_values,self.desktop_chart]{unsafe{ShowWindow(h,if web||manual||sku||pda||shift||history||locks||usage{0}else{5});}}
-        for h in [self.pda_refresh,self.pda_kick,self.pda_rows]{unsafe{ShowWindow(h,if pda{5}else{0});}}
+        for h in [self.pda_refresh,self.pda_kick,self.pda_close,self.pda_rows]{unsafe{ShowWindow(h,if pda{5}else{0});}}
         for h in [self.handoff_label,self.handoff_rows,self.handoff_refresh,self.handoff_send]{unsafe{ShowWindow(h,if pda{5}else{0});}}
         for h in [self.shift_status,self.shift_yes,self.shift_no,self.shift_extend,self.shift_cancel,self.shift_early]{
             unsafe{ShowWindow(h,if shift{5}else{0});}
@@ -1624,7 +1635,8 @@ impl Controls{
             at(self.status,left,96,inner,44);at(self.runtime,left,144,inner,42);
             let column=(inner-gap)/2;let right=left+column+gap;
             let left_half=(column-gap)/2;at(self.pda_refresh,left,190,left_half,30);at(self.pda_kick,left+left_half+gap,190,column-left_half-gap,30);
-            unsafe{MoveWindow(self.pda_rows,left,scale(226),column,(r.bottom-scale(246)).max(1),1);}
+            at(self.pda_close,left,226,column,30);
+            unsafe{MoveWindow(self.pda_rows,left,scale(262),column,(r.bottom-scale(282)).max(1),1);}
             at(self.handoff_label,right,190,column,24);at(self.handoff_refresh,right,218,column,30);at(self.handoff_send,right,254,column,30);
             unsafe{MoveWindow(self.handoff_rows,right,scale(290),column,(r.bottom-scale(310)).max(1),1);}
         }else if sku{
@@ -1744,6 +1756,7 @@ impl State{
         enabled(self.controls.manual_tab,usable&&self.authenticated);
         enabled(self.controls.sku_tab,usable&&self.authenticated);
         enabled(self.controls.pda_tab,usable&&self.authenticated);enabled(self.controls.pda_refresh,self.business_ready()&&usable&&self.authenticated&&!self.roster_busy);
+        enabled(self.controls.pda_close,self.business_ready()&&usable&&self.authenticated&&!self.kick_busy);
         enabled(self.controls.pda_kick,self.business_ready()&&usable&&self.authenticated&&!self.kick_busy&&self.pda_targets.iter().any(Option::is_some));
         let handoff=self.business_ready()&&usable&&self.authenticated&&self.handoff_owner;
         enabled(self.controls.handoff_refresh,handoff);enabled(self.controls.handoff_send,handoff&&!self.handoff_choices.is_empty());enabled(self.controls.handoff_rows,handoff);
@@ -1884,6 +1897,9 @@ impl State{
                     }
                 }else{text(self.controls.status,"Chọn một dòng Picker đang có phiên PDA đã xác minh.");}
             },
+            ID_CALL_CLOSE if self.business_ready()&&self.authenticated&&!self.kick_busy=>{
+                if unsafe{MessageBoxW(hwnd,wide("Kết thúc mọi yêu cầu gọi Picker về bàn CV còn hiệu lực? Không xóa khóa nhập sai PickList.").as_ptr(),wide("Xác nhận kết thúc gọi hàng loạt").as_ptr(),0x00000134)}==6{self.start(Action::CallClose);}
+            },
             ID_ROSTER_REFRESH if self.business_ready()&&self.authenticated&&!self.roster_busy=>self.start(Action::RosterRefresh),
             ID_HANDOFF_REFRESH if self.business_ready()&&self.authenticated&&self.handoff_owner=>self.start(Action::HandoffRefresh),
             ID_HANDOFF_SEND if self.business_ready()&&self.authenticated&&self.handoff_owner=>{
@@ -2022,6 +2038,7 @@ impl State{
                 Some(Event::NetworkProfiles(saved,p))=>{if self.authenticated&&!self.sku_busy{if let Some(tx)=self.tx.clone(){let _=show_network_editor(hwnd,saved,p,tx);}}},
                 Some(Event::NetworkPermission(reply))=>{if self.authenticated&&self.sku_busy{let _=show_sku_prompt(hwnd,"Mạng hiện tại không kết nối được hệ thống cập nhật SKU. Chuyển sang Wi-Fi Internet đã được cho phép. Bỏ qua: thử lại sau 15 phút. Sau 60 giây chỉ chuyển khi còn đủ quyền và không có nghiệp vụ đang xử lý.",reply,true);}else{let _=reply.send(false);}},
                 Some(Event::RosterBusy(busy))=>{if self.roster_busy!=busy{self.roster_busy=busy;text(self.controls.pda_refresh,if busy{"Đang tải…"}else{"Làm mới danh sách"});self.update();}},
+                Some(Event::CallCloseResult(message))=>{text(self.controls.runtime,&message);},
                 Some(Event::PickerKickBusy(busy))=>{self.kick_busy=busy;text(self.controls.pda_kick,if busy{"Đang xử lý…"}else{"Kích User"});self.update();},
                 Some(Event::Observation(rows))=>{
                     if self.authenticated{

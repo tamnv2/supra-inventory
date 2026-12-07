@@ -86,9 +86,91 @@ pub fn publish_kick(w:&mut impl Transport,s:&Session<'_>,t:&Target,g:i64,clock:i
     }
     Err(Error::InvalidRevision)
 }
+// v195 FirestorePickerContact.ResolveAllActiveCalls: query only live locks,
+// then close each original document with its snapshot revision. No deletion.
+const CALL_PREFIX:&str="/v1/projects/supra-inventory-beta/databases/(default)/documents/picker_active_calls/";
+fn call_query(now:i64)->Value{json!({"structuredQuery":{"from":[{"collectionId":"picker_active_calls"}],"where":{"fieldFilter":{"field":{"fieldPath":"lock_until_ms"},"op":"GREATER_THAN","value":h::int_field(now)}},"orderBy":[{"field":{"fieldPath":"lock_until_ms"},"direction":"ASCENDING"}],"limit":500}})}
+pub fn valid_call_query(body:&[u8])->bool{
+    let Ok(v)=serde_json::from_slice::<Value>(body)else{return false;};
+    let now=v.pointer("/structuredQuery/where/fieldFilter/value/integerValue").and_then(Value::as_str).and_then(|s|s.parse::<i64>().ok()).unwrap_or(0);
+    now>0&&v==call_query(now)
+}
+fn revision(s:&str)->bool{!s.is_empty()&&s.len()<=100&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b':'|b'-'|b'+'))}
+fn resolve_fields(user:&str,instance:&str,now:i64)->Value{json!({"status":h::string_field("RESOLVED"),"resolved_by_user_id":h::string_field(user),"resolved_by_agent_id":h::string_field(instance),"resolved_at_ms":h::int_field(now)})}
+pub fn call_path(path:&str,method:&str)->bool{
+    if method!="PATCH"{return false;}
+    let Some(tail)=path.strip_prefix(CALL_PREFIX)else{return false;};
+    let Some((id,query))=tail.split_once('?')else{return false;};
+    if !identity(id)||id=="."||id==".."{return false;}
+    let f=resolve_fields("fixture","fixture-agent",1);
+    let mask=h::mask(f.as_object().unwrap());
+    let prefix=format!("{}&currentDocument.updateTime=",&mask[1..]);
+    query.strip_prefix(&prefix).is_some_and(|v|!v.is_empty()&&v.len()<=300&&v.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'-'|b'%')))
+}
+pub fn valid_call_patch(path:&str,body:&[u8])->bool{
+    if !call_path(path,"PATCH"){return false;}
+    let Ok(v)=serde_json::from_slice::<Value>(body)else{return false;};
+    let Some(f)=v.get("fields")else{return false;};
+    let (user,agent,now)=(h::get_string(f,"resolved_by_user_id"),h::get_string(f,"resolved_by_agent_id"),h::get_int(f,"resolved_at_ms"));
+    identity(user)&&identity(agent)&&(8..=160).contains(&agent.len())&&now>0&&v==json!({"fields":resolve_fields(user,agent,now)})
+}
+#[derive(Debug,Default,PartialEq,Eq)]
+pub struct CallCloseResult{pub resolved:usize,pub failed:usize,pub skipped:usize,pub interrupted:bool}
+struct ActiveCall{target:String,revision:String,until:i64}
+fn active_calls(body:&[u8],now:i64)->Result<Vec<ActiveCall>,Error>{
+    let rows:Vec<Value>=serde_json::from_slice(body).map_err(|_|Error::InvalidDocument)?;
+    if rows.len()>501{return Err(Error::InvalidDocument);}
+    let mut seen=std::collections::HashSet::new();let mut result=Vec::new();
+    for row in rows{
+        let Some(doc)=row.get("document")else{continue;};
+        let f=doc.get("fields").ok_or(Error::InvalidDocument)?;
+        if h::get_string(f,"status")!="ACTIVE"||h::get_int(f,"lock_until_ms")<=now{continue;}
+        let target=h::get_string(f,"target_user_id");let rev=doc.get("updateTime").and_then(Value::as_str).unwrap_or("");
+        let name=format!("projects/supra-inventory-beta/databases/(default)/documents/picker_active_calls/{target}");
+        if !identity(target)||target=="."||target==".."||h::get_string(f,"call_id").is_empty()||!revision(rev)||doc.get("name").and_then(Value::as_str)!=Some(name.as_str())||!seen.insert(target.to_owned()){return Err(Error::InvalidDocument);}
+        result.push(ActiveCall{target:target.into(),revision:rev.into(),until:h::get_int(f,"lock_until_ms")});
+    }
+    if result.len()>500{return Err(Error::InvalidDocument);}Ok(result)
+}
+pub fn close_active_calls(w:&mut impl Transport,s:&Session<'_>,instance:&str,clock:impl Fn()->i64,mut current:impl FnMut()->bool,mut pace:impl FnMut())->Result<CallCloseResult,Error>{
+    if !identity(s.app_user_id)||!identity(instance)||!(8..=160).contains(&instance.len())||!current(){return Err(Error::InvalidDocument);}
+    let now=clock();let query=serde_json::to_vec(&call_query(now)).map_err(|_|Error::InvalidDocument)?;
+    if !valid_call_query(&query){return Err(Error::InvalidDocument);}
+    let r=h::send(w,s,"POST",&format!("{HOST}{}",crate::presence::QUERY_PATH),Some(&query),10000,true,"PICKER_CALL_QUERY")?;
+    if r.status!=200{return Err(Error::Http(r.status));}
+    let calls=active_calls(&r.body,now)?;let mut result=CallCloseResult::default();
+    for (i,c) in calls.iter().enumerate(){
+        if !current(){result.interrupted=true;result.skipped+=calls.len()-i;break;}
+        let now=clock();if c.until<=now{result.skipped+=1;continue;}
+        let f=resolve_fields(s.app_user_id,instance,now);
+        let path=format!("{CALL_PREFIX}{}{}&currentDocument.updateTime={}",c.target,h::mask(f.as_object().ok_or(Error::InvalidDocument)?),h::escape(&c.revision));
+        let body=serde_json::to_vec(&json!({"fields":f})).map_err(|_|Error::InvalidDocument)?;
+        if !valid_call_patch(&path,&body){return Err(Error::InvalidDocument);}
+        match h::send(w,s,"PATCH",&format!("{HOST}{path}"),Some(&body),10000,false,"PICKER_CALL_RESOLVE"){
+            Ok(r) if (200..300).contains(&r.status)=>result.resolved+=1,
+            _=>result.failed+=1,
+        }
+        if i+1<calls.len(){pace();}
+    }
+    Ok(result)
+}
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn active_call_close_contract_is_cas_only(){
+        let f=json!({"status":h::string_field("ACTIVE"),"lock_until_ms":h::int_field(200),"target_user_id":h::string_field("picker-fixture"),"call_id":h::string_field("call-fixture")});
+        let doc=json!([{"document":{"name":"projects/supra-inventory-beta/databases/(default)/documents/picker_active_calls/picker-fixture","fields":f,"updateTime":"2026-12-07T01:00:00Z"}}]);
+        assert_eq!(active_calls(doc.to_string().as_bytes(),100).unwrap().len(),1);
+        assert!(active_calls(doc.to_string().as_bytes(),200).unwrap().is_empty());
+        let mut bad=doc.clone();bad[0]["document"]["updateTime"]=json!("");assert!(active_calls(bad.to_string().as_bytes(),100).is_err());
+        let fields=resolve_fields("operator","agent-fixture",100);
+        let path=format!("{CALL_PREFIX}picker-fixture{}&currentDocument.updateTime=2026-12-07T01%3A00%3A00Z",h::mask(fields.as_object().unwrap()));
+        let body=json!({"fields":fields});assert!(valid_call_patch(&path,body.to_string().as_bytes()));
+        assert!(!valid_call_patch(path.split("&currentDocument").next().unwrap(),body.to_string().as_bytes()));
+        let mut bad=body;bad["fields"]["status"]=h::string_field("ACTIVE");assert!(!valid_call_patch(&path,bad.to_string().as_bytes()));
+        let q=call_query(100);assert!(valid_call_query(q.to_string().as_bytes()));
+        let mut q=q;q["structuredQuery"]["limit"]=json!(501);assert!(!valid_call_query(q.to_string().as_bytes()));
+    }
     fn target()->Target{Target{user:"picker-fixture".into(),uid:"uid-fixture".into(),generation:5,label:"Fixture".into()}}
     #[test]fn authority_receipt_binds_request_target_generation_and_signal(){
         let t=target();let id="single-0123456789abcdef0123456789abcdef";

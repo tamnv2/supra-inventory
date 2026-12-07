@@ -105,7 +105,7 @@ fn firestore_path<'a>(url:&'a str,method:&str)->Option<&'a str>{
     if crate::daily_summary::daily_path(path,method){return Some(path);}
     if path==crate::daily_summary::AGG_PATH{return (method=="POST").then_some(path);}
     if path==crate::presence::QUERY_PATH||path==crate::confirm_wire::COMMIT_PATH{return (method=="POST").then_some(path);}
-    if crate::confirm_wire::valid_job_path(path,method)||crate::rate_wire::valid_path(path,method){return Some(path);}
+    if crate::confirm_wire::valid_job_path(path,method)||crate::rate_wire::valid_path(path,method)||crate::picker_admin::call_path(path,method){return Some(path);}
     if let Some(tail)=path.strip_prefix("/v1/projects/supra-inventory-beta/databases/(default)/documents/relay_poc_agents/"){
         let id=tail.split('?').next()?;
         if id.is_empty()||id=="."||id==".."||!id.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'|b'.'|b'~'|b'%'))||
@@ -188,7 +188,9 @@ fn send_once(r:&Request<'_>)->Result<Response,Failure>{
     if path==crate::daily_summary::AGG_PATH&&!crate::daily_summary::valid_query(r.body.unwrap_or(&[])){return Err(Failure::Invalid);}
     if r.method=="PATCH"&&crate::daily_summary::daily_path(path,r.method)&&!crate::daily_summary::valid_daily_patch(path,r.body.unwrap_or(&[])){return Err(Failure::Invalid);}
     if path==crate::presence::QUERY_PATH&&!crate::presence::valid_query_body(r.body.unwrap_or(&[]))&&
-        !crate::confirm_wire::valid_query_body(r.body.unwrap_or(&[])){return Err(Failure::Invalid);}
+        !crate::confirm_wire::valid_query_body(r.body.unwrap_or(&[]))&&
+        !crate::picker_admin::valid_call_query(r.body.unwrap_or(&[])){return Err(Failure::Invalid);}
+    if crate::picker_admin::call_path(path,r.method)&&!crate::picker_admin::valid_call_patch(path,r.body.unwrap_or(&[])){return Err(Failure::Invalid);}
     if path==crate::confirm_wire::COMMIT_PATH&&!crate::confirm_wire::valid_commit_body(r.body.unwrap_or(&[])){return Err(Failure::Invalid);}
     if r.method=="PATCH"&&crate::confirm_wire::valid_job_path(path,r.method)&&
         !crate::confirm_wire::valid_patch_body(path,r.body.unwrap_or(&[])){return Err(Failure::Invalid);}
@@ -386,7 +388,7 @@ impl Transport for WindowsSessionTransport{
             match send_once(&r){
                 Ok(response)=>return Ok(response),
                 Err(e)=>match retry_delay(if r.method=="POST"&&((r.url.ends_with(crate::presence::QUERY_PATH)&&
-                    crate::presence::valid_query_body(r.body.unwrap_or(&[])))||(r.url.ends_with(crate::daily_summary::AGG_PATH)&&crate::daily_summary::valid_query(r.body.unwrap_or(&[])))){"GET"}else{r.method},r.safe_read_retry,attempt,e){
+                    (crate::presence::valid_query_body(r.body.unwrap_or(&[]))||crate::picker_admin::valid_call_query(r.body.unwrap_or(&[]))))||(r.url.ends_with(crate::daily_summary::AGG_PATH)&&crate::daily_summary::valid_query(r.body.unwrap_or(&[])))){"GET"}else{r.method},r.safe_read_retry,attempt,e){
                     Some(delay)=>thread::sleep(Duration::from_millis(delay)),
                     None=>return Err(Error::Transport),
                 }
