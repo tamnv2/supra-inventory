@@ -40,9 +40,14 @@ impl HostLaunch{
         let runtime=fixed_runtime.canonicalize()?;
         if !runtime.starts_with(&p.runtime)||!runtime.is_dir()||
             !exact_existing(&runtime.join("msedgewebview2.exe"))?.is_file(){return Err(denied());}
-        exact_if_exists(&p.browser_root)?;
-        exact_if_exists(&p.browser_profile)?;
-        Ok(Self{executable,working_dir:p.install,profile:p.browser_profile,runtime,port})
+        #[cfg(windows)]
+        let browser_root=crate::windows_browser_storage::current_root(&p)?;
+        #[cfg(not(windows))]
+        let browser_root=p.browser_root;
+        let browser_profile=browser_root.join("webview2-fixed-profile");
+        exact_if_exists(&browser_root)?;
+        exact_if_exists(&browser_profile)?;
+        Ok(Self{executable,working_dir:p.install,profile:browser_profile,runtime,port})
     }
     /// Direct executable invocation; OsString preserves spaces and Unicode.
     /// Caller must still reserve/verify port ownership and supervise the child

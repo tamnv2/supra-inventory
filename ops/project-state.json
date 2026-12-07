@@ -7696,7 +7696,7 @@
     "journal": "ops/change-continuity/D173.json",
     "working_branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
-    "latest_checkpoint_id": "D173-E432",
+    "latest_checkpoint_id": "D173-E433",
     "checkpoint_date_vn": "2026-12-07",
     "capture_policy": "AGGREGATE_ALL_MATERIAL_FACTS_IN_ATOMIC_BATCH__VERIFY_READBACK__NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
@@ -7705,7 +7705,7 @@
     "write_not_available": "CHECKPOINT_NOT_SAVED__DO_NOT_CLAIM_DURABLE",
     "working_pr": 1006,
     "active_working_branch": "docs/d173-agent-rust-ui-review-20261206",
-    "working_pr_lifecycle": "PR1006_OPEN_DRAFT_CORE_PASS_PARITY_HELD"
+    "working_pr_lifecycle": "PR1006_OPEN_DRAFT_STORAGE_MOVE_CANDIDATE_PARITY_HELD"
   },
   "d167_web_visual_layout_20261012": {
     "status": "OWNER_APPROVED_BETA_RELEASE__PENDING_MAIN_CI_DEPLOY_HEALTH",
@@ -15360,8 +15360,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_INTEGRATED_CANDIDATE__BROWSER_STORAGE_PARITY_GAP",
-    "ci": "E431_CORE_5_OF_5_PASS__OPERATIONAL_MIXED_FLEET_PENDING",
+    "code": "RUST_BROWSER_STORAGE_INTEGRATED_CANDIDATE__PARITY_HELD",
+    "ci": "E433_NATIVE_CI_PENDING__E431_EXACT_CORE_PASS",
     "release": "HOLD_PARITY_AND_SIGNED_DISTRIBUTION_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,

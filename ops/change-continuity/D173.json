@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E432",
+    "id": "D173-E433",
     "date_vn": "2026-12-07",
-    "summary": "E431 exact core CI success; direct v195 browser storage parity gap and protected release blockers",
-    "status": "RUST_E431_CORE_PASS__BROWSER_STORAGE_AND_OPERATIONAL_PARITY_HELD",
+    "summary": "Integrated v195 browser storage move with isolated Rust profile and protected reopen; native CI pending",
+    "status": "RUST_BROWSER_STORAGE_INTEGRATED_CANDIDATE__PARITY_HELD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -9704,6 +9704,31 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E433",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "Port v195 Web Agent storage migration into actual Rust Agent and Host launch",
+      "status": "RUST_BROWSER_STORAGE_INTEGRATED_CANDIDATE__PARITY_HELD",
+      "owner_approval": true,
+      "facts": [
+        "Owner requests full remaining v195 port. Continue PR1006; scope only Rust Agent/Host, accepted D171 and C# runtime unchanged. Risks: copying a live profile, stale PRIMARY lease, path redirection, profile data exposure or loss; require serialized idle action, stopped lease/Host, protected copy and rollback before resuming.",
+        "Port v195 AgentBrowserStorage and Program folder open/choose/move. Actual native overview/Web controls feed serialized worker; fixed local ACL-capable drive, isolated v2 namespace, reparse and legacy rejection, capacity preflight matching v195, private staging DACL, count/byte verification, atomic config, actual Host profile selection, local protected Host/CDP reopen, rollback and best-effort cleanup. Source remains until verified reopen; failures do not silently select default. No new provider polling, dependency, log path/payload or C# mutation.",
+        "Independent signed v2 Runtime/App are deliberately not moved with mutable Web data (installer/OTA isolation). Reopened Web is protected; no automatic restoration of unlocked browser input. Busy SKU/Confirm defers explicit move. Local disk cost is on-demand only; no measured Usage claim.",
+        "Native tests cover copy/rollback/finalize, nonempty/nested/legacy rejection, marker enforcement and actual HostLaunch argument. Existing E431 core 5/5, authority/state/D172 PASS pinned to 8a572d20e50e9da55f9b18fb8fc00b38aee3caf2; not new candidate PASS. Local checkout unavailable due DNS and local Rust/Windows tools absent; native GitHub CI is required."
+      ],
+      "evidence": "v195 exact source 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c relay-agent/AgentBrowserStorage.cs and Program.cs lines 2623-2785; Rust windows_browser_storage.rs, host_launch.rs, windows_browser_runtime.rs, agent_window.rs; PR1006.",
+      "unverified": [
+        "New candidate native compile/tests; actual Windows local profile migration/reopen/rollback under real WebView2 and same-machine C# isolation; full UI/Usage parity and remaining operational/mixed-fleet jobs; signed distribution. No full CODE, FIELD, OWNER or release PASS."
+      ],
+      "next_action": "Verify exact candidate CI and repair failures, complete operational/mixed-fleet and remaining v195 parity, then gated signing and independent release under existing Owner approval.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -11012,8 +11037,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_INTEGRATED_CANDIDATE__BROWSER_STORAGE_PARITY_GAP",
-    "ci": "E431_CORE_5_OF_5_PASS__OPERATIONAL_MIXED_FLEET_PENDING",
+    "code": "RUST_BROWSER_STORAGE_INTEGRATED_CANDIDATE__PARITY_HELD",
+    "ci": "E433_NATIVE_CI_PENDING__E431_EXACT_CORE_PASS",
     "release": "HOLD_PARITY_AND_SIGNED_DISTRIBUTION_NOT_COMPLETE",
     "field_pass": false,
     "owner_pass": false,

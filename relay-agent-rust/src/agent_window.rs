@@ -154,6 +154,8 @@ const ID_BULK_PREVIEW:u16=200;
 const ID_BULK_PROOF:u16=201;
 const ID_REMOTE_ISSUE:u16=202;
 const ID_AUTOSTART:u16=203;
+const ID_STORAGE_OPEN:u16=204;
+const ID_STORAGE_MOVE:u16=205;
 const ID_SHIFT_TAB:u16=145;
 const ID_SHIFT_YES:u16=146;
 const ID_SHIFT_NO:u16=147;
@@ -216,7 +218,7 @@ impl Drop for SecretText{
     }
 }
 enum Action{Restore,Code(String),Login(String,SecretText),Logout(SecretText),Exit(SecretText),
-    OpenWeb,CheckWeb,ProtectWeb,UnlockWeb(SecretText),StopWeb(SecretText),
+    OpenWeb,CheckWeb,ProtectWeb,UnlockWeb(SecretText),StopWeb(SecretText),StorageMove(PathBuf),
     ManualSearch(String),ManualConfirm(Option<usize>),SkuRefresh,SkuManual(SecretText),NetworkRefresh,NetworkProfiles,NetworkSave(windows_network::Profiles),NetworkTest,Schedule(ScheduleAction),
     HandoffRefresh,HandoffSend(String),RosterRefresh,PickerKick(supra_agent_core::picker_admin::Target),CallClose,CallResolve(supra_agent_core::picker_admin::CallRef),BulkPreview,BulkApply(usize,SecretText),RemoteIssue(supra_agent_core::remote_control::Target,Option<supra_agent_core::remote_control::Action>,SecretText),PickerContact(Vec<supra_agent_core::picker_admin::Target>,supra_agent_core::picker_admin::ContactKind),PickerUnlock(String),VpsDecision(String,Decision),UsageFetch(UsageWindow),UsageDone(UsageWindow,Arc<auth::AuthenticatedSession>,Option<UsageSnapshot>),UsageCacheDone(Arc<auth::AuthenticatedSession>,Vec<(UsageWindow,UsageSnapshot)>),UpdateCheck,UpdateDone(Result<Option<supra_agent_core::windows_update::Prepared>,&'static str>),UpdateApply,LogSend,SupportSend,SupportDone{actor:Arc<auth::AuthenticatedSession>,id:String,retried:bool,result:Result<String,u16>},BusinessWake,Shutdown}
 enum Event{
@@ -960,6 +962,62 @@ fn submit_support_async(actor:Arc<auth::AuthenticatedSession>,id:String,retried:
 fn same_support_actor(a:&auth::AuthenticatedSession,b:&auth::AuthenticatedSession)->bool{
     a.firebase_uid==b.firebase_uid&&a.app_user_id==b.app_user_id&&a.login_name==b.login_name&&a.role==b.role&&a.base_role==b.base_role
 }
+/// v195 D149 transaction. The serialized native worker owns the Host;
+/// never copy a live profile or retain PRIMARY authority during disk work.
+fn move_browser_storage(runtime:&mut SessionRuntime<'static>,business:&mut ApplicationBusiness,web:&mut Option<WebSession>,selected:&std::path::Path,tx:&Sender<Event>,window:usize)->Result<bool,Error>{
+    use supra_agent_core::windows_browser_storage as storage;
+    if !RELEASE_PARITY_READY||business.route_blocked()||business.sku_task.is_some()||
+        business.owner.as_ref().is_some_and(NativeBusiness::pending_confirm){return Err(Error::BrowserUnavailable);}
+    runtime.require_current()?;
+    let paths=runtime.usage_cache_dir().parent().and_then(|p|p.parent()).and_then(LocalPaths::from_local_app_data).ok_or(Error::LocalStorage)?;
+    let source=storage::current_root(&paths).map_err(|_|Error::LocalStorage)?;
+    let target=storage::target_root(&paths,selected).map_err(|_|Error::LocalStorage)?;
+    if source==target{return Ok(false);}
+    let was_active=web.is_some();let suppressed=business.suppressed;
+    business.suppressed=true;
+    // Clear the lease/listeners before any potentially long disk operation.
+    if let Err(e)=business.stop(runtime){return Err(e);}
+    if let Err(e)=stop_web(web){return Err(e);}
+    business.changed_browser();
+    let reopen=|runtime:&mut SessionRuntime<'static>,web:&mut Option<WebSession>|->Result<(),Error>{
+        runtime.require_current()?;
+        if was_active{
+            let mut w=WebSession::open(runtime)?;
+            // Keep ownership if verification fails; rollback may proceed
+            // only after the owned Host has actually stopped.
+            let proof=w.verify_storage_reopen();
+            *web=Some(w);
+            proof?;
+            let shown=web.as_ref().ok_or(Error::BrowserUnavailable)?.window();
+            if !notify(tx,window,Event::WebOpened(shown,false)){return Err(Error::BrowserUnavailable);}
+        }
+        Ok(())
+    };
+    let migration=match storage::migrate_closed(&paths,&target){
+        Ok(Some(m))=>m,
+        Ok(None)=>{
+            reopen(runtime,web)?;business.suppressed=suppressed;business.changed_browser();return Ok(false);
+        },
+        Err(_)=>{
+            if storage::current_root(&paths).is_ok_and(|p|p==source){
+                reopen(runtime,web)?;business.suppressed=suppressed;business.changed_browser();
+            }
+            return Err(Error::LocalStorage);
+        }
+    };
+    if let Err(e)=reopen(runtime,web){
+        stop_web(web)?;
+        migration.rollback(&paths).map_err(|_|Error::LocalStorage)?;
+        // A replaced session cannot reopen a browser. Keep the old root.
+        if definitive(&e){return Err(e);}
+        reopen(runtime,web)?;
+        business.suppressed=suppressed;business.changed_browser();
+        return Err(e);
+    }
+    let cleanup=migration.finalize(&paths).map_err(|_|Error::LocalStorage)?;
+    business.suppressed=suppressed;business.changed_browser();
+    Ok(cleanup)
+}
 fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sender<Action>,tx:Sender<Event>,window:usize,ui_busy:Arc<AtomicBool>){
     let mut web:Option<WebSession>=None;
     let mut rows:Vec<(String,&'static str)>=Vec::new();
@@ -1153,9 +1211,9 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
         }
         let log_code=match &action{
             Action::Restore=>LogCode::Restore,Action::Code(..)=>LogCode::CodeRequest,Action::Login(..)=>LogCode::Login,Action::Logout(..)=>LogCode::Logout,Action::Exit(..)=>LogCode::Exit,
-            Action::OpenWeb=>LogCode::WebOpen,Action::CheckWeb=>LogCode::WebCheck,Action::ProtectWeb=>LogCode::WebProtect,Action::UnlockWeb(..)=>LogCode::WebUnlock,Action::StopWeb(..)=>LogCode::WebStop,
+            Action::OpenWeb=>LogCode::WebOpen,Action::CheckWeb=>LogCode::WebCheck,Action::ProtectWeb=>LogCode::WebProtect,Action::UnlockWeb(..)=>LogCode::WebUnlock,Action::StopWeb(..)|Action::StorageMove(..)=>LogCode::WebStop,
             Action::ManualSearch(..)=>LogCode::ManualSearch,Action::ManualConfirm(..)=>LogCode::ManualConfirm,Action::SkuRefresh=>LogCode::SkuRefresh,Action::SkuManual(..)=>LogCode::SkuManual,Action::NetworkRefresh|Action::NetworkProfiles|Action::NetworkSave(..)|Action::NetworkTest=>LogCode::NetworkRefresh,Action::Schedule(..)=>LogCode::Schedule,Action::PickerKick(..)=>LogCode::PickerKick,Action::RosterRefresh=>LogCode::RosterRefresh,Action::HandoffRefresh=>LogCode::HandoffRefresh,Action::HandoffSend(..)=>LogCode::HandoffSend,Action::PickerUnlock(..)=>LogCode::PickerUnlock,_=>LogCode::ActionFailed};
-        let invalidate=matches!(&action,Action::Restore|Action::Login(..)|Action::Logout(..)|Action::Exit(..)|Action::OpenWeb|Action::ProtectWeb|Action::UnlockWeb(..)|Action::StopWeb(..));
+        let invalidate=matches!(&action,Action::Restore|Action::Login(..)|Action::Logout(..)|Action::Exit(..)|Action::OpenWeb|Action::ProtectWeb|Action::UnlockWeb(..)|Action::StopWeb(..)|Action::StorageMove(..));
         if invalidate{rows.clear();}
         let authenticating=matches!(&action,Action::Restore|Action::Login(..));
         let browser_change=matches!(&action,Action::OpenWeb|Action::ProtectWeb|Action::UnlockWeb(..)|Action::StopWeb(..));
@@ -1195,6 +1253,15 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
             Action::ProtectWeb=>(web.as_mut().ok_or(Error::BrowserUnavailable).and_then(WebSession::protect),"Đã bảo vệ Web Agent.",false),
             Action::UnlockWeb(password)=>(if business.route_blocked(){Err(Error::BrowserUnavailable)}else{web.as_mut().ok_or(Error::BrowserUnavailable).and_then(|w|w.unlock(&mut runtime,&password.0))},"Đã xác minh mở khóa Web Agent.",false),
             Action::StopWeb(password)=>(runtime.verify_action(&password.0).and_then(|_|stop_web(&mut web)).map(|_|{business.suppressed=true;}),"Đã tắt Web Agent.",false),
+            Action::StorageMove(target)=>{
+                let result=move_browser_storage(&mut runtime,&mut business,&mut web,&target,&tx,window);
+                let message=match &result{
+                    Ok(true)=>"Đã chuyển và xác minh dữ liệu Web Agent Rust.",
+                    Ok(false)=>"Đã giữ nguyên nơi lưu hoặc chuyển xong; bản sao cũ được giữ để tránh mất dữ liệu.",
+                    Err(_)=>"Không hoàn tất đổi nơi lưu; kiểm tra trạng thái Web Agent trước khi thao tác."
+                };
+                (result.map(|_|()),message,false)
+            },
             Action::ManualSearch(raw)=>{
                 rows.clear();
                 let mut message="Đã tìm PickList; chọn dòng cần xác nhận.";
@@ -1343,7 +1410,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
 }
 struct Controls{title:H,heading:H,user_label:H,user:H,password_label:H,password:H,
     login:H,code:H,logout:H,exit:H,status:H,runtime:H,overview_tab:H,web_tab:H,
-    web_open:H,web_check:H,web_protect:H,web_stop:H,viewport:H,
+    web_open:H,web_check:H,web_protect:H,web_stop:H,storage_open:H,storage_move:H,viewport:H,
     manual_tab:H,manual_label:H,manual_query:H,manual_search:H,manual_rows:H,manual_confirm:H,manual_all:H,
     sku_tab:H,sku_refresh:H,sku_run:H,sku_rows:H,network:H,network_refresh:H,network_config:H,network_test:H,pda_tab:H,pda_refresh:H,pda_kick:H,pda_close:H,pda_call:H,pda_chat:H,pda_message:H,pda_resolve:H,pda_bulk:H,pda_bulk_proof:H,pda_remote:H,pda_rows:H,shift_tab:H,shift_status:H,shift_yes:H,shift_no:H,shift_extend:H,shift_cancel:H,shift_early:H,handoff_label:H,handoff_rows:H,handoff_refresh:H,handoff_send:H,history_tab:H,history_status:H,history_grid:H,lock_tab:H,lock_status:H,lock_grid:H,lock_unlock:H,desktop_title:H,desktop_interval:H,desktop_values:H,desktop_chart:H,usage_tab:H,usage_range:H,usage_refresh:H,usage_status:H,usage_local:H,usage_grid:H,update_button:H,autostart:H}
 fn child(parent:H,instance:H,class:&str,title:&str,id:u16,style:u32,ex:u32)->io::Result<H>{
@@ -1624,6 +1691,7 @@ impl Controls{
             overview_tab:button("Tổng quan",ID_OVERVIEW)?,web_tab:button("Web Agent",ID_WEB_TAB)?,
             web_open:button("Mở Web Agent",ID_WEB_OPEN)?,web_check:button("Kiểm tra Web",ID_WEB_CHECK)?,
             web_protect:button("Mở khóa Web",ID_WEB_PROTECT)?,web_stop:button("Tắt Web Agent",ID_WEB_STOP)?,
+            storage_open:button("Mở thư mục dữ liệu",ID_STORAGE_OPEN)?,storage_move:button("Đổi nơi lưu",ID_STORAGE_MOVE)?,
             viewport:child(hwnd,instance,"STATIC","",0,0x02000000|0x04000000,0)?,
             manual_tab:button("PickList",ID_MANUAL_TAB)?,
             manual_label:label("Tìm PickList · 3–20 chữ số, tối đa 10 từ khóa, cách nhau bằng dấu phẩy")?,
@@ -1682,6 +1750,9 @@ impl Controls{
         }
         for h in [self.heading,self.user_label,self.user,self.login,self.code,self.logout,self.exit,self.update_button,self.autostart]{
             unsafe{ShowWindow(h,if web||manual||sku||pda||shift||history||locks||usage{0}else{5});}
+        }
+        for h in [self.storage_open,self.storage_move]{
+            unsafe{ShowWindow(h,if web||!(manual||sku||pda||shift||history||locks||usage){5}else{0});}
         }
         for h in [self.web_open,self.web_check,self.web_protect,self.web_stop,self.viewport]{
             unsafe{ShowWindow(h,if web{5}else{0});}
@@ -1747,9 +1818,10 @@ impl Controls{
             for (i,h) in [self.web_open,self.web_check,self.web_protect,self.web_stop].into_iter().enumerate(){
                 at(h,left+(w+gap)*i as i32,96,w,32);
             }
-            at(self.password_label,left,142,field,22);at(self.password,left,165,field,28);
-            at(self.status,left,201,inner,26);at(self.runtime,left,230,inner,42);
-            unsafe{MoveWindow(self.viewport,left,scale(274),inner,(r.bottom-scale(294)).max(1),1);}
+            at(self.storage_open,left,136,half,32);at(self.storage_move,left+half+gap,136,half,32);
+            at(self.password_label,left,177,field,22);at(self.password,left,200,field,28);
+            at(self.status,left,236,inner,26);at(self.runtime,left,265,inner,42);
+            unsafe{MoveWindow(self.viewport,left,scale(309),inner,(r.bottom-scale(329)).max(1),1);}
         }else{
             // Keep actual desktop telemetry in its own right-hand column at
             // all supported widths; never overlap business status or controls.
@@ -1763,6 +1835,7 @@ impl Controls{
             at(self.logout,left,300,third,32);at(self.exit,left+third+gap,300,third,32);at(self.update_button,left+2*(third+gap),300,third,32);
             at(self.status,left,346,field,44);at(self.runtime,left,392,field,48);
             at(self.network,left,446,field,42);at(self.network_refresh,left,492,half,30);at(self.autostart,left+half+gap,492,half,30);
+            at(self.storage_open,left,532,half,32);at(self.storage_move,left+half+gap,532,half,32);
             at(self.desktop_title,x,131,w,24);at(self.desktop_interval,x,158,w.min(scale(130)),128);
             at(self.desktop_values,x,202,w,126);
             unsafe{MoveWindow(self.desktop_chart,x,scale(332),w,(r.bottom-scale(350)).max(1),1);}
@@ -1874,6 +1947,8 @@ impl State{
         enabled(self.controls.manual_rows,manual);
         enabled(self.controls.manual_confirm,manual&&self.manual_rows.iter().any(|(_,s)|*s=="READY"));
         enabled(self.controls.manual_all,manual&&self.manual_rows.len()>=2&&self.manual_rows.iter().any(|(_,s)|*s=="READY"));
+        enabled(self.controls.storage_open,!self.busy);
+        enabled(self.controls.storage_move,RELEASE_PARITY_READY&&usable&&self.authenticated&&!self.sku_busy);
         enabled(self.controls.web_open,usable&&self.authenticated&&!self.web_open);
         for h in [self.controls.web_check,self.controls.web_protect,self.controls.web_stop]{
             enabled(h,usable&&self.authenticated&&self.web_open);
@@ -2099,6 +2174,28 @@ impl State{
             },
             ID_MANUAL_ALL if self.authenticated&&self.web_open&&self.web_locked&&self.manual_rows.len()>=2=>{
                 self.start(Action::ManualConfirm(None));
+            },
+            ID_STORAGE_OPEN=>{
+                if std::env::var_os("LOCALAPPDATA").and_then(|p|LocalPaths::from_local_app_data(&PathBuf::from(p))).is_none_or(|p|supra_agent_core::windows_browser_storage::open_root(&p).is_err()){
+                    text(self.controls.status,"Không mở được thư mục dữ liệu Web Agent Rust.");
+                }
+            },
+            ID_STORAGE_MOVE if RELEASE_PARITY_READY&&self.authenticated&&!self.sku_busy=>{
+                use supra_agent_core::windows_browser_storage as storage;
+                let Some(paths)=std::env::var_os("LOCALAPPDATA").and_then(|p|LocalPaths::from_local_app_data(&PathBuf::from(p)))else{return;};
+                match storage::choose_folder(hwnd as usize){
+                    Ok(Some(selected))=>match storage::target_root(&paths,&selected){
+                        Ok(target)=>{
+                            let message=format!("Agent sẽ tạm dừng nghiệp vụ và đóng Web Agent, kiểm tra dung lượng, sao chép profile/cache và mở lại ở chế độ bảo vệ. Runtime đã ký giữ nguyên.\r\n\r\n{}\r\n\r\nTiếp tục?",target.display());
+                            if unsafe{MessageBoxW(hwnd,wide(&message).as_ptr(),wide("Đổi nơi lưu Web Agent Rust").as_ptr(),0x124)}==6{
+                                self.start(Action::StorageMove(target));
+                            }
+                        },
+                        Err(_)=>text(self.controls.status,"Thư mục đích không hợp lệ, không trống hoặc không thuộc ổ nội bộ được hỗ trợ.")
+                    },
+                    Ok(None)=>{},
+                    Err(_)=>text(self.controls.status,"Không mở được hộp chọn thư mục.")
+                }
             },
             ID_WEB_OPEN if self.authenticated&&!self.web_open=>self.start(Action::OpenWeb),
             ID_WEB_CHECK if self.authenticated&&self.web_open=>self.start(Action::CheckWeb),
@@ -2468,6 +2565,7 @@ fn startup_smoke()->io::Result<i32>{
     unsafe{SendMessageW(controls.usage_grid,0x1009,0,0);}
     let labels=read_text(controls.login,128)=="Đăng nhập Agent"&&
         read_text(controls.web_open,128)=="Mở Web Agent"&&
+        read_text(controls.storage_open,128)=="Mở thư mục dữ liệu"&&read_text(controls.storage_move,128)=="Đổi nơi lưu"&&
         (if RELEASE_PARITY_READY{read_text(controls.runtime,256).contains("chưa xác minh")}else{read_text(controls.runtime,256).contains("Không dùng vận hành")});
     // Native message-level regression: fake only shell availability in this
     // offline smoke. Exercise the real SC_MINIMIZE, tray restore and SC_CLOSE

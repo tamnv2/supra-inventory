@@ -40,6 +40,20 @@ impl WebSession{
         window.protect().map_err(|_|Error::BrowserUnavailable)?;
         Ok(Self{host,window,protected:true,browser:None,operational:false,health_view:None})
     }
+    /// Confirm the owned local Host/CDP is actually usable after a storage
+    /// move. This does not assert logged-in WMS or operational PRIMARY.
+    pub fn verify_storage_reopen(&mut self)->Result<(),Error>{
+        let deadline=Instant::now()+Duration::from_secs(25);
+        loop{
+            if let Ok(client)=self.host.attach(){
+                self.window.protect().map_err(|_|Error::BrowserUnavailable)?;
+                self.browser=Some(Browser::new(client));self.operational=false;
+                return Ok(());
+            }
+            if Instant::now()>=deadline{return Err(Error::BrowserUnavailable);}
+            thread::sleep(Duration::from_millis(200));
+        }
+    }
     pub fn window(&self)->HostWindow{self.window.clone()}
     pub fn protected(&self)->bool{self.protected}
     pub fn operational_ready(&self)->bool{self.protected&&self.operational}

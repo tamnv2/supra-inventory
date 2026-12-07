@@ -94,3 +94,5 @@ pub mod remote_control;
 pub mod windows_startup;
 #[cfg(windows)]
 pub mod windows_watchdog;
+#[cfg(windows)]
+pub mod windows_browser_storage;
