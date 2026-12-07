@@ -156,6 +156,23 @@ fn queue(log:&Log,who:Identity,kind:&'static str,cutoff:i64)->Option<mpsc::Recei
 struct Receipt{first:i64,last:i64,hash:String}
 #[derive(Clone)]
 pub struct DriveReceipt{upload_id:String,instance:String,at:i64}
+impl DriveReceipt{pub(crate) fn belongs_to(&self,instance:&str)->bool{self.instance==instance}}
+#[derive(Default)]
+pub(crate) struct ReceiptQueue{items:std::collections::VecDeque<DriveReceipt>}
+impl ReceiptQueue{
+    pub(crate) fn push(&mut self,r:DriveReceipt){
+        if let Some(old)=self.items.iter_mut().find(|old|old.instance==r.instance&&old.upload_id==r.upload_id){
+            if r.at>old.at{*old=r;}return;
+        }
+        // Bound by the existing max pending bundles. Overflow retains the
+        // unconfirmed local file; it can never become an invented receipt.
+        if self.items.len()<MAX_PENDING{self.items.push_back(r);}
+    }
+    pub(crate) fn pop(&mut self)->Option<DriveReceipt>{self.items.pop_front()}
+    pub(crate) fn is_empty(&self)->bool{self.items.is_empty()}
+    pub(crate) fn drain(&mut self)->Vec<DriveReceipt>{self.items.drain(..).collect()}
+    fn clear(&mut self){self.items.clear();}
+}
 pub(crate) fn parse_drive_receipt(fields:&Value)->Option<DriveReceipt>{
     use crate::ha_wire::{get_int,get_string};
     let id=get_string(fields,"log_drive_synced_upload_id");
@@ -248,10 +265,10 @@ fn flush(who:&Identity,s:&AuthenticatedSession,gateway:&str,cancel:&AtomicBool,r
 }
 struct Task{cancel:Arc<AtomicBool>,join:JoinHandle<(io::Result<bool>,Vec<Receipt>)>,receipt_only:bool}
 struct SupportSend{uid:String,user:String,due:i64,seal:mpsc::Receiver<io::Result<()>>,sealed:bool}
-pub struct Delivery{who:Identity,slot:Option<i64>,retry_at:i64,retries:u8,task:Option<Task>,prune_result:Option<mpsc::Receiver<io::Result<usize>>>,support:Option<SupportSend>,fallback_receipt:Option<DriveReceipt>}
+pub struct Delivery{who:Identity,slot:Option<i64>,retry_at:i64,retries:u8,task:Option<Task>,prune_result:Option<mpsc::Receiver<io::Result<usize>>>,support:Option<SupportSend>,fallback_receipts:ReceiptQueue}
 impl Delivery{
     pub fn new(data:PathBuf,instance:String,machine:String)->Self{
-        Self{who:Identity{dir:data,instance,machine},slot:None,retry_at:0,retries:0,task:None,prune_result:None,support:None,fallback_receipt:None}
+        Self{who:Identity{dir:data,instance,machine},slot:None,retry_at:0,retries:0,task:None,prune_result:None,support:None,fallback_receipts:Default::default()}
     }
     pub fn seal_local(&self,log:&Log,kind:&'static str){
         let _=queue(log,self.who.clone(),kind,usage_guard::now_ms());
@@ -283,7 +300,7 @@ impl Delivery{
         if !receipt_only{self.retry_at=if ok{0}else{now.saturating_add(RETRY)};Some(ok)}else{None}
     }
     fn start(&mut self,log:&Log,session:Arc<AuthenticatedSession>,gateway:&'static str,wake:Arc<dyn Fn()+Send+Sync>,kind:Option<&'static str>,now:i64)->bool{
-        if self.task.is_some()||session.expires_at_ms<=now.saturating_add(60_000){return false;}
+        if self.task.is_some()||self.prune_result.is_some()||session.expires_at_ms<=now.saturating_add(60_000){return false;}
         let receipt=if let Some(kind)=kind{let Some(r)=queue(log,self.who.clone(),kind,now)else{return false;};Some(r)}else{None};
         let cancel=Arc::new(AtomicBool::new(false));let stop=cancel.clone();let who=self.who.clone();
         let result=thread::Builder::new().name("supra-agent-log-delivery".into()).spawn(move||{
@@ -307,16 +324,18 @@ impl Delivery{
         self.support=Some(SupportSend{uid:session.firebase_uid.clone(),user:session.app_user_id.clone(),due,seal:rx,sealed:false});true
     }
     pub fn observe_receipt(&mut self,r:DriveReceipt){
-        if r.instance==self.who.instance&&self.fallback_receipt.as_ref().is_none_or(|old|old.at<=r.at){self.fallback_receipt=Some(r);}
+        if r.belongs_to(&self.who.instance){self.fallback_receipts.push(r);}
     }
     pub fn tick(&mut self,log:&Log,session:Option<Arc<AuthenticatedSession>>,gateway:&'static str,wake:Arc<dyn Fn()+Send+Sync>)->Option<bool>{
-        let now=usage_guard::now_ms();let result=self.reap(log,now);let Some(session)=session else{self.support=None;self.fallback_receipt=None;return result;};
+        let now=usage_guard::now_ms();let result=self.reap(log,now);let Some(session)=session else{self.support=None;self.fallback_receipts.clear();return result;};
         if self.task.is_none()&&self.prune_result.is_none(){
-            if let Some(r)=self.fallback_receipt.take(){
+            if let Some(r)=self.fallback_receipts.pop(){
                 let cancel=Arc::new(AtomicBool::new(false));let stop=cancel.clone();let who=self.who.clone();let notify=wake.clone();
+                let retry=r.clone();
                 if let Ok(join)=thread::Builder::new().name("supra-log-drive-receipt".into()).spawn(move||{
                     let mut receipts=Vec::new();let result=confirm_fallback(&who,&r,&stop,&mut receipts);notify();(result,receipts)
                 }){self.task=Some(Task{cancel,join,receipt_only:true});return result;}
+                self.fallback_receipts.push(retry);
             }
         }
         if let Some(mut pending)=self.support.take(){
@@ -350,12 +369,19 @@ impl Delivery{
         let now=usage_guard::now_ms();let _=self.reap(log,now);
         self.start(log,session,gateway,wake,Some("manual"),now)
     }
-    pub fn cancel(&mut self){self.support=None;self.fallback_receipt=None;if let Some(t)=self.task.as_ref(){t.cancel.store(true,Ordering::Release);}}
+    pub fn cancel(&mut self){self.support=None;self.fallback_receipts.clear();if let Some(t)=self.task.as_ref(){t.cancel.store(true,Ordering::Release);}}
 }
-impl Drop for Delivery{fn drop(&mut self){self.cancel();}}
+impl Drop for Delivery{fn drop(&mut self){self.cancel();if let Some(t)=self.task.take(){let _=t.join.join();}}}
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn multiple_receipts_are_not_overwritten_or_duplicated(){
+        let mut q=ReceiptQueue::default();
+        let r=|id:&str,at|DriveReceipt{upload_id:id.into(),instance:"synthetic-instance".into(),at};
+        q.push(r("first",1));q.push(r("second",2));q.push(r("first",3));q.push(r("first",1));
+        let a=q.pop().unwrap();assert_eq!(a.upload_id,"first");assert_eq!(a.at,3);
+        assert_eq!(q.pop().unwrap().upload_id,"second");assert!(q.is_empty());
+    }
     #[test]fn ten_vn_slots_and_stagger(){
         let day=crate::ha_wire::utc_ms("2026-12-07T00:00:00Z").unwrap()-7*3600000;
         for hour in SLOTS{let t=day+hour*3600000;assert_eq!(due_slot(t+601000,"fixture"),Some(t));}

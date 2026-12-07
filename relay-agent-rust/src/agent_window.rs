@@ -551,24 +551,24 @@ impl Drop for SkuTask{fn drop(&mut self){self.cancel();self.pending=None;if let 
 
 struct ApplicationBusiness{
     owner:Option<NativeBusiness>,network:Option<windows_network::Runtime>,network_attempted:bool,
-    network_display:Option<(&'static str,bool)>,observation:Vec<String>,shift:ScheduleView,history_revision:Option<u64>,lock_revision:Option<u64>,lock_display:Vec<supra_agent_core::rate_wire::LockView>,lock_busy:bool,next_lock:Instant,
+    network_display:Option<(&'static str,bool)>,observation:Vec<String>,roster_busy:bool,shift:ScheduleView,history_revision:Option<u64>,lock_revision:Option<u64>,lock_display:Vec<supra_agent_core::rate_wire::LockView>,lock_busy:bool,next_lock:Instant,
     next_ha:Instant,next_browser:Instant,next_open:Instant,next_start:Instant,
     suppressed:bool,was_ready:bool,last_status:Option<&'static str>,
     sku:supra_agent_core::sku_coordinator::Runtime,sku_lines:Vec<String>,sku_metrics:Option<String>,sku_ready:bool,sku_primary:bool,sku_task:Option<SkuTask>,
     consent:Option<Notice>,restore_target:Option<String>,
 }
 impl ApplicationBusiness{
-    fn new()->Self{let now=Instant::now();Self{owner:None,network:None,network_attempted:false,network_display:None,observation:Vec::new(),shift:Default::default(),history_revision:None,lock_revision:None,lock_display:vec![],lock_busy:false,next_lock:now,next_ha:now,next_browser:now,
+    fn new()->Self{let now=Instant::now();Self{owner:None,network:None,network_attempted:false,network_display:None,observation:Vec::new(),roster_busy:false,shift:Default::default(),history_revision:None,lock_revision:None,lock_display:vec![],lock_busy:false,next_lock:now,next_ha:now,next_browser:now,
         next_open:now,next_start:now,suppressed:false,was_ready:false,last_status:None,
         sku:Default::default(),sku_lines:vec![],sku_metrics:None,sku_ready:false,sku_primary:false,sku_task:None,consent:None,restore_target:None}}
-    fn new_session(&mut self){self.stop_sku();self.network=None;self.network_attempted=false;self.network_display=None;self.observation.clear();self.shift=Default::default();self.history_revision=None;self.lock_revision=None;self.lock_display.clear();self.lock_busy=false;self.suppressed=false;self.was_ready=false;self.next_start=Instant::now();
+    fn new_session(&mut self){self.stop_sku();self.network=None;self.network_attempted=false;self.network_display=None;self.observation.clear();self.roster_busy=false;self.shift=Default::default();self.history_revision=None;self.lock_revision=None;self.lock_display.clear();self.lock_busy=false;self.suppressed=false;self.was_ready=false;self.next_start=Instant::now();
         self.next_open=Instant::now();self.next_browser=Instant::now();self.next_ha=Instant::now();
         self.sku=Default::default();self.sku_lines.clear();self.sku_metrics=None;self.sku_ready=false;self.sku_primary=false;self.consent=None;}
     fn stop(&mut self,runtime:&mut SessionRuntime<'_>)->Result<(),Error>{
         self.stop_sku();self.network=None;self.network_attempted=false;
         stop_retaining_on_error(&mut self.owner,|b|runtime.stop_business(b,generation))
     }
-    fn revoke_local(&mut self){self.stop_sku();self.network=None;self.network_attempted=false;self.network_display=None;self.observation.clear();self.shift=Default::default();self.history_revision=None;self.lock_revision=None;self.lock_display.clear();self.lock_busy=false;self.owner=None;self.was_ready=false;self.last_status=None;self.sku=Default::default();self.sku_lines.clear();self.sku_metrics=None;self.sku_ready=false;self.sku_primary=false;self.consent=None;}
+    fn revoke_local(&mut self){self.stop_sku();self.network=None;self.network_attempted=false;self.network_display=None;self.observation.clear();self.roster_busy=false;self.shift=Default::default();self.history_revision=None;self.lock_revision=None;self.lock_display.clear();self.lock_busy=false;self.owner=None;self.was_ready=false;self.last_status=None;self.sku=Default::default();self.sku_lines.clear();self.sku_metrics=None;self.sku_ready=false;self.sku_primary=false;self.consent=None;}
     fn route_blocked(&self)->bool{self.restore_target.is_some()||self.sku_task.as_ref().is_some_and(|t|t.gate.route_active())}
     fn stop_sku(&mut self){
         if let Some(task)=self.sku_task.take(){
@@ -741,7 +741,7 @@ impl ApplicationBusiness{
         runtime.business_summary_cycle(b,sample(),wake.clone());
         let revision=b.history_revision();
         if self.history_revision!=Some(revision)&&notify(tx,window,Event::History(b.history_view(usage_guard::now_ms()))){self.history_revision=Some(revision);}
-        b.reap_roster();let _=notify(tx,window,Event::RosterBusy(b.roster_busy()));
+        b.reap_roster();let busy=b.roster_busy();if self.roster_busy!=busy{self.roster_busy=busy;let _=notify(tx,window,Event::RosterBusy(busy));}
         let observed=b.observation_lines();
         if self.observation!=observed{
             self.observation=observed;let _=notify(tx,window,Event::Observation(self.observation.clone()));
@@ -1055,7 +1055,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
                     if let Some(s)=runtime.log_session(){
                         if let Some(b)=business.owner.as_mut(){
                             let now=usage_guard::now_ms();
-                            if let Some(r)=b.take_log_receipt(){delivery.observe_receipt(r);}
+                            while let Some(r)=b.take_log_receipt(){delivery.observe_receipt(r);}
                             if let Some(r)=b.pending_support(now).cloned(){
                                 let id=r.id.clone();if delivery.support(&log,&s,r,now){b.mark_support_queued(&id);}
                             }
@@ -1172,7 +1172,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
             },
             Action::RosterRefresh=>{
                 let result=if RELEASE_PARITY_READY{business.owner.as_mut().ok_or(Error::NotAuthenticated).and_then(|b|runtime.start_roster_refresh(b,wake.clone()))}else{Err(Error::VerificationDenied)};
-                if result.is_ok(){let _=notify(&tx,window,Event::RosterBusy(true));}
+                if result.is_ok(){business.roster_busy=true;let _=notify(&tx,window,Event::RosterBusy(true));}
                 (result,"Đang làm mới danh sách từ 4 nguồn.",false)
             },
             Action::HandoffRefresh=>{
@@ -2187,12 +2187,12 @@ fn isolated_business_ui_smoke(state:&mut State,hwnd:H)->bool{
     ok&=state.busy&&matches!(rx.try_recv(),Ok(Action::NetworkRefresh));
     state.command(hwnd,ID_NETWORK_REFRESH);
     ok&=matches!(rx.try_recv(),Err(mpsc::TryRecvError::Empty));
-    for (id,expected) in [(ID_SKU_REFRESH,0),(ID_SHIFT_EXTEND,1),(ID_HANDOFF_REFRESH,2),(ID_NETWORK_CONFIG,3),(ID_NETWORK_TEST,4)]{
+    for (id,expected) in [(ID_SKU_REFRESH,0),(ID_SHIFT_EXTEND,1),(ID_HANDOFF_REFRESH,2),(ID_NETWORK_CONFIG,3),(ID_NETWORK_TEST,4),(ID_ROSTER_REFRESH,5)]{
         state.busy=false;state.ui_busy.store(false,Ordering::Release);
         state.command(hwnd,id);
         ok&=state.busy&&matches!((expected,rx.try_recv()),
             (0,Ok(Action::SkuRefresh))|(1,Ok(Action::Schedule(ScheduleAction::Extend)))|(2,Ok(Action::HandoffRefresh))|
-            (3,Ok(Action::NetworkProfiles))|(4,Ok(Action::NetworkTest)));
+            (3,Ok(Action::NetworkProfiles))|(4,Ok(Action::NetworkTest))|(5,Ok(Action::RosterRefresh)));
     }
     state.busy=false;state.ui_busy.store(false,Ordering::Release);
     state.usage_tab=true;

@@ -51,9 +51,10 @@ impl Drop for ConsentTask{
 #[derive(Clone)]
 pub struct SkuPermit{pub session:Arc<AuthenticatedSession>,pub instance:String,pub generation:String,pub until:i64,pub pending:Arc<dyn Fn()->bool+Send+Sync>}
 
-struct RosterTask{cancel:Arc<AtomicBool>,join:Option<std::thread::JoinHandle<Option<Vec<String>>>>}
+struct RosterRead{lines:Vec<String>,sync:Option<crate::windows_realtime::SyncAgentDoc>,picker:Option<serde_json::Value>}
+struct RosterTask{cancel:Arc<AtomicBool>,picker_serial:u64,picker_revision:u64,join:Option<std::thread::JoinHandle<Option<RosterRead>>>}
 impl Drop for RosterTask{fn drop(&mut self){self.cancel.store(true,Ordering::Release);if let Some(j)=self.join.take(){let _=j.join();}}}
-fn roster_snapshot(s:&AuthenticatedSession,instance:&str,cancel:&AtomicBool)->Option<Vec<String>>{
+fn roster_snapshot(s:&AuthenticatedSession,instance:&str,cancel:&AtomicBool)->Option<RosterRead>{
     use crate::{ha_wire,roster_view as view};
     let current=||!cancel.load(Ordering::Acquire)&&s.expires_at_ms>now_ms()&&session_lifecycle::require_current(&mut FirestoreStore::new(WindowsSessionTransport),s,instance).is_ok();
     if !current(){return None;}
@@ -63,11 +64,12 @@ fn roster_snapshot(s:&AuthenticatedSession,instance:&str,cancel:&AtomicBool)->Op
         let url=format!("https://firestore.googleapis.com{path}");
         let r=ha_wire::send(&mut WindowsSessionTransport,&session,"GET",&url,None,7000,false,component).ok()?;
         if r.status!=200{return None;}
-        let doc:serde_json::Value=serde_json::from_slice(&r.body).ok()?;doc.get("fields").cloned()
+        let doc:serde_json::Value=serde_json::from_slice(&r.body).ok()?;
+        Some(crate::windows_realtime::SyncAgentDoc{fields:doc.get("fields")?.clone(),revision:doc.get("updateTime")?.as_str()?.to_owned()})
     };
     let (sync,picker,reporter,fleet)=std::thread::scope(|scope|{
-        let a=scope.spawn(||read(crate::shared_schedule::SIGNAL_PATH,"ROSTER_SYNC").and_then(|f|view::sync_lines(&f)));
-        let b=scope.spawn(||read(view::PICKER_PATH,"ROSTER_PICKER").and_then(|f|view::picker_lines(&f)));
+        let a=scope.spawn(||read(crate::shared_schedule::SIGNAL_PATH,"ROSTER_SYNC"));
+        let b=scope.spawn(||read(view::PICKER_PATH,"ROSTER_PICKER").map(|d|d.fields));
         let c=scope.spawn(||if cancel.load(Ordering::Acquire){None}else{crate::windows_http::fetch_reporter_roster(s)});
         let d=scope.spawn(||{
             if cancel.load(Ordering::Acquire){return None;}
@@ -78,11 +80,11 @@ fn roster_snapshot(s:&AuthenticatedSession,instance:&str,cancel:&AtomicBool)->Op
         (a.join().ok().flatten(),b.join().ok().flatten(),c.join().ok().flatten(),d.join().ok().flatten())
     });
     if !current(){return None;}
-    let sources=[("Đồng bộ Agent",sync),("PDA",picker),("Web / Reporter",reporter),("Agent",fleet)];
+    let sources=[("Đồng bộ Agent",sync.as_ref().and_then(|d|view::sync_lines(&d.fields))),("PDA",picker.as_ref().and_then(view::picker_lines)),("Web / Reporter",reporter),("Agent",fleet)];
     let count=sources.iter().filter(|(_,v)|v.is_some()).count();
     let mut out=vec![format!("Làm mới {count}/4 nguồn · ảnh chụp lúc {}",crate::shared_schedule::hhmm(now_ms()))];
     for (label,rows) in sources{out.push(format!("— {label} —"));match rows{Some(r) if r.is_empty()=>out.push("Không có dữ liệu".into()),Some(r)=>out.extend(r),None=>out.push("Chưa xác minh được nguồn".into())}}
-    Some(out)
+    Some(RosterRead{lines:out,sync,picker})
 }
 pub struct NativeBusiness{
     ha:NativeHa,confirm:crate::confirm_runtime::ConfirmRuntime,history:history::History,
@@ -95,18 +97,20 @@ pub struct NativeBusiness{
     consent:Option<Notice>,consent_stream:bool,consent_terminal:String,consent_poll:i64,consent_task:Option<ConsentTask>,
     handoff:Option<crate::handoff::Handoff>,handoff_seen:String,handoff_receipt:Option<(crate::handoff::Handoff,String)>,handoff_sent:Option<(String,i64)>,
     support_started:i64,support_seen:String,support_request:Option<crate::handoff::SupportRequest>,
-    log_receipt:Option<crate::windows_log_delivery::DriveReceipt>,
-    roster_task:Option<RosterTask>,roster_last:i64,roster_snapshot:Vec<String>,
+    log_receipts:crate::windows_log_delivery::ReceiptQueue,
+    roster_task:Option<RosterTask>,roster_last:i64,roster_snapshot:Vec<String>,picker_serial:u64,
 }
 /// v195 D119/FirestoreConfirmationTransport: local generation-fenced
 /// presence projection, used for the accepted active-PDA watchdog cadence.
 /// Direct presence and shared Agent sync remain separate source contracts.
-#[derive(Clone)]
+#[derive(Clone,Debug,PartialEq,Eq)]
 struct PickerEntry{generation:i64,picklist:bool,label:String}
-#[derive(Default)]
+#[derive(Default,Clone,PartialEq,Eq)]
 struct PickerRoster{
     rows:std::collections::HashMap<String,PickerEntry>,
     removed:std::collections::HashMap<String,i64>,
+    shared:std::collections::HashMap<String,PickerEntry>,
+    revision:u64,
 }
 impl PickerRoster{
     fn accepts_activity(&self,w:&crate::confirm_wire::Work)->bool{
@@ -119,7 +123,7 @@ impl PickerRoster{
         if self.rows.get(id).is_some_and(|r|generation<=0||r.generation>=generation){return;}
         self.removed.remove(id);
         if self.rows.len()<2000||self.rows.contains_key(id){
-            self.rows.insert(id.clone(),PickerEntry{generation,picklist:true,label:id.clone()});
+            self.rows.insert(id.clone(),PickerEntry{generation,picklist:true,label:id.clone()});self.revision=self.revision.wrapping_add(1);
         }
     }
     fn apply(&mut self,f:&serde_json::Value)->Option<i64>{
@@ -175,17 +179,72 @@ impl PickerRoster{
                     self.removed.get(id).is_none_or(|g|old.generation>*g){next.insert(id.clone(),old.clone());}
             }
         }
-        self.rows=next;Some(count)
+        if self.rows!=next{self.revision=self.revision.wrapping_add(1);}self.rows=next;Some(count)
+    }
+    // v195 D161: shared presence changes are a second event path, not
+    // a replacement for a newer direct observation. Every kick is fenced
+    // by the revoked generation; unrelated counters must not repaint.
+    fn apply_shared(&mut self,f:&serde_json::Value,direct_seen:bool)->Option<()>{
+        use crate::ha_wire::{get_int,get_string};
+        use serde_json::Value;
+        if get_int(f,"schema_version")!=4||get_int(f,"version")<=0{return None;}
+        let raw_rows=get_string(f,"pickers_json");
+        let raw_kicks=get_string(f,"kicks_json");
+        // Missing is not an authoritative empty roster. Malformed payloads
+        // cannot erase existing rows or consume a newer version.
+        if raw_rows.is_empty()||raw_kicks.is_empty(){return None;}
+        let rows=serde_json::from_str::<Vec<Value>>(raw_rows).ok()?;
+        let kicks=serde_json::from_str::<Vec<Value>>(raw_kicks).ok()?;
+        if rows.len()>500||kicks.len()>4000{return None;}
+        let mut incoming=std::collections::HashMap::<String,PickerEntry>::new();
+        for v in rows{
+            let id=v.get("user_id").and_then(Value::as_str).unwrap_or("");
+            if id.trim().is_empty(){continue;}
+            let get=|k:&str|v.get(k).and_then(Value::as_str).unwrap_or("");
+            let g=v.get("session_generation").and_then(|v|v.as_i64().or_else(||v.as_str()?.parse().ok())).unwrap_or(0).max(0);
+            let code=get("employee_code");let name=get("display_name");
+            let label=format!("{} · {}",if code.is_empty(){id}else{code},name).trim_end_matches(" · ").to_owned();
+            let p=PickerEntry{generation:g,picklist:get("source")=="PICKLIST",label};
+            if incoming.get(id).is_none_or(|old|p.generation>old.generation||p.generation==old.generation&&old.picklist&&!p.picklist){incoming.insert(id.into(),p);}
+        }
+        for k in kicks{
+            let id=k.get("user_id").and_then(Value::as_str).unwrap_or("");
+            let g=k.get("revoked_generation").and_then(|v|v.as_i64().or_else(||v.as_str()?.parse().ok())).unwrap_or(0);
+            if !id.is_empty()&&g>0{let old=self.removed.entry(id.into()).or_default();*old=(*old).max(g);}
+        }
+        let changed=self.shared!=incoming;
+        let previous=std::mem::replace(&mut self.shared,incoming.clone());
+        if !direct_seen||changed{
+            // Only a real present-to-absent shared delta removes a direct row.
+            // A newer direct generation survives an older shared removal.
+            for (id,old) in &self.rows{
+                if !incoming.contains_key(id)&&previous.get(id).is_some_and(|p|old.generation<=p.generation){
+                    let tombstone=self.removed.entry(id.clone()).or_default();*tombstone=(*tombstone).max(old.generation);
+                }
+            }
+            if !direct_seen{
+                // Initial shared snapshot supplies the baseline, preserving
+                // newer local PickList evidence and all tombstones.
+                self.rows.retain(|id,row|incoming.contains_key(id)||row.picklist);
+            }
+            for (id,p) in incoming{
+                if self.removed.get(&id).is_some_and(|g|p.generation<=*g){continue;}
+                if self.rows.get(&id).is_none_or(|old|p.generation>old.generation||
+                    p.generation==old.generation&&old.picklist&&!p.picklist){
+                    if self.rows.len()<2000||self.rows.contains_key(&id){self.rows.insert(id,p);}
+                }
+            }
+        }
+        self.rows.retain(|id,p|self.removed.get(id).is_none_or(|g|p.generation>*g));
+        Some(())
     }
     fn apply_direct(&mut self,f:&serde_json::Value)->bool{
         use crate::ha_wire::{get_string,get_int};
         if get_int(f,"schema_version")!=4||get_string(f,"presence_source")!="ANDROID_SESSION_AUTHORITY"{return false;}
-        let Some(values)=f.pointer("/pickers/arrayValue/values").and_then(|v|v.as_array())else{
-            // Firestore may omit values for a present, empty array.
-            if !f.pointer("/pickers/arrayValue").is_some_and(|v|v.is_object()){return false;}
-            let event=serde_json::json!({"schema_version":{"integerValue":"4"},"reason":{"stringValue":"DIRECT_PRESENCE_LISTEN"}});
-            return self.apply(&event).is_some();
-        };
+        let Some(array)=f.pointer("/pickers/arrayValue").and_then(|v|v.as_object())else{return false;};
+        let empty=vec![];
+        let values=match array.get("values"){None=>&empty,Some(v)=>match v.as_array(){Some(a)=>a,None=>return false}};
+        if values.len()>2000{return false;}
         let rows:Vec<_>=values.iter().filter(|v|v.pointer("/mapValue/fields").is_some_and(|row|
             get_string(row,"status")=="PDA_READY"&&!get_string(row,"user_id").is_empty())).cloned().collect();
         let event=serde_json::json!({"schema_version":{"integerValue":"4"},"reason":{"stringValue":"DIRECT_PRESENCE_LISTEN"},
@@ -197,9 +256,33 @@ impl NativeBusiness{
     pub fn roster_busy(&self)->bool{self.roster_task.is_some()}
     pub fn reap_roster(&mut self){
         if !self.roster_task.as_ref().and_then(|t|t.join.as_ref()).is_some_and(|j|j.is_finished()){return;}
-        if let Some(mut task)=self.roster_task.take(){self.roster_snapshot=task.join.take().and_then(|j|j.join().ok()).flatten().unwrap_or_else(||vec!["Không xác minh được phiên đọc danh sách".into()]);}
+        if let Some(mut task)=self.roster_task.take(){
+            if let Some(read)=task.join.take().and_then(|j|j.join().ok()).flatten(){
+                let direct_unchanged=task.picker_serial==self.picker_serial&&task.picker_revision==self.picker.revision;
+                if let Some(doc)=read.sync{self.apply_sync_doc(doc);}
+                if direct_unchanged{
+                    if let Some(f)=read.picker{
+                        if self.picker.apply_direct(&f){self.direct_seen=true;self.picker_serial=self.picker_serial.wrapping_add(1);}
+                    }
+                }
+                self.roster_snapshot=read.lines;
+            }else{self.roster_snapshot=vec!["Không xác minh được phiên đọc danh sách".into()];}
+        }
     }
-    pub fn take_log_receipt(&mut self)->Option<crate::windows_log_delivery::DriveReceipt>{self.log_receipt.take()}
+    fn apply_sync_doc(&mut self,doc:crate::windows_realtime::SyncAgentDoc){
+        use crate::ha_wire::{get_int,get_string};
+        let f=doc.fields;let version=get_int(&f,"version");
+        if get_int(&f,"schema_version")!=4||version<self.sync_version||version<=0{return;}
+        // Roster JSON must be valid to apply its presence delta. Other
+        // independent sync fields are still consumed from the exact doc.
+        if self.picker.apply_shared(&f,self.direct_seen).is_some(){self.picker_serial=self.picker_serial.wrapping_add(1);}
+        self.sync_version=version;self.activity.update(&f,&doc.revision);
+        let signal=get_string(&f,"coordination_signal");
+        if !signal.is_empty()&&signal!=self.coordination_signal{self.coordination_signal=signal.into();self.ha.coordinator.request_refresh();}
+        let day=get_string(&f,"counter_business_day");let _=self.history.merge_shared(now_ms(),day,get_string(&f,"picker_history_json"));
+        self.sync_summary=if day.is_empty(){None}else{Some(format!("Ngày {} · nhận {} · xác nhận {} · lỗi {}",day,get_int(&f,"received_total").max(0),get_int(&f,"confirmed_total").max(0),get_int(&f,"error_total").max(0)))};
+    }
+    pub fn take_log_receipt(&mut self)->Option<crate::windows_log_delivery::DriveReceipt>{self.log_receipts.pop()}
     pub fn pending_support(&self,now:i64)->Option<&crate::handoff::SupportRequest>{
         self.support_request.as_ref().filter(|r|r.id!=self.support_seen&&r.fresh(now,self.support_started))
     }
@@ -254,7 +337,7 @@ impl NativeBusiness{
     }
     fn stop_sync(&mut self)->Result<(),Error>{
         if let Some(p)=self.sync.as_mut(){p.stop().map_err(|_|Error::HaStopUnverified)?;}
-        self.sync=None;self.direct_seen=false;self.sync_summary=None;self.activity.invalidate();self.handoff=None;self.handoff_receipt=None;self.support_request=None;self.log_receipt=None;
+        self.sync=None;self.direct_seen=false;self.picker_serial=self.picker_serial.wrapping_add(1);self.sync_summary=None;self.activity.invalidate();self.handoff=None;self.handoff_receipt=None;self.support_request=None;
         if self.consent_stream{self.consent=None;}Ok(())
     }
     fn stop_locks(&mut self){self.unlock_task=None;self.locks=None;self.lock_next=0;self.lock_backoff=2000;}
@@ -486,7 +569,7 @@ impl<'a> SessionRuntime<'a>{
         let rate_epoch=Arc::new(AtomicU64::new(0));let mut confirm=crate::confirm_runtime::ConfirmRuntime::default();confirm.attach_rate_revision(rate_epoch.clone());
         Ok(NativeBusiness{ha:self.start_ha()?,confirm,history,locks:None,rate_epoch,lock_next:0,lock_backoff:2000,unlock_task:None,fleet:Vec::new(),pending:None,reconnect:crate::windows_realtime::Reconnect::default(),picker:PickerRoster::default(),sync:None,sync_next:0,sync_backoff:2000,sync_version:0,coordination_signal:String::new(),direct_seen:false,sync_summary:None,activity,summary:Default::default(),
             consent:None,consent_stream:false,consent_terminal:String::new(),consent_poll:0,consent_task:None,
-            handoff:None,handoff_seen:String::new(),handoff_receipt:None,handoff_sent:None,support_started:now_ms(),support_seen:String::new(),support_request:None,log_receipt:None,roster_task:None,roster_last:0,roster_snapshot:vec![]})
+            handoff:None,handoff_seen:String::new(),handoff_receipt:None,handoff_sent:None,support_started:now_ms(),support_seen:String::new(),support_request:None,log_receipts:Default::default(),roster_task:None,roster_last:0,roster_snapshot:vec![],picker_serial:0})
     }
     /// Exact v195 AgentSync observation, available in all authenticated roles.
     /// Shared signals request an authority refresh; never grant PRIMARY.
@@ -496,45 +579,28 @@ impl<'a> SessionRuntime<'a>{
         if !b.ha.matches(&self.instance,&s){return Err(Error::IdentityChanged);}
         let instance=self.instance.clone();let cancel=Arc::new(AtomicBool::new(false));let flag=cancel.clone();
         let join=std::thread::Builder::new().name("supra-roster-refresh".into()).spawn(move||{let rows=roster_snapshot(&s,&instance,&flag);wake();rows}).map_err(|_|Error::LocalStorage)?;
-        b.roster_last=now;b.roster_snapshot.clear();b.roster_task=Some(RosterTask{cancel,join:Some(join)});Ok(())
+        b.roster_last=now;b.roster_snapshot.clear();b.roster_task=Some(RosterTask{cancel,picker_serial:b.picker_serial,picker_revision:b.picker.revision,join:Some(join)});Ok(())
     }
     pub fn business_sync_cycle(&mut self,b:&mut NativeBusiness,wake:std::sync::Arc<dyn Fn()+Send+Sync>,office_fallback:bool)->Result<(),Error>{
-        use crate::ha_wire::{get_int,get_string};
         if b.stopping()||!self.session.as_ref().is_some_and(|s|b.ha.matches(&self.instance,s)){return Err(Error::IdentityChanged);}
         let mut reclaim_event=None;
-        if let Some(p)=b.sync.as_mut(){
-            if let Some(batch)=p.drain(){
-                if batch.invalidated{b.direct_seen=false;b.sync_summary=None;b.activity.invalidate();b.handoff=None;b.handoff_receipt=None;b.support_request=None;b.log_receipt=None;if b.consent_stream{b.consent=None;}}
-                if let Some(h)=batch.handoff{b.handoff=h;}
-                if let Some(r)=batch.drive{b.log_receipt=Some(r);}
-                if let Some(r)=batch.support{b.support_request=r.filter(|r|r.id!=b.support_seen&&r.fresh(now_ms(),b.support_started));}
-                reclaim_event=batch.reclaim;
-                if let Some(f)=batch.picker{b.direct_seen=b.picker.apply_direct(&f);}
-                if let Some(doc)=batch.agent{
-                    let f=doc.fields;
-                    let version=get_int(&f,"version");
-                    if get_int(&f,"schema_version")==4&&version>=b.sync_version&&version>0{
-                        b.sync_version=version;
-                        b.activity.update(&f,&doc.revision);
-                        let signal=get_string(&f,"coordination_signal");
-                        if !signal.is_empty()&&signal!=b.coordination_signal{
-                            b.coordination_signal=signal.to_owned();b.ha.coordinator.request_refresh();
-                        }
-                        let day=get_string(&f,"counter_business_day");
-                        let _=b.history.merge_shared(now_ms(),day,get_string(&f,"picker_history_json"));
-                        b.sync_summary=if day.is_empty(){None}else{Some(format!("Ngày {} · nhận {} · xác nhận {} · lỗi {}",
-                            day,get_int(&f,"received_total").max(0),get_int(&f,"confirmed_total").max(0),get_int(&f,"error_total").max(0)))};
-                    }
-                }
-            }
-            if p.connected(){b.sync_backoff=2000;}
-            if let Some(code)=p.finished(){
-                reclaim_event=None;
-                b.stop_sync()?;
-                let (wait,next)=crate::windows_realtime::sync_retry(code,b.sync_backoff);
-                b.sync_next=now_ms().saturating_add(wait);b.sync_backoff=next;
-                if code==tonic::Code::Unauthenticated{self.refresh_session(true)?;}
-            }
+        let batch=b.sync.as_mut().and_then(|p|p.drain());
+        if let Some(batch)=batch{
+            if batch.invalidated{b.direct_seen=false;b.picker_serial=b.picker_serial.wrapping_add(1);b.sync_summary=None;b.activity.invalidate();b.handoff=None;b.handoff_receipt=None;b.support_request=None;if b.consent_stream{b.consent=None;}}
+            if let Some(h)=batch.handoff{b.handoff=h;}
+            for r in batch.drive{b.log_receipts.push(r);}
+            if let Some(r)=batch.support{b.support_request=r.filter(|r|r.id!=b.support_seen&&r.fresh(now_ms(),b.support_started));}
+            reclaim_event=batch.reclaim;
+            // Shared kicks and delta first, direct authority last.
+            if let Some(doc)=batch.agent{b.apply_sync_doc(doc);}
+            if let Some(f)=batch.picker{b.direct_seen=b.picker.apply_direct(&f);b.picker_serial=b.picker_serial.wrapping_add(1);}
+        }
+        if b.sync.as_ref().is_some_and(|p|p.connected()){b.sync_backoff=2000;}
+        if let Some(code)=b.sync.as_ref().and_then(|p|p.finished()){
+            reclaim_event=None;b.stop_sync()?;
+            let (wait,next)=crate::windows_realtime::sync_retry(code,b.sync_backoff);
+            b.sync_next=now_ms().saturating_add(wait);b.sync_backoff=next;
+            if code==tonic::Code::Unauthenticated{self.refresh_session(true)?;}
         }
         let owner=self.session.as_ref().is_some_and(|s|crate::vps_reclaim::is_owner(&s.login_name,&s.role,&s.base_role));
         if owner{
@@ -556,7 +622,7 @@ impl<'a> SessionRuntime<'a>{
             self.require_current()?;
             let s=self.session.as_ref().ok_or(Error::NotAuthenticated)?.clone();
             if !b.ha.matches(&self.instance,&s){return Err(Error::IdentityChanged);}
-            match crate::windows_realtime::SyncListener::start(s,wake){
+            match crate::windows_realtime::SyncListener::start(s,self.instance.clone(),wake){
                 Ok(l)=>b.sync=Some(l),
                 Err(_)=>{let(wait,next)=crate::windows_realtime::sync_retry(tonic::Code::Unavailable,b.sync_backoff);
                     b.sync_next=now_ms().saturating_add(wait);b.sync_backoff=next;}
@@ -966,5 +1032,33 @@ impl crate::sku_worker::SessionProof for SkuProof<'_,'_>{
         let s=self.runtime.session().ok_or(E::WorkerRejected)?;
         if s.expires_at_ms<=now_ms(){return Err(E::WorkerRejected);}
         Ok(s.id_token.clone())
+    }
+}
+
+#[cfg(test)]
+mod picker_convergence_tests{
+    use super::*;use serde_json::json;
+    fn direct(g:i64)->serde_json::Value{json!({"schema_version":{"integerValue":"4"},"presence_source":{"stringValue":"ANDROID_SESSION_AUTHORITY"},"pickers":{"arrayValue":{"values":[{"mapValue":{"fields":{"user_id":{"stringValue":"p"},"status":{"stringValue":"PDA_READY"},"session_generation":{"integerValue":g.to_string()}}}}]}}})}
+    fn shared(rows:serde_json::Value,kicks:serde_json::Value)->serde_json::Value{json!({"schema_version":{"integerValue":"4"},"version":{"integerValue":"1"},"pickers_json":{"stringValue":rows.to_string()},"kicks_json":{"stringValue":kicks.to_string()}})}
+    #[test]fn shared_kick_and_delta_fence_newer_direct_generation(){
+        let mut r=PickerRoster::default();
+        let old=shared(json!([{"user_id":"p","session_generation":10}]),json!([]));
+        assert!(r.apply_shared(&old,false).is_some());assert_eq!(r.rows["p"].generation,10);
+        assert!(r.apply_direct(&direct(11)));
+        assert!(r.apply_shared(&shared(json!([]),json!([{"user_id":"p","revoked_generation":10}])),true).is_some());
+        assert_eq!(r.rows["p"].generation,11);
+        assert!(r.apply_shared(&shared(json!([]),json!([{"user_id":"p","revoked_generation":11}])),true).is_some());
+        assert!(r.rows.is_empty());assert!(r.apply_direct(&direct(11)));assert!(r.rows.is_empty());
+        assert!(r.apply_direct(&direct(12)));assert_eq!(r.rows["p"].generation,12);
+        assert!(r.apply_shared(&old,true).is_some());assert_eq!(r.rows["p"].generation,12);
+    }
+    #[test]fn unchanged_shared_and_malformed_direct_do_not_erase_live_rows(){
+        let mut r=PickerRoster::default();
+        let empty=shared(json!([]),json!([]));r.apply_shared(&empty,false).unwrap();
+        assert!(r.apply_direct(&direct(9)));r.apply_shared(&empty,true).unwrap();
+        assert_eq!(r.rows["p"].generation,9);
+        let mut bad=direct(9);bad["pickers"]["arrayValue"]["values"]=json!("invalid");
+        assert!(!r.apply_direct(&bad));assert_eq!(r.rows["p"].generation,9);
+        assert!(r.apply_shared(&json!({}),true).is_none());assert_eq!(r.rows["p"].generation,9);
     }
 }

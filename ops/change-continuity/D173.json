@@ -9392,6 +9392,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E420",
+      "date_vn": "2026-12-07",
+      "kind": "TECHNICAL_FINDING",
+      "change_id": "D173",
+      "topic": "v195 shared Picker convergence and lossless-in-bounds Drive receipt dispatch",
+      "status": "RUST_ROSTER_CONVERGENCE_AND_LOG_RECEIPT_CANDIDATE__PARITY_HELD",
+      "owner_approval": true,
+      "facts": [
+        "Owner requests continued repair of not-PASS items. E419 exact HEAD ac59cdee4a522179d399418dc2b8fbc0ff5bf5b3: native CI 47805520658 all five jobs PASS; authority 47805520543, continuity 47805520908, D172 isolation 47805520895 PASS; legacy baseline 47805520957 FAIL remains visible.",
+        "Exact v195 FirestoreAgentSync serializes pickers_json and kicks_json; direct Android projection is typed array. Rust previously ignored shared kick/delta. Apply generation tombstones and real shared presence changes without wiping newer direct observations; malformed array cannot become authoritative empty. Manual refresh feeds exact shared/direct documents through runtime convergence, rejecting stale direct read if listener or Confirm presence advanced. Existing snapshot display remains explicitly time-labeled and cannot grant operational authority.",
+        "Preserve distinct observed Drive receipt IDs across the existing listener, runtime and delivery lanes (bounded by local pending limit, instance-filtered; duplicate ID coalesced). Transient listener resets do not discard already-observed receipt; no new provider read/write/poll. Serialize prune versus delivery and join delivery task at exit. Keep unconfirmed files on overflow/error; no invented receipt. Coalesce roster busy UI messages and exercise native refresh dispatch in existing smoke."
+      ],
+      "evidence": "PR1006; v195 FirestoreAgentSync.cs, D119AgentFeatures.cs, AgentLogUploadBridge.cs and firebase/firestore.rules at 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c; E419 exact CI above.",
+      "unverified": [
+        "E420 exact source build/tests; actual multi-version provider behavior, receipt lost while disconnected (existing shared signal is latest only and staging collection forbids client reads), complete contact/revocation/remote action parity, UI/Usage parity, operational/mixed-fleet gate, protected signing/OTA."
+      ],
+      "next_action": "Verify consolidated native CI, repair findings and finish remaining v195 operational actions; retain production parity hold.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
