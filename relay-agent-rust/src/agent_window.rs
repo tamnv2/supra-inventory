@@ -1129,7 +1129,7 @@ impl Controls{
             lock_tab:button("Picker bị khóa",ID_LOCK_TAB)?,lock_status:label("Picker bị khóa")?,lock_grid:create_report_grid(hwnd,instance,&[("Picker",240),("Mức khóa",120),("Mở khóa lúc",180),("Còn lại",150)])?,lock_unlock:button("Mở khóa Picker",ID_LOCK_UNLOCK)?,
             desktop_title:label("Tài nguyên máy · chỉ lấy mẫu cục bộ")?,
             desktop_interval:child(hwnd,instance,"COMBOBOX","",ID_DESKTOP_INTERVAL,WS_TABSTOP|3|0x00200000,0)?,
-            desktop_values:label("Máy: CPU -- · RAM --\r\nAgent: CPU -- · RAM --")?,
+            desktop_values:label("Máy: CPU -- · RAM --\r\nỔ đĩa -- · GPU --\r\nMạng --\r\nAgent: CPU -- · RAM --")?,
             usage_tab:button("Usage",ID_USAGE_TAB)?,
             usage_range:child(hwnd,instance,"COMBOBOX","",ID_USAGE_RANGE,WS_TABSTOP|3|0x00200000,0)?,
             usage_refresh:button("Cập nhật ngay",ID_USAGE_REFRESH)?,
@@ -1232,13 +1232,13 @@ impl Controls{
             at(self.logout,left,300,half,32);at(self.exit,left+half+gap,300,half,32);
             at(self.status,left,346,inner,44);at(self.runtime,left,392,inner,48);
             at(self.network,left,446,(inner-gap-scale(130)).max(1),30);at(self.network_refresh,left+inner-scale(130),446,scale(130),30);
-            if inner>=scale(760){let x=left+field+gap;let w=inner-field-gap;at(self.desktop_title,x,131,w,24);at(self.desktop_interval,x,158,w.min(scale(130)),128);at(self.desktop_values,x,202,w,70);}
-            else{at(self.desktop_title,left,480,(inner-scale(130)-gap).max(1),24);at(self.desktop_interval,left+inner-scale(130),480,scale(130),128);at(self.desktop_values,left,514,inner,48);}
+            if inner>=scale(760){let x=left+field+gap;let w=inner-field-gap;at(self.desktop_title,x,131,w,24);at(self.desktop_interval,x,158,w.min(scale(130)),128);at(self.desktop_values,x,202,w,126);}
+            else{at(self.desktop_title,left,480,(inner-scale(130)-gap).max(1),24);at(self.desktop_interval,left+inner-scale(130),480,scale(130),128);at(self.desktop_values,left,514,inner,110);}
         }
     }
 }
 struct State{controls:Controls,configured:bool,busy:bool,ui_busy:Arc<AtomicBool>,authenticated:bool,
-    tx:Option<Sender<Action>>,rx:Option<Receiver<Event>>,web_tab:bool,manual_tab:bool,sku_tab:bool,pda_tab:bool,shift_tab:bool,history_tab:bool,history_view:HistoryView,history_dirty:bool,lock_tab:bool,lock_rows:Vec<supra_agent_core::rate_wire::LockView>,lock_busy:bool,shift:ScheduleView,last_shift_prompt:Option<i64>,network_busy:bool,sku_ready:bool,sku_busy:bool,web_open:bool,web_locked:bool,web_window:Option<HostWindow>,tray_available:bool,tray_recreated:u32,manual_rows:Vec<(String,&'static str)>,last_consent_id:Option<String>,handoff_choices:Vec<(String,String)>,handoff_owner:bool,desktop:desktop_resources::Sampler,desktop_ms:u32,desktop_active:bool,usage_tab:bool,usage_allowed:bool,usage_busy:bool,usage_range:UsageWindow,usage_cache:std::collections::HashMap<UsageWindow,UsageSnapshot>}
+    tx:Option<Sender<Action>>,rx:Option<Receiver<Event>>,web_tab:bool,manual_tab:bool,sku_tab:bool,pda_tab:bool,shift_tab:bool,history_tab:bool,history_view:HistoryView,history_dirty:bool,lock_tab:bool,lock_rows:Vec<supra_agent_core::rate_wire::LockView>,lock_busy:bool,shift:ScheduleView,last_shift_prompt:Option<i64>,network_busy:bool,sku_ready:bool,sku_busy:bool,web_open:bool,web_locked:bool,web_window:Option<HostWindow>,tray_available:bool,tray_recreated:u32,manual_rows:Vec<(String,&'static str)>,last_consent_id:Option<String>,handoff_choices:Vec<(String,String)>,handoff_owner:bool,desktop:Option<desktop_resources::Lane>,desktop_ms:u32,desktop_active:bool,desktop_epoch:u64,usage_tab:bool,usage_allowed:bool,usage_busy:bool,usage_range:UsageWindow,usage_cache:std::collections::HashMap<UsageWindow,UsageSnapshot>}
 impl State{
     fn desktop_visible(&self)->bool{!(self.web_tab||self.manual_tab||self.sku_tab||self.pda_tab||self.shift_tab||self.history_tab||self.lock_tab||self.usage_tab)}
     fn clear_usage(&mut self){
@@ -1267,16 +1267,30 @@ impl State{
             self.update();
         }
     }
-    fn desktop_sample(&mut self){let v=self.desktop.sample();if read_text(self.controls.desktop_values,512)!=v{text(self.controls.desktop_values,&v);}}
+    fn desktop_sample(&mut self,hwnd:H){
+        if self.desktop.is_none(){
+            let window=hwnd as usize;
+            self.desktop=desktop_resources::Lane::start(move||{unsafe{PostMessageW(window as H,WM_WORKER,0,0);}}).ok();
+        }
+        if let Some(lane)=self.desktop.as_mut(){lane.sample(self.desktop_epoch);}
+    }
+    fn desktop_reset(&mut self){self.desktop_epoch=self.desktop_epoch.wrapping_add(1);if let Some(lane)=self.desktop.as_mut(){lane.reset();}}
+    fn desktop_reap(&mut self,hwnd:H){
+        if let Some((epoch,value))=self.desktop.as_mut().and_then(|lane|lane.reap()){
+            if self.desktop_active&&epoch==self.desktop_epoch&&self.desktop_visible()&&unsafe{IsWindowVisible(hwnd)!=0&&IsIconic(hwnd)==0}{
+                if read_text(self.controls.desktop_values,512)!=value{text(self.controls.desktop_values,&value);}
+            }else if self.desktop_active{self.desktop_sample(hwnd);}
+        }
+    }
     fn desktop_sync(&mut self,hwnd:H,shown:bool){
         let active=shown&&unsafe{IsIconic(hwnd)==0}&&self.desktop_visible();
-        if !active{if self.desktop_active{unsafe{KillTimer(hwnd,DESKTOP_TIMER);}self.desktop_active=false;self.desktop.reset();}return;}
+        if !active{if self.desktop_active{unsafe{KillTimer(hwnd,DESKTOP_TIMER);}self.desktop_active=false;self.desktop_reset();}return;}
         let sel=unsafe{SendMessageW(self.controls.desktop_interval,0x0147,0,0)};
         let ms=[1000,2000,5000,10000].get(sel as usize).copied().unwrap_or(1000);
         if !self.desktop_active||self.desktop_ms!=ms{
             if self.desktop_active{unsafe{KillTimer(hwnd,DESKTOP_TIMER);}}
             self.desktop_ms=ms;self.desktop_active=unsafe{SetTimer(hwnd,DESKTOP_TIMER,ms,0)!=0};
-            self.desktop.reset();self.desktop_sample();
+            self.desktop_reset();self.desktop_sample(hwnd);
         }
     }
     fn update(&self){
@@ -1461,6 +1475,7 @@ impl State{
         }
     }
     fn events(&mut self,hwnd:H){
+        self.desktop_reap(hwnd);
         loop{
             let event=self.rx.as_ref().and_then(|rx|rx.try_recv().ok());
             match event{
@@ -1477,7 +1492,7 @@ impl State{
                 Some(Event::UsageResult(range,result,message))=>{
                     self.usage_busy=false;
                     if self.usage_allowed&&self.authenticated{
-                        if let Some(snapshot)=result{let changed=self.usage_cache.get(&range)!=Some(&snapshot);self.usage_cache.insert(range,snapshot);if changed&&self.usage_tab&&range==self.usage_range{self.show_usage();}}
+                        if let Some(snapshot)=result{let changed=self.usage_cache.get(&range)!=Some(&snapshot);self.usage_cache.insert(range,snapshot);if self.usage_tab&&range==self.usage_range{if changed{self.show_usage();}else{text(self.controls.usage_status,"Đã kiểm tra · số liệu nguồn chưa thay đổi.");}}}
                         else if self.usage_tab&&range==self.usage_range{text(self.controls.usage_status,message);}
                     }
                     self.update();
@@ -1623,7 +1638,7 @@ unsafe extern "system" fn wndproc(hwnd:H,msg:u32,w:usize,l:isize)->isize{
         WM_GETMINMAXINFO if l!=0=>{
             let dpi=GetDpiForWindow(hwnd).max(96) as i32;
             let min=&mut *(l as *mut MinMax);
-            min.min_track=Point{x:600*dpi/96,y:640*dpi/96};return 0;
+            min.min_track=Point{x:600*dpi/96,y:690*dpi/96};return 0;
         },
         WM_COMMAND|WM_SIZE|WM_CLOSE|WM_WORKER|WM_TRAY|WM_SHOWWINDOW|WM_TIMER=>{
             // Win32 can send nested messages during modal or control updates.
@@ -1634,7 +1649,7 @@ unsafe extern "system" fn wndproc(hwnd:H,msg:u32,w:usize,l:isize)->isize{
                     WM_COMMAND if (w&0xffff) as u16==ID_DESKTOP_INTERVAL=>state.desktop_sync(hwnd,IsWindowVisible(hwnd)!=0),
                     WM_COMMAND=>state.command(hwnd,(w&0xffff) as u16),
                     WM_SHOWWINDOW=>state.desktop_sync(hwnd,w!=0),
-                    WM_TIMER if w==DESKTOP_TIMER&&state.desktop_active=>{if IsWindowVisible(hwnd)!=0&&IsIconic(hwnd)==0&&state.desktop_visible(){state.desktop_sample();}else{state.desktop_sync(hwnd,false);}},
+                    WM_TIMER if w==DESKTOP_TIMER&&state.desktop_active=>{if IsWindowVisible(hwnd)!=0&&IsIconic(hwnd)==0&&state.desktop_visible(){state.desktop_sample(hwnd);}else{state.desktop_sync(hwnd,false);}},
                     WM_SIZE=>state.layout(hwnd,false),
                     WM_CLOSE=>state.command(hwnd,ID_EXIT),
                     WM_WORKER=>state.events(hwnd),
@@ -1697,7 +1712,7 @@ fn startup_smoke()->io::Result<i32>{
     // offline smoke. Exercise the real SC_MINIMIZE, tray restore and SC_CLOSE
     // handlers on one HWND. No authenticated session or provider requests.
     let state=State{controls,configured:false,busy:false,ui_busy:Arc::new(AtomicBool::new(false)),authenticated:false,tx:None,rx:None,
-        web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,history_tab:false,history_view:Default::default(),history_dirty:true,lock_tab:false,lock_rows:vec![],lock_busy:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,sku_ready:false,sku_busy:false,web_open:false,web_locked:true,web_window:None,tray_available:true,tray_recreated:0,manual_rows:Vec::new(),last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false,desktop:Default::default(),desktop_ms:1000,desktop_active:false,usage_tab:false,usage_allowed:false,usage_busy:false,usage_range:UsageWindow::Day,usage_cache:Default::default()};
+        web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,history_tab:false,history_view:Default::default(),history_dirty:true,lock_tab:false,lock_rows:vec![],lock_busy:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,sku_ready:false,sku_busy:false,web_open:false,web_locked:true,web_window:None,tray_available:true,tray_recreated:0,manual_rows:Vec::new(),last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false,desktop:None,desktop_ms:1000,desktop_active:false,desktop_epoch:0,usage_tab:false,usage_allowed:false,usage_busy:false,usage_range:UsageWindow::Day,usage_cache:Default::default()};
     STATE.with(|slot|*slot.borrow_mut()=Some(state));
     unsafe{ShowWindow(hwnd,5);SendMessageW(hwnd,WM_SYSCOMMAND,SC_MINIMIZE,0);}
     let hidden=unsafe{IsWindow(hwnd)!=0&&IsWindowVisible(hwnd)==0};
@@ -1747,7 +1762,7 @@ pub fn run()->io::Result<i32>{
     let (hwnd,controls)=create_window()?;
     let mut state=State{controls,configured:false,busy:false,ui_busy:Arc::new(AtomicBool::new(false)),authenticated:false,tx:None,rx:None,
         web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,history_tab:false,history_view:Default::default(),history_dirty:true,lock_tab:false,lock_rows:vec![],lock_busy:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,sku_ready:false,sku_busy:false,web_open:false,web_locked:true,web_window:None,
-        tray_available:tray_add(hwnd),tray_recreated:unsafe{RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())},manual_rows:Vec::new(),last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false,desktop:Default::default(),desktop_ms:1000,desktop_active:false,usage_tab:false,usage_allowed:false,usage_busy:false,usage_range:UsageWindow::Day,usage_cache:Default::default()};
+        tray_available:tray_add(hwnd),tray_recreated:unsafe{RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())},manual_rows:Vec::new(),last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false,desktop:None,desktop_ms:1000,desktop_active:false,desktop_epoch:0,usage_tab:false,usage_allowed:false,usage_busy:false,usage_range:UsageWindow::Day,usage_cache:Default::default()};
     let mut worker_handle=None;
     if let Some((key,url))=config(){
         let base=std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
