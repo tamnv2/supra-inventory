@@ -7,7 +7,7 @@
   "pr": null,
   "accepted_base": "D169_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D172-E064-R10-DEC08-FIELD-SYNC-ANALYSIS",
+    "id": "D172-E064-R11-DEC08-SHEET-HEADER-BLOCKER",
     "date_vn": "2026-12-08"
   },
   "deployment_gate": "E063_EXACT_CI_WORKER_PRODUCTION_AND_SIGNED_OBPP_V12_OTA_PASS__FIELD_OWNER_FALSE__NO_PRODUCTION_200_QA__D172_PENDING_HOLD",
@@ -1907,6 +1907,21 @@
         "Existing R2 source queues recovery before response; five-minute cron and bounded outbox retry remain in place. Provider error codes and queue/lease state unavailable in PDA log. Root cause not established."
       ],
       "next_action": "Inspect sanitized D172 Worker mirror errors and Core aggregate queue/retry/lease/recovery state via approved read-only access; reconcile current active records with registered Sheet. No direct Sheet writes, data reset, duplicate reentry, app change or deployment authorized by this analysis.",
+      "field_pass": false,
+      "owner_pass": false,
+      "d172_lifecycle": "PENDING_HOLD"
+    },
+    {
+      "id": "D172-E064-R11-DEC08-SHEET-HEADER-BLOCKER",
+      "date_vn": "2026-12-08",
+      "kind": "READ_ONLY_PROVIDER_SCHEMA_AND_SOURCE_ROOT_CAUSE",
+      "status": "LIVE_SHEET_HEADER_MISMATCH_SOURCE_VERIFIED__REPAIR_NOT_AUTHORIZED_OR_EXECUTED",
+      "facts": [
+        "Read-only unformatted and formula-mode provider reads of registered D172 record tab A1 returned one literal space, not required ID; B1:K1 and other two tabs' A1 matched expected business headers.",
+        "Main service/src/obpp1291-sheets.ts blob 6db9f910290579155c15c7efb4f69e06fc9b2832: ensureHeader throws OBPP_SHEET_SCHEMA_MIGRATION_REQUIRED on exact A1 mismatch before indexForTab, syncUpsertGroup and syncDeletedGroup; ensureNoteColumn also requires ID. This proves a current blocking condition for record writes/deletes, not timing or actor of header change.",
+        "Live public health/status fetch unavailable via current web tool; internal Core outbox status requires trusted internal access, no Cloudflare live-log connector found. Actual provider exception logs and queue count unverified."
+      ],
+      "recommendation": "After explicit Owner authorization, restore only registered record tab A1 to ID (no data edits, reset, or changes beyond header), verify exact header, allow existing cron/queued repair to drain, reconcile active records and Sheet; assess narrow header protection and visible sync errors separately with scope review.",
       "field_pass": false,
       "owner_pass": false,
       "d172_lifecycle": "PENDING_HOLD"
