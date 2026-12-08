@@ -7,8 +7,8 @@
   "pr": null,
   "accepted_base": "D169_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D172-E064-R9-R2-PRODUCTION-RECEIPT",
-    "date_vn": "2026-12-03"
+    "id": "D172-E064-R10-DEC08-FIELD-SYNC-ANALYSIS",
+    "date_vn": "2026-12-08"
   },
   "deployment_gate": "E063_EXACT_CI_WORKER_PRODUCTION_AND_SIGNED_OBPP_V12_OTA_PASS__FIELD_OWNER_FALSE__NO_PRODUCTION_200_QA__D172_PENDING_HOLD",
   "entries": [
@@ -1895,6 +1895,21 @@
       "d172_lifecycle": "PENDING_HOLD",
       "global_ci_pass": false,
       "next_action": "Owner confirms existing PDA history count and real save/Sheet readback plus manual sync response. Do not re-enter missing records or reset data."
+    },
+    {
+      "id": "D172-E064-R10-DEC08-FIELD-SYNC-ANALYSIS",
+      "date_vn": "2026-12-08",
+      "kind": "SANITIZED_OWNER_FIELD_LOG_AND_READ_ONLY_SHEET_ANALYSIS",
+      "status": "MANUAL_SYNC_ACCEPTED__SHEET_CONVERGENCE_NOT_PROVEN",
+      "facts": [
+        "OBPP APK 1.0.12 field log: 49 events, 21 successful session HTTP 200 checks, 3 RECORD_SAVED events, 1 record HTTP 409, 1 generic API_NETWORK_ERROR without exception/path/duration, 2 manual sync HTTP 202 (718/852 ms). HTTP 202 confirms durable recovery request, not provider ACK.",
+        "Registered private Sheet fingerprint matched; read-only record tab A1:C1002 contained 24 distinct IDs, 12 rows dated Dec 8; no displayed record time corresponding to the three evening save events. Later deletion/edit not ruled out; authoritative Core count and per-record correlation unavailable.",
+        "Existing R2 source queues recovery before response; five-minute cron and bounded outbox retry remain in place. Provider error codes and queue/lease state unavailable in PDA log. Root cause not established."
+      ],
+      "next_action": "Inspect sanitized D172 Worker mirror errors and Core aggregate queue/retry/lease/recovery state via approved read-only access; reconcile current active records with registered Sheet. No direct Sheet writes, data reset, duplicate reentry, app change or deployment authorized by this analysis.",
+      "field_pass": false,
+      "owner_pass": false,
+      "d172_lifecycle": "PENDING_HOLD"
     }
   ],
   "resume": {
