@@ -18,27 +18,27 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E455",
+    "checkpoint_id": "D173-E456",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_M2_ROLE_HINT_AND_PARITY_REVIEW_CANDIDATE__CI_PENDING__RELEASE_HOLD",
+    "status": "RUST_M1_BATCH_RECONCILIATION__E455_NATIVE_PASS__E456_DIAGNOSTIC_FIX_CI_PENDING__PARITY_HOLD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
-    "source_ci_sha": "def6ebab73e868aa50bcc90852c570fb53bc0fdf",
+    "source_ci_sha": "113a1380f2bde42489abe984fe6b167018c1727e",
     "source_ci_run_ids": [
-      47977856860,
-      47977856640,
-      47977856917,
-      47977856631
+      47979638772,
+      47979638518,
+      47979638362,
+      47979638775
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "D173 E455 Rust-only role hint cache and source/test parity reconciliation; no provider or accepted-base mutation"
+    "scope": "D173 E456 Rust-only M1 batch evidence and diagnostic lane fix; no provider or accepted-base mutation"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",

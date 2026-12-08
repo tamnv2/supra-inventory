@@ -415,7 +415,7 @@ pub struct WindowsSessionTransport;
 impl Transport for WindowsSessionTransport{
     fn send(&mut self,r:Request<'_>)->Result<Response,Error>{
         use crate::connection_diagnostics::{self as diag,Lane,Reason};
-        let lane=if r.component.starts_with("ROLE_"){Some(Lane::Role)}else if r.component.starts_with("PRESENCE_"){Some(Lane::Presence)}else if r.component.contains("LEASE"){Some(Lane::Lease)}else if r.component.starts_with("SESSION_"){Some(Lane::Session)}else{None};
+        let lane=Lane::for_component(r.component);
         let query=r.method=="POST"&&(r.url.ends_with(":runQuery")||r.url.ends_with(":runAggregationQuery"));
         for attempt in 1..=3{
             let _=crate::usage_guard::record_request_component(r.method,query,r.component);

@@ -5,6 +5,17 @@ use std::collections::VecDeque;
 pub enum Lane{Role=0,Presence=1,Lease=2,Session=3,Other=4}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Reason{Auth=1,Permission=2,Limit=3,Provider=4,Dns=5,Timeout=6,Connectivity=7,Transport=8,SessionRequired=9,Other=10}
+impl Lane{
+    // Static transport component vocabulary; never inspect request URLs or
+    // user data. Shared session requests use AGENT_SESSION_* (v195 D098).
+    pub(crate) fn for_component(component:&str)->Option<Self>{
+        if component.starts_with("ROLE_"){Some(Self::Role)}
+        else if component.starts_with("PRESENCE_"){Some(Self::Presence)}
+        else if component.contains("LEASE"){Some(Self::Lease)}
+        else if component.starts_with("AGENT_SESSION_")||component.starts_with("SESSION_"){Some(Self::Session)}
+        else{None}
+    }
+}
 impl Reason{
     pub fn http(status:u16)->Option<Self>{match status{401=>Some(Self::Auth),403=>Some(Self::Permission),429=>Some(Self::Limit),500..=599=>Some(Self::Provider),_=>None}}
     pub fn winhttp(code:u32)->Self{match code{12007|12180=>Self::Dns,12002=>Self::Timeout,12029|12030|12031=>Self::Connectivity,_=>Self::Transport}}
@@ -60,6 +71,15 @@ mod native{
 #[cfg(windows)]pub use native::{report,flush,reset};
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn session_transport_labels_are_not_lost(){
+        for c in ["AGENT_SESSION_READ","AGENT_SESSION_CLAIM","AGENT_SESSION_RELEASE"]{
+            assert_eq!(Lane::for_component(c),Some(Lane::Session));
+        }
+        assert_eq!(Lane::for_component("ROLE_READ"),Some(Lane::Role));
+        assert_eq!(Lane::for_component("PRIMARY_LEASE_READ"),Some(Lane::Lease));
+        assert_eq!(Lane::for_component("PRESENCE_FRESH_QUERY"),Some(Lane::Presence));
+        assert_eq!(Lane::for_component("CONFIRM_ACK_VERIFY"),None);
+    }
     #[test]fn transition_recovery_and_ten_minute_suppression(){
         let mut t=Tracker::default();t.observe(Lane::Role,Some(Reason::Timeout),0);
         for i in 1..100{t.observe(Lane::Role,Some(Reason::Timeout),i);}
