@@ -94,6 +94,12 @@ impl Log{
     pub(crate) fn snapshot(&self,seal:impl FnOnce(&Path)+Send+'static)->bool{
         self.sender.as_ref().is_some_and(|tx|tx.try_send(Message::Snapshot(Box::new(seal))).is_ok())
     }
+    pub(crate) fn snapshot_checked(&self,seal:impl FnOnce(&Path)->io::Result<()>+Send+'static)->bool{
+        let failed=self.failed.clone();
+        let queued=self.snapshot(move|dir|{if seal(dir).is_err(){failed.store(true,Ordering::Release);}});
+        if !queued{self.failed.store(true,Ordering::Release);}
+        queued
+    }
     pub fn failed(&self)->bool{self.failed.load(Ordering::Acquire)}
 }
 impl Drop for Log{
@@ -106,6 +112,15 @@ pub fn open_folder(dir:&Path)->io::Result<()>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn checked_snapshot_reports_failed_local_seal(){
+        let dir=std::env::temp_dir().join(format!("supra-log-checked-{}-{}",std::process::id(),crate::usage_guard::now_ms()));
+        let log=Log::start(dir.clone());
+        assert!(log.snapshot_checked(|_|Err(io::Error::other("fixture"))));
+        let(tx,rx)=mpsc::channel();
+        assert!(log.snapshot(move|_|{let _=tx.send(());}));
+        rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert!(log.failed());drop(log);let _=fs::remove_dir_all(dir);
+    }
     #[test]
     fn quota_warning_is_contiguous_numeric_only(){
         let mut out=Vec::new();quota_lines(&mut out,1700000000000,crate::usage_guard::Warning{counts:crate::usage_guard::Counts{reads:31500,writes:4,deletes:2,resilience:0},level:70,document_aware:true});

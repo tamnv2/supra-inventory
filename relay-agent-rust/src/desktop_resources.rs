@@ -153,7 +153,16 @@ fn uptime_text(creation:u64,now:u64)->Option<String>{
     let secs=now.checked_sub(creation)?/10_000_000;
     Some(format!("{}g {:02}p {:02}s",secs/3600,(secs/60)%60,secs%60))
 }
-pub(super) struct Sample{pub text:String,pub tray:String,pub values:[Option<f64>;6],pub details:[String;5]}
+pub(super) struct Sample{pub text:String,pub tray:String,pub values:[Option<f64>;6],pub details:[String;5],pub overview:[String;5]}
+fn metric(value:Option<f64>,unit:&str)->String{
+    value.filter(|v|v.is_finite()&&*v>=0.0).map(|v|{
+        let number=format!("{v:.1}");format!("{}{unit}",number.trim_end_matches(".0"))
+    }).unwrap_or_else(||"N/A".into())
+}
+fn overview_labels(cpu:Option<f64>,mhz:Option<u32>,ram:&str,gpu:Option<f64>,disk:Option<f64>,speed:Option<(f64,f64)>)->[String;5]{
+    let frequency=mhz.filter(|n|*n>0).map(|n|format!(" · {:.2} GHz",n as f64/1000.0)).unwrap_or_default();
+    [format!("CPU  {}{frequency}",metric(cpu,"%")),format!("Bộ nhớ  {ram}"),format!("GPU  {}",metric(gpu,"%")),format!("Ổ đĩa  {}",metric(disk,"%")),format!("Mạng  ↓{} ↑{}",metric(speed.map(|x|x.0)," Mb/s"),metric(speed.map(|x|x.1)," Mb/s"))]
+}
 // v195 Compact/MenuText, using only the same already collected local sample.
 fn tray_summary(cpu:Option<f64>,ram:&str,disk:Option<f64>)->String{
     let pct=|v:Option<f64>|v.filter(|x|x.is_finite()&&*x>=0.0).map(|x|format!("{x:.0}%")).unwrap_or_else(||"--".into());
@@ -218,13 +227,14 @@ impl Sampler{
         let mbps=|n:Option<f64>|n.map(|n|format!("{n:.1}")).unwrap_or_else(||"--".into());
         let mut flags=0u32;
         let connected=if unsafe{InternetGetConnectedState(&mut flags,0)}!=0{"ON"}else{"OFF"};
-        let freq=current_mhz().map(|v|format!("{v} MHz")).unwrap_or_else(||"-- MHz".into());
+        let mhz=current_mhz();let freq=mhz.map(|v|format!("{v} MHz")).unwrap_or_else(||"-- MHz".into());
         let pct=|value:Option<f64>|value.map(|v|format!("{v:.1}%")).unwrap_or_else(||"--".into());
         Sample{text:format!("Máy: CPU {} · {} · RAM {}\r\nỔ đĩa {} · GPU {}\r\nMạng {} ↓{} ↑{} Mb/s · Internet (Windows): {}\r\nAgent: CPU {} · RAM {} · Uptime {}",
             pct(cpu),freq,ram,pct(disk),pct(self.gpu_value),kind,mbps(speed.map(|v|v.0)),mbps(speed.map(|v|v.1)),connected,pct(proc_cpu),working,uptime),
             tray:tray_summary(cpu,&ram,disk),
             values:[cpu,self.gpu_value,ram_percent,disk,speed.map(|v|v.0),speed.map(|v|v.1)],
-            details:[format!("CPU · {}",pct(cpu)),format!("RAM · {ram}"),format!("GPU · {}",pct(self.gpu_value)),format!("Ổ đĩa · {}",pct(disk)),format!("Mạng · ↓{} ↑{} Mb/s",mbps(speed.map(|v|v.0)),mbps(speed.map(|v|v.1)))]}
+            details:[format!("CPU · {}",metric(cpu,"%")),format!("RAM · {ram}"),format!("GPU · {}",metric(self.gpu_value,"%")),format!("Ổ đĩa · {}",metric(disk,"%")),format!("Mạng · ↓{} ↑{}",metric(speed.map(|x|x.0)," Mb/s"),metric(speed.map(|x|x.1)," Mb/s"))],
+            overview:overview_labels(cpu,mhz,&ram,self.gpu_value,disk,speed)}
     }
 }
 // This lane is idle-blocking, with at most one sample in flight. Native
@@ -270,6 +280,11 @@ mod tests{
         assert_eq!(cpu_delta(a,Cpu{idle:140,kernel:260,user:140}),Some(60.0));
         assert_eq!(cpu_delta(a,a),Some(0.0));
         assert_eq!(cpu_delta(a,Cpu{idle:10,kernel:20,user:10}),None);
+    }
+    #[test]fn overview_labels_use_legacy_units_and_preserve_unknown(){
+        let labels=overview_labels(Some(12.0),Some(2350),"3.2/8.0 GB",None,Some(0.0),Some((1.5,0.0)));
+        assert_eq!(labels,["CPU  12% · 2.35 GHz","Bộ nhớ  3.2/8.0 GB","GPU  N/A","Ổ đĩa  0%","Mạng  ↓1.5 Mb/s ↑0 Mb/s"]);
+        assert_eq!(overview_labels(None,None,"--",None,None,None)[0],"CPU  N/A");
     }
     #[test]fn tray_summary_preserves_unknown_and_zero_without_another_sample(){
         assert_eq!(tray_summary(None,"--",None),"CPU -- | RAM -- | Disk --");

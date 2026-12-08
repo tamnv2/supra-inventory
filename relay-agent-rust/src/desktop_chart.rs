@@ -30,15 +30,18 @@ extern "system"{
     fn CreateSolidBrush(color:u32)->H;
     fn MoveToEx(dc:H,x:i32,y:i32,old:*mut Point)->i32;
     fn LineTo(dc:H,x:i32,y:i32)->i32;
+    fn Polygon(dc:H,points:*const Point,count:i32)->i32;
+    fn Ellipse(dc:H,left:i32,top:i32,right:i32,bottom:i32)->i32;
+    fn Rectangle(dc:H,left:i32,top:i32,right:i32,bottom:i32)->i32;
     fn GetStockObject(index:i32)->H;
 }
 const LIMIT:usize=60;
 const OVERVIEW_ROWS:[(usize,usize);5]=[(0,0),(2,1),(3,3),(4,4),(1,2)];
 const DETAIL_ROWS:[(usize,usize);5]=[(0,0),(2,1),(1,2),(3,3),(6,4)];
 fn label_split(w:i32,detail:bool)->i32{w*(if detail{24}else{58})/100}
-struct History{points:VecDeque<[Option<f64>;6]>,network_scale:f64,detail_network_scale:f64,details:[String;5]}
+struct History{points:VecDeque<[Option<f64>;6]>,network_scale:f64,detail_network_scale:f64,details:[String;5],overview:[String;5]}
 impl Default for History{
-    fn default()->Self{Self{points:VecDeque::with_capacity(LIMIT),network_scale:1.0,detail_network_scale:1.0,details:["CPU","RAM","GPU","Ổ đĩa","Mạng"].map(|s|format!("{s} · Đang thu thập"))}}
+    fn default()->Self{Self{points:VecDeque::with_capacity(LIMIT),network_scale:1.0,detail_network_scale:1.0,details:["CPU","RAM","GPU","Ổ đĩa","Mạng"].map(|s|format!("{s} · Đang thu thập")),overview:["CPU","RAM","GPU","Ổ đĩa","Mạng"].map(|s|format!("{s} · Đang đọc tài nguyên"))}}
 }
 impl History{
     fn push(&mut self,mut row:[Option<f64>;6]){
@@ -61,8 +64,8 @@ pub(super) fn detail_active()->bool{DETAIL.with(Cell::get)}
 pub(super) fn set_detail(window:H,enabled:bool){
     if DETAIL.with(|d|d.replace(enabled))!=enabled{unsafe{InvalidateRect(window,ptr::null(),0);}}
 }
-pub(super) fn push(window:H,row:[Option<f64>;6],details:[String;5]){
-    HISTORY.with(|h|{let mut h=h.borrow_mut();h.push(row);h.details=details;});
+pub(super) fn push(window:H,row:[Option<f64>;6],details:[String;5],overview:[String;5]){
+    HISTORY.with(|h|{let mut h=h.borrow_mut();h.push(row);h.details=details;h.overview=overview;});
     unsafe{InvalidateRect(window,ptr::null(),0);}
 }
 fn series_value(row:&[Option<f64>;6],idx:usize)->Option<f64>{
@@ -86,18 +89,73 @@ unsafe fn lines(dc:H,style:i32,width:i32,color:u32,draw:impl FnOnce()){
     if selected(old){draw();SelectObject(dc,old);}
     DeleteObject(pen);
 }
-unsafe fn series(dc:H,h:&History,idx:usize,rect:&Rect,scale:f64,color:u32){
-    lines(dc,0,2,color,||{
-        let mut previous=false;
-        for (i,p) in h.points.iter().enumerate(){
-            if let Some(n)=series_value(p,idx){
-                let x=rect.left+(rect.right-rect.left)*i as i32/(LIMIT as i32-1);
-                let y=rect.bottom-((n/scale).clamp(0.0,1.0)*(rect.bottom-rect.top) as f64).round()as i32;
-                if previous{LineTo(dc,x,y);}else{MoveToEx(dc,x,y,ptr::null_mut());}
-                previous=true;
-            }else{previous=false;}
+fn blend(fg:u32,bg:u32,alpha:u32)->u32{
+    let channel=|shift:u32|(((fg>>shift)&255)*alpha+((bg>>shift)&255)*(255-alpha)+127)/255;
+    rgb(channel(0),channel(8),channel(16))
+}
+fn trace_points(h:&History,idx:usize,rect:&Rect,scale:f64)->Vec<Option<(i32,i32)>>{
+    h.points.iter().enumerate().map(|(i,p)|series_value(p,idx).map(|n|{
+        let x=rect.left+(rect.right-rect.left)*i as i32/(LIMIT as i32-1);
+        let y=rect.bottom-((n/scale).clamp(0.0,1.0)*(rect.bottom-rect.top)as f64).round()as i32;
+        (x,y)
+    })).collect()
+}
+unsafe fn filled(dc:H,points:&[(i32,i32)],bottom:i32,color:u32){
+    if points.len()<2{return;}
+    let mut poly=Vec::with_capacity(points.len()+2);
+    poly.push(Point{x:points[0].0,y:bottom});
+    poly.extend(points.iter().map(|&(x,y)|Point{x,y}));
+    poly.push(Point{x:points[points.len()-1].0,y:bottom});
+    let brush=CreateSolidBrush(color);if brush.is_null(){return;}
+    let old_brush=SelectObject(dc,brush);let old_pen=SelectObject(dc,GetStockObject(8));
+    if selected(old_brush)&&selected(old_pen){Polygon(dc,poly.as_ptr(),poly.len()as i32);}
+    if selected(old_pen){SelectObject(dc,old_pen);}
+    if selected(old_brush){SelectObject(dc,old_brush);}
+    DeleteObject(brush);
+}
+unsafe fn dot(dc:H,x:i32,y:i32,r:i32,color:u32){
+    let brush=CreateSolidBrush(color);if brush.is_null(){return;}
+    let old_brush=SelectObject(dc,brush);let old_pen=SelectObject(dc,GetStockObject(8));
+    if selected(old_brush)&&selected(old_pen){Ellipse(dc,x-r,y-r,x+r+1,y+r+1);}
+    if selected(old_pen){SelectObject(dc,old_pen);}
+    if selected(old_brush){SelectObject(dc,old_brush);}
+    DeleteObject(brush);
+}
+unsafe fn series(dc:H,h:&History,idx:usize,rect:&Rect,scale:f64,color:u32,background:u32,radius:i32,fill:bool){
+    let points=trace_points(h,idx,rect,scale);
+    if points.iter().flatten().count()<2{return;}
+    let dark=((background&255)+((background>>8)&255)+((background>>16)&255))<291;
+    let shade=blend(color,background,if dark{42}else{26});
+    let mut run=Vec::with_capacity(LIMIT);
+    for p in points.iter().copied().chain(std::iter::once(None)){
+        if let Some(p)=p{run.push(p);continue;}
+        if run.len()>=2{
+            if fill{filled(dc,&run,rect.bottom,shade);}
+            lines(dc,0,2,color,||{
+                MoveToEx(dc,run[0].0,run[0].1,ptr::null_mut());
+                for &(x,y) in &run[1..]{LineTo(dc,x,y);}
+            });
         }
+        run.clear();
+    }
+    // Do not present a stale last valid point as the current value.
+    if let Some(Some((x,y)))=points.last(){dot(dc,*x,*y,radius,color);}
+}
+unsafe fn glyph(dc:H,kind:usize,x:i32,y:i32,sz:i32,color:u32){
+    let p=|n:i32|n*sz/22;
+    let line=|a:i32,b:i32,c:i32,d:i32|{MoveToEx(dc,x+p(a),y+p(b),ptr::null_mut());LineTo(dc,x+p(c),y+p(d));};
+    lines(dc,0,2,color,||{
+        let old=SelectObject(dc,GetStockObject(5)); // NULL_BRUSH
+        match kind{
+            0=>{Rectangle(dc,x+p(4),y+p(4),x+p(18),y+p(18));for i in [5,9,13,17]{line(0,i,4,i);line(18,i,22,i);}},
+            1=>{Rectangle(dc,x+p(2),y+p(6),x+p(20),y+p(18));for i in [6,11,16]{line(i,8,i,16);}},
+            2=>{Rectangle(dc,x+p(2),y+p(5),x+p(20),y+p(19));Ellipse(dc,x+p(7),y+p(9),x+p(15),y+p(16));},
+            3=>{for (a,b,c,d) in [(2,11,6,7),(6,7,11,6),(11,6,16,7),(16,7,20,11),(6,14,11,10),(11,10,16,14)]{line(a,b,c,d);}},
+            _=>{Rectangle(dc,x+p(2),y+p(5),x+p(20),y+p(19));line(6,10,16,10);line(6,14,13,14);}
+        }
+        if selected(old){SelectObject(dc,old);}
     });
+    if kind==3{dot(dc,x+p(11),y+p(18),1,color);}
 }
 unsafe fn draw(dc:H,w:i32,h:i32,dpi:u32){
     let area=Rect{left:0,top:0,right:w,bottom:h};
@@ -122,7 +180,7 @@ unsafe fn draw(dc:H,w:i32,h:i32,dpi:u32){
                 lines(dc,2,1,palette.border,||{
                     for k in 1..4{let y=rect.top+(rect.bottom-rect.top)*k/4;MoveToEx(dc,rect.left,y,ptr::null_mut());LineTo(dc,rect.right,y);}
                 });
-                series(dc,&hist,idx,&rect,if idx==6{hist.detail_network_scale}else{100.0},rgb(0,142,136));
+                series(dc,&hist,idx,&rect,if idx==6{hist.detail_network_scale}else{100.0},rgb(0,142,136),palette.card,scale(2),true);
                 if i<4{lines(dc,0,1,palette.border,||{MoveToEx(dc,0,bottom-1,ptr::null_mut());LineTo(dc,w,bottom-1);});}
             }
         });
@@ -136,15 +194,17 @@ unsafe fn draw(dc:H,w:i32,h:i32,dpi:u32){
             let hist=history.borrow();let split=label_split(w,false);
             for (i,(idx,label_idx)) in OVERVIEW_ROWS.into_iter().enumerate(){
                 let top=h*i as i32/5;let bottom=h*(i as i32+1)/5;
-                let mut title=Rect{left:scale(8),top:top+scale(2),right:split-scale(5),bottom:bottom-scale(2)};
-                let label=wide(&hist.details[label_idx]);DrawTextW(dc,label.as_ptr(),(label.len()-1)as i32,&mut title,0x20|0x4|0x8000);
+                let icon=scale(22).min((bottom-top-scale(4)).max(1));
+                glyph(dc,i,scale(5),top+(bottom-top-icon)/2,icon,rgb(0,142,136));
+                let mut title=Rect{left:scale(32),top:top+scale(2),right:split-scale(5),bottom:bottom-scale(2)};
+                let label=wide(&hist.overview[label_idx]);DrawTextW(dc,label.as_ptr(),(label.len()-1)as i32,&mut title,0x20|0x4|0x8000);
                 let rect=Rect{left:split+scale(3),top:top+scale(4),right:w-scale(6),bottom:bottom-scale(4)};
                 if rect.right<=rect.left||rect.bottom<=rect.top{continue;}
                 lines(dc,2,1,palette.border,||{
                     for k in 1..4{let y=rect.top+(rect.bottom-rect.top)*k/4;MoveToEx(dc,rect.left,y,ptr::null_mut());LineTo(dc,rect.right,y);}
                 });
-                series(dc,&hist,idx,&rect,if idx==4{hist.network_scale}else{100.0},rgb(0,142,136));
-                if idx==4{series(dc,&hist,5,&rect,hist.network_scale,rgb(66,125,220));}
+                series(dc,&hist,idx,&rect,if idx==4{hist.network_scale}else{100.0},rgb(0,142,136),palette.card,scale(2),true);
+                if idx==4{series(dc,&hist,5,&rect,hist.network_scale,rgb(66,125,220),palette.card,scale(2),false);}
                 if i<4{lines(dc,0,1,palette.border,||{MoveToEx(dc,0,bottom-1,ptr::null_mut());LineTo(dc,w,bottom-1);});}
             }
         });
@@ -190,6 +250,15 @@ unsafe extern "system" fn proc(window:H,msg:u32,w:usize,l:isize)->isize{
 }
 #[cfg(test)]
 mod tests{
+    #[test]fn trace_points_preserve_unknown_gaps_and_blend_endpoints(){
+        let mut h=History::default();
+        h.push([Some(0.0),None,None,None,None,None]);
+        h.push([None;6]);h.push([Some(100.0),None,None,None,None,None]);
+        let r=Rect{left:0,top:0,right:59,bottom:100};
+        assert_eq!(trace_points(&h,0,&r,100.0),vec![Some((0,100)),None,Some((2,0))]);
+        assert_eq!(blend(rgb(0,142,136),rgb(255,255,255),0),rgb(255,255,255));
+        assert_eq!(blend(rgb(0,142,136),rgb(255,255,255),255),rgb(0,142,136));
+    }
     #[test]fn resource_rows_match_legacy_order_and_split(){
         assert_eq!(super::OVERVIEW_ROWS,[(0,0),(2,1),(3,3),(4,4),(1,2)]);
         assert_eq!(super::DETAIL_ROWS,[(0,0),(2,1),(1,2),(3,3),(6,4)]);

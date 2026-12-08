@@ -313,15 +313,16 @@ impl Delivery{
         Self{who:Identity{dir:data,instance,machine},slot:None,retry_at:0,retries:0,task:None,prune_result:None,support:None,fallback_receipts:Default::default()}
     }
     pub fn seal_local(&self,log:&Log,kind:&'static str){
-        if queue(log,self.who.clone(),kind,usage_guard::now_ms()).is_none(){log.record(windows_logs::Code::ActionFailed,1);}
+        let who=self.who.clone();let cutoff=usage_guard::now_ms();
+        if !log.snapshot_checked(move|dir|seal(dir,&who,kind,cutoff)){log.record(windows_logs::Code::ActionFailed,1);}
     }
     pub fn recover_local(&self,log:&Log,started:i64){
         let who=self.who.clone();
-        if !log.snapshot(move|dir|{let _=recover_previous(dir,&who,started);}){log.record(windows_logs::Code::ActionFailed,1);}
+        if !log.snapshot_checked(move|dir|recover_previous(dir,&who,started)){log.record(windows_logs::Code::ActionFailed,1);}
     }
     pub fn seal_planned_exit(&self,log:&Log){
         let who=self.who.clone();let cutoff=usage_guard::now_ms();
-        if !log.snapshot(move|dir|{let _=planned_exit(dir,&who,cutoff);}){log.record(windows_logs::Code::ActionFailed,1);}
+        if !log.snapshot_checked(move|dir|planned_exit(dir,&who,cutoff)){log.record(windows_logs::Code::ActionFailed,1);}
     }
     fn reap(&mut self,log:&Log,now:i64)->Option<bool>{
         if let Some(r)=self.prune_result.as_ref(){

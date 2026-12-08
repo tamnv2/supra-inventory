@@ -62,8 +62,7 @@ fn hour(at:i64)->Option<String>{
 /// Only compile-time operation labels enter the audit, never URL, request,
 /// token, document ID, user name or exception payload.
 fn safe(s:&'static str)->&'static str{
-    let s=s.trim();
-    if s.is_empty()||s.len()>64||!s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.')){"unknown"}else{s}
+    ["GET","POST","PATCH","PUT","DELETE"].into_iter().find(|m|m.eq_ignore_ascii_case(s.trim())).unwrap_or("unknown")
 }
 // Persisted audit labels are restricted to the existing static transport
 // components; an unknown label is aggregated without disclosing its value.
@@ -317,6 +316,15 @@ pub fn snapshot_detail()->Option<String>{with(now_ms(),|s|{
 mod tests{
     use super::*;
     fn at(s:&str)->i64{crate::ha_wire::utc_ms(s).unwrap()}
+    #[test]fn outcome_method_labels_always_match_sealed_schema(){
+        let mut d=Day::default();let h="20261208T09";
+        for m in ["GET","post"," PATCH ","PUT","delete","HEAD","fixture-secret-label"]{d.outcome(h,"ROLE_READ",m,false,200_000,"NETWORK");}
+        assert_eq!(d.outcomes.get("20261208T09|ROLE_READ|POST|NETWORK"),Some(&1));
+        assert_eq!(d.outcomes.get("20261208T09|ROLE_READ|unknown|NETWORK"),Some(&2));
+        assert_eq!(d.elapsed.get("20261208T09|ROLE_READ|unknown|NETWORK"),Some(&240_000));
+        assert!(valid_map(&audit_format(&d.outcomes),1));assert!(valid_map(&audit_format(&d.elapsed),2));
+        assert!(!audit_format(&d.outcomes).contains("fixture-secret"));
+    }
     #[test]fn persisted_audit_uses_real_calendar_days(){
         for day in ["20260229","20260431","20260001","20261301","20261200","00000101","19000229"]{assert!(!date(day),"{day}");}
         for day in ["20240229","20000229","20261231"]{assert!(date(day),"{day}");}

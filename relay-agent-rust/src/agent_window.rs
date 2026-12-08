@@ -59,6 +59,9 @@ extern "system"{
     fn GetWindowTextW(hwnd:H,text:*mut u16,max:i32)->i32;
     fn SetWindowTextW(hwnd:H,text:*const u16)->i32;
     fn GetClientRect(hwnd:H,rect:*mut Rect)->i32;
+    fn GetWindowRect(hwnd:H,rect:*mut Rect)->i32;
+    fn AdjustWindowRectEx(rect:*mut Rect,style:u32,menu:i32,ex:u32)->i32;
+    fn GetKeyState(key:i32)->i16;
     fn MoveWindow(hwnd:H,x:i32,y:i32,w:i32,h:i32,repaint:i32)->i32;
     fn SetWindowPos(hwnd:H,after:H,x:i32,y:i32,w:i32,h:i32,flags:u32)->i32;
     fn SendMessageW(hwnd:H,msg:u32,w:usize,l:isize)->isize;
@@ -828,6 +831,7 @@ impl ApplicationBusiness{
             match result{
                 Ok(BulkOutcome::Preview(n))=>{let _=notify(tx,window,Event::BulkPreview(n));},
                 Ok(BulkOutcome::Applied{affected,replay})=>{let _=notify(tx,window,Event::CallCloseResult(format!("Máy chủ đã thu hồi {affected} phiên Picker Android{}",if replay{" · yêu cầu đã xử lý trước đó"}else{""})));},
+                Err(Error::Auth(auth::Error::Http(403)))=>{let _=notify(tx,window,Event::CallCloseResult("Máy chủ từ chối quyền Kích toàn bộ user (HTTP 403). Không coi là thành công.".into()));},
                 Err(_)=>{let _=notify(tx,window,Event::CallCloseResult("Chưa xác minh Kích tất cả; không coi là thành công.".into()));}
             }
         }
@@ -1399,6 +1403,13 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
         }else if matches!(&action,Action::ManualSearch(..)|Action::ManualConfirm(..)){
             if let Some(task)=business.sku_task.as_ref().filter(|t|!t.gate.read_only){task.cancel();}
         }
+        let denied=match &action{
+            Action::Logout(..)=>"Mật khẩu xác nhận không đúng. Phiên Agent vẫn được giữ nguyên.",
+            Action::Exit(..)=>"Mật khẩu xác nhận không đúng. Agent vẫn tiếp tục chạy.",
+            Action::UnlockWeb(..)|Action::StopWeb(..)|Action::ResetWeb(..)=>"Không xác minh được mật khẩu hoặc điều kiện thao tác. Web hiện tại vẫn được giữ nguyên.",
+            Action::BulkApply(..)=>"Không xác minh được mật khẩu hoặc điều kiện thu hồi. Không gửi yêu cầu Kích toàn bộ user.",
+            _=>error_text(&Error::VerificationDenied),
+        };
         let (result,ok_text,close)=match action{
             Action::Restore=>(runtime.restore().map(|_|()),"Đã kiểm tra phiên lưu trên máy.",false),
             Action::Code(user)=>(runtime.request_code(&user),"Đã gửi mật khẩu một lần tới email quản trị. Hãy dùng mã mới nhất.",false),
@@ -1586,6 +1597,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
             Err(_) if profile_reset&&business.storage_hold=>"Không hoàn tất xóa phiên Web. Dữ liệu có thể đã bị xóa; nghiệp vụ được giữ tạm dừng.",
             Err(_) if storage_change&&business.storage_hold=>"Không xác minh đổi nơi lưu. Đã giữ trạng thái tạm dừng nghiệp vụ; kiểm tra và khởi động lại Agent.",
             Err(_) if storage_change=>"Không hoàn tất đổi nơi lưu Web Agent. Kiểm tra thư mục đích hoặc thử lại khi Agent rảnh.",
+            Err(Error::VerificationDenied)=>denied,
             Err(e)=>error_text(e)
         }};
         let authenticated=runtime.session().is_some();
@@ -1638,7 +1650,16 @@ const PROOF_CLASS:&str="SupraInventoryRustV2ActionProof";
 #[derive(Clone,Copy)]
 enum ProofKind{Logout,Exit,UnlockWeb,StopWeb,ResetWeb,Bulk(usize)}
 impl ProofKind{
-    fn title(self)->&'static str{match self{Self::Logout=>"Xác nhận đăng xuất",Self::Exit=>"Xác nhận tắt Agent",Self::UnlockWeb=>"Xác nhận mở khóa Web",Self::StopWeb=>"Xác nhận đóng Web",Self::ResetWeb=>"Xác nhận xóa phiên Web",Self::Bulk(_)=>"Xác nhận kích toàn bộ User"}}
+    fn title(self)->&'static str{match self{Self::Logout=>"Đăng xuất Agent",Self::Exit=>"Tắt SUPRA Inventory Agent",Self::UnlockWeb=>"Hiện Web Confirm",Self::StopWeb=>"Tắt Web Confirm",Self::ResetWeb=>"Xác nhận xóa phiên Web",Self::Bulk(_)=>"Xác nhận Kích toàn bộ user"}}
+    fn message(self)->&'static str{match self{
+        Self::Logout=>"Nhập mật khẩu xác nhận. admin/tamnv2 dùng mã một lần hoặc mật khẩu khẩn cấp; VPS chỉ dùng mã một lần.",
+        Self::Exit=>"Nhập mật khẩu xác nhận để tắt Agent. admin/tamnv2 dùng mã một lần hoặc mật khẩu khẩn cấp; VPS chỉ dùng mã một lần.",
+        Self::UnlockWeb=>"Nhập mật khẩu Agent hiện tại để hiện Web Confirm.",
+        Self::StopWeb=>"Web Confirm đang phục vụ xử lý PickList. Nhập mật khẩu Agent hiện tại để tắt có chủ đích.",
+        Self::ResetWeb=>"Nhập mật khẩu Agent hiện tại để xác nhận xóa phiên Web.",
+        Self::Bulk(_)=>"Nhập mật khẩu Agent hiện tại để xác nhận thao tác phá huỷ này.",
+    }}
+    fn confirm_label(self)->&'static str{match self{Self::Logout=>"Đăng xuất",Self::Exit=>"Tắt Agent",Self::UnlockWeb=>"Hiện Web",Self::StopWeb=>"Tắt Web",_=>"Xác nhận"}}
     fn action(self,proof:SecretText)->Action{match self{Self::Logout=>Action::Logout(proof),Self::Exit=>Action::Exit(proof),Self::UnlockWeb=>Action::UnlockWeb(proof),Self::StopWeb=>Action::StopWeb(proof),Self::ResetWeb=>Action::ResetWeb(proof),Self::Bulk(n)=>Action::BulkApply(n,proof)}}
 }
 struct ProofPopup{hwnd:H,owner:H,edit:H,yes:H,no:H,kind:ProofKind,user:String}
@@ -1676,15 +1697,23 @@ fn register_proof(instance:H)->io::Result<()>{
 fn show_proof(owner:H,user:String,kind:ProofKind)->io::Result<()>{
     if proof_open(){return Err(io::Error::other("PROOF_ALREADY_OPEN"));}
     let instance=unsafe{GetModuleHandleW(ptr::null())};let dpi=unsafe{GetDpiForWindow(owner)}.max(96)as i32;let scale=|n:i32|n*dpi/96;
-    let (width,height)=(scale(450),scale(210));let x=unsafe{(GetSystemMetrics(0)-width).max(0)/2};let y=unsafe{(GetSystemMetrics(1)-height).max(0)/2};
-    let hwnd=unsafe{CreateWindowExW(0x00000088,wide(PROOF_CLASS).as_ptr(),wide(kind.title()).as_ptr(),0x00c80000,x,y,width,height,owner,ptr::null_mut(),instance,ptr::null_mut())};
+    let style=0x00c80000;let ex=0x00000088;
+    let mut client=Rect{left:0,top:0,right:scale(440),bottom:scale(186)};
+    if unsafe{AdjustWindowRectEx(&mut client,style,0,ex)}==0{return Err(io::Error::last_os_error());}
+    let (width,height)=(client.right-client.left,client.bottom-client.top);
+    let mut parent=Rect::default();
+    let (x,y)=if unsafe{IsWindowVisible(owner)!=0&&IsIconic(owner)==0&&GetWindowRect(owner,&mut parent)!=0}{
+        (parent.left+(parent.right-parent.left-width)/2,parent.top+(parent.bottom-parent.top-height)/2)
+    }else{unsafe{((GetSystemMetrics(0)-width).max(0)/2,(GetSystemMetrics(1)-height).max(0)/2)}};
+    let hwnd=unsafe{CreateWindowExW(ex,wide(PROOF_CLASS).as_ptr(),wide(kind.title()).as_ptr(),style,x,y,width,height,owner,ptr::null_mut(),instance,ptr::null_mut())};
     if hwnd.is_null(){return Err(io::Error::last_os_error());}
     let controls=(||->io::Result<(H,H,H)>{
-        let label=child(hwnd,instance,"STATIC",&format!("Tài khoản: {user}\r\nNhập mật khẩu hoặc mã xác thực Agent để tiếp tục."),0,0,0)?;
+        let label=child(hwnd,instance,"STATIC",kind.message(),0,0,0)?;
+        let account=child(hwnd,instance,"STATIC",&format!("Tài khoản Agent: {user}"),0,0,0)?;
         let edit=child(hwnd,instance,"EDIT","",3,WS_TABSTOP|0x80|0x20,0x200)?;
-        let yes=child(hwnd,instance,"BUTTON","Xác nhận",1,WS_TABSTOP,0)?;
         let no=child(hwnd,instance,"BUTTON","Hủy",2,WS_TABSTOP,0)?;
-        unsafe{SendMessageW(edit,0x00c5,1024,0);MoveWindow(label,scale(16),scale(14),scale(410),scale(50),1);MoveWindow(edit,scale(16),scale(70),scale(410),scale(30),1);MoveWindow(yes,scale(200),scale(115),scale(105),scale(34),1);MoveWindow(no,scale(316),scale(115),scale(105),scale(34),1);}
+        let yes=child(hwnd,instance,"BUTTON",kind.confirm_label(),1,WS_TABSTOP,0)?;
+        unsafe{SendMessageW(edit,0x00c5,1024,0);MoveWindow(label,scale(18),scale(18),scale(400),scale(42),1);MoveWindow(account,scale(18),scale(66),scale(400),scale(20),1);MoveWindow(edit,scale(18),scale(90),scale(400),scale(27),1);MoveWindow(no,scale(232),scale(136),scale(88),scale(32),1);MoveWindow(yes,scale(330),scale(136),scale(88),scale(32),1);}
         Ok((edit,yes,no))
     })();
     match controls{
@@ -1692,12 +1721,16 @@ fn show_proof(owner:H,user:String,kind:ProofKind)->io::Result<()>{
         Err(e)=>{unsafe{DestroyWindow(hwnd);}Err(e)}
     }
 }
+fn proof_tab_index(index:usize,reverse:bool)->usize{(index+if reverse{2}else{1})%3}
 fn proof_key(msg:&Msg)->bool{
     if msg.msg!=0x0100{return false;}
     let p=PROOF_UI.with(|s|s.borrow().as_ref().map(|p|(p.hwnd,p.edit,p.yes,p.no)));
     let Some((hwnd,edit,yes,no))=p else{return false;};
     if ![hwnd,edit,yes,no].contains(&msg.hwnd){return false;}
-    match msg.w{13=>{finish_proof(msg.hwnd!=no);true},27=>{finish_proof(false);true},9=>{unsafe{SetFocus(if msg.hwnd==edit{yes}else if msg.hwnd==yes{no}else{edit});}true},_=>false}
+    match msg.w{13=>{finish_proof(msg.hwnd!=no);true},27=>{finish_proof(false);true},9=>{
+        let order=[edit,no,yes];let i=order.iter().position(|h|*h==msg.hwnd).unwrap_or(2);
+        unsafe{SetFocus(order[proof_tab_index(i,GetKeyState(0x10)<0)]);}true
+    },_=>false}
 }
 
 // Modeless native D169 consent; the main window and Confirm worker keep
@@ -2326,7 +2359,7 @@ impl State{
             if self.desktop_active&&epoch==self.desktop_epoch&&self.desktop_visible()&&unsafe{IsWindowVisible(hwnd)!=0&&IsIconic(hwnd)==0}{
                 if read_text(self.controls.desktop_values,512)!=value.text{text(self.controls.desktop_values,&value.text);}
                 self.desktop_tray=value.tray;
-                desktop_chart::push(self.controls.desktop_chart,value.values,value.details);
+                desktop_chart::push(self.controls.desktop_chart,value.values,value.details,value.overview);
             }else if self.desktop_active{self.desktop_sample(hwnd);}
         }
     }
@@ -2894,7 +2927,7 @@ impl State{
                 Some(Event::BulkPreview(n))=>{
                     text(self.controls.pda_bulk_proof,"");
                     if self.authenticated&&self.usage_allowed&&self.pda_tab&&!self.busy&&!proof_open(){
-                        if n==0{text(self.controls.status,"Không có Picker Android đang đăng nhập.");}
+                        if n==0{text(self.controls.status,"Không có Picker Android đang đăng nhập.");unsafe{MessageBoxW(hwnd,wide("Hiện không có Picker Android đang đăng nhập để thu hồi.").as_ptr(),wide("Kích toàn bộ user").as_ptr(),0x40);}}
                         else if unsafe{MessageBoxW(hwnd,wide(&format!("Thu hồi toàn bộ {n} phiên Picker Android đang đăng nhập trên hệ thống? Tất cả phải đăng nhập lại. Không giới hạn theo dòng chọn.")).as_ptr(),wide("Cảnh báo · Kích toàn bộ User").as_ptr(),0x134)}==6{self.prompt_proof(hwnd,ProofKind::Bulk(n));}
                         else{text(self.controls.status,"Đã hủy Kích tất cả; không có thay đổi.");}
                     }
@@ -3168,6 +3201,26 @@ fn isolated_business_ui_smoke(state:&mut State,hwnd:H)->bool{
         state.accept_proof();ok&=matches!(rx.try_recv(),Ok(Action::Logout(ref proof)) if proof.0=="synthetic-proof");
     }else{ok=false;}
     cancel_proof();state.busy=false;state.ui_busy.store(false,Ordering::Release);
+    state.web_open=true;state.web_locked=true;state.pda_tab=true;
+    for (kind,expected) in [(ProofKind::Exit,0),(ProofKind::UnlockWeb,1),(ProofKind::StopWeb,2),(ProofKind::Bulk(3),3)]{
+        state.prompt_proof(hwnd,kind);
+        let popup=PROOF_UI.with(|s|s.borrow().as_ref().map(|p|(p.hwnd,p.edit,p.yes)));
+        if let Some((p,edit,yes))=popup{
+            ok&=read_text(yes,128)==kind.confirm_label();
+            text(edit,"synthetic-proof");unsafe{SendMessageW(p,WM_COMMAND,1,0);}
+            state.accept_proof();
+            ok&=matches!((expected,rx.try_recv()),(0,Ok(Action::Exit(_)))|(1,Ok(Action::UnlockWeb(_)))|(2,Ok(Action::StopWeb(_)))|(3,Ok(Action::BulkApply(3,_))));
+        }else{ok=false;}
+        state.busy=false;state.ui_busy.store(false,Ordering::Release);
+    }
+    state.prompt_proof(hwnd,ProofKind::Logout);
+    let popup=PROOF_UI.with(|s|s.borrow().as_ref().map(|p|(p.hwnd,p.edit)));
+    if let Some((p,edit))=popup{
+        text(edit,"synthetic-proof");unsafe{SendMessageW(p,WM_COMMAND,1,0);}
+        text(state.controls.user,"other-fixture");state.accept_proof();
+        ok&=!state.busy&&matches!(rx.try_recv(),Err(mpsc::TryRecvError::Empty));
+    }else{ok=false;}
+    cancel_proof();state.web_open=false;state.pda_tab=false;state.layout(hwnd,false);
     state.authenticated=false;state.usage_busy=false;
     state.command(hwnd,ID_NETWORK_CONFIG);state.command(hwnd,ID_NETWORK_TEST);
     state.command(hwnd,ID_NETWORK_REFRESH);state.command(hwnd,ID_SKU_REFRESH);
@@ -3318,6 +3371,11 @@ pub fn run()->io::Result<i32>{
 #[cfg(test)]
 mod handoff_tests{
     use super::*;
+    #[test]fn proof_dialog_keyboard_order(){
+        assert_eq!([0,1,2].map(|i|proof_tab_index(i,false)),[1,2,0]);
+        assert_eq!([0,1,2].map(|i|proof_tab_index(i,true)),[2,0,1]);
+        assert!(matches!(ProofKind::ResetWeb.action(SecretText("fixture".into())),Action::ResetWeb(_)));
+    }
     #[test]
     fn serialized_handoff_requires_every_local_fence(){
         assert!(safe_serial_handoff(true,true,false,true,false,true));

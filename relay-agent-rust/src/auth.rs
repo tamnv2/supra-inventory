@@ -225,7 +225,8 @@ pub fn refresh(t:&mut impl Transport,login_name:&str,refresh_token:&str,now_ms:i
     session_from_response(r.body,login_name,None,false,true,now_ms)
 }
 pub fn reauth_privileged(t:&mut impl Transport,session:&AuthenticatedSession,proof:&str)->Result<bool,Error>{
-    if privileged_login(&session.login_name).is_none()||proof.is_empty(){return Err(Error::InvalidProof);}
+    if privileged_login(&session.login_name).is_none()||proof.is_empty()||proof.encode_utf16().count()>1024{return Err(Error::InvalidProof);}
+    if !allowed_role(&session.role,&session.base_role)||session.id_token.is_empty(){return Err(Error::Unauthorized);}
     let r=gateway_first(t,Endpoint::PrivilegedReauth,"privileged_agent_reauth",
         json!({"proof":proof}),Some(&session.id_token))?;
     // v195 requires HTTP success AND a verified receipt. The optional ok
@@ -296,6 +297,32 @@ mod tests{
         assert_eq!(f.calls.len(),2);assert_eq!(f.calls[1].1["email"],"admin.example@auth.supra.invalid");
         let mut f=fake(vec![Ok(response(ADMIN,ADMIN,PROJECT,true))]);
         assert_eq!(login(&mut f,"Example","synthetic",Some(PICKPACK),0).err(),Some(Error::Unauthorized));
+        assert_eq!(f.calls.len(),1);
+    }
+    #[test]fn privileged_roles_normalize_and_route_code_login_and_reauth(){
+        for (name,expected) in [(" ADMIN ","admin"),("agent:TaMnV2","tamnv2"),("VPS","vps")]{
+            let mut f=fake(vec![Ok(Response{status:200,body:json!({"ok":true})}),Ok(response(ADMIN,ADMIN,PROJECT,false)),Ok(Response{status:200,body:json!({"status":"verified"})})]);
+            assert_eq!(request_code(&mut f,name),Ok(()));
+            let session=login(&mut f,name,"fixture",None,100).unwrap();
+            assert_eq!(session.login_name,expected);
+            assert_eq!(reauth_privileged(&mut f,&session,"fixture"),Ok(true));
+            assert_eq!(f.calls.len(),3);
+            assert_eq!(f.calls[0].0,Endpoint::PrivilegedCode);
+            assert_eq!(f.calls[0].1["username"],expected);
+            assert_eq!(f.calls[1].0,Endpoint::PrivilegedLogin);
+            assert_eq!(f.calls[1].1["username"],expected);
+            assert_eq!(f.calls[2].0,Endpoint::PrivilegedReauth);
+            assert_eq!(f.calls[2].1["proof"],"fixture");
+        }
+        let mut f=fake(vec![]);
+        assert_eq!(request_code(&mut f,"ordinary"),Err(Error::InvalidLogin));
+        assert!(f.calls.is_empty());
+        let mut f=fake(vec![Ok(response(ADMIN,ADMIN,PROJECT,false))]);
+        let mut session=login(&mut f,"vps","fixture",None,0).unwrap();
+        session.base_role="invalid".into();
+        assert_eq!(reauth_privileged(&mut f,&session,"fixture"),Err(Error::Unauthorized));
+        session.base_role=ADMIN.into();session.id_token.clear();
+        assert_eq!(reauth_privileged(&mut f,&session,"fixture"),Err(Error::Unauthorized));
         assert_eq!(f.calls.len(),1);
     }
     #[test]fn privileged_only_transport_failure_falls_back(){

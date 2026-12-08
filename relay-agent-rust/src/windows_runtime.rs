@@ -135,6 +135,9 @@ struct ContactTask{cancel:Arc<AtomicBool>,join:Option<std::thread::JoinHandle<Re
 impl Drop for ContactTask{fn drop(&mut self){self.cancel.store(true,Ordering::Release);if let Some(j)=self.join.take(){let _=j.join();}}}
 #[derive(Clone)]
 struct BulkCommand{id:Option<String>,targets:Vec<crate::picker_admin::Target>,refreshed:bool}
+fn current_bulk_preview(preview:Option<(i64,usize)>,count:usize,now:i64)->bool{
+    count>0&&preview.is_some_and(|(at,n)|n==count&&at>0&&now.checked_sub(at).is_some_and(|age|(0..=60_000).contains(&age)))
+}
 struct BulkTask{cancel:Arc<AtomicBool>,command:BulkCommand,join:Option<std::thread::JoinHandle<Result<crate::picker_admin::BulkOutcome,Error>>>}
 impl Drop for BulkTask{fn drop(&mut self){self.cancel.store(true,Ordering::Release);if let Some(j)=self.join.take(){let _=j.join();}}}
 fn launch_bulk(s:Arc<AuthenticatedSession>,instance:String,gateway:String,command:BulkCommand,wake:Arc<dyn Fn()+Send+Sync>)->Result<BulkTask,Error>{
@@ -796,11 +799,11 @@ impl<'a> SessionRuntime<'a>{
     }
     pub fn start_bulk_apply(&mut self,b:&mut NativeBusiness,count:usize,password:&str,wake:Arc<dyn Fn()+Send+Sync>)->Result<(),Error>{
         let now=now_ms();let preview=b.bulk_preview.take();
-        if b.stopping()||b.kick_busy()||count==0||!preview.is_some_and(|(at,n)|n==count&&now>=at&&now-at<=60_000){return Err(Error::VerificationDenied);}
+        if b.stopping()||b.kick_busy()||!current_bulk_preview(preview,count,now){return Err(Error::VerificationDenied);}
         if !self.session.as_ref().is_some_and(|s|b.ha.matches(&self.instance,s)&&crate::picker_admin::bulk_privileged(s)){return Err(Error::VerificationDenied);}
         self.verify_action(password)?;
         let s=self.session.as_ref().ok_or(Error::NotAuthenticated)?.clone();
-        if !b.ha.matches(&self.instance,&s)||!crate::picker_admin::bulk_privileged(&s)||!preview.is_some_and(|(at,_)|{let now=now_ms();now>=at&&now.saturating_sub(at)<=60_000}){return Err(Error::VerificationDenied);}
+        if !b.ha.matches(&self.instance,&s)||!crate::picker_admin::bulk_privileged(&s)||!current_bulk_preview(preview,count,now_ms()){return Err(Error::VerificationDenied);}
         let id=format!("bulk-{}",windows_session::fresh_guid().map_err(|_|Error::LocalStorage)?.replace("-",""));
         if !crate::picker_admin::bulk_id(&id){return Err(Error::LocalStorage);}
         let targets=b.picker.rows.keys().filter_map(|id|b.picker.target(id)).collect();
@@ -1383,7 +1386,17 @@ impl crate::sku_worker::SessionProof for SkuProof<'_,'_>{
 
 #[cfg(test)]
 mod picker_convergence_tests{
-    use super::*;use serde_json::json;
+    use super::*;
+    #[test]fn bulk_preview_matches_count_and_expires_without_clock_wrap(){
+        assert!(current_bulk_preview(Some((1000,3)),3,1000));
+        assert!(current_bulk_preview(Some((1000,3)),3,61000));
+        assert!(!current_bulk_preview(Some((1000,3)),3,61001));
+        assert!(!current_bulk_preview(Some((1000,3)),3,999));
+        assert!(!current_bulk_preview(Some((1000,3)),2,1001));
+        assert!(!current_bulk_preview(Some((1000,0)),0,1001));
+        assert!(!current_bulk_preview(None,3,1001));
+        assert!(!current_bulk_preview(Some((i64::MIN,3)),3,i64::MAX));
+    }use serde_json::json;
     fn direct(g:i64)->serde_json::Value{json!({"schema_version":{"integerValue":"4"},"presence_source":{"stringValue":"ANDROID_SESSION_AUTHORITY"},"pickers":{"arrayValue":{"values":[{"mapValue":{"fields":{"user_id":{"stringValue":"p"},"status":{"stringValue":"PDA_READY"},"session_generation":{"integerValue":g.to_string()}}}}]}}})}
     fn shared(rows:serde_json::Value,kicks:serde_json::Value)->serde_json::Value{json!({"schema_version":{"integerValue":"4"},"version":{"integerValue":"1"},"pickers_json":{"stringValue":rows.to_string()},"kicks_json":{"stringValue":kicks.to_string()}})}
     #[test]fn shared_kick_and_delta_fence_newer_direct_generation(){
