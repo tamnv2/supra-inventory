@@ -49,6 +49,7 @@ mod native{
     pub fn flush(log:&crate::windows_logs::Log){
         let notices=if let Ok(mut g)=tracker().lock(){g.1.drain()}else{return;};
         use crate::windows_logs::Code;
+        for warning in crate::usage_guard::drain_warnings(){log.quota_warning(warning);}
         for n in notices{
             let code=match n.state{State::Started=>Code::ConnectionStarted,State::Changed=>Code::ConnectionChanged,State::Ongoing=>Code::ConnectionOngoing,State::Recovered=>Code::ConnectionRecovered};
             log.record(code,(n.lane as u64)*100+n.reason as u64);log.record(Code::ConnectionDuration,n.elapsed_ms);log.record(Code::ConnectionRepeats,n.repeats);

@@ -18,7 +18,7 @@ pub struct Counts{pub reads:u64,pub writes:u64,pub deletes:u64,pub resilience:u6
 struct Day{
     key:i64, counts:Counts, listener_reads:u64, bands:[u8;3],
     components:AuditMap, hourly:AuditMap, outcomes:AuditMap, elapsed:AuditMap,
-    ha:AuditMap, listeners:AuditMap,
+    ha:AuditMap, listeners:AuditMap, warnings:Vec<Warning>,
 }
 static STATE:Mutex<Option<Day>>=Mutex::new(None);
 pub fn now_ms()->i64{std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
@@ -111,7 +111,10 @@ impl Day{
         let next=[band(self.counts.reads,SOFT_READS_PER_DAY),band(self.counts.writes,SOFT_WRITES_PER_DAY),band(self.counts.deletes,SOFT_DELETES_PER_DAY)];
         if !next.iter().zip(self.bands).any(|(n,o)|*n>o){return None;}
         for (old,new) in self.bands.iter_mut().zip(next){*old=(*old).max(new);}
-        Some(Warning{counts:self.counts,level:self.bands.into_iter().max().unwrap_or(0),document_aware:extra})
+        let warning=Warning{counts:self.counts,level:self.bands.into_iter().max().unwrap_or(0),document_aware:extra};
+        // At most nine rising band transitions per quota day, no per-request disk I/O.
+        self.warnings.push(warning);
+        Some(warning)
     }
     fn record(&mut self,h:&str,method:&str,query:bool,component:&'static str)->Option<Warning>{
         let (counter,op)=if method.eq_ignore_ascii_case("DELETE"){(&mut self.counts.deletes,"DELETE")}
@@ -200,6 +203,11 @@ pub fn record_sync_callback(component:&'static str){
         if let Some(stream)=stream{add(&mut s.listeners,format!("{h}|{stream}|DOCUMENT"),1);}
         warning
     });
+}
+#[cfg(windows)]
+pub(crate) fn drain_warnings()->Vec<Warning>{
+    // Drain the prior day's notices too if the existing log lane wakes after midnight.
+    STATE.lock().ok().and_then(|mut state|state.as_mut().map(|day|std::mem::take(&mut day.warnings))).unwrap_or_default()
 }
 pub fn allow_fast_path()->bool{
     with(now_ms(),|s|s.counts.reads.saturating_add(s.listener_reads)<40_000).unwrap_or(false)
@@ -321,6 +329,9 @@ mod tests{
         assert_eq!(d.extra(h,2,"TEST").unwrap().level,85);
         d.counts.reads=42_749;
         assert_eq!(d.record(h,"GET",false,"TEST").unwrap().level,95);
+        assert_eq!(d.warnings.iter().map(|w|w.level).collect::<Vec<_>>(),vec![70,85,95]);
+        assert!(d.warnings[1].document_aware);
+        assert_eq!(d.warnings[2].counts.reads,42_750);
     }
     #[test]fn audit_bounds_and_outcomes(){
         let mut d=Day::default();let h="20261208T09";

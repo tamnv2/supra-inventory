@@ -5,7 +5,7 @@ use std::{fs::{self,OpenOptions},io::{self,Write},path::{Path,PathBuf},sync::{Ar
 pub(crate) const LIMIT:u64=2*1024*1024;
 pub(crate) const ROLLED:usize=4;
 #[derive(Clone,Copy,Debug)]
-pub enum Code{Start,Stop,Restore,CodeRequest,Login,Logout,Exit,WebOpen,WebCheck,WebProtect,WebUnlock,WebStop,ManualSearch,ManualConfirm,SkuRefresh,SkuManual,NetworkRefresh,Schedule,RosterRefresh,PickerKick,HandoffRefresh,HandoffSend,PickerUnlock,HaTransition,NetworkTransition,ConfirmPending,ConfirmAcked,ConfirmDeferred,ConfirmForeignTerminal,ConfirmControlAck,ConfirmRestError,ConfirmIncident,ConfirmDegraded,SessionRevoked,ActionFailed,LogDropped,LogPruned,LogPruneDeferred,SupportRequest,WebMonitorMode,WebMonitorHealth,WebMonitorPicklists,WebMonitorTables,WebMonitorChecks,WebMonitorFrames,WebMonitorRole,WebMonitorResourceAvailable,WebMonitorCpuTenths,WebMonitorRamMiB,WebMonitorProcesses,WebVisualClass,WebVisualWhite,WebVisualDark,WebVisualDominant,WebVisualDomReady,WebVisualSkipped,UsageExport,ConnectionStarted,ConnectionChanged,ConnectionOngoing,ConnectionRecovered,ConnectionDuration,ConnectionRepeats}
+pub enum Code{Start,Stop,Restore,CodeRequest,Login,Logout,Exit,WebOpen,WebCheck,WebProtect,WebUnlock,WebStop,ManualSearch,ManualConfirm,SkuRefresh,SkuManual,NetworkRefresh,Schedule,RosterRefresh,PickerKick,HandoffRefresh,HandoffSend,PickerUnlock,HaTransition,NetworkTransition,ConfirmPending,ConfirmAcked,ConfirmDeferred,ConfirmForeignTerminal,ConfirmControlAck,ConfirmRestError,ConfirmIncident,ConfirmDegraded,SessionRevoked,ActionFailed,LogDropped,LogPruned,LogPruneDeferred,SupportRequest,WebMonitorMode,WebMonitorHealth,WebMonitorPicklists,WebMonitorTables,WebMonitorChecks,WebMonitorFrames,WebMonitorRole,WebMonitorResourceAvailable,WebMonitorCpuTenths,WebMonitorRamMiB,WebMonitorProcesses,WebVisualClass,WebVisualWhite,WebVisualDark,WebVisualDominant,WebVisualDomReady,WebVisualSkipped,UsageExport,ConnectionStarted,ConnectionChanged,ConnectionOngoing,ConnectionRecovered,ConnectionDuration,ConnectionRepeats,QuotaWarning,QuotaReads,QuotaWrites,QuotaDeletes}
 pub(crate) fn name(i:usize)->String{if i==0{"agent-complete.log".into()}else{format!("agent-complete.log.{i}")}}
 struct Writer{dir:PathBuf,limit:u64}
 impl Writer{
@@ -28,10 +28,17 @@ impl Writer{
 }
 type Record=(i64,Code,u64);
 type Snapshot=Box<dyn FnOnce(&Path)+Send+'static>;
-enum Message{Record(Record),Snapshot(Snapshot)}
+enum Message{Record(Record),Quota(i64,crate::usage_guard::Warning),Snapshot(Snapshot)}
 fn line(out:&mut Vec<u8>,(at,code,count):Record){
     let stamp=crate::confirm_wire::utc_stamp(at).unwrap_or_else(||at.to_string());
     let _=writeln!(out,"{} RUST {:?} count={}",stamp,code,count);
+}
+// One message writes the complete warning as contiguous, typed numeric lines.
+fn quota_lines(out:&mut Vec<u8>,at:i64,w:crate::usage_guard::Warning){
+    line(out,(at,Code::QuotaWarning,u64::from(w.level)*10+if w.document_aware{1}else{0}));
+    line(out,(at,Code::QuotaReads,w.counts.reads));
+    line(out,(at,Code::QuotaWrites,w.counts.writes));
+    line(out,(at,Code::QuotaDeletes,w.counts.deletes));
 }
 pub struct Log{sender:Option<SyncSender<Message>>,join:Option<thread::JoinHandle<()>>,dropped:Arc<AtomicU64>,failed:Arc<AtomicBool>}
 impl Log{
@@ -48,6 +55,7 @@ impl Log{
                 for message in std::iter::once(first).chain(rx.try_iter().take(127)){
                     match message{
                         Message::Record(r)=>{last_record_at=r.0;line(&mut batch,r);},
+                        Message::Quota(at,w)=>{last_record_at=at;quota_lines(&mut batch,at,w);},
                         Message::Snapshot(seal)=>{
                             if !batch.is_empty(){
                                 let wrote=writer.append(&batch).is_ok();batch.clear();
@@ -75,6 +83,14 @@ impl Log{
             }
         }
     }
+    pub(crate) fn quota_warning(&self,warning:crate::usage_guard::Warning){
+        if let Some(tx)=&self.sender{
+            match tx.try_send(Message::Quota(crate::usage_guard::now_ms(),warning)){
+                Ok(())=>{},Err(TrySendError::Full(_))=>{self.dropped.fetch_add(1,Ordering::Relaxed);},
+                Err(TrySendError::Disconnected(_))=>{self.failed.store(true,Ordering::Release);}
+            }
+        }
+    }
     pub(crate) fn snapshot(&self,seal:impl FnOnce(&Path)+Send+'static)->bool{
         self.sender.as_ref().is_some_and(|tx|tx.try_send(Message::Snapshot(Box::new(seal))).is_ok())
     }
@@ -90,6 +106,12 @@ pub fn open_folder(dir:&Path)->io::Result<()>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn quota_warning_is_contiguous_numeric_only(){
+        let mut out=Vec::new();quota_lines(&mut out,1700000000000,crate::usage_guard::Warning{counts:crate::usage_guard::Counts{reads:31500,writes:4,deletes:2,resilience:0},level:70,document_aware:true});
+        let text=String::from_utf8(out).unwrap();let codes=text.lines().map(|s|s.split_once(" RUST ").unwrap().1).collect::<Vec<_>>();
+        assert_eq!(codes,vec!["QuotaWarning count=701","QuotaReads count=31500","QuotaWrites count=4","QuotaDeletes count=2"]);
+    }
     #[test]
     fn bounded_roll_and_only_typed_records(){
         let dir=std::env::temp_dir().join(format!("supra-rust-log-{}-{}",std::process::id(),crate::usage_guard::now_ms()));
