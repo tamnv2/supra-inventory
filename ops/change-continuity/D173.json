@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E456",
+    "id": "D173-E457",
     "date_vn": "2026-12-08",
-    "summary": "E455 native 5/5 PASS; M1 source batch 8/18, M2 4/9; 12/92; diagnostic lane fix",
-    "status": "RUST_M1_BATCH_RECONCILIATION__E455_NATIVE_PASS__E456_DIAGNOSTIC_FIX_CI_PENDING__PARITY_HOLD",
+    "summary": "E456 native FAIL; E457 fixes exact session/lease classifier; 12/92 unchanged",
+    "status": "RUST_M1_BATCH_RECONCILIATION__E456_NATIVE_FAIL__E457_LANE_COLLISION_FIX_CI_PENDING__PARITY_HOLD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -10293,6 +10293,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E457",
+      "date_vn": "2026-12-08",
+      "kind": "TECHNICAL_FINDING",
+      "owner_approval": true,
+      "change_id": "D173",
+      "topic": "Repair E456 native regression; retain batch parity evidence and remaining M1 gaps",
+      "status": "RUST_M1_BATCH_RECONCILIATION__E456_NATIVE_FAIL__E457_LANE_COLLISION_FIX_CI_PENDING__PARITY_HOLD",
+      "facts": [
+        "E456 exact native CI failed in newly added session_transport_labels_are_not_lost: AGENT_SESSION_RELEASE contains LEASE and was misclassified before session check. Core compiled; 245 passed, 1 failed, 1 ignored; host and DOM passed; package and candidate evidence skipped. Authority/State/D172 passed. Legacy failures remain visible.",
+        "Replace substring-based lease recognition with exact existing PRIMARY_LEASE_READ/WRITE transport labels verified in ha_wire.rs; retain all existing session assertions and add lease write, presence release and unrelated release cases. No changes to test admission, dependencies, provider traffic, runtime business authorization, C# v195, D172, main or Stable.",
+        "Further P08 active source comparison: v195 reload/page epoch and dirty state, search fingerprint, pre-confirm and post-terminal count snapshots, step and terminal sample/error/timing maxima; Rust currently lacks equivalent integrated typed telemetry. No new CDP probe or provider polling added. M1 8/18, M2 4/9, 12/92 unchanged; whole-file P24 remains open despite role-hint tests."
+      ],
+      "evidence": "E456 b26ba5f2238660d98d01dfe9191b2461835b2b63 native 47981444809 core job 147191447539; host 147191447868, DOM 147191447904, package 147192403036 skipped, evidence 147192404545 skipped; Authority 47981445015, State 47981444687, D172 47981444793 PASS. E455 exact 5/5 remains prior source evidence.",
+      "unverified": [
+        "E457 exact native CI; remaining 10 M1, 5 M2 and all M3–M8 obligations; full operational parity, mixed fleet, required legacy gate applicability, signing and release."
+      ],
+      "next_action": "Verify E457 exact CI; finish M1 remaining P01/P04/P05/P06/P07/P08/P09/P11/P12/P13, then M2 and M3; no release or merge.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -11601,8 +11625,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_M1_BATCH_RECONCILIATION__E455_NATIVE_PASS__E456_DIAGNOSTIC_FIX_CI_PENDING__PARITY_HOLD",
-    "ci": "E456_EXACT_SOURCE_CI_PENDING__E455_NATIVE_5_OF_5_PASS",
+    "code": "RUST_M1_BATCH_RECONCILIATION__E456_NATIVE_FAIL__E457_LANE_COLLISION_FIX_CI_PENDING__PARITY_HOLD",
+    "ci": "E457_EXACT_SOURCE_CI_PENDING__E456_NATIVE_FAIL__E455_NATIVE_5_OF_5_PASS",
     "release": "HOLD_PARITY_AND_REQUIRED_GATES",
     "field_pass": false,
     "owner_pass": false,

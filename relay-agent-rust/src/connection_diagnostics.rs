@@ -11,7 +11,7 @@ impl Lane{
     pub(crate) fn for_component(component:&str)->Option<Self>{
         if component.starts_with("ROLE_"){Some(Self::Role)}
         else if component.starts_with("PRESENCE_"){Some(Self::Presence)}
-        else if component.contains("LEASE"){Some(Self::Lease)}
+        else if matches!(component,"PRIMARY_LEASE_READ"|"PRIMARY_LEASE_WRITE"){Some(Self::Lease)}
         else if component.starts_with("AGENT_SESSION_")||component.starts_with("SESSION_"){Some(Self::Session)}
         else{None}
     }
@@ -77,6 +77,9 @@ mod native{
         }
         assert_eq!(Lane::for_component("ROLE_READ"),Some(Lane::Role));
         assert_eq!(Lane::for_component("PRIMARY_LEASE_READ"),Some(Lane::Lease));
+        assert_eq!(Lane::for_component("PRIMARY_LEASE_WRITE"),Some(Lane::Lease));
+        assert_eq!(Lane::for_component("PRESENCE_RELEASE"),Some(Lane::Presence));
+        assert_eq!(Lane::for_component("UNRELATED_RELEASE"),None);
         assert_eq!(Lane::for_component("PRESENCE_FRESH_QUERY"),Some(Lane::Presence));
         assert_eq!(Lane::for_component("CONFIRM_ACK_VERIFY"),None);
     }
