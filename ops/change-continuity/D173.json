@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E448",
+    "id": "D173-E449",
     "date_vn": "2026-12-08",
-    "summary": "Integrated validated sealed usage audit; repaired authority checkpoint index; exact CI pending",
-    "status": "RUST_M1_SEALED_REST_USAGE_AUDIT_CANDIDATE__CI_PENDING__PARITY_HELD",
+    "summary": "Repair journal schema and test ownership, retain exact source CI gate",
+    "status": "RUST_M1_SEALED_AUDIT_SCHEMA_AND_TEST_FIX__CI_PENDING__PARITY_HELD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -10077,7 +10077,7 @@
     {
       "id": "D173-E448",
       "date_vn": "2026-12-08",
-      "kind": "IMPLEMENTATION",
+      "kind": "TECHNICAL_FINDING",
       "change_id": "D173",
       "topic": "Attach validated v195 usage audit to existing sealed log, repair authority index",
       "status": "RUST_M1_SEALED_REST_USAGE_AUDIT_CANDIDATE__CI_PENDING__PARITY_HELD",
@@ -10091,6 +10091,32 @@
         "New exact SHA native/authority tests; full query component attribution, typed quota warnings and HA/listener caller integration; complete M1 and 92-item parity; mixed fleet/signature/release."
       ],
       "next_action": "Inspect exact CI and resolve failures. Complete event integrations and remaining M1-M8 source gaps.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true,
+      "owner_approval": true,
+      "evidence": "E447 67862755bce7a2893fcb200a34a140123d51eb32 native run 47973278629 five jobs PASS; authority failure 47973278312; E448 sealed audit source and tests in commit aa44b68b224b0baf0efd8feb09181f6175b6dd10."
+    },
+    {
+      "id": "D173-E449",
+      "date_vn": "2026-12-08",
+      "kind": "TECHNICAL_FINDING",
+      "owner_approval": true,
+      "change_id": "D173",
+      "topic": "Repair E448 continuity schema and test fixture ownership",
+      "status": "RUST_M1_SEALED_AUDIT_SCHEMA_AND_TEST_FIX__CI_PENDING__PARITY_HELD",
+      "facts": [
+        "E447 exact native five jobs PASS 47973278629; E448 Authority Guard PASS 47973978937 and D172 Isolation PASS 47973978496.",
+        "E448 Project State Guard 47973978634 failed kind/status schema for E448. Corrected journal entry kind to allowed TECHNICAL_FINDING, explicit owner authorization and evidence; all original material facts retained, no guard relaxation.",
+        "Static review identified test fixture String moved into fs::write then reused by new assertion. Borrow the same String instead; production code unchanged. Exact new source CI required."
+      ],
+      "evidence": "E448 exact HEAD aa44b68b224b0baf0efd8feb09181f6175b6dd10; continuity job 147166718955; E448 native run 47973978950 still in progress at repair.",
+      "unverified": [
+        "New exact CI and complete M1 event integrations; full 92 parity, mixed-fleet, protected signing/release."
+      ],
+      "next_action": "Verify new exact CI and continue M1 per-query component, quota warnings, HA and listener integration.",
       "working_branch": "docs/d173-agent-rust-ui-review-20261206",
       "pr": 1006,
       "field_pass": false,
@@ -11404,8 +11430,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_M1_SEALED_REST_USAGE_AUDIT_CANDIDATE__CI_PENDING__PARITY_HELD",
-    "ci": "E448_EXACT_SOURCE_CI_PENDING",
+    "code": "RUST_M1_SEALED_AUDIT_SCHEMA_AND_TEST_FIX__CI_PENDING__PARITY_HELD",
+    "ci": "E449_EXACT_SOURCE_CI_PENDING",
     "release": "HOLD_PARITY_AND_REQUIRED_GATES",
     "field_pass": false,
     "owner_pass": false,

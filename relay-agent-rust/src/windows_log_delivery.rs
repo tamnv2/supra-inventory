@@ -460,7 +460,7 @@ mod tests{
         let who=Identity{dir:root.join("Data"),instance:"fixture".into(),machine:"fixture".into()};
         let at=crate::ha_wire::utc_ms("2026-12-07T02:00:00Z").unwrap();
         let l=format!("{} RUST Login count=1\n{} RUST ConfirmAcked count=2\n",stamp(at).unwrap(),stamp(at+1).unwrap());
-        fs::write(logdir.join(windows_logs::name(0)),l).unwrap();
+        fs::write(logdir.join(windows_logs::name(0)),&l).unwrap();
         seal(&logdir,&who,"checkpoint",at+2).unwrap();
         let items=list(&who).unwrap();assert_eq!(items.len(),1);
         let b=Bundle::read(&who,&items[0].0).unwrap();
