@@ -3,12 +3,12 @@
   "project_key": "supra-inventory",
   "source_repo": "tamnv2/supra-inventory",
   "change_id": "D172",
-  "working_branch": "fix/d172-e064-r2-bounded-sheet-recovery",
-  "pr": 999,
+  "working_branch": "fix/d172-e064-r3-sheet-header-resilience-20261208",
+  "pr": null,
   "accepted_base": "D169_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D172-E064-R8-R2-RELEASE-PIN",
-    "date_vn": "2026-12-03"
+    "id": "D172-E064-R14-HEADER-RESILIENCE-CANDIDATE",
+    "date_vn": "2026-12-08"
   },
   "deployment_gate": "E063_EXACT_CI_WORKER_PRODUCTION_AND_SIGNED_OBPP_V12_OTA_PASS__FIELD_OWNER_FALSE__NO_PRODUCTION_200_QA__D172_PENDING_HOLD",
   "entries": [
@@ -1866,6 +1866,109 @@
       "owner_reference": "OWNER_20261203_D172_E064_RESTORE_SHEET_SYNC",
       "red_run": 47025659162,
       "initial_green_run": 47025787830,
+      "field_pass": false,
+      "owner_pass": false
+    },
+    {
+      "id": "D172-E064-R9-R2-PRODUCTION-RECEIPT",
+      "date_vn": "2026-12-03",
+      "kind": "R2_TECHNICAL_RELEASE_AND_REAL_SHEET_READBACK",
+      "status": "CODE_CI_RELEASE_PASS__REAL_SHEET_WRITES_RECOVERED__FULL_CONVERGENCE_UNVERIFIED",
+      "pr": 999,
+      "source_sha": "6c31776b4807797a6eb47bfef213fc0ce3f91fcb",
+      "final_pr_head": "b6703adf64d2b251424f8aecacd2c6ec2e31bb88",
+      "main_sha": "6402c6fd1c029ff968a7e233d3662cffc4dbf357",
+      "final_ci": {
+        "d172_backend": 47026027678,
+        "shared_e123": 47026027490,
+        "authority": 47026027866,
+        "state": 47026027531,
+        "worker_only_gate": 47026027608
+      },
+      "worker_run": 47026187611,
+      "worker_job": 143979572347,
+      "signed_apk_release": "SKIPPED",
+      "signed_tag_unchanged": "obpp1291-v12",
+      "live_readback": "Registered business tab read-only A1:K1002: 0 -> 12 -> 13 -> 18 active IDs; final 18 distinct IDs, latest displayed business time 10:05:34 VN on 03/12/2026. Some recovery occurred before R2 deployment; no direct Sheet writes. Core total, real manual sync HTTP response and provider root cause not verified.",
+      "field_pass": false,
+      "owner_pass": false,
+      "d172_lifecycle": "PENDING_HOLD",
+      "global_ci_pass": false,
+      "next_action": "Owner confirms existing PDA history count and real save/Sheet readback plus manual sync response. Do not re-enter missing records or reset data."
+    },
+    {
+      "id": "D172-E064-R10-DEC08-FIELD-SYNC-ANALYSIS",
+      "date_vn": "2026-12-08",
+      "kind": "SANITIZED_OWNER_FIELD_LOG_AND_READ_ONLY_SHEET_ANALYSIS",
+      "status": "MANUAL_SYNC_ACCEPTED__SHEET_CONVERGENCE_NOT_PROVEN",
+      "facts": [
+        "OBPP APK 1.0.12 field log: 49 events, 21 successful session HTTP 200 checks, 3 RECORD_SAVED events, 1 record HTTP 409, 1 generic API_NETWORK_ERROR without exception/path/duration, 2 manual sync HTTP 202 (718/852 ms). HTTP 202 confirms durable recovery request, not provider ACK.",
+        "Registered private Sheet fingerprint matched; read-only record tab A1:C1002 contained 24 distinct IDs, 12 rows dated Dec 8; no displayed record time corresponding to the three evening save events. Later deletion/edit not ruled out; authoritative Core count and per-record correlation unavailable.",
+        "Existing R2 source queues recovery before response; five-minute cron and bounded outbox retry remain in place. Provider error codes and queue/lease state unavailable in PDA log. Root cause not established."
+      ],
+      "next_action": "Inspect sanitized D172 Worker mirror errors and Core aggregate queue/retry/lease/recovery state via approved read-only access; reconcile current active records with registered Sheet. No direct Sheet writes, data reset, duplicate reentry, app change or deployment authorized by this analysis.",
+      "field_pass": false,
+      "owner_pass": false,
+      "d172_lifecycle": "PENDING_HOLD"
+    },
+    {
+      "id": "D172-E064-R11-DEC08-SHEET-HEADER-BLOCKER",
+      "date_vn": "2026-12-08",
+      "kind": "READ_ONLY_PROVIDER_SCHEMA_AND_SOURCE_ROOT_CAUSE",
+      "status": "LIVE_SHEET_HEADER_MISMATCH_SOURCE_VERIFIED__REPAIR_NOT_AUTHORIZED_OR_EXECUTED",
+      "facts": [
+        "Read-only unformatted and formula-mode provider reads of registered D172 record tab A1 returned one literal space, not required ID; B1:K1 and other two tabs' A1 matched expected business headers.",
+        "Main service/src/obpp1291-sheets.ts blob 6db9f910290579155c15c7efb4f69e06fc9b2832: ensureHeader throws OBPP_SHEET_SCHEMA_MIGRATION_REQUIRED on exact A1 mismatch before indexForTab, syncUpsertGroup and syncDeletedGroup; ensureNoteColumn also requires ID. This proves a current blocking condition for record writes/deletes, not timing or actor of header change.",
+        "Live public health/status fetch unavailable via current web tool; internal Core outbox status requires trusted internal access, no Cloudflare live-log connector found. Actual provider exception logs and queue count unverified."
+      ],
+      "recommendation": "After explicit Owner authorization, restore only registered record tab A1 to ID (no data edits, reset, or changes beyond header), verify exact header, allow existing cron/queued repair to drain, reconcile active records and Sheet; assess narrow header protection and visible sync errors separately with scope review.",
+      "field_pass": false,
+      "owner_pass": false,
+      "d172_lifecycle": "PENDING_HOLD"
+    },
+    {
+      "id": "D172-E064-R12-DEC08-EXACT-HEADER-RESTORED",
+      "date_vn": "2026-12-08",
+      "kind": "OWNER_REQUESTED_SYNC_RECOVERY_AND_EXACT_HEADER_REPAIR",
+      "status": "HEADER_RESTORED_READBACK_PASS__CORE_TO_SHEET_PUSH_UNVERIFIED",
+      "facts": [
+        "Owner reports header corrected but manual app sync still fails and requests pushing data to registered Sheet. Read-only readback revealed leading space before ID, which fails exact Writer guard.",
+        "A narrowly scoped compare-and-replace of exact A1 value to ID on registered record tab changed exactly one cell; first attempt with incorrect grid ID rejected without mutation; verified actual grid metadata and successful exact one-cell change. Post-write readback shows ID and 24 distinct active Sheet IDs in A1:C1002, unchanged count; no evening rows in checked range. No business cells or other tabs modified.",
+        "Read-only audit tab E1:E1105 contains 1104 timestamp values including Dec 8 evening save-time vicinity and later entries, demonstrating some audit mirror writes occurred, not full convergence.",
+        "Existing Worker manual sync is authenticated and durable recovery is retried by existing five-minute cron. No authenticated OBPP session or trusted internal Core access available to assistant; public status probe inaccessible via tool. No forced production sync or verified provider ACK."
+      ],
+      "next_action": "Allow already queued recovery via existing cron; Owner can use authenticated app manual sync once after 60-second cooldown. Read back active records against Core; no reset, direct business write, bypass or redeploy.",
+      "field_pass": false,
+      "owner_pass": false,
+      "d172_lifecycle": "PENDING_HOLD"
+    },
+    {
+      "id": "D172-E064-R13-DEC08-RECOVERY-READBACK-HEADER-RESILIENCE-PROPOSAL",
+      "date_vn": "2026-12-08",
+      "kind": "LIVE_SHEET_RECOVERY_READBACK_AND_HEADER_RESILIENCE_PROPOSAL",
+      "status": "REAL_SHEET_WRITES_RESUMED__FULL_CONVERGENCE_UNVERIFIED__PROPOSAL_ONLY",
+      "facts": [
+        "After exact A1 restoration, read-only registered record tab A1:C1002 has 37 distinct nonempty IDs versus 24 before, including three evening save-time vicinity rows corroborating earlier log/audit evidence. Last modification 22:40:32 VN. No direct business writes by assistant; Core total and full record identity reconciliation unavailable.",
+        "Owner asks whether sync can tolerate missing or incorrect headings. Main Writer exact A1 check and K1 conflict check block writes. Proposed bounded self-healing for the three registered business tabs only when physical row/column layout is independently validated; exact schema per tab, preserve formatting/auxiliary cells, detect shifted/deleted physical rows/columns and fail closed when ambiguous. Use existing metadata/index reads; additional provider write only on verified header drift; existing cron/outbox unchanged. Keep public status read-only and do not trigger repairs from unauthenticated requests."
+      ],
+      "next_action": "Obtain explicit code/release authorization for D172-only Worker header resilience; test missing/renamed/all-cleared header with intact layout, moved/deleted physical row/column, unrelated columns/tabs, retries/concurrency and shared Worker isolation; verify real Sheet readback after release. APK v12 unchanged unless separate scope approved.",
+      "field_pass": false,
+      "owner_pass": false,
+      "d172_lifecycle": "PENDING_HOLD"
+    },
+    {
+      "id": "D172-E064-R14-HEADER-RESILIENCE-CANDIDATE",
+      "date_vn": "2026-12-08",
+      "kind": "OWNER_APPROVED_CODE_AND_SCOPED_WORKER_UPGRADE",
+      "owner_approval": true,
+      "status": "CODE_CANDIDATE_TEST_PENDING",
+      "baseline_main": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
+      "changes": [
+        "Restore exact standard header values on three registered business tabs only after physical layout check, known heading displacement rejection and independent Core row witness when body nonempty. Preserve row/column layout, cell formatting, hidden flags, auxiliary data and existing outbox/cron. Public status read-only.",
+        "Combine existing header and index value reads; extra Core and provider operations only on drift. Empty business rectangle can restore blank or anchored heading row; ambiguous layout retained in queue.",
+        "No APK, schema, Firebase, D173, new provider resources or Stable change."
+      ],
+      "test_plan": "Exact D172 mock provider header drift, hidden column, all-cleared, row/column displacement, idempotence, retry, aux boundaries; existing D172 and shared gates. No production fault injection.",
       "field_pass": false,
       "owner_pass": false
     }
