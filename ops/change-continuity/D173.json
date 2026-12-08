@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E445",
+    "id": "D173-E446",
     "date_vn": "2026-12-08",
-    "summary": "Integrated v195 roster/contact source gaps; E444 exact native five jobs PASS; new source CI pending",
-    "status": "RUST_V195_TYPED_ROSTER_AND_GROUP_CONTACT_CANDIDATE__PARITY_HELD",
+    "summary": "Owner full-file M1 request and local partial foundation candidate; runtime source unchanged",
+    "status": "M1_LOCAL_PARTIAL_CANDIDATE__INTEGRATION_AND_TEST_PENDING",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -10018,6 +10018,31 @@
         "E445 exact native compile/test, complete v195 visual and operational parity, mixed fleet actual HA/Confirm evidence, legacy mandatory applicability, independent protected key match and release."
       ],
       "next_action": "Run existing exact candidate CI; resolve actual source/test failures; finish integrated operational/mixed fleet verification before enabling release.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
+    },
+    {
+      "id": "D173-E446",
+      "date_vn": "2026-12-08",
+      "kind": "OWNER_COMMAND",
+      "change_id": "D173",
+      "topic": "Owner requests full-file M1 foundation port and compact parity counter",
+      "status": "M1_LOCAL_PARTIAL_CANDIDATE__INTEGRATION_AND_TEST_PENDING",
+      "owner_approval": true,
+      "facts": [
+        "Owner directs full C# source read before each Rust port, no truncated files, compact progress against Owner 92-item tracker, local source archive. Existing D173 Agent-only scope unchanged.",
+        "Read v195 FirestoreQuotaGuard, FirestoreHttpTransport, AgentBusinessSchedule, D167SkuSchedule, AgentConnectionDiagnostics and AgentConfig source. Exact prior PR head 1a8a4ec40c93b28646e4f6b3a4bb3500938f81f6 remains open.",
+        "Local proposed usage_guard.rs restores RAM-only hourly/component/outcome/HA/listener audit data structures, soft bands and snapshot APIs; preserves conservative existing Rust listener-inclusive fast-path budget. Local partial source archive includes retained Cargo and schedule/diagnostics plus lib declarations. Not committed as runtime source; no native build/test or usage measurements.",
+        "Local Git clone unavailable due DNS and cargo absent. Connector reads available. No new provider calls, changes to C# v195, shared authority, D172, Stable or release."
+      ],
+      "evidence": "Exact v195 release SHA 1ad55bb30f65d2e4e374692401f9ae102e0769d8; PR1006 prior exact native run 47966063441 5/5 PASS (not evidence for local candidate).",
+      "unverified": [
+        "Complete M1 port and caller integration including REST outcomes, warning logging, HA/listener event labels, sealed audit and exact byte pruning; native build/tests; full 92-item mapping and operational parity. Local candidate not standalone project."
+      ],
+      "next_action": "Integrate complete M1 audit paths with typed safe log and exact receipt handling, preserve current provider/authority behavior, test exact source before promoting any parity status.",
       "working_branch": "docs/d173-agent-rust-ui-review-20261206",
       "pr": 1006,
       "field_pass": false,
