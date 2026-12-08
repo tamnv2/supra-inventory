@@ -243,9 +243,14 @@ fn decimal(s:&str)->bool{
     !s.is_empty()&&s.bytes().all(|b|b.is_ascii_digit())&&s.parse::<u64>().is_ok()
 }
 fn date(s:&str)->bool{
-    s.len()==8&&s.bytes().all(|b|b.is_ascii_digit())&&
-        s[4..6].parse::<u8>().is_ok_and(|n|(1..=12).contains(&n))&&
-        s[6..8].parse::<u8>().is_ok_and(|n|(1..=31).contains(&n))
+    s.len()==8&&s.bytes().all(|b|b.is_ascii_digit())&&{
+        let y=s[..4].parse::<u32>().unwrap_or(0);
+        let m=s[4..6].parse::<usize>().unwrap_or(0);
+        let d=s[6..8].parse::<u32>().unwrap_or(0);
+        let leap=y%4==0&&(y%100!=0||y%400==0);
+        let days=[31,if leap{29}else{28},31,30,31,30,31,31,30,31,30,31];
+        y>0&&m>=1&&m<=12&&d>=1&&d<=days[m-1]
+    }
 }
 fn valid_hour(s:&str)->bool{
     s.len()==11&&s.is_ascii()&&date(&s[..8])&&s.as_bytes()[8]==b'T'&&
@@ -312,6 +317,11 @@ pub fn snapshot_detail()->Option<String>{with(now_ms(),|s|{
 mod tests{
     use super::*;
     fn at(s:&str)->i64{crate::ha_wire::utc_ms(s).unwrap()}
+    #[test]fn persisted_audit_uses_real_calendar_days(){
+        for day in ["20260229","20260431","20260001","20261301","20261200","00000101","19000229"]{assert!(!date(day),"{day}");}
+        for day in ["20240229","20000229","20261231"]{assert!(date(day),"{day}");}
+        assert!(!valid_hour("20260230T12"));assert!(valid_hour("20240229T23"));
+    }
     #[test]fn pacific_quota_midnight_with_dst(){
         assert_ne!(day_key(at("2026-07-01T06:59:59Z")),day_key(at("2026-07-01T07:00:00Z")));
         assert_ne!(day_key(at("2026-12-01T07:59:59Z")),day_key(at("2026-12-01T08:00:00Z")));

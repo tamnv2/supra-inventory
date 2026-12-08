@@ -33,6 +33,9 @@ extern "system"{
     fn GetStockObject(index:i32)->H;
 }
 const LIMIT:usize=60;
+const OVERVIEW_ROWS:[(usize,usize);5]=[(0,0),(2,1),(3,3),(4,4),(1,2)];
+const DETAIL_ROWS:[(usize,usize);5]=[(0,0),(2,1),(1,2),(3,3),(6,4)];
+fn label_split(w:i32,detail:bool)->i32{w*(if detail{24}else{58})/100}
 struct History{points:VecDeque<[Option<f64>;6]>,network_scale:f64,detail_network_scale:f64,details:[String;5]}
 impl Default for History{
     fn default()->Self{Self{points:VecDeque::with_capacity(LIMIT),network_scale:1.0,detail_network_scale:1.0,details:["CPU","RAM","GPU","Ổ đĩa","Mạng"].map(|s|format!("{s} · Đang thu thập"))}}
@@ -109,11 +112,11 @@ unsafe fn draw(dc:H,w:i32,h:i32,dpi:u32){
         // graphs 76%; 60 points, percent axes and autoscaled total Mbps.
         HISTORY.with(|history|{
             let hist=history.borrow();
-            for (i,idx) in [0,2,1,3,6].into_iter().enumerate(){
+            for (i,(idx,label_idx)) in DETAIL_ROWS.into_iter().enumerate(){
                 let top=h*i as i32/5;let bottom=h*(i as i32+1)/5;
-                let split=w*24/100;
+                let split=label_split(w,true);
                 let mut title=Rect{left:scale(12),top:top+scale(4),right:(split-scale(8)).max(scale(12)),bottom:bottom-scale(4)};
-                let label=wide(&hist.details[i]);DrawTextW(dc,label.as_ptr(),(label.len()-1)as i32,&mut title,0x20|0x4|0x8000);
+                let label=wide(&hist.details[label_idx]);DrawTextW(dc,label.as_ptr(),(label.len()-1)as i32,&mut title,0x20|0x4|0x8000);
                 let rect=Rect{left:split+scale(5),top:top+scale(8),right:w-scale(12),bottom:bottom-scale(8)};
                 if rect.right<=rect.left||rect.bottom<=rect.top{continue;}
                 lines(dc,2,1,palette.border,||{
@@ -126,25 +129,23 @@ unsafe fn draw(dc:H,w:i32,h:i32,dpi:u32){
         if selected(old_font){SelectObject(dc,old_font);}
         return;
     }
-    let cols=if w>=scale(420){3}else{2};let rows=(5+cols-1)/cols;
-    let cell_w=w/cols;let cell_h=h/rows;
-    if cell_w>=scale(44)&&cell_h>=scale(28){
+    // v195 overview: five stacked resource rows, label/graph 58/42.
+    // Reuse the existing history and paint lane; no extra sample or timer.
+    if h/5>=scale(18){
         HISTORY.with(|history|{
-            let hist=history.borrow();
-            for (i,label) in ["CPU","GPU","RAM","Ổ đĩa","Mạng ↓ / ↑"].into_iter().enumerate(){
-                let x=(i as i32%cols)*cell_w;let y=(i as i32/cols)*cell_h;
-                let mut title=Rect{left:x+scale(5),top:y+scale(2),right:x+cell_w-scale(4),bottom:y+scale(18)};
-                let label=wide(label);DrawTextW(dc,label.as_ptr(),(label.len()-1)as i32,&mut title,0x20|0x8000);
-                let rect=Rect{left:x+scale(5),top:y+scale(19),right:x+cell_w-scale(6),bottom:y+cell_h-scale(5)};
+            let hist=history.borrow();let split=label_split(w,false);
+            for (i,(idx,label_idx)) in OVERVIEW_ROWS.into_iter().enumerate(){
+                let top=h*i as i32/5;let bottom=h*(i as i32+1)/5;
+                let mut title=Rect{left:scale(8),top:top+scale(2),right:split-scale(5),bottom:bottom-scale(2)};
+                let label=wide(&hist.details[label_idx]);DrawTextW(dc,label.as_ptr(),(label.len()-1)as i32,&mut title,0x20|0x4|0x8000);
+                let rect=Rect{left:split+scale(3),top:top+scale(4),right:w-scale(6),bottom:bottom-scale(4)};
                 if rect.right<=rect.left||rect.bottom<=rect.top{continue;}
                 lines(dc,2,1,palette.border,||{
-                    for k in 1..4{
-                        let y=rect.top+(rect.bottom-rect.top)*k/4;
-                        MoveToEx(dc,rect.left,y,ptr::null_mut());LineTo(dc,rect.right,y);
-                    }
+                    for k in 1..4{let y=rect.top+(rect.bottom-rect.top)*k/4;MoveToEx(dc,rect.left,y,ptr::null_mut());LineTo(dc,rect.right,y);}
                 });
-                series(dc,&hist,i,&rect,if i==4{hist.network_scale}else{100.0},rgb(0,142,136));
-                if i==4{series(dc,&hist,5,&rect,hist.network_scale,rgb(66,125,220));}
+                series(dc,&hist,idx,&rect,if idx==4{hist.network_scale}else{100.0},rgb(0,142,136));
+                if idx==4{series(dc,&hist,5,&rect,hist.network_scale,rgb(66,125,220));}
+                if i<4{lines(dc,0,1,palette.border,||{MoveToEx(dc,0,bottom-1,ptr::null_mut());LineTo(dc,w,bottom-1);});}
             }
         });
     }
@@ -189,6 +190,11 @@ unsafe extern "system" fn proc(window:H,msg:u32,w:usize,l:isize)->isize{
 }
 #[cfg(test)]
 mod tests{
+    #[test]fn resource_rows_match_legacy_order_and_split(){
+        assert_eq!(super::OVERVIEW_ROWS,[(0,0),(2,1),(3,3),(4,4),(1,2)]);
+        assert_eq!(super::DETAIL_ROWS,[(0,0),(2,1),(1,2),(3,3),(6,4)]);
+        assert_eq!(super::label_split(500,false),290);assert_eq!(super::label_split(500,true),120);
+    }
     use super::*;
     #[test]fn bounded_history_unknown_samples_and_network_hysteresis(){
         let mut h=History::default();

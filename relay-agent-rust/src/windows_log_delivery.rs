@@ -41,6 +41,7 @@ struct Identity{dir:PathBuf,instance:String,machine:String}
 impl Identity{
     fn pending(&self)->PathBuf{self.dir.join("agent-log-pending")}
     fn checkpoint(&self)->PathBuf{self.dir.join("agent-log-upload-checkpoint.txt")}
+    fn clean_exit(&self)->PathBuf{self.dir.join("agent-log-clean-exit.txt")}
     fn valid(&self)->bool{!self.instance.is_empty()&&self.instance.len()<=128&&self.instance.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'))&&
         !self.machine.is_empty()&&self.machine.len()<=128&&!self.machine.chars().any(char::is_control)}
 }
@@ -161,6 +162,26 @@ fn seal_with_support(dir:&Path,who:&Identity,kind:&str,cutoff:i64,support:Option
     if !content.is_empty(){save(who,kind,first.or_else(||support.map(|_|cutoff.saturating_sub(1))).ok_or_else(invalid)?,cutoff,&content,&mut count,audit.as_deref())?;}
     else{save_checkpoint(who,cutoff)?;}
     Ok(())
+}
+// A clean marker is tied to the exact durable cursor; stale or missing
+// markers cannot authorize deletion of an unconfirmed bundle.
+fn recover_previous(dir:&Path,who:&Identity,started:i64)->io::Result<()>{
+    let cursor=checkpoint(who)?;
+    let marker=match File::open(who.clean_exit()){
+        Ok(f)=>{let mut s=String::new();f.take(32).read_to_string(&mut s).ok().and_then(|_|s.trim().parse::<i64>().ok())},
+        Err(e) if e.kind()==io::ErrorKind::NotFound=>None,
+        Err(e)=>return Err(e),
+    };
+    match fs::remove_file(who.clean_exit()){Ok(())=>{},Err(e) if e.kind()==io::ErrorKind::NotFound=>{},Err(e)=>return Err(e)}
+    if let Some(at)=cursor{
+        if marker!=Some(at)&&started.checked_sub(at).is_some_and(|age|age>15_000){seal(dir,who,"recovery",started)?;}
+    }
+    Ok(())
+}
+fn planned_exit(dir:&Path,who:&Identity,cutoff:i64)->io::Result<()>{
+    seal(dir,who,"session",cutoff)?;
+    if checkpoint(who)?!=Some(cutoff){return Err(invalid());}
+    windows_session::atomic_write(&who.clean_exit(),cutoff.to_string().as_bytes())
 }
 fn queue(log:&Log,who:Identity,kind:&'static str,cutoff:i64)->Option<mpsc::Receiver<io::Result<()>>>{
     let(tx,rx)=mpsc::channel();
@@ -292,7 +313,15 @@ impl Delivery{
         Self{who:Identity{dir:data,instance,machine},slot:None,retry_at:0,retries:0,task:None,prune_result:None,support:None,fallback_receipts:Default::default()}
     }
     pub fn seal_local(&self,log:&Log,kind:&'static str){
-        let _=queue(log,self.who.clone(),kind,usage_guard::now_ms());
+        if queue(log,self.who.clone(),kind,usage_guard::now_ms()).is_none(){log.record(windows_logs::Code::ActionFailed,1);}
+    }
+    pub fn recover_local(&self,log:&Log,started:i64){
+        let who=self.who.clone();
+        if !log.snapshot(move|dir|{let _=recover_previous(dir,&who,started);}){log.record(windows_logs::Code::ActionFailed,1);}
+    }
+    pub fn seal_planned_exit(&self,log:&Log){
+        let who=self.who.clone();let cutoff=usage_guard::now_ms();
+        if !log.snapshot(move|dir|{let _=planned_exit(dir,&who,cutoff);}){log.record(windows_logs::Code::ActionFailed,1);}
     }
     fn reap(&mut self,log:&Log,now:i64)->Option<bool>{
         if let Some(r)=self.prune_result.as_ref(){
@@ -476,6 +505,27 @@ mod tests{
         r.at=at+2;assert!(confirm_fallback(&who,&r,&cancel,&mut receipts).unwrap());assert!(!path.exists());
         assert_eq!(receipts.len(),1);assert_eq!(receipts[0].hash,digest(&row));
         fs::remove_dir_all(root).unwrap();
+    }
+    #[test]fn recovery_seals_unclean_tail_and_consumes_exact_clean_marker(){
+        let root=std::env::temp_dir().join(format!("supra-log-clean-{}-{}",std::process::id(),usage_guard::now_ms()));
+        let logdir=root.join("Logs");fs::create_dir_all(&logdir).unwrap();
+        let who=Identity{dir:root.join("Data"),instance:"fixture".into(),machine:"fixture".into()};
+        fs::create_dir_all(&who.dir).unwrap();
+        let at=crate::ha_wire::utc_ms("2026-12-07T02:00:00Z").unwrap();
+        save_checkpoint(&who,at).unwrap();
+        let row=format!("{} RUST Login count=1\n",stamp(at+1).unwrap());
+        fs::write(logdir.join(windows_logs::name(0)),&row).unwrap();
+        recover_previous(&logdir,&who,at+15_000).unwrap();assert!(list(&who).unwrap().is_empty());
+        recover_previous(&logdir,&who,at+15_001).unwrap();
+        let items=list(&who).unwrap();assert_eq!(items.len(),1);
+        let b=Bundle::read(&who,&items[0].0).unwrap();assert_eq!(b.value["kind"],"recovery");
+        assert_eq!(local_payload("recovery",b.value["content"].as_str().unwrap()).unwrap(),row);
+        planned_exit(&logdir,&who,at+20_000).unwrap();assert!(who.clean_exit().exists());
+        recover_previous(&logdir,&who,at+40_000).unwrap();assert!(!who.clean_exit().exists());
+        assert_eq!(checkpoint(&who).unwrap(),Some(at+20_000));assert_eq!(list(&who).unwrap().len(),1);
+        fs::write(who.clean_exit(),at.to_string()).unwrap();
+        recover_previous(&logdir,&who,at+40_000).unwrap();assert_eq!(checkpoint(&who).unwrap(),Some(at+40_000));
+        assert_eq!(list(&who).unwrap().len(),1);fs::remove_dir_all(root).unwrap();
     }
     #[test]fn seal_and_recover_without_credentials_or_unconfirmed_deletion(){
         let root=std::env::temp_dir().join(format!("supra-log-delivery-{}-{}",std::process::id(),usage_guard::now_ms()));

@@ -18,29 +18,29 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E460",
+    "checkpoint_id": "D173-E461",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_E460_PARTIAL_BATCH__E459_NATIVE_5_OF_5_PASS__E460_CI_PENDING__PARITY_HOLD",
+    "status": "E461_SCOPED_SOURCE_CODE_CI_PENDING_14_OF_92",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
-    "source_ci_sha": "ffadb319014c8b75f112ce4015d54fea7e7df3a3",
+    "source_ci_sha": "f15ad83a8a3fca90a137dc66eb441bd0774bff04",
     "source_ci_run_ids": [
-      47984769309,
-      47984769239,
-      47984769102,
-      47984769254
+      47985888922,
+      47985888991,
+      47985889076,
+      47985888941
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "D173 E460 Rust-only partial local telemetry/watchdog/roster batch + parity ledger; no provider or accepted-base mutation",
-    "parity_verified_items": 13,
-    "parity_coded_items": 1,
+    "scope": "E460 native 5/5 + three guards PASS: P39 promoted; E461 reviewed 15 TODO, implemented scoped recovery, audit-date, resource layout, OTP text and protected-action proof fixes; 14/92 PASS, remaining whole-item gaps explicit.",
+    "parity_verified_items": 14,
+    "parity_coded_items": 0,
     "parity_todo_items": 78,
     "parity_tracker": "relay-agent-rust/PARITY_CHECKLIST.md",
     "parity_next_queue": [
@@ -50,13 +50,17 @@
       "P07",
       "P08",
       "P09",
+      "P11",
       "P12",
       "P13",
       "P19",
       "P20",
+      "P22",
       "P24",
-      "P25"
-    ]
+      "P25",
+      "P28"
+    ],
+    "parity_total_items": 92
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",
