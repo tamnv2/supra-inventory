@@ -1313,6 +1313,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
                 Ok(())=>{},
             }
             if runtime.session().is_none(){
+                if was_authenticated{if watchdog.disarm().is_err(){log.record(LogCode::ActionFailed,1);}watchdog_next=Instant::now();}
                 if monitor.sync(None,runtime.instance_id(),runtime.usage_cache_dir()){
                     let _=notify(&tx,window,Event::WebMonitor(None));
                 }
@@ -1329,7 +1330,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
             if let Some(permit)=business.remote_permit.take(){
                 let result=runtime.execute_remote(permit,|r|business.stop(r).and_then(|_|stop_web(&mut web)));
                 let close=matches!(result,Ok(true));let authenticated=runtime.session().is_some();
-                if close||!authenticated{delivery.cancel();delivery.seal_local(&log,"session");
+                if close||!authenticated{if watchdog.disarm().is_err(){log.record(LogCode::ActionFailed,1);}watchdog_next=Instant::now();delivery.cancel();delivery.seal_local(&log,"session");
                     monitor.sync(None,runtime.instance_id(),runtime.usage_cache_dir());let _=notify(&tx,window,Event::WebMonitor(None));
                 }
                 let status=match result{Ok(true)=>"Agent nhận lệnh tắt đã được máy chủ xác thực.",Ok(false)=>"Đã đăng xuất theo lệnh máy chủ.",Err(_)=>"Lệnh từ xa được xác thực nhưng chưa xác minh dừng/đăng xuất an toàn."};
@@ -1371,6 +1372,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
                     delivery.cancel();log.record(LogCode::SessionRevoked,1);delivery.seal_local(&log,"session");business.revoke_local();
                     if let Some(w)=web.as_mut(){let _=w.protect();}
                     let stopped=stop_web(&mut web).is_ok();let cleared=runtime.expire_local().is_ok();
+                    if watchdog.disarm().is_err(){log.record(LogCode::ActionFailed,1);}watchdog_next=Instant::now();
                     rows.clear();let _=notify(&tx,window,Event::BusinessRevoked{web_open:web.is_some(),cleaned:stopped&&cleared});
                 },
                 Err(_)=>{let _=notify(&tx,window,Event::VpsResult(id.clone(),false,"Chưa xác minh được quyết định. Vui lòng thử lại."));},
@@ -1590,7 +1592,10 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
             monitor.sync(runtime.session(),runtime.instance_id(),runtime.usage_cache_dir());
             let _=notify(&tx,window,Event::WebMonitor(monitor.control()));
         }
-        if (was_authenticated&&!authenticated)||(close&&result.is_ok()){delivery.cancel();delivery.seal_local(&log,"session");}
+        if (was_authenticated&&!authenticated)||(close&&result.is_ok()){
+            if watchdog.disarm().is_err(){log.record(LogCode::ActionFailed,1);}watchdog_next=Instant::now();
+            delivery.cancel();delivery.seal_local(&log,"session");
+        }
         if !authenticated||web.as_ref().is_none_or(|w|!w.protected()){rows.clear();}
         if !notify(&tx,window,Event::ManualRows(rows.clone())){break;}
         let user=runtime.session().map(|s|s.login_name.clone());

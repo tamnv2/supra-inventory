@@ -255,6 +255,7 @@ pub struct WindowsAuthTransport<'a>{
 }
 impl<'a> WindowsAuthTransport<'a>{
     pub fn new(firebase_key:&'a str,gateway_url:&'a str)->Self{Self{firebase_key,gateway_url}}
+    pub(crate) fn gateway_url(&self)->&str{self.gateway_url}
 }
 fn auth_failure(e:Failure)->auth::Error{
     match e{
@@ -642,18 +643,19 @@ pub(crate) fn fetch_reporter_roster(s:&crate::auth::AuthenticatedSession)->Optio
     if raw.response.status!=200{return None;}crate::roster_view::reporter_rows(&raw.response.body)
 }
 
-/// D161 original Worker endpoints only; no direct session writes or fallback.
-pub(crate) fn bulk_picker(s:&crate::auth::AuthenticatedSession,id:Option<&str>)->Result<crate::picker_admin::BulkOutcome,auth::Error>{
-    use crate::picker_admin as a;
-    if !a::bulk_privileged(s)||s.expires_at_ms<=crate::usage_guard::now_ms(){return Err(auth::Error::Unauthorized);}
-    let (method,path,body)=match id{
-        Some(id) if a::bulk_id(id)=>("POST","/api/agent/picker-session/revoke-all",serde_json::to_vec(&serde_json::json!({"request_id":id})).map_err(|_|auth::Error::InvalidResponse)?),
-        None=>("GET","/api/agent/picker-session/revoke-all-preview",vec![]),
-        _=>return Err(auth::Error::InvalidProof),
-    };
-    let r=send_https("inventory.supra.cc.cd",path,method,Some(&s.id_token),"application/json; charset=utf-8","Agent-Auto-Confirm-Pick-Pack/D161",&body,7000,false).map_err(auth_failure)?;
-    if r.response.status!=200{return Err(auth::Error::Http(r.response.status));}
-    match id{Some(id)=>a::bulk_receipt(&r.response.body,id),None=>a::bulk_preview(&r.response.body).map(a::BulkOutcome::Preview)}.ok_or(auth::Error::InvalidResponse)
+/// D161 original Worker endpoints and existing scoped Office Gateway only.
+pub(crate) fn bulk_picker(s:&crate::auth::AuthenticatedSession,id:Option<&str>,gateway:&str,current:impl FnMut()->bool)->Result<crate::picker_admin::BulkOutcome,auth::Error>{
+    let mut transport=WindowsAuthTransport::new("",gateway);
+    auth::bulk_picker_with(s,id,crate::usage_guard::now_ms(),||{
+        let (method,path,body)=match id{
+            Some(id)=>("POST","/api/agent/picker-session/revoke-all",serde_json::to_vec(&serde_json::json!({"request_id":id})).map_err(|_|auth::Error::InvalidResponse)?),
+            None=>("GET","/api/agent/picker-session/revoke-all-preview",vec![]),
+        };
+        let r=send_https("inventory.supra.cc.cd",path,method,Some(&s.id_token),"application/json; charset=utf-8","Agent-Auto-Confirm-Pick-Pack/D161",&body,7000,false).map_err(auth_failure)?;
+        let status=r.response.status;
+        let body=if status==200{serde_json::from_slice(&r.response.body).map_err(|_|auth::Error::InvalidResponse)?}else{Value::Null};
+        Ok(auth::Response{status,body})
+    },&mut transport,current)
 }
 
 /// Existing D173 usage route only. No credential forwarding on redirect,

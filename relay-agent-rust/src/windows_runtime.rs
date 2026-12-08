@@ -137,12 +137,12 @@ impl Drop for ContactTask{fn drop(&mut self){self.cancel.store(true,Ordering::Re
 struct BulkCommand{id:Option<String>,targets:Vec<crate::picker_admin::Target>,refreshed:bool}
 struct BulkTask{cancel:Arc<AtomicBool>,command:BulkCommand,join:Option<std::thread::JoinHandle<Result<crate::picker_admin::BulkOutcome,Error>>>}
 impl Drop for BulkTask{fn drop(&mut self){self.cancel.store(true,Ordering::Release);if let Some(j)=self.join.take(){let _=j.join();}}}
-fn launch_bulk(s:Arc<AuthenticatedSession>,instance:String,command:BulkCommand,wake:Arc<dyn Fn()+Send+Sync>)->Result<BulkTask,Error>{
+fn launch_bulk(s:Arc<AuthenticatedSession>,instance:String,gateway:String,command:BulkCommand,wake:Arc<dyn Fn()+Send+Sync>)->Result<BulkTask,Error>{
     let cancel=Arc::new(AtomicBool::new(false));let flag=cancel.clone();let id=command.id.clone();
     let join=std::thread::Builder::new().name("supra-picker-bulk".into()).spawn(move||{
         let mut store=FirestoreStore::new(WindowsSessionTransport);
         let result=if flag.load(Ordering::Acquire)||s.expires_at_ms<=now_ms()||session_lifecycle::require_current(&mut store,&s,&instance).is_err()||flag.load(Ordering::Acquire){Err(Error::VerificationDenied)}
-            else{crate::windows_http::bulk_picker(&s,id.as_deref()).map_err(Error::Auth)};
+            else{crate::windows_http::bulk_picker(&s,id.as_deref(),&gateway,||!flag.load(Ordering::Acquire)&&s.expires_at_ms>now_ms()&&session_lifecycle::require_current(&mut store,&s,&instance).is_ok()&&!flag.load(Ordering::Acquire)).map_err(Error::Auth)};
         wake();result
     }).map_err(|_|Error::LocalStorage)?;
     Ok(BulkTask{cancel,command,join:Some(join)})
@@ -792,7 +792,7 @@ impl<'a> SessionRuntime<'a>{
         if !b.ha.matches(&self.instance,&s)||!crate::picker_admin::bulk_privileged(&s){return Err(Error::VerificationDenied);}
         b.bulk_preview=None;
         let targets=b.picker.rows.keys().filter_map(|id|b.picker.target(id)).collect();
-        b.bulk_task=Some(launch_bulk(s,self.instance.clone(),BulkCommand{id:None,targets,refreshed:false},wake)?);Ok(())
+        b.bulk_task=Some(launch_bulk(s,self.instance.clone(),self.auth.gateway_url().to_owned(),BulkCommand{id:None,targets,refreshed:false},wake)?);Ok(())
     }
     pub fn start_bulk_apply(&mut self,b:&mut NativeBusiness,count:usize,password:&str,wake:Arc<dyn Fn()+Send+Sync>)->Result<(),Error>{
         let now=now_ms();let preview=b.bulk_preview.take();
@@ -800,11 +800,11 @@ impl<'a> SessionRuntime<'a>{
         if !self.session.as_ref().is_some_and(|s|b.ha.matches(&self.instance,s)&&crate::picker_admin::bulk_privileged(s)){return Err(Error::VerificationDenied);}
         self.verify_action(password)?;
         let s=self.session.as_ref().ok_or(Error::NotAuthenticated)?.clone();
-        if !b.ha.matches(&self.instance,&s)||!crate::picker_admin::bulk_privileged(&s)||!preview.is_some_and(|(at,_)|now_ms().saturating_sub(at)<=60_000){return Err(Error::VerificationDenied);}
+        if !b.ha.matches(&self.instance,&s)||!crate::picker_admin::bulk_privileged(&s)||!preview.is_some_and(|(at,_)|{let now=now_ms();now>=at&&now.saturating_sub(at)<=60_000}){return Err(Error::VerificationDenied);}
         let id=format!("bulk-{}",windows_session::fresh_guid().map_err(|_|Error::LocalStorage)?.replace("-",""));
         if !crate::picker_admin::bulk_id(&id){return Err(Error::LocalStorage);}
         let targets=b.picker.rows.keys().filter_map(|id|b.picker.target(id)).collect();
-        b.bulk_task=Some(launch_bulk(s,self.instance.clone(),BulkCommand{id:Some(id),targets,refreshed:false},wake)?);Ok(())
+        b.bulk_task=Some(launch_bulk(s,self.instance.clone(),self.auth.gateway_url().to_owned(),BulkCommand{id:Some(id),targets,refreshed:false},wake)?);Ok(())
     }
     pub fn reap_bulk(&mut self,b:&mut NativeBusiness,wake:Arc<dyn Fn()+Send+Sync>)->Option<Result<crate::picker_admin::BulkOutcome,Error>>{
         use crate::picker_admin::BulkOutcome;
@@ -827,7 +827,7 @@ impl<'a> SessionRuntime<'a>{
                 let retry=(||{self.refresh_session(true)?;let s=self.session.as_ref().ok_or(Error::NotAuthenticated)?.clone();
                     if !b.ha.matches(&self.instance,&s)||!crate::picker_admin::bulk_privileged(&s){return Err(Error::IdentityChanged);}
                     let mut command=task.command.clone();command.refreshed=true;
-                    b.bulk_task=Some(launch_bulk(s,self.instance.clone(),command,wake)?);Ok(())})();
+                    b.bulk_task=Some(launch_bulk(s,self.instance.clone(),self.auth.gateway_url().to_owned(),command,wake)?);Ok(())})();
                 match retry{Ok(())=>None,Err(e)=>Some(Err(e))}
             },
             Err(e)=>Some(Err(e)),

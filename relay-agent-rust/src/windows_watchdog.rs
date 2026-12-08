@@ -72,6 +72,18 @@ impl Guard{
     /// Called for explicit exit, OTA, remote authorized exit and normal
     /// worker shutdown; not a Drop hook, so a process crash is not planned.
     pub fn planned_exit(&self){if let Some(h)=self.planned.as_ref(){unsafe{SetEvent(h.0);}}}
+    /// Logout releases this instance's guard. Signal before joining/closing
+    /// so an immediate re-login cannot inherit an already-disarmed child.
+    pub fn disarm(&mut self)->io::Result<()>{
+        if let Some(h)=self.planned.as_ref(){if unsafe{SetEvent(h.0)}==0{return Err(io::Error::last_os_error());}}
+        if let Some(c)=self.child.as_mut(){
+            if c.try_wait()?.is_none(){
+                if let Err(e)=c.kill(){if c.try_wait()?.is_none(){return Err(e);}}
+                c.wait()?;
+            }
+        }
+        self.child=None;self.planned=None;Ok(())
+    }
 }
 /// Only dispatched by the held-gate-aware main entry. A PID alone is not
 /// authority: require creation time, same installed image and own event.
@@ -98,6 +110,16 @@ pub fn run(pid:u32,created:u64,id:&str)->io::Result<()>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn disarm_signals_and_releases_owned_event(){
+        let name=event_name(&crate::windows_session::fresh_guid().unwrap()).unwrap();
+        let mut guard=Guard{child:None,planned:Some(create_named(&name).unwrap())};
+        let observed=unsafe{OpenEventW(SYNC,0,wide(&name).as_ptr())};assert!(!observed.is_null());
+        let observed=Owned(observed);
+        guard.disarm().unwrap();
+        assert_eq!(unsafe{WaitForSingleObject(observed.0,0)},WAIT_OBJECT);
+        assert!(guard.child.is_none()&&guard.planned.is_none());
+        guard.disarm().unwrap();
+    }
     #[test]fn native_wait_planned_exit_wins_even_if_parent_already_signalled(){
         let a=create_named(&event_name(&crate::windows_session::fresh_guid().unwrap()).unwrap()).unwrap();
         let b=create_named(&event_name(&crate::windows_session::fresh_guid().unwrap()).unwrap()).unwrap();

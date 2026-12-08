@@ -119,14 +119,49 @@ fn gateway_first(t:&mut impl Transport,endpoint:Endpoint,action:&str,body:Value,
         Err(Error::Network)=>{
             body.0["action"]=json!(action);
             if let Some(token)=bearer{body.0["id_token"]=json!(token);}
-            let mut r=t.post(Endpoint::Gateway,&body.0,None)?;
-            if let Some(s)=r.body.get("worker_status").and_then(|x|x.as_u64().or_else(||x.as_str()?.parse().ok())){
-                if let Ok(s)=u16::try_from(s){r.status=s;}
-            }
-            Ok(r)
+            gateway_response(t.post(Endpoint::Gateway,&body.0,None)?)
         },
         Err(e)=>Err(e),
     }
+}
+// The existing Apps Script proxy emits ok:true only after Worker success.
+ // Outer denial cannot be overridden by a body field; malformed inner status
+ // cannot be interpreted as successful transport.
+fn gateway_response(mut r:Response)->Result<Response,Error>{
+    if !successful(r.status){return Ok(r);}
+    if let Some(v)=r.body.get("worker_status"){
+        let status=v.as_u64().or_else(||v.as_str()?.parse::<u64>().ok())
+            .filter(|s|(100..=599).contains(s)).ok_or(Error::InvalidResponse)?;
+        r.status=status as u16;
+    }
+    if successful(r.status)&&r.body.get("ok").and_then(Value::as_bool)!=Some(true){
+        return Err(Error::InvalidResponse);
+    }
+    Ok(r)
+}
+/// D161 Worker authority; the existing Office proxy is a transport fallback
+/// only. No fallback on a direct HTTP denial, malformed receipt or stale actor.
+pub(crate) fn bulk_picker_with(s:&AuthenticatedSession,id:Option<&str>,now:i64,
+    direct:impl FnOnce()->Result<Response,Error>,gateway:&mut impl Transport,
+    mut current:impl FnMut()->bool)->Result<crate::picker_admin::BulkOutcome,Error>{
+    use crate::picker_admin as a;
+    if !a::bulk_privileged(s)||s.id_token.is_empty()||s.expires_at_ms<=now{return Err(Error::Unauthorized);}
+    if id.is_some_and(|id|!a::bulk_id(id)){return Err(Error::InvalidProof);}
+    let r=match direct(){
+        Ok(r)=>r,
+        Err(Error::Network)=>{
+            if !current(){return Err(Error::Unauthorized);}
+            let mut body=Sensitive(json!({"action":if id.is_some(){"agent_picker_revoke_all"}else{"agent_picker_revoke_all_preview"},"id_token":s.id_token}));
+            if let Some(id)=id{body.0["request_id"]=json!(id);}
+            gateway_response(gateway.post(Endpoint::Gateway,&body.0,None)?)?
+        },
+        Err(e)=>return Err(e),
+    };
+    if r.status!=200{return Err(Error::Http(r.status));}
+    if !gateway_ok(&r){return Err(Error::InvalidResponse);}
+    let bytes=serde_json::to_vec(&r.body).map_err(|_|Error::InvalidResponse)?;
+    match id{Some(id)=>a::bulk_receipt(&bytes,id),None=>a::bulk_preview(&bytes).map(a::BulkOutcome::Preview)}
+        .ok_or(Error::InvalidResponse)
 }
 fn gateway_ok(r:&Response)->bool{
     // Do not let a body flag override an HTTP denial; same stricter receipt
@@ -264,7 +299,8 @@ mod tests{
         assert_eq!(f.calls.len(),1);
     }
     #[test]fn privileged_only_transport_failure_falls_back(){
-        let mut f=fake(vec![Err(Error::Network),Ok(response(ADMIN,ADMIN,PROJECT,false))]);
+        let mut receipt=response(ADMIN,ADMIN,PROJECT,false);receipt.body["ok"]=json!(true);
+        let mut f=fake(vec![Err(Error::Network),Ok(receipt)]);
         let s=login(&mut f,"VPS","synthetic",None,0).unwrap();
         assert_eq!(s.login_name,"vps");assert_eq!(f.calls[0].0,Endpoint::PrivilegedLogin);
         assert_eq!(f.calls[1].0,Endpoint::Gateway);assert_eq!(f.calls[1].1["action"],"privileged_agent_login");
@@ -321,6 +357,44 @@ mod tests{
         assert_eq!(request_code(&mut f,"vps"),Ok(()));
         let mut f=fake(vec![Err(Error::Network),Ok(Response{status:200,body:json!({"worker_status":403,"ok":true})})]);
         assert_eq!(request_code(&mut f,"vps"),Err(Error::Http(403)));
+    }
+    #[test]fn gateway_outer_denial_and_invalid_status_never_admit(){
+        let mut f=fake(vec![Err(Error::Network),Ok(Response{status:403,body:json!({"worker_status":200,"ok":true})})]);
+        assert_eq!(request_code(&mut f,"vps"),Err(Error::Http(403)));
+        for status in [json!(null),json!("bad"),json!(99),json!(600),json!(65536)]{
+            let mut f=fake(vec![Err(Error::Network),Ok(Response{status:200,body:json!({"worker_status":status,"ok":true})})]);
+            assert_eq!(request_code(&mut f,"vps"),Err(Error::InvalidResponse));
+        }
+        for body in [json!({}),json!({"ok":false}),json!({"ok":"true"})]{
+            let mut f=fake(vec![Err(Error::Network),Ok(Response{status:200,body})]);
+            assert_eq!(request_code(&mut f,"vps"),Err(Error::InvalidResponse));
+        }
+    }
+    #[test]fn bulk_gateway_preserves_authority_and_idempotency(){
+        use crate::picker_admin::BulkOutcome;
+        let mut s=AuthenticatedSession{id_token:"synthetic".into(),refresh_token:"synthetic".into(),firebase_uid:"operator".into(),app_user_id:"operator".into(),login_name:"vps".into(),role:ADMIN.into(),base_role:ADMIN.into(),expires_at_ms:1000};
+        let id="bulk-0123456789abcdef0123456789abcdef";
+        let mut f=fake(vec![Ok(Response{status:200,body:json!({"ok":true,"authenticated_picker_android_sessions":7})})]);
+        assert_eq!(bulk_picker_with(&s,None,0,||Err(Error::Network),&mut f,||true),Ok(BulkOutcome::Preview(7)));
+        assert_eq!(f.calls[0].1["action"],"agent_picker_revoke_all_preview");
+        assert!(f.calls[0].1.get("request_id").is_none());
+        let body=json!({"ok":true,"status":"bulk_picker_android_sessions_revoked","request_id":id,"affected":7,"idempotent_replay":true});
+        let mut f=fake(vec![Ok(Response{status:200,body:body.clone()})]);
+        assert_eq!(bulk_picker_with(&s,Some(id),0,||Err(Error::Network),&mut f,||true),Ok(BulkOutcome::Applied{affected:7,replay:true}));
+        assert_eq!(f.calls[0].1["request_id"],id);
+        assert_eq!(f.calls[0].1["action"],"agent_picker_revoke_all");
+        let mut f=fake(vec![]);
+        for status in [401,403,500]{
+            assert_eq!(bulk_picker_with(&s,Some(id),0,||Ok(Response{status,body:Value::Null}),&mut f,||true),Err(Error::Http(status)));
+        }
+        assert_eq!(bulk_picker_with(&s,Some(id),0,||Err(Error::Network),&mut f,||false),Err(Error::Unauthorized));
+        assert!(f.calls.is_empty());
+        let mut wrong=body;wrong["request_id"]=json!("bulk-ffffffffffffffffffffffffffffffff");
+        let mut f=fake(vec![Ok(Response{status:200,body:wrong})]);
+        assert_eq!(bulk_picker_with(&s,Some(id),0,||Err(Error::Network),&mut f,||true),Err(Error::InvalidResponse));
+        s.login_name="ordinary".into();
+        let mut f=fake(vec![]);
+        assert_eq!(bulk_picker_with(&s,None,0,||panic!("must not call"),&mut f,||true),Err(Error::Unauthorized));
     }
     #[test]fn refresh_distinguishes_revocation_from_transient_or_unspecified_denial(){
         for code in ["INVALID_REFRESH_TOKEN","invalid_grant","TOKEN_EXPIRED","USER_DISABLED","INVALID_ID_TOKEN","CREDENTIAL_TOO_OLD"]{
