@@ -36,6 +36,65 @@ def check(component,preflight=False):
         if r.get(key) is not False:deny("scope/pass status mismatch: "+key)
     if r.get("sheet_identity_mode")!="REGISTERED_PRIVATE_SHEET_SHA256_FINGERPRINT":deny("sheet identity mismatch")
 
+    # E064 R3: Owner-approved exact header resilience. R2 and earlier
+    # receipts remain immutable and cannot authorize this new source.
+    e064r3=r.get("e064_r3_obpp_sheet_header_resilience")
+    if e064r3 is not None:
+        expected={
+            "checkpoint": "D172-E064-R3",
+            "status": "OWNER_EXPLICIT_WORKER_ONLY_DEPLOY_APPROVED",
+            "owner_reference": "OWNER_20261208_D172_E064_AUTO_RESTORE_SHEET_HEADERS",
+            "approved_components": ["worker"],
+            "baseline_main": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
+            "production_baseline": "1ad55bb30f65d2e4e374692401f9ae102e0769d8",
+            "reviewed_source_sha": "09327bfcc15801321da3542d6e06c54cec69a1ce",
+            "reviewed_pr": 1008,
+            "only_existing_registered_worker": True,
+            "android_apk_release": False,
+            "registered_sheet_columns_unchanged": True,
+            "core_authoritative": True,
+            "google_sheet_one_way_mirror": True,
+            "new_provider_resources": False,
+            "web_agent_inventory_android_mutation": False,
+            "firebase_rules_mutation": False,
+            "stable_mutation": False,
+            "production_data_reset": False,
+            "production_synthetic_records": False,
+            "field_pass": False,
+            "owner_pass": False,
+            "d172_lifecycle": "PENDING_HOLD",
+            "release_merge_subject_prefix": "D172-E064_WORKER_ONLY:",
+            "source_paths": ["service/src/obpp1291-sheets.ts","tests/d172-e014-obpp-sheet-contract.test.mjs","tests/d172-e038-qr-draft-note-dedupe.test.mjs"],
+        }
+        for key,value in expected.items():
+            if e064r3.get(key)!=value:deny("E064 R3 Owner/scope/source mismatch: "+key)
+        if component!="worker":deny("E064 R3 Worker ONLY; APK release denied")
+        base=expected["baseline_main"];pin=expected["reviewed_source_sha"];prod=expected["production_baseline"]
+        for commit in (base,pin,prod):
+            if git("cat-file","-e",commit+"^{commit}").returncode or git("merge-base","--is-ancestor",commit,"HEAD").returncode:
+                deny("E064 R3 source ancestry missing")
+        runtime=("service/","web/","android/","relay-agent/","relay-agent-webview2-host/",
+                 "firebase/","functions/","obpp1291/","ops/apps-script/")
+        unchanged=git("diff","--name-only",prod,base,"--",*runtime)
+        if unchanged.returncode or unchanged.stdout.strip():
+            deny("E064 R3 unrelated runtime differs from verified Production baseline")
+        protected=(*runtime,".github/workflows/","tools/","tests/")
+        reviewed=git("diff","--name-only",base,pin,"--",*protected)
+        if reviewed.returncode or set(reviewed.stdout.splitlines())!=set(expected["source_paths"]):
+            deny("E064 R3 reviewed executable paths not exact")
+        after=git("diff","--name-only",pin,"HEAD","--",*protected)
+        if after.returncode or set(after.stdout.splitlines())!={"tools/d172_release_gate.py",".github/workflows/release-obpp1291.yml"}:
+            deny("E064 R3 post-pin executable drift")
+        if not preflight:
+            if os.getenv("GITHUB_EVENT_NAME")!="push" or os.getenv("GITHUB_REF")!="refs/heads/main":
+                deny("E064 R3 Worker requires protected main push")
+            parents=git("rev-list","--parents","-n","1","HEAD").stdout.split()
+            if len(parents)!=3 or parents[1]!=base:deny("E064 R3 requires protected merge from exact reviewed main")
+            if not git("log","-1","--pretty=%s").stdout.strip().startswith(expected["release_merge_subject_prefix"]):
+                deny("E064 R3 Worker-only protected merge marker missing")
+        print("D172_E064_R3_OWNER_PINNED_WORKER_ONLY_PASS "+pin[:12])
+        return
+
     # E064 R2: same scoped Owner authorization, corrective Worker-only release.
     e064r2=r.get("e064_r2_obpp_sheet_sync_release")
     if e064r2 is not None:
