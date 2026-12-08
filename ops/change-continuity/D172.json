@@ -4,10 +4,10 @@
   "source_repo": "tamnv2/supra-inventory",
   "change_id": "D172",
   "working_branch": "fix/d172-e064-r3-sheet-header-resilience-20261208",
-  "pr": null,
+  "pr": 1008,
   "accepted_base": "D169_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D172-E064-R14-HEADER-RESILIENCE-CANDIDATE",
+    "id": "D172-E064-R15-HEADER-RESILIENCE-RELEASE-PIN",
     "date_vn": "2026-12-08"
   },
   "deployment_gate": "E063_EXACT_CI_WORKER_PRODUCTION_AND_SIGNED_OBPP_V12_OTA_PASS__FIELD_OWNER_FALSE__NO_PRODUCTION_200_QA__D172_PENDING_HOLD",
@@ -1969,6 +1969,26 @@
         "No APK, schema, Firebase, D173, new provider resources or Stable change."
       ],
       "test_plan": "Exact D172 mock provider header drift, hidden column, all-cleared, row/column displacement, idempotence, retry, aux boundaries; existing D172 and shared gates. No production fault injection.",
+      "field_pass": false,
+      "owner_pass": false
+    },
+    {
+      "id": "D172-E064-R15-HEADER-RESILIENCE-RELEASE-PIN",
+      "date_vn": "2026-12-08",
+      "kind": "EXACT_SOURCE_CI_AND_WORKER_RELEASE_PIN",
+      "status": "D172_BACKEND_AND_SHARED_E123_PASS__FINAL_HEAD_GATES_PENDING",
+      "pr": 1008,
+      "source_sha": "09327bfcc15801321da3542d6e06c54cec69a1ce",
+      "source_ci": {
+        "backend": 48099205645,
+        "shared_e123": 48099205596,
+        "authority": 48099205214,
+        "state_initial_fail": 48099205929
+      },
+      "facts": [
+        "D172 backend verified 25/25 Sheet tests incl 3 new recovery tests. Shared E123 PASS. Source PR state guard required D172-only canonical state update, corrected in this checkpoint. Other unrelated workflows report failures; not global CI PASS.",
+        "Production Worker exact baseline verified from deployment run 47640316228 on Dec 6; no runtime path difference to current main. Exact gate requires only D172 three source/test paths and scoped pin/preflight edits; no APK release."
+      ],
       "field_pass": false,
       "owner_pass": false
     }

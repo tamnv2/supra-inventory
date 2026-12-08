@@ -10221,7 +10221,23 @@
       "signed_tag_unchanged": "obpp1291-v12",
       "next_action": "Owner manual sync once and registered Sheet/Core readback",
       "r2_source_sha": "6c31776b4807797a6eb47bfef213fc0ce3f91fcb",
-      "r2_pr": 999
+      "r2_pr": 999,
+      "r3": {
+        "checkpoint": "D172-E064-R3",
+        "status": "OWNER_APPROVED_CODE_CI_SOURCE_PIN__FINAL_HEAD_GATES_PENDING",
+        "branch": "fix/d172-e064-r3-sheet-header-resilience-20261208",
+        "pr": 1008,
+        "source_sha": "09327bfcc15801321da3542d6e06c54cec69a1ce",
+        "production_baseline": "1ad55bb30f65d2e4e374692401f9ae102e0769d8",
+        "worker_only": true,
+        "android_release": false,
+        "backend_ci_run": 48099205645,
+        "shared_e123_run": 48099205596,
+        "field_pass": false,
+        "owner_pass": false,
+        "d172_hold": true,
+        "signed_tag_unchanged": "obpp1291-v12"
+      }
     }
   },
   "d173": {

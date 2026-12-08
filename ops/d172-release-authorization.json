@@ -705,5 +705,37 @@
       "tests/d172-e014-obpp-sheet-contract.test.mjs",
       "tests/d172-e063-live-sync-status.test.mjs"
     ]
+  },
+  "e064_r3_obpp_sheet_header_resilience": {
+    "checkpoint": "D172-E064-R3",
+    "status": "OWNER_EXPLICIT_WORKER_ONLY_DEPLOY_APPROVED",
+    "owner_reference": "OWNER_20261208_D172_E064_AUTO_RESTORE_SHEET_HEADERS",
+    "approved_components": [
+      "worker"
+    ],
+    "baseline_main": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
+    "production_baseline": "1ad55bb30f65d2e4e374692401f9ae102e0769d8",
+    "reviewed_source_sha": "09327bfcc15801321da3542d6e06c54cec69a1ce",
+    "reviewed_pr": 1008,
+    "only_existing_registered_worker": true,
+    "android_apk_release": false,
+    "registered_sheet_columns_unchanged": true,
+    "core_authoritative": true,
+    "google_sheet_one_way_mirror": true,
+    "new_provider_resources": false,
+    "web_agent_inventory_android_mutation": false,
+    "firebase_rules_mutation": false,
+    "stable_mutation": false,
+    "production_data_reset": false,
+    "production_synthetic_records": false,
+    "field_pass": false,
+    "owner_pass": false,
+    "d172_lifecycle": "PENDING_HOLD",
+    "release_merge_subject_prefix": "D172-E064_WORKER_ONLY:",
+    "source_paths": [
+      "service/src/obpp1291-sheets.ts",
+      "tests/d172-e014-obpp-sheet-contract.test.mjs",
+      "tests/d172-e038-qr-draft-note-dedupe.test.mjs"
+    ]
   }
 }
