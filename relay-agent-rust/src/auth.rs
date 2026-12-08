@@ -172,7 +172,10 @@ pub fn reauth_privileged(t:&mut impl Transport,session:&AuthenticatedSession,pro
     if privileged_login(&session.login_name).is_none()||proof.is_empty(){return Err(Error::InvalidProof);}
     let r=gateway_first(t,Endpoint::PrivilegedReauth,"privileged_agent_reauth",
         json!({"proof":proof}),Some(&session.id_token))?;
-    Ok(r.body.get("ok").and_then(Value::as_bool).unwrap_or(successful(r.status)&&str_field(&r.body,"status")=="verified"))
+    // v195 requires HTTP success AND a verified receipt. The optional ok
+    // field may deny success, never override a denial or missing receipt.
+    Ok(successful(r.status)&&str_field(&r.body,"status").eq_ignore_ascii_case("verified")&&
+        r.body.get("ok").is_none_or(|v|v.as_bool()==Some(true)))
 }
 pub struct RemoteProof(String);
 impl RemoteProof{pub fn new(value:String)->Self{Self(value)}}
@@ -247,6 +250,30 @@ mod tests{
         assert_eq!(f.calls[0].1["request_id"],f.calls[1].1["request_id"]);
         let mut f=fake(vec![Ok(Response{status:403,body:Value::Null})]);
         assert_eq!(revoke_picker(&mut f,&s,&t,"synthetic-instance",id),Err(Error::Http(403)));assert_eq!(f.calls.len(),1);
+    }
+    #[test]fn privileged_reauth_requires_success_and_verified_receipt(){
+        let s=AuthenticatedSession{id_token:"synthetic".into(),refresh_token:"synthetic".into(),firebase_uid:"test-uid".into(),app_user_id:"test-user".into(),login_name:"vps".into(),role:ADMIN.into(),base_role:ADMIN.into(),expires_at_ms:1000};
+        for (status,body,expected) in [
+            (200,json!({"status":"verified","ok":true}),true),
+            (200,json!({"status":"VERIFIED"}),true),
+            (200,json!({"status":"verified","ok":false}),false),
+            (200,json!({"status":"verified","ok":null}),false),
+            (200,json!({"status":"verified","ok":"invalid"}),false),
+            (200,json!({"ok":true}),false),
+            (403,json!({"status":"verified","ok":true}),false),
+            (500,json!({"status":"verified","ok":true}),false),
+        ]{
+            let mut f=fake(vec![Ok(Response{status,body})]);
+            assert_eq!(reauth_privileged(&mut f,&s,"synthetic-proof"),Ok(expected));
+            assert_eq!(f.calls.len(),1);
+            assert_eq!(f.calls[0].0,Endpoint::PrivilegedReauth);
+        }
+        let mut f=fake(vec![Err(Error::Network),Ok(Response{status:200,body:json!({"worker_status":403,"status":"verified","ok":true})})]);
+        assert_eq!(reauth_privileged(&mut f,&s,"synthetic-proof"),Ok(false));
+        assert_eq!(f.calls.len(),2);
+        let mut f=fake(vec![Err(Error::Network),Ok(Response{status:200,body:json!({"worker_status":200,"status":"verified","ok":true})})]);
+        assert_eq!(reauth_privileged(&mut f,&s,"synthetic-proof"),Ok(true));
+        assert_eq!(f.calls[1].0,Endpoint::Gateway);
     }
     #[test]fn refresh_and_role_project_checks(){
         let mut f=fake(vec![Ok(response(ADMIN,ADMIN,PROJECT,false))]);
