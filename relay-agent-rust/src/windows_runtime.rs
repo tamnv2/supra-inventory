@@ -82,11 +82,11 @@ fn roster_snapshot(s:&AuthenticatedSession,instance:&str,cancel:&AtomicBool)->Op
         (a.join().ok().flatten(),b.join().ok().flatten(),c.join().ok().flatten(),d.join().ok().flatten())
     });
     if !current(){return None;}
-    let plain=|v:Vec<String>|v.into_iter().map(|s|(s,None,None,None)).collect::<Vec<crate::picker_admin::Row>>();
-    let sources=[("Đồng bộ Agent",sync.as_ref().and_then(|d|view::sync_lines(&d.fields)).map(plain)),("PDA",picker.as_ref().and_then(view::picker_lines).map(plain)),("Agent",fleet.as_ref().map(|r|view::fleet_rows(r.clone(),instance)))];
-    let count=sources.iter().filter(|(_,v)|v.is_some()).count()+usize::from(reporter.is_some());
-    let mut out=vec![(format!("Làm mới {count}/4 nguồn · ảnh chụp lúc {}",crate::shared_schedule::hhmm(now_ms())),None,None,None)];
-    for (label,rows) in sources{if rows.is_none(){out.push((format!("{label}: chưa xác minh được nguồn"),None,None,None));}}
+    let sources=[sync.as_ref().and_then(|d|view::sync_lines(&d.fields)).is_some(),
+        picker.as_ref().and_then(view::picker_lines).is_some(),reporter.is_some(),fleet.is_some()];
+    let mut status=view::refresh_status(sources);
+    status[0].push_str(&format!(" · ảnh chụp lúc {}",crate::shared_schedule::hhmm(now_ms())));
+    let out=status.into_iter().map(view::plain).collect();
     Some(RosterRead{lines:out,fleet,sync,picker,reporter})
 }
 #[derive(Clone)]

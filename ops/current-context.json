@@ -18,27 +18,45 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E459",
+    "checkpoint_id": "D173-E460",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_M2_BATCH_SOURCE_CANDIDATE__E458_NATIVE_PASS__E459_CI_PENDING__PARITY_HOLD",
+    "status": "RUST_E460_PARTIAL_BATCH__E459_NATIVE_5_OF_5_PASS__E460_CI_PENDING__PARITY_HOLD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
-    "source_ci_sha": "6579954e0647816cf5efe65dd23500a775c4293f",
+    "source_ci_sha": "ffadb319014c8b75f112ce4015d54fea7e7df3a3",
     "source_ci_run_ids": [
-      47983699556,
-      47983699589,
-      47983699493,
-      47983699498
+      47984769309,
+      47984769239,
+      47984769102,
+      47984769254
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "D173 E459 Rust-only M2 batch; existing scoped Worker/Gateway transport only; no provider or accepted-base mutation"
+    "scope": "D173 E460 Rust-only partial local telemetry/watchdog/roster batch + parity ledger; no provider or accepted-base mutation",
+    "parity_verified_items": 13,
+    "parity_coded_items": 1,
+    "parity_todo_items": 78,
+    "parity_tracker": "relay-agent-rust/PARITY_CHECKLIST.md",
+    "parity_next_queue": [
+      "P01",
+      "P05",
+      "P06",
+      "P07",
+      "P08",
+      "P09",
+      "P12",
+      "P13",
+      "P19",
+      "P20",
+      "P24",
+      "P25"
+    ]
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",

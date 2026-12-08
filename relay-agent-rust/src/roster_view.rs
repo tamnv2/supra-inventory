@@ -128,6 +128,16 @@ pub fn reporter_rows(body:&[u8])->Option<Vec<crate::picker_admin::Row>>{
     out.sort_by(|a,b|a.0.cmp(&b.0));Some(out)
 }
 pub fn reporter_lines(body:&[u8])->Option<Vec<String>>{Some(reporter_rows(body)?.into_iter().map(|r|r.0).collect())}
+// E148 exact four-source result. Explicitly include an unavailable
+// Web/Reporter source instead of silently hiding it from the failure list.
+pub fn refresh_status(sources:[bool;4])->Vec<String>{
+    let count=sources.iter().filter(|&&ok|ok).count();
+    let mut out=vec![if count==4{"Đã làm mới đầy đủ 4/4 nguồn".into()}else{format!("Đã làm mới {count}/4 nguồn · có lỗi")}];
+    for (name,ok) in ["Đồng bộ Agent","PDA","Web / Reporter","Agent"].into_iter().zip(sources){
+        if !ok{out.push(format!("{name}: chưa xác minh được nguồn"));}
+    }
+    out
+}
 pub fn sync_lines(f:&Value)->Option<Vec<String>>{
     if get_int(f,"schema_version")!=4||get_int(f,"version")<=0{return None;}
     let day=clean(get_string(f,"counter_business_day"),32)?;
@@ -175,6 +185,16 @@ mod tests{
         let t=crate::picker_admin::Target{user:"u".into(),uid:"uid".into(),generation:1,label:"Fixture".into()};
         let rows=vec![("PDA · PICKER · Fixture".into(),Some(t.clone()),None,None),("PDA · PICKER · Duplicate".into(),Some(t.clone()),None,None),plain("Web".into())];
         assert_eq!(all_picker_targets(&rows),vec![t]);
+    }
+    #[test]fn manual_refresh_reports_every_combination_of_four_sources(){
+        for bits in 0u8..16{
+            let sources=std::array::from_fn(|i|bits&(1<<i)!=0);
+            let rows=refresh_status(sources);
+            assert_eq!(rows.len(),1+(4-bits.count_ones()) as usize);
+            assert!(rows[0].contains(&format!("{}/4",bits.count_ones())));
+            assert_eq!(rows[0].contains("có lỗi"),bits!=15);
+            assert_eq!(rows.iter().any(|r|r.starts_with("Web / Reporter:")),!sources[2]);
+        }
     }
     #[test]fn picker_authority_only_and_empty_distinguished(){
         let f=json!({"schema_version":{"integerValue":"4"},"presence_source":{"stringValue":"ANDROID_SESSION_AUTHORITY"},"pickers":{"arrayValue":{}}});

@@ -153,7 +153,12 @@ fn uptime_text(creation:u64,now:u64)->Option<String>{
     let secs=now.checked_sub(creation)?/10_000_000;
     Some(format!("{}g {:02}p {:02}s",secs/3600,(secs/60)%60,secs%60))
 }
-pub(super) struct Sample{pub text:String,pub values:[Option<f64>;6],pub details:[String;5]}
+pub(super) struct Sample{pub text:String,pub tray:String,pub values:[Option<f64>;6],pub details:[String;5]}
+// v195 Compact/MenuText, using only the same already collected local sample.
+fn tray_summary(cpu:Option<f64>,ram:&str,disk:Option<f64>)->String{
+    let pct=|v:Option<f64>|v.filter(|x|x.is_finite()&&*x>=0.0).map(|x|format!("{x:.0}%")).unwrap_or_else(||"--".into());
+    format!("CPU {} | RAM {ram} | Disk {}",pct(cpu),pct(disk))
+}
 #[derive(Default)]
 pub(super) struct Sampler{system:Option<Cpu>,process:Option<(u64,Instant)>,disk:Option<PerfQuery>,gpu:Option<PerfQuery>,disk_attempted:bool,gpu_attempted:bool,gpu_at:Option<Instant>,gpu_value:Option<f64>,net:Option<(NetSample,Instant)>,net_enumerated:Option<Instant>}
 impl Sampler{
@@ -217,6 +222,7 @@ impl Sampler{
         let pct=|value:Option<f64>|value.map(|v|format!("{v:.1}%")).unwrap_or_else(||"--".into());
         Sample{text:format!("Máy: CPU {} · {} · RAM {}\r\nỔ đĩa {} · GPU {}\r\nMạng {} ↓{} ↑{} Mb/s · Internet (Windows): {}\r\nAgent: CPU {} · RAM {} · Uptime {}",
             pct(cpu),freq,ram,pct(disk),pct(self.gpu_value),kind,mbps(speed.map(|v|v.0)),mbps(speed.map(|v|v.1)),connected,pct(proc_cpu),working,uptime),
+            tray:tray_summary(cpu,&ram,disk),
             values:[cpu,self.gpu_value,ram_percent,disk,speed.map(|v|v.0),speed.map(|v|v.1)],
             details:[format!("CPU · {}",pct(cpu)),format!("RAM · {ram}"),format!("GPU · {}",pct(self.gpu_value)),format!("Ổ đĩa · {}",pct(disk)),format!("Mạng · ↓{} ↑{} Mb/s",mbps(speed.map(|v|v.0)),mbps(speed.map(|v|v.1)))]}
     }
@@ -264,6 +270,11 @@ mod tests{
         assert_eq!(cpu_delta(a,Cpu{idle:140,kernel:260,user:140}),Some(60.0));
         assert_eq!(cpu_delta(a,a),Some(0.0));
         assert_eq!(cpu_delta(a,Cpu{idle:10,kernel:20,user:10}),None);
+    }
+    #[test]fn tray_summary_preserves_unknown_and_zero_without_another_sample(){
+        assert_eq!(tray_summary(None,"--",None),"CPU -- | RAM -- | Disk --");
+        assert_eq!(tray_summary(Some(0.0),"4.0/8.0 GB",Some(12.4)),"CPU 0% | RAM 4.0/8.0 GB | Disk 12%");
+        assert_eq!(tray_summary(Some(f64::NAN),"--",Some(-1.0)),"CPU -- | RAM -- | Disk --");
     }
     #[test]fn process_uptime_uses_checked_filetime(){
         assert_eq!(uptime_text(10_000_000,37_240_000_000).as_deref(),Some("1g 02p 03s"));

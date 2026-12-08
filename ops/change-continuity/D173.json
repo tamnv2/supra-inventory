@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E459",
+    "id": "D173-E460",
     "date_vn": "2026-12-08",
-    "summary": "E458 native 5/5 PASS; consolidated M2 security/Office fallback/watchdog candidate; parity 13/92",
-    "status": "RUST_M2_BATCH_SOURCE_CANDIDATE__E458_NATIVE_PASS__E459_CI_PENDING__PARITY_HOLD",
+    "summary": "E459 native 5/5 PASS; E460 partial Rust M1/M2 and M3 local roster batch; normalize 92-item parity ledger; 13 PASS/1 CODED/78 TODO",
+    "status": "RUST_E460_PARTIAL_BATCH__E459_NATIVE_5_OF_5_PASS__E460_CI_PENDING__PARITY_HOLD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -10367,6 +10367,34 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E460",
+      "date_vn": "2026-12-08",
+      "kind": "TECHNICAL_FINDING",
+      "owner_approval": true,
+      "change_id": "D173",
+      "topic": "E459 native 5/5 PASS; E460 partial Rust M1/M2 and M3 local roster batch; normalize 92-item parity ledger; 13 PASS/1 CODED/78 TODO",
+      "status": "RUST_E460_PARTIAL_BATCH__E459_NATIVE_5_OF_5_PASS__E460_CI_PENDING__PARITY_HOLD",
+      "facts": [
+        "Owner requests token-efficient exact-source ledger and one atomic E460 checkpoint, no main/merge/release. Existing authority bootstrap, D172 isolation, signed/mixed-fleet and required gates remain.",
+        "E459 exact native 5/5 and Authority/State/D172 PASS; E458 and E459 whole-item notes identify unresolved endpoint, transport, quota, log, diagnostic, resource, UI, watchdog and Program.cs obligations, so no unsupported PASS conversion.",
+        "Normalize all stable P01-P92 into four columns and full source/target paths; P87 planned README explicitly absent, icons map to existing default icon callsite and package script pending resource implementation. Prior evidence retained; 13 PASS, P39 CODED, 78 TODO.",
+        "P11 reuse existing visible sample to show compact CPU/RAM/Disk in disabled tray menu snapshot; no extra PDH or hidden sampling; unknown GPU first value retained. Add formatting regression test.",
+        "P22 normal worker shutdown disarms and reaps only own guard; fallback planned event on error, sanitized local log; installed restart lifecycle remains unverified.",
+        "P38 explicit four-source refresh result and unavailable Web/Reporter label, test all 16 source combinations; no provider operation added. P39 E199 notice behavior/source and existing theme colors compared; add blank and partial-expiry native UI smoke cases. Small-window fit intentionally avoids overlap.",
+        "Partial completion only: not 10–12 fully ported items. P11/P22/P38 retain TODO; P39 CODED awaits exact E460 CI. No C# v195, D172, Stable, main or shared provider mutation."
+      ],
+      "evidence": "E459 ffadb319014c8b75f112ce4015d54fea7e7df3a3 native run 47984769309 jobs 147202416817,147202417143,147202417197,147204046113,147204431051 all SUCCESS; Authority 47984769239, State 47984769102, D172 47984769254 success. E458 native 47983699556 PASS as prior journal. E460 exact CI pending.",
+      "unverified": [
+        "E460 exact CI; remaining M1/M2 source and runtime parity; P38 authoritative apply integration and P39 native smoke; M3-M8; legacy required applicability, mixed fleet, signed package and release."
+      ],
+      "next_action": "Verify exact E460 native five jobs and guards; review CODED P39 only from evidence; continue TODO queue in PARITY_CHECKLIST.md. No merge/release.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -11675,20 +11703,20 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_M2_BATCH_SOURCE_CANDIDATE__E458_NATIVE_PASS__E459_CI_PENDING__PARITY_HOLD",
-    "ci": "E459_EXACT_SOURCE_CI_PENDING__E458_NATIVE_5_OF_5_PASS",
+    "code": "RUST_E460_PARTIAL_BATCH__E459_NATIVE_5_OF_5_PASS__E460_CI_PENDING__PARITY_HOLD",
+    "ci": "E459_EXACT_NATIVE_5_OF_5_PASS__E460_EXACT_CI_PENDING",
     "release": "HOLD_PARITY_AND_REQUIRED_GATES",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47983699556,
-    "core_ci_source_sha": "6579954e0647816cf5efe65dd23500a775c4293f",
+    "core_ci_run": 47984769309,
+    "core_ci_source_sha": "ffadb319014c8b75f112ce4015d54fea7e7df3a3",
     "legacy_ci": "E441_EXACT_MAIN_BASE_6C50CF7_REPRODUCES_FOUR_FAILURE_FAMILIES__REQUIRED_APPLICABILITY_UNVERIFIED",
-    "host_ci_run": 47983699556,
-    "host_build": "E458_NATIVE_HOST_PASS",
-    "latest_candidate_sha": "6579954e0647816cf5efe65dd23500a775c4293f",
-    "latest_candidate_ci": 47983699556,
-    "agent_build": "E458_CORE_AND_PACKAGE_SMOKE_PASS",
+    "host_ci_run": 47984769309,
+    "host_build": "E459_NATIVE_HOST_PASS",
+    "latest_candidate_sha": "ffadb319014c8b75f112ce4015d54fea7e7df3a3",
+    "latest_candidate_ci": 47984769309,
+    "agent_build": "E459_CORE_AND_PACKAGE_SMOKE_PASS",
     "automation": "PROTECTED_RELEASE_PIN_REPAIRED__OPERATIONAL_AND_MIXED_FLEET_EVIDENCE_REQUIRED",
     "toolchain_candidate": "PINNED_PRIOR_EXACT_CI_PASS",
     "execution_policy": "D173_E362_PRODUCT_FIRST_CRITICAL_PATH__INTEGRATED_BATCHES",
@@ -11707,6 +11735,22 @@
     "parity_tracker": "relay-agent-rust/PARITY_CHECKLIST.md",
     "parity_verified_items": 13,
     "parity_total_items": 92,
-    "parity_mapping": "RECONSTRUCTED_85_FILES_PLUS_7_SUBFLOWS__NOT_HISTORICAL_ID_EQUIVALENCE"
+    "parity_mapping": "RECONSTRUCTED_85_FILES_PLUS_7_SUBFLOWS__NOT_HISTORICAL_ID_EQUIVALENCE",
+    "parity_coded_items": 1,
+    "parity_todo_items": 78,
+    "parity_next_queue": [
+      "P01",
+      "P05",
+      "P06",
+      "P07",
+      "P08",
+      "P09",
+      "P12",
+      "P13",
+      "P19",
+      "P20",
+      "P24",
+      "P25"
+    ]
   }
 }

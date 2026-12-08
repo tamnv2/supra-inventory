@@ -208,12 +208,15 @@ fn tray_add(hwnd:H)->bool{
 fn tray_remove(hwnd:H){let mut data=tray_data(hwnd);unsafe{Shell_NotifyIconW(2,&mut data);}}
 fn hide_presentation(hwnd:H){unsafe{ShowWindow(hwnd,0);}}
 fn restore_presentation(hwnd:H){unsafe{ShowWindow(hwnd,3);SetForegroundWindow(hwnd);}}
-fn tray_menu(hwnd:H,support:bool,support_busy:bool)->Option<u16>{
+fn tray_menu(hwnd:H,support:bool,support_busy:bool,summary:&str)->Option<u16>{
     let mut p=Point::default();
     unsafe{
         if GetCursorPos(&mut p)==0{return None;}
         let menu=CreatePopupMenu();if menu.is_null(){return None;}
-        let ok=AppendMenuW(menu,0,ID_TRAY_OPEN as usize,wide("Mở Agent").as_ptr())!=0&&
+        // Snapshot only: opening the tray never starts PDH, a worker or a request.
+        let metrics=if summary.is_empty(){"Máy: chưa có mẫu".into()}else{format!("Máy (mẫu gần nhất): {summary}")};
+        let ok=AppendMenuW(menu,3,0,wide(&metrics).as_ptr())!=0&&
+            AppendMenuW(menu,0,ID_TRAY_OPEN as usize,wide("Mở Agent").as_ptr())!=0&&
             AppendMenuW(menu,0,ID_LOG_OPEN as usize,wide("Mở nhật ký Rust").as_ptr())!=0&&
             AppendMenuW(menu,0,ID_LOG_SEND as usize,wide("Gửi nhật ký").as_ptr())!=0&&
             (!support||AppendMenuW(menu,if support_busy{1}else{0},ID_SUPPORT_LOG as usize,wide("Yêu cầu log toàn hệ thống…").as_ptr())!=0)&&
@@ -1605,7 +1608,8 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
         if RELEASE_PARITY_READY&&result.is_ok()&&(authenticating||storage_change||profile_reset){let _=usage_commands.send(Action::StorageMeasure);}
         if RELEASE_PARITY_READY&&authenticated{if usage.restore_pending{usage.restore(&mut runtime,&usage_commands,&tx,window);}wake();}
     }
-    watchdog.planned_exit();
+    // Normal worker shutdown must also reap its own guard, not leave a child behind.
+    if watchdog.disarm().is_err(){watchdog.planned_exit();log.record(LogCode::ActionFailed,1);}
     storage_cancel.store(true,Ordering::Release);if let Some(t)=storage_scan.take(){let _=t.join();}
     // Process shutdown cannot leave the independent local lease/listener
     // workers alive. Explicit logout/exit already attempted remote release;
@@ -2110,7 +2114,7 @@ impl Controls{
     }
 }
 struct State{admission:UiAdmission,controls:Controls,configured:bool,busy:bool,ui_busy:Arc<AtomicBool>,authenticated:bool,
-    tx:Option<Sender<Action>>,rx:Option<Receiver<Event>>,web_tab:bool,manual_tab:bool,sku_tab:bool,pda_tab:bool,shift_tab:bool,history_tab:bool,history_view:HistoryView,history_dirty:bool,lock_tab:bool,lock_rows:Vec<supra_agent_core::rate_wire::LockView>,lock_busy:bool,shift:ScheduleView,last_shift_prompt:Option<i64>,network_busy:bool,roster_busy:bool,kick_busy:bool,roster_notices:Vec<(String,Instant)>,roster_rows:Vec<supra_agent_core::picker_admin::Row>,roster_visible:Vec<supra_agent_core::picker_admin::Row>,pda_targets:Vec<Option<supra_agent_core::picker_admin::Target>>,pda_remote_targets:Vec<Option<supra_agent_core::remote_control::Target>>,own_calls:Vec<supra_agent_core::picker_admin::CallRef>,sku_ready:bool,sku_busy:bool,web_open:bool,web_locked:bool,web_window:Option<HostWindow>,visual_due:bool,visual_last:Option<Instant>,tray_available:bool,tray_recreated:u32,manual_rows:Vec<(String,&'static str)>,manual_page:usize,manual_slots:usize,manual_rendered:usize,manual_dirty:bool,last_consent_id:Option<String>,handoff_choices:Vec<(String,String)>,handoff_owner:bool,desktop:Option<desktop_resources::Lane>,performance_tab:bool,desktop_ms:u32,desktop_active:bool,desktop_epoch:u64,usage_tab:bool,usage_allowed:bool,usage_busy:bool,usage_range:UsageWindow,usage_details:bool,usage_cache:std::collections::HashMap<UsageWindow,UsageSnapshot>,update_busy:bool,update_ready:bool,repair_ready:bool,bundle_ready:bool,storage_measure_busy:bool,support_busy:bool,autostart:Option<bool>,web_monitor:Option<bool>}
+    tx:Option<Sender<Action>>,rx:Option<Receiver<Event>>,web_tab:bool,manual_tab:bool,sku_tab:bool,pda_tab:bool,shift_tab:bool,history_tab:bool,history_view:HistoryView,history_dirty:bool,lock_tab:bool,lock_rows:Vec<supra_agent_core::rate_wire::LockView>,lock_busy:bool,shift:ScheduleView,last_shift_prompt:Option<i64>,network_busy:bool,roster_busy:bool,kick_busy:bool,roster_notices:Vec<(String,Instant)>,roster_rows:Vec<supra_agent_core::picker_admin::Row>,roster_visible:Vec<supra_agent_core::picker_admin::Row>,pda_targets:Vec<Option<supra_agent_core::picker_admin::Target>>,pda_remote_targets:Vec<Option<supra_agent_core::remote_control::Target>>,own_calls:Vec<supra_agent_core::picker_admin::CallRef>,sku_ready:bool,sku_busy:bool,web_open:bool,web_locked:bool,web_window:Option<HostWindow>,visual_due:bool,visual_last:Option<Instant>,tray_available:bool,tray_recreated:u32,manual_rows:Vec<(String,&'static str)>,manual_page:usize,manual_slots:usize,manual_rendered:usize,manual_dirty:bool,last_consent_id:Option<String>,handoff_choices:Vec<(String,String)>,handoff_owner:bool,desktop:Option<desktop_resources::Lane>,desktop_tray:String,performance_tab:bool,desktop_ms:u32,desktop_active:bool,desktop_epoch:u64,usage_tab:bool,usage_allowed:bool,usage_busy:bool,usage_range:UsageWindow,usage_details:bool,usage_cache:std::collections::HashMap<UsageWindow,UsageSnapshot>,update_busy:bool,update_ready:bool,repair_ready:bool,bundle_ready:bool,storage_measure_busy:bool,support_busy:bool,autostart:Option<bool>,web_monitor:Option<bool>}
 impl State{
     fn business_ready(&self)->bool{RELEASE_PARITY_READY||matches!(self.admission,UiAdmission::IsolatedSmoke)}
     fn desktop_visible(&self)->bool{!(self.web_tab||self.manual_tab||self.sku_tab||self.pda_tab||self.shift_tab||self.history_tab||self.lock_tab||self.usage_tab)}
@@ -2254,6 +2258,7 @@ impl State{
         if let Some((epoch,value))=self.desktop.as_mut().and_then(|lane|lane.reap()){
             if self.desktop_active&&epoch==self.desktop_epoch&&self.desktop_visible()&&unsafe{IsWindowVisible(hwnd)!=0&&IsIconic(hwnd)==0}{
                 if read_text(self.controls.desktop_values,512)!=value.text{text(self.controls.desktop_values,&value.text);}
+                self.desktop_tray=value.tray;
                 desktop_chart::push(self.controls.desktop_chart,value.values,value.details);
             }else if self.desktop_active{self.desktop_sample(hwnd);}
         }
@@ -2387,7 +2392,7 @@ impl State{
     fn tray_event(&mut self,hwnd:H,event:isize){
         match event{
             0x203=>self.restore_from_tray(hwnd), // WM_LBUTTONDBLCLK
-            0x205=>match tray_menu(hwnd,RELEASE_PARITY_READY&&self.authenticated&&self.usage_allowed,self.support_busy){ // WM_RBUTTONUP, legacy notify callback
+            0x205=>match tray_menu(hwnd,RELEASE_PARITY_READY&&self.authenticated&&self.usage_allowed,self.support_busy,&self.desktop_tray){ // WM_RBUTTONUP, legacy notify callback
                 Some(ID_TRAY_OPEN)=>self.restore_from_tray(hwnd),
                 Some(ID_LOG_OPEN)=>{if std::env::var_os("LOCALAPPDATA").and_then(|p|LocalPaths::from_local_app_data(&PathBuf::from(p))).is_none_or(|p|windows_logs::open_folder(&p.logs).is_err()){self.restore_from_tray(hwnd);text(self.controls.status,"Không mở được thư mục nhật ký Rust.");}},
                 Some(ID_LOG_SEND)=>{self.restore_from_tray(hwnd);if !self.authenticated||self.tx.as_ref().is_none_or(|tx|tx.send(Action::LogSend).is_err()){text(self.controls.status,"Cần đăng nhập để gửi nhật ký.");}},
@@ -3043,11 +3048,16 @@ fn isolated_business_ui_smoke(state:&mut State,hwnd:H)->bool{
     ok&=state.roster_visible.len()==2;
     unsafe{SendMessageW(state.controls.roster_filter,0x014e,3,0);}
     state.command(hwnd,ID_ROSTER_FILTER);ok&=state.roster_visible.len()==1&&state.roster_visible[0].0.contains("E1");state.clear_roster_rows();
+    let before=state.roster_notices.len();
+    state.notify_roster(hwnd," ".into());ok&=state.roster_notices.len()==before;
     for i in 0..6{state.notify_roster(hwnd,format!("Fixture result {i}"));}
     ok&=state.roster_notices.len()==5&&state.roster_notices[0].0=="Fixture result 1"&&state.roster_notices[4].0=="Fixture result 5";
     // Last rendered label must contain the newest result even if a small
     // window cannot fit all five notices at once.
     ok&=state.controls.roster_notices.iter().any(|h|read_text(*h,128)=="Fixture result 5");
+    state.roster_notices[0].1=Instant::now();
+    state.expire_roster_notices(hwnd);
+    ok&=state.roster_notices.len()==4&&state.roster_notices.last().is_some_and(|v|v.0=="Fixture result 5");
     for (_,until) in &mut state.roster_notices{*until=Instant::now();}
     state.expire_roster_notices(hwnd);
     ok&=state.roster_notices.is_empty()&&state.controls.roster_notices.iter().all(|h|read_text(*h,128).is_empty());
@@ -3105,7 +3115,7 @@ fn startup_smoke()->io::Result<i32>{
     // offline smoke. Exercise the real SC_MINIMIZE, tray restore and SC_CLOSE
     // handlers on one HWND. No authenticated session or provider requests.
     let mut state=State{admission:UiAdmission::Live,controls,configured:false,busy:false,ui_busy:Arc::new(AtomicBool::new(false)),authenticated:false,tx:None,rx:None,
-        web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,history_tab:false,history_view:Default::default(),history_dirty:true,lock_tab:false,lock_rows:vec![],lock_busy:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,roster_busy:false,kick_busy:false,roster_notices:Vec::new(),roster_rows:Vec::new(),roster_visible:Vec::new(),pda_targets:vec![],pda_remote_targets:vec![],own_calls:vec![],sku_ready:false,sku_busy:false,web_open:false,web_locked:true,web_window:None,visual_due:false,visual_last:None,tray_available:true,tray_recreated:0,manual_rows:Vec::new(),manual_page:0,manual_slots:1,manual_rendered:0,manual_dirty:true,last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false,desktop:None,performance_tab:false,desktop_ms:1000,desktop_active:false,desktop_epoch:0,usage_tab:false,usage_allowed:false,usage_busy:false,usage_range:UsageWindow::Day,usage_details:false,usage_cache:Default::default(),update_busy:false,update_ready:false,repair_ready:false,bundle_ready:false,storage_measure_busy:false,support_busy:false,autostart:None,web_monitor:None};
+        web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,history_tab:false,history_view:Default::default(),history_dirty:true,lock_tab:false,lock_rows:vec![],lock_busy:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,roster_busy:false,kick_busy:false,roster_notices:Vec::new(),roster_rows:Vec::new(),roster_visible:Vec::new(),pda_targets:vec![],pda_remote_targets:vec![],own_calls:vec![],sku_ready:false,sku_busy:false,web_open:false,web_locked:true,web_window:None,visual_due:false,visual_last:None,tray_available:true,tray_recreated:0,manual_rows:Vec::new(),manual_page:0,manual_slots:1,manual_rendered:0,manual_dirty:true,last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false,desktop:None,desktop_tray:String::new(),performance_tab:false,desktop_ms:1000,desktop_active:false,desktop_epoch:0,usage_tab:false,usage_allowed:false,usage_busy:false,usage_range:UsageWindow::Day,usage_details:false,usage_cache:Default::default(),update_busy:false,update_ready:false,repair_ready:false,bundle_ready:false,storage_measure_busy:false,support_busy:false,autostart:None,web_monitor:None};
     let business_ui_ok=isolated_business_ui_smoke(&mut state,hwnd);
     STATE.with(|slot|*slot.borrow_mut()=Some(state));
     unsafe{ShowWindow(hwnd,5);SendMessageW(hwnd,WM_SYSCOMMAND,SC_MINIMIZE,0);}
@@ -3159,7 +3169,7 @@ pub fn run()->io::Result<i32>{
     let (hwnd,controls)=create_window()?;
     let mut state=State{admission:UiAdmission::Live,controls,configured:false,busy:false,ui_busy:Arc::new(AtomicBool::new(false)),authenticated:false,tx:None,rx:None,
         web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,history_tab:false,history_view:Default::default(),history_dirty:true,lock_tab:false,lock_rows:vec![],lock_busy:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,roster_busy:false,kick_busy:false,roster_notices:Vec::new(),roster_rows:Vec::new(),roster_visible:Vec::new(),pda_targets:vec![],pda_remote_targets:vec![],own_calls:vec![],sku_ready:false,sku_busy:false,web_open:false,web_locked:true,web_window:None,visual_due:false,visual_last:None,
-        tray_available:tray_add(hwnd),tray_recreated:unsafe{RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())},manual_rows:Vec::new(),manual_page:0,manual_slots:1,manual_rendered:0,manual_dirty:true,last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false,desktop:None,performance_tab:false,desktop_ms:1000,desktop_active:false,desktop_epoch:0,usage_tab:false,usage_allowed:false,usage_busy:false,usage_range:UsageWindow::Day,usage_details:false,usage_cache:Default::default(),update_busy:false,update_ready:false,repair_ready:false,bundle_ready:false,storage_measure_busy:false,support_busy:false,autostart:None,web_monitor:None};
+        tray_available:tray_add(hwnd),tray_recreated:unsafe{RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())},manual_rows:Vec::new(),manual_page:0,manual_slots:1,manual_rendered:0,manual_dirty:true,last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false,desktop:None,desktop_tray:String::new(),performance_tab:false,desktop_ms:1000,desktop_active:false,desktop_epoch:0,usage_tab:false,usage_allowed:false,usage_busy:false,usage_range:UsageWindow::Day,usage_details:false,usage_cache:Default::default(),update_busy:false,update_ready:false,repair_ready:false,bundle_ready:false,storage_measure_busy:false,support_busy:false,autostart:None,web_monitor:None};
     state.bundle_ready=supra_agent_core::distribution::web_bundle_available(&local_base);
     let mut worker_handle=None;
     // A held candidate never constructs a live authenticated worker, even
