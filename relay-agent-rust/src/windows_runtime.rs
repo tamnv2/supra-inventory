@@ -451,6 +451,8 @@ impl NativeBusiness{
         if let Some(t)=&self.incident_task{t.cancel.store(true,Ordering::Release);}self.incident.observe_view(now_ms(),None);
         self.roster_task=None;self.roster_snapshot.clear();self.manual_fleet=None;self.reporter_task=None;self.reporter_rows=None;self.reporter_at=0;if let Some(k)=self.kick_task.as_ref(){k.cancel.store(true,Ordering::Release);}if let Some(k)=self.call_close_task.as_ref(){k.cancel.store(true,Ordering::Release);}if let Some(k)=self.contact_task.as_ref(){k.cancel.store(true,Ordering::Release);}self.bulk_preview=None;if let Some(k)=self.bulk_task.as_ref(){k.cancel.store(true,Ordering::Release);}if let Some(k)=self.remote_issue.as_ref(){k.cancel.store(true,Ordering::Release);}if let Some(k)=self.remote_claim.as_ref(){k.cancel.store(true,Ordering::Release);}
         self.ha.lease.clear();self.ha.coordinator.mark_failure();
+        if self.pending.is_some(){crate::usage_guard::record_listener_event("PENDING","RECONNECT");}
+        if self.sync.is_some(){crate::usage_guard::record_listener_event("HANDOFF","RECONNECT");}
         self.stop_consent();self.stop_locks();self.stop_pending()?;self.stop_sync()?;self.activity.stop();self.summary.stop();
         self.reconnect=Default::default();self.sync_next=0;self.sync_backoff=2000;
         Ok(())

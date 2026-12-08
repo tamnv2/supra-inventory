@@ -167,6 +167,8 @@ impl Coordinator{
         if self.role()!=Role::NextA||l.now<self.lease_due{return Ok(false);}
         let old=self.snapshot().cloned().ok_or(Error::InvalidDocument)?;
         let gate=s.gate_session();
+        crate::usage_guard::record_ha_diagnostic("NEXT_A_LIVENESS","COMMON_FIRESTORE");
+        crate::usage_guard::record_ha_diagnostic("PRIMARY_LEASE","GET_ATTEMPT");
         let lease=ha_wire::read_lease(t,&gate,&old.generation)?;
         if let Some(lease)=lease.as_ref().filter(|x|x.generation==old.generation&&x.primary==old.primary){
             if let Some(snap)=self.applied.snapshot.as_mut(){

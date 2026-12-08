@@ -119,7 +119,7 @@ pub struct CallCloseResult{pub resolved:usize,pub failed:usize,pub skipped:usize
 struct ActiveCall{target:String,revision:String,until:i64}
 fn active_calls(body:&[u8],now:i64)->Result<Vec<ActiveCall>,Error>{
     let rows:Vec<Value>=serde_json::from_slice(body).map_err(|_|Error::InvalidDocument)?;
-    crate::usage_guard::record_query_rows(rows.iter().filter(|r|r.get("document").is_some()).count());
+    let _=crate::usage_guard::record_query_rows_component(rows.iter().filter(|r|r.get("document").is_some()).count(),"PICKER_CALL_QUERY");
     if rows.len()>501{return Err(Error::InvalidDocument);}
     let mut seen=std::collections::HashSet::new();let mut result=Vec::new();
     for row in rows{
@@ -265,7 +265,7 @@ pub fn reconcile_calls(w:&mut impl Transport,s:&Session<'_>,clock:impl Fn()->i64
     let r=h::send(w,s,"POST",&format!("{HOST}{}",crate::presence::QUERY_PATH),Some(&q),10000,true,"PICKER_CALL_QUERY")?;
     if r.status!=200{return Err(Error::Http(r.status));}
     let rows:Vec<Value>=serde_json::from_slice(&r.body).map_err(|_|Error::InvalidDocument)?;
-    crate::usage_guard::record_query_rows(rows.iter().filter(|r|r.get("document").is_some()).count());
+    let _=crate::usage_guard::record_query_rows_component(rows.iter().filter(|r|r.get("document").is_some()).count(),"PICKER_CALL_QUERY");
     let Some(next)=reconcile_call_fields(doc.get("fields").ok_or(Error::InvalidDocument)?,&rows,clock()).ok_or(Error::InvalidDocument)?else{return Ok(false);};
     let path=format!("{PATH}{}&currentDocument.updateTime={}",h::mask(next.as_object().ok_or(Error::InvalidDocument)?),h::escape(rev));
     let bytes=serde_json::to_vec(&json!({"fields":next})).map_err(|_|Error::InvalidDocument)?;

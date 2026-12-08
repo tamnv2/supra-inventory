@@ -62,7 +62,7 @@ pub fn query_fresh(t:&mut impl Transport,s:&Session<'_>,snapshot:Option<&Snapsho
     if !(200..300).contains(&r.status){return Err(Error::Http(r.status));}
     let rows:Value=serde_json::from_slice(&r.body).map_err(|_|Error::InvalidDocument)?;
     let rows=rows.as_array().ok_or(Error::InvalidDocument)?;
-    crate::usage_guard::record_query_rows(rows.iter().filter(|r|r.get("document").is_some()).count());
+    let _=crate::usage_guard::record_query_rows_component(rows.iter().filter(|r|r.get("document").is_some()).count(),component);
     let mut result=Vec::new();
     for row in rows{
         let Some(f)=row.pointer("/document/fields").filter(|x|x.is_object())else{continue;};

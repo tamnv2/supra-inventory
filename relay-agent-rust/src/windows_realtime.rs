@@ -274,6 +274,8 @@ async fn sync_listen(session:Arc<AuthenticatedSession>,instance:String,inbox:Arc
         .map_err(|_|Status::internal("Invalid routing metadata"))?);
     let mut stream=tokio::time::timeout(Duration::from_secs(12),client.listen(request)).await
         .map_err(|_|Status::deadline_exceeded("Listen open timeout"))??.into_inner();
+    usage_guard::record_listener_event("AGENT_SYNC","OPEN");
+    usage_guard::record_listener_event("HANDOFF","OPEN");
     while let Some(response)=stream.message().await?{
         let mut notify=false;
         {
@@ -285,8 +287,8 @@ async fn sync_listen(session:Arc<AuthenticatedSession>,instance:String,inbox:Arc
                     if t.target_change_type==4{state.agent=None;state.picker=None;state.reclaim=None;state.handoff=Some(None);state.support=Some(None);state.invalidated=true;notify=true;}
                 },
                 Some(listen_response::ResponseType::DocumentChange(c))=>{
-                    usage_guard::record_listener();
                     if let Some(d)=c.document{
+                        usage_guard::record_sync_callback(match d.name.as_str(){AGENT_SYNC=>"AGENT_SYNC_LISTEN_EVENT",PICKER_SYNC=>"PICKER_PRESENCE_LISTEN_EVENT",PRIMARY_HANDOFF=>"D157_HANDOFF_LISTEN_EVENT",VPS_RECLAIM if owner=>"D169_VPS_RECLAIM_LISTEN_EVENT",_=>"unknown"});
                         if c.removed_target_ids.contains(&SYNC_TARGET){
                             if d.name==PRIMARY_HANDOFF{state.handoff=Some(None);state.support=Some(None);}
                             else if owner&&d.name==VPS_RECLAIM{state.reclaim=Some(None);}
@@ -308,7 +310,7 @@ async fn sync_listen(session:Arc<AuthenticatedSession>,instance:String,inbox:Arc
                             }else{state.picker=Some(fields);}
                             notify=true;
                         }
-                    }
+                    }else{usage_guard::record_listener();}
                 },
                 Some(listen_response::ResponseType::DocumentDelete(d))=>{
                     usage_guard::record_listener();
@@ -326,10 +328,11 @@ async fn sync_listen(session:Arc<AuthenticatedSession>,instance:String,inbox:Arc
                 },
                 _=>{},
             }
-            if !state.connected{state.connected=true;notify=true;}
+            if !state.connected{state.connected=true;notify=true;usage_guard::record_listener_event("AGENT_SYNC","CONNECTED");}
         }
         if notify{wake();}
     }
+    usage_guard::record_listener_event("AGENT_SYNC","ENDED");
     drop(send);Err(Status::unavailable("Sync stream ended"))
 }
 pub(crate) struct SyncListener{inbox:Arc<Mutex<SyncInbox>>,cancel:Option<oneshot::Sender<()>>,task:Option<JoinHandle<()>>}
@@ -346,7 +349,7 @@ impl SyncListener{
                 Ok(runtime)=>{
                     let code=runtime.block_on(async{tokio::select!{
                         _=&mut stop=>Code::Cancelled,
-                        r=sync_listen(session,instance,inner.clone(),wake.clone())=>r.err().map_or(Code::Unavailable,|e|e.code())
+                        r=sync_listen(session,instance,inner.clone(),wake.clone())=>r.err().map_or(Code::Unavailable,|e|{if e.code()!=Code::Cancelled&&e.message()!="Sync stream ended"{usage_guard::record_listener_event("AGENT_SYNC","FAILED");}e.code()})
                     }});
                     runtime.shutdown_timeout(Duration::from_millis(1500));code
                 },

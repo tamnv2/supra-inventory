@@ -77,7 +77,7 @@ pub fn decode_query(b:&[u8])->Result<Vec<Pending>,Error>{decode_query_inner(b,fa
 fn decode_query_inner(b:&[u8],account:bool)->Result<Vec<Pending>,Error>{
     let v:Value=serde_json::from_slice(b).map_err(|_|Error::InvalidDocument)?;
     let rows=v.as_array().ok_or(Error::InvalidDocument)?;
-    if account{crate::usage_guard::record_query_rows(rows.iter().filter(|x|x.get("document").is_some()).count());}
+    if account{let _=crate::usage_guard::record_query_rows_component(rows.iter().filter(|x|x.get("document").is_some()).count(),"CONFIRM_QUERY");}
     if rows.len()>101{return Err(Error::InvalidDocument);}
     let out=rows.iter().filter_map(|x|x.get("document").and_then(parse)).collect::<Vec<_>>();
     if out.len()>100{return Err(Error::InvalidDocument);}Ok(out)

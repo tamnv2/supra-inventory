@@ -85,7 +85,7 @@ fn valid_component(s:&str)->bool{
         "D157_SUMMARY_AGGREGATION"|"D157_SUMMARY_READ"|"D157_DAILY_SUMMARY_CHECKPOINT"|
         "AGENT_SYNC_ACTIVITY_READ"|"AGENT_SYNC_ACTIVITY_BATCH"|"ROSTER_SYNC"|"ROSTER_PICKER"|"ROSTER_FLEET"|
         "PICKER_KICK_PREFLIGHT"|"AGENT_LOG_UPLOAD"|"FIRESTORE_CAPABILITY"|
-        "D157_PENDING_LISTEN_REMOVE"|"D157_PENDING_LISTEN_EVENT")
+        "D157_PENDING_LISTEN_REMOVE"|"D157_PENDING_LISTEN_EVENT"|"AGENT_SYNC_LISTEN_EVENT"|"PICKER_PRESENCE_LISTEN_EVENT"|"D157_HANDOFF_LISTEN_EVENT"|"D169_VPS_RECLAIM_LISTEN_EVENT")
 }
 fn component(s:&'static str)->&'static str{if valid_component(s){s}else{"unknown"}}
 fn add(m:&mut AuditMap,key:String,delta:u64){
@@ -170,7 +170,8 @@ pub fn record_http_outcome(component:&'static str,method:&'static str,status:u16
 }
 pub fn record_ha_diagnostic(cause:&'static str,outcome:&'static str){
     let at=now_ms();let Some(h)=hour(at)else{return;};
-    let _=with(at,|s|add(&mut s.ha,format!("{h}|{}|{}",safe(cause),safe(outcome)),1));
+    if !matches!((cause,outcome),("NEXT_A_LIVENESS","COMMON_FIRESTORE")|("PRIMARY_LEASE","GET_ATTEMPT")){return;}
+    let _=with(at,|s|add(&mut s.ha,format!("{h}|{cause}|{outcome}"),1));
 }
 pub fn record_listener_event(stream:&str,outcome:&str){
     if !matches!(stream,"PENDING"|"HANDOFF"|"AGENT_SYNC")||
@@ -184,6 +185,21 @@ pub fn record_listener(){let _=with(now_ms(),|s|s.listener_reads=s.listener_read
 pub fn record_pending_callback(removed:bool)->Option<Warning>{
     let at=now_ms();let h=hour(at)?;
     with(at,|s|s.pending_callback(&h,removed)).flatten()
+}
+/// Count a known callback exactly once; the merged stream carries two logical lanes.
+pub fn record_sync_callback(component:&'static str){
+    let stream=match component{
+        "AGENT_SYNC_LISTEN_EVENT"|"PICKER_PRESENCE_LISTEN_EVENT"=>Some("AGENT_SYNC"),
+        "D157_HANDOFF_LISTEN_EVENT"=>Some("HANDOFF"),
+        "D169_VPS_RECLAIM_LISTEN_EVENT"=>None,
+        _=>{record_listener();return;}
+    };
+    let at=now_ms();let Some(h)=hour(at)else{return;};
+    let _=with(at,|s|{
+        let warning=s.record(&h,"GET",false,component);
+        if let Some(stream)=stream{add(&mut s.listeners,format!("{h}|{stream}|DOCUMENT"),1);}
+        warning
+    });
 }
 pub fn allow_fast_path()->bool{
     with(now_ms(),|s|s.counts.reads.saturating_add(s.listener_reads)<40_000).unwrap_or(false)
@@ -235,7 +251,7 @@ fn valid_map(raw:&str,kind:u8)->bool{
                 matches!(*result,"SUCCESS"|"HTTP_401"|"HTTP_403"|"HTTP_429"|"HTTP_5XX"|"NETWORK"|"OTHER_FAILURE"),
             // HA audit labels require an explicitly registered fixed code;
             // never accept arbitrary persisted strings into an outbound bundle.
-            (3,[_,cause,outcome])=>valid_component(cause)&&matches!(*outcome,"unknown"|"SUCCESS"|"FAILED"|"READY"|"DEFERRED"),
+            (3,[_,cause,outcome])=>matches!((*cause,*outcome),("NEXT_A_LIVENESS","COMMON_FIRESTORE")|("PRIMARY_LEASE","GET_ATTEMPT")) || (valid_component(cause)&&matches!(*outcome,"unknown"|"SUCCESS"|"FAILED"|"READY"|"DEFERRED")),
             (4,[_,stream,event])=>matches!(*stream,"PENDING"|"HANDOFF"|"AGENT_SYNC")&&
                 matches!(*event,"OPEN"|"CONNECTED"|"DOCUMENT"|"REMOVED"|"RECONNECT"|"ENDED"|"FAILED"),
             _=>false,
@@ -328,6 +344,11 @@ mod tests{
         assert!(!valid_usage_audit(&format!("{empty}\nraw")));
         assert!(!valid_usage_audit(&empty.replace("hourly=20261208T09|READ|ROLE_READ:2","hourly=20261208T09|READ|ROLE_READ:2,20261208T09|READ|ROLE_READ:3")));
         assert_eq!(component("UNREGISTERED_VALUE"),"unknown");
+    }
+    #[test]fn sync_and_ha_labels_remain_safe(){
+        for c in ["AGENT_SYNC_LISTEN_EVENT","PICKER_PRESENCE_LISTEN_EVENT","D157_HANDOFF_LISTEN_EVENT","D169_VPS_RECLAIM_LISTEN_EVENT"]{assert!(valid_component(c));}
+        assert!(valid_map("20261208T09|NEXT_A_LIVENESS|COMMON_FIRESTORE:1,20261208T09|PRIMARY_LEASE|GET_ATTEMPT:2",3));
+        assert!(!valid_map("20261208T09|NEXT_A_LIVENESS|raw_secret:1",3));
     }
     #[test]fn pending_callback_has_one_read_and_one_separate_event(){
         let mut d=Day::default();let h="20261208T09";
