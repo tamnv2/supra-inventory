@@ -84,7 +84,8 @@ fn valid_component(s:&str)->bool{
         "PICKER_CALL_RESOLVE_READ"|"AGENT_SYNC_CALL_RESOLVE_READ"|"AGENT_SYNC_CALL_RESOLVE"|
         "D157_SUMMARY_AGGREGATION"|"D157_SUMMARY_READ"|"D157_DAILY_SUMMARY_CHECKPOINT"|
         "AGENT_SYNC_ACTIVITY_READ"|"AGENT_SYNC_ACTIVITY_BATCH"|"ROSTER_SYNC"|"ROSTER_PICKER"|"ROSTER_FLEET"|
-        "PICKER_KICK_PREFLIGHT"|"AGENT_LOG_UPLOAD"|"FIRESTORE_CAPABILITY")
+        "PICKER_KICK_PREFLIGHT"|"AGENT_LOG_UPLOAD"|"FIRESTORE_CAPABILITY"|
+        "D157_PENDING_LISTEN_REMOVE"|"D157_PENDING_LISTEN_EVENT")
 }
 fn component(s:&'static str)->&'static str{if valid_component(s){s}else{"unknown"}}
 fn add(m:&mut AuditMap,key:String,delta:u64){
@@ -132,6 +133,14 @@ impl Day{
         add(&mut self.hourly,format!("{h}|READ_EXTRA_DOCS|{c}"),n);
         self.warning(true)
     }
+    // v195 estimates one read for a valid PENDING callback and separately
+    // classifies the callback. Count only once against the safety margin.
+    fn pending_callback(&mut self,h:&str,removed:bool)->Option<Warning>{
+        let (event,component)=if removed{("REMOVED","D157_PENDING_LISTEN_REMOVE")}else{("DOCUMENT","D157_PENDING_LISTEN_EVENT")};
+        let warning=self.record(h,"GET",false,component);
+        add(&mut self.listeners,format!("{h}|PENDING|{event}"),1);
+        warning
+    }
     fn outcome(&mut self,h:&str,component:&'static str,method:&'static str,success:bool,elapsed:u64,failure:&str){
         let outcome=if success{"SUCCESS"}else{match failure{
             "HTTP_401"|"HTTP_403"|"HTTP_429"|"HTTP_5XX"|"NETWORK"=>failure,_=>"OTHER_FAILURE"}};
@@ -172,6 +181,10 @@ pub fn record_listener_event(stream:&str,outcome:&str){
 /// Keep the existing Rust listener-inclusive safety budget, separately
 /// from the REST estimate reported by the v195 audit.
 pub fn record_listener(){let _=with(now_ms(),|s|s.listener_reads=s.listener_reads.saturating_add(1));}
+pub fn record_pending_callback(removed:bool)->Option<Warning>{
+    let at=now_ms();let h=hour(at)?;
+    with(at,|s|s.pending_callback(&h,removed)).flatten()
+}
 pub fn allow_fast_path()->bool{
     with(now_ms(),|s|s.counts.reads.saturating_add(s.listener_reads)<40_000).unwrap_or(false)
 }
@@ -315,5 +328,15 @@ mod tests{
         assert!(!valid_usage_audit(&format!("{empty}\nraw")));
         assert!(!valid_usage_audit(&empty.replace("hourly=20261208T09|READ|ROLE_READ:2","hourly=20261208T09|READ|ROLE_READ:2,20261208T09|READ|ROLE_READ:3")));
         assert_eq!(component("UNREGISTERED_VALUE"),"unknown");
+    }
+    #[test]fn pending_callback_has_one_read_and_one_separate_event(){
+        let mut d=Day::default();let h="20261208T09";
+        d.pending_callback(h,false);d.pending_callback(h,true);
+        assert_eq!(d.counts.reads,2);assert_eq!(d.listener_reads,0);
+        assert_eq!(d.hourly.get("20261208T09|READ|D157_PENDING_LISTEN_EVENT"),Some(&1));
+        assert_eq!(d.hourly.get("20261208T09|READ|D157_PENDING_LISTEN_REMOVE"),Some(&1));
+        assert_eq!(d.listeners.get("20261208T09|PENDING|DOCUMENT"),Some(&1));
+        assert_eq!(d.listeners.get("20261208T09|PENDING|REMOVED"),Some(&1));
+        assert!(valid_map(&audit_format(&d.hourly),0));assert!(valid_map(&audit_format(&d.listeners),4));
     }
 }

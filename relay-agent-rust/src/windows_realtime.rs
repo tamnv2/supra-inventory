@@ -108,6 +108,7 @@ async fn listen(session:Arc<AuthenticatedSession>,inbox:Arc<Mutex<Inbox>>,wake:W
     // REST request. No additional target or client heartbeat is invented.
     let mut stream=tokio::time::timeout(Duration::from_secs(12),client.listen(request)).await
         .map_err(|_|Status::deadline_exceeded("Listen open timeout"))??.into_inner();
+    usage_guard::record_listener_event("PENDING","OPEN");
     loop{
         let Some(response)=stream.message().await? else{break;};
         if !usage_guard::allow_fast_path(){return Err(Status::resource_exhausted("Local read margin"));}
@@ -123,21 +124,25 @@ async fn listen(session:Arc<AuthenticatedSession>,inbox:Arc<Mutex<Inbox>>,wake:W
                     if t.target_change_type==2{return Err(Status::unavailable("Target removed"));}
                 },
                 Some(listen_response::ResponseType::DocumentChange(c))=>{
-                    usage_guard::record_listener();
                     if let Some(d)=c.document{
+                        let _=usage_guard::record_pending_callback(false);
                         if c.removed_target_ids.contains(&TARGET){remove_name(&mut state,&d.name);}
                         else if let Some(p)=document(&d){notify|=state.push(p);}
-                    }
+                    }else{usage_guard::record_listener();}
                 },
                 Some(listen_response::ResponseType::DocumentRemove(d))=>{
-                    usage_guard::record_listener();remove_name(&mut state,&d.document);
+                    let _=usage_guard::record_pending_callback(true);remove_name(&mut state,&d.document);
                 },
                 Some(listen_response::ResponseType::DocumentDelete(d))=>{
+                    // Retain the stricter existing safety estimate for deletes.
                     usage_guard::record_listener();remove_name(&mut state,&d.document);
                 },
                 _=>{},
             }
-            if !state.connected{state.connected=true;notify=true;}
+            if !state.connected{
+                state.connected=true;notify=true;
+                usage_guard::record_listener_event("PENDING","CONNECTED");
+            }
         }
         if notify{wake();}
     }
@@ -166,7 +171,19 @@ impl PendingListener{
                     let result=runtime.block_on(async{
                         tokio::select!{
                             _=&mut stop=>Code::Cancelled,
-                            r=listen(session,inner.clone(),wake.clone())=>r.err().map_or(Code::Unavailable,|e|e.code()),
+                            r=listen(session,inner.clone(),wake.clone())=>{
+                                match r{
+                                    Err(e)=>{
+                                        let code=e.code();
+                                        if !matches!(code,Code::Unauthenticated|Code::Cancelled)&&
+                                            !matches!(e.message(),"Local read margin"|"Listen stream ended"){
+                                            usage_guard::record_listener_event("PENDING","FAILED");
+                                        }
+                                        code
+                                    },
+                                    Ok(())=>Code::Unavailable,
+                                }
+                            },
                         }
                     });
                     runtime.shutdown_timeout(Duration::from_millis(1500));result

@@ -18,27 +18,27 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E449",
+    "checkpoint_id": "D173-E450",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_M1_SEALED_AUDIT_SCHEMA_AND_TEST_FIX__CI_PENDING__PARITY_HELD",
+    "status": "RUST_M1_PENDING_LISTENER_USAGE_CANDIDATE__CI_PENDING__PARITY_HELD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
-    "source_ci_sha": "aa44b68b224b0baf0efd8feb09181f6175b6dd10",
+    "source_ci_sha": "3665df82e202b490f05bb0f4066f3ea345f03a64",
     "source_ci_run_ids": [
-      47973978950,
-      47973978937,
-      47973978634,
-      47973978496
+      47974245145,
+      47974245448,
+      47974245395,
+      47974245305
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "D173 E449 Rust-only audit test fixture and continuity schema repair; exact CI pending; no release"
+    "scope": "D173 E450 Rust-only PENDING listener telemetry; no new stream, release or accepted-base promotion"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",
