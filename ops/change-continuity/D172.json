@@ -7,7 +7,7 @@
   "pr": null,
   "accepted_base": "D169_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D172-E064-R11-DEC08-SHEET-HEADER-BLOCKER",
+    "id": "D172-E064-R12-DEC08-EXACT-HEADER-RESTORED",
     "date_vn": "2026-12-08"
   },
   "deployment_gate": "E063_EXACT_CI_WORKER_PRODUCTION_AND_SIGNED_OBPP_V12_OTA_PASS__FIELD_OWNER_FALSE__NO_PRODUCTION_200_QA__D172_PENDING_HOLD",
@@ -1922,6 +1922,22 @@
         "Live public health/status fetch unavailable via current web tool; internal Core outbox status requires trusted internal access, no Cloudflare live-log connector found. Actual provider exception logs and queue count unverified."
       ],
       "recommendation": "After explicit Owner authorization, restore only registered record tab A1 to ID (no data edits, reset, or changes beyond header), verify exact header, allow existing cron/queued repair to drain, reconcile active records and Sheet; assess narrow header protection and visible sync errors separately with scope review.",
+      "field_pass": false,
+      "owner_pass": false,
+      "d172_lifecycle": "PENDING_HOLD"
+    },
+    {
+      "id": "D172-E064-R12-DEC08-EXACT-HEADER-RESTORED",
+      "date_vn": "2026-12-08",
+      "kind": "OWNER_REQUESTED_SYNC_RECOVERY_AND_EXACT_HEADER_REPAIR",
+      "status": "HEADER_RESTORED_READBACK_PASS__CORE_TO_SHEET_PUSH_UNVERIFIED",
+      "facts": [
+        "Owner reports header corrected but manual app sync still fails and requests pushing data to registered Sheet. Read-only readback revealed leading space before ID, which fails exact Writer guard.",
+        "A narrowly scoped compare-and-replace of exact A1 value to ID on registered record tab changed exactly one cell; first attempt with incorrect grid ID rejected without mutation; verified actual grid metadata and successful exact one-cell change. Post-write readback shows ID and 24 distinct active Sheet IDs in A1:C1002, unchanged count; no evening rows in checked range. No business cells or other tabs modified.",
+        "Read-only audit tab E1:E1105 contains 1104 timestamp values including Dec 8 evening save-time vicinity and later entries, demonstrating some audit mirror writes occurred, not full convergence.",
+        "Existing Worker manual sync is authenticated and durable recovery is retried by existing five-minute cron. No authenticated OBPP session or trusted internal Core access available to assistant; public status probe inaccessible via tool. No forced production sync or verified provider ACK."
+      ],
+      "next_action": "Allow already queued recovery via existing cron; Owner can use authenticated app manual sync once after 60-second cooldown. Read back active records against Core; no reset, direct business write, bypass or redeploy.",
       "field_pass": false,
       "owner_pass": false,
       "d172_lifecycle": "PENDING_HOLD"
