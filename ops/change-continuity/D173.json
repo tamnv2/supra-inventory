@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E447",
+    "id": "D173-E448",
     "date_vn": "2026-12-08",
-    "summary": "M1 REST local usage audit and request outcomes integrated; native CI pending",
-    "status": "RUST_M1_REST_USAGE_AUDIT_CANDIDATE__CI_PENDING__PARITY_HELD",
+    "summary": "Integrated validated sealed usage audit; repaired authority checkpoint index; exact CI pending",
+    "status": "RUST_M1_SEALED_REST_USAGE_AUDIT_CANDIDATE__CI_PENDING__PARITY_HELD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -10073,6 +10073,29 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E448",
+      "date_vn": "2026-12-08",
+      "kind": "IMPLEMENTATION",
+      "change_id": "D173",
+      "topic": "Attach validated v195 usage audit to existing sealed log, repair authority index",
+      "status": "RUST_M1_SEALED_REST_USAGE_AUDIT_CANDIDATE__CI_PENDING__PARITY_HELD",
+      "facts": [
+        "Read all 894 lines of v195 AgentLogUploadBridge.cs and full FirestoreQuotaGuard.cs/FirestoreHttpTransport.cs at release SHA 1ad55bb30f65d2e4e374692401f9ae102e0769d8.",
+        "E447 exact head 67862755bce7a2893fcb200a34a140123d51eb32: native host, core and DOM success in run 47973278629; package and candidate evidence not yet verified. Project State and D172 isolation PASS. Authority run 47973278312 failed 'latest checkpoint mismatch' because E447 state changed without current-context index; synchronized state/index/journal here, unchanged guard.",
+        "Attach strictly validated D166 audit to an existing sealed payload; preserve old pending bundle format and strip validated metadata only for exact local prune hashes. Fixed transport component vocabulary, unknown labels aggregated without raw strings. Preserve existing support-only behavior and skip audit if it would increase staging parts or exceed original bundle capacity; no added upload/timer/provider requests. Added tamper and exact receipt tests.",
+        "No Cargo/dependency/module graph change; no C# v195, D172, shared provider, main or Stable mutation."
+      ],
+      "unverified": [
+        "New exact SHA native/authority tests; full query component attribution, typed quota warnings and HA/listener caller integration; complete M1 and 92-item parity; mixed fleet/signature/release."
+      ],
+      "next_action": "Inspect exact CI and resolve failures. Complete event integrations and remaining M1-M8 source gaps.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -11381,8 +11404,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_M1_REST_USAGE_AUDIT_CANDIDATE__CI_PENDING__PARITY_HELD",
-    "ci": "E447_EXACT_SOURCE_CI_PENDING",
+    "code": "RUST_M1_SEALED_REST_USAGE_AUDIT_CANDIDATE__CI_PENDING__PARITY_HELD",
+    "ci": "E448_EXACT_SOURCE_CI_PENDING",
     "release": "HOLD_PARITY_AND_REQUIRED_GATES",
     "field_pass": false,
     "owner_pass": false,

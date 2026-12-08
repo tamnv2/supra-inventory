@@ -64,6 +64,29 @@ fn safe(s:&'static str)->&'static str{
     let s=s.trim();
     if s.is_empty()||s.len()>64||!s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.')){"unknown"}else{s}
 }
+// Persisted audit labels are restricted to the existing static transport
+// components; an unknown label is aggregated without disclosing its value.
+fn valid_component(s:&str)->bool{
+    matches!(s,
+        "unknown"|"AGENT_SESSION_READ"|"AGENT_SESSION_CLAIM"|"AGENT_SESSION_RELEASE"|
+        "ROLE_READ"|"ROLE_WRITE"|"PRIMARY_LEASE_READ"|"PRIMARY_LEASE_WRITE"|
+        "PRESENCE_WRITE"|"PRESENCE_RELEASE"|"PRESENCE_READ"|"PRESENCE_FRESH_QUERY"|
+        "D169_VPS_READY"|"D169_VPS_READY_READ"|"D169_VPS_RECLAIM_READ"|"D169_VPS_RECLAIM_REQUEST"|
+        "D169_VPS_RECLAIM_APPROVE"|"D173_E123_VPS_DEFER_15M"|
+        "D157_HANDOFF_READ"|"D157_HANDOFF_REQUEST"|"D157_HANDOFF_RESULT"|
+        "D157_HANDOFF_DISCOVERY"|"D157_HANDOFF_TARGET_DISCOVERY"|"E140_WMS_FAILOVER"|
+        "SCHEDULE_WRITE"|"OPERATING_SCHEDULE_PROJECTION"|"AGENT_SYNC_COORDINATION_READ"|"AGENT_SYNC_COORDINATION_SIGNAL"|
+        "CONFIRM_QUERY"|"CONFIRM_FAILOVER_RECOVERY_PROOF"|"CONFIRM_ACK_VERIFY"|"CONFIRM_ACK_DURABLE_COMMIT"|"PRESENCE_ACK_CONTROL"|
+        "RATE_READ"|"RATE_WRITE"|"RATE_CLEAR_FOUND"|"PICKER_LOCK_RESET_CAS"|
+        "AGENT_SYNC_KICK_READ"|"AGENT_SYNC_KICK"|"PICKER_CALL_QUERY"|"PICKER_CALL_RESOLVE"|
+        "AGENT_SYNC_CALL_RECONCILE_READ"|"AGENT_SYNC_CALL_RECONCILE"|"AGENT_SYNC_CALL_READ"|"AGENT_SYNC_CALL"|
+        "PICKER_CONTACT_PREFLIGHT"|"PICKER_CALL_READ"|"PICKER_CALL_UPSERT"|"PICKER_CHAT_DIRECT"|"PICKER_CHAT_FCM"|
+        "PICKER_CALL_RESOLVE_READ"|"AGENT_SYNC_CALL_RESOLVE_READ"|"AGENT_SYNC_CALL_RESOLVE"|
+        "D157_SUMMARY_AGGREGATION"|"D157_SUMMARY_READ"|"D157_DAILY_SUMMARY_CHECKPOINT"|
+        "AGENT_SYNC_ACTIVITY_READ"|"AGENT_SYNC_ACTIVITY_BATCH"|"ROSTER_SYNC"|"ROSTER_PICKER"|"ROSTER_FLEET"|
+        "PICKER_KICK_PREFLIGHT"|"AGENT_LOG_UPLOAD"|"FIRESTORE_CAPABILITY")
+}
+fn component(s:&'static str)->&'static str{if valid_component(s){s}else{"unknown"}}
 fn add(m:&mut AuditMap,key:String,delta:u64){
     if let Some(v)=m.get_mut(&key){*v=v.saturating_add(delta);}
     else if m.len()<MAX_KEYS{m.insert(key,delta);}
@@ -95,7 +118,7 @@ impl Day{
         else if ["PATCH","PUT","POST"].iter().any(|m|method.eq_ignore_ascii_case(m)){(&mut self.counts.writes,"WRITE")}
         else{return None;};
         *counter=counter.saturating_add(1);
-        let c=safe(component);
+        let c=self::component(component);
         add(&mut self.components,c.to_ascii_lowercase(),1);
         add(&mut self.hourly,format!("{h}|{op}|{c}"),1);
         self.warning(false)
@@ -104,7 +127,7 @@ impl Day{
         let n=rows.saturating_sub(1) as u64;
         if n==0{return None;}
         self.counts.reads=self.counts.reads.saturating_add(n);
-        let c=safe(component);
+        let c=self::component(component);
         add(&mut self.components,c.to_ascii_lowercase(),n);
         add(&mut self.hourly,format!("{h}|READ_EXTRA_DOCS|{c}"),n);
         self.warning(true)
@@ -112,7 +135,7 @@ impl Day{
     fn outcome(&mut self,h:&str,component:&'static str,method:&'static str,success:bool,elapsed:u64,failure:&str){
         let outcome=if success{"SUCCESS"}else{match failure{
             "HTTP_401"|"HTTP_403"|"HTTP_429"|"HTTP_5XX"|"NETWORK"=>failure,_=>"OTHER_FAILURE"}};
-        let key=format!("{h}|{}|{}|{outcome}",safe(component),safe(method));
+        let key=format!("{h}|{}|{}|{outcome}",self::component(component),safe(method));
         add(&mut self.outcomes,key.clone(),1);
         add(&mut self.elapsed,key,elapsed.min(120_000));
     }
@@ -167,6 +190,60 @@ pub fn snapshot_usage_audit()->Option<String>{
     with(at,|s|format!("D166_USAGE_AUDIT schema=1 source=AGENT_ESTIMATE_NOT_BILLING quota_day={day} reads={} writes={} deletes={} hourly={} outcomes={} elapsed_ms_sum={} d167_ha_events={} d171_listener_callbacks_estimate_not_billing={} incomplete=PROCESS_LOCAL_RESTART_RESETS_COUNTS",
         s.counts.reads,s.counts.writes,s.counts.deletes,audit_format(&s.hourly),audit_format(&s.outcomes),
         audit_format(&s.elapsed),audit_format(&s.ha),audit_format(&s.listeners)))
+}
+pub(crate) const MAX_AUDIT_BYTES:usize=256*1024;
+fn decimal(s:&str)->bool{
+    !s.is_empty()&&s.bytes().all(|b|b.is_ascii_digit())&&s.parse::<u64>().is_ok()
+}
+fn date(s:&str)->bool{
+    s.len()==8&&s.bytes().all(|b|b.is_ascii_digit())&&
+        s[4..6].parse::<u8>().is_ok_and(|n|(1..=12).contains(&n))&&
+        s[6..8].parse::<u8>().is_ok_and(|n|(1..=31).contains(&n))
+}
+fn valid_hour(s:&str)->bool{
+    s.len()==11&&s.is_ascii()&&date(&s[..8])&&s.as_bytes()[8]==b'T'&&
+        s[9..].bytes().all(|b|b.is_ascii_digit())&&s[9..].parse::<u8>().is_ok_and(|n|n<24)
+}
+fn valid_map(raw:&str,kind:u8)->bool{
+    if raw=="NONE"{return true;}
+    let mut previous="";
+    let mut count=0usize;
+    for entry in raw.split(','){
+        count+=1;if count>MAX_KEYS+1{return false;}
+        let Some((key,value))=entry.rsplit_once(':')else{return false;};
+        if !decimal(value)||key<=previous{return false;}
+        previous=key;
+        if key=="OVERFLOW"{continue;}
+        let fields=key.split('|').collect::<Vec<_>>();
+        if fields.first().is_none_or(|h|!valid_hour(h)){return false;}
+        let valid=match (kind,fields.as_slice()){
+            (0,[_,op,c])=>matches!(*op,"READ"|"WRITE"|"DELETE"|"READ_EXTRA_DOCS")&&valid_component(c),
+            (1|2,[_,c,m,result])=>valid_component(c)&&matches!(*m,"GET"|"POST"|"PATCH"|"PUT"|"DELETE"|"unknown")&&
+                matches!(*result,"SUCCESS"|"HTTP_401"|"HTTP_403"|"HTTP_429"|"HTTP_5XX"|"NETWORK"|"OTHER_FAILURE"),
+            // HA audit labels require an explicitly registered fixed code;
+            // never accept arbitrary persisted strings into an outbound bundle.
+            (3,[_,cause,outcome])=>valid_component(cause)&&matches!(*outcome,"unknown"|"SUCCESS"|"FAILED"|"READY"|"DEFERRED"),
+            (4,[_,stream,event])=>matches!(*stream,"PENDING"|"HANDOFF"|"AGENT_SYNC")&&
+                matches!(*event,"OPEN"|"CONNECTED"|"DOCUMENT"|"REMOVED"|"RECONNECT"|"ENDED"|"FAILED"),
+            _=>false,
+        };
+        if !valid{return false;}
+    }
+    count>0
+}
+/// Validate the exact v195 audit envelope on both creation and pending
+/// recovery. A free-form line is never accepted as local diagnostic data.
+pub(crate) fn valid_usage_audit(line:&str)->bool{
+    if line.len()>MAX_AUDIT_BYTES||!line.is_ascii(){return false;}
+    let fields=line.split(' ').collect::<Vec<_>>();
+    let [prefix,schema,source,day,reads,writes,deletes,hourly,outcomes,elapsed,ha,listeners,incomplete]=fields.as_slice()else{return false;};
+    *prefix=="D166_USAGE_AUDIT"&&*schema=="schema=1"&&*source=="source=AGENT_ESTIMATE_NOT_BILLING"&&
+        day.strip_prefix("quota_day=").is_some_and(date)&&
+        reads.strip_prefix("reads=").is_some_and(decimal)&&writes.strip_prefix("writes=").is_some_and(decimal)&&deletes.strip_prefix("deletes=").is_some_and(decimal)&&
+        hourly.strip_prefix("hourly=").is_some_and(|s|valid_map(s,0))&&outcomes.strip_prefix("outcomes=").is_some_and(|s|valid_map(s,1))&&
+        elapsed.strip_prefix("elapsed_ms_sum=").is_some_and(|s|valid_map(s,2))&&ha.strip_prefix("d167_ha_events=").is_some_and(|s|valid_map(s,3))&&
+        listeners.strip_prefix("d171_listener_callbacks_estimate_not_billing=").is_some_and(|s|valid_map(s,4))&&
+        *incomplete=="incomplete=PROCESS_LOCAL_RESTART_RESETS_COUNTS"
 }
 fn grouped(v:u64)->String{
     let d=v.to_string();let mut out=String::with_capacity(d.len()+d.len()/3);
@@ -228,5 +305,15 @@ mod tests{
         assert_eq!(d.outcomes.get("20261208T09|ROLE_READ|GET|SUCCESS"),Some(&1));
         assert_eq!(safe("https://invalid"),"unknown");
         assert_eq!(grouped(45000),"45,000");
+    }
+    #[test]fn sealed_audit_requires_fixed_labels_and_exact_envelope(){
+        let empty="D166_USAGE_AUDIT schema=1 source=AGENT_ESTIMATE_NOT_BILLING quota_day=20261208 reads=2 writes=0 deletes=0 hourly=20261208T09|READ|ROLE_READ:2 outcomes=20261208T09|ROLE_READ|GET|SUCCESS:2 elapsed_ms_sum=20261208T09|ROLE_READ|GET|SUCCESS:15 d167_ha_events=NONE d171_listener_callbacks_estimate_not_billing=20261208T09|PENDING|OPEN:1 incomplete=PROCESS_LOCAL_RESTART_RESETS_COUNTS";
+        assert!(valid_usage_audit(empty));
+        assert!(!valid_usage_audit(&empty.replace("ROLE_READ","UNREGISTERED_VALUE")));
+        assert!(!valid_usage_audit(&empty.replace("T09","T99")));
+        assert!(!valid_usage_audit(&empty.replace("reads=2","reads=+2")));
+        assert!(!valid_usage_audit(&format!("{empty}\nraw")));
+        assert!(!valid_usage_audit(&empty.replace("hourly=20261208T09|READ|ROLE_READ:2","hourly=20261208T09|READ|ROLE_READ:2,20261208T09|READ|ROLE_READ:3")));
+        assert_eq!(component("UNREGISTERED_VALUE"),"unknown");
     }
 }

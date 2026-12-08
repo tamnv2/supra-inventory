@@ -395,14 +395,14 @@ pub(crate) fn stage_agent_log(s:&auth::AuthenticatedSession,bundle:&Value)->bool
     if s.id_token.is_empty()||!s.id_token.bytes().all(|b|b.is_ascii_graphic()){return false;}
     // No generic Firestore path expansion. This exact source constructs all
     // fields and create preconditions, and never retries an uncertain commit.
-    for _ in 0..count{let _=crate::usage_guard::record_request_component("PATCH",false,"AGENT_LOG_STAGE");}
+    for _ in 0..count{let _=crate::usage_guard::record_request_component("PATCH",false,"AGENT_LOG_UPLOAD");}
     let started=std::time::Instant::now();
     let result=send_https(HOST,crate::confirm_wire::COMMIT_PATH,"POST",Some(&s.id_token),"application/json; charset=utf-8",
         "Agent-Auto-Confirm-Pick-Pack/D158",&body,10000,false);
     let elapsed=started.elapsed().as_millis().min(u64::MAX as u128) as u64;
     match &result{
-        Ok(r)=>crate::usage_guard::record_http_outcome("AGENT_LOG_STAGE","POST",r.response.status,elapsed),
-        Err(e)=>crate::usage_guard::record_outcome("AGENT_LOG_STAGE","POST",false,elapsed,match e{Failure::Windows(_)=>"NETWORK",Failure::Invalid=>"OTHER_FAILURE"}),
+        Ok(r)=>crate::usage_guard::record_http_outcome("AGENT_LOG_UPLOAD","POST",r.response.status,elapsed),
+        Err(e)=>crate::usage_guard::record_outcome("AGENT_LOG_UPLOAD","POST",false,elapsed,match e{Failure::Windows(_)=>"NETWORK",Failure::Invalid=>"OTHER_FAILURE"}),
     }
     let Ok(r)=result else{return false;};
     (200..300).contains(&r.response.status)&&serde_json::from_slice::<Value>(&r.response.body).ok()

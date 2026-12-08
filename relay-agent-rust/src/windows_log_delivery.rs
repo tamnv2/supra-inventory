@@ -48,6 +48,13 @@ impl Identity{
 // content. No arbitrary support text or credential is accepted.
 fn support_prefix(id:&str)->String{format!("GLOBAL_SUPPORT_REQUEST_ID={id}\nTRACE_ID={id}\n")}
 fn local_payload<'a>(kind:&str,content:&'a str)->io::Result<&'a str>{
+    // v195 attaches the audit to the sealed payload, not the local file.
+    // Strip only a validated envelope before computing the exact prune hash.
+    let content=if content.starts_with("D166_USAGE_AUDIT "){
+        let (audit,body)=content.split_once('\n').ok_or_else(invalid)?;
+        if !usage_guard::valid_usage_audit(audit){return Err(invalid());}
+        body
+    }else{content};
     if !content.starts_with("GLOBAL_SUPPORT_REQUEST_ID="){return Ok(content);}
     if kind!="manual"{return Err(invalid());}
     let (first,rest)=content.split_once('\n').ok_or_else(invalid)?;
@@ -103,9 +110,17 @@ fn checkpoint(who:&Identity)->io::Result<Option<i64>>{
     s.trim().parse::<i64>().ok().filter(|v|*v>0).map(Some).ok_or_else(invalid)
 }
 fn save_checkpoint(who:&Identity,at:i64)->io::Result<()>{windows_session::atomic_write(&who.checkpoint(),at.to_string().as_bytes())}
-fn save(who:&Identity,kind:&str,first:i64,last:i64,content:&str,count:&mut usize)->io::Result<()>{
+fn save(who:&Identity,kind:&str,first:i64,last:i64,content:&str,count:&mut usize,audit:Option<&str>)->io::Result<()>{
     if *count>=MAX_PENDING{return Err(io::Error::other("AGENT_LOG_PENDING_FULL"));}
-    let b=Bundle::new(who,kind,first,last,content)?;
+    // Add only to an existing bundle. Do not split another bundle, create an
+    // audit-only upload, or increase legacy Firestore staging part count.
+    let local=local_payload(kind,content)?;
+    let enriched=audit.filter(|a|{
+        let size=content.len().saturating_add(a.len()).saturating_add(1);
+        !local.is_empty()&&size<=MAX_CONTENT&&
+            size.saturating_sub(1)/320_000==content.len().saturating_sub(1)/320_000
+    }).map(|a|format!("{a}\n{content}"));
+    let b=Bundle::new(who,kind,first,last,enriched.as_deref().unwrap_or(content))?;
     let path=who.pending().join(format!("{}.json",b.id));
     if path.exists(){Bundle::read(who,&path)?;}else{
         windows_session::atomic_write(&path,&serde_json::to_vec(&b.value).map_err(|_|invalid())?)?;*count+=1;
@@ -125,6 +140,7 @@ fn seal_with_support(dir:&Path,who:&Identity,kind:&str,cutoff:i64,support:Option
     }
     if first.is_some_and(|v|v>=cutoff){return if support.is_some(){Err(invalid())}else{Ok(())};}
     let prefix=support.map_or_else(String::new,|r|support_prefix(&r.id));
+    let audit=usage_guard::snapshot_usage_audit().filter(|a|usage_guard::valid_usage_audit(a));
     let mut content=prefix.clone();let mut prior=0i64;
     for i in (0..=windows_logs::ROLLED).rev(){
         let f=match File::open(dir.join(windows_logs::name(i))){Ok(f)=>f,Err(e)if e.kind()==io::ErrorKind::NotFound=>continue,Err(e)=>return Err(e)};
@@ -136,13 +152,13 @@ fn seal_with_support(dir:&Path,who:&Identity,kind:&str,cutoff:i64,support:Option
             if first.is_none(){first=Some(at);}
             if content.len()+l.len()+1>MAX_CONTENT{
                 if prior>=at{return Err(invalid());}
-                save(who,kind,first.ok_or_else(invalid)?,at,&content,&mut count)?;
+                save(who,kind,first.ok_or_else(invalid)?,at,&content,&mut count,audit.as_deref())?;
                 first=Some(at);content.clear();content.push_str(&prefix);
             }
             content.push_str(&l);content.push('\n');prior=at;
         }
     }
-    if !content.is_empty(){save(who,kind,first.or_else(||support.map(|_|cutoff.saturating_sub(1))).ok_or_else(invalid)?,cutoff,&content,&mut count)?;}
+    if !content.is_empty(){save(who,kind,first.or_else(||support.map(|_|cutoff.saturating_sub(1))).ok_or_else(invalid)?,cutoff,&content,&mut count,audit.as_deref())?;}
     else{save_checkpoint(who,cutoff)?;}
     Ok(())
 }
@@ -425,7 +441,9 @@ mod tests{
         fs::create_dir_all(who.pending()).unwrap();
         let at=crate::ha_wire::utc_ms("2026-12-07T02:00:00Z").unwrap();
         let row=format!("{} RUST Login count=1\n",stamp(at).unwrap());
-        let b=Bundle::new(&who,"checkpoint",at,at+1,&row).unwrap();
+        let audit=usage_guard::snapshot_usage_audit().unwrap();
+        let enriched=format!("{audit}\n{row}");
+        let b=Bundle::new(&who,"checkpoint",at,at+1,&enriched).unwrap();
         let path=who.pending().join(format!("{}.json",b.id));fs::write(&path,serde_json::to_vec(&b.value).unwrap()).unwrap();
         let mut r=DriveReceipt{upload_id:b.id[..32].into(),instance:"foreign-1234".into(),at:at+2};
         let mut receipts=Vec::new();let cancel=AtomicBool::new(false);
@@ -447,6 +465,11 @@ mod tests{
         let items=list(&who).unwrap();assert_eq!(items.len(),1);
         let b=Bundle::read(&who,&items[0].0).unwrap();
         assert!(b.value.get("id_token").is_none());
+        let content=b.value["content"].as_str().unwrap();
+        assert!(content.starts_with("D166_USAGE_AUDIT "));
+        assert_eq!(local_payload("checkpoint",content).unwrap(),l);
+        let bad=content.replace("schema=1","schema=9");
+        assert!(Bundle::new(&who,"checkpoint",at,at+2,&bad).is_err());
         assert_eq!(checkpoint(&who).unwrap(),Some(at+2));
         save_checkpoint(&who,at).unwrap();
         seal(&logdir,&who,"checkpoint",at+3).unwrap();assert_eq!(list(&who).unwrap().len(),1);
