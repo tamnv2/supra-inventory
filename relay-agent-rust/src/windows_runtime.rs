@@ -605,7 +605,12 @@ impl<'a> SessionRuntime<'a>{
         let old=self.session.as_ref().ok_or(Error::NotAuthenticated)?;
         let now=now_ms();
         if !force&&old.expires_at_ms>now.saturating_add(120_000){return Ok(());}
-        let next=auth::refresh(&mut self.auth,&old.login_name,&old.refresh_token,now).map_err(Error::Auth)?;
+        let next=auth::refresh(&mut self.auth,&old.login_name,&old.refresh_token,now).map_err(|e|{
+            // A definitive revoked/invalid-role refresh follows the existing
+            // native expiration path: stop owned business and clear only v2
+            // local credentials. Transient failures remain retryable.
+            if e==auth::Error::Unauthorized{Error::IdentityChanged}else{Error::Auth(e)}
+        })?;
         if next.firebase_uid!=old.firebase_uid||next.app_user_id!=old.app_user_id||next.role!=old.role||
             next.base_role!=old.base_role||next.expires_at_ms<=now{return Err(Error::IdentityChanged);}
         windows_session::save_session(&self.paths.session,&windows_session::StoredSession::from(&next))

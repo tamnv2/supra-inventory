@@ -128,7 +128,27 @@ fn gateway_first(t:&mut impl Transport,endpoint:Endpoint,action:&str,body:Value,
         Err(e)=>Err(e),
     }
 }
-fn gateway_ok(r:&Response)->bool{r.body.get("ok").and_then(Value::as_bool).unwrap_or(successful(r.status))}
+fn gateway_ok(r:&Response)->bool{
+    // Do not let a body flag override an HTTP denial; same stricter receipt
+    // fence as E453. A malformed optional flag is not an affirmative receipt.
+    successful(r.status)&&r.body.get("ok").is_none_or(|v|v.as_bool()==Some(true))
+}
+fn definitive_refresh_denial(r:&Response)->bool{
+    // v195 Program.cs IsDefinitiveAgentAuthFailure: only these provider
+    // denial reasons on 400/401/403 expire the local session. Never log
+    // or retain the provider's response detail.
+    if !matches!(r.status,400|401|403){return false;}
+    let detail=r.body.get("error");
+    let messages=[detail.and_then(|v|v.get("message")).and_then(Value::as_str),
+        detail.and_then(Value::as_str),r.body.get("error_description").and_then(Value::as_str),
+        r.body.get("message").and_then(Value::as_str)];
+    const REASONS:[&str;6]=["INVALID_REFRESH_TOKEN","INVALID_GRANT","TOKEN_EXPIRED",
+        "USER_DISABLED","INVALID_ID_TOKEN","CREDENTIAL_TOO_OLD"];
+    messages.into_iter().flatten().any(|m|{
+        let upper=m.to_ascii_uppercase();
+        REASONS.iter().any(|reason|upper.contains(*reason))
+    })
+}
 pub fn revoke_picker(t:&mut impl Transport,s:&AuthenticatedSession,target:&crate::picker_admin::Target,instance:&str,id:&str)->Result<i64,Error>{
     if !allowed_role(&s.role,&s.base_role)||s.id_token.is_empty(){return Err(Error::Unauthorized);}
     let body=crate::picker_admin::body(target,instance,id).ok_or(Error::InvalidProof)?;
@@ -165,6 +185,7 @@ pub fn refresh(t:&mut impl Transport,login_name:&str,refresh_token:&str,now_ms:i
     if refresh_token.trim().is_empty(){return Err(Error::InvalidProof);}
     let body=Sensitive(json!({"grant_type":"refresh_token","refresh_token":refresh_token}));
     let r=t.post(Endpoint::Refresh,&body.0,None)?;
+    if definitive_refresh_denial(&r){return Err(Error::Unauthorized);}
     if !successful(r.status){return Err(Error::Http(r.status));}
     session_from_response(r.body,login_name,None,false,true,now_ms)
 }
@@ -274,6 +295,34 @@ mod tests{
         let mut f=fake(vec![Err(Error::Network),Ok(Response{status:200,body:json!({"worker_status":200,"status":"verified","ok":true})})]);
         assert_eq!(reauth_privileged(&mut f,&s,"synthetic-proof"),Ok(true));
         assert_eq!(f.calls[1].0,Endpoint::Gateway);
+    }
+    #[test]fn privileged_code_and_login_reject_denied_or_malformed_receipts(){
+        for (status,flag) in [(403,json!(true)),(500,json!(true)),(200,json!("true")),(200,Value::Null),(200,json!(false))]{
+            let mut f=fake(vec![Ok(Response{status,body:json!({"ok":flag.clone()})})]);
+            assert_eq!(request_code(&mut f,"vps"),Err(Error::Http(status)));
+            let mut denied=response(ADMIN,ADMIN,PROJECT,false);
+            denied.status=status;denied.body["ok"]=flag;
+            let mut f=fake(vec![Ok(denied)]);
+            assert_eq!(login(&mut f,"vps","synthetic",None,0).err(),Some(Error::Http(status)));
+            assert_eq!(f.calls.len(),1);
+        }
+        let mut f=fake(vec![Ok(Response{status:200,body:json!({"ok":true})})]);
+        assert_eq!(request_code(&mut f,"vps"),Ok(()));
+        let mut f=fake(vec![Err(Error::Network),Ok(Response{status:200,body:json!({"worker_status":403,"ok":true})})]);
+        assert_eq!(request_code(&mut f,"vps"),Err(Error::Http(403)));
+    }
+    #[test]fn refresh_distinguishes_revocation_from_transient_or_unspecified_denial(){
+        for code in ["INVALID_REFRESH_TOKEN","invalid_grant","TOKEN_EXPIRED","USER_DISABLED","INVALID_ID_TOKEN","CREDENTIAL_TOO_OLD"]{
+            let mut f=fake(vec![Ok(Response{status:400,body:json!({"error":{"message":code}})})]);
+            assert_eq!(refresh(&mut f,"test","synthetic",0).err(),Some(Error::Unauthorized));
+        }
+        for (status,body) in [(403,json!({"error":{"message":"PERMISSION_DENIED"}})),
+            (429,json!({"error":{"message":"TOKEN_EXPIRED"}})),(503,json!({"error":"INVALID_GRANT"})),(400,Value::Null)]{
+            let mut f=fake(vec![Ok(Response{status,body})]);
+            assert_eq!(refresh(&mut f,"test","synthetic",0).err(),Some(Error::Http(status)));
+        }
+        let mut f=fake(vec![Err(Error::Network)]);
+        assert_eq!(refresh(&mut f,"test","synthetic",0).err(),Some(Error::Network));
     }
     #[test]fn refresh_and_role_project_checks(){
         let mut f=fake(vec![Ok(response(ADMIN,ADMIN,PROJECT,false))]);

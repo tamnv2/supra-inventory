@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E453",
+    "id": "D173-E454",
     "date_vn": "2026-12-08",
-    "summary": "Repair v195 privileged reauth receipt fence; native CI pending",
-    "status": "RUST_V195_PRIVILEGED_REAUTH_RECEIPT_FENCE_CANDIDATE__CI_PENDING__PARITY_HELD",
+    "summary": "E453 native 5/5 PASS; reconstruct durable 92-item tracker 6/92; M2 refresh/receipt candidate",
+    "status": "RUST_PARITY_TRACKER_RECONSTRUCTED__M2_AUTH_REFRESH_FENCE_CANDIDATE__CI_PENDING__RELEASE_HOLD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -10220,6 +10220,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E454",
+      "date_vn": "2026-12-08",
+      "kind": "TECHNICAL_FINDING",
+      "owner_approval": true,
+      "change_id": "D173",
+      "topic": "Owner requests durable 92-item parity tracker and continued M2 port; classify definitive refresh denial",
+      "status": "RUST_PARITY_TRACKER_RECONSTRUCTED__M2_AUTH_REFRESH_FENCE_CANDIDATE__CI_PENDING__RELEASE_HOLD",
+      "facts": [
+        "Owner instructs verify E453, repair failures, restore 92-item file on PR1006 only, continue M2 then other clusters without placeholder; remove tracker before release merge. E453 native five jobs PASS; no native failure to repair. Legacy failure families remain visible and required applicability unresolved.",
+        "Direct enumeration of v195 exact Agent and Host directories yields 85 files. Prior 92-item mapping absent from current tree/journal; reconstruct 85 file obligations plus seven separately tracked high-risk subflows, stable IDs. Six subflows E447–E453 checked on source and native CI evidence; whole-file and operational parity not inferred. 6/92 is verified lower bound under reconstructed tracker, not original historical counter.",
+        "Read v195 D165PrivilegedAuth, ExitAuthorization, FirestoreAgentSessionGate, AgentRuntimeGuard, D173E196BrowserSession and relevant Program.cs auth/session paths. Existing native refresh only treated identity change and shared-session replacement as definitive; classify v195 six explicit provider revocation markers on HTTP400/401/403, map to existing native identity-expiration path. Preserve transient/unspecified HTTP errors. Require success AND optional boolean ok on privileged OTP request/login, stronger than legacy body override, consistent with E453 fail-closed rule. Synthetic regression tests added. No new provider requests or dependencies, no C# v195, D172, Stable, main or provider mutations."
+      ],
+      "evidence": "PR1006 E453 def6ebab73e868aa50bcc90852c570fb53bc0fdf native 47977856860 five jobs PASS; authority 47977856640, state 47977856917, D172 47977856631 PASS; v195 exact 1ad55bb30f65d2e4e374692401f9ae102e0769d8.",
+      "unverified": [
+        "Exact E454 CI and native expiration path coverage; full M2 file and runtime comparison, original historical mapping equivalence, whole M1, mixed fleet, remaining M3–M8 and protected signing/release gates."
+      ],
+      "next_action": "Read parity tracker at fresh PR HEAD; verify E454 native and mandatory guards, continue M2 full-file comparisons and M3 onward; update tracker only against evidence.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -11528,20 +11552,20 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_V195_PRIVILEGED_REAUTH_RECEIPT_FENCE_CANDIDATE__CI_PENDING__PARITY_HELD",
-    "ci": "E453_EXACT_SOURCE_CI_PENDING",
+    "code": "RUST_PARITY_TRACKER_RECONSTRUCTED__M2_AUTH_REFRESH_FENCE_CANDIDATE__CI_PENDING__RELEASE_HOLD",
+    "ci": "E454_EXACT_SOURCE_CI_PENDING__E453_NATIVE_5_OF_5_PASS",
     "release": "HOLD_PARITY_AND_REQUIRED_GATES",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 47974716539,
-    "core_ci_source_sha": "262f669b63bc96ef99543ed4064dc1d9ce5da7af",
+    "core_ci_run": 47977856860,
+    "core_ci_source_sha": "def6ebab73e868aa50bcc90852c570fb53bc0fdf",
     "legacy_ci": "E441_EXACT_MAIN_BASE_6C50CF7_REPRODUCES_FOUR_FAILURE_FAMILIES__REQUIRED_APPLICABILITY_UNVERIFIED",
-    "host_ci_run": 47974716539,
-    "host_build": "E450_NATIVE_HOST_PASS",
-    "latest_candidate_sha": "262f669b63bc96ef99543ed4064dc1d9ce5da7af",
-    "latest_candidate_ci": 47974716539,
-    "agent_build": "E450_CORE_AND_PACKAGE_SMOKE_PASS",
+    "host_ci_run": 47977856860,
+    "host_build": "E453_NATIVE_HOST_PASS",
+    "latest_candidate_sha": "def6ebab73e868aa50bcc90852c570fb53bc0fdf",
+    "latest_candidate_ci": 47977856860,
+    "agent_build": "E453_CORE_AND_PACKAGE_SMOKE_PASS",
     "automation": "PROTECTED_RELEASE_PIN_REPAIRED__OPERATIONAL_AND_MIXED_FLEET_EVIDENCE_REQUIRED",
     "toolchain_candidate": "PINNED_PRIOR_EXACT_CI_PASS",
     "execution_policy": "D173_E362_PRODUCT_FIRST_CRITICAL_PATH__INTEGRATED_BATCHES",
@@ -11556,6 +11580,10 @@
     "release_signing_environment": "rust-release",
     "release_signing_secret_name": "SUPRA_RUST_RELEASE_PRIVATE_PKCS8_HEX",
     "release_key_verification": "OWNER_PUBLIC_PIN_ENFORCED__PROTECTED_SECRET_MATCH_PENDING",
-    "isolated_test_policy": "E413_OWNER_APPROVED_PRIVATE_OFFLINE_TEST_ADMISSION__NO_LIVE_WORKER__PRODUCTION_PARITY_UNCHANGED"
+    "isolated_test_policy": "E413_OWNER_APPROVED_PRIVATE_OFFLINE_TEST_ADMISSION__NO_LIVE_WORKER__PRODUCTION_PARITY_UNCHANGED",
+    "parity_tracker": "relay-agent-rust/PARITY_CHECKLIST.md",
+    "parity_verified_items": 6,
+    "parity_total_items": 92,
+    "parity_mapping": "RECONSTRUCTED_85_FILES_PLUS_7_SUBFLOWS__NOT_HISTORICAL_ID_EQUIVALENCE"
   }
 }
