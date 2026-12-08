@@ -7,7 +7,7 @@
   "pr": null,
   "accepted_base": "D169_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D172-E064-R12-DEC08-EXACT-HEADER-RESTORED",
+    "id": "D172-E064-R13-DEC08-RECOVERY-READBACK-HEADER-RESILIENCE-PROPOSAL",
     "date_vn": "2026-12-08"
   },
   "deployment_gate": "E063_EXACT_CI_WORKER_PRODUCTION_AND_SIGNED_OBPP_V12_OTA_PASS__FIELD_OWNER_FALSE__NO_PRODUCTION_200_QA__D172_PENDING_HOLD",
@@ -1938,6 +1938,20 @@
         "Existing Worker manual sync is authenticated and durable recovery is retried by existing five-minute cron. No authenticated OBPP session or trusted internal Core access available to assistant; public status probe inaccessible via tool. No forced production sync or verified provider ACK."
       ],
       "next_action": "Allow already queued recovery via existing cron; Owner can use authenticated app manual sync once after 60-second cooldown. Read back active records against Core; no reset, direct business write, bypass or redeploy.",
+      "field_pass": false,
+      "owner_pass": false,
+      "d172_lifecycle": "PENDING_HOLD"
+    },
+    {
+      "id": "D172-E064-R13-DEC08-RECOVERY-READBACK-HEADER-RESILIENCE-PROPOSAL",
+      "date_vn": "2026-12-08",
+      "kind": "LIVE_SHEET_RECOVERY_READBACK_AND_HEADER_RESILIENCE_PROPOSAL",
+      "status": "REAL_SHEET_WRITES_RESUMED__FULL_CONVERGENCE_UNVERIFIED__PROPOSAL_ONLY",
+      "facts": [
+        "After exact A1 restoration, read-only registered record tab A1:C1002 has 37 distinct nonempty IDs versus 24 before, including three evening save-time vicinity rows corroborating earlier log/audit evidence. Last modification 22:40:32 VN. No direct business writes by assistant; Core total and full record identity reconciliation unavailable.",
+        "Owner asks whether sync can tolerate missing or incorrect headings. Main Writer exact A1 check and K1 conflict check block writes. Proposed bounded self-healing for the three registered business tabs only when physical row/column layout is independently validated; exact schema per tab, preserve formatting/auxiliary cells, detect shifted/deleted physical rows/columns and fail closed when ambiguous. Use existing metadata/index reads; additional provider write only on verified header drift; existing cron/outbox unchanged. Keep public status read-only and do not trigger repairs from unauthenticated requests."
+      ],
+      "next_action": "Obtain explicit code/release authorization for D172-only Worker header resilience; test missing/renamed/all-cleared header with intact layout, moved/deleted physical row/column, unrelated columns/tabs, retries/concurrency and shared Worker isolation; verify real Sheet readback after release. APK v12 unchanged unless separate scope approved.",
       "field_pass": false,
       "owner_pass": false,
       "d172_lifecycle": "PENDING_HOLD"
