@@ -468,6 +468,14 @@ mod tests{
         assert!(session_path(&format!("https://{HOST}{SESSION_PREFIX}../x")).is_none());
     }
     #[test]
+    fn retired_rtdb_is_not_an_authority_transport(){
+        for url in [
+            "https://supra-inventory-beta-default-rtdb.asia-southeast1.firebasedatabase.app/relay_poc/coordination/ha_liveness.json",
+            "https://supra-inventory-beta-default-rtdb.asia-southeast1.firebasedatabase.app/relay_poc/coordination/leader.json",
+            "https://firestore.googleapis.com/v1/projects/supra-inventory-beta/databases/(default)/documents/relay_poc_coordination/ha_liveness",
+        ]{for method in ["GET","PUT","PATCH","DELETE"]{assert!(firestore_path(url,method).is_none());}}
+    }
+    #[test]
     fn ha_path_allowlist_and_no_role_delete(){
         let roles=format!("https://{HOST}{COORD_PREFIX}roles");
         assert!(firestore_path(&roles,"GET").is_some());

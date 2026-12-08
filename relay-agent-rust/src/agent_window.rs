@@ -1137,6 +1137,14 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
                 Ok(a)=>a,Err(RecvTimeoutError::Timeout)=>Action::BusinessWake,
                 Err(RecvTimeoutError::Disconnected)=>break,
             }
+        }else if RELEASE_PARITY_READY&&runtime.session().is_none()&&config().is_some(){
+            match rx.recv_timeout(delivery.idle_wait(usage_guard::now_ms())){
+                Ok(a)=>a,Err(RecvTimeoutError::Timeout)=>{
+                    if let Some((_,gateway))=config(){let _=delivery.tick(&log,None,gateway,wake.clone());}
+                    continue;
+                },
+                Err(RecvTimeoutError::Disconnected)=>break,
+            }
         }else{match rx.recv(){Ok(a)=>a,Err(_)=>break}};
         supra_agent_core::connection_diagnostics::flush(&log);
         if matches!(&action,Action::Shutdown){break;}
@@ -2043,7 +2051,7 @@ impl Controls{
             history_tab:button("Lịch sử",ID_HISTORY_TAB)?,history_status:label("Lịch sử xác nhận PickList")?,history_grid:create_report_grid(hwnd,instance,&HISTORY_COLUMNS)?,
             lock_tab:button("Picker bị khóa",ID_LOCK_TAB)?,lock_status:label("Picker bị khóa")?,lock_grid:create_report_grid(hwnd,instance,&[("Picker",240),("Mức khóa",120),("Mở khóa lúc",180),("Còn lại",150)])?,lock_unlock:button("Mở khóa Picker",ID_LOCK_UNLOCK)?,
             performance_tab:button("Hiệu năng",ID_PERFORMANCE_TAB)?,
-            desktop_title:label("Tài nguyên máy · chỉ lấy mẫu cục bộ")?,
+            desktop_title:label("TÀI NGUYÊN DESKTOP")?,
             desktop_interval:child(hwnd,instance,"COMBOBOX","",ID_DESKTOP_INTERVAL,WS_TABSTOP|3|0x00200000,0)?,
             desktop_values:label("Máy: CPU -- · RAM --\r\nỔ đĩa -- · GPU --\r\nMạng --\r\nAgent: CPU -- · RAM --")?,
             desktop_chart:desktop_chart::create(hwnd,instance)?,
@@ -2206,7 +2214,7 @@ impl Controls{
             at(self.storage_open,left,532,half,32);at(self.storage_move,left+half+gap,532,half,32);
             at(self.repair_button,left,570,half,30);at(self.storage_refresh,left+half+gap,570,half,30);
             at(self.storage_size,left,604,field,44);
-            at(self.desktop_title,x,131,w,24);at(self.desktop_interval,x,158,w.min(scale(130)),128);
+            at(self.desktop_title,x,131,(w-scale(102)).max(1),24);at(self.desktop_interval,x+(w-scale(94)).max(0),130,w.min(scale(94)),128);
             at(self.desktop_values,x,202,w,126);
             let room=(r.bottom-scale(350)).max(1);let chart_h=(room*55/100).max(1);
             unsafe{MoveWindow(self.desktop_chart,x,scale(332),w,chart_h,1);MoveWindow(self.overview_fleet,x,scale(340)+chart_h,w,(room-chart_h).max(1),1);}

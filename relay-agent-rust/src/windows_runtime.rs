@@ -895,7 +895,7 @@ impl<'a> SessionRuntime<'a>{
         let mut reclaim_event=None;
         let batch=b.sync.as_mut().and_then(|p|p.drain());
         if let Some(batch)=batch{
-            if batch.invalidated{b.own_calls.clear();b.bulk_preview=None;b.direct_seen=false;b.picker_serial=b.picker_serial.wrapping_add(1);b.sync_summary=None;b.activity.invalidate();b.handoff=None;b.handoff_receipt=None;b.support_request=None;if b.consent_stream{b.consent=None;}}
+            if batch.invalidated{b.own_calls.clear();b.bulk_preview=None;b.direct_seen=false;b.picker_serial=b.picker_serial.wrapping_add(1);b.sync_summary=None;b.activity.invalidate();b.handoff=None;b.handoff_receipt=None;b.support_request=None;if b.consent_stream{b.consent=None;}b.ha.coordinator.request_refresh();}
             if let Some(h)=batch.handoff{b.handoff=h;}
             for r in batch.drive{b.log_receipts.push(r);}
             if let Some(r)=batch.support{b.support_request=r.filter(|r|r.id!=b.support_seen&&r.fresh(now_ms(),b.support_started));}

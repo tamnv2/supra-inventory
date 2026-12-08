@@ -20,6 +20,7 @@ impl LeaseWatch{
                 else{WatchAction::CheckIn((ha_wire::FAILOVER_MS-age).max(1000))};
         };
         self.missing_since=None;
+        if l.updated_at_ms<=0{return WatchAction::DeferLegacy;}
         let age=now.saturating_sub(l.updated_at_ms).max(0);
         if age>=ha_wire::FAILOVER_MS{
             return if l.common_protocol&&l.generation==generation&&l.primary==primary{
@@ -118,6 +119,8 @@ mod tests{
         assert_eq!(w.observe(Role::NextA,true,"new","old",16000,None),WatchAction::CheckIn(15000));
         assert_eq!(w.observe(Role::NextA,true,"new","old",16000,Some(&l)),WatchAction::DeferLegacy);
         l.common_protocol=false;
+        assert_eq!(w.observe(Role::NextA,true,"g","old",16000,Some(&l)),WatchAction::DeferLegacy);
+        l.common_protocol=true;l.updated_at_ms=0;
         assert_eq!(w.observe(Role::NextA,true,"g","old",16000,Some(&l)),WatchAction::DeferLegacy);
     }
     struct Wire{calls:usize,failures:usize}

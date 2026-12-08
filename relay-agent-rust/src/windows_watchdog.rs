@@ -46,10 +46,15 @@ fn create_named(name:&str)->io::Result<Owned>{
     let h=Owned(raw);
     if code==183{return Err(denied());}Ok(h)
 }
+fn unplanned(planned:Handle)->io::Result<bool>{
+    match unsafe{WaitForSingleObject(planned,0)}{
+        WAIT_OBJECT=>Ok(false),258=>Ok(true),_=>Err(io::Error::last_os_error()),
+    }
+}
 fn wait_exit(planned:Handle,parent:Handle)->io::Result<bool>{
     let handles=[planned,parent];
     match unsafe{WaitForMultipleObjects(2,handles.as_ptr(),0,u32::MAX)}{
-        WAIT_OBJECT=>Ok(false),1=>Ok(unsafe{WaitForSingleObject(planned,0)}==258),_=>Err(io::Error::last_os_error()),
+        WAIT_OBJECT=>Ok(false),1=>unplanned(planned),_=>Err(io::Error::last_os_error()),
     }
 }
 pub struct Guard{child:Option<Child>,planned:Option<Owned>}
@@ -100,7 +105,7 @@ pub fn run(pid:u32,created:u64,id:&str)->io::Result<()>{
     let planned=Owned(planned);
     if !wait_exit(planned.0,parent.0)?{return Ok(());}
     thread::sleep(Duration::from_millis(750));
-    if unsafe{WaitForSingleObject(planned.0,0)}!=258{return Ok(());}
+    if !unplanned(planned.0)?{return Ok(());}
     // In-progress install marker or path replacement blocks restart; new
     // startup still uses its own v2 mutex and normal session admission.
     if crate::windows_startup::installed_exe()?.canonicalize()?!=exe.canonicalize()?{return Err(denied());}
@@ -119,6 +124,12 @@ mod tests{
         assert_eq!(unsafe{WaitForSingleObject(observed.0,0)},WAIT_OBJECT);
         assert!(guard.child.is_none()&&guard.planned.is_none());
         guard.disarm().unwrap();
+    }
+    #[test]fn invalid_event_is_not_a_verified_planned_exit(){
+        assert!(unplanned(ptr::null_mut()).is_err());
+        let event=create_named(&event_name(&crate::windows_session::fresh_guid().unwrap()).unwrap()).unwrap();
+        assert!(unplanned(event.0).unwrap());unsafe{SetEvent(event.0);}
+        assert!(!unplanned(event.0).unwrap());
     }
     #[test]fn native_wait_planned_exit_wins_even_if_parent_already_signalled(){
         let a=create_named(&event_name(&crate::windows_session::fresh_guid().unwrap()).unwrap()).unwrap();

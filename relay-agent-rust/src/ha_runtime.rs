@@ -178,7 +178,11 @@ impl Coordinator{
         }
         let l=local();
         let action=self.watch.observe(self.role(),l.ha(self.snapshot()),&old.generation,&old.primary,l.now,lease.as_ref());
-        let wait=match action{WatchAction::CheckIn(ms)=>ms,WatchAction::DeferLegacy=>5000,WatchAction::CheckTakeover=>1000};
+        let wait=match action{
+            WatchAction::CheckIn(ms)=>ms,
+            WatchAction::DeferLegacy=>{self.request_refresh();5000},
+            WatchAction::CheckTakeover=>1000,
+        };
         self.lease_due=l.now.saturating_add(wait);
         if action!=WatchAction::CheckTakeover||!elapsed(l.now,self.last_probe,TAKEOVER_PROBE_INTERVAL)||!l.wms_ready{return Ok(false);}
         self.last_probe=l.now;
@@ -306,6 +310,30 @@ mod tests{
     }}
     fn wire(replies:impl IntoIterator<Item=Response>)->Wire{Wire{replies:replies.into_iter().collect(),calls:vec![]}}
     fn status(code:u16)->Response{Response{status:code,body:vec![]}}
+    #[test]fn retired_rtdb_never_supplies_takeover_authority(){
+        let now=time()+20_000;let s=session();
+        for (primary,generation,common) in [("legacy","g",false),("foreign","g",true),("legacy","old",true)]{
+            let mut c=Coordinator::new("rust".into()).unwrap();
+            let mut l=lease("2026-12-07T02:00:00Z",primary,generation);
+            let mut body:Value=serde_json::from_slice(&l.body).unwrap();
+            body["fields"]["cross_network_liveness_v1"]=json!({"booleanValue":common});
+            l.body=serde_json::to_vec(&body).unwrap();
+            let mut w=wire([snapshot("legacy","rust","g"),l]);
+            c.refresh_role(&mut w,&s,||local(now),||"new".into()).unwrap();
+            assert!(!c.check_standby(&mut w,&s,||local(now),||panic!("no WMS probe without common proof"),||panic!("no generation")).unwrap());
+            assert_eq!(c.role(),Role::NextA);
+            assert!(c.refresh);assert_eq!(c.lease_due,now+5000);
+            assert_eq!(w.calls.len(),2);
+            assert!(w.calls.iter().all(|(method,url,_)|*method=="GET"&&url.starts_with("https://firestore.googleapis.com/")));
+        }
+    }
+    #[test]fn retired_binary_leader_has_no_independent_claim_or_rtdb_route(){
+        let now=time();let s=session();let mut c=Coordinator::new("rust".into()).unwrap();
+        let mut w=wire([snapshot("legacy","rust","g")]);
+        c.refresh_role(&mut w,&s,||local(now),||panic!("must not create parallel generation")).unwrap();
+        assert_eq!(c.role(),Role::NextA);assert_eq!(c.snapshot().unwrap().generation,"g");
+        assert_eq!(w.calls.len(),1);assert!(w.calls[0].1.ends_with("/relay_poc_coordination/roles"));
+    }
     #[test]fn mixed_fleet_renewed_legacy_lease_cancels_takeover(){
         let now=time()+20_000;let mut c=Coordinator::new("rust".into()).unwrap();let s=session();
         let mut w=wire([snapshot("legacy","rust","g"),lease("2026-12-07T02:00:00Z","legacy","g"),

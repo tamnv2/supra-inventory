@@ -11,6 +11,8 @@ const MAX_FILE:u64=MAX_CONTENT as u64*2+4096;
 const MAX_PENDING:usize=128;
 const SLOTS:[i64;10]=[0,6,8,10,12,14,16,18,20,22];
 const RETRY:i64=15*60_000;
+const MAX_TIMED_RETRIES:u8=4;
+fn retry_due(at:i64,retries:u8,now:i64)->bool{at>0&&now>=at&&retries<MAX_TIMED_RETRIES}
 fn invalid()->io::Error{io::Error::other("AGENT_LOG_PENDING_INVALID")}
 fn digest(s:&str)->String{format!("{:x}",Sha256::digest(s.as_bytes()))}
 fn stamp(ms:i64)->io::Result<String>{crate::confirm_wire::utc_stamp(ms).ok_or_else(invalid)}
@@ -30,11 +32,25 @@ fn due_slot(now:i64,instance:&str)->Option<i64>{
     let day=local.div_euclid(86_400_000)*86_400_000;
     let hour=local.rem_euclid(86_400_000)/3_600_000;
     let slot=day+SLOTS.into_iter().filter(|h|*h<=hour).max()?*3_600_000;
-    let dt=stamp(slot).ok()?;
+    let nominal=slot-7*3_600_000;
+    (now>=slot_due_at(nominal,instance)?).then_some(nominal)
+}
+fn slot_due_at(nominal:i64,instance:&str)->Option<i64>{
+    let dt=stamp(nominal.checked_add(7*3_600_000)?).ok()?;
     let id=format!("{}{}{}-{}00|{}", &dt[0..4],&dt[5..7],&dt[8..10],&dt[11..13],instance);
     let mut hash=2166136261u32;for ch in id.encode_utf16(){hash=(hash^u32::from(ch)).wrapping_mul(16777619);}
-    let nominal=slot-7*3_600_000;
-    (now>=nominal+i64::from(hash%601)*1000).then_some(nominal)
+    nominal.checked_add(i64::from(hash%601)*1000)
+}
+fn local_wait_ms(now:i64,instance:&str,done:Option<i64>)->Option<u64>{
+    if now<=0{return None;}
+    if due_slot(now,instance).is_some_and(|slot|done!=Some(slot)){return Some(0);}
+    let local=now.checked_add(7*3_600_000)?;
+    let day=local.div_euclid(86_400_000).checked_mul(86_400_000)?.checked_sub(7*3_600_000)?;
+    for nominal in SLOTS.into_iter().map(|hour|day+hour*3_600_000).chain(std::iter::once(day+86_400_000)){
+        let at=slot_due_at(nominal,instance)?;
+        if at>now{return Some(at.saturating_sub(now)as u64);}
+    }
+    None
 }
 #[derive(Clone)]
 struct Identity{dir:PathBuf,instance:String,machine:String}
@@ -312,6 +328,11 @@ impl Delivery{
     pub fn new(data:PathBuf,instance:String,machine:String)->Self{
         Self{who:Identity{dir:data,instance,machine},slot:None,retry_at:0,retries:0,task:None,prune_result:None,support:None,fallback_receipts:Default::default()}
     }
+    /// Existing two-hour slot boundary, no one-second offline polling.
+    pub fn idle_wait(&self,now:i64)->Duration{
+        if self.task.is_some(){return Duration::from_millis(900_000);}
+        Duration::from_millis(local_wait_ms(now,&self.who.instance,self.slot).unwrap_or(900_000))
+    }
     pub fn seal_local(&self,log:&Log,kind:&'static str){
         let who=self.who.clone();let cutoff=usage_guard::now_ms();
         if !log.snapshot_checked(move|dir|seal(dir,&who,kind,cutoff)){log.record(windows_logs::Code::ActionFailed,1);}
@@ -378,7 +399,17 @@ impl Delivery{
         if r.belongs_to(&self.who.instance){self.fallback_receipts.push(r);}
     }
     pub fn tick(&mut self,log:&Log,session:Option<Arc<AuthenticatedSession>>,gateway:&'static str,wake:Arc<dyn Fn()+Send+Sync>)->Option<bool>{
-        let now=usage_guard::now_ms();let result=self.reap(log,now);let Some(session)=session else{self.support=None;self.fallback_receipts.clear();return result;};
+        let now=usage_guard::now_ms();let result=self.reap(log,now);
+        let Some(session)=session else{
+            self.support=None;self.fallback_receipts.clear();
+            if let Some(slot)=due_slot(now,&self.who.instance){
+                if self.slot!=Some(slot)&&self.task.is_none(){
+                    self.slot=Some(slot);self.retries=0;self.retry_at=now.saturating_add(RETRY);
+                    self.seal_local(log,"checkpoint");
+                }
+            }
+            return result;
+        };
         if self.task.is_none()&&self.prune_result.is_none(){
             if let Some(r)=self.fallback_receipts.pop(){
                 let cancel=Arc::new(AtomicBool::new(false));let stop=cancel.clone();let who=self.who.clone();let notify=wake.clone();
@@ -409,7 +440,7 @@ impl Delivery{
         if self.slot!=Some(slot){
             if self.start(log,session,gateway,wake,Some("checkpoint"),now){self.slot=Some(slot);self.retries=0;self.retry_at=0;}
             else{self.slot=Some(slot);self.retries=0;self.retry_at=now.saturating_add(RETRY);}
-        }else if self.retry_at>0&&now>=self.retry_at&&self.retries<4{
+        }else if retry_due(self.retry_at,self.retries,now){
             self.retries+=1;self.retry_at=now.saturating_add(RETRY);
             // Re-seal safely, including a snapshot that failed before persistence.
             self.start(log,session,gateway,wake,Some("checkpoint"),now);
@@ -432,6 +463,20 @@ mod tests{
         q.push(r("first",1));q.push(r("second",2));q.push(r("first",3));q.push(r("first",1));
         let a=q.pop().unwrap();assert_eq!(a.upload_id,"first");assert_eq!(a.at,3);
         assert_eq!(q.pop().unwrap().upload_id,"second");assert!(q.is_empty());
+    }
+    #[test]fn timed_retry_is_bounded_and_never_early(){
+        assert!(!retry_due(0,0,1));assert!(!retry_due(RETRY,0,RETRY-1));
+        for n in 0..MAX_TIMED_RETRIES{assert!(retry_due(RETRY,n,RETRY));}
+        assert!(!retry_due(RETRY,MAX_TIMED_RETRIES,RETRY));
+    }
+    #[test]fn offline_wait_targets_exact_slot_without_polling(){
+        let day=crate::ha_wire::utc_ms("2026-12-07T00:00:00Z").unwrap()-7*3_600_000;
+        let due=slot_due_at(day,"fixture").unwrap();
+        assert_eq!(local_wait_ms(due,"fixture",None),Some(0));
+        let next=slot_due_at(day+6*3_600_000,"fixture").unwrap();
+        assert_eq!(local_wait_ms(due,"fixture",Some(day)),Some((next-due)as u64));
+        if next>day+6*3_600_000{assert_eq!(local_wait_ms(next-1,"fixture",Some(day)),Some(1));}
+        assert_eq!(local_wait_ms(next,"fixture",Some(day)),Some(0));
     }
     #[test]fn ten_vn_slots_and_stagger(){
         let day=crate::ha_wire::utc_ms("2026-12-07T00:00:00Z").unwrap()-7*3600000;

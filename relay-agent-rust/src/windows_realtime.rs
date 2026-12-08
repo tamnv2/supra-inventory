@@ -254,6 +254,19 @@ fn sync_target(owner:bool)->fs::ListenRequest{
 #[derive(Default)]
 struct SyncInbox{agent:Option<SyncAgentDoc>,picker:Option<Value>,reclaim:Option<Option<crate::vps_wire::Reclaim>>,
     handoff:Option<Option<crate::handoff::Handoff>>,support:Option<Option<crate::handoff::SupportRequest>>,drive:crate::windows_log_delivery::ReceiptQueue,connected:bool,done:Option<Code>,invalidated:bool}
+impl SyncInbox{
+    fn invalidate(&mut self){
+        self.agent=None;self.picker=None;self.reclaim=Some(None);self.handoff=Some(None);self.support=Some(None);self.invalidated=true;
+    }
+    fn remove_document(&mut self,name:&str,owner:bool)->bool{
+        match name{
+            PRIMARY_HANDOFF=>{self.handoff=Some(None);self.support=Some(None);true},
+            VPS_RECLAIM if owner=>{self.reclaim=Some(None);true},
+            AGENT_SYNC|PICKER_SYNC=>{self.invalidate();true},
+            _=>false,
+        }
+    }
+}
 pub(crate) struct SyncAgentDoc{pub fields:Value,pub revision:String}
 pub(crate) struct SyncBatch{pub agent:Option<SyncAgentDoc>,pub picker:Option<Value>,
     pub reclaim:Option<Option<crate::vps_wire::Reclaim>>,pub handoff:Option<Option<crate::handoff::Handoff>>,pub support:Option<Option<crate::handoff::SupportRequest>>,pub drive:Vec<crate::windows_log_delivery::DriveReceipt>,pub invalidated:bool}
@@ -284,16 +297,13 @@ async fn sync_listen(session:Arc<AuthenticatedSession>,instance:String,inbox:Arc
                 Some(listen_response::ResponseType::TargetChange(t))=>{
                     if let Some(c)=t.cause{if c.code!=0{return Err(Status::new(Code::from_i32(c.code),"Sync target rejected"));}}
                     if t.target_change_type==2{return Err(Status::unavailable("Sync target removed"));}
-                    if t.target_change_type==4{state.agent=None;state.picker=None;state.reclaim=None;state.handoff=Some(None);state.support=Some(None);state.invalidated=true;notify=true;}
+                    if t.target_change_type==4{state.invalidate();notify=true;}
                 },
                 Some(listen_response::ResponseType::DocumentChange(c))=>{
                     if let Some(d)=c.document{
                         usage_guard::record_sync_callback(match d.name.as_str(){AGENT_SYNC=>"AGENT_SYNC_LISTEN_EVENT",PICKER_SYNC=>"PICKER_PRESENCE_LISTEN_EVENT",PRIMARY_HANDOFF=>"D157_HANDOFF_LISTEN_EVENT",VPS_RECLAIM if owner=>"D169_VPS_RECLAIM_LISTEN_EVENT",_=>"unknown"});
                         if c.removed_target_ids.contains(&SYNC_TARGET){
-                            if d.name==PRIMARY_HANDOFF{state.handoff=Some(None);state.support=Some(None);}
-                            else if owner&&d.name==VPS_RECLAIM{state.reclaim=Some(None);}
-                            else{state.agent=None;state.picker=None;state.invalidated=true;}
-                            notify=true;
+                            notify|=state.remove_document(&d.name,owner);
                         }else if d.name==PRIMARY_HANDOFF{
                             let fields=Value::Object(d.fields.iter().filter_map(|(k,v)|typed(v,0).map(|v|(k.clone(),v))).collect());
                             state.handoff=Some(d.update_time.as_ref().and_then(stamp).and_then(|rev|crate::handoff::parse(&fields,&rev).ok()));
@@ -314,17 +324,11 @@ async fn sync_listen(session:Arc<AuthenticatedSession>,instance:String,inbox:Arc
                 },
                 Some(listen_response::ResponseType::DocumentDelete(d))=>{
                     usage_guard::record_listener();
-                    if d.document==PRIMARY_HANDOFF{state.handoff=Some(None);state.support=Some(None);}
-                    else if owner&&d.document==VPS_RECLAIM{state.reclaim=Some(None);}
-                    else{state.agent=None;state.picker=None;state.invalidated=true;}
-                    notify=true;
+                    notify|=state.remove_document(&d.document,owner);
                 },
                 Some(listen_response::ResponseType::DocumentRemove(d))=>{
                     usage_guard::record_listener();
-                    if d.document==PRIMARY_HANDOFF{state.handoff=Some(None);state.support=Some(None);}
-                    else if owner&&d.document==VPS_RECLAIM{state.reclaim=Some(None);}
-                    else{state.agent=None;state.picker=None;state.invalidated=true;}
-                    notify=true;
+                    notify|=state.remove_document(&d.document,owner);
                 },
                 _=>{},
             }
@@ -477,6 +481,19 @@ pub(crate) fn sync_retry(code:Code,backoff:i64)->(i64,i64){
 }
 #[cfg(test)]
 mod tests{
+    #[test]fn sync_reset_and_removal_clear_stale_unconsumed_hints(){
+        use super::*;
+        let mut s=SyncInbox::default();
+        s.agent=Some(SyncAgentDoc{fields:json!({}),revision:"fixture".into()});
+        s.picker=Some(json!({}));
+        assert!(!s.remove_document("unrelated",true));assert!(s.agent.is_some());
+        assert!(!s.remove_document(VPS_RECLAIM,false));assert!(s.reclaim.is_none());
+        assert!(s.remove_document(PICKER_SYNC,false));assert!(s.invalidated);
+        assert!(s.agent.is_none()&&s.picker.is_none());
+        assert!(matches!(s.reclaim,Some(None))&&matches!(s.handoff,Some(None))&&matches!(s.support,Some(None)));
+        s.invalidated=false;s.reclaim=None;
+        assert!(s.remove_document(VPS_RECLAIM,true));assert!(matches!(s.reclaim,Some(None)));assert!(!s.invalidated);
+    }
     #[test]fn sync_target_is_exact_and_retry_is_bounded(){
         let r=super::sync_target(false);
         let Some(super::listen_request::TargetChange::AddTarget(t))=r.target_change else{panic!()};

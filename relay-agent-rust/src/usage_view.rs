@@ -1,5 +1,8 @@
 //! Read-only v195 D173 VPS Usage snapshot: no extra provider resources.
 //! Provider totals and local estimates are distinct. Unavailable never means zero.
+//! The inactive D160UsageClient's get_firestore_usage POST and D160/D161
+//! gateway envelope must not be revived; v195 starts InitializeD173VpsUsage.
+//! The current Worker aggregate is the sole usage snapshot admission.
 use serde_json::Value;
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Hash)]
 pub enum Window{Day,Week,Month,Cycle}
@@ -456,6 +459,12 @@ mod tests{
         let raw=serde_json::to_vec(&json!({"schema":"D173_VPS_USAGE_V1","collected_at":"2026-12-07T01:00:00Z","items":[billing,{"id":"cf_worker_requests","label":"Worker","status":"OK","points":[{"at":"2026-12-07T00:00:00Z","value":1}]}]})).unwrap();
         let cached=cache_projection(&raw).unwrap();
         assert_eq!(parse_at(&cached,now).unwrap().cycle_bounds,bounds);
+    }
+    #[test]fn retired_d160_gateway_usage_is_not_a_current_snapshot(){
+        let old=json!({"ok":true,"service":"SUPRA_AGENT_OPERATIONS_USAGE_D160","revision":"D161-GW-v2","project":"supra-inventory-beta","quota":{"reads":0},"collected_at":"2026-12-07T01:00:00Z"});
+        let bytes=serde_json::to_vec(&old).unwrap();
+        assert!(parse(&bytes).is_none());assert!(cache_projection(&bytes).is_none());
+        for window in Window::ALL{assert!(window.path().starts_with("/api/agent/vps-usage?window="));}
     }
     #[test]fn exact_schema_missing_and_real_zero_are_distinct(){
         let mut v=json!({"schema":"D173_VPS_USAGE_V1","collected_at":"2026-12-07T00:00:00Z","items":[

@@ -180,9 +180,12 @@ pub fn record_http_outcome(component:&'static str,method:&'static str,status:u16
     let failure=match status{401=>"HTTP_401",403=>"HTTP_403",429=>"HTTP_429",500..=u16::MAX=>"HTTP_5XX",0=>"NETWORK",_=>"OTHER_FAILURE"};
     record_outcome(component,method,(200..300).contains(&status),elapsed,failure);
 }
+fn valid_ha_pair(cause:&str,outcome:&str)->bool{
+    matches!((cause,outcome),("NEXT_A_LIVENESS","COMMON_FIRESTORE")|("PRIMARY_LEASE","GET_ATTEMPT"))
+}
 pub fn record_ha_diagnostic(cause:&'static str,outcome:&'static str){
     let at=now_ms();let Some(h)=hour(at)else{return;};
-    if !matches!((cause,outcome),("NEXT_A_LIVENESS","COMMON_FIRESTORE")|("PRIMARY_LEASE","GET_ATTEMPT")){return;}
+    if !valid_ha_pair(cause,outcome){return;}
     let _=with(at,|s|add(&mut s.ha,format!("{h}|{cause}|{outcome}"),1));
 }
 pub fn record_listener_event(stream:&str,outcome:&str){
@@ -273,7 +276,7 @@ fn valid_map(raw:&str,kind:u8)->bool{
                 matches!(*result,"SUCCESS"|"HTTP_401"|"HTTP_403"|"HTTP_429"|"HTTP_5XX"|"NETWORK"|"OTHER_FAILURE"),
             // HA audit labels require an explicitly registered fixed code;
             // never accept arbitrary persisted strings into an outbound bundle.
-            (3,[_,cause,outcome])=>matches!((*cause,*outcome),("NEXT_A_LIVENESS","COMMON_FIRESTORE")|("PRIMARY_LEASE","GET_ATTEMPT")) || (valid_component(cause)&&matches!(*outcome,"unknown"|"SUCCESS"|"FAILED"|"READY"|"DEFERRED")),
+            (3,[_,cause,outcome])=>valid_ha_pair(cause,outcome),
             (4,[_,stream,event])=>matches!(*stream,"PENDING"|"HANDOFF"|"AGENT_SYNC")&&
                 matches!(*event,"OPEN"|"CONNECTED"|"DOCUMENT"|"REMOVED"|"RECONNECT"|"ENDED"|"FAILED"),
             _=>false,
@@ -369,6 +372,14 @@ mod tests{
         assert_eq!(d.warnings[0].counts.reads,31_500);
         for key in 3..30{d.roll(key);d.counts.reads=31_499;d.record(h,"GET",false,"ROLE_READ");}
         assert_eq!(d.warnings.len(),MAX_QUEUED_WARNINGS);
+    }
+    #[test]fn ha_audit_is_limited_to_active_common_channel_pairs(){
+        for (cause,outcome) in [("NEXT_A_LIVENESS","COMMON_FIRESTORE"),("PRIMARY_LEASE","GET_ATTEMPT")]{
+            assert!(valid_ha_pair(cause,outcome));assert!(valid_map(&format!("20261208T09|{cause}|{outcome}:1"),3));
+        }
+        for (cause,outcome) in [("RTDB_HEARTBEAT","SUCCESS"),("ROLE_READ","READY"),("NEXT_A_LIVENESS","GET_ATTEMPT")]{
+            assert!(!valid_ha_pair(cause,outcome));assert!(!valid_map(&format!("20261208T09|{cause}|{outcome}:1"),3));
+        }
     }
     #[test]fn audit_bounds_and_outcomes(){
         let mut d=Day::default();let h="20261208T09";

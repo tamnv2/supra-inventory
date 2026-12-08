@@ -148,6 +148,10 @@ fn cpu_delta(before:Cpu,now:Cpu)->Option<f64>{
     if total==0{return Some(0.0);}
     Some(100.0*total.saturating_sub(idle) as f64/total as f64)
 }
+fn process_cpu_percent(previous:u64,current:u64,elapsed:f64,cores:usize)->Option<f64>{
+    if !elapsed.is_finite()||elapsed<=0.0||cores==0{return None;}
+    Some((current.checked_sub(previous)? as f64/10_000_000.0/elapsed/cores as f64*100.0).clamp(0.0,100.0))
+}
 fn uptime_text(creation:u64,now:u64)->Option<String>{
     if creation==0{return None;}
     let secs=now.checked_sub(creation)?/10_000_000;
@@ -193,12 +197,8 @@ impl Sampler{
         let proc_cpu=if process_ok{
             let ticks=pk.ticks().saturating_add(pu.ticks());
             let now=Instant::now();
-            let cores=std::thread::available_parallelism().map(|n|n.get()).unwrap_or(1) as f64;
-            self.process.replace((ticks,now)).and_then(|(previous,at)|{
-                let elapsed=now.duration_since(at).as_secs_f64();
-                if elapsed<=0.0{return None;}
-                Some((ticks.checked_sub(previous)? as f64/10_000_000.0/elapsed/cores*100.0).clamp(0.0,100.0))
-            })
+            let cores=std::thread::available_parallelism().map(|n|n.get()).unwrap_or(1);
+            self.process.replace((ticks,now)).and_then(|(previous,at)|process_cpu_percent(previous,ticks,now.duration_since(at).as_secs_f64(),cores))
         }else{self.process=None;None};
         let mut pm:ProcessMemory=unsafe{std::mem::zeroed()};
         pm.length=size_of::<ProcessMemory>() as u32;
@@ -290,6 +290,14 @@ mod tests{
         assert_eq!(tray_summary(None,"--",None),"CPU -- | RAM -- | Disk --");
         assert_eq!(tray_summary(Some(0.0),"4.0/8.0 GB",Some(12.4)),"CPU 0% | RAM 4.0/8.0 GB | Disk 12%");
         assert_eq!(tray_summary(Some(f64::NAN),"--",Some(-1.0)),"CPU -- | RAM -- | Disk --");
+    }
+    #[test]fn process_cpu_uses_elapsed_and_logical_processor_count(){
+        assert_eq!(process_cpu_percent(0,10_000_000,1.0,4),Some(25.0));
+        assert_eq!(process_cpu_percent(10,10,1.0,4),Some(0.0));
+        assert_eq!(process_cpu_percent(0,100_000_000,1.0,4),Some(100.0));
+        assert_eq!(process_cpu_percent(2,1,1.0,4),None);
+        assert_eq!(process_cpu_percent(0,1,0.0,4),None);
+        assert_eq!(process_cpu_percent(0,1,f64::NAN,4),None);
     }
     #[test]fn process_uptime_uses_checked_filetime(){
         assert_eq!(uptime_text(10_000_000,37_240_000_000).as_deref(),Some("1g 02p 03s"));
