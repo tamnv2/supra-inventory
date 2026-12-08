@@ -7696,7 +7696,7 @@
     "journal": "ops/change-continuity/D173.json",
     "working_branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
-    "latest_checkpoint_id": "D173-E454",
+    "latest_checkpoint_id": "D173-E455",
     "checkpoint_date_vn": "2026-12-08",
     "capture_policy": "AGGREGATE_ALL_MATERIAL_FACTS_IN_ATOMIC_BATCH__VERIFY_READBACK__NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
@@ -15360,8 +15360,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_PARITY_TRACKER_RECONSTRUCTED__M2_AUTH_REFRESH_FENCE_CANDIDATE__CI_PENDING__RELEASE_HOLD",
-    "ci": "E454_EXACT_SOURCE_CI_PENDING__E453_NATIVE_5_OF_5_PASS",
+    "code": "RUST_M2_ROLE_HINT_AND_PARITY_REVIEW_CANDIDATE__CI_PENDING__RELEASE_HOLD",
+    "ci": "E455_EXACT_SOURCE_CI_PENDING__E453_NATIVE_5_OF_5_PASS",
     "release": "HOLD_PARITY_AND_REQUIRED_GATES",
     "field_pass": false,
     "owner_pass": false,
@@ -15390,7 +15390,7 @@
     "release_key_verification": "OWNER_PUBLIC_PIN_ENFORCED__PROTECTED_SECRET_MATCH_PENDING",
     "isolated_test_policy": "E413_OWNER_APPROVED_PRIVATE_OFFLINE_TEST_ADMISSION__NO_LIVE_WORKER__PRODUCTION_PARITY_UNCHANGED",
     "parity_tracker": "relay-agent-rust/PARITY_CHECKLIST.md",
-    "parity_verified_items": 6,
+    "parity_verified_items": 8,
     "parity_total_items": 92,
     "parity_mapping": "RECONSTRUCTED_85_FILES_PLUS_7_SUBFLOWS__NOT_HISTORICAL_ID_EQUIVALENCE"
   }

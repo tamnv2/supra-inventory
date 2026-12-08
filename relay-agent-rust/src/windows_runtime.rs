@@ -559,7 +559,8 @@ impl<'a> SessionRuntime<'a>{
     pub fn login(&mut self,identifier:&str,password:&str,preferred_role:Option<&str>,
         confirm_replacement:impl FnMut(&str)->bool)->Result<(),Error>{
         if self.session.is_some(){return Err(Error::AlreadyAuthenticated);}
-        let s=session_lifecycle::login_and_claim(&mut self.auth,&mut self.store,identifier,password,preferred_role,
+        let hint=if preferred_role.is_none(){windows_session::load_role_hint(&self.paths.role_hints,identifier)}else{None};
+        let s=session_lifecycle::login_and_claim(&mut self.auth,&mut self.store,identifier,password,preferred_role.or(hint.as_deref()),
             &self.instance,&self.machine,now_ms,confirm_replacement).map_err(Error::Shared)?;
         let privileged=auth::privileged_login(&s.login_name).is_some();
         let verifier=if privileged{windows_session::clear_session(&self.paths.exit_verifier)}
@@ -570,6 +571,9 @@ impl<'a> SessionRuntime<'a>{
             let _=windows_session::clear_session(&self.paths.exit_verifier);
             return Err(if release.is_err(){Error::ReleaseDeferred}else{Error::LocalStorage});
         }
+        // Only a fully admitted, persisted ordinary login updates the hint.
+        // A failed preference write never changes authorization or login success.
+        if !privileged{let _=windows_session::save_role_hint(&self.paths.role_hints,identifier,&s.role);}
         self.session=Some(std::sync::Arc::new(s));Ok(())
     }
     pub fn restore(&mut self)->Result<bool,Error>{

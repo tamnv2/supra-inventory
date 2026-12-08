@@ -96,6 +96,42 @@ pub(crate) fn atomic_write(path:&Path,bytes:&[u8])->io::Result<()>{
     if result.is_err(){let _=fs::remove_file(&tmp);}
     result
 }
+// v195 role hint: the SHA-256 fingerprint is only a local probe-order hint.
+// It cannot grant a role; authenticated claims and session CAS remain required.
+fn role_hint_key(identifier:&str)->Option<String>{
+    use sha2::{Digest,Sha256};
+    if crate::auth::privileged_login(identifier).is_some()||
+        crate::auth::firebase_email(identifier,"ADMIN").is_err(){return None;}
+    let hash=Sha256::digest(identifier.trim().to_ascii_lowercase().as_bytes());
+    Some(hash[..6].iter().map(|b|format!("{b:02x}")).collect::<Vec<_>>().join(""))
+}
+fn role_hints(path:&Path)->io::Result<serde_json::Map<String,Value>>{
+    use std::io::Read;
+    let mut bytes=Vec::new();
+    fs::File::open(path)?.take(MAX_FILE as u64+1).read_to_end(&mut bytes)?;
+    if bytes.len()>MAX_FILE{return Err(invalid());}
+    serde_json::from_slice(&bytes).map_err(|_|invalid())
+}
+pub(crate) fn load_role_hint(path:&Path,identifier:&str)->Option<String>{
+    let key=role_hint_key(identifier)?;
+    let hints=role_hints(path).ok()?;
+    let role=hints.get(&key)?.as_str()?;
+    matches!(role,"ADMIN"|"PICKPACK_ADMIN").then(||role.to_owned())
+}
+pub(crate) fn save_role_hint(path:&Path,identifier:&str,role:&str)->io::Result<()>{
+    if !matches!(role,"ADMIN"|"PICKPACK_ADMIN"){return Err(invalid());}
+    let key=role_hint_key(identifier).ok_or_else(invalid)?;
+    let mut hints=role_hints(path).unwrap_or_default();
+    if hints.get(&key).and_then(Value::as_str)==Some(role){return Ok(());}
+    // Retain only fingerprint/role entries; do not propagate arbitrary data
+    // from a corrupted local preference file.
+    hints.retain(|k,v|k.len()==12&&k.bytes().all(|b|b.is_ascii_hexdigit())&&
+        matches!(v.as_str(),Some("ADMIN"|"PICKPACK_ADMIN")));
+    hints.insert(key,Value::String(role.to_owned()));
+    let bytes=serde_json::to_vec(&hints).map_err(|_|invalid())?;
+    if bytes.len()>MAX_FILE{return Err(invalid());}
+    atomic_write(path,&bytes)
+}
 /// E141 local opt-in only: encrypted exact binding, never session credentials.
 pub(crate) fn monitor_opt_in(path:&Path,binding:&[u8])->bool{
     use std::io::Read;
@@ -203,6 +239,24 @@ mod tests{
         clear_session(&p).unwrap();assert!(load_session(&p).unwrap().is_none());
         fs::write(&p,b"invalid encrypted blob").unwrap();
         assert!(load_session(&p).is_err());
+    }
+    #[test]
+    fn role_hint_is_local_bounded_and_not_an_authority(){
+        let t=Temp::new();let p=t.0.join("role-hints.json");
+        assert_eq!(load_role_hint(&p,"Example"),None);
+        save_role_hint(&p," Example ","PICKPACK_ADMIN").unwrap();
+        assert_eq!(load_role_hint(&p,"example").as_deref(),Some("PICKPACK_ADMIN"));
+        assert_eq!(load_role_hint(&p,"other"),None);
+        assert_eq!(load_role_hint(&p,"admin"),None);
+        assert!(save_role_hint(&p,"example","OWNER").is_err());
+        let raw=fs::read_to_string(&p).unwrap();
+        assert!(!raw.contains("example"));
+        save_role_hint(&p,"example","PICKPACK_ADMIN").unwrap();
+        assert_eq!(fs::read_to_string(&p).unwrap(),raw);
+        fs::write(&p,b"bad json").unwrap();
+        assert_eq!(load_role_hint(&p,"example"),None);
+        save_role_hint(&p,"example","ADMIN").unwrap();
+        assert_eq!(load_role_hint(&p,"example").as_deref(),Some("ADMIN"));
     }
     #[test]
     fn identity_persists_without_colliding_across_paths(){

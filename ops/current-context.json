@@ -18,10 +18,10 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E454",
+    "checkpoint_id": "D173-E455",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_PARITY_TRACKER_RECONSTRUCTED__M2_AUTH_REFRESH_FENCE_CANDIDATE__CI_PENDING__RELEASE_HOLD",
+    "status": "RUST_M2_ROLE_HINT_AND_PARITY_REVIEW_CANDIDATE__CI_PENDING__RELEASE_HOLD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
@@ -38,7 +38,7 @@
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "D173 E454 Rust-only parity tracker and auth refresh/receipt fences; no provider or accepted-base mutation"
+    "scope": "D173 E455 Rust-only role hint cache and source/test parity reconciliation; no provider or accepted-base mutation"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",

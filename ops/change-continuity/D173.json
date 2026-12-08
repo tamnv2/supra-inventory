@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E454",
+    "id": "D173-E455",
     "date_vn": "2026-12-08",
-    "summary": "E453 native 5/5 PASS; reconstruct durable 92-item tracker 6/92; M2 refresh/receipt candidate",
-    "status": "RUST_PARITY_TRACKER_RECONSTRUCTED__M2_AUTH_REFRESH_FENCE_CANDIDATE__CI_PENDING__RELEASE_HOLD",
+    "summary": "M2 role hint cache candidate; P21/P23 verified source/test comparison; 8/92",
+    "status": "RUST_M2_ROLE_HINT_AND_PARITY_REVIEW_CANDIDATE__CI_PENDING__RELEASE_HOLD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -10244,6 +10244,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E455",
+      "date_vn": "2026-12-08",
+      "kind": "TECHNICAL_FINDING",
+      "owner_approval": true,
+      "change_id": "D173",
+      "topic": "M2 role probe cache and source-evidenced session gate/startup parity",
+      "status": "RUST_M2_ROLE_HINT_AND_PARITY_REVIEW_CANDIDATE__CI_PENDING__RELEASE_HOLD",
+      "facts": [
+        "Compared v195 Program.cs role hint methods to Rust login integration: Rust previously passed no preferred role from native UI. Port local SHA256 first-six-byte fingerprint and validated role hint into independent v2 path; persist only after authenticated shared CAS and DPAPI success, atomic best effort, bounded JSON, no authority grant. Existing dependency and provider path reused; one ordinary role probe avoided when cached role succeeds, actual production usage unmeasured.",
+        "Compared full v195 FirestoreAgentSessionGate.cs and UserStartupRegistration.cs to Rust equivalents and integrated call sites; E453 native CAS and registry tests support P21/P23 source-scoped check marks, not field or whole M2 parity. Correct P25 mapping to bulk Picker revoke, not remote-agent commands. Checklist 8/92; E454 refresh and E455 role cache remain pending exact CI.",
+        "Reviewed initial M3 legacy AgentLeaderCoordinator.cs: old RTDB coordinator differs from Firestore HA path. Do not reintroduce old polling without verifying active call graph. No change to HA or legacy C#."
+      ],
+      "evidence": "E453 exact native run 47977856860 PASS; E454 d76782dcd0e4ad08c19730c69e34a180ad2a5890 authority 47979084628/state 47979084655/isolation 47979084662 PASS; E454 native 47979084544 in progress with host/DOM PASS at review.",
+      "unverified": [
+        "E454/E455 final native CI; P19/P20/P22/P24/P25/P27; whole M1/M2 and M3 onward, mixed fleet/runtime and release gates; original historical mapping equivalence."
+      ],
+      "next_action": "Read checklist at fresh PR HEAD, inspect exact CI, finish unresolved M2 paths and verify active v195 HA call graph before M3 port.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -11552,8 +11576,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_PARITY_TRACKER_RECONSTRUCTED__M2_AUTH_REFRESH_FENCE_CANDIDATE__CI_PENDING__RELEASE_HOLD",
-    "ci": "E454_EXACT_SOURCE_CI_PENDING__E453_NATIVE_5_OF_5_PASS",
+    "code": "RUST_M2_ROLE_HINT_AND_PARITY_REVIEW_CANDIDATE__CI_PENDING__RELEASE_HOLD",
+    "ci": "E455_EXACT_SOURCE_CI_PENDING__E453_NATIVE_5_OF_5_PASS",
     "release": "HOLD_PARITY_AND_REQUIRED_GATES",
     "field_pass": false,
     "owner_pass": false,
@@ -11582,7 +11606,7 @@
     "release_key_verification": "OWNER_PUBLIC_PIN_ENFORCED__PROTECTED_SECRET_MATCH_PENDING",
     "isolated_test_policy": "E413_OWNER_APPROVED_PRIVATE_OFFLINE_TEST_ADMISSION__NO_LIVE_WORKER__PRODUCTION_PARITY_UNCHANGED",
     "parity_tracker": "relay-agent-rust/PARITY_CHECKLIST.md",
-    "parity_verified_items": 6,
+    "parity_verified_items": 8,
     "parity_total_items": 92,
     "parity_mapping": "RECONSTRUCTED_85_FILES_PLUS_7_SUBFLOWS__NOT_HISTORICAL_ID_EQUIVALENCE"
   }

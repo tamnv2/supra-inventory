@@ -252,6 +252,17 @@ mod tests{
         let mut f=fake(vec![Ok(Response{status:403,body:Value::Null})]);
         assert_eq!(login(&mut f,"Example","synthetic",None,0).err(),Some(Error::Http(403)));assert_eq!(f.calls.len(),1);
     }
+    #[test]fn preferred_role_reduces_probe_without_granting_authority(){
+        let mut f=fake(vec![Ok(response(PICKPACK,PICKPACK,PROJECT,true))]);
+        assert_eq!(login(&mut f,"Example","synthetic",Some(PICKPACK),0).unwrap().role,PICKPACK);
+        assert_eq!(f.calls.len(),1);assert_eq!(f.calls[0].1["email"],"pickpack_admin.example@auth.supra.invalid");
+        let mut f=fake(vec![Ok(Response{status:400,body:Value::Null}),Ok(response(ADMIN,ADMIN,PROJECT,true))]);
+        assert_eq!(login(&mut f,"Example","synthetic",Some(PICKPACK),0).unwrap().role,ADMIN);
+        assert_eq!(f.calls.len(),2);assert_eq!(f.calls[1].1["email"],"admin.example@auth.supra.invalid");
+        let mut f=fake(vec![Ok(response(ADMIN,ADMIN,PROJECT,true))]);
+        assert_eq!(login(&mut f,"Example","synthetic",Some(PICKPACK),0).err(),Some(Error::Unauthorized));
+        assert_eq!(f.calls.len(),1);
+    }
     #[test]fn privileged_only_transport_failure_falls_back(){
         let mut f=fake(vec![Err(Error::Network),Ok(response(ADMIN,ADMIN,PROJECT,false))]);
         let s=login(&mut f,"VPS","synthetic",None,0).unwrap();

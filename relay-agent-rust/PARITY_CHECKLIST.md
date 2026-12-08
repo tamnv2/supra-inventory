@@ -3,7 +3,7 @@
 **PR #1006 only; temporary tracker; remove before release merge as directed by Owner.**
 
 - Source pin: `relay-agent-v195` release SHA `1ad55bb30f65d2e4e374692401f9ae102e0769d8`; 85 files verified via both GitHub source directories (77 Agent C# + 6 Agent support/build files + 2 Host files). The former 92-item list was not found on the current GitHub tree/journal; this is a transparent reconstruction, not an assertion of identical original IDs. 85 file obligations + 7 separately tracked high-risk subflows = 92. Subflows do not imply completion of their parent file.
-- Progress: **6/92** source-scoped items with recorded implementation and exact E453 native CI evidence; 86 unchecked means not yet reconciled, not necessarily unimplemented. Whole M1/M2, operational parity, mixed-version live workflows, legacy required-gate applicability, protected signing and release remain unverified. No Owner/FIELD PASS inferred.
+- Progress: **8/92** source-scoped items with recorded implementation and exact E453 native CI evidence; 84 unchecked means not yet reconciled, not necessarily unimplemented. Whole M1/M2, operational parity, mixed-version live workflows, legacy required-gate applicability, protected signing and release remain unverified. No Owner/FIELD PASS inferred.
 - Exact E453 source `def6ebab73e868aa50bcc90852c570fb53bc0fdf`; [native run 47977856860](https://github.com/tamnv2/supra-inventory/actions/runs/47977856860) five jobs PASS, Authority/State/D172 guards PASS. E454 changes require their own CI. Checked items describe the stated subflow only, not full runtime parity.
 - Stable IDs: do not renumber/delete/add rows to inflate progress. Read this file at current PR HEAD before each cluster; update evidence, source SHA, test run and count in the same atomic cluster checkpoint. Check only source-backed, integrated and tested obligations. Preserve stronger Rust safety fences and independent local paths. Unchecked mappings are review targets, not proof of implementation. No changes to legacy C#, D172, Stable, main or shared provider.
 
@@ -28,15 +28,15 @@
 - [x] P17 — relay-agent/FirestoreAgentSync.cs + FirestoreAgentLeaderCoordinator.cs / combined listener and HA audit labels → windows_realtime.rs; windows_runtime.rs; usage_guard.rs. E451, E453 native 5/5; exact C# label spelling not universal
 - [x] P18 — relay-agent/FirestoreQuotaGuard.cs + AgentConnectionDiagnostics.cs / rising quota warning integration → usage_guard.rs; connection_diagnostics.rs; windows_logs.rs. E452, E453 native 5/5; numeric typed envelope
 
-## M2 — Auth, session and local runtime (1/9)
+## M2 — Auth, session and local runtime (3/9)
 
 - [ ] P19 — relay-agent/D165PrivilegedAuth.cs → auth.rs; windows_http.rs; windows_runtime.rs. Full file parity and runtime evidence not yet reconciled.
 - [ ] P20 — relay-agent/ExitAuthorization.cs → windows_session.rs; agent_window.rs. Full file parity and runtime evidence not yet reconciled.
-- [ ] P21 — relay-agent/FirestoreAgentSessionGate.cs → session_gate.rs; firestore_session.rs; session_lifecycle.rs. Full file parity and runtime evidence not yet reconciled.
+- [x] P21 — relay-agent/FirestoreAgentSessionGate.cs → session_gate.rs; firestore_session.rs; session_lifecycle.rs. E455 source comparison; E453 native CI includes actual v195/Rust shared CAS loopback; missing revision fails closed; live fleet unverified.
 - [ ] P22 — relay-agent/AgentRuntimeGuard.cs → windows_watchdog.rs. Full file parity and runtime evidence not yet reconciled.
-- [ ] P23 — relay-agent/UserStartupRegistration.cs → windows_startup.rs. Full file parity and runtime evidence not yet reconciled.
-- [ ] P24 — relay-agent/Program.cs → main.rs; agent_window.rs; windows_runtime.rs; auth.rs; windows_session.rs. Full file parity and runtime evidence not yet reconciled.
-- [ ] P25 — relay-agent/D161AdminControl.cs → remote_control.rs; auth.rs; windows_runtime.rs. Full file parity and runtime evidence not yet reconciled.
+- [x] P23 — relay-agent/UserStartupRegistration.cs → windows_startup.rs. E455 source comparison; E453 native registry roundtrip; integrated initialize/set/read, separate v2 Run value and install admission; field startup unverified.
+- [ ] P24 — relay-agent/Program.cs → main.rs; agent_window.rs; windows_runtime.rs; auth.rs; windows_session.rs. E455 candidate: isolated v195 role-hint probe order, validated claims, local fingerprint and atomic best-effort persistence; exact CI and remaining whole-file comparison pending.
+- [ ] P25 — relay-agent/D161AdminControl.cs → picker_admin.rs; windows_http.rs; windows_runtime.rs; agent_window.rs. Corrected mapping to bulk Picker revoke/confirmation; full parity pending.
 - [x] P26 — relay-agent/D165PrivilegedAuth.cs / privileged reauth receipt fence → auth.rs; windows_runtime.rs. E453, E453 native 5/5; HTTP success AND verified receipt AND optional boolean ok
 - [ ] P27 — relay-agent/Program.cs / refresh definitive revocation vs transient failure → auth.rs; windows_runtime.rs; agent_window.rs. E454 candidate: exact CI pending; fail-closed revocation classification and native expiration path
 
