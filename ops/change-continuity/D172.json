@@ -3,11 +3,11 @@
   "project_key": "supra-inventory",
   "source_repo": "tamnv2/supra-inventory",
   "change_id": "D172",
-  "working_branch": "fix/d172-e064-r3-sheet-header-resilience-20261208",
-  "pr": 1008,
+  "working_branch": "docs/d172-e064-r3-production-receipt-20261208",
+  "pr": null,
   "accepted_base": "D169_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D172-E064-R15-HEADER-RESILIENCE-RELEASE-PIN",
+    "id": "D172-E064-R16-R3-PRODUCTION-RECEIPT",
     "date_vn": "2026-12-08"
   },
   "deployment_gate": "E063_EXACT_CI_WORKER_PRODUCTION_AND_SIGNED_OBPP_V12_OTA_PASS__FIELD_OWNER_FALSE__NO_PRODUCTION_200_QA__D172_PENDING_HOLD",
@@ -1991,6 +1991,38 @@
       ],
       "field_pass": false,
       "owner_pass": false
+    },
+    {
+      "id": "D172-E064-R16-R3-PRODUCTION-RECEIPT",
+      "date_vn": "2026-12-08",
+      "kind": "PRODUCTION_WORKER_RELEASE_RECEIPT",
+      "status": "CODE_CI_RELEASE_PASS__FIELD_OWNER_PENDING",
+      "pr": 1008,
+      "source_sha": "09327bfcc15801321da3542d6e06c54cec69a1ce",
+      "final_pr_head": "17a89b8b5ae0d32bb3b7125c5f87e93c60554d7a",
+      "main_sha": "0d428cc5169eeba3111dff2bcc5b4bb7038d947f",
+      "final_ci": {
+        "d172_backend": 48099722890,
+        "shared_e123": 48099722839,
+        "authority": 48099722593,
+        "state": 48099722513,
+        "worker_only_gate": 48099722639
+      },
+      "worker_run": 48100119824,
+      "worker_job": 147596859705,
+      "health": "HTTP 200; exact main SHA; schema 17/17; storage true; missing 0; operational 7/7; verified official host",
+      "signed_apk_release": "SKIPPED",
+      "signed_tag_unchanged": "obpp1291-v12",
+      "signed_apk_digest_unchanged": "sha256:e0f93b5633358fc7e55f3bd2ec43986e323905e8bea492cdf266d9e3178f07b5",
+      "sheet_readback": "Registered record tab A1:C1002: header ID; 37 active distinct IDs, unchanged from pre-release. No production fault injection, no synthetic records and no direct business writes.",
+      "limitations": [
+        "No authenticated PDA field test or forced production header corruption; full Core/Sheet convergence and actual Usage delta unverified.",
+        "Ambiguous physical layout or no matching Core witness on a nonempty damaged-header tab remains fail-closed.",
+        "Global CI not all green: legacy Web/UI and Agent version checks fail on unchanged unrelated sources; scoped required gates passed and normal protected PR merge succeeded. No check bypass or branch protection change."
+      ],
+      "field_pass": false,
+      "owner_pass": false,
+      "d172_lifecycle": "PENDING_HOLD"
     }
   ],
   "resume": {
