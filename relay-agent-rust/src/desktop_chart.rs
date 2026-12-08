@@ -63,7 +63,7 @@ pub(super) fn push(window:H,row:[Option<f64>;6],details:[String;5]){
     unsafe{InvalidateRect(window,ptr::null(),0);}
 }
 fn series_value(row:&[Option<f64>;6],idx:usize)->Option<f64>{
-    if idx==6{let total=row[4]?+row[5]?;total.is_finite().then_some(total)}
+    if idx==6{if row[4].is_none()&&row[5].is_none(){return None;}let total=row[4].unwrap_or(0.0)+row[5].unwrap_or(0.0);total.is_finite().then_some(total)}
     else{row.get(idx).copied().flatten()}
 }
 pub(super) fn register(instance:H)->io::Result<()>{
@@ -197,7 +197,8 @@ mod tests{
         assert_eq!(h.points[0][2],None);assert_eq!(h.points[0][3],None);
         assert!(h.network_scale>=220.0);
         assert_eq!(series_value(&h.points[0],6),Some(201.0));assert!(h.detail_network_scale>=221.0);
-        assert_eq!(series_value(&[None,None,None,None,Some(1.0),None],6),None);
+        assert_eq!(series_value(&[None,None,None,None,Some(1.0),None],6),Some(1.0));
+        assert_eq!(series_value(&[None;6],6),None);
         for _ in 0..60{h.push([None,None,None,None,Some(1.0),Some(0.0)]);}
         assert_eq!(h.points.len(),60);assert!(h.network_scale>1.1);
         assert!(h.points.iter().all(|p|p[0].is_none()));

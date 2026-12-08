@@ -77,6 +77,7 @@ pub mod release_signing;
 pub mod usage_view;
 pub mod usage_export;
 pub mod connection_diagnostics;
+mod wms_diagnostics;
 
 #[cfg(windows)]
 pub mod windows_update;

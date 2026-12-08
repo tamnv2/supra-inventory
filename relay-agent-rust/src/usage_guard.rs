@@ -11,6 +11,7 @@ pub const SOFT_WRITES_PER_DAY:u64=15_000;
 pub const SOFT_DELETES_PER_DAY:u64=3_000;
 const MAX_KEYS:usize=320;
 const RESILIENCE_BUDGET:u64=2_000;
+const MAX_QUEUED_WARNINGS:usize=18;
 type AuditMap=BTreeMap<String,u64>;
 #[derive(Clone,Copy,Default,Debug,PartialEq,Eq)]
 pub struct Counts{pub reads:u64,pub writes:u64,pub deletes:u64,pub resilience:u64}
@@ -50,7 +51,7 @@ fn with<R>(at:i64,f:impl FnOnce(&mut Day)->R)->Option<R>{
     let key=day_key(at)?;
     let mut guard=STATE.lock().ok()?;
     let state=guard.get_or_insert_with(Day::default);
-    if state.key!=key{*state=Day{key,..Day::default()};}
+    state.roll(key);
     Some(f(state))
 }
 fn hour(at:i64)->Option<String>{
@@ -107,12 +108,21 @@ impl Warning{
     }
 }
 impl Day{
+    fn roll(&mut self,key:i64){
+        if self.key!=key{
+            // A quota request can cross midnight before the existing log lane
+            // drains. Reset counters/maps, not the bounded pending notices.
+            let warnings=std::mem::take(&mut self.warnings);
+            *self=Day{key,warnings,..Day::default()};
+        }
+    }
     fn warning(&mut self,extra:bool)->Option<Warning>{
         let next=[band(self.counts.reads,SOFT_READS_PER_DAY),band(self.counts.writes,SOFT_WRITES_PER_DAY),band(self.counts.deletes,SOFT_DELETES_PER_DAY)];
         if !next.iter().zip(self.bands).any(|(n,o)|*n>o){return None;}
         for (old,new) in self.bands.iter_mut().zip(next){*old=(*old).max(new);}
         let warning=Warning{counts:self.counts,level:self.bands.into_iter().max().unwrap_or(0),document_aware:extra};
         // At most nine rising band transitions per quota day, no per-request disk I/O.
+        if self.warnings.len()==MAX_QUEUED_WARNINGS{self.warnings.remove(0);}
         self.warnings.push(warning);
         Some(warning)
     }
@@ -332,6 +342,15 @@ mod tests{
         assert_eq!(d.warnings.iter().map(|w|w.level).collect::<Vec<_>>(),vec![70,85,95]);
         assert!(d.warnings[1].document_aware);
         assert_eq!(d.warnings[2].counts.reads,42_750);
+    }
+    #[test]fn pacific_rollover_keeps_undrained_warning_and_resets_counts(){
+        let mut d=Day{key:1,..Day::default()};let h="20261208T09";
+        d.counts.reads=31_499;d.record(h,"GET",false,"ROLE_READ");
+        d.roll(2);assert_eq!(d.counts,Counts::default());assert!(d.hourly.is_empty());
+        assert_eq!(d.bands,[0;3]);assert_eq!(d.warnings.len(),1);
+        assert_eq!(d.warnings[0].counts.reads,31_500);
+        for key in 3..30{d.roll(key);d.counts.reads=31_499;d.record(h,"GET",false,"ROLE_READ");}
+        assert_eq!(d.warnings.len(),MAX_QUEUED_WARNINGS);
     }
     #[test]fn audit_bounds_and_outcomes(){
         let mut d=Day::default();let h="20261208T09";

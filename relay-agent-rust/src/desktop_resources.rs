@@ -17,6 +17,7 @@ extern "system"{
     fn GetSystemTimes(idle:*mut FileTime,kernel:*mut FileTime,user:*mut FileTime)->i32;
     fn GlobalMemoryStatusEx(status:*mut MemoryStatus)->i32;
     fn GetCurrentProcess()->*mut c_void;
+    fn GetSystemTimeAsFileTime(now:*mut FileTime);
     fn GetProcessTimes(process:*mut c_void,creation:*mut FileTime,exit:*mut FileTime,kernel:*mut FileTime,user:*mut FileTime)->i32;
     fn K32GetProcessMemoryInfo(process:*mut c_void,counters:*mut ProcessMemory,size:u32)->i32;
     fn GetActiveProcessorCount(group:u16)->u32;
@@ -144,8 +145,13 @@ struct Cpu{idle:u64,kernel:u64,user:u64}
 fn cpu_delta(before:Cpu,now:Cpu)->Option<f64>{
     let idle=now.idle.checked_sub(before.idle)?;
     let total=now.kernel.checked_sub(before.kernel)?.checked_add(now.user.checked_sub(before.user)?)?;
-    if total==0{return None;}
+    if total==0{return Some(0.0);}
     Some(100.0*total.saturating_sub(idle) as f64/total as f64)
+}
+fn uptime_text(creation:u64,now:u64)->Option<String>{
+    if creation==0{return None;}
+    let secs=now.checked_sub(creation)?/10_000_000;
+    Some(format!("{}g {:02}p {:02}s",secs/3600,(secs/60)%60,secs%60))
 }
 pub(super) struct Sample{pub text:String,pub values:[Option<f64>;6],pub details:[String;5]}
 #[derive(Default)]
@@ -165,7 +171,12 @@ impl Sampler{
         let ram=if ram_ok{format!("{:.1}/{:.1} GB",(m.total-m.available) as f64/1073741824.0,m.total as f64/1073741824.0)}else{"--".into()};
         let handle=unsafe{GetCurrentProcess()};
         let(mut creation,mut exit,mut pk,mut pu)=(FileTime::default(),FileTime::default(),FileTime::default(),FileTime::default());
-        let proc_cpu=if unsafe{GetProcessTimes(handle,&mut creation,&mut exit,&mut pk,&mut pu)}!=0{
+        let process_ok=unsafe{GetProcessTimes(handle,&mut creation,&mut exit,&mut pk,&mut pu)}!=0;
+        let uptime=if process_ok{
+            let mut wall=FileTime::default();unsafe{GetSystemTimeAsFileTime(&mut wall);}
+            uptime_text(creation.ticks(),wall.ticks()).unwrap_or_else(||"--".into())
+        }else{"--".into()};
+        let proc_cpu=if process_ok{
             let ticks=pk.ticks().saturating_add(pu.ticks());
             let now=Instant::now();
             let cores=std::thread::available_parallelism().map(|n|n.get()).unwrap_or(1) as f64;
@@ -204,8 +215,8 @@ impl Sampler{
         let connected=if unsafe{InternetGetConnectedState(&mut flags,0)}!=0{"ON"}else{"OFF"};
         let freq=current_mhz().map(|v|format!("{v} MHz")).unwrap_or_else(||"-- MHz".into());
         let pct=|value:Option<f64>|value.map(|v|format!("{v:.1}%")).unwrap_or_else(||"--".into());
-        Sample{text:format!("Máy: CPU {} · {} · RAM {}\r\nỔ đĩa {} · GPU {}\r\nMạng {} ↓{} ↑{} Mb/s · Internet (Windows): {}\r\nAgent: CPU {} · RAM {}",
-            pct(cpu),freq,ram,pct(disk),pct(self.gpu_value),kind,mbps(speed.map(|v|v.0)),mbps(speed.map(|v|v.1)),connected,pct(proc_cpu),working),
+        Sample{text:format!("Máy: CPU {} · {} · RAM {}\r\nỔ đĩa {} · GPU {}\r\nMạng {} ↓{} ↑{} Mb/s · Internet (Windows): {}\r\nAgent: CPU {} · RAM {} · Uptime {}",
+            pct(cpu),freq,ram,pct(disk),pct(self.gpu_value),kind,mbps(speed.map(|v|v.0)),mbps(speed.map(|v|v.1)),connected,pct(proc_cpu),working,uptime),
             values:[cpu,self.gpu_value,ram_percent,disk,speed.map(|v|v.0),speed.map(|v|v.1)],
             details:[format!("CPU · {}",pct(cpu)),format!("RAM · {ram}"),format!("GPU · {}",pct(self.gpu_value)),format!("Ổ đĩa · {}",pct(disk)),format!("Mạng · ↓{} ↑{} Mb/s",mbps(speed.map(|v|v.0)),mbps(speed.map(|v|v.1)))]}
     }
@@ -251,8 +262,12 @@ mod tests{
     #[test]fn kernel_includes_idle_and_counter_reset_is_unknown(){
         let a=Cpu{idle:100,kernel:200,user:100};
         assert_eq!(cpu_delta(a,Cpu{idle:140,kernel:260,user:140}),Some(60.0));
-        assert_eq!(cpu_delta(a,a),None);
+        assert_eq!(cpu_delta(a,a),Some(0.0));
         assert_eq!(cpu_delta(a,Cpu{idle:10,kernel:20,user:10}),None);
+    }
+    #[test]fn process_uptime_uses_checked_filetime(){
+        assert_eq!(uptime_text(10_000_000,37_240_000_000).as_deref(),Some("1g 02p 03s"));
+        assert_eq!(uptime_text(0,10),None);assert_eq!(uptime_text(20,10),None);
     }
     #[test]fn network_deltas_reset_on_adapter_change_and_counter_reset(){
         let a=NetSample{id:1,kind:71,rx:100,tx:200};

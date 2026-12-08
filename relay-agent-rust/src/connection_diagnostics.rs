@@ -2,9 +2,9 @@
 //! suppression and 10-minute summary, independent of business authority.
 use std::collections::VecDeque;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Lane{Role=0,Presence=1,Lease=2,Session=3,Other=4}
+pub enum Lane{Role=0,Presence=1,Lease=2,Session=3,Other=4,Coordinator=5}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Reason{Auth=1,Permission=2,Limit=3,Provider=4,Dns=5,Timeout=6,Connectivity=7,Transport=8,SessionRequired=9,Other=10}
+pub enum Reason{Auth,Permission,Limit,Provider,Dns,Timeout,Connectivity,Transport,SessionRequired,Other,Http(u16)}
 impl Lane{
     // Static transport component vocabulary; never inspect request URLs or
     // user data. Shared session requests use AGENT_SESSION_* (v195 D098).
@@ -18,7 +18,9 @@ impl Lane{
 }
 impl Reason{
     pub fn http(status:u16)->Option<Self>{match status{401=>Some(Self::Auth),403=>Some(Self::Permission),429=>Some(Self::Limit),500..=599=>Some(Self::Provider),_=>None}}
-    pub fn winhttp(code:u32)->Self{match code{12007|12180=>Self::Dns,12002=>Self::Timeout,12029|12030|12031=>Self::Connectivity,_=>Self::Transport}}
+    pub fn unexpected_http(status:u16)->Self{Self::http(status).unwrap_or_else(||if (100..=599).contains(&status){Self::Http(status)}else{Self::Other})}
+    fn code(self)->u64{match self{Self::Auth=>1,Self::Permission=>2,Self::Limit=>3,Self::Provider=>4,Self::Dns=>5,Self::Timeout=>6,Self::Connectivity=>7,Self::Transport=>8,Self::SessionRequired=>9,Self::Other=>10,Self::Http(_)=>11}}
+    pub fn winhttp(code:u32)->Self{match code{12007|12167|12180=>Self::Dns,12002=>Self::Timeout,12029|12030|12031=>Self::Connectivity,_=>Self::Transport}}
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum State{Started,Changed,Ongoing,Recovered}
@@ -27,7 +29,7 @@ pub struct Notice{pub lane:Lane,pub state:State,pub reason:Reason,pub elapsed_ms
 #[derive(Clone,Copy)]
 struct Incident{reason:Reason,start:u64,last:u64,repeats:u64}
 #[derive(Default)]
-pub struct Tracker{lanes:[Option<Incident>;5],out:VecDeque<Notice>}
+pub struct Tracker{lanes:[Option<Incident>;6],out:VecDeque<Notice>}
 impl Tracker{
     fn push(&mut self,n:Notice){if self.out.len()==64{self.out.pop_front();}self.out.push_back(n);}
     pub fn observe(&mut self,lane:Lane,reason:Option<Reason>,now:u64){
@@ -61,9 +63,10 @@ mod native{
         let notices=if let Ok(mut g)=tracker().lock(){g.1.drain()}else{return;};
         use crate::windows_logs::Code;
         for warning in crate::usage_guard::drain_warnings(){log.quota_warning(warning);}
+        crate::wms_diagnostics::flush(log);
         for n in notices{
             let code=match n.state{State::Started=>Code::ConnectionStarted,State::Changed=>Code::ConnectionChanged,State::Ongoing=>Code::ConnectionOngoing,State::Recovered=>Code::ConnectionRecovered};
-            log.record(code,(n.lane as u64)*100+n.reason as u64);log.record(Code::ConnectionDuration,n.elapsed_ms);log.record(Code::ConnectionRepeats,n.repeats);
+            log.record(code,(n.lane as u64)*100+n.reason.code());if let Reason::Http(status)=n.reason{log.record(Code::ConnectionHttpStatus,u64::from(status));}log.record(Code::ConnectionDuration,n.elapsed_ms);log.record(Code::ConnectionRepeats,n.repeats);
         }
     }
     pub fn reset(){if let Ok(mut g)=tracker().lock(){g.1=Tracker::default();}}
@@ -82,6 +85,16 @@ mod native{
         assert_eq!(Lane::for_component("UNRELATED_RELEASE"),None);
         assert_eq!(Lane::for_component("PRESENCE_FRESH_QUERY"),Some(Lane::Presence));
         assert_eq!(Lane::for_component("CONFIRM_ACK_VERIFY"),None);
+    }
+    #[test]fn coordinator_and_transport_incidents_are_independent(){
+        let mut t=Tracker::default();
+        t.observe(Lane::Coordinator,Some(Reason::SessionRequired),1);
+        t.observe(Lane::Role,Some(Reason::unexpected_http(400)),2);
+        t.observe(Lane::Coordinator,None,3);
+        let n=t.drain();assert_eq!(n.len(),3);
+        assert_eq!(n[1].reason,Reason::Http(400));assert_eq!(n[2].lane,Lane::Coordinator);
+        assert_eq!(n[2].state,State::Recovered);assert_eq!(Reason::unexpected_http(403),Reason::Permission);
+        assert_eq!(Reason::winhttp(12167),Reason::Dns);
     }
     #[test]fn transition_recovery_and_ten_minute_suppression(){
         let mut t=Tracker::default();t.observe(Lane::Role,Some(Reason::Timeout),0);

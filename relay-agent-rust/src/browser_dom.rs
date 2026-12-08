@@ -1,6 +1,7 @@
 //! Native Rust orchestration of source-pinned v195 Web Confirm DOM scripts.
 use crate::cdp::{self,Client,Wire,Error};
 use serde_json::Value;
+use crate::wms_diagnostics::{self as diag,Reload};
 use std::{thread,time::{Duration,Instant}};
 const READINESS:&str=include_str!("dom/readiness.js");
 const PAGE_SIZE:&str=include_str!("dom/page-size.js");
@@ -58,10 +59,15 @@ impl<W:Wire> Browser<W>{
             let current=self.readiness()?;
             if !yes(&current,"pageLoaded")||yes(&current,"loginMarker")||field(&current,"url")!=url{return Err(Error::NotReady);}
         }
-        self.reload_confirm(Duration::from_secs(8))
+        self.reload_confirm(Duration::from_secs(8),Reload::Arrival)
     }
-    pub(crate) fn targeted_preflight(&mut self)->Result<(),Error>{self.require_ready()?;self.reload_confirm(Duration::from_secs(12))}
-    fn reload_confirm(&mut self,budget:Duration)->Result<(),Error>{
+    pub(crate) fn targeted_preflight(&mut self)->Result<(),Error>{self.require_ready()?;self.reload_confirm(Duration::from_secs(12),Reload::Targeted)}
+    fn reload_confirm(&mut self,budget:Duration,reason:Reload)->Result<(),Error>{
+        diag::reload_begin(reason);
+        let result=self.reload_confirm_inner(budget);
+        diag::reload_end(result.is_ok());result
+    }
+    fn reload_confirm_inner(&mut self,budget:Duration)->Result<(),Error>{
         self.arrival_proven=false;self.client.reload()?;
         let deadline=Instant::now()+budget;let mut stable=None;
         while let Some(remaining)=deadline.checked_duration_since(Instant::now()){
@@ -102,10 +108,11 @@ impl<W:Wire> Browser<W>{
         use crate::confirm_search::Search;
         self.page_size_100()?;
         let mut result=Search::parse(&self.scan(terms)?,terms)?;
+        let initial=result.fingerprint.clone();
         let mut clicked=false;let mut reloaded=false;
         if result.retry(){
             self.search_click()?;clicked=true;
-            let start=Instant::now();let initial=result.fingerprint.clone();
+            let start=Instant::now();
             let mut changed=false;let mut stable=0;
             while start.elapsed()<Duration::from_millis(4500){
                 thread::sleep(Duration::from_millis(200));
@@ -120,7 +127,7 @@ impl<W:Wire> Browser<W>{
         }
         if result.retry()&&result.all_codes==0&&!self.empty_recovery_used{
             self.empty_recovery_used=true;reloaded=true;
-            if self.reload_confirm(Duration::from_secs(4)).is_ok(){
+            if self.reload_confirm(Duration::from_secs(4),Reload::EmptyRecovery).is_ok(){
                 self.page_size_100()?;self.search_click()?;clicked=true;
                 let start=Instant::now();result=Search::parse(&self.scan(terms)?,terms)?;
                 while result.all_codes==0&&result.retry()&&start.elapsed()<Duration::from_secs(4){
@@ -128,6 +135,7 @@ impl<W:Wire> Browser<W>{
                 }
             }else{return Err(Error::NotReady);}
         }
+        diag::search(&initial,&result.fingerprint,clicked,reloaded,result.all_codes);
         result.clicked=clicked;result.reloaded=reloaded;Ok(result)
     }
     /// The live caller must supply the actual shared session/PRIMARY generation
@@ -151,13 +159,14 @@ impl<W:Wire> Browser<W>{
             let Ok(script)=substitute_codes(BULK,&normalized,&current_token)else{return result("CONFIRM_ERROR",ClickEvidence::BeforeFinal,recovered,true);};
             if !verify_primary(){return result("WMS_SESSION_REQUIRED",ClickEvidence::BeforeFinal,recovered,false);}
             step=match self.client.evaluate(&script,DOM_TIMEOUT){
-                Ok(v)=>v,Err(_)=>return result("WMS_CONFIRM_RESPONSE_MISSING",ClickEvidence::Unknown,recovered,true),
+                Ok(v)=>v,Err(_)=>{diag::step(None,recovered);return result("WMS_CONFIRM_RESPONSE_MISSING",ClickEvidence::Unknown,recovered,true);},
             };
+            diag::step(Some(&step),recovered);
             match step.get("finalClicked").and_then(Value::as_bool){
                 Some(true)=>break,
                 Some(false) if allow_recovery&&!recovered&&prefinal_recovery(field(&step,"result"))=>{
                     recovered=true;
-                    if self.reload_confirm(Duration::from_secs(5)).is_err()||self.page_size_100().is_err()||self.search_click().is_err(){
+                    if self.reload_confirm(Duration::from_secs(5),Reload::PreFinalRecovery).is_err()||self.page_size_100().is_err()||self.search_click().is_err(){
                         return result("WMS_CONFIRM_ACTION_UNAVAILABLE",ClickEvidence::BeforeFinal,recovered,true);
                     }
                     thread::sleep(Duration::from_millis(700));current_token=token();
@@ -167,16 +176,22 @@ impl<W:Wire> Browser<W>{
             }
         }
         let Ok(post)=substitute_codes(POST,&normalized,&current_token)else{return result("WMS_CONFIRM_RESPONSE_MISSING",ClickEvidence::FinalClicked,recovered,true);};
-        let deadline=Instant::now()+Duration::from_millis(terminal_wait_ms.clamp(800,5200));
+        let budget=terminal_wait_ms.clamp(800,5200);
+        let mut telemetry=diag::Terminal::new(budget);
+        let deadline=Instant::now()+Duration::from_millis(budget);
         let mut terminal=None;
         while let Some(remaining)=deadline.checked_duration_since(Instant::now()){
             if remaining<Duration::from_millis(120){break;}
             thread::sleep(Duration::from_millis(120));
             let Some(remaining)=deadline.checked_duration_since(Instant::now())else{break;};
-            if let Ok(v)=self.client.evaluate(&post,remaining.min(DOM_TIMEOUT)){
-                if yes(&v,"success"){terminal=Some("CONFIRMED");break;}
-                if yes(&v,"rejected"){terminal=Some("WMS_CONFIRM_ERROR_AFTER_CLICK");break;}
-                if yes(&v,"allTargetsConfirmed"){terminal=Some("CONFIRMED");break;}
+            match self.client.evaluate(&post,remaining.min(DOM_TIMEOUT)){
+                Ok(v)=>{
+                    telemetry.sample(&v);
+                    if yes(&v,"success"){telemetry.signal();terminal=Some("CONFIRMED");break;}
+                    if yes(&v,"rejected"){telemetry.signal();terminal=Some("WMS_CONFIRM_ERROR_AFTER_CLICK");break;}
+                    if yes(&v,"allTargetsConfirmed"){telemetry.signal();terminal=Some("CONFIRMED");break;}
+                },
+                Err(_)=>telemetry.exception(),
             }
         }
         if terminal.is_some(){
@@ -187,13 +202,14 @@ impl<W:Wire> Browser<W>{
                 thread::sleep(Duration::from_millis(120));
             }
         }
+        telemetry.finish();
         result(terminal.unwrap_or("WMS_CONFIRM_RESPONSE_MISSING"),ClickEvidence::FinalClicked,recovered,true)
     }
     /// Read-only exact same-row proof after a missing terminal response. Does
     /// not click Confirm. The caller must not replay a final mutation.
     pub fn verify_exact_readback(&mut self,full_code:&str,suffix:&str)->bool{
         if !valid_code(full_code)||suffix.is_empty()||!full_code.ends_with(suffix){return false;}
-        if self.reload_confirm(Duration::from_secs(5)).is_err()||self.page_size_100().is_err()||self.search_click().is_err(){return false;}
+        if self.reload_confirm(Duration::from_secs(5),Reload::Readback).is_err()||self.page_size_100().is_err()||self.search_click().is_err(){return false;}
         let Ok(v)=self.scan(&[suffix.into()])else{return false;};
         let codes=v.get("candidates").and_then(|x|x.get(suffix)).and_then(Value::as_array);
         let selectable=v.get("selectable").and_then(|x|x.get(suffix)).and_then(Value::as_array);

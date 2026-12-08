@@ -235,6 +235,13 @@ fn gateway_path(url:&str)->Option<&str>{
     if id.is_empty()||!id.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-')){return None;}
     url.strip_prefix("https://script.google.com")
 }
+/// Admission for protected build inputs, shared by startup and the transport.
+pub fn valid_build_config(key:&str,gateway:&str)->bool{
+    valid_firebase_key(key)&&(gateway.is_empty()||!gateway.contains("__")&&gateway_path(gateway).is_some())
+}
+fn valid_firebase_key(key:&str)->bool{
+    !key.is_empty()&&!key.contains("__")&&key.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'))
+}
 fn gateway_result_path(url:&str)->Option<&str>{
     let path=url.strip_prefix("https://script.googleusercontent.com/macros/echo?")?;
     if path.is_empty()||!path.bytes().all(|b|b.is_ascii_graphic()&&!matches!(b,b'#'|b'\\')){return None;}
@@ -260,8 +267,7 @@ impl auth::Transport for WindowsAuthTransport<'_>{
         use auth::Endpoint::*;
         let (host,path,ua,content_type)=match e{
             Password|Refresh=>{
-                if self.firebase_key.is_empty()||self.firebase_key.contains("__")||
-                    !self.firebase_key.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')){
+                if !valid_firebase_key(self.firebase_key){
                     return Err(auth::Error::InvalidResponse);
                 }
                 if e==Password{
@@ -428,7 +434,7 @@ impl Transport for WindowsSessionTransport{
                     match e{Failure::Windows(_)=>"NETWORK",Failure::Invalid=>"OTHER_FAILURE"}),
             }
             match result{
-                Ok(response)=>{if let Some(lane)=lane{if let Some(reason)=Reason::http(response.status){diag::report(lane,Some(reason));}else if (200..300).contains(&response.status)||matches!(response.status,404|409|412){diag::report(lane,None);}}return Ok(response);},
+                Ok(response)=>{if let Some(lane)=lane{if let Some(reason)=Reason::http(response.status){diag::report(lane,Some(reason));}else if (200..300).contains(&response.status)||matches!(response.status,404|409|412){diag::report(lane,None);}else{diag::report(lane,Some(Reason::unexpected_http(response.status)));}}return Ok(response);},
                 Err(e)=>match retry_delay(if r.method=="POST"&&((r.url.ends_with(crate::presence::QUERY_PATH)&&
                     (crate::presence::valid_query_body(r.body.unwrap_or(&[]))||crate::picker_admin::valid_call_query(r.body.unwrap_or(&[]))))||(r.url.ends_with(crate::daily_summary::AGG_PATH)&&crate::daily_summary::valid_query(r.body.unwrap_or(&[])))){"GET"}else{r.method},r.safe_read_retry,attempt,e){
                     Some(delay)=>thread::sleep(Duration::from_millis(delay)),
@@ -442,6 +448,13 @@ impl Transport for WindowsSessionTransport{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn build_inputs_use_the_same_transport_admission(){
+        assert!(valid_build_config("Synthetic-key_1",""));
+        assert!(valid_build_config("Synthetic-key_1","https://script.google.com/macros/s/Synthetic_Id/exec"));
+        for key in ["","__FIREBASE_API_KEY_BETA__"," key","key?x","key\n"]{assert!(!valid_build_config(key,""));}
+        for url in ["https://script.google.com/macros/s/../exec","https://script.google.com.evil/macros/s/x/exec","https://script.google.com/macros/s//exec","https://script.google.com/macros/s/__ID__/exec"]{assert!(!valid_build_config("test",url));}
+    }
     #[test]
     fn exact_project_and_session_path_only(){
         let good=format!("https://{HOST}{SESSION_PREFIX}test%2Fuid?currentDocument.exists=false");

@@ -664,6 +664,15 @@ impl<'a> SessionRuntime<'a>{
             ha.coordinator.maintain_presence(&mut wire,&current,&self.machine,195,local()).map_err(Error::Ha)?;
             ha.coordinator.fleet(&mut wire,&current,local().now).map_err(Error::Ha)
         })();
+        use crate::connection_diagnostics::{self as diag,Lane,Reason};
+        let reason=match &result{
+            Ok(_)=>None,
+            Err(Error::NotAuthenticated|Error::IdentityChanged)=>Some(Reason::SessionRequired),
+            Err(Error::Ha(StoreError::Http(status))|Error::Auth(auth::Error::Http(status)))=>Some(Reason::unexpected_http(*status)),
+            Err(Error::Ha(StoreError::Transport)|Error::Auth(auth::Error::Network))=>Some(Reason::Transport),
+            Err(_)=>Some(Reason::Other),
+        };
+        diag::report(Lane::Coordinator,reason);
         if result.is_err(){ha.coordinator.mark_failure();ha.lease.clear();}
         result
     }

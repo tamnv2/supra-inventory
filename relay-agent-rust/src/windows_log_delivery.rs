@@ -20,7 +20,7 @@ fn typed_line(s:&str)->Option<i64>{
     if !matches!(code,"Start"|"Stop"|"Restore"|"CodeRequest"|"Login"|"Logout"|"Exit"|"WebOpen"|"WebCheck"|"WebProtect"|"WebUnlock"|"WebStop"|
         "ManualSearch"|"ManualConfirm"|"SkuRefresh"|"SkuManual"|"NetworkRefresh"|"Schedule"|"RosterRefresh"|"PickerKick"|"HandoffRefresh"|"HandoffSend"|"PickerUnlock"|
         "HaTransition"|"NetworkTransition"|"ConfirmPending"|"ConfirmAcked"|"ConfirmDeferred"|"ConfirmForeignTerminal"|"ConfirmControlAck"|
-        "ConfirmRestError"|"ConfirmIncident"|"ConfirmDegraded"|"WebMonitorMode"|"WebMonitorHealth"|"WebMonitorPicklists"|"WebMonitorTables"|"WebMonitorChecks"|"WebMonitorFrames"|"WebMonitorRole"|"WebMonitorResourceAvailable"|"WebMonitorCpuTenths"|"WebMonitorRamMiB"|"WebMonitorProcesses"|"WebVisualClass"|"WebVisualWhite"|"WebVisualDark"|"WebVisualDominant"|"WebVisualDomReady"|"WebVisualSkipped"|"UsageExport"|"ConnectionStarted"|"ConnectionChanged"|"ConnectionOngoing"|"ConnectionRecovered"|"ConnectionDuration"|"ConnectionRepeats"|"QuotaWarning"|"QuotaReads"|"QuotaWrites"|"QuotaDeletes"|"SessionRevoked"|"ActionFailed"|"LogDropped"|"LogPruned"|"LogPruneDeferred"|"SupportRequest"){return None;}
+        "ConfirmRestError"|"ConfirmIncident"|"ConfirmDegraded"|"WebMonitorMode"|"WebMonitorHealth"|"WebMonitorPicklists"|"WebMonitorTables"|"WebMonitorChecks"|"WebMonitorFrames"|"WebMonitorRole"|"WebMonitorResourceAvailable"|"WebMonitorCpuTenths"|"WebMonitorRamMiB"|"WebMonitorProcesses"|"WebVisualClass"|"WebVisualWhite"|"WebVisualDark"|"WebVisualDominant"|"WebVisualDomReady"|"WebVisualSkipped"|"UsageExport"|"ConnectionStarted"|"ConnectionChanged"|"ConnectionOngoing"|"ConnectionRecovered"|"ConnectionDuration"|"ConnectionRepeats"|"ConnectionHttpStatus"|"WmsEpoch"|"WmsDirty"|"WmsReloadReason"|"WmsReloadIssuedAge"|"WmsReloadPassAge"|"WmsReloadResult"|"WmsSearchInitialHash"|"WmsSearchFinalHash"|"WmsSearchFlags"|"WmsSearchCodes"|"WmsStepFlags"|"WmsSelected"|"WmsBaseline"|"WmsTerminalBudget"|"WmsTerminalElapsed"|"WmsTerminalSamples"|"WmsTerminalExceptions"|"WmsTerminalSignal"|"WmsFreshSuccess"|"WmsFreshError"|"WmsVisibleTerminal"|"WmsSameBaseline"|"WmsMutatedBaseline"|"WmsNewTerminal"|"WmsConfirmedMarkers"|"WmsDropped"|"QuotaWarning"|"QuotaReads"|"QuotaWrites"|"QuotaDeletes"|"SessionRevoked"|"ActionFailed"|"LogDropped"|"LogPruned"|"LogPruneDeferred"|"SupportRequest"){return None;}
     if count.is_empty()||!count.bytes().all(|b|b.is_ascii_digit())||count.parse::<u64>().is_err(){return None;}
     crate::ha_wire::utc_ms(at).filter(|v|*v>0)
 }
@@ -257,7 +257,11 @@ fn prune(dir:&Path,receipts:&[Receipt])->io::Result<usize>{
     Ok(removed)
 }
 fn flush(who:&Identity,s:&AuthenticatedSession,gateway:&str,cancel:&AtomicBool,receipts:&mut Vec<Receipt>)->io::Result<bool>{
+    flush_with(who,s,gateway,cancel,receipts,|value|crate::windows_http::stage_agent_log(s,value))
+}
+fn flush_with(who:&Identity,s:&AuthenticatedSession,gateway:&str,cancel:&AtomicBool,receipts:&mut Vec<Receipt>,mut stage:impl FnMut(&Value)->bool)->io::Result<bool>{
     let files=list(who)?;
+    let mut awaiting_drive=false;
     for (path,_,_) in files.iter().take(24){
         if cancel.load(Ordering::Acquire)||s.expires_at_ms<=usage_guard::now_ms().saturating_add(60_000){return Ok(false);}
         let b=Bundle::read(who,path)?;
@@ -266,10 +270,11 @@ fn flush(who:&Identity,s:&AuthenticatedSession,gateway:&str,cancel:&AtomicBool,r
             // and use the shared handoff receipt; no duplicate staging loop.
             let marker=staged_path(who,&b);
             if !marker.exists(){
-                if !crate::windows_http::stage_agent_log(s,&b.value){return Ok(false);}
+                if !stage(&b.value){return Ok(false);}
                 windows_session::atomic_write(&marker,b.id.as_bytes())?;
             }
-            return Ok(false);
+            awaiting_drive=true;
+            continue;
         }
         if !crate::windows_http::upload_agent_log(gateway,&s.id_token,&b.value){return Ok(false);}
         let local=local_payload(b.value["kind"].as_str().ok_or_else(invalid)?,b.value["content"].as_str().ok_or_else(invalid)?)?;
@@ -277,7 +282,7 @@ fn flush(who:&Identity,s:&AuthenticatedSession,gateway:&str,cancel:&AtomicBool,r
         fs::remove_file(path)?; // only after explicit Drive receipt
         let _=fs::remove_file(staged_path(who,&b));
     }
-    Ok(files.len()<=24)
+    Ok(!awaiting_drive&&files.len()<=24)
 }
 struct Task{cancel:Arc<AtomicBool>,join:JoinHandle<(io::Result<bool>,Vec<Receipt>)>,receipt_only:bool}
 struct SupportSend{uid:String,user:String,due:i64,seal:mpsc::Receiver<io::Result<()>>,sealed:bool}
@@ -433,6 +438,24 @@ mod tests{
         assert_eq!(fs::read_to_string(&current).unwrap(),format!("{late}{unconfirmed}"));
         let replay=Receipt{first:at,last:at+2,hash:digest(&format!("{first}{second}"))};
         assert_eq!(prune(&root,&[replay]).unwrap(),0);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]fn fallback_stages_each_pending_bundle_once_without_pruning(){
+        let root=std::env::temp_dir().join(format!("supra-log-stage-{}-{}",std::process::id(),usage_guard::now_ms()));
+        let who=Identity{dir:root.clone(),instance:"fixture-1234".into(),machine:"fixture".into()};
+        fs::create_dir_all(who.pending()).unwrap();
+        let at=crate::ha_wire::utc_ms("2026-12-07T02:00:00Z").unwrap();
+        for offset in [0,2]{
+            let row=format!("{} RUST Login count=1\n",stamp(at+offset).unwrap());
+            let b=Bundle::new(&who,"checkpoint",at+offset,at+offset+1,&row).unwrap();
+            fs::write(who.pending().join(format!("{}.json",b.id)),serde_json::to_vec(&b.value).unwrap()).unwrap();
+        }
+        let s=AuthenticatedSession{id_token:"synthetic".into(),refresh_token:"test".into(),firebase_uid:"u".into(),app_user_id:"u".into(),login_name:"fixture".into(),role:"ADMIN".into(),base_role:"ADMIN".into(),expires_at_ms:i64::MAX};
+        let cancel=AtomicBool::new(false);let mut receipts=Vec::new();let mut calls=0;
+        assert!(!flush_with(&who,&s,"",&cancel,&mut receipts,|_|{calls+=1;true}).unwrap());
+        assert_eq!(calls,2);assert_eq!(list(&who).unwrap().len(),2);assert!(receipts.is_empty());
+        assert!(!flush_with(&who,&s,"",&cancel,&mut receipts,|_|{calls+=1;true}).unwrap());
+        assert_eq!(calls,2);assert_eq!(list(&who).unwrap().len(),2);
         fs::remove_dir_all(root).unwrap();
     }
     #[test]fn fallback_receipt_requires_exact_instance_and_bundle(){

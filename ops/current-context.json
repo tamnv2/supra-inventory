@@ -18,27 +18,27 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E457",
+    "checkpoint_id": "D173-E458",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_M1_BATCH_RECONCILIATION__E456_NATIVE_FAIL__E457_LANE_COLLISION_FIX_CI_PENDING__PARITY_HOLD",
+    "status": "RUST_M1_BATCH_SOURCE_CANDIDATE__E457_NATIVE_PASS__E458_CI_PENDING__PARITY_HOLD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
-    "source_ci_sha": "113a1380f2bde42489abe984fe6b167018c1727e",
+    "source_ci_sha": "e8fc0559168ce0337c90cf1fe0aafe00fbb8b9d2",
     "source_ci_run_ids": [
-      47979638772,
-      47979638518,
-      47979638362,
-      47979638775
+      47981996635,
+      47981996296,
+      47981996654,
+      47981996576
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "D173 E457 Rust-only diagnostic classifier regression repair and M1 evidence; no provider or accepted-base mutation"
+    "scope": "D173 E458 Rust-only M1 batch; no provider or accepted-base mutation"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",

@@ -3136,8 +3136,7 @@ fn config()->Option<(&'static str,&'static str)>{
     let key=option_env!("FIREBASE_API_KEY_BETA")?;
     let configured=option_env!("AGENT_LOG_GATEWAY_URL_BETA").unwrap_or("");
     let url=if configured.trim().is_empty()||configured.contains("__"){""}else{configured};
-    if key.trim().is_empty()||key.contains("__")||!url.is_empty()&&(!url.starts_with("https://script.google.com/macros/s/")||
-        !url.ends_with("/exec")){None}else{Some((key,url))}
+    supra_agent_core::windows_http::valid_build_config(key,url).then_some((key,url))
 }
 pub fn watchdog_allowed()->bool{RELEASE_PARITY_READY&&config().is_some()}
 pub fn run()->io::Result<i32>{
