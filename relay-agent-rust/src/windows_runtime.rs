@@ -82,11 +82,11 @@ fn roster_snapshot(s:&AuthenticatedSession,instance:&str,cancel:&AtomicBool)->Op
         (a.join().ok().flatten(),b.join().ok().flatten(),c.join().ok().flatten(),d.join().ok().flatten())
     });
     if !current(){return None;}
-    let plain=|v:Vec<String>|v.into_iter().map(|s|(s,None,None)).collect::<Vec<crate::picker_admin::Row>>();
+    let plain=|v:Vec<String>|v.into_iter().map(|s|(s,None,None,None)).collect::<Vec<crate::picker_admin::Row>>();
     let sources=[("Đồng bộ Agent",sync.as_ref().and_then(|d|view::sync_lines(&d.fields)).map(plain)),("PDA",picker.as_ref().and_then(view::picker_lines).map(plain)),("Agent",fleet.as_ref().map(|r|view::fleet_rows(r.clone(),instance)))];
     let count=sources.iter().filter(|(_,v)|v.is_some()).count()+usize::from(reporter.is_some());
-    let mut out=vec![(format!("Làm mới {count}/4 nguồn · ảnh chụp lúc {}",crate::shared_schedule::hhmm(now_ms())),None,None)];
-    for (label,rows) in sources{if rows.is_none(){out.push((format!("{label}: chưa xác minh được nguồn"),None,None));}}
+    let mut out=vec![(format!("Làm mới {count}/4 nguồn · ảnh chụp lúc {}",crate::shared_schedule::hhmm(now_ms())),None,None,None)];
+    for (label,rows) in sources{if rows.is_none(){out.push((format!("{label}: chưa xác minh được nguồn"),None,None,None));}}
     Some(RosterRead{lines:out,fleet,sync,picker,reporter})
 }
 #[derive(Clone)]
@@ -172,7 +172,7 @@ pub struct NativeBusiness{
 /// presence projection, used for the accepted active-PDA watchdog cadence.
 /// Direct presence and shared Agent sync remain separate source contracts.
 #[derive(Clone,Debug,PartialEq,Eq)]
-struct PickerEntry{generation:i64,picklist:bool,label:String,uid:String,metadata:[String;4]}
+struct PickerEntry{generation:i64,picklist:bool,label:String,code:String,name:String,uid:String,metadata:[String;4]}
 #[derive(Default,Clone,PartialEq,Eq)]
 struct PickerRoster{
     rows:std::collections::HashMap<String,PickerEntry>,
@@ -191,7 +191,7 @@ impl PickerRoster{
         if self.rows.get(id).is_some_and(|r|generation<=0||r.generation>=generation){return;}
         self.removed.remove(id);
         if self.rows.len()<2000||self.rows.contains_key(id){
-            self.rows.insert(id.clone(),PickerEntry{generation,picklist:true,label:if w.employee_code.is_empty(){id.clone()}else{format!("{} · {}",w.employee_code,w.display_name)},uid:w.picker_uid.clone(),metadata:Default::default()});self.revision=self.revision.wrapping_add(1);
+            self.rows.insert(id.clone(),PickerEntry{generation,picklist:true,label:if w.employee_code.is_empty(){id.clone()}else{format!("{} · {}",w.employee_code,w.display_name)},code:if w.employee_code.is_empty(){id.clone()}else{w.employee_code.clone()},name:w.display_name.clone(),uid:w.picker_uid.clone(),metadata:Default::default()});self.revision=self.revision.wrapping_add(1);
         }
     }
     fn apply(&mut self,f:&serde_json::Value)->Option<i64>{
@@ -214,7 +214,7 @@ impl PickerRoster{
                 count+=1;
                 let code=get_string(row,"employee_code");let name=get_string(row,"display_name");
                 let label=format!("{} · {}",if code.is_empty(){id}else{code},name).trim_end_matches(" · ").to_owned();
-                let p=PickerEntry{generation:get_int(row,"session_generation").max(0),picklist:get_string(row,"source")=="PICKLIST",label,uid:get_string(row,"firebase_uid").into(),metadata:std::array::from_fn(|i|get_string(row,["contractor_name","app_version","login_at","device_seen_at"][i]).to_owned())};
+                let p=PickerEntry{generation:get_int(row,"session_generation").max(0),picklist:get_string(row,"source")=="PICKLIST",label,code:if code.is_empty(){id.to_owned()}else{code.to_owned()},name:name.to_owned(),uid:get_string(row,"firebase_uid").into(),metadata:std::array::from_fn(|i|get_string(row,["contractor_name","app_version","login_at","device_seen_at"][i]).to_owned())};
                 if incoming.get(id).is_none_or(|old|p.generation>old.generation||
                     p.generation==old.generation&&old.picklist&&!p.picklist){incoming.insert(id.into(),p);}
             }
@@ -238,7 +238,7 @@ impl PickerRoster{
             if self.removed.get(&id).is_some_and(|g|p.generation<=*g){continue;}
             let mut chosen=self.rows.get(&id).filter(|old|old.generation>p.generation).cloned().unwrap_or(p);
             if let Some(old)=self.rows.get(&id).filter(|old|old.generation==chosen.generation&&old.uid==chosen.uid){
-                for (value,previous) in chosen.metadata.iter_mut().zip(&old.metadata){if value.is_empty(){*value=previous.clone();}}
+                for (i,(value,previous)) in chosen.metadata.iter_mut().zip(&old.metadata).enumerate(){if value.is_empty()&&(i!=2||!chosen.picklist&&!old.picklist){*value=previous.clone();}}
             }
             if self.removed.get(&id).is_none_or(|g|chosen.generation>*g){
                 self.removed.remove(&id);next.insert(id,chosen);
@@ -284,7 +284,7 @@ impl PickerRoster{
             let g=v.get("session_generation").and_then(|v|v.as_i64().or_else(||v.as_str()?.parse().ok())).unwrap_or(0).max(0);
             let code=get("employee_code");let name=get("display_name");
             let label=format!("{} · {}",if code.is_empty(){id}else{code},name).trim_end_matches(" · ").to_owned();
-            let p=PickerEntry{generation:g,picklist:get("source")=="PICKLIST",label,uid:get("firebase_uid").into(),metadata:std::array::from_fn(|i|get(["contractor_name","app_version","login_at","device_seen_at"][i]).to_owned())};
+            let p=PickerEntry{generation:g,picklist:get("source")=="PICKLIST",label,code:if code.is_empty(){id.to_owned()}else{code.to_owned()},name:name.to_owned(),uid:get("firebase_uid").into(),metadata:std::array::from_fn(|i|get(["contractor_name","app_version","login_at","device_seen_at"][i]).to_owned())};
             if incoming.get(id).is_none_or(|old|p.generation>old.generation||p.generation==old.generation&&old.picklist&&!p.picklist){incoming.insert(id.into(),p);}
         }
         for k in kicks{
@@ -309,7 +309,7 @@ impl PickerRoster{
             }
             for (id,mut p) in incoming{
                 if self.removed.get(&id).is_some_and(|g|p.generation<=*g){continue;}
-                if let Some(old)=self.rows.get(&id).filter(|old|old.generation==p.generation&&old.uid==p.uid){for (v,prev) in p.metadata.iter_mut().zip(&old.metadata){if v.is_empty(){*v=prev.clone();}}}
+                if let Some(old)=self.rows.get(&id).filter(|old|old.generation==p.generation&&old.uid==p.uid){for (i,(v,prev)) in p.metadata.iter_mut().zip(&old.metadata).enumerate(){if v.is_empty()&&(i!=2||!p.picklist&&!old.picklist){*v=prev.clone();}}}
                 if self.rows.get(&id).is_none_or(|old|p.generation>old.generation||
                     p.generation==old.generation&&old.picklist&&!p.picklist||p.generation==old.generation&&old.uid==p.uid&&!p.picklist&&p.metadata!=old.metadata){
                     if self.rows.len()<2000||self.rows.contains_key(&id){self.rows.insert(id,p);}
@@ -349,7 +349,7 @@ impl NativeBusiness{
                     }
                 }
                 self.manual_fleet=read.fleet;self.roster_snapshot=read.lines;
-            }else{self.reporter_at=0;self.reporter_rows=None;self.manual_fleet=None;self.roster_snapshot=vec![("Không xác minh được phiên đọc danh sách".into(),None,None)];}
+            }else{self.reporter_at=0;self.reporter_rows=None;self.manual_fleet=None;self.roster_snapshot=vec![("Không xác minh được phiên đọc danh sách".into(),None,None,None)];}
         }
     }
     fn apply_sync_doc(&mut self,doc:crate::windows_realtime::SyncAgentDoc){
@@ -388,28 +388,31 @@ impl NativeBusiness{
     pub fn observation_lines(&self)->Vec<crate::picker_admin::Row>{
         let verified=self.direct_seen&&self.sync.as_ref().is_some_and(|s|s.connected());
         let mut out=vec![(if verified{format!("PDA_READY: {}",self.picker.rows.len())}
-            else{"PDA: chưa có dữ liệu trực tiếp đã xác minh".into()},None,None)];
-        if let Some(s)=&self.sync_summary{if self.sync.as_ref().is_some_and(|l|l.connected()){out.push((s.clone(),None,None));}}
+            else{"PDA: chưa có dữ liệu trực tiếp đã xác minh".into()},None,None,None)];
+        if let Some(s)=&self.sync_summary{if self.sync.as_ref().is_some_and(|l|l.connected()){out.push((s.clone(),None,None,None));}}
         if verified{
             let mut rows:Vec<_>=self.picker.rows.iter().map(|(id,p)|{
                 let mut label=format!("PDA · PICKER · {} · {} · {} · {} · {}",p.label,p.metadata[0],p.metadata[1],p.metadata[2],p.metadata[3]);
                 if let Some(a)=self.activity.picker(id,p.generation){label.push_str(&format!(" · {} · {}",a.label,crate::shared_schedule::hhmm(a.at)));}
                 label.push_str(if p.picklist{" · PICKLIST"}else{" · LOGIN"});
-                (label,self.picker.target(id),None)
+                let activity=self.activity.picker(id,p.generation).map(|a|format!("{} · {}",crate::roster_view::local_time(Some(a.at)),a.label))
+                    .unwrap_or_else(||crate::roster_view::local_time(crate::roster_view::session_ms(&p.metadata[3])));
+                let d=crate::roster_view::detail(crate::roster_view::Filter::Picker,&p.metadata[0],&p.code,&p.name,"PICKER",&format!("{} / PDA",p.metadata[1]),&p.metadata[2],&activity,"Phiên PDA ghi nhận",if p.picklist{"PICKLIST"}else{"LOGIN"},None);
+                (label,self.picker.target(id),None,Some(d))
             }).collect();
             rows.sort_by(|a,b|a.0.cmp(&b.0).then(a.1.as_ref().map(|t|&t.user).cmp(&b.1.as_ref().map(|t|&t.user))));out.extend(rows);
         }
-        if self.roster_task.is_some(){out.push(("Đang đọc danh sách từ 4 nguồn…".into(),None,None));}
+        if self.roster_task.is_some(){out.push(("Đang đọc danh sách từ 4 nguồn…".into(),None,None,None));}
         let now=now_ms();let manual_fresh=self.roster_last>0&&now>=self.roster_last&&now-self.roster_last<=300_000;
         if manual_fresh{out.extend(self.roster_snapshot.iter().cloned());}
-        out.push(("— Web / Reporter —".into(),None,None));
+        out.push(("— Web / Reporter —".into(),None,None,None));
         if self.reporter_at>0&&now>=self.reporter_at&&now-self.reporter_at<=300_000{
-            match &self.reporter_rows{Some(rows) if rows.is_empty()=>out.push(("Không có dữ liệu".into(),None,None)),Some(rows)=>out.extend(rows.iter().cloned()),None=>out.push(("Web không khả dụng".into(),None,None))}
-        }else{out.push(("Chưa xác minh được Web / Reporter".into(),None,None));}
+            match &self.reporter_rows{Some(rows) if rows.is_empty()=>out.push(("Không có dữ liệu".into(),None,None,None)),Some(rows)=>out.extend(rows.iter().cloned()),None=>out.push(("Web không khả dụng".into(),None,None,None))}
+        }else{out.push(("Chưa xác minh được Web / Reporter".into(),None,None,None));}
         let source=if manual_fresh{self.manual_fleet.as_ref().unwrap_or(&self.fleet)}else{&self.fleet};
         let fleet=source.iter().filter(|v|v.presence.heartbeat_ms>0&&(-60_000..=crate::ha_wire::PRESENCE_FRESH_MS).contains(&now.saturating_sub(v.presence.heartbeat_ms))).cloned().collect();
         out.extend(crate::roster_view::fleet_rows(fleet,&self.ha.instance));
-        if !self.activity.healthy(){out.push(("Không lưu được hàng đợi hoạt động; dữ liệu cũ được giữ nguyên.".into(),None,None));}
+        if !self.activity.healthy(){out.push(("Không lưu được hàng đợi hoạt động; dữ liệu cũ được giữ nguyên.".into(),None,None,None));}
         out
     }
     fn observe_consent(&mut self,record:Option<&crate::vps_wire::Reclaim>,stream:bool){

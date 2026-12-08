@@ -11,6 +11,49 @@ impl Filter{
     pub const ALL:[Self;5]=[Self::All,Self::Agent,Self::Web,Self::Picker,Self::Reporter];
     pub fn name(self)->&'static str{match self{Self::All=>"Tất cả",Self::Agent=>"Agent",Self::Web=>"Web",Self::Picker=>"Picker",Self::Reporter=>"Reporter"}}
 }
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct Detail{pub kind:Filter,pub cells:[String;9],pub login_ms:Option<i64>,pub connected:Option<bool>,pub fleet:Option<[String;6]>}
+pub fn plain(label:String)->crate::picker_admin::Row{(label,None,None,None)}
+fn cell(s:&str)->String{clean(s,256).filter(|x|!x.is_empty()).unwrap_or_else(||"—".into())}
+// v195 E100: SQLite UTC, RFC3339 UTC and explicit offset represent the same instant.
+pub fn session_ms(raw:&str)->Option<i64>{
+    let raw=raw.trim();if !raw.is_ascii()||raw.len()<19||raw.len()>35{return None;}
+    let mut iso=raw.to_owned();if iso.as_bytes()[10]==b' '{iso.replace_range(10..11,"T");}
+    if iso.ends_with('Z'){return crate::ha_wire::utc_ms(&iso);}
+    let n=iso.len();
+    if n>=25&&matches!(iso.as_bytes()[n-6],b'+'|b'-')&&iso.as_bytes()[n-3]==b':'{
+        let digits=|s:&str|s.len()==2&&s.bytes().all(|b|b.is_ascii_digit());
+        let hh=&iso[n-5..n-3];let mm=&iso[n-2..];
+        if !digits(hh)||!digits(mm){return None;}
+        let h:i64=hh.parse().ok()?;let m:i64=mm.parse().ok()?;if h>14||m>59||h==14&&m!=0{return None;}
+        let offset=(h*60+m)*60_000*if iso.as_bytes()[n-6]==b'+'{1}else{-1};
+        iso.truncate(n-6);iso.push('Z');return crate::ha_wire::utc_ms(&iso)?.checked_sub(offset);
+    }
+    iso.push('Z');crate::ha_wire::utc_ms(&iso)
+}
+pub fn local_time(ms:Option<i64>)->String{
+    ms.and_then(|x|x.checked_add(7*3_600_000)).and_then(crate::confirm_wire::utc_stamp)
+        .map(|s|format!("{}/{} {}",&s[8..10],&s[5..7],&s[11..16])).unwrap_or_else(||"—".into())
+}
+pub fn detail(kind:Filter,contractor:&str,code:&str,name:&str,role:&str,channel:&str,login:&str,activity:&str,state:&str,source:&str,connected:Option<bool>)->Detail{
+    let login_ms=session_ms(login);
+    Detail{kind,cells:[cell(contractor),cell(code),cell(name),cell(role),cell(channel),local_time(login_ms),cell(activity),cell(state),cell(source)],login_ms,connected,fleet:None}
+}
+pub fn ordered(rows:&mut [crate::picker_admin::Row]){
+    rows.sort_by(|a,b|match (&a.3,&b.3){
+        (Some(x),Some(y))=>x.login_ms.unwrap_or(i64::MAX).cmp(&y.login_ms.unwrap_or(i64::MAX)).then(a.0.cmp(&b.0)),
+        (Some(_),None)=>std::cmp::Ordering::Less,(None,Some(_))=>std::cmp::Ordering::Greater,(None,None)=>std::cmp::Ordering::Equal
+    });
+}
+pub fn grid_cells(row:&crate::picker_admin::Row)->[String;9]{
+    row.3.as_ref().map(|d|d.cells.clone()).unwrap_or_else(||std::array::from_fn(|i|if i==7{row.0.clone()}else{String::new()}))
+}
+pub fn all_picker_targets(rows:&[crate::picker_admin::Row])->Vec<crate::picker_admin::Target>{
+    let mut out:Vec<crate::picker_admin::Target>=Vec::new();
+    for t in rows.iter().filter_map(|r|r.1.as_ref()).filter(|t|t.valid()){
+        if !out.iter().any(|x|x.same(t)){out.push(t.clone());}
+    }out
+}
 pub fn kind(label:&str)->Option<Filter>{
     if label.starts_with("AGENT · "){Some(Filter::Agent)}
     else if label.starts_with("PDA · PICKER · "){Some(Filter::Picker)}
@@ -25,7 +68,7 @@ pub fn visible(label:&str,filter:Filter,query:&str)->bool{
     query.is_empty()||k.is_some()&&label.to_lowercase().contains(&query)
 }
 pub fn counts(rows:&[crate::picker_admin::Row])->[usize;5]{
-    let mut result=[0;5];for (label,_,_) in rows{
+    let mut result=[0;5];for (label,_,_,_) in rows{
         if let Some(k)=kind(label){let i=Filter::ALL.iter().position(|v|*v==k).unwrap();result[i]+=1;result[0]+=1;}
     }result
 }
@@ -62,11 +105,15 @@ pub fn reporter_rows(body:&[u8])->Option<Vec<crate::picker_admin::Row>>{
                 !matches!(channel.as_str(),"WEB"|"ANDROID")||role=="PICKER"&&channel=="ANDROID"{continue;}
             let (Some(code),Some(name),Some(version))=(clean(val("employee_code"),36),clean(val("display_name"),96),clean(val("app_version"),24))else{continue;};
             if code.is_empty()&&name.is_empty(){continue;}
-            let state=if schema==1{"Đã kết nối"}else{match row.get("connected").and_then(Value::as_bool){Some(true)=>"Đã kết nối",Some(false)=>"Không kết nối",None=>"Chưa xác minh"}};
+            let connected=if schema==1{Some(true)}else{row.get("connected").and_then(Value::as_bool)};
+            let state=match connected{Some(true)=>"Đã kết nối",Some(false)=>"Không kết nối",None=>"Chưa xác minh"};
             let generation=row.get("session_generation").and_then(|x|x.as_i64().or_else(||x.as_str()?.parse().ok())).unwrap_or(0);
             let target=if channel=="WEB"&&(schema==1||row.get("connected").and_then(Value::as_bool)==Some(true)){crate::remote_control::Target::web(val("user_id"),generation)}else{None};
             let contractor=clean(val("contractor_name"),96).unwrap_or_default();let login=clean(val("login_at"),64).unwrap_or_default();
-            out.push((format!("{channel} · {role} · {code} {name} · {contractor} · {version} · {state} · {login}"),None,target));
+            let at=local_time(session_ms(val("last_activity_at")));let action=clean(val("last_activity_type"),96).unwrap_or_default();
+            let activity=if action.is_empty(){at}else{format!("{at} · {action}")};
+            let d=detail(if channel=="WEB"{Filter::Web}else{Filter::Reporter},&contractor,&code,&name,&role,&format!("{version} / {channel}"),&login,&activity,state,&format!("{source} / {generation}"),connected);
+            out.push((format!("{channel} · {role} · {code} {name} · {contractor} · {version} · {state} · {login} · {activity}"),None,target,Some(d)));
         }
     }else{
         for row in v.get("reporters")?.as_array()?.iter().take(100){
@@ -74,7 +121,8 @@ pub fn reporter_rows(body:&[u8])->Option<Vec<crate::picker_admin::Row>>{
             let channel=val("channel");if !matches!(channel,"ANDROID"|"WEB"|"ANDROID+WEB"){continue;}
             let (Some(code),Some(name),Some(a),Some(w))=(clean(val("employee_code"),36),clean(val("display_name"),96),clean(val("android_version"),24),clean(val("web_version"),24))else{continue;};
             if code.is_empty()&&name.is_empty(){continue;}
-            out.push((format!("{channel} · REPORTER · {code} {name} · {a} {w} · Chưa xác minh"),None,None));
+            let d=detail(if channel=="WEB"{Filter::Web}else{Filter::Reporter},"",&code,&name,"REPORTER",&format!("{a} {w} / {channel}"),"","","Chưa xác minh",source,None);
+            out.push((format!("{channel} · REPORTER · {code} {name} · {a} {w} · Chưa xác minh"),None,None,Some(d)));
         }
     }
     out.sort_by(|a,b|a.0.cmp(&b.0));Some(out)
@@ -90,14 +138,20 @@ pub fn fleet_rows(mut rows:Vec<crate::presence::View>,instance:&str)->Vec<crate:
     rows.sort_by(|a,b|rank(a.role).cmp(&rank(b.role)).then(a.machine.cmp(&b.machine)));
     rows.into_iter().filter_map(|r|{
         let target=if r.presence.instance!=instance{crate::remote_control::Target::agent(&r.presence.instance,&r.user)}else{None};
-        Some((format!("AGENT · {} · {} · {:?} · {} · v{} · {}",clean(&r.user,160)?,clean(&r.machine,160)?,r.role,if r.presence.wms_ready{"Web sẵn sàng"}else{"Web chưa sẵn sàng"},r.build,crate::shared_schedule::hhmm(r.presence.heartbeat_ms)),None,target))
+        let user=clean(&r.user,160)?;let machine=clean(&r.machine,160)?;
+        let role=match r.role{Role::Primary=>"PRIMARY",Role::NextA=>"NEXT_A",Role::NextB=>"NEXT_B",Role::DeepHibernate=>"DEEP_HIBERNATE"};
+        let state=if r.presence.wms_ready{"Web sẵn sàng"}else{"Web chưa sẵn sàng"};
+        let build=format!("v{}",r.build);let at=local_time(Some(r.presence.heartbeat_ms));
+        let mut d=detail(Filter::Agent,"",&user,&machine,role,&format!("{build} / Agent"),"",&at,state,"HA_FLEET",None);
+        d.fleet=Some([user.clone(),machine.clone(),role.into(),state.into(),build.clone(),at.clone()]);
+        Some((format!("AGENT · {user} · {machine} · {role} · {state} · {build} · {at}"),None,target,Some(d)))
     }).collect()
 }
 #[cfg(test)]
 mod tests{
     use super::*;use serde_json::json;
     #[test]fn filters_are_local_and_do_not_change_authority(){
-        let rows=vec![("PDA · PICKER · E1 · Nhà thầu A".into(),None,None),("WEB · ADMIN · E2".into(),None,None),("AGENT · admin".into(),None,None),("ANDROID · REPORTER · E3".into(),None,None),("Chưa xác minh".into(),None,None)];
+        let rows=vec![("PDA · PICKER · E1 · Nhà thầu A".into(),None,None,None),("WEB · ADMIN · E2".into(),None,None,None),("AGENT · admin".into(),None,None,None),("ANDROID · REPORTER · E3".into(),None,None,None),("Chưa xác minh".into(),None,None,None)];
         assert_eq!(counts(&rows),[4,1,1,1,1]);assert!(visible(&rows[0].0,Filter::Picker,"nhà thầu"));
         assert!(!visible(&rows[0].0,Filter::Web,""));assert!(!visible(&rows[4].0,Filter::All,"abc"));
     }
@@ -110,6 +164,17 @@ mod tests{
         assert_eq!(r.len(),2);assert!(r.iter().any(|x|x.contains("R1")&&x.contains("Chưa xác minh")));
         assert!(r.iter().any(|x|x.contains("A1")&&x.contains("Không kết nối")));
         assert!(reporter_lines(br#"{"schema_version":2,"source":"OTHER","sessions":[]}"#).is_none());
+    }
+    #[test]fn v195_time_and_full_contact_scope(){
+        for raw in ["2026-10-29 23:09:00","2026-10-29T23:09:00Z","2026-10-30T06:09:00+07:00"]{
+            assert_eq!(local_time(session_ms(raw)),"30/10 06:09");
+        }
+        assert_eq!(local_time(session_ms("not-a-time")),"—");
+        assert!(session_ms("2026-02-30T09:00:00Z").is_none());
+        assert!(session_ms("2026-10-30T06:09:00+14:01").is_none());
+        let t=crate::picker_admin::Target{user:"u".into(),uid:"uid".into(),generation:1,label:"Fixture".into()};
+        let rows=vec![("PDA · PICKER · Fixture".into(),Some(t.clone()),None,None),("PDA · PICKER · Duplicate".into(),Some(t.clone()),None,None),plain("Web".into())];
+        assert_eq!(all_picker_targets(&rows),vec![t]);
     }
     #[test]fn picker_authority_only_and_empty_distinguished(){
         let f=json!({"schema_version":{"integerValue":"4"},"presence_source":{"stringValue":"ANDROID_SESSION_AUTHORITY"},"pickers":{"arrayValue":{}}});
