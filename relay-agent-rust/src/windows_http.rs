@@ -395,9 +395,16 @@ pub(crate) fn stage_agent_log(s:&auth::AuthenticatedSession,bundle:&Value)->bool
     if s.id_token.is_empty()||!s.id_token.bytes().all(|b|b.is_ascii_graphic()){return false;}
     // No generic Firestore path expansion. This exact source constructs all
     // fields and create preconditions, and never retries an uncertain commit.
-    for _ in 0..count{crate::usage_guard::record_request("PATCH",false);}
-    let Ok(r)=send_https(HOST,crate::confirm_wire::COMMIT_PATH,"POST",Some(&s.id_token),"application/json; charset=utf-8",
-        "Agent-Auto-Confirm-Pick-Pack/D158",&body,10000,false)else{return false;};
+    for _ in 0..count{let _=crate::usage_guard::record_request_component("PATCH",false,"AGENT_LOG_STAGE");}
+    let started=std::time::Instant::now();
+    let result=send_https(HOST,crate::confirm_wire::COMMIT_PATH,"POST",Some(&s.id_token),"application/json; charset=utf-8",
+        "Agent-Auto-Confirm-Pick-Pack/D158",&body,10000,false);
+    let elapsed=started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+    match &result{
+        Ok(r)=>crate::usage_guard::record_http_outcome("AGENT_LOG_STAGE","POST",r.response.status,elapsed),
+        Err(e)=>crate::usage_guard::record_outcome("AGENT_LOG_STAGE","POST",false,elapsed,match e{Failure::Windows(_)=>"NETWORK",Failure::Invalid=>"OTHER_FAILURE"}),
+    }
+    let Ok(r)=result else{return false;};
     (200..300).contains(&r.response.status)&&serde_json::from_slice::<Value>(&r.response.body).ok()
         .and_then(|v|v.get("writeResults").and_then(Value::as_array).map(|a|a.len()))==Some(count)
 }
@@ -411,8 +418,16 @@ impl Transport for WindowsSessionTransport{
         let lane=if r.component.starts_with("ROLE_"){Some(Lane::Role)}else if r.component.starts_with("PRESENCE_"){Some(Lane::Presence)}else if r.component.contains("LEASE"){Some(Lane::Lease)}else if r.component.starts_with("SESSION_"){Some(Lane::Session)}else{None};
         let query=r.method=="POST"&&(r.url.ends_with(":runQuery")||r.url.ends_with(":runAggregationQuery"));
         for attempt in 1..=3{
-            crate::usage_guard::record_request(r.method,query);
-            match send_once(&r){
+            let _=crate::usage_guard::record_request_component(r.method,query,r.component);
+            let started=std::time::Instant::now();
+            let result=send_once(&r);
+            let elapsed=started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+            match &result{
+                Ok(response)=>crate::usage_guard::record_http_outcome(r.component,r.method,response.status,elapsed),
+                Err(e)=>crate::usage_guard::record_outcome(r.component,r.method,false,elapsed,
+                    match e{Failure::Windows(_)=>"NETWORK",Failure::Invalid=>"OTHER_FAILURE"}),
+            }
+            match result{
                 Ok(response)=>{if let Some(lane)=lane{if let Some(reason)=Reason::http(response.status){diag::report(lane,Some(reason));}else if (200..300).contains(&response.status)||matches!(response.status,404|409|412){diag::report(lane,None);}}return Ok(response);},
                 Err(e)=>match retry_delay(if r.method=="POST"&&((r.url.ends_with(crate::presence::QUERY_PATH)&&
                     (crate::presence::valid_query_body(r.body.unwrap_or(&[]))||crate::picker_admin::valid_call_query(r.body.unwrap_or(&[]))))||(r.url.ends_with(crate::daily_summary::AGG_PATH)&&crate::daily_summary::valid_query(r.body.unwrap_or(&[])))){"GET"}else{r.method},r.safe_read_retry,attempt,e){
@@ -573,9 +588,15 @@ fn classify_capability(result:Result<RawResponse,Failure>)->crate::windows_netwo
     }
 }
 pub(crate) fn probe_firestore_capability(token:&str)->crate::windows_network::Reachability{
+    let _=crate::usage_guard::record_request_component("GET",false,"FIRESTORE_CAPABILITY");
+    let started=std::time::Instant::now();
     let result=send_https(HOST,"/v1/projects/supra-inventory-beta/databases/(default)/documents/relay_poc_coordination/agent_sync",
         "GET",Some(token),"application/json","SUPRA-Agent/NetworkCapability",&[],5000,false);
-    crate::usage_guard::record_request("GET",false);
+    let elapsed=started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+    match &result{
+        Ok(r)=>crate::usage_guard::record_http_outcome("FIRESTORE_CAPABILITY","GET",r.response.status,elapsed),
+        Err(e)=>crate::usage_guard::record_outcome("FIRESTORE_CAPABILITY","GET",false,elapsed,match e{Failure::Windows(_)=>"NETWORK",Failure::Invalid=>"OTHER_FAILURE"}),
+    }
     classify_capability(result)
 }
 pub(crate) fn probe_worker_capability(token:&str)->crate::windows_network::Reachability{

@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E446",
+    "id": "D173-E447",
     "date_vn": "2026-12-08",
-    "summary": "Owner full-file M1 request and local partial foundation candidate; runtime source unchanged",
-    "status": "M1_LOCAL_PARTIAL_CANDIDATE__INTEGRATION_AND_TEST_PENDING",
+    "summary": "M1 REST local usage audit and request outcomes integrated; native CI pending",
+    "status": "RUST_M1_REST_USAGE_AUDIT_CANDIDATE__CI_PENDING__PARITY_HELD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -10048,6 +10048,31 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E447",
+      "date_vn": "2026-12-08",
+      "kind": "OWNER_COMMAND",
+      "change_id": "D173",
+      "topic": "Direct GitHub execution; integrate M1 Firestore REST audit",
+      "status": "RUST_M1_REST_USAGE_AUDIT_CANDIDATE__CI_PENDING__PARITY_HELD",
+      "owner_approval": true,
+      "facts": [
+        "Owner directs complete GitHub-native full-file port in coherent batches, no chat code, no placeholder, no per-file approvals; all existing release gates remain.",
+        "Full v195 FirestoreQuotaGuard.cs and FirestoreHttpTransport.cs read at tag SHA 1ad55bb30f65d2e4e374692401f9ae102e0769d8. Existing Rust source inspected at d2c9a8bb6837884d093b3c464dfc8cb293181516.",
+        "Integrated per-component/hour REST request counts, outcome/duration classes, document extras, quota bands, bounded in-memory audit snapshots, explicit listener/HA audit APIs and three existing REST entry points. Added deterministic core tests. No request/retry/path/authority changes; retained stricter Rust listener-inclusive fast-path counter separately from C# REST estimates.",
+        "Cargo dependencies, lock and module graph unchanged. lib header corrects obsolete non-runtime description. No D172, C# v195, shared provider or Stable mutations."
+      ],
+      "evidence": "Prior HEAD native run 47972379092 in progress at review; prior E445 exact run 47966063441 passed five jobs. New source CI required. Existing legacy failed families remain visible; applicability not waived.",
+      "unverified": [
+        "New exact SHA CI; actual log-bundle audit attachment, warning emission, per-query component attribution and HA/listener caller integration; full M1 and 92-item parity; mixed fleet, signing and release."
+      ],
+      "next_action": "Complete sealed audit/typed warning and event integrations using full v195 source; consolidate CI and continue remaining M1-M8 functional gaps.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -11356,8 +11381,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "E445_TYPED_ROSTER_GROUP_CONTACT_CANDIDATE",
-    "ci": "E445_PENDING__E444_EXACT_RUST_5_JOBS_PASS",
+    "code": "RUST_M1_REST_USAGE_AUDIT_CANDIDATE__CI_PENDING__PARITY_HELD",
+    "ci": "E447_EXACT_SOURCE_CI_PENDING",
     "release": "HOLD_PARITY_AND_REQUIRED_GATES",
     "field_pass": false,
     "owner_pass": false,

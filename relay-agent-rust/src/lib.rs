@@ -1,5 +1,5 @@
-//! D173 Rust migration: deterministic business rules only.
-//! Not a deployable Agent. No live authentication, provider calls, or writes.
+//! D173 Rust Agent core and integrated Windows runtime.
+//! Operational parity and distribution remain independently gated.
 pub mod schedule;
 pub mod session_gate;
 pub mod rate_limit;
