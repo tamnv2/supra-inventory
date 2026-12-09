@@ -1165,7 +1165,7 @@ impl<'a> SessionRuntime<'a>{
         if let Some(s)=self.session.as_ref().filter(|s|b.ha.matches(&self.instance,s)){
             let _=b.history.load_day(local.now);
             let fleet=b.fleet_observed.as_ref().filter(|(g,at)|generation.as_ref()==Some(g)&&(0..=330_000).contains(&local.now.saturating_sub(*at))).map(|_|b.fleet.as_slice());
-            if let Some((day,n))=b.summary.tick(s.clone(),self.instance.clone(),generation,fleet,||b.history.compact_snapshot(),wake,local.now){let _=b.counter_floor.observe(local.now,&day,n);}
+            if let Some((day,n))=b.summary.tick(s.clone(),self.instance.clone(),generation,fleet,b.sync.as_ref().and_then(|s|s.picker_projection()),||b.history.compact_snapshot(),wake,local.now){let _=b.counter_floor.observe(local.now,&day,n);}
         }
     }
     pub fn business_ha_cycle(&mut self,b:&mut NativeBusiness,local:impl FnMut()->crate::ha_runtime::Local,

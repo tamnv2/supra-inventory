@@ -236,9 +236,9 @@ impl Reconnect{
     }
     pub fn accepted(&mut self){self.backoff=2000;}
     pub fn failed(&mut self,code:Code,now:i64){
-        let wait=if permanent(code){300_000}else if code==Code::Unauthenticated{2000}else{self.backoff.clamp(2000,60_000)};
+        let wait=if permanent(code){300_000}else if matches!(code,Code::Unauthenticated|Code::Cancelled){2000}else{self.backoff.clamp(2000,60_000)};
         self.next=now.saturating_add(wait);
-        self.backoff=if permanent(code)||code==Code::Unauthenticated{2000}else{(wait*2).min(60_000)};
+        self.backoff=if permanent(code)||matches!(code,Code::Unauthenticated|Code::Cancelled){2000}else{(wait*2).min(60_000)};
     }
 }
 // Existing v195 AgentSync and D157 Owner-consent observations share the
@@ -257,11 +257,11 @@ fn sync_target(owner:bool)->fs::ListenRequest{
         target_id:SYNC_TARGET,..Default::default()})),..Default::default()}
 }
 #[derive(Default)]
-struct SyncInbox{agent:Option<SyncAgentDoc>,picker:Option<Value>,reclaim:Option<Option<crate::vps_wire::Reclaim>>,
+struct SyncInbox{agent:Option<SyncAgentDoc>,picker:Option<Value>,picker_current:Option<Arc<Value>>,picker_ready:bool,reclaim:Option<Option<crate::vps_wire::Reclaim>>,
     handoff:Option<Option<crate::handoff::Handoff>>,support:Option<Option<crate::handoff::SupportRequest>>,drive:crate::windows_log_delivery::ReceiptQueue,connected:bool,done:Option<Code>,invalidated:bool}
 impl SyncInbox{
     fn invalidate(&mut self){
-        self.agent=None;self.picker=None;self.reclaim=Some(None);self.handoff=Some(None);self.support=Some(None);self.invalidated=true;
+        self.agent=None;self.picker=None;self.picker_current=None;self.picker_ready=false;self.reclaim=Some(None);self.handoff=Some(None);self.support=Some(None);self.invalidated=true;
     }
     fn remove_document(&mut self,name:&str,owner:bool)->bool{
         match name{
@@ -304,6 +304,7 @@ async fn sync_listen(session:Arc<AuthenticatedSession>,instance:String,inbox:Arc
                     if let Some(c)=t.cause{if c.code!=0{return Err(Status::new(Code::from_i32(c.code),"Sync target rejected"));}}
                     if t.target_change_type==2{return Err(Status::unavailable("Sync target removed"));}
                     if t.target_change_type==4{state.invalidate();notify=true;}
+                    if t.target_change_type==3{state.picker_ready=true;notify=true;}
                 },
                 Some(listen_response::ResponseType::DocumentChange(c))=>{
                     if let Some(d)=c.document{
@@ -324,7 +325,7 @@ async fn sync_listen(session:Arc<AuthenticatedSession>,instance:String,inbox:Arc
                             let fields=Value::Object(d.fields.iter().filter_map(|(k,v)|typed(v,0).map(|v|(k.clone(),v))).collect());
                             if d.name==AGENT_SYNC{
                                 if let Some(revision)=d.update_time.as_ref().and_then(stamp){state.agent=Some(SyncAgentDoc{fields,revision});}
-                            }else{state.picker=Some(fields);}
+                            }else{state.picker_current=Some(Arc::new(fields.clone()));state.picker=Some(fields);}
                             notify=true;
                         }
                     }else{usage_guard::record_listener();}
@@ -345,6 +346,11 @@ async fn sync_listen(session:Arc<AuthenticatedSession>,instance:String,inbox:Arc
     }
     usage_guard::record_listener_event("AGENT_SYNC","ENDED");
     drop(send);Err(Status::unavailable("Sync stream ended"))
+}
+pub(crate) struct PickerProjection{fields:Arc<Value>,inbox:Arc<Mutex<SyncInbox>>}
+impl PickerProjection{
+    pub fn fields(&self)->&Value{&self.fields}
+    pub fn current(&self)->bool{self.inbox.lock().is_ok_and(|s|s.connected&&s.picker_ready&&!s.invalidated&&s.done.is_none()&&s.picker_current.as_ref().is_some_and(|v|Arc::ptr_eq(v,&self.fields)))}
 }
 pub(crate) struct SyncListener{inbox:Arc<Mutex<SyncInbox>>,cancel:Option<oneshot::Sender<()>>,task:Option<JoinHandle<()>>}
 impl SyncListener{
@@ -373,6 +379,11 @@ impl SyncListener{
     }
     pub(crate) fn connected(&self)->bool{self.inbox.lock().is_ok_and(|s|s.connected)}
     pub(crate) fn finished(&self)->Option<Code>{self.inbox.lock().ok().and_then(|s|s.done)}
+    pub(crate) fn picker_projection(&self)->Option<PickerProjection>{
+        let s=self.inbox.lock().ok()?;
+        if !s.connected||!s.picker_ready||s.invalidated||s.done.is_some(){return None;}
+        Some(PickerProjection{fields:s.picker_current.clone()?,inbox:self.inbox.clone()})
+    }
     pub(crate) fn drain(&mut self)->Option<SyncBatch>{
         let mut s=self.inbox.lock().ok()?;
         if s.agent.is_none()&&s.picker.is_none()&&s.reclaim.is_none()&&s.handoff.is_none()&&s.support.is_none()&&s.drive.is_empty()&&!s.invalidated{return None;}
@@ -483,11 +494,17 @@ impl LockListener{
 impl Drop for LockListener{fn drop(&mut self){let _=self.stop();}}
 
 pub(crate) fn sync_retry(code:Code,backoff:i64)->(i64,i64){
-    if permanent(code){(300_000,2000)}else if code==Code::Unauthenticated{(2000,2000)}
+    if permanent(code){(300_000,2000)}else if matches!(code,Code::Unauthenticated|Code::Cancelled){(2000,2000)}
     else{let wait=backoff.clamp(2000,60_000);(wait,(wait*2).min(60_000))}
 }
 #[cfg(test)]
 mod tests{
+    #[test]fn picker_snapshot_is_invalidated_on_reset(){
+        use super::*;let fields=Arc::new(json!({}));
+        let inbox=Arc::new(Mutex::new(SyncInbox{picker_current:Some(fields.clone()),picker_ready:true,connected:true,..Default::default()}));
+        let snapshot=PickerProjection{fields,inbox:inbox.clone()};assert!(snapshot.current());
+        inbox.lock().unwrap().invalidate();assert!(!snapshot.current());
+    }
     #[test]fn sync_reset_and_removal_clear_stale_unconsumed_hints(){
         use super::*;
         let mut s=SyncInbox::default();
@@ -513,6 +530,7 @@ mod tests{
         assert_eq!(d.documents,vec![super::AGENT_SYNC.to_owned(),super::PICKER_SYNC.to_owned(),super::PRIMARY_HANDOFF.to_owned(),super::VPS_RECLAIM.to_owned()]);
         assert_eq!(super::sync_retry(tonic::Code::PermissionDenied,2000),(300000,2000));
         assert_eq!(super::sync_retry(tonic::Code::Unavailable,60000),(60000,60000));
+        assert_eq!(super::sync_retry(tonic::Code::Cancelled,60000),(2000,2000));
     }
 
     use super::*;
