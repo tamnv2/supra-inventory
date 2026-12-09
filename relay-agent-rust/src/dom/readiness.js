@@ -85,7 +85,40 @@
               else if (pathOk && domReady && !dataHydrated) state = 'CONFIRM_DATA_EMPTY';
               else if (pathOk && !domReady) state = (search.length > 0 || confirm.length > 0 || tableOk) ? 'CONFIRM_DOM_PARTIAL' : 'LOGIN_OR_DOM_NOT_READY';
               if (ready) state = explicitEmpty && picklistCodes.length === 0 ? 'READY_EMPTY' : 'READY';
+              const diagnosticPageState = (rows, codes, dialogs) => {
+                try {
+                  const boxes = docs.flatMap(d => [...d.querySelectorAll('input[type=checkbox],[role=checkbox]')]).filter(visible);
+                  const surfaces = selector => docs.flatMap(d => [...d.querySelectorAll(selector)]).filter(visible).length;
+                  return {rowCount:rows.length,picklistCodeCount:codes.size,checkboxCount:boxes.length,
+                    disabledCheckboxCount:boxes.filter(e=>e.disabled || e.getAttribute('aria-disabled')==='true').length,
+                    dialogCount:dialogs.length,successSurfaceCount:surfaces('.toast-success,.alert-success,.swal2-success,[role=alert]'),
+                    errorSurfaceCount:surfaces('.toast-error,.alert-danger,.alert-error,.swal2-error,[role=alert]')};
+                } catch (_) { return null; }
+              };
+              let diagnosticPage = {rowCount:rowSurfaces.length,picklistCodeCount:picklistCodes.length};
+              if (typeof __SUPRA_DIAG_PAGE__ !== 'undefined' && __SUPRA_DIAG_PAGE__ && pathOk && !loginMarker) {
+                try {
+                  const dialogs = docs.flatMap(d => [...d.querySelectorAll('[role=dialog],.modal-dialog,.modal-content,.mat-dialog-container,.mat-mdc-dialog-container,.ant-modal,.swal2-popup')]).filter(visible);
+                  const full = diagnosticPageState(rowSurfaces,new Set(picklistCodes),dialogs);
+                  if (full) diagnosticPage = full;
+                  // Exact v195 label/ancestor/allowlist, never return raw control text.
+                  const labels = docs.flatMap(d => [...d.querySelectorAll('body *')]).filter(e => visible(e) && norm(e.innerText || e.textContent)==='Số dòng mỗi trang');
+                  for (const label of labels) {
+                    let host=label.parentElement;
+                    for(let depth=0;host && depth<8;depth++,host=host.parentElement){
+                      const controls=[...host.querySelectorAll('select,[role=combobox],mat-select,.mat-select-trigger,.mat-mdc-select-trigger')].filter(visible);
+                      for(const control of controls){
+                        const match=norm(control.value || control.innerText || control.textContent).match(/(?:^|\s)(5|7|10|25|50|100)(?:\s|$)/);
+                        if(match){diagnosticPage.pageSize=Number(match[1]);break;}
+                      }
+                      if(diagnosticPage.pageSize!==undefined)break;
+                    }
+                    if(diagnosticPage.pageSize!==undefined)break;
+                  }
+                } catch (_) {}
+              }
               return JSON.stringify({
+                diagnosticPage,
                 ready,
                 domReady,
                 dataHydrated,

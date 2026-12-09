@@ -88,7 +88,7 @@
                 }
                 return result;
               };
-              let diagnostic = null, diagnosticPage = null;
+              let diagnostic = null, diagnosticPage = {rowCount:rows.length,successSurfaceCount:allTerminal.filter(e=>e.matches('.toast-success,.alert-success,.swal2-success,[role=alert]')).length,errorSurfaceCount:allTerminal.filter(e=>e.matches('.toast-error,.alert-danger,.alert-error,.swal2-error,[role=alert]')).length};
               const terminal = successWord || rejectWord || (targets.length > 0 && confirmedMarkerTargetCount === targets.length);
               // Diagnostic-only; existing terminal poll, bounded to terminal or final budget slice.
               if (terminal || __SUPRA_DIAG_SNAPSHOT__) {

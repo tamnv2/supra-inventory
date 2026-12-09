@@ -36,6 +36,7 @@ thread_local!{static TRACKER:RefCell<Tracker>=RefCell::new(Tracker::default());}
 fn with(f:impl FnOnce(&mut Tracker)){TRACKER.with(|t|f(&mut t.borrow_mut()));}
 pub(crate) fn reload_begin(reason:Reload){with(|t|t.begin_reload(reason));}
 pub(crate) fn reload_end(ok:bool){with(|t|t.end_reload(ok));}
+pub(crate) fn reload_page(ok:bool,v:Option<&Value>){with(|t|page(t,if ok{4}else{5},v));}
 pub(crate) fn search(initial:&str,final_fp:&str,clicked:bool,reloaded:bool,codes:usize){
     with(|t|{t.context();t.record(Metric::SearchInitialHash,hash(initial));t.record(Metric::SearchFinalHash,hash(final_fp));
         t.record(Metric::SearchFlags,u64::from(clicked)|u64::from(reloaded)*2|u64::from(initial!=final_fp)*4);
@@ -70,7 +71,9 @@ fn pack_page(v:Option<&Value>,offset:usize)->u64{
     })
 }
 fn page(t:&mut Tracker,stage:u64,v:Option<&Value>){
-    t.record(Metric::PageStage,stage);t.record(Metric::PageSize,t.page_size.unwrap_or(u64::MAX));
+    t.record(Metric::PageStage,stage);
+    let size=v.and_then(|v|v.get("pageSize")).and_then(Value::as_u64).filter(|n|matches!(*n,5|7|10|25|50|100));
+    t.record(Metric::PageSize,size.or(t.page_size).unwrap_or(u64::MAX));
     t.record(Metric::PageCountsA,pack_page(v,0));t.record(Metric::PageCountsB,pack_page(v,4));
 }
 pub(crate) fn page_size(proven:bool){with(|t|t.page_size=proven.then_some(100));}
@@ -80,9 +83,11 @@ pub(crate) fn step(v:Option<&Value>,recovery:bool){
         t.record(Metric::StepFlags,u64::from(recovery)*4+match click{Some(false)=>0,Some(true)=>1,None=>2});
         if let Some(v)=v{t.record(Metric::Selected,count(v,"selectedCount"));t.record(Metric::Baseline,count(v,"baselineTerminalCount"));}
         record_targets(t,if recovery{2}else{1},v.and_then(target_states));
-        if let Some(v)=v.filter(|v|v.get("result").and_then(Value::as_str)==Some("DIRTY_DIALOG_PRECLICK")){
-            page(t,1,v.get("diagnosticPage"));
-        }
+        // Record PRE_CONFIRM_WAVE even for an unavailable response. The
+        // snapshot was computed before any possible mutation, never afterward.
+        let stage=if v.is_some_and(|v|v.get("result").and_then(Value::as_str)==Some("DIRTY_DIALOG_PRECLICK")){1}
+            else if recovery{7}else{6};
+        page(t,stage,v.and_then(|v|v.get("diagnosticPage")));
         // Unknown mutation response is conservatively dirty, never replayed.
         if click!=Some(false){t.dirty=true;}t.context();
     });
@@ -160,6 +165,21 @@ mod tests{
             assert!(t.out.contains(&(Metric::PageCountsA,a)));assert!(t.out.contains(&(Metric::PageCountsB,b)));});
         reload_begin(Reload::Readback);
         TRACKER.with(|t|assert_eq!(t.borrow().page_size,None));
+    }
+    #[test]fn reload_and_pre_wave_page_stages_keep_proven_size_and_unknown(){
+        TRACKER.with(|t|*t.borrow_mut()=Tracker::default());
+        reload_begin(Reload::Arrival);reload_end(true);
+        reload_page(true,Some(&json!({"pageSize":25,"rowCount":3,"picklistCodeCount":2})));
+        page_size(true);
+        step(Some(&json!({"finalClicked":false,"diagnosticPage":{"rowCount":9,"checkboxCount":4}})),false);
+        reload_begin(Reload::Readback);reload_end(false);reload_page(false,None);
+        TRACKER.with(|t|{let t=t.borrow();let rows=t.out.iter().copied().collect::<Vec<_>>();
+            for (stage,size) in [(4,25),(6,100),(5,u64::MAX)]{
+                let idx=rows.iter().position(|r|*r==(Metric::PageStage,stage)).unwrap();
+                assert_eq!(rows[idx+1],(Metric::PageSize,size));
+            }
+            assert!(rows.contains(&(Metric::PageCountsA,u64::MAX)));
+        });
     }
     #[test]fn bounded_terminal_counts_and_no_raw_content(){
         TRACKER.with(|t|*t.borrow_mut()=Tracker::default());

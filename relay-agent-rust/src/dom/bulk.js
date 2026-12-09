@@ -21,9 +21,24 @@
 
               const dialogSelector = '[role=dialog],.modal-dialog,.modal-content,.mat-dialog-container,.mat-mdc-dialog-container,.ant-modal,.swal2-popup';
               const preDialogs = docs.flatMap(d => [...d.querySelectorAll(dialogSelector)]).filter(visible);
-              if (preDialogs.length > 0) return JSON.stringify({result:'DIRTY_DIALOG_PRECLICK', count:preDialogs.length, finalClicked:false, diagnosticPage:{dialogCount:preDialogs.length}});
-
               const rows = docs.flatMap(d => [...d.querySelectorAll('tr,[role=row]')]).filter(visible);
+              const diagnosticPageState = (rows, codes, dialogs) => {
+                try {
+                  const boxes = docs.flatMap(d => [...d.querySelectorAll('input[type=checkbox],[role=checkbox]')]).filter(visible);
+                  const surfaces = selector => docs.flatMap(d => [...d.querySelectorAll(selector)]).filter(visible).length;
+                  return {rowCount:rows.length,picklistCodeCount:codes.size,checkboxCount:boxes.length,
+                    disabledCheckboxCount:boxes.filter(e=>e.disabled || e.getAttribute('aria-disabled')==='true').length,
+                    dialogCount:dialogs.length,successSurfaceCount:surfaces('.toast-success,.alert-success,.swal2-success,[role=alert]'),
+                    errorSurfaceCount:surfaces('.toast-error,.alert-danger,.alert-error,.swal2-error,[role=alert]')};
+                } catch (_) { return null; }
+              };
+              let diagnosticPage = {rowCount:rows.length,dialogCount:preDialogs.length};
+              try {
+                const codes = new Set();
+                for (const row of rows) for(const code of ((row.innerText || row.textContent || '').toUpperCase().match(/\bPL[0-9]+\b/g)||[])) codes.add(code);
+                diagnosticPage = diagnosticPageState(rows,codes,preDialogs) || diagnosticPage;
+              } catch (_) {}
+              if (preDialogs.length > 0) return JSON.stringify({result:'DIRTY_DIALOG_PRECLICK', count:preDialogs.length, finalClicked:false, diagnosticPage});
               const diagnosticTargets = (rows, targets) => {
                 const result = [];
                 for (const code of targets) {
@@ -47,7 +62,7 @@
               };
               let diagnostic = null;
               try { diagnostic = diagnosticTargets(rows, targets); } catch (_) {}
-              const resultWithDiagnostic = value => JSON.stringify({...value,diagnosticTargets:diagnostic});
+              const resultWithDiagnostic = value => JSON.stringify({...value,diagnosticTargets:diagnostic,diagnosticPage});
               const rowsFor = code => rows.filter(row => {
                 const found = [...new Set((((row.innerText || row.textContent) || '').toUpperCase().match(/\bPL[0-9]+\b/g) || []))];
                 return found.includes(code);

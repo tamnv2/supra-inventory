@@ -40,7 +40,7 @@ impl<W:Wire> Browser<W>{
     pub fn new(client:Client<W>)->Self{Self{client,arrival_proven:false,empty_recovery_used:false}}
     pub(crate) fn open_sku_side(&mut self)->Result<(),Error>{self.require_ready()?;self.client.open_sku_side()}
     pub fn readiness(&mut self)->Result<Value,Error>{self.client.evaluate(READINESS,DOM_TIMEOUT)}
-    pub fn invalidate(&mut self){self.arrival_proven=false;self.empty_recovery_used=false;}
+    pub fn invalidate(&mut self){self.arrival_proven=false;self.empty_recovery_used=false;diag::page_size(false);}
     fn require_ready(&mut self)->Result<(),Error>{
         if !self.arrival_proven||!ready(&self.readiness()?){self.arrival_proven=false;Err(Error::NotReady)}else{Ok(())}
     }
@@ -64,17 +64,25 @@ impl<W:Wire> Browser<W>{
     pub(crate) fn targeted_preflight(&mut self)->Result<(),Error>{self.require_ready()?;self.reload_confirm(Duration::from_secs(12),Reload::Targeted)}
     fn reload_confirm(&mut self,budget:Duration,reason:Reload)->Result<(),Error>{
         diag::reload_begin(reason);
-        let result=self.reload_confirm_inner(budget);
-        diag::reload_end(result.is_ok());result
+        let mut last_page=None;
+        let result=self.reload_confirm_inner(budget,&mut last_page);
+        diag::reload_end(result.is_ok());
+        diag::reload_page(result.is_ok(),last_page.as_ref());result
     }
-    fn reload_confirm_inner(&mut self,budget:Duration)->Result<(),Error>{
+    fn reload_confirm_inner(&mut self,budget:Duration,last_page:&mut Option<Value>)->Result<(),Error>{
         self.arrival_proven=false;self.client.reload()?;
         let deadline=Instant::now()+budget;let mut stable=None;
         while let Some(remaining)=deadline.checked_duration_since(Instant::now()){
             if remaining<Duration::from_millis(250){break;}
             thread::sleep(Duration::from_millis(250));
             let Some(remaining)=deadline.checked_duration_since(Instant::now())else{break;};
-            let v=self.client.evaluate(READINESS,remaining.min(DOM_TIMEOUT))?;
+            // Only a likely barrier-pass or last budget slice asks for full
+            // diagnostic counts. The already-computed row counts survive an
+            // earlier slow/failed poll; never issue another evaluation.
+            let capture=remaining<=Duration::from_millis(500)||stable.as_ref().is_some_and(|s:&Instant|s.elapsed()>=Duration::from_millis(950));
+            let script=READINESS.replace("__SUPRA_DIAG_PAGE__",if capture{"true"}else{"false"});
+            let v=self.client.evaluate(&script,remaining.min(DOM_TIMEOUT))?;
+            *last_page=v.get("diagnosticPage").filter(|v|v.is_object()).cloned();
             if ready(&v)&&field(&v,"navigationType").eq_ignore_ascii_case("reload"){
                 let first=*stable.get_or_insert_with(Instant::now);
                 if first.elapsed()>=Duration::from_millis(1200){self.arrival_proven=true;return Ok(());}
@@ -262,6 +270,17 @@ mod tests{
         let out=b.confirm_exact(&["PL1".into()],800,true,||"test".into(),||true);
         assert_eq!(out.evidence,ClickEvidence::Unknown);assert_eq!(out.result,"WMS_CONFIRM_RESPONSE_MISSING");
         assert_eq!(b.client.into_wire().sent.len(),3);
+    }
+    #[test]fn pre_wave_and_terminal_snapshots_use_existing_evaluations(){
+        let mut b=browser(vec![Ok(valid_ready()),Ok(json!({"result":"ALREADY_100"})),
+            Ok(json!({"finalClicked":true,"result":"CLICKED","diagnosticPage":{"rowCount":1,"checkboxCount":1}})),
+            Ok(json!({"success":true,"diagnosticPage":{"rowCount":1}})),Ok(json!({"clean":true}))]);
+        let out=b.confirm_exact(&["PL1".into()],800,true,||"test".into(),||true);
+        assert_eq!(out,result("CONFIRMED",ClickEvidence::FinalClicked,false,true));
+        let sent=b.client.into_wire().sent;
+        assert_eq!(sent.len(),5);
+        assert!(sent[2].contains("diagnosticPageState"));
+        assert!(!sent[3].contains("__SUPRA_DIAG_SNAPSHOT__"));
     }
     #[test]fn final_click_requires_fresh_terminal_and_never_replays(){
         let mut b=browser(vec![Ok(valid_ready()),Ok(json!({"result":"ALREADY_100"})),
