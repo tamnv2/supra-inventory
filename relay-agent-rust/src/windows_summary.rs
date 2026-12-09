@@ -2,34 +2,38 @@
 use crate::{auth::AuthenticatedSession,daily_summary,firestore_session::{Error,FirestoreStore},ha_wire,shared_schedule,session_lifecycle,usage_guard,windows_http::WindowsSessionTransport};
 use std::{collections::BTreeSet,sync::{Arc,atomic::{AtomicBool,Ordering}},thread::{self,JoinHandle}};
 type Wake=Arc<dyn Fn()+Send+Sync>;
-struct Task{stop:Arc<AtomicBool>,generation:String,version:u64,summary:bool,handle:JoinHandle<Result<(),Error>>}
+struct Task{stop:Arc<AtomicBool>,generation:String,version:u64,summary:bool,handle:JoinHandle<Result<Option<(String,daily_summary::Totals)>,Error>>}
 #[derive(Default)]
 pub(crate) struct Runtime{
-    generation:String,days:BTreeSet<String>,acks:u64,version:u64,last:i64,next:i64,last_calls_attempt:i64,recovery:bool,task:Option<Task>,
+    generation:String,business_day:String,days:BTreeSet<String>,acks:u64,version:u64,last:i64,next:i64,last_calls_attempt:i64,recovery:bool,task:Option<Task>,
 }
 impl Runtime{
     pub fn ack(&mut self,created:i64){
         if let Some(day)=shared_schedule::key(created){self.days.insert(day);self.acks=self.acks.saturating_add(1);self.version=self.version.wrapping_add(1);}
     }
-    pub fn tick(&mut self,session:Arc<AuthenticatedSession>,instance:String,generation:Option<String>,history:impl FnOnce()->String,wake:Wake,now:i64){
+    pub fn tick(&mut self,session:Arc<AuthenticatedSession>,instance:String,generation:Option<String>,history:impl FnOnce()->String,wake:Wake,now:i64)->Option<(String,daily_summary::Totals)>{
+        let mut observed=None;
         if self.task.as_ref().is_some_and(|t|Some(t.generation.as_str())!=generation.as_deref()){
             if let Some(t)=&self.task{t.stop.store(true,Ordering::Release);}
         }
         if self.task.as_ref().is_some_and(|t|t.handle.is_finished()){
             let t=self.task.take().unwrap();
-            if matches!(t.handle.join(),Ok(Ok(())))&&t.summary&&Some(t.generation.as_str())==generation.as_deref(){
-                self.last=now;self.recovery=false;
-                if t.version==self.version{self.days.clear();self.acks=0;}
+            if let Ok(Ok(result))=t.handle.join(){
+                if t.summary&&Some(t.generation.as_str())==generation.as_deref(){
+                    observed=result;self.last=now;self.recovery=false;
+                    if t.version==self.version{self.days.clear();self.acks=0;}
+                }
             }
         }
-        let Some(g)=generation else{return;};
+        let Some(g)=generation else{return observed;};
+        let Some(today)=shared_schedule::key(now)else{return observed;};
+        if self.business_day!=today{self.business_day=today.clone();self.recovery=true;self.next=0;}
         if self.generation!=g{self.generation=g.clone();self.recovery=true;self.next=0;self.last_calls_attempt=0;}
         let summary=now>=self.next&&(self.recovery||self.acks>=50||self.acks>0&&(self.last==0||now.saturating_sub(self.last)>=300_000));
         let calls_due=self.last_calls_attempt==0||now<self.last_calls_attempt||now.saturating_sub(self.last_calls_attempt)>=300_000;
-        if self.task.is_some()||session.expires_at_ms<=now.saturating_add(60_000)||!(summary||calls_due){return;}
+        if self.task.is_some()||session.expires_at_ms<=now.saturating_add(60_000)||!(summary||calls_due){return observed;}
         if summary{self.next=now.saturating_add(60_000);}
         if calls_due{self.last_calls_attempt=now;}
-        let Some(today)=shared_schedule::key(now)else{return;};
         let mut days=self.days.clone();days.insert(today.clone());
         if self.recovery{if let Some(previous)=shared_schedule::key(now.saturating_sub(86_400_000)){days.insert(previous);}}
         let history=if summary{history()}else{String::new()};let version=self.version;
@@ -48,12 +52,13 @@ impl Runtime{
                         r.snapshot.as_ref().is_some_and(|x|x.generation==g&&x.primary==instance)&&
                         shared_schedule::allowed(r.snapshot.as_ref(),now)&&!cancel.load(Ordering::Acquire)
                 };
-                let summary_result=(||->Result<(),Error>{
+                let summary_result=(||->Result<Option<(String,daily_summary::Totals)>,Error>{
+                    let mut observed=None;
                     if summary{for day in days{
                         let n=daily_summary::checkpoint(&mut wire,&session.gate_session(),&day,&instance,&g,usage_guard::now_ms,&mut verify)?;
-                        if day==today{daily_summary::publish_sync(&mut wire,&session.gate_session(),&day,n,&history,usage_guard::now_ms,&mut verify)?;}
+                        if day==today{daily_summary::publish_sync(&mut wire,&session.gate_session(),&day,n,&history,usage_guard::now_ms,&mut verify)?;observed=Some((day,n));}
                     }}
-                    Ok(())
+                    Ok(observed)
                 })();
                 if calls_due{let _=crate::picker_admin::reconcile_calls(&mut wire,&session.gate_session(),usage_guard::now_ms,&mut verify);}
                 summary_result
@@ -61,10 +66,11 @@ impl Runtime{
             wake();result
         });
         if let Ok(handle)=task{self.task=Some(Task{stop,generation:task_generation,version,summary,handle});}
+        observed
     }
     pub fn stop(&mut self){
         if let Some(t)=self.task.take(){t.stop.store(true,Ordering::Release);let _=t.handle.join();}
-        self.generation.clear();self.recovery=true;
+        self.generation.clear();self.business_day.clear();self.recovery=true;
     }
 }
 impl Drop for Runtime{fn drop(&mut self){self.stop();}}

@@ -7,6 +7,36 @@ pub const AGG_PATH:&str="/v1/projects/supra-inventory-beta/databases/(default)/d
 const DAILY:&str="/v1/projects/supra-inventory-beta/databases/(default)/documents/relay_poc_coordination/daily_";
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Totals{pub received:i64,pub confirmed:i64,pub errors:i64}
+// Local request/terminal-ACK display is independent from durable provider totals.
+#[derive(Default)]
+pub(crate) struct DisplayFloor{day:String,observed:Option<Totals>,received:i64,processed:i64,success:i64,failed:i64}
+impl DisplayFloor{
+    fn rollover(&mut self,now:i64)->bool{
+        let Some(day)=shared_schedule::key(now)else{return false;};
+        if self.day!=day{*self=Self{day,..Default::default()};}true
+    }
+    pub fn observe(&mut self,now:i64,day:&str,n:Totals)->bool{
+        if shared_schedule::key(now).as_deref()!=Some(day)||!self.rollover(now){return false;}
+        // Never replace a coherent durable observation with a regressing one.
+        if self.observed.is_none_or(|old|n.received>=old.received&&n.confirmed>=old.confirmed&&n.errors>=old.errors){self.observed=Some(n);}
+        true
+    }
+    pub fn received(&mut self,now:i64){
+        if self.rollover(now){self.received=self.received.saturating_add(1);}
+    }
+    pub fn ack(&mut self,now:i64,confirmed:bool){
+        if !self.rollover(now){return;}
+        self.processed=self.processed.saturating_add(1);
+        if confirmed{self.success=self.success.saturating_add(1);}else{self.failed=self.failed.saturating_add(1);}
+    }
+    pub fn label(&self,now:i64,shared_fresh:bool)->Option<String>{
+        if shared_schedule::key(now).as_deref()!=Some(self.day.as_str()){return None;}
+        let local=format!("Agent này · Nhận {} · Đã xử lý {} · Thành công {} · Lỗi {} · Chờ {}",self.received,self.processed,self.success,self.failed,self.received.saturating_sub(self.processed).max(0));
+        if let Some(n)=self.observed.filter(|_|shared_fresh){
+            Some(format!("{} · Ngày {} (tổng chung đã ghi nhận): nhận {} · xác nhận {} · lỗi {}",local,self.day,n.received,n.confirmed,n.errors))
+        }else{Some(local)}
+    }
+}
 fn day_ok(s:&str)->bool{s.len()==8&&s.bytes().all(|b|b.is_ascii_digit())&&
     ha_wire::utc_ms(&format!("{}-{}-{}T00:00:00Z",&s[..4],&s[4..6],&s[6..])).is_some()}
 fn id_ok(s:&str)->bool{!s.is_empty()&&s.len()<=256&&s.bytes().all(|b|b.is_ascii_graphic())}
@@ -146,6 +176,16 @@ pub fn publish_sync(t:&mut impl Transport,s:&Session<'_>,day:&str,n:Totals,histo
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn display_floor_resets_at_business_boundary_and_separates_local_counts(){
+        let now=ha_wire::utc_ms("2026-12-09T21:59:59Z").unwrap();let day=shared_schedule::key(now).unwrap();
+        let mut d=DisplayFloor::default();let n=Totals{received:10,confirmed:8,errors:2};
+        assert!(d.observe(now,&day,n));d.received(now);d.ack(now,true);
+        assert!(d.observe(now,&day,Totals{received:8,confirmed:6,errors:2}));
+        let s=d.label(now,true).unwrap();assert!(s.contains("nhận 10"));assert!(s.contains("Đã xử lý 1"));
+        assert!(!d.label(now,false).unwrap().contains("nhận 10"));
+        assert!(d.label(now+1000,true).is_none());assert!(!d.observe(now+1000,&day,n));
+        d.received(now+1000);let s=d.label(now+1000,true).unwrap();assert!(s.contains("Chờ 1"));assert!(!s.contains("nhận 10"));
+    }
     #[test]fn shared_counter_observation_never_fabricates_a_total(){
         let mut f=sync_fields("20261207",100,100,Totals{received:9,confirmed:8,errors:1},"[]");
         f["schema_version"]=int_field(4);

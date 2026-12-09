@@ -165,7 +165,7 @@ pub struct NativeBusiness{
     reconnect:crate::windows_realtime::Reconnect,
     realtime_refresh_at:Option<std::time::Instant>,
     picker:PickerRoster,sync:Option<crate::windows_realtime::SyncListener>,sync_next:i64,sync_backoff:i64,
-    sync_version:i64,coordination_signal:String,direct_seen:bool,sync_summary:Option<String>,sku_terminal:Option<crate::sku_coordinator::TerminalSnapshot>,activity:crate::windows_activity::Runtime,summary:crate::windows_summary::Runtime,
+    sync_version:i64,sync_revision:String,coordination_signal:String,direct_seen:bool,counter_floor:crate::daily_summary::DisplayFloor,sync_summary:bool,sku_terminal:Option<crate::sku_coordinator::TerminalSnapshot>,activity:crate::windows_activity::Runtime,summary:crate::windows_summary::Runtime,
     consent:Option<Notice>,consent_stream:bool,consent_terminal:String,consent_poll:i64,consent_task:Option<ConsentTask>,
     handoff:Option<crate::handoff::Handoff>,handoff_seen:String,handoff_receipt:Option<(crate::handoff::Handoff,String)>,handoff_sent:Option<(String,i64)>,
     support_started:i64,support_seen:String,support_request:Option<crate::handoff::SupportRequest>,
@@ -188,28 +188,33 @@ struct PickerEntry{generation:i64,picklist:bool,label:String,code:String,name:St
 struct PickerRoster{
     rows:std::collections::HashMap<String,PickerEntry>,
     removed:std::collections::HashMap<String,i64>,
+    removed_uid:std::collections::HashMap<String,i64>,
     shared:std::collections::HashMap<String,PickerEntry>,
     revision:u64,
 }
 impl PickerRoster{
+    fn revoked(&self,id:&str,uid:&str,generation:i64)->bool{
+        self.removed.get(id).is_some_and(|g|generation<=*g)||
+            (!uid.is_empty()&&self.removed_uid.get(uid).is_some_and(|g|generation<=*g))
+    }
     fn contractor_snapshot(&self)->std::collections::HashMap<(String,String,i64),String>{
         let mut names=std::collections::HashMap::new();
         // Shared baseline is a fallback; direct authority wins when both
         // have the same exact user/UID/session generation.
         for (id,p) in self.shared.iter().chain(self.rows.iter()){
             if p.generation<=0||p.uid.trim().is_empty()||p.metadata[0].trim().is_empty()||
-                self.removed.get(id).is_some_and(|g|*g>=p.generation){continue;}
+                self.revoked(id,&p.uid,p.generation){continue;}
             names.insert((id.clone(),p.uid.clone(),p.generation),p.metadata[0].clone());
         }
         names
     }
     fn accepts_activity(&self,w:&crate::confirm_wire::Work)->bool{
-        w.session_generation>0&&self.removed.get(&w.picker_user_id).is_none_or(|g|*g<w.session_generation)&&
+        w.session_generation>0&&!self.revoked(&w.picker_user_id,&w.picker_uid,w.session_generation)&&
             self.rows.get(&w.picker_user_id).is_none_or(|r|r.generation<=w.session_generation)
     }
     fn observe(&mut self,w:&crate::confirm_wire::Work){
         let id=&w.picker_user_id;let generation=w.session_generation.max(0);
-        if id.is_empty()||self.removed.get(id).is_some_and(|g|generation<=*g){return;}
+        if id.is_empty()||self.revoked(id,&w.picker_uid,generation){return;}
         if self.rows.get(id).is_some_and(|r|generation<=0||r.generation>=generation){return;}
         self.removed.remove(id);
         if self.rows.len()<2000||self.rows.contains_key(id){
@@ -257,19 +262,19 @@ impl PickerRoster{
         }
         let mut next=std::collections::HashMap::new();
         for (id,p) in incoming{
-            if self.removed.get(&id).is_some_and(|g|p.generation<=*g){continue;}
+            if self.revoked(&id,&p.uid,p.generation){continue;}
             let mut chosen=self.rows.get(&id).filter(|old|old.generation>p.generation).cloned().unwrap_or(p);
             if let Some(old)=self.rows.get(&id).filter(|old|old.generation==chosen.generation&&old.uid==chosen.uid){
                 for (i,(value,previous)) in chosen.metadata.iter_mut().zip(&old.metadata).enumerate(){if value.is_empty()&&(i!=2||!chosen.picklist&&!old.picklist){*value=previous.clone();}}
             }
-            if self.removed.get(&id).is_none_or(|g|chosen.generation>*g){
+            if !self.revoked(&id,&chosen.uid,chosen.generation){
                 self.removed.remove(&id);next.insert(id,chosen);
             }
         }
         if !direct{
             for (id,old) in &self.rows{
                 if old.picklist&&!next.contains_key(id)&&next.len()<2000&&
-                    self.removed.get(id).is_none_or(|g|old.generation>*g){next.insert(id.clone(),old.clone());}
+                    !self.revoked(id,&old.uid,old.generation){next.insert(id.clone(),old.clone());}
             }
         }
         if self.rows!=next{self.revision=self.revision.wrapping_add(1);}self.rows=next;Some(count)
@@ -279,10 +284,11 @@ impl PickerRoster{
     // by the revoked generation; unrelated counters must not repaint.
     fn target(&self,id:&str)->Option<crate::picker_admin::Target>{
         let row=self.rows.get(id)?;let t=crate::picker_admin::Target{user:id.into(),uid:row.uid.clone(),generation:row.generation,label:row.label.clone()};
-        (t.valid()&&self.removed.get(id).is_none_or(|g|t.generation>*g)).then_some(t)
+        (t.valid()&&!self.revoked(id,&t.uid,t.generation)).then_some(t)
     }
     fn revoke(&mut self,t:&crate::picker_admin::Target,g:i64){
         let old=self.removed.entry(t.user.clone()).or_default();*old=(*old).max(g);
+        let old=self.removed_uid.entry(t.uid.clone()).or_default();*old=(*old).max(g);
         self.rows.retain(|id,row|!(id==&t.user&&row.generation<=g));
         self.revision=self.revision.wrapping_add(1);
     }
@@ -309,10 +315,14 @@ impl PickerRoster{
             let p=PickerEntry{generation:g,picklist:get("source")=="PICKLIST",label,code:if code.is_empty(){id.to_owned()}else{code.to_owned()},name:name.to_owned(),uid:get("firebase_uid").into(),metadata:std::array::from_fn(|i|get(["contractor_name","app_version","login_at","device_seen_at","device_id"][i]).to_owned())};
             if incoming.get(id).is_none_or(|old|p.generation>old.generation||p.generation==old.generation&&old.picklist&&!p.picklist){incoming.insert(id.into(),p);}
         }
+        let before=self.rows.clone();
         for k in kicks{
             let id=k.get("user_id").and_then(Value::as_str).unwrap_or("");
+            let uid=k.get("firebase_uid").and_then(Value::as_str).unwrap_or("");
             let g=k.get("revoked_generation").and_then(|v|v.as_i64().or_else(||v.as_str()?.parse().ok())).unwrap_or(0);
-            if !id.is_empty()&&g>0{let old=self.removed.entry(id.into()).or_default();*old=(*old).max(g);}
+            if g<=0{continue;}
+            if !uid.trim().is_empty(){let old=self.removed_uid.entry(uid.into()).or_default();*old=(*old).max(g);}
+            else if !id.trim().is_empty(){let old=self.removed.entry(id.into()).or_default();*old=(*old).max(g);}
         }
         let changed=self.shared!=incoming;
         let previous=std::mem::replace(&mut self.shared,incoming.clone());
@@ -330,7 +340,7 @@ impl PickerRoster{
                 self.rows.retain(|id,row|incoming.contains_key(id)||row.picklist);
             }
             for (id,mut p) in incoming{
-                if self.removed.get(&id).is_some_and(|g|p.generation<=*g){continue;}
+                if self.revoked(&id,&p.uid,p.generation){continue;}
                 if let Some(old)=self.rows.get(&id).filter(|old|old.generation==p.generation&&old.uid==p.uid){
                     for (i,(v,prev)) in p.metadata.iter_mut().zip(&old.metadata).enumerate(){
                         // For the current exact actor, retain an already observed
@@ -345,7 +355,9 @@ impl PickerRoster{
                 }
             }
         }
-        self.rows.retain(|id,p|self.removed.get(id).is_none_or(|g|p.generation>*g));
+        let removed=&self.removed;let removed_uid=&self.removed_uid;
+        self.rows.retain(|id,p|removed.get(id).is_none_or(|g|p.generation>*g)&&removed_uid.get(&p.uid).is_none_or(|g|p.generation>*g));
+        if before!=self.rows{self.revision=self.revision.wrapping_add(1);}
         Some(())
     }
     fn apply_direct(&mut self,f:&serde_json::Value)->bool{
@@ -362,6 +374,16 @@ impl PickerRoster{
         self.apply(&event).is_some()
     }
 }
+// Compare exact Firestore updateTime, including sub-millisecond precision.
+fn sync_revision_key(rev:&str)->Option<(i64,u32)>{
+    let ms=crate::ha_wire::utc_ms(rev)?;
+    let nanos=if rev.len()==20{0}else{let s=rev.get(20..rev.len()-1)?;s.parse::<u32>().ok()?.checked_mul(10u32.pow((9-s.len())as u32))?};
+    Some((ms,nanos))
+}
+fn sync_admissible(version:i64,revision:&str,last:i64,last_revision:&str)->bool{
+    let Some(next)=sync_revision_key(revision)else{return false;};
+    version>0&&version>=last&&(last==0||sync_revision_key(last_revision).is_some_and(|old|next>=old))
+}
 impl NativeBusiness{
     pub fn roster_busy(&self)->bool{self.roster_task.is_some()}
     pub fn reap_roster(&mut self,current:Option<&AuthenticatedSession>){
@@ -373,9 +395,7 @@ impl NativeBusiness{
                 let direct_unchanged=task.picker_serial==self.picker_serial&&task.picker_revision==self.picker.revision;
                 self.manual_sync_at=0;self.manual_picker_at=0;
                 if let Some(doc)=read.sync{
-                    if crate::ha_wire::get_int(&doc.fields,"version")>=self.sync_version{
-                        self.apply_sync_doc(doc);self.manual_sync_at=now_ms();
-                    }
+                    if self.apply_sync_doc(doc){self.manual_sync_at=now_ms();}
                 }
                 if direct_unchanged{
                     if let Some(f)=read.picker{
@@ -389,21 +409,23 @@ impl NativeBusiness{
             }else{self.reporter_at=0;self.reporter_rows=None;self.manual_fleet=None;self.manual_sync_at=0;self.manual_picker_at=0;self.roster_snapshot=vec![("Không xác minh được phiên đọc danh sách".into(),None,None,None)];}
         }
     }
-    fn apply_sync_doc(&mut self,doc:crate::windows_realtime::SyncAgentDoc){
+    fn apply_sync_doc(&mut self,doc:crate::windows_realtime::SyncAgentDoc)->bool{
         use crate::ha_wire::{get_int,get_string};
         let f=doc.fields;let version=get_int(&f,"version");
-        if get_int(&f,"schema_version")!=4||version<self.sync_version||version<=0{return;}
+        if get_int(&f,"schema_version")!=4||!sync_admissible(version,&doc.revision,self.sync_version,&self.sync_revision){return false;}
         // Roster JSON must be valid to apply its presence delta. Other
         // independent sync fields are still consumed from the exact doc.
-        if self.picker.apply_shared(&f,self.direct_seen).is_some(){self.picker_serial=self.picker_serial.wrapping_add(1);}
+        let roster_ok=self.picker.apply_shared(&f,self.direct_seen).is_some();
+        if roster_ok{self.picker_serial=self.picker_serial.wrapping_add(1);}
         self.own_calls=crate::picker_admin::own_calls(&f,&self.ha.instance,now_ms()).unwrap_or_default();
         self.remote_inbox.observe(get_string(&f,"remote_agent_commands_json"),&self.ha.instance,now_ms());
-        self.sync_version=version;self.activity.update(&f,&doc.revision);
+        self.sync_version=version;self.sync_revision=doc.revision.clone();self.activity.update(&f,&doc.revision);
         self.sku_terminal=crate::sku_coordinator::TerminalSnapshot::from_fields(&f,&doc.revision);
         let signal=get_string(&f,"coordination_signal");
         if !signal.is_empty()&&signal!=self.coordination_signal{self.coordination_signal=signal.into();self.ha.coordinator.request_refresh();}
         let day=get_string(&f,"counter_business_day");let _=self.history.merge_shared(now_ms(),day,get_string(&f,"picker_history_json"));
-        self.sync_summary=crate::daily_summary::sync_totals(&f).map(|(day,n)|format!("Ngày {} · nhận {} · xác nhận {} · lỗi {}",day,n.received,n.confirmed,n.errors));
+        self.sync_summary=crate::daily_summary::sync_totals(&f).is_some_and(|(day,n)|self.counter_floor.observe(now_ms(),day,n));
+        roster_ok
     }
     pub fn take_log_receipt(&mut self)->Option<crate::windows_log_delivery::DriveReceipt>{self.log_receipts.pop()}
     pub fn pending_support(&self,now:i64)->Option<&crate::handoff::SupportRequest>{
@@ -430,7 +452,8 @@ impl NativeBusiness{
         let manual_verified=self.direct_seen&&crate::roster_view::manual_fresh(self.manual_picker_at,now);
         let mut out=vec![(if verified||manual_verified{format!("PDA_READY: {}",self.picker.rows.len())}
             else{"PDA: chưa có dữ liệu trực tiếp đã xác minh".into()},None,None,None)];
-        if let Some(s)=&self.sync_summary{if self.sync.as_ref().is_some_and(|l|l.connected())||crate::roster_view::manual_fresh(self.manual_sync_at,now){out.push((s.clone(),None,None,None));}}
+        let shared_fresh=self.sync_summary&&(self.sync.as_ref().is_some_and(|l|l.connected())||crate::roster_view::manual_fresh(self.manual_sync_at,now));
+        if let Some(s)=self.counter_floor.label(now,shared_fresh){out.push((s,None,None,None));}
         if verified||manual_verified{
             let mut rows:Vec<_>=self.picker.rows.iter().map(|(id,p)|{
                 let mut label=format!("PDA · PICKER · {} · {} · {} · {} · {}",p.label,p.metadata[0],p.metadata[1],p.metadata[2],p.metadata[3]);
@@ -484,7 +507,7 @@ impl NativeBusiness{
     }
     fn stop_sync(&mut self)->Result<(),Error>{
         if let Some(p)=self.sync.as_mut(){p.stop().map_err(|_|Error::HaStopUnverified)?;}
-        self.sync=None;self.own_calls.clear();self.bulk_preview=None;self.direct_seen=false;self.manual_picker_at=0;self.manual_sync_at=0;self.picker_serial=self.picker_serial.wrapping_add(1);self.sync_summary=None;self.sku_terminal=None;self.activity.invalidate();self.handoff=None;self.handoff_receipt=None;self.support_request=None;
+        self.sync=None;self.own_calls.clear();self.bulk_preview=None;self.direct_seen=false;self.manual_picker_at=0;self.manual_sync_at=0;self.picker_serial=self.picker_serial.wrapping_add(1);self.sync_summary=false;self.sku_terminal=None;self.activity.invalidate();self.handoff=None;self.handoff_receipt=None;self.support_request=None;
         if self.consent_stream{self.consent=None;}Ok(())
     }
     fn stop_locks(&mut self){self.unlock_task=None;self.locks=None;self.lock_next=0;self.lock_backoff=2000;}
@@ -737,7 +760,7 @@ impl<'a> SessionRuntime<'a>{
         history.load_day(now_ms()).map_err(|_|Error::HistoryStorage)?;
         let activity=crate::windows_activity::Runtime::load(self.paths.data.clone());
         let rate_epoch=Arc::new(AtomicU64::new(0));let mut confirm=crate::confirm_runtime::ConfirmRuntime::default();confirm.attach_rate_revision(rate_epoch.clone());
-        Ok(NativeBusiness{ha:self.start_ha()?,confirm,history,incident:Default::default(),incident_task:None,locks:None,rate_epoch,lock_next:0,lock_backoff:2000,unlock_task:None,fleet:Vec::new(),pending:None,reconnect:crate::windows_realtime::Reconnect::default(),realtime_refresh_at:None,picker:PickerRoster::default(),sync:None,sync_next:0,sync_backoff:2000,sync_version:0,coordination_signal:String::new(),direct_seen:false,sync_summary:None,sku_terminal:None,activity,summary:Default::default(),
+        Ok(NativeBusiness{ha:self.start_ha()?,confirm,history,incident:Default::default(),incident_task:None,locks:None,rate_epoch,lock_next:0,lock_backoff:2000,unlock_task:None,fleet:Vec::new(),pending:None,reconnect:crate::windows_realtime::Reconnect::default(),realtime_refresh_at:None,picker:PickerRoster::default(),sync:None,sync_next:0,sync_backoff:2000,sync_version:0,sync_revision:String::new(),coordination_signal:String::new(),direct_seen:false,counter_floor:Default::default(),sync_summary:false,sku_terminal:None,activity,summary:Default::default(),
             consent:None,consent_stream:false,consent_terminal:String::new(),consent_poll:0,consent_task:None,
             handoff:None,handoff_seen:String::new(),handoff_receipt:None,handoff_sent:None,support_started:now_ms(),support_seen:String::new(),support_request:None,log_receipts:Default::default(),roster_task:None,roster_last:0,roster_snapshot:vec![],manual_fleet:None,fleet_serial:0,manual_picker_at:0,manual_sync_at:0,reporter_task:None,reporter_last:0,reporter_at:0,reporter_rows:None,picker_serial:0,kick_task:None,kick_circuit:0,call_close_task:None,contact_task:None,bulk_task:None,bulk_preview:None,own_calls:vec![],remote_inbox:Default::default(),remote_issue:None,remote_claim:None})
     }
@@ -885,6 +908,7 @@ impl<'a> SessionRuntime<'a>{
         self.refresh_if_needed()?;let s=self.session.as_ref().ok_or(Error::NotAuthenticated)?.clone();
         if !b.ha.matches(&self.instance,&s){return Err(Error::IdentityChanged);}
         let instance=self.instance.clone();let cancel=Arc::new(AtomicBool::new(false));let flag=cancel.clone();
+        if !crate::picker_admin::contact_authorized(&s.gate_session()){return Err(Error::VerificationDenied);}
         let join=std::thread::Builder::new().name("supra-picker-call-close".into()).spawn(move||{
             let mut store=FirestoreStore::new(WindowsSessionTransport);
             let current=||!flag.load(Ordering::Acquire)&&s.expires_at_ms>now_ms()&&session_lifecycle::require_current(&mut store,&s,&instance).is_ok()&&!flag.load(Ordering::Acquire);
@@ -939,7 +963,7 @@ impl<'a> SessionRuntime<'a>{
         let mut reclaim_event=None;
         let batch=b.sync.as_mut().and_then(|p|p.drain());
         if let Some(batch)=batch{
-            if batch.invalidated{b.own_calls.clear();b.bulk_preview=None;b.direct_seen=false;b.manual_picker_at=0;b.manual_sync_at=0;b.picker_serial=b.picker_serial.wrapping_add(1);b.sync_summary=None;b.sku_terminal=None;b.activity.invalidate();b.handoff=None;b.handoff_receipt=None;b.support_request=None;if b.consent_stream{b.consent=None;}b.ha.coordinator.request_refresh();}
+            if batch.invalidated{b.own_calls.clear();b.bulk_preview=None;b.direct_seen=false;b.manual_picker_at=0;b.manual_sync_at=0;b.picker_serial=b.picker_serial.wrapping_add(1);b.sync_summary=false;b.sku_terminal=None;b.activity.invalidate();b.handoff=None;b.handoff_receipt=None;b.support_request=None;if b.consent_stream{b.consent=None;}b.ha.coordinator.request_refresh();}
             if let Some(h)=batch.handoff{b.handoff=h;}
             for r in batch.drive{b.log_receipts.push(r);}
             if let Some(r)=batch.support{b.support_request=r.filter(|r|r.id!=b.support_seen&&r.fresh(now_ms(),b.support_started));}
@@ -1137,7 +1161,7 @@ impl<'a> SessionRuntime<'a>{
         let generation=self.pending_owner(b,local).map(|o|o.generation);
         if let Some(s)=self.session.as_ref().filter(|s|b.ha.matches(&self.instance,s)){
             let _=b.history.load_day(local.now);
-            b.summary.tick(s.clone(),self.instance.clone(),generation,||b.history.compact_snapshot(),wake,local.now);
+            if let Some((day,n))=b.summary.tick(s.clone(),self.instance.clone(),generation,||b.history.compact_snapshot(),wake,local.now){let _=b.counter_floor.observe(local.now,&day,n);}
         }
     }
     pub fn business_ha_cycle(&mut self,b:&mut NativeBusiness,local:impl FnMut()->crate::ha_runtime::Local,
@@ -1295,6 +1319,7 @@ impl<'a> SessionRuntime<'a>{
         b.confirm.set_contractors(contractors.clone());
         let history=std::cell::RefCell::new(&mut b.history);
         let summary=&mut b.summary;
+        let counter_floor=std::cell::RefCell::new(&mut b.counter_floor);
         let picker=std::cell::RefCell::new(&mut b.picker);
         let activity=std::cell::RefCell::new(&mut b.activity);
         let was_degraded=b.incident.degraded();
@@ -1302,6 +1327,7 @@ impl<'a> SessionRuntime<'a>{
         let mut durable=|doc:&crate::confirm_wire::Pending,out:&crate::confirm_wire::Outcome|{
             if let Some(w)=doc.work(){
                 summary.ack(w.created_ms);
+                counter_floor.borrow_mut().ack(now_ms(),matches!(out.result.as_str(),"CONFIRMED"|"ALREADY_CONFIRMED"));
                 if picker.borrow().accepts_activity(w){activity.borrow_mut().observe(w,Some(&out.result),now_ms());}
                 picker.borrow_mut().observe(w);
             }
@@ -1312,6 +1338,7 @@ impl<'a> SessionRuntime<'a>{
         let mut result=self.confirm_cycle(&mut b.confirm,&mut b.ha.coordinator,&mut WindowsSessionTransport,
             &sample,&proof,&mut browser,ready,poll,listener,network,token,crate::usage_guard::reserve_resilience,
             |fields|picker.borrow_mut().apply(fields),|w|{
+                counter_floor.borrow_mut().received(now_ms());
                 if let Some(cancel)=sku_cancel{cancel.store(true,Ordering::Release);}
                 if picker.borrow().accepts_activity(w){activity.borrow_mut().observe(w,None,now_ms());}
                 picker.borrow_mut().observe(w);
@@ -1554,6 +1581,24 @@ mod picker_convergence_tests{
         assert!(!r.apply_direct(&stale));assert_eq!(r.rows["p"].generation,9);
         let mut empty=f;empty["pickers"]["arrayValue"]["values"][0]["mapValue"]["fields"]["status"]=json!({"stringValue":"OFFLINE"});
         assert!(r.apply_direct(&empty));assert!(r.rows.is_empty());assert!(r.target("p").is_none());
+    }
+    #[test]fn exact_sync_revision_rejects_delayed_equal_version(){
+        let a="2026-12-09T01:00:00.123456789Z";let b="2026-12-09T01:00:00.123456790Z";
+        assert!(sync_admissible(9,b,9,a));assert!(!sync_admissible(9,a,9,b));
+        assert!(!sync_admissible(8,b,9,a));assert!(sync_admissible(9,b,9,b));
+        assert!(!sync_admissible(10,"malformed",9,b));assert!(!sync_admissible(0,b,0,""));
+    }
+    #[test]fn shared_uid_kicks_survive_missing_user_and_stale_replay(){
+        let mut r=PickerRoster::default();let mut f=direct(10);
+        f["pickers"]["arrayValue"]["values"][0]["mapValue"]["fields"]["firebase_uid"]=json!({"stringValue":"fixture-uid"});
+        assert!(r.apply_direct(&f));let before=r.revision;
+        let kick=shared(json!([]),json!([{"firebase_uid":"fixture-uid","revoked_generation":10}]));
+        assert!(r.apply_shared(&kick,true).is_some());assert!(r.rows.is_empty());assert_ne!(r.revision,before);
+        let empty=shared(json!([]),json!([]));r.apply_shared(&empty,true).unwrap();
+        assert!(r.apply_direct(&f));assert!(r.rows.is_empty());
+        f["pickers"]["arrayValue"]["values"][0]["mapValue"]["fields"]["session_generation"]=json!({"integerValue":"11"});
+        assert!(r.apply_direct(&f));assert_eq!(r.rows["p"].generation,11);
+        r.apply_shared(&kick,true).unwrap();assert_eq!(r.rows["p"].generation,11);
     }
     #[test]fn unchanged_shared_and_malformed_direct_do_not_erase_live_rows(){
         let mut r=PickerRoster::default();

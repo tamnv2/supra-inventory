@@ -134,7 +134,7 @@ fn active_calls(body:&[u8],now:i64)->Result<Vec<ActiveCall>,Error>{
     if result.len()>500{return Err(Error::InvalidDocument);}Ok(result)
 }
 pub fn close_active_calls(w:&mut impl Transport,s:&Session<'_>,instance:&str,clock:impl Fn()->i64,mut current:impl FnMut()->bool,mut pace:impl FnMut())->Result<CallCloseResult,Error>{
-    if !identity(s.app_user_id)||!identity(instance)||!(8..=160).contains(&instance.len())||!current(){return Err(Error::InvalidDocument);}
+    if !contact_authorized(s)||!identity(s.app_user_id)||!identity(instance)||!(8..=160).contains(&instance.len())||!current(){return Err(Error::InvalidDocument);}
     let now=clock();let query=serde_json::to_vec(&call_query(now)).map_err(|_|Error::InvalidDocument)?;
     if !valid_call_query(&query){return Err(Error::InvalidDocument);}
     let r=h::send(w,s,"POST",&format!("{HOST}{}",crate::presence::QUERY_PATH),Some(&query),10000,true,"PICKER_CALL_QUERY")?;
@@ -167,6 +167,9 @@ fn segment(s:&str)->bool{identity(s)&&s!="."&&s!=".."}
 fn command_id(s:&str,prefix:&str)->bool{s.strip_prefix(prefix).is_some_and(|v|v.len()==32&&v.bytes().all(|b|b.is_ascii_hexdigit()))}
 fn actor(user:&str,instance:&str)->bool{segment(user)&&segment(instance)&&(8..=160).contains(&instance.len())}
 fn sender_role(s:&Session<'_>)->Option<&'static str>{match (s.role,s.base_role){("ADMIN","ADMIN")=>Some("INVENTORY"),("PICKPACK_ADMIN","PICKPACK_ADMIN")=>Some("PICK_PACK"),_=>None}}
+pub(crate) fn contact_authorized(s:&Session<'_>)->bool{
+    !s.firebase_uid.trim().is_empty()&&!s.id_token.trim().is_empty()&&!s.app_user_id.trim().is_empty()&&sender_role(s).is_some()
+}
 fn call_message(role:&str)->&'static str{if role=="PICK_PACK"{"Vui lòng di chuyển về bàn chuyên viên Pick Pack để phối hợp xử lý công việc."}else{"Vui lòng di chuyển về bàn chuyên viên Inventory để phối hợp xử lý công việc."}}
 pub fn valid_message(s:&str)->bool{!s.trim().is_empty()&&s.trim()==s&&s.encode_utf16().count()<=200&&!s.contains('\0')}
 fn call_fields(user:&str,instance:&str,role:&str,target:&str,id:&str,now:i64)->Value{json!({
@@ -317,7 +320,7 @@ fn contact_write(w:&mut impl Transport,s:&Session<'_>,path:&str,f:Value,componen
 fn call_locked(fields:&Value,now:i64)->bool{h::get_int(fields,"lock_until_ms")>now}
 pub fn contact_batch(w:&mut impl Transport,s:&Session<'_>,instance:&str,targets:&[Target],kind:&ContactKind,clock:impl Fn()->i64,mut current:impl FnMut()->bool,mut guid:impl FnMut()->Option<String>,mut pace:impl FnMut())->Result<ContactResult,Error>{
     let role=sender_role(s).ok_or(Error::InvalidDocument)?;
-    if !actor(s.app_user_id,instance)||targets.is_empty()||targets.len()>500||
+    if !contact_authorized(s)||!actor(s.app_user_id,instance)||targets.is_empty()||targets.len()>500||
         matches!(kind,ContactKind::Chat(msg) if !valid_message(msg))||!current(){return Err(Error::InvalidDocument);}
     let mut seen=std::collections::HashSet::new();
     if targets.iter().any(|t|!t.valid()||!segment(&t.user)||!segment(&t.uid)||!seen.insert(t.user.as_str())){return Err(Error::InvalidDocument);}
@@ -389,7 +392,7 @@ fn resolved_projection(f:&Value,c:&CallRef,now:i64)->Option<Option<Value>>{
 }
 // Resolve only the observed call, never a newer call or another sender.
 pub fn resolve_one_call(w:&mut impl Transport,s:&Session<'_>,instance:&str,c:&CallRef,clock:impl Fn()->i64,mut current:impl FnMut()->bool)->Result<CallCloseResult,Error>{
-    if !actor(s.app_user_id,instance)||!segment(&c.user)||!command_id(&c.id,"call-")||c.sender!=instance||c.until<=clock()||!current(){return Err(Error::InvalidDocument);}
+    if !contact_authorized(s)||!actor(s.app_user_id,instance)||!segment(&c.user)||!command_id(&c.id,"call-")||c.sender!=instance||c.until<=clock()||!current(){return Err(Error::InvalidDocument);}
     let path=format!("{CALL_PREFIX}{}",c.user);
     let r=h::send(w,s,"GET",&format!("{HOST}{path}"),None,7000,true,"PICKER_CALL_RESOLVE_READ")?;
     if r.status!=200{return Err(Error::Http(r.status));}
@@ -442,6 +445,14 @@ pub fn bulk_receipt(body:&[u8],id:&str)->Option<BulkOutcome>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn contact_resolution_requires_real_admin_and_nonempty_session(){
+        let mut s=Session{firebase_uid:"fixture",app_user_id:"fixture",role:"ADMIN",base_role:"ADMIN",id_token:"synthetic"};
+        assert!(contact_authorized(&s));
+        s.base_role="PICKPACK_ADMIN";assert!(!contact_authorized(&s));
+        s.role="PICKPACK_ADMIN";assert!(contact_authorized(&s));
+        s.role="PICKER";s.base_role="PICKER";assert!(!contact_authorized(&s));
+        s.role="ADMIN";s.base_role="ADMIN";s.id_token="";assert!(!contact_authorized(&s));
+    }
     #[test]fn active_call_close_contract_is_cas_only(){
         let f=json!({"status":h::string_field("ACTIVE"),"lock_until_ms":h::int_field(200),"target_user_id":h::string_field("picker-fixture"),"call_id":h::string_field("call-fixture")});
         let doc=json!([{"document":{"name":"projects/supra-inventory-beta/databases/(default)/documents/picker_active_calls/picker-fixture","fields":f,"updateTime":"2026-12-07T01:00:00Z"}}]);
