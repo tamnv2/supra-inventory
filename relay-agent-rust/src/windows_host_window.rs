@@ -24,6 +24,9 @@ struct Rect{left:i32,top:i32,right:i32,bottom:i32}
 extern "system"{fn GetPixel(dc:H,x:i32,y:i32)->u32;}
 #[link(name="user32")]
 extern "system"{
+    fn SetWinEventHook(event_min:u32,event_max:u32,module:H,callback:unsafe extern "system" fn(H,u32,H,i32,i32,u32,u32),process:u32,thread:u32,flags:u32)->H;
+    fn UnhookWinEvent(hook:H)->i32;
+    fn GetWindow(window:H,command:u32)->H;
     fn EnumWindows(callback:unsafe extern "system" fn(H,isize)->i32,param:isize)->i32;
     fn IsWindow(window:H)->i32;
     fn IsWindowVisible(window:H)->i32;
@@ -63,6 +66,64 @@ fn text_matches(window:H)->bool{
     c>0&&t>0&&String::from_utf16_lossy(&class[..c as usize])==HOST_CLASS&&
         String::from_utf16_lossy(&title[..t as usize]).starts_with(HOST_TITLE)
 }
+// E123: framework helpers of this Agent only. Do not hide, destroy,
+ // disable, or restyle a foreign HWND, including the separate WebView2 Host.
+fn framework_helper(class:&str,title:&str)->bool{
+    class.contains("BroadcastEventWindow")||title.starts_with(".NET-BroadcastEventWindow")||
+        class.starts_with("GDI+ ")||title=="GDI+ Window"
+}
+fn helper_window(w:H)->bool{
+    if w.is_null()||pid(w)!=std::process::id(){return false;}
+    let(mut class,mut title)=([0u16;128],[0u16;256]);
+    let c=unsafe{GetClassNameW(w,class.as_mut_ptr(),class.len()as i32)}.max(0)as usize;
+    let t=unsafe{GetWindowTextW(w,title.as_mut_ptr(),title.len()as i32)}.max(0)as usize;
+    framework_helper(&String::from_utf16_lossy(&class[..c]),&String::from_utf16_lossy(&title[..t]))
+}
+fn helper_style(old:i32)->i32{(old|0x80)&!0x40000}
+fn suppress_helper(w:H)->io::Result<()>{
+    if !helper_window(w){return Ok(());}
+    let old=style(w,-20)?;let next=helper_style(old);
+    if old!=next{
+        if pid(w)!=std::process::id(){return Err(denied());}
+        set_style(w,-20,next)?;
+        if unsafe{SetWindowPos(w,ptr::null_mut(),0,0,0,0,0x37)}==0{return Err(io::Error::last_os_error());}
+    }
+    Ok(())
+}
+unsafe extern "system" fn helper_event(_hook:H,_event:u32,w:H,object:i32,child:i32,_thread:u32,_time:u32){
+    if object==0&&child==0{let _=suppress_helper(w);}
+}
+#[derive(Default,Debug)]
+pub struct HelperAudit{pub inspected:u32,pub visible:u32,pub unowned:u32,pub exposed:u32,pub failed:u32}
+unsafe extern "system" fn audit_helper(w:H,param:isize)->i32{
+    if pid(w)!=std::process::id(){return 1;}
+    let a=&mut *(param as *mut HelperAudit);
+    if a.inspected>=30{return 0;}
+    a.inspected+=1;
+    if helper_window(w){
+        if suppress_helper(w).is_err(){a.failed+=1;}
+        if IsWindowVisible(w)!=0{
+            a.visible+=1;
+            if GetWindow(w,4).is_null(){a.unowned+=1;}
+            match style(w,-20){Ok(s) if s==helper_style(s)=>{},Ok(_)=>a.exposed+=1,Err(_)=>a.failed+=1}
+        }
+    }
+    1
+}
+pub struct OwnedHelperGuard{hook:H}
+impl OwnedHelperGuard{
+    pub fn start()->Self{
+        let hook=unsafe{SetWinEventHook(0x8000,0x8002,ptr::null_mut(),helper_event,std::process::id(),0,0)};
+        Self{hook}
+    }
+    pub fn active(&self)->bool{!self.hook.is_null()}
+    pub fn capture(&self)->HelperAudit{
+        let mut a=HelperAudit::default();
+        unsafe{EnumWindows(audit_helper,&mut a as *mut HelperAudit as isize);}
+        a
+    }
+}
+impl Drop for OwnedHelperGuard{fn drop(&mut self){if self.active(){unsafe{UnhookWinEvent(self.hook);}}}}
 struct Search{pid:u32,matches:Vec<usize>}
 unsafe extern "system" fn collect(window:H,param:isize)->i32{
     let s=&mut *(param as *mut Search);
@@ -238,6 +299,23 @@ mod tests{
     }
     struct Window(H);
     impl Drop for Window{fn drop(&mut self){unsafe{DestroyWindow(self.0);}}}
+    #[test]fn e123_helper_matching_and_shell_style(){
+        for (c,t) in [("BroadcastEventWindow.1",""),("",".NET-BroadcastEventWindow.1"),("GDI+ helper",""),("","GDI+ Window")]{assert!(framework_helper(c,t));}
+        assert!(!framework_helper(HOST_CLASS,HOST_TITLE));assert!(!framework_helper("STATIC","Synthetic parent"));
+        assert_eq!(helper_style(0x40008),0x88);
+        let instance=unsafe{GetModuleHandleW(ptr::null())};
+        let create=|title:&str|{
+            let w=unsafe{CreateWindowExW(0x40000,wide("STATIC").as_ptr(),wide(title).as_ptr(),0x00cf0000,0,0,100,100,ptr::null_mut(),ptr::null_mut(),instance,ptr::null_mut())};
+            assert!(!w.is_null());Window(w)
+        };
+        let helper=create("GDI+ Window");let normal=create("Synthetic normal");
+        let normal_style=style(normal.0,-20).unwrap();let visibility=unsafe{IsWindowVisible(helper.0)};
+        suppress_helper(helper.0).unwrap();suppress_helper(normal.0).unwrap();
+        let s=style(helper.0,-20).unwrap();assert_eq!(s&0x40080,0x80);
+        assert_eq!(style(normal.0,-20).unwrap(),normal_style);
+        assert_eq!(unsafe{IsWindowVisible(helper.0)},visibility);
+        let guard=OwnedHelperGuard::start();let audit=guard.capture();assert!(audit.inspected<=30);assert_eq!(audit.exposed,0);
+    }
     #[test]fn e196_pixel_classes_require_complete_sample(){
         let mut p=Pixels::default();assert_eq!(p.summary(),None);
         for _ in 0..96{assert!(p.add(0xffffff));}

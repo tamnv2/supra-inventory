@@ -1186,7 +1186,7 @@ fn reset_browser_profile(runtime:&mut SessionRuntime<'static>,business:&mut Appl
     business.suppressed=false;business.storage_hold=false;business.changed_browser();
     Ok(())
 }
-fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sender<Action>,tx:Sender<Event>,window:usize,ui_busy:Arc<AtomicBool>){
+fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sender<Action>,tx:Sender<Event>,window:usize,ui_busy:Arc<AtomicBool>,helper_issue:bool){
     let mut web:Option<WebSession>=None;
     let mut rows:Vec<(String,&'static str)>=Vec::new();
     let mut business=ApplicationBusiness::new();
@@ -1203,7 +1203,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
     let mut storage_scan:Option<thread::JoinHandle<()>>=None;
     let storage_cancel=Arc::new(AtomicBool::new(false));
     let mut watchdog=supra_agent_core::windows_watchdog::Guard::default();let mut watchdog_next=Instant::now();
-    let started=usage_guard::now_ms();let log=Log::start(runtime.logs_dir());let mut log_warned=false;
+    let started=usage_guard::now_ms();let log=Log::start(runtime.logs_dir());if helper_issue{log.record(LogCode::ActionFailed,1);}let mut log_warned=false;
     let mut delivery=runtime.log_delivery();delivery.recover_local(&log,started);let mut support_inflight:Option<String>=None;let mut manual_log_pending=false;
     let signal=Arc::new(AtomicBool::new(false));let flag=signal.clone();
     let wake:Arc<dyn Fn()+Send+Sync>=Arc::new(move||{
@@ -3823,8 +3823,11 @@ pub fn run()->io::Result<i32>{
         return Ok(2);
     }
     let _=supra_agent_core::distribution::cleanup_ota_stages(&local_base);
+    let helper_guard=supra_agent_core::windows_host_window::OwnedHelperGuard::start();
     agent_theme::load(&local_base);
     let (hwnd,controls)=create_window()?;
+    let helper_audit=helper_guard.capture();
+    let helper_issue=!helper_guard.active()||helper_audit.exposed!=0||helper_audit.failed!=0;
     let mut state=State{admission:UiAdmission::Live,controls,configured:false,busy:false,ui_busy:Arc::new(AtomicBool::new(false)),authenticated:false,tx:None,rx:None,
         web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,history_tab:false,history_view:Default::default(),history_dirty:true,lock_tab:false,lock_rows:vec![],lock_busy:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,roster_busy:false,kick_busy:false,roster_notices:Vec::new(),roster_rows:Vec::new(),roster_visible:Vec::new(),pda_targets:vec![],pda_remote_targets:vec![],own_calls:vec![],sku_ready:false,sku_busy:false,web_open:false,web_locked:true,web_window:None,visual_due:false,visual_last:None,
         tray_available:tray_add(hwnd),tray_recreated:unsafe{RegisterWindowMessageW(wide("TaskbarCreated").as_ptr())},manual_rows:Vec::new(),manual_page:0,manual_slots:1,manual_rendered:0,manual_dirty:true,last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false,desktop:None,desktop_tray:String::new(),performance_tab:false,desktop_ms:1000,desktop_active:false,desktop_epoch:0,usage_tab:false,usage_allowed:false,usage_busy:false,usage_range:UsageWindow::Day,usage_details:false,usage_cache:Default::default(),update_busy:false,update_ready:false,repair_ready:false,bundle_ready:false,storage_measure_busy:false,support_busy:false,log_busy:false,nav_offset:0,nav_last:0,autostart:None,web_monitor:None};
@@ -3842,7 +3845,7 @@ pub fn run()->io::Result<i32>{
         let window=hwnd as usize;
         let wakes=commands.clone();
         let ui_busy=state.ui_busy.clone();
-        worker_handle=Some(thread::spawn(move||worker(runtime,rx,wakes,events,window,ui_busy)));
+        worker_handle=Some(thread::spawn(move||worker(runtime,rx,wakes,events,window,ui_busy,helper_issue)));
         state.tx=Some(commands);state.rx=Some(results);state.configured=true;
         state.autostart=supra_agent_core::windows_startup::initialize().ok();
         state.start(Action::Restore);
