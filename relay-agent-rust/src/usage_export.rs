@@ -115,3 +115,13 @@ mod tests{
         let mut bad=raw;bad["metrics"]=json!({"id_token":"fixture"});assert!(build(&serde_json::to_vec(&bad).unwrap(),Mode::Today,1800000000000).is_err());
     }
 }
+
+#[cfg(test)]
+#[test]
+fn e505_all_three_explicit_export_modes(){
+    for mode in [Mode::Today,Mode::Rolling,Mode::Shift]{
+        let raw=json!({"ok":true,"service":"SUPRA_AGENT_USAGE_EXPORT_D166","project":PROJECT,"window":{"mode":mode.wire()},"hourly":[],"summary":{}});
+        let bytes=build(&serde_json::to_vec(&raw).unwrap(),mode,1800000000000).unwrap();
+        let z=zip::ZipArchive::new(Cursor::new(bytes)).unwrap();assert_eq!(z.len(),13);
+    }
+}

@@ -333,6 +333,40 @@ fn reservation_grant<'a>(reply:&'a Value,day:&str,slot:&str)->Option<&'a str>{
         reply.get("lease_expires_in_ms").and_then(Value::as_i64).is_some_and(|ms|(1..=900_000).contains(&ms))&&
         grant.len()==64&&grant.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))).then_some(grant)
 }
+/// In-memory capability for one server-reserved SKU job, never a PRIMARY lease.
+/// Keep only the digest, immutable request identity and a conservative monotonic TTL.
+pub struct ReservedJob{
+    day:String,slot:String,instance:String,generation:String,
+    digest:[u8;32],until:std::time::Instant,
+}
+impl ReservedJob{
+    pub fn from_reply(request:&Value,reply:&Value,started:std::time::Instant)->Option<Self>{
+        use sha2::{Digest,Sha256};
+        let day=text(request,"day_vn");let slot=text(request,"slot");
+        let instance=text(request,"instance_id");let generation=text(request,"generation");
+        if [day,slot,instance,generation].iter().any(|s|s.is_empty()){return None;}
+        let grant=reservation_grant(reply,day,slot)?;
+        let ttl=reply["lease_expires_in_ms"].as_u64()?;
+        Some(Self{day:day.into(),slot:slot.into(),instance:instance.into(),generation:generation.into(),
+            digest:Sha256::digest(grant.as_bytes()).into(),until:started.checked_add(std::time::Duration::from_millis(ttl))?})
+    }
+    pub fn active(&self,now:std::time::Instant)->bool{now<self.until}
+    pub fn permits(&self,op:&str,v:&Value,now:std::time::Instant)->bool{
+        use sha2::{Digest,Sha256};
+        if !self.active(now)||text(v,"day_vn")!=self.day||text(v,"slot")!=self.slot{return false;}
+        if op=="status"{return true;}
+        if !matches!(op,"claim"|"stage"|"preview"|"publish"|"abort")||
+            text(v,"instance_id")!=self.instance||text(v,"generation")!=self.generation{return false;}
+        let digest:[u8;32]=Sha256::digest(text(v,"job_grant").as_bytes()).into();
+        digest==self.digest
+    }
+    pub fn renew_claim(&mut self,reply:&Value,started:std::time::Instant){
+        if text(reply,"status")!="CLAIMED"||text(reply,"day_vn")!=self.day||text(reply,"slot")!=self.slot{return;}
+        if let Some(ttl)=reply["lease_expires_in_ms"].as_u64().filter(|n|(1..=900_000).contains(n)){
+            if let Some(until)=started.checked_add(std::time::Duration::from_millis(ttl)){self.until=until;}
+        }
+    }
+}
 pub fn run_job(worker:&mut impl Worker,day:&str,slot:&str,instance:&str,generation:&str,
     export:impl FnOnce()->Result<Workbook,Error>,approve:impl FnMut(&str)->bool)->Result<Workbook,Error>{
     let base=json!({"day_vn":day,"slot":slot,"instance_id":instance,"generation":generation});
@@ -506,4 +540,22 @@ mod transaction_tests{
         assert_eq!(day(now).unwrap(),"2026-12-07");
         assert_eq!(manual_day(now).unwrap(),"2026-12-06");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn e505_reserved_job_scope_and_monotonic_expiry(){
+    use std::time::{Instant,Duration};
+    let start=Instant::now();let grant="a".repeat(64);
+    let base=json!({"day_vn":"2026-12-10","slot":"INITIAL_05","instance_id":"old","generation":"g1"});
+    let reply=json!({"status":"RESERVED","day_vn":"2026-12-10","slot":"INITIAL_05","job_grant":grant,"lease_expires_in_ms":1000});
+    let mut job=ReservedJob::from_reply(&base,&reply,start).unwrap();
+    let mut body=base.clone();body["job_grant"]=reply["job_grant"].clone();
+    for op in ["claim","stage","preview","publish","abort","status"]{assert!(job.permits(op,&body,start));}
+    for op in ["reserve","manual-start","schedule"]{assert!(!job.permits(op,&body,start));}
+    for k in ["day_vn","slot","instance_id","generation","job_grant"]{let mut wrong=body.clone();wrong[k]=json!("wrong");assert!(!job.permits("publish",&wrong,start));}
+    assert!(!job.permits("publish",&body,start+Duration::from_secs(1)));
+    job.renew_claim(&json!({"status":"CLAIMED","day_vn":"2026-12-10","slot":"INITIAL_05","lease_expires_in_ms":900000}),start);
+    assert!(job.permits("stage",&body,start+Duration::from_secs(1)));
+    assert!(!job.permits("stage",&body,start+Duration::from_secs(900)));
 }

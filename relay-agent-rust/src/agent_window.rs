@@ -452,6 +452,9 @@ type SkuSide=supra_agent_core::windows_browser_runtime::SkuSide;
 type SkuSchedule=supra_agent_core::sku_coordinator::Runtime;
 #[derive(Clone)]
 struct SkuGate{permit:Arc<Mutex<Option<SkuPermit>>>,cancel:Arc<AtomicBool>,
+    continuation:Arc<Mutex<Option<SkuPermit>>>,
+    reservation:Arc<Mutex<Option<supra_agent_core::sku_coordinator::ReservedJob>>>,
+    actor:(String,String,String),
     epoch:(Arc<AtomicU64>,Arc<AtomicU64>),generation:String,read_only:bool,
     route:Arc<AtomicU64>,restore:Arc<Mutex<Option<String>>>}
 impl SkuGate{
@@ -460,6 +463,7 @@ impl SkuGate{
     fn same_epoch(&self)->bool{self.epoch.0.load(Ordering::Acquire)==self.epoch.1.load(Ordering::Acquire)}
     fn route_phase_set(&self,phase:u64){
         if let Ok(mut p)=self.permit.lock(){*p=None;}
+        if let Ok(mut p)=self.continuation.lock(){*p=None;}
         self.route.store(phase,Ordering::Release);
     }
     fn current(&self,cleanup:bool)->Option<SkuPermit>{
@@ -474,18 +478,30 @@ impl SkuGate{
         Some(p)
     }
     fn still(&self)->bool{self.current(false).is_some()}
+    fn job_current(&self,cleanup:bool)->Option<SkuPermit>{
+        if !self.same_epoch()||matches!(self.route_phase(),1|3|4)||(!cleanup&&self.cancel.load(Ordering::Acquire)){return None;}
+        if !self.reservation.lock().ok()?.as_ref()?.active(Instant::now()){return None;}
+        let p=self.current(cleanup).or_else(||self.continuation.lock().ok()?.clone())?;
+        if p.session.firebase_uid!=self.actor.0||p.session.app_user_id!=self.actor.1||p.instance!=self.actor.2||
+            p.session.expires_at_ms<=usage_guard::now_ms()||(!cleanup&&(p.pending)()){return None;}
+        Some(p)
+    }
+    fn job_still(&self)->bool{
+        let reserved=self.reservation.lock().map(|r|r.is_some()).unwrap_or(true);
+        if reserved{self.job_current(false).is_some()}else{self.still()}
+    }
 }
-struct LaneProof{gate:SkuGate,cleanup:bool,verified:bool}
+struct LaneProof{gate:SkuGate,cleanup:bool,verified:bool,job:bool}
 impl supra_agent_core::sku_worker::SessionProof for LaneProof{
     fn prepare(&mut self,g:Option<&str>)->Result<String,SkuError>{
         use supra_agent_core::{firestore_session::FirestoreStore,session_lifecycle,windows_http::WindowsSessionTransport};
-        let p=self.gate.current(self.cleanup).ok_or(SkuError::WorkerRejected)?;
+        let p=if self.job{self.gate.job_current(self.cleanup)}else{self.gate.current(self.cleanup)}.ok_or(SkuError::WorkerRejected)?;
         if g.is_some_and(|g|g!=self.gate.generation||g!=p.generation){return Err(SkuError::WorkerRejected);}
-        if !self.verified||g.is_some()||self.cleanup{
+        if !self.verified||g.is_some()||self.cleanup||self.job&&p.generation!=self.gate.generation{
             session_lifecycle::require_current(&mut FirestoreStore::new(WindowsSessionTransport),&p.session,&p.instance).map_err(|_|SkuError::WorkerRejected)?;
             self.verified=true;
         }
-        let fresh=self.gate.current(self.cleanup).ok_or(SkuError::WorkerRejected)?;
+        let fresh=if self.job{self.gate.job_current(self.cleanup)}else{self.gate.current(self.cleanup)}.ok_or(SkuError::WorkerRejected)?;
         if fresh.session.firebase_uid!=p.session.firebase_uid||fresh.session.app_user_id!=p.session.app_user_id{return Err(SkuError::WorkerRejected);}
         Ok(fresh.session.id_token.clone())
     }
@@ -494,8 +510,23 @@ struct LaneClient{sup:supra_agent_core::sku_worker::Client<supra_agent_core::win
 impl supra_agent_core::sku_publish::Worker for LaneClient{
     fn send(&mut self,op:&'static str,data:&serde_json::Value)->Result<serde_json::Value,SkuError>{
         use supra_agent_core::sku_publish::Worker;
+        let started=Instant::now();
+        let gate=self.sup.proof.gate.clone();
+        let reserved=gate.reservation.lock().map_err(|_|SkuError::WorkerRejected)?.as_ref().map(|r|r.permits(op,data,started));
+        let job=matches!(op,"claim"|"stage"|"preview"|"publish"|"abort")||op=="status"&&reserved.is_some();
+        if job&&reserved!=Some(true){return Err(SkuError::InvalidGrant);}
         self.sup.proof.cleanup=matches!(op,"abort"|"status");
-        self.sup.send(op,data)
+        self.sup.proof.job=job;
+        let reply=self.sup.send(op,data)?;
+        if op=="reserve"{
+            let r=supra_agent_core::sku_coordinator::ReservedJob::from_reply(data,&reply,started).ok_or(SkuError::InvalidGrant)?;
+            let mut slot=gate.reservation.lock().map_err(|_|SkuError::WorkerRejected)?;
+            if slot.is_some(){return Err(SkuError::InvalidGrant);}
+            *slot=Some(r);
+        }else if op=="claim"{
+            if let Some(r)=gate.reservation.lock().map_err(|_|SkuError::WorkerRejected)?.as_mut(){r.renew_claim(&reply,started);}
+        }
+        Ok(reply)
     }
 }
 // Piggyback only a verified Worker schedule's legacy DONE projection on the
@@ -521,7 +552,8 @@ impl SkuTask{
     fn launch(mut schedule:SkuSchedule,permit:SkuPermit,epoch:(Arc<AtomicU64>,u64),manual:Option<SecretText>,read_only:bool,
         profiles:Option<windows_network::Profiles>,test_route:bool,data:PathBuf,
         mut terminal_cache:Option<supra_agent_core::sku_coordinator::TerminalSnapshot>,tx:Sender<Event>,window:usize,wake:Arc<dyn Fn()+Send+Sync>)->io::Result<Self>{
-        let gate=SkuGate{generation:permit.generation.clone(),permit:Arc::new(Mutex::new(Some(permit))),cancel:Arc::new(AtomicBool::new(false)),
+        let gate=SkuGate{generation:permit.generation.clone(),actor:(permit.session.firebase_uid.clone(),permit.session.app_user_id.clone(),permit.instance.clone()),
+            continuation:Arc::new(Mutex::new(None)),reservation:Arc::new(Mutex::new(None)),permit:Arc::new(Mutex::new(Some(permit))),cancel:Arc::new(AtomicBool::new(false)),
             epoch:(epoch.0,Arc::new(AtomicU64::new(epoch.1))),read_only,route:Arc::new(AtomicU64::new(0)),restore:Arc::new(Mutex::new(None))};
         let (open_send,open)=mpsc::channel();let work=gate.clone();
         let join=thread::Builder::new().name("supra-sku-lane".into()).spawn(move||{
@@ -529,18 +561,18 @@ impl SkuTask{
             let mut lines=None;let mut metrics=None;let mut message="";
             let progress=|s|{if manual.is_some(){let _=notify(&tx,window,Event::SkuProgress(s));}};
             let mut client=LaneClient{sup:supra_agent_core::sku_worker::Client{wire:supra_agent_core::windows_http::WindowsSkuWire,
-                proof:LaneProof{gate:work.clone(),cleanup:false,verified:false}}};
+                proof:LaneProof{gate:work.clone(),cleanup:false,verified:false,job:false}}};
             let now=usage_guard::now_ms();
             let mut route_scope=None;
             let export=||->Result<supra_agent_core::sku_workbook::Workbook,SkuError>{
-                if !work.still(){return Err(SkuError::WorkerRejected);}
+                if !work.job_still(){return Err(SkuError::WorkerRejected);}
                 let (reply,answer)=mpsc::channel();let deadline=Instant::now()+Duration::from_secs(105);
                 open_send.send(SideRequest{reply,started:false,deadline}).map_err(|_|SkuError::WorkerRejected)?;wake();
                 let side=loop{
-                    if !work.still()||Instant::now()>=deadline{return Err(SkuError::WorkerRejected);}
+                    if !work.job_still()||Instant::now()>=deadline{return Err(SkuError::WorkerRejected);}
                     match answer.recv_timeout(Duration::from_millis(150)){Ok(r)=>break r?,Err(RecvTimeoutError::Timeout)=>{},Err(_)=>return Err(SkuError::WorkerRejected)}
                 };
-                side.export_until(deadline,||work.still())
+                side.export_until(deadline,||work.job_still())
             };
             let result=(||->Result<(),SkuError>{
                 let p=work.current(false).ok_or(SkuError::WorkerRejected)?;
@@ -604,11 +636,11 @@ impl SkuTask{
                 };
                 progress("Đang giữ lượt cập nhật và chuẩn bị danh sách SKU…");
                 let workbook=sku::run_job(&mut client,&day,&slot,instance,g,||{
-                    if !work.still(){return Err(SkuError::WorkerRejected);}
+                    if !work.job_still(){return Err(SkuError::WorkerRejected);}
                     progress("Đang tải và kiểm tra danh sách SKU từ WMS…");
                     let result=match office_workbook{Some(w)=>Ok(w),None=>export()};
                     if result.is_ok(){progress("Đang gửi danh sách và đối chiếu biên nhận Worker…");}result
-                },|m|{progress("Đang chờ xác nhận cập nhật SKU…");let approved=sku_approval(&tx,window,m,||!work.still());if approved{progress("Đang lưu và xác minh danh sách SKU…");}approved})?;
+                },|m|{progress("Đang chờ xác nhận cập nhật SKU…");let approved=sku_approval(&tx,window,m,||!work.job_still());if approved{progress("Đang lưu và xác minh danh sách SKU…");}approved})?;
                 metrics=Some(sku_metrics(&workbook));schedule.defer(usage_guard::now_ms(),sku::AFTER_DONE_RECHECK_MS);
                 if manual.is_none(){schedule.remember_auto_error(None);}
                 if work.still(){if let Ok(v)=sku::load(&mut client,&day){
@@ -631,18 +663,21 @@ impl SkuTask{
         Ok(Self{gate,open,pending:None,join:Some(join)})
     }
     fn cancel(&self){self.gate.cancel.store(true,Ordering::Release);}
-    fn update(&self,permit:Option<SkuPermit>){
-        if permit.as_ref().is_none_or(|p|!self.gate.read_only&&p.generation!=self.gate.generation){self.cancel();}
+    fn update(&self,permit:Option<SkuPermit>,continuation:Option<SkuPermit>){
+        let permit=permit.filter(|p|self.gate.read_only||p.generation==self.gate.generation);
+        if permit.is_none()&&continuation.is_none(){self.cancel();}
+        if let Ok(mut slot)=self.gate.continuation.lock(){*slot=continuation;}
         if let Ok(mut slot)=self.gate.permit.lock(){*slot=permit;}
     }
-    fn update_route(&self,permit:Option<SkuPermit>,lost:bool){
-        if lost||self.gate.route_phase()==2&&!self.gate.same_epoch(){self.cancel();}
+    fn update_route(&self,permit:Option<SkuPermit>,continuation:Option<SkuPermit>,lost:bool){
+        if lost&&continuation.is_none()||self.gate.route_phase()==2&&!self.gate.same_epoch(){self.cancel();}
+        if let Ok(mut slot)=self.gate.continuation.lock(){*slot=continuation;}
         if let Ok(mut slot)=self.gate.permit.lock(){*slot=permit;}
     }
     fn serve_side(&mut self,web:&mut Option<WebSession>){
         if self.pending.is_none(){self.pending=self.open.try_recv().ok();}
         let Some(mut r)=self.pending.take()else{return;};
-        if !self.gate.still()||Instant::now()>=r.deadline{
+        if !self.gate.job_still()||Instant::now()>=r.deadline{
             if r.started{if let Some(w)=web.as_mut(){let _=w.close_sku_side();}}
             let _=r.reply.send(Err(SkuError::WorkerRejected));return;
         }
@@ -718,7 +753,7 @@ impl ApplicationBusiness{
             if n.observe_epoch(){
                 if let Some(task)=self.sku_task.as_ref(){
                     if !task.gate.route_active()||task.gate.route_phase()==2&&!task.gate.same_epoch(){task.cancel();}
-                    else{task.update_route(None,false);}
+                    else{task.update_route(None,None,false);}
                 }
                 if let Some(b)=self.owner.as_mut(){b.network_transition()?;}
                 self.next_ha=Instant::now();self.next_browser=Instant::now();
@@ -845,10 +880,16 @@ impl ApplicationBusiness{
                 let p=if task.gate.route_phase()==2&&same_epoch()&&matches!(mode,Mode::Full|Mode::Restricted){
                     runtime.sku_worker_route_permit(b,sample(),&task.gate.generation)
                 }else{None};
-                task.update_route(p,b.sku_route_authority_lost(&task.gate.generation));
+                let continuation=if task.gate.route_phase()==2&&same_epoch()&&matches!(mode,Mode::Full|Mode::Restricted)&&b.sku_confirmed_handover(&task.gate.generation){
+                    runtime.sku_permit(b,sample(),true)
+                }else{None};
+                task.update_route(p,continuation,b.sku_route_authority_lost(&task.gate.generation));
             }else{
                 let p=if !same_epoch()||mode.blocks_worker()&&mode!=Mode::Office{None}else{runtime.sku_permit(b,sample(),task.gate.read_only)};
-                task.update(p);
+                let continuation=if !task.gate.read_only&&same_epoch()&&!mode.blocks_worker()&&owned&&b.sku_confirmed_handover(&task.gate.generation){
+                    runtime.sku_permit(b,sample(),true)
+                }else{None};
+                task.update(p,continuation);
             }
             if !task.gate.read_only&&b.pending_confirm(){task.cancel();}
         }

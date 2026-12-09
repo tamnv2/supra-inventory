@@ -200,8 +200,8 @@ unsafe fn paint_card(dc:H,c:&Card,r:Rect,dpi:u32,dark:bool,axis_font:H,number_fo
     label(dc,&c.scope,line(66,18),style.muted);trend(dc,c,line(88,72),dpi,style,dark,axis_font);
     let prefix=if matches!(c.id,"firestore_reads"|"firestore_writes"|"firestore_deletes"){"KH ca 06:00: "}
         else if c.id=="rtdb_monthly_sent"{"KH ngày: "}else{"Ngày: "};
-    let target=if c.id=="cf_emails_sent"{format!("Mục tiêu 100/24h · {}",c.percent.map(|p|format!("{p:.1}%")).unwrap_or_else(||"thiếu dữ liệu nguồn".into()))}
-        else{format!("{prefix}{}{}",c.target,c.percent.map(|p|format!(" · {p:.1}%")).unwrap_or_default())};
+    let target=if c.id=="cf_emails_sent"{format!("Mục tiêu 100/24h · {}",c.percent.map(|p|supra_agent_core::usage_view::percent_vn(p)).unwrap_or_else(||"thiếu dữ liệu nguồn".into()))}
+        else{format!("{prefix}{}{}",c.target,if c.id=="rtdb_monthly_sent"{String::new()}else{c.percent.map(|p|format!(" · {}",supra_agent_core::usage_view::percent_vn(p))).unwrap_or_default()})};
     label(dc,&target,line(166,20),style.fg);
     bar(dc,line(188,7),c.percent,c.target!="N/A",dark,style.accent);
     label(dc,&c.alert,line(197,19),if style.dim{style.muted}else{c.highest_percent.map(risk_color).unwrap_or(style.muted)});

@@ -18,43 +18,38 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E504",
+    "checkpoint_id": "D173-E505",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_E504_88_PASS_2_CODED_2_REMAINING__EXACT_CI_PENDING__PARITY_HOLD",
+    "status": "RUST_E505_90_PASS_2_CODED__EXACT_CI_PENDING__PARITY_HOLD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
-    "source_ci_sha": "e11f256d55b3cce7fbd274a6a92540fd444209aa",
+    "source_ci_sha": "838438149199535585adfaa69ce9a46d8a4f2b46",
     "source_ci_run_ids": [
-      48384337740,
-      48384337271,
-      48384337330,
-      48384337716
+      48386503651,
+      48386503578,
+      48386504315,
+      48386504038
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "E504 Owner-directed P24/P29 promotion after exact E503 Native 5/5 and three guards PASS; P30 missing-document Fleet initial-create exact exists=false, v195 default fields, no-op and conflict/revision tests; P31 Windows explicit PAC login retry and single-route validation, native CONNECT rejects 407 and uses existing OS-mediated REST safe-read integrated Negotiate/NTLM fallback per v195 authority-only gRPC proxy contract. E504 exact CI pending; P43/P60 unchanged. No merge, release, provider, legacy C# or Stable mutation.",
-    "parity_verified_items": 88,
-    "parity_coded_items": 4,
+    "scope": "E505: promote P30/P31 on exact E504 Native 5/5 and three guards; P43 Vietnamese N1 ratios, exact v195 midnight alert arithmetic, RTDB monthly ratio, forecast labels, UTC 30d archive and three export mode tests; P60 original reserved-job digest/tuple/monotonic expiry and claim renewal, scoped continuation permit on confirmed HA handover, session/epoch/Confirm fences and strict PRIMARY for new reserve/manual-start; targeted unit tests added. E505 exact CI pending; native runtime and full 33-metric field equivalence not independently verified. No merge, release, provider, legacy C# or Stable mutation.",
+    "parity_verified_items": 90,
+    "parity_coded_items": 2,
     "parity_todo_items": 0,
     "parity_tracker": "relay-agent-rust/PARITY_CHECKLIST.md",
     "parity_next_queue": [
-      "P30",
-      "P31",
       "P43",
       "P60"
     ],
     "parity_total_items": 92,
-    "parity_partial_coded_items": [
-      "P43",
-      "P60"
-    ],
-    "parity_unresolved_items": 4
+    "parity_partial_coded_items": [],
+    "parity_unresolved_items": 2
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",

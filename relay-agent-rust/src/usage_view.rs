@@ -111,7 +111,18 @@ fn missing_early_samples(series:Option<&Series>,id:&str,status:&str,now:i64)->bo
     let elapsed=now.saturating_add(7*HOUR).rem_euclid(DAY);
     elapsed>threshold&&series.and_then(|s|s.points.first()).is_none_or(|(at,_)|*at>threshold)
 }
-fn percent(s:&str)->Option<f64>{let p=s.split('%').next()?.parse::<f64>().ok()?;(p.is_finite()&&p>=0.0&&s.contains('%')).then_some(p)}
+pub fn percent_vn(p:f64)->String{
+    if !p.is_finite()||p<0.0{return "N/A".into();}
+    let raw=format!("{p:.1}");let (whole,decimal)=raw.split_once('.').unwrap_or((&raw,"0"));
+    let mut out=String::new();
+    for (i,ch) in whole.chars().enumerate(){if i>0&&(whole.len()-i)%3==0{out.push('.');}out.push(ch);}
+    format!("{out},{decimal}%")
+}
+fn percent(s:&str)->Option<f64>{
+    let (raw,_)=s.split_once('%')?;
+    let p=raw.replace('.',"").replace(',',".").parse::<f64>().ok()?;
+    (p.is_finite()&&p>=0.0).then_some(p)
+}
 pub fn cards(day:Option<&Snapshot>,cycle:Option<&Snapshot>,now:i64)->Vec<Card>{
     let day=day.filter(|s|s.day_key==day_key(now));
     let cycle=verified_cycle(cycle,now);
@@ -127,8 +138,8 @@ pub fn cards(day:Option<&Snapshot>,cycle:Option<&Snapshot>,now:i64)->Vec<Card>{
         let mut target=field(7);
         if target=="N/A"{if let Some(n)=daily_target(id,now,cycle_days){target=format!("{} (tham chiếu)",amount(n,unit));}}
         let basis=day.and_then(|d|d.day_basis.get(id));
-        let mut ratio=basis.and_then(|b|b.ratio(id,now,cycle_days)).or_else(||percent(&field(8)));
-        if id=="rtdb_monthly_sent"{target=calendar_days(now).map(|d|format!("{} / ngày (tham chiếu)",amount(10_000_000_000.0/d,"bytes"))).unwrap_or_else(||"N/A".into());ratio=None;}
+        let ratio=basis.and_then(|b|b.ratio(id,now,cycle_days)).or_else(||percent(&field(8)));
+        if id=="rtdb_monthly_sent"{target=calendar_days(now).map(|d|format!("{} / ngày (tham chiếu)",card_number(10_000_000_000.0/d,"bytes"))).unwrap_or_else(||"N/A".into());}
         let cycle_ratio=cycle.and_then(|s|s.cycle_ratios.get(id)).copied()
             .or_else(||day.filter(|_|id=="rtdb_monthly_sent").and_then(|s|s.cycle_ratios.get(id)).copied())
             .map(f64::from_bits);
@@ -137,23 +148,36 @@ pub fn cards(day:Option<&Snapshot>,cycle:Option<&Snapshot>,now:i64)->Vec<Card>{
             let used=field(10);let p=cycle_ratio.or_else(||percent(&field(12)));
             (format!("{used} / {target}"),p)
         });
-        // Forecast already contains midnight baseload once. Only an observed
-        // pre-shift sample admits the Cloudflare projection into the risk.
-        let projected=basis.filter(|b|cycle_scaled(id)&&b.pre_shift_known)
-            .and_then(|b|b.projected_ratio(id,now,cycle_days));
-        let daily_alert=if id=="rtdb_monthly_sent"{cycle_ratio}else{ratio};
+        // Exact v195 E089Render uses operationalDay.Date..start inclusive;
+        // start is midnight in that renderer. Preserve its alert arithmetic,
+        // separately from the forecast (which includes baseload once).
+        let projected=basis.filter(|_|cycle_scaled(id)).and_then(|b|{
+            let n=(f64::from_bits(b.projection?)+f64::from_bits(b.midnight_sample?))*100.0/daily_target(id,now,cycle_days)?;
+            n.is_finite().then_some(n)
+        });
+        let daily_alert=ratio;
+        let mut forecast=basis.and_then(|b|b.projection.map(|n|card_number(f64::from_bits(n),&b.unit))).unwrap_or_else(||"N/A".into());
+        if matches!(id,"firestore_reads"|"firestore_writes"|"firestore_deletes"){
+            if let Some(p)=basis.and_then(|b|b.projected_ratio(id,now,cycle_days)){forecast.push_str(&format!(" · KH ca {}",percent_vn(p)));}
+        }
+        if let Some(p)=projected.filter(|p|*p>=70.0&&ratio.is_some_and(|r|*p>r)){
+            forecast.push_str(&format!(" · Dự báo {}",card_severity(p)));
+        }
+        if id!="rtdb_monthly_sent"{
+            if let Some(n)=daily_target(id,now,cycle_days){target=format!("{} / {}",basis.map(|b|card_number(f64::from_bits(b.actual),&b.unit)).unwrap_or_else(||"N/A".into()),card_number(n,unit));}
+        }
         let highest_percent=[daily_alert,cycle_ratio,projected].into_iter().flatten().reduce(f64::max);
         let label=row.map(|r|r[0].as_str()).unwrap_or(id);
         let mut scope=if row.is_none(){"Không có dữ liệu API".into()}else{format!("{} · {}",field(2),
             if id=="cf_emails_sent"{"24 giờ gần nhất"}else if gauge(id){"Mức hiện tại"}else{"Ngày 00:00–24:00"})};
         let status=if row.is_none(){"NO_DATA".into()}else{field(4)};
         if missing_early_samples(series,id,&status,now){scope.push_str(" · THIẾU MẪU ĐẦU CA");}
-        let alert=if let Some(p)=daily_alert{format!("{} {p:.1}%",card_severity(highest_percent.unwrap_or(p)))}
+        let alert=if let Some(p)=daily_alert{format!("{} {}",card_severity(highest_percent.unwrap_or(p)),percent_vn(p))}
             else if !matches!(status.as_str(),"OK"|"BILLING_PERIOD"){"NO_DATA".into()}
             else if target!="N/A"{"Thiếu mẫu".into()}else{"Không có quota".into()};
         let title=if row.is_none(){id.to_owned()}else{format!("{label} · Sync {cadence} phút")};
         let card_amount=basis.map(|b|card_number(f64::from_bits(b.actual),&b.unit)).unwrap_or_else(||field(6));
-        out.push(Card{id,group,title,amount:card_amount,scope,status,source:source_time_label(&field(5)),target,percent:ratio,cycle,forecast:field(9),alert,highest_percent,
+        out.push(Card{id,group,title,amount:card_amount,scope,status,source:source_time_label(&field(5)),target,percent:ratio,cycle,forecast,alert,highest_percent,
             points:series.map(|s|s.points.iter().map(|&(t,n)|(t,f64::from_bits(n))).collect()).unwrap_or_default(),gap_ms:cadence.saturating_mul(3).max(20)*60_000});
     }}
     out
@@ -250,7 +274,7 @@ fn cycle_metric_with_ratio(item:&Value,id:&str,now:i64,bounds:Option<(i64,i64)>)
     if !used.is_finite(){return None;}
     let ratio=used*100.0/target;
     if !ratio.is_finite(){return None;}
-    Some(([amount(used,&unit),monthly_target_text(id,target,&unit),format!("{ratio:.1}% · {}",severity(ratio))],ratio.to_bits()))
+    Some(([amount(used,&unit),monthly_target_text(id,target,&unit),format!("{} · {}",percent_vn(ratio),severity(ratio))],ratio.to_bits()))
 }
 // v195 E089MonthlyTargetText: distinguish decimal GB, binary GiB and GB-month.
 fn monthly_target_text(id:&str,target:f64,unit:&str)->String{
@@ -295,7 +319,7 @@ fn card_severity(p:f64)->&'static str{
 }
 // Raw, finite values kept alongside the existing formatted row; no new I/O.
 #[derive(Clone,Debug,PartialEq,Eq)]
-struct DailyBasis{actual:u64,projection:Option<u64>,unit:String,shared:bool,pre_shift_known:bool}
+struct DailyBasis{actual:u64,projection:Option<u64>,unit:String,shared:bool,midnight_sample:Option<u64>}
 impl DailyBasis{
     fn ratio(&self,id:&str,now:i64,days:Option<f64>)->Option<f64>{
         let p=f64::from_bits(self.actual)*100.0/daily_target(id,now,days)?;
@@ -314,10 +338,10 @@ impl DailyBasis{
         let predicted=self.projected_ratio(id,now,days);
         let risk=severity(predicted.map_or(percent,|p|p.max(percent)));
         let forecast=match (self.projection,predicted){
-            (Some(v),Some(p))=>format!("{} ({p:.1}%) · {risk}",amount(f64::from_bits(v),&self.unit)),
+            (Some(v),Some(p))=>format!("{} ({}) · {risk}",amount(f64::from_bits(v),&self.unit),percent_vn(p)),
             _=>format!("N/A · {risk}"),
         };
-        Some([amount(f64::from_bits(self.actual),&self.unit),target,format!("{percent:.1}%"),forecast])
+        Some([amount(f64::from_bits(self.actual),&self.unit),target,percent_vn(percent),forecast])
     }
 }
 #[cfg(test)]
@@ -332,11 +356,11 @@ fn day_metrics_with_basis(item:&Value,id:&str,now:i64,cycle_days:Option<f64>,bas
     if id=="cf_emails_sent"||id=="cf_do_sql_storage"{
         let total=numeric(&item["total"])?;
         if id=="cf_do_sql_storage"{
-            *basis=Some(DailyBasis{actual:total.to_bits(),projection:None,unit:unit.clone(),shared:false,pre_shift_known:false});
+            *basis=Some(DailyBasis{actual:total.to_bits(),projection:None,unit:unit.clone(),shared:false,midnight_sample:None});
             return Some([amount(total,&unit),"N/A".into(),"N/A".into(),"N/A".into()]);
         }
-        *basis=Some(DailyBasis{actual:total.to_bits(),projection:None,unit:unit.clone(),shared:false,pre_shift_known:false});
-        return Some([amount(total,&unit),"100 / 24 giờ (mục tiêu nội bộ)".into(),format!("{total:.1}%"),"N/A".into()]);
+        *basis=Some(DailyBasis{actual:total.to_bits(),projection:None,unit:unit.clone(),shared:false,midnight_sample:None});
+        return Some([amount(total,&unit),"100 / 24 giờ (mục tiêu nội bộ)".into(),percent_vn(total),"N/A".into()]);
     }
     let points=item.get("points")?.as_array()?;
     let local=now.checked_add(7*HOUR)?;
@@ -371,7 +395,7 @@ fn day_metrics_with_basis(item:&Value,id:&str,now:i64,cycle_days:Option<f64>,bas
         }
     };
     let raw=DailyBasis{actual:total.to_bits(),projection:projection.map(f64::to_bits),unit,shared:scope,
-        pre_shift_known:observed.range(midnight..start).next().is_some()};
+        midnight_sample:observed.get(&midnight).map(|n|n.to_bits())};
     let result=if limit.is_some(){raw.display(id,now,cycle_days)?}
         else{[today,"N/A".into(),"N/A".into(),projection.map(|v|amount(v,&raw.unit)).unwrap_or_else(||"N/A".into())]};
     *basis=Some(raw);
@@ -472,7 +496,11 @@ pub mod cache{
     pub fn save(dir:&Path,range:Window,body:&[u8]){
         let Some(bytes)=cache_projection(body)else{return;};
         if parse(&bytes).is_none(){return;}
-        let _=crate::windows_session::atomic_write(&dir.join(range.file()),&bytes);
+        if crate::windows_session::atomic_write(&dir.join(range.file()),&bytes).is_ok()&&range==Window::Month{
+            if let Some(name)=archive_filename(crate::usage_guard::now_ms()){
+                let _=crate::windows_session::atomic_write(&dir.join(name),&bytes);
+            }
+        }
     }
     fn load(dir:&Path,range:Window,now:i64)->Option<Snapshot>{
         let path=dir.join(range.file());
@@ -629,7 +657,7 @@ mod tests{
         let mut metric=json!({"id":"firestore_reads","label":"Reads","status":"OK","total":220,"points":points});
         let row=day_metrics(&metric,"firestore_reads",now,None).unwrap();
         assert_eq!(row[0],"220");
-        assert!(row[3].starts_with("2260 (4.5%)"));
+        assert!(row[3].starts_with("2260 (4,5%)"));
         metric["status"]=json!("BILLING_PERIOD");
         assert!(day_metrics(&metric,"firestore_reads",now,None).unwrap()[3].starts_with("N/A"));
         metric["status"]=json!("OK");
@@ -682,9 +710,9 @@ mod tests{
         assert!((after[3].percent.unwrap()-89.6).abs()<1e-9);
         assert_eq!(after[3].amount,"160.000");
         assert_eq!(after[3].highest_percent,Some(96.0));
-        assert_eq!(after[3].alert,"NGUY CƠ 89.6%");
+        assert_eq!(after[3].alert,"NGUY CƠ 89,6%");
         let row=day.display_at(Some(&day),Some(&cycle),now);
-        assert_eq!(row[0][8],"89.6%");
+        assert_eq!(row[0][8],"89,6%");
         let mut stale=cycle.clone();stale.cycle_collected-=DAY;
         let fallback=cards(Some(&day),Some(&stale),now);
         assert_eq!(fallback[3].percent,before[3].percent);
@@ -703,7 +731,7 @@ mod tests{
         assert_eq!(daily_target("cf_do_requests",now,Some(28.0)),Some(500000.0/28.0));
         assert_eq!(daily_target("cf_do_sql_storage",now,None),None);
         let e=json!({"status":"OK","total":25,"unit":"emails"});
-        assert_eq!(day_metrics(&e,"cf_emails_sent",now,None).unwrap()[2],"25.0%");
+        assert_eq!(day_metrics(&e,"cf_emails_sent",now,None).unwrap()[2],"25,0%");
         let gauge=json!({"status":"OK","unit":"bytes","points":[{"at":"2026-12-06T12:00:00Z","value":100}]});
         assert_eq!(day_metrics(&gauge,"firestore_storage",now,None).unwrap()[0],"100 bytes");
         let mut b=json!({"id":"cf_worker_requests","status":"OK","unit":"operations","points":[]});
@@ -739,4 +767,18 @@ mod tests{
         v["items"][2]["id"]=json!("firestore_reads");assert!(parse(&serde_json::to_vec(&v).unwrap()).is_none());
         v["schema"]=json!("wrong");assert!(parse(&serde_json::to_vec(&v).unwrap()).is_none());
     }
+}
+
+#[cfg(any(windows,test))]
+fn archive_filename(now:i64)->Option<String>{
+    let stamp=crate::confirm_wire::utc_stamp(now)?;
+    Some(format!("usage-vps-cycle-{}.json",stamp.get(..10)?.replace('-', "")))
+}
+#[cfg(test)]
+#[test]
+fn e505_vietnamese_ratio_and_utc_archive(){
+    assert_eq!(percent_vn(1234.5),"1.234,5%");
+    assert_eq!(percent("1.234,5%"),Some(1234.5));
+    assert_eq!(percent_vn(0.0),"0,0%");
+    assert_eq!(archive_filename(1_800_000_000_000).unwrap(),"usage-vps-cycle-20270115.json");
 }

@@ -555,6 +555,11 @@ impl NativeBusiness{
             self.ha.proof(&snapshot.generation,local.now).is_none(){return None;}
         Some(snapshot.generation.clone())
     }
+    /// A confirmed new HA owner/generation, not a missing or stale snapshot.
+    pub fn sku_confirmed_handover(&self,generation:&str)->bool{
+        !self.stopping()&&self.healthy()&&self.ha.coordinator.snapshot().is_some_and(|s|
+            !s.primary.is_empty()&&!s.generation.is_empty()&&(s.primary!=self.ha.instance||s.generation!=generation))
+    }
     pub fn sku_route_authority_lost(&self,generation:&str)->bool{
         self.stopping()||self.healthy()&&(self.role()!=crate::ha_wire::Role::Primary||
             self.ha.coordinator.snapshot().is_none_or(|s|s.primary!=self.ha.instance||s.generation!=generation))
