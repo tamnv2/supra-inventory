@@ -286,8 +286,20 @@ fn direct_picker_rows(f:&Value)->Option<Vec<Value>>{
     }
     Some(out)
 }
-fn merge_picker_projection(f:&Value,next:Option<Value>,direct:Option<&Value>,now:i64)->Option<Option<Value>>{
-    let Some(rows)=direct.and_then(direct_picker_rows)else{return Some(next);};
+/// Owned, bounded local PICKLIST evidence; never a session authority.
+pub(crate) struct FallbackSnapshot{
+    rows:Vec<Value>,epoch:std::sync::Arc<std::sync::atomic::AtomicU64>,version:u64,
+}
+impl FallbackSnapshot{
+    pub(crate) fn new(rows:Vec<Value>,epoch:std::sync::Arc<std::sync::atomic::AtomicU64>,version:u64)->Self{Self{rows,epoch,version}}
+    fn current(&self)->bool{self.epoch.load(std::sync::atomic::Ordering::Acquire)==self.version}
+}
+fn merge_picker_projection(f:&Value,next:Option<Value>,direct:Option<&Value>,fallback:&[Value],now:i64)->Option<Option<Value>>{
+    let direct=direct.and_then(direct_picker_rows);
+    if direct.is_none()&&fallback.is_empty(){return Some(next);}
+    if fallback.len()>500{return Some(next);}
+    let authoritative=direct.is_some();
+    let rows=direct.unwrap_or_default();
     let old=array(f,"pickers_json",500)?;let kicks=array(f,"kicks_json",4000)?;
     let mut by_user=std::collections::BTreeMap::<String,Value>::new();
     for row in rows{by_user.insert(row["user_id"].as_str()?.to_owned(),row);}
@@ -298,7 +310,17 @@ fn merge_picker_projection(f:&Value,next:Option<Value>,direct:Option<&Value>,now
         if !matches!(source,"PICKLIST"|"LOGIN"){return None;}
         if let Some(current)=by_user.get(user){
             if num(row,"session_generation")>num(current,"session_generation"){return Some(next);}
-        }else if source=="PICKLIST"{by_user.insert(user.to_owned(),row.clone());}
+        }else if !authoritative||source=="PICKLIST"{by_user.insert(user.to_owned(),row.clone());}
+    }
+    // Port v195 UpsertPicker: same/older fallback never downgrades LOGIN.
+    // Only actual locally accepted work can contribute a new fallback row.
+    for row in fallback{
+        let user=row["user_id"].as_str()?;let uid=row["firebase_uid"].as_str()?;
+        let generation=num(row,"session_generation");
+        if !segment(user)||!identity(uid)||row["source"]!="PICKLIST"||!(1..=9_007_199_254_740_991).contains(&generation){return None;}
+        if by_user.get(user).is_none_or(|old|num(old,"session_generation")<generation){
+            by_user.insert(user.to_owned(),row.clone());
+        }
     }
     let mut revoked=std::collections::HashMap::<String,i64>::new();
     for kick in kicks{
@@ -316,7 +338,7 @@ fn merge_picker_projection(f:&Value,next:Option<Value>,direct:Option<&Value>,now
     let mut next=match next{Some(v)=>v,None=>json!({"version":h::int_field(h::get_int(f,"version").checked_add(1)?.max(now)),"updated_at_ms":h::int_field(now)})};
     next.as_object_mut()?.insert("pickers_json".into(),h::string_field(&serde_json::to_string(&repaired).ok()?));Some(Some(next))
 }
-pub fn reconcile_calls(w:&mut impl Transport,s:&Session<'_>,fleet:Option<&[crate::presence::View]>,direct:Option<&Value>,mut direct_current:impl FnMut()->bool,clock:impl Fn()->i64,mut primary:impl FnMut()->bool)->Result<bool,Error>{
+pub(crate) fn reconcile_calls(w:&mut impl Transport,s:&Session<'_>,fleet:Option<&[crate::presence::View]>,direct:Option<&Value>,mut direct_current:impl FnMut()->bool,fallback:Option<&FallbackSnapshot>,clock:impl Fn()->i64,mut primary:impl FnMut()->bool)->Result<bool,Error>{
     if !primary(){return Err(Error::InvalidDocument);}
     // Read the CAS base before querying. Concurrent shared changes cause
     // a conflict, not an overwrite or an additional retry storm.
@@ -334,10 +356,11 @@ pub fn reconcile_calls(w:&mut impl Transport,s:&Session<'_>,fleet:Option<&[crate
     let next=reconcile_call_fields(f,&rows,now).ok_or(Error::InvalidDocument)?;
     let next=merge_fleet_projection(f,next,fleet,now).ok_or(Error::InvalidDocument)?;
     let direct=direct.filter(|_|direct_current());
-    let Some(next)=merge_picker_projection(f,next,direct,now).ok_or(Error::InvalidDocument)?else{return Ok(false);};
+    let fallback=fallback.filter(|v|v.current());
+    let Some(next)=merge_picker_projection(f,next,direct,fallback.map_or(&[],|v|v.rows.as_slice()),now).ok_or(Error::InvalidDocument)?else{return Ok(false);};
     let path=format!("{PATH}{}&currentDocument.updateTime={}",h::mask(next.as_object().ok_or(Error::InvalidDocument)?),h::escape(rev));
     let bytes=serde_json::to_vec(&json!({"fields":next})).map_err(|_|Error::InvalidDocument)?;
-    if !valid_reconcile_projection(&path,&bytes)||!primary()||(next.get("pickers_json").is_some()&&!direct_current()){return Err(Error::InvalidDocument);}
+    if !valid_reconcile_projection(&path,&bytes)||!primary()||(next.get("pickers_json").is_some()&&(direct.is_some()&&!direct_current()||fallback.is_some_and(|v|!v.current()))){return Err(Error::InvalidDocument);}
     let r=h::send(w,s,"PATCH",&format!("{HOST}{path}"),Some(&bytes),7000,false,"AGENT_SYNC_CALL_RECONCILE")?;
     if (200..300).contains(&r.status){Ok(true)}else{Err(Error::Http(r.status))}
 }
@@ -521,19 +544,34 @@ pub fn bulk_receipt(body:&[u8],id:&str)->Option<BulkOutcome>{
 }
 #[cfg(test)]
 mod tests{
+    #[test]fn local_fallback_upsert_never_replaces_equal_login_or_revoked_generation(){
+        let login=json!({"user_id":"u","firebase_uid":"uid","source":"LOGIN","session_generation":8});
+        let candidate=|g|json!({"user_id":"u","firebase_uid":"uid","source":"PICKLIST","session_generation":g});
+        let f=json!({"version":h::int_field(10),"pickers_json":h::string_field(&json!([login]).to_string()),
+            "kicks_json":h::string_field("[]")});
+        assert!(merge_picker_projection(&f,None,None,&[candidate(8)],11).unwrap().is_none());
+        let next=merge_picker_projection(&f,None,None,&[candidate(9)],11).unwrap().unwrap();
+        assert_eq!(array(&next,"pickers_json",500).unwrap(),vec![candidate(9)]);
+        let mut kicked=f.clone();kicked["kicks_json"]=h::string_field(&json!([{"firebase_uid":"uid","revoked_generation":9}]).to_string());
+        let next=merge_picker_projection(&kicked,None,None,&[candidate(9)],11).unwrap().unwrap();
+        assert!(array(&next,"pickers_json",500).unwrap().is_empty());
+        let epoch=std::sync::Arc::new(std::sync::atomic::AtomicU64::new(7));
+        let snap=FallbackSnapshot::new(vec![candidate(9)],epoch.clone(),7);assert!(snap.current());
+        epoch.store(8,std::sync::atomic::Ordering::Release);assert!(!snap.current());
+    }
     #[test]fn direct_picker_projection_fences_kicks_and_preserves_fallback(){
         let direct=json!({"schema_version":{"integerValue":"4"},"presence_source":{"stringValue":"ANDROID_SESSION_AUTHORITY"},
             "pickers":{"arrayValue":{"values":[{"mapValue":{"fields":{"user_id":{"stringValue":"u"},"firebase_uid":{"stringValue":"uid"},"status":{"stringValue":"PDA_READY"},"session_generation":{"integerValue":"7"}}}}]}}});
         let fallback=json!({"user_id":"p","firebase_uid":"","source":"PICKLIST","session_generation":0});
         let shared=json!({"version":{"integerValue":"10"},"pickers_json":h::string_field(&json!([fallback.clone()]).to_string()),"kicks_json":h::string_field(&json!([{"firebase_uid":"uid","revoked_generation":7}]).to_string())});
-        assert!(merge_picker_projection(&shared,None,Some(&direct),11).unwrap().is_none());
+        assert!(merge_picker_projection(&shared,None,Some(&direct),&[],11).unwrap().is_none());
         let mut live=direct.clone();live["pickers"]["arrayValue"]["values"][0]["mapValue"]["fields"]["session_generation"]=json!({"integerValue":"8"});
-        let patch=merge_picker_projection(&shared,None,Some(&live),11).unwrap().unwrap();
+        let patch=merge_picker_projection(&shared,None,Some(&live),&[],11).unwrap().unwrap();
         let rows=array(&patch,"pickers_json",500).unwrap();assert_eq!(rows.len(),2);assert!(rows.contains(&fallback));
         assert!(rows.iter().any(|r|r["source"]=="LOGIN"&&num(r,"session_generation")==8));
-        assert!(merge_picker_projection(&shared,None,Some(&json!({})),11).unwrap().is_none());
+        assert!(merge_picker_projection(&shared,None,Some(&json!({})),&[],11).unwrap().is_none());
         let mut newer=shared.clone();newer["pickers_json"]=h::string_field(&json!([{"user_id":"u","firebase_uid":"uid","source":"LOGIN","session_generation":9}]).to_string());
-        assert!(merge_picker_projection(&newer,None,Some(&live),11).unwrap().is_none());
+        assert!(merge_picker_projection(&newer,None,Some(&live),&[],11).unwrap().is_none());
     }
     use super::*;
     #[test]fn contact_resolution_requires_real_admin_and_nonempty_session(){

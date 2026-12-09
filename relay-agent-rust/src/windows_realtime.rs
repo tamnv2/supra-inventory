@@ -13,7 +13,61 @@ use serde_json::{json,Map,Value};
 use std::{collections::{HashMap,VecDeque},sync::{Arc,Mutex},thread::{self,JoinHandle},time::Duration};
 use tokio::sync::{mpsc,oneshot};
 use tokio_stream::wrappers::ReceiverStream;
-use tonic::{Code,Request,Status,transport::{ClientTlsConfig,Endpoint}};
+use tonic::{Code,Request,Status,transport::{Channel,ClientTlsConfig,Endpoint}};
+use crate::windows_http::GrpcRoute;
+use tokio::io::{AsyncReadExt,AsyncWriteExt};
+use tower_service::Service;
+use hyper_util::rt::TokioIo;
+type ProxyStream=TokioIo<tokio::net::TcpStream>;
+const CONNECT_REQUEST:&[u8]=b"CONNECT firestore.googleapis.com:443 HTTP/1.1\r\nHost: firestore.googleapis.com:443\r\n\r\n";
+fn connect_accepted(header:&[u8])->bool{
+    if header.len()>8192||!header.ends_with(b"\r\n\r\n"){return false;}
+    let Some(line)=header.split(|b|*b==b'\n').next().and_then(|v|v.strip_suffix(b"\r"))else{return false;};
+    let Ok(line)=std::str::from_utf8(line)else{return false;};
+    let mut words=line.split(' ');
+    matches!(words.next(),Some("HTTP/1.0"|"HTTP/1.1"))&&words.next()==Some("200")
+}
+async fn proxy_connect(host:&str,port:u16)->std::io::Result<ProxyStream>{
+    let result=tokio::time::timeout(Duration::from_secs(7),async{
+        let mut socket=tokio::net::TcpStream::connect((host,port)).await?;
+        socket.write_all(CONNECT_REQUEST).await?;
+        // Read exactly through the bounded header. Never send credentials
+        // or Firebase metadata until tonic's end-to-end TLS handshake.
+        let mut header=Vec::with_capacity(512);
+        while header.len()<8192{
+            header.push(socket.read_u8().await?);
+            if header.ends_with(b"\r\n\r\n"){break;}
+        }
+        if !connect_accepted(&header){return Err(std::io::Error::other("System proxy CONNECT rejected"));}
+        Ok(TokioIo::new(socket))
+    }).await;
+    result.map_err(|_|std::io::Error::new(std::io::ErrorKind::TimedOut,"System proxy CONNECT timeout"))?
+}
+#[derive(Clone)]
+struct ProxyConnector{host:String,port:u16}
+impl Service<tonic::codegen::http::Uri> for ProxyConnector{
+    type Response=ProxyStream;
+    type Error=std::io::Error;
+    type Future=std::pin::Pin<Box<dyn std::future::Future<Output=std::io::Result<ProxyStream>>+Send>>;
+    fn poll_ready(&mut self,_:&mut std::task::Context<'_>)->std::task::Poll<std::io::Result<()>>{std::task::Poll::Ready(Ok(()))}
+    fn call(&mut self,uri:tonic::codegen::http::Uri)->Self::Future{
+        let host=self.host.clone();let port=self.port;
+        Box::pin(async move{
+            if uri.host()!=Some("firestore.googleapis.com")||uri.port_u16().is_some_and(|p|p!=443)||uri.scheme_str()!=Some("https"){
+                return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied,"Unexpected Firestore target"));
+            }
+            proxy_connect(&host,port).await
+        })
+    }
+}
+async fn firestore_channel(route:GrpcRoute)->Result<Channel,Status>{
+    let endpoint=Endpoint::from_static("https://firestore.googleapis.com").connect_timeout(Duration::from_secs(7))
+        .tls_config(ClientTlsConfig::new().with_native_roots()).map_err(|_|Status::unavailable("TLS configuration unavailable"))?;
+    match route{
+        GrpcRoute::Direct=>endpoint.connect().await,
+        GrpcRoute::HttpProxy{host,port}=>endpoint.connect_with_connector(ProxyConnector{host,port}).await,
+    }.map_err(|_|Status::unavailable("Firestore route unavailable"))
+}
 const DATABASE:&str="projects/supra-inventory-beta/databases/(default)";
 const TARGET:i32=157;
 const CAPACITY:usize=256;
@@ -91,12 +145,8 @@ fn remove_name(inbox:&mut Inbox,name:&str){
 }
 fn target_change_applies(ids:&[i32],target:i32)->bool{ids.is_empty()||ids.contains(&target)}
 fn permanent(code:Code)->bool{matches!(code,Code::InvalidArgument|Code::PermissionDenied|Code::FailedPrecondition|Code::NotFound|Code::ResourceExhausted|Code::Unimplemented)}
-async fn listen(session:Arc<AuthenticatedSession>,inbox:Arc<Mutex<Inbox>>,wake:Wake)->Result<(),Status>{
-    let endpoint=Endpoint::from_static("https://firestore.googleapis.com")
-        .connect_timeout(Duration::from_secs(7))
-        .tls_config(ClientTlsConfig::new().with_native_roots())
-        .map_err(|_|Status::unavailable("TLS configuration unavailable"))?;
-    let channel=endpoint.connect().await.map_err(|_|Status::unavailable("Firestore route unavailable"))?;
+async fn listen(session:Arc<AuthenticatedSession>,inbox:Arc<Mutex<Inbox>>,wake:Wake,route:GrpcRoute)->Result<(),Status>{
+    let channel=firestore_channel(route).await?;
     let mut client=FirestoreClient::new(channel).max_decoding_message_size(2*1024*1024);
     let (send,recv)=mpsc::channel(1);
     send.send(pending_target(usage_guard::now_ms())).await.map_err(|_|Status::cancelled("Listen request closed"))?;
@@ -170,13 +220,12 @@ impl PendingListener{
         let worker_wake=wake.clone();
         let task=thread::Builder::new().name("supra-confirm-listen".into()).spawn(move||{
             let wake=worker_wake;
-            let code=if !crate::windows_http::direct_firestore_allowed(){Code::Unavailable}
-            else{match tokio::runtime::Builder::new_current_thread().enable_all().build(){
+            let code=if let Some(route)=crate::windows_http::firestore_grpc_route(){match tokio::runtime::Builder::new_current_thread().enable_all().build(){
                 Ok(runtime)=>{
                     let result=runtime.block_on(async{
                         tokio::select!{
                             _=&mut stop=>Code::Cancelled,
-                            r=listen(session,inner.clone(),wake.clone())=>{
+                            r=listen(session,inner.clone(),wake.clone(),route)=>{
                                 match r{
                                     Err(e)=>{
                                         let code=e.code();
@@ -194,7 +243,7 @@ impl PendingListener{
                     runtime.shutdown_timeout(Duration::from_millis(1500));result
                 },
                 Err(_)=>Code::Unavailable,
-            }};
+            }}else{Code::Unavailable};
             if let Ok(mut state)=inner.lock(){state.connected=false;state.done=Some(code);}
             wake();
         })?;
@@ -275,10 +324,8 @@ impl SyncInbox{
 pub(crate) struct SyncAgentDoc{pub fields:Value,pub revision:String}
 pub(crate) struct SyncBatch{pub agent:Option<SyncAgentDoc>,pub picker:Option<Value>,
     pub reclaim:Option<Option<crate::vps_wire::Reclaim>>,pub handoff:Option<Option<crate::handoff::Handoff>>,pub support:Option<Option<crate::handoff::SupportRequest>>,pub drive:Vec<crate::windows_log_delivery::DriveReceipt>,pub invalidated:bool}
-async fn sync_listen(session:Arc<AuthenticatedSession>,instance:String,inbox:Arc<Mutex<SyncInbox>>,wake:Wake)->Result<(),Status>{
-    let endpoint=Endpoint::from_static("https://firestore.googleapis.com").connect_timeout(Duration::from_secs(7))
-        .tls_config(ClientTlsConfig::new().with_native_roots()).map_err(|_|Status::unavailable("TLS configuration unavailable"))?;
-    let channel=endpoint.connect().await.map_err(|_|Status::unavailable("Firestore route unavailable"))?;
+async fn sync_listen(session:Arc<AuthenticatedSession>,instance:String,inbox:Arc<Mutex<SyncInbox>>,wake:Wake,route:GrpcRoute)->Result<(),Status>{
+    let channel=firestore_channel(route).await?;
     let mut client=FirestoreClient::new(channel).max_decoding_message_size(2*1024*1024);
     let (send,recv)=mpsc::channel(1);
     let owner=crate::vps_reclaim::is_owner(&session.login_name,&session.role,&session.base_role);
@@ -361,17 +408,16 @@ impl SyncListener{
         let inbox=Arc::new(Mutex::new(SyncInbox::default()));let inner=inbox.clone();
         let (cancel,mut stop)=oneshot::channel();
         let task=thread::Builder::new().name("supra-agent-sync".into()).spawn(move||{
-            let code=if !crate::windows_http::direct_firestore_allowed(){Code::Unavailable}
-            else{match tokio::runtime::Builder::new_current_thread().enable_all().build(){
+            let code=if let Some(route)=crate::windows_http::firestore_grpc_route(){match tokio::runtime::Builder::new_current_thread().enable_all().build(){
                 Ok(runtime)=>{
                     let code=runtime.block_on(async{tokio::select!{
                         _=&mut stop=>Code::Cancelled,
-                        r=sync_listen(session,instance,inner.clone(),wake.clone())=>r.err().map_or(Code::Unavailable,|e|{if e.code()!=Code::Cancelled&&e.message()!="Sync stream ended"{usage_guard::record_listener_event("AGENT_SYNC","FAILED");}e.code()})
+                        r=sync_listen(session,instance,inner.clone(),wake.clone(),route)=>r.err().map_or(Code::Unavailable,|e|{if e.code()!=Code::Cancelled&&e.message()!="Sync stream ended"{usage_guard::record_listener_event("AGENT_SYNC","FAILED");}e.code()})
                     }});
                     runtime.shutdown_timeout(Duration::from_millis(1500));code
                 },
                 Err(_)=>Code::Unavailable,
-            }};
+            }}else{Code::Unavailable};
             if let Ok(mut s)=inner.lock(){s.connected=false;s.done=Some(code);}
             wake();
         })?;
@@ -413,10 +459,8 @@ fn lock_target(now:i64)->fs::ListenRequest{
 }
 #[derive(Default)]struct LockInbox{docs:HashMap<String,LockView>,ready:bool,done:Option<Code>}
 fn lock_revision(epoch:&AtomicU64,ready:bool){let _=epoch.fetch_update(Ordering::AcqRel,Ordering::Acquire,|v|Some((v.wrapping_add(2)&!1)|u64::from(ready)));}
-async fn lock_listen(session:Arc<AuthenticatedSession>,inbox:Arc<Mutex<LockInbox>>,epoch:Arc<AtomicU64>,wake:Wake)->Result<(),Status>{
-    let endpoint=Endpoint::from_static("https://firestore.googleapis.com").connect_timeout(Duration::from_secs(7))
-        .tls_config(ClientTlsConfig::new().with_native_roots()).map_err(|_|Status::unavailable("TLS configuration unavailable"))?;
-    let channel=endpoint.connect().await.map_err(|_|Status::unavailable("Firestore route unavailable"))?;
+async fn lock_listen(session:Arc<AuthenticatedSession>,inbox:Arc<Mutex<LockInbox>>,epoch:Arc<AtomicU64>,wake:Wake,route:GrpcRoute)->Result<(),Status>{
+    let channel=firestore_channel(route).await?;
     let mut client=FirestoreClient::new(channel).max_decoding_message_size(2*1024*1024);
     let (send,recv)=mpsc::channel(1);
     send.send(lock_target(usage_guard::now_ms())).await.map_err(|_|Status::cancelled("Listen request closed"))?;
@@ -468,13 +512,12 @@ impl LockListener{
         if session.firebase_uid.is_empty()||session.app_user_id.is_empty()||!matches!(session.role.as_str(),"ADMIN"|"PICKPACK_ADMIN")||session.role!=session.base_role||session.expires_at_ms<=usage_guard::now_ms(){return Err(std::io::Error::other("LOCK_SESSION_UNVERIFIED"));}
         let inbox=Arc::new(Mutex::new(LockInbox::default()));let inner=inbox.clone();let (cancel,mut stop)=oneshot::channel();
         let task=thread::Builder::new().name("supra-picker-locks".into()).spawn(move||{
-            let code=if !crate::windows_http::direct_firestore_allowed(){Code::Unavailable}
-            else{match tokio::runtime::Builder::new_current_thread().enable_all().build(){
+            let code=if let Some(route)=crate::windows_http::firestore_grpc_route(){match tokio::runtime::Builder::new_current_thread().enable_all().build(){
                 Ok(runtime)=>{let code=runtime.block_on(async{tokio::select!{_=&mut stop=>Code::Cancelled,
-                    r=lock_listen(session,inner.clone(),epoch.clone(),wake.clone())=>r.err().map_or(Code::Unavailable,|e|e.code())}});
+                    r=lock_listen(session,inner.clone(),epoch.clone(),wake.clone(),route)=>r.err().map_or(Code::Unavailable,|e|e.code())}});
                     runtime.shutdown_timeout(Duration::from_millis(1500));code},
                 Err(_)=>Code::Unavailable,
-            }};
+            }}else{Code::Unavailable};
             if let Ok(mut s)=inner.lock(){s.ready=false;s.docs.clear();s.done=Some(code);}
             lock_revision(&epoch,false);wake();
         })?;
@@ -499,6 +542,24 @@ pub(crate) fn sync_retry(code:Code,backoff:i64)->(i64,i64){
 }
 #[cfg(test)]
 mod tests{
+    #[tokio::test(flavor="current_thread")]
+    async fn system_proxy_connect_uses_only_firestore_and_rejects_auth_challenge(){
+        use super::*;
+        for (reply,expected) in [(b"HTTP/1.1 200 Connection Established\r\n\r\n".as_slice(),true),(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n".as_slice(),false)]{
+            let server=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port=server.local_addr().unwrap().port();
+            let task=tokio::spawn(async move{
+                let (mut stream,_)=server.accept().await.unwrap();
+                let mut request=vec![0;CONNECT_REQUEST.len()];
+                stream.read_exact(&mut request).await.unwrap();assert_eq!(request,CONNECT_REQUEST);
+                stream.write_all(reply).await.unwrap();
+            });
+            assert_eq!(proxy_connect("127.0.0.1",port).await.is_ok(),expected);
+            task.await.unwrap();
+        }
+        assert!(!connect_accepted(b"HTTP/1.1 2000 invalid\r\n\r\n"));
+        assert!(!connect_accepted(b"HTTP/1.1 200 incomplete"));
+    }
     #[test]fn picker_snapshot_is_invalidated_on_reset(){
         use super::*;let fields=Arc::new(json!({}));
         let inbox=Arc::new(Mutex::new(SyncInbox{picker_current:Some(fields.clone()),picker_ready:true,connected:true,..Default::default()}));

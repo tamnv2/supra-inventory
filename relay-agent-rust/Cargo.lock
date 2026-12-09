@@ -850,6 +850,7 @@ name = "supra-agent-core"
 version = "2.0.0"
 dependencies = [
  "googleapis-tonic-google-firestore-v1",
+ "hyper-util",
  "prost-types",
  "regex",
  "ring",
@@ -859,6 +860,7 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tonic",
+ "tower-service",
  "tungstenite",
  "unicode-general-category",
  "unicode-normalization",

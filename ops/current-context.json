@@ -18,30 +18,30 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E499",
+    "checkpoint_id": "D173-E500",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_E499_PICKER_RECONCILE_PARTIAL__84_PASS_0_CODED_8_TODO__PARITY_HOLD",
+    "status": "RUST_E500_HOST_BUILD_PARITY__84_PASS_2_CODED_6_TODO__PARITY_HOLD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
-    "source_ci_sha": "c8670be7c06a059b4237a9a0cdbbb229ac724186",
+    "source_ci_sha": "5a6d8b7368cf51c9c97a7b89277d83afa2d00e05",
     "source_ci_run_ids": [
-      48372295199,
-      48372294333,
-      48372295104,
-      48372295106
+      48374695426,
+      48374695267,
+      48374695320,
+      48374695249
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "E499 promotes P35 on exact E498 Native 5/5 and three guards. P30 partial: direct authenticated Picker snapshot, CURRENT target gate, generation/tombstone fence, retained PICKLIST fallback, sorted bounded shared CAS and no extra polling/read. P31 cancellation resets reconnect backoff; Office proxy parity remains open. Full local PICKLIST publish/Mutate lifecycle remains TODO. 84 PASS/0 CODED/8 TODO; no merge/release.",
+    "scope": "E500: P88 CODED deterministic native x64 metadata/link and independent clean same-source release SHA256 comparison in Native core CI; P91 CODED complete Host Program source comparison, owned live renderer failure fence, checked new-controller activation and popup parsing, unit regressions; new exact CI pending. P30 partial local accepted PICKLIST publication on existing fenced reconcile lane, snapshot epoch and generation/kick regression; full Mutate/Normalize/cadence still open. P31 partial Windows-configured single HTTP CONNECT proxy, no credential emission/no direct fallback on rejection, bounded loopback tests; unsupported/bypass route equivalence and Office runtime remain open. P29 prioritizes verified WMS handoff before preferred VPS reads, poisoned lease mailbox fails closed; owner preference designation/lifecycle remains open. P43 active E089 33-metric ordering/retired forecast source contract regression; full export/cache parity remains open. P24 and P60 no code changes. 84 PASS/2 CODED/6 TODO; no merge/release.",
     "parity_verified_items": 84,
-    "parity_coded_items": 0,
-    "parity_todo_items": 8,
+    "parity_coded_items": 2,
+    "parity_todo_items": 6,
     "parity_tracker": "relay-agent-rust/PARITY_CHECKLIST.md",
     "parity_next_queue": [
       "P24",
@@ -49,9 +49,7 @@
       "P30",
       "P31",
       "P43",
-      "P60",
-      "P88",
-      "P91"
+      "P60"
     ],
     "parity_total_items": 92
   },

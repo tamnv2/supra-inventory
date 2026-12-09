@@ -31,5 +31,7 @@ googleapis-tonic-google-firestore-v1 = "=0.34.0"
 tonic = { version = "=0.14.9", default-features = false, features = ["channel", "tls-ring", "tls-native-roots", "codegen"] }
 tokio = { version = "1", features = ["rt", "time", "sync", "macros", "net", "io-util"] }
 tokio-stream = "0.1"
+tower-service = "=0.3.3"
+hyper-util = { version = "=0.1.21", features = ["tokio"] }
 prost-types = "0.14"
 windows-sys = { version = "=0.61.2", features = ["Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }

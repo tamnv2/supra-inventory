@@ -184,15 +184,28 @@ fn claim_realtime_refresh(last:&mut Option<std::time::Instant>,now:std::time::In
 /// Direct presence and shared Agent sync remain separate source contracts.
 #[derive(Clone,Debug,PartialEq,Eq)]
 struct PickerEntry{generation:i64,picklist:bool,label:String,code:String,name:String,uid:String,metadata:[String;5]}
-#[derive(Default,Clone,PartialEq,Eq)]
+#[derive(Default)]
 struct PickerRoster{
     rows:std::collections::HashMap<String,PickerEntry>,
     removed:std::collections::HashMap<String,i64>,
     removed_uid:std::collections::HashMap<String,i64>,
     shared:std::collections::HashMap<String,PickerEntry>,
     revision:u64,
+    local_fallback:std::collections::HashMap<String,(String,i64)>,
+    projection_epoch:Arc<AtomicU64>,
 }
 impl PickerRoster{
+    fn bump(&mut self){self.revision=self.revision.wrapping_add(1);self.projection_epoch.store(self.revision,Ordering::Release);}
+    fn fallback_snapshot(&self)->crate::picker_admin::FallbackSnapshot{
+        let rows=self.local_fallback.iter().filter_map(|(id,(uid,generation))|{
+            let row=self.rows.get(id)?;
+            if !row.picklist||row.uid!=*uid||row.generation!=*generation||self.revoked(id,uid,*generation){return None;}
+            Some(serde_json::json!({"user_id":id,"firebase_uid":uid,"employee_code":row.code,"display_name":row.name,
+                "contractor_name":row.metadata[0],"app_version":row.metadata[1],"login_at":row.metadata[2],
+                "device_id":row.metadata[4],"source":"PICKLIST","session_generation":generation}))
+        }).collect();
+        crate::picker_admin::FallbackSnapshot::new(rows,self.projection_epoch.clone(),self.revision)
+    }
     fn revoked(&self,id:&str,uid:&str,generation:i64)->bool{
         self.removed.get(id).is_some_and(|g|generation<=*g)||
             (!uid.is_empty()&&self.removed_uid.get(uid).is_some_and(|g|generation<=*g))
@@ -218,7 +231,11 @@ impl PickerRoster{
         if self.rows.get(id).is_some_and(|r|generation<=0||r.generation>=generation){return;}
         self.removed.remove(id);
         if self.rows.len()<2000||self.rows.contains_key(id){
-            self.rows.insert(id.clone(),PickerEntry{generation,picklist:true,label:if w.employee_code.is_empty(){id.clone()}else{format!("{} · {}",w.employee_code,w.display_name)},code:if w.employee_code.is_empty(){id.clone()}else{w.employee_code.clone()},name:w.display_name.clone(),uid:w.picker_uid.clone(),metadata:Default::default()});self.revision=self.revision.wrapping_add(1);
+            self.rows.insert(id.clone(),PickerEntry{generation,picklist:true,label:if w.employee_code.is_empty(){id.clone()}else{format!("{} · {}",w.employee_code,w.display_name)},code:if w.employee_code.is_empty(){id.clone()}else{w.employee_code.clone()},name:w.display_name.clone(),uid:w.picker_uid.clone(),metadata:Default::default()});
+            if generation>0&&!w.picker_uid.is_empty()&&(self.local_fallback.len()<2000||self.local_fallback.contains_key(id)){
+                self.local_fallback.insert(id.clone(),(w.picker_uid.clone(),generation));
+            }
+            self.bump();
         }
     }
     fn apply(&mut self,f:&serde_json::Value)->Option<i64>{
@@ -277,7 +294,7 @@ impl PickerRoster{
                     !self.revoked(id,&old.uid,old.generation){next.insert(id.clone(),old.clone());}
             }
         }
-        if self.rows!=next{self.revision=self.revision.wrapping_add(1);}self.rows=next;Some(count)
+        if self.rows!=next{self.bump();}self.rows=next;Some(count)
     }
     // v195 D161: shared presence changes are a second event path, not
     // a replacement for a newer direct observation. Every kick is fenced
@@ -290,7 +307,7 @@ impl PickerRoster{
         let old=self.removed.entry(t.user.clone()).or_default();*old=(*old).max(g);
         let old=self.removed_uid.entry(t.uid.clone()).or_default();*old=(*old).max(g);
         self.rows.retain(|id,row|!(id==&t.user&&row.generation<=g));
-        self.revision=self.revision.wrapping_add(1);
+        self.local_fallback.remove(&t.user);self.bump();
     }
     fn apply_shared(&mut self,f:&serde_json::Value,direct_seen:bool)->Option<()>{
         use crate::ha_wire::{get_int,get_string};
@@ -357,7 +374,7 @@ impl PickerRoster{
         }
         let removed=&self.removed;let removed_uid=&self.removed_uid;
         self.rows.retain(|id,p|removed.get(id).is_none_or(|g|p.generation>*g)&&removed_uid.get(&p.uid).is_none_or(|g|p.generation>*g));
-        if before!=self.rows{self.revision=self.revision.wrapping_add(1);}
+        if before!=self.rows{self.bump();}
         Some(())
     }
     fn apply_direct(&mut self,f:&serde_json::Value)->bool{
@@ -1165,7 +1182,7 @@ impl<'a> SessionRuntime<'a>{
         if let Some(s)=self.session.as_ref().filter(|s|b.ha.matches(&self.instance,s)){
             let _=b.history.load_day(local.now);
             let fleet=b.fleet_observed.as_ref().filter(|(g,at)|generation.as_ref()==Some(g)&&(0..=330_000).contains(&local.now.saturating_sub(*at))).map(|_|b.fleet.as_slice());
-            if let Some((day,n))=b.summary.tick(s.clone(),self.instance.clone(),generation,fleet,b.sync.as_ref().and_then(|s|s.picker_projection()),||b.history.compact_snapshot(),wake,local.now){let _=b.counter_floor.observe(local.now,&day,n);}
+            if let Some((day,n))=b.summary.tick(s.clone(),self.instance.clone(),generation,fleet,b.sync.as_ref().and_then(|s|s.picker_projection()),||b.picker.fallback_snapshot(),||b.history.compact_snapshot(),wake,local.now){let _=b.counter_floor.observe(local.now,&day,n);}
         }
     }
     pub fn business_ha_cycle(&mut self,b:&mut NativeBusiness,local:impl FnMut()->crate::ha_runtime::Local,

@@ -97,7 +97,8 @@ impl Coordinator{
                         let fresh=local();(fresh.ha(Some(snap))&&fresh.wms_ready).then_some(fresh.now)
                     });
                 }
-                if snap.primary==self.instance&&input.allowed&&input.wms_ready&&input.safe_handoff{
+                if snap.primary==self.instance&&input.allowed&&input.wms_ready&&input.safe_handoff&&
+                    !self.election.verified_wms_handoff(&read,&self.instance,l.now){
                     let ready=vps_wire::get_ready(t,s);
                     if let Ok(ready)=ready{
                         let consent=if snap.manual_holder==snap.primary&&ready.as_ref().is_some_and(|r|r.fresh(l.now)&&r.instance!=self.instance){
@@ -353,6 +354,22 @@ mod tests{
     }}
     fn wire(replies:impl IntoIterator<Item=Response>)->Wire{Wire{replies:replies.into_iter().collect(),calls:vec![]}}
     fn status(code:u16)->Response{Response{status:code,body:vec![]}}
+    #[test]fn received_wms_handoff_precedes_preferred_vps_read(){
+        let now=time()+1000;let s=session();let mut c=Coordinator::new("rust".into()).unwrap();
+        let mut promoted=snapshot("rust","","new");
+        let mut body:Value=serde_json::from_slice(&promoted.body).unwrap();
+        body["fields"]["wms_handoff_generation"]=json!({"stringValue":"new"});
+        promoted.body=serde_json::to_vec(&body).unwrap();
+        let mut w=wire([snapshot("legacy","rust","g"),promoted]);
+        c.refresh_role(&mut w,&s,||local(now),||"unused".into()).unwrap();
+        assert_eq!(c.role(),Role::NextA);
+        c.refresh_role(&mut w,&s,||local(now),||"unused".into()).unwrap();
+        assert_eq!(c.role(),Role::Primary);
+        assert_eq!(c.applied.reason,"WMS_HANDOFF_RECEIVED");
+        assert!(c.applied.recovery_authorized);
+        assert_eq!(w.calls.len(),2);
+        assert!(w.calls.iter().all(|(_,url,_)|url.ends_with("/relay_poc_coordination/roles")));
+    }
     #[test]fn retired_rtdb_never_supplies_takeover_authority(){
         let now=time()+20_000;let s=session();
         for (primary,generation,common) in [("legacy","g",false),("foreign","g",true),("legacy","old",true)]{

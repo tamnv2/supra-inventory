@@ -113,6 +113,10 @@ fn close_with(code:i32){
     if let Some(hwnd)=hwnd{unsafe{let _=PostMessageW(Some(hwnd),WM_CLOSE,WPARAM(0),LPARAM(0));}}
 }
 fn renderer_failed(kind:Kind,id:usize){
+    // A queued COM callback can arrive after replacement or disposal.
+    // Only a live owned renderer may close the active Confirm host.
+    if !state(|s|!s.closing&&live_renderer(id,kind==Kind::Sku,s.main.as_ref().map(|v|v.id),
+        s.children.iter().map(|v|v.id),s.sku.as_ref().map(|v|v.id))).unwrap_or(false){return;}
     if kind==Kind::Sku{
         let removed=state(|s|if s.sku.as_ref().is_some_and(|v|v.id==id){s.sku.take()}else{None}).flatten();
         drop(removed);
@@ -208,6 +212,9 @@ fn finish_view(view:View,kind:Kind,epoch:usize,pending:Option<Pending>)->Result<
     let current=state(|s|!s.closing&&(kind!=Kind::Sku||s.sku_epoch==epoch)).unwrap_or(false);
     if !current{return Err(fail());}
     if let Some(p)=pending.as_ref(){unsafe{p.args.SetNewWindow(&view.core)?;}}
+    // A failed new controller must never leave the previous Confirm tab
+    // hidden. Activate the renderer successfully before committing ownership.
+    if kind!=Kind::Sku{unsafe{view.controller.SetIsVisible(true)?;}}
     let mut retired=Vec::new();
     let main_url=state(|s|{
         if kind==Kind::Sku{
@@ -219,7 +226,6 @@ fn finish_view(view:View,kind:Kind,epoch:usize,pending:Option<Pending>)->Result<
         }
         let _=unsafe{EnableWindow(view.parent.0,!s.protected)};
         let _=unsafe{ShowWindow(view.parent.0,SW_SHOWNA)};
-        let _=unsafe{view.controller.SetIsVisible(true)};
         s.active=view.id;
         if kind==Kind::Main{
             s.main=Some(view);

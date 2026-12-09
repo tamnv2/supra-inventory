@@ -83,7 +83,7 @@ impl Election{
         if self.last_sample!=Some(now){self.last_sample=Some(now);self.samples=self.samples.saturating_add(1);}
         urgent||(self.samples>=2&&now.saturating_sub(since)>=15_000)
     }
-    fn verified_wms_handoff(&self,read:&RoleRead,instance:&str,now:i64)->bool{
+    pub(crate) fn verified_wms_handoff(&self,read:&RoleRead,instance:&str,now:i64)->bool{
         let Some(s)=&read.snapshot else{return false;};
         self.previous.as_ref().is_some_and(|prev|
             prev.role==Role::NextA&&prev.snapshot.as_ref().is_some_and(|p|p.standby==instance))&&

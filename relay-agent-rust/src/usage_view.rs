@@ -490,6 +490,21 @@ pub mod cache{
 }
 #[cfg(test)]
 mod tests{
+    #[test]fn active_v195_usage_card_order_and_retired_forecast_contract(){
+        let cards=include_str!("../../relay-agent/D173E089UsageCards.cs");
+        let source=include_str!("../../relay-agent/D173VpsUsage.cs");
+        let groups=cards.split("string[][] E089MetricGroups = {").nth(1).and_then(|v|v.split("};").next()).expect("pinned E089 metric groups");
+        let re=regex::Regex::new(r#""([a-z0-9_]+)""#).expect("static metric regex");
+        let expected:Vec<_>=re.captures_iter(groups).filter_map(|c|c.get(1).map(|m|m.as_str())).collect();
+        let actual:Vec<_>=super::CARD_GROUPS.iter().flat_map(|(_,ids)|ids.iter().copied()).collect();
+        assert_eq!(actual,expected);
+        assert!(cards.contains("_e089Active=true;"));
+        assert!(source.contains("InitializeD173E089UsageCards();"));
+        assert!(cards.contains("D173ApprovedShiftForecast(metric)"));
+        assert!(!cards.contains("D173VpsMonthForecast("));
+        assert!(!cards.contains("D173VpsArchivedFirstDay("));
+        assert!(!cards.contains("D173VpsDailyForecast("));
+    }
     use super::*;
     use serde_json::json;
     #[test]fn source_order_cards_keep_missing_and_actual_points(){

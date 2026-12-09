@@ -87,6 +87,23 @@ jobs:
           Copy-Item $exe $dir.FullName
           $digest = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant()
           "$digest  supra-agent-rust.exe" | Set-Content -Encoding ascii (Join-Path $dir.FullName 'SHA256SUMS.txt')
+      - name: Verify independent clean native Agent rebuild (P88)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $first = (Resolve-Path 'target/ci-candidate/supra-agent-rust.exe').Path
+          $expected = (Get-FileHash -Algorithm SHA256 -LiteralPath $first).Hash
+          # Same immutable checkout, toolchain, absolute target path and release
+          # profile; no reuse of any compiled release object or binary.
+          # Keep the already-built debug test harness and dependency downloads.
+          cargo clean --release
+          if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath 'target/release/supra-agent-rust.exe')) { throw 'Clean release target unavailable' }
+          cargo build --locked --release
+          if ($LASTEXITCODE -ne 0) { throw 'Independent native rebuild failed' }
+          $second = (Resolve-Path 'target/release/supra-agent-rust.exe').Path
+          $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $second).Hash
+          if ($expected -cne $actual -or (Get-FileHash -Algorithm SHA256 -LiteralPath $first).Hash -cne $expected) { throw "Native Agent reproducibility mismatch first=$expected second=$actual" }
+          Write-Host "P88_CLEAN_NATIVE_AGENT_REBUILD_SHA256_PASS $actual"
       - uses: actions/upload-artifact@v4
         with:
           # Artifacts are scoped to this immutable workflow run; partial job reruns reuse successful siblings.

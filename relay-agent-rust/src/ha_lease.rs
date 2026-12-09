@@ -201,7 +201,7 @@ impl LeaseLane{
             let mut previous:Option<Arc<AuthenticatedSession>>=None;
             loop{
                 let (revision,input)={
-                    let s=shared.0.lock().unwrap();
+                    let Ok(s)=shared.0.lock()else{break;};
                     if s.stopped{break;}
                     (s.revision,s.input.clone())
                 };
@@ -230,7 +230,7 @@ impl LeaseLane{
                         }
                     }
                 }else{h.apply_snapshot(None,false,false);previous=None;last_vps=0;}
-                let mut s=shared.0.lock().unwrap();
+                let Ok(mut s)=shared.0.lock()else{break;};
                 if s.stopped{break;}
                 if revision!=s.revision{
                     // Discard the obsolete ACK even if the next snapshot
@@ -239,35 +239,36 @@ impl LeaseLane{
                     continue;
                 }
                 s.proof=proof;
-                let _guard=shared.1.wait_timeout(s,Duration::from_secs(1)).unwrap();
+                if shared.1.wait_timeout(s,Duration::from_secs(1)).is_err(){break;}
             }
         })?;
         Ok(Self{mailbox,thread:Some(handle)})
     }
     pub(crate) fn publish(&self,session:Arc<AuthenticatedSession>,snapshot:Option<Snapshot>,role:Role,local:Local){
         let next=LaneInput{session,snapshot,role,local};
-        let mut s=self.mailbox.0.lock().unwrap();
+        let Ok(mut s)=self.mailbox.0.lock()else{return;};
         if s.stopped||s.input.as_ref().is_some_and(|i|i.same(&next)){return;}
         s.input=Some(next);s.revision=s.revision.wrapping_add(1);s.proof=None;
         self.mailbox.1.notify_one();
     }
     #[cfg(test)]
-    pub(crate) fn has_input(&self)->bool{self.mailbox.0.lock().unwrap().input.is_some()}
+    pub(crate) fn has_input(&self)->bool{self.mailbox.0.lock().is_ok_and(|s|s.input.is_some())}
     pub fn clear(&self){
-        let mut s=self.mailbox.0.lock().unwrap();
+        let Ok(mut s)=self.mailbox.0.lock()else{return;};
         if s.input.is_none(){return;}
         s.input=None;s.revision=s.revision.wrapping_add(1);s.proof=None;
         self.mailbox.1.notify_one();
     }
     pub fn proof(&self,instance:&str,generation:&str,now:i64)->Option<AckProof>{
-        let s=self.mailbox.0.lock().unwrap();
+        let s=self.mailbox.0.lock().ok()?;
         let i=s.input.as_ref()?;
         if s.stopped||i.role!=Role::Primary||!i.allowed(now){return None;}
         s.proof.as_ref().filter(|p|p.matches(instance,generation,now)).cloned()
     }
     pub fn stop(&mut self)->std::thread::Result<()>{
         {
-            let mut s=self.mailbox.0.lock().unwrap();
+            // Poison recovery is only for revocation and shutdown, never proof.
+            let mut s=self.mailbox.0.lock().unwrap_or_else(|e|e.into_inner());
             s.stopped=true;s.input=None;s.proof=None;
             self.mailbox.1.notify_one();
         }
@@ -279,6 +280,17 @@ impl Drop for LeaseLane{fn drop(&mut self){let _=self.stop();}}
 #[cfg(test)]
 mod lane_tests{
     use super::*;
+    #[test]
+    fn poisoned_mailbox_never_supplies_lease_proof_and_can_stop(){
+        let mailbox:Mailbox=Arc::new((Mutex::new(LaneState::default()),Condvar::new()));
+        let other=mailbox.clone();
+        let _=std::thread::spawn(move||{let _guard=other.0.lock().expect("synthetic mailbox");panic!("synthetic poison");}).join();
+        let mut lane=LeaseLane{mailbox,thread:None};
+        assert!(!lane.has_input());
+        assert!(lane.proof("self","g",1000).is_none());
+        lane.clear();
+        assert!(lane.stop().is_ok());
+    }
     use crate::firestore_session::{Request,Response};
     use std::sync::mpsc::{self,Sender,Receiver};
     struct Blocking{sent:Sender<()>,resume:Receiver<()>}

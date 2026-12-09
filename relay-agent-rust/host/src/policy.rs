@@ -56,10 +56,15 @@ pub fn allowed_wms(input:&str)->bool{
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Popup{Deny,SkuSide,Normal}
 pub fn popup(input:&str)->Popup{
-    if !allowed_wms(input){return Popup::Deny;}
-    let u=Url::parse(input).unwrap();
+    let Ok(u)=Url::parse(input)else{return Popup::Deny;};
+    if u.scheme()!="https"||u.host_str()!=Some(WMS){return Popup::Deny;}
     if u.path().eq_ignore_ascii_case("/sft3/app/saleorder/auto-pickpack-confirm")&&
         u.fragment()==Some("d167-sku-readonly"){Popup::SkuSide}else{Popup::Normal}
+}
+/// A retired child can emit a delayed renderer-failed message after its
+/// controller is closed. SKU failures must never be mistaken for Confirm.
+pub fn live_renderer(id:usize,sku:bool,main:Option<usize>,children:impl Iterator<Item=usize>,side:Option<usize>)->bool{
+    if sku{side==Some(id)}else{main==Some(id)||children.into_iter().any(|child|child==id)}
 }
 pub fn permitted_download(uri:&str,filename:&str)->bool{
     let allowed=Url::parse(uri).is_ok_and(|u|u.scheme()=="https"&&u.host_str()==Some(API)) ||
@@ -107,6 +112,17 @@ mod tests{
         assert_eq!(popup("https://wms-supra.winmart.vn/sft3/app/saleorder/auto-pickpack-confirm#other"),Popup::Normal);
         assert_eq!(popup("https://wms-supra.winmart.vn.evil.invalid/"),Popup::Deny);
         assert_eq!(popup("http://wms-supra.winmart.vn/"),Popup::Deny);
+    }
+    #[test]
+    fn renderer_failure_is_fenced_by_owned_view_and_lane(){
+        assert!(live_renderer(1,false,Some(1),[2,3].into_iter(),Some(4)));
+        assert!(live_renderer(2,false,Some(1),[2,3].into_iter(),Some(4)));
+        assert!(live_renderer(4,true,Some(1),[2,3].into_iter(),Some(4)));
+        assert!(!live_renderer(4,false,Some(1),[2,3].into_iter(),Some(4)));
+        assert!(!live_renderer(2,true,Some(1),[2,3].into_iter(),Some(4)));
+        assert!(!live_renderer(9,false,Some(1),[2,3].into_iter(),Some(4)));
+        assert!(!live_renderer(4,true,Some(1),[2,3].into_iter(),None));
+        assert_eq!(popup("not a URL"),Popup::Deny);
     }
     #[test]
     fn download_allowlist(){

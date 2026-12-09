@@ -13,4 +13,7 @@ fn main(){
     let output=std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("out dir")).join("supra-agent-icon.res");
     std::fs::write(&output,resource).expect("write icon resource");
     println!("cargo:rustc-link-arg-bin=supra-agent-rust={}",output.display());
+    // Native equivalent of the v195 Deterministic build property; the CI
+    // gate independently cleans and rebuilds the exact same release EXE.
+    println!("cargo:rustc-link-arg-bin=supra-agent-rust=/Brepro");
 }

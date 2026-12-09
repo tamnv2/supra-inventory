@@ -64,19 +64,82 @@ impl Drop for IeProxy{
 impl Drop for ProxyInfo{
     fn drop(&mut self){for p in [self.proxy,self.bypass]{if !p.is_null(){unsafe{GlobalFree(p.cast());}}}}
 }
-/// Direct-only gRPC transport must not bypass an Office proxy/PAC. Until
-/// proxy-tunnel parity is verified, a named or unresolvable proxy keeps the
-/// optional realtime path off and leaves the accepted WinHTTP REST fallback.
-pub(crate) fn direct_firestore_allowed()->bool{
+/// D157 v195 obtains the proxy from Windows for the exact Firestore URI.
+/// Never use a caller-supplied proxy or fall back to direct after rejection.
+#[derive(Clone)]
+pub(crate) enum GrpcRoute{Direct,HttpProxy{host:String,port:u16}}
+fn proxy_string(raw:*const u16)->Option<String>{
+    if raw.is_null(){return Some(String::new());}
+    // WinHTTP owns a NUL-terminated UTF-16 allocation. Bound parsing and
+    // retain no proxy credentials or diagnostics outside this worker.
+    for n in 0..2048{
+        if unsafe{*raw.add(n)}==0{return String::from_utf16(unsafe{std::slice::from_raw_parts(raw,n)}).ok();}
+    }
+    None
+}
+fn proxy_authority(raw:&str)->Option<GrpcRoute>{
+    let raw=raw.trim();
+    let selected=if raw.contains('='){
+        let mut selected=None;
+        for item in raw.split(';').filter(|v|!v.trim().is_empty()){
+            let (scheme,authority)=item.split_once('=')?;
+            if scheme.trim().eq_ignore_ascii_case("https"){
+                if selected.replace(authority.trim()).is_some(){return None;}
+            }
+        }
+        selected?
+    }else{raw};
+    // Native gRPC supports HTTP CONNECT only. Multiple proxies, SOCKS,
+    // HTTPS proxy transport, credentials and ambiguous routes fail closed.
+    let authority=selected.strip_prefix("http://").or_else(||selected.strip_prefix("HTTP://")).unwrap_or(selected);
+    if authority.len()>300||authority.bytes().any(|b|b<=32||b>=127||matches!(b,b'/'|b'\\'|b'@'|b';'|b','|b'?'|b'#'|b'=')){return None;}
+    let (host,port)=if let Some(ip)=authority.strip_prefix('['){
+        let (ip,port)=ip.split_once("]:")?;
+        if ip.parse::<std::net::Ipv6Addr>().is_err(){return None;}(ip,port)
+    }else{
+        let (host,port)=authority.rsplit_once(':')?;
+        if host.is_empty()||host.len()>253||!host.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'-')){return None;}
+        (host,port)
+    };
+    let port=port.parse::<u16>().ok().filter(|p|*p!=0)?;
+    Some(GrpcRoute::HttpProxy{host:host.into(),port})
+}
+fn manual_bypass_safe(raw:&str)->bool{
+    // Only obvious non-matching Windows bypass patterns permit the proxy.
+    // A target match or unrecognized pattern is deferred to WinHTTP REST;
+    // do not manufacture an additional direct route.
+    for item in raw.split(|c:char|c==';'||c.is_ascii_whitespace()).filter(|s|!s.is_empty()){
+        let item=item.to_ascii_lowercase();
+        if matches!(item.as_str(),"<local>"|"<-loopback>"){continue;}
+        let item=item.strip_suffix(":443").unwrap_or(&item);
+        if let Some(suffix)=item.strip_prefix("*."){
+            if suffix.is_empty()||!suffix.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'-')){return false;}
+            if HOST==suffix||HOST.ends_with(&format!(".{suffix}")){return false;}
+        }else{
+            if !item.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'-'))||item==HOST{return false;}
+        }
+    }
+    true
+}
+pub(crate) fn firestore_grpc_route()->Option<GrpcRoute>{
     let mut cfg=IeProxy{auto_detect:0,config:ptr::null_mut(),proxy:ptr::null_mut(),bypass:ptr::null_mut()};
-    if unsafe{WinHttpGetIEProxyConfigForCurrentUser(&mut cfg)}==0{return false;}
-    if cfg.auto_detect==0&&cfg.config.is_null(){return cfg.proxy.is_null();}
-    let Ok(s)=handle(unsafe{WinHttpOpen(wide("SUPRA-Agent-Rust").as_ptr(),1,ptr::null(),ptr::null(),0)})else{return false;};
+    if unsafe{WinHttpGetIEProxyConfigForCurrentUser(&mut cfg)}==0{return None;}
+    if cfg.auto_detect==0&&cfg.config.is_null(){
+        if cfg.proxy.is_null(){return Some(GrpcRoute::Direct);}
+        if !manual_bypass_safe(&proxy_string(cfg.bypass)?){return None;}
+        return proxy_authority(&proxy_string(cfg.proxy)?);
+    }
+    let s=handle(unsafe{WinHttpOpen(wide("SUPRA-Agent-Rust").as_ptr(),1,ptr::null(),ptr::null(),0)}).ok()?;
     let mut options=AutoProxy{flags:(if cfg.auto_detect!=0{1}else{0})|(if cfg.config.is_null(){0}else{2}),
         detect_flags:if cfg.auto_detect!=0{3}else{0},config:cfg.config,reserved:ptr::null_mut(),reserved2:0,auto_logon:0};
     let mut info=ProxyInfo{access:0,proxy:ptr::null_mut(),bypass:ptr::null_mut()};
     let ok=unsafe{WinHttpGetProxyForUrl(s.0,wide("https://firestore.googleapis.com/").as_ptr(),&mut options,&mut info)};
-    ok!=0&&info.access==1&&info.proxy.is_null()
+    if ok==0{return None;}
+    match info.access{
+        1 if info.proxy.is_null()=>Some(GrpcRoute::Direct),
+        3 if manual_bypass_safe(&proxy_string(info.bypass)?)=>proxy_authority(&proxy_string(info.proxy)?),
+        _=>None,
+    }
 }
 struct Handle(H);
 impl Drop for Handle { fn drop(&mut self){unsafe{WinHttpCloseHandle(self.0);}} }
@@ -551,6 +614,14 @@ mod tests{
         assert!(gateway_result_path("https://script.googleusercontent.com.evil/macros/echo?key=test").is_none());
         assert!(gateway_result_path("https://script.googleusercontent.com/other?key=test").is_none());
         assert_eq!(encode_form("a+b/c="),"a%2Bb%2Fc%3D");
+    }
+    #[test]
+    fn grpc_proxy_is_only_the_system_https_route_and_never_an_ambiguous_bypass(){
+        assert!(matches!(proxy_authority("http=wrong:80;https=proxy.test:8080"),Some(GrpcRoute::HttpProxy{host,port:8080}) if host=="proxy.test"));
+        assert!(matches!(proxy_authority("http://[::1]:8080"),Some(GrpcRoute::HttpProxy{host,port:8080}) if host=="::1"));
+        for bad in ["http=other:80","https=proxy:80;https=other:80","https://proxy:443","proxy:8080;DIRECT","user:pass@proxy:80","proxy:0","proxy:65536","proxy:80/path"]{assert!(proxy_authority(bad).is_none(),"{bad}");}
+        assert!(manual_bypass_safe("<local>;localhost;*.example.test"));
+        for bad in ["*","firestore.googleapis.com","*.googleapis.com","firestore.googleapis.com:443","https://firestore.googleapis.com"]{assert!(!manual_bypass_safe(bad),"{bad}");}
     }
     #[test]
     fn proxy_challenge_is_read_only_target_specific_and_integrated(){
