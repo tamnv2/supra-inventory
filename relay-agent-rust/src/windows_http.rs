@@ -10,7 +10,15 @@ const AUTO_PROXY:u32=4;
 const SECURE:u32=0x00800000;
 const OPTION_DISABLE_FEATURE:u32=63;
 const DISABLE_REDIRECTS:u32=2;
-const DISABLE_KEEP_ALIVE:u32=4;
+// winhttp.h: 4 disables authentication, not keep-alive. Do not set it.
+// A fresh session is closed at the end of each request; keep the connection
+// alive within that request for integrated proxy authentication.
+const OPTION_AUTOLOGON_POLICY:u32=77;
+const AUTOLOGON_MEDIUM:u32=0;
+const AUTH_TARGET_PROXY:u32=1;
+const AUTH_NEGOTIATE:u32=0x10;
+const AUTH_NTLM:u32=0x02;
+const RESEND_REQUEST:u32=12032;
 const OPTION_SECURE_PROTOCOLS:u32=84;
 const TLS12:u32=0x800;
 const QUERY_STATUS_NUMBER:u32=19|0x20000000;
@@ -30,6 +38,8 @@ extern "system" {
     fn WinHttpSendRequest(handle:H,headers:*const u16,headers_len:u32,optional:*const c_void,
         optional_len:u32,total_len:u32,context:usize)->i32;
     fn WinHttpReceiveResponse(handle:H,reserved:*mut c_void)->i32;
+    fn WinHttpQueryAuthSchemes(handle:H,supported:*mut u32,first:*mut u32,target:*mut u32)->i32;
+    fn WinHttpSetCredentials(handle:H,target:u32,scheme:u32,user:*const u16,password:*const u16,params:*mut c_void)->i32;
     fn WinHttpQueryHeaders(handle:H,level:u32,name:*const u16,buffer:*mut c_void,
         length:*mut u32,index:*mut u32)->i32;
     fn WinHttpReadData(handle:H,buffer:*mut c_void,bytes:u32,read:*mut u32)->i32;
@@ -86,6 +96,51 @@ impl Drop for Header {
 }
 fn set_u32(h:H,option:u32,value:u32)->Result<(),Failure>{
     check(unsafe{WinHttpSetOption(h,option,(&value as *const u32).cast(),4)})
+}
+fn configure_request(q:H)->Result<(),Failure>{
+    set_u32(q,OPTION_DISABLE_FEATURE,DISABLE_REDIRECTS)?;
+    set_u32(q,OPTION_AUTOLOGON_POLICY,AUTOLOGON_MEDIUM)
+}
+fn proxy_scheme(method:&str,status:u32,target:u32,supported:u32)->Option<u32>{
+    // Never answer origin-server challenges or use Basic/Digest/Passport.
+    // An explicit retry of a write is prohibited even after a proxy challenge.
+    if method!="GET"||status!=407||target!=AUTH_TARGET_PROXY{return None;}
+    if supported&AUTH_NEGOTIATE!=0{Some(AUTH_NEGOTIATE)}
+    else if supported&AUTH_NTLM!=0{Some(AUTH_NTLM)}else{None}
+}
+fn query_status(q:H)->Result<u32,Failure>{
+    let mut status=0u32;let mut length=4u32;
+    check(unsafe{WinHttpQueryHeaders(q,QUERY_STATUS_NUMBER,ptr::null(),(&mut status as *mut u32).cast(),&mut length,ptr::null_mut())})?;
+    if length!=4||!(100..=599).contains(&status){return Err(Failure::Invalid);}
+    Ok(status)
+}
+fn send_response(q:H,method:&str,headers:Option<&Header>,body:&[u8],mut current:impl FnMut()->bool)->Result<u32,Failure>{
+    let mut challenged=false;
+    let n=body.len()as u32;
+    for attempt in 0..4{
+        if !current(){return Err(Failure::Invalid);}
+        // WinHTTP retains the initial headers on this same request handle.
+        // Never duplicate an Authorization or SKU signature header on resend.
+        let (raw,len)=if attempt==0{headers.map_or((ptr::null(),0),|h|(h.0.as_ptr(),(h.0.len()-1)as u32))}else{(ptr::null(),0)};
+        let sent=unsafe{WinHttpSendRequest(q,raw,len,if body.is_empty(){ptr::null()}else{body.as_ptr().cast()},n,n,0)};
+        let received=if sent!=0{unsafe{WinHttpReceiveResponse(q,ptr::null_mut())}}else{0};
+        if received==0{
+            let e=os_failure();
+            if challenged&&method=="GET"&&matches!(e,Failure::Windows(RESEND_REQUEST)){continue;}
+            return Err(e);
+        }
+        let status=query_status(q)?;
+        if status!=407||challenged||method!="GET"||!body.is_empty(){return Ok(status);}
+        let(mut supported,mut first,mut target)=(0,0,0);
+        if unsafe{WinHttpQueryAuthSchemes(q,&mut supported,&mut first,&mut target)}==0{return Ok(status);}
+        let Some(scheme)=proxy_scheme(method,status,target,supported)else{return Ok(status);};
+        // Null user/password select the Windows logon identity, not an
+        // application credential. The OS-selected proxy and MEDIUM policy
+        // remain in force. No server credentials or route override.
+        check(unsafe{WinHttpSetCredentials(q,AUTH_TARGET_PROXY,scheme,ptr::null(),ptr::null(),ptr::null_mut())})?;
+        challenged=true;
+    }
+    Err(Failure::Invalid)
 }
 fn session_path(url:&str)->Option<&str>{
     let p=url.strip_prefix("https://firestore.googleapis.com")?;
@@ -148,7 +203,7 @@ fn send_https(host:&str,path:&str,method:&str,token:Option<&str>,content_type:&s
     let c=handle(unsafe{WinHttpConnect(s.0,wide(host).as_ptr(),443,0)})?;
     let q=handle(unsafe{WinHttpOpenRequest(c.0,wide(method).as_ptr(),wide(path).as_ptr(),
         ptr::null(),ptr::null(),ptr::null(),SECURE)})?;
-    set_u32(q.0,OPTION_DISABLE_FEATURE,DISABLE_REDIRECTS|DISABLE_KEEP_ALIVE)?;
+    configure_request(q.0)?;
     let mut headers=Header("Accept: application/json\r\nContent-Type: ".encode_utf16().collect());
     headers.0.extend(content_type.encode_utf16());headers.0.extend([13,10]);
     if let Some(token)=token{
@@ -156,15 +211,8 @@ fn send_https(host:&str,path:&str,method:&str,token:Option<&str>,content_type:&s
         headers.0.extend(token.encode_utf16());headers.0.extend([13,10]);
     }
     headers.0.push(0);
-    let n=body.len() as u32;
-    check(unsafe{WinHttpSendRequest(q.0,headers.0.as_ptr(),(headers.0.len()-1) as u32,
-        if body.is_empty(){ptr::null()}else{body.as_ptr().cast()},n,n,0)})?;
+    let status=send_response(q.0,method,Some(&headers),body,||true)?;
     drop(headers);
-    check(unsafe{WinHttpReceiveResponse(q.0,ptr::null_mut())})?;
-    let mut status=0u32;let mut length=4u32;
-    check(unsafe{WinHttpQueryHeaders(q.0,QUERY_STATUS_NUMBER,ptr::null(),
-        (&mut status as *mut u32).cast(),&mut length,ptr::null_mut())})?;
-    if !(100..=599).contains(&status){return Err(Failure::Invalid);}
     let location=if read_location && matches!(status,302|303){
         let mut buffer=Header(vec![0u16;8192]);let mut size=(buffer.0.len()*2) as u32;
         check(unsafe{WinHttpQueryHeaders(q.0,QUERY_CUSTOM,wide("Location").as_ptr(),
@@ -380,7 +428,7 @@ fn log_commit(s:&auth::AuthenticatedSession,bundle:&Value)->Option<(Vec<u8>,usiz
     let (head,time)=stem.rsplit_once('_')?;let (slug,date)=head.rsplit_once('_')?;
     if slug.is_empty()||!slug.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'_'|b'-'))||
         date.len()!=8||time.len()!=6||!date.bytes().chain(time.bytes()).all(|b|b.is_ascii_digit()){return None;}
-    let prefix=match kind{"checkpoint"=>"scheduled_agent_","manual"|"session"|"recovery"=>"agent_",_=>return None};
+    let prefix=match kind{"checkpoint"=>"scheduled_agent_","crash"=>"crash_agent_","manual"|"session"|"recovery"=>"agent_",_=>return None};
     let filename=format!("{prefix}{tail}");if filename.len()>160{return None;}
     let generated=bundle.get("last_at_ms")?.as_i64()?;if generated<=0{return None;}
     let content=get("content")?;if content.is_empty()||content.len()>512*1024{return None;}
@@ -393,7 +441,7 @@ fn log_commit(s:&auth::AuthenticatedSession,bundle:&Value)->Option<(Vec<u8>,usiz
         "fields":{"upload_id":sf(upload),"part_index":int(i as i64),"part_count":int(count as i64),
             "status":sf(if i+1==count{"DIRECT_PENDING"}else{"DIRECT_PART"}),"source":sf("AGENT"),
             "admin_user_id":sf(&s.app_user_id),"agent_instance_id":sf(instance),"machine":sf(machine),
-            "generated_at_ms":int(generated),"crash":{"booleanValue":false},"filename":sf(&filename),"content":sf(content)}},
+            "generated_at_ms":int(generated),"crash":{"booleanValue":kind=="crash"},"filename":sf(&filename),"content":sf(content)}},
         "currentDocument":{"exists":false}
     })).collect::<Vec<_>>();
     Some((serde_json::to_vec(&json!({"writes":writes})).ok()?,count))
@@ -505,6 +553,28 @@ mod tests{
         assert_eq!(encode_form("a+b/c="),"a%2Bb%2Fc%3D");
     }
     #[test]
+    fn proxy_challenge_is_read_only_target_specific_and_integrated(){
+        assert_eq!(DISABLE_REDIRECTS,2);
+        assert_eq!(AUTOLOGON_MEDIUM,0);
+        assert_eq!(proxy_scheme("GET",407,AUTH_TARGET_PROXY,AUTH_NEGOTIATE|AUTH_NTLM|1),Some(AUTH_NEGOTIATE));
+        assert_eq!(proxy_scheme("GET",407,AUTH_TARGET_PROXY,AUTH_NTLM),Some(AUTH_NTLM));
+        for m in ["POST","PATCH","DELETE"]{assert!(proxy_scheme(m,407,AUTH_TARGET_PROXY,AUTH_NEGOTIATE).is_none());}
+        assert!(proxy_scheme("GET",401,AUTH_TARGET_PROXY,AUTH_NEGOTIATE).is_none());
+        assert!(proxy_scheme("GET",407,0,AUTH_NEGOTIATE).is_none());
+        assert!(proxy_scheme("GET",407,AUTH_TARGET_PROXY,1|4|8).is_none());
+    }
+    #[test]
+    fn retired_manual_office_probes_do_not_expand_firestore_or_gateway_routes(){
+        for url in ["https://script.google.com/macros/s/office-probe/exec","https://script.googleapis.com/v1/projects",
+            "https://sheets.googleapis.com/v4/spreadsheets/office-probe","https://www.googleapis.com/drive/v3/about?fields=user",
+            "https://firestore.googleapis.com/v1/projects/supra-inventory-beta/databases/(default)/documents"]{
+            assert!(firestore_path(url,"GET").is_none());
+        }
+        assert!(gateway_path("https://script.googleapis.com/v1/projects").is_none());
+        assert!(gateway_path("https://sheets.googleapis.com/v4/spreadsheets/office-probe").is_none());
+        assert!(gateway_path("https://www.googleapis.com/drive/v3/about?fields=user").is_none());
+    }
+    #[test]
     fn bounded_read_retry_and_never_retry_mutation(){
         assert_eq!(retry_delay("GET",true,1,Failure::Windows(12002)),Some(350));
         assert_eq!(retry_delay("GET",true,2,Failure::Windows(12007)),Some(900));
@@ -575,15 +645,12 @@ pub(crate) fn download_sku(headers:&crate::sku_export::Headers,mut still:impl Fn
         let c=handle(unsafe{WinHttpConnect(s.0,wide(export::HOST).as_ptr(),443,0)})?;
         let q=handle(unsafe{WinHttpOpenRequest(c.0,wide("GET").as_ptr(),wide(export::EXPORT_PATH).as_ptr(),ptr::null(),
             wide("https://wms-supra.winmart.vn/").as_ptr(),ptr::null(),SECURE)})?;
-        set_u32(q.0,OPTION_DISABLE_FEATURE,DISABLE_REDIRECTS|DISABLE_KEEP_ALIVE)?;
+        configure_request(q.0)?;
         let mut raw=Header("Accept: application/json, text/plain, */*\r\nOrigin: https://wms-supra.winmart.vn\r\n".encode_utf16().collect());
         for (name,value) in headers.iter(){raw.0.extend(name.encode_utf16());raw.0.extend([58,32]);raw.0.extend(value.encode_utf16());raw.0.extend([13,10]);}
         raw.0.extend(format!("x-signature: {signature}\r\nx-signature-nonce: {nonce}{now}\r\n").encode_utf16());raw.0.push(0);
         if !still(){return Err(Failure::Invalid);}
-        check(unsafe{WinHttpSendRequest(q.0,raw.0.as_ptr(),(raw.0.len()-1)as u32,ptr::null(),0,0,0)})?;drop(raw);
-        check(unsafe{WinHttpReceiveResponse(q.0,ptr::null_mut())})?;
-        let mut status=0u32;let mut length=4u32;
-        check(unsafe{WinHttpQueryHeaders(q.0,QUERY_STATUS_NUMBER,ptr::null(),(&mut status as *mut u32).cast(),&mut length,ptr::null_mut())})?;
+        let status=send_response(q.0,"GET",Some(&raw),&[],&mut still)?;drop(raw);
         if status!=200{return Err(Failure::Invalid);}
         let mut out=Vec::new();let mut buf=[0u8;65536];
         loop{
@@ -710,11 +777,8 @@ pub fn download_rust_asset(asset:crate::update_channel::Asset,out:&mut impl std:
         check(unsafe{WinHttpSetTimeouts(s.0,30000,30000,30000,30000)}).map_err(|_|denied())?;
         let c=handle(unsafe{WinHttpConnect(s.0,wide(host).as_ptr(),443,0)}).map_err(|_|denied())?;
         let q=handle(unsafe{WinHttpOpenRequest(c.0,wide("GET").as_ptr(),wide(path).as_ptr(),ptr::null(),ptr::null(),ptr::null(),SECURE)}).map_err(|_|denied())?;
-        set_u32(q.0,OPTION_DISABLE_FEATURE,DISABLE_REDIRECTS|DISABLE_KEEP_ALIVE).map_err(|_|denied())?;
-        check(unsafe{WinHttpSendRequest(q.0,ptr::null(),0,ptr::null(),0,0,0)}).map_err(|_|denied())?;
-        check(unsafe{WinHttpReceiveResponse(q.0,ptr::null_mut())}).map_err(|_|denied())?;
-        let mut status=0u32;let mut length=4u32;
-        check(unsafe{WinHttpQueryHeaders(q.0,QUERY_STATUS_NUMBER,ptr::null(),(&mut status as *mut u32).cast(),&mut length,ptr::null_mut())}).map_err(|_|denied())?;
+        configure_request(q.0).map_err(|_|denied())?;
+        let status=send_response(q.0,"GET",None,&[],allowed).map_err(|_|denied())?;
         if matches!(status,301|302|303|307|308){
             let mut buffer=vec![0u16;8192];let mut bytes=(buffer.len()*2)as u32;
             check(unsafe{WinHttpQueryHeaders(q.0,QUERY_CUSTOM,wide("Location").as_ptr(),buffer.as_mut_ptr().cast(),&mut bytes,ptr::null_mut())}).map_err(|_|denied())?;

@@ -64,6 +64,7 @@ impl Identity{
 // Only the exact server-issued support identifier may enter diagnostic
 // content. No arbitrary support text or credential is accepted.
 fn support_prefix(id:&str)->String{format!("GLOBAL_SUPPORT_REQUEST_ID={id}\nTRACE_ID={id}\n")}
+const CRASH_MARKER:&str="CRASH_MARKER=RUST_PANIC\n";
 fn local_payload<'a>(kind:&str,content:&'a str)->io::Result<&'a str>{
     // v195 attaches the audit to the sealed payload, not the local file.
     // Strip only a validated envelope before computing the exact prune hash.
@@ -72,6 +73,7 @@ fn local_payload<'a>(kind:&str,content:&'a str)->io::Result<&'a str>{
         if !usage_guard::valid_usage_audit(audit){return Err(invalid());}
         body
     }else{content};
+    if kind=="crash"{return content.strip_prefix(CRASH_MARKER).ok_or_else(invalid);}
     if !content.starts_with("GLOBAL_SUPPORT_REQUEST_ID="){return Ok(content);}
     if kind!="manual"{return Err(invalid());}
     let (first,rest)=content.split_once('\n').ok_or_else(invalid)?;
@@ -83,7 +85,7 @@ fn local_payload<'a>(kind:&str,content:&'a str)->io::Result<&'a str>{
 struct Bundle{first:i64,last:i64,id:String,value:Value}
 impl Bundle{
     fn new(who:&Identity,kind:&str,first:i64,last:i64,content:&str)->io::Result<Self>{
-        if !who.valid()||!matches!(kind,"checkpoint"|"manual"|"session"|"recovery")||first<=0||last<=first||
+        if !who.valid()||!matches!(kind,"checkpoint"|"manual"|"session"|"recovery"|"crash")||first<=0||last<=first||
             content.is_empty()||content.len()>MAX_CONTENT{return Err(invalid());}
         for l in local_payload(kind,content)?.lines(){if typed_line(l).is_none_or(|at|at<first||at>=last){return Err(invalid());}}
         let hash=digest(content);let id=digest(&format!("AGENT|{}|{}|{}|{}|{}",who.instance,who.machine,first,last,hash));
@@ -156,7 +158,7 @@ fn seal_with_support(dir:&Path,who:&Identity,kind:&str,cutoff:i64,support:Option
         first=Some(cursor);
     }
     if first.is_some_and(|v|v>=cutoff){return if support.is_some(){Err(invalid())}else{Ok(())};}
-    let prefix=support.map_or_else(String::new,|r|support_prefix(&r.id));
+    let prefix=if kind=="crash"{if support.is_some(){return Err(invalid());}CRASH_MARKER.to_owned()}else{support.map_or_else(String::new,|r|support_prefix(&r.id))};
     let audit=usage_guard::snapshot_usage_audit().filter(|a|usage_guard::valid_usage_audit(a));
     let mut content=prefix.clone();let mut prior=0i64;
     for i in (0..=windows_logs::ROLLED).rev(){
@@ -175,7 +177,7 @@ fn seal_with_support(dir:&Path,who:&Identity,kind:&str,cutoff:i64,support:Option
             content.push_str(&l);content.push('\n');prior=at;
         }
     }
-    if !content.is_empty(){save(who,kind,first.or_else(||support.map(|_|cutoff.saturating_sub(1))).ok_or_else(invalid)?,cutoff,&content,&mut count,audit.as_deref())?;}
+    if !content.is_empty(){save(who,kind,first.or_else(||(!prefix.is_empty()).then_some(cutoff.saturating_sub(1))).ok_or_else(invalid)?,cutoff,&content,&mut count,audit.as_deref())?;}
     else{save_checkpoint(who,cutoff)?;}
     Ok(())
 }
@@ -193,6 +195,10 @@ fn recover_previous(dir:&Path,who:&Identity,started:i64)->io::Result<()>{
         if marker!=Some(at)&&started.checked_sub(at).is_some_and(|age|age>15_000){seal(dir,who,"recovery",started)?;}
     }
     Ok(())
+}
+fn crash_seal(dir:&Path,who:&Identity,cutoff:i64)->io::Result<()>{
+    match fs::remove_file(who.clean_exit()){Ok(())=>{},Err(e) if e.kind()==io::ErrorKind::NotFound=>{},Err(e)=>return Err(e)}
+    seal(dir,who,"crash",cutoff)
 }
 fn planned_exit(dir:&Path,who:&Identity,cutoff:i64)->io::Result<()>{
     seal(dir,who,"session",cutoff)?;
@@ -334,7 +340,9 @@ fn flush_with(who:&Identity,s:&AuthenticatedSession,gateway:&str,cancel:&AtomicB
     }
     Ok(!awaiting_drive&&files.len()<=24)
 }
-struct Task{cancel:Arc<AtomicBool>,join:JoinHandle<(io::Result<bool>,Vec<Receipt>)>,receipt_only:bool}
+struct Task{cancel:Arc<AtomicBool>,join:JoinHandle<(io::Result<bool>,Vec<Receipt>,bool)>,receipt_only:bool,scheduled:Option<i64>}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum ManualSend{Sending,LocalQueued,Unavailable}
 struct SupportSend{uid:String,user:String,due:i64,seal:mpsc::Receiver<io::Result<()>>,sealed:bool}
 pub struct Delivery{who:Identity,slot:Option<i64>,retry_at:i64,retries:u8,local_pending:bool,local_seal:Option<mpsc::Receiver<io::Result<()>>>,task:Option<Task>,prune_result:Option<mpsc::Receiver<io::Result<usize>>>,support:Option<SupportSend>,fallback_receipts:ReceiptQueue}
 impl Delivery{
@@ -345,7 +353,7 @@ impl Delivery{
     pub fn idle_wait(&self,now:i64)->Duration{
         if self.task.is_some()||self.local_seal.is_some(){return Duration::from_millis(RETRY as u64);}
         let boundary=local_wait_ms(now,&self.who.instance,self.slot).unwrap_or(RETRY as u64);
-        let retry=if !self.local_pending&&self.retry_at>0&&self.retries<MAX_TIMED_RETRIES&&due_slot(now,&self.who.instance).is_some_and(|slot|self.slot==Some(slot)){self.retry_at.saturating_sub(now).max(0)as u64}else{u64::MAX};
+        let retry=if self.retry_at>0&&self.retries<MAX_TIMED_RETRIES&&due_slot(now,&self.who.instance).is_some_and(|slot|self.slot==Some(slot)){self.retry_at.saturating_sub(now).max(0)as u64}else{u64::MAX};
         Duration::from_millis(boundary.min(retry))
     }
     pub fn seal_local(&self,log:&Log,kind:&'static str){
@@ -355,6 +363,10 @@ impl Delivery{
     pub fn recover_local(&self,log:&Log,started:i64){
         let who=self.who.clone();
         if !log.snapshot_checked(move|dir|recover_previous(dir,&who,started)){log.record(windows_logs::Code::ActionFailed,1);}
+    }
+    pub fn seal_crash(&self,log:&Log){
+        let who=self.who.clone();let cutoff=usage_guard::now_ms();
+        if !log.snapshot_checked(move|dir|crash_seal(dir,&who,cutoff)){log.record(windows_logs::Code::ActionFailed,1);}
     }
     pub fn seal_planned_exit(&self,log:&Log){
         let who=self.who.clone();let cutoff=usage_guard::now_ms();
@@ -371,8 +383,10 @@ impl Delivery{
         if !self.task.as_ref().is_some_and(|t|t.join.is_finished()){return None;}
         let t=self.task.take().unwrap();
         let receipt_only=t.receipt_only;
+        let scheduled=t.scheduled;
         let ok=match t.join.join(){
-            Ok((result,receipts))=>{
+            Ok((result,receipts,sealed))=>{
+                if scheduled.is_some()&&scheduled==self.slot&&sealed{self.local_pending=true;}
                 if !receipts.is_empty(){
                     if self.prune_result.is_none(){
                         let(tx,rx)=mpsc::channel();
@@ -386,20 +400,20 @@ impl Delivery{
         };
         if !receipt_only{self.retry_at=if ok{0}else{now.saturating_add(RETRY)};Some(ok)}else{None}
     }
-    fn start(&mut self,log:&Log,session:Arc<AuthenticatedSession>,gateway:&'static str,wake:Arc<dyn Fn()+Send+Sync>,kind:Option<&'static str>,now:i64)->bool{
+    fn start(&mut self,log:&Log,session:Arc<AuthenticatedSession>,gateway:&'static str,wake:Arc<dyn Fn()+Send+Sync>,kind:Option<&'static str>,now:i64,scheduled:Option<i64>)->bool{
         if self.task.is_some()||self.prune_result.is_some()||session.expires_at_ms<=now.saturating_add(60_000){return false;}
         let receipt=if let Some(kind)=kind{let Some(r)=queue(log,self.who.clone(),kind,now)else{return false;};Some(r)}else{None};
         let cancel=Arc::new(AtomicBool::new(false));let stop=cancel.clone();let who=self.who.clone();
         let result=thread::Builder::new().name("supra-agent-log-delivery".into()).spawn(move||{
-            let mut receipts=Vec::new();
+            let mut receipts=Vec::new();let mut sealed=receipt.is_none();
             let result=(||{
-                if let Some(r)=receipt{r.recv_timeout(Duration::from_secs(20)).map_err(|_|invalid())??;}
+                if let Some(r)=receipt{r.recv_timeout(Duration::from_secs(20)).map_err(|_|invalid())??;sealed=true;}
                 if stop.load(Ordering::Acquire){return Ok(false);}
                 flush(&who,&session,gateway,&stop,&mut receipts)
             })();
-            wake();(result,receipts)
+            wake();(result,receipts,sealed)
         });
-        match result{Ok(join)=>{self.task=Some(Task{cancel,join,receipt_only:false});true},Err(_)=>false}
+        match result{Ok(join)=>{self.task=Some(Task{cancel,join,receipt_only:false,scheduled});true},Err(_)=>false}
     }
     pub fn support(&mut self,log:&Log,session:&AuthenticatedSession,request:crate::handoff::SupportRequest,now:i64)->bool{
         if self.support.is_some()||session.expires_at_ms<=now||!crate::handoff::support_id(&request.id)||now>=request.expires{return false;}
@@ -420,7 +434,7 @@ impl Delivery{
         let result=self.reap(log,now);
         if let Some(r)=self.local_seal.as_ref(){
             match r.try_recv(){
-                Ok(Ok(()))=>{self.local_seal=None;self.local_pending=true;self.retry_at=0;},
+                Ok(Ok(()))=>{self.local_seal=None;self.local_pending=true;},
                 Ok(Err(_))|Err(mpsc::TryRecvError::Disconnected)=>{self.local_seal=None;self.retry_at=now.saturating_add(RETRY);log.record(windows_logs::Code::ActionFailed,1);},
                 Err(mpsc::TryRecvError::Empty)=>return result,
             }
@@ -428,14 +442,18 @@ impl Delivery{
         let Some(session)=session else{
             self.support=None;self.fallback_receipts.clear();
             if let Some(slot)=due_slot(now,&self.who.instance){
-                if self.task.is_none()&&(self.slot!=Some(slot)||!self.local_pending&&retry_due(self.retry_at,self.retries,now)){
+                if self.task.is_none()&&(self.slot!=Some(slot)||retry_due(self.retry_at,self.retries,now)){
                     if self.slot!=Some(slot){self.slot=Some(slot);self.retries=0;self.local_pending=false;}else{self.retries+=1;}
+                    // v195: offline retries consume the same bounded slot
+                    // budget, but do not seal again after durable local success.
                     self.retry_at=now.saturating_add(RETRY);
-                    let (tx,rx)=mpsc::channel();let who=self.who.clone();let notify=wake.clone();
-                    self.local_seal=log.snapshot(move|dir|{
-                        let _=tx.send(seal(dir,&who,"checkpoint",now));notify();
-                    }).then_some(rx);
-                    if self.local_seal.is_none(){log.record(windows_logs::Code::ActionFailed,1);}
+                    if !self.local_pending{
+                        let (tx,rx)=mpsc::channel();let who=self.who.clone();let notify=wake.clone();
+                        self.local_seal=log.snapshot(move|dir|{
+                            let _=tx.send(seal(dir,&who,"checkpoint",now));notify();
+                        }).then_some(rx);
+                        if self.local_seal.is_none(){log.record(windows_logs::Code::ActionFailed,1);}
+                    }
                 }
             }
             return result;
@@ -445,8 +463,8 @@ impl Delivery{
                 let cancel=Arc::new(AtomicBool::new(false));let stop=cancel.clone();let who=self.who.clone();let notify=wake.clone();
                 let retry=r.clone();
                 if let Ok(join)=thread::Builder::new().name("supra-log-drive-receipt".into()).spawn(move||{
-                    let mut receipts=Vec::new();let result=confirm_fallback(&who,&r,&stop,&mut receipts);notify();(result,receipts)
-                }){self.task=Some(Task{cancel,join,receipt_only:true});return result;}
+                    let mut receipts=Vec::new();let result=confirm_fallback(&who,&r,&stop,&mut receipts);notify();(result,receipts,false)
+                }){self.task=Some(Task{cancel,join,receipt_only:true,scheduled:None});return result;}
                 self.fallback_receipts.push(retry);
             }
         }
@@ -458,7 +476,7 @@ impl Delivery{
                     _=>{log.record(windows_logs::Code::ActionFailed,1);false}
                 }};
                 if keep{
-                    if pending.sealed&&now>=pending.due&&self.task.is_none()&&self.start(log,session.clone(),gateway,wake.clone(),None,now){
+                    if pending.sealed&&now>=pending.due&&self.task.is_none()&&self.start(log,session.clone(),gateway,wake.clone(),None,now,None){
                         return result;
                     }
                     self.support=Some(pending);
@@ -466,24 +484,29 @@ impl Delivery{
             }
         }
         if self.task.is_some(){return result;}
-        if self.local_pending{
-            if self.start(log,session.clone(),gateway,wake.clone(),None,now){self.local_pending=false;self.retries=0;self.retry_at=0;}
-            return result;
-        }
         let Some(slot)=due_slot(now,&self.who.instance)else{return result;};
         if self.slot!=Some(slot){
-            if self.start(log,session,gateway,wake,Some("checkpoint"),now){self.slot=Some(slot);self.retries=0;self.retry_at=0;}
-            else{self.slot=Some(slot);self.retries=0;self.retry_at=now.saturating_add(RETRY);}
+            self.slot=Some(slot);self.retries=0;self.local_pending=false;
+            if self.start(log,session,gateway,wake,Some("checkpoint"),now,Some(slot)){self.retry_at=0;}
+            else{self.retry_at=now.saturating_add(RETRY);}
         }else if retry_due(self.retry_at,self.retries,now){
             self.retries+=1;self.retry_at=now.saturating_add(RETRY);
-            // Re-seal safely, including a snapshot that failed before persistence.
-            self.start(log,session,gateway,wake,Some("checkpoint"),now);
+            // Restore/login does not bypass the fixed retry boundary.
+            // Retry the sealed bundle; reseal only a failed local snapshot.
+            let kind=if self.local_pending{None}else{Some("checkpoint")};
+            self.start(log,session,gateway,wake,kind,now,Some(slot));
         }
         result
     }
-    pub fn manual(&mut self,log:&Log,session:Arc<AuthenticatedSession>,gateway:&'static str,wake:Arc<dyn Fn()+Send+Sync>)->bool{
+    pub fn manual(&mut self,log:&Log,session:Option<Arc<AuthenticatedSession>>,gateway:&'static str,wake:Arc<dyn Fn()+Send+Sync>)->ManualSend{
         let now=usage_guard::now_ms();let _=self.reap(log,now);
-        self.start(log,session,gateway,wake,Some("manual"),now)
+        if self.task.is_some()||self.prune_result.is_some()||self.local_seal.is_some(){return ManualSend::Unavailable;}
+        if let Some(s)=session.filter(|s|s.expires_at_ms>now.saturating_add(60_000)){
+            if self.start(log,s,gateway,wake,Some("manual"),now,None){ManualSend::Sending}else{ManualSend::Unavailable}
+        }else{
+            let who=self.who.clone();
+            if log.snapshot_checked(move|dir|seal(dir,&who,"manual",now)){ManualSend::LocalQueued}else{ManualSend::Unavailable}
+        }
     }
     pub fn cancel(&mut self){self.support=None;self.fallback_receipts.clear();if let Some(t)=self.task.as_ref(){t.cancel.store(true,Ordering::Release);}}
 }
@@ -520,8 +543,13 @@ mod tests{
         assert_eq!(d.idle_wait(now).as_millis(),RETRY as u128);
         let(tx,rx)=mpsc::channel();d.local_seal=Some(rx);tx.send(Ok(())).unwrap();
         d.tick_at(&log,None,"",Arc::new(||{}),now+1);
-        assert!(d.local_pending&&d.local_seal.is_none());assert_eq!(d.retry_at,0);
-        assert!(d.idle_wait(now+1).as_millis()>RETRY as u128);
+        assert!(d.local_pending&&d.local_seal.is_none());assert_eq!(d.retry_at,now+RETRY);
+        assert_eq!(d.idle_wait(now+1).as_millis(),(RETRY-1)as u128);
+        // No network on login before the retry boundary, nor reseal on
+        // the offline retry once a durable local snapshot exists.
+        d.tick_at(&log,None,"",Arc::new(||{}),now+RETRY);
+        assert!(d.local_pending&&d.local_seal.is_none());assert_eq!(d.retries,1);
+        assert_eq!(d.retry_at,now+2*RETRY);
         drop(d);drop(log);let _=fs::remove_dir_all(root);
     }
     #[test]fn offline_wait_targets_exact_slot_without_polling(){
@@ -628,6 +656,24 @@ mod tests{
         assert!(!confirm_fallback(&who,&r,&cancel,&mut receipts).unwrap());assert!(path.exists());
         r.at=at+2;assert!(confirm_fallback(&who,&r,&cancel,&mut receipts).unwrap());assert!(!path.exists());
         assert_eq!(receipts.len(),1);assert_eq!(receipts[0].hash,digest(&row));
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]fn crash_seal_is_local_and_prunes_only_original_typed_rows(){
+        let root=std::env::temp_dir().join(format!("supra-crash-{}-{}",std::process::id(),usage_guard::now_ms()));
+        let logdir=root.join("Logs");let who=Identity{dir:root.join("Data"),instance:"fixture-1234".into(),machine:"fixture".into()};
+        fs::create_dir_all(&logdir).unwrap();fs::create_dir_all(&who.dir).unwrap();
+        let at=crate::ha_wire::utc_ms("2026-12-09T02:00:00Z").unwrap();
+        save_checkpoint(&who,at).unwrap();fs::write(who.clean_exit(),at.to_string()).unwrap();
+        let row=format!("{} RUST Login count=1\n",stamp(at+1).unwrap());
+        fs::write(logdir.join(windows_logs::name(0)),&row).unwrap();
+        crash_seal(&logdir,&who,at+2).unwrap();
+        assert!(!who.clean_exit().exists());
+        let items=list(&who).unwrap();assert_eq!(items.len(),1);
+        let b=Bundle::read(&who,&items[0].0).unwrap();
+        assert_eq!(b.value["kind"],"crash");assert!(b.value["file_name"].as_str().unwrap().starts_with("crash_agent_"));
+        assert_eq!(local_payload("crash",b.value["content"].as_str().unwrap()).unwrap(),row);
+        assert!(local_payload("crash","CRASH_MARKER=arbitrary\n").is_err());
+        assert_eq!(checkpoint(&who).unwrap(),Some(at+2));
         fs::remove_dir_all(root).unwrap();
     }
     #[test]fn recovery_seals_unclean_tail_and_consumes_exact_clean_marker(){

@@ -267,7 +267,7 @@ impl Drop for SecretText{
 enum Action{Restore,Code(String),Login(String,SecretText),Logout(SecretText),Exit(SecretText),
     OpenWeb,CheckWeb,ProtectWeb,UnlockWeb(SecretText),StopWeb(SecretText),ResetWeb(SecretText),ToggleWebMonitor,StorageMove(PathBuf),StorageMeasure,WebRepair,
     ManualSearch(String),ManualConfirm(Option<(usize,String)>),SkuRefresh,SkuManual(SecretText),NetworkRefresh,NetworkProfiles,NetworkSave(windows_network::Profiles,u64),NetworkTest,Schedule(ScheduleAction),
-    HandoffRefresh,HandoffSend(String),RosterRefresh,PickerKick(supra_agent_core::picker_admin::Target),CallClose,CallResolve(supra_agent_core::picker_admin::CallRef),BulkPreview,BulkApply(usize,SecretText),RemoteIssue(supra_agent_core::remote_control::Target,Option<supra_agent_core::remote_control::Action>,SecretText),PickerContact(Vec<supra_agent_core::picker_admin::Target>,supra_agent_core::picker_admin::ContactKind),PickerUnlock(String),VpsDecision(String,Decision),UsageFetch(UsageWindow),UsageExport(supra_agent_core::usage_export::Mode),UsageExportDone(Arc<auth::AuthenticatedSession>,Option<Vec<u8>>),UsageDone(UsageWindow,Arc<auth::AuthenticatedSession>,Option<UsageSnapshot>),UsageCacheDone(Arc<auth::AuthenticatedSession>,Vec<(UsageWindow,UsageSnapshot)>),UpdateCheck,UpdateDone(Result<Option<supra_agent_core::windows_update::Prepared>,&'static str>),UpdateApply,LogSend,SupportSend,SupportDone{actor:Arc<auth::AuthenticatedSession>,id:String,retried:bool,result:Result<String,u16>},VisualDiagnostic(HostWindow,VisualProbe),BusinessWake,Shutdown}
+    HandoffRefresh,HandoffSend(String),RosterRefresh,PickerKick(supra_agent_core::picker_admin::Target),CallClose,CallResolve(supra_agent_core::picker_admin::CallRef),BulkPreview,BulkApply(usize,SecretText),RemoteIssue(supra_agent_core::remote_control::Target,Option<supra_agent_core::remote_control::Action>,SecretText),PickerContact(Vec<supra_agent_core::picker_admin::Target>,supra_agent_core::picker_admin::ContactKind),PickerUnlock(String),VpsDecision(String,Decision),UsageFetch(UsageWindow),UsageExport(supra_agent_core::usage_export::Mode),UsageExportDone(Arc<auth::AuthenticatedSession>,Option<Vec<u8>>),UsageDone(UsageWindow,Arc<auth::AuthenticatedSession>,Option<UsageSnapshot>),UsageCacheDone(Arc<auth::AuthenticatedSession>,Vec<(UsageWindow,UsageSnapshot)>),UpdateCheck,UpdateDone(Result<Option<supra_agent_core::windows_update::Prepared>,&'static str>),UpdateApply,LogSend,SupportSend,SupportDone{actor:Arc<auth::AuthenticatedSession>,id:String,retried:bool,result:Result<String,u16>},VisualDiagnostic(HostWindow,VisualProbe),BusinessWake,Shutdown,CrashShutdown}
 enum Event{
     Conflict(Sender<bool>),
     WebOpened(HostWindow,bool),
@@ -1209,6 +1209,8 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
     let wake:Arc<dyn Fn()+Send+Sync>=Arc::new(move||{
         if !flag.swap(true,Ordering::AcqRel)&&commands.send(Action::BusinessWake).is_err(){flag.store(false,Ordering::Release);}
     });
+    let mut crash_exit=false;
+    let worker_result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
     loop{
         let action=if RELEASE_PARITY_READY&&runtime.session().is_some(){
             match rx.recv_timeout(Duration::from_secs(1)){
@@ -1225,7 +1227,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
             }
         }else{match rx.recv(){Ok(a)=>a,Err(_)=>break}};
         supra_agent_core::connection_diagnostics::flush(&log);
-        if matches!(&action,Action::Shutdown){break;}
+        if matches!(&action,Action::Shutdown|Action::CrashShutdown){crash_exit=matches!(&action,Action::CrashShutdown);break;}
         let was_authenticated=runtime.session().is_some();
         let action=match action{
             Action::VisualDiagnostic(host,report)=>{
@@ -1247,9 +1249,15 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
                 continue;
             },
             Action::LogSend=>{
-                let ok=!manual_log_pending&&RELEASE_PARITY_READY&&config().is_some_and(|(_,gateway)|runtime.log_session().is_some_and(|s|delivery.manual(&log,s,gateway,wake.clone())));
-                if ok{manual_log_pending=true;}
-                let _=notify(&tx,window,Event::LogStatus(if ok{"Đang đóng gói và gửi Logs…"}else{"Chưa đủ điều kiện gửi Logs hoặc đang gửi."},manual_log_pending));
+                use supra_agent_core::windows_log_delivery::ManualSend;
+                let disposition=if !manual_log_pending&&RELEASE_PARITY_READY{
+                    config().map_or(ManualSend::Unavailable,|(_,gateway)|delivery.manual(&log,runtime.log_session(),gateway,wake.clone()))
+                }else{ManualSend::Unavailable};
+                if disposition==ManualSend::Sending{manual_log_pending=true;}
+                let status=match disposition{ManualSend::Sending=>"Đang đóng gói và gửi Logs…",
+                    ManualSend::LocalQueued=>"Đã yêu cầu đóng gói Logs tại máy; chưa gửi.",
+                    ManualSend::Unavailable=>"Chưa đủ điều kiện gửi Logs hoặc đang gửi."};
+                let _=notify(&tx,window,Event::LogStatus(status,manual_log_pending));
                 continue;
             },
             Action::SupportSend=>{
@@ -1483,6 +1491,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
             Action::ManualSearch(..)=>LogCode::ManualSearch,Action::ManualConfirm(..)=>LogCode::ManualConfirm,Action::SkuRefresh=>LogCode::SkuRefresh,Action::SkuManual(..)=>LogCode::SkuManual,Action::NetworkRefresh|Action::NetworkProfiles|Action::NetworkSave(..)|Action::NetworkTest=>LogCode::NetworkRefresh,Action::Schedule(..)=>LogCode::Schedule,Action::PickerKick(..)=>LogCode::PickerKick,Action::RosterRefresh=>LogCode::RosterRefresh,Action::HandoffRefresh=>LogCode::HandoffRefresh,Action::HandoffSend(..)=>LogCode::HandoffSend,Action::PickerUnlock(..)=>LogCode::PickerUnlock,_=>LogCode::ActionFailed};
         let invalidate=matches!(&action,Action::Restore|Action::Login(..)|Action::Logout(..)|Action::Exit(..)|Action::OpenWeb|Action::ProtectWeb|Action::UnlockWeb(..)|Action::StopWeb(..)|Action::ResetWeb(..)|Action::StorageMove(..));
         if invalidate{rows.clear();}
+        let schedule_boundary=matches!(&action,Action::Schedule(..));
         let storage_change=matches!(&action,Action::StorageMove(..));
         let profile_reset=matches!(&action,Action::ResetWeb(..));
         let authenticating=matches!(&action,Action::Restore|Action::Login(..));
@@ -1672,9 +1681,10 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
                 (result,"Đã lưu danh sách Wi-Fi của Agent Rust.",false)
             },
             Action::NetworkTest=>(business.sku_start(&mut runtime,&mut web,&tx,window,None,true,true,wake.clone()),"Đang kiểm tra kết nối Worker.",false),
-            Action::VpsDecision(..)|Action::UsageFetch(..)|Action::UsageExport(..)|Action::UsageExportDone(..)|Action::UsageDone(..)|Action::UsageCacheDone(..)|Action::UpdateCheck|Action::UpdateDone(..)|Action::UpdateApply|Action::StorageMeasure|Action::WebRepair|Action::LogSend|Action::SupportSend|Action::SupportDone{..}|Action::VisualDiagnostic(..)|Action::BusinessWake|Action::Shutdown=>unreachable!(),
+            Action::VpsDecision(..)|Action::UsageFetch(..)|Action::UsageExport(..)|Action::UsageExportDone(..)|Action::UsageDone(..)|Action::UsageCacheDone(..)|Action::UpdateCheck|Action::UpdateDone(..)|Action::UpdateApply|Action::StorageMeasure|Action::WebRepair|Action::LogSend|Action::SupportSend|Action::SupportDone{..}|Action::VisualDiagnostic(..)|Action::BusinessWake|Action::Shutdown|Action::CrashShutdown=>unreachable!(),
         };
         log.record(log_code,if result.is_ok(){1}else{0});
+        if schedule_boundary&&result.is_ok(){delivery.seal_local(&log,"checkpoint");}
         if result.is_err(){log.record(LogCode::ActionFailed,1);}
         if result.is_ok()&&authenticating&&runtime.session().is_some(){business.new_session();usage.last_boundary=None;usage.restore_pending=true;}
         if browser_change{business.changed_browser();}
@@ -1712,6 +1722,17 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
         if close&&result.is_ok(){break;}
         if RELEASE_PARITY_READY&&result.is_ok()&&(authenticating||storage_change||profile_reset){let _=usage_commands.send(Action::StorageMeasure);}
         if RELEASE_PARITY_READY&&authenticated{if usage.restore_pending{usage.restore(&mut runtime,&usage_commands,&tx,window);}wake();}
+    }
+    }));
+    if crash_exit||worker_result.is_err(){
+        // Fatal worker/UI exit is local-only: no new network upload or
+        // uncertain remote release. Leave a crash bundle and no clean marker.
+        delivery.cancel();delivery.seal_crash(&log);
+        storage_cancel.store(true,Ordering::Release);if let Some(t)=storage_scan.take(){let _=t.join();}
+        business.revoke_local();let _=stop_web(&mut web);
+        if worker_result.is_err(){let _=notify(&tx,window,Event::Finished{authenticated:false,user:None,
+            status:"Agent gặp lỗi nội bộ, đã dừng nghiệp vụ.",close:true,web_open:false,web_locked:true});}
+        return;
     }
     // Normal worker shutdown must also reap its own guard, not leave a child behind.
     if watchdog.disarm().is_err(){if watchdog.planned_exit().is_err(){log.record(LogCode::ActionFailed,1);}log.record(LogCode::ActionFailed,1);}
@@ -3856,6 +3877,7 @@ pub fn run()->io::Result<i32>{
     let auto_started=RELEASE_PARITY_READY&&state.tray_available&&std::env::args().skip(1).any(|a|a=="--autostart");
     STATE.with(|slot|*slot.borrow_mut()=Some(state));
     if !auto_started{unsafe{ShowWindow(hwnd,5);UpdateWindow(hwnd);}}
+    let outcome=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||->io::Result<i32>{
     let code='run:loop{
         let mut msg=Msg{hwnd:ptr::null_mut(),msg:0,w:0,l:0,time:0,point:Point::default(),private:0};
         while unsafe{PeekMessageW(&mut msg,ptr::null_mut(),0,0,1)}!=0{
@@ -3871,14 +3893,17 @@ pub fn run()->io::Result<i32>{
             }
         }
     };
+    Ok(code)
+    }));
+    let crash=!matches!(&outcome,Ok(Ok(_)));
     STATE.with(|slot|{
         if let Some(state)=slot.borrow_mut().take(){
-            if let Some(tx)=state.tx{let _=tx.send(Action::Shutdown);}
+            if let Some(tx)=state.tx{let _=tx.send(if crash{Action::CrashShutdown}else{Action::Shutdown});}
         }
     });
     if let Some(handle)=worker_handle{let _=handle.join();}
     agent_theme::clear();
-    Ok(code)
+    outcome.unwrap_or_else(|_|Err(io::Error::other("AGENT_UI_PANIC")))
 }
 
 #[cfg(test)]
