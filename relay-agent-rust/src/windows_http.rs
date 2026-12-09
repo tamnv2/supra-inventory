@@ -93,14 +93,21 @@ fn proxy_authority(raw:&str)->Option<GrpcRoute>{
     // HTTPS proxy transport, credentials and ambiguous routes fail closed.
     let authority=selected.strip_prefix("http://").or_else(||selected.strip_prefix("HTTP://")).unwrap_or(selected);
     if authority.len()>300||authority.bytes().any(|b|b<=32||b>=127||matches!(b,b'/'|b'\\'|b'@'|b';'|b','|b'?'|b'#'|b'=')){return None;}
+    // v195 uses Uri.Authority: an HTTP proxy's default port may be omitted.
+    // Interpret only the exact Windows-selected HTTP authority, never an
+    // alternative route or a proxy supplied by a caller.
     let (host,port)=if let Some(ip)=authority.strip_prefix('['){
-        let (ip,port)=ip.split_once("]:")?;
-        if ip.parse::<std::net::Ipv6Addr>().is_err(){return None;}(ip,port)
+        let (ip,tail)=ip.split_once(']')?;
+        if ip.parse::<std::net::Ipv6Addr>().is_err(){return None;}
+        let port=if tail.is_empty(){"80"}else{tail.strip_prefix(':')?};
+        (ip,port)
     }else{
-        let (host,port)=authority.rsplit_once(':')?;
+        let (host,port)=authority.rsplit_once(':').unwrap_or((authority,"80"));
         if host.is_empty()||host.len()>253||!host.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'-')){return None;}
         (host,port)
     };
+    if port.is_empty()||!port.bytes().all(|b|b.is_ascii_digit()){return None;}
+    if host.eq_ignore_ascii_case("DIRECT"){return None;}
     let port=port.parse::<u16>().ok().filter(|p|*p!=0)?;
     Some(GrpcRoute::HttpProxy{host:host.into(),port})
 }
@@ -619,6 +626,14 @@ mod tests{
     fn grpc_proxy_is_only_the_system_https_route_and_never_an_ambiguous_bypass(){
         assert!(matches!(proxy_authority("http=wrong:80;https=proxy.test:8080"),Some(GrpcRoute::HttpProxy{host,port:8080}) if host=="proxy.test"));
         assert!(matches!(proxy_authority("http://[::1]:8080"),Some(GrpcRoute::HttpProxy{host,port:8080}) if host=="::1"));
+        for input in ["proxy.test","http://proxy.test","https=proxy.test"]{
+            assert!(matches!(proxy_authority(input),Some(GrpcRoute::HttpProxy{host,port:80}) if host=="proxy.test"));
+        }
+        assert!(matches!(proxy_authority("http://[::1]"),Some(GrpcRoute::HttpProxy{host,port:80}) if host=="::1"));
+        for bad in ["proxy.test:","proxy.test:+80","[::1]:","[::1]extra","::1","http://","DIRECT","direct:80"]{
+            // A bare DIRECT is a PAC directive, never a named HTTP proxy.
+            assert!(proxy_authority(bad).is_none(),"{bad}");
+        }
         for bad in ["http=other:80","https=proxy:80;https=other:80","https://proxy:443","proxy:8080;DIRECT","user:pass@proxy:80","proxy:0","proxy:65536","proxy:80/path"]{assert!(proxy_authority(bad).is_none(),"{bad}");}
         assert!(manual_bypass_safe("<local>;localhost;*.example.test"));
         for bad in ["*","firestore.googleapis.com","*.googleapis.com","firestore.googleapis.com:443","https://firestore.googleapis.com"]{assert!(!manual_bypass_safe(bad),"{bad}");}

@@ -5,7 +5,7 @@ use std::{fs::{self,OpenOptions},io::{self,Write},path::{Path,PathBuf},sync::{Ar
 pub(crate) const LIMIT:u64=2*1024*1024;
 pub(crate) const ROLLED:usize=4;
 #[derive(Clone,Copy,Debug)]
-pub enum Code{Start,Stop,Restore,CodeRequest,Login,Logout,Exit,WebOpen,WebCheck,WebProtect,WebUnlock,WebStop,ManualSearch,ManualConfirm,SkuRefresh,SkuManual,NetworkRefresh,Schedule,RosterRefresh,PickerKick,HandoffRefresh,HandoffSend,PickerUnlock,HaTransition,NetworkTransition,ConfirmPending,ConfirmAcked,ConfirmDeferred,ConfirmForeignTerminal,ConfirmControlAck,ConfirmRestError,ConfirmIncident,ConfirmDegraded,D157PrimaryHealth,D157SecondaryHealth,SessionRevoked,ActionFailed,LogDropped,LogPruned,LogPruneDeferred,SupportRequest,WebMonitorMode,WebMonitorHealth,WebMonitorPicklists,WebMonitorTables,WebMonitorChecks,WebMonitorFrames,WebMonitorRole,WebMonitorResourceAvailable,WebMonitorCpuTenths,WebMonitorRamMiB,WebMonitorProcesses,WebVisualClass,WebVisualWhite,WebVisualDark,WebVisualDominant,WebVisualDomReady,WebVisualSkipped,UsageExport,ConnectionStarted,ConnectionChanged,ConnectionOngoing,ConnectionRecovered,ConnectionDuration,ConnectionRepeats,ConnectionHttpStatus,ConnectionCanonicalStatus,WmsEpoch,WmsDirty,WmsReloadReason,WmsReloadIssuedAge,WmsReloadPassAge,WmsReloadResult,WmsSearchInitialHash,WmsSearchFinalHash,WmsSearchFlags,WmsSearchCodes,WmsStepFlags,WmsSelected,WmsBaseline,WmsTerminalBudget,WmsTerminalElapsed,WmsTerminalSamples,WmsTerminalExceptions,WmsTerminalSignal,WmsFreshSuccess,WmsFreshError,WmsVisibleTerminal,WmsSameBaseline,WmsMutatedBaseline,WmsNewTerminal,WmsConfirmedMarkers,WmsTargetStage,WmsTargetCount,WmsTargetState,WmsPageStage,WmsPageSize,WmsPageCountsA,WmsPageCountsB,WmsDropped,QuotaWarning,QuotaReads,QuotaWrites,QuotaDeletes}
+pub enum Code{Start,StartupFailed,Stop,Restore,CodeRequest,Login,Logout,Exit,WebOpen,WebCheck,WebProtect,WebUnlock,WebStop,ManualSearch,ManualConfirm,SkuRefresh,SkuManual,NetworkRefresh,Schedule,RosterRefresh,PickerKick,HandoffRefresh,HandoffSend,PickerUnlock,HaTransition,NetworkTransition,ConfirmPending,ConfirmAcked,ConfirmDeferred,ConfirmForeignTerminal,ConfirmControlAck,ConfirmRestError,ConfirmIncident,ConfirmDegraded,D157PrimaryHealth,D157SecondaryHealth,SessionRevoked,ActionFailed,LogDropped,LogPruned,LogPruneDeferred,SupportRequest,WebMonitorMode,WebMonitorHealth,WebMonitorPicklists,WebMonitorTables,WebMonitorChecks,WebMonitorFrames,WebMonitorRole,WebMonitorResourceAvailable,WebMonitorCpuTenths,WebMonitorRamMiB,WebMonitorProcesses,WebVisualClass,WebVisualWhite,WebVisualDark,WebVisualDominant,WebVisualDomReady,WebVisualSkipped,UsageExport,ConnectionStarted,ConnectionChanged,ConnectionOngoing,ConnectionRecovered,ConnectionDuration,ConnectionRepeats,ConnectionHttpStatus,ConnectionCanonicalStatus,WmsEpoch,WmsDirty,WmsReloadReason,WmsReloadIssuedAge,WmsReloadPassAge,WmsReloadResult,WmsSearchInitialHash,WmsSearchFinalHash,WmsSearchFlags,WmsSearchCodes,WmsStepFlags,WmsSelected,WmsBaseline,WmsTerminalBudget,WmsTerminalElapsed,WmsTerminalSamples,WmsTerminalExceptions,WmsTerminalSignal,WmsFreshSuccess,WmsFreshError,WmsVisibleTerminal,WmsSameBaseline,WmsMutatedBaseline,WmsNewTerminal,WmsConfirmedMarkers,WmsTargetStage,WmsTargetCount,WmsTargetState,WmsPageStage,WmsPageSize,WmsPageCountsA,WmsPageCountsB,WmsDropped,QuotaWarning,QuotaReads,QuotaWrites,QuotaDeletes}
 pub(crate) fn name(i:usize)->String{if i==0{"agent-complete.log".into()}else{format!("agent-complete.log.{i}")}}
 struct Writer{dir:PathBuf,limit:u64}
 impl Writer{
@@ -32,6 +32,14 @@ enum Message{Record(Record),Quota(i64,crate::usage_guard::Warning),Snapshot(Snap
 fn line(out:&mut Vec<u8>,(at,code,count):Record){
     let stamp=crate::confirm_wire::utc_stamp(at).unwrap_or_else(||at.to_string());
     let _=writeln!(out,"{} RUST {:?} count={}",stamp,code,count);
+}
+/// One bounded local diagnostic for failures before the normal worker log
+/// exists, or after it has joined. No provider operation and no raw error.
+pub fn record_startup_failure(dir:&Path,kind:u64)->io::Result<()>{
+    if !matches!(kind,1|2){return Err(io::Error::new(io::ErrorKind::InvalidInput,"STARTUP_FAILURE_CODE"));}
+    let mut bytes=Vec::with_capacity(128);
+    line(&mut bytes,(crate::usage_guard::now_ms(),Code::StartupFailed,kind));
+    Writer{dir:dir.to_path_buf(),limit:LIMIT}.append(&bytes)
 }
 // One message writes the complete warning as contiguous, typed numeric lines.
 fn quota_lines(out:&mut Vec<u8>,at:i64,w:crate::usage_guard::Warning){
@@ -126,6 +134,14 @@ pub fn open_folder(dir:&Path)->io::Result<()>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn startup_failure_is_fixed_numeric_only(){
+        let dir=std::env::temp_dir().join(format!("supra-startup-log-{}-{}",std::process::id(),crate::usage_guard::now_ms()));
+        assert!(record_startup_failure(&dir,999).is_err());assert!(!dir.exists());
+        record_startup_failure(&dir,1).expect("synthetic startup log");
+        let result=fs::read_to_string(dir.join(name(0))).expect("synthetic startup record");
+        assert!(result.trim_end().ends_with(" RUST StartupFailed count=1"));
+        let _=fs::remove_dir_all(dir);
+    }
     #[test]fn checked_snapshot_reports_failed_local_seal(){
         let dir=std::env::temp_dir().join(format!("supra-log-checked-{}-{}",std::process::id(),crate::usage_guard::now_ms()));
         let log=Log::start(dir.clone());
