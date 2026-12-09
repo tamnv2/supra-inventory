@@ -128,6 +128,26 @@ fn manual_bypass_safe(raw:&str)->bool{
     }
     true
 }
+// WinHTTP resolves the exact URI against the current Windows PAC settings.
+// An explicit PAC may require the user's Windows logon identity to retrieve
+// the script. Never auto-logon to an unconfigured WPAD discovery endpoint.
+fn retry_configured_pac(error:u32,explicit_config:bool)->bool{
+    error==12015&&explicit_config // ERROR_WINHTTP_LOGIN_FAILURE
+}
+fn pac_route(access:u32,proxy:Option<&str>,bypass:&str)->Option<GrpcRoute>{
+    match access{
+        1 if proxy.is_none()=>Some(GrpcRoute::Direct),
+        3 if manual_bypass_safe(bypass)=>{
+            let raw=proxy?.trim();
+            // Accept a single HTTP PAC directive (WinHTTP commonly returns
+            // just the authority). Never choose an alternative or DIRECT
+            // from a chain; REST remains the OS-controlled fallback.
+            let raw=raw.strip_prefix("PROXY ").or_else(||raw.strip_prefix("proxy ")).unwrap_or(raw);
+            proxy_authority(raw)
+        },
+        _=>None
+    }
+}
 pub(crate) fn firestore_grpc_route()->Option<GrpcRoute>{
     let mut cfg=IeProxy{auto_detect:0,config:ptr::null_mut(),proxy:ptr::null_mut(),bypass:ptr::null_mut()};
     if unsafe{WinHttpGetIEProxyConfigForCurrentUser(&mut cfg)}==0{return None;}
@@ -141,12 +161,17 @@ pub(crate) fn firestore_grpc_route()->Option<GrpcRoute>{
         detect_flags:if cfg.auto_detect!=0{3}else{0},config:cfg.config,reserved:ptr::null_mut(),reserved2:0,auto_logon:0};
     let mut info=ProxyInfo{access:0,proxy:ptr::null_mut(),bypass:ptr::null_mut()};
     let ok=unsafe{WinHttpGetProxyForUrl(s.0,wide("https://firestore.googleapis.com/").as_ptr(),&mut options,&mut info)};
-    if ok==0{return None;}
-    match info.access{
-        1 if info.proxy.is_null()=>Some(GrpcRoute::Direct),
-        3 if manual_bypass_safe(&proxy_string(info.bypass)?)=>proxy_authority(&proxy_string(info.proxy)?),
-        _=>None,
+    if ok==0{
+        let error=unsafe{GetLastError()};
+        if !retry_configured_pac(error,!cfg.config.is_null()){return None;}
+        // Retry once for the explicitly configured PAC only; do not permit
+        // auto-logon to an automatically discovered WPAD script.
+        options.flags=2;options.detect_flags=0;options.auto_logon=1;
+        info=ProxyInfo{access:0,proxy:ptr::null_mut(),bypass:ptr::null_mut()};
+        if unsafe{WinHttpGetProxyForUrl(s.0,wide("https://firestore.googleapis.com/").as_ptr(),&mut options,&mut info)}==0{return None;}
     }
+    let proxy=if info.proxy.is_null(){None}else{Some(proxy_string(info.proxy)?)};
+    pac_route(info.access,proxy.as_deref(),&proxy_string(info.bypass)?)
 }
 struct Handle(H);
 impl Drop for Handle { fn drop(&mut self){unsafe{WinHttpCloseHandle(self.0);}} }
@@ -637,6 +662,25 @@ mod tests{
         for bad in ["http=other:80","https=proxy:80;https=other:80","https://proxy:443","proxy:8080;DIRECT","user:pass@proxy:80","proxy:0","proxy:65536","proxy:80/path"]{assert!(proxy_authority(bad).is_none(),"{bad}");}
         assert!(manual_bypass_safe("<local>;localhost;*.example.test"));
         for bad in ["*","firestore.googleapis.com","*.googleapis.com","firestore.googleapis.com:443","https://firestore.googleapis.com"]{assert!(!manual_bypass_safe(bad),"{bad}");}
+    }
+    #[test]
+    fn configured_pac_login_retry_and_single_route_are_bounded(){
+        assert!(retry_configured_pac(12015,true));
+        for error in [0,12002,12007,12166]{assert!(!retry_configured_pac(error,true));}
+        assert!(!retry_configured_pac(12015,false));
+        assert!(matches!(pac_route(1,None,""),Some(GrpcRoute::Direct)));
+        assert!(matches!(pac_route(3,Some("PROXY fixture.test:8080"),""),Some(GrpcRoute::HttpProxy{host,port:8080}) if host=="fixture.test"));
+        for raw in ["PROXY fixture.test:8080; DIRECT","DIRECT","SOCKS fixture.test:1080","PROXY user:pass@fixture.test:80"]{
+            assert!(pac_route(3,Some(raw),"").is_none());
+        }
+        assert!(pac_route(3,Some("fixture.test:8080"),"*.googleapis.com").is_none());
+        assert!(pac_route(1,Some("fixture.test:8080"),"").is_none());
+        // v195 gRPC publishes only a proxy authority; authentication is
+        // performed by the existing Windows REST safe-read path, not by
+        // sending Firebase or WMS credentials to the CONNECT proxy.
+        assert_eq!(proxy_scheme("GET",407,AUTH_TARGET_PROXY,AUTH_NEGOTIATE|AUTH_NTLM),Some(AUTH_NEGOTIATE));
+        assert_eq!(proxy_scheme("GET",407,AUTH_TARGET_PROXY,AUTH_NTLM),Some(AUTH_NTLM));
+        assert!(proxy_scheme("PATCH",407,AUTH_TARGET_PROXY,AUTH_NEGOTIATE).is_none());
     }
     #[test]
     fn proxy_challenge_is_read_only_target_specific_and_integrated(){

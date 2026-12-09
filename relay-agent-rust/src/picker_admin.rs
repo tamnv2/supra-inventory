@@ -345,6 +345,28 @@ fn merge_picker_projection(f:&Value,next:Option<Value>,direct:Option<&Value>,fal
     if normalized_kicks!=kicks{next.as_object_mut()?.insert("kicks_json".into(),h::string_field(&serde_json::to_string(&normalized_kicks).ok()?));}
     Some(Some(next))
 }
+// v195 SerializeFields default snapshot; only the explicit 404 branch may use
+// this base. Existing documents always keep their exact revision and narrow mask.
+fn initial_sync_fields()->Value{
+    json!({"schema_version":h::int_field(4),"version":h::int_field(1),"updated_at_ms":h::int_field(0),
+        "pickers_json":h::string_field("[]"),"calls_json":h::string_field("[]"),"kicks_json":h::string_field("[]"),
+        "fleet_json":h::string_field("[]"),"counter_business_day":h::string_field(""),
+        "received_total":h::int_field(0),"confirmed_total":h::int_field(0),"error_total":h::int_field(0),
+        "picker_history_json":h::string_field(""),"sku_status_json":h::string_field(""),
+        "activity_json":h::string_field(""),"activity_quota_day":h::string_field(""),
+        "activity_daily_patches":h::int_field(0),"coordination_signal":h::string_field("")})
+}
+fn initial_reconcile_fields(next:&Value,now:i64)->Option<Value>{
+    if now<=0{return None;}
+    let mut fields=initial_sync_fields();
+    for (k,v) in next.as_object()?{
+        if !matches!(k.as_str(),"version"|"updated_at_ms"|"calls_json"|"fleet_json"|"pickers_json"|"kicks_json"){return None;}
+        fields.as_object_mut()?.insert(k.clone(),v.clone());
+    }
+    fields["version"]=h::int_field(now);
+    fields["updated_at_ms"]=h::int_field(now);
+    Some(fields)
+}
 pub(crate) fn reconcile_calls(w:&mut impl Transport,s:&Session<'_>,calls_due:bool,cached:Option<&(Value,String)>,fleet:Option<&[crate::presence::View]>,direct:Option<&Value>,mut direct_current:impl FnMut()->bool,fallback:Option<&FallbackSnapshot>,clock:impl Fn()->i64,mut primary:impl FnMut()->bool)->Result<bool,Error>{
     // v195 Mutate: at most four CAS attempts; only conflicts retry.
     // Re-read both the shared base and live calls after each conflict.
@@ -352,11 +374,16 @@ pub(crate) fn reconcile_calls(w:&mut impl Transport,s:&Session<'_>,calls_due:boo
     let mut first=cached;
     reconcile_retry(||{
     if !primary(){return Err(Error::InvalidDocument);}
-    let (fields,rev)=if let Some((f,r))=first.take().filter(|(f,r)|h::get_int(f,"schema_version")==4&&h::get_int(f,"version")>0&&revision(r)){(f.clone(),r.clone())}else{
+    let (fields,rev)=if let Some((f,r))=first.take().filter(|(f,r)|h::get_int(f,"schema_version")==4&&h::get_int(f,"version")>0&&revision(r)){(f.clone(),Some(r.clone()))}else{
         let r=h::send(w,s,"GET",&format!("{HOST}{PATH}"),None,7000,true,"AGENT_SYNC_CALL_RECONCILE_READ")?;
-        if r.status!=200{return Err(Error::Http(r.status));}
-        let doc:Value=serde_json::from_slice(&r.body).map_err(|_|Error::InvalidDocument)?;
-        (doc.get("fields").ok_or(Error::InvalidDocument)?.clone(),doc.get("updateTime").and_then(Value::as_str).filter(|x|revision(x)).ok_or(Error::InvalidRevision)?.to_owned())
+        match r.status{
+            404=>(initial_sync_fields(),None),
+            200=>{
+                let doc:Value=serde_json::from_slice(&r.body).map_err(|_|Error::InvalidDocument)?;
+                (doc.get("fields").ok_or(Error::InvalidDocument)?.clone(),Some(doc.get("updateTime").and_then(Value::as_str).filter(|x|revision(x)).ok_or(Error::InvalidRevision)?.to_owned()))
+            },
+            n=>return Err(Error::Http(n)),
+        }
     };
     let f=&fields;
     if h::get_int(f,"schema_version")!=4||h::get_int(f,"version")<=0{return Err(Error::InvalidDocument);}
@@ -375,7 +402,9 @@ pub(crate) fn reconcile_calls(w:&mut impl Transport,s:&Session<'_>,calls_due:boo
     let direct=direct.filter(|_|direct_current());
     let fallback=fallback.filter(|v|v.current());
     let Some(next)=merge_picker_projection(f,next,direct,fallback.map_or(&[],|v|v.rows.as_slice()),now).ok_or(Error::InvalidDocument)?else{return Ok(false);};
-    let path=format!("{PATH}{}&currentDocument.updateTime={}",h::mask(next.as_object().ok_or(Error::InvalidDocument)?),h::escape(&rev));
+    let next=if rev.is_none(){initial_reconcile_fields(&next,now).ok_or(Error::InvalidDocument)?}else{next};
+    let condition=rev.as_ref().map_or_else(||"&currentDocument.exists=false".to_owned(),|r|format!("&currentDocument.updateTime={}",h::escape(r)));
+    let path=format!("{PATH}{}{condition}",h::mask(next.as_object().ok_or(Error::InvalidDocument)?));
     let bytes=serde_json::to_vec(&json!({"fields":next})).map_err(|_|Error::InvalidDocument)?;
     if !valid_reconcile_projection(&path,&bytes)||!primary()||((next.get("pickers_json").is_some()||next.get("kicks_json").is_some())&&(direct.is_some()&&!direct_current()||fallback.is_some_and(|v|!v.current()))){return Err(Error::InvalidDocument);}
     let r=h::send(w,s,"PATCH",&format!("{HOST}{path}"),Some(&bytes),7000,false,"AGENT_SYNC_CALL_RECONCILE")?;
@@ -399,7 +428,28 @@ fn call_projection(f:&Value,t:&Target,id:&str,instance:&str,role:&str,until:i64,
     calls.sort_by(|a,b|a["target_user_id"].as_str().cmp(&b["target_user_id"].as_str()));
     Some(json!({"version":h::int_field(h::get_int(f,"version").checked_add(1)?.max(now)),"updated_at_ms":h::int_field(now),"calls_json":h::string_field(&serde_json::to_string(&calls).ok()?)}))
 }
+fn valid_initial_reconcile(path:&str,body:&[u8])->bool{
+    let Ok(v)=serde_json::from_slice::<Value>(body)else{return false;};
+    let Some(f)=v.get("fields")else{return false;};
+    let Some(o)=f.as_object()else{return false;};
+    let now=h::get_int(f,"updated_at_ms");
+    if now<=0||h::get_int(f,"version")!=now||v.as_object().is_none_or(|m|m.len()!=1){return false;}
+    let base=initial_sync_fields();
+    let mut delta=json!({"version":h::int_field(now),"updated_at_ms":h::int_field(now)});
+    for k in ["calls_json","fleet_json","pickers_json","kicks_json"]{
+        let Some(value)=o.get(k)else{return false;};
+        if base.get(k)!=Some(value){delta[k]=value.clone();}
+    }
+    if delta.as_object().is_none_or(|m|m.len()<=2)||initial_reconcile_fields(&delta,now).as_ref()!=Some(f){return false;}
+    // Reuse the exact existing projection validation with a synthetic revision;
+    // the real creation request must have only the nonexistence precondition.
+    let narrow=format!("{PATH}{}&currentDocument.updateTime=fixture",h::mask(delta.as_object().unwrap()));
+    let narrow_body=json!({"fields":delta}).to_string();
+    let expected=format!("{PATH}{}&currentDocument.exists=false",h::mask(o));
+    path==expected&&valid_reconcile_projection(&narrow,narrow_body.as_bytes())
+}
 pub fn valid_reconcile_projection(path:&str,body:&[u8])->bool{
+    if path.ends_with("&currentDocument.exists=false"){return valid_initial_reconcile(path,body);}
     if valid_call_projection(path,body){return true;}
     let Ok(v)=serde_json::from_slice::<Value>(body)else{return false;};
     let Some(f)=v.get("fields")else{return false;};let Some(o)=f.as_object()else{return false;};
@@ -702,6 +752,53 @@ mod tests{
 
 #[cfg(test)]mod fleet_reconcile_tests{
     use super::*;
+    use crate::firestore_session::{Request,Response};
+    struct CreateWire{step:usize,conflict:bool,existing:Value}
+    impl Transport for CreateWire{
+        fn send(&mut self,r:Request<'_>)->Result<Response,Error>{
+            self.step+=1;
+            match self.step{
+                1=>{assert_eq!(r.method,"GET");Ok(Response{status:404,body:vec![]})},
+                2=>{
+                    assert_eq!(r.method,"PATCH");assert!(r.url.ends_with("&currentDocument.exists=false"));
+                    assert!(!r.safe_read_retry);
+                    let path=r.url.strip_prefix(HOST).unwrap();let body=r.body.unwrap();
+                    assert!(valid_initial_reconcile(path,body));
+                    let v:Value=serde_json::from_slice(body).unwrap();
+                    assert_eq!(h::get_int(&v["fields"],"schema_version"),4);
+                    assert_eq!(h::get_int(&v["fields"],"version"),100);
+                    assert_eq!(crate::presence::parse_fleet_json(h::get_string(&v["fields"],"fleet_json")).unwrap().len(),1);
+                    assert!(!valid_initial_reconcile(&path.replace("exists=false","exists=true"),body));
+                    Ok(Response{status:if self.conflict{409}else{200},body:vec![]})
+                },
+                3 if self.conflict=>{assert_eq!(r.method,"GET");Ok(Response{status:200,body:self.existing.to_string().into_bytes()})},
+                4 if self.conflict=>{
+                    assert_eq!(r.method,"PATCH");assert!(r.url.contains("&currentDocument.updateTime="));
+                    let v:Value=serde_json::from_slice(r.body.unwrap()).unwrap();
+                    assert_eq!(v["fields"].as_object().unwrap().len(),3);
+                    assert!(v["fields"].get("received_total").is_none());
+                    Ok(Response{status:200,body:vec![]})
+                },
+                _=>panic!("unexpected reconcile request")
+            }
+        }
+    }
+    #[test]fn fleet_initial_create_and_conflict_preserve_existing_fields(){
+        let s=Session{firebase_uid:"fixture",app_user_id:"fixture",role:"ADMIN",base_role:"ADMIN",id_token:"synthetic"};
+        let fleet=[crate::presence::View{presence:crate::ha_election::Presence{instance:"fixture-agent".into(),heartbeat_ms:99,wms_ready:true},user:"fixture".into(),machine:"fixture".into(),build:195,role:h::Role::Primary}];
+        for conflict in [false,true]{
+            let mut existing=initial_sync_fields();existing["received_total"]=h::int_field(12);
+            let mut w=CreateWire{step:0,conflict,existing:json!({"fields":existing,"updateTime":"2026-12-10T00:00:00Z"})};
+            assert_eq!(reconcile_calls(&mut w,&s,false,None,Some(&fleet),None,||false,None,||100,||true),Ok(true));
+            assert_eq!(w.step,if conflict{4}else{2});
+        }
+        let mut w=CreateWire{step:0,conflict:false,existing:json!({})};
+        assert_eq!(reconcile_calls(&mut w,&s,false,None,Some(&[]),None,||false,None,||100,||true),Ok(false));
+        assert_eq!(w.step,1);
+        let mut w=CreateWire{step:0,conflict:false,existing:json!({})};
+        assert_eq!(reconcile_calls(&mut w,&s,false,None,Some(&fleet),None,||false,None,||100,||false),Err(Error::InvalidDocument));
+        assert_eq!(w.step,0);
+    }
     #[test]fn fleet_patch_noop_and_exact_mask(){
         let f=json!({"version":h::int_field(7),"fleet_json":h::string_field("[]")});
         assert_eq!(merge_fleet_projection(&f,None,Some(&[]),8),Some(None));
