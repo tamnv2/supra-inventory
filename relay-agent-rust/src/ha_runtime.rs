@@ -33,6 +33,7 @@ pub struct Coordinator{
     instance:String,election:Election,watch:LeaseWatch,returned:vps_wire::ReturnTracker,
     applied:Applied,last_role_read:i64,last_presence:i64,last_fleet:i64,last_vps_ready:i64,last_reclaim:i64,
     last_probe:i64,lease_due:i64,recovery_at:i64,startup:u8,refresh:bool,healthy:bool,
+    replacement_exclusion:Option<(String,String)>,
 }
 impl Coordinator{
     pub fn new(instance:String)->Result<Self,Error>{
@@ -40,7 +41,7 @@ impl Coordinator{
         Ok(Self{instance,election:Election::default(),watch:LeaseWatch::default(),returned:vps_wire::ReturnTracker::default(),
             applied:Applied{role:Role::DeepHibernate,snapshot:None,reason:"STARTUP",renew_lease:false,recovery_authorized:false},
             last_role_read:0,last_presence:0,last_fleet:0,last_vps_ready:0,last_reclaim:0,last_probe:0,lease_due:0,
-            recovery_at:0,startup:STARTUP_CYCLES,refresh:true,healthy:false})
+            recovery_at:0,startup:STARTUP_CYCLES,refresh:true,healthy:false,replacement_exclusion:None})
     }
     pub fn role(&self)->Role{self.applied.role}
     pub fn snapshot(&self)->Option<&Snapshot>{self.applied.snapshot.as_ref()}
@@ -61,7 +62,7 @@ impl Coordinator{
     fn apply(&mut self,a:Applied,now:i64){
         let changed=self.applied.role!=a.role||self.snapshot().map(|s|(&s.primary,&s.standby,&s.generation))
             !=a.snapshot.as_ref().map(|s|(&s.primary,&s.standby,&s.generation));
-        if changed{self.last_presence=0;self.last_fleet=0;self.lease_due=0;self.recovery_at=0;self.returned.reset();}
+        if changed{self.last_presence=0;self.last_fleet=0;self.lease_due=0;self.recovery_at=0;self.returned.reset();self.replacement_exclusion=None;}
         if a.recovery_authorized&&a.role==Role::Primary{self.recovery_at=now;}
         self.election.accept(a.clone());
         self.applied=a;
@@ -150,7 +151,29 @@ impl Coordinator{
     pub fn fleet_due(&self,now:i64)->bool{self.role()==Role::Primary&&elapsed(now,self.last_fleet,300_000)}
     pub fn fleet(&mut self,t:&mut impl Transport,s:&AuthenticatedSession,now:i64)->Result<Option<Vec<presence::View>>,Error>{
         if !self.fleet_due(now){return Ok(None);}
-        let rows=presence::query_fresh(t,&s.gate_session(),self.snapshot(),now,50,"PRESENCE_READ")?;
+        let mut rows=presence::query_fresh(t,&s.gate_session(),self.snapshot(),now,50,"PRESENCE_READ")?;
+        // v195 selects replacements once after a successful automatic takeover.
+        // Reuse this existing fleet read rather than opening another query lane.
+        if let Some((g,excluded))=self.replacement_exclusion.take(){
+            let people=rows.iter().map(|p|p.presence.clone()).collect::<Vec<_>>();
+            if people.iter().any(|p|p.wms_ready&&p.instance!=self.instance&&p.instance!=excluded){
+                let gate=s.gate_session();
+                for _ in 0..3{
+                    let read=ha_wire::read_roles(t,&gate)?;
+                    if !read.snapshot.as_ref().is_some_and(|x|x.primary==self.instance&&x.generation==g){
+                        self.mark_failure();return Err(Error::InvalidRevision);
+                    }
+                    let Some(next)=ha_election::replacement_plan(&read,&self.instance,&g,&excluded,now,&people)?else{break;};
+                    if ha_wire::write_roles(t,&gate,&next,&read,false,false)?{
+                        // Same PRIMARY and generation: keep the recovery window
+                        // and lease proof while updating the accepted slot projection.
+                        self.applied.snapshot=Some(next);self.election.accept(self.applied.clone());
+                        for row in &mut rows{row.role=ha_wire::role_from_snapshot(self.snapshot(),&row.presence.instance);}
+                        break;
+                    }
+                }
+            }
+        }
         self.last_fleet=now;Ok(Some(rows))
     }
     /// VPS-ready is an independent lease-lane operation at v195's 15s
@@ -203,7 +226,10 @@ impl Coordinator{
             let Some(a)=ha_election::takeover_plan(&read,&self.instance,&old.generation,Role::NextA,
                 fresh.inputs(read.snapshot.as_ref()),&lease,true,&mut generation)?else{return Ok(false);};
             if ha_wire::write_roles(t,&gate,a.snapshot.as_ref().ok_or(Error::InvalidDocument)?,&read,false,false)?{
-                self.apply(a,local().now);self.request_refresh();return Ok(true);
+                let new_generation=a.snapshot.as_ref().ok_or(Error::InvalidDocument)?.generation.clone();
+                self.apply(a,local().now);
+                self.replacement_exclusion=Some((new_generation,old.primary.clone()));
+                self.request_refresh();return Ok(true);
             }
         }
         self.request_refresh();Err(Error::InvalidRevision)
@@ -363,6 +389,27 @@ mod tests{
         assert!(c.verify_confirm(&mut w,&s,local(now),Some(&ack)).unwrap());
         assert!(c.may_recover(now-1000,local(now),Some(&ack)));
         assert!(!c.may_recover(now+1,local(now+1),Some(&ack)));
+    }
+    #[test]fn takeover_replacement_reuses_fleet_read_and_preserves_recovery(){
+        let now=time()+20_000;let s=session();let mut c=Coordinator::new("rust".into()).unwrap();
+        let row=|id:&str|json!({"document":{"fields":{
+            "agent_instance_id":ha_wire::string_field(id),"heartbeat_at_ms":ha_wire::int_field(now),
+            "wms_ready":{"booleanValue":true}}}});
+        let fleet=Response{status:200,body:serde_json::to_vec(&json!([row("legacy"),row("z"),row("a")])).unwrap()};
+        let mut w=wire([snapshot("legacy","rust","g"),lease("2026-12-07T02:00:00Z","legacy","g"),
+            snapshot("legacy","rust","g"),lease("2026-12-07T02:00:00Z","legacy","g"),status(200),
+            fleet,snapshot("rust","","new"),status(200)]);
+        c.refresh_role(&mut w,&s,||local(now),||"new".into()).unwrap();
+        assert!(c.check_standby(&mut w,&s,||local(now),||true,||"new".into()).unwrap());
+        let recovery=c.recovery_at;
+        let rows=c.fleet(&mut w,&s,now).unwrap().unwrap();
+        let snap=c.snapshot().unwrap();
+        assert_eq!((snap.primary.as_str(),snap.standby.as_str(),snap.next_b.as_str(),snap.generation.as_str()),("rust","a","z","new"));
+        assert_eq!(c.recovery_at,recovery);
+        assert_eq!(rows.iter().find(|p|p.presence.instance=="a").unwrap().role,Role::NextA);
+        assert_eq!(w.calls.iter().filter(|x|x.0=="POST").count(),1);
+        assert_eq!(w.calls.len(),8);
+        assert!(c.fleet(&mut w,&s,now+1).unwrap().is_none());
     }
     #[test]fn failed_role_refresh_revokes_lease_mailbox(){
         let now=time();let mut c=Coordinator::new("rust".into()).unwrap();

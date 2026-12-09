@@ -213,6 +213,28 @@ pub fn takeover_plan(read:&RoleRead,instance:&str,expected_generation:&str,
     Ok(Some(make(Some(next),Role::Primary,"ACTIVE_FAILOVER_LEASE",true,true)))
 }
 
+/// v195 TrySelectReplacementStandby, reusing the caller's existing fresh fleet read.
+/// Keep an already assigned NEXT_B rather than duplicating it into NEXT_A.
+pub(crate) fn replacement_plan(read:&RoleRead,instance:&str,generation:&str,excluded:&str,
+    now:i64,people:&[Presence])->Result<Option<Snapshot>,Error>{
+    valid(read,instance)?;
+    let Some(s)=read.snapshot.as_ref()else{return Ok(None);};
+    if s.primary!=instance||s.generation!=generation||generation.is_empty(){return Ok(None);}
+    let mut candidates=people.iter().filter(|p|p.ready(now)&&p.instance!=instance&&p.instance!=excluded)
+        .map(|p|p.instance.as_str()).collect::<Vec<_>>();
+    candidates.sort_unstable();candidates.dedup();
+    let mut next=s.clone();
+    for id in candidates{
+        if id==next.standby||id==next.next_b{continue;}
+        if next.standby.is_empty(){next.standby=id.into();}
+        else if next.next_b.is_empty(){next.next_b=id.into();break;}
+        else{break;}
+    }
+    if next.standby==s.standby&&next.next_b==s.next_b{return Ok(None);}
+    next.updated_at_ms=now;
+    Ok(Some(next))
+}
+
 /// v195 ReleaseRole, with bounded CAS retry on conflict. Preserve the
 /// current PRIMARY when releasing a standby; never overwrite foreign roles.
 pub fn release_role(t:&mut impl Transport,session:&Session<'_>,instance:&str,now:i64,
@@ -318,6 +340,20 @@ mod tests{
         let a=e.refresh(&mut wire,&session,"x",|_|Ok(input(1000)),|_,_,_|panic!("no presence query"),gen).unwrap();
         assert_eq!(a.role,Role::DeepHibernate);assert_eq!(wire.calls,["GET","PATCH","GET"]);
         assert_eq!(e.previous().unwrap().role,Role::DeepHibernate);
+    }
+    #[test]fn replacement_preserves_generation_excludes_old_primary_and_fills_in_order(){
+        let mut r=read();let s=r.snapshot.as_mut().unwrap();s.standby.clear();s.next_b="b".into();
+        let person=|id:&str,at:i64,ready:bool|Presence{instance:id.into(),heartbeat_ms:at,wms_ready:ready};
+        let people=[person("z",1000,true),person("a",1000,true),person("a",1000,true),
+            person("b",1000,true),person("old",1000,true),person("0",1000,false),person("p",1000,true)];
+        let n=replacement_plan(&r,"p","g","old",1000,&people).unwrap().unwrap();
+        assert_eq!((n.primary.as_str(),n.standby.as_str(),n.next_b.as_str(),n.generation.as_str()),("p","a","b","g"));
+        assert_eq!(n.manual_holder,"p");
+        assert!(replacement_plan(&r,"p","wrong","old",1000,&people).unwrap().is_none());
+        assert!(replacement_plan(&r,"old","g","p",1000,&people).unwrap().is_none());
+        let s=r.snapshot.as_mut().unwrap();s.next_b.clear();
+        let n=replacement_plan(&r,"p","g","old",1000,&people).unwrap().unwrap();
+        assert_eq!((n.standby.as_str(),n.next_b.as_str()),("a","b"));
     }
     #[test]fn missing_revision_and_duplicate_roles_fail_closed(){
         let mut e=Election::default();let mut r=read();r.revision.clear();

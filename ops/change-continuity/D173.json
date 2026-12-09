@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E494",
+    "id": "D173-E495",
     "date_vn": "2026-12-10",
-    "summary": "E494 promotes P68 on exact E493 Native 5/5 and three guards. P52/P84 CODED in four Rust files with focused regressions. 79 PASS/2 CODED/11 TODO. Below Owner 6–10 new CODED; P24/P43/P82/P91 remain separate incomplete obligations in mapped files; no fabricated closure or field proof. Startup staged repair requires explicit install because Rust repair restarts the Agent.",
-    "status": "RUST_E494_SIGNED_UPDATE_REPAIR_LIFECYCLE__79_PASS_2_CODED_11_TODO__PARITY_HOLD",
+    "summary": "E495 retains P52/P84 CODED because E494 Native is not yet verified 5/5 with guards. Ports P29 replacement slot selection after automatic takeover and P33 D135 diagnostic floor in three Rust files with regressions. Both P29/P33 remain TODO: full manual/role lifecycle and local response/active UI reconciliation respectively incomplete. 79 PASS/2 CODED/11 TODO. No full-file closure or 6–10 new CODED achieved; no legacy diagnostic rerun.",
+    "status": "RUST_E495_HA_REPLACEMENT_D135_FLOOR__79_PASS_2_CODED_11_TODO__PARITY_HOLD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -11392,6 +11392,34 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E495",
+      "date_vn": "2026-12-10",
+      "kind": "TECHNICAL_FINDING",
+      "owner_approval": true,
+      "change_id": "D173",
+      "topic": "Automatic takeover standby replenishment and D135 diagnostic floor",
+      "status": "RUST_E495_HA_REPLACEMENT_D135_FLOOR__79_PASS_2_CODED_11_TODO__PARITY_HOLD",
+      "facts": [
+        "E495 retains P52/P84 CODED because E494 Native is not yet verified 5/5 with guards. Ports P29 replacement slot selection after automatic takeover and P33 D135 diagnostic floor in three Rust files with regressions. Both P29/P33 remain TODO: full manual/role lifecycle and local response/active UI reconciliation respectively incomplete. 79 PASS/2 CODED/11 TODO. No full-file closure or 6–10 new CODED achieved; no legacy diagnostic rerun.",
+        "Pinned v195 FirestoreAgentLeaderCoordinator.TrySelectReplacementStandby: bounded existing role CAS using existing fleet query after takeover; excludes former PRIMARY and self, preserves existing slots and generation, rejects changed authority. Rust stronger duplicate slot prevention retained. No extra polling or fleet query.",
+        "Pinned D119 D135 merge/ACK diagnostic floor kept separate from authoritative provider totals; ACK uses current VN business day. Existing Rust visible counter presentation preserved pending exact active UI and local-response reconciliation.",
+        "No runtime deployment, C# mutation, D172, Stable, provider or gate change. No local cargo/checkout available; focused Rust regressions authored, not executed locally. Usage delta unmeasured."
+      ],
+      "evidence": "E494 exact 1bb81eadfd48dd7ac4cfa6568cb9a7e2888e4983 Native 48366785701: dom-syntax 148527793146 success; host 148527793617 success; core 148527793763 success; package-smoke 148530820939 in_progress; Authority 48366785334, State 48366785359, D172 Isolation 48366785822 SUCCESS.",
+      "unverified": [
+        "E495 Native CI and guard readback",
+        "P29 full manual holder and role lifecycle",
+        "P33 active local response and UI semantics",
+        "remaining parity and signed release gates"
+      ],
+      "next_action": "Check exact E495 Native CI and guards; promote only verified CODED items; complete remaining file obligations without fabricated closure.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -12700,8 +12728,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_E494_SIGNED_UPDATE_REPAIR_LIFECYCLE__79_PASS_2_CODED_11_TODO__PARITY_HOLD",
-    "ci": "E493_NATIVE_5_OF_5_AND_GUARDS_PASS__E494_PENDING",
+    "code": "RUST_E495_HA_REPLACEMENT_D135_FLOOR__79_PASS_2_CODED_11_TODO__PARITY_HOLD",
+    "ci": "E494_NATIVE_NOT_ALL_COMPLETE__E495_PENDING",
     "release": "HOLD_PARITY_AND_REQUIRED_GATES",
     "field_pass": false,
     "owner_pass": false,

@@ -18,10 +18,10 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E494",
+    "checkpoint_id": "D173-E495",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_E494_SIGNED_UPDATE_REPAIR_LIFECYCLE__79_PASS_2_CODED_11_TODO__PARITY_HOLD",
+    "status": "RUST_E495_HA_REPLACEMENT_D135_FLOOR__79_PASS_2_CODED_11_TODO__PARITY_HOLD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
@@ -38,7 +38,7 @@
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "E494 promotes P68 on exact E493 Native 5/5 and three guards. P52/P84 CODED in four Rust files with focused regressions. 79 PASS/2 CODED/11 TODO. Below Owner 6–10 new CODED; P24/P43/P82/P91 remain separate incomplete obligations in mapped files; no fabricated closure or field proof. Startup staged repair requires explicit install because Rust repair restarts the Agent.",
+    "scope": "E495 retains P52/P84 CODED because E494 Native is not yet verified 5/5 with guards. Ports P29 replacement slot selection after automatic takeover and P33 D135 diagnostic floor in three Rust files with regressions. Both P29/P33 remain TODO: full manual/role lifecycle and local response/active UI reconciliation respectively incomplete. 79 PASS/2 CODED/11 TODO. No full-file closure or 6–10 new CODED achieved; no legacy diagnostic rerun.",
     "parity_verified_items": 79,
     "parity_coded_items": 2,
     "parity_todo_items": 11,

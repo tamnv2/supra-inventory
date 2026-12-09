@@ -9,7 +9,7 @@ const DAILY:&str="/v1/projects/supra-inventory-beta/databases/(default)/document
 pub struct Totals{pub received:i64,pub confirmed:i64,pub errors:i64}
 // Local request/terminal-ACK display is independent from durable provider totals.
 #[derive(Default)]
-pub(crate) struct DisplayFloor{day:String,observed:Option<Totals>,received:i64,processed:i64,success:i64,failed:i64}
+pub(crate) struct DisplayFloor{day:String,observed:Option<Totals>,diagnostic_floor:Option<Totals>,received:i64,processed:i64,success:i64,failed:i64}
 impl DisplayFloor{
     fn rollover(&mut self,now:i64)->bool{
         let Some(day)=shared_schedule::key(now)else{return false;};
@@ -17,6 +17,11 @@ impl DisplayFloor{
     }
     pub fn observe(&mut self,now:i64,day:&str,n:Totals)->bool{
         if shared_schedule::key(now).as_deref()!=Some(day)||!self.rollover(now){return false;}
+        // D135 merges each diagnostic floor independently. It must not
+        // replace the coherent provider observation used for shared totals.
+        let old=self.diagnostic_floor.unwrap_or(Totals{received:0,confirmed:0,errors:0});
+        self.diagnostic_floor=Some(Totals{received:old.received.max(n.received),
+            confirmed:old.confirmed.max(n.confirmed),errors:old.errors.max(n.errors)});
         // Never replace a coherent durable observation with a regressing one.
         if self.observed.is_none_or(|old|n.received>=old.received&&n.confirmed>=old.confirmed&&n.errors>=old.errors){self.observed=Some(n);}
         true
@@ -26,6 +31,10 @@ impl DisplayFloor{
     }
     pub fn ack(&mut self,now:i64,confirmed:bool){
         if !self.rollover(now){return;}
+        let mut floor=self.diagnostic_floor.unwrap_or(Totals{received:0,confirmed:0,errors:0});
+        floor.received=floor.received.saturating_add(1);
+        if confirmed{floor.confirmed=floor.confirmed.saturating_add(1);}else{floor.errors=floor.errors.saturating_add(1);}
+        self.diagnostic_floor=Some(floor);
         self.processed=self.processed.saturating_add(1);
         if confirmed{self.success=self.success.saturating_add(1);}else{self.failed=self.failed.saturating_add(1);}
     }
@@ -185,6 +194,20 @@ mod tests{
         assert!(!d.label(now,false).unwrap().contains("nhận 10"));
         assert!(d.label(now+1000,true).is_none());assert!(!d.observe(now+1000,&day,n));
         d.received(now+1000);let s=d.label(now+1000,true).unwrap();assert!(s.contains("Chờ 1"));assert!(!s.contains("nhận 10"));
+    }
+    #[test]fn d135_ack_floor_merges_independent_counters_and_never_changes_shared_totals(){
+        let now=ha_wire::utc_ms("2026-12-09T21:59:59Z").unwrap();let day=shared_schedule::key(now).unwrap();
+        let mut d=DisplayFloor::default();
+        let n=Totals{received:10,confirmed:8,errors:2};
+        assert!(d.observe(now,&day,n));d.ack(now,true);d.ack(now,false);
+        assert_eq!(d.diagnostic_floor,Some(Totals{received:12,confirmed:9,errors:3}));
+        assert_eq!(d.observed,Some(n));
+        assert!(d.observe(now,&day,Totals{received:12,confirmed:8,errors:4}));
+        assert_eq!(d.diagnostic_floor,Some(Totals{received:12,confirmed:9,errors:4}));
+        assert_eq!(d.observed,Some(Totals{received:12,confirmed:8,errors:4}));
+        d.ack(now+1000,true);
+        assert_eq!(d.diagnostic_floor,Some(Totals{received:1,confirmed:1,errors:0}));
+        assert!(d.observed.is_none());
     }
     #[test]fn shared_counter_observation_never_fabricates_a_total(){
         let mut f=sync_fields("20261207",100,100,Totals{received:9,confirmed:8,errors:1},"[]");
