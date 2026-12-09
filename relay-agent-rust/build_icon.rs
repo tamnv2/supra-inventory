@@ -36,3 +36,35 @@ pub fn resource(png:&[u8])->Result<Vec<u8>,&'static str>{
     record(&mut out,14,GROUP_ID,0,0x1030,&group);
     Ok(out)
 }
+
+ 
+// RT_VERSION follows the same deterministic .res writer as the existing icon.
+fn pad4(v:&mut Vec<u8>){v.resize((v.len()+3)&!3,0);}
+fn utf16z(s:&str)->Vec<u8>{s.encode_utf16().chain(std::iter::once(0)).flat_map(u16::to_le_bytes).collect()}
+fn version_block(key:&str,kind:u16,value_len:u16,value:&[u8],children:&[Vec<u8>])->Vec<u8>{
+    let mut out=vec![0,0];u16le(&mut out,value_len);u16le(&mut out,kind);
+    out.extend(utf16z(key));pad4(&mut out);out.extend_from_slice(value);
+    for child in children{pad4(&mut out);out.extend_from_slice(child);}
+    let len=u16::try_from(out.len()).expect("bounded version block");
+    out[..2].copy_from_slice(&len.to_le_bytes());out
+}
+pub fn append_version(out:&mut Vec<u8>,version:&str)->Result<(),&'static str>{
+    let parts:Vec<_>=version.split('.').map(str::parse::<u16>).collect::<Result<_,_>>().map_err(|_|"numeric version required")?;
+    if parts.len()!=3{return Err("three-part version required");}
+    let ms=(u32::from(parts[0])<<16)|u32::from(parts[1]);let ls=u32::from(parts[2])<<16;
+    let mut fixed=Vec::new();
+    // VS_FIXEDFILEINFO: signature, structure version, file/product versions,
+    // flags, NT/Win32, application type, no fabricated build timestamp.
+    for n in [0xfeef04bd,0x00010000,ms,ls,ms,ls,0x3f,0,0x00040004,1,0,0,0]{u32le(&mut fixed,n);}
+    let display=format!("{}.{}.{}.0",parts[0],parts[1],parts[2]);
+    let value=utf16z(&display);let units=(value.len()/2)as u16;
+    let strings=version_block("040904B0",1,0,&[],&[
+        version_block("FileVersion",1,units,&value,&[]),
+        version_block("ProductVersion",1,units,&value,&[]),
+    ]);
+    let info=version_block("StringFileInfo",1,0,&[],&[strings]);
+    let var=version_block("VarFileInfo",1,0,&[],&[version_block("Translation",0,4,&[9,4,0xb0,4],&[])]);
+    let root=version_block("VS_VERSION_INFO",0,52,&fixed,&[info,var]);
+    record(out,16,1,0x0409,0x0030,&root);
+    Ok(())
+}

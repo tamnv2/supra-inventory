@@ -17,7 +17,7 @@ impl Window{
 pub fn allowed(login:&str,app_id:&str)->bool{!app_id.trim().is_empty()&&crate::auth::privileged_login(login).is_some()}
 pub fn sync_allowed(ms:i64)->bool{ms>0&&((ms.div_euclid(60_000)+7*60).rem_euclid(1440))>=360}
 #[derive(Clone,Debug,PartialEq,Eq)]
-pub struct Snapshot{pub collected:String,pub rows:Vec<[String;6]>,ids:Vec<String>,day:std::collections::BTreeMap<String,[String;4]>,day_key:i64,pub received_ms:i64,cycle:std::collections::BTreeMap<String,[String;3]>,cycle_bounds:Option<(i64,i64)>,cycle_collected:i64,series:std::collections::BTreeMap<String,Series>}
+pub struct Snapshot{pub collected:String,pub rows:Vec<[String;6]>,ids:Vec<String>,day:std::collections::BTreeMap<String,[String;4]>,day_basis:std::collections::BTreeMap<String,DailyBasis>,day_key:i64,pub received_ms:i64,cycle:std::collections::BTreeMap<String,[String;3]>,cycle_ratios:std::collections::BTreeMap<String,u64>,cycle_bounds:Option<(i64,i64)>,cycle_collected:i64,series:std::collections::BTreeMap<String,Series>}
 impl Snapshot{
     pub fn fresh(&self,now:i64)->bool{self.received_ms>0&&now>=self.received_ms&&now-self.received_ms<300_000}
     pub fn display_rows(&self,day:Option<&Self>,cycle:Option<&Self>)->Vec<[String;13]>{
@@ -26,10 +26,14 @@ impl Snapshot{
     }
     fn display_at(&self,day:Option<&Self>,cycle:Option<&Self>,now:i64)->Vec<[String;13]>{
         let day=day.filter(|s|s.day_key==day_key(now));
-        let cycle=cycle.filter(|s|s.cycle_bounds.is_some_and(|(a,b)|now>=a&&now<b)&&
-            now>=s.cycle_collected&&now-s.cycle_collected<=36*HOUR&&now.div_euclid(DAY)==s.cycle_collected.div_euclid(DAY));
+        let cycle=verified_cycle(cycle,now);
+        let cycle_days=verified_cycle_days(cycle,now);
         self.rows.iter().zip(&self.ids).map(|(row,id)|{
-            let metrics=day.and_then(|d|d.day.get(id));
+            // Reproject from the exact numeric day basis, never from rounded display strings.
+            // The independently fetched cycle is authoritative only while its existing freshness fence holds.
+            let adjusted=day.and_then(|d|d.day_basis.get(id)).filter(|_|cycle_scaled(id))
+                .and_then(|basis|basis.display(id,now,cycle_days));
+            let metrics=adjusted.as_ref().or_else(||day.and_then(|d|d.day.get(id)));
             let billed=cycle.and_then(|c|c.cycle.get(id));
             let local=day.and_then(|d|d.cycle.get(id)).filter(|_|id=="rtdb_monthly_sent");
             std::array::from_fn(|i|if i<6{row[i].clone()}else if i<10{
@@ -43,6 +47,15 @@ impl Snapshot{
         }).collect()
     }
 }
+fn verified_cycle(cycle:Option<&Snapshot>,now:i64)->Option<&Snapshot>{
+    cycle.filter(|s|s.cycle_bounds.is_some_and(|(a,b)|now>=a&&now<b)&&
+        now>=s.cycle_collected&&now-s.cycle_collected<=36*HOUR&&now.div_euclid(DAY)==s.cycle_collected.div_euclid(DAY))
+}
+fn verified_cycle_days(cycle:Option<&Snapshot>,now:i64)->Option<f64>{
+    let (a,b)=verified_cycle(cycle,now)?.cycle_bounds?;
+    Some((b-a) as f64/DAY as f64)
+}
+fn cycle_scaled(id:&str)->bool{id.starts_with("cf_")&&!matches!(id,"cf_emails_sent"|"cf_d1_storage"|"cf_do_sql_storage")&&month_target(id).is_some()}
 /// Source v195 D173E089UsageCards: fixed card ordering, independent of
 /// provider response order. Missing metrics remain visible as unavailable.
 pub const CARD_GROUPS:[(&str,&[&str]);3]=[
@@ -87,7 +100,7 @@ fn chart_series(item:&Value,id:&str,now:i64)->Series{
 pub struct Card{
     pub group:usize,pub title:String,pub amount:String,pub scope:String,pub status:String,pub source:String,
     pub target:String,pub percent:Option<f64>,pub cycle:Option<(String,Option<f64>)>,pub forecast:String,
-    pub points:Vec<(i64,f64)>,pub gap_ms:i64
+    pub points:Vec<(i64,f64)>,pub gap_ms:i64,pub alert:String,pub highest_percent:Option<f64>
 }
 // v195 E089Render explicitly reports missing early buckets for valid
 // non-gauge metrics. Use existing bounded, sorted source samples only.
@@ -101,6 +114,8 @@ fn missing_early_samples(series:Option<&Series>,id:&str,status:&str,now:i64)->bo
 fn percent(s:&str)->Option<f64>{let p=s.split('%').next()?.parse::<f64>().ok()?;(p.is_finite()&&p>=0.0&&s.contains('%')).then_some(p)}
 pub fn cards(day:Option<&Snapshot>,cycle:Option<&Snapshot>,now:i64)->Vec<Card>{
     let day=day.filter(|s|s.day_key==day_key(now));
+    let cycle=verified_cycle(cycle,now);
+    let cycle_days=verified_cycle_days(cycle,now);
     let display=day.map(|s|s.display_at(Some(s),cycle,now)).unwrap_or_default();
     let mut out=Vec::with_capacity(33);
     for (group,(_,ids)) in CARD_GROUPS.iter().enumerate(){for &id in *ids{
@@ -110,19 +125,32 @@ pub fn cards(day:Option<&Snapshot>,cycle:Option<&Snapshot>,now:i64)->Vec<Card>{
         let cadence=series.map(|s|s.cadence).unwrap_or_else(||cadence(id));
         let unit=series.map(|s|s.unit.as_str()).unwrap_or("");
         let mut target=field(7);
-        if target=="N/A"{if let Some(n)=daily_target(id,now,None){target=format!("{} (tham chiếu)",amount(n,unit));}}
-        let mut ratio=percent(&field(8));
+        if target=="N/A"{if let Some(n)=daily_target(id,now,cycle_days){target=format!("{} (tham chiếu)",amount(n,unit));}}
+        let basis=day.and_then(|d|d.day_basis.get(id));
+        let mut ratio=basis.and_then(|b|b.ratio(id,now,cycle_days)).or_else(||percent(&field(8)));
         if id=="rtdb_monthly_sent"{target=calendar_days(now).map(|d|format!("{} / ngày (tham chiếu)",amount(10_000_000_000.0/d,"bytes"))).unwrap_or_else(||"N/A".into());ratio=None;}
+        let cycle_ratio=cycle.and_then(|s|s.cycle_ratios.get(id)).copied()
+            .or_else(||day.filter(|_|id=="rtdb_monthly_sent").and_then(|s|s.cycle_ratios.get(id)).copied())
+            .map(f64::from_bits);
         let cycle=month_target(id).map(|n|{
             let mut target=field(11);if target=="N/A"{target=monthly_target_text(id,n,unit);}
-            let used=field(10);let p=percent(&field(12));
+            let used=field(10);let p=cycle_ratio.or_else(||percent(&field(12)));
             (format!("{used} / {target}"),p)
         });
+        // Forecast already contains midnight baseload once. Only an observed
+        // pre-shift sample admits the Cloudflare projection into the risk.
+        let projected=basis.filter(|b|cycle_scaled(id)&&b.pre_shift_known)
+            .and_then(|b|b.projected_ratio(id,now,cycle_days));
+        let daily_alert=if id=="rtdb_monthly_sent"{cycle_ratio}else{ratio};
+        let highest_percent=[daily_alert,cycle_ratio,projected].into_iter().flatten().reduce(f64::max);
         let label=row.map(|r|r[0].as_str()).unwrap_or(id);
         let mut scope=if row.is_none()&&group==0{"Cloudflare · TK chung".into()}else{field(2)};
         let status=if row.is_none(){"NO_DATA".into()}else{field(4)};
         if missing_early_samples(series,id,&status,now){scope.push_str(" · THIẾU MẪU ĐẦU CA");}
-        out.push(Card{group,title:format!("{label} · {cadence} phút"),amount:field(6),scope,status,source:source_time_label(&field(5)),target,percent:ratio,cycle,forecast:field(9),
+        let alert=if let Some(p)=daily_alert{format!("{} {p:.1}%",card_severity(highest_percent.unwrap_or(p)))}
+            else if !matches!(status.as_str(),"OK"|"BILLING_PERIOD"){"NO_DATA".into()}
+            else if target!="N/A"{"Thiếu mẫu".into()}else{"Không có quota".into()};
+        out.push(Card{group,title:format!("{label} · {cadence} phút"),amount:field(6),scope,status,source:source_time_label(&field(5)),target,percent:ratio,cycle,forecast:field(9),alert,highest_percent,
             points:series.map(|s|s.points.iter().map(|&(t,n)|(t,f64::from_bits(n))).collect()).unwrap_or_default(),gap_ms:cadence.saturating_mul(3).max(20)*60_000});
     }}
     out
@@ -187,7 +215,11 @@ fn daily_target(id:&str,now:i64,cycle_days:Option<f64>)->Option<f64>{
         _=>return None,
     })
 }
+#[cfg(test)]
 fn cycle_metric(item:&Value,id:&str,now:i64,bounds:Option<(i64,i64)>)->Option<[String;3]>{
+    cycle_metric_with_ratio(item,id,now,bounds).map(|(rows,_)|rows)
+}
+fn cycle_metric_with_ratio(item:&Value,id:&str,now:i64,bounds:Option<(i64,i64)>)->Option<([String;3],u64)>{
     let target=month_target(id)?;
     let unit=text(item,"unit",48).unwrap_or_default();
     let used=if id=="rtdb_monthly_sent"{
@@ -213,7 +245,9 @@ fn cycle_metric(item:&Value,id:&str,now:i64,bounds:Option<(i64,i64)>)->Option<[S
         total
     };
     if !used.is_finite(){return None;}
-    Some([amount(used,&unit),monthly_target_text(id,target,&unit),format!("{:.1}% · {}",used*100.0/target,severity(used*100.0/target))])
+    let ratio=used*100.0/target;
+    if !ratio.is_finite(){return None;}
+    Some(([amount(used,&unit),monthly_target_text(id,target,&unit),format!("{ratio:.1}% · {}",severity(ratio))],ratio.to_bits()))
 }
 // v195 E089MonthlyTargetText: distinguish decimal GB, binary GiB and GB-month.
 fn monthly_target_text(id:&str,target:f64,unit:&str)->String{
@@ -237,14 +271,49 @@ fn severity(p:f64)->&'static str{
     if p>=100.0{"VƯỢT TARGET"}else if p>=95.0{"KHẨN CẤP"}else if p>=85.0{"CAO"}
     else if p>=70.0{"THEO DÕI"}else{"OK"}
 }
+fn card_severity(p:f64)->&'static str{
+    if p>=100.0{"VƯỢT"}else if p>=95.0{"NGUY CƠ"}else if p>=85.0{"CẢNH BÁO"}else if p>=70.0{"CHÚ Ý"}else{"OK"}
+}
+// Raw, finite values kept alongside the existing formatted row; no new I/O.
+#[derive(Clone,Debug,PartialEq,Eq)]
+struct DailyBasis{actual:u64,projection:Option<u64>,unit:String,shared:bool,pre_shift_known:bool}
+impl DailyBasis{
+    fn ratio(&self,id:&str,now:i64,days:Option<f64>)->Option<f64>{
+        let p=f64::from_bits(self.actual)*100.0/daily_target(id,now,days)?;
+        p.is_finite().then_some(p)
+    }
+    fn projected_ratio(&self,id:&str,now:i64,days:Option<f64>)->Option<f64>{
+        let p=f64::from_bits(self.projection?)*100.0/daily_target(id,now,days)?;
+        p.is_finite().then_some(p)
+    }
+    fn display(&self,id:&str,now:i64,days:Option<f64>)->Option<[String;4]>{
+        let limit=daily_target(id,now,days)?;
+        let percent=self.ratio(id,now,days)?;
+        let target=if id=="rtdb_monthly_sent"{format!("{} / tháng",amount(limit,&self.unit))}
+            else if self.shared{format!("{} (quy hoạch TK chung)",amount(limit,&self.unit))}
+            else{amount(limit,&self.unit)};
+        let predicted=self.projected_ratio(id,now,days);
+        let risk=severity(predicted.map_or(percent,|p|p.max(percent)));
+        let forecast=match (self.projection,predicted){
+            (Some(v),Some(p))=>format!("{} ({p:.1}%) · {risk}",amount(f64::from_bits(v),&self.unit)),
+            _=>format!("N/A · {risk}"),
+        };
+        Some([amount(f64::from_bits(self.actual),&self.unit),target,format!("{percent:.1}%"),forecast])
+    }
+}
+#[cfg(test)]
+fn day_metrics(item:&Value,id:&str,now:i64,cycle_days:Option<f64>)->Option<[String;4]>{
+    day_metrics_with_basis(item,id,now,cycle_days,&mut None)
+}
 /// v195 D173ApprovedShiftForecast: midnight baseload is counted once;
 /// project only active 06:00–24:00 VN from adequate real source buckets.
-fn day_metrics(item:&Value,id:&str,now:i64,cycle_days:Option<f64>)->Option<[String;4]>{
+fn day_metrics_with_basis(item:&Value,id:&str,now:i64,cycle_days:Option<f64>,basis:&mut Option<DailyBasis>)->Option<[String;4]>{
     if !matches!(item.get("status")?.as_str()?,"OK"|"BILLING_PERIOD")||now<=0{return None;}
     let unit=text(item,"unit",48).unwrap_or_default();
     if id=="cf_emails_sent"||id=="cf_do_sql_storage"{
         let total=numeric(&item["total"])?;
         if id=="cf_do_sql_storage"{return Some([amount(total,&unit),"N/A".into(),"N/A".into(),"N/A".into()]);}
+        *basis=Some(DailyBasis{actual:total.to_bits(),projection:None,unit:unit.clone(),shared:false,pre_shift_known:false});
         return Some([amount(total,&unit),"100 / 24 giờ (mục tiêu nội bộ)".into(),format!("{total:.1}%"),"N/A".into()]);
     }
     let points=item.get("points")?.as_array()?;
@@ -267,8 +336,6 @@ fn day_metrics(item:&Value,id:&str,now:i64,cycle_days:Option<f64>)->Option<[Stri
     let percent=total*100.0/limit;
     if !percent.is_finite(){return None;}
     let scope=item.get("scope").and_then(Value::as_str)==Some("CF_ACCOUNT_SHARED");
-    let target=if id=="rtdb_monthly_sent"{format!("{} / tháng",amount(limit,&unit))}
-        else if scope{format!("{} (quy hoạch TK chung)",amount(limit,&unit))}else{amount(limit,&unit)};
     let projection=if item["status"].as_str()!=Some("OK")||gauge(id)||now-start<HOUR{None}else{
         let active=observed.range(start..=now).collect::<Vec<_>>();
         if active.len()<12{None}else{
@@ -282,10 +349,11 @@ fn day_metrics(item:&Value,id:&str,now:i64,cycle_days:Option<f64>)->Option<[Stri
             }
         }
     };
-    let risk=severity(projection.map_or(percent,|v|percent.max(v*100.0/limit)));
-    let forecast=projection.map(|v|format!("{} ({:.1}%) · {}",amount(v,&unit),v*100.0/limit,risk))
-        .unwrap_or_else(||format!("N/A · {risk}"));
-    Some([today,target,format!("{percent:.1}%"),forecast])
+    let raw=DailyBasis{actual:total.to_bits(),projection:projection.map(f64::to_bits),unit,shared:scope,
+        pre_shift_known:observed.range(midnight..start).next().is_some()};
+    let result=raw.display(id,now,cycle_days)?;
+    *basis=Some(raw);
+    Some(result)
 }
 fn text(v:&Value,k:&str,cap:usize)->Option<String>{
     let s=v.get(k)?.as_str()?;
@@ -308,6 +376,7 @@ fn parse_at(body:&[u8],now:i64)->Option<Snapshot>{
     let mut ids=std::collections::HashSet::new();
     let mut rows=Vec::with_capacity(items.len());
     let mut row_ids=Vec::with_capacity(items.len());let mut day=std::collections::BTreeMap::new();
+    let mut day_basis=std::collections::BTreeMap::new();let mut cycle_ratios=std::collections::BTreeMap::new();
     let cycle_bounds=cycle_window(items);
     let cycle_days=cycle_bounds.filter(|(a,b)|now>=*a&&now<*b).map(|(a,b)|(b-a)as f64/DAY as f64);
     let cycle_collected=stamp(&collected)?;
@@ -315,8 +384,10 @@ fn parse_at(body:&[u8],now:i64)->Option<Snapshot>{
     for item in items{
         let id=text(item,"id",96)?;
         if !id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_')||!ids.insert(id.clone()){return None;}
-        if let Some(metrics)=day_metrics(item,&id,now,cycle_days){day.insert(id.clone(),metrics);}
-        if let Some(metrics)=cycle_metric(item,&id,now,cycle_bounds){cycle.insert(id.clone(),metrics);}
+        let mut basis=None;
+        if let Some(metrics)=day_metrics_with_basis(item,&id,now,cycle_days,&mut basis){day.insert(id.clone(),metrics);}
+        if let Some(basis)=basis{day_basis.insert(id.clone(),basis);}
+        if let Some((metrics,ratio))=cycle_metric_with_ratio(item,&id,now,cycle_bounds){cycle.insert(id.clone(),metrics);cycle_ratios.insert(id.clone(),ratio);}
         if CARD_GROUPS.iter().any(|(_,ids)|ids.contains(&id.as_str())){series.insert(id.clone(),chart_series(item,&id,now));}
         row_ids.push(id);
         let label=text(item,"label",200)?;
@@ -333,7 +404,7 @@ fn parse_at(body:&[u8],now:i64)->Option<Snapshot>{
         let at=text(item,"latest_at",64).unwrap_or_else(||"Chưa có mẫu".into());
         rows.push([label,provider,scope,value,status,at]);
     }
-    Some(Snapshot{collected,rows,ids:row_ids,day,day_key:day_key(now),received_ms:now,cycle,cycle_bounds,cycle_collected,series})
+    Some(Snapshot{collected,rows,ids:row_ids,day,day_basis,day_key:day_key(now),received_ms:now,cycle,cycle_ratios,cycle_bounds,cycle_collected,series})
 }
 /// Persist only the provider's aggregate schema. Unknown keys (including any
 /// unexpected account/session metadata) never reach disk. Keep real numeric
@@ -512,6 +583,34 @@ mod tests{
         assert_eq!(source_time_label("2026-12-06T19:34:00Z"),"Mẫu: 02:34 07/12");
         assert_eq!(source_time_label("N/A"),"Mẫu: chưa có");
         assert_eq!(monthly_target_text("cf_worker_requests",5000000.0,"operations"),"5000000 operations");
+    }
+    #[test]fn separate_verified_cycle_reprojects_exact_day_basis_and_card_risk(){
+        let now=crate::ha_wire::utc_ms("2026-12-02T01:00:00Z").unwrap();
+        let raw=json!({"schema":"D173_VPS_USAGE_V1","collected_at":"2026-12-02T01:00:00Z","items":[
+            {"id":"cf_worker_requests","label":"Worker","status":"OK","unit":"operations","scope":"CF_ACCOUNT_SHARED","points":[{"at":"2026-12-02T00:00:00Z","value":160000}]}]});
+        let day=parse_at(&serde_json::to_vec(&raw).unwrap(),now).unwrap();
+        let raw_cycle=json!({"schema":"D173_VPS_USAGE_V1","collected_at":"2026-12-02T01:00:00Z","items":[
+            {"id":"cf_do_sql_storage","label":"Billing","status":"BILLING_PERIOD","cycle_start":"2026-12-01","cycle_end":"2026-12-29"},
+            {"id":"cf_worker_requests","label":"Worker","status":"OK","unit":"operations","points":[
+                {"at":"2026-12-01","value":2400000},{"at":"2026-12-02","value":2400000}]}]});
+        let cycle=parse_at(&serde_json::to_vec(&raw_cycle).unwrap(),now).unwrap();
+        let before=cards(Some(&day),None,now);
+        assert!((before[3].percent.unwrap()-99.2).abs()<1e-9);
+        let after=cards(Some(&day),Some(&cycle),now);
+        assert!((after[3].percent.unwrap()-89.6).abs()<1e-9);
+        assert_eq!(after[3].amount,"160000 operations");
+        assert_eq!(after[3].highest_percent,Some(96.0));
+        assert_eq!(after[3].alert,"NGUY CƠ 89.6%");
+        let row=day.display_at(Some(&day),Some(&cycle),now);
+        assert_eq!(row[0][8],"89.6%");
+        let mut stale=cycle.clone();stale.cycle_collected-=DAY;
+        let fallback=cards(Some(&day),Some(&stale),now);
+        assert_eq!(fallback[3].percent,before[3].percent);
+        assert!(fallback[3].cycle.as_ref().unwrap().1.is_none());
+        let no_actual=cards(None,Some(&cycle),now);
+        assert!(no_actual[3].percent.is_none());
+        assert_eq!(no_actual[3].alert,"NO_DATA");
+        for (p,expected) in [(69.999,"OK"),(70.0,"CHÚ Ý"),(85.0,"CẢNH BÁO"),(95.0,"NGUY CƠ"),(100.0,"VƯỢT")]{assert_eq!(card_severity(p),expected);}
     }
     #[test]fn v195_targets_rolling_email_gauge_and_complete_cycle(){
         let at=|s|crate::ha_wire::utc_ms(s).unwrap();

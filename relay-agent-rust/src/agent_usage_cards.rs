@@ -89,7 +89,7 @@ unsafe fn paint_card(dc:H,c:&Card,r:Rect,dpi:u32){
     label(dc,&c.scope,line(66,18),p.muted);trend(dc,c,line(88,56),dpi);
     label(dc,&format!("Ngày: {}",c.target),line(166,20),p.text);
     bar(dc,line(188,7),c.percent,c.target!="N/A");
-    label(dc,&format!("{} · {}",c.percent.map(|v|format!("{v:.1}%")).unwrap_or_else(||"N/A".into()),c.status),line(197,19),p.text);
+    label(dc,&c.alert,line(197,19),c.highest_percent.map(risk_color).unwrap_or(p.muted));
     let shift=if let Some((target,ratio))=&c.cycle{
         label(dc,&format!("Kỳ: {target}"),line(218,18),p.text);bar(dc,line(238,7),*ratio,true);37
     }else{0};
