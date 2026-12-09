@@ -161,9 +161,10 @@ pub fn web_bundle_available(base:&Path)->bool{
     (||->io::Result<bool>{
         let base=base.canonicalize()?;
         let p=LocalPaths::from_local_app_data(&base).ok_or_else(denied)?;
-        if !normal_dir(p.install.parent().ok_or_else(denied)?)?||!normal_dir(&p.install)?||
+        if !startup_allowed(&base)?||!normal_dir(p.install.parent().ok_or_else(denied)?)?||!normal_dir(&p.install)?||
             !normal_dir(&p.runtime)?||!regular(&p.install.join(HOST_EXE_NAME))?||
             !regular(&p.runtime.join("msedgewebview2.exe"))?||!regular(&p.install.join(VERSION_FILE))?{return Ok(false);}
+        if fs::metadata(p.install.join(HOST_EXE_NAME))?.len()==0||fs::metadata(p.runtime.join("msedgewebview2.exe"))?.len()==0{return Ok(false);}
         let mut version=String::new();File::open(p.install.join(VERSION_FILE))?.take(64).read_to_string(&mut version)?;
         Ok(version==version_text(Version::CURRENT))
     })().unwrap_or(false)
@@ -309,6 +310,19 @@ mod tests{
         assert!(zip::ZipArchive::new(f).is_ok());
         assert!(OpenOptions::new().write(true).open(&p).is_ok());
         install(&t.0,&p,&h,Version::CURRENT).unwrap();
+    }
+    #[cfg(windows)]
+    #[test]fn browser_bundle_ready_rejects_prepared_pair_and_empty_host(){
+        let t=Temp::new();let(p,h)=pack(&t,"bundle-ready.zip",None);
+        install(&t.0,&p,&h,Version::CURRENT).unwrap();
+        assert!(web_bundle_available(&t.0));
+        let (_,updates)=root_dirs(&t.0).unwrap();let marker=updates.join(MARKER);
+        fs::write(&marker,b"PREPARED|1|1").unwrap();
+        assert!(!web_bundle_available(&t.0));
+        fs::remove_file(marker).unwrap();assert!(web_bundle_available(&t.0));
+        let paths=LocalPaths::from_local_app_data(&t.0).unwrap();
+        fs::write(paths.install.join(HOST_EXE_NAME),b"").unwrap();
+        assert!(!web_bundle_available(&t.0));
     }
     #[test]fn install_upgrade_preserves_data_and_legacy(){
         let t=Temp::new();let(p,hash)=pack(&t,"a.zip",None);

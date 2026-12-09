@@ -169,7 +169,9 @@ pub fn current_profile()->Option<String>{
     });
     let name=values.next()?;if values.next().is_some()||!valid_profile(name){return None;}Some(name.into())
 }
-pub fn profile_restored(original:&str)->bool{current_profile().is_some_and(|p|same_profile(&p,original))}
+pub fn profile_restored(target:&str)->bool{current_profile().is_some_and(|p|same_profile(&p,target))}
+fn original_matches(current:Option<&str>,original:&str)->bool{current==Some(original)}
+fn original_restored(original:&str)->bool{original_matches(current_profile().as_deref(),original)}
 fn has_saved_profile(name:&str)->bool{
     valid_profile(name)&&wlan(&["wlan","show","profile",&format!("name={name}")],5000,false).is_ok()
 }
@@ -197,12 +199,16 @@ impl Profiles{
         let p=Self{internet:read("internet")?,office:read("office")?};
         if !p.valid(){return Err(route_error("NETWORK_PROFILES_INVALID"));}Ok(p)
     }
-    pub fn save(&self,data:&Path)->io::Result<()>{
+    fn validate_saved(&self,saved:&[String])->io::Result<()>{
         if !self.valid(){return Err(route_error("NETWORK_PROFILES_INVALID"));}
-        let saved=saved_profiles()?;
         if self.internet.iter().chain(self.office.iter()).any(|p|!saved.iter().any(|s|same_profile(s,p))){
             return Err(route_error("NETWORK_PROFILES_NOT_SAVED"));
         }
+        Ok(())
+    }
+    pub fn save(&self,data:&Path)->io::Result<()>{
+        if !self.valid(){return Err(route_error("NETWORK_PROFILES_INVALID"));}
+        self.validate_saved(&saved_profiles()?)?;
         crate::windows_session::atomic_write(&Self::path(data),&serde_json::to_vec(&serde_json::json!({"internet":&self.internet,"office":&self.office})).map_err(|_|route_error("NETWORK_PROFILES_INVALID"))?)
     }
     pub fn has_fallback(&self)->bool{
@@ -212,9 +218,9 @@ impl Profiles{
     }
 }
 fn restore_original(original:&str)->bool{
-    if profile_restored(original){return true;}
+    if original_restored(original){return true;}
     if !connect_saved(original){return false;}
-    for _ in 0..8{if profile_restored(original){return true;}thread::sleep(Duration::from_millis(750));}
+    for _ in 0..8{if original_restored(original){return true;}thread::sleep(Duration::from_millis(750));}
     false
 }
 pub fn worker_ready(token:&str)->bool{
@@ -240,7 +246,7 @@ fn clear_restore(data:&Path,original:&str)->io::Result<()>{
 /// Explicit readback only, not an automatic Wi-Fi switch after restart.
 pub fn verify_pending_restore(data:&Path)->io::Result<bool>{
     let Some(original)=pending_restore(data)?else{return Ok(true);};
-    if !profile_restored(&original){return Ok(false);}
+    if !original_restored(&original){return Ok(false);}
     clear_restore(data,&original)?;Ok(true)
 }
 /// Single local SKU lane holds this scope. Restoration evidence survives
@@ -273,7 +279,7 @@ impl WorkerRoute{
             return Err(route_error("NETWORK_PROFILES_NOT_APPROVED"));
         }
         if !permission()||!allowed(){return Err(route_error("NETWORK_SWITCH_DEFERRED"));}
-        if !begin()||!allowed()||!profile_restored(&original){return Err(route_error("NETWORK_SWITCH_DEFERRED"));}
+        if !begin()||!allowed()||!original_restored(&original){return Err(route_error("NETWORK_SWITCH_DEFERRED"));}
         for target in &profiles.internet{
             if same_profile(target,&original)||!has_saved_profile(target){continue;}
             if !allowed(){return Err(route_error("NETWORK_SWITCH_BUSY"));}
@@ -331,6 +337,22 @@ mod tests{
         fs::write(restore_path(&data),b"invalid\nprofile").unwrap();
         assert!(pending_restore(&data).is_err());
         fs::remove_dir_all(data).unwrap();
+    }
+    #[test]fn save_requires_current_saved_profiles_and_no_overlap(){
+        let p=Profiles{internet:vec!["Fixture B".into(),"Fixture A".into()],office:vec!["Fixture Office".into()]};
+        let saved=vec!["fixture a".into(),"Fixture B".into(),"Fixture Office".into()];
+        assert!(p.validate_saved(&saved).is_ok());
+        assert!(p.validate_saved(&saved[..2]).is_err());
+        let conflicting=Profiles{internet:p.internet.clone(),office:vec!["FIXTURE A".into()]};
+        assert!(conflicting.validate_saved(&saved).is_err());
+        assert_eq!(p.internet,vec!["Fixture B".to_owned(),"Fixture A".to_owned()]);
+        assert!(Profiles::default().validate_saved(&[]).is_ok());
+    }
+    #[test]fn restoration_requires_exact_original_not_just_candidate_match(){
+        assert!(same_profile("Fixture OFFICE","Fixture Office"));
+        assert!(!original_matches(Some("Fixture OFFICE"),"Fixture Office"));
+        assert!(original_matches(Some("Fixture Office"),"Fixture Office"));
+        assert!(!original_matches(None,"Fixture Office"));
     }
     #[test]fn local_profile_validation_and_order(){
         let input="    All User Profile : Network A\n    Hồ sơ người dùng hiện tại : Mạng B\n    All User Profile : network a\n    User profiles : ignored";

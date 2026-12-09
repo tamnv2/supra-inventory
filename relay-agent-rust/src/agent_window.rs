@@ -254,7 +254,7 @@ impl Drop for SecretText{
 }
 enum Action{Restore,Code(String),Login(String,SecretText),Logout(SecretText),Exit(SecretText),
     OpenWeb,CheckWeb,ProtectWeb,UnlockWeb(SecretText),StopWeb(SecretText),ResetWeb(SecretText),ToggleWebMonitor,StorageMove(PathBuf),StorageMeasure,WebRepair,
-    ManualSearch(String),ManualConfirm(Option<(usize,String)>),SkuRefresh,SkuManual(SecretText),NetworkRefresh,NetworkProfiles,NetworkSave(windows_network::Profiles),NetworkTest,Schedule(ScheduleAction),
+    ManualSearch(String),ManualConfirm(Option<(usize,String)>),SkuRefresh,SkuManual(SecretText),NetworkRefresh,NetworkProfiles,NetworkSave(windows_network::Profiles,u64),NetworkTest,Schedule(ScheduleAction),
     HandoffRefresh,HandoffSend(String),RosterRefresh,PickerKick(supra_agent_core::picker_admin::Target),CallClose,CallResolve(supra_agent_core::picker_admin::CallRef),BulkPreview,BulkApply(usize,SecretText),RemoteIssue(supra_agent_core::remote_control::Target,Option<supra_agent_core::remote_control::Action>,SecretText),PickerContact(Vec<supra_agent_core::picker_admin::Target>,supra_agent_core::picker_admin::ContactKind),PickerUnlock(String),VpsDecision(String,Decision),UsageFetch(UsageWindow),UsageExport(supra_agent_core::usage_export::Mode),UsageExportDone(Arc<auth::AuthenticatedSession>,Option<Vec<u8>>),UsageDone(UsageWindow,Arc<auth::AuthenticatedSession>,Option<UsageSnapshot>),UsageCacheDone(Arc<auth::AuthenticatedSession>,Vec<(UsageWindow,UsageSnapshot)>),UpdateCheck,UpdateDone(Result<Option<supra_agent_core::windows_update::Prepared>,&'static str>),UpdateApply,LogSend,SupportSend,SupportDone{actor:Arc<auth::AuthenticatedSession>,id:String,retried:bool,result:Result<String,u16>},VisualDiagnostic(HostWindow,VisualProbe),BusinessWake,Shutdown}
 enum Event{
     Conflict(Sender<bool>),
@@ -265,7 +265,7 @@ enum Event{
     BusinessRevoked{web_open:bool,cleaned:bool},
     ManualRows(Vec<(String,&'static str)>),
     SkuRows(Vec<String>),SkuReady(bool),SkuBusy(bool),SkuApproval(String,Sender<bool>),
-    NetworkStatus(&'static str,bool),NetworkProfiles(Vec<String>,windows_network::Profiles),NetworkPermission(Sender<bool>),Observation(Vec<supra_agent_core::picker_admin::Row>),Schedule(ScheduleView),History(HistoryView),
+    NetworkStatus(&'static str,bool),NetworkProfiles(Vec<String>,windows_network::Profiles),NetworkSaved(u64,bool),NetworkPermission(Sender<bool>),Observation(Vec<supra_agent_core::picker_admin::Row>),Schedule(ScheduleView),History(HistoryView),
     PickerLocks(Vec<supra_agent_core::rate_wire::LockView>,bool),
     RosterBusy(bool),PickerKickBusy(bool),RosterNotice(String),CallCloseResult(String),OwnCalls(Vec<supra_agent_core::picker_admin::CallRef>),BulkPreview(usize),
     VpsNotice(Option<Notice>),VpsResult(String,bool,&'static str),
@@ -1641,8 +1641,9 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
                 }else{Err(Error::NotAuthenticated)};
                 (result,"Chọn mạng Windows đã lưu; không nhập mật khẩu Wi-Fi.",false)
             },
-            Action::NetworkSave(p)=>{
+            Action::NetworkSave(p,request_id)=>{
                 let result=if runtime.session().is_some()&&business.sku_task.is_none(){p.save(runtime.usage_cache_dir()).map_err(|_|Error::LocalStorage)}else{Err(Error::NotAuthenticated)};
+                let _=notify(&tx,window,Event::NetworkSaved(request_id,result.is_ok()));
                 (result,"Đã lưu danh sách Wi-Fi của Agent Rust.",false)
             },
             Action::NetworkTest=>(business.sku_start(&mut runtime,&mut web,&tx,window,None,true,true,wake.clone()),"Đang kiểm tra kết nối Worker.",false),
@@ -1925,7 +1926,7 @@ unsafe extern "system" fn sku_approval_wndproc(hwnd:H,msg:u32,w:usize,l:isize)->
     if let Some(result)=agent_theme::message(hwnd,msg,w,l,false){return result;}
     match msg{
         WM_CLOSE=>{close_sku_approval(false);return 0;},
-        0x0113 if SKU_APPROVAL_UI.with(|s|s.borrow().as_ref().is_some_and(|p|p.hwnd==hwnd&&p.network))=>{close_sku_approval(true);return 0;},
+        0x0113 if w==1&&SKU_APPROVAL_UI.with(|s|s.borrow().as_ref().is_some_and(|p|p.hwnd==hwnd&&p.network))=>{close_sku_approval(true);return 0;},
         WM_DESTROY=>{KillTimer(hwnd,1);
             let p=SKU_APPROVAL_UI.with(|s|{let mut slot=s.borrow_mut();if slot.as_ref().is_some_and(|p|p.hwnd==hwnd){slot.take()}else{None}});
             if let Some(p)=p{let _=p.reply.send(false);}return 0;
@@ -1970,8 +1971,20 @@ fn show_sku_prompt(main:H,message:&str,reply:Sender<bool>,network:bool)->io::Res
     }
 }
 const NETWORK_EDITOR_CLASS:&str="SupraInventoryRustV2NetworkEditor";
-struct NetworkEditor{hwnd:H,available:H,internet:H,office:H,saved:Vec<String>,profiles:windows_network::Profiles,tx:Sender<Action>}
+struct NetworkEditor{hwnd:H,available:H,internet:H,office:H,info:H,save:H,saved:Vec<String>,profiles:windows_network::Profiles,tx:Sender<Action>,saving:Option<u64>}
+static NETWORK_SAVE_ID:AtomicU64=AtomicU64::new(1);
 thread_local!{static NETWORK_EDITOR:RefCell<Option<NetworkEditor>>=const{RefCell::new(None)};}
+fn network_save_result(id:u64,saved:bool){
+    let close=NETWORK_EDITOR.with(|s|{
+        let mut slot=s.borrow_mut();let Some(p)=slot.as_mut()else{return false;};
+        if p.saving!=Some(id){return false;}
+        if saved{return true;}
+        p.saving=None;enabled(p.save,true);
+        text(p.info,"Không lưu được. Kiểm tra các Wi-Fi còn được Windows lưu và thử lại. Danh sách đang chỉnh được giữ nguyên.");
+        false
+    });
+    if close{close_network_editor();}
+}
 fn close_network_editor(){
     if let Some(p)=NETWORK_EDITOR.with(|s|s.borrow_mut().take()){unsafe{DestroyWindow(p.hwnd);}}
 }
@@ -1991,6 +2004,7 @@ unsafe extern "system" fn network_editor_wndproc(hwnd:H,msg:u32,w:usize,l:isize)
             let id=(w&0xffff)as u16;
             let close=NETWORK_EDITOR.with(|s|{
                 let mut slot=s.borrow_mut();let Some(p)=slot.as_mut()else{return false;};
+                if p.hwnd!=hwnd||p.saving.is_some(){return false;}
                 let saved=profile_selected(p.available).and_then(|i|p.saved.get(i)).cloned();
                 let internet=profile_selected(p.internet);let office=profile_selected(p.office);
                 let mut select_internet=internet;let mut select_office=office;
@@ -2003,7 +2017,13 @@ unsafe extern "system" fn network_editor_wndproc(hwnd:H,msg:u32,w:usize,l:isize)
                     189=>{if let Some(name)=saved{if p.profiles.office.len()<6&&!p.profiles.internet.iter().chain(p.profiles.office.iter()).any(|x|profile_eq(x,&name)){
                         p.profiles.office.push(name);select_office=Some(p.profiles.office.len()-1);}}},
                     190=>{if let Some(i)=office.filter(|i|*i<p.profiles.office.len()){p.profiles.office.remove(i);select_office=Some(i.saturating_sub(1));}},
-                    191=>{let _=p.tx.send(Action::NetworkSave(p.profiles.clone()));return true;},
+                    191=>{
+                        let id=NETWORK_SAVE_ID.fetch_add(1,Ordering::Relaxed);
+                        if p.tx.send(Action::NetworkSave(p.profiles.clone(),id)).is_ok(){
+                            p.saving=Some(id);enabled(p.save,false);text(p.info,"Đang kiểm tra và lưu danh sách Wi-Fi...");
+                        }else{text(p.info,"Chưa gửi được yêu cầu lưu. Danh sách đang chỉnh được giữ nguyên.");}
+                        return false;
+                    },
                     192=>return true,
                     _=>return false,
                 }
@@ -2041,11 +2061,12 @@ fn show_network_editor(main:H,saved:Vec<String>,profiles:windows_network::Profil
         let list=|x|->io::Result<H>{let h=child(hwnd,instance,"LISTBOX","",0,WS_TABSTOP|0x00200000|0x0100|1,0x200)?;put(h,x,87,230,220);Ok(h)};
         let available=list(16)?;let internet=list(318)?;let office=list(586)?;
         profile_list(available,&saved,None);profile_list(internet,&profiles.internet,None);profile_list(office,&profiles.office,None);
+        let mut save=ptr::null_mut();
         for (id,label,x,y,w) in [(185,"Thêm →",250,89,64),(186,"← Xóa",250,126,64),(187,"↑",250,163,64),(188,"↓",250,200,64),
             (189,"Thêm Office",586,310,112),(190,"Xóa Office",704,310,112),(191,"Lưu",586,350,112),(192,"Hủy",704,350,112)]{
-            let h=child(hwnd,instance,"BUTTON",label,id,WS_TABSTOP,0)?;put(h,x,y,w,30);
+            let h=child(hwnd,instance,"BUTTON",label,id,WS_TABSTOP,0)?;put(h,x,y,w,30);if id==191{save=h;}
         }
-        Ok::<_,io::Error>(NetworkEditor{hwnd,available,internet,office,saved,profiles,tx})
+        Ok::<_,io::Error>(NetworkEditor{hwnd,available,internet,office,info,save,saved,profiles,tx,saving:None})
     })();
     match result{Ok(p)=>{NETWORK_EDITOR.with(|s|*s.borrow_mut()=Some(p));agent_theme::apply_window(hwnd);unsafe{ShowWindow(hwnd,5);UpdateWindow(hwnd);}Ok(())},
         Err(e)=>{unsafe{DestroyWindow(hwnd);}Err(e)}}
@@ -3038,6 +3059,7 @@ impl State{
                 Some(Event::VpsResult(id,terminal,message))=>consent_result(&id,terminal,message),
                 Some(Event::NetworkStatus(status,busy))=>{self.network_busy=busy;text(self.controls.network,status);self.update();},
                 Some(Event::NetworkProfiles(saved,p))=>{if self.authenticated&&!self.sku_busy{if let Some(tx)=self.tx.clone(){let _=show_network_editor(hwnd,saved,p,tx);}}},
+                Some(Event::NetworkSaved(id,saved))=>{if self.authenticated{network_save_result(id,saved);}},
                 Some(Event::NetworkPermission(reply))=>{if self.authenticated&&self.sku_busy{let _=show_sku_prompt(hwnd,"Mạng hiện tại không kết nối được hệ thống cập nhật SKU. Chuyển sang Wi-Fi Internet đã được cho phép. Bỏ qua: thử lại sau 15 phút. Sau 60 giây chỉ chuyển khi còn đủ quyền và không có nghiệp vụ đang xử lý.",reply,true);}else{let _=reply.send(false);}},
                 Some(Event::RosterBusy(busy))=>{if self.roster_busy!=busy{self.roster_busy=busy;text(self.controls.pda_refresh,if busy{"Đang tải…"}else{"Làm mới danh sách"});self.update();}},
                 Some(Event::OwnCalls(calls))=>{self.own_calls=calls;self.update();},
@@ -3271,6 +3293,26 @@ fn isolated_business_ui_smoke(state:&mut State,hwnd:H)->bool{
             (3,Ok(Action::NetworkProfiles))|(4,Ok(Action::NetworkTest))|(5,Ok(Action::RosterRefresh)));
     }
     state.busy=false;state.ui_busy.store(false,Ordering::Release);
+    // Actual editor dispatch; never call the provider or save fixture profiles.
+    let sample=windows_network::Profiles{internet:vec!["Fixture Internet".into()],office:vec!["Fixture Office".into()]};
+    ok&=show_network_editor(hwnd,vec!["Fixture Internet".into(),"Fixture Office".into()],sample,state.tx.as_ref().unwrap().clone()).is_ok();
+    if let Some(editor)=NETWORK_EDITOR.with(|s|s.borrow().as_ref().map(|p|p.hwnd)){
+        unsafe{SendMessageW(editor,WM_COMMAND,191,0);SendMessageW(editor,WM_COMMAND,191,0);}
+        if let Ok(Action::NetworkSave(p,first))=rx.try_recv(){
+            ok&=p.internet==vec!["Fixture Internet".to_owned()]&&p.office==vec!["Fixture Office".to_owned()];
+            ok&=matches!(rx.try_recv(),Err(mpsc::TryRecvError::Empty));
+            network_save_result(first,false);
+            ok&=NETWORK_EDITOR.with(|s|s.borrow().as_ref().is_some_and(|p|p.saving.is_none()&&unsafe{IsWindowEnabled(p.save)!=0}));
+            unsafe{SendMessageW(editor,WM_COMMAND,191,0);}
+            if let Ok(Action::NetworkSave(_,second))=rx.try_recv(){
+                ok&=first!=second;network_save_result(first,true);
+                ok&=NETWORK_EDITOR.with(|s|s.borrow().as_ref().is_some_and(|p|p.saving==Some(second)));
+                network_save_result(second,true);
+                ok&=NETWORK_EDITOR.with(|s|s.borrow().is_none());
+            }else{ok=false;}
+        }else{ok=false;}
+    }else{ok=false;}
+    close_network_editor();
     state.usage_tab=true;
     state.command(hwnd,ID_USAGE_REFRESH);
     ok&=state.usage_busy&&matches!(rx.try_recv(),Ok(Action::UsageFetch(UsageWindow::Day)));
