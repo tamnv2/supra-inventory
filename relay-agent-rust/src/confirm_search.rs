@@ -87,7 +87,7 @@ pub fn manual_confirm_one(web:&mut dyn crate::confirm_pipeline::Web,code:&str,
     let Some(suffix)=code.strip_prefix("PL")else{return "EXACT_CODE_NOT_RESOLVED";};
     if !valid_code(code,suffix)||suffix.len()>32{return "EXACT_CODE_NOT_RESOLVED";}
     if !fence(){return "WMS_SESSION_REQUIRED";}
-    let Ok(search)=web.search(&[suffix.to_owned()])else{return "WMS_CONFIRM_RESPONSE_MISSING";};
+    let Ok(search)=web.search_exact(&[suffix.to_owned()])else{return "WMS_CONFIRM_RESPONSE_MISSING";};
     let Some(row)=search.rows.get(suffix)else{return "WMS_CONFIRM_RESPONSE_MISSING";};
     if row.candidates.is_empty(){return "NOT_FOUND";}
     if row.candidates.len()!=1||row.candidates[0]!=code{return "AMBIGUOUS_PICKLIST";}

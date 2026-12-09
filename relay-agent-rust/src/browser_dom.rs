@@ -63,15 +63,19 @@ impl<W:Wire> Browser<W>{
     }
     pub(crate) fn targeted_preflight(&mut self)->Result<(),Error>{self.require_ready()?;self.reload_confirm(Duration::from_secs(12),Reload::Targeted)}
     fn reload_confirm(&mut self,budget:Duration,reason:Reload)->Result<(),Error>{
+        self.reload_confirm_with_progress(budget,reason,false)
+    }
+    fn reload_confirm_with_progress(&mut self,budget:Duration,reason:Reload,allow_progress:bool)->Result<(),Error>{
         diag::reload_begin(reason);
         let mut last_page=None;
-        let result=self.reload_confirm_inner(budget,&mut last_page);
+        let result=self.reload_confirm_inner(budget,allow_progress,&mut last_page);
         diag::reload_end(result.is_ok());
         diag::reload_page(result.is_ok(),last_page.as_ref());result
     }
-    fn reload_confirm_inner(&mut self,budget:Duration,last_page:&mut Option<Value>)->Result<(),Error>{
+    fn reload_confirm_inner(&mut self,budget:Duration,allow_progress:bool,last_page:&mut Option<Value>)->Result<(),Error>{
         self.arrival_proven=false;self.client.reload()?;
-        let deadline=Instant::now()+budget;let mut stable=None;
+        let soft=Instant::now()+budget;
+        let mut deadline=soft;let mut stable=None;
         while let Some(remaining)=deadline.checked_duration_since(Instant::now()){
             if remaining<Duration::from_millis(250){break;}
             thread::sleep(Duration::from_millis(250));
@@ -83,6 +87,11 @@ impl<W:Wire> Browser<W>{
             let script=READINESS.replace("__SUPRA_DIAG_PAGE__",if capture{"true"}else{"false"});
             let v=self.client.evaluate(&script,remaining.min(DOM_TIMEOUT))?;
             *last_page=v.get("diagnosticPage").filter(|v|v.is_object()).cloned();
+            // D152: extend only an already-loaded, canonical reloaded page,
+            // never a login, wrong route or unverified navigation.
+            if allow_progress&&deadline==soft&&remaining<=Duration::from_millis(250)&&reload_progress_eligible(&v){
+                deadline=soft+Duration::from_millis(3500);
+            }
             if ready(&v)&&field(&v,"navigationType").eq_ignore_ascii_case("reload"){
                 let first=*stable.get_or_insert_with(Instant::now);
                 if first.elapsed()>=Duration::from_millis(1200){self.arrival_proven=true;return Ok(());}
@@ -116,11 +125,19 @@ impl<W:Wire> Browser<W>{
     /// Never classify an invalid scan as NOT_FOUND. The active E140
     /// pipeline does not reload unique unselectable rows before classification.
     pub fn search_many(&mut self,terms:&[String])->Result<crate::confirm_search::Search,Error>{
-        self.search_many_inner(terms,true)
+        self.search_many_inner(terms,Some(4000),false)
     }
-    // E093 verification uses v195 SearchMany(true,false,false): one normal
-    // search retry, no empty-table or unselectable recovery reload.
-    fn search_many_inner(&mut self,terms:&[String],recover_empty:bool)->Result<crate::confirm_search::Search,Error>{
+    /// Explicit operator search uses the v195 D152 exception recovery.
+    /// The automated E140 lane must never enable this branch.
+    pub(crate) fn search_many_manual(&mut self,terms:&[String])->Result<crate::confirm_search::Search,Error>{
+        self.search_many_inner(terms,Some(10000),true)
+    }
+    // E093 and E140 manual exact lookup: one normal Search retry, no
+    // empty-table or unselectable recovery reload.
+    pub(crate) fn search_many_exact(&mut self,terms:&[String])->Result<crate::confirm_search::Search,Error>{
+        self.search_many_inner(terms,None,false)
+    }
+    fn search_many_inner(&mut self,terms:&[String],recover_empty:Option<u64>,recover_unselectable:bool)->Result<crate::confirm_search::Search,Error>{
         use crate::confirm_search::Search;
         self.page_size_100()?;
         let mut result=Search::parse(&self.scan(terms)?,terms)?;
@@ -141,15 +158,34 @@ impl<W:Wire> Browser<W>{
                 if !result.retry()||stable>=4{break;}
             }
         }
-        if recover_empty&&result.retry()&&result.all_codes==0&&!self.empty_recovery_used{
+        if let Some(empty_ms)=recover_empty.filter(|_|result.retry()&&result.all_codes==0&&!self.empty_recovery_used){
             self.empty_recovery_used=true;reloaded=true;
-            if self.reload_confirm(Duration::from_secs(4),Reload::EmptyRecovery).is_ok(){
+            self.reload_confirm(Duration::from_millis(empty_ms),Reload::EmptyRecovery)?;
+            self.page_size_100()?;self.search_click()?;clicked=true;
+            let start=Instant::now();result=Search::parse(&self.scan(terms)?,terms)?;
+            while result.all_codes==0&&result.retry()&&start.elapsed()<Duration::from_millis(empty_ms.min(4500)){
+                thread::sleep(Duration::from_millis(200));result=Search::parse(&self.scan(terms)?,terms)?;
+            }
+        }
+        if recover_unselectable&&!reloaded{
+            let before=checkbox_recovery_candidates(&result);
+            if !before.is_empty(){
+                reloaded=true;
+                self.reload_confirm_with_progress(Duration::from_millis(4500),Reload::PreFinalRecovery,true)?;
                 self.page_size_100()?;self.search_click()?;clicked=true;
-                let start=Instant::now();result=Search::parse(&self.scan(terms)?,terms)?;
-                while result.all_codes==0&&result.retry()&&start.elapsed()<Duration::from_secs(4){
-                    thread::sleep(Duration::from_millis(200));result=Search::parse(&self.scan(terms)?,terms)?;
+                let start=Instant::now();
+                result=Search::parse(&self.scan(terms)?,terms)?;
+                while start.elapsed()<Duration::from_millis(1800){
+                    if start.elapsed()>=Duration::from_millis(600)&&checkbox_recovery_settled(&before,&result){break;}
+                    thread::sleep(Duration::from_millis(180));result=Search::parse(&self.scan(terms)?,terms)?;
                 }
-            }else{return Err(Error::NotReady);}
+                if checkbox_recovery_changed(&before,&result){
+                    // Stronger fail-closed manual UI: never present a replaced
+                    // exact candidate for automatic or explicit confirmation.
+                    diag::search(&initial,&result.fingerprint,clicked,reloaded,result.all_codes);
+                    return Err(Error::NotReady);
+                }
+            }
         }
         diag::search(&initial,&result.fingerprint,clicked,reloaded,result.all_codes);
         result.clicked=clicked;result.reloaded=reloaded;Ok(result)
@@ -231,9 +267,26 @@ impl<W:Wire> Browser<W>{
         let code=full_code.trim().to_ascii_uppercase();
         if !valid_code(&code)||suffix.is_empty()||suffix.len()>32||!suffix.bytes().all(|b|b.is_ascii_digit())||!code.ends_with(suffix){return false;}
         if self.reload_confirm(Duration::from_secs(5),Reload::Readback).is_err(){return false;}
-        let Ok(observed)=self.search_many_inner(&[suffix.into()],false)else{return false;};
+        let Ok(observed)=self.search_many_exact(&[suffix.into()])else{return false;};
         exact_readback_proven(&observed,&code,suffix)
     }
+}
+fn reload_progress_eligible(v:&Value)->bool{
+    yes(v,"pageLoaded")&&!yes(v,"loginMarker")&&cdp::confirm_url(field(v,"url"))&&field(v,"navigationType").eq_ignore_ascii_case("reload")
+}
+type RecoveryCandidates=std::collections::BTreeMap<String,String>;
+fn checkbox_recovery_candidates(scan:&crate::confirm_search::Search)->RecoveryCandidates{
+    if scan.rows.values().any(|r|r.candidates.len()>1){return RecoveryCandidates::new();}
+    scan.rows.iter().filter(|(_,r)|r.unselectable())
+        .map(|(term,r)|(term.clone(),r.candidates[0].clone())).collect()
+}
+fn checkbox_recovery_settled(before:&RecoveryCandidates,after:&crate::confirm_search::Search)->bool{
+    before.iter().all(|(term,code)|!after.rows.get(term).is_some_and(|r|
+        r.candidates.len()==1&&r.candidates[0].eq_ignore_ascii_case(code)&&r.unselectable()))
+}
+fn checkbox_recovery_changed(before:&RecoveryCandidates,after:&crate::confirm_search::Search)->bool{
+    before.iter().any(|(term,code)|after.rows.get(term).map_or(true,|r|
+        r.candidates.is_empty()||(r.candidates.len()==1&&!r.candidates[0].eq_ignore_ascii_case(code))))
 }
 // Require the typed scan contract, a unique exact candidate and same-row
 // positive proof. Missing, ambiguous or malformed data is never success.
@@ -292,13 +345,45 @@ mod tests{
     #[test]fn v195_readback_already_confirmed_skips_search_click_and_recovery(){
         let raw=json!({"allCodeCount":1,"domFingerprint":"1:PL123","candidates":{"123":["PL123"]},"selectable":{"123":[]},"alreadyConfirmed":{"123":["PL123"]}});
         let mut b=browser(vec![Ok(valid_ready()),Ok(json!({"result":"ALREADY_100"})),Ok(valid_ready()),Ok(raw)]);
-        let observed=b.search_many_inner(&["123".into()],false).unwrap();
+        let observed=b.search_many_exact(&["123".into()]).unwrap();
         assert!(exact_readback_proven(&observed,"PL123","123"));
         assert!(exact_readback_proven(&observed,"pl123","123"));
         assert!(!exact_readback_proven(&observed,"PL9123","123"));
         assert!(!exact_readback_proven(&observed,"PL123","999"));
         assert!(!observed.clicked&&!observed.reloaded);
         assert_eq!(b.client.into_wire().sent.len(),4);
+    }
+    #[test]fn d152_checkbox_recovery_keeps_exact_identity_and_blocks_changed_candidate(){
+        use crate::confirm_search::Search;
+        let terms=["123".into()];
+        let scan=|codes:Vec<&str>,selectable:Vec<&str>|{
+            Search::parse(&json!({"allCodeCount":codes.len(),"domFingerprint":"synthetic","candidates":{"123":codes},
+                "selectable":{"123":selectable},"alreadyConfirmed":{"123":[]}}),&terms).unwrap()
+        };
+        let before=checkbox_recovery_candidates(&scan(vec!["PL123"],vec![]));
+        assert_eq!(before.get("123").map(String::as_str),Some("PL123"));
+        let still=scan(vec!["PL123"],vec![]);
+        assert!(!checkbox_recovery_settled(&before,&still));
+        assert!(!checkbox_recovery_changed(&before,&still));
+        let same=scan(vec!["PL123"],vec!["PL123"]);
+        assert!(checkbox_recovery_settled(&before,&same));
+        assert!(!checkbox_recovery_changed(&before,&same));
+        for changed in [scan(vec![],vec![]),scan(vec!["PL9123"],vec!["PL9123"])]{
+            assert!(checkbox_recovery_settled(&before,&changed));
+            assert!(checkbox_recovery_changed(&before,&changed));
+        }
+        let ambiguous=scan(vec!["PL123","PL9123"],vec![]);
+        assert!(checkbox_recovery_candidates(&ambiguous).is_empty());
+        assert!(!checkbox_recovery_changed(&before,&ambiguous));
+    }
+    #[test]fn d152_reload_extension_requires_current_canonical_navigation(){
+        let mut v=valid_ready();v["navigationType"]=json!("reload");
+        assert!(reload_progress_eligible(&v));
+        v["loginMarker"]=json!(true);assert!(!reload_progress_eligible(&v));
+        v["loginMarker"]=json!(false);v["navigationType"]=json!("navigate");
+        assert!(!reload_progress_eligible(&v));
+        v["navigationType"]=json!("reload");v["url"]=json!("https://example.invalid/");
+        assert!(!reload_progress_eligible(&v));
     }
     #[test]fn v195_readback_requires_valid_unique_unselectable_positive_scan(){
         use crate::confirm_search::Search;

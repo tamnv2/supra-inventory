@@ -134,7 +134,7 @@ impl WebSession{
         runtime.require_current()?;
         let (browser,ready)=self.prepare_confirm()?;
         if !ready.ready{return Err(Error::BrowserUnavailable);}
-        let search=browser.search_many(terms).map_err(|_|Error::BrowserUnavailable)?;
+        let search=browser.search_many_manual(terms).map_err(|_|Error::BrowserUnavailable)?;
         runtime.require_current()?;
         crate::confirm_search::manual_selection(&search,terms).ok_or(Error::BrowserUnavailable)
     }

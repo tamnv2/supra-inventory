@@ -18,6 +18,7 @@ impl<T:Transport> Rate for SharedRate<'_,T>{
 }
 pub trait Web{
     fn search(&mut self,terms:&[String])->Result<Search,()>;
+    fn search_exact(&mut self,terms:&[String])->Result<Search,()>{self.search(terms)}
     fn confirm(&mut self,codes:&[String],wait:u64,recover:bool,token:&mut dyn FnMut()->String,fence:&mut dyn FnMut()->bool)->BulkResult;
     fn readback(&mut self,code:&str,suffix:&str)->bool;
 }
@@ -32,6 +33,7 @@ impl Web for UnavailableWeb{
 }
 impl<W:cdp::Wire> Web for Browser<W>{
     fn search(&mut self,terms:&[String])->Result<Search,()>{self.search_many(terms).map_err(|_|())}
+    fn search_exact(&mut self,terms:&[String])->Result<Search,()>{self.search_many_exact(terms).map_err(|_|())}
     fn confirm(&mut self,codes:&[String],wait:u64,recover:bool,token:&mut dyn FnMut()->String,fence:&mut dyn FnMut()->bool)->BulkResult{
         self.confirm_exact(codes,wait,recover,token,fence)
     }
@@ -191,6 +193,18 @@ mod tests{
         let o=process(&[job(&a),job(&b),job(&blank)],&mut r,&mut w,ready(),||2000,||"test".into(),||true);
         assert_eq!(o.len(),2);assert_eq!(w.calls,vec![vec!["PL0123".to_string()]]);
         assert_eq!(o["a"].result,"CONFIRMED");assert_eq!(o["b"].result,"CONFIRMED");assert_eq!(r.clear,2);
+    }
+    #[test]fn active_e140_unselectable_is_terminal_and_never_defers_ready_wave(){
+        let a=work("a","123");let b=work("b","456");let c=work("c","789");
+        let mut r=Rates::default();let mut w=mock(search(vec![
+            ("123",row(&["PL123"],&["PL123"],&[])),
+            ("456",row(&["PL456"],&[],&[])),
+            ("789",row(&["PL789"],&[],&["PL789"]))],3));
+        let o=process(&[job(&a),job(&b),job(&c)],&mut r,&mut w,ready(),||2000,||"test".into(),||true);
+        assert_eq!(o["a"].result,"CONFIRMED");
+        assert_eq!(o["b"].result,"PICKLIST_NOT_READY");
+        assert_eq!(o["c"].result,"ALREADY_CONFIRMED");
+        assert_eq!(r.miss,0);assert_eq!(w.calls,vec![vec!["PL123".to_string()]]);
     }
     #[test]fn zero_table_never_strikes_and_preserves_for_ready_standby(){
         let a=work("a","123");let mut r=Rates::default();let mut w=mock(search(vec![("123",row(&[],&[],&[]))],0));
