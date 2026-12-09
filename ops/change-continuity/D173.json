@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E465",
+    "id": "D173-E466",
     "date_vn": "2026-12-09",
-    "summary": "E464 exact native 5/5 and Authority/State/D172 PASS; promote P34/P36/P37. E465 selected next 15 TODO; partial P40/P41 source-backed repairs and four unit regressions only. P22/P38 targeted review; remaining selected obligations not fully reconciled. 26 PASS/0 CODED/66 TODO. E465 native pending.",
-    "status": "RUST_E465_PARTIAL_ACTIVITY_REPAIR__E464_NATIVE_5_OF_5_AND_GUARDS_PASS__PARITY_HOLD",
+    "summary": "E465 exact native 5/5 and three guards PASS, no CODED items to promote. E466 selected 15 TODO; integrates E103 Agent activity producers and owner-bound display, E148 manual refresh snapshot/authority fences, E150 shutdown receipt persistence, D131 counter validation and rollover, manual result labels. P38/P40 source-complete candidate, P24/P33/P41 partial; other selected obligations remain TODO. 26 PASS/2 CODED/64 TODO; E466 native pending.",
+    "status": "RUST_E466_ACTIVITY_AND_MANUAL_ROSTER_REPAIR__E465_NATIVE_5_OF_5_AND_GUARDS_PASS__PARITY_HOLD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -10579,6 +10579,35 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E466",
+      "date_vn": "2026-12-09",
+      "kind": "TECHNICAL_FINDING",
+      "owner_approval": true,
+      "change_id": "D173",
+      "topic": "E465 exact CI receipt and E466 integrated activity/manual roster parity",
+      "status": "RUST_E466_ACTIVITY_AND_MANUAL_ROSTER_REPAIR__E465_NATIVE_5_OF_5_AND_GUARDS_PASS__PARITY_HOLD",
+      "facts": [
+        "E465 exact native 5/5 and three guards PASS, no CODED items to promote. E466 selected 15 TODO; integrates E103 Agent activity producers and owner-bound display, E148 manual refresh snapshot/authority fences, E150 shutdown receipt persistence, D131 counter validation and rollover, manual result labels. P38/P40 source-complete candidate, P24/P33/P41 partial; other selected obligations remain TODO. 26 PASS/2 CODED/64 TODO; E466 native pending.",
+        "Owner requests next 12–15 TODO M1–M8 and one atomic commit. Selected P01, P06, P07, P08, P12, P22, P24, P29, P30, P31, P33, P35, P38, P40, P41.",
+        "P38 E466 reconciles manual four-source parallel read, strict response admission and status, same token/cancellation fence, shared-first/direct-last revision fence, display-only authenticated direct snapshot without stream, no destructive target without listener, fresh fleet result invalidated by newer regular HA observation, unavailable Reporter cleared, 10s throttle and no new timer/write. Unit tests for source results, malformed values and snapshot expiry. Source obligation CODED; exact E466 native CI pending; live Office/field not claimed.",
+        "P40 E466 ports E103 Agent local observations from both pinned Program.cs search callsites; same display login, exact labels, owner-bound fleet rendering, VN seconds/date, login fallback, heartbeat separate from activity; existing Picker ingress generation/tombstone/age/terminal fences, local retention, shared merge and outbox maintained. Tests cover exact labels, owner/instance matching, fallback and heartbeat separation. Source obligation CODED; E466 native pending.",
+        "P24 E466 integrates existing manual-search result activity and legacy manual outcome labels; full Program lifecycle remains open.",
+        "P33 E466 strict typed durable totals on direct daily and shared read/write paths; no fabricated zero for missing values; recheck business day after existing GET before CAS. Unit regression. Full D131 active lifecycle still open.",
+        "P41 E466 local manual events persisted immediately; completed in-flight CAS receipt applied on shutdown with newer event retained and actual disk reopen regression. Picker enqueue-to-flush crash window remains; exact E466 native pending.",
+        "P01/P06/P35 targeted source review only; remaining selected items not fully implemented. No new provider operation, polling, timer, WMS authority, D172, Stable, legacy C#, main or accepted base mutation. Extra manual event local persistence and projection cost not measured."
+      ],
+      "evidence": "E465 exact aa16218928d5c1e5620ad9e233aa7e80363357a1 Native 48206926894 jobs 147973050798 core, 147973050431 dom-syntax, 147973050809 host, 147975070379 package-smoke, 147975491801 candidate-evidence SUCCESS; Authority 48206927247, State 48206927487, D172 48206927034 SUCCESS. E466 Native/guards pending.",
+      "unverified": [
+        "Exact E466 compile/test/guards; installed Office/network/mixed fleet and signed release proof; 64 TODO. P38/P40 source closure candidate only; no release, field or Owner PASS."
+      ],
+      "next_action": "Check exact E466 native and guards, promote only P38/P40 when eligible. Continue ordered TODO queue. No merge/release until all gates.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -11887,20 +11916,20 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_E465_PARTIAL_ACTIVITY_REPAIR__E464_NATIVE_5_OF_5_AND_GUARDS_PASS__PARITY_HOLD",
-    "ci": "E464_NATIVE_5_OF_5_AND_GUARDS_PASS__E465_PENDING",
+    "code": "RUST_E466_ACTIVITY_AND_MANUAL_ROSTER_REPAIR__E465_NATIVE_5_OF_5_AND_GUARDS_PASS__PARITY_HOLD",
+    "ci": "E465_NATIVE_5_OF_5_AND_GUARDS_PASS__E466_PENDING",
     "release": "HOLD_PARITY_AND_REQUIRED_GATES",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 48205295080,
-    "core_ci_source_sha": "7157ddc5c4bd74fa6e20c93c9c54a1eff497abfc",
+    "core_ci_run": 48206926894,
+    "core_ci_source_sha": "aa16218928d5c1e5620ad9e233aa7e80363357a1",
     "legacy_ci": "E441_EXACT_MAIN_BASE_6C50CF7_REPRODUCES_FOUR_FAILURE_FAMILIES__REQUIRED_APPLICABILITY_UNVERIFIED",
-    "host_ci_run": 48205295080,
-    "host_build": "E464_NATIVE_HOST_PASS",
-    "latest_candidate_sha": "7157ddc5c4bd74fa6e20c93c9c54a1eff497abfc",
-    "latest_candidate_ci": 48205295080,
-    "agent_build": "E464_CORE_AND_PACKAGE_SMOKE_PASS",
+    "host_ci_run": 48206926894,
+    "host_build": "E465_NATIVE_HOST_PASS",
+    "latest_candidate_sha": "aa16218928d5c1e5620ad9e233aa7e80363357a1",
+    "latest_candidate_ci": 48206926894,
+    "agent_build": "E465_CORE_AND_PACKAGE_SMOKE_PASS",
     "automation": "PROTECTED_RELEASE_PIN_REPAIRED__OPERATIONAL_AND_MIXED_FLEET_EVIDENCE_REQUIRED",
     "toolchain_candidate": "PINNED_PRIOR_EXACT_CI_PASS",
     "execution_policy": "D173_E362_PRODUCT_FIRST_CRITICAL_PATH__INTEGRATED_BATCHES",
@@ -11920,8 +11949,8 @@
     "parity_verified_items": 26,
     "parity_total_items": 92,
     "parity_mapping": "RECONSTRUCTED_85_FILES_PLUS_7_SUBFLOWS__NOT_HISTORICAL_ID_EQUIVALENCE",
-    "parity_coded_items": 0,
-    "parity_todo_items": 66,
+    "parity_coded_items": 2,
+    "parity_todo_items": 64,
     "parity_next_queue": [
       "P01",
       "P06",
@@ -11935,9 +11964,9 @@
       "P31",
       "P33",
       "P35",
-      "P38",
-      "P40",
-      "P41"
+      "P41",
+      "P42",
+      "P43"
     ]
   }
 }

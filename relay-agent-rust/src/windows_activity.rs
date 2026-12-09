@@ -34,6 +34,14 @@ impl Runtime{
     pub fn picker(&self,id:&str,g:i64)->Option<&Entry>{
         self.visible.get(&("P".into(),id.into())).filter(|x|x.generation==g)
     }
+    pub fn agent(&self,instance:&str,owner:&str)->Option<&Entry>{
+        activity::agent_for(&self.visible,instance,owner)
+    }
+    pub fn record_agent(&mut self,s:&AuthenticatedSession,instance:&str,confirm:bool,now:i64){
+        if let Some(e)=Entry::agent(instance,&s.login_name,&s.app_user_id,confirm,now){
+            self.enqueue(e,now);self.flush();
+        }
+    }
     pub fn observe(&mut self,w:&crate::confirm_wire::Work,outcome:Option<&str>,now:i64){
         let key=("P".into(),w.picker_user_id.clone());
         if let Some(e)=Entry::picker(w,outcome,now,self.visible.get(&key)){
@@ -61,14 +69,7 @@ impl Runtime{
             let task=self.task.take().unwrap();
             match task.handle.join(){
                 Ok(Ok(result))=>{
-                    for e in task.batch.values(){
-                        let k=e.key();
-                        if self.pending.get(&k).is_some_and(|latest|activity::can_prune(&result.snapshot.rows,e,latest)){
-                            self.pending.remove(&k);self.dirty=true;
-                        }
-                    }
-                    self.update_cache(result.snapshot);
-                    self.next=now.saturating_add(result.retry_ms.max(10_000));self.backoff=2000;
+                    self.accept_receipt(&task.batch,result,now);
                 },
                 _=>{self.invalidate();self.next=now.saturating_add(self.backoff);self.backoff=(self.backoff*2).min(60_000);}
             }
@@ -89,6 +90,16 @@ impl Runtime{
         });
         match task{Ok(handle)=>self.task=Some(Task{stop,batch,handle}),Err(_)=>self.next=now.saturating_add(10_000)}
     }
+    fn accept_receipt(&mut self,batch:&Rows,result:Published,now:i64){
+        for e in batch.values(){
+            let k=e.key();
+            if self.pending.get(&k).is_some_and(|latest|activity::can_prune(&result.snapshot.rows,e,latest)){
+                self.pending.remove(&k);self.dirty=true;
+            }
+        }
+        self.update_cache(result.snapshot);
+        self.next=now.saturating_add(result.retry_ms.max(10_000));self.backoff=2000;
+    }
     fn update_cache(&mut self,s:Snapshot){
         if self.cached.as_ref().is_none_or(|old|old.version()<=s.version()){
             for e in s.rows.values(){activity::merge(&mut self.visible,e.clone());}
@@ -96,7 +107,12 @@ impl Runtime{
         }
     }
     pub fn stop(&mut self){
-        if let Some(t)=self.task.take(){t.stop.store(true,Ordering::Release);let _=t.handle.join();}
+        if let Some(t)=self.task.take(){
+            t.stop.store(true,Ordering::Release);
+            // If the in-flight CAS already returned a verified receipt, retain
+            // that evidence before shutdown; otherwise keep every pending row.
+            if let Ok(Ok(result))=t.handle.join(){self.accept_receipt(&t.batch,result,usage_guard::now_ms());}
+        }
         self.flush();self.invalidate();
     }
 }
@@ -105,6 +121,35 @@ impl Drop for Runtime{fn drop(&mut self){self.stop();}}
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn shutdown_persists_verified_receipt_without_pruning_newer_event(){
+        let dir=std::env::temp_dir().join(format!("supra-activity-receipt-{}",windows_session::fresh_guid().unwrap()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut runtime=Runtime::load(dir.clone());
+        let e=Entry::agent("instance","operator","",false,100).unwrap();
+        runtime.enqueue(e.clone(),100);runtime.flush();
+        let mut batch=Rows::new();activity::merge(&mut batch,e.clone());
+        let fields=serde_json::json!({
+            "schema_version":crate::ha_wire::int_field(4),"version":crate::ha_wire::int_field(100),
+            "activity_quota_day":crate::ha_wire::string_field("20261209"),
+            "activity_daily_patches":crate::ha_wire::int_field(1),
+            "activity_json":crate::ha_wire::string_field(&activity::encode(&batch))
+        });
+        let snapshot=Snapshot::new(&fields,"2026-12-09T00:00:00Z").unwrap();
+        let result=Published{snapshot,retry_ms:10_000};
+        runtime.task=Some(Task{stop:Arc::new(AtomicBool::new(false)),batch,handle:thread::spawn(move||Ok(result))});
+        let newer=Entry::agent("instance","operator","",true,101).unwrap();
+        runtime.enqueue(newer.clone(),101);runtime.stop();drop(runtime);
+        let mut reopened=Runtime::load(dir.clone());
+        assert!(reopened.healthy());assert_eq!(reopened.pending.len(),1);
+        assert!(reopened.pending.get(&newer.key())==Some(&newer));
+        let batch=reopened.pending.clone();
+        let mut fields=fields;fields["activity_json"]=crate::ha_wire::string_field(&activity::encode(&batch));
+        fields["version"]=crate::ha_wire::int_field(101);
+        let snapshot=Snapshot::new(&fields,"2026-12-09T00:00:01Z").unwrap();
+        reopened.task=Some(Task{stop:Arc::new(AtomicBool::new(false)),batch,handle:thread::spawn(move||Ok(Published{snapshot,retry_ms:10_000}))});
+        reopened.stop();drop(reopened);
+        assert!(Runtime::load(dir.clone()).pending.is_empty());std::fs::remove_dir_all(dir).unwrap();
+    }
     #[test]fn blank_disk_outbox_is_retained_without_overwrite(){
         let dir=std::env::temp_dir().join(format!("supra-activity-test-{}",windows_session::fresh_guid().unwrap()));
         std::fs::create_dir_all(&dir).unwrap();

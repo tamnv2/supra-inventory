@@ -37,16 +37,16 @@ fn sync_fields(day:&str,now:i64,version:i64,n:Totals,history:&str)->Value{json!(
     "counter_business_day":string_field(day),"received_total":int_field(n.received),"confirmed_total":int_field(n.confirmed),
     "error_total":int_field(n.errors),"picker_history_json":string_field(history),"updated_at_ms":int_field(now),"version":int_field(version)})}
 fn totals(f:&Value)->Option<Totals>{
-    let received=get_int(f,"received_total");let confirmed=get_int(f,"confirmed_total");let errors=get_int(f,"error_total");
+    let read=|key:&str|->Option<i64>{
+        let raw=f.get(key)?.get("integerValue")?;
+        raw.as_i64().or_else(||raw.as_str()?.parse::<i64>().ok())
+    };
+    let received=read("received_total")?;let confirmed=read("confirmed_total")?;let errors=read("error_total")?;
     (received>=0&&confirmed>=0&&errors>=0&&confirmed.checked_add(errors)==Some(received)).then_some(Totals{received,confirmed,errors})
 }
 pub(crate) fn sync_totals(f:&Value)->Option<(&str,Totals)>{
     let day=get_string(f,"counter_business_day");
     if get_int(f,"schema_version")!=4||!day_ok(day){return None;}
-    for key in ["received_total","confirmed_total","error_total"]{
-        let raw=f.get(key)?.get("integerValue")?;
-        raw.as_i64().or_else(||raw.as_str()?.parse::<i64>().ok())?;
-    }
     Some((day,totals(f)?))
 }
 fn cas_path(path:&str,f:&Value,revision:Option<&str>)->String{
@@ -133,7 +133,11 @@ pub fn publish_sync(t:&mut impl Transport,s:&Session<'_>,day:&str,n:Totals,histo
             if old.received>n.received||old.confirmed>n.confirmed||old.errors>n.errors{return Err(Error::InvalidDocument);}
         }
         let history=crate::history::merge_compact(if old_day==day{get_string(&f,"picker_history_json")}else{""},history).map_err(|_|Error::InvalidDocument)?;
-        let now=clock();let version=get_int(&f,"version").checked_add(1).ok_or(Error::InvalidDocument)?.max(now);
+        let now=clock();
+        // The reads may have crossed the 05:00 VN business-day boundary.
+        // Never publish a previous-day projection after rollover.
+        if shared_schedule::key(now).as_deref()!=Some(day){return Ok(());}
+        let version=get_int(&f,"version").checked_add(1).ok_or(Error::InvalidDocument)?.max(now);
         let f=sync_fields(day,now,version,n,&history);
         if patch(t,s,SIGNAL_PATH,&f,Some(&rev),verify)?{return Ok(());}
     }
@@ -149,6 +153,13 @@ mod tests{
         f["error_total"]=int_field(0);assert!(sync_totals(&f).is_none());
         f["error_total"]=int_field(1);f.as_object_mut().unwrap().remove("confirmed_total");assert!(sync_totals(&f).is_none());
         f["confirmed_total"]=int_field(8);f["counter_business_day"]=string_field("20260230");assert!(sync_totals(&f).is_none());
+    }
+    #[test]fn malformed_daily_checkpoint_cannot_be_a_zero_snapshot(){
+        let mut f=daily_fields("20261209","agent","generation",100,Totals{received:0,confirmed:0,errors:0});
+        assert_eq!(totals(&f),Some(Totals{received:0,confirmed:0,errors:0}));
+        f.as_object_mut().unwrap().remove("error_total");assert!(totals(&f).is_none());
+        f["error_total"]=string_field("0");assert!(totals(&f).is_none());
+        f["error_total"]=int_field(0);f["received_total"]=int_field(-1);assert!(totals(&f).is_none());
     }
     #[test]fn aggregate_and_patch_scope(){
         let q=query("20261207",true);assert!(valid_query(q.to_string().as_bytes()));

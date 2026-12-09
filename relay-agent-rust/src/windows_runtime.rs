@@ -54,7 +54,7 @@ pub struct SkuPermit{pub session:Arc<AuthenticatedSession>,pub instance:String,p
 struct RosterRead{lines:Vec<crate::picker_admin::Row>,fleet:Option<Vec<crate::presence::View>>,sync:Option<crate::windows_realtime::SyncAgentDoc>,picker:Option<serde_json::Value>,reporter:Option<Vec<crate::picker_admin::Row>>}
 struct ReporterTask{cancel:Arc<AtomicBool>,actor:Arc<AuthenticatedSession>,join:Option<std::thread::JoinHandle<Option<Vec<crate::picker_admin::Row>>>>}
 impl Drop for ReporterTask{fn drop(&mut self){self.cancel.store(true,Ordering::Release);if let Some(j)=self.join.take(){let _=j.join();}}}
-struct RosterTask{cancel:Arc<AtomicBool>,actor:Arc<AuthenticatedSession>,picker_serial:u64,picker_revision:u64,join:Option<std::thread::JoinHandle<Option<RosterRead>>>}
+struct RosterTask{cancel:Arc<AtomicBool>,actor:Arc<AuthenticatedSession>,picker_serial:u64,picker_revision:u64,fleet_serial:u64,join:Option<std::thread::JoinHandle<Option<RosterRead>>>}
 impl Drop for RosterTask{fn drop(&mut self){self.cancel.store(true,Ordering::Release);if let Some(j)=self.join.take(){let _=j.join();}}}
 fn roster_snapshot(s:&AuthenticatedSession,instance:&str,cancel:&AtomicBool)->Option<RosterRead>{
     use crate::{ha_wire,roster_view as view};
@@ -82,8 +82,9 @@ fn roster_snapshot(s:&AuthenticatedSession,instance:&str,cancel:&AtomicBool)->Op
         (a.join().ok().flatten(),b.join().ok().flatten(),c.join().ok().flatten(),d.join().ok().flatten())
     });
     if !current(){return None;}
-    let sources=[sync.as_ref().and_then(|d|view::sync_lines(&d.fields)).is_some(),
-        picker.as_ref().and_then(view::picker_lines).is_some(),reporter.is_some(),fleet.is_some()];
+    let sync=sync.filter(|d|ha_wire::utc_ms(&d.revision).is_some()&&view::sync_lines(&d.fields).is_some());
+    let picker=picker.filter(|f|view::picker_lines(f).is_some());
+    let sources=[sync.is_some(),picker.is_some(),reporter.is_some(),fleet.is_some()];
     let mut status=view::refresh_status(sources);
     status[0].push_str(&format!(" · ảnh chụp lúc {}",crate::shared_schedule::hhmm(now_ms())));
     let out=status.into_iter().map(view::plain).collect();
@@ -168,7 +169,7 @@ pub struct NativeBusiness{
     handoff:Option<crate::handoff::Handoff>,handoff_seen:String,handoff_receipt:Option<(crate::handoff::Handoff,String)>,handoff_sent:Option<(String,i64)>,
     support_started:i64,support_seen:String,support_request:Option<crate::handoff::SupportRequest>,
     log_receipts:crate::windows_log_delivery::ReceiptQueue,
-    roster_task:Option<RosterTask>,roster_last:i64,roster_snapshot:Vec<crate::picker_admin::Row>,manual_fleet:Option<Vec<crate::presence::View>>,reporter_task:Option<ReporterTask>,reporter_last:i64,reporter_at:i64,reporter_rows:Option<Vec<crate::picker_admin::Row>>,picker_serial:u64,
+    roster_task:Option<RosterTask>,roster_last:i64,roster_snapshot:Vec<crate::picker_admin::Row>,manual_fleet:Option<Vec<crate::presence::View>>,fleet_serial:u64,manual_picker_at:i64,manual_sync_at:i64,reporter_task:Option<ReporterTask>,reporter_last:i64,reporter_at:i64,reporter_rows:Option<Vec<crate::picker_admin::Row>>,picker_serial:u64,
     kick_task:Option<KickTask>,kick_circuit:i64,call_close_task:Option<CallCloseTask>,contact_task:Option<ContactTask>,bulk_task:Option<BulkTask>,bulk_preview:Option<(i64,usize)>,own_calls:Vec<crate::picker_admin::CallRef>,remote_inbox:crate::remote_control::Inbox,remote_issue:Option<RemoteIssueTask>,remote_claim:Option<RemoteClaimTask>,
 }
 /// v195 D119/FirestoreConfirmationTransport: local generation-fenced
@@ -345,14 +346,22 @@ impl NativeBusiness{
             if let Some(read)=read.filter(|_|current.is_some_and(|s|s.id_token==task.actor.id_token)&&!task.cancel.load(Ordering::Acquire)){
                 self.reporter_at=now_ms();self.reporter_rows=read.reporter;
                 let direct_unchanged=task.picker_serial==self.picker_serial&&task.picker_revision==self.picker.revision;
-                if let Some(doc)=read.sync{self.apply_sync_doc(doc);}
-                if direct_unchanged{
-                    if let Some(f)=read.picker{
-                        if self.picker.apply_direct(&f){self.direct_seen=true;self.picker_serial=self.picker_serial.wrapping_add(1);}
+                self.manual_sync_at=0;self.manual_picker_at=0;
+                if let Some(doc)=read.sync{
+                    if crate::ha_wire::get_int(&doc.fields,"version")>=self.sync_version{
+                        self.apply_sync_doc(doc);self.manual_sync_at=now_ms();
                     }
                 }
-                self.manual_fleet=read.fleet;self.roster_snapshot=read.lines;
-            }else{self.reporter_at=0;self.reporter_rows=None;self.manual_fleet=None;self.roster_snapshot=vec![("Không xác minh được phiên đọc danh sách".into(),None,None,None)];}
+                if direct_unchanged{
+                    if let Some(f)=read.picker{
+                        if self.picker.apply_direct(&f){self.direct_seen=true;self.picker_serial=self.picker_serial.wrapping_add(1);self.manual_picker_at=now_ms();}
+                    }
+                }
+                // A delayed manual read cannot replace a newer regular fleet
+                // observation, and never changes HA election authority.
+                if task.fleet_serial==self.fleet_serial{self.manual_fleet=read.fleet;}
+                self.roster_snapshot=read.lines;
+            }else{self.reporter_at=0;self.reporter_rows=None;self.manual_fleet=None;self.manual_sync_at=0;self.manual_picker_at=0;self.roster_snapshot=vec![("Không xác minh được phiên đọc danh sách".into(),None,None,None)];}
         }
     }
     fn apply_sync_doc(&mut self,doc:crate::windows_realtime::SyncAgentDoc){
@@ -389,24 +398,28 @@ impl NativeBusiness{
         let now=now_ms();self.own_calls.iter().filter(|c|c.until>now).cloned().collect()
     }
     pub fn observation_lines(&self)->Vec<crate::picker_admin::Row>{
+        let now=now_ms();
         let verified=self.direct_seen&&self.sync.as_ref().is_some_and(|s|s.connected());
-        let mut out=vec![(if verified{format!("PDA_READY: {}",self.picker.rows.len())}
+        let manual_verified=self.direct_seen&&crate::roster_view::manual_fresh(self.manual_picker_at,now);
+        let mut out=vec![(if verified||manual_verified{format!("PDA_READY: {}",self.picker.rows.len())}
             else{"PDA: chưa có dữ liệu trực tiếp đã xác minh".into()},None,None,None)];
-        if let Some(s)=&self.sync_summary{if self.sync.as_ref().is_some_and(|l|l.connected()){out.push((s.clone(),None,None,None));}}
-        if verified{
+        if let Some(s)=&self.sync_summary{if self.sync.as_ref().is_some_and(|l|l.connected())||crate::roster_view::manual_fresh(self.manual_sync_at,now){out.push((s.clone(),None,None,None));}}
+        if verified||manual_verified{
             let mut rows:Vec<_>=self.picker.rows.iter().map(|(id,p)|{
                 let mut label=format!("PDA · PICKER · {} · {} · {} · {} · {}",p.label,p.metadata[0],p.metadata[1],p.metadata[2],p.metadata[3]);
                 if let Some(a)=self.activity.picker(id,p.generation){label.push_str(&format!(" · {} · {}",a.label,crate::shared_schedule::hhmm(a.at)));}
                 label.push_str(if p.picklist{" · PICKLIST"}else{" · LOGIN"});
-                let activity=self.activity.picker(id,p.generation).map(|a|format!("{} · {}",crate::roster_view::local_time(Some(a.at)),a.label))
-                    .unwrap_or_else(||crate::roster_view::local_time(crate::roster_view::session_ms(&p.metadata[3])));
+                let activity=self.activity.picker(id,p.generation).map(|a|format!("{} · {}",a.label,crate::activity::display_time(a.at)))
+                    .unwrap_or_else(||format!("Đăng nhập: {}",crate::roster_view::local_time(crate::roster_view::session_ms(&p.metadata[2]))));
                 let d=crate::roster_view::detail(crate::roster_view::Filter::Picker,&p.metadata[0],&p.code,&p.name,"PICKER",&format!("{} / PDA",p.metadata[1]),&p.metadata[2],&activity,"Phiên PDA ghi nhận",if p.picklist{"PICKLIST"}else{"LOGIN"},None);
-                (label,self.picker.target(id),None,Some(d))
+                // A manual REST observation is display-only without the
+                // connected authoritative listener; never grant a kick target.
+                (label,if verified{self.picker.target(id)}else{None},None,Some(d))
             }).collect();
             rows.sort_by(|a,b|a.0.cmp(&b.0).then(a.1.as_ref().map(|t|&t.user).cmp(&b.1.as_ref().map(|t|&t.user))));out.extend(rows);
         }
         if self.roster_task.is_some(){out.push(("Đang đọc danh sách từ 4 nguồn…".into(),None,None,None));}
-        let now=now_ms();let manual_fresh=self.roster_last>0&&now>=self.roster_last&&now-self.roster_last<=300_000;
+        let manual_fresh=crate::roster_view::manual_fresh(self.roster_last,now);
         if manual_fresh{out.extend(self.roster_snapshot.iter().cloned());}
         out.push(("— Web / Reporter —".into(),None,None,None));
         if self.reporter_at>0&&now>=self.reporter_at&&now-self.reporter_at<=300_000{
@@ -414,7 +427,9 @@ impl NativeBusiness{
         }else{out.push(("Chưa xác minh được Web / Reporter".into(),None,None,None));}
         let source=if manual_fresh{self.manual_fleet.as_ref().unwrap_or(&self.fleet)}else{&self.fleet};
         let fleet=source.iter().filter(|v|v.presence.heartbeat_ms>0&&(-60_000..=crate::ha_wire::PRESENCE_FRESH_MS).contains(&now.saturating_sub(v.presence.heartbeat_ms))).cloned().collect();
-        out.extend(crate::roster_view::fleet_rows(fleet,&self.ha.instance));
+        out.extend(crate::roster_view::fleet_rows_with_activity(fleet,&self.ha.instance,|id,owner|{
+            self.activity.agent(id,owner).map(|a|format!("{} · {}",a.label,crate::activity::display_time(a.at)))
+        }));
         if !self.activity.healthy(){out.push(("Không lưu được hàng đợi hoạt động; dữ liệu cũ được giữ nguyên.".into(),None,None,None));}
         out
     }
@@ -442,7 +457,7 @@ impl NativeBusiness{
     }
     fn stop_sync(&mut self)->Result<(),Error>{
         if let Some(p)=self.sync.as_mut(){p.stop().map_err(|_|Error::HaStopUnverified)?;}
-        self.sync=None;self.own_calls.clear();self.bulk_preview=None;self.direct_seen=false;self.picker_serial=self.picker_serial.wrapping_add(1);self.sync_summary=None;self.activity.invalidate();self.handoff=None;self.handoff_receipt=None;self.support_request=None;
+        self.sync=None;self.own_calls.clear();self.bulk_preview=None;self.direct_seen=false;self.manual_picker_at=0;self.manual_sync_at=0;self.picker_serial=self.picker_serial.wrapping_add(1);self.sync_summary=None;self.activity.invalidate();self.handoff=None;self.handoff_receipt=None;self.support_request=None;
         if self.consent_stream{self.consent=None;}Ok(())
     }
     fn stop_locks(&mut self){self.unlock_task=None;self.locks=None;self.lock_next=0;self.lock_backoff=2000;}
@@ -697,7 +712,7 @@ impl<'a> SessionRuntime<'a>{
         let rate_epoch=Arc::new(AtomicU64::new(0));let mut confirm=crate::confirm_runtime::ConfirmRuntime::default();confirm.attach_rate_revision(rate_epoch.clone());
         Ok(NativeBusiness{ha:self.start_ha()?,confirm,history,incident:Default::default(),incident_task:None,locks:None,rate_epoch,lock_next:0,lock_backoff:2000,unlock_task:None,fleet:Vec::new(),pending:None,reconnect:crate::windows_realtime::Reconnect::default(),picker:PickerRoster::default(),sync:None,sync_next:0,sync_backoff:2000,sync_version:0,coordination_signal:String::new(),direct_seen:false,sync_summary:None,activity,summary:Default::default(),
             consent:None,consent_stream:false,consent_terminal:String::new(),consent_poll:0,consent_task:None,
-            handoff:None,handoff_seen:String::new(),handoff_receipt:None,handoff_sent:None,support_started:now_ms(),support_seen:String::new(),support_request:None,log_receipts:Default::default(),roster_task:None,roster_last:0,roster_snapshot:vec![],manual_fleet:None,reporter_task:None,reporter_last:0,reporter_at:0,reporter_rows:None,picker_serial:0,kick_task:None,kick_circuit:0,call_close_task:None,contact_task:None,bulk_task:None,bulk_preview:None,own_calls:vec![],remote_inbox:Default::default(),remote_issue:None,remote_claim:None})
+            handoff:None,handoff_seen:String::new(),handoff_receipt:None,handoff_sent:None,support_started:now_ms(),support_seen:String::new(),support_request:None,log_receipts:Default::default(),roster_task:None,roster_last:0,roster_snapshot:vec![],manual_fleet:None,fleet_serial:0,manual_picker_at:0,manual_sync_at:0,reporter_task:None,reporter_last:0,reporter_at:0,reporter_rows:None,picker_serial:0,kick_task:None,kick_circuit:0,call_close_task:None,contact_task:None,bulk_task:None,bulk_preview:None,own_calls:vec![],remote_inbox:Default::default(),remote_issue:None,remote_claim:None})
     }
     /// Exact v195 AgentSync observation, available in all authenticated roles.
     /// Shared signals request an authority refresh; never grant PRIMARY.
@@ -863,7 +878,7 @@ impl<'a> SessionRuntime<'a>{
         if !b.ha.matches(&self.instance,&s){return Err(Error::IdentityChanged);}
         let instance=self.instance.clone();let cancel=Arc::new(AtomicBool::new(false));let flag=cancel.clone();
         let actor=s.clone();let join=std::thread::Builder::new().name("supra-roster-refresh".into()).spawn(move||{let rows=roster_snapshot(&s,&instance,&flag);wake();rows}).map_err(|_|Error::LocalStorage)?;
-        b.roster_last=now;b.reporter_last=now;b.reporter_at=0;b.reporter_rows=None;b.roster_snapshot.clear();b.manual_fleet=None;b.roster_task=Some(RosterTask{cancel,actor,picker_serial:b.picker_serial,picker_revision:b.picker.revision,join:Some(join)});Ok(())
+        b.roster_last=now;b.reporter_last=now;b.reporter_at=0;b.reporter_rows=None;b.roster_snapshot.clear();b.manual_fleet=None;b.manual_picker_at=0;b.manual_sync_at=0;b.roster_task=Some(RosterTask{cancel,actor,picker_serial:b.picker_serial,picker_revision:b.picker.revision,fleet_serial:b.fleet_serial,join:Some(join)});Ok(())
     }
     // v195 existing five-minute Reporter cadence; no new timer, fleet or
     // Firestore query. Manual refresh shares the attempt throttle.
@@ -895,7 +910,7 @@ impl<'a> SessionRuntime<'a>{
         let mut reclaim_event=None;
         let batch=b.sync.as_mut().and_then(|p|p.drain());
         if let Some(batch)=batch{
-            if batch.invalidated{b.own_calls.clear();b.bulk_preview=None;b.direct_seen=false;b.picker_serial=b.picker_serial.wrapping_add(1);b.sync_summary=None;b.activity.invalidate();b.handoff=None;b.handoff_receipt=None;b.support_request=None;if b.consent_stream{b.consent=None;}b.ha.coordinator.request_refresh();}
+            if batch.invalidated{b.own_calls.clear();b.bulk_preview=None;b.direct_seen=false;b.manual_picker_at=0;b.manual_sync_at=0;b.picker_serial=b.picker_serial.wrapping_add(1);b.sync_summary=None;b.activity.invalidate();b.handoff=None;b.handoff_receipt=None;b.support_request=None;if b.consent_stream{b.consent=None;}b.ha.coordinator.request_refresh();}
             if let Some(h)=batch.handoff{b.handoff=h;}
             for r in batch.drive{b.log_receipts.push(r);}
             if let Some(r)=batch.support{b.support_request=r.filter(|r|r.id!=b.support_seen&&r.fresh(now_ms(),b.support_started));}
@@ -1075,6 +1090,13 @@ impl<'a> SessionRuntime<'a>{
     }
     /// Activity delivery is independent of Confirm/ACK and starts only for
     /// pending local events. The worker re-verifies the current shared session.
+    pub fn record_manual_activity(&self,b:&mut NativeBusiness,confirm:bool){
+        if !b.stopping(){
+            if let Some(s)=self.session.as_ref().filter(|s|b.ha.matches(&self.instance,s)&&s.expires_at_ms>now_ms()){
+                b.activity.record_agent(s,&self.instance,confirm,now_ms());
+            }
+        }
+    }
     pub fn business_activity_cycle(&self,b:&mut NativeBusiness,wake:std::sync::Arc<dyn Fn()+Send+Sync>){
         if !b.stopping(){
             if let Some(s)=self.session.as_ref().filter(|s|b.ha.matches(&self.instance,s)){
@@ -1094,8 +1116,8 @@ impl<'a> SessionRuntime<'a>{
         ->Result<Option<Vec<crate::presence::View>>,Error>{
         let result=self.ha_cycle(&mut b.ha,local,office,probe,generation);
         match &result{
-            Ok(Some(rows))=>b.fleet=rows.clone(),
-            Err(_)=>{b.fleet.clear();b.stop_pending()?;},
+            Ok(Some(rows))=>{b.fleet=rows.clone();b.fleet_serial=b.fleet_serial.wrapping_add(1);b.manual_fleet=None;},
+            Err(_)=>{b.fleet.clear();b.fleet_serial=b.fleet_serial.wrapping_add(1);b.manual_fleet=None;b.stop_pending()?;},
             _=>{},
         }
         result

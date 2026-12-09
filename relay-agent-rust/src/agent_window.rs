@@ -319,6 +319,13 @@ fn manual_text(status:&str)->&str{
         "WMS_CONFIRM_ACTION_UNAVAILABLE"=>"Nút xác nhận trên WMS chưa khả dụng",
         "WMS_CONFIRM_RESPONSE_MISSING"|"CONFIRM_IN_PROGRESS_OR_UNCERTAIN"=>"Chưa xác minh được kết quả; tìm lại trước khi thao tác",
         "WMS_CONFIRM_ERROR_AFTER_CLICK"=>"WMS phản hồi lỗi sau khi xác nhận",
+        "CONFIRM_REJECTED"=>"Supra từ chối xác nhận",
+        "CONFIRM_CONFLICT"=>"Xung đột trạng thái PickList",
+        "SESSION_EXPIRED"|"WEB_CONFIRM_REQUIRED"=>"Web Confirm chưa sẵn sàng",
+        "FORBIDDEN"=>"Supra từ chối quyền xác nhận",
+        "PROXY_BLOCK"|"PROXY_AUTH_REQUIRED"|"TRANSPORT_FAIL"=>"Kết nối Supra đang gián đoạn",
+        "RATE_LIMITED"=>"Hệ thống đang giới hạn yêu cầu",
+        "SERVER_ERROR"=>"Supra đang lỗi máy chủ",
         "WMS_SESSION_REQUIRED"=>"Web Confirm hoặc phiên Agent chưa sẵn sàng",
         "NOT_FOUND"=>"Không tìm thấy PickList",
         "AMBIGUOUS_PICKLIST"=>"Có nhiều PickList trùng số đuôi",
@@ -1479,6 +1486,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
                     let terms=supra_agent_core::confirm_search::manual_terms(&raw).ok_or(Error::BrowserUnavailable)?;
                     let w=web.as_mut().ok_or(Error::BrowserUnavailable)?;
                     let selection=w.manual_search(&mut runtime,&terms)?;
+                    if let Some(b)=business.owner.as_mut(){runtime.record_manual_activity(b,false);}
                     message=if selection.overflow{"Có hơn 50 kết quả; nhập thêm số để thu hẹp."}
                     else if selection.ambiguous>0{"Có từ khóa khớp nhiều PickList; chọn đúng mã đầy đủ."}
                     else if selection.codes.is_empty(){"Không tìm thấy PickList phù hợp."}
@@ -1486,6 +1494,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
                     else if selection.auto.is_some(){"Đã xử lý kết quả duy nhất; xem trạng thái từng dòng."}
                     else{"Đã tìm PickList; chọn dòng cần xác nhận."};
                     rows=selection.codes.into_iter().map(|c|(c,"READY")).collect();
+                    if let Some(b)=business.owner.as_mut(){runtime.record_manual_activity(b,true);}
                     if let Some(code)=selection.auto{
                         let index=rows.iter().position(|(c,_)|*c==code).ok_or(Error::BrowserUnavailable)?;
                         manual_rows_confirm(&mut runtime,&mut web,&mut rows,Some(index))?;

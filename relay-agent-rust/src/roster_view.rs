@@ -76,8 +76,9 @@ pub fn picker_lines(f:&Value)->Option<Vec<String>>{
     if get_int(f,"schema_version")!=4||get_string(f,"presence_source")!="ANDROID_SESSION_AUTHORITY"{return None;}
     let a=f.pointer("/pickers/arrayValue")?.as_object()?;
     let empty=vec![];let values=match a.get("values"){None=>&empty,Some(v)=>v.as_array()?};
+    if values.len()>2000{return None;}
     let mut rows=std::collections::BTreeMap::<String,(i64,String)>::new();
-    for row in values.iter().take(2000){
+    for row in values{
         let Some(p)=row.pointer("/mapValue/fields")else{continue;};
         let id=get_string(p,"user_id");if id.trim().is_empty()||get_string(p,"status")!="PDA_READY"{continue;}
         let Some(code)=clean(get_string(p,"employee_code"),160)else{continue;};
@@ -144,10 +145,17 @@ pub fn refresh_status(sources:[bool;4])->Vec<String>{
 }
 pub fn sync_lines(f:&Value)->Option<Vec<String>>{
     if get_int(f,"schema_version")!=4||get_int(f,"version")<=0{return None;}
-    let day=clean(get_string(f,"counter_business_day"),32)?;
-    Some(vec![format!("Ngày {day} · nhận {} · xác nhận {} · lỗi {}",get_int(f,"received_total").max(0),get_int(f,"confirmed_total").max(0),get_int(f,"error_total").max(0))])
+    let (day,n)=crate::daily_summary::sync_totals(f)?;
+    Some(vec![format!("Ngày {day} · nhận {} · xác nhận {} · lỗi {}",n.received,n.confirmed,n.errors)])
 }
-pub fn fleet_rows(mut rows:Vec<crate::presence::View>,instance:&str)->Vec<crate::picker_admin::Row>{
+pub fn manual_fresh(at:i64,now:i64)->bool{
+    at>0&&now.checked_sub(at).is_some_and(|age|(0..=300_000).contains(&age))
+}
+pub fn fleet_rows(rows:Vec<crate::presence::View>,instance:&str)->Vec<crate::picker_admin::Row>{
+    fleet_rows_with_activity(rows,instance,|_,_|None)
+}
+pub fn fleet_rows_with_activity(mut rows:Vec<crate::presence::View>,instance:&str,
+    activity:impl Fn(&str,&str)->Option<String>)->Vec<crate::picker_admin::Row>{
     fn rank(r:Role)->u8{match r{Role::Primary=>0,Role::NextA=>1,Role::NextB=>2,Role::DeepHibernate=>3}}
     rows.sort_by(|a,b|rank(a.role).cmp(&rank(b.role)).then(a.machine.cmp(&b.machine)));
     rows.into_iter().filter_map(|r|{
@@ -156,9 +164,10 @@ pub fn fleet_rows(mut rows:Vec<crate::presence::View>,instance:&str)->Vec<crate:
         let role=match r.role{Role::Primary=>"PRIMARY",Role::NextA=>"NEXT_A",Role::NextB=>"NEXT_B",Role::DeepHibernate=>"DEEP_HIBERNATE"};
         let state=if r.presence.wms_ready{"Web sẵn sàng"}else{"Web chưa sẵn sàng"};
         let build=format!("v{}",r.build);let at=local_time(Some(r.presence.heartbeat_ms));
-        let mut d=detail(Filter::Agent,"",&user,&machine,role,&format!("{build} / Agent"),"",&at,state,"HA_FLEET",None);
+        let observed=activity(&r.presence.instance,&r.user).unwrap_or_else(||"Chưa ghi nhận thao tác".into());
+        let mut d=detail(Filter::Agent,"",&user,&machine,role,&format!("{build} / Agent"),"",&observed,state,"HA_FLEET",None);
         d.fleet=Some([user.clone(),machine.clone(),role.into(),state.into(),build.clone(),at.clone()]);
-        Some((format!("AGENT · {user} · {machine} · {role} · {state} · {build} · {at}"),None,target,Some(d)))
+        Some((format!("AGENT · {user} · {machine} · {role} · {state} · {build} · {at} · {observed}"),None,target,Some(d)))
     }).collect()
 }
 #[cfg(test)]
@@ -202,6 +211,28 @@ mod tests{
         let t=crate::picker_admin::Target{user:"u".into(),uid:"uid".into(),generation:1,label:"Fixture".into()};
         let rows=vec![("PDA · PICKER · Fixture".into(),Some(t.clone()),None,None),("PDA · PICKER · Duplicate".into(),Some(t.clone()),None,None),plain("Web".into())];
         assert_eq!(all_picker_targets(&rows),vec![t]);
+    }
+    #[test]fn manual_snapshot_and_counter_read_reject_stale_or_malformed(){
+        assert!(manual_fresh(100,300_100));assert!(!manual_fresh(100,300_101));assert!(!manual_fresh(100,99));assert!(!manual_fresh(0,100));
+        let f=json!({"schema_version":{"integerValue":"4"},"version":{"integerValue":"1"},
+            "counter_business_day":{"stringValue":"20261209"},"received_total":{"integerValue":"2"},
+            "confirmed_total":{"integerValue":"1"},"error_total":{"integerValue":"1"}});
+        assert!(sync_lines(&f).is_some());
+        let mut bad=f;bad.as_object_mut().unwrap().remove("error_total");assert!(sync_lines(&bad).is_none());
+        let f=json!({"schema_version":{"integerValue":"4"},"presence_source":{"stringValue":"ANDROID_SESSION_AUTHORITY"},
+            "pickers":{"arrayValue":{"values":vec![json!({});2001]}}});
+        assert!(picker_lines(&f).is_none());
+    }
+    #[test]fn fleet_activity_is_not_heartbeat(){
+        let row=crate::presence::View{presence:crate::ha_election::Presence{instance:"one".into(),heartbeat_ms:1_800_000_000_000,wms_ready:true},
+            user:"operator".into(),machine:"pc".into(),build:195,role:Role::Primary};
+        let none=fleet_rows(vec![row.clone()],"one");
+        assert_eq!(none[0].3.as_ref().unwrap().cells[6],"Chưa ghi nhận thao tác");
+        let known=fleet_rows_with_activity(vec![row],"one",|id,owner|{
+            assert_eq!(id,"one");assert_eq!(owner,"operator");Some("Tìm kiếm PickList".into())
+        });
+        assert_eq!(known[0].3.as_ref().unwrap().cells[6],"Tìm kiếm PickList");
+        assert_ne!(known[0].3.as_ref().unwrap().fleet.as_ref().unwrap()[5],"Tìm kiếm PickList");
     }
     #[test]fn manual_refresh_reports_every_combination_of_four_sources(){
         for bits in 0u8..16{

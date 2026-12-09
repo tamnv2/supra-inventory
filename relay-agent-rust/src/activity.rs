@@ -37,6 +37,15 @@ impl Entry{
             request:s("request_id")?,label:s("label")?,terminal:v.get("terminal")?.as_bool()?};
         a.valid().then_some(a)
     }
+    /// E103 local Agent observations use the same owner display-login as
+    /// relay_poc_agents. Never store PickList codes or credential material.
+    pub fn agent(instance:&str,login:&str,user:&str,confirm:bool,now:i64)->Option<Self>{
+        let display=if login.trim().is_empty(){user.trim()}else{login.trim()};
+        let owner=display.rsplit_once(':').filter(|(_,tail)|!tail.is_empty()).map(|(_,tail)|tail.trim()).unwrap_or(display);
+        let e=Self{kind:"A".into(),id:instance.into(),owner:owner.into(),generation:0,at:now,
+            request:String::new(),label:if confirm{"Xử lý xác nhận PickList thủ công"}else{"Tìm kiếm PickList"}.into(),terminal:true};
+        e.valid().then_some(e)
+    }
     pub fn picker(w:&crate::confirm_wire::Work,result:Option<&str>,now:i64,previous:Option<&Self>)->Option<Self>{
         if w.session_generation<=0||w.created_ms<=0||w.created_ms>now.saturating_add(5000){return None;}
         let terminal=result.is_some();
@@ -79,6 +88,13 @@ pub fn parse_outbox(raw:&str)->Result<Rows,Error>{
     let raw=raw.strip_prefix('\u{feff}').unwrap_or(raw);
     if raw.trim().is_empty(){return Err(Error::InvalidDocument);}
     parse(raw)
+}
+pub fn agent_for<'a>(rows:&'a Rows,instance:&str,owner:&str)->Option<&'a Entry>{
+    rows.get(&("A".into(),instance.into())).filter(|e|e.owner==owner)
+}
+pub fn display_time(at:i64)->String{
+    at.checked_add(7*3_600_000).and_then(crate::confirm_wire::utc_stamp)
+        .map(|s|format!("{} {}/{}/{}",&s[11..19],&s[8..10],&s[5..7],&s[..4])).unwrap_or_else(||"—".into())
 }
 pub fn ordered(rows:&Rows)->Vec<Entry>{
     let mut v=rows.values().cloned().collect::<Vec<_>>();
@@ -199,6 +215,20 @@ mod tests{
         for n in 0..80{merge(&mut rows,entry(&format!("p{n}"),1,n+1000,true));}trim(&mut rows);
         assert_eq!(rows.len(),64);assert!(parse(&encode(&rows)).unwrap()==rows);
         assert!(parse("[{}]").is_err());
+    }
+    #[test]fn agent_activity_exact_owner_and_vietnam_timestamp(){
+        let at=ha_wire::utc_ms("2026-12-08T17:30:45Z").unwrap();
+        let e=Entry::agent("instance","ADMIN:operator","app-id",false,at).unwrap();
+        assert_eq!(e.owner,"operator");assert_eq!(e.label,"Tìm kiếm PickList");assert!(e.terminal);
+        assert_eq!(display_time(at),"00:30:45 09/12/2026");
+        let mut rows=Rows::new();assert!(merge(&mut rows,e));
+        assert!(agent_for(&rows,"instance","operator").is_some());
+        assert!(agent_for(&rows,"instance","other").is_none());
+        assert!(agent_for(&rows,"other","operator").is_none());
+        let e=Entry::agent("instance","","app-id",true,at+1).unwrap();
+        assert_eq!(e.owner,"app-id");assert_eq!(e.label,"Xử lý xác nhận PickList thủ công");
+        assert!(merge(&mut rows,e));assert!(agent_for(&rows,"instance","operator").is_none());
+        assert!(Entry::agent("","","",false,at).is_none());
     }
     #[test]fn local_projection_keeps_500_pickers_without_expanding_shared_outbox(){
         let mut rows=Rows::new();
