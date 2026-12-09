@@ -65,6 +65,17 @@ fn vn_time(ms:i64)->String{
     let seconds=(ms/1000+7*3600).rem_euclid(86400);
     format!("{:02}:{:02}:{:02}",seconds/3600,seconds/60%60,seconds%60)
 }
+// D161HistoryValues uses vi-VN N0 (period thousands separators), without locale-dependent allocation or I/O.
+fn operation_text(ms:i64)->String{
+    if ms<=0{return String::new();}
+    let digits=ms.to_string();
+    let mut out=String::with_capacity(digits.len()+digits.len()/3+3);
+    for (i,c) in digits.bytes().enumerate(){
+        if i>0&&(digits.len()-i)%3==0{out.push('.');}
+        out.push(char::from(c));
+    }
+    out.push_str(" ms");out
+}
 fn view_row(row:&Value,now:i64)->[String;11]{
     let user=string(&row["employee_code"]);
     let level=number(&row["lock_level"]);let minutes=number(&row["lock_minutes"]);let until=number(&row["locked_until_ms"]);
@@ -75,7 +86,7 @@ fn view_row(row:&Value,now:i64)->[String;11]{
         string(&row["display_name"]).into(),string(&row["contractor_name"]).into(),string(&row["input_text"]).into(),
         string(&row["result"]).into(),string(&row["full_picklist"]).into(),
         if wrong>0{wrong.to_string()}else{String::new()},lock,
-        if operation>0{format!("{operation} ms")}else{String::new()},string(&row["processing_agent_user"]).into()]
+        operation_text(operation),string(&row["processing_agent_user"]).into()]
 }
 pub struct History{dir:PathBuf,day:String,rows:BTreeMap<String,Value>,invalid:usize,revision:u64}
 impl History{
@@ -168,6 +179,30 @@ impl History{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn history_duration_uses_vietnamese_grouping(){
+        assert_eq!(operation_text(0),"");assert_eq!(operation_text(-1),"");
+        assert_eq!(operation_text(999),"999 ms");assert_eq!(operation_text(1000),"1.000 ms");
+        assert_eq!(operation_text(1234567),"1.234.567 ms");
+        let row=json!({"operation_ms":1234});
+        assert_eq!(view_row(&row,0)[9],"1.234 ms");
+    }
+    #[test]fn history_rollover_at_exact_05_vn_rejects_prior_day_snapshot(){
+        let base=std::env::temp_dir().join(format!("rust-history-boundary-{}",std::process::id()));
+        let _=fs::remove_dir_all(&base);
+        let boundary=(1_800_000_000_000i64/86_400_000)*86_400_000+22*3_600_000;
+        let prior=shared_schedule::key(boundary-1).unwrap();
+        let next=shared_schedule::key(boundary).unwrap();
+        assert_ne!(prior,next);
+        let mut h=History::new(base.clone());
+        h.load_day(boundary-1).unwrap();
+        h.merge_shared(boundary-1,&prior,r#"[{"r":"prior","s":"Đã xác nhận"}]"#).unwrap();
+        assert_eq!(h.view(boundary-1).rows.len(),1);
+        h.merge_shared(boundary,&prior,r#"[{"r":"stale","s":"Đã xác nhận"}]"#).unwrap();
+        assert_eq!(h.view(boundary).day,next);
+        assert!(h.view(boundary).rows.is_empty());
+        h.merge_shared(boundary,&next,r#"[{"r":"new","s":"Đã xác nhận"}]"#).unwrap();
+        assert_eq!(h.view(boundary).rows.len(),1);
+    }
     #[test]fn view_order_and_duplicate_merge_revision(){
         let now=1_800_000_000_000;
         let day=shared_schedule::key(now).unwrap();
