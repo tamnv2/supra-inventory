@@ -36,7 +36,7 @@ impl Snapshot{
                 metrics.map(|m|m[i-6].clone()).unwrap_or_else(||"N/A".into())
             }else{
                 billed.or(local).map(|m|m[i-10].clone()).unwrap_or_else(||{
-                    if i==11{month_target(id).map(|n|amount(n,if id=="cf_worker_cpu"{"microseconds"}else if matches!(id.as_str(),"cf_d1_storage"|"rtdb_monthly_sent"){"bytes"}else if id=="cf_do_sql_storage"{"GB-tháng"}else{""})).unwrap_or_else(||"N/A".into())}
+                    if i==11{month_target(id).map(|n|monthly_target_text(id,n,if id=="cf_worker_cpu"{"microseconds"}else if matches!(id.as_str(),"cf_d1_storage"|"rtdb_monthly_sent"){"bytes"}else if id=="cf_do_sql_storage"{"GB-tháng"}else{""})).unwrap_or_else(||"N/A".into())}
                     else{"N/A".into()}
                 })
             })
@@ -114,7 +114,7 @@ pub fn cards(day:Option<&Snapshot>,cycle:Option<&Snapshot>,now:i64)->Vec<Card>{
         let mut ratio=percent(&field(8));
         if id=="rtdb_monthly_sent"{target=calendar_days(now).map(|d|format!("{} / ngày (tham chiếu)",amount(10_000_000_000.0/d,"bytes"))).unwrap_or_else(||"N/A".into());ratio=None;}
         let cycle=month_target(id).map(|n|{
-            let mut target=field(11);if target=="N/A"{target=amount(n,unit);}
+            let mut target=field(11);if target=="N/A"{target=monthly_target_text(id,n,unit);}
             let used=field(10);let p=percent(&field(12));
             (format!("{used} / {target}"),p)
         });
@@ -122,7 +122,7 @@ pub fn cards(day:Option<&Snapshot>,cycle:Option<&Snapshot>,now:i64)->Vec<Card>{
         let mut scope=if row.is_none()&&group==0{"Cloudflare · TK chung".into()}else{field(2)};
         let status=if row.is_none(){"NO_DATA".into()}else{field(4)};
         if missing_early_samples(series,id,&status,now){scope.push_str(" · THIẾU MẪU ĐẦU CA");}
-        out.push(Card{group,title:format!("{label} · {cadence} phút"),amount:field(6),scope,status,source:field(5),target,percent:ratio,cycle,forecast:field(9),
+        out.push(Card{group,title:format!("{label} · {cadence} phút"),amount:field(6),scope,status,source:source_time_label(&field(5)),target,percent:ratio,cycle,forecast:field(9),
             points:series.map(|s|s.points.iter().map(|&(t,n)|(t,f64::from_bits(n))).collect()).unwrap_or_default(),gap_ms:cadence.saturating_mul(3).max(20)*60_000});
     }}
     out
@@ -213,7 +213,18 @@ fn cycle_metric(item:&Value,id:&str,now:i64,bounds:Option<(i64,i64)>)->Option<[S
         total
     };
     if !used.is_finite(){return None;}
-    Some([amount(used,&unit),amount(target,&unit),format!("{:.1}% · {}",used*100.0/target,severity(used*100.0/target))])
+    Some([amount(used,&unit),monthly_target_text(id,target,&unit),format!("{:.1}% · {}",used*100.0/target,severity(used*100.0/target))])
+}
+// v195 E089MonthlyTargetText: distinguish decimal GB, binary GiB and GB-month.
+fn monthly_target_text(id:&str,target:f64,unit:&str)->String{
+    match id{"cf_do_sql_storage"=>"2,5 GB-tháng".into(),"cf_d1_storage"=>"2,5 GiB".into(),
+        "rtdb_monthly_sent"=>"10 GB".into(),_=>amount(target,unit)}
+}
+fn source_time_label(raw:&str)->String{
+    let formatted=(||{let at=crate::ha_wire::utc_ms(raw)?.checked_add(7*HOUR)?;
+        let s=crate::confirm_wire::utc_stamp(at)?;
+        Some(format!("Mẫu: {} {}/{}",s.get(11..16)?,s.get(8..10)?,s.get(5..7)?))})();
+    formatted.unwrap_or_else(||"Mẫu: chưa có".into())
 }
 fn amount(n:f64,unit:&str)->String{
     if unit=="microseconds"{format!("{:.0} ms",n/1000.0)}
@@ -489,6 +500,18 @@ mod tests{
         assert!(cycle.due(now));cycle.started(now);assert!(!cycle.due(now));
         assert!(cycle.due(now+300_000));cycle.succeeded(now+300_000);
         assert!(!cycle.due(now+DAY));assert!(cycle.due(now+DAY+300_000));
+    }
+    #[test]fn v195_month_target_units_and_source_timestamp(){
+        let now=crate::ha_wire::utc_ms("2026-12-07T01:00:00Z").unwrap();
+        let all=cards(None,None,now);
+        for (id,expected) in [("cf_do_sql_storage","2,5 GB-tháng"),("cf_d1_storage","2,5 GiB"),("rtdb_monthly_sent","10 GB")]{
+            let c=all.iter().find(|c|c.title.starts_with(id)).unwrap();
+            assert_eq!(c.cycle.as_ref().unwrap().0,format!("N/A / {expected}"));
+            assert_eq!(c.source,"Mẫu: chưa có");
+        }
+        assert_eq!(source_time_label("2026-12-06T19:34:00Z"),"Mẫu: 02:34 07/12");
+        assert_eq!(source_time_label("N/A"),"Mẫu: chưa có");
+        assert_eq!(monthly_target_text("cf_worker_requests",5000000.0,"operations"),"5000000 operations");
     }
     #[test]fn v195_targets_rolling_email_gauge_and_complete_cycle(){
         let at=|s|crate::ha_wire::utc_ms(s).unwrap();

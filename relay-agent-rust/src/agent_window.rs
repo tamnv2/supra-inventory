@@ -2187,7 +2187,7 @@ fn apply_history_edits(grid:H,old:&HistoryView,new:&HistoryView,edits:&[HistoryE
                 if if insert{result!=index as isize}else{result==0}{return false;}
             }
         }
-        unsafe{SendMessageW(grid,0x1004,0,0)}==new.rows.len()as isize
+        (unsafe{SendMessageW(grid,0x1004,0,0)})==new.rows.len()as isize
     })();
     unsafe{SendMessageW(grid,0x000b,1,0);InvalidateRect(grid,ptr::null(),0);}
     complete
