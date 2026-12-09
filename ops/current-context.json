@@ -18,30 +18,30 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E478",
+    "checkpoint_id": "D173-E479",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_E478_E477_NATIVE_5_OF_5_PASS__57_OF_92_PARITY__USAGE_REPAIR_PENDING_CI__PARITY_HOLD",
+    "status": "RUST_E479_E478_NATIVE_5_OF_5_PASS__ICON_RESOURCE_CODED__57_OF_92_PARITY_HOLD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
-    "source_ci_sha": "2eb9f04bcd3993c7bbb627b580b7c7e83b93b0a3",
+    "source_ci_sha": "bc368b5f3a4b17f40dd3018e4ad6a77790107104",
     "source_ci_run_ids": [
-      48311603350,
-      48311602529,
-      48311602879,
-      48311602998
+      48315766394,
+      48315766635,
+      48315766319,
+      48315766490
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "E477 native 5/5 and three guards PASS, no CODED to promote. P79/P81 source-retirement obligations reconciled against actual v195 E089 route and exact E477 native evidence. P43/P82 usage repairs prepared (date-only billing cache buckets, early-source gap marker, target-aware hatch and risk colors); those full obligations remain TODO. 57 PASS/0 CODED/35 TODO. E478 exact CI pending; remaining physical groups not all independently audited/repaired.",
+    "scope": "E478 exact Native 5/5 and three guards PASS; no CODED to promote. P86/P90 approved 64x64 v195 icon resource and native window/tray integration CODED; exact E479 native CI pending. 57 PASS/2 CODED/33 TODO. P88 and P84 remaining packaging/update function anchors retained; not all remaining groups independently re-audited/repaired.",
     "parity_verified_items": 57,
-    "parity_coded_items": 0,
-    "parity_todo_items": 35,
+    "parity_coded_items": 2,
+    "parity_todo_items": 33,
     "parity_tracker": "relay-agent-rust/PARITY_CHECKLIST.md",
     "parity_next_queue": [
       "P01",
@@ -75,9 +75,7 @@
       "P82",
       "P83",
       "P84",
-      "P86",
       "P88",
-      "P90",
       "P91"
     ],
     "parity_total_items": 92

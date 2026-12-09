@@ -75,6 +75,7 @@ extern "system"{
     fn SetProcessDPIAware()->i32;
     fn GetDpiForWindow(hwnd:H)->u32;
     fn LoadIconW(instance:H,name:*const u16)->H;
+    fn GetClassLongPtrW(hwnd:H,index:i32)->usize;
     fn RegisterWindowMessageW(name:*const u16)->u32;
     fn CreatePopupMenu()->H;
     fn AppendMenuW(menu:H,flags:u32,id:usize,text:*const u16)->i32;
@@ -206,10 +207,16 @@ fn tray_data(hwnd:H)->NotifyIconData{
     data.size=std::mem::size_of::<NotifyIconData>() as u32;data.window=hwnd;data.id=1;
     data
 }
-fn tray_add(hwnd:H)->bool{
+// ID matches the linked RT_GROUP_ICON; LoadIconW returns a shared handle.
+fn agent_icon()->H{unsafe{LoadIconW(GetModuleHandleW(ptr::null()),101usize as *const u16)}}
+fn tray_icon_data(hwnd:H)->NotifyIconData{
     let mut data=tray_data(hwnd);data.flags=7;data.callback=WM_TRAY;
-    data.icon=unsafe{LoadIconW(ptr::null_mut(),32512usize as *const u16)};
+    data.icon=agent_icon();
     for (out,unit) in data.tip.iter_mut().zip(wide("SUPRA Inventory Agent Rust 2.0.0")){*out=unit;}
+    data
+}
+fn tray_add(hwnd:H)->bool{
+    let mut data=tray_icon_data(hwnd);
     !data.icon.is_null()&&unsafe{Shell_NotifyIconW(0,&mut data)!=0}
 }
 fn tray_remove(hwnd:H){let mut data=tray_data(hwnd);unsafe{Shell_NotifyIconW(2,&mut data);}}
@@ -3255,8 +3262,9 @@ fn create_window()->io::Result<(H,Controls)>{
     unsafe{SetProcessDPIAware();}
     let instance=unsafe{GetModuleHandleW(ptr::null())};
     let name=wide("SupraInventoryRustV2AgentMain");
+    let icon=agent_icon();if icon.is_null(){return Err(io::Error::other("AGENT_ICON_RESOURCE_MISSING"));}
     let class=WndClass{style:3,proc:Some(wndproc),cls_extra:0,wnd_extra:0,instance,
-        icon:ptr::null_mut(),cursor:unsafe{LoadCursorW(ptr::null_mut(),32512usize as *const u16)},
+        icon,cursor:unsafe{LoadCursorW(ptr::null_mut(),32512usize as *const u16)},
         background:6usize as H,menu:ptr::null(),class:name.as_ptr()};
     if unsafe{RegisterClassW(&class)}==0{return Err(io::Error::last_os_error());}
     register_proof(instance)?;register_consent(instance)?;register_sku_approval(instance)?;register_network_editor(instance)?;desktop_chart::register(instance)?;agent_usage_cards::register(instance)?;
@@ -3419,6 +3427,9 @@ fn isolated_business_ui_smoke(state:&mut State,hwnd:H)->bool{
 }
 fn startup_smoke()->io::Result<i32>{
     let (hwnd,controls)=create_window()?;
+    let icon=agent_icon();
+    // Verify the real PE resource, window class and actual tray-add payload.
+    let icon_ok=!icon.is_null()&&unsafe{GetClassLongPtrW(hwnd,-14)}==icon as usize&&tray_icon_data(hwnd).icon==icon;
     controls.layout(hwnd,true,false,false,false,false,false,false,false,false,false,false);
     // Exercise the actual report control, including a non-first column,
     // without loading any local session or history.
@@ -3476,7 +3487,7 @@ fn startup_smoke()->io::Result<i32>{
     let closed=unsafe{IsWindow(hwnd)==0};
     if !closed{unsafe{DestroyWindow(hwnd);}}
     STATE.with(|slot|{slot.borrow_mut().take();});
-    Ok(if labels&&hidden&&restored&&closed&&popup_ok&&sku_popup_ok&&history_ok&&desktop_hidden&&desktop_restored&&usage_ok&&business_ui_ok{0}else{2})
+    Ok(if icon_ok&&labels&&hidden&&restored&&closed&&popup_ok&&sku_popup_ok&&history_ok&&desktop_hidden&&desktop_restored&&usage_ok&&business_ui_ok{0}else{2})
 }
 fn config()->Option<(&'static str,&'static str)>{
     // Only the existing protected build inputs. Never log these or embed
