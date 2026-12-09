@@ -760,7 +760,9 @@ impl<'a> SessionRuntime<'a>{
         match result{
             Ok((g,shared))=>{b.picker.revoke(&task.command.target,g);b.picker_serial=b.picker_serial.wrapping_add(1);Some(Ok(shared))},
             Err(Error::Auth(auth::Error::Http(401))) if !task.command.refreshed&&!task.cancel.load(Ordering::Acquire)=>{
-                let retry=(||{self.refresh_session(true)?;let s=self.session.as_ref().ok_or(Error::NotAuthenticated)?.clone();
+                let retry=(||{
+                    if claim_realtime_refresh(&mut b.realtime_refresh_at,std::time::Instant::now()){self.refresh_session(true)?;}
+                    let s=self.session.as_ref().ok_or(Error::NotAuthenticated)?.clone();
                     if !b.ha.matches(&self.instance,&s){return Err(Error::IdentityChanged);}
                     let mut command=task.command.clone();command.refreshed=true;
                     b.kick_task=Some(launch_kick(s,self.instance.clone(),gateway,command,wake)?);Ok(())})();
@@ -1297,35 +1299,46 @@ impl<'a> SessionRuntime<'a>{
         let activity=std::cell::RefCell::new(&mut b.activity);
         let was_degraded=b.incident.degraded();
         let mut browser=crate::confirm_incident::ObservedWeb{inner:browser,health:&mut b.incident,now:now_ms};
-        let result=self.confirm_cycle(&mut b.confirm,&mut b.ha.coordinator,&mut WindowsSessionTransport,
-            sample,proof,&mut browser,ready,poll,listener,network,token,crate::usage_guard::reserve_resilience,
+        let mut durable=|doc:&crate::confirm_wire::Pending,out:&crate::confirm_wire::Outcome|{
+            if let Some(w)=doc.work(){
+                summary.ack(w.created_ms);
+                if picker.borrow().accepts_activity(w){activity.borrow_mut().observe(w,Some(&out.result),now_ms());}
+                picker.borrow_mut().observe(w);
+            }
+            if history.borrow_mut().record_ack(now_ms(),&agent,doc,out).is_err(){history_error.set(true);}
+        };
+        self.refresh_if_needed()?;
+        let before=self.session.as_ref().ok_or(Error::NotAuthenticated)?.clone();
+        let mut result=self.confirm_cycle(&mut b.confirm,&mut b.ha.coordinator,&mut WindowsSessionTransport,
+            &sample,&proof,&mut browser,ready,poll,listener,network,token,crate::usage_guard::reserve_resilience,
             |fields|picker.borrow_mut().apply(fields),|w|{
                 if let Some(cancel)=sku_cancel{cancel.store(true,Ordering::Release);}
                 if picker.borrow().accepts_activity(w){activity.borrow_mut().observe(w,None,now_ms());}
                 picker.borrow_mut().observe(w);
                 let contractor=contractors.get(&(w.picker_user_id.clone(),w.picker_uid.clone(),w.session_generation)).map(String::as_str).unwrap_or("");
                 if history.borrow_mut().record_pending_with_contractor(now_ms(),&agent,w,contractor).is_err(){history_error.set(true);}
-            },|doc,out|{
-                if let Some(w)=doc.work(){
-                    summary.ack(w.created_ms);
-                    if picker.borrow().accepts_activity(w){activity.borrow_mut().observe(w,Some(&out.result),now_ms());}
-                    picker.borrow_mut().observe(w);
-                }
-                if history.borrow_mut().record_ack(now_ms(),&agent,doc,out).is_err(){history_error.set(true);}
-            })?;
-        drop(activity);drop(picker);drop(history);drop(browser);
+            },&mut durable)?;
+        // The rejected token never reaches a verification read. Refresh on
+        // the existing coalesced owner lane, then rebind authority and resume
+        // only the exact interrupted ACK before this business cycle returns.
+        let refresh_needed=result.stats.ack_auth_failed||matches!(result.rest_error,Some(StoreError::Http(401|403)));
+        if refresh_needed&&claim_realtime_refresh(&mut b.realtime_refresh_at,std::time::Instant::now()){
+            self.refresh_session(true)?;
+            let next=self.session.as_ref().ok_or(Error::NotAuthenticated)?.clone();
+            if result.stats.ack_auth_failed&&next.id_token!=before.id_token&&b.ha.matches(&self.instance,&next){
+                let context=crate::confirm_wire::AckContext{instance:&self.instance,machine:&self.machine,network};
+                let mut roles=WindowsSessionTransport;
+                let mut authority=crate::confirm_authority::Bound::new(&next,&self.instance,&mut self.store,&mut roles,&mut b.ha.coordinator,&sample,&proof);
+                b.confirm.recover_rejected(&next,&context,&mut authority,&mut WindowsSessionTransport,&mut result.stats,now_ms(),
+                    |ms|std::thread::sleep(std::time::Duration::from_millis(ms)),&mut durable);
+            }
+            b.ha.coordinator.request_refresh();
+        }
+        drop(durable);drop(activity);drop(picker);drop(history);drop(browser);
         if b.incident.degraded()!=was_degraded{b.ha.coordinator.request_refresh();}
         b.activity.flush();
         if !b.ha.coordinator.coordination_healthy(){lease.clear();b.stop_pending()?;}
         if history_error.get(){return Err(Error::HistoryStorage);}
-        if (result.stats.ack_auth_failed||matches!(result.rest_error,Some(StoreError::Http(401|403))))&&
-            claim_realtime_refresh(&mut b.realtime_refresh_at,std::time::Instant::now()){
-            // Same session/role check in refresh_session. No WMS re-execution,
-            // new worker or retry timer. The next existing ingress cycle sees
-            // the refreshed actor and retains cached terminal evidence.
-            self.refresh_session(true)?;
-            b.ha.coordinator.request_refresh();
-        }
         Ok(result)
     }
     /// Caller stops ingress before joining REST, lease and shared role.
@@ -1447,6 +1460,37 @@ impl crate::sku_worker::SessionProof for SkuProof<'_,'_>{
 #[cfg(test)]
 mod picker_convergence_tests{
     use super::*;
+    #[test]fn single_picker_gateway_reuses_command_and_never_falls_back_on_http_denial(){
+        use crate::auth::{Transport,Endpoint,Response,Error};
+        use serde_json::{json,Value};
+        struct Fixture{responses:std::collections::VecDeque<Result<Response,Error>>,calls:Vec<(Endpoint,Value)>}
+        impl Transport for Fixture{
+            fn post(&mut self,e:Endpoint,b:&Value,bearer:Option<&str>)->Result<Response,Error>{
+                if e==Endpoint::PickerRevoke{assert_eq!(bearer,Some("fixture-token"));}
+                if e==Endpoint::Gateway{assert!(bearer.is_none());assert_eq!(b["id_token"],"fixture-token");}
+                self.calls.push((e,b.clone()));self.responses.pop_front().expect("unexpected provider call")
+            }
+        }
+        let s=AuthenticatedSession{id_token:"fixture-token".into(),refresh_token:"fixture-refresh".into(),
+            firebase_uid:"fixture".into(),app_user_id:"fixture".into(),login_name:"fixture".into(),
+            role:"ADMIN".into(),base_role:"ADMIN".into(),expires_at_ms:i64::MAX};
+        let target=crate::picker_admin::Target{user:"picker".into(),uid:"uid".into(),generation:2,label:"fixture".into()};
+        let id="single-0123456789abcdef0123456789abcdef";
+        let body=json!({"ok":true,"status":"android_session_revoked","session_signal":"PUBLISHED_AFTER_AUTHORITY",
+            "request_id":id,"user_id":"picker","firebase_uid":"uid","revoked_generation":3});
+        let mut f=Fixture{responses:[Err(Error::Network),Ok(Response{status:200,body:body.clone()})].into(),calls:vec![]};
+        assert_eq!(auth::revoke_picker(&mut f,&s,&target,"rust",id),Ok(3));
+        assert_eq!(f.calls.len(),2);assert_eq!(f.calls[1].0,Endpoint::Gateway);
+        assert_eq!(f.calls[1].1["action"],"agent_picker_revoke_one");
+        for key in ["request_id","user_id","firebase_uid","revoked_generation","agent_instance_id"]{assert_eq!(f.calls[0].1[key],f.calls[1].1[key]);}
+        for status in [401,403,404,500]{
+            let mut f=Fixture{responses:[Ok(Response{status,body:Value::Null})].into(),calls:vec![]};
+            assert_eq!(auth::revoke_picker(&mut f,&s,&target,"rust",id),Err(Error::Http(status)));assert_eq!(f.calls.len(),1);
+        }
+        let mut wrong=body;wrong["request_id"]=json!("single-ffffffffffffffffffffffffffffffff");
+        let mut f=Fixture{responses:[Err(Error::Network),Ok(Response{status:200,body:wrong})].into(),calls:vec![]};
+        assert_eq!(auth::revoke_picker(&mut f,&s,&target,"rust",id),Err(Error::InvalidResponse));
+    }
     #[test]fn bulk_preview_matches_count_and_expires_without_clock_wrap(){
         assert!(current_bulk_preview(Some((1000,3)),3,1000));
         assert!(current_bulk_preview(Some((1000,3)),3,61000));

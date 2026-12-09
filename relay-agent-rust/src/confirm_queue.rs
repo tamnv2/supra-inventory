@@ -56,7 +56,7 @@ impl Cadence{
 }
 struct Terminal{owner:Owner,doc:Pending,outcome:Outcome,at:i64,durable:bool}
 #[derive(Default)]
-pub struct Queue{terminal:HashMap<String,Terminal>,pub cadence:Cadence,contractors:HashMap<(String,String,i64),String>}
+pub struct Queue{terminal:HashMap<String,Terminal>,pub cadence:Cadence,contractors:HashMap<(String,String,i64),String>,rejected:Option<(String,confirm_wire::RejectedAck)>}
 #[derive(Default,Debug,PartialEq,Eq)]
 pub struct Stats{pub pending:usize,pub acked:usize,pub foreign_terminal:usize,pub deferred:usize,pub control_acked:usize,pub ack_auth_failed:bool}
 fn same_request(a:&Pending,b:&Pending)->bool{
@@ -75,6 +75,7 @@ impl Queue{
         rates:&mut impl Rate,web:&mut dyn Web,ready:Readiness,listener:Vec<Pending>,rest:Option<RestResult>,
         mut clock:impl FnMut()->i64,mut token:impl FnMut()->String,mut sleep:impl FnMut(u64),
         mut presence:impl FnMut(&serde_json::Value)->Option<i64>,mut observed:impl FnMut(&confirm_wire::Work),mut durable:impl FnMut(&Pending,&Outcome))->Stats{
+        self.rejected=None;
         let mut stats=Stats::default();let now=clock();
         let contractors=std::mem::take(&mut self.contractors);
         self.terminal.retain(|_,x|(0..60_000).contains(&now.saturating_sub(x.at)));
@@ -106,8 +107,10 @@ impl Queue{
                 if stats.ack_auth_failed{stats.deferred+=1;continue;}
                 // Preserve original CAS revision. A conflict is resolved by
                 // readback, not a fresh write using a newer revision.
-                let a=confirm_wire::ack(t,s,&old.doc,&old.outcome,c,clock(),
-                    ||authority.owner().as_ref()==Some(&owner)&&authority.verify_ingress(),&mut sleep);
+                let mut rejected=None;
+                let a=confirm_wire::ack_record(t,s,&old.doc,&old.outcome,c,clock(),
+                    ||authority.owner().as_ref()==Some(&owner)&&authority.verify_ingress(),&mut sleep,&mut rejected);
+                if let Some(rejected)=rejected{self.rejected=Some((d.id().to_owned(),rejected));}
                 match a{
                     Ok(Ack::Durable)=>{old.durable=true;stats.acked+=1;durable(&old.doc,&old.outcome);},
                     Ok(Ack::AlreadyTerminal)=>{old.durable=true;stats.foreign_terminal+=1;},
@@ -151,8 +154,11 @@ impl Queue{
                 let item=Terminal{owner:owner.clone(),doc:doc.clone(),outcome:out,at:clock(),durable:false};
                 let old=self.terminal.entry(id).or_insert(item);
                 if stats.ack_auth_failed{stats.deferred+=1;continue;}
-                match confirm_wire::ack(t,s,&old.doc,&old.outcome,c,clock(),
-                    ||authority.owner().as_ref()==Some(&owner)&&authority.verify_ingress(),&mut sleep){
+                let mut rejected=None;
+                let result=confirm_wire::ack_record(t,s,&old.doc,&old.outcome,c,clock(),
+                    ||authority.owner().as_ref()==Some(&owner)&&authority.verify_ingress(),&mut sleep,&mut rejected);
+                if let Some(rejected)=rejected{self.rejected=Some((doc.id().to_owned(),rejected));}
+                match result{
                     Ok(Ack::Durable)=>{old.durable=true;stats.acked+=1;durable(&old.doc,&old.outcome);},
                     Ok(Ack::AlreadyTerminal)=>{old.durable=true;stats.foreign_terminal+=1;},
                     Err(Error::Http(401|403))=>{stats.ack_auth_failed=true;stats.deferred+=1;},
@@ -161,6 +167,25 @@ impl Queue{
             }
         }
         self.cadence.note_processed(clock(),stats.acked,stats.pending);stats
+    }
+    /// Same-cycle recovery is ACK-only. Never feed the document through WMS
+    /// again or manufacture a new revision after a lost lease or actor.
+    pub(crate) fn recover_rejected(&mut self,t:&mut impl Transport,s:&AuthenticatedSession,c:&AckContext<'_>,
+        authority:&mut impl Authority,stats:&mut Stats,now:i64,sleep:impl FnMut(u64),
+        mut durable:impl FnMut(&Pending,&Outcome)){
+        let Some((id,rejected))=self.rejected.take()else{return;};
+        let Some(old)=self.terminal.get_mut(&id)else{return;};
+        if old.durable||!(0..60_000).contains(&now.saturating_sub(old.at))||
+            !old.owner.valid_for(s,c)||authority.owner().as_ref()!=Some(&old.owner){return;}
+        let result=confirm_wire::resume_ack(t,s,&old.doc,&old.outcome,c,rejected,
+            ||authority.owner().as_ref()==Some(&old.owner)&&authority.verify_ingress(),sleep);
+        match result{
+            Ok(Ack::Durable)=>{old.durable=true;stats.acked+=1;stats.deferred=stats.deferred.saturating_sub(1);
+                stats.ack_auth_failed=false;durable(&old.doc,&old.outcome);},
+            Ok(Ack::AlreadyTerminal)=>{old.durable=true;stats.foreign_terminal+=1;stats.deferred=stats.deferred.saturating_sub(1);stats.ack_auth_failed=false;},
+            _=>{},
+        }
+        self.cadence.note_processed(now,stats.acked,stats.pending);
     }
 }
 #[cfg(test)]
@@ -232,6 +257,24 @@ mod tests{
             ||now()+36_000,||"test".into(),|_|{},|_|None,|_|panic!("no new WMS work"),|_,_|{});
         assert_eq!(second.acked,1);assert!(!second.ack_auth_failed);
         assert_eq!(t.calls,2);assert_eq!(web.clicks,1);
+    }
+    #[test]fn same_cycle_recovery_is_ack_only_and_generation_fenced(){
+        for lost in [false,true]{
+            let mut q=Queue::default();let mut auth=Auth{current:Some(owner()),allowed:true};let mut s=session();
+            let c=AckContext{instance:"rust",machine:"pc",network:"OFFICE"};
+            let mut rates=Rates;let mut web=Browser::default();
+            let mut t=Wire{r:[status(401),status(404),status(200)].into(),calls:0};
+            let mut stats=q.cycle(&mut t,&s,&c,&mut auth,&mut rates,&mut web,ready(),vec![pending()],None,
+                now,||"test".into(),|_|panic!("stale retry"),|_|None,|_|{},|_,_|panic!("not durable"));
+            s.id_token="refreshed-fixture".into();
+            if lost{let mut next=owner();next.generation="next".into();auth.current=Some(next);}
+            let mut count=0;
+            q.recover_rejected(&mut t,&s,&c,&mut auth,&mut stats,now()+1,|ms|assert_eq!(ms,150),|_,_|count+=1);
+            assert_eq!(count,usize::from(!lost));assert_eq!(stats.acked,usize::from(!lost));
+            assert_eq!(t.calls,if lost{1}else{3});assert_eq!(web.clicks,1);
+            q.recover_rejected(&mut t,&s,&c,&mut auth,&mut stats,now()+2,|_|panic!(),|_,_|panic!());
+            assert_eq!(t.calls,if lost{1}else{3});
+        }
     }
     #[test]fn roster_contractor_is_actor_bound_and_captured_in_durable_outcome(){
         for (uid,expected) in [("picker","Fixture contractor"),("foreign","")]{

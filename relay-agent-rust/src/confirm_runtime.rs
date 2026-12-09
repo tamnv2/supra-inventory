@@ -71,6 +71,11 @@ impl ConfirmRuntime{
         }
         CycleResult{stats,rest_error}
     }
+    pub(crate) fn recover_rejected(&mut self,s:&AuthenticatedSession,c:&AckContext<'_>,
+        authority:&mut impl Authority,wire:&mut impl Transport,stats:&mut Stats,now:i64,
+        sleep:impl FnMut(u64),durable:impl FnMut(&Pending,&Outcome)){
+        self.queue.recover_rejected(wire,s,c,authority,stats,now,sleep,durable);
+    }
     /// Caller stops ingress before shutdown. Join the one bounded read
     /// before releasing the session; it cannot mutate or ACK.
     pub fn stop(&mut self){

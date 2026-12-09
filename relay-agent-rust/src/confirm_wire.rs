@@ -198,25 +198,35 @@ fn read_ack(t:&mut impl Transport,s:&AuthenticatedSession,d:&Pending,c:&AckConte
         shared_schedule::key(w.created_ms).as_deref()==Some(g("business_day"));
     Some(if own{Ack::Durable}else{Ack::AlreadyTerminal})
 }
-/// Retry identical conditional ACK only, never the WMS mutation.
+/// An interrupted conditional commit retains its exact serialized bytes and
+/// remaining attempt budget, never a credential or a new WMS operation.
+pub(crate) struct RejectedAck{body:Vec<u8>,attempt:u64}
 pub fn ack(t:&mut impl Transport,s:&AuthenticatedSession,d:&Pending,o:&Outcome,c:&AckContext<'_>,now:i64,
-    mut verify:impl FnMut()->bool,mut sleep:impl FnMut(u64))->Result<Ack,Error>{
+    verify:impl FnMut()->bool,sleep:impl FnMut(u64))->Result<Ack,Error>{
+    ack_record(t,s,d,o,c,now,verify,sleep,&mut None)
+}
+pub(crate) fn ack_record(t:&mut impl Transport,s:&AuthenticatedSession,d:&Pending,o:&Outcome,c:&AckContext<'_>,now:i64,
+    mut verify:impl FnMut()->bool,mut sleep:impl FnMut(u64),rejected:&mut Option<RejectedAck>)->Result<Ack,Error>{
+    *rejected=None;
     if !o.should_ack||!verify(){return Ok(Ack::Deferred);}
     let b=serde_json::to_vec(&commit_value(&d.name,&d.revision,&ack_fields(s,d,o,c,now)?)).map_err(|_|Error::InvalidDocument)?;
     if !valid_commit_body(&b){return Err(Error::InvalidDocument);}
-    for attempt in 1..=3{
+    run_ack(t,s,d,o,c,b,1,&mut verify,&mut sleep,rejected)
+}
+fn run_ack(t:&mut impl Transport,s:&AuthenticatedSession,d:&Pending,o:&Outcome,c:&AckContext<'_>,
+    b:Vec<u8>,first:u64,verify:&mut impl FnMut()->bool,sleep:&mut impl FnMut(u64),rejected:&mut Option<RejectedAck>)->Result<Ack,Error>{
+    for attempt in first..=3{
         if attempt>1&&!verify(){return Ok(Ack::Deferred);}
         match send(t,s,"POST",COMMIT_PATH,Some(&b),false,"CONFIRM_ACK_DURABLE_COMMIT"){
             Ok(r) if ok(r.status)=>return Ok(Ack::Durable),
             result=>{
-                // Do not burn three attempts or an ACK read with a rejected
-                // credential. Preserve the exact terminal in Queue; the
-                // serialized session owner can refresh before its next ACK.
-                if result.as_ref().is_ok_and(|r|matches!(r.status,401|403)){return Err(Error::Http(result.as_ref().unwrap().status));}
-                if matches!(&result,Err(Error::Http(401|403))){return Err(result.err().unwrap());}
+                let rejected_status=match &result{Ok(r) if matches!(r.status,401|403)=>Some(r.status),
+                    Err(Error::Http(n @ (401|403)))=>Some(*n),_=>None};
+                if let Some(status)=rejected_status{
+                    *rejected=Some(RejectedAck{body:b,attempt});
+                    return Err(Error::Http(status));
+                }
                 if let Some(a)=read_ack(t,s,d,c,o){return Ok(a);}
-                // Firestore REST can encode a lost precondition as HTTP 400.
-                // Same original CAS only; never manufacture a new revision.
                 if result.as_ref().is_ok_and(|r|r.status==400&&serde_json::from_slice::<Value>(&r.body).ok().is_some_and(|v|v.pointer("/error/status").and_then(Value::as_str)==Some("FAILED_PRECONDITION"))){return Ok(Ack::Deferred);}
                 let e=match result{Ok(r)=>Error::Http(r.status),Err(e)=>e};
                 if matches!(e,Error::Http(409|412)){return Ok(Ack::Deferred);}
@@ -226,6 +236,17 @@ pub fn ack(t:&mut impl Transport,s:&AuthenticatedSession,d:&Pending,o:&Outcome,c
         }
     }
     Ok(Ack::Deferred)
+}
+/// The serialized caller has refreshed the same actor and rebound its lease
+/// proof. Read back first, then retry only the original conditional bytes
+/// within the original three-attempt budget (including the rejected attempt).
+pub(crate) fn resume_ack(t:&mut impl Transport,s:&AuthenticatedSession,d:&Pending,o:&Outcome,c:&AckContext<'_>,
+    rejected:RejectedAck,mut verify:impl FnMut()->bool,mut sleep:impl FnMut(u64))->Result<Ack,Error>{
+    if !verify(){return Ok(Ack::Deferred);}
+    if let Some(a)=read_ack(t,s,d,c,o){return Ok(a);}
+    if rejected.attempt>=3{return Ok(Ack::Deferred);}
+    sleep(150*rejected.attempt);
+    run_ack(t,s,d,o,c,rejected.body,rejected.attempt+1,&mut verify,&mut sleep,&mut None)
 }
 pub fn ack_presence(t:&mut impl Transport,s:&AuthenticatedSession,d:&Pending,c:&AckContext<'_>,count:i64,now:i64,verify:impl FnOnce()->bool)->Result<bool,Error>{
     if !matches!(&d.kind,Kind::Presence(_))||!verify(){return Ok(false);}
@@ -297,6 +318,34 @@ mod tests{
             let mut w=wire([response(code,Value::Null)]);
             assert_eq!(ack(&mut w,&session(),&parse(&doc()).unwrap(),&outcome(),&ctx(),ts(),||true,|_|panic!("stale retry")),Err(Error::Http(code)));
             assert_eq!(w.calls.len(),1);
+        }
+    }
+    #[test]fn refreshed_ack_reads_before_retry_and_reuses_exact_bytes_and_budget(){
+        let mut s=session();let d=parse(&doc()).unwrap();let o=outcome();let c=ctx();
+        let mut w=wire([response(503,Value::Null),response(404,Value::Null),response(401,Value::Null),
+            response(404,Value::Null),response(503,Value::Null),response(404,Value::Null)]);
+        let mut rejected=None;let mut waits=vec![];
+        assert_eq!(ack_record(&mut w,&s,&d,&o,&c,ts(),||true,|n|waits.push(n),&mut rejected),Err(Error::Http(401)));
+        s.id_token="refreshed-fixture".into();
+        assert_eq!(resume_ack(&mut w,&s,&d,&o,&c,rejected.unwrap(),||true,|n|waits.push(n)),Err(Error::Http(503)));
+        assert_eq!(waits,vec![150,300]);
+        assert_eq!(w.calls.iter().map(|c|c.0).collect::<Vec<_>>(),vec!["POST","GET","POST","GET","POST","GET"]);
+        assert_eq!(w.calls[0].2,w.calls[2].2);assert_eq!(w.calls[0].2,w.calls[4].2);
+    }
+    #[test]fn refreshed_ack_readback_does_not_repeat_visible_terminal_or_lost_authority(){
+        let mut s=session();let d=parse(&doc()).unwrap();let o=outcome();let c=ctx();
+        let mut visible=doc();visible["fields"]["status"]=ha_wire::string_field("ACK");
+        visible["fields"]["agent_instance_id"]=ha_wire::string_field("rust");
+        visible["fields"]["agent_admin_user_id"]=ha_wire::string_field("u");
+        visible["fields"]["lookup_status"]=ha_wire::string_field("CONFIRMED");
+        visible["fields"]["business_day"]=ha_wire::string_field(&shared_schedule::key(ts()).unwrap());
+        for allowed in [true,false]{
+            let mut w=wire([response(403,Value::Null),response(200,visible.clone())]);let mut rejected=None;
+            assert_eq!(ack_record(&mut w,&s,&d,&o,&c,ts(),||true,|_|panic!(),&mut rejected),Err(Error::Http(403)));
+            s.id_token="refreshed-fixture".into();
+            assert_eq!(resume_ack(&mut w,&s,&d,&o,&c,rejected.unwrap(),||allowed,|_|panic!("visible terminal must not retry")).unwrap(),
+                if allowed{Ack::Durable}else{Ack::Deferred});
+            assert_eq!(w.calls.len(),if allowed{2}else{1});
         }
     }
     #[test]fn ack_readback_requires_original_identity_and_owned_business_day(){
