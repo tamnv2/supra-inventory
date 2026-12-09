@@ -57,11 +57,14 @@ pub(super) fn create(parent:H,instance:H)->io::Result<H>{child(parent,instance,C
 fn selected(h:H)->bool{!h.is_null()&&h as isize != -1}
 unsafe fn fill(dc:H,r:&Rect,color:u32,frame:bool){let b=CreateSolidBrush(color);if !b.is_null(){if frame{FrameRect(dc,r,b);}else{FillRect(dc,r,b);}DeleteObject(b);}}
 unsafe fn label(dc:H,s:&str,mut r:Rect,color:u32){let t=wide(s);SetTextColor(dc,color);DrawTextW(dc,t.as_ptr(),(t.len()-1)as i32,&mut r,0x20|0x4|0x8000|0x800);}
-unsafe fn bar(dc:H,r:Rect,p:Option<f64>){
+// COLORREF values of the active E089RiskColor RGB palette.
+fn risk_color(p:f64)->u32{if p>=95.0{0x5c52e4}else if p>=70.0{0x3aa0e6}else{0x9caf10}}
+fn hatch_missing(p:Option<f64>,target_known:bool)->bool{target_known&&p.is_none()}
+unsafe fn bar(dc:H,r:Rect,p:Option<f64>,target_known:bool){
     let palt=agent_theme::palette();fill(dc,&r,palt.disabled,false);
     if let Some(p)=p{let end=r.left+((r.right-r.left)as f64*(p/100.0).clamp(0.0,1.0)).round()as i32;
-        if end>r.left{fill(dc,&Rect{right:end,..r},if p>=100.0{0x3838d0}else if p>=85.0{0x0088dd}else{palt.accent},false);}
-    }else{let b=CreateHatchBrush(5,palt.border);if !b.is_null(){FillRect(dc,&r,b);DeleteObject(b);}}
+        if end>r.left{fill(dc,&Rect{right:end,..r},risk_color(p),false);}
+    }else if hatch_missing(p,target_known){let b=CreateHatchBrush(5,palt.border);if !b.is_null(){FillRect(dc,&r,b);DeleteObject(b);}}
 }
 unsafe fn trend(dc:H,c:&Card,r:Rect,dpi:u32){
     let p=agent_theme::palette();fill(dc,&Rect{right:r.left+(r.right-r.left)/4,..r},p.disabled,false);
@@ -85,10 +88,10 @@ unsafe fn paint_card(dc:H,c:&Card,r:Rect,dpi:u32){
     label(dc,&c.title,line(8,24),p.text);label(dc,&c.amount,line(35,30),p.accent);
     label(dc,&c.scope,line(66,18),p.muted);trend(dc,c,line(88,56),dpi);
     label(dc,&format!("Ngày: {}",c.target),line(166,20),p.text);
-    bar(dc,line(188,7),c.percent);
+    bar(dc,line(188,7),c.percent,c.target!="N/A");
     label(dc,&format!("{} · {}",c.percent.map(|v|format!("{v:.1}%")).unwrap_or_else(||"N/A".into()),c.status),line(197,19),p.text);
     let shift=if let Some((target,ratio))=&c.cycle{
-        label(dc,&format!("Kỳ: {target}"),line(218,18),p.text);bar(dc,line(238,7),*ratio);37
+        label(dc,&format!("Kỳ: {target}"),line(218,18),p.text);bar(dc,line(238,7),*ratio,true);37
     }else{0};
     label(dc,&format!("Dự báo: {}",c.forecast),line(218+shift,18),p.muted);
     label(dc,&c.source,line(237+shift,17),p.muted);
@@ -132,6 +135,13 @@ pub(super) fn smoke(w:H)->bool{
     set(w,vec![]);unsafe{super::ShowWindow(w,0);}ok&&VIEW.with(|v|v.borrow().offset==0)
 }
 #[cfg(test)]mod tests{use super::*;
+    #[test]fn active_risk_threshold_and_missing_target_hatch_match_v195(){
+        assert_eq!(risk_color(0.0),0x9caf10);assert_eq!(risk_color(69.9),0x9caf10);
+        assert_eq!(risk_color(70.0),0x3aa0e6);assert_eq!(risk_color(94.9),0x3aa0e6);
+        assert_eq!(risk_color(95.0),0x5c52e4);assert_eq!(risk_color(100.0),0x5c52e4);
+        assert!(hatch_missing(None,true));assert!(!hatch_missing(None,false));
+        assert!(!hatch_missing(Some(0.0),true));
+    }
     #[test]fn source_card_geometry_is_ordered_and_bounded(){
         let cards=supra_agent_core::usage_view::cards(None,None,1_796_625_600_000);
         for (w,dpi) in [(660,96),(860,96),(1200,96),(1400,144)]{let mut count=0;

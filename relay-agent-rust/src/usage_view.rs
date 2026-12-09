@@ -89,6 +89,15 @@ pub struct Card{
     pub target:String,pub percent:Option<f64>,pub cycle:Option<(String,Option<f64>)>,pub forecast:String,
     pub points:Vec<(i64,f64)>,pub gap_ms:i64
 }
+// v195 E089Render explicitly reports missing early buckets for valid
+// non-gauge metrics. Use existing bounded, sorted source samples only.
+fn missing_early_samples(series:Option<&Series>,id:&str,status:&str,now:i64)->bool{
+    if !matches!(status,"OK"|"BILLING_PERIOD")||gauge(id){return false;}
+    let cadence=series.map(|s|s.cadence).unwrap_or_else(||cadence(id));
+    let threshold=(cadence.saturating_mul(2)+10).max(15)*60_000;
+    let elapsed=now.saturating_add(7*HOUR).rem_euclid(DAY);
+    elapsed>threshold&&series.and_then(|s|s.points.first()).is_none_or(|(at,_)|*at>threshold)
+}
 fn percent(s:&str)->Option<f64>{let p=s.split('%').next()?.parse::<f64>().ok()?;(p.is_finite()&&p>=0.0&&s.contains('%')).then_some(p)}
 pub fn cards(day:Option<&Snapshot>,cycle:Option<&Snapshot>,now:i64)->Vec<Card>{
     let day=day.filter(|s|s.day_key==day_key(now));
@@ -110,8 +119,9 @@ pub fn cards(day:Option<&Snapshot>,cycle:Option<&Snapshot>,now:i64)->Vec<Card>{
             (format!("{used} / {target}"),p)
         });
         let label=row.map(|r|r[0].as_str()).unwrap_or(id);
-        let scope=if row.is_none()&&group==0{"Cloudflare · TK chung".into()}else{field(2)};
+        let mut scope=if row.is_none()&&group==0{"Cloudflare · TK chung".into()}else{field(2)};
         let status=if row.is_none(){"NO_DATA".into()}else{field(4)};
+        if missing_early_samples(series,id,&status,now){scope.push_str(" · THIẾU MẪU ĐẦU CA");}
         out.push(Card{group,title:format!("{label} · {cadence} phút"),amount:field(6),scope,status,source:field(5),target,percent:ratio,cycle,forecast:field(9),
             points:series.map(|s|s.points.iter().map(|&(t,n)|(t,f64::from_bits(n))).collect()).unwrap_or_default(),gap_ms:cadence.saturating_mul(3).max(20)*60_000});
     }}
@@ -337,7 +347,7 @@ fn cache_projection(body:&[u8])->Option<Vec<u8>>{
             if points.len()>20_000{return None;}
             let mut p=Vec::with_capacity(points.len());
             for point in points{
-                let Some(at)=text(point,"at",64).filter(|s|crate::ha_wire::utc_ms(s).is_some())else{continue;};
+                let Some(at)=text(point,"at",64).filter(|s|stamp(s).is_some())else{continue;};
                 // Preserve invalid/missing values as null, never turn them into zero.
                 p.push(serde_json::json!({"at":at,"value":point.get("value").and_then(numeric)}));
             }
@@ -407,6 +417,36 @@ mod tests{
         assert_eq!(c[10].points,vec![(0,0.0),(7*HOUR,8.0)]);
         assert_eq!(c[10].gap_ms,20*60_000);
         assert!(cards(Some(&snap),None,now+DAY).iter().all(|c|c.points.is_empty()&&c.amount=="N/A"));
+    }
+    #[test]fn early_source_gap_matches_e089_without_inventing_points(){
+        let now=crate::ha_wire::utc_ms("2026-12-07T01:00:00Z").unwrap();
+        let raw=json!({"schema":"D173_VPS_USAGE_V1","collected_at":"2026-12-07T01:00:00Z","items":[
+            {"id":"firestore_reads","label":"Reads","status":"OK","sync_minutes":5,"points":[{"at":"2026-12-07T00:00:00Z","value":8}]},
+            {"id":"firestore_storage","label":"Storage","status":"OK","points":[{"at":"2026-12-07T00:00:00Z","value":8}]},
+            {"id":"firestore_writes","label":"Writes","status":"NO_DATA"}]});
+        let snap=parse_at(&serde_json::to_vec(&raw).unwrap(),now).unwrap();
+        let cards=cards(Some(&snap),None,now);
+        assert!(cards[10].scope.ends_with("THIẾU MẪU ĐẦU CA"));
+        assert_eq!(cards[10].points,vec![(7*HOUR,8.0)]);
+        assert!(!cards[11].scope.contains("THIẾU MẪU"));
+        assert!(!cards[16].scope.contains("THIẾU MẪU"));
+        let series=Series{cadence:5,points:vec![(20*60_000,0.0f64.to_bits())],unit:String::new()};
+        assert!(!missing_early_samples(Some(&series),"firestore_reads","OK",now));
+        assert!(missing_early_samples(None,"firestore_reads","OK",now));
+    }
+    #[test]fn cache_preserves_valid_daily_billing_dates_and_rejects_invalid_dates(){
+        let now=crate::ha_wire::utc_ms("2026-12-02T01:00:00Z").unwrap();
+        let raw=json!({"schema":"D173_VPS_USAGE_V1","collected_at":"2026-12-02T01:00:00Z","items":[
+            {"id":"cf_do_sql_storage","label":"Billing","status":"BILLING_PERIOD","cycle_start":"2026-12-01","cycle_end":"2027-01-01"},
+            {"id":"cf_worker_requests","label":"Worker","status":"OK","unit":"operations","points":[
+                {"at":"2026-12-01","value":100},{"at":"2026-12-02","value":0},{"at":"2026-02-30","value":999}]}]});
+        let bytes=serde_json::to_vec(&raw).unwrap();
+        let live=parse_at(&bytes,now).unwrap();
+        let cached=cache_projection(&bytes).unwrap();
+        let restored=parse_at(&cached,now).unwrap();
+        assert_eq!(live.cycle.get("cf_worker_requests"),restored.cycle.get("cf_worker_requests"));
+        assert_eq!(restored.cycle["cf_worker_requests"][0],"100 operations");
+        assert!(!String::from_utf8(cached).unwrap().contains("2026-02-30"));
     }
     #[test]fn usage_access_and_vietnam_pause(){
         assert!(allowed("tamnv2","synthetic"));assert!(allowed("ADMIN","synthetic"));
