@@ -22,6 +22,9 @@ fn colors(dark:bool)->Palette{if dark{
 #[link(name="gdi32")]
 extern "system"{
     fn CreateSolidBrush(color:u32)->H;
+    fn CreatePen(style:i32,width:i32,color:u32)->H;
+    fn MoveToEx(dc:H,x:i32,y:i32,old:*mut super::Point)->i32;
+    fn LineTo(dc:H,x:i32,y:i32)->i32;
     fn DeleteObject(object:H)->i32;
     fn SetTextColor(dc:H,color:u32)->u32;
     fn SetBkColor(dc:H,color:u32)->u32;
@@ -155,6 +158,28 @@ struct CustomDraw{header:NotifyHeader,stage:u32,dc:H,rect:Rect,item:usize,state:
 #[repr(C)]
 struct ListDraw{base:CustomDraw,text:u32,bk:u32,subitem:i32}
 fn is_nav(id:u32)->bool{[super::ID_OVERVIEW,super::ID_WEB_TAB,super::ID_MANUAL_TAB,super::ID_SKU_TAB,super::ID_PDA_TAB,super::ID_SHIFT_TAB,super::ID_HISTORY_TAB,super::ID_LOCK_TAB,super::ID_USAGE_TAB,super::ID_PERFORMANCE_TAB].contains(&(id as u16))}
+// D173 E079 20px vector icons, drawn only when the native button paints.
+fn nav_segments(id:u32)->&'static [(i32,i32,i32,i32)]{
+    match id as u16{
+        super::ID_OVERVIEW=>&[(1,9,10,2),(10,2,19,9),(4,9,4,19),(4,19,16,19),(16,19,16,9),(9,19,9,14),(9,14,12,14),(12,14,12,19)],
+        super::ID_SKU_TAB=>&[(10,1,18,5),(18,5,18,15),(18,15,10,19),(10,19,2,15),(2,15,2,5),(2,5,10,1),(2,5,10,10),(18,5,10,10),(10,10,10,19)],
+        super::ID_WEB_TAB=>&[(2,5,18,5),(18,5,18,16),(18,16,2,16),(2,16,2,5),(2,8,18,8),(5,6,6,6)],
+        super::ID_PERFORMANCE_TAB=>&[(1,13,4,6),(4,6,10,3),(10,3,16,6),(16,6,19,13),(10,13,16,6),(7,17,13,17)],
+        super::ID_USAGE_TAB=>&[(3,18,3,11),(3,11,6,11),(6,11,6,18),(9,18,9,5),(9,5,12,5),(12,5,12,18),(15,18,15,8),(15,8,18,8),(18,8,18,18)],
+        _=>&[(4,2,16,2),(16,2,16,18),(16,18,4,18),(4,18,4,2),(7,7,14,7),(7,11,14,11),(7,15,12,15)],
+    }
+}
+unsafe fn draw_nav_glyph(item:&DrawItem,color:u32){
+    let dpi=GetDpiForWindow(item.hwnd).max(96)as i32;let scale=|n:i32|n*dpi/96;
+    let x=item.rect.left+scale(10);let y=(item.rect.top+item.rect.bottom-scale(20))/2;
+    let pen=CreatePen(0,scale(2).max(1),color);if pen.is_null(){return;}
+    let prior=SelectObject(item.dc,pen);
+    if !prior.is_null()&&prior as isize!=-1{
+        for &(x1,y1,x2,y2) in nav_segments(item.id){MoveToEx(item.dc,x+scale(x1),y+scale(y1),ptr::null_mut());LineTo(item.dc,x+scale(x2),y+scale(y2));}
+        SelectObject(item.dc,prior);
+    }
+    DeleteObject(pen);
+}
 unsafe fn draw_item(item:&DrawItem)->bool{
     if !matches!(item.kind,3|4){return false;} // combo or button
     let p=palette();
@@ -175,7 +200,8 @@ unsafe fn draw_item(item:&DrawItem)->bool{
             if count<0{String::new()}else{String::from_utf16_lossy(&s[..(count as usize).min(n as usize)])}
         }
     };
-    let mut r=Rect{left:item.rect.left+6,top:item.rect.top,right:item.rect.right-6,bottom:item.rect.bottom};
+    let nav_inset=if nav{draw_nav_glyph(item,fg);34*GetDpiForWindow(item.hwnd).max(96)as i32/96}else{6};
+    let mut r=Rect{left:item.rect.left+nav_inset,top:item.rect.top,right:item.rect.right-6,bottom:item.rect.bottom};
     let font=font(item.hwnd);let old=SelectObject(item.dc,font);SetBkMode(item.dc,1);SetTextColor(item.dc,fg);
     let label=wide(&label);let flags=if item.kind==3||nav{0x20|0x4|0x8000}else{0x1|0x4|0x20|0x8000};
     DrawTextW(item.dc,label.as_ptr(),(label.len()-1)as i32,&mut r,flags);
@@ -228,6 +254,12 @@ pub(super) unsafe fn message(hwnd:H,msg:u32,w:usize,l:isize,main:bool)->Option<i
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn vector_nav_glyphs_are_bounded_to_twenty_pixels(){
+        for id in [super::super::ID_OVERVIEW,super::super::ID_SKU_TAB,super::super::ID_WEB_TAB,super::super::ID_PERFORMANCE_TAB,super::super::ID_USAGE_TAB,super::super::ID_HISTORY_TAB]{
+            let segments=nav_segments(id as u32);assert!(!segments.is_empty());
+            assert!(segments.iter().all(|&(a,b,c,d)|[a,b,c,d].iter().all(|v|(0..=20).contains(v))));
+        }
+    }
     #[test]fn vn_auto_boundaries_and_palette(){
         assert!(!Choice::Auto.dark_at(-3_600_000)); // UTC 23:00 = VN 06:00
         assert!(!Choice::Auto.dark_at(10*3_600_000));

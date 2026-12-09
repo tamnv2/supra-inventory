@@ -105,6 +105,20 @@ impl Log{
 impl Drop for Log{
     fn drop(&mut self){self.record(Code::Stop,1);self.sender.take();if let Some(j)=self.join.take(){let _=j.join();}}
 }
+/// Open the fixed current local log, not an arbitrary command or a provider URL.
+#[cfg(windows)]
+pub fn open_current(dir:&Path)->io::Result<()>{
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name="shell32")]
+    extern "system"{fn ShellExecuteW(hwnd:*mut std::ffi::c_void,verb:*const u16,file:*const u16,
+        parameters:*const u16,directory:*const u16,show:i32)->isize;}
+    let path=dir.join(name(0));
+    if !path.is_file(){return open_folder(dir);}
+    let file:Vec<u16>=path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let verb:Vec<u16>="open".encode_utf16().chain(std::iter::once(0)).collect();
+    if unsafe{ShellExecuteW(std::ptr::null_mut(),verb.as_ptr(),file.as_ptr(),std::ptr::null(),std::ptr::null(),1)}>32{Ok(())}
+    else{Err(io::Error::other("LOG_OPEN_FAILED"))}
+}
 pub fn open_folder(dir:&Path)->io::Result<()>{
     fs::create_dir_all(dir)?;
     std::process::Command::new("explorer.exe").arg(dir).spawn().map(|_|())

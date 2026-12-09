@@ -122,15 +122,22 @@ fn receipt_line(state:&str,receipt:&Value)->String{
         receipt_value(receipt,"source_rows"),receipt_value(receipt,"created"),receipt_value(receipt,"updated"),
         receipt_value(receipt,"hidden"),receipt_value(receipt,"unchanged"))
 }
-fn row(v:&Value,manual:bool)->String{
+fn row_cells(v:&Value,manual:bool)->[String;6]{
     let slot=text(v,"slot");
     let title=if manual{"Thủ công".into()}else if slot=="INITIAL_05"{"FULL 05:00".into()}else{format!("DELTA {}",slot.strip_prefix("DELTA_").unwrap_or(""))};
     let at=number(v,if manual{"authorized_at_ms"}else{"scheduled_at_ms"}).unwrap_or(0);
     let complete=crate::roster_view::session_ms(text(v,"complete_at")).map(scheduled).unwrap_or_else(||"—".into());
     let receipt=serde_json::from_str::<Value>(text(v,"receipt_json")).unwrap_or(Value::Null);
     let state=text(v,"state");
-    format!("{title} · {} · {} · {} · {} · {}",scheduled(at),display_state(state),
-        complete,receipt_value(&receipt,"actor_display"),receipt_line(state,&receipt))
+    [title,scheduled(at),display_state(state).into(),complete,receipt_value(&receipt,"actor_display"),receipt_line(state,&receipt)]
+}
+fn row(v:&Value,manual:bool)->String{row_cells(v,manual).join(" · ")}
+/// Source-derived presentation, not a second schedule or authority.
+#[derive(Clone,Debug,Default,PartialEq,Eq)]
+pub struct DisplayView{pub summary:Vec<String>,pub rows:Vec<[String;6]>,pub manual:Vec<[String;5]>}
+impl DisplayView{
+    pub fn message(s:&str)->Self{Self{summary:vec![s.into()],rows:vec![],manual:vec![]}}
+    fn lines(&self)->Vec<String>{let mut out=self.summary.clone();out.extend(self.rows.iter().map(|r|r.join(" · ")));out.extend(self.manual.iter().map(|r|format!("Thủ công · {}",r.join(" · "))));out}
 }
 // Existing v195 D168SkuSharedState / FirestoreAgentSync.SetSkuStatus.
 // E140_6 is the Worker schedule, not the mixed-fleet projection schema:
@@ -196,13 +203,14 @@ fn merge_terminal(previous:&str,incoming:&str)->Option<String>{
     }
     encode_terminal(&day,&next)
 }
-pub fn terminal_lines(raw:&str,now:i64)->Option<Vec<String>>{
+fn terminal_display(raw:&str,now:i64)->Option<DisplayView>{
     let (d,rows)=parse_terminal(raw)?;
     if day(now).ok().as_deref()!=Some(d.as_str()){return None;}
-    let mut lines=vec![format!("Ngày {d} · Trạng thái hoàn tất đồng bộ từ Agent")];
-    for k in SHARED_SLOTS.iter().rev(){if let Some(v)=rows.get(*k){lines.push(row(v,false));}}
-    Some(lines)
+    let mut view=DisplayView::message(&format!("Ngày {d} · Trạng thái hoàn tất đồng bộ từ Agent"));
+    for k in SHARED_SLOTS.iter().rev(){if let Some(v)=rows.get(*k){view.rows.push(row_cells(v,false));}}
+    Some(view)
 }
+pub fn terminal_lines(raw:&str,now:i64)->Option<Vec<String>>{terminal_display(raw,now).map(|v|v.lines())}
 #[derive(Clone)]
 pub struct TerminalSnapshot{version:i64,revision:String,raw:String}
 impl TerminalSnapshot{
@@ -215,6 +223,7 @@ impl TerminalSnapshot{
         Some(Self{version,revision:revision.into(),raw:raw.into()})
     }
     pub fn lines(&self,now:i64)->Option<Vec<String>>{terminal_lines(&self.raw,now)}
+    pub fn display(&self,now:i64)->Option<DisplayView>{terminal_display(&self.raw,now)}
 }
 fn terminal_fields(raw:&str,version:i64,now:i64)->Value{
     use crate::ha_wire as h;
@@ -289,7 +298,7 @@ fn full_summary(day:&str,rows:&[Value])->Vec<String>{
         "Đường gửi SKU: Agent → Cloudflare Worker → InventoryCore (không dùng Google Script)".into(),
         "Trạng thái DONE chỉ xác nhận từ Worker, không dùng dữ liệu máy cục bộ.".into()]
 }
-pub struct ScheduleView{pub slots:Vec<Slot>,pub lines:Vec<String>,pub terminal:Option<String>}
+pub struct ScheduleView{pub slots:Vec<Slot>,pub lines:Vec<String>,pub terminal:Option<String>,pub display:DisplayView}
 pub fn load(worker:&mut impl Worker,day:&str)->Result<ScheduleView,Error>{
     let v=worker.send("schedule",&json!({"day_vn":day}))?;
     let rows=v["slots"].as_array().ok_or(Error::WorkerRejected)?;
@@ -299,10 +308,11 @@ pub fn load(worker:&mut impl Worker,day:&str)->Result<ScheduleView,Error>{
         Ok(Slot{slot:text(v,"slot").into(),state:text(v,"state").into(),scheduled_at_ms})
     }).collect::<Result<Vec<_>,Error>>()?;
     if !valid_service_slots(&slots){return Err(Error::WorkerRejected);}
-    let mut lines=full_summary(day,rows);
-    for k in SERVICE_SLOTS{if let Some(v)=rows.iter().find(|v|text(v,"slot")==k){lines.push(row(v,false));}}
-    if let Some(recent)=v["recent_manual"].as_array(){for v in recent.iter().take(5){lines.push(row(v,true));}}
-    Ok(ScheduleView{slots,lines,terminal:terminal_from_worker(day,rows)})
+    let mut display=DisplayView{summary:full_summary(day,rows),rows:vec![],manual:vec![]};
+    for k in SERVICE_SLOTS{if let Some(v)=rows.iter().find(|v|text(v,"slot")==k){display.rows.push(row_cells(v,false));}}
+    if let Some(recent)=v["recent_manual"].as_array(){for v in recent.iter().take(5){let [_,a,b,c,d,e]=row_cells(v,true);display.manual.push([a,b,c,d,e]);}}
+    let lines=display.lines();
+    Ok(ScheduleView{slots,lines,terminal:terminal_from_worker(day,rows),display})
 }
 pub fn manual_slot(worker:&mut impl Worker,day:&str,instance:&str,generation:&str,run_id:&str,credential:&str)->Result<String,Error>{
     if credential.is_empty()||credential.encode_utf16().count()>128||run_id.len()!=32||
@@ -426,6 +436,16 @@ mod transaction_tests{
         assert_eq!(display_state("CLAIMED"),"Đang chuẩn bị cập nhật");
         assert_eq!(display_state("STAGING"),"Đang gửi danh sách SKU");
         assert_eq!(scheduled(0),"—");
+    }
+    #[test]fn typed_sku_grid_preserves_actor_and_receipt_as_distinct_cells(){
+        let row=json!({"slot":"INITIAL_05","state":"DONE","scheduled_at_ms":1760000000000i64,
+            "receipt_json":"{\"actor_display\":\"Fixture · A\",\"source_rows\":12,\"created\":3}"});
+        let cells=row_cells(&row,false);
+        assert_eq!(cells[0],"FULL 05:00");assert_eq!(cells[4],"Fixture · A");
+        assert!(cells[5].contains("SKU 12"));assert!(cells[5].contains("mới 3"));
+        let view=DisplayView{summary:vec!["Fixture".into()],rows:vec![cells.clone()],manual:vec![]};
+        assert_eq!(view.lines()[1],cells.join(" · "));assert_eq!(view.rows[0].len(),6);
+        assert!(DisplayView::message("Chưa xác minh").rows.is_empty());
     }
     #[test]fn full_summary_uses_worker_state_and_receipt_not_local_export(){
         let day="2026-12-09";let receipt=json!({"actor_display":"Fixture","source_rows":100,"created":2,"updated":3,"hidden":0,"unchanged":95});
