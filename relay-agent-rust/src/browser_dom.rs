@@ -84,8 +84,11 @@ impl<W:Wire> Browser<W>{
     }
     pub fn page_size_100(&mut self)->Result<(),Error>{
         self.require_ready()?;
+        diag::page_size(false);
         let v=self.client.evaluate(PAGE_SIZE,DOM_TIMEOUT)?;
-        if matches!(field(&v,"result"),"ALREADY_100"|"CHANGED_100"){Ok(())}else{Err(Error::NotReady)}
+        let proven=matches!(field(&v,"result"),"ALREADY_100"|"CHANGED_100");
+        diag::page_size(proven);
+        if proven{Ok(())}else{Err(Error::NotReady)}
     }
     pub fn scan(&mut self,terms:&[String])->Result<Value,Error>{
         self.require_ready()?;
@@ -184,7 +187,11 @@ impl<W:Wire> Browser<W>{
             if remaining<Duration::from_millis(120){break;}
             thread::sleep(Duration::from_millis(120));
             let Some(remaining)=deadline.checked_duration_since(Instant::now())else{break;};
-            match self.client.evaluate(&post,remaining.min(DOM_TIMEOUT)){
+            // Reuse this terminal poll; only the final budget slice requests a
+            // diagnostic snapshot. Never add a poll, extend budget or replay.
+            let capture=remaining<=Duration::from_millis(450);
+            let expression=post.replace("__SUPRA_DIAG_SNAPSHOT__",if capture{"true"}else{"false"});
+            match self.client.evaluate(&expression,remaining.min(DOM_TIMEOUT)){
                 Ok(v)=>{
                     telemetry.sample(&v);
                     if yes(&v,"success"){telemetry.signal();terminal=Some("CONFIRMED");break;}

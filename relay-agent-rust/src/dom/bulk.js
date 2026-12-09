@@ -21,7 +21,7 @@
 
               const dialogSelector = '[role=dialog],.modal-dialog,.modal-content,.mat-dialog-container,.mat-mdc-dialog-container,.ant-modal,.swal2-popup';
               const preDialogs = docs.flatMap(d => [...d.querySelectorAll(dialogSelector)]).filter(visible);
-              if (preDialogs.length > 0) return JSON.stringify({result:'DIRTY_DIALOG_PRECLICK', count:preDialogs.length, finalClicked:false});
+              if (preDialogs.length > 0) return JSON.stringify({result:'DIRTY_DIALOG_PRECLICK', count:preDialogs.length, finalClicked:false, diagnosticPage:{dialogCount:preDialogs.length}});
 
               const rows = docs.flatMap(d => [...d.querySelectorAll('tr,[role=row]')]).filter(visible);
               const diagnosticTargets = (rows, targets) => {

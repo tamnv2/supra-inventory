@@ -332,9 +332,8 @@ fn day_metrics_with_basis(item:&Value,id:&str,now:i64,cycle_days:Option<f64>,bas
     let total=if gauge(id){*observed.last_key_value()?.1}else{observed.values().sum::<f64>()};
     if !total.is_finite(){return None;}
     let today=amount(total,&unit);
-    let Some(limit)=daily_target(id,now,cycle_days)else{return Some([today,"N/A".into(),"N/A".into(),"N/A".into()]);};
-    let percent=total*100.0/limit;
-    if !percent.is_finite(){return None;}
+    let limit=daily_target(id,now,cycle_days);
+    if limit.is_some_and(|limit|!(total*100.0/limit).is_finite()){return None;}
     let scope=item.get("scope").and_then(Value::as_str)==Some("CF_ACCOUNT_SHARED");
     let projection=if item["status"].as_str()!=Some("OK")||gauge(id)||now-start<HOUR{None}else{
         let active=observed.range(start..=now).collect::<Vec<_>>();
@@ -345,13 +344,14 @@ fn day_metrics_with_basis(item:&Value,id:&str,now:i64,cycle_days:Option<f64>,bas
             else{
                 let shift=active.iter().map(|(_,n)|**n).sum::<f64>();
                 let forecast=total+shift*(end-now).max(0)as f64/(now-start)as f64;
-                (forecast.is_finite()&&(forecast*100.0/limit).is_finite()).then_some(forecast)
+                (forecast.is_finite()&&limit.is_none_or(|limit|(forecast*100.0/limit).is_finite())).then_some(forecast)
             }
         }
     };
     let raw=DailyBasis{actual:total.to_bits(),projection:projection.map(f64::to_bits),unit,shared:scope,
         pre_shift_known:observed.range(midnight..start).next().is_some()};
-    let result=raw.display(id,now,cycle_days)?;
+    let result=if limit.is_some(){raw.display(id,now,cycle_days)?}
+        else{[today,"N/A".into(),"N/A".into(),projection.map(|v|amount(v,&raw.unit)).unwrap_or_else(||"N/A".into())]};
     *basis=Some(raw);
     Some(result)
 }
@@ -571,6 +571,16 @@ mod tests{
         assert!(cycle.due(now));cycle.started(now);assert!(!cycle.due(now));
         assert!(cycle.due(now+300_000));cycle.succeeded(now+300_000);
         assert!(!cycle.due(now+DAY));assert!(cycle.due(now+DAY+300_000));
+    }
+    #[test]fn v195_forecast_without_quota_preserves_actual_and_no_ratio(){
+        let now=crate::ha_wire::utc_ms("2026-12-07T00:00:00Z").unwrap();
+        let mut points=vec![json!({"at":"2026-12-06T18:00:00Z","value":100})];
+        for m in (0..60).step_by(5){points.push(json!({"at":format!("2026-12-06T23:{m:02}:00Z"),"value":10}));}
+        let mut metric=json!({"id":"drive_requests","label":"Drive","status":"OK","unit":"operations","points":points});
+        let row=day_metrics(&metric,"drive_requests",now,None).unwrap();
+        assert_eq!(row,["220 operations","N/A","N/A","2260 operations"]);
+        metric["points"].as_array_mut().unwrap().pop();
+        assert_eq!(day_metrics(&metric,"drive_requests",now,None).unwrap()[3],"N/A");
     }
     #[test]fn v195_month_target_units_and_source_timestamp(){
         let now=crate::ha_wire::utc_ms("2026-12-07T01:00:00Z").unwrap();

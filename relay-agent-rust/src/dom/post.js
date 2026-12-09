@@ -88,12 +88,25 @@
                 }
                 return result;
               };
-              let diagnostic = null;
-              if (successWord || rejectWord || (targets.length > 0 && confirmedMarkerTargetCount === targets.length)) {
+              let diagnostic = null, diagnosticPage = null;
+              const terminal = successWord || rejectWord || (targets.length > 0 && confirmedMarkerTargetCount === targets.length);
+              // Diagnostic-only; existing terminal poll, bounded to terminal or final budget slice.
+              if (terminal || __SUPRA_DIAG_SNAPSHOT__) {
                 try { diagnostic = diagnosticTargets(rows, targets); } catch (_) {}
+                try {
+                  const codes = new Set();
+                  for (const row of rows) for (const code of ((row.innerText || row.textContent || '').toUpperCase().match(/\bPL[0-9]+\b/g) || [])) codes.add(code);
+                  const boxes = docs.flatMap(d => [...d.querySelectorAll('input[type=checkbox],[role=checkbox]')]).filter(visible);
+                  const dialogs = docs.flatMap(d => [...d.querySelectorAll('[role=dialog],.modal-dialog,.modal-content,.mat-dialog-container,.mat-mdc-dialog-container,.ant-modal,.swal2-popup')]).filter(visible);
+                  const surfaceCount = selector => allTerminal.filter(e => e.matches(selector)).length;
+                  diagnosticPage = {rowCount:rows.length,picklistCodeCount:codes.size,checkboxCount:boxes.length,
+                    disabledCheckboxCount:boxes.filter(e=>e.disabled || e.getAttribute('aria-disabled')==='true').length,
+                    dialogCount:dialogs.length,successSurfaceCount:surfaceCount('.toast-success,.alert-success,.swal2-success,[role=alert]'),
+                    errorSurfaceCount:surfaceCount('.toast-error,.alert-danger,.alert-error,.swal2-error,[role=alert]')};
+                } catch (_) {}
               }
               return JSON.stringify({
-                diagnosticTargets:diagnostic,
+                diagnosticTargets:diagnostic,diagnosticPage,
                 success:successWord,
                 rejected:rejectWord,
                 allTargetsConfirmed:targets.length > 0 && confirmedMarkerTargetCount === targets.length,
