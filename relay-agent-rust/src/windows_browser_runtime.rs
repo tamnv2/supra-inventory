@@ -57,6 +57,10 @@ impl WebSession{
     pub fn window(&self)->HostWindow{self.window.clone()}
     pub fn protected(&self)->bool{self.protected}
     pub fn operational_ready(&self)->bool{self.protected&&self.operational}
+    pub fn passive_health(&mut self,primary:bool,idle:bool)->Option<bool>{
+        if !self.operational_ready(){return None;}self.browser.as_mut()?.passive_health(primary,idle)
+    }
+    pub fn record_business_activity(&mut self){if let Some(b)=self.browser.as_mut(){b.record_business_activity();}}
     pub fn health_view(&self)->Option<(bool,bool,bool)>{if self.protected{self.health_view}else{None}}
     pub fn monitor_health(&self)->Option<crate::windows_web_monitor::Health>{if self.protected{self.monitor_health}else{None}}
     pub fn monitor_pid(&self)->u32{self.host.pid()}

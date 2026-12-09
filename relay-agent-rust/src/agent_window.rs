@@ -852,10 +852,19 @@ impl ApplicationBusiness{
             }
             if !task.gate.read_only&&b.pending_confirm(){task.cancel();}
         }
+        // D157: no extra CDP command; only a fresh existing readiness sample when idle.
+        if b.healthy()&&!route_blocked&&!degraded&&!sku_active&&ready_cell.get()&&same_epoch()&&
+            !b.pending_confirm()&&!signal.load(Ordering::Acquire)&&native_handoff_idle(window,ui_busy){
+            let primary=b.role()==Role::Primary;
+            if let Some(ok)=web.as_mut().and_then(|w|w.passive_health(primary,true)){
+                log.record(if primary{LogCode::D157PrimaryHealth}else{LogCode::D157SecondaryHealth},u64::from(ok));
+            }
+        }
         if runtime.business_confirm_due(b,sample()){
             let cancel=self.sku_task.as_ref().filter(|t|!t.gate.read_only).map(|t|t.gate.cancel.as_ref());
             let confirm_web=if route_blocked{None}else{web.as_mut()};
             let result=runtime.business_confirm_cycle(b,confirm_web,sample,wake.clone(),mode.wire(),generation,cancel)?;
+            if result.stats.accepted>0||result.stats.acked>0{if let Some(w)=web.as_mut(){w.record_business_activity();}}
             if b.confirm_degraded(){
                 ready_cell.set(false);self.next_ha=Instant::now();
                 if let Some(ok)=runtime.confirm_incident_cycle(b,sample(),!route_blocked&&!mode.blocks_worker()&&same_epoch(),wake.clone()){log.record(LogCode::ConfirmIncident,u64::from(ok));}

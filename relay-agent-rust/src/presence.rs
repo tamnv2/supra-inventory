@@ -11,6 +11,34 @@ const UA:&str="Agent-Auto-Confirm-Pick-Pack/D097";
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct View{pub presence:Presence,pub user:String,pub machine:String,pub build:i64,pub role:Role}
 fn role_name(r:Role)->&'static str{match r{Role::Primary=>"PRIMARY",Role::NextA=>"NEXT_A",Role::NextB=>"NEXT_B",Role::DeepHibernate=>"DEEP_HIBERNATE"}}
+// FirestoreAgentSync v195 serializes only these six fleet fields, at most ten.
+pub(crate) fn parse_fleet_json(raw:&str)->Option<Vec<View>>{
+    if raw.len()>32_768{return None;}
+    let rows:Vec<Value>=serde_json::from_str(raw).ok()?;if rows.len()>10{return None;}
+    let mut seen=std::collections::BTreeSet::new();let mut out=Vec::with_capacity(rows.len());
+    for row in rows{
+        let o=row.as_object()?;if o.len()!=6{return None;}
+        let id=o.get("agent_instance_id")?.as_str()?;
+        let machine=o.get("machine")?.as_str()?;
+        if id.is_empty()||id.len()>160||!id.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'_'|b':'|b'-'))||
+            !seen.insert(id.to_owned())||machine.encode_utf16().count()>160||machine.chars().any(char::is_control){return None;}
+        let role=match o.get("role")?.as_str()?{"PRIMARY"=>Role::Primary,"NEXT_A"=>Role::NextA,"NEXT_B"=>Role::NextB,"DEEP_HIBERNATE"=>Role::DeepHibernate,_=>return None};
+        let version=o.get("version")?.as_str()?;
+        let build=if version=="--"{0}else{let n=version.strip_prefix('v')?.parse::<i64>().ok()?;if n<=0{return None;}n};
+        let heartbeat_ms=o.get("heartbeat_at_ms")?.as_i64()?;if heartbeat_ms<=0{return None;}
+        let wms_ready=o.get("wms_ready")?.as_bool()?;
+        out.push(View{presence:Presence{instance:id.into(),heartbeat_ms,wms_ready},user:String::new(),machine:machine.into(),build,role});
+    }
+    out.sort_by(|a,b|a.presence.instance.cmp(&b.presence.instance));Some(out)
+}
+pub(crate) fn fleet_projection(rows:&[View],now:i64)->Option<String>{
+    let mut rows:Vec<_>=rows.iter().filter(|r|r.presence.heartbeat_ms>0&&(-60_000..=ha_wire::PRESENCE_FRESH_MS).contains(&now.saturating_sub(r.presence.heartbeat_ms))).take(10).collect();
+    if rows.is_empty()&&now<=0{return None;}
+    rows.sort_by(|a,b|a.presence.instance.cmp(&b.presence.instance));
+    let raw=serde_json::to_string(&rows.iter().map(|r|json!({"agent_instance_id":r.presence.instance,"machine":r.machine,"role":role_name(r.role),
+        "version":if r.build>0{format!("v{}",r.build)}else{"--".into()},"wms_ready":r.presence.wms_ready,"heartbeat_at_ms":r.presence.heartbeat_ms})).collect::<Vec<_>>()).ok()?;
+    parse_fleet_json(&raw)?;Some(raw)
+}
 fn valid_session(s:&Session<'_>)->bool{
     !s.id_token.trim().is_empty()&&!s.firebase_uid.trim().is_empty()&&
         ((s.role=="ADMIN"&&s.base_role=="ADMIN")||(s.role=="PICKPACK_ADMIN"&&s.base_role=="PICKPACK_ADMIN"))
@@ -119,5 +147,18 @@ mod tests{
         assert_eq!(cadence(Role::NextA,Some(&s),"a"),15000);
         assert_eq!(cadence(Role::Primary,Some(&s),"a"),300000);
         assert_eq!(cadence(Role::NextB,Some(&s),"b"),300000);
+    }
+}
+
+#[cfg(test)]
+mod shared_fleet_tests{
+    use super::*;
+    #[test]fn legacy_fleet_shape_and_authority_are_bounded(){
+        let r=View{presence:Presence{instance:"agent-a".into(),heartbeat_ms:1000,wms_ready:true},user:"private-user".into(),machine:"pc".into(),build:195,role:Role::Primary};
+        let raw=fleet_projection(&[r.clone()],1000).unwrap();assert!(!raw.contains("private-user"));assert_eq!(serde_json::from_str::<Value>(&raw).unwrap()[0].as_object().unwrap().len(),6);
+        let mut expected=r;expected.user.clear();assert_eq!(parse_fleet_json(&raw),Some(vec![expected]));
+        assert!(parse_fleet_json(&raw.replace("agent-a","")).is_none());assert!(parse_fleet_json(&raw.replace("PRIMARY","UNKNOWN")).is_none());
+        assert!(parse_fleet_json(&format!("[{}]",std::iter::repeat_n(&raw[1..raw.len()-1],11).collect::<Vec<_>>().join(","))).is_none());
+        assert_eq!(fleet_projection(&[],1000).as_deref(),Some("[]"));
     }
 }

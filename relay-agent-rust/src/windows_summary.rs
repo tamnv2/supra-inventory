@@ -11,7 +11,7 @@ impl Runtime{
     pub fn ack(&mut self,created:i64){
         if let Some(day)=shared_schedule::key(created){self.days.insert(day);self.acks=self.acks.saturating_add(1);self.version=self.version.wrapping_add(1);}
     }
-    pub fn tick(&mut self,session:Arc<AuthenticatedSession>,instance:String,generation:Option<String>,history:impl FnOnce()->String,wake:Wake,now:i64)->Option<(String,daily_summary::Totals)>{
+    pub fn tick(&mut self,session:Arc<AuthenticatedSession>,instance:String,generation:Option<String>,fleet:Option<&[crate::presence::View]>,history:impl FnOnce()->String,wake:Wake,now:i64)->Option<(String,daily_summary::Totals)>{
         let mut observed=None;
         if self.task.as_ref().is_some_and(|t|Some(t.generation.as_str())!=generation.as_deref()){
             if let Some(t)=&self.task{t.stop.store(true,Ordering::Release);}
@@ -37,6 +37,7 @@ impl Runtime{
         let mut days=self.days.clone();days.insert(today.clone());
         if self.recovery{if let Some(previous)=shared_schedule::key(now.saturating_sub(86_400_000)){days.insert(previous);}}
         let history=if summary{history()}else{String::new()};let version=self.version;
+        let fleet=if calls_due{fleet.map(|v|v.to_vec())}else{None};
         let stop=Arc::new(AtomicBool::new(false));let cancel=stop.clone();let task_generation=g.clone();
         let task=thread::Builder::new().name("supra-agent-d157-summary".into()).spawn(move||{
             let result=(||{
@@ -60,7 +61,7 @@ impl Runtime{
                     }}
                     Ok(observed)
                 })();
-                if calls_due{let _=crate::picker_admin::reconcile_calls(&mut wire,&session.gate_session(),usage_guard::now_ms,&mut verify);}
+                if calls_due{let _=crate::picker_admin::reconcile_calls(&mut wire,&session.gate_session(),fleet.as_deref(),usage_guard::now_ms,&mut verify);}
                 summary_result
             })();
             wake();result

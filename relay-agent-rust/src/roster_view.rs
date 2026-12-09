@@ -171,10 +171,10 @@ pub fn fleet_rows_with_activity(mut rows:Vec<crate::presence::View>,instance:&st
     rows.sort_by(|a,b|rank(a.role).cmp(&rank(b.role)).then(a.machine.cmp(&b.machine)));
     rows.into_iter().filter_map(|r|{
         let target=if r.presence.instance!=instance{crate::remote_control::Target::agent(&r.presence.instance,&r.user)}else{None};
-        let user=clean(&r.user,160)?;let machine=clean(&r.machine,160)?;
+        let user=if r.user.is_empty(){"—".into()}else{clean(&r.user,160)?};let machine=clean(&r.machine,160)?;
         let role=match r.role{Role::Primary=>"PRIMARY",Role::NextA=>"NEXT_A",Role::NextB=>"NEXT_B",Role::DeepHibernate=>"DEEP_HIBERNATE"};
         let state=if r.presence.wms_ready{"Web sẵn sàng"}else{"Web chưa sẵn sàng"};
-        let build=format!("v{}",r.build);let at=local_time(Some(r.presence.heartbeat_ms));
+        let build=if r.build>0{format!("v{}",r.build)}else{"--".into()};let at=local_time(Some(r.presence.heartbeat_ms));
         let observed=activity(&r.presence.instance,&r.user).unwrap_or_else(||"Chưa ghi nhận thao tác".into());
         let mut d=detail(Filter::Agent,"",&user,&machine,role,&format!("{build} / Agent"),"",&observed,state,"HA_FLEET",None);
         d.fleet=Some([user.clone(),machine.clone(),role.into(),state.into(),build.clone(),at.clone()]);

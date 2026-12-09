@@ -35,14 +35,35 @@ fn prefinal_recovery(reason:&str)->bool{matches!(reason,"DIRTY_DIALOG_PRECLICK"|
     "CONFIRM_DIALOG_NOT_FOUND"|"CONFIRM_DIALOG_AMBIGUOUS"|"CONFIRM_DIALOG_TITLE_MISMATCH"|
     "CONFIRM_DIALOG_BODY_MISMATCH"|"CONFIRM_DIALOG_BUTTON_NOT_UNIQUE"|"CONFIRM_DIALOG_CLOSE_NOT_UNIQUE"|
     "CONFIRM_DIALOG_BUTTON_DISABLED")}
-pub struct Browser<W>{client:Client<W>,arrival_proven:bool,empty_recovery_used:bool}
+// D157 passive validation reuses the worker's existing DOM sample, never reloads or adds a timer.
+struct SessionHealth{proof:Instant,validation:Instant,activity:Instant,sample:Option<(Instant,bool)>}
+impl SessionHealth{
+    fn new(now:Instant)->Self{Self{proof:now,validation:now,activity:now,sample:None}}
+    fn activity(&mut self,now:Instant){self.activity=now;}
+    fn proof(&mut self,now:Instant){self.proof=now;self.activity=now;}
+    fn reload(&mut self,now:Instant){*self=Self::new(now);}
+    fn passive(&mut self,now:Instant,primary:bool,idle:bool)->Option<bool>{
+        let (since,cadence,quiet)=if primary{(self.proof,3600,60)}else{(self.validation,7200,30)};
+        if !idle||now.saturating_duration_since(since)<Duration::from_secs(cadence)||
+            now.saturating_duration_since(self.activity)<Duration::from_secs(quiet){return None;}
+        let (at,passed)=self.sample.take()?;
+        if now.saturating_duration_since(at)>Duration::from_secs(2){return None;}
+        self.validation=now;if passed{self.proof=now;}Some(passed)
+    }
+}
+pub struct Browser<W>{client:Client<W>,arrival_proven:bool,empty_recovery_used:bool,health:SessionHealth}
 impl<W:Wire> Browser<W>{
-    pub fn new(client:Client<W>)->Self{Self{client,arrival_proven:false,empty_recovery_used:false}}
+    pub fn new(client:Client<W>)->Self{Self{client,arrival_proven:false,empty_recovery_used:false,health:SessionHealth::new(Instant::now())}}
     pub(crate) fn open_sku_side(&mut self)->Result<(),Error>{self.require_ready()?;self.client.open_sku_side()}
-    pub fn readiness(&mut self)->Result<Value,Error>{self.client.evaluate(READINESS,DOM_TIMEOUT)}
-    pub fn invalidate(&mut self){self.arrival_proven=false;self.empty_recovery_used=false;diag::page_size(false);}
+    pub fn readiness(&mut self)->Result<Value,Error>{
+        let v=self.client.evaluate(READINESS,DOM_TIMEOUT);
+        self.health.sample=v.as_ref().ok().map(|x|(Instant::now(),self.arrival_proven&&ready(x)&&yes(x,"dataHydrated")));v
+    }
+    pub(crate) fn passive_health(&mut self,primary:bool,idle:bool)->Option<bool>{self.health.passive(Instant::now(),primary,idle)}
+    pub(crate) fn record_business_activity(&mut self){self.health.activity(Instant::now());}
+    pub fn invalidate(&mut self){self.arrival_proven=false;self.empty_recovery_used=false;self.health.sample=None;diag::page_size(false);}
     fn require_ready(&mut self)->Result<(),Error>{
-        if !self.arrival_proven||!ready(&self.readiness()?){self.arrival_proven=false;Err(Error::NotReady)}else{Ok(())}
+        if !self.arrival_proven||!ready(&self.readiness()?){self.arrival_proven=false;self.health.sample=None;Err(Error::NotReady)}else{Ok(())}
     }
     /// v195 arrival barrier: 3s stable final route, then one real Page.reload,
     /// then 1.2s stable hydrated reload. Old NavigationTiming alone is not proof.
@@ -73,7 +94,7 @@ impl<W:Wire> Browser<W>{
         diag::reload_page(result.is_ok(),last_page.as_ref());result
     }
     fn reload_confirm_inner(&mut self,budget:Duration,allow_progress:bool,last_page:&mut Option<Value>)->Result<(),Error>{
-        self.arrival_proven=false;self.client.reload()?;
+        self.arrival_proven=false;self.health.sample=None;self.client.reload()?;
         let soft=Instant::now()+budget;
         let mut deadline=soft;let mut stable=None;
         while let Some(remaining)=deadline.checked_duration_since(Instant::now()){
@@ -94,7 +115,7 @@ impl<W:Wire> Browser<W>{
             }
             if ready(&v)&&field(&v,"navigationType").eq_ignore_ascii_case("reload"){
                 let first=*stable.get_or_insert_with(Instant::now);
-                if first.elapsed()>=Duration::from_millis(1200){self.arrival_proven=true;return Ok(());}
+                if first.elapsed()>=Duration::from_millis(1200){self.arrival_proven=true;self.health.reload(Instant::now());return Ok(());}
             }else{stable=None;}
         }
         Err(Error::NotReady)
@@ -130,7 +151,7 @@ impl<W:Wire> Browser<W>{
     /// Explicit operator search uses the v195 D152 exception recovery.
     /// The automated E140 lane must never enable this branch.
     pub(crate) fn search_many_manual(&mut self,terms:&[String])->Result<crate::confirm_search::Search,Error>{
-        self.search_many_inner(terms,Some(10000),true)
+        let r=self.search_many_inner(terms,Some(10000),true);if r.is_ok(){self.health.proof(Instant::now());}r
     }
     // E093 and E140 manual exact lookup: one normal Search retry, no
     // empty-table or unselectable recovery reload.
@@ -188,7 +209,7 @@ impl<W:Wire> Browser<W>{
             }
         }
         diag::search(&initial,&result.fingerprint,clicked,reloaded,result.all_codes);
-        result.clicked=clicked;result.reloaded=reloaded;Ok(result)
+        if result.all_codes>0{self.health.proof(Instant::now());}result.clicked=clicked;result.reloaded=reloaded;Ok(result)
     }
     /// The live caller must supply the actual shared session/PRIMARY generation
     /// fence, not a cached UI flag. Each possible mutation (including a single
@@ -259,6 +280,7 @@ impl<W:Wire> Browser<W>{
             }
         }
         telemetry.finish();
+        if terminal==Some("CONFIRMED"){self.health.proof(Instant::now());}
         result(terminal.unwrap_or("WMS_CONFIRM_RESPONSE_MISSING"),ClickEvidence::FinalClicked,recovered,true)
     }
     /// Read-only exact same-row proof after a missing terminal response. Does
@@ -296,6 +318,25 @@ fn exact_readback_proven(observed:&crate::confirm_search::Search,code:&str,suffi
 }
 #[cfg(test)]
 mod tests{
+    #[test]fn d157_passive_health_clocks_and_idle(){
+        let start=std::time::Instant::now();let sec=std::time::Duration::from_secs;
+        let mut h=super::SessionHealth::new(start);
+        h.sample=Some((start+sec(3600),true));
+        assert_eq!(h.passive(start+sec(3599),true,true),None);
+        h.activity(start+sec(3570));
+        assert_eq!(h.passive(start+sec(3600),true,true),None);
+        h.sample=Some((start+sec(3630),true));
+        assert_eq!(h.passive(start+sec(3630),true,false),None);
+        assert_eq!(h.passive(start+sec(3630),true,true),Some(true));
+        assert_eq!(h.passive(start+sec(3630),true,true),None);
+        h.reload(start+sec(4000));
+        h.sample=Some((start+sec(11197),true));
+        assert_eq!(h.passive(start+sec(11200),false,true),None);
+        h.sample=Some((start+sec(11200),false));
+        assert_eq!(h.passive(start+sec(11200),false,true),Some(false));
+        assert_eq!(h.proof,start+sec(4000));assert_eq!(h.validation,start+sec(11200));
+        h.proof(start+sec(12000));assert_eq!(h.activity,start+sec(12000));
+    }
     use super::*;
     use serde_json::json;
     use std::collections::VecDeque;
@@ -312,7 +353,7 @@ mod tests{
     }
     fn valid_ready()->Value{json!({"ready":true,"pageLoaded":true,"url":cdp::CONFIRM_URL,"loginMarker":false})}
     fn browser(values:Vec<Result<Value,Error>>)->Browser<Mock>{
-        Browser{client:Client::new(Mock{sent:vec![],values:values.into(),id:0}),arrival_proven:true,empty_recovery_used:false}
+        Browser{client:Client::new(Mock{sent:vec![],values:values.into(),id:0}),arrival_proven:true,empty_recovery_used:false,health:SessionHealth::new(Instant::now())}
     }
     #[test]fn code_and_token_cannot_inject_script(){
         assert!(substitute_codes(BULK,&["PL123".into()],"abc123").unwrap().contains("\"PL123\""));

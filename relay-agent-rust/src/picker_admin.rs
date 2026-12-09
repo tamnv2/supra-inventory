@@ -255,7 +255,15 @@ fn reconcile_call_fields(f:&Value,rows:&[Value],now:i64)->Option<Option<Value>>{
     if repaired==previous{return Some(None);}
     Some(Some(json!({"version":h::int_field(h::get_int(f,"version").checked_add(1)?.max(now)),"updated_at_ms":h::int_field(now),"calls_json":h::string_field(&serde_json::to_string(&repaired).ok()?)})))
 }
-pub fn reconcile_calls(w:&mut impl Transport,s:&Session<'_>,clock:impl Fn()->i64,mut primary:impl FnMut()->bool)->Result<bool,Error>{
+fn merge_fleet_projection(f:&Value,next:Option<Value>,fleet:Option<&[crate::presence::View]>,now:i64)->Option<Option<Value>>{
+    let Some(rows)=fleet else{return Some(next);};
+    if !rows.is_empty()&&!rows.iter().any(|r|(-60_000..=crate::ha_wire::PRESENCE_FRESH_MS).contains(&now.saturating_sub(r.presence.heartbeat_ms))){return Some(next);}
+    let Some(raw)=crate::presence::fleet_projection(rows,now)else{return Some(next);};
+    if crate::presence::parse_fleet_json(h::get_string(f,"fleet_json"))==crate::presence::parse_fleet_json(&raw){return Some(next);}
+    let mut next=match next{Some(v)=>v,None=>json!({"version":h::int_field(h::get_int(f,"version").checked_add(1)?.max(now)),"updated_at_ms":h::int_field(now)})};
+    next.as_object_mut()?.insert("fleet_json".into(),h::string_field(&raw));Some(Some(next))
+}
+pub fn reconcile_calls(w:&mut impl Transport,s:&Session<'_>,fleet:Option<&[crate::presence::View]>,clock:impl Fn()->i64,mut primary:impl FnMut()->bool)->Result<bool,Error>{
     if !primary(){return Err(Error::InvalidDocument);}
     // Read the CAS base before querying. Concurrent shared changes cause
     // a conflict, not an overwrite or an additional retry storm.
@@ -269,10 +277,12 @@ pub fn reconcile_calls(w:&mut impl Transport,s:&Session<'_>,clock:impl Fn()->i64
     if r.status!=200{return Err(Error::Http(r.status));}
     let rows:Vec<Value>=serde_json::from_slice(&r.body).map_err(|_|Error::InvalidDocument)?;
     let _=crate::usage_guard::record_query_rows_component(rows.iter().filter(|r|r.get("document").is_some()).count(),"PICKER_CALL_QUERY");
-    let Some(next)=reconcile_call_fields(doc.get("fields").ok_or(Error::InvalidDocument)?,&rows,clock()).ok_or(Error::InvalidDocument)?else{return Ok(false);};
+    let f=doc.get("fields").ok_or(Error::InvalidDocument)?;let now=clock();
+    let next=reconcile_call_fields(f,&rows,now).ok_or(Error::InvalidDocument)?;
+    let Some(next)=merge_fleet_projection(f,next,fleet,now).ok_or(Error::InvalidDocument)?else{return Ok(false);};
     let path=format!("{PATH}{}&currentDocument.updateTime={}",h::mask(next.as_object().ok_or(Error::InvalidDocument)?),h::escape(rev));
     let bytes=serde_json::to_vec(&json!({"fields":next})).map_err(|_|Error::InvalidDocument)?;
-    if !valid_call_projection(&path,&bytes)||!primary(){return Err(Error::InvalidDocument);}
+    if !valid_reconcile_projection(&path,&bytes)||!primary(){return Err(Error::InvalidDocument);}
     let r=h::send(w,s,"PATCH",&format!("{HOST}{path}"),Some(&bytes),7000,false,"AGENT_SYNC_CALL_RECONCILE")?;
     if (200..300).contains(&r.status){Ok(true)}else{Err(Error::Http(r.status))}
 }
@@ -286,6 +296,17 @@ fn call_projection(f:&Value,t:&Target,id:&str,instance:&str,role:&str,until:i64,
     calls.push(json!({"target_user_id":t.user,"call_id":id,"sender_agent_id":instance,"sender_role":role,"active":true,"lock_until_ms":until}));
     calls.sort_by(|a,b|a["target_user_id"].as_str().cmp(&b["target_user_id"].as_str()));
     Some(json!({"version":h::int_field(h::get_int(f,"version").checked_add(1)?.max(now)),"updated_at_ms":h::int_field(now),"calls_json":h::string_field(&serde_json::to_string(&calls).ok()?)}))
+}
+pub fn valid_reconcile_projection(path:&str,body:&[u8])->bool{
+    if valid_call_projection(path,body){return true;}
+    let Ok(v)=serde_json::from_slice::<Value>(body)else{return false;};
+    let Some(f)=v.get("fields")else{return false;};let Some(o)=f.as_object()else{return false;};
+    if v.as_object().is_none_or(|m|m.len()!=1)||!(3..=4).contains(&o.len())||
+        o.keys().any(|k|!matches!(k.as_str(),"version"|"updated_at_ms"|"calls_json"|"fleet_json"))||
+        h::get_int(f,"updated_at_ms")<=0||h::get_int(f,"version")<h::get_int(f,"updated_at_ms")||
+        crate::presence::parse_fleet_json(h::get_string(f,"fleet_json")).is_none()||
+        (o.contains_key("calls_json")&&array(f,"calls_json",500).is_none()){return false;}
+    let prefix=format!("{PATH}{}",h::mask(o));path.strip_prefix(&prefix).is_some_and(rev_suffix)
 }
 pub fn valid_call_projection(path:&str,body:&[u8])->bool{
     let Ok(v)=serde_json::from_slice::<Value>(body)else{return false;};
@@ -535,5 +556,19 @@ mod tests{
         assert!(array(&next,"calls_json",500).unwrap().is_empty());
         let path=format!("{PATH}{}&currentDocument.updateTime=2026-12-07T00%3A00%3A00Z",h::mask(next.as_object().unwrap()));
         assert!(valid_patch(&path,&serde_json::to_vec(&json!({"fields":next})).unwrap()));
+    }
+}
+
+#[cfg(test)]mod fleet_reconcile_tests{
+    use super::*;
+    #[test]fn fleet_patch_noop_and_exact_mask(){
+        let f=json!({"version":h::int_field(7),"fleet_json":h::string_field("[]")});
+        assert_eq!(merge_fleet_projection(&f,None,Some(&[]),8),Some(None));
+        assert_eq!(merge_fleet_projection(&f,None,None,8),Some(None));
+        let f=json!({"version":h::int_field(7)});
+        let next=merge_fleet_projection(&f,None,Some(&[]),8).unwrap().unwrap();
+        let path=format!("{PATH}{}&currentDocument.updateTime=2026-12-10T00%3A00%3A00Z",h::mask(next.as_object().unwrap()));
+        let bytes=serde_json::to_vec(&json!({"fields":next})).unwrap();assert!(valid_reconcile_projection(&path,&bytes));
+        assert!(!valid_reconcile_projection(&(path+"&updateMask.fieldPaths=roles"),&bytes));
     }
 }
