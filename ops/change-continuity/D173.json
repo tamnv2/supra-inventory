@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E505",
+    "id": "D173-E506",
     "date_vn": "2026-12-10",
-    "summary": "E505: promote P30/P31 on exact E504 Native 5/5 and three guards; P43 Vietnamese N1 ratios, exact v195 midnight alert arithmetic, RTDB monthly ratio, forecast labels, UTC 30d archive and three export mode tests; P60 original reserved-job digest/tuple/monotonic expiry and claim renewal, scoped continuation permit on confirmed HA handover, session/epoch/Confirm fences and strict PRIMARY for new reserve/manual-start; targeted unit tests added. E505 exact CI pending; native runtime and full 33-metric field equivalence not independently verified. No merge, release, provider, legacy C# or Stable mutation.",
-    "status": "RUST_E505_90_PASS_2_CODED__EXACT_CI_PENDING__PARITY_HOLD",
+    "summary": "E506: promote P43/P60 on exact E505 Native 5/5 PASS per Owner; 92/92 tracker PASS, 0 CODED, 0 TODO. Repair stale change_continuity.latest_checkpoint_id and synchronize four management files. E506 exact CI pending; operational/mixed-fleet and signed release HOLD.",
+    "status": "RUST_E506_92_TRACKER_PASS__E505_NATIVE_5_OF_5_PASS__E506_GUARDS_PENDING__RELEASE_HOLD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -11707,6 +11707,36 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E506",
+      "date_vn": "2026-12-10",
+      "kind": "TECHNICAL_FINDING",
+      "owner_approval": true,
+      "change_id": "D173",
+      "topic": "E506 final source tracker promotion and Authority pointer repair",
+      "status": "RUST_E506_92_TRACKER_PASS__E505_NATIVE_5_OF_5_PASS__E506_GUARDS_PENDING__RELEASE_HOLD",
+      "facts": [
+        "E505 exact 51deb64f12378ab4d59772ddddfd86dbd32463a7 Native 48388705724: DOM 148606196413, Host 148606197327, Core 148606197334, Package Smoke 148611182085, Candidate Evidence 148611651483 SUCCESS; core main suite 382 passed/0 failed/1 ignored, executable suite 32/32; targeted E505 reservation scope/monotonic expiry, Vietnamese ratio/UTC archive and three export modes PASS. Isolated v195/Rust CAS, clean Agent rebuild SHA256 equality and native startup PASS.",
+        "E505 Authority 48388705508 FAIL (latest checkpoint mismatch: state E504, index/journal E505); State 48388705774 and D172 Isolation 48388705533 SUCCESS. E506 repairs state pointer and synchronizes four records; exact E506 guards and Native CI pending.",
+        "Exact E505 recursive tree e4659924ee4b307efa5efb7176de9815c76bec14 enumerates 83 source blobs (76 Rust, 7 JS). All 83 read; text scan found no todo!/unimplemented! invocations or empty Rust function bodies matching the scan pattern. Not a semantic proof of all functionality; no runtime/source edits in E506.",
+        "E505 FAIL: legacy UI 48388705394 (eight source invariants), E190 48388705606 (three source tests), E019 48388705598 (one official-origin/identity source assertion), E278 48388705270 (VERSION_194_REQUIRED), legacy baseline diagnostic 48388705468 reproduces all four failure families at exact main base 6c50cf71150f09ca9fabc7dee5ecd358aa254dee. Active main ruleset 23574276 requires authority and continuity; Rust protected script additionally requires exact isolation, five Native jobs, operational-parity and mixed-fleet. Legacy diagnostics are not named Rust release checks; no waiver or change to protection, and safety-relevant equivalents remain mandatory.",
+        "E505 Package Smoke verifies ephemeral-signed isolated installation, legacy mutex isolation, genuine fixed WebView2 offline loopback CDP/storage reopen; Candidate Evidence verifies same-run Agent/Host hashes and PR source. Artifacts 16327376689 rust-v2-agent-unsigned-ci, 16325804504 rust-v2-host-unsigned-ci, 16327921141 rust-v2-package-test-harness-ci; no separate package-smoke setup artifact is uploaded. Not production-signed, not for live operation.",
+        "Tracker PASS is scoped source/CI evidence per Owner E506, not operational or mixed-fleet PASS. RELEASE_PARITY_READY remains false; required agent-rust-operational-parity.yml absent at E505, exact operational/mixed-fleet evidence and protected signed key/setup/OTA still pending. No merge, release, C# v195, D172, Stable, provider or main mutation.",
+        "Windows acceptance (authorized isolated testing first): verify same-run SHA256 and install/launch/close/reopen/tray/Host/profile isolation alongside v195; compare UI at actual DPI/themes; P31 approved Office proxy/PAC/407 REST fail-closed and direct Internet routes, reconnect/auth/cancel without bypass or credential leakage; P43 33 cards/forecasts/zero-vs-missing/archive/export; P60 reserved SKU claim renewal and HA handover, expiry/session/revocation and strict new PRIMARY; mixed-version same-account conflict/replacement, different-account coexistence, HA PRIMARY/VPS/Confirm/dedup/ACK; usage CPU/RAM/network/requests and signed setup/OTA/rollback on independent channel. Do not use unsigned CI artifacts against live WMS; live field after technical release under E413."
+      ],
+      "evidence": "E505 exact 51deb64f12378ab4d59772ddddfd86dbd32463a7 Native 48388705724: DOM 148606196413, Host 148606197327, Core 148606197334, Package Smoke 148611182085, Candidate Evidence 148611651483 SUCCESS; core main suite 382 passed/0 failed/1 ignored, executable suite 32/32; targeted E505 reservation scope/monotonic expiry, Vietnamese ratio/UTC archive and three export modes PASS. Isolated v195/Rust CAS, clean Agent rebuild SHA256 equality and native startup PASS. E505 Authority 48388705508 FAIL (latest checkpoint mismatch: state E504, index/journal E505); State 48388705774 and D172 Isolation 48388705533 SUCCESS. E506 repairs state pointer and synchronizes four records; exact E506 guards and Native CI pending.",
+      "unverified": [
+        "Exact E506 CI guards and Native",
+        "Physical Office/Windows and full operational/mixed-fleet evidence",
+        "Protected signing key match, signed setup/OTA and real usage delta"
+      ],
+      "next_action": "Verify exact E506 guards; complete separate operational/mixed-fleet and signed release requirements. No merge or release under this checkpoint.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -11786,10 +11816,12 @@
       "D173-E251 Web3317 Worker/Web release technical PASS main d8aa54cf run43362731384 /health200, D172 guarded; FIELD/Owner pending.",
       "D173-E291 PR993 working frontend candidate Web3.3.25: exact PickPack Office CSS source copied; all 19 Inventory legacy CSS imports removed; new sidebar/topbar/login and D173 CSS adaptation; real Inventory handlers preserved at source level.",
       "D173-E292 exact source c4490a2d Web build + Chromium real app 6/6 + D172 isolation/regression PASS; separate authority/state guard pass; four scoped CI runs pinned in auth.",
-      "D173-E293 2026-11-21 Production Web3.3.25 exact main b566f532, push Worker/Web run 44893780330 attempt1 SUCCESS; live official domain GET/health HTTP200 source match, SQLite17/17 operational7/7, Auth/API/OAuth/PDA smoke PASS; FIELD/OWNER pending."
+      "D173-E293 2026-11-21 Production Web3.3.25 exact main b566f532, push Worker/Web run 44893780330 attempt1 SUCCESS; live official domain GET/health HTTP200 source match, SQLite17/17 operational7/7, Auth/API/OAuth/PDA smoke PASS; FIELD/OWNER pending.",
+      "D173-E506: 92/92 tracker PASS on exact E505 Native 5/5; management checkpoint pointers repaired."
     ],
     "in_progress": [
-      "E308 exact OTA trigger CI PASS; protected Agent195 release pending"
+      "E308 exact OTA trigger CI PASS; protected Agent195 release pending",
+      "D173-E506 exact CI/Authority/State/Isolation pending."
     ],
     "pending_approval": [
       "E165 2h log cadence 06/08/10/12/14/16/18/20/22/00; Web-to-Service buffered delivery and Service automatic Drive archive; NO LOG CODE until Owner chooses.",
@@ -11806,11 +11838,13 @@
       "D173-E174 proposed full 10-slot log queue/ACK redesign for Android/Agent/Web/Service needs owner review before separate runtime release."
     ],
     "blocked": [
-      "Real Agent195 publish and full coverage still pending"
+      "Real Agent195 publish and full coverage still pending",
+      "Rust 2.0.0 operational/mixed-fleet and protected signed distribution HOLD; no merge or release under E506."
     ],
     "next_actions": [
       "Exact CI and protected OTA publication then real WMS coverage",
-      "Verify pinned Rust CI and candidate artifact evidence; complete integrated Agent/Host parity and signed independent distribution."
+      "Verify pinned Rust CI and candidate artifact evidence; complete integrated Agent/Host parity and signed independent distribution.",
+      "Verify E506 exact guards; obtain operational/mixed-fleet and independent signed setup/OTA evidence; preserve D172/Stable."
     ],
     "release_boundary": "D173_E293_WEB3325_PRODUCTION_TECH_PASS__RUN44893780330_ATTEMPT1__FIELD_OWNER_PENDING__D172_HOLD__STABLE_OWNER_GATED",
     "pending": []
