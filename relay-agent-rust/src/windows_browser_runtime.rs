@@ -209,12 +209,11 @@ impl WebSession{
 /// and download scope. No authority or raw headers escape this task.
 pub struct SkuSide{socket:Option<Socket>,window:HostWindow,closed:bool}
 impl SkuSide{
-    pub fn export(mut self,mut still:impl FnMut()->bool)->Result<crate::sku_workbook::Workbook,crate::sku_publish::Error>{
+    pub fn export_until(mut self,deadline:Instant,mut still:impl FnMut()->bool)->Result<crate::sku_workbook::Workbook,crate::sku_publish::Error>{
         use crate::sku_publish::Error as E;
         let result=(||{
-            if !still(){return Err(E::WorkerRejected);}
+            if !still()||Instant::now()>=deadline{return Err(E::WorkerRejected);}
             let mut socket=self.socket.take().ok_or(E::WorkerRejected)?;
-            let deadline=Instant::now()+Duration::from_secs(105);
             let headers=crate::sku_export::capture(&mut socket,&mut still,deadline).map_err(|_|E::WorkerTransport)?;
             drop(socket);
             let data=crate::windows_http::download_sku(&headers,&mut still)?;

@@ -777,7 +777,7 @@ impl<'a> SessionRuntime<'a>{
             let mut store=FirestoreStore::new(WindowsSessionTransport);
             let current=||!flag.load(Ordering::Acquire)&&s.expires_at_ms>now_ms()&&session_lifecycle::require_current(&mut store,&s,&instance).is_ok()&&!flag.load(Ordering::Acquire);
             let result=crate::picker_admin::contact_batch(&mut WindowsSessionTransport,&s.gate_session(),&instance,&targets,&kind,now_ms,current,
-                ||windows_session::fresh_guid().ok().map(|g|g.replace("-","")),||std::thread::sleep(std::time::Duration::from_millis(100))).map_err(Error::Ha);
+                ||windows_session::fresh_guid().ok().map(|g|g.replace("-","")),||std::thread::sleep(std::time::Duration::from_millis(150))).map_err(Error::Ha);
             wake();result
         }).map_err(|_|Error::LocalStorage)?;
         b.contact_task=Some(ContactTask{cancel,join:Some(join)});Ok(())

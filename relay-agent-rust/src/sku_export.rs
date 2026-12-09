@@ -58,6 +58,7 @@ pub(crate) fn capture(w:&mut impl Wire,mut still:impl FnMut()->bool,deadline:Ins
     let mut out=Headers::new();let mut observe=Observe::default();let mut first=None;
     for (id,method,params) in [(1,"Network.enable",json!({})),(2,"Page.reload",json!({"ignoreCache":false}))]{
         if !still(){return Err(cdp::Error::Denied);}
+        if Instant::now()>=deadline{return Err(cdp::Error::Timeout);}
         w.send(&json!({"id":id,"method":method,"params":params}).to_string())?;
         let end=deadline.min(Instant::now()+Duration::from_secs(5));
         loop{
@@ -100,6 +101,15 @@ mod tests{
             if self.0.is_empty(){std::thread::sleep(Duration::from_millis(10));}
             Ok(self.0.pop_front())
         }
+    }
+    #[test]fn expired_or_revoked_side_never_sends_cdp(){
+        struct NoWire;
+        impl Wire for NoWire{
+            fn send(&mut self,_:&str)->Result<(),cdp::Error>{panic!("unexpected CDP send")}
+            fn receive(&mut self,_:Duration)->Result<Option<String>,cdp::Error>{panic!("unexpected CDP read")}
+        }
+        assert!(matches!(capture(&mut NoWire,||true,Instant::now()),Err(cdp::Error::Timeout)));
+        assert!(matches!(capture(&mut NoWire,||false,Instant::now()+Duration::from_secs(5)),Err(cdp::Error::Denied)));
     }
     #[test]fn replay_before_reload_reply_and_no_foreign_headers(){
         let mut w=Side([

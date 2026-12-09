@@ -49,10 +49,21 @@ pub fn grid_cells(row:&crate::picker_admin::Row)->[String;9]{
     row.3.as_ref().map(|d|d.cells.clone()).unwrap_or_else(||std::array::from_fn(|i|if i==7{row.0.clone()}else{String::new()}))
 }
 pub fn all_picker_targets(rows:&[crate::picker_admin::Row])->Vec<crate::picker_admin::Target>{
-    let mut out:Vec<crate::picker_admin::Target>=Vec::new();
+    use crate::picker_admin::Target;
+    // Keep newest generation for each user; equal-generation UID conflicts
+    // are ambiguous, so do not contact either until the roster converges.
+    let mut out:Vec<(Target,bool)>=Vec::new();
     for t in rows.iter().filter_map(|r|r.1.as_ref()).filter(|t|t.valid()){
-        if !out.iter().any(|x|x.same(t)){out.push(t.clone());}
-    }out
+        if let Some((old,conflict))=out.iter_mut().find(|(old,_)|old.user==t.user){
+            if t.generation>old.generation{*old=t.clone();*conflict=false;}
+            else if t.generation==old.generation&&t.uid!=old.uid{*conflict=true;}
+        }else{out.push((t.clone(),false));}
+    }
+    out.into_iter().filter_map(|(t,conflict)|(!conflict).then_some(t)).collect()
+}
+pub fn selected_contact_targets(selected:&[crate::picker_admin::Target],active:&[crate::picker_admin::Target])->Vec<crate::picker_admin::Target>{
+    // Never retarget a stale selection to a newly logged-in identity.
+    active.iter().filter(|t|selected.iter().any(|s|s.same(t))).cloned().collect()
 }
 pub fn kind(label:&str)->Option<Filter>{
     if label.starts_with("AGENT · "){Some(Filter::Agent)}
@@ -211,6 +222,20 @@ mod tests{
         let t=crate::picker_admin::Target{user:"u".into(),uid:"uid".into(),generation:1,label:"Fixture".into()};
         let rows=vec![("PDA · PICKER · Fixture".into(),Some(t.clone()),None,None),("PDA · PICKER · Duplicate".into(),Some(t.clone()),None,None),plain("Web".into())];
         assert_eq!(all_picker_targets(&rows),vec![t]);
+    }
+    #[test]fn group_contact_uses_newest_unique_identity_and_never_retargets(){
+        use crate::picker_admin::Target;
+        let old=Target{user:"u".into(),uid:"old".into(),generation:1,label:"Fixture".into()};
+        let new=Target{uid:"new".into(),generation:2,..old.clone()};
+        let conflict=Target{uid:"other".into(),..new.clone()};
+        let later=Target{generation:3,..new.clone()};
+        let row=|t:Target|("Fixture".into(),Some(t),None,None);
+        let active=all_picker_targets(&[row(old.clone()),row(new.clone()),row(old.clone())]);
+        assert_eq!(active,vec![new.clone()]);
+        assert!(selected_contact_targets(&[old.clone()],&active).is_empty());
+        assert_eq!(selected_contact_targets(&[new.clone(),new.clone()],&active),active);
+        assert!(all_picker_targets(&[row(new.clone()),row(conflict.clone())]).is_empty());
+        assert_eq!(all_picker_targets(&[row(new),row(conflict),row(later.clone())]),vec![later]);
     }
     #[test]fn manual_snapshot_and_counter_read_reject_stale_or_malformed(){
         assert!(manual_fresh(100,300_100));assert!(!manual_fresh(100,300_101));assert!(!manual_fresh(100,99));assert!(!manual_fresh(0,100));

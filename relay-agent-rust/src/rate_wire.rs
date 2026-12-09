@@ -175,6 +175,13 @@ impl Limiter{
 }
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct LockView{pub key:String,pub user:String,pub level:i64,pub until:i64}
+pub fn lock_grid_cells(v:&LockView,now:i64)->Option<[String;4]>{
+    if v.until<=now{return None;}
+    let s=crate::confirm_wire::utc_stamp(v.until.checked_add(7*3_600_000)?)?;
+    let minutes=v.until.saturating_sub(now).saturating_add(59_999)/60_000;
+    Some([v.user.clone(),v.level.to_string(),format!("{}/{}/{} {}",&s[8..10],&s[5..7],&s[..4],&s[11..16]),
+        format!("{} phút",minutes.max(1))])
+}
 pub fn parse_lock(name:&str,fields:&Value)->Option<LockView>{
     let k=name.strip_prefix("projects/supra-inventory-beta/databases/(default)/documents/relay_poc_rate_limits/")?;
     if !key_ok(k){return None;}
@@ -199,6 +206,15 @@ mod tests{
     }}
     fn wire(r:impl IntoIterator<Item=Response>)->Wire{Wire{r:r.into_iter().collect(),calls:vec![]}}
     fn status(n:u16)->Response{Response{status:n,body:vec![]}}
+    #[test]fn lock_grid_vn_date_rounds_minutes_and_omits_expired(){
+        let boundary=ha_wire::utc_ms("2026-12-07T17:00:00Z").unwrap();
+        let v=LockView{key:"fixture".into(),user:"Picker fixture".into(),level:2,until:boundary+60_001};
+        let cells=lock_grid_cells(&v,boundary).unwrap();
+        assert_eq!(cells[2],"08/12/2026 00:01");assert_eq!(cells[3],"2 phút");
+        assert_eq!(lock_grid_cells(&v,v.until-1).unwrap()[3],"1 phút");
+        assert!(lock_grid_cells(&v,v.until).is_none());
+        assert!(lock_grid_cells(&LockView{until:i64::MAX,..v},boundary).is_none());
+    }
     #[test]fn exact_legacy_hash_and_cas_retry_dedup(){
         assert_eq!(key("abc").unwrap(),"ba7816bf8f01cfea414140de5dae2223");
         let mut w=wire([document(&state(1,"older")),status(412),document(&state(2,"req"))]);let mut l=Limiter::default();let s=session();

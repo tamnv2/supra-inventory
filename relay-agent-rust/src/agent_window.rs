@@ -124,6 +124,7 @@ const WM_DESTROY:u32=2;
 const WM_QUIT:u32=0x12;
 const WM_GETMINMAXINFO:u32=0x24;
 const WM_COMMAND:u32=0x111;
+const WM_NOTIFY:u32=0x004e;
 const WM_SYSCOMMAND:u32=0x112;
 const SC_MINIMIZE:usize=0xf020;
 const WM_TRAY:u32=0x8000+0x6b;
@@ -502,13 +503,13 @@ impl SkuTask{
             let mut route_scope=None;
             let export=||->Result<supra_agent_core::sku_workbook::Workbook,SkuError>{
                 if !work.still(){return Err(SkuError::WorkerRejected);}
-                let (reply,answer)=mpsc::channel();let deadline=Instant::now()+Duration::from_secs(25);
+                let (reply,answer)=mpsc::channel();let deadline=Instant::now()+Duration::from_secs(105);
                 open_send.send(SideRequest{reply,started:false,deadline}).map_err(|_|SkuError::WorkerRejected)?;wake();
                 let side=loop{
                     if !work.still()||Instant::now()>=deadline{return Err(SkuError::WorkerRejected);}
                     match answer.recv_timeout(Duration::from_millis(150)){Ok(r)=>break r?,Err(RecvTimeoutError::Timeout)=>{},Err(_)=>return Err(SkuError::WorkerRejected)}
                 };
-                side.export(||work.still())
+                side.export_until(deadline,||work.still())
             };
             let result=(||->Result<(),SkuError>{
                 let p=work.current(false).ok_or(SkuError::WorkerRejected)?;
@@ -832,7 +833,7 @@ impl ApplicationBusiness{
         }
         if let Some(result)=runtime.reap_contact(b){
             let _=notify(tx,window,Event::PickerKickBusy(false));
-            let message=match result{Ok(r)=>format!("Đã gửi: {} · đồng bộ phụ chưa xác nhận: {} · lỗi: {} · bỏ qua: {}{}",r.sent,r.secondary_deferred,r.failed,r.skipped,if r.interrupted{" · phiên hoặc mạng đã thay đổi"}else{""}),Err(_)=>"Chưa xác minh gửi liên hệ Picker.".into()};
+            let message=match result{Ok(r)=>format!("Đã gửi: {} · đồng bộ phụ chưa xác nhận: {} · lỗi: {} · bỏ qua: {}{} · Chưa xác nhận từng Picker đã xem.",r.sent,r.secondary_deferred,r.failed,r.skipped,if r.interrupted{" · phiên hoặc mạng đã thay đổi"}else{""}),Err(_)=>"Chưa xác minh gửi liên hệ Picker.".into()};
             let _=notify(tx,window,Event::CallCloseResult(message));
         }
         if let Some(result)=runtime.reap_bulk(b,wake.clone()){
@@ -2011,6 +2012,8 @@ extern "system"{fn InitCommonControlsEx(info:*const CommonControls)->i32;}
 struct ListColumn{mask:u32,fmt:i32,cx:i32,text:*mut u16,max:i32,subitem:i32,image:i32,order:i32,min_width:i32,default_width:i32,ideal_width:i32}
 #[repr(C)]
 struct ListItem{mask:u32,item:i32,subitem:i32,state:u32,state_mask:u32,text:*mut u16,max:i32,image:i32,param:isize,indent:i32,group_id:i32,columns:u32,column_ptr:*mut u32,column_fmt:*mut i32,group:i32}
+#[repr(C)]
+struct LockNotifyHeader{source:H,id:usize,code:i32}
 const HISTORY_COLUMNS:[(&str,i32);11]=[("Thời gian",86),("MNV / User",120),("Họ tên",180),("Nhà thầu",140),("Cụm gửi",100),("Kết quả",210),("PickList đầy đủ",170),("Nhập sai",78),("Khóa",120),("Xử lý",82),("User Agent xử lý",145)];
 fn create_report_grid(parent:H,instance:H,columns:&[(&str,i32)])->io::Result<H>{
     create_report_grid_mode(parent,instance,columns,false)
@@ -2430,6 +2433,15 @@ impl State{
             self.desktop_reset();self.desktop_sample(hwnd);
         }
     }
+    fn selected_lock(&self)->Option<&supra_agent_core::rate_wire::LockView>{
+        if unsafe{SendMessageW(self.controls.lock_grid,0x1032,0,0)}!=1{return None;}
+        let index=unsafe{SendMessageW(self.controls.lock_grid,0x100c,usize::MAX,2)};
+        self.lock_rows.get(usize::try_from(index).ok()?).filter(|v|v.until>usage_guard::now_ms())
+    }
+    fn update_lock_button(&self){
+        enabled(self.controls.lock_unlock,self.business_ready()&&self.configured&&!self.busy&&
+            self.authenticated&&self.lock_tab&&!self.lock_busy&&self.selected_lock().is_some());
+    }
     fn update(&self){
         let usable=self.configured&&!self.busy;
         enabled(self.controls.user,usable&&!self.authenticated);
@@ -2461,7 +2473,7 @@ impl State{
         enabled(self.controls.handoff_refresh,handoff);enabled(self.controls.handoff_send,handoff&&!self.handoff_choices.is_empty());enabled(self.controls.handoff_rows,handoff);
         enabled(self.controls.shift_tab,usable&&self.authenticated);enabled(self.controls.history_tab,usable&&self.authenticated);
         enabled(self.controls.lock_tab,usable&&self.authenticated&&!self.lock_rows.is_empty());
-        enabled(self.controls.lock_unlock,self.business_ready()&&usable&&self.authenticated&&!self.lock_busy&&!self.lock_rows.is_empty());
+        self.update_lock_button();
         let shift=self.business_ready()&&usable&&self.authenticated;
         enabled(self.controls.shift_yes,shift&&self.shift.prompt.is_some());
         enabled(self.controls.shift_no,shift&&self.shift.prompt.is_some());
@@ -2706,11 +2718,12 @@ impl State{
             },
             ID_USAGE_REFRESH if self.usage_tab=>self.request_usage(),
             ID_LOCK_TAB if self.authenticated&&!self.lock_rows.is_empty()=>{self.usage_tab=false;self.history_tab=false;self.lock_tab=false;self.web_tab=false;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;self.history_tab=false;self.lock_tab=true;self.layout(hwnd,false);},
-            ID_LOCK_UNLOCK if self.business_ready()&&self.authenticated&&!self.lock_busy=>{
-                let index=unsafe{SendMessageW(self.controls.lock_grid,0x100c,usize::MAX,2)};
-                if index>=0{if let Some(v)=self.lock_rows.get(index as usize).filter(|v|v.until>usage_guard::now_ms()).cloned(){
-                    if unsafe{MessageBoxW(hwnd,wide(&format!("Mở khóa Picker {}?",v.user)).as_ptr(),wide("Xác nhận mở khóa").as_ptr(),0x00000134)}==6{self.start(Action::PickerUnlock(v.key));}
-                }}
+            ID_LOCK_UNLOCK if self.business_ready()&&self.authenticated&&self.lock_tab&&!self.lock_busy=>{
+                if let Some(v)=self.selected_lock().cloned(){
+                    if unsafe{MessageBoxW(hwnd,wide(&format!("Mở khóa Picker {}? Picker có thể tiếp tục xác nhận PickList mà không chờ hết hạn.",v.user)).as_ptr(),wide("Xác nhận mở khóa").as_ptr(),0x00000134)}==6&&v.until>usage_guard::now_ms(){
+                        self.start(Action::PickerUnlock(v.key));
+                    }
+                }
             },
             ID_HISTORY_TAB if self.authenticated=>{self.usage_tab=false;self.history_tab=false;self.lock_tab=false;self.web_tab=false;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;self.history_tab=true;self.layout(hwnd,false);},
             ID_PERFORMANCE_TAB=>{self.performance_tab=true;self.usage_tab=false;self.history_tab=false;self.lock_tab=false;self.web_tab=false;self.manual_tab=false;self.sku_tab=false;self.pda_tab=false;self.shift_tab=false;self.layout(hwnd,false);},
@@ -2746,7 +2759,9 @@ impl State{
                 let count=unsafe{SendMessageW(self.controls.pda_rows,0x1032,0,0)};
                 if count>0&&selected.is_empty(){text(self.controls.status,"Reporter và dòng thông tin chỉ xem, không phải Picker.");return;}
                 let active=supra_agent_core::roster_view::all_picker_targets(&self.roster_rows);
-                if active.is_empty(){return;}
+                if active.is_empty(){text(self.controls.status,"Không có phiên Picker hợp lệ để liên hệ.");return;}
+                let selected=supra_agent_core::roster_view::selected_contact_targets(&selected,&active);
+                if count>0&&selected.is_empty(){text(self.controls.status,"Phiên Picker đã chọn không còn hợp lệ. Hãy chọn lại.");return;}
                 let targets=if selected.is_empty(){
                     if unsafe{MessageBoxW(hwnd,wide(&format!("Chưa chọn Picker. Liên hệ tất cả {} Picker hợp lệ?",active.len())).as_ptr(),wide("Xác nhận phạm vi").as_ptr(),0x124)}!=6{return;}active
                 }else{
@@ -2759,7 +2774,7 @@ impl State{
                     ContactKind::Chat(message)
                 };
                 let label=if id==ID_PICKER_CALL{"GỌI VỀ BÀN CV"}else{"GỬI CHAT"};
-                if unsafe{MessageBoxW(hwnd,wide(&format!("{label} cho {} Picker? Mỗi Picker nhận một yêu cầu riêng.",targets.len())).as_ptr(),wide("Xác nhận liên hệ").as_ptr(),0x134)}==6{
+                if unsafe{MessageBoxW(hwnd,wide(&format!("{label} cho {} Picker? Mỗi Picker nhận một yêu cầu riêng; số ghi Firestore phụ thuộc số người nhận.",targets.len())).as_ptr(),wide("Xác nhận liên hệ").as_ptr(),0x134)}==6{
                     self.start(Action::PickerContact(targets,kind));if id==ID_PICKER_CHAT{text(self.controls.pda_message,"");}
                 }
             },
@@ -3015,22 +3030,20 @@ impl State{
                     if self.authenticated&&self.sku_busy{let _=show_sku_approval(hwnd,&message,reply);}
                     else{let _=reply.send(false);}
                 },
-                Some(Event::PickerLocks(rows,busy))=>{
+                Some(Event::PickerLocks(mut rows,busy))=>{
                     if self.authenticated{
-                        let index=unsafe{SendMessageW(self.controls.lock_grid,0x100c,usize::MAX,2)};
-                        let selected=if index>=0{self.lock_rows.get(index as usize).map(|r|r.key.clone())}else{None};
+                        let selected=self.selected_lock().map(|r|r.key.clone());
+                        let now=usage_guard::now_ms();
+                        rows.retain(|v|supra_agent_core::rate_wire::lock_grid_cells(v,now).is_some());
                         let changed_presence=self.lock_rows.is_empty()!=rows.is_empty();
                         self.lock_rows=rows;self.lock_busy=busy;
-                        let now=usage_guard::now_ms();
-                        let values:Vec<[String;4]>=self.lock_rows.iter().map(|v|{
-                            let minute=(v.until/60_000+7*60).rem_euclid(24*60);
-                            [v.user.clone(),v.level.to_string(),format!("{:02}:{:02}",minute/60,minute%60),format!("{} giây",v.until.saturating_sub(now).max(0).saturating_add(999)/1000)]
-                        }).collect();
+                        let values:Vec<[String;4]>=self.lock_rows.iter().filter_map(|v|supra_agent_core::rate_wire::lock_grid_cells(v,now)).collect();
                         if !render_report(self.controls.lock_grid,&values){self.lock_rows.clear();unsafe{SendMessageW(self.controls.lock_grid,0x1009,0,0);}}
                         if let Some(index)=selected.and_then(|k|self.lock_rows.iter().position(|r|r.key==k)){
                             let mut item:ListItem=unsafe{std::mem::zeroed()};item.state=3;item.state_mask=3;
                             unsafe{SendMessageW(self.controls.lock_grid,0x102b,index,&item as *const _ as isize);}
                         }
+                        text(self.controls.lock_tab,&format!("Mở khóa Picker ({})",self.lock_rows.len()));
                         text(self.controls.lock_status,&format!("{} Picker đang bị khóa",self.lock_rows.len()));
                         if self.lock_rows.is_empty(){self.lock_tab=false;}
                         if changed_presence||self.lock_rows.is_empty(){self.layout(hwnd,false);}
@@ -3097,6 +3110,21 @@ thread_local!{
 }
 unsafe extern "system" fn wndproc(hwnd:H,msg:u32,w:usize,l:isize)->isize{
     if let Some(result)=agent_theme::message(hwnd,msg,w,l,true){return result;}
+    if msg==WM_NOTIFY&&l!=0{
+        let header=&*(l as *const LockNotifyHeader);
+        // LVN_ITEMCHANGED: enable only the exact selected, still-live row.
+        // Other controls and custom-draw notifications are not intercepted.
+        let lock_changed=header.code == -101&&STATE.with(|slot|slot.borrow().as_ref().is_some_and(|s|s.controls.lock_grid==header.source));
+        if lock_changed{
+            let state=STATE.with(|slot|slot.borrow_mut().take());
+            if let Some(state)=state{
+                state.update_lock_button();
+                STATE.with(|slot|*slot.borrow_mut()=Some(state));
+                if DEFERRED_WORKER.with(|v|v.replace(false)){PostMessageW(hwnd,WM_WORKER,0,0);}
+            }
+            return 0;
+        }
+    }
     let recreated=STATE.with(|slot|slot.borrow().as_ref().is_some_and(|s|s.tray_recreated!=0&&s.tray_recreated==msg));
     if recreated{
         let state=STATE.with(|slot|slot.borrow_mut().take());
@@ -3210,6 +3238,19 @@ fn isolated_business_ui_smoke(state:&mut State,hwnd:H)->bool{
     state.command(hwnd,ID_PERFORMANCE_TAB);ok&=state.performance_tab&&state.desktop_visible()&&desktop_chart::detail_active()&&read_text(state.controls.desktop_title,128)=="HIỆU NĂNG DESKTOP · 60 MẪU GẦN NHẤT";
     state.command(hwnd,ID_SKU_TAB);ok&=!state.performance_tab&&!desktop_chart::detail_active();
     state.command(hwnd,ID_OVERVIEW);ok&=state.desktop_visible()&&!state.performance_tab;
+    // E140: actual report-grid selection and local expiry, no live mutation.
+    let until=usage_guard::now_ms().saturating_add(60_000);
+    state.lock_rows=vec![supra_agent_core::rate_wire::LockView{key:"fixture".into(),user:"Fixture".into(),level:1,until}];
+    state.command(hwnd,ID_LOCK_TAB);
+    ok&=state.lock_tab&&render_report(state.controls.lock_grid,&[supra_agent_core::rate_wire::lock_grid_cells(&state.lock_rows[0],until-60_000).unwrap()]);
+    state.update_lock_button();ok&=unsafe{IsWindowEnabled(state.controls.lock_unlock)==0};
+    let mut item:ListItem=unsafe{std::mem::zeroed()};item.state=3;item.state_mask=3;
+    unsafe{SendMessageW(state.controls.lock_grid,0x102b,0,&item as *const _ as isize);}
+    state.update_lock_button();ok&=state.selected_lock().is_some()&&unsafe{IsWindowEnabled(state.controls.lock_unlock)!=0};
+    state.lock_busy=true;state.update_lock_button();ok&=unsafe{IsWindowEnabled(state.controls.lock_unlock)==0};
+    state.lock_busy=false;state.lock_rows[0].until=0;state.update_lock_button();ok&=state.selected_lock().is_none()&&unsafe{IsWindowEnabled(state.controls.lock_unlock)==0};
+    state.lock_rows.clear();unsafe{SendMessageW(state.controls.lock_grid,0x1009,0,0);}
+    state.command(hwnd,ID_OVERVIEW);
     // E199 regression exercises the actual window labels and expiry lane.
     state.pda_tab=true;state.layout(hwnd,false);
     state.roster_rows=vec![("PDA · PICKER · Fixture E1".into(),None,None,None),("WEB · ADMIN · Fixture E2".into(),None,None,None)];state.render_roster();
