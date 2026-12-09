@@ -158,6 +158,10 @@ impl OwnedHost{
     /// Explicit caller only. A fresh ephemeral loopback reservation is held
     /// until the Host has been assigned to the private Job.
     pub fn start(local_app_data:&Path,fixed_runtime:&Path)->io::Result<Self>{
+        // Live launch requires a complete committed version-pinned pair.
+        // The existing private offline smoke path intentionally bypasses
+        // this check to validate a PREPARED pair before installer commit.
+        if !crate::distribution::web_bundle_available(local_app_data){return Err(denied());}
         let reservation=TcpListener::bind(("127.0.0.1",0))?;
         let port=reservation.local_addr()?.port();
         let launch=HostLaunch::prepare(local_app_data,fixed_runtime,port)?;

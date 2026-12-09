@@ -56,7 +56,17 @@ pub fn download_target(asset:Asset,url:&str,redirected:bool)->Option<(&str,&str)
     None
 }
 #[derive(Clone,Debug,PartialEq,Eq)]
-pub struct Manifest{pub version:Version,pub source:String,pub setup_sha256:String,pub setup_bytes:u64,pub payload_sha256:String,pub payload_bytes:u64}
+pub struct Manifest{pub version:Version,pub source:String,pub setup_sha256:String,pub setup_bytes:u64,pub payload_sha256:String,pub payload_bytes:u64,pub release_notes:Vec<String>}
+fn release_notes(v:&serde_json::Value)->Vec<String>{
+    let Some(notes)=v.get("release_notes").and_then(serde_json::Value::as_array)else{return vec![];};
+    notes.iter().filter_map(|v|v.as_str()).filter_map(|note|{
+        // v195: flatten controls, trim, at most 180 characters and five notes.
+        // Also remove bidi controls so the signed notes cannot disguise UI text.
+        let s:String=note.chars().map(|c|if c.is_control()||matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'){' '}else{c}).collect();
+        let s:String=s.trim().chars().take(180).collect();
+        (!s.trim().is_empty()).then_some(s)
+    }).take(5).collect()
+}
 fn hex(s:&str,n:usize)->bool{s.len()==n&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))}
 impl Manifest{
     /// Only strictly newer v2 packages can be staged. Equal is up-to-date;
@@ -79,7 +89,7 @@ impl Manifest{
         let source=field("source")?;let setup=field("setup_sha256")?;let payload=field("payload_sha256")?;
         if !hex(source,40)||!hex(setup,64)||!hex(payload,64){return Err("UPDATE_MANIFEST_INVALID");}
         let setup_bytes=size("setup_size_bytes",SETUP_MAX)?;let payload_bytes=size("payload_size_bytes",PAYLOAD_MAX)?;
-        Ok(Self{version,source:source.into(),setup_sha256:setup.into(),setup_bytes,payload_sha256:payload.into(),payload_bytes})
+        Ok(Self{version,source:source.into(),setup_sha256:setup.into(),setup_bytes,payload_sha256:payload.into(),payload_bytes,release_notes:release_notes(&v)})
     }
 }
 #[cfg(test)]
@@ -130,6 +140,15 @@ mod tests{
             assert!(download_target(a,bad,true).is_none());
         }
         assert!(download_target(a,"https://objects.githubusercontent.com/x",false).is_none());
+    }
+    #[test]
+    fn bounded_optional_notes_do_not_change_channel_or_identity(){
+        use serde_json::json;
+        let v=json!({"release_notes":["  First\r\nSecond\tline  ","",42,"\u{202e}Safe","x".repeat(181),"4","5","6"]});
+        let n=release_notes(&v);
+        assert_eq!(n.len(),5);assert_eq!(n[0],"First  Second line");assert_eq!(n[1],"Safe");
+        assert_eq!(n[2].chars().count(),180);assert_eq!(n[4],"5");
+        assert!(release_notes(&json!({})).is_empty());
     }
     #[test]
     fn numeric_version_order(){
