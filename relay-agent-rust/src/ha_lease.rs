@@ -78,15 +78,21 @@ impl<T:Transport,C:FnMut()->i64,S:FnMut(u64)> Heartbeat<T,C,S>{
     pub fn renew_lease(&mut self,session:&AuthenticatedSession,generation:&str)->Result<(),Error>{
         if !self.owns(generation){return Err(Error::InvalidDocument);}
         let now=(self.clock)();
+        if now<=0||session.expires_at_ms<=now{self.last_ack_ms=0;return Err(Error::InvalidDocument);}
         if self.last_ack_ms>0&&(0..3000).contains(&now.saturating_sub(self.last_ack_ms)){return Ok(());}
         let snapshot=self.snapshot.as_ref().ok_or(Error::InvalidDocument)?;
         for attempt in 0..2{
             let time=(self.clock)();
+            if time<now||session.expires_at_ms<=time{self.last_ack_ms=0;return Err(Error::InvalidDocument);}
             let lease=Lease{instance:&self.instance,generation,heartbeat_at_ms:time,wms_ready:self.wms_ready,
                 schedule_key:&snapshot.schedule_key,schedule_decision:&snapshot.schedule_decision,
                 boundary_ms:snapshot.decision_boundary_ms,override_until_ms:snapshot.relay_override_until_ms};
             match ha_wire::write_lease(&mut self.transport,&session.gate_session(),&lease){
-                Ok(())=>{self.last_ack_ms=(self.clock)();return Ok(());}
+                Ok(())=>{
+                    let ack=(self.clock)();
+                    if ack<time||session.expires_at_ms<=ack{self.last_ack_ms=0;return Err(Error::InvalidDocument);}
+                    self.last_ack_ms=ack;return Ok(());
+                }
                 Err(e)=>{if attempt==1{return Err(e);}(self.sleep)(250);}
             }
         }
@@ -143,6 +149,19 @@ mod tests{
         assert!(!h.due(10999));assert!(h.due(11000));
         h.apply_snapshot(Some(Snapshot{primary:"other".into(),..snapshot()}),true,true);
         assert_eq!(h.ack_ms(),0);assert!(h.renew(&session(),"g").is_err());assert_eq!(h.transport.calls,2);
+    }
+    #[test]fn expired_session_during_retry_or_ack_never_publishes_proof(){
+        let clock=std::cell::Cell::new(1000);
+        let mut actor=session();actor.expires_at_ms=1100;
+        let mut h=Heartbeat::new(Wire{calls:0,failures:1},||clock.get(),|_|clock.set(1100),"self".into());
+        h.apply_snapshot(Some(snapshot()),true,true);
+        assert!(h.renew_lease(&actor,"g").is_err());assert_eq!(h.transport.calls,1);assert_eq!(h.ack_ms(),0);
+        assert!(h.proof(1100).is_none());
+        assert!(h.renew_lease(&actor,"g").is_err());assert_eq!(h.transport.calls,1);
+        let sample=std::cell::Cell::new(0);
+        let mut h=Heartbeat::new(Wire{calls:0,failures:0},||{let i=sample.get();sample.set(i+1);if i>=2{1100}else{1000}},|_|{},"self".into());
+        h.apply_snapshot(Some(snapshot()),true,true);
+        assert!(h.renew_lease(&actor,"g").is_err());assert_eq!(h.transport.calls,1);assert!(h.proof(1100).is_none());
     }
     #[test]fn failed_lease_does_not_publish_ack(){
         let mut h=Heartbeat::new(Wire{calls:0,failures:9},||1000,|_|{},"self".into());

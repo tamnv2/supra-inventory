@@ -18,30 +18,30 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E501",
+    "checkpoint_id": "D173-E502",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_E501_E500_NATIVE_VERIFIED__86_PASS_0_CODED_6_TODO__PARITY_HOLD",
+    "status": "RUST_E502_SIX_PARTIAL_CODED_DELTAS__86_PASS__6_OPEN_PARITY_OBLIGATIONS__PARITY_HOLD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
-    "source_ci_sha": "fd72d3f9298317b418a94808ce02df63b103fe53",
+    "source_ci_sha": "2ccbace2227576fc492d9bfe0ecf83a5e47f455d",
     "source_ci_run_ids": [
-      48377863922,
-      48377863929,
-      48377864118,
-      48377863493
+      48379860099,
+      48379860193,
+      48379859884,
+      48379859726
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "E501 promotes P88 and P91 from CODED to checklist PASS on exact E500 Native 5/5 and three guards per Owner instruction; field/release proof remains separate. P24 partial: typed bounded local startup diagnostic and visible non-smoke startup failure; normal exit code retained, no provider call; regression tests. P31 partial: Windows-selected HTTP proxy default port 80 (v195 Uri.Authority), strict IPv6/port parsing and DIRECT rejection; synthetic tests. No new route, no proxy bypass, no credentials, preserve rejection/REST fallback. P60 source verified Worker reserve-only PRIMARY proof and durable independent actor/instance/generation/day/slot grant; integration change blocked by tool safety validation, not included, existing HA gate unchanged. P29/P30/P43 still have explicit missing branches. 86 PASS/0 CODED/6 TODO; no merge/release.",
+    "scope": "E502 adds source + deterministic tests for six specific deltas: P24 exact stored actor identity; P29 expiry during heartbeat retry/ACK; P30 four bounded fresh CAS attempts; P31 strict CONNECT framing; P43 v195 N0 card formatting and actual midnight E089 branch proof; P60 exact reservation receipt validation. Owner E502 asks changed+tested items to be marked CODED; these six are explicitly CODED-PARTIAL, not full prepared parity and not promotable solely on green CI. All six remaining obligations stay in parity_next_queue; 86/92 full PASS, six partial CODED markers, zero unstarted TODO markers (NOT zero unresolved); full parity remains HOLD. Exact E502 CI pending. No merge/release.",
     "parity_verified_items": 86,
-    "parity_coded_items": 0,
-    "parity_todo_items": 6,
+    "parity_coded_items": 6,
+    "parity_todo_items": 0,
     "parity_tracker": "relay-agent-rust/PARITY_CHECKLIST.md",
     "parity_next_queue": [
       "P24",
@@ -51,7 +51,16 @@
       "P43",
       "P60"
     ],
-    "parity_total_items": 92
+    "parity_total_items": 92,
+    "parity_partial_coded_items": [
+      "P24",
+      "P29",
+      "P30",
+      "P31",
+      "P43",
+      "P60"
+    ],
+    "parity_unresolved_items": 6
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",

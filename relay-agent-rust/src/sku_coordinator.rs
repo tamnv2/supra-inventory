@@ -131,6 +131,7 @@ fn row_cells(v:&Value,manual:bool)->[String;6]{
     let state=text(v,"state");
     [title,scheduled(at),display_state(state).into(),complete,receipt_value(&receipt,"actor_display"),receipt_line(state,&receipt)]
 }
+#[cfg(test)]
 fn row(v:&Value,manual:bool)->String{row_cells(v,manual).join(" · ")}
 /// Source-derived presentation, not a second schedule or authority.
 #[derive(Clone,Debug,Default,PartialEq,Eq)]
@@ -323,14 +324,20 @@ pub fn manual_slot(worker:&mut impl Worker,day:&str,instance:&str,generation:&st
     if text(&v,"status")!="AUTHORIZED"||!valid{return Err(Error::WorkerRejected);}
     Ok(slot.into())
 }
+/// Validate the actual D168 reservation response before any export.
+/// This validates a job receipt only; it does not grant PRIMARY authority
+/// or relax any runtime session, browser, network, or HA cancellation.
+fn reservation_grant<'a>(reply:&'a Value,day:&str,slot:&str)->Option<&'a str>{
+    let grant=text(reply,"job_grant");
+    (text(reply,"status")=="RESERVED"&&text(reply,"day_vn")==day&&text(reply,"slot")==slot&&
+        reply.get("lease_expires_in_ms").and_then(Value::as_i64).is_some_and(|ms|(1..=900_000).contains(&ms))&&
+        grant.len()==64&&grant.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))).then_some(grant)
+}
 pub fn run_job(worker:&mut impl Worker,day:&str,slot:&str,instance:&str,generation:&str,
     export:impl FnOnce()->Result<Workbook,Error>,approve:impl FnMut(&str)->bool)->Result<Workbook,Error>{
     let base=json!({"day_vn":day,"slot":slot,"instance_id":instance,"generation":generation});
     let reserve=worker.send("reserve",&base)?;
-    let grant=text(&reserve,"job_grant");
-    if text(&reserve,"status")!="RESERVED"||grant.len()!=64||!grant.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){
-        return Err(Error::InvalidGrant);
-    }
+    let grant=reservation_grant(&reserve,day,slot).ok_or(Error::InvalidGrant)?;
     let result=(||{
         let workbook=export()?;
         sku_publish::upload_and_publish(worker,&sku_publish::Job{day,slot,instance,generation,grant},&workbook,approve)?;
@@ -461,9 +468,19 @@ mod transaction_tests{
         r.remember_auto_error(None);assert_eq!(r.auto_error(),None);
     }
     #[test]fn failed_export_aborts_reserved_job_and_never_stages(){
-        let mut f=Fake{responses:[json!({"status":"RESERVED","job_grant":"a".repeat(64)}),json!({})].into(),calls:vec![]};
+        let mut f=Fake{responses:[json!({"status":"RESERVED","day_vn":"2026-12-07","slot":"INITIAL_05","lease_expires_in_ms":900000,"job_grant":"a".repeat(64)}),json!({})].into(),calls:vec![]};
         let result=run_job(&mut f,"2026-12-07","INITIAL_05","agent","g",||Err(Error::InvalidWorkbook),|_|panic!("no preview"));
         assert!(matches!(result,Err(Error::InvalidWorkbook)));assert_eq!(f.calls,vec!["reserve","abort"]);
+    }
+    #[test]fn mismatched_or_expired_reservation_receipt_never_exports(){
+        let valid=json!({"status":"RESERVED","day_vn":"2026-12-07","slot":"INITIAL_05","lease_expires_in_ms":900000,"job_grant":"a".repeat(64)});
+        assert!(reservation_grant(&valid,"2026-12-07","INITIAL_05").is_some());
+        for (key,value) in [("day_vn",json!("2026-12-08")),("slot",json!("DELTA_07")),("lease_expires_in_ms",json!(0)),("lease_expires_in_ms",json!(900001)),("job_grant",json!("bad"))]{
+            let mut bad=valid.clone();bad[key]=value;
+            let mut f=Fake{responses:[bad].into(),calls:vec![]};
+            let result=run_job(&mut f,"2026-12-07","INITIAL_05","agent","g",||panic!("invalid reservation cannot export"),|_|panic!("invalid reservation cannot approve"));
+            assert!(matches!(result,Err(Error::InvalidGrant)));assert_eq!(f.calls,vec!["reserve"]);
+        }
     }
     #[test]fn invalid_manual_authority_never_reserves(){
         let mut f=Fake{responses:[json!({"status":"AUTHORIZED","slot":"DELTA_07"})].into(),calls:vec![]};

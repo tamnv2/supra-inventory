@@ -152,7 +152,8 @@ pub fn cards(day:Option<&Snapshot>,cycle:Option<&Snapshot>,now:i64)->Vec<Card>{
             else if !matches!(status.as_str(),"OK"|"BILLING_PERIOD"){"NO_DATA".into()}
             else if target!="N/A"{"Thiếu mẫu".into()}else{"Không có quota".into()};
         let title=if row.is_none(){id.to_owned()}else{format!("{label} · Sync {cadence} phút")};
-        out.push(Card{id,group,title,amount:field(6),scope,status,source:source_time_label(&field(5)),target,percent:ratio,cycle,forecast:field(9),alert,highest_percent,
+        let card_amount=basis.map(|b|card_number(f64::from_bits(b.actual),&b.unit)).unwrap_or_else(||field(6));
+        out.push(Card{id,group,title,amount:card_amount,scope,status,source:source_time_label(&field(5)),target,percent:ratio,cycle,forecast:field(9),alert,highest_percent,
             points:series.map(|s|s.points.iter().map(|&(t,n)|(t,f64::from_bits(n))).collect()).unwrap_or_default(),gap_ms:cadence.saturating_mul(3).max(20)*60_000});
     }}
     out
@@ -262,6 +263,22 @@ fn source_time_label(raw:&str)->String{
         Some(format!("Mẫu: {} {}/{}",s.get(11..16)?,s.get(8..10)?,s.get(5..7)?))})();
     formatted.unwrap_or_else(||"Mẫu: chưa có".into())
 }
+/// D173UsageNum on the actual v195 E089 card: Vietnamese N0, with
+/// only byte and microsecond units receiving explicit scaling/suffixes.
+/// Keep full precision in DailyBasis for ratios and forecasts.
+fn card_number(n:f64,unit:&str)->String{
+    if !n.is_finite()||n<0.0{return "N/A".into();}
+    let (value,suffix)=if unit=="microseconds"{(n/1000.0," ms")}
+        else if unit=="bytes"&&n>=1_073_741_824.0{(n/1_073_741_824.0," GB")}
+        else if unit=="bytes"&&n>=1_048_576.0{(n/1_048_576.0," MB")}
+        else if unit=="bytes"{(n," B")}else{(n,"")};
+    let digits=format!("{:.0}",value.round());
+    let mut out=String::with_capacity(digits.len()+digits.len()/3+suffix.len());
+    for (i,ch) in digits.chars().enumerate(){
+        if i>0&&(digits.len()-i)%3==0{out.push('.');}out.push(ch);
+    }
+    out.push_str(suffix);out
+}
 fn amount(n:f64,unit:&str)->String{
     if unit=="microseconds"{format!("{:.0} ms",n/1000.0)}
     else if unit=="bytes"&&n>=1_073_741_824.0{format!("{:.0} GB",n/1_073_741_824.0)}
@@ -314,7 +331,10 @@ fn day_metrics_with_basis(item:&Value,id:&str,now:i64,cycle_days:Option<f64>,bas
     let unit=text(item,"unit",48).unwrap_or_default();
     if id=="cf_emails_sent"||id=="cf_do_sql_storage"{
         let total=numeric(&item["total"])?;
-        if id=="cf_do_sql_storage"{return Some([amount(total,&unit),"N/A".into(),"N/A".into(),"N/A".into()]);}
+        if id=="cf_do_sql_storage"{
+            *basis=Some(DailyBasis{actual:total.to_bits(),projection:None,unit:unit.clone(),shared:false,pre_shift_known:false});
+            return Some([amount(total,&unit),"N/A".into(),"N/A".into(),"N/A".into()]);
+        }
         *basis=Some(DailyBasis{actual:total.to_bits(),projection:None,unit:unit.clone(),shared:false,pre_shift_known:false});
         return Some([amount(total,&unit),"100 / 24 giờ (mục tiêu nội bộ)".into(),format!("{total:.1}%"),"N/A".into()]);
     }
@@ -490,6 +510,38 @@ pub mod cache{
 }
 #[cfg(test)]
 mod tests{
+    #[test]fn active_v195_render_uses_midnight_not_e095_fixture_start(){
+        // The live v195 Render passes operationalDay (00:00) to E095,
+        // although the historical standalone E095 test passes 06:00.
+        // Do not change accepted runtime on the basis of the old test alone.
+        let cs=include_str!("../../relay-agent/D173E089UsageCards.cs");
+        assert!(cs.contains("var start=operationalDay;"));
+        assert!(cs.contains("metric,start,actualEnd);"));
+        let now=crate::ha_wire::utc_ms("2026-10-28T08:00:00Z").unwrap();
+        let points=serde_json::json!([
+            {"at":"2026-10-27T22:59:00Z","value":999},
+            {"at":"2026-10-27T23:00:00Z","value":100},
+            {"at":"2026-10-28T06:55:00Z","value":200},
+            {"at":"2026-10-28T07:05:00Z","value":300},
+            {"at":"2026-10-28T08:00:00Z","value":50},
+            {"at":"2026-10-28T08:05:00Z","value":999}]);
+        for (id,limit) in [("firestore_reads",50000.0),("firestore_writes",20000.0),("firestore_deletes",20000.0)]{
+            let metric=serde_json::json!({"status":"OK","points":points});
+            let mut basis=None;day_metrics_with_basis(&metric,id,now,None,&mut basis).unwrap();
+            let b=basis.unwrap();
+            assert_eq!(f64::from_bits(b.actual),1649.0);
+            assert!((b.ratio(id,now,None).unwrap()-1649.0*100.0/limit).abs()<1e-9);
+        }
+    }
+    #[test]fn card_number_matches_v195_n0_and_unit_boundaries(){
+        assert_eq!(card_number(1234567.5,"operations"),"1.234.568");
+        assert_eq!(card_number(1048575.0,"bytes"),"1.048.575 B");
+        assert_eq!(card_number(1048576.0,"bytes"),"1 MB");
+        assert_eq!(card_number(1073741824.0,"bytes"),"1 GB");
+        assert_eq!(card_number(1500.0,"microseconds"),"2 ms");
+        assert_eq!(card_number(0.0,""),"0");assert_eq!(card_number(f64::NAN,"bytes"),"N/A");
+        for (_,ids) in CARD_GROUPS{for id in ids{assert_eq!(card_number(1000.0,id),"1.000");}}
+    }
     #[test]fn active_v195_usage_card_order_and_retired_forecast_contract(){
         let cards=include_str!("../../relay-agent/D173E089UsageCards.cs");
         let source=include_str!("../../relay-agent/D173VpsUsage.cs");
@@ -628,7 +680,7 @@ mod tests{
         assert!((before[3].percent.unwrap()-99.2).abs()<1e-9);
         let after=cards(Some(&day),Some(&cycle),now);
         assert!((after[3].percent.unwrap()-89.6).abs()<1e-9);
-        assert_eq!(after[3].amount,"160000 operations");
+        assert_eq!(after[3].amount,"160.000");
         assert_eq!(after[3].highest_percent,Some(96.0));
         assert_eq!(after[3].alert,"NGUY CƠ 89.6%");
         let row=day.display_at(Some(&day),Some(&cycle),now);

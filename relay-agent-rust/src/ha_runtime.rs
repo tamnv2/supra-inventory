@@ -4,7 +4,7 @@
 //! the lease lane independently of slow role/presence/browser operations.
 use crate::{auth::AuthenticatedSession,firestore_session::{Transport,Error},
     ha_election::{self,Applied,Election,Inputs,Plan},ha_lease::{AckProof,Heartbeat,LeaseWatch,WatchAction},
-    ha_wire::{self,Role,Snapshot,RoleRead,LocalFence,Fence},presence,shared_schedule,vps_wire,vps_reclaim};
+    ha_wire::{self,Role,Snapshot,LocalFence,Fence},presence,shared_schedule,vps_wire,vps_reclaim};
 
 const STARTUP_CYCLES:u8=4;
 const STARTUP_INTERVAL:i64=5000;

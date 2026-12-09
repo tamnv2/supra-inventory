@@ -680,7 +680,7 @@ impl<'a> SessionRuntime<'a>{
         let s=auth::refresh(&mut self.auth,&stored.login_name,&stored.refresh_token,now_ms()).map_err(Error::Auth)?;
         // A cached role is only a hint, but a restored refresh token must not
         // silently switch the account owning this isolated local session.
-        if !stored.firebase_uid.is_empty()&&stored.firebase_uid!=s.firebase_uid{return Err(Error::IdentityChanged);}
+        if !stored.matches_actor(&s){return Err(Error::IdentityChanged);}
         match session_gate::claim(&mut self.store,&s.gate_session(),&self.instance,&self.machine,now_ms,false)
             .map_err(|e|Error::Shared(session_lifecycle::Error::Gate(e)))?{
             session_gate::Claim::Claimed=>{},
@@ -835,7 +835,6 @@ impl<'a> SessionRuntime<'a>{
         if !b.ha.matches(&self.instance,self.session.as_ref()?)||b.stopping(){return Some(Err(Error::IdentityChanged));}Some(result)
     }
     pub fn start_remote_issue(&mut self,b:&mut NativeBusiness,target:crate::remote_control::Target,action:Option<crate::remote_control::Action>,proof:auth::RemoteProof,wake:Arc<dyn Fn()+Send+Sync>)->Result<(),Error>{
-        let now=now_ms();
         if b.stopping()||b.kick_busy()||!target.valid()||!b.observation_lines().iter().any(|r|r.2.as_ref()==Some(&target)){return Err(Error::VerificationDenied);}
         self.refresh_if_needed()?;let s=self.session.as_ref().ok_or(Error::NotAuthenticated)?.clone();
         if !b.ha.matches(&self.instance,&s){return Err(Error::IdentityChanged);}

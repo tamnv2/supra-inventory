@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E501",
+    "id": "D173-E502",
     "date_vn": "2026-12-10",
-    "summary": "E501 promotes P88 and P91 from CODED to checklist PASS on exact E500 Native 5/5 and three guards per Owner instruction; field/release proof remains separate. P24 partial: typed bounded local startup diagnostic and visible non-smoke startup failure; normal exit code retained, no provider call; regression tests. P31 partial: Windows-selected HTTP proxy default port 80 (v195 Uri.Authority), strict IPv6/port parsing and DIRECT rejection; synthetic tests. No new route, no proxy bypass, no credentials, preserve rejection/REST fallback. P60 source verified Worker reserve-only PRIMARY proof and durable independent actor/instance/generation/day/slot grant; integration change blocked by tool safety validation, not included, existing HA gate unchanged. P29/P30/P43 still have explicit missing branches. 86 PASS/0 CODED/6 TODO; no merge/release.",
-    "status": "RUST_E501_E500_NATIVE_VERIFIED__86_PASS_0_CODED_6_TODO__PARITY_HOLD",
+    "summary": "E502 adds source + deterministic tests for six specific deltas: P24 exact stored actor identity; P29 expiry during heartbeat retry/ACK; P30 four bounded fresh CAS attempts; P31 strict CONNECT framing; P43 v195 N0 card formatting and actual midnight E089 branch proof; P60 exact reservation receipt validation. Owner E502 asks changed+tested items to be marked CODED; these six are explicitly CODED-PARTIAL, not full prepared parity and not promotable solely on green CI. All six remaining obligations stay in parity_next_queue; 86/92 full PASS, six partial CODED markers, zero unstarted TODO markers (NOT zero unresolved); full parity remains HOLD. Exact E502 CI pending. No merge/release.",
+    "status": "RUST_E502_SIX_PARTIAL_CODED_DELTAS__86_PASS__6_OPEN_PARITY_OBLIGATIONS__PARITY_HOLD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -11596,6 +11596,38 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E502",
+      "date_vn": "2026-12-10",
+      "kind": "TECHNICAL_FINDING",
+      "owner_approval": true,
+      "change_id": "D173",
+      "topic": "Six explicit Rust parity deltas, partial CODED ledger and E501 native evidence",
+      "status": "RUST_E502_SIX_PARTIAL_CODED_DELTAS__86_PASS__6_OPEN_PARITY_OBLIGATIONS__PARITY_HOLD",
+      "facts": [
+        "E502 adds source + deterministic tests for six specific deltas: P24 exact stored actor identity; P29 expiry during heartbeat retry/ACK; P30 four bounded fresh CAS attempts; P31 strict CONNECT framing; P43 v195 N0 card formatting and actual midnight E089 branch proof; P60 exact reservation receipt validation. Owner E502 asks changed+tested items to be marked CODED; these six are explicitly CODED-PARTIAL, not full prepared parity and not promotable solely on green CI. All six remaining obligations stay in parity_next_queue; 86/92 full PASS, six partial CODED markers, zero unstarted TODO markers (NOT zero unresolved); full parity remains HOLD. Exact E502 CI pending. No merge/release.",
+        "E501 exact 2ccbace2227576fc492d9bfe0ecf83a5e47f455d Native 48379860099 5/5 PASS (DOM 148574582674, core 148574583207, host 148574583323, package 148578742878, evidence 148579183028); Authority 48379860193, State 48379859884, Isolation 48379859726 PASS. Core clean-release rebuild SHA256 9f80c375ddbe1441b0152e08f888798f82d12c2faf1f205a08c5942718957b12 equality PASS. Warnings found; four targeted warning causes fixed in E502; seven other prior warnings remain. No legacy gate rerun or waiver.",
+        "Actual v195 E089/D167/AgentSync source contents verified equal between pinned release 1ad55bb30f65d2e4e374692401f9ae102e0769d8 and comparison SHA 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c. No full source equivalence asserted. CAS retry adds provider requests only on conflicts; Usage delta unmeasured. P60 backend already supports independent original grant; no backend mutation; local HA cancellation unchanged. No whole-src placeholder scan, no sandbox cargo test, no legacy guard rerun, no release or accepted base change."
+      ],
+      "evidence": "E501 exact 2ccbace2227576fc492d9bfe0ecf83a5e47f455d Native 48379860099 5/5 PASS (DOM 148574582674, core 148574583207, host 148574583323, package 148578742878, evidence 148579183028); Authority 48379860193, State 48379859884, Isolation 48379859726 PASS. Core clean-release rebuild SHA256 9f80c375ddbe1441b0152e08f888798f82d12c2faf1f205a08c5942718957b12 equality PASS. Warnings found; four targeted warning causes fixed in E502; seven other prior warnings remain. No legacy gate rerun or waiver.",
+      "unverified": [
+        "E502 CODED-PARTIAL: StoredSession::matches_actor requires exact nonblank Firebase UID + app user ID before restore claim; deterministic mismatch/empty-ID regression. Remaining Program.cs RequestProtectedExit/WindowsShutDown cleanup and agent_window::run worker-join failure propagation not fully reconciled. No full item PASS on CI alone.",
+        "E502 CODED-PARTIAL: Heartbeat::renew_lease refuses expired actor before initial write, during 250ms retry, and at ACK receipt; clock reversal cannot renew local proof. Deterministic expiry/retry/ACK tests. Remaining SetOwnerPreferredVps (Owner + fresh WMS-ready target + four CAS attempts), AllowOwnerPreferredReturn (only current PRIMARY, 120s consent) callsite/lifecycle proof. No full item PASS on CI alone.",
+        "E502 CODED-PARTIAL: reconcile_calls now rereads CAS base and active calls on 409/412, bounded to four attempts, rechecks session/generation/epoch fences each time; tests conflict, transport error, no-op, exhaustion. Remaining FirestoreAgentSync.Normalize stale-kick removal only after newer authoritative generation, Mutate cached/initial-create branch and accepted PICKLIST publication cadence; no widening of kick or session authority. No full item PASS on CI alone.",
+        "E502 CODED-PARTIAL: connect_accepted validates complete HTTP CONNECT status/header framing and rejects control characters, malformed headers, and second status line; loopback/pure regression; existing Windows route selection, TLS, fallback and proxy rejection unchanged. Remaining ApplyGrpcProxyFromWindows / firestore_grpc_route PAC and auth challenge equivalence for Office, actual field runtime not proven. No credentials or alternate proxy routing. No full item PASS on CI alone.",
+        "E502 CODED-PARTIAL: card_number implements v195 Vietnamese N0 grouping/rounding, byte and microsecond unit scaling for all 33 cards, including billing storage total; test unit boundaries and actual E089 execution. Exact pinned C# E089Render passes midnight start to E095FirestoreShiftUsed despite 06:00 standalone E095 fixture/comments; preserve actual midnight numerator and cross-Pacific-reset behavior. Remaining DailyBasis::display N1 Vietnamese percent/target text, E089Render projectedRatio/pre-shift/cycle alert equivalence and cache/export lifecycle; no silent 06:00 formula change. No full item PASS on CI alone.",
+        "E502 CODED-PARTIAL: sku_coordinator::reservation_grant validates Worker reply status, original day/slot, 64 lowercase hex grant and 1..900000ms TTL before export; deterministic malformed/mismatched receipt tests. Remaining SkuTask::update/update_route and SkuGate::current continuation after confirmed role/generation change while an original valid grant exists; prior E501 integration write safety validation blocked, no retry of that operation; existing cancellation unchanged. Backend index.ts and d167-sku-sync-core.ts already implement separate grant fencing; no backend edit or patch warranted. No full item PASS on CI alone.",
+        "Exact E502 Native 5/5 and guards; warning cleanup remains outside targeted fixes",
+        "Full source parity and placeholder scan when all six open branches actually closed",
+        "Installed mixed fleet/Office/field and protected release signing"
+      ],
+      "next_action": "Verify E502 Native and guards, do not auto-promote partial CODED; finish explicitly listed remaining branches, preserve current security/lease/session gates and D172/Stable.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -12904,20 +12936,20 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_E501_E500_NATIVE_VERIFIED__86_PASS_0_CODED_6_TODO__PARITY_HOLD",
-    "ci": "E500_NATIVE_5_OF_5_AND_GUARDS_PASS__E501_PENDING",
+    "code": "RUST_E502_SIX_PARTIAL_CODED_DELTAS__86_PASS__6_OPEN_PARITY_OBLIGATIONS__PARITY_HOLD",
+    "ci": "E501_NATIVE_5_OF_5_AND_GUARDS_PASS__E502_PENDING",
     "release": "HOLD_PARITY_AND_REQUIRED_GATES",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 48377863922,
-    "core_ci_source_sha": "fd72d3f9298317b418a94808ce02df63b103fe53",
+    "core_ci_run": 48379860099,
+    "core_ci_source_sha": "2ccbace2227576fc492d9bfe0ecf83a5e47f455d",
     "legacy_ci": "E441_EXACT_MAIN_BASE_6C50CF7_REPRODUCES_FOUR_FAILURE_FAMILIES__REQUIRED_APPLICABILITY_UNVERIFIED",
-    "host_ci_run": 48377863922,
-    "host_build": "E500_NATIVE_HOST_PASS",
-    "latest_candidate_sha": "fd72d3f9298317b418a94808ce02df63b103fe53",
-    "latest_candidate_ci": 48377863922,
-    "agent_build": "E500_NATIVE_CORE_REPRODUCIBLE_PACKAGE_EVIDENCE_PASS",
+    "host_ci_run": 48379860099,
+    "host_build": "E501_NATIVE_HOST_PASS",
+    "latest_candidate_sha": "2ccbace2227576fc492d9bfe0ecf83a5e47f455d",
+    "latest_candidate_ci": 48379860099,
+    "agent_build": "E501_NATIVE_CORE_REPRODUCIBLE_PACKAGE_EVIDENCE_PASS",
     "automation": "PROTECTED_RELEASE_PIN_REPAIRED__OPERATIONAL_AND_MIXED_FLEET_EVIDENCE_REQUIRED",
     "toolchain_candidate": "PINNED_PRIOR_EXACT_CI_PASS",
     "execution_policy": "D173_E362_PRODUCT_FIRST_CRITICAL_PATH__INTEGRATED_BATCHES",
@@ -12937,8 +12969,8 @@
     "parity_verified_items": 86,
     "parity_total_items": 92,
     "parity_mapping": "RECONSTRUCTED_85_FILES_PLUS_7_SUBFLOWS__NOT_HISTORICAL_ID_EQUIVALENCE",
-    "parity_coded_items": 0,
-    "parity_todo_items": 6,
+    "parity_coded_items": 6,
+    "parity_todo_items": 0,
     "parity_next_queue": [
       "P24",
       "P29",
@@ -12946,6 +12978,15 @@
       "P31",
       "P43",
       "P60"
-    ]
+    ],
+    "parity_partial_coded_items": [
+      "P24",
+      "P29",
+      "P30",
+      "P31",
+      "P43",
+      "P60"
+    ],
+    "parity_unresolved_items": 6
   }
 }

@@ -186,6 +186,14 @@ pub struct StoredSession{
     pub refresh_token:String,pub firebase_uid:String,pub app_user_id:String,
     pub login_name:String,pub role:String,pub base_role:String,
 }
+impl StoredSession{
+    /// Local DPAPI protects the cached refresh token; it is not authorization.
+    /// Bind both persisted account identifiers to the server-refreshed actor.
+    pub(crate) fn matches_actor(&self,s:&crate::auth::AuthenticatedSession)->bool{
+        !self.firebase_uid.trim().is_empty()&&!self.app_user_id.trim().is_empty()&&
+            self.firebase_uid==s.firebase_uid&&self.app_user_id==s.app_user_id
+    }
+}
 impl Drop for StoredSession{
     fn drop(&mut self){unsafe{wipe(self.refresh_token.as_bytes_mut());}}
 }
@@ -234,6 +242,14 @@ pub fn clear_session(path:&Path)->io::Result<()>{
 
 #[cfg(test)]
 mod tests{
+    #[test]fn persisted_identity_never_restores_a_different_app_actor(){
+        use super::*;
+        let mut saved=StoredSession{refresh_token:"synthetic".into(),firebase_uid:"uid-a".into(),app_user_id:"user-a".into(),login_name:"fixture".into(),role:"ADMIN".into(),base_role:"ADMIN".into()};
+        let mut actor=crate::auth::AuthenticatedSession{id_token:"synthetic".into(),refresh_token:"synthetic".into(),firebase_uid:"uid-a".into(),app_user_id:"user-a".into(),login_name:"fixture".into(),role:"ADMIN".into(),base_role:"ADMIN".into(),expires_at_ms:10000};
+        assert!(saved.matches_actor(&actor));actor.app_user_id="user-b".into();assert!(!saved.matches_actor(&actor));
+        actor.app_user_id="user-a".into();actor.firebase_uid="uid-b".into();assert!(!saved.matches_actor(&actor));
+        actor.firebase_uid="uid-a".into();saved.app_user_id.clear();assert!(!saved.matches_actor(&actor));
+    }
     use super::*;
     struct Temp(std::path::PathBuf);
     impl Temp{

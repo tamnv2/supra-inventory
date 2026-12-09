@@ -339,9 +339,11 @@ fn merge_picker_projection(f:&Value,next:Option<Value>,direct:Option<&Value>,fal
     next.as_object_mut()?.insert("pickers_json".into(),h::string_field(&serde_json::to_string(&repaired).ok()?));Some(Some(next))
 }
 pub(crate) fn reconcile_calls(w:&mut impl Transport,s:&Session<'_>,fleet:Option<&[crate::presence::View]>,direct:Option<&Value>,mut direct_current:impl FnMut()->bool,fallback:Option<&FallbackSnapshot>,clock:impl Fn()->i64,mut primary:impl FnMut()->bool)->Result<bool,Error>{
+    // v195 Mutate: at most four CAS attempts; only conflicts retry.
+    // Re-read both the shared base and live calls after each conflict.
+    // Never reuse a rejected body or broaden the existing write mask.
+    reconcile_retry(||{
     if !primary(){return Err(Error::InvalidDocument);}
-    // Read the CAS base before querying. Concurrent shared changes cause
-    // a conflict, not an overwrite or an additional retry storm.
     let r=h::send(w,s,"GET",&format!("{HOST}{PATH}"),None,7000,true,"AGENT_SYNC_CALL_RECONCILE_READ")?;
     if r.status!=200{return Err(Error::Http(r.status));}
     let doc:Value=serde_json::from_slice(&r.body).map_err(|_|Error::InvalidDocument)?;
@@ -363,6 +365,13 @@ pub(crate) fn reconcile_calls(w:&mut impl Transport,s:&Session<'_>,fleet:Option<
     if !valid_reconcile_projection(&path,&bytes)||!primary()||(next.get("pickers_json").is_some()&&(direct.is_some()&&!direct_current()||fallback.is_some_and(|v|!v.current()))){return Err(Error::InvalidDocument);}
     let r=h::send(w,s,"PATCH",&format!("{HOST}{path}"),Some(&bytes),7000,false,"AGENT_SYNC_CALL_RECONCILE")?;
     if (200..300).contains(&r.status){Ok(true)}else{Err(Error::Http(r.status))}
+    })
+}
+fn reconcile_retry(mut attempt:impl FnMut()->Result<bool,Error>)->Result<bool,Error>{
+    for _ in 0..4{
+        match attempt(){Err(Error::Http(409|412))=>continue,result=>return result}
+    }
+    Err(Error::InvalidRevision)
 }
 fn call_projection(f:&Value,t:&Target,id:&str,instance:&str,role:&str,until:i64,now:i64)->Option<Value>{
     if h::get_int(f,"schema_version")!=4||h::get_int(f,"version")<=0||until<=now{return None;}
@@ -613,6 +622,14 @@ mod tests{
         assert!(call_projection(&f,&t,"call-id","agent-fixture","INVENTORY",999,100).is_none());
         let f=call_projection(&f,&t,"call-id","agent-fixture","INVENTORY",1001,100).unwrap();
         assert_eq!(array(&f,"calls_json",500).unwrap().len(),2);assert_eq!(f.as_object().unwrap().len(),3);
+    }
+    #[test]fn reconcile_cas_retries_only_conflict_and_stops_after_four(){
+        let mut attempts=0;
+        assert!(reconcile_retry(||{attempts+=1;match attempts{1=>Err(Error::Http(409)),2=>Err(Error::Http(412)),_=>Ok(true)}}).unwrap());
+        assert_eq!(attempts,3);
+        attempts=0;assert_eq!(reconcile_retry(||{attempts+=1;Err(Error::Http(412))}),Err(Error::InvalidRevision));assert_eq!(attempts,4);
+        attempts=0;assert_eq!(reconcile_retry(||{attempts+=1;Err(Error::Transport)}),Err(Error::Transport));assert_eq!(attempts,1);
+        attempts=0;assert!(!reconcile_retry(||{attempts+=1;Ok(false)}).unwrap());assert_eq!(attempts,1);
     }
     #[test]fn primary_reconcile_preserves_cooldown_and_ignores_noop(){
         let id="call-0123456789abcdef0123456789abcdef";

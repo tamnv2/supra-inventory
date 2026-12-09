@@ -22,10 +22,20 @@ type ProxyStream=TokioIo<tokio::net::TcpStream>;
 const CONNECT_REQUEST:&[u8]=b"CONNECT firestore.googleapis.com:443 HTTP/1.1\r\nHost: firestore.googleapis.com:443\r\n\r\n";
 fn connect_accepted(header:&[u8])->bool{
     if header.len()>8192||!header.ends_with(b"\r\n\r\n"){return false;}
-    let Some(line)=header.split(|b|*b==b'\n').next().and_then(|v|v.strip_suffix(b"\r"))else{return false;};
-    let Ok(line)=std::str::from_utf8(line)else{return false;};
-    let mut words=line.split(' ');
-    matches!(words.next(),Some("HTTP/1.0"|"HTTP/1.1"))&&words.next()==Some("200")
+    // Require a complete HTTP response. Reject malformed/folded headers,
+    // embedded controls and extra status lines; no alternate route is tried.
+    let Ok(text)=std::str::from_utf8(header)else{return false;};
+    let Some(body)=text.strip_suffix("\r\n\r\n")else{return false;};
+    let mut lines=body.split("\r\n");
+    let Some(line)=lines.next()else{return false;};
+    let mut words=line.splitn(3,' ');
+    if !matches!(words.next(),Some("HTTP/1.0"|"HTTP/1.1"))||words.next()!=Some("200")||
+        words.next().is_some_and(|reason|reason.bytes().any(|b|b<32||b==127)){return false;}
+    lines.all(|line|{
+        let Some((name,value))=line.split_once(':')else{return false;};
+        !name.is_empty()&&name.bytes().all(|b|b.is_ascii_alphanumeric()||b"!#$%&'*+-.^`_|~".contains(&b))&&
+            value.bytes().all(|b|b==9||b>=32&&b!=127)
+    })
 }
 async fn proxy_connect(host:&str,port:u16)->std::io::Result<ProxyStream>{
     let result=tokio::time::timeout(Duration::from_secs(7),async{
@@ -458,7 +468,7 @@ fn lock_target(now:i64)->fs::ListenRequest{
             query_type:Some(target::query_target::QueryType::StructuredQuery(query))})),target_id:LOCK_TARGET,..Default::default()})),..Default::default()}
 }
 #[derive(Default)]struct LockInbox{docs:HashMap<String,LockView>,ready:bool,done:Option<Code>}
-fn lock_revision(epoch:&AtomicU64,ready:bool){let _=epoch.fetch_update(Ordering::AcqRel,Ordering::Acquire,|v|Some((v.wrapping_add(2)&!1)|u64::from(ready)));}
+fn lock_revision(epoch:&AtomicU64,ready:bool){let _=epoch.try_update(Ordering::AcqRel,Ordering::Acquire,|v|Some((v.wrapping_add(2)&!1)|u64::from(ready)));}
 async fn lock_listen(session:Arc<AuthenticatedSession>,inbox:Arc<Mutex<LockInbox>>,epoch:Arc<AtomicU64>,wake:Wake,route:GrpcRoute)->Result<(),Status>{
     let channel=firestore_channel(route).await?;
     let mut client=FirestoreClient::new(channel).max_decoding_message_size(2*1024*1024);
@@ -559,6 +569,13 @@ mod tests{
         }
         assert!(!connect_accepted(b"HTTP/1.1 2000 invalid\r\n\r\n"));
         assert!(!connect_accepted(b"HTTP/1.1 200 incomplete"));
+        assert!(connect_accepted(b"HTTP/1.0 200 OK\r\nProxy-Agent: fixture\r\n\r\n"));
+        for bad in [b"HTTP/1.1 200 OK\r\nHTTP/1.1 407 Denied\r\n\r\n".as_slice(),
+            b"HTTP/1.1 200 OK\r\n folded: value\r\n\r\n".as_slice(),
+            b"HTTP/1.1 200 OK\nInjected: value\r\n\r\n".as_slice(),
+            b"HTTP/1.1 200 OK\r\nX: bad\x00value\r\n\r\n".as_slice()]{
+            assert!(!connect_accepted(bad));
+        }
     }
     #[test]fn picker_snapshot_is_invalidated_on_reset(){
         use super::*;let fields=Arc::new(json!({}));
