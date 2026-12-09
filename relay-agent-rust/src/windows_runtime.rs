@@ -165,7 +165,7 @@ pub struct NativeBusiness{
     reconnect:crate::windows_realtime::Reconnect,
     realtime_refresh_at:Option<std::time::Instant>,
     picker:PickerRoster,sync:Option<crate::windows_realtime::SyncListener>,sync_next:i64,sync_backoff:i64,
-    sync_version:i64,coordination_signal:String,direct_seen:bool,sync_summary:Option<String>,activity:crate::windows_activity::Runtime,summary:crate::windows_summary::Runtime,
+    sync_version:i64,coordination_signal:String,direct_seen:bool,sync_summary:Option<String>,sku_terminal:Option<crate::sku_coordinator::TerminalSnapshot>,activity:crate::windows_activity::Runtime,summary:crate::windows_summary::Runtime,
     consent:Option<Notice>,consent_stream:bool,consent_terminal:String,consent_poll:i64,consent_task:Option<ConsentTask>,
     handoff:Option<crate::handoff::Handoff>,handoff_seen:String,handoff_receipt:Option<(crate::handoff::Handoff,String)>,handoff_sent:Option<(String,i64)>,
     support_started:i64,support_seen:String,support_request:Option<crate::handoff::SupportRequest>,
@@ -399,6 +399,7 @@ impl NativeBusiness{
         self.own_calls=crate::picker_admin::own_calls(&f,&self.ha.instance,now_ms()).unwrap_or_default();
         self.remote_inbox.observe(get_string(&f,"remote_agent_commands_json"),&self.ha.instance,now_ms());
         self.sync_version=version;self.activity.update(&f,&doc.revision);
+        self.sku_terminal=crate::sku_coordinator::TerminalSnapshot::from_fields(&f,&doc.revision);
         let signal=get_string(&f,"coordination_signal");
         if !signal.is_empty()&&signal!=self.coordination_signal{self.coordination_signal=signal.into();self.ha.coordinator.request_refresh();}
         let day=get_string(&f,"counter_business_day");let _=self.history.merge_shared(now_ms(),day,get_string(&f,"picker_history_json"));
@@ -411,6 +412,7 @@ impl NativeBusiness{
     pub fn mark_support_queued(&mut self,id:&str){
         if self.support_request.as_ref().is_some_and(|r|r.id==id){self.support_seen=id.into();self.support_request=None;}
     }
+    pub fn sku_terminal_snapshot(&self)->Option<crate::sku_coordinator::TerminalSnapshot>{self.sku_terminal.clone()}
     pub fn role(&self)->crate::ha_wire::Role{self.ha.coordinator.role()}
     pub fn healthy(&self)->bool{!self.ha.stopping&&self.ha.coordinator.coordination_healthy()}
     pub fn active_pda_count(&self)->usize{self.picker.rows.len()}
@@ -482,7 +484,7 @@ impl NativeBusiness{
     }
     fn stop_sync(&mut self)->Result<(),Error>{
         if let Some(p)=self.sync.as_mut(){p.stop().map_err(|_|Error::HaStopUnverified)?;}
-        self.sync=None;self.own_calls.clear();self.bulk_preview=None;self.direct_seen=false;self.manual_picker_at=0;self.manual_sync_at=0;self.picker_serial=self.picker_serial.wrapping_add(1);self.sync_summary=None;self.activity.invalidate();self.handoff=None;self.handoff_receipt=None;self.support_request=None;
+        self.sync=None;self.own_calls.clear();self.bulk_preview=None;self.direct_seen=false;self.manual_picker_at=0;self.manual_sync_at=0;self.picker_serial=self.picker_serial.wrapping_add(1);self.sync_summary=None;self.sku_terminal=None;self.activity.invalidate();self.handoff=None;self.handoff_receipt=None;self.support_request=None;
         if self.consent_stream{self.consent=None;}Ok(())
     }
     fn stop_locks(&mut self){self.unlock_task=None;self.locks=None;self.lock_next=0;self.lock_backoff=2000;}
@@ -735,7 +737,7 @@ impl<'a> SessionRuntime<'a>{
         history.load_day(now_ms()).map_err(|_|Error::HistoryStorage)?;
         let activity=crate::windows_activity::Runtime::load(self.paths.data.clone());
         let rate_epoch=Arc::new(AtomicU64::new(0));let mut confirm=crate::confirm_runtime::ConfirmRuntime::default();confirm.attach_rate_revision(rate_epoch.clone());
-        Ok(NativeBusiness{ha:self.start_ha()?,confirm,history,incident:Default::default(),incident_task:None,locks:None,rate_epoch,lock_next:0,lock_backoff:2000,unlock_task:None,fleet:Vec::new(),pending:None,reconnect:crate::windows_realtime::Reconnect::default(),realtime_refresh_at:None,picker:PickerRoster::default(),sync:None,sync_next:0,sync_backoff:2000,sync_version:0,coordination_signal:String::new(),direct_seen:false,sync_summary:None,activity,summary:Default::default(),
+        Ok(NativeBusiness{ha:self.start_ha()?,confirm,history,incident:Default::default(),incident_task:None,locks:None,rate_epoch,lock_next:0,lock_backoff:2000,unlock_task:None,fleet:Vec::new(),pending:None,reconnect:crate::windows_realtime::Reconnect::default(),realtime_refresh_at:None,picker:PickerRoster::default(),sync:None,sync_next:0,sync_backoff:2000,sync_version:0,coordination_signal:String::new(),direct_seen:false,sync_summary:None,sku_terminal:None,activity,summary:Default::default(),
             consent:None,consent_stream:false,consent_terminal:String::new(),consent_poll:0,consent_task:None,
             handoff:None,handoff_seen:String::new(),handoff_receipt:None,handoff_sent:None,support_started:now_ms(),support_seen:String::new(),support_request:None,log_receipts:Default::default(),roster_task:None,roster_last:0,roster_snapshot:vec![],manual_fleet:None,fleet_serial:0,manual_picker_at:0,manual_sync_at:0,reporter_task:None,reporter_last:0,reporter_at:0,reporter_rows:None,picker_serial:0,kick_task:None,kick_circuit:0,call_close_task:None,contact_task:None,bulk_task:None,bulk_preview:None,own_calls:vec![],remote_inbox:Default::default(),remote_issue:None,remote_claim:None})
     }
@@ -935,7 +937,7 @@ impl<'a> SessionRuntime<'a>{
         let mut reclaim_event=None;
         let batch=b.sync.as_mut().and_then(|p|p.drain());
         if let Some(batch)=batch{
-            if batch.invalidated{b.own_calls.clear();b.bulk_preview=None;b.direct_seen=false;b.manual_picker_at=0;b.manual_sync_at=0;b.picker_serial=b.picker_serial.wrapping_add(1);b.sync_summary=None;b.activity.invalidate();b.handoff=None;b.handoff_receipt=None;b.support_request=None;if b.consent_stream{b.consent=None;}b.ha.coordinator.request_refresh();}
+            if batch.invalidated{b.own_calls.clear();b.bulk_preview=None;b.direct_seen=false;b.manual_picker_at=0;b.manual_sync_at=0;b.picker_serial=b.picker_serial.wrapping_add(1);b.sync_summary=None;b.sku_terminal=None;b.activity.invalidate();b.handoff=None;b.handoff_receipt=None;b.support_request=None;if b.consent_stream{b.consent=None;}b.ha.coordinator.request_refresh();}
             if let Some(h)=batch.handoff{b.handoff=h;}
             for r in batch.drive{b.log_receipts.push(r);}
             if let Some(r)=batch.support{b.support_request=r.filter(|r|r.id!=b.support_seen&&r.fresh(now_ms(),b.support_started));}

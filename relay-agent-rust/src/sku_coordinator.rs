@@ -116,7 +116,155 @@ fn row(v:&Value,manual:bool)->String{
     format!("{title} · {} · {} · {} · {}",scheduled(at),display_state(text(v,"state")),
         if complete.is_empty(){"—"}else{&complete},clean(text(&receipt,"actor_display")))
 }
-pub struct ScheduleView{pub slots:Vec<Slot>,pub lines:Vec<String>}
+// Existing v195 D168SkuSharedState / FirestoreAgentSync.SetSkuStatus.
+// E140_6 is the Worker schedule, not the mixed-fleet projection schema:
+// the pinned C# reader accepts only INITIAL_05, DELTA_12, DELTA_19.
+// Keep exactly this subset and never use shared DONE as scheduling authority.
+const SHARED_SLOTS:[&str;3]=["DELTA_12","DELTA_19","INITIAL_05"];
+const SHARED_MAX:usize=3500;
+const RECEIPT_MAX:usize=750;
+fn fits(s:&str,max:usize)->bool{s.encode_utf16().count()<=max}
+fn prefix_units(s:&str,max:usize)->String{
+    let mut n=0; s.chars().take_while(|c|{n+=c.len_utf16();n<=max}).collect()
+}
+fn day_ok(day:&str)->bool{
+    day.len()==10&&day.is_ascii()&&crate::ha_wire::utc_ms(&format!("{day}T00:00:00Z")).is_some()
+}
+fn shared_record(v:&Value)->Option<Value>{
+    let slot=text(v,"slot");let at=number(v,"scheduled_at_ms")?;
+    let complete=v.get("complete_at")?.as_str()?;let receipt=v.get("receipt_json")?.as_str()?;
+    if !SHARED_SLOTS.contains(&slot)||text(v,"state")!="DONE"||at<=0||
+        !fits(complete,64)||!fits(receipt,RECEIPT_MAX){return None;}
+    Some(json!({"slot":slot,"state":"DONE","scheduled_at_ms":at,"complete_at":complete,"receipt_json":receipt}))
+}
+fn parse_terminal(raw:&str)->Option<(String,std::collections::BTreeMap<String,Value>)>{
+    if raw.is_empty()||!fits(raw,SHARED_MAX){return None;}
+    let v:Value=serde_json::from_str(raw).ok()?;
+    let day=v.get("day_vn")?.as_str()?;let slots=v.get("slots")?.as_array()?;
+    if !day_ok(day)||slots.is_empty()||slots.len()>3||v.as_object()?.len()!=2{return None;}
+    let mut out=std::collections::BTreeMap::new();
+    for r in slots{
+        let record=shared_record(r)?;
+        if r.as_object()?.len()!=5||out.insert(text(&record,"slot").to_owned(),record).is_some(){return None;}
+    }
+    Some((day.into(),out))
+}
+fn encode_terminal(day:&str,rows:&std::collections::BTreeMap<String,Value>)->Option<String>{
+    if !day_ok(day)||rows.is_empty()||rows.len()>3{return None;}
+    let raw=json!({"day_vn":day,"slots":rows.values().cloned().collect::<Vec<_>>()}).to_string();
+    fits(&raw,SHARED_MAX).then_some(raw)
+}
+fn terminal_from_worker(day:&str,rows:&[Value])->Option<String>{
+    let mut done=std::collections::BTreeMap::new();
+    for v in rows{
+        let slot=text(v,"slot");
+        if text(v,"day_vn")!=day||text(v,"state")!="DONE"||!SHARED_SLOTS.contains(&slot){continue;}
+        let receipt=text(v,"receipt_json");let receipt=if fits(receipt,RECEIPT_MAX){receipt}else{"{}"};
+        let row=json!({"slot":slot,"state":"DONE","scheduled_at_ms":number(v,"scheduled_at_ms")?,
+            "complete_at":prefix_units(text(v,"complete_at"),64),"receipt_json":receipt});
+        let row=shared_record(&row)?;done.insert(slot.to_owned(),row);
+    }
+    encode_terminal(day,&done)
+}
+fn merge_terminal(previous:&str,incoming:&str)->Option<String>{
+    let (day,mut next)=parse_terminal(incoming)?;
+    if !previous.is_empty(){
+        let (old_day,old)=parse_terminal(previous)?;
+        if old_day>day{return Some(previous.to_owned());}
+        if old_day==day{
+            // The first verified DONE receipt for a date/slot is immutable.
+            for (slot,row) in old{next.insert(slot,row);}
+            let (_,before)=parse_terminal(previous)?;
+            if next==before{return Some(previous.to_owned());}
+        }
+    }
+    encode_terminal(&day,&next)
+}
+pub fn terminal_lines(raw:&str,now:i64)->Option<Vec<String>>{
+    let (d,rows)=parse_terminal(raw)?;
+    if day(now).ok().as_deref()!=Some(d.as_str()){return None;}
+    let mut lines=vec![format!("Ngày {d} · Trạng thái hoàn tất đồng bộ từ Agent")];
+    for k in SHARED_SLOTS.iter().rev(){if let Some(v)=rows.get(*k){lines.push(row(v,false));}}
+    Some(lines)
+}
+#[derive(Clone)]
+pub struct TerminalSnapshot{version:i64,revision:String,raw:String}
+impl TerminalSnapshot{
+    pub fn from_fields(f:&Value,revision:&str)->Option<Self>{
+        use crate::ha_wire as h;
+        let version=h::get_int(f,"version");
+        if h::get_int(f,"schema_version")!=4||version<=0||h::utc_ms(revision).is_none(){return None;}
+        let raw=match f.get("sku_status_json"){None=>"",Some(v)=>v.get("stringValue")?.as_str()?};
+        if !raw.is_empty(){parse_terminal(raw)?;}
+        Some(Self{version,revision:revision.into(),raw:raw.into()})
+    }
+    pub fn lines(&self,now:i64)->Option<Vec<String>>{terminal_lines(&self.raw,now)}
+}
+fn terminal_fields(raw:&str,version:i64,now:i64)->Value{
+    use crate::ha_wire as h;
+    json!({"sku_status_json":h::string_field(raw),"version":h::int_field(version),"updated_at_ms":h::int_field(now)})
+}
+fn terminal_path(f:&Value,revision:&str)->String{
+    use crate::ha_wire as h;
+    format!("{}{}&currentDocument.updateTime={}",shared_schedule::SIGNAL_PATH,h::mask(f.as_object().unwrap()),h::escape(revision))
+}
+pub fn valid_terminal_patch(path:&str,body:&[u8])->bool{
+    use crate::ha_wire as h;
+    let Ok(v)=serde_json::from_slice::<Value>(body)else{return false;};
+    let f=&v["fields"];let raw=h::get_string(f,"sku_status_json");let now=h::get_int(f,"updated_at_ms");let ver=h::get_int(f,"version");
+    let Some((d,rows))=parse_terminal(raw)else{return false;};
+    if now<=0||ver<now||day(now).ok().as_deref()!=Some(d.as_str())||encode_terminal(&d,&rows).as_deref()!=Some(raw){return false;}
+    let expected=terminal_fields(raw,ver,now);
+    let Some(rev)=path.strip_prefix(&format!("{}{}&currentDocument.updateTime=",shared_schedule::SIGNAL_PATH,h::mask(expected.as_object().unwrap())))else{return false;};
+    let decoded=rev.replace("%3A",":");
+    h::utc_ms(&decoded).is_some()&&rev==h::escape(&decoded)&&v==json!({"fields":expected})
+}
+fn read_terminal(t:&mut impl crate::firestore_session::Transport,s:&crate::session_gate::Session<'_>)->Result<TerminalSnapshot,crate::firestore_session::Error>{
+    use crate::{ha_wire as h,firestore_session::Error as E};
+    let r=h::send(t,s,"GET",&format!("https://firestore.googleapis.com{}",shared_schedule::SIGNAL_PATH),None,7000,true,"AGENT_SYNC_SKU_TERMINAL")?;
+    if r.status!=200{return Err(E::Http(r.status));}
+    let v:Value=serde_json::from_slice(&r.body).map_err(|_|E::InvalidDocument)?;
+    TerminalSnapshot::from_fields(&v["fields"],v["updateTime"].as_str().ok_or(E::InvalidRevision)?).ok_or(E::InvalidDocument)
+}
+/// Reuse existing listener snapshot, write only three fields with CAS.
+/// No new listener, polling, collection, document creation or Worker read.
+/// A projection failure cannot turn the authoritative Worker DONE into FAIL.
+pub fn publish_terminal(t:&mut impl crate::firestore_session::Transport,s:&crate::session_gate::Session<'_>,
+    cache:&mut Option<TerminalSnapshot>,incoming:&str,clock:impl Fn()->i64,mut current:impl FnMut()->bool)
+    ->Result<(),crate::firestore_session::Error>{
+    use crate::{ha_wire as h,firestore_session::Error as E};
+    let (d,_)=parse_terminal(incoming).ok_or(E::InvalidDocument)?;
+    for _ in 0..4{
+        let now=clock();if day(now).ok().as_deref()!=Some(d.as_str()){return Ok(());}
+        if cache.is_none(){if !current(){return Err(E::InvalidDocument);}*cache=Some(read_terminal(t,s)?);}
+        let old=cache.as_ref().ok_or(E::InvalidDocument)?;
+        let raw=merge_terminal(&old.raw,incoming).ok_or(E::InvalidDocument)?;
+        if raw==old.raw{return Ok(());}
+        let now=clock();if day(now).ok().as_deref()!=Some(d.as_str()){return Ok(());}
+        let ver=old.version.checked_add(1).ok_or(E::InvalidDocument)?.max(now);
+        let f=terminal_fields(&raw,ver,now);let path=terminal_path(&f,&old.revision);
+        let body=serde_json::to_vec(&json!({"fields":f})).map_err(|_|E::InvalidDocument)?;
+        if !valid_terminal_patch(&path,&body)||!current(){return Err(E::InvalidDocument);}
+        if day(clock()).ok().as_deref()!=Some(d.as_str()){return Ok(());}
+        let result=h::send(t,s,"PATCH",&format!("https://firestore.googleapis.com{path}"),Some(&body),7000,false,"AGENT_SYNC_SKU_TERMINAL");
+        // Discard potentially stale CAS data on any uncertain outcome.
+        *cache=None;
+        let r=result?;
+        match r.status{
+            200..=299=>{
+                let v:Value=serde_json::from_slice(&r.body).map_err(|_|E::InvalidDocument)?;
+                let receipt=TerminalSnapshot::from_fields(&v["fields"],v["updateTime"].as_str().ok_or(E::InvalidRevision)?).ok_or(E::InvalidDocument)?;
+                if receipt.version<ver||receipt.raw!=raw{return Err(E::InvalidDocument);}
+                *cache=Some(receipt);return Ok(());
+            },
+            409|412=>continue,
+            400 if serde_json::from_slice::<Value>(&r.body).ok().is_some_and(|v|v.pointer("/error/status").and_then(Value::as_str)==Some("FAILED_PRECONDITION"))=>continue,
+            n=>return Err(E::Http(n)),
+        }
+    }
+    Err(E::InvalidRevision)
+}
+pub struct ScheduleView{pub slots:Vec<Slot>,pub lines:Vec<String>,pub terminal:Option<String>}
 pub fn load(worker:&mut impl Worker,day:&str)->Result<ScheduleView,Error>{
     let v=worker.send("schedule",&json!({"day_vn":day}))?;
     let rows=v["slots"].as_array().ok_or(Error::WorkerRejected)?;
@@ -129,7 +277,7 @@ pub fn load(worker:&mut impl Worker,day:&str)->Result<ScheduleView,Error>{
     let mut lines=vec![format!("Ngày {day} · Trạng thái từ Worker")];
     for k in SERVICE_SLOTS{if let Some(v)=rows.iter().find(|v|text(v,"slot")==k){lines.push(row(v,false));}}
     if let Some(recent)=v["recent_manual"].as_array(){for v in recent.iter().take(5){lines.push(row(v,true));}}
-    Ok(ScheduleView{slots,lines})
+    Ok(ScheduleView{slots,lines,terminal:terminal_from_worker(day,rows)})
 }
 pub fn manual_slot(worker:&mut impl Worker,day:&str,instance:&str,generation:&str,run_id:&str,credential:&str)->Result<String,Error>{
     if credential.is_empty()||credential.encode_utf16().count()>128||run_id.len()!=32||
@@ -160,9 +308,13 @@ pub fn run_job(worker:&mut impl Worker,day:&str,slot:&str,instance:&str,generati
     result
 }
 #[derive(Default)]
-pub struct Runtime{pub next:i64,last_key:String,last_attempt:i64}
+pub struct Runtime{pub next:i64,last_key:String,last_attempt:i64,last_terminal:String,last_auto_error:Option<&'static str>}
 impl Runtime{
     pub fn reset_wake(&mut self){self.next=0;}
+    pub fn terminal_due(&self,raw:&str)->bool{self.last_terminal!=raw}
+    pub fn terminal_sent(&mut self,raw:&str){self.last_terminal=raw.into();}
+    pub fn remember_auto_error(&mut self,error:Option<&'static str>){self.last_auto_error=error;}
+    pub fn auto_error(&self)->Option<&'static str>{self.last_auto_error}
     pub fn defer(&mut self,now:i64,delay:i64){self.next=now.saturating_add(delay.max(1000));}
     pub fn until_next_05(now:i64)->i64{DAY-(now.saturating_add(2*3600000)).rem_euclid(DAY)}
     pub fn due(&self,now:i64)->bool{now>=self.next}
@@ -189,6 +341,58 @@ mod transaction_tests{
         fn send(&mut self,op:&'static str,_:&Value)->Result<Value,Error>{
             self.calls.push(op);self.responses.pop_front().ok_or(Error::WorkerTransport)
         }
+    }
+    fn done_row(day:&str,slot:&str,receipt:&str)->Value{
+        json!({"day_vn":day,"slot":slot,"state":"DONE","scheduled_at_ms":100,"complete_at":"2026-12-09T00:00:00Z","receipt_json":receipt})
+    }
+    #[test]fn terminal_projection_preserves_v195_subset_immutable_slots_and_day(){
+        let d="2026-12-09";let old=terminal_from_worker(d,&[done_row(d,"INITIAL_05","old")]).unwrap();
+        let incoming=terminal_from_worker(d,&[done_row(d,"INITIAL_05","replacement"),done_row(d,"DELTA_19","new"),done_row(d,"DELTA_07","excluded")]).unwrap();
+        let merged=merge_terminal(&old,&incoming).unwrap();let (_,rows)=parse_terminal(&merged).unwrap();
+        assert_eq!(rows.len(),2);assert_eq!(rows["INITIAL_05"]["receipt_json"],"old");
+        assert_eq!(merge_terminal(&merged,&incoming).unwrap(),merged);
+        let earlier=terminal_from_worker("2026-12-08",&[done_row("2026-12-08","DELTA_19","prior")]).unwrap();
+        assert_eq!(merge_terminal(&merged,&earlier).unwrap(),merged);
+        let t=crate::ha_wire::utc_ms("2026-12-09T02:00:00Z").unwrap();
+        assert_eq!(terminal_lines(&merged,t).unwrap().len(),3);
+        assert!(terminal_lines(&merged,t+86_400_000).is_none());
+        assert!(parse_terminal(&merged.replace("DELTA_19","DELTA_07")).is_none());
+        assert!(terminal_from_worker(d,&[done_row(d,"DELTA_07","x")]).is_none());
+        let large=terminal_from_worker(d,&[done_row(d,"INITIAL_05",&"x".repeat(751))]).unwrap();
+        assert_eq!(parse_terminal(&large).unwrap().1["INITIAL_05"]["receipt_json"],"{}");
+    }
+    #[test]fn terminal_cas_mask_and_cached_noop_never_touch_other_fields(){
+        use crate::{ha_wire as h,firestore_session::{Transport,Request,Response,Error as E},session_gate::Session};
+        let now=h::utc_ms("2026-12-09T02:00:00Z").unwrap();
+        let d="2026-12-09";let raw=terminal_from_worker(d,&[done_row(d,"INITIAL_05","{}")]).unwrap();
+        let rev="2026-12-09T02:00:00.001Z";
+        let old=json!({"schema_version":h::int_field(4),"version":h::int_field(now-1),"sku_status_json":h::string_field("")});
+        let mut cache=TerminalSnapshot::from_fields(&old,rev);
+        let f=terminal_fields(&raw,now,now);let path=terminal_path(&f,rev);
+        let body=json!({"fields":f});
+        assert!(valid_terminal_patch(&path,body.to_string().as_bytes()));
+        let mut bad=body.clone();bad["fields"]["picker_history_json"]=h::string_field("[]");
+        assert!(!valid_terminal_patch(&path,bad.to_string().as_bytes()));
+        assert!(!valid_terminal_patch(&path.replace("currentDocument.updateTime","currentDocument.exists"),body.to_string().as_bytes()));
+        let mut fields=f;fields["schema_version"]=h::int_field(4);
+        let reply=json!({"fields":fields,"updateTime":"2026-12-09T02:00:00.002Z"});
+        struct Wire{calls:usize,reply:Vec<u8>}
+        impl Transport for Wire{fn send(&mut self,r:Request<'_>)->Result<Response,E>{
+            self.calls+=1;assert_eq!(r.method,"PATCH");assert!(!r.safe_read_retry);
+            assert!(valid_terminal_patch(r.url.strip_prefix("https://firestore.googleapis.com").unwrap(),r.body.unwrap()));
+            Ok(Response{status:200,body:self.reply.clone()})
+        }}
+        let mut w=Wire{calls:0,reply:reply.to_string().into_bytes()};
+        let s=Session{firebase_uid:"fixture",app_user_id:"fixture",role:"ADMIN",base_role:"ADMIN",id_token:"synthetic"};
+        publish_terminal(&mut w,&s,&mut cache,&raw,||now,||true).unwrap();
+        assert_eq!(w.calls,1);
+        publish_terminal(&mut w,&s,&mut cache,&raw,||now,||panic!("cached noop")).unwrap();
+        assert_eq!(w.calls,1);
+    }
+    #[test]fn automatic_error_survives_status_refresh_until_success(){
+        let mut r=Runtime::default();r.remember_auto_error(Some("fixture"));
+        r.reset_wake();assert_eq!(r.auto_error(),Some("fixture"));
+        r.remember_auto_error(None);assert_eq!(r.auto_error(),None);
     }
     #[test]fn failed_export_aborts_reserved_job_and_never_stages(){
         let mut f=Fake{responses:[json!({"status":"RESERVED","job_grant":"a".repeat(64)}),json!({})].into(),calls:vec![]};

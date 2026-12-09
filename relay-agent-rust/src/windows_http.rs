@@ -206,7 +206,8 @@ fn send_once(r:&Request<'_>)->Result<Response,Failure>{
         !crate::activity::valid_patch(path,r.body.unwrap_or(&[]))&&
         !crate::daily_summary::valid_sync_patch(path,r.body.unwrap_or(&[]))&&
         !crate::picker_admin::valid_patch(path,r.body.unwrap_or(&[]))&&
-        !crate::picker_admin::valid_call_projection(path,r.body.unwrap_or(&[])){return Err(Failure::Invalid);}
+        !crate::picker_admin::valid_call_projection(path,r.body.unwrap_or(&[]))&&
+        !crate::sku_coordinator::valid_terminal_patch(path,r.body.unwrap_or(&[])){return Err(Failure::Invalid);}
     send_https(HOST,path,r.method,Some(r.token),"application/json; charset=utf-8",r.user_agent,
         r.body.unwrap_or(&[]),r.timeout_ms,false).map(|r|r.response)
 }

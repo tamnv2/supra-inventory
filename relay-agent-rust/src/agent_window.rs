@@ -484,13 +484,29 @@ impl supra_agent_core::sku_publish::Worker for LaneClient{
         self.sup.send(op,data)
     }
 }
+// Piggyback only a verified Worker schedule's legacy DONE projection on the
+// existing SKU lane. No independent task or timer and no extra Worker query.
+fn publish_sku_view(schedule:&mut SkuSchedule,cache:&mut Option<supra_agent_core::sku_coordinator::TerminalSnapshot>,
+    view:&supra_agent_core::sku_coordinator::ScheduleView,work:&SkuGate){
+    use supra_agent_core::{sku_coordinator as sku,firestore_session::FirestoreStore,session_lifecycle,windows_http::WindowsSessionTransport};
+    let Some(raw)=view.terminal.as_deref().filter(|r|schedule.terminal_due(r))else{return;};
+    let Some(p)=work.current(false)else{return;};
+    let mut store=FirestoreStore::new(WindowsSessionTransport);
+    let result=sku::publish_terminal(&mut WindowsSessionTransport,&p.session.gate_session(),cache,usage_guard::now_ms,||{
+        let Some(fresh)=work.current(false)else{return false;};
+        if fresh.session.firebase_uid!=p.session.firebase_uid||fresh.session.app_user_id!=p.session.app_user_id||
+            fresh.instance!=p.instance||p.session.expires_at_ms<=usage_guard::now_ms(){return false;}
+        session_lifecycle::require_current(&mut store,&fresh.session,&fresh.instance).is_ok()&&work.still()
+    });
+    if result.is_ok(){schedule.terminal_sent(raw);}
+}
 struct SideRequest{reply:Sender<Result<SkuSide,SkuError>>,started:bool,deadline:Instant}
 struct SkuOutput{schedule:SkuSchedule,lines:Option<Vec<String>>,metrics:Option<String>,message:&'static str}
 struct SkuTask{gate:SkuGate,open:Receiver<SideRequest>,pending:Option<SideRequest>,join:Option<thread::JoinHandle<SkuOutput>>}
 impl SkuTask{
     fn launch(mut schedule:SkuSchedule,permit:SkuPermit,epoch:(Arc<AtomicU64>,u64),manual:Option<SecretText>,read_only:bool,
         profiles:Option<windows_network::Profiles>,test_route:bool,data:PathBuf,
-        tx:Sender<Event>,window:usize,wake:Arc<dyn Fn()+Send+Sync>)->io::Result<Self>{
+        mut terminal_cache:Option<supra_agent_core::sku_coordinator::TerminalSnapshot>,tx:Sender<Event>,window:usize,wake:Arc<dyn Fn()+Send+Sync>)->io::Result<Self>{
         let gate=SkuGate{generation:permit.generation.clone(),permit:Arc::new(Mutex::new(Some(permit))),cancel:Arc::new(AtomicBool::new(false)),
             epoch:(epoch.0,Arc::new(AtomicU64::new(epoch.1))),read_only,route:Arc::new(AtomicU64::new(0)),restore:Arc::new(Mutex::new(None))};
         let (open_send,open)=mpsc::channel();let work=gate.clone();
@@ -556,23 +572,35 @@ impl SkuTask{
                     if !windows_network::worker_ready(&current.session.id_token){return Err(SkuError::WorkerTransport);}
                     message="Đã xác minh kết nối Worker.";return Ok(());
                 }
-                if read_only{lines=Some(sku::load(&mut client,&day)?.lines);return Ok(());}
+                if read_only{
+                    let v=sku::load(&mut client,&day)?;
+                    publish_sku_view(&mut schedule,&mut terminal_cache,&v,&work);
+                    lines=Some(v.lines);message=schedule.auto_error().unwrap_or("");return Ok(());
+                }
                 let g=&work.generation;let instance=&p.instance;
                 let slot=if let Some(proof)=manual.as_ref(){
                     sku::manual_slot(&mut client,&day,instance,g,&generation(),&proof.0)?
                 }else{
-                    let v=sku::load(&mut client,&day)?;lines=Some(v.lines);
-                    let Some(slot)=schedule.select(&v.slots,&day,now)else{return Ok(());};slot
+                    let v=sku::load(&mut client,&day)?;
+                    publish_sku_view(&mut schedule,&mut terminal_cache,&v,&work);lines=Some(v.lines);
+                    let Some(slot)=schedule.select(&v.slots,&day,now)else{message=schedule.auto_error().unwrap_or("");return Ok(());};slot
                 };
                 let workbook=sku::run_job(&mut client,&day,&slot,instance,g,||{
                     if !work.still(){return Err(SkuError::WorkerRejected);}
                     match office_workbook{Some(w)=>Ok(w),None=>export()}
                 },|m|sku_approval(&tx,window,m,||!work.still()))?;
                 metrics=Some(sku_metrics(&workbook));schedule.defer(usage_guard::now_ms(),sku::AFTER_DONE_RECHECK_MS);
-                if work.still(){if let Ok(v)=sku::load(&mut client,&day){lines=Some(v.lines);}}
+                if manual.is_none(){schedule.remember_auto_error(None);}
+                if work.still(){if let Ok(v)=sku::load(&mut client,&day){
+                    publish_sku_view(&mut schedule,&mut terminal_cache,&v,&work);lines=Some(v.lines);
+                }}
                 message="Đã cập nhật SKU và xác minh dữ liệu lưu trên hệ thống.";Ok(())
             })();
-            if let Err(e)=result{if !read_only&&!test_route{schedule.defer(usage_guard::now_ms(),sku::ATTEMPT_COOLDOWN_MS);}message=sku_error(&e);}
+            if let Err(e)=result{
+                if !read_only&&!test_route{schedule.defer(usage_guard::now_ms(),sku::ATTEMPT_COOLDOWN_MS);}
+                message=sku_error(&e);
+                if !read_only&&!test_route&&manual.is_none(){schedule.remember_auto_error(Some(message));}
+            }
             if let Some(route)=route_scope{
                 if route.switched(){work.route_phase_set(3);wake();}
                 if route.finish().is_err(){message="Chưa khôi phục được Wi-Fi ban đầu. Tạm dừng WMS và kiểm tra mạng.";}
@@ -612,21 +640,21 @@ struct ApplicationBusiness{
     network_display:Option<(&'static str,bool)>,observation:Vec<supra_agent_core::picker_admin::Row>,own_calls:Vec<supra_agent_core::picker_admin::CallRef>,remote_permit:Option<supra_agent_core::remote_control::Permit>,roster_busy:bool,shift:ScheduleView,history_revision:Option<u64>,lock_revision:Option<u64>,lock_display:Vec<supra_agent_core::rate_wire::LockView>,lock_busy:bool,next_lock:Instant,
     next_ha:Instant,next_browser:Instant,next_open:Instant,next_start:Instant,
     suppressed:bool,storage_hold:bool,was_ready:bool,last_status:Option<&'static str>,
-    sku:supra_agent_core::sku_coordinator::Runtime,sku_lines:Vec<String>,sku_metrics:Option<String>,sku_ready:bool,sku_primary:bool,sku_task:Option<SkuTask>,
+    sku:supra_agent_core::sku_coordinator::Runtime,sku_lines:Vec<String>,sku_metrics:Option<String>,sku_shared_rows:Option<Vec<String>>,sku_ready:bool,sku_primary:bool,sku_task:Option<SkuTask>,
     consent:Option<Notice>,restore_target:Option<String>,
 }
 impl ApplicationBusiness{
     fn new()->Self{let now=Instant::now();Self{owner:None,network:None,network_attempted:false,network_display:None,observation:Vec::new(),own_calls:vec![],remote_permit:None,roster_busy:false,shift:Default::default(),history_revision:None,lock_revision:None,lock_display:vec![],lock_busy:false,next_lock:now,next_ha:now,next_browser:now,
         next_open:now,next_start:now,suppressed:false,storage_hold:false,was_ready:false,last_status:None,
-        sku:Default::default(),sku_lines:vec![],sku_metrics:None,sku_ready:false,sku_primary:false,sku_task:None,consent:None,restore_target:None}}
+        sku:Default::default(),sku_lines:vec![],sku_metrics:None,sku_shared_rows:None,sku_ready:false,sku_primary:false,sku_task:None,consent:None,restore_target:None}}
     fn new_session(&mut self){self.stop_sku();self.network=None;self.network_attempted=false;self.network_display=None;self.observation.clear();self.own_calls.clear();self.remote_permit=None;self.roster_busy=false;self.shift=Default::default();self.history_revision=None;self.lock_revision=None;self.lock_display.clear();self.lock_busy=false;self.suppressed=false;self.was_ready=false;self.next_start=Instant::now();
         self.next_open=Instant::now();self.next_browser=Instant::now();self.next_ha=Instant::now();
-        self.sku=Default::default();self.sku_lines.clear();self.sku_metrics=None;self.sku_ready=false;self.sku_primary=false;self.consent=None;}
+        self.sku=Default::default();self.sku_lines.clear();self.sku_metrics=None;self.sku_shared_rows=None;self.sku_ready=false;self.sku_primary=false;self.consent=None;}
     fn stop(&mut self,runtime:&mut SessionRuntime<'_>)->Result<(),Error>{
         self.stop_sku();self.network=None;self.network_attempted=false;
         stop_retaining_on_error(&mut self.owner,|b|runtime.stop_business(b,generation))
     }
-    fn revoke_local(&mut self){self.stop_sku();self.network=None;self.network_attempted=false;self.network_display=None;self.observation.clear();self.own_calls.clear();self.remote_permit=None;self.roster_busy=false;self.shift=Default::default();self.history_revision=None;self.lock_revision=None;self.lock_display.clear();self.lock_busy=false;self.owner=None;self.was_ready=false;self.last_status=None;self.sku=Default::default();self.sku_lines.clear();self.sku_metrics=None;self.sku_ready=false;self.sku_primary=false;self.consent=None;}
+    fn revoke_local(&mut self){self.stop_sku();self.network=None;self.network_attempted=false;self.network_display=None;self.observation.clear();self.own_calls.clear();self.remote_permit=None;self.roster_busy=false;self.shift=Default::default();self.history_revision=None;self.lock_revision=None;self.lock_display.clear();self.lock_busy=false;self.owner=None;self.was_ready=false;self.last_status=None;self.sku=Default::default();self.sku_lines.clear();self.sku_metrics=None;self.sku_shared_rows=None;self.sku_ready=false;self.sku_primary=false;self.consent=None;}
     fn route_blocked(&self)->bool{self.storage_hold||self.restore_target.is_some()||self.sku_task.as_ref().is_some_and(|t|t.gate.route_active())}
     fn stop_sku(&mut self){
         if let Some(task)=self.sku_task.take(){
@@ -861,8 +889,17 @@ impl ApplicationBusiness{
                 Role::DeepHibernate=>"Relay: NGỦ ĐÔNG",
             }};
         let primary=b.healthy()&&b.role()==Role::Primary;
-        if primary!=self.sku_primary{
+        let primary_changed=primary!=self.sku_primary;
+        if primary_changed{
             self.sku_primary=primary;self.sku.reset_wake();
+        }
+        let shared=if !primary&&b.healthy(){b.sku_terminal_snapshot().and_then(|v|v.lines(usage_guard::now_ms()))}else{None};
+        if self.sku_task.is_none()&&(self.sku_shared_rows!=shared||primary_changed){
+            let prior_shared=self.sku_shared_rows.is_some();self.sku_shared_rows=shared;
+            if let Some(rows)=&self.sku_shared_rows{let _=notify(tx,window,Event::SkuRows(rows.clone()));}
+            else if prior_shared||primary_changed{
+                let _=notify(tx,window,Event::SkuRows(vec!["Chưa có trạng thái SKU đồng bộ hiện tại.".into()]));
+            }
         }
         let sku_ready=!route_blocked&&(!mode.blocks_worker()||mode==Mode::Office)&&same_epoch()&&b.sku_generation(sample()).is_some();
         if sku_ready!=self.sku_ready{
@@ -910,7 +947,15 @@ impl ApplicationBusiness{
         if !RELEASE_PARITY_READY||self.sku_task.is_some()||self.route_blocked(){return Err(Error::BrowserUnavailable);}
         let mode=self.network.as_ref().ok_or(Error::BrowserUnavailable)?.mode();
         let office=mode==Mode::Office&&(!read_only||test_route);
-        if mode.blocks_worker()&&!office{return Err(Error::BrowserUnavailable);}
+        if mode.blocks_worker()&&!office{
+            if read_only&&!test_route{
+                if let Some(rows)=self.owner.as_ref().filter(|b|b.healthy()&&b.role()!=Role::Primary)
+                    .and_then(|b|b.sku_terminal_snapshot()).and_then(|v|v.lines(usage_guard::now_ms())){
+                    self.sku_shared_rows=Some(rows.clone());let _=notify(tx,window,Event::SkuRows(rows));return Ok(());
+                }
+            }
+            return Err(Error::BrowserUnavailable);
+        }
         let profiles=if office{Some(windows_network::Profiles::load(runtime.usage_cache_dir()).map_err(|_|Error::BrowserUnavailable)?)}else{None};
         let read_only=read_only&&!office;
         let now=usage_guard::now_ms();
@@ -920,7 +965,8 @@ impl ApplicationBusiness{
         if !read_only&&b.pending_confirm(){return Err(Error::BrowserUnavailable);}
         let p=runtime.sku_permit(b,local,read_only).ok_or(Error::BrowserUnavailable)?;
         let epoch=self.network.as_ref().ok_or(Error::BrowserUnavailable)?.epoch();
-        self.sku_task=Some(SkuTask::launch(std::mem::take(&mut self.sku),p,epoch,manual,read_only,profiles,test_route,runtime.usage_cache_dir().to_owned(),tx.clone(),window,wake).map_err(|_|Error::BrowserUnavailable)?);
+        let terminal_cache=b.sku_terminal_snapshot();
+        self.sku_task=Some(SkuTask::launch(std::mem::take(&mut self.sku),p,epoch,manual,read_only,profiles,test_route,runtime.usage_cache_dir().to_owned(),terminal_cache,tx.clone(),window,wake).map_err(|_|Error::BrowserUnavailable)?);
         let _=notify(tx,window,Event::SkuBusy(true));Ok(())
     }
 }
