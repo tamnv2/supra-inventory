@@ -18,30 +18,30 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E466",
+    "checkpoint_id": "D173-E467",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_E466_ACTIVITY_AND_MANUAL_ROSTER_REPAIR__E465_NATIVE_5_OF_5_AND_GUARDS_PASS__PARITY_HOLD",
+    "status": "RUST_E467_ACTIVITY_OUTBOX_CODED__E466_NATIVE_5_OF_5_AND_GUARDS_PASS__PARITY_HOLD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
-    "source_ci_sha": "aa16218928d5c1e5620ad9e233aa7e80363357a1",
+    "source_ci_sha": "1a0d8258e466052d7102dea3236dacddc29c588b",
     "source_ci_run_ids": [
-      48206926894,
-      48206927247,
-      48206927487,
-      48206927034
+      48209315475,
+      48209315194,
+      48209315401,
+      48209315273
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "E465 exact native 5/5 and three guards PASS, no CODED items to promote. E466 selected 15 TODO; integrates E103 Agent activity producers and owner-bound display, E148 manual refresh snapshot/authority fences, E150 shutdown receipt persistence, D131 counter validation and rollover, manual result labels. P38/P40 source-complete candidate, P24/P33/P41 partial; other selected obligations remain TODO. 26 PASS/2 CODED/64 TODO; E466 native pending.",
-    "parity_verified_items": 26,
-    "parity_coded_items": 2,
-    "parity_todo_items": 64,
+    "scope": "E466 exact native 5/5 and three guards PASS; promote P38/P40. E467 selected 15 TODO; P41 durable enqueue, coalescing and strict budget admission source-complete; P42 typed legacy monitoring and P43 Usage access/cadence partial. 28 PASS/1 CODED/63 TODO; E467 native pending.",
+    "parity_verified_items": 28,
+    "parity_coded_items": 1,
+    "parity_todo_items": 63,
     "parity_tracker": "relay-agent-rust/PARITY_CHECKLIST.md",
     "parity_next_queue": [
       "P01",
@@ -56,9 +56,9 @@
       "P31",
       "P33",
       "P35",
-      "P41",
       "P42",
-      "P43"
+      "P43",
+      "P44"
     ],
     "parity_total_items": 92
   },

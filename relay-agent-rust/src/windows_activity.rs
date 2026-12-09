@@ -39,7 +39,7 @@ impl Runtime{
     }
     pub fn record_agent(&mut self,s:&AuthenticatedSession,instance:&str,confirm:bool,now:i64){
         if let Some(e)=Entry::agent(instance,&s.login_name,&s.app_user_id,confirm,now){
-            self.enqueue(e,now);self.flush();
+            self.enqueue(e,now);
         }
     }
     pub fn observe(&mut self,w:&crate::confirm_wire::Work,outcome:Option<&str>,now:i64){
@@ -52,13 +52,18 @@ impl Runtime{
         if !activity::merge(&mut self.visible,e.clone()){return;}
         activity::trim_visible(&mut self.visible);
         if !self.healthy{return;}
+        let was_empty=self.pending.is_empty();
         if activity::merge(&mut self.pending,e){
             activity::trim(&mut self.pending);self.dirty=true;
-            if self.next==0{self.next=now.saturating_add(1500);}
+            if was_empty||self.next==0{self.next=self.next.max(now.saturating_add(1500));}
+            // E150 acknowledges an observation locally only after its bounded
+            // latest-per-actor file is persisted. Coalesce provider patches,
+            // not crash durability. Never retry a failed storage path here.
+            self.flush();
         }
     }
-    /// Coalesce request/terminal local persistence after the Confirm/ACK
-    /// wave, not on the WMS critical path. Failed storage is never overwritten.
+    /// Atomic bounded local snapshot, no provider operation. A failed storage
+    /// path remains fail-closed; optional activity cannot veto a WMS ACK.
     pub fn flush(&mut self){
         if !self.dirty||!self.healthy{return;}
         if windows_session::atomic_write(&self.path,activity::encode(&self.pending).as_bytes()).is_err(){self.healthy=false;}
@@ -149,6 +154,26 @@ mod tests{
         reopened.task=Some(Task{stop:Arc::new(AtomicBool::new(false)),batch,handle:thread::spawn(move||Ok(Published{snapshot,retry_ms:10_000}))});
         reopened.stop();drop(reopened);
         assert!(Runtime::load(dir.clone()).pending.is_empty());std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]fn enqueue_is_durable_before_cycle_and_respects_existing_cooldown(){
+        let dir=std::env::temp_dir().join(format!("supra-activity-enqueue-{}",windows_session::fresh_guid().unwrap()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut runtime=Runtime::load(dir.clone());
+        runtime.next=20_000;
+        let event=Entry::agent("instance","operator","",false,100).unwrap();
+        runtime.enqueue(event.clone(),100);
+        assert!(!runtime.dirty);assert_eq!(runtime.next,20_000);
+        // Read immediately, without tick, flush, or dropping the writer.
+        let reopened=Runtime::load(dir.clone());
+        assert!(reopened.pending.get(&event.key())==Some(&event));
+        drop(reopened);drop(runtime);
+        let mut runtime=Runtime::load(dir.clone());
+        runtime.pending.clear();runtime.visible.clear();runtime.next=0;
+        let next=Entry::agent("instance","operator","",true,21_000).unwrap();
+        runtime.enqueue(next.clone(),21_000);
+        assert_eq!(runtime.next,22_500);
+        assert!(Runtime::load(dir.clone()).pending.get(&next.key())==Some(&next));
+        drop(runtime);std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]fn blank_disk_outbox_is_retained_without_overwrite(){
         let dir=std::env::temp_dir().join(format!("supra-activity-test-{}",windows_session::fresh_guid().unwrap()));

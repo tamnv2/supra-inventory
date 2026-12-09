@@ -133,9 +133,21 @@ impl Snapshot{
     pub fn new(fields:&Value,revision:&str)->Result<Self,Error>{
         if ha_wire::utc_ms(revision).is_none()||ha_wire::get_int(fields,"schema_version")!=4||
             ha_wire::get_int(fields,"version")<=0{return Err(Error::InvalidDocument);}
-        let quota_day=ha_wire::get_string(fields,"activity_quota_day").to_owned();
-        let patches=ha_wire::get_int(fields,"activity_daily_patches");
-        if patches<0||patches>1500||!quota_day.is_empty()&&(quota_day.len()!=8||!quota_day.bytes().all(|b|b.is_ascii_digit())){
+        // Missing fields are permitted only for the legacy uninitialized
+        // activity budget. A malformed existing counter cannot authorize a
+        // new write by silently resetting the shared Pacific-day quota.
+        let quota_day=match fields.get("activity_quota_day"){
+            None=>String::new(),
+            Some(v)=>v.get("stringValue").and_then(Value::as_str).ok_or(Error::InvalidDocument)?.to_owned(),
+        };
+        let patches=match fields.get("activity_daily_patches"){
+            None if quota_day.is_empty()=>0,
+            None=>return Err(Error::InvalidDocument),
+            Some(v)=>v.get("integerValue").and_then(|x|x.as_i64().or_else(||x.as_str()?.parse().ok())).ok_or(Error::InvalidDocument)?,
+        };
+        if !(0..=1500).contains(&patches)||quota_day.is_empty()&&patches!=0||
+            !quota_day.is_empty()&&(quota_day.len()!=8||!quota_day.bytes().all(|b|b.is_ascii_digit())||
+                ha_wire::utc_ms(&format!("{}-{}-{}T00:00:00Z",&quota_day[..4],&quota_day[4..6],&quota_day[6..])).is_none()){
             return Err(Error::InvalidDocument);
         }
         Ok(Self{rows:parse(ha_wire::get_string(fields,"activity_json"))?,revision:revision.into(),
@@ -286,6 +298,19 @@ mod tests{
         assert_eq!(w.calls[2].1["fields"]["activity_daily_patches"]["integerValue"],"3");
         let mut malicious=w.calls[2].1.clone();malicious["fields"]["counter_business_day"]=ha_wire::string_field("bad");
         assert!(!valid_patch(w.calls[2].0.strip_prefix(BASE).unwrap(),&serde_json::to_vec(&malicious).unwrap()));
+    }
+    #[test]fn malformed_activity_budget_does_not_reset_shared_quota(){
+        let revision="2026-12-09T00:00:00Z";
+        let mut f=snap(&Rows::new(),100,"20261209",1499);
+        assert!(Snapshot::new(&f,revision).is_ok());
+        f["activity_daily_patches"]=ha_wire::string_field("0");assert!(Snapshot::new(&f,revision).is_err());
+        f.as_object_mut().unwrap().remove("activity_daily_patches");assert!(Snapshot::new(&f,revision).is_err());
+        f["activity_daily_patches"]=ha_wire::int_field(1499);
+        f["activity_quota_day"]=ha_wire::string_field("20260230");assert!(Snapshot::new(&f,revision).is_err());
+        f["activity_quota_day"]=ha_wire::string_field("");assert!(Snapshot::new(&f,revision).is_err());
+        f.as_object_mut().unwrap().remove("activity_quota_day");
+        f.as_object_mut().unwrap().remove("activity_daily_patches");
+        assert!(Snapshot::new(&f,revision).is_ok());
     }
     #[test]fn budget_does_not_write_or_poll(){
         let now=at("2026-12-07T08:00:00Z");let old=Snapshot::new(&snap(&Rows::new(),now,"20261207",75),"2026-12-07T08:00:00Z").unwrap();

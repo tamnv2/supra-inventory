@@ -14,7 +14,7 @@ impl Window{
     fn file(self)->&'static str{match self{Self::Day=>"usage-vps-24h.json",Self::Week=>"usage-vps-7d.json",Self::Month=>"usage-vps-30d.json",Self::Cycle=>"usage-vps-cycle.json"}}
     pub fn name(self)->&'static str{match self{Self::Day=>"24 giờ",Self::Week=>"7 ngày",Self::Month=>"30 ngày",Self::Cycle=>"Kỳ billing"}}
 }
-pub fn allowed(login:&str,app_id:&str)->bool{!app_id.is_empty()&&crate::auth::privileged_login(login).is_some()}
+pub fn allowed(login:&str,app_id:&str)->bool{!app_id.trim().is_empty()&&crate::auth::privileged_login(login).is_some()}
 pub fn sync_allowed(ms:i64)->bool{ms>0&&((ms.div_euclid(60_000)+7*60).rem_euclid(1440))>=360}
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Snapshot{pub collected:String,pub rows:Vec<[String;6]>,ids:Vec<String>,day:std::collections::BTreeMap<String,[String;4]>,day_key:i64,pub received_ms:i64,cycle:std::collections::BTreeMap<String,[String;3]>,cycle_bounds:Option<(i64,i64)>,cycle_collected:i64,series:std::collections::BTreeMap<String,Series>}
@@ -61,8 +61,12 @@ fn cadence(id:&str)->i64{
         _ if id.starts_with("cloud_run_")=>30,_=>60
     }
 }
+fn configured_cadence(v:&Value)->Option<i64>{
+    let n=numeric(v)?;
+    (n.fract()==0.0&&(5.0..=1440.0).contains(&n)).then_some(n as i64)
+}
 fn chart_series(item:&Value,id:&str,now:i64)->Series{
-    let cadence=item.get("sync_minutes").and_then(numeric).filter(|v|*v>=5.0&&*v<=1440.0).map(|v|v as i64).unwrap_or_else(||cadence(id));
+    let cadence=item.get("sync_minutes").and_then(configured_cadence).unwrap_or_else(||cadence(id));
     let mut points=std::collections::BTreeMap::new();
     let midnight=day_key(now)*DAY-7*HOUR;
     if matches!(item["status"].as_str(),Some("OK"|"BILLING_PERIOD")){
@@ -328,7 +332,7 @@ fn cache_projection(body:&[u8])->Option<Vec<u8>>{
             if let Some(s)=text(item,k,cap){m.insert(k.into(),Value::String(s));}
         }
         if let Some(v)=item.get("total").and_then(numeric){m.insert("total".into(),serde_json::json!(v));}
-        if let Some(v)=item.get("sync_minutes").and_then(numeric).filter(|v|*v>=5.0&&*v<=1440.0){m.insert("sync_minutes".into(),serde_json::json!(v));}
+        if let Some(v)=item.get("sync_minutes").and_then(configured_cadence){m.insert("sync_minutes".into(),serde_json::json!(v));}
         if let Some(points)=item.get("points").and_then(Value::as_array){
             if points.len()>20_000{return None;}
             let mut p=Vec::with_capacity(points.len());
@@ -411,6 +415,16 @@ mod tests{
         assert!(!sync_allowed(at("2026-12-06T17:00:00Z")));
         assert!(!sync_allowed(at("2026-12-06T22:59:59Z")));
         assert!(sync_allowed(at("2026-12-06T23:00:00Z")));
+    }
+    #[test]fn usage_cadence_preserves_integer_source_contract(){
+        assert!(!allowed("admin"," \t"));
+        for (raw,expected) in [(json!(5),Some(5)),(json!("30"),Some(30)),(json!(1440),Some(1440)),
+            (json!(5.5),None),(json!(4),None),(json!(1441),None),(json!(null),None)]{
+            assert_eq!(configured_cadence(&raw),expected);
+        }
+        let now=crate::ha_wire::utc_ms("2026-12-09T00:00:00Z").unwrap();
+        assert_eq!(chart_series(&json!({"sync_minutes":7.5}),"firestore_reads",now).cadence,5);
+        assert_eq!(chart_series(&json!({"sync_minutes":30}),"firestore_reads",now).cadence,30);
     }
     #[test]fn real_shift_buckets_and_cycle_refresh(){
         let now=crate::ha_wire::utc_ms("2026-12-07T00:00:00Z").unwrap();

@@ -10,16 +10,22 @@ impl Health{
         let yes=|key:&str|v.get(key).and_then(|x|x.as_bool())==Some(true);
         let n=|key:&str|v.get(key).and_then(|x|x.as_u64()).unwrap_or(0).min(1_000_000);
         // Fixed state mapping in bits 8+, low bits ready/loaded/login/hydrated/dom.
-        // 0 unavailable, 1 ready, 2 ready-empty, 3 login, 4 settling, 5 partial,
-        // 6 data-empty, 7 wrong page, 8 other. Never serialize raw state/URL.
+        // Preserve existing numeric codes 0–8. Additional exact v195 classes
+        // are stable local diagnostic codes, never raw state/URL.
         let state=match v.get("state").and_then(|x|x.as_str()){
             Some("READY") if operational=>1,Some("READY_EMPTY") if operational=>2,
             Some("LOGIN_REQUIRED")=>3,Some("READY"|"READY_EMPTY"|"LOGIN_OR_DOM_NOT_READY")=>4,
-            Some("CONFIRM_DOM_PARTIAL")=>5,Some("CONFIRM_DATA_EMPTY")=>6,Some("WRONG_PAGE")=>7,_=>8
+            Some("CONFIRM_DOM_PARTIAL")=>5,Some("CONFIRM_DATA_EMPTY")=>6,Some("WRONG_PAGE")=>7,
+            Some("CONFIRM_SETTLING")=>9,Some("CONFIRM_REFRESHING")=>10,Some("CONFIRM_RELOAD_VERIFY")=>11,
+            Some("DASHBOARD_ACCESS_FAILED")=>12,Some("CONFIRM_RETRY_EXHAUSTED")=>13,
+            Some("DOM_UNAVAILABLE")=>14,Some("NOT_OPEN")=>15,Some("BROWSER_ERROR")=>16,_=>8
         };
         Self{flags:(state<<8)|u64::from(operational)|u64::from(yes("pageLoaded"))<<1|u64::from(yes("loginMarker"))<<2|u64::from(yes("dataHydrated"))<<3|u64::from(yes("domReady"))<<4,
             picklists:n("picklistCodeCount"),tables:n("tableCount"),checks:n("confirmVisibleCount"),frames:n("frameCount")}
     }
+    // v195 health change key excludes incidental DOM/table/frame counts;
+    // those are retained in the actual emitted sample, not wake triggers.
+    fn change_key(self)->(u64,u64,u64){(self.flags&!16,self.picklists,self.checks)}
 }
 fn privileged(s:&AuthenticatedSession)->bool{vps_reclaim::is_vps(&s.login_name,&s.role,&s.base_role)||vps_reclaim::is_owner(&s.login_name,&s.role,&s.base_role)}
 fn binding(s:&AuthenticatedSession,instance:&str)->Vec<u8>{
@@ -51,14 +57,15 @@ impl Monitor{
     }
     pub fn observe(&mut self,health:Option<Health>,role:Option<Role>,sample:impl FnOnce()->Option<ResourceSample>,now:Instant,log:&Log){
         if !self.enabled{return;}
-        let health=health.unwrap_or_default();
-        if self.last.is_none_or(|(old,at)|old!=health||now.saturating_duration_since(at)>=Duration::from_secs(60)){
-            self.last=Some((health,now));
-            log.record(Code::WebMonitorHealth,health.flags);log.record(Code::WebMonitorPicklists,health.picklists);
-            log.record(Code::WebMonitorTables,health.tables);log.record(Code::WebMonitorChecks,health.checks);log.record(Code::WebMonitorFrames,health.frames);
+        if let Some(health)=health{
+            if self.last.is_none_or(|(old,at)|old.change_key()!=health.change_key()||now.saturating_duration_since(at)>=Duration::from_secs(60)){
+                self.last=Some((health,now));
+                log.record(Code::WebMonitorHealth,health.flags);log.record(Code::WebMonitorPicklists,health.picklists);
+                log.record(Code::WebMonitorTables,health.tables);log.record(Code::WebMonitorChecks,health.checks);log.record(Code::WebMonitorFrames,health.frames);
+            }
         }
         if self.role!=role{self.role=role;log.record(Code::WebMonitorRole,match role{None=>0,Some(Role::DeepHibernate)=>1,Some(Role::NextB)=>2,Some(Role::NextA)=>3,Some(Role::Primary)=>4});}
-        if self.resource_at.is_none_or(|at|now.saturating_duration_since(at)>=Duration::from_secs(300)){
+        if health.is_some()&&self.resource_at.is_none_or(|at|now.saturating_duration_since(at)>=Duration::from_secs(300)){
             self.resource_at=Some(now);
             match sample(){
                 Some(s)=>{
@@ -95,6 +102,19 @@ mod tests{
         m.sync(None,"instance-a",&d);assert!(!m.enabled);drop(log);std::fs::remove_dir_all(d).unwrap();
     }
     #[test]
+    fn legacy_health_classes_and_change_key_are_bounded(){
+        for (name,code) in [("CONFIRM_SETTLING",9),("CONFIRM_REFRESHING",10),("CONFIRM_RELOAD_VERIFY",11),
+            ("DASHBOARD_ACCESS_FAILED",12),("CONFIRM_RETRY_EXHAUSTED",13),("DOM_UNAVAILABLE",14),
+            ("NOT_OPEN",15),("BROWSER_ERROR",16),("arbitrary-private-state",8)]{
+            assert_eq!(Health::from_dom(&serde_json::json!({"state":name}),false).flags>>8,code);
+        }
+        let a=Health::from_dom(&serde_json::json!({"state":"READY","picklistCodeCount":3,"confirmVisibleCount":1}),true);
+        let b=Health::from_dom(&serde_json::json!({"state":"READY","picklistCodeCount":3,"confirmVisibleCount":1,"tableCount":12,"frameCount":2,"domReady":true}),true);
+        assert_ne!(a,b);assert_eq!(a.change_key(),b.change_key());
+        let c=Health::from_dom(&serde_json::json!({"state":"READY","picklistCodeCount":4,"confirmVisibleCount":1}),true);
+        assert_ne!(a.change_key(),c.change_key());
+    }
+    #[test]
     fn health_whitelist_and_cadence_without_extra_probe(){
         use std::cell::Cell;
         let d=std::env::temp_dir().join(format!("rust-monitor-{}",windows_session::fresh_guid().unwrap()));
@@ -103,6 +123,7 @@ mod tests{
         assert_eq!(h.picklists,3);assert_eq!(h.flags>>8,1);
         let calls=Cell::new(0);let now=Instant::now();
         let sample=||{calls.set(calls.get()+1);None};
+        m.observe(None,None,||panic!("no browser sample without observed DOM"),now,&log);
         m.observe(Some(h),Some(Role::Primary),sample,now,&log);
         m.observe(Some(h),Some(Role::Primary),sample,now+Duration::from_secs(1),&log);
         m.observe(Some(h),Some(Role::Primary),sample,now+Duration::from_secs(61),&log);
