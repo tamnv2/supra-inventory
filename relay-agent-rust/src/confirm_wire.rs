@@ -132,7 +132,7 @@ fn ack_fields(s:&AuthenticatedSession,d:&Pending,o:&Outcome,c:&AckContext<'_>,no
     let day=shared_schedule::key(w.created_ms).ok_or(Error::InvalidDocument)?;
     let sf=ha_wire::string_field;let n=ha_wire::int_field;
     Ok(json!({"status":sf("ACK"),"agent_id":sf(c.machine),"agent_instance_id":sf(c.instance),"agent_admin_user_id":sf(&s.app_user_id),
-        "agent_login_name":sf(if s.login_name.is_empty(){&s.app_user_id}else{&s.login_name}),"agent_network":sf(c.network),
+        "agent_login_name":sf(if s.login_name.trim().is_empty(){&s.app_user_id}else{&s.login_name}),"agent_network":sf(c.network),
         "agent_received_at_ms":n(now),"agent_ack_at_ms":n(now),"lookup_status":sf(&o.result),"lookup_matches":n(o.matches.max(0)),
         "candidate_picklists":{"arrayValue":{"values":o.candidates.iter().map(|x|sf(x)).collect::<Vec<_>>()}},
         "resolved_picklist_code":sf(&o.resolved_code),"picker_contractor_name":sf(&o.contractor),"lookup_ms":n(o.operation_ms.max(0)),
@@ -268,6 +268,20 @@ mod tests{
         let mut bad=doc();bad["updateTime"]=Value::Null;assert!(parse(&bad).is_none());
         bad=doc();bad["name"]=json!("projects/other/databases/(default)/documents/relay_poc_jobs/job-a");assert!(parse(&bad).is_none());
         let mut cycle=Cycle::default();assert_eq!(cycle.unique(docs).len(),1);assert!(cycle.unique(vec![parse(&doc()).unwrap()]).is_empty());
+    }
+    #[test]fn ack_v195_business_day_and_client_time_use_original_work(){
+        let now=ha_wire::utc_ms("2026-12-07T22:00:01Z").unwrap();let mut raw=doc();
+        raw["fields"]["created_at"]=json!({"timestampValue":"2026-12-07T21:59:59Z"});
+        raw["fields"]["client_sent_at_ms"]=ha_wire::int_field(now-3000);
+        let d=parse(&raw).unwrap();let mut s=session();s.login_name="  ".into();
+        let fields=ack_fields(&s,&d,&outcome(),&ctx(),now).unwrap();
+        assert_eq!(ha_wire::get_string(&fields,"business_day"),"20261207");
+        assert_eq!(ha_wire::get_string(&fields,"agent_login_name"),s.app_user_id.as_str());
+        assert_eq!(ha_wire::get_int(&fields,"terminal_duration_ms"),3000);
+        raw["fields"]["client_sent_at_ms"]=ha_wire::int_field(0);let d=parse(&raw).unwrap();
+        assert_eq!(ha_wire::get_int(&ack_fields(&s,&d,&outcome(),&ctx(),now).unwrap(),"terminal_duration_ms"),now);
+        raw["fields"]["client_sent_at_ms"]=ha_wire::int_field(now+100);let d=parse(&raw).unwrap();
+        assert_eq!(ha_wire::get_int(&ack_fields(&s,&d,&outcome(),&ctx(),now).unwrap(),"terminal_duration_ms"),0);
     }
     #[test]fn foreign_ack_readback_never_rewrites(){
         let mut d=doc();d["fields"]["status"]=json!({"stringValue":"ACK"});d["fields"]["agent_instance_id"]=json!({"stringValue":"legacy"});

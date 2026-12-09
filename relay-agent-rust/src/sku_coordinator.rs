@@ -280,6 +280,15 @@ pub fn publish_terminal(t:&mut impl crate::firestore_session::Transport,s:&crate
     }
     Err(E::InvalidRevision)
 }
+fn full_summary(day:&str,rows:&[Value])->Vec<String>{
+    let full=rows.iter().find(|r|text(r,"slot")=="INITIAL_05");let state=full.map(|r|text(r,"state")).unwrap_or("");
+    let receipt=full.and_then(|r|serde_json::from_str::<Value>(text(r,"receipt_json")).ok()).unwrap_or(Value::Null);
+    let completed=full.and_then(|r|crate::roster_view::session_ms(text(r,"complete_at"))).map(scheduled).unwrap_or_else(||"—".into());
+    vec![format!("Ngày {day} · {}",if state=="DONE"{"Danh sách SKU hôm nay đã cập nhật"}else{"Danh sách SKU hôm nay chưa được xác nhận"}),
+        format!("Biên nhận FULL: {} · Hoàn thành: {} · Người cập nhật: {}",if full.is_some(){receipt_line(state,&receipt)}else{"—".into()},completed,receipt_value(&receipt,"actor_display")),
+        "Đường gửi SKU: Agent → Cloudflare Worker → InventoryCore (không dùng Google Script)".into(),
+        "Trạng thái DONE chỉ xác nhận từ Worker, không dùng dữ liệu máy cục bộ.".into()]
+}
 pub struct ScheduleView{pub slots:Vec<Slot>,pub lines:Vec<String>,pub terminal:Option<String>}
 pub fn load(worker:&mut impl Worker,day:&str)->Result<ScheduleView,Error>{
     let v=worker.send("schedule",&json!({"day_vn":day}))?;
@@ -290,7 +299,7 @@ pub fn load(worker:&mut impl Worker,day:&str)->Result<ScheduleView,Error>{
         Ok(Slot{slot:text(v,"slot").into(),state:text(v,"state").into(),scheduled_at_ms})
     }).collect::<Result<Vec<_>,Error>>()?;
     if !valid_service_slots(&slots){return Err(Error::WorkerRejected);}
-    let mut lines=vec![format!("Ngày {day} · Trạng thái từ Worker")];
+    let mut lines=full_summary(day,rows);
     for k in SERVICE_SLOTS{if let Some(v)=rows.iter().find(|v|text(v,"slot")==k){lines.push(row(v,false));}}
     if let Some(recent)=v["recent_manual"].as_array(){for v in recent.iter().take(5){lines.push(row(v,true));}}
     Ok(ScheduleView{slots,lines,terminal:terminal_from_worker(day,rows)})
@@ -417,6 +426,14 @@ mod transaction_tests{
         assert_eq!(display_state("CLAIMED"),"Đang chuẩn bị cập nhật");
         assert_eq!(display_state("STAGING"),"Đang gửi danh sách SKU");
         assert_eq!(scheduled(0),"—");
+    }
+    #[test]fn full_summary_uses_worker_state_and_receipt_not_local_export(){
+        let day="2026-12-09";let receipt=json!({"actor_display":"Fixture","source_rows":100,"created":2,"updated":3,"hidden":0,"unchanged":95});
+        let mut row=done_row(day,"INITIAL_05",&receipt.to_string());let ready=full_summary(day,&[row.clone()]);
+        assert!(ready[0].contains("hôm nay đã cập nhật"));assert!(ready[1].contains("SKU 100 · mới 2 · sửa 3 · ẩn 0 · giữ nguyên 95")&&ready[1].contains("Fixture"));
+        row["state"]=json!("STAGING");let pending=full_summary(day,&[row]);
+        assert!(pending[0].contains("chưa được xác nhận"));assert!(pending[1].contains("Chưa có biên nhận"));
+        assert!(full_summary(day,&[])[0].contains("chưa được xác nhận"));
     }
     #[test]fn automatic_error_survives_status_refresh_until_success(){
         let mut r=Runtime::default();r.remember_auto_error(Some("fixture"));

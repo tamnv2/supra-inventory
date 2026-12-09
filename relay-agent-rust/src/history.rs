@@ -59,7 +59,7 @@ pub(crate) fn merge_compact(shared:&str,local:&str)->io::Result<String>{
     Ok(compact(&rows))
 }
 #[derive(Debug,Clone,PartialEq,Eq,Default)]
-pub struct HistoryView{pub day:String,pub rows:Vec<[String;11]>}
+pub struct HistoryView{pub day:String,pub keys:Vec<String>,pub rows:Vec<[String;11]>}
 fn vn_time(ms:i64)->String{
     if ms<=0{return "--".into();}
     let seconds=(ms/1000+7*3600).rem_euclid(86400);
@@ -170,9 +170,10 @@ impl History{
     }
     pub fn revision(&self)->u64{self.revision}
     pub fn view(&self,now:i64)->HistoryView{
-        let mut rows=self.rows.values().collect::<Vec<_>>();
-        rows.sort_by_key(|r|std::cmp::Reverse(number(&r["sent_at_ms"])));
-        HistoryView{day:self.day.clone(),rows:rows.into_iter().map(|r|view_row(r,now)).collect()}
+        let mut rows=self.rows.iter().collect::<Vec<_>>();
+        rows.sort_by_key(|(_,r)|std::cmp::Reverse(number(&r["sent_at_ms"])));
+        let (keys,rows)=rows.into_iter().map(|(key,row)|(key.clone(),view_row(row,now))).unzip();
+        HistoryView{day:self.day.clone(),keys,rows}
     }
     pub fn compact_snapshot(&self)->String{compact(&self.rows)}
 }
@@ -211,7 +212,7 @@ mod tests{
         history.merge_shared(now,&day,data).unwrap();
         let revision=history.revision();assert_eq!(revision,2);
         history.merge_shared(now,&day,data).unwrap();assert_eq!(history.revision(),revision);
-        let view=history.view(now);assert_eq!(view.day,day);
+        let view=history.view(now);assert_eq!(view.day,day);assert_eq!(view.keys,vec!["b".to_owned(),"a".to_owned()]);
         assert_eq!(view.rows[0][1],"employee-b");assert_eq!(view.rows[0][7],"2");
         assert_eq!(view.rows[0][8],"L1 · 5p");assert_eq!(view.rows[1][0],"07:00:01");
         assert_eq!(view.rows[1][9],"500 ms");

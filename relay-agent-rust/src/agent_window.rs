@@ -376,15 +376,17 @@ enum UiAdmission{Live,IsolatedSmoke}
 fn sku_error(error:&supra_agent_core::sku_publish::Error)->&'static str{
     use supra_agent_core::sku_publish::Error::*;
     match error{
-        WorkerTransport|WorkerHttp(_)=>"Chưa kết nối hoặc đọc được dữ liệu từ hệ thống.",
+        WorkerTransport|WorkerHttp(502|503|504)=>"Không kết nối được máy chủ cập nhật SKU. Vui lòng kiểm tra mạng.",
+        WorkerHttp(403|409)=>"Máy chủ không chấp nhận quyền cập nhật hoặc đang có lượt xử lý khác. Vui lòng kiểm tra nhật ký.",
+        WorkerHttp(_)=>"Chưa kết nối hoặc đọc được dữ liệu từ hệ thống.",
         InvalidWorkbook=>"Dữ liệu Excel WMS không hợp lệ.",
-        ApprovalRequired=>"Chưa được xác nhận xung đột hoặc thay đổi bất thường.",
+        ApprovalRequired=>"Chưa xác nhận cách xử lý dữ liệu SKU bị trùng hoặc mâu thuẫn.",
         PublishUncertain|DoneReadbackFailed|ReceiptMissing|FingerprintMismatch=>"Chưa xác minh được biên nhận hoàn thành.",
         _=>"Chưa đủ quyền, phiên hoặc điều kiện cập nhật SKU."
     }
 }
 fn sku_metrics(w:&supra_agent_core::sku_workbook::Workbook)->String{
-    format!("Từ WMS: {} dòng · {} SKU · LTA {} · Shelving {} · Chưa xác định {}",
+    format!("Từ WMS: {} dòng · {} SKU · LTA {} · Shelving {} · Chưa xác định {} · Danh sách tải gần nhất trên máy này (không phải số lượng tồn kho).",
         w.source_rows,w.items.len(),w.items.iter().filter(|x|x.area=="LTA").count(),
         w.items.iter().filter(|x|x.area=="SHELVING").count(),w.items.iter().filter(|x|x.area=="UNKNOWN").count())
 }
@@ -2122,9 +2124,83 @@ fn render_report<const N:usize>(grid:H,rows:&[[String;N]])->bool{
     unsafe{SendMessageW(grid,0x000b,1,0);UpdateWindow(grid);}
     complete
 }
-fn render_history(grid:H,status:H,view:&HistoryView){
-    if render_report(grid,&view.rows){text(status,&format!("Ngày vận hành {} · {} request · reset lúc 05:00 · tự đồng bộ giữa các Agent.",view.day,view.rows.len()));}
+// v195 D160 measured visible text; no background sizing work.
+const HISTORY_MIN:[i32;11]=[74,95,125,90,78,115,125,66,70,66,110];
+fn history_widths(floor:[i32;11],preferred:[i32;11],available:i32,cap:i32)->[i32;11]{
+    let pref:[i32;11]=std::array::from_fn(|i|preferred[i].max(floor[i]).min(cap.max(floor[i])));
+    let floor_total=floor.iter().sum::<i32>();let pref_total=pref.iter().sum::<i32>();
+    if floor_total>=available{return floor;}
+    if pref_total>available{
+        let shrink=pref_total-available;let capacity=(pref_total-floor_total).max(1);
+        return std::array::from_fn(|i|floor[i].max(pref[i]-((shrink as f64)*(pref[i]-floor[i])as f64/capacity as f64).round_ties_even()as i32));
+    }
+    let mut width=pref;let mut spare=available-pref_total;
+    for i in [2,5,6,10]{let extra=(cap-width[i]).min(spare/4).max(0);width[i]+=extra;spare-=extra;}
+    width
+}
+fn history_fit_columns(grid:H,view:&HistoryView){
+    let dpi=unsafe{GetDpiForWindow(grid)}.max(96)as i32;let scale=|v:i32|v*dpi/96;
+    let mut r=Rect::default();if unsafe{GetClientRect(grid,&mut r)}==0||r.right-r.left<scale(220){return;}
+    let top=unsafe{SendMessageW(grid,0x1027,0,0)}.max(0)as usize;
+    let visible=unsafe{SendMessageW(grid,0x1028,0,0)}.max(1)as usize;
+    let measure=|s:&str|{let s=wide(s);(unsafe{SendMessageW(grid,0x1057,0,s.as_ptr()as isize)}.max(0)as i32).saturating_add(scale(10))};
+    let mut pref=HISTORY_COLUMNS.map(|(title,_)|measure(title));
+    for row in view.rows.iter().skip(top).take(visible.min(128)){for (i,value) in row.iter().enumerate(){pref[i]=pref[i].max(measure(value));}}
+    let available=(r.right-r.left-unsafe{GetSystemMetrics(2)}-scale(4)).max(scale(220));
+    let widths=history_widths(HISTORY_MIN.map(scale),pref,available,scale(460));
+    for (i,width) in widths.into_iter().enumerate(){unsafe{if SendMessageW(grid,0x101d,i,0)!=width as isize{SendMessageW(grid,0x101e,i,width as isize);}}}
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum HistoryEdit{Delete(usize),Insert(usize),Update{old:usize,new:usize}}
+fn history_edits(old:&HistoryView,new:&HistoryView)->Option<Vec<HistoryEdit>>{
+    if old.day!=new.day||old.keys.len()!=old.rows.len()||new.keys.len()!=new.rows.len(){return None;}
+    let positions:std::collections::HashMap<&str,usize>=old.keys.iter().enumerate().map(|(i,k)|(k.as_str(),i)).collect();
+    let keep:std::collections::HashSet<&str>=new.keys.iter().map(String::as_str).collect();
+    if positions.len()!=old.keys.len()||keep.len()!=new.keys.len()||positions.contains_key("")||keep.contains(""){return None;}
+    // A timestamp correction may reorder surviving keys: rebuild canonically.
+    let mut last=None;
+    for key in &new.keys{if let Some(&i)=positions.get(key.as_str()){if last.is_some_and(|prev|i<=prev){return None;}last=Some(i);}}
+    let mut edits=Vec::new();
+    for (i,key) in old.keys.iter().enumerate().rev(){if !keep.contains(key.as_str()){edits.push(HistoryEdit::Delete(i));}}
+    for (i,key) in new.keys.iter().enumerate(){
+        if let Some(&prior)=positions.get(key.as_str()){if old.rows[prior]!=new.rows[i]{edits.push(HistoryEdit::Update{old:prior,new:i});}}
+        else{edits.push(HistoryEdit::Insert(i));}
+    }
+    Some(edits)
+}
+fn apply_history_edits(grid:H,old:&HistoryView,new:&HistoryView,edits:&[HistoryEdit])->bool{
+    if unsafe{SendMessageW(grid,0x1004,0,0)}!=old.rows.len()as isize{return false;}
+    if edits.is_empty(){return true;}
+    unsafe{SendMessageW(grid,0x000b,0,0);}
+    let complete=(||{
+        for edit in edits{
+            let (prior,index)=match *edit{
+                HistoryEdit::Delete(i)=>{if unsafe{SendMessageW(grid,0x1008,i,0)}==0{return false;}continue;},
+                HistoryEdit::Insert(i)=>(None,i),HistoryEdit::Update{old,new}=>(Some(old),new),
+            };
+            for (col,value) in new.rows[index].iter().enumerate(){
+                if prior.is_some_and(|i|&old.rows[i][col]==value){continue;}
+                let mut value=wide(value);let mut item:ListItem=unsafe{std::mem::zeroed()};
+                item.mask=1;item.item=index as i32;item.subitem=col as i32;item.text=value.as_mut_ptr();
+                let insert=prior.is_none()&&col==0;
+                let result=unsafe{if insert{SendMessageW(grid,0x104d,0,&item as *const _ as isize)}else{SendMessageW(grid,0x1074,index,&item as *const _ as isize)}};
+                if if insert{result!=index as isize}else{result==0}{return false;}
+            }
+        }
+        unsafe{SendMessageW(grid,0x1004,0,0)}==new.rows.len()as isize
+    })();
+    unsafe{SendMessageW(grid,0x000b,1,0);InvalidateRect(grid,ptr::null(),0);}
+    complete
+}
+fn history_status(grid:H,status:H,view:&HistoryView,complete:bool)->bool{
+    if complete{history_fit_columns(grid,view);text(status,&format!("Ngày vận hành {} · {} request · reset lúc 05:00 · tự đồng bộ giữa các Agent.",view.day,view.rows.len()));}
     else{text(status,"Lịch sử tạm lỗi hiển thị. Dữ liệu gốc được giữ nguyên.");}
+    complete
+}
+fn render_history(grid:H,status:H,view:&HistoryView)->bool{history_status(grid,status,view,render_report(grid,&view.rows))}
+fn update_history(grid:H,status:H,old:&HistoryView,new:&HistoryView)->bool{
+    if let Some(edits)=history_edits(old,new){if apply_history_edits(grid,old,new,&edits){return history_status(grid,status,new,true);}}
+    render_history(grid,status,new)
 }
 impl Controls{
     fn create(hwnd:H,instance:H)->io::Result<Self>{
@@ -2614,7 +2690,10 @@ impl State{
         unsafe{ShowWindow(self.controls.overview_fleet,if self.authenticated&&self.desktop_visible()&&!self.performance_tab{5}else{0});}
         self.manual_pager();
         self.desktop_sync(hwnd,unsafe{IsWindowVisible(hwnd)!=0});
-        if self.history_tab&&self.history_dirty{render_history(self.controls.history_grid,self.controls.history_status,&self.history_view);self.history_dirty=false;}
+        if self.history_tab{
+            if self.history_dirty{self.history_dirty=!render_history(self.controls.history_grid,self.controls.history_status,&self.history_view);}
+            else{history_fit_columns(self.controls.history_grid,&self.history_view);}
+        }
         if !self.web_tab||!self.authenticated||self.web_window.is_none(){self.cancel_visual_probe(hwnd);}
         if let Some(window)=self.web_window.as_mut(){
             if self.web_tab{
@@ -3126,8 +3205,13 @@ impl State{
                     }
                 },
                 Some(Event::History(view))=>{
-                    if self.authenticated{self.history_view=view;self.history_dirty=true;
-                        if self.history_tab{render_history(self.controls.history_grid,self.controls.history_status,&self.history_view);self.history_dirty=false;}}
+                    if self.authenticated{
+                        self.history_dirty=if self.history_tab{
+                            let grid=self.controls.history_grid;let status=self.controls.history_status;
+                            !(if self.history_dirty{render_history(grid,status,&view)}else{update_history(grid,status,&self.history_view,&view)})
+                        }else{true};
+                        self.history_view=view;
+                    }
                 },
                 Some(Event::SupportResult(trace,status))=>{
                     self.support_busy=false;
@@ -3433,7 +3517,7 @@ fn startup_smoke()->io::Result<i32>{
     controls.layout(hwnd,true,false,false,false,false,false,false,false,false,false,false);
     // Exercise the actual report control, including a non-first column,
     // without loading any local session or history.
-    let mut synthetic=HistoryView{day:"2026-12-07".into(),rows:vec![std::array::from_fn(|i|format!("test-{i}"))]};
+    let mut synthetic=HistoryView{day:"2026-12-07".into(),keys:vec!["fixture-a".into()],rows:vec![std::array::from_fn(|i|format!("test-{i}"))]};
     render_history(controls.history_grid,controls.history_status,&synthetic);
     let mut buffer=[0u16;64];
     let mut item:ListItem=unsafe{std::mem::zeroed()};
@@ -3441,8 +3525,14 @@ fn startup_smoke()->io::Result<i32>{
     let count=unsafe{SendMessageW(controls.history_grid,0x1004,0,0)};
     let len=unsafe{SendMessageW(controls.history_grid,0x1073,0,&mut item as *mut _ as isize)};
     let history_ok=count==1&&len==7&&String::from_utf16_lossy(&buffer[..7])=="test-10";
-    synthetic.rows.clear();render_history(controls.history_grid,controls.history_status,&synthetic);
-    let history_ok=history_ok&&unsafe{SendMessageW(controls.history_grid,0x1004,0,0)==0};
+    let mut next=synthetic.clone();next.keys.insert(0,"fixture-b".into());next.rows.insert(0,std::array::from_fn(|i|format!("new-{i}")));
+    next.rows[1][10]="updated".into();
+    let updated=update_history(controls.history_grid,controls.history_status,&synthetic,&next);
+    item.item=1;buffer.fill(0);item.text=buffer.as_mut_ptr();
+    let len=unsafe{SendMessageW(controls.history_grid,0x1073,1,&mut item as *mut _ as isize)};
+    let history_ok=history_ok&&updated&&len==7&&String::from_utf16_lossy(&buffer[..7])=="updated"&&unsafe{SendMessageW(controls.history_grid,0x1004,0,0)==2};
+    synthetic.keys.clear();synthetic.rows.clear();
+    let history_ok=history_ok&&update_history(controls.history_grid,controls.history_status,&next,&synthetic)&&unsafe{SendMessageW(controls.history_grid,0x1004,0,0)==0};
     // Verify actual native Usage report controls with a provider-shaped offline
     // snapshot. No network, session or business mutation in startup smoke.
     let usage_row:[String;13]=["Metric","Firestore","PROJECT","N/A","NO_DATA","Chưa có mẫu","N/A","N/A","N/A","N/A","N/A","N/A","N/A"].map(str::to_owned);
@@ -3567,6 +3657,31 @@ pub fn run()->io::Result<i32>{
 #[cfg(test)]
 mod handoff_tests{
     use super::*;
+    #[test]fn history_same_day_updates_by_identity_and_rebuilds_on_reorder(){
+        let make=|day:&str,keys:&[&str]|HistoryView{day:day.into(),keys:keys.iter().map(|k|k.to_string()).collect(),rows:keys.iter().map(|k|std::array::from_fn(|i|format!("{k}-{i}"))).collect()};
+        let old=make("20261209",&["b","a","gone"]);let mut new=make("20261209",&["c","b","a"]);new.rows[1][5]="Đã xác nhận".into();
+        assert_eq!(history_edits(&old,&new),Some(vec![HistoryEdit::Delete(2),HistoryEdit::Insert(0),HistoryEdit::Update{old:0,new:1}]));
+        assert_eq!(history_edits(&new,&new),Some(vec![]));
+        assert!(history_edits(&old,&make("20261209",&["a","b"])).is_none());
+        assert!(history_edits(&old,&make("20261210",&["b"])).is_none());
+        assert!(history_edits(&old,&make("20261209",&["b","b"])).is_none());
+    }
+    #[test]fn history_widths_keep_minima_and_grow_only_source_columns(){
+        let floor=HISTORY_MIN;let pref=floor.map(|v|v+30);let sum=floor.iter().sum::<i32>();
+        assert_eq!(history_widths(floor,pref,sum-1,460),floor);
+        assert_eq!(history_widths(floor,pref,sum+165,460),floor.map(|v|v+15));
+        let wide=history_widths(floor,pref,sum+800,460);
+        for i in 0..11{assert!(wide[i]>=pref[i]&&wide[i]<=460);if ![2,5,6,10].contains(&i){assert_eq!(wide[i],pref[i]);}}
+        assert!(wide.iter().sum::<i32>()<=sum+800);
+    }
+    #[test]fn sku_typed_errors_preserve_v195_http_and_approval_messages(){
+        use supra_agent_core::sku_publish::Error::*;
+        assert_eq!(sku_error(&WorkerTransport),sku_error(&WorkerHttp(503)));
+        assert_eq!(sku_error(&WorkerHttp(502)),sku_error(&WorkerHttp(504)));
+        assert_eq!(sku_error(&WorkerHttp(403)),sku_error(&WorkerHttp(409)));
+        assert_ne!(sku_error(&WorkerHttp(403)),sku_error(&WorkerHttp(503)));
+        assert_eq!(sku_error(&ApprovalRequired),"Chưa xác nhận cách xử lý dữ liệu SKU bị trùng hoặc mâu thuẫn.");
+    }
     #[test]fn usage_wheel_uses_pointer_and_half_open_content_bounds(){
         let page=Rect{left:200,top:96,right:900,bottom:750};
         let view=Rect{left:200,top:348,right:900,bottom:750};
