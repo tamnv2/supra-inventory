@@ -99,22 +99,38 @@ pub fn manual_day(now:i64)->Result<String,Error>{
 fn text<'a>(v:&'a Value,k:&str)->&'a str{v[k].as_str().unwrap_or("")}
 fn number(v:&Value,k:&str)->Option<i64>{v[k].as_i64().or_else(||v[k].as_str()?.parse().ok())}
 fn display_state(s:&str)->&str{match s{
-    "DONE"=>"Đã cập nhật","PENDING"=>"Chờ cập nhật","SKIPPED"=>"Bỏ qua","RUNNING"=>"Đang cập nhật",
-    "RESERVED"=>"Đã giữ lượt","FAILED"=>"Chưa thành công",_=>"Chưa xác minh"}}
-fn clean(s:&str)->String{s.replace(['\r','\n']," ").chars().take(120).collect()}
+    "READY"=>"Chưa đến lượt","RESERVED"=>"Đã giữ lượt · đang chờ tải WMS",
+    "CLAIMED"=>"Đang chuẩn bị cập nhật","STAGING"=>"Đang gửi danh sách SKU",
+    "DONE"=>"Đã cập nhật","SKIPPED"=>"Đã gộp vào lượt tối","FAILED"=>"Cập nhật chưa thành công",
+    "PENDING"=>"Chờ cập nhật","RUNNING"=>"Đang cập nhật",_=>"Đang kiểm tra"}}
+fn clean(s:&str)->String{s.chars().filter(|c|!c.is_control()).take(120).collect()}
 fn scheduled(ms:i64)->String{
     if ms<=0{return "—".into();}
-    let minutes=(ms.saturating_add(7*3600000).div_euclid(60000)).rem_euclid(1440);
-    format!("{:02}:{:02}",minutes/60,minutes%60)
+    ms.checked_add(7*3_600_000).and_then(crate::confirm_wire::utc_stamp)
+        .map(|s|format!("{}/{} {}",&s[8..10],&s[5..7],&s[11..19])).unwrap_or_else(||"—".into())
+}
+fn receipt_value(receipt:&Value,key:&str)->String{
+    match receipt.get(key){
+        Some(Value::String(s)) if !s.trim().is_empty()=>clean(s),
+        Some(Value::Number(n))=>n.to_string(),
+        _=>"—".into()
+    }
+}
+fn receipt_line(state:&str,receipt:&Value)->String{
+    if state!="DONE"{return if state=="SKIPPED"{"Gộp vào lượt tối"}else{"Chưa có biên nhận"}.into();}
+    format!("SKU {} · mới {} · sửa {} · ẩn {} · giữ nguyên {}",
+        receipt_value(receipt,"source_rows"),receipt_value(receipt,"created"),receipt_value(receipt,"updated"),
+        receipt_value(receipt,"hidden"),receipt_value(receipt,"unchanged"))
 }
 fn row(v:&Value,manual:bool)->String{
     let slot=text(v,"slot");
     let title=if manual{"Thủ công".into()}else if slot=="INITIAL_05"{"FULL 05:00".into()}else{format!("DELTA {}",slot.strip_prefix("DELTA_").unwrap_or(""))};
     let at=number(v,if manual{"authorized_at_ms"}else{"scheduled_at_ms"}).unwrap_or(0);
-    let complete=clean(text(v,"complete_at"));
+    let complete=crate::roster_view::session_ms(text(v,"complete_at")).map(scheduled).unwrap_or_else(||"—".into());
     let receipt=serde_json::from_str::<Value>(text(v,"receipt_json")).unwrap_or(Value::Null);
-    format!("{title} · {} · {} · {} · {}",scheduled(at),display_state(text(v,"state")),
-        if complete.is_empty(){"—"}else{&complete},clean(text(&receipt,"actor_display")))
+    let state=text(v,"state");
+    format!("{title} · {} · {} · {} · {} · {}",scheduled(at),display_state(state),
+        complete,receipt_value(&receipt,"actor_display"),receipt_line(state,&receipt))
 }
 // Existing v195 D168SkuSharedState / FirestoreAgentSync.SetSkuStatus.
 // E140_6 is the Worker schedule, not the mixed-fleet projection schema:
@@ -388,6 +404,19 @@ mod transaction_tests{
         assert_eq!(w.calls,1);
         publish_terminal(&mut w,&s,&mut cache,&raw,||now,||panic!("cached noop")).unwrap();
         assert_eq!(w.calls,1);
+    }
+    #[test]fn sku_status_renders_v195_receipt_counts_vn_seconds_and_missing_values(){
+        let now=crate::ha_wire::utc_ms("2026-12-08T17:01:02Z").unwrap();
+        let receipt=json!({"actor_display":"Fixture","source_rows":100,"created":2,"updated":3,"hidden":0,"unchanged":95});
+        let v=json!({"slot":"INITIAL_05","state":"DONE","scheduled_at_ms":now,"complete_at":"2026-12-08T17:01:03Z","receipt_json":receipt.to_string()});
+        let line=row(&v,false);
+        assert!(line.contains("09/12 00:01:02")&&line.contains("09/12 00:01:03")&&line.contains("Fixture"));
+        assert!(line.contains("SKU 100 · mới 2 · sửa 3 · ẩn 0 · giữ nguyên 95"));
+        assert_eq!(receipt_line("DONE",&Value::Null),"SKU — · mới — · sửa — · ẩn — · giữ nguyên —");
+        assert_eq!(receipt_line("SKIPPED",&receipt),"Gộp vào lượt tối");
+        assert_eq!(display_state("CLAIMED"),"Đang chuẩn bị cập nhật");
+        assert_eq!(display_state("STAGING"),"Đang gửi danh sách SKU");
+        assert_eq!(scheduled(0),"—");
     }
     #[test]fn automatic_error_survives_status_refresh_until_success(){
         let mut r=Runtime::default();r.remember_auto_error(Some("fixture"));

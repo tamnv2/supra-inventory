@@ -58,10 +58,11 @@ struct Terminal{owner:Owner,doc:Pending,outcome:Outcome,at:i64,durable:bool}
 #[derive(Default)]
 pub struct Queue{terminal:HashMap<String,Terminal>,pub cadence:Cadence,contractors:HashMap<(String,String,i64),String>}
 #[derive(Default,Debug,PartialEq,Eq)]
-pub struct Stats{pub pending:usize,pub acked:usize,pub foreign_terminal:usize,pub deferred:usize,pub control_acked:usize}
+pub struct Stats{pub pending:usize,pub acked:usize,pub foreign_terminal:usize,pub deferred:usize,pub control_acked:usize,pub ack_auth_failed:bool}
 fn same_request(a:&Pending,b:&Pending)->bool{
     a.work().zip(b.work()).is_some_and(|(x,y)|x.id==y.id&&x.suffix==y.suffix&&x.picker_uid==y.picker_uid&&
-        x.picker_user_id==y.picker_user_id&&x.session_generation==y.session_generation&&x.created_ms==y.created_ms)
+        x.picker_user_id==y.picker_user_id&&x.session_generation==y.session_generation&&x.created_ms==y.created_ms&&
+        x.client_sent_ms==y.client_sent_ms&&x.recovery_protocol==y.recovery_protocol)
 }
 impl Queue{
     /// One-cycle read-only metadata, supplied by the already-observed roster.
@@ -96,10 +97,13 @@ impl Queue{
                 continue;
             }
             let Some(w)=d.work()else{continue;};
-            if !confirm_wire::eligible(w,clock(),authority.may_recover(w.created_ms)){continue;}
-            stats.pending+=1;
+            // Terminal evidence may be retried within its existing 60s
+            // cache even if the fresh mutation window has already closed.
+            // Only the same request, actor and generation can use it.
             if let Some(old)=self.terminal.get_mut(d.id()){
+                stats.pending+=1;
                 if !same_request(&old.doc,&d)||old.owner!=owner||old.durable{continue;}
+                if stats.ack_auth_failed{stats.deferred+=1;continue;}
                 // Preserve original CAS revision. A conflict is resolved by
                 // readback, not a fresh write using a newer revision.
                 let a=confirm_wire::ack(t,s,&old.doc,&old.outcome,c,clock(),
@@ -107,13 +111,16 @@ impl Queue{
                 match a{
                     Ok(Ack::Durable)=>{old.durable=true;stats.acked+=1;durable(&old.doc,&old.outcome);},
                     Ok(Ack::AlreadyTerminal)=>{old.durable=true;stats.foreign_terminal+=1;},
+                    Err(Error::Http(401|403))=>{stats.ack_auth_failed=true;stats.deferred+=1;},
                     _=>stats.deferred+=1,
                 }
                 continue;
             }
-            work.push(d);
+            if !confirm_wire::eligible(w,clock(),authority.may_recover(w.created_ms)){continue;}
+            stats.pending+=1;work.push(d);
         }
         for chunk in work.chunks_mut(MAX_BATCH){
+            if stats.ack_auth_failed{stats.deferred+=chunk.len();continue;}
             if authority.owner().as_ref()!=Some(&owner)||!authority.verify_ingress(){stats.deferred+=chunk.len();break;}
             let mut accepted=Vec::new();
             for d in chunk{
@@ -143,10 +150,12 @@ impl Queue{
                 // same request cannot trigger a second WMS action on error.
                 let item=Terminal{owner:owner.clone(),doc:doc.clone(),outcome:out,at:clock(),durable:false};
                 let old=self.terminal.entry(id).or_insert(item);
+                if stats.ack_auth_failed{stats.deferred+=1;continue;}
                 match confirm_wire::ack(t,s,&old.doc,&old.outcome,c,clock(),
                     ||authority.owner().as_ref()==Some(&owner)&&authority.verify_ingress(),&mut sleep){
                     Ok(Ack::Durable)=>{old.durable=true;stats.acked+=1;durable(&old.doc,&old.outcome);},
                     Ok(Ack::AlreadyTerminal)=>{old.durable=true;stats.foreign_terminal+=1;},
+                    Err(Error::Http(401|403))=>{stats.ack_auth_failed=true;stats.deferred+=1;},
                     _=>stats.deferred+=1,
                 }
             }
@@ -209,6 +218,20 @@ mod tests{
         assert_eq!(a.pending,1);assert_eq!(a.acked,0);assert_eq!(web.clicks,1);assert_eq!(observed,1);
         let b=q.cycle(&mut t,&s,&c,&mut auth,&mut rates,&mut web,ready(),vec![pending()],None,now,||"test".into(),|_|{},|_|None,|_|{},|_,_|durable+=1);
         assert_eq!(b.acked,1);assert_eq!(web.clicks,1);assert_eq!(durable,1);
+    }
+    #[test]fn auth_rejected_terminal_retries_on_refreshed_actor_without_wms_replay(){
+        let mut q=Queue::default();let mut auth=Auth{current:Some(owner()),allowed:true};
+        let mut s=session();let c=AckContext{instance:"rust",machine:"pc",network:"OFFICE"};
+        let mut rates=Rates;let mut web=Browser::default();
+        let mut t=Wire{r:[status(401),status(200)].into(),calls:0};
+        let first=q.cycle(&mut t,&s,&c,&mut auth,&mut rates,&mut web,ready(),vec![pending()],None,
+            now,||"test".into(),|_|panic!("stale retry"),|_|None,|_|{},|_,_|panic!("not durable"));
+        assert!(first.ack_auth_failed);assert_eq!(t.calls,1);assert_eq!(web.clicks,1);
+        s.id_token="refreshed-fixture".into();
+        let second=q.cycle(&mut t,&s,&c,&mut auth,&mut rates,&mut web,ready(),vec![pending()],None,
+            ||now()+36_000,||"test".into(),|_|{},|_|None,|_|panic!("no new WMS work"),|_,_|{});
+        assert_eq!(second.acked,1);assert!(!second.ack_auth_failed);
+        assert_eq!(t.calls,2);assert_eq!(web.clicks,1);
     }
     #[test]fn roster_contractor_is_actor_bound_and_captured_in_durable_outcome(){
         for (uid,expected) in [("picker","Fixture contractor"),("foreign","")]{

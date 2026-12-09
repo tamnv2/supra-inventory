@@ -66,7 +66,7 @@ impl ConfirmRuntime{
         // Listener delivery and any completed REST result have priority.
         // A slow new watchdog admission must not block an already queued
         // listener document; the actual query still runs on its own worker.
-        if let Some(owner)=current.clone().filter(|o|authority.owner().as_ref()==Some(o)){
+        if let Some(owner)=current.clone().filter(|o|!stats.ack_auth_failed&&authority.owner().as_ref()==Some(o)){
             self.start_rest(s.clone(),owner.clone(),clock(),state,reserve,||authority.owner().as_ref()==Some(&owner)&&authority.verify_ingress(),rest_wire);
         }
         CycleResult{stats,rest_error}

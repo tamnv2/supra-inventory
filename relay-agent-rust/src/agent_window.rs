@@ -492,7 +492,7 @@ fn publish_sku_view(schedule:&mut SkuSchedule,cache:&mut Option<supra_agent_core
     let Some(raw)=view.terminal.as_deref().filter(|r|schedule.terminal_due(r))else{return;};
     let Some(p)=work.current(false)else{return;};
     let mut store=FirestoreStore::new(WindowsSessionTransport);
-    let result=sku::publish_terminal(&mut WindowsSessionTransport,&p.session.gate_session(),cache,usage_guard::now_ms,||{
+    let result=sku::publish_terminal(&mut WindowsSessionTransport,&p.session.gate_session(),cache,raw,usage_guard::now_ms,||{
         let Some(fresh)=work.current(false)else{return false;};
         if fresh.session.firebase_uid!=p.session.firebase_uid||fresh.session.app_user_id!=p.session.app_user_id||
             fresh.instance!=p.instance||p.session.expires_at_ms<=usage_guard::now_ms(){return false;}

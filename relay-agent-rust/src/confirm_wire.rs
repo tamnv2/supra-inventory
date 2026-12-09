@@ -189,7 +189,14 @@ fn read_ack(t:&mut impl Transport,s:&AuthenticatedSession,d:&Pending,c:&AckConte
     if !ok(r.status){return None;}let v:Value=serde_json::from_slice(&r.body).ok()?;
     if v.get("name").and_then(Value::as_str)!=Some(d.name.as_str()){return None;}
     let f=v.get("fields")?;if ha_wire::get_string(f,"status")!="ACK"||ha_wire::get_string(f,"request_id")!=d.id(){return None;}
-    Some(if ha_wire::get_string(f,"agent_instance_id")==c.instance&&ha_wire::get_string(f,"lookup_status")==o.result{Ack::Durable}else{Ack::AlreadyTerminal})
+    let w=d.work()?;let g=|k|ha_wire::get_string(f,k);let n=|k|ha_wire::get_int(f,k);
+    if g("source")!="ANDROID_CONFIRM_V1"||g("suffix")!=w.suffix||g("picker_uid")!=w.picker_uid||
+        g("picker_user_id")!=w.picker_user_id||n("picker_session_generation")!=w.session_generation||
+        n("client_sent_at_ms")!=w.client_sent_ms||
+        f.pointer("/created_at/timestampValue").and_then(Value::as_str).and_then(ha_wire::utc_ms)!=Some(w.created_ms){return None;}
+    let own=g("agent_instance_id")==c.instance&&g("agent_admin_user_id")==s.app_user_id&&g("lookup_status")==o.result&&
+        shared_schedule::key(w.created_ms).as_deref()==Some(g("business_day"));
+    Some(if own{Ack::Durable}else{Ack::AlreadyTerminal})
 }
 /// Retry identical conditional ACK only, never the WMS mutation.
 pub fn ack(t:&mut impl Transport,s:&AuthenticatedSession,d:&Pending,o:&Outcome,c:&AckContext<'_>,now:i64,
@@ -202,13 +209,18 @@ pub fn ack(t:&mut impl Transport,s:&AuthenticatedSession,d:&Pending,o:&Outcome,c
         match send(t,s,"POST",COMMIT_PATH,Some(&b),false,"CONFIRM_ACK_DURABLE_COMMIT"){
             Ok(r) if ok(r.status)=>return Ok(Ack::Durable),
             result=>{
+                // Do not burn three attempts or an ACK read with a rejected
+                // credential. Preserve the exact terminal in Queue; the
+                // serialized session owner can refresh before its next ACK.
+                if result.as_ref().is_ok_and(|r|matches!(r.status,401|403)){return Err(Error::Http(result.as_ref().unwrap().status));}
+                if matches!(&result,Err(Error::Http(401|403))){return Err(result.err().unwrap());}
                 if let Some(a)=read_ack(t,s,d,c,o){return Ok(a);}
                 // Firestore REST can encode a lost precondition as HTTP 400.
                 // Same original CAS only; never manufacture a new revision.
                 if result.as_ref().is_ok_and(|r|r.status==400&&serde_json::from_slice::<Value>(&r.body).ok().is_some_and(|v|v.pointer("/error/status").and_then(Value::as_str)==Some("FAILED_PRECONDITION"))){return Ok(Ack::Deferred);}
                 let e=match result{Ok(r)=>Error::Http(r.status),Err(e)=>e};
                 if matches!(e,Error::Http(409|412)){return Ok(Ack::Deferred);}
-                if attempt==3||!matches!(e,Error::Transport|Error::Http(401|403|408|429|500..=599)){return Err(e);}
+                if attempt==3||!matches!(e,Error::Transport|Error::Http(408|429|500..=599)){return Err(e);}
                 sleep(150*attempt);
             }
         }
@@ -265,6 +277,26 @@ mod tests{
         assert_eq!(w.calls.len(),2);assert!(valid_commit_body(&w.calls[0].2));
         let mut v:Value=serde_json::from_slice(&w.calls[0].2).unwrap();v["writes"][0]["currentDocument"]=Value::Null;
         assert!(!valid_commit_body(&serde_json::to_vec(&v).unwrap()));
+    }
+    #[test]fn rejected_ack_token_returns_before_stale_read_or_retry(){
+        for code in [401,403]{
+            let mut w=wire([response(code,Value::Null)]);
+            assert_eq!(ack(&mut w,&session(),&parse(&doc()).unwrap(),&outcome(),&ctx(),ts(),||true,|_|panic!("stale retry")),Err(Error::Http(code)));
+            assert_eq!(w.calls.len(),1);
+        }
+    }
+    #[test]fn ack_readback_requires_original_identity_and_owned_business_day(){
+        let d=parse(&doc()).unwrap();let mut visible=doc();
+        visible["fields"]["status"]=ha_wire::string_field("ACK");
+        visible["fields"]["agent_instance_id"]=ha_wire::string_field("rust");
+        visible["fields"]["agent_admin_user_id"]=ha_wire::string_field("u");
+        visible["fields"]["lookup_status"]=ha_wire::string_field("CONFIRMED");
+        visible["fields"]["business_day"]=ha_wire::string_field(&shared_schedule::key(ts()).unwrap());
+        let mut w=wire([response(200,visible.clone())]);
+        assert_eq!(read_ack(&mut w,&session(),&d,&ctx(),&outcome()),Some(Ack::Durable));
+        visible["fields"]["client_sent_at_ms"]=ha_wire::int_field(1);
+        let mut w=wire([response(200,visible)]);
+        assert_eq!(read_ack(&mut w,&session(),&d,&ctx(),&outcome()),None);
     }
     #[test]fn canonical_precondition_loss_defers_without_retry_or_new_revision(){
         let mut wire=wire([response(400,json!({"error":{"status":"FAILED_PRECONDITION"}})),response(404,Value::Null)]);

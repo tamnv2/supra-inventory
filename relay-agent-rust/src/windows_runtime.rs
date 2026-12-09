@@ -1318,6 +1318,14 @@ impl<'a> SessionRuntime<'a>{
         b.activity.flush();
         if !b.ha.coordinator.coordination_healthy(){lease.clear();b.stop_pending()?;}
         if history_error.get(){return Err(Error::HistoryStorage);}
+        if (result.stats.ack_auth_failed||matches!(result.rest_error,Some(StoreError::Http(401|403))))&&
+            claim_realtime_refresh(&mut b.realtime_refresh_at,std::time::Instant::now()){
+            // Same session/role check in refresh_session. No WMS re-execution,
+            // new worker or retry timer. The next existing ingress cycle sees
+            // the refreshed actor and retains cached terminal evidence.
+            self.refresh_session(true)?;
+            b.ha.coordinator.request_refresh();
+        }
         Ok(result)
     }
     /// Caller stops ingress before joining REST, lease and shared role.
