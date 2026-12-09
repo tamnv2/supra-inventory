@@ -3,7 +3,7 @@
   "project_key": "supra-inventory",
   "repository": "tamnv2/supra-inventory",
   "snapshot_kind": "DERIVED_READ_OPTIMIZED_INDEX__VERIFY_AGAINST_LIVE_GITHUB",
-  "as_of_vn": "2026-12-08",
+  "as_of_vn": "2026-12-09",
   "accepted_base_change_id": "D171",
   "active_change_id": "D173",
   "pending_web_rollback": {
@@ -18,29 +18,29 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E464",
+    "checkpoint_id": "D173-E465",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_E464_3_CODED__E463_NATIVE_5_OF_5_AND_GUARDS_PASS__PARITY_HOLD",
+    "status": "RUST_E465_PARTIAL_ACTIVITY_REPAIR__E464_NATIVE_5_OF_5_AND_GUARDS_PASS__PARITY_HOLD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
-    "source_ci_sha": "fa51eddd942e85cbad4df4c2f706bb70d12efb2b",
+    "source_ci_sha": "7157ddc5c4bd74fa6e20c93c9c54a1eff497abfc",
     "source_ci_run_ids": [
-      48000917633,
-      48000917457,
-      48000917510,
-      48000917636
+      48205295080,
+      48205295248,
+      48205294711,
+      48205294728
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "E463 exact native five jobs and three guards PASS; promote P05/P09/P11/P28/P32. E464 selected 15 TODO, three source-complete P34/P36/P37; scoped safe clock/CAS, Reporter/Picker projection, offline log receipt/retry, typed WMS target and canonical HTTP diagnostics, shared counter validation, stream admission, resource title and watchdog fixes. 23 PASS/3 CODED/66 TODO; 12 selected remain open.",
-    "parity_verified_items": 23,
-    "parity_coded_items": 3,
+    "scope": "E464 exact native 5/5 and Authority/State/D172 PASS; promote P34/P36/P37. E465 selected next 15 TODO; partial P40/P41 source-backed repairs and four unit regressions only. P22/P38 targeted review; remaining selected obligations not fully reconciled. 26 PASS/0 CODED/66 TODO. E465 native pending.",
+    "parity_verified_items": 26,
+    "parity_coded_items": 0,
     "parity_todo_items": 66,
     "parity_tracker": "relay-agent-rust/PARITY_CHECKLIST.md",
     "parity_next_queue": [

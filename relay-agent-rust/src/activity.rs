@@ -17,7 +17,7 @@ impl Entry{
     pub fn valid(&self)->bool{
         matches!(self.kind.as_str(),"P"|"A")&&bounded(&self.id,128)&&bounded(&self.owner,128)&&
         self.at>0&&bounded(&self.label,120)&&self.request.encode_utf16().count()<=128&&
-        (self.kind!="P"||self.generation>0&&!self.request.is_empty())
+        (self.kind!="P"||self.generation>0&&!self.request.trim().is_empty())
     }
     pub fn key(&self)->(String,String){(self.kind.clone(),self.id.clone())}
     pub fn newer(&self,old:Option<&Self>)->bool{
@@ -42,21 +42,44 @@ impl Entry{
         let terminal=result.is_some();
         let seen=previous.is_some_and(|a|a.request==w.id&&a.generation==w.session_generation);
         if (!terminal||!seen)&&now.saturating_sub(w.created_ms)>crate::confirm_wire::MAX_PENDING_MS{return None;}
-        let label=match result{
-            None=>"Gửi yêu cầu PickList",
-            Some("CONFIRMED")=>"PickList: xác nhận thành công",
-            Some("ALREADY_CONFIRMED")=>"PickList: đã xác nhận trước đó",
-            Some("NOT_FOUND")=>"PickList: không tìm thấy",
-            Some("AMBIGUOUS_PICKLIST")=>"PickList: nhiều kết quả",
-            Some("PICKER_LOCKED")=>"PickList: tạm khóa",
-            Some(_)=>"PickList: có kết quả xử lý",
-        };
+        let label=picker_label(result);
         let e=Self{kind:"P".into(),id:w.picker_user_id.clone(),owner:w.picker_user_id.clone(),generation:w.session_generation,
             at:if terminal{now}else{now.min(w.created_ms)},request:w.id.clone(),label:label.into(),terminal};
         (e.valid()&&e.newer(previous)).then_some(e)
     }
 }
+fn picker_label(result:Option<&str>)->&'static str{
+    match result{
+        None=>"Gửi yêu cầu PickList",
+        Some(s) if s.eq_ignore_ascii_case("CONFIRMED")=>"PickList: xác nhận thành công",
+        Some(s) if s.eq_ignore_ascii_case("ALREADY_CONFIRMED")=>"PickList: đã xác nhận trước đó",
+        Some(s) if s.eq_ignore_ascii_case("NOT_FOUND")=>"PickList: không tìm thấy",
+        Some(s) if s.eq_ignore_ascii_case("AMBIGUOUS_PICKLIST")=>"PickList: nhiều kết quả",
+        Some(s) if s.eq_ignore_ascii_case("PICKER_LOCKED")=>"PickList: tạm khóa",
+        Some(_)=>"PickList: có kết quả xử lý",
+    }
+}
 pub type Rows=BTreeMap<(String,String),Entry>;
+/// The visible local projection is not the 64-row shared delivery buffer.
+/// Match the legacy 500-Picker retention; keep the Agent side bounded too.
+pub fn trim_visible(rows:&mut Rows){
+    for (kind,limit) in [("P",500usize),("A",LIMIT)]{
+        let mut entries:Vec<_>=rows.iter().filter(|(_,e)|e.kind==kind)
+            .map(|(k,e)|(e.at,k.clone())).collect();
+        if entries.len()>limit{
+            entries.sort_unstable();
+            let excess=entries.len()-limit;
+            for (_,key) in entries.into_iter().take(excess){rows.remove(&key);}
+        }
+    }
+}
+/// An existing local file must contain an explicit JSON array. The shared
+/// document may omit activity_json, but an empty disk file is corruption.
+pub fn parse_outbox(raw:&str)->Result<Rows,Error>{
+    let raw=raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    if raw.trim().is_empty(){return Err(Error::InvalidDocument);}
+    parse(raw)
+}
 pub fn ordered(rows:&Rows)->Vec<Entry>{
     let mut v=rows.values().cloned().collect::<Vec<_>>();
     v.sort_by(|a,b|b.at.cmp(&a.at).then_with(||a.kind.cmp(&b.kind)).then_with(||a.id.cmp(&b.id)));
@@ -83,6 +106,10 @@ pub fn encode(rows:&Rows)->String{
 }
 pub fn delivered(rows:&Rows,e:&Entry)->bool{
     rows.get(&e.key()).is_some_and(|old|old.owner==e.owner&&!e.newer(Some(old)))
+}
+pub fn can_prune(rows:&Rows,sent:&Entry,latest:&Entry)->bool{
+    latest.kind==sent.kind&&latest.id==sent.id&&latest.owner==sent.owner&&
+        !latest.newer(Some(sent))&&delivered(rows,sent)
 }
 #[derive(Clone)]
 pub struct Snapshot{pub rows:Rows,revision:String,version:i64,quota_day:String,patches:i64}
@@ -172,6 +199,35 @@ mod tests{
         for n in 0..80{merge(&mut rows,entry(&format!("p{n}"),1,n+1000,true));}trim(&mut rows);
         assert_eq!(rows.len(),64);assert!(parse(&encode(&rows)).unwrap()==rows);
         assert!(parse("[{}]").is_err());
+    }
+    #[test]fn local_projection_keeps_500_pickers_without_expanding_shared_outbox(){
+        let mut rows=Rows::new();
+        for n in 0..501{assert!(merge(&mut rows,entry(&format!("p{n}"),1,n+1,true)));}
+        let mut agent=entry("agent",1,1,true);agent.kind="A".into();assert!(merge(&mut rows,agent));
+        trim_visible(&mut rows);
+        assert_eq!(rows.len(),501);
+        assert!(!rows.contains_key(&("P".into(),"p0".into())));
+        assert!(rows.contains_key(&("P".into(),"p1".into())));
+        assert!(rows.contains_key(&("A".into(),"agent".into())));
+        assert_eq!(ordered(&rows).len(),LIMIT);
+    }
+    #[test]fn activity_outcome_labels_match_legacy_case_and_request_admission(){
+        assert_eq!(picker_label(None),"Gửi yêu cầu PickList");
+        for (raw,expected) in [("confirmed","PickList: xác nhận thành công"),
+            ("already_confirmed","PickList: đã xác nhận trước đó"),("not_found","PickList: không tìm thấy"),
+            ("ambiguous_picklist","PickList: nhiều kết quả"),("picker_locked","PickList: tạm khóa"),
+            ("unknown","PickList: có kết quả xử lý")]{assert_eq!(picker_label(Some(raw)),expected);}
+        let mut e=entry("p",1,1,false);e.request="  ".into();assert!(!e.valid());
+    }
+    #[test]fn existing_blank_outbox_fails_closed_and_receipt_cannot_prune_other_owner(){
+        assert!(parse("").unwrap().is_empty());assert!(parse_outbox("").is_err());
+        assert!(parse_outbox(" \n").is_err());assert!(parse_outbox("[]").unwrap().is_empty());
+        let sent=entry("p",1,100,true);let mut receipt=Rows::new();merge(&mut receipt,sent.clone());
+        assert!(can_prune(&receipt,&sent,&sent));
+        let newer=entry("p",2,101,false);assert!(!can_prune(&receipt,&sent,&newer));
+        let mut other=sent.clone();other.owner="other".into();
+        assert!(!can_prune(&receipt,&sent,&other));
+        assert!(!can_prune(&Rows::new(),&sent,&sent));
     }
     #[test]fn pacific_pacing_not_vietnam_business_day(){
         assert_eq!(usage_guard::activity_budget(at("2026-12-07T08:00:00Z")),Some(("20261207".into(),75)));

@@ -16,7 +16,7 @@ impl Runtime{
             let f=match File::open(&path){
                 Ok(f)=>f,Err(e) if e.kind()==io::ErrorKind::NotFound=>return Ok(Rows::new()),Err(e)=>return Err(e)};
             let mut raw=String::new();f.take((activity::MAX_BYTES+1)as u64).read_to_string(&mut raw)?;
-            activity::parse(&raw).map_err(|_|io::Error::other("ACTIVITY_OUTBOX_INVALID"))
+            activity::parse_outbox(&raw).map_err(|_|io::Error::other("ACTIVITY_OUTBOX_INVALID"))
         })();
         let healthy=loaded.is_ok();let pending=loaded.unwrap_or_default();let visible=pending.clone();
         Self{path,pending,visible,cached:None,healthy,dirty:false,next:0,backoff:2000,task:None}
@@ -27,7 +27,7 @@ impl Runtime{
         if let Ok(s)=Snapshot::new(fields,revision){
             if self.cached.as_ref().is_none_or(|old|old.version()<=s.version()){
                 for e in s.rows.values(){activity::merge(&mut self.visible,e.clone());}
-                activity::trim(&mut self.visible);self.cached=Some(s);
+                activity::trim_visible(&mut self.visible);self.cached=Some(s);
             }
         }
     }
@@ -42,7 +42,7 @@ impl Runtime{
     }
     pub fn enqueue(&mut self,e:Entry,now:i64){
         if !activity::merge(&mut self.visible,e.clone()){return;}
-        activity::trim(&mut self.visible);
+        activity::trim_visible(&mut self.visible);
         if !self.healthy{return;}
         if activity::merge(&mut self.pending,e){
             activity::trim(&mut self.pending);self.dirty=true;
@@ -63,7 +63,7 @@ impl Runtime{
                 Ok(Ok(result))=>{
                     for e in task.batch.values(){
                         let k=e.key();
-                        if activity::delivered(&result.snapshot.rows,e)&&self.pending.get(&k).is_some_and(|latest|!latest.newer(Some(e))){
+                        if self.pending.get(&k).is_some_and(|latest|activity::can_prune(&result.snapshot.rows,e,latest)){
                             self.pending.remove(&k);self.dirty=true;
                         }
                     }
@@ -92,7 +92,7 @@ impl Runtime{
     fn update_cache(&mut self,s:Snapshot){
         if self.cached.as_ref().is_none_or(|old|old.version()<=s.version()){
             for e in s.rows.values(){activity::merge(&mut self.visible,e.clone());}
-            activity::trim(&mut self.visible);self.cached=Some(s);
+            activity::trim_visible(&mut self.visible);self.cached=Some(s);
         }
     }
     pub fn stop(&mut self){
@@ -101,3 +101,24 @@ impl Runtime{
     }
 }
 impl Drop for Runtime{fn drop(&mut self){self.stop();}}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn blank_disk_outbox_is_retained_without_overwrite(){
+        let dir=std::env::temp_dir().join(format!("supra-activity-test-{}",windows_session::fresh_guid().unwrap()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path=dir.join("activity-outbox.json");
+        std::fs::write(&path,b" \n").unwrap();
+        {
+            let mut runtime=Runtime::load(dir.clone());
+            assert!(!runtime.healthy());
+            runtime.enqueue(Entry{kind:"P".into(),id:"synthetic".into(),owner:"synthetic".into(),
+                generation:1,at:100,request:"r".into(),label:"synthetic".into(),terminal:true},100);
+            assert!(runtime.picker("synthetic",1).is_some());
+            runtime.flush();
+            assert_eq!(std::fs::read(&path).unwrap(),b" \n");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
