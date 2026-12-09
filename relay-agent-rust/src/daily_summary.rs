@@ -36,14 +36,22 @@ impl DisplayFloor{
         if confirmed{floor.confirmed=floor.confirmed.saturating_add(1);}else{floor.errors=floor.errors.saturating_add(1);}
         self.diagnostic_floor=Some(floor);
         self.processed=self.processed.saturating_add(1);
+    }
+    /// D160 FinalizeD160Outcomes records the handler result even if ACK
+    /// is deferred or retried. The event belongs to its own business day.
+    pub fn outcome(&mut self,now:i64,at:i64,confirmed:bool){
+        if shared_schedule::key(at)!=shared_schedule::key(now)||!self.rollover(now){return;}
         if confirmed{self.success=self.success.saturating_add(1);}else{self.failed=self.failed.saturating_add(1);}
     }
-    pub fn label(&self,now:i64,shared_fresh:bool)->Option<String>{
-        if shared_schedule::key(now).as_deref()!=Some(self.day.as_str()){return None;}
-        let local=format!("Agent này · Nhận {} · Đã xử lý {} · Thành công {} · Lỗi {} · Chờ {}",self.received,self.processed,self.success,self.failed,self.received.saturating_sub(self.processed).max(0));
-        if let Some(n)=self.observed.filter(|_|shared_fresh){
-            Some(format!("{} · Ngày {} (tổng chung đã ghi nhận): nhận {} · xác nhận {} · lỗi {}",local,self.day,n.received,n.confirmed,n.errors))
-        }else{Some(local)}
+    pub fn label(&self,now:i64)->Option<String>{
+        let day=shared_schedule::key(now)?;
+        let (received,processed,success,failed)=if day==self.day{
+            (self.received,self.processed,self.success,self.failed)
+        }else{(0,0,0,0)};
+        // D149 retired the visible shared counter cluster. Keep the durable
+        // and D135 diagnostic observations separate from this local UI.
+        Some(format!("Agent này · Nhận {} · Đã xử lý {} · Thành công {} · Lỗi {} · Chờ {}",
+            received,processed,success,failed,received.saturating_sub(processed).max(0)))
     }
 }
 fn day_ok(s:&str)->bool{s.len()==8&&s.bytes().all(|b|b.is_ascii_digit())&&
@@ -188,12 +196,17 @@ mod tests{
     #[test]fn display_floor_resets_at_business_boundary_and_separates_local_counts(){
         let now=ha_wire::utc_ms("2026-12-09T21:59:59Z").unwrap();let day=shared_schedule::key(now).unwrap();
         let mut d=DisplayFloor::default();let n=Totals{received:10,confirmed:8,errors:2};
-        assert!(d.observe(now,&day,n));d.received(now);d.ack(now,true);
+        assert!(d.observe(now,&day,n));d.received(now);d.outcome(now,now,true);
+        assert_eq!(d.label(now).unwrap(),"Agent này · Nhận 1 · Đã xử lý 0 · Thành công 1 · Lỗi 0 · Chờ 1");
+        d.ack(now,true);
         assert!(d.observe(now,&day,Totals{received:8,confirmed:6,errors:2}));
-        let s=d.label(now,true).unwrap();assert!(s.contains("nhận 10"));assert!(s.contains("Đã xử lý 1"));
-        assert!(!d.label(now,false).unwrap().contains("nhận 10"));
-        assert!(d.label(now+1000,true).is_none());assert!(!d.observe(now+1000,&day,n));
-        d.received(now+1000);let s=d.label(now+1000,true).unwrap();assert!(s.contains("Chờ 1"));assert!(!s.contains("nhận 10"));
+        assert_eq!(d.observed,Some(n));
+        assert_eq!(d.label(now).unwrap(),"Agent này · Nhận 1 · Đã xử lý 1 · Thành công 1 · Lỗi 0 · Chờ 0");
+        assert_eq!(d.label(now+1000).unwrap(),"Agent này · Nhận 0 · Đã xử lý 0 · Thành công 0 · Lỗi 0 · Chờ 0");
+        assert!(!d.observe(now+1000,&day,n));
+        d.outcome(now+1000,now,false); // a late report must not count against the new day
+        d.received(now+1000);d.outcome(now+1000,now+1000,false);
+        assert_eq!(d.label(now+1000).unwrap(),"Agent này · Nhận 1 · Đã xử lý 0 · Thành công 0 · Lỗi 1 · Chờ 1");
     }
     #[test]fn d135_ack_floor_merges_independent_counters_and_never_changes_shared_totals(){
         let now=ha_wire::utc_ms("2026-12-09T21:59:59Z").unwrap();let day=shared_schedule::key(now).unwrap();

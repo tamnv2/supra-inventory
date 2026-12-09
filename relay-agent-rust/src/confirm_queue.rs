@@ -58,7 +58,8 @@ struct Terminal{owner:Owner,doc:Pending,outcome:Outcome,at:i64,durable:bool}
 #[derive(Default)]
 pub struct Queue{terminal:HashMap<String,Terminal>,pub cadence:Cadence,contractors:HashMap<(String,String,i64),String>,rejected:Option<(String,confirm_wire::RejectedAck)>}
 #[derive(Default,Debug,PartialEq,Eq)]
-pub struct Stats{pub pending:usize,pub acked:usize,pub foreign_terminal:usize,pub deferred:usize,pub control_acked:usize,pub ack_auth_failed:bool}
+pub struct Stats{pub pending:usize,pub acked:usize,pub foreign_terminal:usize,pub deferred:usize,pub control_acked:usize,pub ack_auth_failed:bool,
+    pub(crate) local_outcomes:Vec<(i64,bool)>}
 fn same_request(a:&Pending,b:&Pending)->bool{
     a.work().zip(b.work()).is_some_and(|(x,y)|x.id==y.id&&x.suffix==y.suffix&&x.picker_uid==y.picker_uid&&
         x.picker_user_id==y.picker_user_id&&x.session_generation==y.session_generation&&x.created_ms==y.created_ms&&
@@ -142,7 +143,12 @@ impl Queue{
             let mut outcomes=confirm_pipeline::process(&jobs,rates,web,ready,&mut clock,&mut token,
                 ||authority.owner().as_ref()==Some(&owner)&&authority.verify_mutation());
             drop(jobs);
+            // The legacy D160 handler finalizes every accepted work item,
+            // independently of the subsequent durable network response.
+            let finalized_at=clock();
             for (doc,_) in accepted{
+                let success=outcomes.get(doc.id()).is_some_and(|o|matches!(o.result.as_str(),"CONFIRMED"|"ALREADY_CONFIRMED"));
+                stats.local_outcomes.push((finalized_at,success));
                 let Some(mut out)=outcomes.remove(doc.id())else{stats.deferred+=1;continue;};
                 if out.contractor.trim().is_empty(){if let Some(w)=doc.work(){
                     if let Some(name)=contractors.get(&(w.picker_user_id.clone(),w.picker_uid.clone(),w.session_generation)){out.contractor=name.clone();}
@@ -241,8 +247,10 @@ mod tests{
         let a=q.cycle(&mut t,&s,&c,&mut auth,&mut rates,&mut web,ready(),vec![pending()],Some(RestResult{owner:owner(),docs:vec![pending()]}),
             now,||"test".into(),|_|{},|_:&Value|None,|_|observed+=1,|_,_|durable+=1);
         assert_eq!(a.pending,1);assert_eq!(a.acked,0);assert_eq!(web.clicks,1);assert_eq!(observed,1);
+        assert_eq!(a.local_outcomes,vec![(now(),true)]);
         let b=q.cycle(&mut t,&s,&c,&mut auth,&mut rates,&mut web,ready(),vec![pending()],None,now,||"test".into(),|_|{},|_|None,|_|{},|_,_|durable+=1);
         assert_eq!(b.acked,1);assert_eq!(web.clicks,1);assert_eq!(durable,1);
+        assert!(b.local_outcomes.is_empty());
     }
     #[test]fn auth_rejected_terminal_retries_on_refreshed_actor_without_wms_replay(){
         let mut q=Queue::default();let mut auth=Auth{current:Some(owner()),allowed:true};

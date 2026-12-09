@@ -62,7 +62,10 @@ impl Coordinator{
     fn apply(&mut self,a:Applied,now:i64){
         let changed=self.applied.role!=a.role||self.snapshot().map(|s|(&s.primary,&s.standby,&s.generation))
             !=a.snapshot.as_ref().map(|s|(&s.primary,&s.standby,&s.generation));
-        if changed{self.last_presence=0;self.last_fleet=0;self.lease_due=0;self.recovery_at=0;self.returned.reset();self.replacement_exclusion=None;}
+        let same_primary_generation=self.applied.role==Role::Primary&&a.role==Role::Primary&&
+            self.snapshot().zip(a.snapshot.as_ref()).is_some_and(|(old,new)|old.primary==new.primary&&old.generation==new.generation);
+        if changed{self.last_presence=0;self.last_fleet=0;self.lease_due=0;self.returned.reset();}
+        if !same_primary_generation{self.recovery_at=0;self.replacement_exclusion=None;}
         if a.recovery_authorized&&a.role==Role::Primary{self.recovery_at=now;}
         self.election.accept(a.clone());
         self.applied=a;
@@ -265,7 +268,10 @@ impl Coordinator{
             if ha_wire::write_roles(t,&gate,&next,&read,true,false)?{
                 let g=next.generation.clone();
                 self.apply(Applied{role:Role::Primary,snapshot:Some(next),reason:"D157_TARGETED_OWNER_HANDOFF",renew_lease:true,recovery_authorized:false},fresh.now);
-                self.healthy=true;self.request_refresh();return Ok(Some(g));
+                // The active v195 targeted flow also fills vacant NEXT slots,
+                // without excluding the previous PRIMARY (unlike auto failover).
+                self.replacement_exclusion=Some((g.clone(),String::new()));
+                self.last_fleet=0;self.healthy=true;self.request_refresh();return Ok(Some(g));
             }
         }
         Err(Error::InvalidRevision)
@@ -410,6 +416,18 @@ mod tests{
         assert_eq!(w.calls.iter().filter(|x|x.0=="POST").count(),1);
         assert_eq!(w.calls.len(),8);
         assert!(c.fleet(&mut w,&s,now+1).unwrap().is_none());
+    }
+    #[test]fn same_generation_slot_refresh_keeps_recovery_and_pending_replenishment(){
+        let now=time();let mut c=Coordinator::new("rust".into()).unwrap();
+        let s=Snapshot{primary:"rust".into(),generation:"g".into(),..Snapshot::default()};
+        c.apply(Applied{role:Role::Primary,snapshot:Some(s.clone()),reason:"ACTIVE_FAILOVER_LEASE",renew_lease:true,recovery_authorized:true},now);
+        c.replacement_exclusion=Some(("g".into(),"old".into()));
+        let mut next=s.clone();next.standby="a".into();
+        c.apply(Applied{role:Role::Primary,snapshot:Some(next.clone()),reason:"ACTIVE",renew_lease:false,recovery_authorized:false},now+1);
+        assert_eq!(c.recovery_at,now);assert_eq!(c.replacement_exclusion,Some(("g".into(),"old".into())));
+        next.generation="other".into();
+        c.apply(Applied{role:Role::Primary,snapshot:Some(next),reason:"ACTIVE",renew_lease:false,recovery_authorized:false},now+2);
+        assert_eq!(c.recovery_at,0);assert!(c.replacement_exclusion.is_none());
     }
     #[test]fn failed_role_refresh_revokes_lease_mailbox(){
         let now=time();let mut c=Coordinator::new("rust".into()).unwrap();
