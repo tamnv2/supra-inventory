@@ -64,7 +64,7 @@ pub fn record_not_found(mut state:State,picker_uid:&str,picker_user_id:&str,
        now-state.strike_window_started_ms>STRIKE_WINDOW_MS {
         state.strike_window_started_ms=now;
         state.strike_count=1;
-    } else { state.strike_count+=1; }
+    } else { state.strike_count=state.strike_count.saturating_add(1); }
     state.last_request_id=request_id.to_owned();
     state.last_not_found_at_ms=now;
     state.updated_at_ms=now;
@@ -129,6 +129,13 @@ mod tests {
         assert_eq!(s.lock_level,0);
         assert!(s.last_request_id.is_empty());
         assert!(!should_clear_found(true,Some(&s)));
+    }
+    #[test]
+    fn oversized_legacy_strike_count_cannot_wrap_into_an_unlocked_state() {
+        let s=State{strike_count:i32::MAX,strike_window_started_ms:100_000,..State::default()};
+        let (s,locked)=miss(s,"next",100_001);
+        assert!(locked);assert_eq!(s.lock_level,1);assert_eq!(s.strike_count,0);
+        assert!(decision(&s,true,100_001).is_locked);
     }
     #[test]
     fn found_clear_predicate() {

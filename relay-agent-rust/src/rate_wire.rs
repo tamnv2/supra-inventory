@@ -28,17 +28,32 @@ fn parse(b:&[u8])->Result<Read,Error>{
     let v:Value=serde_json::from_slice(b).map_err(|_|Error::InvalidDocument)?;
     let rev=v.get("updateTime").and_then(Value::as_str).filter(|r|ha_wire::utc_ms(r).is_some()).ok_or(Error::InvalidRevision)?;
     let f=v.get("fields").filter(|x|x.is_object()).ok_or(Error::InvalidDocument)?;
-    let string=|k|ha_wire::get_string(f,k).to_owned();let num=|k|ha_wire::get_int(f,k).max(0);
-    Ok(Read{state:State{picker_user_id:string("picker_user_id"),picker_uid:string("picker_uid"),strike_count:num("strike_count").min(i32::MAX as i64) as i32,
-        strike_window_started_ms:num("strike_window_started_ms"),lock_level:num("lock_level").min(3) as i32,
-        locked_until_ms:num("locked_until_ms"),last_lock_at_ms:num("last_lock_at_ms"),last_not_found_at_ms:num("last_not_found_at_ms"),
-        updated_at_ms:num("updated_at_ms"),last_request_id:string("last_request_id")},revision:Some(rev.into())})
+    // Older records may omit optional fields; a present malformed value
+    // must not be interpreted as an unlocked Picker or a zero strike.
+    let string=|k:&str|->Result<String,Error>{match f.get(k){
+        None=>Ok(String::new()),
+        Some(v)=>v.get("stringValue").and_then(Value::as_str).map(str::to_owned).ok_or(Error::InvalidDocument),
+    }};
+    let num=|k:&str|->Result<i64,Error>{match f.get(k){
+        None=>Ok(0),
+        Some(v)=>v.get("integerValue").and_then(|x|x.as_i64().or_else(||x.as_str()?.parse::<i64>().ok()))
+            .filter(|n|*n>=0).ok_or(Error::InvalidDocument),
+    }};
+    Ok(Read{state:State{picker_user_id:string("picker_user_id")?,picker_uid:string("picker_uid")?,strike_count:num("strike_count")?.min(i32::MAX as i64) as i32,
+        strike_window_started_ms:num("strike_window_started_ms")?,lock_level:num("lock_level")?.min(3) as i32,
+        locked_until_ms:num("locked_until_ms")?,last_lock_at_ms:num("last_lock_at_ms")?,last_not_found_at_ms:num("last_not_found_at_ms")?,
+        updated_at_ms:num("updated_at_ms")?,last_request_id:string("last_request_id")?},revision:Some(rev.into())})
+}
+fn parse_for_key(b:&[u8],k:&str)->Result<Read,Error>{
+    let r=parse(b)?;
+    if !r.state.picker_uid.is_empty()&&key(&r.state.picker_uid).ok().as_deref()!=Some(k){return Err(Error::InvalidDocument);}
+    Ok(r)
 }
 fn read(t:&mut impl Transport,s:&AuthenticatedSession,k:&str)->Result<Read,Error>{
     if !key_ok(k){return Err(Error::InvalidDocument);}
     let r=send(t,s,"GET",&format!("{PATH}{k}"),None,true,"RATE_READ")?;
     if r.status==404{return Ok(Read{state:State::default(),revision:None});}
-    if !success(r.status){return Err(Error::Http(r.status));}parse(&r.body)
+    if !success(r.status){return Err(Error::Http(r.status));}parse_for_key(&r.body,k)
 }
 fn fields(s:&State)->Value{
     let sf=ha_wire::string_field;let n=ha_wire::int_field;
@@ -87,7 +102,7 @@ fn write(t:&mut impl Transport,s:&AuthenticatedSession,k:&str,f:Value,rev:Option
     if !valid_patch(&path,&b){return Err(Error::InvalidDocument);}
     let r=send(t,s,"PATCH",&path,Some(&b),false,component)?;
     if matches!(r.status,409|412){return Ok(None);}if !success(r.status){return Err(Error::Http(r.status));}
-    parse(&r.body).map(Some)
+    parse_for_key(&r.body,k).map(Some)
 }
 #[derive(Default)]
 pub struct Limiter{cache:HashMap<String,Read>,revision:Option<Arc<AtomicU64>>,seen:u64}
@@ -190,6 +205,23 @@ mod tests{
         let d=l.not_found(&mut w,&s,"abc","p","req",now).unwrap();assert_eq!(d.strike_count,2);assert_eq!(w.calls.len(),3);
         assert!(valid_patch(w.calls[1].1.strip_prefix(HOST).unwrap(),&w.calls[1].2));
         assert_eq!(l.not_found(&mut w,&s,"abc","p","req",now).unwrap().strike_count,2);assert_eq!(w.calls.len(),3);
+    }
+    #[test]fn malformed_or_foreign_rate_record_never_grants_clear_or_unlock(){
+        let s=session();let mut l=Limiter::default();
+        let mut foreign=state(1,"old");foreign.picker_uid="foreign".into();
+        let mut w=wire([document(&foreign)]);
+        assert_eq!(l.clear_found(&mut w,&s,"abc"),Err(Error::InvalidDocument));assert_eq!(w.calls.len(),1);
+        let mut w=wire([document(&foreign)]);
+        assert_eq!(l.unlock(&mut w,&s,&key("abc").unwrap(),now),Err(Error::InvalidDocument));assert_eq!(w.calls.len(),1);
+        let mut raw:Value=serde_json::from_slice(&document(&state(1,"old")).body).unwrap();
+        raw["fields"]["locked_until_ms"]=ha_wire::string_field("0");
+        let mut w=wire([Response{status:200,body:serde_json::to_vec(&raw).unwrap()}]);
+        assert_eq!(l.check(&mut w,&s,"abc","p",now()),Err(Error::InvalidDocument));assert_eq!(w.calls.len(),1);
+        raw["fields"]["locked_until_ms"]=ha_wire::int_field(-1);
+        assert!(parse_for_key(&serde_json::to_vec(&raw).unwrap(),&key("abc").unwrap()).is_err());
+        raw["fields"]["locked_until_ms"]=ha_wire::int_field(now()+5000);
+        raw["fields"].as_object_mut().unwrap().remove("picker_uid");
+        assert!(parse_for_key(&serde_json::to_vec(&raw).unwrap(),&key("abc").unwrap()).is_ok());
     }
     #[test]fn clear_requires_revision_and_preserves_newer_state(){
         let mut w=wire([document(&state(1,"old")),status(412)]);let mut l=Limiter::default();
