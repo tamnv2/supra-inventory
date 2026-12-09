@@ -24,6 +24,30 @@
               if (preDialogs.length > 0) return JSON.stringify({result:'DIRTY_DIALOG_PRECLICK', count:preDialogs.length, finalClicked:false});
 
               const rows = docs.flatMap(d => [...d.querySelectorAll('tr,[role=row]')]).filter(visible);
+              const diagnosticTargets = (rows, targets) => {
+                const result = [];
+                for (const code of targets) {
+                  if (result.length >= 15) break;
+                  const matches = rows.filter(row => ((row.innerText || row.textContent || '').toUpperCase().match(/\bPL[0-9]+\b/g) || []).includes(code));
+                  let checkboxes=0, enabled=0, checked=0, confirmedMarker=0, markerBeforeCheckbox=0;
+                  for (const row of matches) {
+                    const boxes=[...row.querySelectorAll('input[type=checkbox],[role=checkbox]')].filter(visible);
+                    checkboxes+=boxes.length;
+                    enabled+=boxes.filter(e=>!e.disabled && e.getAttribute('aria-disabled')!=='true').length;
+                    checked+=boxes.filter(e=>e.checked || e.getAttribute('aria-checked')==='true').length;
+                    const leaves=[...row.querySelectorAll('*')].filter(e=>visible(e) && norm(e.innerText || e.textContent)==='Xác nhận lấy lại hàng' &&
+                      !e.matches('button,a,[role=button],input[type=button],input[type=submit]') &&
+                      ![...e.children].some(child=>visible(child) && norm(child.innerText || child.textContent)==='Xác nhận lấy lại hàng'));
+                    confirmedMarker+=leaves.length;
+                    if (boxes.length) markerBeforeCheckbox+=leaves.filter(e=>!!(e.compareDocumentPosition(boxes[0]) & Node.DOCUMENT_POSITION_FOLLOWING)).length;
+                  }
+                  result.push({matches:matches.length,checkboxes,enabled,checked,confirmedMarker,markerBeforeCheckbox});
+                }
+                return result;
+              };
+              let diagnostic = null;
+              try { diagnostic = diagnosticTargets(rows, targets); } catch (_) {}
+              const resultWithDiagnostic = value => JSON.stringify({...value,diagnosticTargets:diagnostic});
               const rowsFor = code => rows.filter(row => {
                 const found = [...new Set((((row.innerText || row.textContent) || '').toUpperCase().match(/\bPL[0-9]+\b/g) || []))];
                 return found.includes(code);
@@ -31,17 +55,17 @@
               const selected = [];
               for (const code of targets) {
                 const matches = rowsFor(code);
-                if (matches.length === 0) return JSON.stringify({result:'ROW_NOT_FOUND', code:code, finalClicked:false});
-                if (matches.length !== 1) return JSON.stringify({result:'ROW_AMBIGUOUS', code:code, count:matches.length, finalClicked:false});
+                if (matches.length === 0) return resultWithDiagnostic({result:'ROW_NOT_FOUND', code:code, finalClicked:false});
+                if (matches.length !== 1) return resultWithDiagnostic({result:'ROW_AMBIGUOUS', code:code, count:matches.length, finalClicked:false});
                 const row = matches[0];
                 const native = [...row.querySelectorAll('input[type=checkbox]')].filter(e => visible(e) && !e.disabled);
                 const roles = native.length ? [] : [...row.querySelectorAll('[role=checkbox]')].filter(e =>
                   visible(e) && e.getAttribute('aria-disabled') !== 'true');
                 const boxes = native.length ? native : roles;
-                if (boxes.length !== 1) return JSON.stringify({result:'CHECKBOX_NOT_UNIQUE', code:code, count:boxes.length, finalClicked:false});
+                if (boxes.length !== 1) return resultWithDiagnostic({result:'CHECKBOX_NOT_UNIQUE', code:code, count:boxes.length, finalClicked:false});
                 const box = boxes[0];
                 const checked = () => native.length ? !!box.checked : box.getAttribute('aria-checked') === 'true';
-                if (checked()) return JSON.stringify({result:'TARGET_PRECHECKED', code:code, finalClicked:false});
+                if (checked()) return resultWithDiagnostic({result:'TARGET_PRECHECKED', code:code, finalClicked:false});
                 selected.push({code:code,row:row,box:box,checked:checked});
               }
 
@@ -54,7 +78,7 @@
                 // Only another checked data row with a real PL code is a foreign selection.
                 if (rowCodes.length === 0) continue;
                 if (!rowCodes.some(code => targets.has(code)))
-                  return JSON.stringify({result:'FOREIGN_SELECTION', finalClicked:false});
+                  return resultWithDiagnostic({result:'FOREIGN_SELECTION', finalClicked:false});
               }
 
               for (const item of selected) item.box.click();
@@ -64,11 +88,11 @@
                 await new Promise(r => setTimeout(r, 50));
               }
               if (!selected.every(item => item.checked()))
-                return JSON.stringify({result:'CHECKBOX_VERIFY_FAILED', finalClicked:false});
+                return resultWithDiagnostic({result:'CHECKBOX_VERIFY_FAILED', finalClicked:false});
 
               for (const item of selected) {
                 const current = rowsFor(item.code);
-                if (current.length !== 1) return JSON.stringify({result:'ROW_CHANGED', code:item.code, finalClicked:false});
+                if (current.length !== 1) return resultWithDiagnostic({result:'ROW_CHANGED', code:item.code, finalClicked:false});
               }
 
               const semantic = d => [...d.querySelectorAll('button,input[type=button],input[type=submit],a,[role=button]')];
@@ -79,9 +103,9 @@
                 if (confirmButtons.length === 1 && !confirmButtons[0].disabled && confirmButtons[0].getAttribute('aria-disabled') !== 'true') break;
                 await new Promise(r => setTimeout(r, 70));
               } while (Date.now() < confirmDeadline);
-              if (confirmButtons.length !== 1) return JSON.stringify({result:'CONFIRM_BUTTON_NOT_UNIQUE', count:confirmButtons.length, finalClicked:false});
+              if (confirmButtons.length !== 1) return resultWithDiagnostic({result:'CONFIRM_BUTTON_NOT_UNIQUE', count:confirmButtons.length, finalClicked:false});
               if (confirmButtons[0].disabled || confirmButtons[0].getAttribute('aria-disabled') === 'true')
-                return JSON.stringify({result:'CONFIRM_BUTTON_DISABLED', finalClicked:false});
+                return resultWithDiagnostic({result:'CONFIRM_BUTTON_DISABLED', finalClicked:false});
 
               const terminalSelector = '.toast-success,.alert-success,.swal2-success,.toast-error,.alert-danger,.alert-error,.swal2-error,[role=alert]';
               for (const d of docs) for (const node of [...d.querySelectorAll(terminalSelector)].filter(visible)) {
@@ -146,8 +170,8 @@
                 if (dialogState.result !== 'WAIT') break;
                 await new Promise(r => setTimeout(r, 70));
               } while (Date.now() < dialogDeadline);
-              if (dialogState.result === 'WAIT') return JSON.stringify({result:'CONFIRM_DIALOG_NOT_FOUND', finalClicked:false});
-              if (dialogState.result !== 'READY') return JSON.stringify({result:dialogState.result,count:dialogState.count || 0,finalClicked:false});
+              if (dialogState.result === 'WAIT') return resultWithDiagnostic({result:'CONFIRM_DIALOG_NOT_FOUND', finalClicked:false});
+              if (dialogState.result !== 'READY') return resultWithDiagnostic({result:dialogState.result,count:dialogState.count || 0,finalClicked:false});
 
               let baselineTerminalCount = 0;
               for (const d of docs) for (const node of [...d.querySelectorAll(terminalSelector)].filter(visible)) {
@@ -156,7 +180,7 @@
                 node.setAttribute('data-supra-d160-baseline-text', norm(node.innerText || node.textContent || ''));
               }
               dialogState.button.click();
-              return JSON.stringify({
+              return resultWithDiagnostic({
                 result:'CLICKED',
                 stage:'DIALOG_CONFIRMED',
                 finalClicked:true,

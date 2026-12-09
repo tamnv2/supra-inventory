@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Lane{Role=0,Presence=1,Lease=2,Session=3,Other=4,Coordinator=5}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Reason{Auth,Permission,Limit,Provider,Dns,Timeout,Connectivity,Transport,SessionRequired,Other,Http(u16)}
+pub enum Reason{Auth,Permission,Limit,Provider,Dns,Timeout,Connectivity,Transport,SessionRequired,Other,Http(u16),HttpCanonical(u16,u8)}
 impl Lane{
     // Static transport component vocabulary; never inspect request URLs or
     // user data. Shared session requests use AGENT_SESSION_* (v195 D098).
@@ -19,7 +19,21 @@ impl Lane{
 impl Reason{
     pub fn http(status:u16)->Option<Self>{match status{401=>Some(Self::Auth),403=>Some(Self::Permission),429=>Some(Self::Limit),500..=599=>Some(Self::Provider),_=>None}}
     pub fn unexpected_http(status:u16)->Self{Self::http(status).unwrap_or_else(||if (100..=599).contains(&status){Self::Http(status)}else{Self::Other})}
-    fn code(self)->u64{match self{Self::Auth=>1,Self::Permission=>2,Self::Limit=>3,Self::Provider=>4,Self::Dns=>5,Self::Timeout=>6,Self::Connectivity=>7,Self::Transport=>8,Self::SessionRequired=>9,Self::Other=>10,Self::Http(_)=>11}}
+    /// Classify only canonical provider status names, never raw response text.
+    /// A bounded JSON parse cannot mask the original HTTP response.
+    pub fn http_response(status:u16,body:&[u8])->Self{
+        if body.len()<=16_384{
+            if let Ok(v)=serde_json::from_slice::<serde_json::Value>(body){
+                let name=v.pointer("/error/status").or_else(||v.get("status")).and_then(serde_json::Value::as_str);
+                const NAMES:[&str;16]=["CANCELLED","UNKNOWN","INVALID_ARGUMENT","DEADLINE_EXCEEDED","NOT_FOUND","ALREADY_EXISTS","PERMISSION_DENIED","RESOURCE_EXHAUSTED","FAILED_PRECONDITION","ABORTED","OUT_OF_RANGE","UNIMPLEMENTED","INTERNAL","UNAVAILABLE","DATA_LOSS","UNAUTHENTICATED"];
+                if let Some(i)=name.and_then(|name|NAMES.iter().position(|n|n.eq_ignore_ascii_case(name))){
+                    return Self::HttpCanonical(status,(i+1)as u8);
+                }
+            }
+        }
+        Self::unexpected_http(status)
+    }
+    fn code(self)->u64{match self{Self::HttpCanonical(status,_)=>Self::unexpected_http(status).code(),Self::Auth=>1,Self::Permission=>2,Self::Limit=>3,Self::Provider=>4,Self::Dns=>5,Self::Timeout=>6,Self::Connectivity=>7,Self::Transport=>8,Self::SessionRequired=>9,Self::Other=>10,Self::Http(_)=>11}}
     pub fn winhttp(code:u32)->Self{match code{12007|12167|12180=>Self::Dns,12002=>Self::Timeout,12029|12030|12031=>Self::Connectivity,_=>Self::Transport}}
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -66,7 +80,11 @@ mod native{
         crate::wms_diagnostics::flush(log);
         for n in notices{
             let code=match n.state{State::Started=>Code::ConnectionStarted,State::Changed=>Code::ConnectionChanged,State::Ongoing=>Code::ConnectionOngoing,State::Recovered=>Code::ConnectionRecovered};
-            log.record(code,(n.lane as u64)*100+n.reason.code());if let Reason::Http(status)=n.reason{log.record(Code::ConnectionHttpStatus,u64::from(status));}log.record(Code::ConnectionDuration,n.elapsed_ms);log.record(Code::ConnectionRepeats,n.repeats);
+            log.record(code,(n.lane as u64)*100+n.reason.code());match n.reason{
+                Reason::Http(status)=>log.record(Code::ConnectionHttpStatus,u64::from(status)),
+                Reason::HttpCanonical(status,canonical)=>{log.record(Code::ConnectionHttpStatus,u64::from(status));log.record(Code::ConnectionCanonicalStatus,u64::from(canonical));},
+                _=>{},
+            }log.record(Code::ConnectionDuration,n.elapsed_ms);log.record(Code::ConnectionRepeats,n.repeats);
         }
     }
     pub fn reset(){if let Ok(mut g)=tracker().lock(){g.1=Tracker::default();}}
@@ -85,6 +103,14 @@ mod native{
         assert_eq!(Lane::for_component("UNRELATED_RELEASE"),None);
         assert_eq!(Lane::for_component("PRESENCE_FRESH_QUERY"),Some(Lane::Presence));
         assert_eq!(Lane::for_component("CONFIRM_ACK_VERIFY"),None);
+    }
+    #[test]fn canonical_http_status_has_fixed_numeric_vocabulary(){
+        let r=Reason::http_response(403,br#"{"error":{"status":"PERMISSION_DENIED","message":"synthetic private text"}}"#);
+        assert_eq!(r,Reason::HttpCanonical(403,7));assert_eq!(r.code(),Reason::Permission.code());
+        assert_eq!(Reason::http_response(503,br#"{"error":{"status":"unavailable"}}"#),Reason::HttpCanonical(503,14));
+        assert_eq!(Reason::http_response(400,br#"{"status":"UNREGISTERED_VALUE"}"#),Reason::Http(400));
+        assert_eq!(Reason::http_response(429,b"invalid"),Reason::Limit);
+        assert_eq!(Reason::http_response(403,&vec![b'x';16385]),Reason::Permission);
     }
     #[test]fn coordinator_and_transport_incidents_are_independent(){
         let mut t=Tracker::default();

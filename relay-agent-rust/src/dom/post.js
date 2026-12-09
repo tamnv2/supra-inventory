@@ -67,7 +67,33 @@
                 // checkbox classification; do not inspect unrelated text.
                 if (boxDisabled && rowReclaimAction) confirmedMarkerTargetCount++;
               }
+              const diagnosticTargets = (rows, targets) => {
+                const result = [];
+                for (const code of targets) {
+                  if (result.length >= 15) break;
+                  const matches = rows.filter(row => ((row.innerText || row.textContent || '').toUpperCase().match(/\bPL[0-9]+\b/g) || []).includes(code));
+                  let checkboxes=0, enabled=0, checked=0, confirmedMarker=0, markerBeforeCheckbox=0;
+                  for (const row of matches) {
+                    const boxes=[...row.querySelectorAll('input[type=checkbox],[role=checkbox]')].filter(visible);
+                    checkboxes+=boxes.length;
+                    enabled+=boxes.filter(e=>!e.disabled && e.getAttribute('aria-disabled')!=='true').length;
+                    checked+=boxes.filter(e=>e.checked || e.getAttribute('aria-checked')==='true').length;
+                    const leaves=[...row.querySelectorAll('*')].filter(e=>visible(e) && norm(e.innerText || e.textContent)==='Xác nhận lấy lại hàng' &&
+                      !e.matches('button,a,[role=button],input[type=button],input[type=submit]') &&
+                      ![...e.children].some(child=>visible(child) && norm(child.innerText || child.textContent)==='Xác nhận lấy lại hàng'));
+                    confirmedMarker+=leaves.length;
+                    if (boxes.length) markerBeforeCheckbox+=leaves.filter(e=>!!(e.compareDocumentPosition(boxes[0]) & Node.DOCUMENT_POSITION_FOLLOWING)).length;
+                  }
+                  result.push({matches:matches.length,checkboxes,enabled,checked,confirmedMarker,markerBeforeCheckbox});
+                }
+                return result;
+              };
+              let diagnostic = null;
+              if (successWord || rejectWord || (targets.length > 0 && confirmedMarkerTargetCount === targets.length)) {
+                try { diagnostic = diagnosticTargets(rows, targets); } catch (_) {}
+              }
               return JSON.stringify({
+                diagnosticTargets:diagnostic,
                 success:successWord,
                 rejected:rejectWord,
                 allTargetsConfirmed:targets.length > 0 && confirmedMarkerTargetCount === targets.length,

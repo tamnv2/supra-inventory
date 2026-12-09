@@ -1629,7 +1629,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
         if RELEASE_PARITY_READY&&authenticated{if usage.restore_pending{usage.restore(&mut runtime,&usage_commands,&tx,window);}wake();}
     }
     // Normal worker shutdown must also reap its own guard, not leave a child behind.
-    if watchdog.disarm().is_err(){watchdog.planned_exit();log.record(LogCode::ActionFailed,1);}
+    if watchdog.disarm().is_err(){if watchdog.planned_exit().is_err(){log.record(LogCode::ActionFailed,1);}log.record(LogCode::ActionFailed,1);}
     storage_cancel.store(true,Ordering::Release);if let Some(t)=storage_scan.take(){let _=t.join();}
     // Process shutdown cannot leave the independent local lease/listener
     // workers alive. Explicit logout/exit already attempted remote release;
@@ -2123,7 +2123,7 @@ impl Controls{
         for h in [self.desktop_title,self.desktop_chart]{unsafe{ShowWindow(h,if web||manual||sku||pda||shift||history||locks||usage{0}else{5});}}
         for h in [self.desktop_interval,self.desktop_values]{unsafe{ShowWindow(h,if web||manual||sku||pda||shift||history||locks||usage||performance{0}else{5});}}
         for h in [self.status,self.runtime]{unsafe{ShowWindow(h,if performance{0}else{5});}}
-        let desktop_title=if performance{"HIỆU NĂNG DESKTOP · 60 MẪU GẦN NHẤT"}else{"Tài nguyên máy · chỉ lấy mẫu cục bộ"};
+        let desktop_title=if performance{"HIỆU NĂNG DESKTOP · 60 MẪU GẦN NHẤT"}else{"TÀI NGUYÊN DESKTOP"};
         if read_text(self.desktop_title,128)!=desktop_title{text(self.desktop_title,desktop_title);}
         for h in [self.pda_refresh,self.pda_kick,self.pda_close,self.pda_call,self.pda_chat,self.pda_message,self.pda_resolve,self.pda_bulk,self.pda_bulk_proof,self.pda_remote,self.pda_rows,self.roster_filter,self.roster_search,self.roster_summary]{unsafe{ShowWindow(h,if pda{5}else{0});}}
         for h in [self.handoff_label,self.handoff_rows,self.handoff_refresh,self.handoff_send]{unsafe{ShowWindow(h,if pda{5}else{0});}}

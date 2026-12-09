@@ -76,11 +76,14 @@ impl Guard{
     }
     /// Called for explicit exit, OTA, remote authorized exit and normal
     /// worker shutdown; not a Drop hook, so a process crash is not planned.
-    pub fn planned_exit(&self){if let Some(h)=self.planned.as_ref(){unsafe{SetEvent(h.0);}}}
+    pub fn planned_exit(&self)->io::Result<()>{
+        if let Some(h)=self.planned.as_ref(){if unsafe{SetEvent(h.0)}==0{return Err(io::Error::last_os_error());}}
+        Ok(())
+    }
     /// Logout releases this instance's guard. Signal before joining/closing
     /// so an immediate re-login cannot inherit an already-disarmed child.
     pub fn disarm(&mut self)->io::Result<()>{
-        if let Some(h)=self.planned.as_ref(){if unsafe{SetEvent(h.0)}==0{return Err(io::Error::last_os_error());}}
+        self.planned_exit()?;
         if let Some(c)=self.child.as_mut(){
             if c.try_wait()?.is_none(){
                 if let Err(e)=c.kill(){if c.try_wait()?.is_none(){return Err(e);}}
@@ -130,6 +133,16 @@ mod tests{
         let event=create_named(&event_name(&crate::windows_session::fresh_guid().unwrap()).unwrap()).unwrap();
         assert!(unplanned(event.0).unwrap());unsafe{SetEvent(event.0);}
         assert!(!unplanned(event.0).unwrap());
+    }
+    #[test]fn native_process_exit_is_detected_without_polling(){
+        use std::os::windows::io::AsRawHandle;
+        let planned=create_named(&event_name(&crate::windows_session::fresh_guid().unwrap()).unwrap()).unwrap();
+        let mut child=Command::new("cmd.exe").args(["/d","/c","exit","0"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW).spawn().unwrap();
+        assert!(wait_exit(planned.0,child.as_raw_handle().cast()).unwrap());
+        assert!(child.wait().unwrap().success());
+        let guard=Guard{child:None,planned:Some(planned)};
+        guard.planned_exit().unwrap();
+        assert!(!unplanned(guard.planned.as_ref().unwrap().0).unwrap());
     }
     #[test]fn native_wait_planned_exit_wins_even_if_parent_already_signalled(){
         let a=create_named(&event_name(&crate::windows_session::fresh_guid().unwrap()).unwrap()).unwrap();

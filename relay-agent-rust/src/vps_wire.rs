@@ -69,7 +69,7 @@ pub fn get_request(t:&mut impl Transport,s:&AuthenticatedSession)->Result<Option
     parse_request(&v["fields"],revision).map(Some)
 }
 pub(crate) fn parse_request(f:&Value,revision:&str)->Result<Reclaim,Error>{
-    if revision.trim().is_empty(){return Err(Error::InvalidRevision);}
+    if ha_wire::utc_ms(revision).is_none(){return Err(Error::InvalidRevision);}
     if !f.is_object(){return Err(Error::InvalidDocument);}
     Ok(Reclaim{record:ReclaimRecord{request_id:ha_wire::get_string(f,"request_id").into(),
         status:ha_wire::get_string(f,"status").into(),created_at_ms:ha_wire::get_int(f,"created_at_ms"),
@@ -79,10 +79,15 @@ pub(crate) fn parse_request(f:&Value,revision:&str)->Result<Reclaim,Error>{
 }
 pub fn try_request(t:&mut impl Transport,s:&AuthenticatedSession,instance:&str,snapshot:&Snapshot,
     request_id:&str,now:i64)->Result<bool,Error>{
+    try_request_with_clock(t,s,instance,snapshot,request_id,||Some(now))
+}
+pub fn try_request_with_clock(t:&mut impl Transport,s:&AuthenticatedSession,instance:&str,snapshot:&Snapshot,
+    request_id:&str,mut clock:impl FnMut()->Option<i64>)->Result<bool,Error>{
     if !vps_reclaim::is_vps(&s.login_name,&s.role,&s.base_role)||instance.trim().is_empty()||
         snapshot.primary==instance||snapshot.primary.trim().is_empty()||snapshot.manual_holder!=snapshot.primary||
-        snapshot.generation.trim().is_empty()||request_id.trim().is_empty()||now<=0{return Ok(false);}
+        snapshot.generation.trim().is_empty()||request_id.trim().is_empty()||clock().is_none_or(|n|n<=0){return Ok(false);}
     let last=get_request(t,s)?;
+    let Some(now)=clock().filter(|n|*n>0)else{return Ok(false);};
     let Some(cas)=vps_reclaim::request_cas(true,instance,&snapshot.primary,&snapshot.generation,
         last.as_ref().map(|r|&r.record),now)else{return Ok(false);};
     write(t,s,"vps_reclaim",json!({"request_id":ha_wire::string_field(request_id),"status":ha_wire::string_field("PENDING"),
@@ -174,6 +179,17 @@ mod tests{
         assert!(!try_request(&mut w,&session("vps"),"v",&snapshot(),"r",1000).unwrap());
         assert!(w.calls[1].0.contains("currentDocument.exists=false"));
         assert_eq!(w.calls[1].1.pointer("/fields/expires_at_ms/integerValue").unwrap(),"121000");
+    }
+    #[test]fn request_ttl_and_cadence_are_sampled_after_read(){
+        let mut w=Wire{calls:vec![],reply:None,patch_status:200};
+        let mut times=[Some(1000),Some(5000)].into_iter();
+        assert!(try_request_with_clock(&mut w,&session("vps"),"v",&snapshot(),"r",||times.next().unwrap()).unwrap());
+        assert_eq!(w.calls[1].1.pointer("/fields/created_at_ms/integerValue").unwrap(),"5000");
+        assert_eq!(w.calls[1].1.pointer("/fields/expires_at_ms/integerValue").unwrap(),"125000");
+        w.calls.clear();let mut times=[Some(1000),None].into_iter();
+        assert!(!try_request_with_clock(&mut w,&session("vps"),"v",&snapshot(),"r",||times.next().unwrap()).unwrap());
+        assert_eq!(w.calls.len(),1);
+        let invalid=pending();assert!(parse_request(&invalid["fields"],"not-a-revision").is_err());
     }
     #[test]fn consent_expiry_or_cancellation_during_get_never_patches(){
         let mut w=Wire{calls:vec![],reply:Some(pending()),patch_status:200};

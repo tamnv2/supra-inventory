@@ -18,30 +18,30 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E463",
+    "checkpoint_id": "D173-E464",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_E463_5_CODED__E462_NATIVE_5_OF_5_AND_GUARDS_PASS__PARITY_HOLD",
+    "status": "RUST_E464_3_CODED__E463_NATIVE_5_OF_5_AND_GUARDS_PASS__PARITY_HOLD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
-    "source_ci_sha": "56a02b234d90a1d928d85844fae7b1cd4ff41eba",
+    "source_ci_sha": "fa51eddd942e85cbad4df4c2f706bb70d12efb2b",
     "source_ci_run_ids": [
-      47994085151,
-      47994085514,
-      47994085235,
-      47994085458
+      48000917633,
+      48000917457,
+      48000917510,
+      48000917636
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "E462 exact native five jobs and three guards PASS; promote P13/P19/P20/P25. E463 selected 15 TODO, five source-complete P05/P09/P11/P28/P32 (three retirement mappings), scoped offline local log, HA and listener invalidation and watchdog fixes. 18 PASS/5 CODED/69 TODO; ten selected remain open.",
-    "parity_verified_items": 18,
-    "parity_coded_items": 5,
-    "parity_todo_items": 69,
+    "scope": "E463 exact native five jobs and three guards PASS; promote P05/P09/P11/P28/P32. E464 selected 15 TODO, three source-complete P34/P36/P37; scoped safe clock/CAS, Reporter/Picker projection, offline log receipt/retry, typed WMS target and canonical HTTP diagnostics, shared counter validation, stream admission, resource title and watchdog fixes. 23 PASS/3 CODED/66 TODO; 12 selected remain open.",
+    "parity_verified_items": 23,
+    "parity_coded_items": 3,
+    "parity_todo_items": 66,
     "parity_tracker": "relay-agent-rust/PARITY_CHECKLIST.md",
     "parity_next_queue": [
       "P01",
@@ -55,10 +55,10 @@
       "P30",
       "P31",
       "P33",
-      "P34",
       "P35",
-      "P36",
-      "P37"
+      "P38",
+      "P40",
+      "P41"
     ],
     "parity_total_items": 92
   },

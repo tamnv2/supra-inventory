@@ -50,11 +50,12 @@ pub fn should_check_reclaim(vps:bool,roles:Option<RoleView<'_>>,ha_allowed:bool,
 pub enum Cas<'a> { Absent, Revision(&'a str) }
 pub fn request_cas<'a>(vps:bool,instance:&str,primary:&str,generation:&str,
     last:Option<&'a ReclaimRecord>,now_ms:i64)->Option<Cas<'a>> {
-    if !vps || [instance,primary,generation].iter().any(|s|s.trim().is_empty()) {return None;}
+    if !vps || now_ms<=0 || instance==primary || [instance,primary,generation].iter().any(|s|s.trim().is_empty()) {return None;}
     if let Some(r)=last {
         let anchor=if r.status=="DEFERRED" && r.approved_at_ms>0 {r.approved_at_ms}else{r.created_at_ms};
         if anchor>0 && now_ms.saturating_sub(anchor)<REQUEST_CADENCE_MS {return None;}
         if !r.revision.trim().is_empty(){return Some(Cas::Revision(&r.revision));}
+        return None; // existing record without usable CAS evidence
     }
     Some(Cas::Absent)
 }
@@ -95,6 +96,9 @@ mod tests{
         assert_eq!(request_cas(true,"v","p","g",None,boundary),Some(Cas::Absent));
         assert_eq!(request_cas(false,"v","p","g",None,boundary),None);
         assert_eq!(request_cas(true,"v","p","",None,boundary),None);
+        assert_eq!(request_cas(true,"v","v","g",None,boundary),None);
+        assert_eq!(request_cas(true,"v","p","g",Some(&ReclaimRecord::default()),boundary),None);
+        assert_eq!(request_cas(true,"v","p","g",None,0),None);
     }
     #[test]
     fn notice_is_live_pending_and_never_invents_authority(){

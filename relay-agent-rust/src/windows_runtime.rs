@@ -175,7 +175,7 @@ pub struct NativeBusiness{
 /// presence projection, used for the accepted active-PDA watchdog cadence.
 /// Direct presence and shared Agent sync remain separate source contracts.
 #[derive(Clone,Debug,PartialEq,Eq)]
-struct PickerEntry{generation:i64,picklist:bool,label:String,code:String,name:String,uid:String,metadata:[String;4]}
+struct PickerEntry{generation:i64,picklist:bool,label:String,code:String,name:String,uid:String,metadata:[String;5]}
 #[derive(Default,Clone,PartialEq,Eq)]
 struct PickerRoster{
     rows:std::collections::HashMap<String,PickerEntry>,
@@ -217,7 +217,7 @@ impl PickerRoster{
                 count+=1;
                 let code=get_string(row,"employee_code");let name=get_string(row,"display_name");
                 let label=format!("{} · {}",if code.is_empty(){id}else{code},name).trim_end_matches(" · ").to_owned();
-                let p=PickerEntry{generation:get_int(row,"session_generation").max(0),picklist:get_string(row,"source")=="PICKLIST",label,code:if code.is_empty(){id.to_owned()}else{code.to_owned()},name:name.to_owned(),uid:get_string(row,"firebase_uid").into(),metadata:std::array::from_fn(|i|get_string(row,["contractor_name","app_version","login_at","device_seen_at"][i]).to_owned())};
+                let p=PickerEntry{generation:get_int(row,"session_generation").max(0),picklist:get_string(row,"source")=="PICKLIST",label,code:if code.is_empty(){id.to_owned()}else{code.to_owned()},name:name.to_owned(),uid:get_string(row,"firebase_uid").into(),metadata:std::array::from_fn(|i|get_string(row,["contractor_name","app_version","login_at","device_seen_at","device_id"][i]).to_owned())};
                 if incoming.get(id).is_none_or(|old|p.generation>old.generation||
                     p.generation==old.generation&&old.picklist&&!p.picklist){incoming.insert(id.into(),p);}
             }
@@ -287,7 +287,7 @@ impl PickerRoster{
             let g=v.get("session_generation").and_then(|v|v.as_i64().or_else(||v.as_str()?.parse().ok())).unwrap_or(0).max(0);
             let code=get("employee_code");let name=get("display_name");
             let label=format!("{} · {}",if code.is_empty(){id}else{code},name).trim_end_matches(" · ").to_owned();
-            let p=PickerEntry{generation:g,picklist:get("source")=="PICKLIST",label,code:if code.is_empty(){id.to_owned()}else{code.to_owned()},name:name.to_owned(),uid:get("firebase_uid").into(),metadata:std::array::from_fn(|i|get(["contractor_name","app_version","login_at","device_seen_at"][i]).to_owned())};
+            let p=PickerEntry{generation:g,picklist:get("source")=="PICKLIST",label,code:if code.is_empty(){id.to_owned()}else{code.to_owned()},name:name.to_owned(),uid:get("firebase_uid").into(),metadata:std::array::from_fn(|i|get(["contractor_name","app_version","login_at","device_seen_at","device_id"][i]).to_owned())};
             if incoming.get(id).is_none_or(|old|p.generation>old.generation||p.generation==old.generation&&old.picklist&&!p.picklist){incoming.insert(id.into(),p);}
         }
         for k in kicks{
@@ -330,7 +330,7 @@ impl PickerRoster{
         let values=match array.get("values"){None=>&empty,Some(v)=>match v.as_array(){Some(a)=>a,None=>return false}};
         if values.len()>2000{return false;}
         let rows:Vec<_>=values.iter().filter(|v|v.pointer("/mapValue/fields").is_some_and(|row|
-            get_string(row,"status")=="PDA_READY"&&!get_string(row,"user_id").is_empty())).cloned().collect();
+            get_string(row,"status")=="PDA_READY"&&!get_string(row,"user_id").trim().is_empty())).cloned().collect();
         let event=serde_json::json!({"schema_version":{"integerValue":"4"},"reason":{"stringValue":"DIRECT_PRESENCE_LISTEN"},
             "pickers":{"arrayValue":{"values":rows}}});
         self.apply(&event).is_some()
@@ -368,7 +368,7 @@ impl NativeBusiness{
         let signal=get_string(&f,"coordination_signal");
         if !signal.is_empty()&&signal!=self.coordination_signal{self.coordination_signal=signal.into();self.ha.coordinator.request_refresh();}
         let day=get_string(&f,"counter_business_day");let _=self.history.merge_shared(now_ms(),day,get_string(&f,"picker_history_json"));
-        self.sync_summary=if day.is_empty(){None}else{Some(format!("Ngày {} · nhận {} · xác nhận {} · lỗi {}",day,get_int(&f,"received_total").max(0),get_int(&f,"confirmed_total").max(0),get_int(&f,"error_total").max(0)))};
+        self.sync_summary=crate::daily_summary::sync_totals(&f).map(|(day,n)|format!("Ngày {} · nhận {} · xác nhận {} · lỗi {}",day,n.received,n.confirmed,n.errors));
     }
     pub fn take_log_receipt(&mut self)->Option<crate::windows_log_delivery::DriveReceipt>{self.log_receipts.pop()}
     pub fn pending_support(&self,now:i64)->Option<&crate::handoff::SupportRequest>{
@@ -1410,6 +1410,19 @@ mod picker_convergence_tests{
         assert!(r.rows.is_empty());assert!(r.apply_direct(&direct(11)));assert!(r.rows.is_empty());
         assert!(r.apply_direct(&direct(12)));assert_eq!(r.rows["p"].generation,12);
         assert!(r.apply_shared(&old,true).is_some());assert_eq!(r.rows["p"].generation,12);
+    }
+    #[test]fn direct_presence_accepts_only_ready_authority_and_keeps_device_id(){
+        let mut r=PickerRoster::default();let mut f=direct(9);
+        let item=&mut f["pickers"]["arrayValue"]["values"][0]["mapValue"]["fields"];
+        item["device_id"]=json!({"stringValue":"synthetic-device"});
+        item["source"]=json!({"stringValue":"PICKLIST"});
+        item["firebase_uid"]=json!({"stringValue":"fixture"});
+        assert!(r.apply_direct(&f));assert_eq!(r.rows["p"].metadata[4],"synthetic-device");
+        assert!(r.rows["p"].picklist);
+        let mut stale=f.clone();stale["presence_source"]=json!({"stringValue":"LEGACY"});
+        assert!(!r.apply_direct(&stale));assert_eq!(r.rows["p"].generation,9);
+        let mut empty=f;empty["pickers"]["arrayValue"]["values"][0]["mapValue"]["fields"]["status"]=json!({"stringValue":"OFFLINE"});
+        assert!(r.apply_direct(&empty));assert!(r.rows.is_empty());assert!(r.target("p").is_none());
     }
     #[test]fn unchanged_shared_and_malformed_direct_do_not_erase_live_rows(){
         let mut r=PickerRoster::default();

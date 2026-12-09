@@ -97,8 +97,10 @@ pub fn reporter_rows(body:&[u8])->Option<Vec<crate::picker_admin::Row>>{
     let source=v.get("source")?.as_str()?;
     if !matches!((schema,source),(1,"AUTHENTICATED_REALTIME_SOCKET")|(2,"AUTHENTICATED_INTERACTIVE_SESSION")){return None;}
     let mut out=Vec::new();
-    if let Some(sessions)=v.get("sessions").and_then(Value::as_array){
-        for row in sessions.iter().take(300){
+    if let Some(raw)=v.get("sessions").filter(|v|!v.is_null()){
+        let sessions=raw.as_array()?;
+        for row in sessions{
+            if out.len()>=300{break;}
             let val=|k:&str|row.get(k).and_then(Value::as_str).unwrap_or("");
             let role=val("role").trim().to_ascii_uppercase();let channel=val("channel").trim().to_ascii_uppercase();
             if !matches!(role.as_str(),"PICKER"|"REPORTER"|"ADMIN"|"PICKPACK_ADMIN"|"ROOT")||
@@ -116,13 +118,15 @@ pub fn reporter_rows(body:&[u8])->Option<Vec<crate::picker_admin::Row>>{
             out.push((format!("{channel} · {role} · {code} {name} · {contractor} · {version} · {state} · {login} · {activity}"),None,target,Some(d)));
         }
     }else{
-        for row in v.get("reporters")?.as_array()?.iter().take(100){
+        for row in v.get("reporters")?.as_array()?{
+            if out.len()>=100{break;}
             let val=|k:&str|row.get(k).and_then(Value::as_str).unwrap_or("");
             let channel=val("channel");if !matches!(channel,"ANDROID"|"WEB"|"ANDROID+WEB"){continue;}
             let (Some(code),Some(name),Some(a),Some(w))=(clean(val("employee_code"),36),clean(val("display_name"),96),clean(val("android_version"),24),clean(val("web_version"),24))else{continue;};
             if code.is_empty()&&name.is_empty(){continue;}
-            let d=detail(if channel=="WEB"{Filter::Web}else{Filter::Reporter},"",&code,&name,"REPORTER",&format!("{a} {w} / {channel}"),"","","Chưa xác minh",source,None);
-            out.push((format!("{channel} · REPORTER · {code} {name} · {a} {w} · Chưa xác minh"),None,None,Some(d)));
+            let version=[(!a.is_empty()).then_some(a),(!w.is_empty()).then(||format!("Web {w}"))].into_iter().flatten().collect::<Vec<_>>().join(" / ");
+            let d=detail(if channel=="WEB"{Filter::Web}else{Filter::Reporter},"",&code,&name,"REPORTER",&format!("{version} / {channel}"),"","","Chưa xác minh",source,None);
+            out.push((format!("{channel} · REPORTER · {code} {name} · {version} · Chưa xác minh"),None,None,Some(d)));
         }
     }
     out.sort_by(|a,b|a.0.cmp(&b.0));Some(out)
@@ -174,6 +178,19 @@ mod tests{
         assert_eq!(r.len(),2);assert!(r.iter().any(|x|x.contains("R1")&&x.contains("Chưa xác minh")));
         assert!(r.iter().any(|x|x.contains("A1")&&x.contains("Không kết nối")));
         assert!(reporter_lines(br#"{"schema_version":2,"source":"OTHER","sessions":[]}"#).is_none());
+    }
+    #[test]fn reporter_caps_valid_rows_and_preserves_legacy_version(){
+        let mut sessions=vec![json!({"role":"PICKER","channel":"ANDROID"});300];
+        sessions.extend((0..301).map(|n|json!({"role":"REPORTER","channel":"WEB","employee_code":format!("R{n}"),"connected":true})));
+        let mut v=json!({"schema_version":2,"source":"AUTHENTICATED_INTERACTIVE_SESSION","sessions":sessions});
+        let rows=reporter_rows(v.to_string().as_bytes()).unwrap();assert_eq!(rows.len(),300);
+        assert!(rows.iter().all(|r|r.1.is_none()));
+        v["sessions"]=json!("invalid");v["reporters"]=json!([{"employee_code":"R1","channel":"ANDROID+WEB","android_version":"1.2","web_version":"3.4"}]);
+        assert!(reporter_rows(v.to_string().as_bytes()).is_none());
+        v.as_object_mut().unwrap().remove("sessions");
+        let rows=reporter_rows(v.to_string().as_bytes()).unwrap();
+        assert_eq!(rows.len(),1);assert!(rows[0].0.contains("1.2 / Web 3.4"));
+        assert!(rows[0].1.is_none()&&rows[0].2.is_none());
     }
     #[test]fn v195_time_and_full_contact_scope(){
         for raw in ["2026-10-29 23:09:00","2026-10-29T23:09:00Z","2026-10-30T06:09:00+07:00"]{

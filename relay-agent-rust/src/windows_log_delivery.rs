@@ -22,7 +22,7 @@ fn typed_line(s:&str)->Option<i64>{
     if !matches!(code,"Start"|"Stop"|"Restore"|"CodeRequest"|"Login"|"Logout"|"Exit"|"WebOpen"|"WebCheck"|"WebProtect"|"WebUnlock"|"WebStop"|
         "ManualSearch"|"ManualConfirm"|"SkuRefresh"|"SkuManual"|"NetworkRefresh"|"Schedule"|"RosterRefresh"|"PickerKick"|"HandoffRefresh"|"HandoffSend"|"PickerUnlock"|
         "HaTransition"|"NetworkTransition"|"ConfirmPending"|"ConfirmAcked"|"ConfirmDeferred"|"ConfirmForeignTerminal"|"ConfirmControlAck"|
-        "ConfirmRestError"|"ConfirmIncident"|"ConfirmDegraded"|"WebMonitorMode"|"WebMonitorHealth"|"WebMonitorPicklists"|"WebMonitorTables"|"WebMonitorChecks"|"WebMonitorFrames"|"WebMonitorRole"|"WebMonitorResourceAvailable"|"WebMonitorCpuTenths"|"WebMonitorRamMiB"|"WebMonitorProcesses"|"WebVisualClass"|"WebVisualWhite"|"WebVisualDark"|"WebVisualDominant"|"WebVisualDomReady"|"WebVisualSkipped"|"UsageExport"|"ConnectionStarted"|"ConnectionChanged"|"ConnectionOngoing"|"ConnectionRecovered"|"ConnectionDuration"|"ConnectionRepeats"|"ConnectionHttpStatus"|"WmsEpoch"|"WmsDirty"|"WmsReloadReason"|"WmsReloadIssuedAge"|"WmsReloadPassAge"|"WmsReloadResult"|"WmsSearchInitialHash"|"WmsSearchFinalHash"|"WmsSearchFlags"|"WmsSearchCodes"|"WmsStepFlags"|"WmsSelected"|"WmsBaseline"|"WmsTerminalBudget"|"WmsTerminalElapsed"|"WmsTerminalSamples"|"WmsTerminalExceptions"|"WmsTerminalSignal"|"WmsFreshSuccess"|"WmsFreshError"|"WmsVisibleTerminal"|"WmsSameBaseline"|"WmsMutatedBaseline"|"WmsNewTerminal"|"WmsConfirmedMarkers"|"WmsDropped"|"QuotaWarning"|"QuotaReads"|"QuotaWrites"|"QuotaDeletes"|"SessionRevoked"|"ActionFailed"|"LogDropped"|"LogPruned"|"LogPruneDeferred"|"SupportRequest"){return None;}
+        "ConfirmRestError"|"ConfirmIncident"|"ConfirmDegraded"|"WebMonitorMode"|"WebMonitorHealth"|"WebMonitorPicklists"|"WebMonitorTables"|"WebMonitorChecks"|"WebMonitorFrames"|"WebMonitorRole"|"WebMonitorResourceAvailable"|"WebMonitorCpuTenths"|"WebMonitorRamMiB"|"WebMonitorProcesses"|"WebVisualClass"|"WebVisualWhite"|"WebVisualDark"|"WebVisualDominant"|"WebVisualDomReady"|"WebVisualSkipped"|"UsageExport"|"ConnectionStarted"|"ConnectionChanged"|"ConnectionOngoing"|"ConnectionRecovered"|"ConnectionDuration"|"ConnectionRepeats"|"ConnectionHttpStatus"|"ConnectionCanonicalStatus"|"WmsEpoch"|"WmsDirty"|"WmsReloadReason"|"WmsReloadIssuedAge"|"WmsReloadPassAge"|"WmsReloadResult"|"WmsSearchInitialHash"|"WmsSearchFinalHash"|"WmsSearchFlags"|"WmsSearchCodes"|"WmsStepFlags"|"WmsSelected"|"WmsBaseline"|"WmsTerminalBudget"|"WmsTerminalElapsed"|"WmsTerminalSamples"|"WmsTerminalExceptions"|"WmsTerminalSignal"|"WmsFreshSuccess"|"WmsFreshError"|"WmsVisibleTerminal"|"WmsSameBaseline"|"WmsMutatedBaseline"|"WmsNewTerminal"|"WmsConfirmedMarkers"|"WmsTargetStage"|"WmsTargetCount"|"WmsTargetState"|"WmsDropped"|"QuotaWarning"|"QuotaReads"|"QuotaWrites"|"QuotaDeletes"|"SessionRevoked"|"ActionFailed"|"LogDropped"|"LogPruned"|"LogPruneDeferred"|"SupportRequest"){return None;}
     if count.is_empty()||!count.bytes().all(|b|b.is_ascii_digit())||count.parse::<u64>().is_err(){return None;}
     crate::ha_wire::utc_ms(at).filter(|v|*v>0)
 }
@@ -323,15 +323,17 @@ fn flush_with(who:&Identity,s:&AuthenticatedSession,gateway:&str,cancel:&AtomicB
 }
 struct Task{cancel:Arc<AtomicBool>,join:JoinHandle<(io::Result<bool>,Vec<Receipt>)>,receipt_only:bool}
 struct SupportSend{uid:String,user:String,due:i64,seal:mpsc::Receiver<io::Result<()>>,sealed:bool}
-pub struct Delivery{who:Identity,slot:Option<i64>,retry_at:i64,retries:u8,task:Option<Task>,prune_result:Option<mpsc::Receiver<io::Result<usize>>>,support:Option<SupportSend>,fallback_receipts:ReceiptQueue}
+pub struct Delivery{who:Identity,slot:Option<i64>,retry_at:i64,retries:u8,local_pending:bool,local_seal:Option<mpsc::Receiver<io::Result<()>>>,task:Option<Task>,prune_result:Option<mpsc::Receiver<io::Result<usize>>>,support:Option<SupportSend>,fallback_receipts:ReceiptQueue}
 impl Delivery{
     pub fn new(data:PathBuf,instance:String,machine:String)->Self{
-        Self{who:Identity{dir:data,instance,machine},slot:None,retry_at:0,retries:0,task:None,prune_result:None,support:None,fallback_receipts:Default::default()}
+        Self{who:Identity{dir:data,instance,machine},slot:None,retry_at:0,retries:0,local_pending:false,local_seal:None,task:None,prune_result:None,support:None,fallback_receipts:Default::default()}
     }
     /// Existing two-hour slot boundary, no one-second offline polling.
     pub fn idle_wait(&self,now:i64)->Duration{
-        if self.task.is_some(){return Duration::from_millis(900_000);}
-        Duration::from_millis(local_wait_ms(now,&self.who.instance,self.slot).unwrap_or(900_000))
+        if self.task.is_some()||self.local_seal.is_some(){return Duration::from_millis(RETRY as u64);}
+        let boundary=local_wait_ms(now,&self.who.instance,self.slot).unwrap_or(RETRY as u64);
+        let retry=if !self.local_pending&&self.retry_at>0&&self.retries<MAX_TIMED_RETRIES&&due_slot(now,&self.who.instance).is_some_and(|slot|self.slot==Some(slot)){self.retry_at.saturating_sub(now).max(0)as u64}else{u64::MAX};
+        Duration::from_millis(boundary.min(retry))
     }
     pub fn seal_local(&self,log:&Log,kind:&'static str){
         let who=self.who.clone();let cutoff=usage_guard::now_ms();
@@ -399,13 +401,28 @@ impl Delivery{
         if r.belongs_to(&self.who.instance){self.fallback_receipts.push(r);}
     }
     pub fn tick(&mut self,log:&Log,session:Option<Arc<AuthenticatedSession>>,gateway:&'static str,wake:Arc<dyn Fn()+Send+Sync>)->Option<bool>{
-        let now=usage_guard::now_ms();let result=self.reap(log,now);
+        self.tick_at(log,session,gateway,wake,usage_guard::now_ms())
+    }
+    fn tick_at(&mut self,log:&Log,session:Option<Arc<AuthenticatedSession>>,gateway:&'static str,wake:Arc<dyn Fn()+Send+Sync>,now:i64)->Option<bool>{
+        let result=self.reap(log,now);
+        if let Some(r)=self.local_seal.as_ref(){
+            match r.try_recv(){
+                Ok(Ok(()))=>{self.local_seal=None;self.local_pending=true;self.retry_at=0;},
+                Ok(Err(_))|Err(mpsc::TryRecvError::Disconnected)=>{self.local_seal=None;self.retry_at=now.saturating_add(RETRY);log.record(windows_logs::Code::ActionFailed,1);},
+                Err(mpsc::TryRecvError::Empty)=>return result,
+            }
+        }
         let Some(session)=session else{
             self.support=None;self.fallback_receipts.clear();
             if let Some(slot)=due_slot(now,&self.who.instance){
-                if self.slot!=Some(slot)&&self.task.is_none(){
-                    self.slot=Some(slot);self.retries=0;self.retry_at=now.saturating_add(RETRY);
-                    self.seal_local(log,"checkpoint");
+                if self.task.is_none()&&(self.slot!=Some(slot)||!self.local_pending&&retry_due(self.retry_at,self.retries,now)){
+                    if self.slot!=Some(slot){self.slot=Some(slot);self.retries=0;self.local_pending=false;}else{self.retries+=1;}
+                    self.retry_at=now.saturating_add(RETRY);
+                    let (tx,rx)=mpsc::channel();let who=self.who.clone();let notify=wake.clone();
+                    self.local_seal=log.snapshot(move|dir|{
+                        let _=tx.send(seal(dir,&who,"checkpoint",now));notify();
+                    }).then_some(rx);
+                    if self.local_seal.is_none(){log.record(windows_logs::Code::ActionFailed,1);}
                 }
             }
             return result;
@@ -435,8 +452,12 @@ impl Delivery{
                 }
             }
         }
-        let Some(slot)=due_slot(now,&self.who.instance)else{return result;};
         if self.task.is_some(){return result;}
+        if self.local_pending{
+            if self.start(log,session.clone(),gateway,wake.clone(),None,now){self.local_pending=false;self.retries=0;self.retry_at=0;}
+            return result;
+        }
+        let Some(slot)=due_slot(now,&self.who.instance)else{return result;};
         if self.slot!=Some(slot){
             if self.start(log,session,gateway,wake,Some("checkpoint"),now){self.slot=Some(slot);self.retries=0;self.retry_at=0;}
             else{self.slot=Some(slot);self.retries=0;self.retry_at=now.saturating_add(RETRY);}
@@ -464,10 +485,31 @@ mod tests{
         let a=q.pop().unwrap();assert_eq!(a.upload_id,"first");assert_eq!(a.at,3);
         assert_eq!(q.pop().unwrap().upload_id,"second");assert!(q.is_empty());
     }
+    #[test]fn target_diagnostic_records_are_sealable_without_raw_content(){
+        let at="2026-12-07T02:00:00Z";
+        for code in ["WmsTargetStage","WmsTargetCount","WmsTargetState"]{assert!(typed_line(&format!("{at} RUST {code} count=1")).is_some());}
+        assert!(typed_line(&format!("{at} RUST WmsTargetRaw count=1")).is_none());
+    }
     #[test]fn timed_retry_is_bounded_and_never_early(){
         assert!(!retry_due(0,0,1));assert!(!retry_due(RETRY,0,RETRY-1));
         for n in 0..MAX_TIMED_RETRIES{assert!(retry_due(RETRY,n,RETRY));}
         assert!(!retry_due(RETRY,MAX_TIMED_RETRIES,RETRY));
+    }
+    #[test]fn offline_seal_ack_and_retry_follow_writer_result(){
+        let root=std::env::temp_dir().join(format!("supra-offline-log-{}-{}",std::process::id(),usage_guard::now_ms()));
+        let log=Log::start(root.join("Logs"));let mut d=Delivery::new(root.join("Data"),"fixture".into(),"fixture".into());
+        let day=crate::ha_wire::utc_ms("2026-12-07T00:00:00Z").unwrap()-7*3_600_000;
+        let now=slot_due_at(day,"fixture").unwrap();
+        d.slot=Some(day);let(tx,rx)=mpsc::channel();d.local_seal=Some(rx);
+        tx.send(Err(io::Error::other("synthetic disk error"))).unwrap();
+        d.tick_at(&log,None,"",Arc::new(||{}),now);
+        assert!(!d.local_pending);assert_eq!(d.retry_at,now+RETRY);
+        assert_eq!(d.idle_wait(now).as_millis(),RETRY as u128);
+        let(tx,rx)=mpsc::channel();d.local_seal=Some(rx);tx.send(Ok(())).unwrap();
+        d.tick_at(&log,None,"",Arc::new(||{}),now+1);
+        assert!(d.local_pending&&d.local_seal.is_none());assert_eq!(d.retry_at,0);
+        assert!(d.idle_wait(now+1).as_millis()>RETRY as u128);
+        drop(d);drop(log);let _=fs::remove_dir_all(root);
     }
     #[test]fn offline_wait_targets_exact_slot_without_polling(){
         let day=crate::ha_wire::utc_ms("2026-12-07T00:00:00Z").unwrap()-7*3_600_000;

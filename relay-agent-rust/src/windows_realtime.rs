@@ -50,7 +50,10 @@ fn typed(v:&fs::Value,depth:usize)->Option<Value>{
         value::ValueType::BooleanValue(b)=>json!({"booleanValue":b}),
         value::ValueType::DoubleValue(n) if n.is_finite()=>json!({"doubleValue":n}),
         value::ValueType::TimestampValue(t)=>json!({"timestampValue":stamp(t)?}),
-        value::ValueType::ArrayValue(a)=>json!({"arrayValue":{"values":a.values.iter().take(2000).filter_map(|v|typed(v,depth+1)).collect::<Vec<_>>()}}),
+        value::ValueType::ArrayValue(a)=>{
+            if a.values.len()>2000{return None;}
+            json!({"arrayValue":{"values":a.values.iter().filter_map(|v|typed(v,depth+1)).collect::<Vec<_>>()}})
+        },
         value::ValueType::MapValue(m)=>json!({"mapValue":{"fields":m.fields.iter().filter_map(|(k,v)|typed(v,depth+1).map(|v|(k.clone(),v))).collect::<Map<String,Value>>()}}),
         value::ValueType::NullValue(_)=>json!({"nullValue":null}),
         _=>return None,
@@ -86,6 +89,7 @@ impl Inbox{
 fn remove_name(inbox:&mut Inbox,name:&str){
     if let Some(id)=name.strip_prefix(&format!("{DATABASE}/documents/relay_poc_jobs/")){inbox.remove(id);}
 }
+fn target_change_applies(ids:&[i32],target:i32)->bool{ids.is_empty()||ids.contains(&target)}
 fn permanent(code:Code)->bool{matches!(code,Code::InvalidArgument|Code::PermissionDenied|Code::FailedPrecondition|Code::NotFound|Code::ResourceExhausted|Code::Unimplemented)}
 async fn listen(session:Arc<AuthenticatedSession>,inbox:Arc<Mutex<Inbox>>,wake:Wake)->Result<(),Status>{
     let endpoint=Endpoint::from_static("https://firestore.googleapis.com")
@@ -117,6 +121,7 @@ async fn listen(session:Arc<AuthenticatedSession>,inbox:Arc<Mutex<Inbox>>,wake:W
             let mut state=inbox.lock().map_err(|_|Status::internal("Inbox unavailable"))?;
             match response.response_type{
                 Some(listen_response::ResponseType::TargetChange(t))=>{
+                    if !target_change_applies(&t.target_ids,TARGET){continue;}
                     if let Some(cause)=t.cause{if cause.code!=0{return Err(Status::new(Code::from_i32(cause.code),"Target rejected"));}}
                     // RESET invalidates queued target evidence. A REMOVE
                     // without a cause still ends this owned target.
@@ -127,7 +132,7 @@ async fn listen(session:Arc<AuthenticatedSession>,inbox:Arc<Mutex<Inbox>>,wake:W
                     if let Some(d)=c.document{
                         let _=usage_guard::record_pending_callback(false);
                         if c.removed_target_ids.contains(&TARGET){remove_name(&mut state,&d.name);}
-                        else if let Some(p)=document(&d){notify|=state.push(p);}
+                        else if c.target_ids.contains(&TARGET){if let Some(p)=document(&d){notify|=state.push(p);}}
                     }else{usage_guard::record_listener();}
                 },
                 Some(listen_response::ResponseType::DocumentRemove(d))=>{
@@ -295,6 +300,7 @@ async fn sync_listen(session:Arc<AuthenticatedSession>,instance:String,inbox:Arc
             let mut state=inbox.lock().map_err(|_|Status::internal("Inbox unavailable"))?;
             match response.response_type{
                 Some(listen_response::ResponseType::TargetChange(t))=>{
+                    if !target_change_applies(&t.target_ids,SYNC_TARGET){continue;}
                     if let Some(c)=t.cause{if c.code!=0{return Err(Status::new(Code::from_i32(c.code),"Sync target rejected"));}}
                     if t.target_change_type==2{return Err(Status::unavailable("Sync target removed"));}
                     if t.target_change_type==4{state.invalidate();notify=true;}
@@ -304,7 +310,8 @@ async fn sync_listen(session:Arc<AuthenticatedSession>,instance:String,inbox:Arc
                         usage_guard::record_sync_callback(match d.name.as_str(){AGENT_SYNC=>"AGENT_SYNC_LISTEN_EVENT",PICKER_SYNC=>"PICKER_PRESENCE_LISTEN_EVENT",PRIMARY_HANDOFF=>"D157_HANDOFF_LISTEN_EVENT",VPS_RECLAIM if owner=>"D169_VPS_RECLAIM_LISTEN_EVENT",_=>"unknown"});
                         if c.removed_target_ids.contains(&SYNC_TARGET){
                             notify|=state.remove_document(&d.name,owner);
-                        }else if d.name==PRIMARY_HANDOFF{
+                        }else if !c.target_ids.contains(&SYNC_TARGET){continue;}
+                        else if d.name==PRIMARY_HANDOFF{
                             let fields=Value::Object(d.fields.iter().filter_map(|(k,v)|typed(v,0).map(|v|(k.clone(),v))).collect());
                             state.handoff=Some(d.update_time.as_ref().and_then(stamp).and_then(|rev|crate::handoff::parse(&fields,&rev).ok()));
                             state.support=Some(crate::handoff::parse_support(&fields));if let Some(r)=crate::windows_log_delivery::parse_drive_receipt(&fields).filter(|r|r.belongs_to(&instance)){state.drive.push(r);}notify=true;
@@ -527,6 +534,13 @@ mod tests{
         assert_eq!(f.op,3);assert_eq!(f.field.unwrap().field_path,"locked_until_ms");
         let e=AtomicU64::new(0);lock_revision(&e,true);assert_eq!(e.load(Ordering::Acquire),3);
         lock_revision(&e,false);assert_eq!(e.load(Ordering::Acquire),4);
+    }
+    #[test]fn stream_target_admission_and_oversized_projection_fail_closed(){
+        assert!(target_change_applies(&[],TARGET));assert!(target_change_applies(&[TARGET],TARGET));
+        assert!(!target_change_applies(&[SYNC_TARGET],TARGET));assert!(!target_change_applies(&[TARGET],SYNC_TARGET));
+        let item=fs::Value{value_type:Some(value::ValueType::IntegerValue(1))};
+        let raw=fs::Value{value_type:Some(value::ValueType::ArrayValue(fs::ArrayValue{values:vec![item;2001]}))};
+        assert!(typed(&raw,0).is_none());
     }
     #[test]fn exact_query_and_revision(){
         let req=pending_target(at());assert_eq!(req.database,DATABASE);

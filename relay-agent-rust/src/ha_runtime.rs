@@ -88,7 +88,10 @@ impl Coordinator{
                     !snap.primary.is_empty()&&vps_reclaim::is_vps(&s.login_name,&s.role,&s.base_role)&&elapsed(l.now,self.last_reclaim,30_000){
                     self.last_reclaim=l.now;
                     // v195 defers reclaim errors without discarding the role refresh.
-                    let _=vps_wire::try_request(t,s,&self.instance,snap,&generation(),l.now);
+                    let id=generation();
+                    let _=vps_wire::try_request_with_clock(t,s,&self.instance,snap,&id,||{
+                        let fresh=local();(fresh.ha(Some(snap))&&fresh.wms_ready).then_some(fresh.now)
+                    });
                 }
                 if snap.primary==self.instance&&input.allowed&&input.wms_ready&&input.safe_handoff{
                     let ready=vps_wire::get_ready(t,s);

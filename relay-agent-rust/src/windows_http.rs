@@ -435,7 +435,7 @@ impl Transport for WindowsSessionTransport{
                     match e{Failure::Windows(_)=>"NETWORK",Failure::Invalid=>"OTHER_FAILURE"}),
             }
             match result{
-                Ok(response)=>{if let Some(lane)=lane{if let Some(reason)=Reason::http(response.status){diag::report(lane,Some(reason));}else if (200..300).contains(&response.status)||matches!(response.status,404|409|412){diag::report(lane,None);}else{diag::report(lane,Some(Reason::unexpected_http(response.status)));}}return Ok(response);},
+                Ok(response)=>{if let Some(lane)=lane{if (200..300).contains(&response.status)||matches!(response.status,404|409|412){diag::report(lane,None);}else{diag::report(lane,Some(Reason::http_response(response.status,&response.body)));}}return Ok(response);},
                 Err(e)=>match retry_delay(if r.method=="POST"&&((r.url.ends_with(crate::presence::QUERY_PATH)&&
                     (crate::presence::valid_query_body(r.body.unwrap_or(&[]))||crate::picker_admin::valid_call_query(r.body.unwrap_or(&[]))))||(r.url.ends_with(crate::daily_summary::AGG_PATH)&&crate::daily_summary::valid_query(r.body.unwrap_or(&[])))){"GET"}else{r.method},r.safe_read_retry,attempt,e){
                     Some(delay)=>thread::sleep(Duration::from_millis(delay)),

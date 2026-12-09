@@ -40,6 +40,15 @@ fn totals(f:&Value)->Option<Totals>{
     let received=get_int(f,"received_total");let confirmed=get_int(f,"confirmed_total");let errors=get_int(f,"error_total");
     (received>=0&&confirmed>=0&&errors>=0&&confirmed.checked_add(errors)==Some(received)).then_some(Totals{received,confirmed,errors})
 }
+pub(crate) fn sync_totals(f:&Value)->Option<(&str,Totals)>{
+    let day=get_string(f,"counter_business_day");
+    if get_int(f,"schema_version")!=4||!day_ok(day){return None;}
+    for key in ["received_total","confirmed_total","error_total"]{
+        let raw=f.get(key)?.get("integerValue")?;
+        raw.as_i64().or_else(||raw.as_str()?.parse::<i64>().ok())?;
+    }
+    Some((day,totals(f)?))
+}
 fn cas_path(path:&str,f:&Value,revision:Option<&str>)->String{
     format!("{path}{}{}",ha_wire::mask(f.as_object().unwrap()),match revision{
         Some(v)=>format!("&currentDocument.updateTime={}",ha_wire::escape(v)),
@@ -133,6 +142,14 @@ pub fn publish_sync(t:&mut impl Transport,s:&Session<'_>,day:&str,n:Totals,histo
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn shared_counter_observation_never_fabricates_a_total(){
+        let mut f=sync_fields("20261207",100,100,Totals{received:9,confirmed:8,errors:1},"[]");
+        f["schema_version"]=int_field(4);
+        assert_eq!(sync_totals(&f),Some(("20261207",Totals{received:9,confirmed:8,errors:1})));
+        f["error_total"]=int_field(0);assert!(sync_totals(&f).is_none());
+        f["error_total"]=int_field(1);f.as_object_mut().unwrap().remove("confirmed_total");assert!(sync_totals(&f).is_none());
+        f["confirmed_total"]=int_field(8);f["counter_business_day"]=string_field("20260230");assert!(sync_totals(&f).is_none());
+    }
     #[test]fn aggregate_and_patch_scope(){
         let q=query("20261207",true);assert!(valid_query(q.to_string().as_bytes()));
         let mut bad=q;bad["structuredAggregationQuery"]["structuredQuery"]["from"][0]["collectionId"]=json!("obpp");
