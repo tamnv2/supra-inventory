@@ -116,6 +116,11 @@ impl<W:Wire> Browser<W>{
     /// Never classify an invalid scan as NOT_FOUND. The active E140
     /// pipeline does not reload unique unselectable rows before classification.
     pub fn search_many(&mut self,terms:&[String])->Result<crate::confirm_search::Search,Error>{
+        self.search_many_inner(terms,true)
+    }
+    // E093 verification uses v195 SearchMany(true,false,false): one normal
+    // search retry, no empty-table or unselectable recovery reload.
+    fn search_many_inner(&mut self,terms:&[String],recover_empty:bool)->Result<crate::confirm_search::Search,Error>{
         use crate::confirm_search::Search;
         self.page_size_100()?;
         let mut result=Search::parse(&self.scan(terms)?,terms)?;
@@ -136,7 +141,7 @@ impl<W:Wire> Browser<W>{
                 if !result.retry()||stable>=4{break;}
             }
         }
-        if result.retry()&&result.all_codes==0&&!self.empty_recovery_used{
+        if recover_empty&&result.retry()&&result.all_codes==0&&!self.empty_recovery_used{
             self.empty_recovery_used=true;reloaded=true;
             if self.reload_confirm(Duration::from_secs(4),Reload::EmptyRecovery).is_ok(){
                 self.page_size_100()?;self.search_click()?;clicked=true;
@@ -223,16 +228,18 @@ impl<W:Wire> Browser<W>{
     /// Read-only exact same-row proof after a missing terminal response. Does
     /// not click Confirm. The caller must not replay a final mutation.
     pub fn verify_exact_readback(&mut self,full_code:&str,suffix:&str)->bool{
-        if !valid_code(full_code)||suffix.is_empty()||!full_code.ends_with(suffix){return false;}
-        if self.reload_confirm(Duration::from_secs(5),Reload::Readback).is_err()||self.page_size_100().is_err()||self.search_click().is_err(){return false;}
-        let Ok(v)=self.scan(&[suffix.into()])else{return false;};
-        let codes=v.get("candidates").and_then(|x|x.get(suffix)).and_then(Value::as_array);
-        let selectable=v.get("selectable").and_then(|x|x.get(suffix)).and_then(Value::as_array);
-        let confirmed=v.get("alreadyConfirmed").and_then(|x|x.get(suffix)).and_then(Value::as_array);
-        codes.is_some_and(|a|a.len()==1&&a[0].as_str()==Some(full_code))&&
-            selectable.is_some_and(|a|a.is_empty())&&
-            confirmed.is_some_and(|a|a.len()==1&&a[0].as_str()==Some(full_code))
+        let code=full_code.trim().to_ascii_uppercase();
+        if !valid_code(&code)||suffix.is_empty()||suffix.len()>32||!suffix.bytes().all(|b|b.is_ascii_digit())||!code.ends_with(suffix){return false;}
+        if self.reload_confirm(Duration::from_secs(5),Reload::Readback).is_err(){return false;}
+        let Ok(observed)=self.search_many_inner(&[suffix.into()],false)else{return false;};
+        exact_readback_proven(&observed,&code,suffix)
     }
+}
+// Require the typed scan contract, a unique exact candidate and same-row
+// positive proof. Missing, ambiguous or malformed data is never success.
+fn exact_readback_proven(observed:&crate::confirm_search::Search,code:&str,suffix:&str)->bool{
+    observed.rows.get(suffix).is_some_and(|row|
+        row.candidates.len()==1&&row.candidates[0].eq_ignore_ascii_case(code)&&row.already_confirmed())
 }
 #[cfg(test)]
 mod tests{
@@ -281,6 +288,47 @@ mod tests{
         assert_eq!(sent.len(),5);
         assert!(sent[2].contains("diagnosticPageState"));
         assert!(!sent[3].contains("__SUPRA_DIAG_SNAPSHOT__"));
+    }
+    #[test]fn v195_readback_already_confirmed_skips_search_click_and_recovery(){
+        let raw=json!({"allCodeCount":1,"domFingerprint":"1:PL123","candidates":{"123":["PL123"]},"selectable":{"123":[]},"alreadyConfirmed":{"123":["PL123"]}});
+        let mut b=browser(vec![Ok(valid_ready()),Ok(json!({"result":"ALREADY_100"})),Ok(valid_ready()),Ok(raw)]);
+        let observed=b.search_many_inner(&["123".into()],false).unwrap();
+        assert!(exact_readback_proven(&observed,"PL123","123"));
+        assert!(exact_readback_proven(&observed,"pl123","123"));
+        assert!(!exact_readback_proven(&observed,"PL9123","123"));
+        assert!(!exact_readback_proven(&observed,"PL123","999"));
+        assert!(!observed.clicked&&!observed.reloaded);
+        assert_eq!(b.client.into_wire().sent.len(),4);
+    }
+    #[test]fn v195_readback_requires_valid_unique_unselectable_positive_scan(){
+        use crate::confirm_search::Search;
+        let terms=["123".into()];
+        for (codes,selectable,confirmed,count,expected) in [
+            (vec!["PL123"],vec![],vec!["PL123"],1,true),
+            (vec!["PL123"],vec!["PL123"],vec![],1,false),
+            (vec!["PL123"],vec![],vec![],1,false),
+            (vec!["PL123","PL9123"],vec![],vec!["PL123"],2,false),
+            (vec![],vec![],vec![],0,false),
+            (vec!["PL123"],vec![],vec!["PL123"],0,false),
+        ]{
+            let v=json!({"allCodeCount":count,"domFingerprint":"synthetic","candidates":{"123":codes},"selectable":{"123":selectable},"alreadyConfirmed":{"123":confirmed}});
+            let actual=Search::parse(&v,&terms).is_ok_and(|s|exact_readback_proven(&s,"PL123","123"));
+            assert_eq!(actual,expected);
+        }
+    }
+    #[test]fn v195_prefinal_allowlist_and_terminal_error_are_not_replayed(){
+        for reason in ["DIRTY_DIALOG_PRECLICK","FOREIGN_SELECTION","TARGET_PRECHECKED","CONFIRM_DIALOG_NOT_FOUND","CONFIRM_DIALOG_AMBIGUOUS","CONFIRM_DIALOG_TITLE_MISMATCH","CONFIRM_DIALOG_BODY_MISMATCH","CONFIRM_DIALOG_BUTTON_NOT_UNIQUE","CONFIRM_DIALOG_CLOSE_NOT_UNIQUE","CONFIRM_DIALOG_BUTTON_DISABLED"]{assert!(prefinal_recovery(reason));}
+        for reason in ["ROW_NOT_FOUND","ROW_AMBIGUOUS","CHECKBOX_NOT_UNIQUE","CHECKBOX_VERIFY_FAILED","ROW_CHANGED","CONFIRM_BUTTON_NOT_UNIQUE","CONFIRM_BUTTON_DISABLED","CLICKED",""]{assert!(!prefinal_recovery(reason));}
+        let mut b=browser(vec![Ok(valid_ready()),Ok(json!({"result":"ALREADY_100"})),
+            Ok(json!({"finalClicked":true,"result":"CLICKED"})),Ok(json!({"rejected":true})),Ok(json!({"clean":true}))]);
+        let out=b.confirm_exact(&["PL123".into()],800,true,||"test".into(),||true);
+        assert_eq!(out,result("WMS_CONFIRM_ERROR_AFTER_CLICK",ClickEvidence::FinalClicked,false,true));
+        assert_eq!(b.client.into_wire().sent.iter().filter(|s|s.contains("const targets = new Set")).count(),1);
+        let mut b=browser(vec![Ok(valid_ready()),Ok(json!({"result":"ALREADY_100"})),
+            Ok(json!({"finalClicked":false,"result":"DIRTY_DIALOG_PRECLICK"}))]);
+        let out=b.confirm_exact(&["PL123".into()],800,false,||"test".into(),||true);
+        assert_eq!(out,result("WMS_CONFIRM_ACTION_UNAVAILABLE",ClickEvidence::BeforeFinal,false,true));
+        assert_eq!(b.client.into_wire().sent.len(),3);
     }
     #[test]fn final_click_requires_fresh_terminal_and_never_replays(){
         let mut b=browser(vec![Ok(valid_ready()),Ok(json!({"result":"ALREADY_100"})),

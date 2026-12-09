@@ -94,7 +94,8 @@ pub fn manual_confirm_one(web:&mut dyn crate::confirm_pipeline::Web,code:&str,
     if row.unselectable(){return if row.already_confirmed(){"ALREADY_CONFIRMED"}else{"PICKLIST_NOT_READY"};}
     if !fence(){return "WMS_SESSION_REQUIRED";}
     let result=web.confirm(&[code.to_owned()],3500,true,token,fence);
-    if result.result=="WMS_CONFIRM_RESPONSE_MISSING"&&fence()&&web.readback(code,suffix){"ALREADY_CONFIRMED"}
+    if crate::confirm_policy::missing_result_after_click_requires_readback(
+        result.evidence==crate::browser_dom::ClickEvidence::FinalClicked,result.result,1)&&fence()&&web.readback(code,suffix){"ALREADY_CONFIRMED"}
     else{result.result}
 }
 #[cfg(test)]
@@ -117,22 +118,25 @@ mod tests{
     }
     #[test]fn manual_mutation_fence_and_uncertain_readback_never_reclick(){
         use crate::browser_dom::{BulkResult,ClickEvidence};
-        struct Web{clicks:usize,reads:usize}
+        struct Web{clicks:usize,reads:usize,evidence:ClickEvidence}
         impl crate::confirm_pipeline::Web for Web{
             fn search(&mut self,_:&[String])->Result<Search,()>{
                 Ok(Search{rows:BTreeMap::from([("123".into(),Row{candidates:vec!["PL123".into()],
                     selectable:vec!["PL123".into()],confirmed:vec![]})]),all_codes:1,fingerprint:"synthetic".into(),clicked:false,reloaded:false})
             }
             fn confirm(&mut self,_:&[String],_:u64,_:bool,_:&mut dyn FnMut()->String,f:&mut dyn FnMut()->bool)->BulkResult{
-                assert!(f());self.clicks+=1;BulkResult{result:"WMS_CONFIRM_RESPONSE_MISSING",evidence:ClickEvidence::FinalClicked,recovery_reloaded:false,should_ack:true}
+                assert!(f());self.clicks+=1;BulkResult{result:"WMS_CONFIRM_RESPONSE_MISSING",evidence:self.evidence,recovery_reloaded:false,should_ack:true}
             }
             fn readback(&mut self,_:&str,_:&str)->bool{self.reads+=1;true}
         }
-        let mut w=Web{clicks:0,reads:0};
+        let mut w=Web{clicks:0,reads:0,evidence:ClickEvidence::FinalClicked};
         assert_eq!(manual_confirm_one(&mut w,"PL123",&mut ||"test".into(),&mut ||false),"WMS_SESSION_REQUIRED");
         assert_eq!(w.clicks,0);
         assert_eq!(manual_confirm_one(&mut w,"PL123",&mut ||"test".into(),&mut ||true),"ALREADY_CONFIRMED");
         assert_eq!((w.clicks,w.reads),(1,1));
+        w.evidence=ClickEvidence::Unknown;
+        assert_eq!(manual_confirm_one(&mut w,"PL123",&mut ||"test".into(),&mut ||true),"WMS_CONFIRM_RESPONSE_MISSING");
+        assert_eq!((w.clicks,w.reads),(2,1));
     }
     #[test]fn empty_table_is_distinct_from_malformed_scan(){
         let terms=vec!["123".into()];

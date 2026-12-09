@@ -136,8 +136,8 @@ pub fn process(jobs:&[Job<'_>],rates:&mut impl Rate,web:&mut dyn Web,ready:Readi
         &mut ||fence()&&targets.values().flatten().all(|j|can_mutate(*j,clock())));
     let operation_ms=search_ms.saturating_add(clock().saturating_sub(mutation_started).max(0));
     let final_clicked=b.evidence==ClickEvidence::FinalClicked;
-    let readback=final_clicked&&b.result=="WMS_CONFIRM_RESPONSE_MISSING"&&codes.len()==1&&
-        web.readback(&codes[0],&targets[&codes[0]][0].work.suffix);
+    let readback=confirm_policy::missing_result_after_click_requires_readback(final_clicked,b.result,codes.len())&&
+        fence()&&web.readback(&codes[0],&targets[&codes[0]][0].work.suffix);
     let result=confirm_policy::classify_browser_result(final_clicked,Some(b.result),codes.len(),readback);
     let cache=format!("BROWSER_DOM+E140_NO_PERSISTENT_GUARD+D160_BULK_FAST{}{}",
         if b.recovery_reloaded{"+UI_RECOVERY_RELOAD"}else{""},if final_clicked{"+FINAL_CLICK"}else{"+PRE_FINAL"});
@@ -210,5 +210,13 @@ mod tests{
         w.result.result="WMS_CONFIRM_RESPONSE_MISSING";w.readback=true;
         let o=process(&[job(&a)],&mut r,&mut w,ready(),||2000,||"test".into(),||true);
         assert_eq!(o["a"].result,"ALREADY_CONFIRMED");assert_eq!(w.calls.len(),1);
+    }
+    #[test]fn missing_response_after_authority_loss_stays_uncertain(){
+        let a=work("a","123");let mut r=Rates::default();
+        let mut w=mock(search(vec![("123",row(&["PL123"],&["PL123"],&[]))],1));
+        w.result.result="WMS_CONFIRM_RESPONSE_MISSING";w.readback=true;
+        let mut checks=0;
+        let o=process(&[job(&a)],&mut r,&mut w,ready(),||2000,||"test".into(),||{checks+=1;checks<=2});
+        assert_eq!(o["a"].result,"WMS_CONFIRM_RESPONSE_MISSING");assert_eq!(w.calls.len(),1);
     }
 }
