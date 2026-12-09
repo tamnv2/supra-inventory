@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E496",
+    "id": "D173-E497",
     "date_vn": "2026-12-10",
-    "summary": "E496 promotes P52/P84 on exact E494 Native 5/5 and three guards. P33 CODED for local response/outcome separation, D149 visible local-only counters, 05:00 day and existing durable recovery/diagnostic floor. P29 active D157 targeted takeover replenishment and same-generation state preservation repaired; remaining full HA lifecycle stays TODO. E495 native 5/5 PASS. 81 PASS/1 CODED/10 TODO. Remaining 10 not closed; no legacy diagnostic rerun.",
-    "status": "RUST_E496_ACTIVE_COUNTER_AND_TARGETED_HA__81_PASS_1_CODED_10_TODO__PARITY_HOLD",
+    "summary": "E497 retains P33 CODED because exact E496 Native is not yet 5/5. P82 CODED: active E089/E090/E096 metric ID, family glyph/accent, disabled/risk card styling, absolute VN axis and responsive layout with focused regressions. P29 bounded replacement CAS conflict and fresh no-op projection repaired; full HA lifecycle stays TODO. 81 PASS/2 CODED/9 TODO. Installed visual fit and full remaining parity unverified; no legacy rerun.",
+    "status": "RUST_E497_USAGE_CARD_NATIVE_PARITY__81_PASS_2_CODED_9_TODO__PARITY_HOLD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -11447,6 +11447,33 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E497",
+      "date_vn": "2026-12-10",
+      "kind": "TECHNICAL_FINDING",
+      "owner_approval": true,
+      "change_id": "D173",
+      "topic": "Native usage card family/axis presentation and HA replacement conflict handling",
+      "status": "RUST_E497_USAGE_CARD_NATIVE_PARITY__81_PASS_2_CODED_9_TODO__PARITY_HOLD",
+      "facts": [
+        "E497 retains P33 CODED because exact E496 Native is not yet 5/5. P82 CODED: active E089/E090/E096 metric ID, family glyph/accent, disabled/risk card styling, absolute VN axis and responsive layout with focused regressions. P29 bounded replacement CAS conflict and fresh no-op projection repaired; full HA lifecycle stays TODO. 81 PASS/2 CODED/9 TODO. Installed visual fit and full remaining parity unverified; no legacy rerun.",
+        "Pinned v195 D173E089UsageCards E089Relayout/E090MetricAccent/D173E090UsageGlyph/E096ShiftSparkline/E089ApplyTheme: stable source metric IDs, per-family accent and vector glyphs, no-source dim/risk background, fixed 00–24 VN scale, overnight quarter shading and bounded discontinuous samples. Native narrow-width compact axis labels and one-column fallback are deliberate fit adaptations; native GDI cloud outline approximates source WinForms arcs, not a pixel-exact field claim. No new provider calls or timers.",
+        "Pinned v195 TrySelectReplacementStandby: three bounded role CAS attempts. Native retains same generation/recovery and fails closed on exhausted conflicts, uses authoritative read when slots already filled. No new resource or generation mutation path.",
+        "Four Rust files and four management files in one commit; focused unit regressions authored; no local Windows build, no installed UI proof, no Usage measurement. No merge, release, C# v195, D172, Stable, main or release gate mutation."
+      ],
+      "evidence": "E496 exact c151ee9e5f1f477b734e0e82dd219888be2b5cc7 Native 48369136856: core 148536198962 success; dom-syntax 148536199735 success; host 148536199905 success; package-smoke 148539528259 in_progress; Authority 48369136637, State 48369136387, D172 Isolation 48369136270 PASS.",
+      "unverified": [
+        "E497 exact Native CI and guards",
+        "P24/P29/P30/P31/P35/P43/P60/P88/P91 full parity",
+        "installed visual fit and mixed-fleet/signed release gates"
+      ],
+      "next_action": "Verify exact E497 Native CI and guards; promote only CODED with exact green proof; finish remaining physical groups; no merge without Owner approval.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -12755,8 +12782,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_E496_ACTIVE_COUNTER_AND_TARGETED_HA__81_PASS_1_CODED_10_TODO__PARITY_HOLD",
-    "ci": "E495_NATIVE_5_OF_5_AND_GUARDS_PASS__E496_PENDING",
+    "code": "RUST_E497_USAGE_CARD_NATIVE_PARITY__81_PASS_2_CODED_9_TODO__PARITY_HOLD",
+    "ci": "E495_NATIVE_5_OF_5_AND_GUARDS_PASS__E496_NOT_ALL_COMPLETE__E497_PENDING",
     "release": "HOLD_PARITY_AND_REQUIRED_GATES",
     "field_pass": false,
     "owner_pass": false,
@@ -12788,8 +12815,8 @@
     "parity_verified_items": 81,
     "parity_total_items": 92,
     "parity_mapping": "RECONSTRUCTED_85_FILES_PLUS_7_SUBFLOWS__NOT_HISTORICAL_ID_EQUIVALENCE",
-    "parity_coded_items": 1,
-    "parity_todo_items": 10,
+    "parity_coded_items": 2,
+    "parity_todo_items": 9,
     "parity_next_queue": [
       "P24",
       "P29",
@@ -12798,7 +12825,6 @@
       "P35",
       "P43",
       "P60",
-      "P82",
       "P88",
       "P91"
     ]

@@ -7696,7 +7696,7 @@
     "journal": "ops/change-continuity/D173.json",
     "working_branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
-    "latest_checkpoint_id": "D173-E496",
+    "latest_checkpoint_id": "D173-E497",
     "checkpoint_date_vn": "2026-12-10",
     "capture_policy": "AGGREGATE_ALL_MATERIAL_FACTS_IN_ATOMIC_BATCH__VERIFY_READBACK__NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
@@ -15360,8 +15360,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_E496_ACTIVE_COUNTER_AND_TARGETED_HA__81_PASS_1_CODED_10_TODO__PARITY_HOLD",
-    "ci": "E495_NATIVE_5_OF_5_AND_GUARDS_PASS__E496_PENDING",
+    "code": "RUST_E497_USAGE_CARD_NATIVE_PARITY__81_PASS_2_CODED_9_TODO__PARITY_HOLD",
+    "ci": "E495_NATIVE_5_OF_5_AND_GUARDS_PASS__E496_NOT_ALL_COMPLETE__E497_PENDING",
     "release": "HOLD_PARITY_AND_REQUIRED_GATES",
     "field_pass": false,
     "owner_pass": false,
@@ -15393,8 +15393,8 @@
     "parity_verified_items": 81,
     "parity_total_items": 92,
     "parity_mapping": "RECONSTRUCTED_85_FILES_PLUS_7_SUBFLOWS__NOT_HISTORICAL_ID_EQUIVALENCE",
-    "parity_coded_items": 1,
-    "parity_todo_items": 10,
+    "parity_coded_items": 2,
+    "parity_todo_items": 9,
     "parity_next_queue": [
       "P24",
       "P29",
@@ -15403,7 +15403,6 @@
       "P35",
       "P43",
       "P60",
-      "P82",
       "P88",
       "P91"
     ]

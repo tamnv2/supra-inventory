@@ -64,6 +64,7 @@ thread_local!{
     static FONTS:RefCell<Vec<(u32,usize)>>=const{RefCell::new(Vec::new())};
 }
 pub(super) fn palette()->Palette{colors(DARK.with(Cell::get))}
+pub(super) fn is_dark()->bool{DARK.with(Cell::get)}
 fn brush(f:impl FnOnce(&Brushes)->H)->H{
     BRUSHES.with(|b|{let mut b=b.borrow_mut();let value=f(b.get_or_insert_with(||Brushes::new(palette())));if value.is_null(){unsafe{GetStockObject(0)}}else{value}})
 }

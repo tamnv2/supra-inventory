@@ -98,7 +98,7 @@ fn chart_series(item:&Value,id:&str,now:i64)->Series{
 }
 #[derive(Clone,Debug)]
 pub struct Card{
-    pub group:usize,pub title:String,pub amount:String,pub scope:String,pub status:String,pub source:String,
+    pub id:&'static str,pub group:usize,pub title:String,pub amount:String,pub scope:String,pub status:String,pub source:String,
     pub target:String,pub percent:Option<f64>,pub cycle:Option<(String,Option<f64>)>,pub forecast:String,
     pub points:Vec<(i64,f64)>,pub gap_ms:i64,pub alert:String,pub highest_percent:Option<f64>
 }
@@ -144,13 +144,15 @@ pub fn cards(day:Option<&Snapshot>,cycle:Option<&Snapshot>,now:i64)->Vec<Card>{
         let daily_alert=if id=="rtdb_monthly_sent"{cycle_ratio}else{ratio};
         let highest_percent=[daily_alert,cycle_ratio,projected].into_iter().flatten().reduce(f64::max);
         let label=row.map(|r|r[0].as_str()).unwrap_or(id);
-        let mut scope=if row.is_none()&&group==0{"Cloudflare · TK chung".into()}else{field(2)};
+        let mut scope=if row.is_none(){"Không có dữ liệu API".into()}else{format!("{} · {}",field(2),
+            if id=="cf_emails_sent"{"24 giờ gần nhất"}else if gauge(id){"Mức hiện tại"}else{"Ngày 00:00–24:00"})};
         let status=if row.is_none(){"NO_DATA".into()}else{field(4)};
         if missing_early_samples(series,id,&status,now){scope.push_str(" · THIẾU MẪU ĐẦU CA");}
         let alert=if let Some(p)=daily_alert{format!("{} {p:.1}%",card_severity(highest_percent.unwrap_or(p)))}
             else if !matches!(status.as_str(),"OK"|"BILLING_PERIOD"){"NO_DATA".into()}
             else if target!="N/A"{"Thiếu mẫu".into()}else{"Không có quota".into()};
-        out.push(Card{group,title:format!("{label} · {cadence} phút"),amount:field(6),scope,status,source:source_time_label(&field(5)),target,percent:ratio,cycle,forecast:field(9),alert,highest_percent,
+        let title=if row.is_none(){id.to_owned()}else{format!("{label} · Sync {cadence} phút")};
+        out.push(Card{id,group,title,amount:field(6),scope,status,source:source_time_label(&field(5)),target,percent:ratio,cycle,forecast:field(9),alert,highest_percent,
             points:series.map(|s|s.points.iter().map(|&(t,n)|(t,f64::from_bits(n))).collect()).unwrap_or_default(),gap_ms:cadence.saturating_mul(3).max(20)*60_000});
     }}
     out
@@ -496,6 +498,9 @@ mod tests{
         let snap=parse_at(&serde_json::to_vec(&raw).unwrap(),now).unwrap();
         let c=cards(Some(&snap),None,now);
         assert_eq!(c.len(),33);assert_eq!(c[0].group,0);assert_eq!(c[0].amount,"N/A");
+        assert_eq!(c[0].id,"cf_do_requests");assert_eq!(c[0].title,"cf_do_requests");
+        assert_eq!(c[0].scope,"Không có dữ liệu API");assert_eq!(c[10].id,"firestore_reads");
+        assert_eq!(c[10].title,"Reads · Sync 5 phút");assert!(c[10].scope.contains("Ngày 00:00–24:00"));
         assert_eq!(c[10].points,vec![(0,0.0),(7*HOUR,8.0)]);
         assert_eq!(c[10].gap_ms,20*60_000);
         assert!(cards(Some(&snap),None,now+DAY).iter().all(|c|c.points.is_empty()&&c.amount=="N/A"));

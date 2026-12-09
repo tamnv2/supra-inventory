@@ -161,18 +161,26 @@ impl Coordinator{
             let people=rows.iter().map(|p|p.presence.clone()).collect::<Vec<_>>();
             if people.iter().any(|p|p.wms_ready&&p.instance!=self.instance&&p.instance!=excluded){
                 let gate=s.gate_session();
-                for _ in 0..3{
+                for attempt in 0..3{
                     let read=ha_wire::read_roles(t,&gate)?;
                     if !read.snapshot.as_ref().is_some_and(|x|x.primary==self.instance&&x.generation==g){
                         self.mark_failure();return Err(Error::InvalidRevision);
                     }
-                    let Some(next)=ha_election::replacement_plan(&read,&self.instance,&g,&excluded,now,&people)?else{break;};
+                    let Some(next)=ha_election::replacement_plan(&read,&self.instance,&g,&excluded,now,&people)?else{
+                        self.applied.snapshot=read.snapshot;self.election.accept(self.applied.clone());
+                        for row in &mut rows{row.role=ha_wire::role_from_snapshot(self.snapshot(),&row.presence.instance);}
+                        break;
+                    };
                     if ha_wire::write_roles(t,&gate,&next,&read,false,false)?{
                         // Same PRIMARY and generation: keep the recovery window
                         // and lease proof while updating the accepted slot projection.
                         self.applied.snapshot=Some(next);self.election.accept(self.applied.clone());
                         for row in &mut rows{row.role=ha_wire::role_from_snapshot(self.snapshot(),&row.presence.instance);}
                         break;
+                    }
+                    if attempt==2{
+                        self.replacement_exclusion=Some((g.clone(),excluded.clone()));
+                        self.mark_failure();return Err(Error::InvalidRevision);
                     }
                 }
             }
@@ -416,6 +424,18 @@ mod tests{
         assert_eq!(w.calls.iter().filter(|x|x.0=="POST").count(),1);
         assert_eq!(w.calls.len(),8);
         assert!(c.fleet(&mut w,&s,now+1).unwrap().is_none());
+    }
+    #[test]fn replacement_conflict_never_returns_stale_fleet_projection(){
+        let now=time()+20_000;let s=session();let mut c=Coordinator::new("rust".into()).unwrap();
+        let snap=Snapshot{primary:"rust".into(),generation:"g".into(),..Snapshot::default()};
+        c.apply(Applied{role:Role::Primary,snapshot:Some(snap),reason:"ACTIVE",renew_lease:false,recovery_authorized:false},now);
+        c.healthy=true;c.replacement_exclusion=Some(("g".into(),"old".into()));
+        let fleet=Response{status:200,body:serde_json::to_vec(&json!([{"document":{"fields":{
+            "agent_instance_id":ha_wire::string_field("next"),"heartbeat_at_ms":ha_wire::int_field(now),"wms_ready":{"booleanValue":true}}}}])).unwrap()};
+        let mut w=wire([fleet,snapshot("rust","","g"),status(409),snapshot("rust","","g"),status(409),snapshot("rust","","g"),status(409)]);
+        assert!(matches!(c.fleet(&mut w,&s,now),Err(Error::InvalidRevision)));
+        assert!(!c.healthy);assert!(c.refresh);assert_eq!(c.replacement_exclusion,Some(("g".into(),"old".into())));
+        assert_eq!(w.calls.len(),7);
     }
     #[test]fn same_generation_slot_refresh_keeps_recovery_and_pending_replenishment(){
         let now=time();let mut c=Coordinator::new("rust".into()).unwrap();

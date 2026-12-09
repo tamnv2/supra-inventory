@@ -18,10 +18,10 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E496",
+    "checkpoint_id": "D173-E497",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_E496_ACTIVE_COUNTER_AND_TARGETED_HA__81_PASS_1_CODED_10_TODO__PARITY_HOLD",
+    "status": "RUST_E497_USAGE_CARD_NATIVE_PARITY__81_PASS_2_CODED_9_TODO__PARITY_HOLD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
@@ -38,10 +38,10 @@
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "E496 promotes P52/P84 on exact E494 Native 5/5 and three guards. P33 CODED for local response/outcome separation, D149 visible local-only counters, 05:00 day and existing durable recovery/diagnostic floor. P29 active D157 targeted takeover replenishment and same-generation state preservation repaired; remaining full HA lifecycle stays TODO. E495 native 5/5 PASS. 81 PASS/1 CODED/10 TODO. Remaining 10 not closed; no legacy diagnostic rerun.",
+    "scope": "E497 retains P33 CODED because exact E496 Native is not yet 5/5. P82 CODED: active E089/E090/E096 metric ID, family glyph/accent, disabled/risk card styling, absolute VN axis and responsive layout with focused regressions. P29 bounded replacement CAS conflict and fresh no-op projection repaired; full HA lifecycle stays TODO. 81 PASS/2 CODED/9 TODO. Installed visual fit and full remaining parity unverified; no legacy rerun.",
     "parity_verified_items": 81,
-    "parity_coded_items": 1,
-    "parity_todo_items": 10,
+    "parity_coded_items": 2,
+    "parity_todo_items": 9,
     "parity_tracker": "relay-agent-rust/PARITY_CHECKLIST.md",
     "parity_next_queue": [
       "P24",
@@ -51,7 +51,6 @@
       "P35",
       "P43",
       "P60",
-      "P82",
       "P88",
       "P91"
     ],
