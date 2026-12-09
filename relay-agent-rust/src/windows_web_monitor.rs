@@ -31,7 +31,7 @@ fn privileged(s:&AuthenticatedSession)->bool{vps_reclaim::is_vps(&s.login_name,&
 fn binding(s:&AuthenticatedSession,instance:&str)->Vec<u8>{
     // DPAPI current Windows user + instance + authenticated immutable IDs;
     // also include machine and role, matching v195 account-specific opt-in.
-    serde_json::to_vec(&("E141-RUST-V2",std::env::var("COMPUTERNAME").unwrap_or_default(),instance,&s.firebase_uid,&s.app_user_id,s.login_name.to_ascii_lowercase(),&s.role,&s.base_role)).unwrap_or_default()
+    serde_json::to_vec(&("E141-RUST-V2",std::env::var("COMPUTERNAME").unwrap_or_default(),instance,&s.firebase_uid,&s.app_user_id,s.login_name.trim().to_ascii_lowercase(),&s.role,&s.base_role)).unwrap_or_default()
 }
 #[derive(Default)]
 pub struct Monitor{binding:Vec<u8>,authorized:bool,enabled:bool,last:Option<(Health,Instant)>,role:Option<Role>,resource_at:Option<Instant>,resource_previous:Option<(ResourceSample,Instant)>}
@@ -97,7 +97,9 @@ mod tests{
         m.sync(Some(&vps),"instance-a",&d);assert_eq!(m.control(),Some(false));
         m.toggle(&vps,"instance-a",&d,&log).unwrap();assert_eq!(m.control(),Some(true));
         m.sync(Some(&vps),"instance-b",&d);assert_eq!(m.control(),Some(false));
-        m.sync(Some(&ordinary),"instance-a",&d);assert_eq!(m.control(),None);assert!(m.toggle(&ordinary,"instance-a",&d,&log).is_err());
+        m.sync(Some(&ordinary),"instance-a",&d);assert_eq!(m.control(),None);assert!(m.enabled);assert!(m.toggle(&ordinary,"instance-a",&d,&log).is_err());
+        let mut changed=actor("vps","ADMIN");changed.firebase_uid="other-fixture".into();
+        m.sync(Some(&changed),"instance-a",&d);assert_eq!(m.control(),Some(false));
         m.sync(Some(&vps),"instance-a",&d);assert_eq!(m.control(),Some(true));m.toggle(&vps,"instance-a",&d,&log).unwrap();
         m.sync(None,"instance-a",&d);assert!(!m.enabled);drop(log);std::fs::remove_dir_all(d).unwrap();
     }
@@ -128,7 +130,14 @@ mod tests{
         m.observe(Some(h),Some(Role::Primary),sample,now+Duration::from_secs(1),&log);
         m.observe(Some(h),Some(Role::Primary),sample,now+Duration::from_secs(61),&log);
         assert_eq!(calls.get(),1);
+        m.observe(Some(h),Some(Role::Primary),sample,now+Duration::from_secs(299),&log);
+        assert_eq!(calls.get(),1);
+        m.observe(Some(h),Some(Role::Primary),sample,now+Duration::from_secs(300),&log);
+        assert_eq!(calls.get(),2);
+        m.host_changed();
+        m.observe(Some(h),Some(Role::Primary),sample,now+Duration::from_secs(301),&log);
+        assert_eq!(calls.get(),3);
         drop(log);let text=std::fs::read_to_string(d.join("agent-complete.log")).unwrap();
-        assert_eq!(text.matches("WebMonitorHealth count=").count(),2);assert_eq!(text.matches("WebMonitorRole count=").count(),1);assert!(!text.contains("never-export-this"));std::fs::remove_dir_all(d).unwrap();
+        assert_eq!(text.matches("WebMonitorHealth count=").count(),4);assert_eq!(text.matches("WebMonitorRole count=").count(),1);assert!(!text.contains("never-export-this"));std::fs::remove_dir_all(d).unwrap();
     }
 }

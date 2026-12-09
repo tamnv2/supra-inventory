@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E467",
+    "id": "D173-E468",
     "date_vn": "2026-12-09",
-    "summary": "E466 exact native 5/5 and three guards PASS; promote P38/P40. E467 selected 15 TODO; P41 durable enqueue, coalescing and strict budget admission source-complete; P42 typed legacy monitoring and P43 Usage access/cadence partial. 28 PASS/1 CODED/63 TODO; E467 native pending.",
-    "status": "RUST_E467_ACTIVITY_OUTBOX_CODED__E466_NATIVE_5_OF_5_AND_GUARDS_PASS__PARITY_HOLD",
+    "summary": "E467 exact native 5/5 and three guards PASS; promote P41. E468 selected 15 TODO; P42 source-complete monitor candidate, P07 bounded fallback backlog, P43 forecast status and P44 D160 fast pipeline partial repairs. 29 PASS/1 CODED/62 TODO; E468 native pending.",
+    "status": "RUST_E468_MONITOR_CODED__E467_NATIVE_5_OF_5_AND_GUARDS_PASS__PARITY_HOLD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -10636,6 +10636,34 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E468",
+      "date_vn": "2026-12-09",
+      "kind": "TECHNICAL_FINDING",
+      "owner_approval": true,
+      "change_id": "D173",
+      "topic": "E467 CI promotion and E468 monitor, bounded log backlog and Confirm/Usage parity",
+      "status": "RUST_E468_MONITOR_CODED__E467_NATIVE_5_OF_5_AND_GUARDS_PASS__PARITY_HOLD",
+      "facts": [
+        "E467 exact native 5/5 and three guards PASS; promote P41. E468 selected 15 TODO; P42 source-complete monitor candidate, P07 bounded fallback backlog, P43 forecast status and P44 D160 fast pipeline partial repairs. 29 PASS/1 CODED/62 TODO; E468 native pending.",
+        "Owner requests 12–15 TODO in M1–M8 order and one atomic commit. Selected P01, P06, P07, P08, P12, P22, P24, P29, P30, P31, P33, P35, P42, P43, P44. No PASS obligation reopened.",
+        "P07 E468 fixes staged-prefix starvation when more than 24 local pending bundles exist: skip already verified staged markers across bounded pending list, cap NEW upload/stage attempts to 24, reject malformed marker, retain every unconfirmed file. Regression with 25 bundles and corrupted marker. Full crash/support delivery lifecycle and local I/O measurement remain open.",
+        "P42 E468 reconciles pinned E141 opt-in authorization and existing native toolbar toggle/shield handlers; ordinary authenticated monitoring enabled with privileged control hidden, privileged DPAPI setting bound to immutable actor IDs, machine and instance, trim/case-normalized login; state/role and 60s/300s samples from existing owned DOM/Job only, no extra provider/CDP/timer; reset on host replacement or identity transition. Preserve stronger current-session and password proof for protected browser unlock and existing fail-closed release guard; do not weaken to legacy single-click unlock. Tests extend actor change, ordinary mode, 300s cadence, host reset, existing exact state/health and DPAPI tests. Source obligation CODED; installed visual/Office/field proof not claimed.",
+        "P43 E468 matches legacy forecast admission: only OK status may extrapolate active shift; BILLING_PERIOD may show actual but never forecast. Existing 12 real buckets and gap/age fences unchanged. Regression in existing shift test. Full active metric/UI/archive comparison remains open.",
+        "P44 E468 ports case-insensitive exact PickList grouping and whitespace request ID admission from D160, measures search and mutation time separately from rate checks, restores ROLE_GENERATION_FENCE route for denied mutation; dedup, 12/29s mutation fence and final readback unchanged. Unit regression shared case-variant target and blank ID; extends stale authority test. Full state-changed classification, diagnostic and integrated runtime parity remain open.",
+        "P35/P31/P24 targeted source/context review; remaining selected obligations not fully implemented. No new provider endpoint, polling, timer, D172, Stable, C#, main, accepted base or release mutation. New attempts across pending logs remain capped."
+      ],
+      "evidence": "E467 exact 1adb611ec61ef647bf4d11d34ddbeb12a04904f3 Native 48210539652 jobs 147985317653 core, 147985317390 dom-syntax, 147985317677 host, 147987266245 package-smoke, 147987535658 candidate-evidence SUCCESS; Authority 48210539845, State 48210539651, D172 48210539648 SUCCESS. E468 Native/guards pending.",
+      "unverified": [
+        "Exact E468 compile/test/guards; disk/ACK and log backlog overhead measurement, Office/mixed fleet/field/signed release gates; 62 TODO. P42 CODED only; no release/field/Owner PASS."
+      ],
+      "next_action": "Verify exact E468 native 5/5 and guards; promote P42 only if eligible. Continue ordered TODO. No merge/release until all gates.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -11944,20 +11972,20 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_E467_ACTIVITY_OUTBOX_CODED__E466_NATIVE_5_OF_5_AND_GUARDS_PASS__PARITY_HOLD",
-    "ci": "E466_NATIVE_5_OF_5_AND_GUARDS_PASS__E467_PENDING",
+    "code": "RUST_E468_MONITOR_CODED__E467_NATIVE_5_OF_5_AND_GUARDS_PASS__PARITY_HOLD",
+    "ci": "E467_NATIVE_5_OF_5_AND_GUARDS_PASS__E468_PENDING",
     "release": "HOLD_PARITY_AND_REQUIRED_GATES",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 48209315475,
-    "core_ci_source_sha": "1a0d8258e466052d7102dea3236dacddc29c588b",
+    "core_ci_run": 48210539652,
+    "core_ci_source_sha": "1adb611ec61ef647bf4d11d34ddbeb12a04904f3",
     "legacy_ci": "E441_EXACT_MAIN_BASE_6C50CF7_REPRODUCES_FOUR_FAILURE_FAMILIES__REQUIRED_APPLICABILITY_UNVERIFIED",
-    "host_ci_run": 48209315475,
-    "host_build": "E466_NATIVE_HOST_PASS",
-    "latest_candidate_sha": "1a0d8258e466052d7102dea3236dacddc29c588b",
-    "latest_candidate_ci": 48209315475,
-    "agent_build": "E466_CORE_AND_PACKAGE_SMOKE_PASS",
+    "host_ci_run": 48210539652,
+    "host_build": "E467_NATIVE_HOST_PASS",
+    "latest_candidate_sha": "1adb611ec61ef647bf4d11d34ddbeb12a04904f3",
+    "latest_candidate_ci": 48210539652,
+    "agent_build": "E467_CORE_AND_PACKAGE_SMOKE_PASS",
     "automation": "PROTECTED_RELEASE_PIN_REPAIRED__OPERATIONAL_AND_MIXED_FLEET_EVIDENCE_REQUIRED",
     "toolchain_candidate": "PINNED_PRIOR_EXACT_CI_PASS",
     "execution_policy": "D173_E362_PRODUCT_FIRST_CRITICAL_PATH__INTEGRATED_BATCHES",
@@ -11974,11 +12002,11 @@
     "release_key_verification": "OWNER_PUBLIC_PIN_ENFORCED__PROTECTED_SECRET_MATCH_PENDING",
     "isolated_test_policy": "E413_OWNER_APPROVED_PRIVATE_OFFLINE_TEST_ADMISSION__NO_LIVE_WORKER__PRODUCTION_PARITY_UNCHANGED",
     "parity_tracker": "relay-agent-rust/PARITY_CHECKLIST.md",
-    "parity_verified_items": 28,
+    "parity_verified_items": 29,
     "parity_total_items": 92,
     "parity_mapping": "RECONSTRUCTED_85_FILES_PLUS_7_SUBFLOWS__NOT_HISTORICAL_ID_EQUIVALENCE",
     "parity_coded_items": 1,
-    "parity_todo_items": 63,
+    "parity_todo_items": 62,
     "parity_next_queue": [
       "P01",
       "P06",
@@ -11992,9 +12020,9 @@
       "P31",
       "P33",
       "P35",
-      "P42",
       "P43",
-      "P44"
+      "P44",
+      "P45"
     ]
   }
 }

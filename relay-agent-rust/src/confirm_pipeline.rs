@@ -57,8 +57,7 @@ fn can_mutate(j:Job<'_>,now:i64)->bool{
 pub fn process(jobs:&[Job<'_>],rates:&mut impl Rate,web:&mut dyn Web,ready:Readiness,
     mut clock:impl FnMut()->i64,mut token:impl FnMut()->String,mut fence:impl FnMut()->bool)->BTreeMap<String,Outcome>{
     let mut outcomes=BTreeMap::new();let mut seen=HashSet::new();
-    let jobs=jobs.iter().copied().filter(|j|!j.work.id.is_empty()&&seen.insert(j.work.id.clone())).take(MAX_BATCH).collect::<Vec<_>>();
-    let started=clock();
+    let jobs=jobs.iter().copied().filter(|j|!j.work.id.trim().is_empty()&&seen.insert(j.work.id.clone())).take(MAX_BATCH).collect::<Vec<_>>();
     for j in &jobs{
         let w=j.work;
         match rates.check(w,clock()){
@@ -78,13 +77,14 @@ pub fn process(jobs:&[Job<'_>],rates:&mut impl Rate,web:&mut dyn Web,ready:Readi
     }
     let mut terms=Vec::new();
     for j in &eligible{if !terms.contains(&j.work.suffix){terms.push(j.work.suffix.clone());}}
+    let search_started=clock();
     let search=match web.search(&terms){
         Ok(s)=>s,Err(())=>{
-            for j in eligible{outcomes.insert(j.work.id.clone(),out("LOOKUP_ERROR","BROWSER_DOM_ERROR","",0,clock()-started));}
+            for j in eligible{outcomes.insert(j.work.id.clone(),out("LOOKUP_ERROR","BROWSER_DOM_ERROR","",0,clock().saturating_sub(search_started)));}
             return outcomes;
         }
     };
-    let search_ms=clock().saturating_sub(started);
+    let search_ms=clock().saturating_sub(search_started);
     let mut targets:BTreeMap<String,Vec<Job<'_>>>=BTreeMap::new();
     for j in eligible{
         let w=j.work;let Some(r)=search.rows.get(&w.suffix)else{
@@ -105,7 +105,7 @@ pub fn process(jobs:&[Job<'_>],rates:&mut impl Rate,web:&mut dyn Web,ready:Readi
                 else if !can_mutate(j,clock()){out("REQUEST_EXPIRED","BROWSER_DOM+D160_12S_MUTATION_FENCE",code,1,search_ms)}
                 else if r.unselectable(){out(if r.already_confirmed(){"ALREADY_CONFIRMED"}else{"PICKLIST_NOT_READY"},
                     "BROWSER_DOM+E140_EXACT_SAME_ROW_CHECKBOX",code,1,search_ms)}
-                else{targets.entry(code.clone()).or_default().push(j);continue;}
+                else{targets.entry(code.to_ascii_uppercase()).or_default().push(j);continue;}
             },
             n=>{let mut o=out("AMBIGUOUS_PICKLIST","BROWSER_DOM","",n,search_ms);o.candidates=r.candidates.clone();o},
         };
@@ -121,15 +121,20 @@ pub fn process(jobs:&[Job<'_>],rates:&mut impl Rate,web:&mut dyn Web,ready:Readi
     if targets.is_empty(){return outcomes;}
     let mut admitted=||fence()&&targets.values().flatten().all(|j|can_mutate(*j,clock()));
     if !admitted(){
-        for (code,group) in &targets{for j in group{outcomes.insert(j.work.id.clone(),defer("WMS_SESSION_REQUIRED","PRIMARY_GENERATION_CHANGED",code,search_ms));}}
+        for (code,group) in &targets{for j in group{
+            let mut o=defer("WMS_SESSION_REQUIRED","PRIMARY_GENERATION_CHANGED",code,search_ms);
+            o.route="ROLE_GENERATION_FENCE".into();outcomes.insert(j.work.id.clone(),o);
+        }}
         return outcomes;
     }
     drop(admitted);
     let times=targets.values().flatten().map(|j|j.time()).collect::<Vec<_>>();
     let budget=confirm_policy::browser_budget(&times,clock());
     let codes=targets.keys().cloned().collect::<Vec<_>>();
+    let mutation_started=clock();
     let b=web.confirm(&codes,budget.terminal_wait_ms as u64,budget.allow_ui_recovery,&mut token,
         &mut ||fence()&&targets.values().flatten().all(|j|can_mutate(*j,clock())));
+    let operation_ms=search_ms.saturating_add(clock().saturating_sub(mutation_started).max(0));
     let final_clicked=b.evidence==ClickEvidence::FinalClicked;
     let readback=final_clicked&&b.result=="WMS_CONFIRM_RESPONSE_MISSING"&&codes.len()==1&&
         web.readback(&codes[0],&targets[&codes[0]][0].work.suffix);
@@ -138,7 +143,7 @@ pub fn process(jobs:&[Job<'_>],rates:&mut impl Rate,web:&mut dyn Web,ready:Readi
         if b.recovery_reloaded{"+UI_RECOVERY_RELOAD"}else{""},if final_clicked{"+FINAL_CLICK"}else{"+PRE_FINAL"});
     for (code,group) in targets{
         for j in group{
-            let mut o=out(result,&cache,&code,1,clock().saturating_sub(started));o.should_ack=b.should_ack;
+            let mut o=out(result,&cache,&code,1,operation_ms);o.should_ack=b.should_ack;
             outcomes.insert(j.work.id.clone(),o);
         }
     }
@@ -178,6 +183,15 @@ mod tests{
         assert_eq!(o["c"].result,"NOT_FOUND");assert_eq!(o["d"].result,"AMBIGUOUS_PICKLIST");
         assert_eq!(r.miss,1);assert_eq!(w.calls,vec![vec!["PL123".to_string()]]);
     }
+    #[test]fn same_code_case_variants_share_one_mutation_and_blank_ids_are_ignored(){
+        let a=work("a","123");let b=work("b","0123");let blank=work(" ","999");
+        let mut r=Rates::default();let mut w=mock(search(vec![
+            ("123",row(&["PL0123"],&["PL0123"],&[])),
+            ("0123",row(&["pl0123"],&["pl0123"],&[]))],1));
+        let o=process(&[job(&a),job(&b),job(&blank)],&mut r,&mut w,ready(),||2000,||"test".into(),||true);
+        assert_eq!(o.len(),2);assert_eq!(w.calls,vec![vec!["PL0123".to_string()]]);
+        assert_eq!(o["a"].result,"CONFIRMED");assert_eq!(o["b"].result,"CONFIRMED");assert_eq!(r.clear,2);
+    }
     #[test]fn zero_table_never_strikes_and_preserves_for_ready_standby(){
         let a=work("a","123");let mut r=Rates::default();let mut w=mock(search(vec![("123",row(&[],&[],&[]))],0));
         let o=process(&[job(&a)],&mut r,&mut w,Readiness{ready_standby:true,recent_populated_view:true,..ready()},||2000,||"test".into(),||true);
@@ -187,7 +201,7 @@ mod tests{
         let a=work("a","123");let mut r=Rates::default();
         let search=search(vec![("123",row(&["PL123"],&["PL123"],&[]))],1);
         let mut w=mock(search.clone());let o=process(&[job(&a)],&mut r,&mut w,ready(),||2000,||"test".into(),||false);
-        assert!(!o["a"].should_ack);assert!(w.calls.is_empty());
+        assert!(!o["a"].should_ack);assert_eq!(o["a"].route,"ROLE_GENERATION_FENCE");assert!(w.calls.is_empty());
         r.fail_clear=true;let mut w=mock(search);let o=process(&[job(&a)],&mut r,&mut w,ready(),||2000,||"test".into(),||true);
         assert_eq!(o["a"].result,"CONFIRM_ERROR");assert!(!o["a"].should_ack);assert!(w.calls.is_empty());
     }

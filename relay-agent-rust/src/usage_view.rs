@@ -248,7 +248,7 @@ fn day_metrics(item:&Value,id:&str,now:i64,cycle_days:Option<f64>)->Option<[Stri
     let scope=item.get("scope").and_then(Value::as_str)==Some("CF_ACCOUNT_SHARED");
     let target=if id=="rtdb_monthly_sent"{format!("{} / tháng",amount(limit,&unit))}
         else if scope{format!("{} (quy hoạch TK chung)",amount(limit,&unit))}else{amount(limit,&unit)};
-    let projection=if gauge(id)||now-start<HOUR{None}else{
+    let projection=if item["status"].as_str()!=Some("OK")||gauge(id)||now-start<HOUR{None}else{
         let active=observed.range(start..=now).collect::<Vec<_>>();
         if active.len()<12{None}else{
             let first=*active.first()?.0;let last=*active.last()?.0;
@@ -436,6 +436,9 @@ mod tests{
         let row=day_metrics(&metric,"firestore_reads",now,None).unwrap();
         assert_eq!(row[0],"220");
         assert!(row[3].starts_with("2260 (4.5%)"));
+        metric["status"]=json!("BILLING_PERIOD");
+        assert!(day_metrics(&metric,"firestore_reads",now,None).unwrap()[3].starts_with("N/A"));
+        metric["status"]=json!("OK");
         let early=crate::ha_wire::utc_ms("2026-12-06T19:00:00Z").unwrap();
         assert!(day_metrics(&metric,"firestore_reads",early,None).unwrap()[3].starts_with("N/A"));
         metric["points"].as_array_mut().unwrap().pop();

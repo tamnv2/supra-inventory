@@ -299,20 +299,33 @@ fn flush(who:&Identity,s:&AuthenticatedSession,gateway:&str,cancel:&AtomicBool,r
 fn flush_with(who:&Identity,s:&AuthenticatedSession,gateway:&str,cancel:&AtomicBool,receipts:&mut Vec<Receipt>,mut stage:impl FnMut(&Value)->bool)->io::Result<bool>{
     let files=list(who)?;
     let mut awaiting_drive=false;
-    for (path,_,_) in files.iter().take(24){
+    let mut attempts=0;
+    for (path,_,_) in &files{
         if cancel.load(Ordering::Acquire)||s.expires_at_ms<=usage_guard::now_ms().saturating_add(60_000){return Ok(false);}
         let b=Bundle::read(who,path)?;
         if gateway.is_empty(){
             // Staging is not a Drive receipt. Keep the exact local bundle,
             // and use the shared handoff receipt; no duplicate staging loop.
             let marker=staged_path(who,&b);
-            if !marker.exists(){
-                if !stage(&b.value){return Ok(false);}
-                windows_session::atomic_write(&marker,b.id.as_bytes())?;
-            }
+            let staged=match File::open(&marker){
+                Ok(f)=>{
+                    let mut raw=String::new();f.take(65).read_to_string(&mut raw)?;
+                    // A corrupt marker must not silently suppress delivery.
+                    if raw!=b.id{return Err(invalid());}true
+                },
+                Err(e) if e.kind()==io::ErrorKind::NotFound=>false,
+                Err(e)=>return Err(e),
+            };
             awaiting_drive=true;
+            if staged{continue;}
+            if attempts>=24{break;}
+            attempts+=1;
+            if !stage(&b.value){return Ok(false);}
+            windows_session::atomic_write(&marker,b.id.as_bytes())?;
             continue;
         }
+        if attempts>=24{break;}
+        attempts+=1;
         if !crate::windows_http::upload_agent_log(gateway,&s.id_token,&b.value){return Ok(false);}
         let local=local_payload(b.value["kind"].as_str().ok_or_else(invalid)?,b.value["content"].as_str().ok_or_else(invalid)?)?;
         if !local.is_empty(){receipts.push(Receipt{first:b.first,last:b.last,hash:digest(local)});}
@@ -574,6 +587,29 @@ mod tests{
         assert!(!flush_with(&who,&s,"",&cancel,&mut receipts,|_|{calls+=1;true}).unwrap());
         assert_eq!(calls,2);assert_eq!(list(&who).unwrap().len(),2);
         fs::remove_dir_all(root).unwrap();
+    }
+    #[test]fn staged_prefix_does_not_starve_later_pending_bundles(){
+        let root=std::env::temp_dir().join(format!("supra-log-staged-prefix-{}",windows_session::fresh_guid().unwrap()));
+        let who=Identity{dir:root.clone(),instance:"fixture-1234".into(),machine:"fixture".into()};
+        fs::create_dir_all(who.pending()).unwrap();
+        let at=crate::ha_wire::utc_ms("2026-12-09T02:00:00Z").unwrap();
+        for offset in (0..50).step_by(2){
+            let row=format!("{} RUST Login count=1\n",stamp(at+offset).unwrap());
+            let b=Bundle::new(&who,"checkpoint",at+offset,at+offset+1,&row).unwrap();
+            fs::write(who.pending().join(format!("{}.json",b.id)),serde_json::to_vec(&b.value).unwrap()).unwrap();
+        }
+        let s=AuthenticatedSession{id_token:"fixture".into(),refresh_token:"fixture".into(),firebase_uid:"u".into(),app_user_id:"u".into(),login_name:"fixture".into(),role:"ADMIN".into(),base_role:"ADMIN".into(),expires_at_ms:i64::MAX};
+        let cancel=AtomicBool::new(false);let mut receipts=Vec::new();let mut calls=0;
+        assert!(!flush_with(&who,&s,"",&cancel,&mut receipts,|_|{calls+=1;true}).unwrap());
+        assert_eq!(calls,24);
+        assert!(!flush_with(&who,&s,"",&cancel,&mut receipts,|_|{calls+=1;true}).unwrap());
+        assert_eq!(calls,25);
+        assert!(!flush_with(&who,&s,"",&cancel,&mut receipts,|_|{calls+=1;true}).unwrap());
+        assert_eq!(calls,25);assert_eq!(list(&who).unwrap().len(),25);assert!(receipts.is_empty());
+        let path=list(&who).unwrap().remove(0).0;let b=Bundle::read(&who,&path).unwrap();
+        fs::write(staged_path(&who,&b),b"invalid-marker").unwrap();
+        assert!(flush_with(&who,&s,"",&cancel,&mut receipts,|_|panic!("corrupt marker")).is_err());
+        assert!(path.exists());fs::remove_dir_all(root).unwrap();
     }
     #[test]fn fallback_receipt_requires_exact_instance_and_bundle(){
         let root=std::env::temp_dir().join(format!("supra-log-fallback-{}-{}",std::process::id(),usage_guard::now_ms()));
