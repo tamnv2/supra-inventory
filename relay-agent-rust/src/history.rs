@@ -27,7 +27,7 @@ fn compact_rows(raw:&str)->io::Result<BTreeMap<String,Value>>{
     let mut rows=BTreeMap::new();
     for v in value.as_array().ok_or_else(invalid)?{
         let key=string(&v["r"]);
-        if key.is_empty()||key.len()>256{continue;}
+        if key.trim().is_empty()||key.len()>256{continue;}
         let row=Value::Object(FIELDS.iter().map(|(full,short)|{
             let value=if matches!(*short,"t"|"m"|"w"|"l"|"q"|"z"){json!(number(&v[*short]))}else{json!(string(&v[*short]))};
             (full.to_string(),value)
@@ -125,7 +125,7 @@ impl History{
     }
     pub(crate) fn record_pending_with_contractor(&mut self,now:i64,agent:&str,w:&crate::confirm_wire::Work,contractor:&str)->io::Result<()>{
         self.load_day(now)?;
-        if w.id.is_empty()||agent.trim().is_empty(){return Err(invalid());}
+        if w.id.trim().is_empty()||agent.trim().is_empty(){return Err(invalid());}
         if self.rows.contains_key(&w.id){return Ok(());}
         let row=json!({"request_id":w.id,"sent_at_ms":if w.client_sent_ms>0{w.client_sent_ms}else{w.created_ms},
             "user_id":w.picker_user_id,"employee_code":w.employee_code,"display_name":w.display_name,
@@ -189,6 +189,10 @@ mod tests{
         h.record_pending_with_contractor(now,"agent",&w,"Fixture contractor").unwrap();let revision=h.revision();h.record_pending(now,"agent",&w).unwrap();assert_eq!(h.revision(),revision);
         let mut reopened=History::new(base.clone());reopened.load_day(now).unwrap();assert_eq!(reopened.view(now).rows[0][5],"Đang xử lý");assert_eq!(reopened.view(now).rows[0][3],"Fixture contractor");
         assert!(!h.path("20000101").exists());assert!(h.dir.join("unrelated.jsonl").exists());fs::remove_dir_all(base).unwrap();
+    }
+    #[test]fn shared_history_rejects_whitespace_only_request_identity(){
+        let raw=r#"[{"r":" ","s":"Đang xử lý"},{"r":"valid","s":"Đã xác nhận"}]"#;
+        let rows=compact_rows(raw).unwrap();assert_eq!(rows.len(),1);assert!(rows.contains_key("valid"));
     }
     #[test]fn shared_history_merges_request_ids_and_keeps_terminal_detail(){
         let a=r#"[{"r":"a","t":2,"m":500,"s":"Đã xác nhận"},{"r":"b","t":1,"m":1,"s":"Lỗi"}]"#;

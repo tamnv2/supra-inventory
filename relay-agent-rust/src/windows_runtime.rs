@@ -163,6 +163,7 @@ pub struct NativeBusiness{
     locks:Option<crate::windows_realtime::LockListener>,rate_epoch:Arc<AtomicU64>,lock_next:i64,lock_backoff:i64,unlock_task:Option<ConsentTask>,
     pending:Option<crate::windows_realtime::PendingListener>,
     reconnect:crate::windows_realtime::Reconnect,
+    realtime_refresh_at:Option<std::time::Instant>,
     picker:PickerRoster,sync:Option<crate::windows_realtime::SyncListener>,sync_next:i64,sync_backoff:i64,
     sync_version:i64,coordination_signal:String,direct_seen:bool,sync_summary:Option<String>,activity:crate::windows_activity::Runtime,summary:crate::windows_summary::Runtime,
     consent:Option<Notice>,consent_stream:bool,consent_terminal:String,consent_poll:i64,consent_task:Option<ConsentTask>,
@@ -171,6 +172,12 @@ pub struct NativeBusiness{
     log_receipts:crate::windows_log_delivery::ReceiptQueue,
     roster_task:Option<RosterTask>,roster_last:i64,roster_snapshot:Vec<crate::picker_admin::Row>,manual_fleet:Option<Vec<crate::presence::View>>,fleet_serial:u64,manual_picker_at:i64,manual_sync_at:i64,reporter_task:Option<ReporterTask>,reporter_last:i64,reporter_at:i64,reporter_rows:Option<Vec<crate::picker_admin::Row>>,picker_serial:u64,
     kick_task:Option<KickTask>,kick_circuit:i64,call_close_task:Option<CallCloseTask>,contact_task:Option<ContactTask>,bulk_task:Option<BulkTask>,bulk_preview:Option<(i64,usize)>,own_calls:Vec<crate::picker_admin::CallRef>,remote_inbox:crate::remote_control::Inbox,remote_issue:Option<RemoteIssueTask>,remote_claim:Option<RemoteClaimTask>,
+}
+/// v195 D160 coalesces realtime token refresh attempts across all three
+/// listener lanes, including failed attempts; the business owner is per session.
+fn claim_realtime_refresh(last:&mut Option<std::time::Instant>,now:std::time::Instant)->bool{
+    if last.is_some_and(|at|now.checked_duration_since(at).is_some_and(|age|age<std::time::Duration::from_secs(5))){return false;}
+    *last=Some(now);true
 }
 /// v195 D119/FirestoreConfirmationTransport: local generation-fenced
 /// presence projection, used for the accepted active-PDA watchdog cadence.
@@ -324,7 +331,14 @@ impl PickerRoster{
             }
             for (id,mut p) in incoming{
                 if self.removed.get(&id).is_some_and(|g|p.generation<=*g){continue;}
-                if let Some(old)=self.rows.get(&id).filter(|old|old.generation==p.generation&&old.uid==p.uid){for (i,(v,prev)) in p.metadata.iter_mut().zip(&old.metadata).enumerate(){if v.is_empty()&&(i!=2||!p.picklist&&!old.picklist){*v=prev.clone();}}}
+                if let Some(old)=self.rows.get(&id).filter(|old|old.generation==p.generation&&old.uid==p.uid){
+                    for (i,(v,prev)) in p.metadata.iter_mut().zip(&old.metadata).enumerate(){
+                        // For the current exact actor, retain an already observed
+                        // direct contractor; shared metadata is only its fallback.
+                        if (i==0&&direct_seen&&!old.picklist&&!prev.trim().is_empty())||
+                            (v.is_empty()&&(i!=2||!p.picklist&&!old.picklist)){*v=prev.clone();}
+                    }
+                }
                 if self.rows.get(&id).is_none_or(|old|p.generation>old.generation||
                     p.generation==old.generation&&old.picklist&&!p.picklist||p.generation==old.generation&&old.uid==p.uid&&!p.picklist&&p.metadata!=old.metadata){
                     if self.rows.len()<2000||self.rows.contains_key(&id){self.rows.insert(id,p);}
@@ -721,7 +735,7 @@ impl<'a> SessionRuntime<'a>{
         history.load_day(now_ms()).map_err(|_|Error::HistoryStorage)?;
         let activity=crate::windows_activity::Runtime::load(self.paths.data.clone());
         let rate_epoch=Arc::new(AtomicU64::new(0));let mut confirm=crate::confirm_runtime::ConfirmRuntime::default();confirm.attach_rate_revision(rate_epoch.clone());
-        Ok(NativeBusiness{ha:self.start_ha()?,confirm,history,incident:Default::default(),incident_task:None,locks:None,rate_epoch,lock_next:0,lock_backoff:2000,unlock_task:None,fleet:Vec::new(),pending:None,reconnect:crate::windows_realtime::Reconnect::default(),picker:PickerRoster::default(),sync:None,sync_next:0,sync_backoff:2000,sync_version:0,coordination_signal:String::new(),direct_seen:false,sync_summary:None,activity,summary:Default::default(),
+        Ok(NativeBusiness{ha:self.start_ha()?,confirm,history,incident:Default::default(),incident_task:None,locks:None,rate_epoch,lock_next:0,lock_backoff:2000,unlock_task:None,fleet:Vec::new(),pending:None,reconnect:crate::windows_realtime::Reconnect::default(),realtime_refresh_at:None,picker:PickerRoster::default(),sync:None,sync_next:0,sync_backoff:2000,sync_version:0,coordination_signal:String::new(),direct_seen:false,sync_summary:None,activity,summary:Default::default(),
             consent:None,consent_stream:false,consent_terminal:String::new(),consent_poll:0,consent_task:None,
             handoff:None,handoff_seen:String::new(),handoff_receipt:None,handoff_sent:None,support_started:now_ms(),support_seen:String::new(),support_request:None,log_receipts:Default::default(),roster_task:None,roster_last:0,roster_snapshot:vec![],manual_fleet:None,fleet_serial:0,manual_picker_at:0,manual_sync_at:0,reporter_task:None,reporter_last:0,reporter_at:0,reporter_rows:None,picker_serial:0,kick_task:None,kick_circuit:0,call_close_task:None,contact_task:None,bulk_task:None,bulk_preview:None,own_calls:vec![],remote_inbox:Default::default(),remote_issue:None,remote_claim:None})
     }
@@ -935,7 +949,7 @@ impl<'a> SessionRuntime<'a>{
             reclaim_event=None;b.stop_sync()?;
             let (wait,next)=crate::windows_realtime::sync_retry(code,b.sync_backoff);
             b.sync_next=now_ms().saturating_add(wait);b.sync_backoff=next;
-            if code==tonic::Code::Unauthenticated{self.refresh_session(true)?;}
+            if code==tonic::Code::Unauthenticated&&claim_realtime_refresh(&mut b.realtime_refresh_at,std::time::Instant::now()){self.refresh_session(true)?;}
         }
         let owner=self.session.as_ref().is_some_and(|s|crate::vps_reclaim::is_owner(&s.login_name,&s.role,&s.base_role));
         if owner{
@@ -972,7 +986,7 @@ impl<'a> SessionRuntime<'a>{
             if let Some(code)=l.finished(){
                 b.locks=None;let(wait,next)=crate::windows_realtime::sync_retry(code,b.lock_backoff);
                 b.lock_next=now_ms().saturating_add(wait);b.lock_backoff=next;
-                if code==tonic::Code::Unauthenticated{self.refresh_session(true)?;}
+                if code==tonic::Code::Unauthenticated&&claim_realtime_refresh(&mut b.realtime_refresh_at,std::time::Instant::now()){self.refresh_session(true)?;}
             }
         }
         if b.locks.is_none()&&now_ms()>=b.lock_next{
@@ -1213,7 +1227,7 @@ impl<'a> SessionRuntime<'a>{
                 if !p.has_pending(){
                     b.stop_pending()?;
                     b.reconnect.failed(code,now_ms());
-                    if code==tonic::Code::Unauthenticated{self.refresh_session(true)?;}
+                    if code==tonic::Code::Unauthenticated&&claim_realtime_refresh(&mut b.realtime_refresh_at,std::time::Instant::now()){self.refresh_session(true)?;}
                 }
             }
         }
@@ -1435,6 +1449,15 @@ mod picker_convergence_tests{
     }use serde_json::json;
     fn direct(g:i64)->serde_json::Value{json!({"schema_version":{"integerValue":"4"},"presence_source":{"stringValue":"ANDROID_SESSION_AUTHORITY"},"pickers":{"arrayValue":{"values":[{"mapValue":{"fields":{"user_id":{"stringValue":"p"},"status":{"stringValue":"PDA_READY"},"session_generation":{"integerValue":g.to_string()}}}}]}}})}
     fn shared(rows:serde_json::Value,kicks:serde_json::Value)->serde_json::Value{json!({"schema_version":{"integerValue":"4"},"version":{"integerValue":"1"},"pickers_json":{"stringValue":rows.to_string()},"kicks_json":{"stringValue":kicks.to_string()}})}
+    #[test]fn realtime_refresh_is_shared_and_bounded_to_five_seconds(){
+        let t=std::time::Instant::now();let mut last=None;
+        assert!(claim_realtime_refresh(&mut last,t));
+        assert!(!claim_realtime_refresh(&mut last,t));
+        assert!(!claim_realtime_refresh(&mut last,t+std::time::Duration::from_millis(4999)));
+        assert!(claim_realtime_refresh(&mut last,t+std::time::Duration::from_secs(5)));
+        assert!(!claim_realtime_refresh(&mut last,t+std::time::Duration::from_millis(5001)));
+        let mut new_actor=None;assert!(claim_realtime_refresh(&mut new_actor,t));
+    }
     #[test]fn contractor_snapshot_prefers_direct_and_ignores_revoked_generation(){
         let mut r=PickerRoster::default();
         let mut f=direct(9);let item=&mut f["pickers"]["arrayValue"]["values"][0]["mapValue"]["fields"];
@@ -1445,6 +1468,13 @@ mod picker_convergence_tests{
         r.apply_shared(&old,true).unwrap();
         assert_eq!(r.contractor_snapshot().get(&("p".into(),"fixture".into(),9)).map(String::as_str),Some("direct contractor"));
         r.removed.insert("p".into(),9);assert!(r.contractor_snapshot().is_empty());
+        let mut next=direct(10);
+        let item=&mut next["pickers"]["arrayValue"]["values"][0]["mapValue"]["fields"];
+        item["firebase_uid"]=json!({"stringValue":"fixture"});
+        item["contractor_name"]=json!({"stringValue":"new contractor"});
+        assert!(r.apply_direct(&next));r.apply_shared(&old,true).unwrap();
+        let names=r.contractor_snapshot();
+        assert_eq!(names.get(&("p".into(),"fixture".into(),10)).map(String::as_str),Some("new contractor"));
     }
     #[test]fn shared_kick_and_delta_fence_newer_direct_generation(){
         let mut r=PickerRoster::default();
