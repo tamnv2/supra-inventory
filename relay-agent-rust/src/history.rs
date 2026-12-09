@@ -37,7 +37,9 @@ fn compact_rows(raw:&str)->io::Result<BTreeMap<String,Value>>{
     Ok(rows)
 }
 fn insert_row(rows:&mut BTreeMap<String,Value>,key:String,row:Value)->bool{
-    if rows.get(&key).is_some_and(|old|old==&row||(number(&old["operation_ms"])>number(&row["operation_ms"])&&string(&old["result"])!="Đang xử lý")){return false;}
+    if rows.get(&key).is_some_and(|old|old==&row||
+        (string(&old["result"])!="Đang xử lý"&&(string(&row["result"])=="Đang xử lý"||
+         number(&old["operation_ms"])>number(&row["operation_ms"])))){return false;}
     rows.insert(key,row);true
 }
 fn compact(rows:&BTreeMap<String,Value>)->String{
@@ -119,12 +121,15 @@ impl History{
         let mut raw=serde_json::to_vec(row).map_err(|_|invalid())?;raw.push(b'\n');file.write_all(&raw)?;file.flush()
     }
     pub fn record_pending(&mut self,now:i64,agent:&str,w:&crate::confirm_wire::Work)->io::Result<()>{
+        self.record_pending_with_contractor(now,agent,w,"")
+    }
+    pub(crate) fn record_pending_with_contractor(&mut self,now:i64,agent:&str,w:&crate::confirm_wire::Work,contractor:&str)->io::Result<()>{
         self.load_day(now)?;
         if w.id.is_empty()||agent.trim().is_empty(){return Err(invalid());}
         if self.rows.contains_key(&w.id){return Ok(());}
         let row=json!({"request_id":w.id,"sent_at_ms":if w.client_sent_ms>0{w.client_sent_ms}else{w.created_ms},
             "user_id":w.picker_user_id,"employee_code":w.employee_code,"display_name":w.display_name,
-            "contractor_name":"","input_text":w.suffix,"result":"Đang xử lý","full_picklist":"","operation_ms":0,
+            "contractor_name":contractor,"input_text":w.suffix,"result":"Đang xử lý","full_picklist":"","operation_ms":0,
             "wrong_count":0,"lock_level":0,"lock_minutes":0,"locked_until_ms":0,"processing_agent_user":agent});
         self.append(&row)?;self.rows.insert(w.id.clone(),row);self.revision=self.revision.saturating_add(1);Ok(())
     }
@@ -133,9 +138,10 @@ impl History{
         let Some(w)=doc.work()else{return Ok(());};
         if !o.should_ack||agent.trim().is_empty(){return Err(invalid());}
         self.load_day(now)?;
+        let contractor=if o.contractor.trim().is_empty(){self.rows.get(&w.id).map(|row|string(&row["contractor_name"])).unwrap_or("")}else{&o.contractor};
         let row=json!({"request_id":w.id,"sent_at_ms":if w.client_sent_ms>0{w.client_sent_ms}else{w.created_ms},
         "user_id":w.picker_user_id,"employee_code":w.employee_code,"display_name":w.display_name,
-        "contractor_name":o.contractor,"input_text":w.suffix,"result":result_text(&o.result),"full_picklist":o.resolved_code,
+        "contractor_name":contractor,"input_text":w.suffix,"result":result_text(&o.result),"full_picklist":o.resolved_code,
         "operation_ms":o.operation_ms.max(0),"wrong_count":if o.rate.newly_locked{3}else{o.rate.strike_count.max(0)},
         "lock_level":o.rate.lock_level.max(0),"lock_minutes":o.rate.lock_minutes.max(0),
         "locked_until_ms":o.rate.locked_until_ms.max(0),"processing_agent_user":agent});
@@ -180,8 +186,8 @@ mod tests{
         let _=fs::remove_dir_all(&base);let now=1800000000000;let mut h=History::new(base.clone());h.load_day(now).unwrap();
         fs::create_dir_all(&h.dir).unwrap();fs::write(h.path("20000101"),b"old").unwrap();fs::write(h.dir.join("unrelated.jsonl"),b"keep").unwrap();
         let w=crate::confirm_wire::Work{id:"fixture".into(),suffix:"123".into(),picker_uid:"uid".into(),picker_user_id:"user".into(),employee_code:"E".into(),display_name:"Fixture".into(),session_generation:1,client_sent_ms:now,created_ms:now,recovery_protocol:0};
-        h.record_pending(now,"agent",&w).unwrap();let revision=h.revision();h.record_pending(now,"agent",&w).unwrap();assert_eq!(h.revision(),revision);
-        let mut reopened=History::new(base.clone());reopened.load_day(now).unwrap();assert_eq!(reopened.view(now).rows[0][5],"Đang xử lý");
+        h.record_pending_with_contractor(now,"agent",&w,"Fixture contractor").unwrap();let revision=h.revision();h.record_pending(now,"agent",&w).unwrap();assert_eq!(h.revision(),revision);
+        let mut reopened=History::new(base.clone());reopened.load_day(now).unwrap();assert_eq!(reopened.view(now).rows[0][5],"Đang xử lý");assert_eq!(reopened.view(now).rows[0][3],"Fixture contractor");
         assert!(!h.path("20000101").exists());assert!(h.dir.join("unrelated.jsonl").exists());fs::remove_dir_all(base).unwrap();
     }
     #[test]fn shared_history_merges_request_ids_and_keeps_terminal_detail(){
@@ -189,5 +195,9 @@ mod tests{
         let b=r#"[{"r":"a","t":2,"m":100,"s":"Đang xử lý"},{"r":"c","t":3,"m":2,"s":"Đã xác nhận"}]"#;
         let m=compact_rows(&merge_compact(a,b).unwrap()).unwrap();
         assert_eq!(m.len(),3);assert_eq!(m["a"]["result"],"Đã xác nhận");
+        let terminal=r#"[{"r":"zero","t":1,"m":0,"s":"Đã xác nhận","c":"Fixture contractor"}]"#;
+        let pending=r#"[{"r":"zero","t":1,"m":0,"s":"Đang xử lý"}]"#;
+        let got=compact_rows(&merge_compact(terminal,pending).unwrap()).unwrap();
+        assert_eq!(got["zero"]["result"],"Đã xác nhận");assert_eq!(got["zero"]["contractor_name"],"Fixture contractor");
     }
 }

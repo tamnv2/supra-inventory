@@ -185,6 +185,17 @@ struct PickerRoster{
     revision:u64,
 }
 impl PickerRoster{
+    fn contractor_snapshot(&self)->std::collections::HashMap<(String,String,i64),String>{
+        let mut names=std::collections::HashMap::new();
+        // Shared baseline is a fallback; direct authority wins when both
+        // have the same exact user/UID/session generation.
+        for (id,p) in self.shared.iter().chain(self.rows.iter()){
+            if p.generation<=0||p.uid.trim().is_empty()||p.metadata[0].trim().is_empty()||
+                self.removed.get(id).is_some_and(|g|*g>=p.generation){continue;}
+            names.insert((id.clone(),p.uid.clone(),p.generation),p.metadata[0].clone());
+        }
+        names
+    }
     fn accepts_activity(&self,w:&crate::confirm_wire::Work)->bool{
         w.session_generation>0&&self.removed.get(&w.picker_user_id).is_none_or(|g|*g<w.session_generation)&&
             self.rows.get(&w.picker_user_id).is_none_or(|r|r.generation<=w.session_generation)
@@ -1262,6 +1273,8 @@ impl<'a> SessionRuntime<'a>{
         let sample=||{let mut l=local();l.now=now_ms();
             if !wms_ready{l.wms_ready=false;l.owned_browser=false;}l};
         let history_error=std::cell::Cell::new(false);
+        let contractors=if b.sync.as_ref().is_some_and(|l|l.connected())||crate::roster_view::manual_fresh(b.manual_sync_at,now_ms()){b.picker.contractor_snapshot()}else{Default::default()};
+        b.confirm.set_contractors(contractors.clone());
         let history=std::cell::RefCell::new(&mut b.history);
         let summary=&mut b.summary;
         let picker=std::cell::RefCell::new(&mut b.picker);
@@ -1274,7 +1287,8 @@ impl<'a> SessionRuntime<'a>{
                 if let Some(cancel)=sku_cancel{cancel.store(true,Ordering::Release);}
                 if picker.borrow().accepts_activity(w){activity.borrow_mut().observe(w,None,now_ms());}
                 picker.borrow_mut().observe(w);
-                if history.borrow_mut().record_pending(now_ms(),&agent,w).is_err(){history_error.set(true);}
+                let contractor=contractors.get(&(w.picker_user_id.clone(),w.picker_uid.clone(),w.session_generation)).map(String::as_str).unwrap_or("");
+                if history.borrow_mut().record_pending_with_contractor(now_ms(),&agent,w,contractor).is_err(){history_error.set(true);}
             },|doc,out|{
                 if let Some(w)=doc.work(){
                     summary.ack(w.created_ms);
@@ -1421,6 +1435,17 @@ mod picker_convergence_tests{
     }use serde_json::json;
     fn direct(g:i64)->serde_json::Value{json!({"schema_version":{"integerValue":"4"},"presence_source":{"stringValue":"ANDROID_SESSION_AUTHORITY"},"pickers":{"arrayValue":{"values":[{"mapValue":{"fields":{"user_id":{"stringValue":"p"},"status":{"stringValue":"PDA_READY"},"session_generation":{"integerValue":g.to_string()}}}}]}}})}
     fn shared(rows:serde_json::Value,kicks:serde_json::Value)->serde_json::Value{json!({"schema_version":{"integerValue":"4"},"version":{"integerValue":"1"},"pickers_json":{"stringValue":rows.to_string()},"kicks_json":{"stringValue":kicks.to_string()}})}
+    #[test]fn contractor_snapshot_prefers_direct_and_ignores_revoked_generation(){
+        let mut r=PickerRoster::default();
+        let mut f=direct(9);let item=&mut f["pickers"]["arrayValue"]["values"][0]["mapValue"]["fields"];
+        item["firebase_uid"]=json!({"stringValue":"fixture"});
+        item["contractor_name"]=json!({"stringValue":"direct contractor"});
+        assert!(r.apply_direct(&f));
+        let old=shared(json!([{"user_id":"p","firebase_uid":"fixture","session_generation":9,"contractor_name":"shared contractor"}]),json!([]));
+        r.apply_shared(&old,true).unwrap();
+        assert_eq!(r.contractor_snapshot().get(&("p".into(),"fixture".into(),9)).map(String::as_str),Some("direct contractor"));
+        r.removed.insert("p".into(),9);assert!(r.contractor_snapshot().is_empty());
+    }
     #[test]fn shared_kick_and_delta_fence_newer_direct_generation(){
         let mut r=PickerRoster::default();
         let old=shared(json!([{"user_id":"p","session_generation":10}]),json!([]));

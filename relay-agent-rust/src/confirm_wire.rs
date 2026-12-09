@@ -203,6 +203,9 @@ pub fn ack(t:&mut impl Transport,s:&AuthenticatedSession,d:&Pending,o:&Outcome,c
             Ok(r) if ok(r.status)=>return Ok(Ack::Durable),
             result=>{
                 if let Some(a)=read_ack(t,s,d,c,o){return Ok(a);}
+                // Firestore REST can encode a lost precondition as HTTP 400.
+                // Same original CAS only; never manufacture a new revision.
+                if result.as_ref().is_ok_and(|r|r.status==400&&serde_json::from_slice::<Value>(&r.body).ok().is_some_and(|v|v.pointer("/error/status").and_then(Value::as_str)==Some("FAILED_PRECONDITION"))){return Ok(Ack::Deferred);}
                 let e=match result{Ok(r)=>Error::Http(r.status),Err(e)=>e};
                 if matches!(e,Error::Http(409|412)){return Ok(Ack::Deferred);}
                 if attempt==3||!matches!(e,Error::Transport|Error::Http(401|403|408|429|500..=599)){return Err(e);}
@@ -262,6 +265,14 @@ mod tests{
         assert_eq!(w.calls.len(),2);assert!(valid_commit_body(&w.calls[0].2));
         let mut v:Value=serde_json::from_slice(&w.calls[0].2).unwrap();v["writes"][0]["currentDocument"]=Value::Null;
         assert!(!valid_commit_body(&serde_json::to_vec(&v).unwrap()));
+    }
+    #[test]fn canonical_precondition_loss_defers_without_retry_or_new_revision(){
+        let mut wire=wire([response(400,json!({"error":{"status":"FAILED_PRECONDITION"}})),response(404,Value::Null)]);
+        let d=parse(&doc()).unwrap();
+        assert_eq!(ack(&mut wire,&session(),&d,&outcome(),&ctx(),ts(),||true,|_|panic!("no retry")).unwrap(),Ack::Deferred);
+        assert_eq!(wire.calls.len(),2);
+        let mut wire=self::wire([response(400,json!({"error":{"status":"INVALID_ARGUMENT"}})),response(404,Value::Null)]);
+        assert_eq!(ack(&mut wire,&session(),&d,&outcome(),&ctx(),ts(),||true,|_|panic!("no retry")),Err(Error::Http(400)));
     }
     #[test]fn retry_same_cas_and_no_authority_no_io(){
         let mut w=wire([response(503,Value::Null),response(404,Value::Null),response(200,Value::Null)]);

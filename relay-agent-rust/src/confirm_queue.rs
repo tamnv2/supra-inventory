@@ -56,7 +56,7 @@ impl Cadence{
 }
 struct Terminal{owner:Owner,doc:Pending,outcome:Outcome,at:i64,durable:bool}
 #[derive(Default)]
-pub struct Queue{terminal:HashMap<String,Terminal>,pub cadence:Cadence}
+pub struct Queue{terminal:HashMap<String,Terminal>,pub cadence:Cadence,contractors:HashMap<(String,String,i64),String>}
 #[derive(Default,Debug,PartialEq,Eq)]
 pub struct Stats{pub pending:usize,pub acked:usize,pub foreign_terminal:usize,pub deferred:usize,pub control_acked:usize}
 fn same_request(a:&Pending,b:&Pending)->bool{
@@ -64,6 +64,9 @@ fn same_request(a:&Pending,b:&Pending)->bool{
         x.picker_user_id==y.picker_user_id&&x.session_generation==y.session_generation&&x.created_ms==y.created_ms)
 }
 impl Queue{
+    /// One-cycle read-only metadata, supplied by the already-observed roster.
+    /// Exact actor and generation prevent reused user IDs borrowing labels.
+    pub(crate) fn set_contractors(&mut self,rows:HashMap<(String,String,i64),String>){self.contractors=rows;}
     /// Listener payload is consumed first; REST is an independent watchdog.
     /// Never replay a WMS action merely because terminal ACK was uncertain.
     /// All mutable provider operations stay on this single authenticated owner.
@@ -72,6 +75,7 @@ impl Queue{
         mut clock:impl FnMut()->i64,mut token:impl FnMut()->String,mut sleep:impl FnMut(u64),
         mut presence:impl FnMut(&serde_json::Value)->Option<i64>,mut observed:impl FnMut(&confirm_wire::Work),mut durable:impl FnMut(&Pending,&Outcome))->Stats{
         let mut stats=Stats::default();let now=clock();
+        let contractors=std::mem::take(&mut self.contractors);
         self.terminal.retain(|_,x|(0..60_000).contains(&now.saturating_sub(x.at)));
         let Some(owner)=authority.owner().filter(|o|o.valid_for(s,c))else{return stats;};
         let mut cycle=Cycle::default();
@@ -129,7 +133,10 @@ impl Queue{
                 ||authority.owner().as_ref()==Some(&owner)&&authority.verify_mutation());
             drop(jobs);
             for (doc,_) in accepted{
-                let Some(out)=outcomes.remove(doc.id())else{stats.deferred+=1;continue;};
+                let Some(mut out)=outcomes.remove(doc.id())else{stats.deferred+=1;continue;};
+                if out.contractor.trim().is_empty(){if let Some(w)=doc.work(){
+                    if let Some(name)=contractors.get(&(w.picker_user_id.clone(),w.picker_uid.clone(),w.session_generation)){out.contractor=name.clone();}
+                }}
                 if !out.should_ack{stats.deferred+=1;continue;}
                 let id=doc.id().to_owned();
                 // Cache terminal evidence BEFORE trying network ACK. The
@@ -202,6 +209,19 @@ mod tests{
         assert_eq!(a.pending,1);assert_eq!(a.acked,0);assert_eq!(web.clicks,1);assert_eq!(observed,1);
         let b=q.cycle(&mut t,&s,&c,&mut auth,&mut rates,&mut web,ready(),vec![pending()],None,now,||"test".into(),|_|{},|_|None,|_|{},|_,_|durable+=1);
         assert_eq!(b.acked,1);assert_eq!(web.clicks,1);assert_eq!(durable,1);
+    }
+    #[test]fn roster_contractor_is_actor_bound_and_captured_in_durable_outcome(){
+        for (uid,expected) in [("picker","Fixture contractor"),("foreign","")]{
+            let mut q=Queue::default();
+            q.set_contractors([(("user".into(),uid.into(),0),"Fixture contractor".into())].into());
+            let mut auth=Auth{current:Some(owner()),allowed:true};let s=session();
+            let c=AckContext{instance:"rust",machine:"pc",network:"OFFICE"};
+            let mut rates=Rates;let mut web=Browser::default();
+            let mut t=Wire{r:[status(200)].into(),calls:0};
+            let result=q.cycle(&mut t,&s,&c,&mut auth,&mut rates,&mut web,ready(),vec![pending()],None,
+                now,||"test".into(),|_|{},|_|None,|_|{},|_,o|assert_eq!(o.contractor,expected));
+            assert_eq!(result.acked,1);assert_eq!(web.clicks,1);assert!(q.contractors.is_empty());
+        }
     }
     #[test]fn stale_watchdog_and_nonprimary_never_act(){
         let mut q=Queue::default();let mut auth=Auth{current:Some(owner()),allowed:false};let s=session();

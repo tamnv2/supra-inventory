@@ -18,30 +18,30 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E469",
+    "checkpoint_id": "D173-E470",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "RUST_E469_PHYSICAL_AUDIT_8_DIRECT_PASS_RATE_CODED__E468_NATIVE_5_OF_5_AND_GUARDS_PASS__PARITY_HOLD",
+    "status": "RUST_E470_TARGETED_CONTRACTOR_ACK_HISTORY_REPAIRS__E469_NATIVE_5_OF_5_AND_GUARDS_PASS__PARITY_HOLD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
     "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
-    "source_ci_sha": "f18c4981d8d6e96e994fe765e568c0ed249cca4b",
+    "source_ci_sha": "6b741fbd43843bd56f0f298687da46b99af8eb97",
     "source_ci_run_ids": [
-      48214463074,
-      48214462914,
-      48214462980,
-      48214462962
+      48218260502,
+      48218260906,
+      48218260763,
+      48218260335
     ],
     "code_scoped_pass": false,
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "E468 exact native 5/5 and three guards PASS; promote P42. Owner E469 physical-file audit selected 25 TODO; direct source PASS P22/P46/P48/P53/P54/P57/P70/P75 using existing exact E468 evidence (8); P69 CODED with two regressions; 16 remaining selected obligations partial/TODO. 38 PASS/1 CODED/53 TODO; E469 native pending. No history rewind to E465/E466.",
-    "parity_verified_items": 38,
-    "parity_coded_items": 1,
-    "parity_todo_items": 53,
+    "scope": "E469 exact native 5/5 and three guards PASS; promote P69. E470 selected prior 16 TODO + next 11 (27), direct PASS P55/P64 (2), repairs P44/P47/P58 partial, contractor/ACK/history tests; 41 PASS/0 CODED/51 TODO. Remaining 25 selected TODO have explicit NEXT anchors; E470 native pending.",
+    "parity_verified_items": 41,
+    "parity_coded_items": 0,
+    "parity_todo_items": 51,
     "parity_tracker": "relay-agent-rust/PARITY_CHECKLIST.md",
     "parity_next_queue": [
       "P01",
@@ -63,12 +63,14 @@
       "P50",
       "P51",
       "P52",
-      "P55",
       "P56",
       "P58",
       "P59",
       "P60",
-      "P61"
+      "P61",
+      "P62",
+      "P63",
+      "P65"
     ],
     "parity_total_items": 92
   },
