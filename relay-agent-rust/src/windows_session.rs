@@ -64,6 +64,23 @@ fn dpapi_with_entropy(input:&[u8],decrypt:bool,entropy:Option<&[u8]>)->io::Resul
     }
     Ok(Secret(unsafe{slice::from_raw_parts(out.0.data,out.0.len as usize)}.to_vec()))
 }
+// Rust-only E175 metadata, protected for the current Windows user and
+// domain-separated from session/exit secrets. The caller validates the cache.
+const NETWORK_CACHE_ENTROPY:&[u8]=b"SUPRA-RUST-V2-NETWORK-CAPABILITY";
+pub(crate) fn load_network_cache(data:&Path)->io::Result<Vec<u8>>{
+    use std::io::Read;
+    let mut bytes=Vec::new();fs::File::open(data.join("network-capability.dpapi"))?.take(16_385).read_to_end(&mut bytes)?;
+    if bytes.len()>16_384{return Err(io::Error::new(io::ErrorKind::InvalidData,"NETWORK_CACHE_OVERSIZE"));}
+    let raw=dpapi_with_entropy(&bytes,true,Some(NETWORK_CACHE_ENTROPY))?;
+    if raw.0.len()>8192{return Err(io::Error::new(io::ErrorKind::InvalidData,"NETWORK_CACHE_OVERSIZE"));}
+    Ok(raw.0.clone())
+}
+pub(crate) fn save_network_cache(data:&Path,raw:&[u8])->io::Result<()>{
+    if raw.len()>8192{return Err(io::Error::new(io::ErrorKind::InvalidData,"NETWORK_CACHE_OVERSIZE"));}
+    let encrypted=dpapi_with_entropy(raw,false,Some(NETWORK_CACHE_ENTROPY))?;
+    if encrypted.0.len()>16_384{return Err(io::Error::new(io::ErrorKind::InvalidData,"NETWORK_CACHE_OVERSIZE"));}
+    atomic_write(&data.join("network-capability.dpapi"),&encrypted.0)
+}
 pub fn fresh_guid()->io::Result<String>{
     let mut guid=Guid::default();
     let hr=unsafe{CoCreateGuid(&mut guid)};

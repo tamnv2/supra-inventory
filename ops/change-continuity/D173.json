@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E487",
+    "id": "D173-E488",
     "date_vn": "2026-12-09",
-    "summary": "E486 already existed at live PR1006 HEAD. E486 exact Native 5/5 and Authority/State/D172 3/3 PASS; P44 and P49 promoted PASS under Owner criterion. 63 PASS/0 CODED/29 TODO. No additional runtime code completed; 6–10 new TODO target not met. Source findings recorded without claiming closure; no C#/D172/Stable/main/provider mutation.",
-    "status": "RUST_E487_E486_NATIVE_5_OF_5_PASS__63_OF_92_PARITY__29_TODO__PARITY_HOLD",
+    "summary": "E488 implements P74 v195 E175 local display-only network fingerprint and DPAPI 8-entry cache, integrated with existing native epoch worker and status label; no extra provider probe, timer, route or credential path. 63 PASS/1 CODED/28 TODO. Exact E488 Native pending. 6–10 target not met; other mapped obligations remain open.",
+    "status": "RUST_E488_E175_NETWORK_CACHE_CODED__63_PASS_1_CODED_28_TODO__PARITY_HOLD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -11212,6 +11212,30 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E488",
+      "date_vn": "2026-12-09",
+      "kind": "TECHNICAL_FINDING",
+      "owner_approval": true,
+      "change_id": "D173",
+      "topic": "Port E175 display-only network capability cache in native epoch lane",
+      "status": "RUST_E488_E175_NETWORK_CACHE_CODED__63_PASS_1_CODED_28_TODO__PARITY_HOLD",
+      "facts": [
+        "E488 implements P74 v195 E175 local display-only network fingerprint and DPAPI 8-entry cache, integrated with existing native epoch worker and status label; no extra provider probe, timer, route or credential path. 63 PASS/1 CODED/28 TODO. Exact E488 Native pending. 6–10 target not met; other mapped obligations remain open.",
+        "P74: network fingerprint uses local connected adapter identities, gateway addresses and existing WLAN profile only in memory, deterministic length-framed SHA256, no raw names/IP persisted. Cache current-user DPAPI with Rust-only entropy, bounded 8 entries/16KiB file, corrupted data ignored, oldest entry evicted, preview labelled cached and distinct from verified Mode. Fresh explicit probe ignores cache; existing epoch fence checked before/after existing two read-only probes; changed fingerprint rejects stale result. Native UI uses display_text only for label; all business consumers still use mode(). Unit coverage for fingerprint order/profile/gateway sensitivity, bounded cache, DPAPI/corruption and unknown rejection. No installed Windows Office/PAC proof; exact CI pending.",
+        "Pinned v195 D173E175NetworkCapability.cs and D168NetworkRoute.cs. Uses existing windows-sys crate with WinSock feature for GetAdaptersAddresses; no new dependency version or lockfile change. Existing configured SKU profile and transport auth unchanged. No local full cargo test, sandbox Git DNS unavailable. E487 three guards PASS; Native running at initial check. Other TODOs remain, no partial item promoted."
+      ],
+      "evidence": "E486 exact 8e527ea94d8424978f3cddf7d9959d83d143268b Native 48345849670 5/5 and guards 48345851416, 48345851429, 48345849898 PASS. E488 tests added; exact CI pending.",
+      "unverified": [
+        "E488 exact Native 5/5 and three guards; 28 remaining TODOs; Windows field proxy behavior and signed distribution."
+      ],
+      "next_action": "Verify E488 exact native and three guards; promote P74 only on PASS. Continue remaining physical source clusters without repeating closed obligations.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -12520,8 +12544,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_E487_E486_NATIVE_5_OF_5_PASS__63_OF_92_PARITY__29_TODO__PARITY_HOLD",
-    "ci": "E486_NATIVE_5_OF_5_AND_GUARDS_PASS__E487_DOCS_ONLY",
+    "code": "RUST_E488_E175_NETWORK_CACHE_CODED__63_PASS_1_CODED_28_TODO__PARITY_HOLD",
+    "ci": "E486_NATIVE_5_OF_5_AND_GUARDS_PASS__E488_PENDING",
     "release": "HOLD_PARITY_AND_REQUIRED_GATES",
     "field_pass": false,
     "owner_pass": false,
@@ -12553,8 +12577,8 @@
     "parity_verified_items": 63,
     "parity_total_items": 92,
     "parity_mapping": "RECONSTRUCTED_85_FILES_PLUS_7_SUBFLOWS__NOT_HISTORICAL_ID_EQUIVALENCE",
-    "parity_coded_items": 0,
-    "parity_todo_items": 29,
+    "parity_coded_items": 1,
+    "parity_todo_items": 28,
     "parity_next_queue": [
       "P01",
       "P06",
@@ -12576,7 +12600,6 @@
       "P61",
       "P63",
       "P68",
-      "P74",
       "P76",
       "P77",
       "P78",

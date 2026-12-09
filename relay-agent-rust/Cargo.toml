@@ -32,4 +32,4 @@ tonic = { version = "=0.14.9", default-features = false, features = ["channel", 
 tokio = { version = "1", features = ["rt", "time", "sync", "macros", "net", "io-util"] }
 tokio-stream = "0.1"
 prost-types = "0.14"
-windows-sys = { version = "=0.61.2", features = ["Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }

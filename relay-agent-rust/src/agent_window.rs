@@ -701,7 +701,7 @@ impl ApplicationBusiness{
             self.changed_browser();
         }
         if !self.network_attempted{
-            self.network_attempted=true;self.network=windows_network::Runtime::start(wake.clone()).ok();
+            self.network_attempted=true;self.network=windows_network::Runtime::start_with_cache(wake.clone(),Some(runtime.usage_cache_dir().to_path_buf())).ok();
         }
         if let Some(n)=self.network.as_mut(){
             if n.observe_epoch(){
@@ -718,7 +718,7 @@ impl ApplicationBusiness{
         }
         let mode=self.network.as_ref().map_or(Mode::Unknown,|n|n.mode());
         let working=self.network.as_ref().is_some_and(|n|n.working());
-        let display=(mode.text(),working);
+        let display=(self.network.as_ref().map_or(Mode::Unknown.text(),|n|n.display_text()),working);
         if self.network_display!=Some(display){
             self.network_display=Some(display);log.record(LogCode::NetworkTransition,1);let _=notify(tx,window,Event::NetworkStatus(display.0,display.1));
         }

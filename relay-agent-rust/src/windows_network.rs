@@ -19,6 +19,15 @@ impl Mode{
     pub fn text(self)->&'static str{match self{Self::Full=>"Mạng: Bình thường",Self::Office=>"Mạng: Chỉ truy cập được Firebase",
         Self::Restricted=>"Mạng: Chỉ truy cập được Cloudflare",Self::Unavailable=>"Mạng: Không truy cập được",Self::Unknown=>"Mạng: Chưa xác định"}}
     pub fn blocks_worker(self)->bool{matches!(self,Self::Office|Self::Unavailable)}
+    fn cache_code(self)->Option<&'static str>{match self{Self::Full=>Some("FULL"),Self::Office=>Some("OFFICE"),Self::Restricted=>Some("RESTRICTED"),Self::Unavailable=>Some("UNAVAILABLE"),Self::Unknown=>None}}
+    fn cached_text(self)->&'static str{match self{
+        Self::Full=>"Mạng: Bình thường · đã lưu, đang kiểm tra",
+        Self::Office=>"Mạng: Chỉ truy cập được Firebase · đã lưu, đang kiểm tra",
+        Self::Restricted=>"Mạng: Chỉ truy cập được Cloudflare · đã lưu, đang kiểm tra",
+        Self::Unavailable=>"Mạng: Không truy cập được · đã lưu, đang kiểm tra",
+        Self::Unknown=>Self::Unknown.text(),
+    }}
+    fn from_cache(s:&str)->Option<Self>{match s{"FULL"=>Some(Self::Full),"OFFICE"=>Some(Self::Office),"RESTRICTED"=>Some(Self::Restricted),"UNAVAILABLE"=>Some(Self::Unavailable),_=>None}}
 }
 type Wake=Arc<dyn Fn()+Send+Sync>;
 struct Callback{epoch:Arc<AtomicU64>,wake:Wake}
@@ -51,43 +60,177 @@ impl Drop for Watch{
         if unsafe{CancelMibChangeNotify2(self.handle)}==0{unsafe{drop(Box::from_raw(self.context));}}
     }
 }
+// Cache is display only. Neither the raw network identity nor a cached
+// classification is admitted into Mode, HA, SKU or provider authorization.
+const CACHE_LIMIT:usize=8;
+type CapabilityCache=std::collections::BTreeMap<String,String>;
+fn fingerprint_key(s:&str)->bool{s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f'))}
+fn cached_item(s:&str)->Option<(Mode,i64)>{
+    let (mode,time)=s.split_once('|')?;
+    let at=time.parse::<i64>().ok().filter(|n|*n>0)?;
+    Some((Mode::from_cache(mode)?,at))
+}
+fn read_cache(data:&Path)->CapabilityCache{
+    let Ok(raw)=crate::windows_session::load_network_cache(data)else{return Default::default();};
+    let Ok(mut map)=serde_json::from_slice::<CapabilityCache>(&raw)else{return Default::default();};
+    if map.len()>CACHE_LIMIT{return Default::default();}
+    map.retain(|key,value|fingerprint_key(key)&&cached_item(value).is_some());map
+}
+fn put_cache(map:&mut CapabilityCache,key:&str,mode:Mode,at:i64)->bool{
+    let Some(code)=mode.cache_code()else{return false;};
+    if !fingerprint_key(key)||at<=0{return false;}
+    map.insert(key.to_owned(),format!("{code}|{at}"));
+    while map.len()>CACHE_LIMIT{
+        let oldest=map.iter().filter(|(k,_)|k.as_str()!=key)
+            .min_by_key(|(_,v)|cached_item(v).map_or(0,|(_,at)|at))
+            .map(|(k,_)|k.clone());
+        let Some(oldest)=oldest else{return false;};map.remove(&oldest);
+    }
+    true
+}
+// Length framing avoids collisions between profile, adapter and gateway fields;
+// sort adapter names and gateways so OS enumeration order cannot change a key.
+fn fingerprint(profile:Option<&str>,mut adapters:Vec<(Vec<u8>,Vec<Vec<u8>>)>) -> Option<String>{
+    use sha2::{Digest,Sha256};
+    if profile.is_none()&&adapters.is_empty(){return None;}
+    adapters.sort_by(|a,b|a.0.cmp(&b.0));
+    if adapters.windows(2).any(|w|w[0].0==w[1].0){return None;}
+    let mut h=Sha256::new();
+    h.update(b"SUPRA-RUST-E175-NETWORK\0");
+    fn part(h:&mut Sha256,v:&[u8]){h.update((v.len() as u64).to_le_bytes());h.update(v);}
+    part(&mut h,profile.unwrap_or("").as_bytes());
+    for (name,mut gateways) in adapters{
+        gateways.sort();gateways.dedup();
+        part(&mut h,&name);h.update((gateways.len() as u64).to_le_bytes());
+        for gateway in gateways{part(&mut h,&gateway);}
+    }
+    Some(format!("{:x}",h.finalize()))
+}
+fn network_fingerprint()->Option<String>{
+    use windows_sys::Win32::NetworkManagement::IpHelper::{GetAdaptersAddresses,IP_ADAPTER_ADDRESSES_LH,IP_ADAPTER_GATEWAY_ADDRESS_LH};
+    use std::mem::{size_of,align_of};
+    // GAA_FLAG_SKIP_UNICAST|ANYCAST|MULTICAST|DNS_SERVER|INCLUDE_GATEWAYS.
+    // This is a bounded local OS snapshot, not a network probe.
+    const FLAGS:u32=1|2|4|8|128;
+    let mut size=15_000u32;
+    let mut buffer=vec![0u64;(size as usize).div_ceil(8)];
+    let mut result=unsafe{GetAdaptersAddresses(0,FLAGS,ptr::null_mut(),buffer.as_mut_ptr().cast(),&mut size)};
+    if result==111{
+        if size==0||size>1024*1024{return None;}
+        buffer.resize((size as usize).div_ceil(8),0);
+        result=unsafe{GetAdaptersAddresses(0,FLAGS,ptr::null_mut(),buffer.as_mut_ptr().cast(),&mut size)};
+    }
+    if result!=0||size==0||size as usize>buffer.len()*8{return None;}
+    let base=buffer.as_ptr() as usize;let end=base.checked_add(buffer.len()*8)?;
+    let inside=|p:usize,len:usize,align:usize|p>=base&&p%align==0&&p.checked_add(len).is_some_and(|n|n<=end);
+    let mut row=buffer.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+    let mut adapters=Vec::new();let mut wifi=false;let mut count=0;
+    while !row.is_null(){
+        count+=1;
+        if count>256||!inside(row as usize,size_of::<IP_ADAPTER_ADDRESSES_LH>(),align_of::<IP_ADAPTER_ADDRESSES_LH>()){return None;}
+        let a=unsafe{&*row};
+        if a.OperStatus==1&&a.IfType!=24{
+            let p=a.AdapterName as usize;
+            if !inside(p,1,1){return None;}
+            let raw=unsafe{std::slice::from_raw_parts(a.AdapterName as *const u8,(end-p).min(512))};
+            let n=raw.iter().position(|b|*b==0)?;
+            if n==0{return None;}
+            wifi|=a.IfType==71;
+            let mut gateways=Vec::new();let mut g=a.FirstGatewayAddress as *const IP_ADAPTER_GATEWAY_ADDRESS_LH;
+            while !g.is_null(){
+                if gateways.len()>=64||!inside(g as usize,size_of::<IP_ADAPTER_GATEWAY_ADDRESS_LH>(),align_of::<IP_ADAPTER_GATEWAY_ADDRESS_LH>()){return None;}
+                let item=unsafe{&*g};
+                let len=usize::try_from(item.Address.iSockaddrLength).ok()?;
+                let addr=item.Address.lpSockaddr as *const u8;
+                if len<2||len>128||!inside(addr as usize,len,2){return None;}
+                let bytes=unsafe{std::slice::from_raw_parts(addr,len)};
+                let family=u16::from_ne_bytes([bytes[0],bytes[1]]);
+                let key=match family{
+                    2 if len>=16=>[&bytes[..2],&bytes[4..8]].concat(),
+                    23 if len>=28=>[&bytes[..2],&bytes[8..28]].concat(),
+                    _=>return None,
+                };
+                gateways.push(key);g=item.Next;
+            }
+            adapters.push((raw[..n].to_vec(),gateways));
+        }
+        row=a.Next;
+    }
+    // Reuse the existing bounded OS profile lookup only on a connected WLAN.
+    // If the profile is ambiguous or unavailable, skip caching rather than
+    // treating different Wi-Fi networks on the same adapter as equivalent.
+    let profile=if wifi{Some(current_profile()?)}else{None};
+    fingerprint(profile.as_deref(),adapters)
+}
 pub struct Runtime{
     _watch:Watch,epoch:Arc<AtomicU64>,seen:u64,mode:Mode,wake:Wake,
-    due:bool,task:Option<JoinHandle<(u64,Mode)>>,
+    due:bool,force:bool,data:Option<PathBuf>,preview:Arc<Mutex<Option<(u64,Mode)>>>,
+    task:Option<JoinHandle<(u64,Mode)>>,
 }
 impl Runtime{
-    pub fn start(wake:Wake)->io::Result<Self>{
+    pub fn start(wake:Wake)->io::Result<Self>{Self::start_with_cache(wake,None)}
+    pub fn start_with_cache(wake:Wake,data:Option<PathBuf>)->io::Result<Self>{
         let epoch=Arc::new(AtomicU64::new(1));let watch=Watch::start(epoch.clone(),wake.clone())?;
-        Ok(Self{_watch:watch,epoch,seen:1,mode:Mode::Unknown,wake,due:true,task:None})
+        Ok(Self{_watch:watch,epoch,seen:1,mode:Mode::Unknown,wake,due:true,force:false,data,preview:Arc::new(Mutex::new(None)),task:None})
     }
     pub fn epoch(&self)->(Arc<AtomicU64>,u64){(self.epoch.clone(),self.seen)}
     pub fn mode(&self)->Mode{if self.epoch.load(Ordering::Acquire)==self.seen{self.mode}else{Mode::Unknown}}
+    pub fn display_text(&self)->&'static str{
+        if self.task.is_some()&&self.epoch.load(Ordering::Acquire)==self.seen{
+            if let Ok(guard)=self.preview.lock(){if let Some((epoch,mode))=*guard{if epoch==self.seen{return mode.cached_text();}}}
+        }
+        self.mode().text()
+    }
+    fn clear_preview(&self){if let Ok(mut p)=self.preview.lock(){*p=None;}}
     pub fn working(&self)->bool{self.task.is_some()}
     pub fn observe_epoch(&mut self)->bool{
         let now=self.epoch.load(Ordering::Acquire);
         if now==self.seen{return false;}
-        self.seen=now;self.mode=Mode::Unknown;self.due=true;true
+        self.seen=now;self.mode=Mode::Unknown;self.due=true;self.force=false;self.clear_preview();true
     }
     pub fn request_refresh(&mut self){
-        if self.task.is_none(){self.mode=Mode::Unknown;self.due=true;}
+        if self.task.is_none(){self.mode=Mode::Unknown;self.due=true;self.force=true;self.clear_preview();}
     }
     pub fn needs_probe(&self)->bool{self.due&&self.task.is_none()}
     pub fn begin(&mut self,session:Arc<AuthenticatedSession>)->io::Result<()>{
         if !self.needs_probe(){return Ok(());}
-        let epoch=self.seen;let wake=self.wake.clone();
+        let epoch=self.seen;let wake=self.wake.clone();let observed=self.epoch.clone();
+        let data=self.data.clone();let preview=self.preview.clone();let force=self.force;
         let task=thread::Builder::new().name("supra-network-capability".into()).spawn(move||{
+            let first=data.as_ref().and_then(|_|network_fingerprint());
+            if let (Some(data),Some(key))=(&data,&first){
+                if !force&&observed.load(Ordering::Acquire)==epoch{
+                    if let Some((mode,_))=read_cache(data).get(key).and_then(|v|cached_item(v)){
+                        if let Ok(mut p)=preview.lock(){*p=Some((epoch,mode));}
+                        wake();
+                    }
+                }
+            }
+            // Do not spend provider reads on an epoch already invalidated.
+            if observed.load(Ordering::Acquire)!=epoch{wake();return (epoch,Mode::Unknown);}
             let (fire,worker)=thread::scope(|s|{
                 let f=s.spawn(||crate::windows_http::probe_firestore_capability(&session.id_token));
                 let w=s.spawn(||crate::windows_http::probe_worker_capability(&session.id_token));
                 (f.join().unwrap_or(Reachability::Unknown),w.join().unwrap_or(Reachability::Unknown))
             });
-            wake();(epoch,Mode::classify(fire,worker))
+            let mode=Mode::classify(fire,worker);
+            if observed.load(Ordering::Acquire)!=epoch{wake();return (epoch,Mode::Unknown);}
+            if let (Some(data),Some(first))=(&data,&first){
+                let last=network_fingerprint();
+                if last.as_ref()!=Some(first)||observed.load(Ordering::Acquire)!=epoch{wake();return (epoch,Mode::Unknown);}
+                let mut cache=read_cache(data);
+                if put_cache(&mut cache,first,mode,crate::usage_guard::now_ms()/1000){
+                    if let Ok(raw)=serde_json::to_vec(&cache){let _=crate::windows_session::save_network_cache(data,&raw);}
+                }
+            }
+            wake();(epoch,mode)
         })?;
-        self.task=Some(task);self.due=false;Ok(())
+        self.task=Some(task);self.due=false;self.force=false;Ok(())
     }
     pub fn reap(&mut self)->bool{
         if !self.task.as_ref().is_some_and(|t|t.is_finished()){return false;}
         let Some(task)=self.task.take()else{return false;};
+        self.clear_preview();
         if let Ok((epoch,mode))=task.join(){
             if epoch==self.seen&&epoch==self.epoch.load(Ordering::Acquire){self.mode=mode;return true;}
         }
@@ -315,6 +458,34 @@ impl Drop for WorkerRoute{fn drop(&mut self){let _=self.restore_now();}}
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn capability_fingerprint_is_order_independent_and_network_sensitive(){
+        let row=|name:&[u8],gate:&[u8]|(name.to_vec(),vec![gate.to_vec()]);
+        let a=row(b"fixture-a",b"gateway-a");let b=row(b"fixture-b",b"gateway-b");
+        let key=fingerprint(Some("Fixture WLAN"),vec![a.clone(),b.clone()]).unwrap();
+        assert_eq!(key,fingerprint(Some("Fixture WLAN"),vec![b.clone(),a.clone()]).unwrap());
+        assert_ne!(key,fingerprint(Some("Other WLAN"),vec![a.clone(),b.clone()]).unwrap());
+        assert_ne!(key,fingerprint(Some("Fixture WLAN"),vec![a,row(b"fixture-b",b"gateway-c")]).unwrap());
+        assert!(fingerprint(None,vec![]).is_none());assert!(fingerprint_key(&key));
+    }
+    #[test]fn encrypted_capability_cache_is_bounded_and_rejects_unknown(){
+        let data=std::env::temp_dir().join(format!("supra-e175-cache-{}",crate::windows_session::fresh_guid().unwrap()));
+        let mut cache=CapabilityCache::new();
+        for i in 1..=9{
+            let key=format!("{i:064x}");
+            assert!(put_cache(&mut cache,&key,Mode::Office,i));
+        }
+        assert_eq!(cache.len(),8);assert!(!cache.contains_key(&format!("{:064x}",1)));
+        assert!(!put_cache(&mut cache,&format!("{:064x}",10),Mode::Unknown,10));
+        assert!(!put_cache(&mut cache,"raw network name",Mode::Full,10));
+        let raw=serde_json::to_vec(&cache).unwrap();
+        crate::windows_session::save_network_cache(&data,&raw).unwrap();
+        assert_ne!(fs::read(data.join("network-capability.dpapi")).unwrap(),raw);
+        assert_eq!(read_cache(&data),cache);
+        assert!(Mode::Office.cached_text().contains("đã lưu, đang kiểm tra"));
+        assert!(cached_item("OFFICE|0").is_none());assert!(cached_item("UNKNOWN|1").is_none());
+        fs::write(data.join("network-capability.dpapi"),b"corrupt").unwrap();assert!(read_cache(&data).is_empty());
+        fs::remove_dir_all(data).unwrap();
+    }
     #[test]fn auth_and_service_errors_never_classify_as_office(){
         use Reachability::*;
         assert_eq!(Mode::classify(Ready,Unknown),Mode::Unknown);
