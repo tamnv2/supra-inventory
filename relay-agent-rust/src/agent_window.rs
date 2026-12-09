@@ -1198,7 +1198,7 @@ fn reset_browser_profile(runtime:&mut SessionRuntime<'static>,business:&mut Appl
     business.suppressed=false;business.storage_hold=false;business.changed_browser();
     Ok(())
 }
-fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sender<Action>,tx:Sender<Event>,window:usize,ui_busy:Arc<AtomicBool>,helper_issue:bool){
+fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sender<Action>,tx:Sender<Event>,window:usize,ui_busy:Arc<AtomicBool>,helper_issue:bool)->io::Result<()>{
     let mut web:Option<WebSession>=None;
     let mut rows:Vec<(String,&'static str)>=Vec::new();
     let mut business=ApplicationBusiness::new();
@@ -1762,19 +1762,23 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
         business.revoke_local();let _=stop_web(&mut web);
         if worker_result.is_err(){let _=notify(&tx,window,Event::Finished{authenticated:false,user:None,
             status:"Agent gặp lỗi nội bộ, đã dừng nghiệp vụ.",close:true,web_open:false,web_locked:true});}
-        return;
+        return Err(io::Error::other("AGENT_WORKER_CRASH"));
     }
-    // Normal worker shutdown must also reap its own guard, not leave a child behind.
-    if watchdog.disarm().is_err(){if watchdog.planned_exit().is_err(){log.record(LogCode::ActionFailed,1);}log.record(LogCode::ActionFailed,1);}
-    storage_cancel.store(true,Ordering::Release);if let Some(t)=storage_scan.take(){let _=t.join();}
-    // Process shutdown cannot leave the independent local lease/listener
-    // workers alive. Explicit logout/exit already attempted remote release;
-    // a lost session is never used to delete another Agent's shared record.
+    // Stop all producers before the final ordered log seal. Do not delete the
+    // stored actor on protected exit: v195 preserves it for next startup.
+    let guard_ok=watchdog.disarm().is_ok()||watchdog.planned_exit().is_ok();
+    storage_cancel.store(true,Ordering::Release);
+    let scan_ok=storage_scan.take().is_none_or(|t|t.join().is_ok());
     delivery.cancel();
-    if runtime.session().is_some(){let _=business.stop(&mut runtime);}
+    update.cancel_download();update.complete();usage.complete();
+    let business_ok=runtime.session().is_none()||business.stop(&mut runtime).is_ok();
+    business.revoke_local();let web_ok=stop_web(&mut web).is_ok();
     supra_agent_core::connection_diagnostics::flush(&log);supra_agent_core::connection_diagnostics::reset();
-    delivery.seal_planned_exit(&log);
-    business.revoke_local();let _=stop_web(&mut web);
+    let clean=guard_ok&&scan_ok&&business_ok&&web_ok;
+    if clean{delivery.seal_planned_exit(&log);}else{log.record(LogCode::ActionFailed,1);delivery.seal_crash(&log);}
+    drop(delivery);
+    log.finish()?;
+    if clean{Ok(())}else{Err(io::Error::other("AGENT_SHUTDOWN_UNVERIFIED"))}
 }
 struct Controls{title:H,heading:H,user_label:H,user:H,password_label:H,password:H,
     login:H,code:H,logout:H,exit:H,exit_menu:H,handoff_nav:H,background:H,nav_up:H,nav_down:H,status:H,runtime:H,overview_tab:H,web_tab:H,
@@ -3604,6 +3608,8 @@ unsafe extern "system" fn wndproc(hwnd:H,msg:u32,w:usize,l:isize)->isize{
         return DefWindowProcW(hwnd,msg,w,l);
     }
     match msg{
+        0x0011=>{return 1;}, // WM_QUERYENDSESSION: Windows may end the session.
+        0x0016=>{if w!=0{DestroyWindow(hwnd);}return 0;}, // WM_ENDSESSION; canceled shutdown leaves Agent alive.
         WM_DESTROY=>{cancel_proof();KillTimer(hwnd,agent_theme::TIMER);KillTimer(hwnd,DESKTOP_TIMER);KillTimer(hwnd,ROSTER_NOTICE_TIMER);KillTimer(hwnd,VISUAL_PROBE_TIMER);close_consent();close_sku_approval(false);close_network_editor();tray_remove(hwnd);PostQuitMessage(0);return 0;},
         WM_GETMINMAXINFO if l!=0=>{
             let dpi=GetDpiForWindow(hwnd).max(96) as i32;
@@ -3957,9 +3963,20 @@ pub fn run()->io::Result<i32>{
             if let Some(tx)=state.tx{let _=tx.send(if crash{Action::CrashShutdown}else{Action::Shutdown});}
         }
     });
-    if let Some(handle)=worker_handle{let _=handle.join();}
+    let stopped=worker_handle.map_or(Ok(()),|handle|worker_exit_result(handle.join()));
     agent_theme::clear();
-    outcome.unwrap_or_else(|_|Err(io::Error::other("AGENT_UI_PANIC")))
+    let result=outcome.unwrap_or_else(|_|Err(io::Error::other("AGENT_UI_PANIC")));
+    result.and_then(|code|stopped.map(|_|code))
+}
+
+fn worker_exit_result(result:thread::Result<io::Result<()>>)->io::Result<()>{
+    result.unwrap_or_else(|_|Err(io::Error::other("AGENT_WORKER_PANIC")))
+}
+#[cfg(test)]
+#[test]fn worker_exit_propagates_cleanup_failure_and_panic(){
+    assert!(worker_exit_result(thread::spawn(||Ok(())).join()).is_ok());
+    assert!(worker_exit_result(thread::spawn(||Err(io::Error::other("cleanup"))).join()).is_err());
+    assert!(worker_exit_result(thread::spawn(||panic!("synthetic worker panic")).join()).is_err());
 }
 
 #[cfg(test)]

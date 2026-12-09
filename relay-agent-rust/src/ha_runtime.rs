@@ -33,7 +33,7 @@ pub struct Coordinator{
     instance:String,election:Election,watch:LeaseWatch,returned:vps_wire::ReturnTracker,
     applied:Applied,last_role_read:i64,last_presence:i64,last_fleet:i64,last_vps_ready:i64,last_reclaim:i64,
     last_probe:i64,lease_due:i64,recovery_at:i64,startup:u8,refresh:bool,healthy:bool,
-    replacement_exclusion:Option<(String,String)>,
+    replacement_exclusion:Option<(String,String)>,owner_return_consent_until_ms:i64,
 }
 impl Coordinator{
     pub fn new(instance:String)->Result<Self,Error>{
@@ -41,7 +41,7 @@ impl Coordinator{
         Ok(Self{instance,election:Election::default(),watch:LeaseWatch::default(),returned:vps_wire::ReturnTracker::default(),
             applied:Applied{role:Role::DeepHibernate,snapshot:None,reason:"STARTUP",renew_lease:false,recovery_authorized:false},
             last_role_read:0,last_presence:0,last_fleet:0,last_vps_ready:0,last_reclaim:0,last_probe:0,lease_due:0,
-            recovery_at:0,startup:STARTUP_CYCLES,refresh:true,healthy:false,replacement_exclusion:None})
+            recovery_at:0,startup:STARTUP_CYCLES,refresh:true,healthy:false,replacement_exclusion:None,owner_return_consent_until_ms:0})
     }
     pub fn role(&self)->Role{self.applied.role}
     pub fn snapshot(&self)->Option<&Snapshot>{self.applied.snapshot.as_ref()}
@@ -59,13 +59,36 @@ impl Coordinator{
         if office&&vps_reclaim::is_owner(&s.login_name,&s.role,&s.base_role){interval=interval.min(60_000);}
         self.refresh||elapsed(l.now,self.last_role_read,if self.startup>0{STARTUP_INTERVAL}else{interval})
     }
+    /// v195 D169 preference is only an Owner hint, not a takeover grant.
+    pub fn set_owner_preferred_vps(&mut self,t:&mut impl Transport,s:&AuthenticatedSession,target:&str,clock:impl Fn()->i64)->Result<bool,Error>{
+        if !vps_reclaim::is_owner(&s.login_name,&s.role,&s.base_role)||s.expires_at_ms<=clock()||target.trim().is_empty()||target.encode_utf16().count()>160{return Ok(false);}
+        let gate=s.gate_session();
+        let people=presence::query_fresh(t,&gate,self.snapshot(),clock(),10,"D169_PREFERRED_OWNER_SELECT")?;
+        if !people.iter().any(|p|p.presence.instance==target&&p.presence.wms_ready){return Ok(false);}
+        for _ in 0..4{
+            if s.expires_at_ms<=clock(){return Ok(false);}
+            let read=ha_wire::read_roles(t,&gate)?;
+            if !read.exists||read.snapshot.is_none()||read.revision.trim().is_empty()||s.expires_at_ms<=clock(){return Ok(false);}
+            if ha_wire::write_owner_preference(t,&gate,target,&read)?{
+                if let Some(local)=self.applied.snapshot.as_mut(){local.preferred_vps=target.into();}
+                self.request_refresh();return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    /// Mirrors the legacy local 120s hint. The live return path still needs
+    /// shared APPROVED reclaim evidence, matching actor/generation and WMS safety.
+    pub fn allow_owner_preferred_return(&mut self,s:&AuthenticatedSession,now:i64)->bool{
+        if !vps_reclaim::is_owner(&s.login_name,&s.role,&s.base_role)||s.expires_at_ms<=now||self.role()!=Role::Primary||!self.snapshot().is_some_and(|x|x.primary==self.instance){return false;}
+        self.owner_return_consent_until_ms=now.saturating_add(120_000);self.request_refresh();true
+    }
     fn apply(&mut self,a:Applied,now:i64){
         let changed=self.applied.role!=a.role||self.snapshot().map(|s|(&s.primary,&s.standby,&s.generation))
             !=a.snapshot.as_ref().map(|s|(&s.primary,&s.standby,&s.generation));
         let same_primary_generation=self.applied.role==Role::Primary&&a.role==Role::Primary&&
             self.snapshot().zip(a.snapshot.as_ref()).is_some_and(|(old,new)|old.primary==new.primary&&old.generation==new.generation);
         if changed{self.last_presence=0;self.last_fleet=0;self.lease_due=0;self.returned.reset();}
-        if !same_primary_generation{self.recovery_at=0;self.replacement_exclusion=None;}
+        if !same_primary_generation{self.recovery_at=0;self.replacement_exclusion=None;self.owner_return_consent_until_ms=0;}
         if a.recovery_authorized&&a.role==Role::Primary{self.recovery_at=now;}
         self.election.accept(a.clone());
         self.applied=a;
@@ -354,6 +377,18 @@ mod tests{
     }}
     fn wire(replies:impl IntoIterator<Item=Response>)->Wire{Wire{replies:replies.into_iter().collect(),calls:vec![]}}
     fn status(code:u16)->Response{Response{status:code,body:vec![]}}
+    #[test]fn owner_preference_is_narrow_cas_and_never_promotes(){
+        let now=time();let mut s=session();let mut c=Coordinator::new("rust".into()).unwrap();
+        let mut denied=wire([]);assert!(!c.set_owner_preferred_vps(&mut denied,&s,"vps",||now).unwrap());assert!(denied.calls.is_empty());
+        s.login_name="admin".into();
+        let people=Response{status:200,body:serde_json::to_vec(&json!([{"document":{"fields":{"agent_instance_id":ha_wire::string_field("vps"),"heartbeat_at_ms":ha_wire::int_field(now),"wms_ready":{"booleanValue":true}}}}])).unwrap()};
+        let mut w=wire([people,snapshot("legacy","rust","g"),status(409),snapshot("legacy","rust","g"),status(200)]);
+        assert!(c.set_owner_preferred_vps(&mut w,&s,"vps",||now).unwrap());
+        assert_eq!(w.calls.len(),5);assert_eq!(c.role(),Role::DeepHibernate);
+        assert_eq!(w.calls[2].2,json!({"fields":{"preferred_vps_agent_instance_id":ha_wire::string_field("vps")}}));
+        assert!(w.calls[2].1.contains("currentDocument.updateTime="));
+        assert!(!c.allow_owner_preferred_return(&s,now));
+    }
     #[test]fn received_wms_handoff_precedes_preferred_vps_read(){
         let now=time()+1000;let s=session();let mut c=Coordinator::new("rust".into()).unwrap();
         let mut promoted=snapshot("rust","","new");

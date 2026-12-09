@@ -370,7 +370,7 @@ impl Delivery{
     }
     pub fn seal_planned_exit(&self,log:&Log){
         let who=self.who.clone();let cutoff=usage_guard::now_ms();
-        if !log.snapshot_checked(move|dir|planned_exit(dir,&who,cutoff)){log.record(windows_logs::Code::ActionFailed,1);}
+        if !log.snapshot_final_checked(move|dir|planned_exit(dir,&who,cutoff)){log.record(windows_logs::Code::ActionFailed,1);}
     }
     fn reap(&mut self,log:&Log,now:i64)->Option<bool>{
         if let Some(r)=self.prune_result.as_ref(){

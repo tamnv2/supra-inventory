@@ -108,6 +108,18 @@ impl Log{
         if !queued{self.failed.store(true,Ordering::Release);}
         queued
     }
+    /// Shutdown-only ordered barrier: no new producers and no dropped seal on a full queue.
+    pub(crate) fn snapshot_final_checked(&self,seal:impl FnOnce(&Path)->io::Result<()>+Send+'static)->bool{
+        let failed=self.failed.clone();
+        let queued=self.sender.as_ref().is_some_and(|tx|tx.send(Message::Snapshot(Box::new(move|dir|{if seal(dir).is_err(){failed.store(true,Ordering::Release);}}))).is_ok());
+        if !queued{self.failed.store(true,Ordering::Release);}
+        queued
+    }
+    pub fn finish(mut self)->io::Result<()>{
+        if let Some(tx)=self.sender.take(){if tx.send(Message::Record((crate::usage_guard::now_ms(),Code::Stop,1))).is_err(){self.failed.store(true,Ordering::Release);}}
+        if self.join.take().is_some_and(|j|j.join().is_err()){self.failed.store(true,Ordering::Release);}
+        if self.failed(){Err(io::Error::other("LOG_FLUSH_UNVERIFIED"))}else{Ok(())}
+    }
     pub fn failed(&self)->bool{self.failed.load(Ordering::Acquire)}
 }
 impl Drop for Log{

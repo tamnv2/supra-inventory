@@ -116,6 +116,15 @@ pub fn write_roles(t:&mut impl Transport,s:&Session<'_>,next:&Snapshot,previous:
     let r=send(t,s,"PATCH",&url,Some(&body),7000,false,"ROLE_WRITE")?;
     match r.status{409|412=>Ok(false),code if success(code)=>Ok(true),code=>Err(Error::Http(code))}
 }
+/// v195 Owner preference changes only this field; never claim PRIMARY here.
+pub(crate) fn write_owner_preference(t:&mut impl Transport,s:&Session<'_>,target:&str,previous:&RoleRead)->Result<bool,Error>{
+    if !previous.exists||previous.snapshot.is_none()||previous.revision.trim().is_empty()||target.trim().is_empty()||target.encode_utf16().count()>160{return Err(Error::InvalidRevision);}
+    let f=json!({"preferred_vps_agent_instance_id":string_field(target)});
+    let url=format!("{BASE}/roles{}&currentDocument.updateTime={}",mask(f.as_object().ok_or(Error::InvalidDocument)?),escape(&previous.revision));
+    let body=serde_json::to_vec(&json!({"fields":f})).map_err(|_|Error::InvalidDocument)?;
+    let r=send(t,s,"PATCH",&url,Some(&body),7000,false,"D169_PREFERRED_OWNER_SET")?;
+    match r.status{409|412=>Ok(false),code if success(code)=>Ok(true),code=>Err(Error::Http(code))}
+}
 pub struct Lease<'a>{
     pub instance:&'a str,pub generation:&'a str,pub heartbeat_at_ms:i64,pub wms_ready:bool,
     pub schedule_key:&'a str,pub schedule_decision:&'a str,pub boundary_ms:i64,pub override_until_ms:i64,

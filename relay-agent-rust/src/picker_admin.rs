@@ -300,6 +300,9 @@ fn merge_picker_projection(f:&Value,next:Option<Value>,direct:Option<&Value>,fal
     if fallback.len()>500{return Some(next);}
     let authoritative=direct.is_some();
     let rows=direct.unwrap_or_default();
+    // Only newer authoritative LOGIN evidence may retire a revocation.
+    let mut direct_generations=std::collections::HashMap::<String,i64>::new();
+    for row in &rows{let uid=row["firebase_uid"].as_str()?;let g=num(row,"session_generation");direct_generations.entry(uid.into()).and_modify(|old|*old=(*old).max(g)).or_insert(g);}
     let old=array(f,"pickers_json",500)?;let kicks=array(f,"kicks_json",4000)?;
     let mut by_user=std::collections::BTreeMap::<String,Value>::new();
     for row in rows{by_user.insert(row["user_id"].as_str()?.to_owned(),row);}
@@ -323,8 +326,8 @@ fn merge_picker_projection(f:&Value,next:Option<Value>,direct:Option<&Value>,fal
         }
     }
     let mut revoked=std::collections::HashMap::<String,i64>::new();
-    for kick in kicks{
-        let uid=kick["firebase_uid"].as_str()?;let generation=num(&kick,"revoked_generation");
+    for kick in &kicks{
+        let uid=kick["firebase_uid"].as_str()?;let generation=num(kick,"revoked_generation");
         if !identity(uid)||generation<=0{return None;}
         revoked.entry(uid.to_owned()).and_modify(|g|*g=(*g).max(generation)).or_insert(generation);
     }
@@ -334,35 +337,47 @@ fn merge_picker_projection(f:&Value,next:Option<Value>,direct:Option<&Value>,fal
     fn order(v:&Value)->(String,String){let user=v["user_id"].as_str().unwrap_or("");
         let code=v["employee_code"].as_str().filter(|x|!x.is_empty()).unwrap_or(user);(code.to_lowercase(),user.to_owned())}
     repaired.sort_by_key(order);
-    if repaired==old{return Some(next);}
+    let mut normalized_kicks=kicks.clone();
+    normalized_kicks.retain(|k|!k["firebase_uid"].as_str().and_then(|uid|direct_generations.get(uid)).is_some_and(|g|*g>num(k,"revoked_generation")));
+    if repaired==old&&normalized_kicks==kicks{return Some(next);}
     let mut next=match next{Some(v)=>v,None=>json!({"version":h::int_field(h::get_int(f,"version").checked_add(1)?.max(now)),"updated_at_ms":h::int_field(now)})};
-    next.as_object_mut()?.insert("pickers_json".into(),h::string_field(&serde_json::to_string(&repaired).ok()?));Some(Some(next))
+    if repaired!=old{next.as_object_mut()?.insert("pickers_json".into(),h::string_field(&serde_json::to_string(&repaired).ok()?));}
+    if normalized_kicks!=kicks{next.as_object_mut()?.insert("kicks_json".into(),h::string_field(&serde_json::to_string(&normalized_kicks).ok()?));}
+    Some(Some(next))
 }
-pub(crate) fn reconcile_calls(w:&mut impl Transport,s:&Session<'_>,fleet:Option<&[crate::presence::View]>,direct:Option<&Value>,mut direct_current:impl FnMut()->bool,fallback:Option<&FallbackSnapshot>,clock:impl Fn()->i64,mut primary:impl FnMut()->bool)->Result<bool,Error>{
+pub(crate) fn reconcile_calls(w:&mut impl Transport,s:&Session<'_>,calls_due:bool,cached:Option<&(Value,String)>,fleet:Option<&[crate::presence::View]>,direct:Option<&Value>,mut direct_current:impl FnMut()->bool,fallback:Option<&FallbackSnapshot>,clock:impl Fn()->i64,mut primary:impl FnMut()->bool)->Result<bool,Error>{
     // v195 Mutate: at most four CAS attempts; only conflicts retry.
     // Re-read both the shared base and live calls after each conflict.
     // Never reuse a rejected body or broaden the existing write mask.
+    let mut first=cached;
     reconcile_retry(||{
     if !primary(){return Err(Error::InvalidDocument);}
-    let r=h::send(w,s,"GET",&format!("{HOST}{PATH}"),None,7000,true,"AGENT_SYNC_CALL_RECONCILE_READ")?;
-    if r.status!=200{return Err(Error::Http(r.status));}
-    let doc:Value=serde_json::from_slice(&r.body).map_err(|_|Error::InvalidDocument)?;
-    let rev=doc.get("updateTime").and_then(Value::as_str).filter(|x|revision(x)).ok_or(Error::InvalidRevision)?;
-    let q=serde_json::to_vec(&call_query(clock())).map_err(|_|Error::InvalidDocument)?;
-    if !valid_call_query(&q)||!primary(){return Err(Error::InvalidDocument);}
-    let r=h::send(w,s,"POST",&format!("{HOST}{}",crate::presence::QUERY_PATH),Some(&q),10000,true,"PICKER_CALL_QUERY")?;
-    if r.status!=200{return Err(Error::Http(r.status));}
-    let rows:Vec<Value>=serde_json::from_slice(&r.body).map_err(|_|Error::InvalidDocument)?;
-    let _=crate::usage_guard::record_query_rows_component(rows.iter().filter(|r|r.get("document").is_some()).count(),"PICKER_CALL_QUERY");
-    let f=doc.get("fields").ok_or(Error::InvalidDocument)?;let now=clock();
-    let next=reconcile_call_fields(f,&rows,now).ok_or(Error::InvalidDocument)?;
+    let (fields,rev)=if let Some((f,r))=first.take().filter(|(f,r)|h::get_int(f,"schema_version")==4&&h::get_int(f,"version")>0&&revision(r)){(f.clone(),r.clone())}else{
+        let r=h::send(w,s,"GET",&format!("{HOST}{PATH}"),None,7000,true,"AGENT_SYNC_CALL_RECONCILE_READ")?;
+        if r.status!=200{return Err(Error::Http(r.status));}
+        let doc:Value=serde_json::from_slice(&r.body).map_err(|_|Error::InvalidDocument)?;
+        (doc.get("fields").ok_or(Error::InvalidDocument)?.clone(),doc.get("updateTime").and_then(Value::as_str).filter(|x|revision(x)).ok_or(Error::InvalidRevision)?.to_owned())
+    };
+    let f=&fields;
+    if h::get_int(f,"schema_version")!=4||h::get_int(f,"version")<=0{return Err(Error::InvalidDocument);}
+    let rows=if calls_due{
+        let q=serde_json::to_vec(&call_query(clock())).map_err(|_|Error::InvalidDocument)?;
+        if !valid_call_query(&q)||!primary(){return Err(Error::InvalidDocument);}
+        let r=h::send(w,s,"POST",&format!("{HOST}{}",crate::presence::QUERY_PATH),Some(&q),10000,true,"PICKER_CALL_QUERY")?;
+        if r.status!=200{return Err(Error::Http(r.status));}
+        let rows:Vec<Value>=serde_json::from_slice(&r.body).map_err(|_|Error::InvalidDocument)?;
+        let _=crate::usage_guard::record_query_rows_component(rows.iter().filter(|r|r.get("document").is_some()).count(),"PICKER_CALL_QUERY");
+        Some(rows)
+    }else{None};
+    let now=clock();
+    let next=if let Some(rows)=rows{reconcile_call_fields(f,&rows,now).ok_or(Error::InvalidDocument)?}else{None};
     let next=merge_fleet_projection(f,next,fleet,now).ok_or(Error::InvalidDocument)?;
     let direct=direct.filter(|_|direct_current());
     let fallback=fallback.filter(|v|v.current());
     let Some(next)=merge_picker_projection(f,next,direct,fallback.map_or(&[],|v|v.rows.as_slice()),now).ok_or(Error::InvalidDocument)?else{return Ok(false);};
-    let path=format!("{PATH}{}&currentDocument.updateTime={}",h::mask(next.as_object().ok_or(Error::InvalidDocument)?),h::escape(rev));
+    let path=format!("{PATH}{}&currentDocument.updateTime={}",h::mask(next.as_object().ok_or(Error::InvalidDocument)?),h::escape(&rev));
     let bytes=serde_json::to_vec(&json!({"fields":next})).map_err(|_|Error::InvalidDocument)?;
-    if !valid_reconcile_projection(&path,&bytes)||!primary()||(next.get("pickers_json").is_some()&&(direct.is_some()&&!direct_current()||fallback.is_some_and(|v|!v.current()))){return Err(Error::InvalidDocument);}
+    if !valid_reconcile_projection(&path,&bytes)||!primary()||((next.get("pickers_json").is_some()||next.get("kicks_json").is_some())&&(direct.is_some()&&!direct_current()||fallback.is_some_and(|v|!v.current()))){return Err(Error::InvalidDocument);}
     let r=h::send(w,s,"PATCH",&format!("{HOST}{path}"),Some(&bytes),7000,false,"AGENT_SYNC_CALL_RECONCILE")?;
     if (200..300).contains(&r.status){Ok(true)}else{Err(Error::Http(r.status))}
     })
@@ -388,8 +403,9 @@ pub fn valid_reconcile_projection(path:&str,body:&[u8])->bool{
     if valid_call_projection(path,body){return true;}
     let Ok(v)=serde_json::from_slice::<Value>(body)else{return false;};
     let Some(f)=v.get("fields")else{return false;};let Some(o)=f.as_object()else{return false;};
-    if v.as_object().is_none_or(|m|m.len()!=1)||!(3..=5).contains(&o.len())||
-        o.keys().any(|k|!matches!(k.as_str(),"version"|"updated_at_ms"|"calls_json"|"fleet_json"|"pickers_json"))||
+    if v.as_object().is_none_or(|m|m.len()!=1)||!(3..=6).contains(&o.len())||
+        o.keys().any(|k|!matches!(k.as_str(),"version"|"updated_at_ms"|"calls_json"|"fleet_json"|"pickers_json"|"kicks_json"))||
+        (o.contains_key("kicks_json")&&array(f,"kicks_json",4000).is_none_or(|rows|rows.iter().any(|row|!row["firebase_uid"].as_str().is_some_and(identity)||num(row,"revoked_generation")<=0)))||
         h::get_int(f,"updated_at_ms")<=0||h::get_int(f,"version")<h::get_int(f,"updated_at_ms")||
         (o.contains_key("fleet_json")&&crate::presence::parse_fleet_json(h::get_string(f,"fleet_json")).is_none())||
         (o.contains_key("pickers_json")&&array(f,"pickers_json",500).is_none_or(|rows|rows.iter().any(|row|!row["user_id"].as_str().is_some_and(segment)||!matches!(row["source"].as_str(),Some("LOGIN"|"PICKLIST")))))||

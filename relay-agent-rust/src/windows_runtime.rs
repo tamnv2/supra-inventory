@@ -192,7 +192,7 @@ struct PickerRoster{
     shared:std::collections::HashMap<String,PickerEntry>,
     revision:u64,
     local_fallback:std::collections::HashMap<String,(String,i64)>,
-    projection_epoch:Arc<AtomicU64>,
+    projection_epoch:Arc<AtomicU64>,publication_epoch:u64,
 }
 impl PickerRoster{
     fn bump(&mut self){self.revision=self.revision.wrapping_add(1);self.projection_epoch.store(self.revision,Ordering::Release);}
@@ -234,6 +234,7 @@ impl PickerRoster{
             self.rows.insert(id.clone(),PickerEntry{generation,picklist:true,label:if w.employee_code.is_empty(){id.clone()}else{format!("{} · {}",w.employee_code,w.display_name)},code:if w.employee_code.is_empty(){id.clone()}else{w.employee_code.clone()},name:w.display_name.clone(),uid:w.picker_uid.clone(),metadata:Default::default()});
             if generation>0&&!w.picker_uid.is_empty()&&(self.local_fallback.len()<2000||self.local_fallback.contains_key(id)){
                 self.local_fallback.insert(id.clone(),(w.picker_uid.clone(),generation));
+                self.publication_epoch=self.publication_epoch.wrapping_add(1);
             }
             self.bump();
         }
@@ -388,7 +389,9 @@ impl PickerRoster{
             get_string(row,"status")=="PDA_READY"&&!get_string(row,"user_id").trim().is_empty())).cloned().collect();
         let event=serde_json::json!({"schema_version":{"integerValue":"4"},"reason":{"stringValue":"DIRECT_PRESENCE_LISTEN"},
             "pickers":{"arrayValue":{"values":rows}}});
-        self.apply(&event).is_some()
+        let accepted=self.apply(&event).is_some();
+        if accepted{self.publication_epoch=self.publication_epoch.wrapping_add(1);}
+        accepted
     }
 }
 // Compare exact Firestore updateTime, including sub-millisecond precision.
@@ -437,7 +440,7 @@ impl NativeBusiness{
         self.own_calls=crate::picker_admin::own_calls(&f,&self.ha.instance,now_ms()).unwrap_or_default();
         self.synced_fleet=crate::presence::parse_fleet_json(get_string(&f,"fleet_json"));
         self.remote_inbox.observe(get_string(&f,"remote_agent_commands_json"),&self.ha.instance,now_ms());
-        self.sync_version=version;self.sync_revision=doc.revision.clone();self.activity.update(&f,&doc.revision);
+        self.sync_version=version;self.sync_revision=doc.revision.clone();self.activity.update(&f,&doc.revision);self.summary.cache_sync(&f,&doc.revision);
         self.sku_terminal=crate::sku_coordinator::TerminalSnapshot::from_fields(&f,&doc.revision);
         let signal=get_string(&f,"coordination_signal");
         if !signal.is_empty()&&signal!=self.coordination_signal{self.coordination_signal=signal.into();self.ha.coordinator.request_refresh();}
@@ -527,7 +530,7 @@ impl NativeBusiness{
     }
     fn stop_sync(&mut self)->Result<(),Error>{
         if let Some(p)=self.sync.as_mut(){p.stop().map_err(|_|Error::HaStopUnverified)?;}
-        self.sync=None;self.synced_fleet=None;self.fleet_observed=None;self.own_calls.clear();self.bulk_preview=None;self.direct_seen=false;self.manual_picker_at=0;self.manual_sync_at=0;self.picker_serial=self.picker_serial.wrapping_add(1);self.sku_terminal=None;self.activity.invalidate();self.handoff=None;self.handoff_receipt=None;self.support_request=None;
+        self.sync=None;self.synced_fleet=None;self.fleet_observed=None;self.own_calls.clear();self.bulk_preview=None;self.direct_seen=false;self.manual_picker_at=0;self.manual_sync_at=0;self.picker_serial=self.picker_serial.wrapping_add(1);self.sku_terminal=None;self.activity.invalidate();self.summary.invalidate_sync();self.handoff=None;self.handoff_receipt=None;self.support_request=None;
         if self.consent_stream{self.consent=None;}Ok(())
     }
     fn stop_locks(&mut self){self.unlock_task=None;self.locks=None;self.lock_next=0;self.lock_backoff=2000;}
@@ -1181,7 +1184,7 @@ impl<'a> SessionRuntime<'a>{
         if let Some(s)=self.session.as_ref().filter(|s|b.ha.matches(&self.instance,s)){
             let _=b.history.load_day(local.now);
             let fleet=b.fleet_observed.as_ref().filter(|(g,at)|generation.as_ref()==Some(g)&&(0..=330_000).contains(&local.now.saturating_sub(*at))).map(|_|b.fleet.as_slice());
-            if let Some((day,n))=b.summary.tick(s.clone(),self.instance.clone(),generation,fleet,b.sync.as_ref().and_then(|s|s.picker_projection()),||b.picker.fallback_snapshot(),||b.history.compact_snapshot(),wake,local.now){let _=b.counter_floor.observe(local.now,&day,n);}
+            if let Some((day,n))=b.summary.tick(s.clone(),self.instance.clone(),generation,fleet,b.picker.publication_epoch,b.sync.as_ref().and_then(|s|s.picker_projection()),||b.picker.fallback_snapshot(),||b.history.compact_snapshot(),wake,local.now){let _=b.counter_floor.observe(local.now,&day,n);}
         }
     }
     pub fn business_ha_cycle(&mut self,b:&mut NativeBusiness,local:impl FnMut()->crate::ha_runtime::Local,
@@ -1394,7 +1397,10 @@ impl<'a> SessionRuntime<'a>{
     }
     /// Caller stops ingress before joining REST, lease and shared role.
     pub fn stop_business(&mut self,b:&mut NativeBusiness,generation:impl FnMut()->String)->Result<(),Error>{
-        b.roster_task=None;b.roster_snapshot.clear();b.manual_fleet=None;b.reporter_task=None;b.reporter_rows=None;b.reporter_at=0;b.kick_task=None;b.call_close_task=None;b.contact_task=None;b.bulk_task=None;b.bulk_preview=None;b.remote_issue=None;b.remote_claim=None;b.incident_task=None;b.ha.stopping=true;b.ha.lease.clear();b.stop_consent();b.stop_locks();b.stop_pending()?;b.stop_sync()?;b.activity.stop();b.summary.stop();b.confirm.stop();self.stop_ha(&mut b.ha,generation)
+        b.ha.stopping=true;b.ha.lease.clear();
+        b.roster_task=None;b.roster_snapshot.clear();b.manual_fleet=None;b.reporter_task=None;b.reporter_rows=None;b.reporter_at=0;b.kick_task=None;b.call_close_task=None;b.contact_task=None;b.bulk_task=None;b.bulk_preview=None;b.remote_issue=None;b.remote_claim=None;b.incident_task=None;b.stop_consent();b.stop_locks();
+        let pending=b.stop_pending();let sync=b.stop_sync();b.activity.stop();b.summary.stop();b.confirm.stop();
+        let ha=self.stop_ha(&mut b.ha,generation);pending.and(sync).and(ha)
     }
     /// Serialized session worker only. Refresh before borrowing session and
     /// bind the production Firestore store to the Confirm authority adapter.
