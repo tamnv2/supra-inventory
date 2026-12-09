@@ -81,6 +81,9 @@ extern "system"{
     fn TrackPopupMenu(menu:H,flags:u32,x:i32,y:i32,reserved:i32,window:H,rect:*const Rect)->i32;
     fn DestroyMenu(menu:H)->i32;
     fn GetCursorPos(point:*mut Point)->i32;
+    fn WindowFromPoint(point:Point)->H;
+    fn GetAncestor(hwnd:H,flags:u32)->H;
+    fn IsWindowEnabled(hwnd:H)->i32;
     fn GetSystemMetrics(index:i32)->i32;
     fn IsWindowVisible(hwnd:H)->i32;
     fn IsWindow(hwnd:H)->i32;
@@ -1738,6 +1741,42 @@ fn show_proof(owner:H,user:String,kind:ProofKind)->io::Result<()>{
         Err(e)=>{unsafe{DestroyWindow(hwnd);}Err(e)}
     }
 }
+
+// E075: a wheel message follows the actual pointer, not keyboard focus.
+// Native Usage has one independently scrollable viewport (cards or grid);
+// its header is fixed, so no second outer scroll container is introduced.
+fn usage_wheel_route(point:&Point,page:&Rect,viewport:&Rect)->Option<bool>{
+    let inside=|r:&Rect|point.x>=r.left&&point.x<r.right&&point.y>=r.top&&point.y<r.bottom;
+    if !inside(page){None}else{Some(inside(viewport))}
+}
+fn route_usage_wheel(msg:&Msg)->bool{
+    if msg.msg!=0x020a||(msg.w>>16)as i16==0{return false;}
+    let controls=STATE.with(|slot|slot.borrow().as_ref().filter(|s|s.usage_tab&&s.usage_allowed)
+        .map(|s|(s.controls.usage_range,s.controls.usage_export_mode,
+            if s.usage_details{s.controls.usage_grid}else{s.controls.usage_cards})));
+    let Some((range,export,viewport))=controls else{return false;};
+    // Do not intercept modal/foreign windows or a deliberately opened combo.
+    // Drop the State borrow before sending a message that may re-enter Win32.
+    unsafe{
+        let root=GetAncestor(viewport,2);
+        if root.is_null()||GetAncestor(msg.hwnd,2)!=root||IsWindowEnabled(root)==0||
+            IsWindowVisible(viewport)==0{return false;}
+        if SendMessageW(range,0x0157,0,0)!=0||SendMessageW(export,0x0157,0,0)!=0{return false;}
+        let mut point=Point::default();
+        if GetCursorPos(&mut point)==0{return false;}
+        let hovered=WindowFromPoint(Point{x:point.x,y:point.y});
+        if hovered.is_null()||GetAncestor(hovered,2)!=root{return false;}
+        let mut view=Rect::default();let mut header=Rect::default();
+        if GetWindowRect(viewport,&mut view)==0||GetWindowRect(range,&mut header)==0{return false;}
+        let page=Rect{left:view.left,top:header.top,right:view.right,bottom:view.bottom};
+        match usage_wheel_route(&point,&page,&view){
+            Some(true)=>{SendMessageW(viewport,msg.msg,msg.w,msg.l);true},
+            Some(false)=>true, // fixed header: never change an unfocused combo or background tab
+            None=>false,
+        }
+    }
+}
+
 fn proof_tab_index(index:usize,reverse:bool)->usize{(index+if reverse{2}else{1})%3}
 fn proof_key(msg:&Msg)->bool{
     if msg.msg!=0x0100{return false;}
@@ -3364,7 +3403,7 @@ pub fn run()->io::Result<i32>{
         let mut msg=Msg{hwnd:ptr::null_mut(),msg:0,w:0,l:0,time:0,point:Point::default(),private:0};
         while unsafe{PeekMessageW(&mut msg,ptr::null_mut(),0,0,1)}!=0{
             if msg.msg==WM_QUIT{break 'run msg.w as i32;}
-            if !proof_key(&msg){unsafe{TranslateMessage(&msg);DispatchMessageW(&msg);}}
+            if !proof_key(&msg)&&!route_usage_wheel(&msg){unsafe{TranslateMessage(&msg);DispatchMessageW(&msg);}}
         }
         if instance.wait_ui()?{
             let state=STATE.with(|slot|slot.borrow_mut().take());
@@ -3388,6 +3427,15 @@ pub fn run()->io::Result<i32>{
 #[cfg(test)]
 mod handoff_tests{
     use super::*;
+    #[test]fn usage_wheel_uses_pointer_and_half_open_content_bounds(){
+        let page=Rect{left:200,top:96,right:900,bottom:750};
+        let view=Rect{left:200,top:348,right:900,bottom:750};
+        for (x,y,expected) in [(201,349,Some(true)),(899,749,Some(true)),
+            (200,348,Some(true)),(200,96,Some(false)),(500,347,Some(false)),
+            (199,350,None),(900,350,None),(201,95,None),(201,750,None)]{
+            assert_eq!(usage_wheel_route(&Point{x,y},&page,&view),expected);
+        }
+    }
     #[test]fn proof_dialog_keyboard_order(){
         assert_eq!([0,1,2].map(|i|proof_tab_index(i,false)),[1,2,0]);
         assert_eq!([0,1,2].map(|i|proof_tab_index(i,true)),[2,0,1]);
