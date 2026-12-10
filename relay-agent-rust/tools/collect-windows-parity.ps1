@@ -32,7 +32,7 @@ $record | Add-Member -NotePropertyName full_operational_parity_verified -NotePro
 $record | Add-Member -NotePropertyName full_mixed_fleet_verified -NotePropertyValue $false
 $record | Add-Member -NotePropertyName scoped_checks -NotePropertyValue ([pscustomobject]@{
     native_ui_host = [pscustomobject]@{status='NOT RUN'; actual=$null; elapsed_ms=$null}
-    winhttp_loopback_pac = [pscustomobject]@{status='NOT RUN'; actual=$null; elapsed_ms=$null; failure_stage=$null; win32_error=$null; pac_fetch_count=$null; proxy_ok_count=$null; proxy_407_count=$null; direct_connections=$null}
+    winhttp_loopback_pac = [pscustomobject]@{status='NOT RUN'; actual=$null; elapsed_ms=$null; failure_stage=$null; win32_error=$null; pac_fetch_count=$null; proxy_ok_count=$null; proxy_407_count=$null; direct_connections=$null; proxy_access_type=$null; proxy_route_matches=$null; proxy_bypass_empty=$null}
 })
 
 function Get-VerifiedHash([string]$Directory,[string]$Name) {
@@ -116,6 +116,33 @@ public static class E517LocalWinHttp {
     public static int ProxyOkCount { get; private set; }
     public static int Proxy407Count { get; private set; }
     public static int DirectConnections { get; private set; }
+    public static uint ProxyAccessType { get; private set; }
+    public static bool ProxyRouteMatches { get; private set; }
+    public static bool ProxyBypassEmpty { get; private set; }
+    // Only normalize a single HTTP proxy authority. Never accept a list,
+    // DIRECT fallback, other schemes, credentials, or a different port.
+    private static string NormalizeProxy(string raw) {
+        if(raw==null)return null;
+        string route=raw.Trim();
+        if(route.StartsWith("PROXY ",StringComparison.OrdinalIgnoreCase))
+            route=route.Substring(6).Trim();
+        else if(route.StartsWith("http=",StringComparison.OrdinalIgnoreCase))
+            route=route.Substring(5).Trim();
+        if(route.StartsWith("http://",StringComparison.OrdinalIgnoreCase))
+            route=route.Substring(7);
+        return route;
+    }
+    private static void CheckRouteNormalization() {
+        const string expected="127.0.0.1:12345";
+        Assert(NormalizeProxy(expected)==expected,"PAC_NORMALIZE_BARE");
+        Assert(NormalizeProxy("  pRoXy   "+expected+"  ")==expected,"PAC_NORMALIZE_PREFIX");
+        Assert(NormalizeProxy("http="+expected)==expected,"PAC_NORMALIZE_HTTP");
+        Assert(NormalizeProxy("http://"+expected)==expected,"PAC_NORMALIZE_URI");
+        foreach(string invalid in new string[]{null,"","DIRECT","PROXY "+expected+"; DIRECT",
+            "PROXY 127.0.0.1:12346","SOCKS "+expected,"https://"+expected,
+            "http=evil@"+expected,expected+";"+expected})
+            Assert(NormalizeProxy(invalid)!=expected,"PAC_NORMALIZE_REJECT");
+    }
     private static void Check(bool ok,string stage) {
         int err=Marshal.GetLastWin32Error();
         if(!ok) { Stage=stage; NativeError=err; throw new InvalidOperationException("WinHTTP fixture native failure"); }
@@ -166,7 +193,12 @@ public static class E517LocalWinHttp {
                                 request.IndexOf("\r\nProxy-Authorization:",StringComparison.OrdinalIgnoreCase)>=0;
                             if(!credential&&pacOnly&&target=="/e517.pac") {
                                 status="200 OK";type="application/x-ns-proxy-autoconfig";
-                                body="function FindProxyForURL(url,host){return 'PROXY 127.0.0.1:"+proxyPort+"';}";
+                                // A standard ASCII PAC script with explicit HTTP MIME
+                                // and no DNS/network helper calls.
+                                body="function FindProxyForURL(url, host) {\r\n"+
+                                    "  if (host === \"192.0.2.1\") return \"PROXY 127.0.0.1:"+proxyPort+"\";\r\n"+
+                                    "  return \"DIRECT\";\r\n}\r\n";
+                                extra="Cache-Control: no-store, no-cache, must-revalidate\r\nPragma: no-cache\r\n";
                                 Interlocked.Increment(ref pac);
                             } else if(!credential&&!pacOnly&&target==origin+"/e517-ok") {
                                 status="200 OK";body="LOCAL_PROXY_OK";Interlocked.Increment(ref ok);
@@ -214,6 +246,7 @@ public static class E517LocalWinHttp {
         }
     }
     public static void Run() {
+        CheckRouteNormalization();
         // Reserve a separate real loopback origin. A direct connection is
         // a test failure, not a valid proxy response; no external DNS or port 1.
         var origin=new TcpListener(IPAddress.Loopback,0);
@@ -231,17 +264,27 @@ public static class E517LocalWinHttp {
                     Stage="PAC_OPEN";
                     s=WinHttpOpen("SUPRA-E517-PAC",1,null,null,0);Check(s!=IntPtr.Zero,"PAC_OPEN");
                     Check(WinHttpSetTimeouts(s,5000,5000,5000,5000),"PAC_TIMEOUTS");
-                    // CONFIG_URL | RUN_INPROCESS | NO_CACHE_CLIENT | NO_CACHE_SVC.
-                    // No WPAD, no fallback to system proxy, no automatic credentials.
-                    options.flags=0x00010002|0x00080000|0x00100000;
+                    // CONFIG_URL | NO_CACHE_CLIENT | NO_CACHE_SVC.
+                    // Use the supported native resolver path on current Windows,
+                    // not the deprecated RUN_INPROCESS flag. No WPAD, system
+                    // proxy fallback, or automatic credentials.
+                    options.flags=0x00000002|0x00080000|0x00100000;
                     options.config=Marshal.StringToHGlobalUni("http://127.0.0.1:"+pacServer.Port+"/e517.pac");
                     Stage="PAC_RESOLVE";
-                    Check(WinHttpGetProxyForUrl(s,"http://127.0.0.1:"+target+"/e517-ok",ref options,out info),"PAC_RESOLVE");
+                    // WinHTTP can implicitly bypass local destinations before PAC
+                    // evaluation. Use an RFC 5737 TEST-NET literal ONLY as the
+                    // resolver input: no HTTP request, DNS, or socket to this
+                    // address. The PAC and both actual HTTP requests stay loopback.
+                    Check(WinHttpGetProxyForUrl(s,"http://192.0.2.1:"+target+"/e517-ok",ref options,out info),"PAC_RESOLVE");
                     string expected="127.0.0.1:"+proxyServer.Port;
-                    string route=Marshal.PtrToStringUni(info.proxy);
-                    if(route!=null&&route.StartsWith("PROXY ",StringComparison.OrdinalIgnoreCase))route=route.Substring(6);
-                    Assert(info.access==3&&route==expected&&String.IsNullOrEmpty(Marshal.PtrToStringUni(info.bypass)),"PAC_EXACT_PROXY");
+                    string route=NormalizeProxy(Marshal.PtrToStringUni(info.proxy));
+                    ProxyAccessType=info.access;
+                    ProxyRouteMatches=String.Equals(route,expected,StringComparison.Ordinal);
+                    ProxyBypassEmpty=String.IsNullOrWhiteSpace(Marshal.PtrToStringUni(info.bypass));
                     Assert(pacServer.Pac>initialPac,"PAC_RESOLVER_FETCH_NOT_OBSERVED");
+                    Assert(info.access==3,"PAC_ACCESS_TYPE");
+                    Assert(ProxyRouteMatches,"PAC_EXACT_PROXY");
+                    Assert(ProxyBypassEmpty,"PAC_UNEXPECTED_BYPASS");
                     // Use the actual PAC-selected authority, not a hardcoded success route.
                     Assert(Request(route,target,"/e517-ok","PROXY_OK")==200,"PROXY_HTTP_200");
                     Assert(Request(route,target,"/e517-challenge","PROXY_CHALLENGE")==407,"PROXY_HTTP_407");
@@ -270,6 +313,9 @@ public static class E517LocalWinHttp {
             $Observation.proxy_ok_count = [E517LocalWinHttp]::ProxyOkCount
             $Observation.proxy_407_count = [E517LocalWinHttp]::Proxy407Count
             $Observation.direct_connections = [E517LocalWinHttp]::DirectConnections
+            $Observation.proxy_access_type = [E517LocalWinHttp]::ProxyAccessType
+            $Observation.proxy_route_matches = [E517LocalWinHttp]::ProxyRouteMatches
+            $Observation.proxy_bypass_empty = [E517LocalWinHttp]::ProxyBypassEmpty
         }
         # DPI is an observed runner property only, not a prerequisite for PAC.
         try { $record.dpi_percent = [math]::Round(100 * [E517LocalWinHttp]::Dpi() / 96) } catch {}
