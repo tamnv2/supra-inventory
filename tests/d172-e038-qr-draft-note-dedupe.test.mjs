@@ -25,7 +25,7 @@ test("E038 atomic duplicate guard evolved to E043 DO-only uniqueness",()=>{
   assert.ok(core.includes("ALTER TABLE obpp_records ADD COLUMN note TEXT NOT NULL DEFAULT ''"));
 });
 test("E038 A:K Sheet writer never overwrites K with old cleanup",()=>{
-  for(const term of ["safeNote(r.note)",'stringValue:"Ghi chú"',"if(count<11)","pasteType:",'kind==="RECORD"?"K"'])assert.ok(mirror.includes(term),term);
+  for(const term of ["safeNote(r.note)",'"Cập nhật lúc","Ghi chú"','kind==="RECORD"?"K"'])assert.ok(mirror.includes(term),term);
   assert.ok(!mirror.includes("cells.push({userEnteredFormat:{}})"));
   assert.ok(mirror.includes("safeNote"));
 });

@@ -22,6 +22,11 @@ const reply=(data,status=200)=>new Response(JSON.stringify(data),{
 function harness(events,{failFirst=false,gridRows=50000,failRepair=false}={}){
   const queue=events.map(e=>({...e,status:"PENDING"}));
   const tabs=new Map([["Vị trí",[]],["Nhật ký thao tác",[]],["Ghi nhận Rớt",[]]]);
+  const headers=new Map([
+    ["Ghi nhận Rớt",["ID","Ngày","Thời gian","Scan QR","Mã cửa hàng","DO","Số kiện","Vị trí","Người thao tác","Cập nhật lúc","Ghi chú"]],
+    ["Vị trí",["Vị trí","Người cập nhật","Cập nhật lúc","Khóa liên kết (không sửa)","Phiên bản"]],
+    ["Nhật ký thao tác",["Mã sự kiện","ID bản ghi","Thao tác","Phiên bản","Thời gian","Người thao tác","Ghi chú"]]
+  ]);
   const sheetIds=new Map([["Vị trí",172001],["Nhật ký thao tác",172002],["Ghi nhận Rớt",1153247675]]);
   const rowCounts=new Map([...sheetIds.keys()].map(name=>[name,gridRows]));
   // Non-business user data, deliberately kept separate from Core-owned A:E/A:G/A:K.
@@ -31,7 +36,11 @@ function harness(events,{failFirst=false,gridRows=50000,failRepair=false}={}){
   const core={idFromName(){return "inventory-core";},get(){return {async fetch(url,init){
     const path=new URL(url).pathname,body=init.body?JSON.parse(init.body):{};
     if(path.endsWith("/sheet/recovery"))return reply({generation:"fixture",record_pending:true,other_pending:false});
-    if(path.endsWith("/sheet/snapshot")&&failRepair)return reply({error:"mock failure"},503);
+    if(path.endsWith("/sheet/snapshot")){
+      if(failRepair)return reply({error:"mock failure"},503);
+      const kind=new URL(url).searchParams.get("kind");
+      return reply({items:queue.filter(e=>e.kind===kind).map(e=>e.row),has_more:false});
+    }
     if(path.endsWith("/outbox/claim")){
       calls.claims++;
       if(lease)return reply({busy:true,items:[]});
@@ -66,7 +75,7 @@ function harness(events,{failFirst=false,gridRows=50000,failRepair=false}={}){
     assert.equal(url.hostname,"sheets.googleapis.com");
     if(url.searchParams.has("fields")){
       calls.sheetReads++;
-      return reply({sheets:[...sheetIds].map(([title,sheetId])=>({properties:{title,sheetId,gridProperties:{columnCount:26,rowCount:rowCounts.get(title)}}}))});
+      return reply({sheets:[...sheetIds].map(([title,sheetId])=>({properties:{title,sheetId,gridProperties:{columnCount:26,rowCount:rowCounts.get(title),frozenRowCount:1}}}))});
     }
     if(path.endsWith(":batchUpdate")){
       if(once){once=false;return reply({error:"rateLimited"},429);}
@@ -93,6 +102,14 @@ function harness(events,{failFirst=false,gridRows=50000,failRepair=false}={}){
           assert.ok(detail.length>0);
           rowCounts.set(name,rowCounts.get(name)+detail.length);
         } else if(kind==="updateCells"){
+          if(detail.start.rowIndex===0){
+            assert.equal(detail.fields,"userEnteredValue");
+            assert.ok(detail.start.columnIndex>=0&&detail.start.columnIndex<width);
+            assert.equal(detail.rows.length,1);
+            assert.equal(detail.rows[0].values.length,1);
+            headers.get(name)[detail.start.columnIndex]=detail.rows[0].values[0].userEnteredValue.stringValue;
+            continue;
+          }
           assert.equal(detail.fields,"userEnteredValue,userEnteredFormat");
           assert.equal(detail.start.columnIndex,0);
           const target=detail.start.rowIndex-1;
@@ -111,8 +128,8 @@ function harness(events,{failFirst=false,gridRows=50000,failRepair=false}={}){
     const rows=tabs.get(tab);
     if(method==="GET"){
       calls.sheetReads++;
-      if(/!A1$/.test(path))return reply({values:[[tab==="Vị trí"?"Vị trí":tab==="Nhật ký thao tác"?"Mã sự kiện":"ID"]]});
-      if(/!A1:K1$/.test(path))return reply({values:[["ID","","","","","","","","","","Ghi chú"]]});
+      if(/!A1:[EKG]1$/.test(path))return reply({values:[headers.get(tab)]});
+      if(/!A1:[EKG]50000$/.test(path))return reply({values:[headers.get(tab),...rows]});
       return reply({values:rows});
     }
     if(once){once=false;return reply({error:"rateLimited"},429);}
@@ -135,7 +152,7 @@ function harness(events,{failFirst=false,gridRows=50000,failRepair=false}={}){
     assert.equal(key,"./hr-source");
     return {getServiceAccountAccessToken:async()=>({accessToken:"mock",expiresAt:0})};
   },fetch:fetchGoogle,crypto:fakeCrypto,Date,URL,TextEncoder,console});
-  return {drain:exports.drainObppSheets,recover:exports.recoverObppSheetMirror,env:{
+  return {drain:exports.drainObppSheets,recover:exports.recoverObppSheetMirror,check:exports.checkObppSheetSchema,plan:exports.planObppHeaderRepair,headers,env:{
     INVENTORY_CORE:core,D172_OBPP_SHEET_ID:"MOCK_D172_PRIVATE_SHEET",
     GOOGLE_RUNTIME_SA_JSON: process.env.D172_CI_FAKE_SA_PLACEHOLDER || "test-fixture" },calls,tabs,auxiliary,rowCounts,queue};
 }
@@ -566,4 +583,49 @@ test("E064 R2 repair failure cannot block the existing record outbox",async()=>{
   await h.recover(h.env);
   assert.equal(h.tabs.get("Ghi nhận Rớt")[0][0],id);
   assert.equal(h.queue[0].status,"SYNCED");
+});
+
+test("D172 E064 R3 restores edited, blank and whitespace headers in all three tabs; preserves auxiliary cells",async()=>{
+  const rec=fakeRecord(randomUUID()),loc=item("LOCATION","CX9"),audit=item("AUDIT",randomUUID());
+  const h=harness([rec,loc,audit]);
+  assert.equal((await h.drain(h.env)).processed,3);
+  const original=new Map([...h.headers].map(([k,v])=>[k,[...v]]));
+  h.headers.get("Ghi nhận Rớt").fill("");
+  h.headers.get("Vị trí")[0]="  Vị trí ";
+  h.headers.get("Nhật ký thao tác")[4]="Thời điểm";
+  h.auxiliary.get("Ghi nhận Rớt").set(1,["aux header"]);
+  const writes=h.calls.writes;
+  assert.equal(await h.check(h.env),false);
+  assert.equal(h.calls.writes,writes,"public health never writes");
+  for(const e of [rec,loc,audit])h.queue.push({...e,event_key:e.event_key+":retry",status:"PENDING"});
+  const out=await h.drain(h.env);
+  assert.equal(out.processed,3);
+  for(const [tab,header] of original)assert.deepEqual(h.headers.get(tab),header);
+  assert.equal(h.auxiliary.get("Ghi nhận Rớt").get(1)[0],"aux header");
+  assert.equal(h.tabs.get("Ghi nhận Rớt").length,1);
+  assert.equal(await h.check(h.env),true);
+  assert.ok(h.calls.operations.filter(o=>o.payload.start?.rowIndex===0).every(o=>o.payload.fields==="userEnteredValue"));
+});
+test("D172 E064 R3 rejects shifted headings, deleted header row, changed physical layout and uncorroborated body",async()=>{
+  const rec=fakeRecord(randomUUID());
+  const h=harness([rec]);
+  await h.drain(h.env);
+  const tab="Ghi nhận Rớt",head=h.headers.get(tab),row=h.tabs.get(tab)[0];
+  assert.throws(()=>h.plan(tab,[row]),/OBPP_SHEET_LAYOUT_UNVERIFIED/);
+  assert.throws(()=>h.plan(tab,[["","ID",...head.slice(1)],row]),/OBPP_SHEET_LAYOUT_UNVERIFIED/);
+  assert.throws(()=>h.plan(tab,[head.map(()=>" "),["",...row]]),/OBPP_SHEET_LAYOUT_UNVERIFIED/);
+  head.fill("");
+  const original=row[4];row[4]=row[5];row[5]=original;
+  h.queue.push({...rec,event_key:"retry",status:"PENDING"});
+  const before=h.calls.writes,out=await h.drain(h.env);
+  assert.equal(out.error_code,"OBPP_SHEET_LAYOUT_UNVERIFIED");
+  assert.equal(out.remaining,1);
+  assert.equal(h.calls.writes,before);
+});
+test("D172 E064 R3 empty business table with cleared headings restores before first insert",async()=>{
+  const h=harness([fakeRecord(randomUUID())]);
+  h.headers.get("Ghi nhận Rớt").fill("");
+  assert.equal((await h.drain(h.env)).processed,1);
+  assert.equal(h.headers.get("Ghi nhận Rớt")[0],"ID");
+  assert.equal(h.tabs.get("Ghi nhận Rớt").length,1);
 });

@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E512",
+    "id": "D173-E513",
     "date_vn": "2026-12-10",
-    "summary": "Hosted Windows offline collector wired to exact native CI; management guard schema corrected; full parity HOLD.",
-    "status": "E512_AUTOMATED_WINDOWS_OFFLINE_EVIDENCE__EXACT_NATIVE_ARTIFACT_REUSE__FULL_PARITY_HOLD",
+    "summary": "Integrated latest main unchanged D172; repaired source provenance mismatch; full parity HOLD.",
+    "status": "E513_CURRENT_MAIN_INTEGRATED__E512_WINDOWS_PROVENANCE_FAILURE_REPAIRED__FULL_PARITY_HOLD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -11904,6 +11904,35 @@
       "owner_pass": true,
       "owner_pass_scope": "RUST_2_0_0_CANDIDATE_ONLY",
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E513",
+      "date_vn": "2026-12-10",
+      "kind": "STATUS",
+      "owner_approval": true,
+      "change_id": "D173",
+      "topic": "Repair E512 exact source-tree mismatch by integrating current main without D172 mutation",
+      "status": "E513_CURRENT_MAIN_INTEGRATED__E512_WINDOWS_PROVENANCE_FAILURE_REPAIRED__FULL_PARITY_HOLD",
+      "facts": [
+        "E512 exact native CI 48456819130, authority 48456818900, continuity 48456819103, D172 isolation 48456819106 and E022 48456818723 PASS. Operational/mixed scoped regressions and resolver PASS; windows-evidence job 148850227503 in run 48456818693 FAIL before collector, no artifact.",
+        "Native CI logs show checkout of GitHub tested merge 225531a5a3d7c7fbc56af78afd50d9a44c6f8f6c into actual main 0d428cc5169eeba3111dff2bcc5b4bb7038d947f while Windows collector checked out E512 head 0a78b4f3838de55ef26959a842f063599afab0e9. Main advanced three commits from prior base 6c50cf71150f09ca9fabc7dee5ecd358aa254dee; compare confirms merged tree differs from E512 by upstream D172 paths and the canonical state D172 section only.",
+        "Integrate the GitHub-produced merge tree with both E512 and current main parents. Compared state: only d172_obpp1291 differs from E512 and it exactly matches current main; D173 Rust/continuity retained. No D172 business changes relative to current main. Re-run exact source CI with matching source tree, not relax provenance or copy old artifact across SHA.",
+        "Split provenance error diagnostics by field and clear GH_TOKEN before executing unsigned offline smoke. Existing full parity gate and runtime flag unchanged; no production credentials or provider changes.",
+        "Full operational and mixed-fleet integration remains unverified and no protected release receipt created. E513 is a repair checkpoint, not a release or Owner field pass."
+      ],
+      "evidence": "E512 CI 48456819130 / 48456818900 / 48456819103 / 48456819106; E512 regression 48456818693 windows-evidence job 148850227503 failure log; GitHub compare and exact merge tree 225531a5a3d7c7fbc56af78afd50d9a44c6f8f6c current main 0d428cc5169eeba3111dff2bcc5b4bb7038d947f",
+      "unverified": [
+        "Exact E513 native and hosted Windows execution",
+        "Full isolated operational and mixed-fleet runtime coverage",
+        "Protected signed release and OTA"
+      ],
+      "next_action": "Verify exact E513 CI and Windows artifact; implement actual full-client parity integration before activation and protected receipt. Preserve D172 as inherited from current main.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": true,
+      "owner_pass_scope": "RUST_2_0_0_CANDIDATE_ONLY",
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -13320,6 +13349,26 @@
       "full_mixed_fleet_verified": false,
       "release_parity_ready": false,
       "owner_release_approved": true,
+      "field_pass": false
+    },
+    "e513_base_repair": {
+      "checkpoint": "D173-E513",
+      "previous_head": "0a78b4f3838de55ef26959a842f063599afab0e9",
+      "current_main_sha": "0d428cc5169eeba3111dff2bcc5b4bb7038d947f",
+      "github_tested_merge_sha": "225531a5a3d7c7fbc56af78afd50d9a44c6f8f6c",
+      "previous_native_ci": 48456819130,
+      "previous_authority": 48456818900,
+      "previous_continuity": 48456819103,
+      "previous_isolation": 48456819106,
+      "previous_operational_run": 48456818693,
+      "previous_windows_job": 148850227503,
+      "previous_windows_result": "FAIL_SOURCE_TREE_MISMATCH__NO_ARTIFACT",
+      "previous_regressions": "PASS_2_OF_2",
+      "status": "E513_CURRENT_MAIN_INTEGRATED__E512_WINDOWS_PROVENANCE_FAILURE_REPAIRED__FULL_PARITY_HOLD",
+      "source_ci": "PENDING_EXACT_E513",
+      "release_parity_ready": false,
+      "full_operational_parity_verified": false,
+      "full_mixed_fleet_verified": false,
       "field_pass": false
     }
   }

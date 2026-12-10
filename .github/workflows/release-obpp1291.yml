@@ -22,7 +22,7 @@ concurrency:
 jobs:
 
   e064-pin-preflight:
-    if: ${{ github.event_name == 'pull_request' && (github.event.pull_request.number == 997 || github.event.pull_request.number == 999) }}
+    if: ${{ github.event_name == 'pull_request' && (github.event.pull_request.number == 997 || github.event.pull_request.number == 999 || github.event.pull_request.number == 1008) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -106,63 +106,110 @@ type SheetIndex = {rows:Map<string,number>;lastBusinessRow:number};
 const businessWidth:Record<string,number>={
   "Ghi nhận Rớt":11,"Vị trí":5,"Nhật ký thao tác":7
 };
-const schemaHeaders:Record<string,string>={
-  "Ghi nhận Rớt":"ID","Vị trí":"Vị trí","Nhật ký thao tác":"Mã sự kiện"
+// Header text is presentation; the registered physical business layout is authoritative.
+const schemaHeaders:Record<string,readonly string[]>={
+  "Ghi nhận Rớt":["ID","Ngày","Thời gian","Scan QR","Mã cửa hàng","DO","Số kiện","Vị trí","Người thao tác","Cập nhật lúc","Ghi chú"],
+  "Vị trí":["Vị trí","Người cập nhật","Cập nhật lúc","Khóa liên kết (không sửa)","Phiên bản"],
+  "Nhật ký thao tác":["Mã sự kiện","ID bản ghi","Thao tác","Phiên bản","Thời gian","Người thao tác","Ghi chú"]
 };
-let noteSchemaReadyUntil=0;
-/** Scope-gated, idempotent K1 migration. Never modify columns A:J or copy the header to data. */
-async function ensureNoteColumn(env:ObppSheetEnv):Promise<void>{
-  if(noteSchemaReadyUntil>Date.now())return;
-  const tab="Ghi nhận Rớt",sheetId=await tabId(env,tab);
-  const hdr=await sheets(env,"/values/"+encodeURIComponent("'"+tab+"'!A1:K1"));
-  const row=((hdr.values||[]) as unknown[][])[0]||[];
-  if(String(row[0]||"")!=="ID")throw Error("OBPP_SHEET_SCHEMA_MIGRATION_REQUIRED");
-  const existing=String(row[10]||"");
-  if(existing && existing!=="Ghi chú")throw Error("OBPP_SHEET_NOTE_K_CONFLICT");
-  if(!existing){
-    const meta=await sheets(env,"?fields=sheets(properties(sheetId,title,gridProperties(columnCount)))");
-    const sheet=((meta.sheets||[]) as Array<{properties?:{sheetId?:number;title?:string;gridProperties?:{columnCount?:number}}}>)
-      .find(s=>s.properties?.sheetId===sheetId);
-    const count=Number(sheet?.properties?.gridProperties?.columnCount||0);
-    if(!sheet || count<1)throw Error("OBPP_SHEET_GRID_NOT_READY");
-    const requests:Record<string,unknown>[]=[];
-    if(count<11)requests.push({appendDimension:{sheetId,dimension:"COLUMNS",length:11-count}});
-    requests.push({copyPaste:{source:{sheetId,startRowIndex:0,endRowIndex:1,startColumnIndex:0,endColumnIndex:1},
-      destination:{sheetId,startRowIndex:0,endRowIndex:1,startColumnIndex:10,endColumnIndex:11},pasteType:"PASTE_FORMAT"}});
-    requests.push({updateCells:{start:{sheetId,rowIndex:0,columnIndex:10},
-      rows:[{values:[{userEnteredValue:{stringValue:"Ghi chú"}}]}],fields:"userEnteredValue"}});
+const strCell=(v:unknown)=>String(v??"");
+const uuidCell=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const dateCell=/^\d{2}\/\d{2}\/\d{4}$/;
+const timeCell=/^\d{2}:\d{2}:\d{2}$/;
+const dateTimeCell=/^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}:\d{2}$/;
+const positiveCell=/^[1-9]\d*$/;
+function validPhysicalRow(tab:string,cells:readonly string[]):boolean{
+  if(tab==="Ghi nhận Rớt")return uuidCell.test(cells[0]||"")&&dateCell.test(cells[1]||"")&&
+    timeCell.test(cells[2]||"")&&Boolean(cells[4]&&cells[5]&&cells[7])&&
+    positiveCell.test(cells[6]||"")&&dateTimeCell.test(cells[9]||"");
+  if(tab==="Vị trí")return Boolean(cells[0]&&cells[3])&&dateTimeCell.test(cells[2]||"")&&positiveCell.test(cells[4]||"");
+  return uuidCell.test(cells[0]||"")&&Boolean(cells[1]&&cells[2])&&
+    positiveCell.test(cells[3]||"")&&dateTimeCell.test(cells[4]||"");
+}
+function headerMatches(tab:string,head:readonly unknown[]):boolean{
+  return schemaHeaders[tab].every((label,i)=>strCell(head[i])===label);
+}
+/** Fail closed on moved canonical headings, a business row in row 1, or any
+ * incompatible nonempty body row. Only value cells in the existing header are
+ * repairable; no row/column insertion, formatting or auxiliary writes. */
+export function planObppHeaderRepair(tab:string,entries:readonly (readonly unknown[])[]):number[]{
+  const expected=schemaHeaders[tab];
+  if(!expected)throw Error("OBPP_SHEET_TAB_NOT_FOUND");
+  const head=(entries[0]||[]).map(strCell);
+  if(headerMatches(tab,head))return [];
+  if(validPhysicalRow(tab,head)||((tab!=="Vị trí")&&uuidCell.test(head[0]||""))||
+    head.some((cell,i)=>expected.some((label,j)=>j!==i&&cell.trim()===label)))
+    throw Error("OBPP_SHEET_LAYOUT_UNVERIFIED");
+  const body=entries.slice(1).filter(row=>row.some(cell=>strCell(cell)!==""));
+  if(body.some(row=>!validPhysicalRow(tab,row.map(strCell))))
+    throw Error("OBPP_SHEET_LAYOUT_UNVERIFIED");
+  // An entirely blank business rectangle is safe only if row 1 is blank
+  // or retains a canonical anchor. Unrecognized nonempty header-only layouts
+  // cannot be independently distinguished from unrelated columns.
+  if(!body.length&&head.some(Boolean)&&!expected.some((label,i)=>head[i]?.trim()===label))
+    throw Error("OBPP_SHEET_LAYOUT_UNVERIFIED");
+  return expected.flatMap((label,i)=>head[i]===label?[]:[i]);
+}
+async function readBusinessRows(env:ObppSheetEnv,tab:string,last:string,unformatted=false):Promise<unknown[][]>{
+  const result=await sheets(env,"/values/"+encodeURIComponent("'"+tab+"'!A1:"+last+"50000")+
+    (unformatted?"?valueRenderOption=UNFORMATTED_VALUE":"?majorDimension=ROWS"));
+  const entries=(result.values||[]) as unknown[][];
+  const changes=planObppHeaderRepair(tab,entries);
+  if(changes.length){
+    const expected=schemaHeaders[tab];
+    const info=await tabInfo(env,tab);
+    if(info.columnCount<expected.length||info.frozenRowCount!==1)
+      throw Error("OBPP_SHEET_LAYOUT_UNVERIFIED");
+    const body=entries.slice(1).filter(row=>row.some(cell=>strCell(cell)!==""));
+    if(body.length){
+      // Independently corroborate column ordering with an exact current Core
+      // row. The normal path makes no extra Core request. Bounded on drift.
+      const kind=tab==="Ghi nhận Rớt"?"RECORD":tab==="Vị trí"?"LOCATION":"AUDIT";
+      const keyIndex=kind==="LOCATION"?3:0;
+      const byKey=new Map(body.map(row=>[strCell(row[keyIndex]),row]));
+      let witnessed=false;
+      for(let offset=0;offset<10000&&!witnessed;offset+=500){
+        const page=await coreApi<{items:Record<string,unknown>[];has_more:boolean}>(env,
+          "/obpp1291/sheet/snapshot?kind="+kind+"&limit=500&offset="+offset);
+        witnessed=page.items.some(row=>{
+          const key=kind==="LOCATION"?strCell(row.sheet_key||row.code):strCell(row.id);
+          const got=byKey.get(key);
+          return Boolean(got&&values({kind,event_key:"",ref_id:key,revision:Number(row.revision||0),row})
+            .every((v,i)=>v===strCell(got[i])));
+        });
+        if(!page.has_more)break;
+      }
+      if(!witnessed)throw Error("OBPP_SHEET_LAYOUT_UNVERIFIED");
+    }
+    const requests=changes.map(columnIndex=>({updateCells:{
+      start:{sheetId:info.id,rowIndex:0,columnIndex},
+      rows:[{values:[{userEnteredValue:{stringValue:expected[columnIndex]}}]}],fields:"userEnteredValue"
+    }}));
     await sheets(env,":batchUpdate","POST",{requests});
-    const after=await sheets(env,"/values/"+encodeURIComponent("'"+tab+"'!K1"));
-    if(String(((after.values||[]) as unknown[][])[0]?.[0]||"")!=="Ghi chú")
-      throw Error("OBPP_SHEET_NOTE_K_VERIFY_FAILED");
+    const verified=await sheets(env,"/values/"+encodeURIComponent("'"+tab+"'!A1:"+last+"1"));
+    if(!headerMatches(tab,((verified.values||[]) as unknown[][])[0]||[]))
+      throw Error("OBPP_SHEET_HEADER_VERIFY_FAILED");
   }
-  noteSchemaReadyUntil=Date.now()+5*60_000;
+  return entries.slice(1);
 }
-async function ensureHeader(env:ObppSheetEnv,tab:string):Promise<void>{
-  // No blind writes while the old Ghi_nhan header is still at row 7.
-  const range="'"+tab+"'!A1";
-  const result=await sheets(env,"/values/"+encodeURIComponent(range));
-  const head=String(((result.values||[]) as unknown[][])[0]?.[0]||"");
-  if(head!==schemaHeaders[tab])throw Error("OBPP_SHEET_SCHEMA_MIGRATION_REQUIRED");
-  if(tab==="Ghi nhận Rớt")await ensureNoteColumn(env);
-}
+/** Public status remains read-only: only the existing authenticated/cron
+ * recovery or outbox path can restore a header. */
 export async function checkObppSheetSchema(env:ObppSheetEnv):Promise<boolean>{
   await resolveObppSheetId(env);
   try{
-    for(const tab of ["Ghi nhận Rớt","Vị trí","Nhật ký thao tác"])
-      await ensureHeader(env,tab);
+    for(const tab of ["Ghi nhận Rớt","Vị trí","Nhật ký thao tác"]){
+      const last=tab==="Vị trí"?"E":tab==="Ghi nhận Rớt"?"K":"G";
+      const result=await sheets(env,"/values/"+encodeURIComponent("'"+tab+"'!A1:"+last+"1"));
+      if(!headerMatches(tab,((result.values||[]) as unknown[][])[0]||[]))return false;
+    }
     return true;
   }catch{return false;}
 }
 async function indexForTab(env:ObppSheetEnv, tab:string, indexes:Map<string,SheetIndex>):Promise<SheetIndex>{
   const cached=indexes.get(tab);
   if(cached)return cached;
-  await ensureHeader(env,tab);
-  // Read the physical A-based grid, not the Sheets append table detected from visible columns.
   const end=tab==="Vị trí"?"E":tab==="Ghi nhận Rớt"?"K":"G";
-  const range=encodeURIComponent("'"+tab+"'!A2:"+end+"50000");
-  const result=await sheets(env,"/values/"+range+"?majorDimension=ROWS");
-  const entries=(result.values||[]) as unknown[][];
+  const entries=await readBusinessRows(env,tab,end);
   const map=new Map<string,number>();
   let lastBusinessRow=1; // Header at row 1; never count auxiliary columns.
   for(let i=0;i<entries.length;i++){
@@ -183,17 +230,17 @@ async function indexForTab(env:ObppSheetEnv, tab:string, indexes:Map<string,Shee
   indexes.set(tab,indexed);
   return indexed;
 }
-async function tabInfo(env:ObppSheetEnv,tab:string):Promise<{id:number;rowCount:number}>{
-  const metadata=await sheets(env,"?fields=sheets(properties(sheetId,title,gridProperties(rowCount)))");
+async function tabInfo(env:ObppSheetEnv,tab:string):Promise<{id:number;rowCount:number;columnCount:number;frozenRowCount:number}>{
+  const metadata=await sheets(env,"?fields=sheets(properties(sheetId,title,gridProperties(rowCount,columnCount,frozenRowCount)))");
   const sheetsList=(metadata.sheets||[]) as Array<{properties?:{
-    title?:string;sheetId?:number;gridProperties?:{rowCount?:number}
+    title?:string;sheetId?:number;gridProperties?:{rowCount?:number;columnCount?:number;frozenRowCount?:number}
   }}>;
   const props=sheetsList.find(row=>row.properties?.title===tab)?.properties;
   if(typeof props?.sheetId!=="number")throw Error("OBPP_SHEET_TAB_NOT_FOUND");
   const rowCount=props.gridProperties?.rowCount;
   if(typeof rowCount!=="number"||!Number.isSafeInteger(rowCount)||rowCount<1)
     throw Error("OBPP_SHEET_GRID_NOT_READY");
-  return {id:props.sheetId,rowCount};
+  return {id:props.sheetId,rowCount,columnCount:Number(props.gridProperties?.columnCount||0),frozenRowCount:Number(props.gridProperties?.frozenRowCount||0)};
 }
 async function tabId(env:ObppSheetEnv,tab:string):Promise<number>{
   return (await tabInfo(env,tab)).id;
@@ -346,10 +393,9 @@ export async function repairObppSheetMirror(env:ObppSheetEnv,kinds:readonly ("LO
   for(const kind of kinds){
     const tab=tabs[kind];
     const last=kind==="LOCATION"?"E":kind==="RECORD"?"K":"G";
-    const sheetResult=await sheets(env,"/values/"+encodeURIComponent("'"+tab+"'!A2:"+last+"50000")+
-      "?valueRenderOption=UNFORMATTED_VALUE");
+    const sheetRows=await readBusinessRows(env,tab,last,true);
     const actual=new Map<string,string[]>();
-    for(const row of (sheetResult.values||[]) as unknown[][]){
+    for(const row of sheetRows){
       const key=String(kind==="LOCATION"?(row?.[3]||row?.[0]):row?.[0]??"");
       if(key && !actual.has(key))actual.set(key,row.map(x=>String(x??"")));
     }

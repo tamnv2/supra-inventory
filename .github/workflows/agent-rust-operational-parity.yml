@@ -101,11 +101,15 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $tree -notmatch '^[0-9a-f]{40}$') { throw 'Source tree unavailable' }
           foreach ($part in @('agent','host')) {
             $pin = Get-Content -Raw -LiteralPath (Join-Path $dir "$part/SOURCE.json") | ConvertFrom-Json
-            if ($pin.source_head -cne $env:SOURCE_HEAD -or $pin.base_sha -cne $env:BASE_SHA -or
-                $pin.source_tree -cne $tree -or [string]$pin.native_run -cne $env:NATIVE_RUN) { throw 'Native artifact source provenance mismatch' }
+            if ($pin.source_head -cne $env:SOURCE_HEAD) { throw "Native artifact source head mismatch ($part)" }
+            if ($pin.base_sha -cne $env:BASE_SHA) { throw "Native artifact base SHA mismatch ($part)" }
+            if ($pin.source_tree -cne $tree) { throw "Native artifact source tree mismatch ($part); integrate current main before collecting" }
+            if ([string]$pin.native_run -cne $env:NATIVE_RUN) { throw "Native artifact run ID mismatch ($part)" }
           }
           gh release download inventory-channel --repo $env:GITHUB_REPOSITORY --pattern 'Agent.WebView2.FixedRuntime.x64.zip' --dir $dir
           if ($LASTEXITCODE -ne 0) { throw 'Approved fixed runtime unavailable' }
+          # Do not inherit the read-only GitHub token into the unsigned smoke process.
+          Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
           $out = Join-Path $dir 'WINDOWS_PARITY_EVIDENCE.json'
           & pwsh -NoProfile -File ./relay-agent-rust/tools/collect-windows-parity.ps1 -SourceSha $env:SOURCE_HEAD -BaseSha $env:BASE_SHA -NativeRun $env:NATIVE_RUN -OperationalRegressionRun $env:GITHUB_RUN_ID -AgentArtifactDirectory (Join-Path $dir 'agent') -HostArtifactDirectory (Join-Path $dir 'host') -RuntimeArchive (Join-Path $dir 'Agent.WebView2.FixedRuntime.x64.zip') -DisposableVm > $out
           $code = $LASTEXITCODE

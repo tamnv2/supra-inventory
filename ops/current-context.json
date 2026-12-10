@@ -18,15 +18,15 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E512",
+    "checkpoint_id": "D173-E513",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "E512_AUTOMATED_WINDOWS_OFFLINE_EVIDENCE__EXACT_NATIVE_ARTIFACT_REUSE__FULL_PARITY_HOLD",
+    "status": "E513_CURRENT_MAIN_INTEGRATED__E512_WINDOWS_PROVENANCE_FAILURE_REPAIRED__FULL_PARITY_HOLD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
-    "source_main_sha": "6c50cf71150f09ca9fabc7dee5ecd358aa254dee",
+    "source_main_sha": "0d428cc5169eeba3111dff2bcc5b4bb7038d947f",
     "source_ci_sha": "7f768e071cce22be5aaa13e9d53a868c9ffe804f",
     "source_ci_run_ids": [
       48440438764,
@@ -38,7 +38,7 @@
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "E512 hosted offline evidence automation, exact native artifact reuse and E511 schema correction; full operational/mixed-fleet gates HOLD.",
+    "scope": "E513 integrate current main, preserve D172, repair exact native/collector tree mismatch; full operational/mixed-fleet gates HOLD.",
     "parity_verified_items": 92,
     "parity_coded_items": 0,
     "parity_todo_items": 0,
@@ -345,7 +345,7 @@
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "target_version": "2.0.0",
-    "checkpoint": "D173-E512",
+    "checkpoint": "D173-E513",
     "code": "E508_92_OF_92_SOURCE_TRACKER_PASS__FULL_OPERATIONAL_PARITY_HOLD",
     "ci": "E508_NATIVE_5_OF_5_GUARDS_3_OF_3_ISOLATED_REGRESSION_2_OF_2_PASS",
     "release": "HOLD_FULL_OPERATIONAL_MIXED_FLEET_SIGNED_AND_REQUIRED_GATES",
@@ -428,6 +428,26 @@
       "full_mixed_fleet_verified": false,
       "release_parity_ready": false,
       "owner_release_approved": true,
+      "field_pass": false
+    },
+    "e513_base_repair": {
+      "checkpoint": "D173-E513",
+      "previous_head": "0a78b4f3838de55ef26959a842f063599afab0e9",
+      "current_main_sha": "0d428cc5169eeba3111dff2bcc5b4bb7038d947f",
+      "github_tested_merge_sha": "225531a5a3d7c7fbc56af78afd50d9a44c6f8f6c",
+      "previous_native_ci": 48456819130,
+      "previous_authority": 48456818900,
+      "previous_continuity": 48456819103,
+      "previous_isolation": 48456819106,
+      "previous_operational_run": 48456818693,
+      "previous_windows_job": 148850227503,
+      "previous_windows_result": "FAIL_SOURCE_TREE_MISMATCH__NO_ARTIFACT",
+      "previous_regressions": "PASS_2_OF_2",
+      "status": "E513_CURRENT_MAIN_INTEGRATED__E512_WINDOWS_PROVENANCE_FAILURE_REPAIRED__FULL_PARITY_HOLD",
+      "source_ci": "PENDING_EXACT_E513",
+      "release_parity_ready": false,
+      "full_operational_parity_verified": false,
+      "full_mixed_fleet_verified": false,
       "field_pass": false
     }
   }
