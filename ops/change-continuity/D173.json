@@ -7,15 +7,14 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E523",
+    "id": "D173-E524",
     "date_vn": "2026-12-10",
-    "summary": "E522 merged and protected gate PASS; gateway configuration passes on attempt 2; signed packaging fails to read Cargo version; narrow LF/CRLF repair and exact bounded release-tool provenance.",
-    "status": "E523_RELEASE_PACKAGE_CRLF_REPAIR_CODED__EXACT_REPAIR_CI_PENDING",
-    "branch": "fix/d173-rust-release-package-crlf",
-    "pr": 1006,
+    "summary": "Rust 2.0.0 visual parity rejected; exact v195 native UI only",
+    "status": "OWNER_UI_FAIL__SOURCE_LAYOUT_DIVERGENCE_VERIFIED__NATIVE_FINAL_UI_NOT_BUILT",
+    "branch": "docs/d173-e524-rust-v195-ui-field-fail",
+    "pr": null,
     "field_pass": false,
-    "owner_pass": false,
-    "rust_candidate_owner_pass": true
+    "owner_pass": false
   },
   "deployment_gate": "E294_WEB3323_EXACT_ROLLBACK_PRODUCTION_TECH_RELEASE_PASS_RUN44900247227__FIELD_OWNER_PENDING__D172_HOLD__STABLE_OWNER_GATED",
   "entries": [
@@ -12220,6 +12219,35 @@
       "owner_pass": true,
       "owner_pass_scope": "RUST_2_0_0_CANDIDATE_ONLY",
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E524",
+      "date_vn": "2026-12-10",
+      "kind": "OWNER_FIELD_FAIL",
+      "owner_approval": true,
+      "change_id": "D173",
+      "topic": "Rust 2.0.0 visual parity rejected; exact v195 native UI only",
+      "status": "OWNER_UI_FAIL__SOURCE_LAYOUT_DIVERGENCE_VERIFIED__NATIVE_FINAL_UI_NOT_BUILT",
+      "facts": [
+        "Owner rejects released Rust 2.0.0 UI/layout and requires same C# v195 presentation, functions and workflows; only implementation language changes. Final UI must be actual buildable native implementation, not mockup/concept.",
+        "GitHub release list confirms relay-agent-v195 target 1ad55bb30f65d2e4e374692401f9ae102e0769d8, relay-agent-rust-v2.0.0 target 424a5e258ed60a642fbc1a5b65c3a933073106bb published 2026-12-10T05:59:46Z, PR1006 merged. Historical E523 record predates actual publication; no new signature/OTA verification claimed.",
+        "Exact v195 D173E179OverviewNoScroll.cs: 40/60 vertical split, upper 70/30, Agent/PickList 65/35, compact native tabs at viewport below 1024x375. Rust agent_window.rs Controls::layout uses 55/45, places manual PickList in separate nav and browser viewport at logical y426 vs v195 Program.cs toolbar 44 and remaining viewport. Sidebar/theme/quick tools also differ. Rust Win32/GDI existing technology retained.",
+        "Scope: source review and UI specification only; no application, release, shared provider, legacy, Stable or D172 change. Do not interpret historical scoped candidate acceptance as current UI acceptance. Native Windows rendering/build not available in current execution environment."
+      ],
+      "evidence": "Exact released tags; v195 Program.cs:1172-1400, D173E038Sidebar.cs:15-135, D173E179OverviewNoScroll.cs:27-190, D173E036Theme.cs; Rust agent_window.rs:2511-2700 and Cargo.toml.",
+      "unverified": [
+        "FULL_SCREEN_INVENTORY",
+        "NATIVE_WINDOWS_FINAL_UI",
+        "PIXEL_GEOMETRY_PARITY",
+        "FIELD_RETEST",
+        "SIGNED_RELEASE_READBACK"
+      ],
+      "next_action": "With implementation scope established, directly port v195 UI layout/control ownership into existing Rust native window, preserve handlers and RBAC; capture actual C# and Rust Windows screenshots side by side at same work area/DPI/state/theme, covering every authorized page/dialog; require visual and functional parity before candidate acceptance. No generated concept images.",
+      "working_branch": "docs/d173-e524-rust-v195-ui-field-fail",
+      "source_pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -14237,6 +14265,14 @@
       "release_technical_pass": false,
       "field_pass": false,
       "status": "E523_RELEASE_PACKAGE_CRLF_REPAIR_CODED__EXACT_REPAIR_CI_PENDING"
+    },
+    "e524_ui_field_fail": {
+      "checkpoint": "D173-E524",
+      "reference_sha": "1ad55bb30f65d2e4e374692401f9ae102e0769d8",
+      "released_sha": "424a5e258ed60a642fbc1a5b65c3a933073106bb",
+      "owner_ui_pass": false,
+      "scope": "REVIEW_ONLY__NO_RUNTIME_CHANGE",
+      "native_final_ui": "NOT_RENDERED"
     }
   }
 }
