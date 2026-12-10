@@ -7696,7 +7696,7 @@
     "journal": "ops/change-continuity/D173.json",
     "working_branch": "release/d173-rust-v2.0.1",
     "pr": 1013,
-    "latest_checkpoint_id": "D173-E526",
+    "latest_checkpoint_id": "D173-E527",
     "checkpoint_date_vn": "2026-12-10",
     "capture_policy": "AGGREGATE_ALL_MATERIAL_FACTS_IN_ATOMIC_BATCH__VERIFY_READBACK__NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
@@ -15376,8 +15376,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "E525_PARTIAL_UI_OTA_SOURCE_CANDIDATE",
-    "ci": "E526_RETEST_PENDING",
+    "code": "E527_PARTIAL_NATIVE_AND_RELEASE_PLUMBING",
+    "ci": "E527_EXACT_RETEST_PENDING",
     "release": "HOLD_INCOMPLETE_PARITY",
     "field_pass": false,
     "owner_pass": false,
@@ -16085,7 +16085,7 @@
       "operational_regression_run": 48474191556
     },
     "branch": "release/d173-rust-v2.0.1",
-    "checkpoint": "D173-E526",
+    "checkpoint": "D173-E527",
     "e525_201": {
       "checkpoint": "D173-E525",
       "target_version": "2.0.1",
@@ -16109,6 +16109,22 @@
       "isolation_result": "PASS",
       "operational_regression_result": "PASS_2_OF_2__FULL_JOBS_SKIPPED"
     },
-    "parity_201_status": "PARTIAL__HISTORICAL_200_TRACKER_NOT_CURRENT_VISUAL_EVIDENCE"
+    "parity_201_status": "PARTIAL__HISTORICAL_200_TRACKER_NOT_CURRENT_VISUAL_EVIDENCE",
+    "e527": {
+      "previous_ci": {
+        "source_sha": "648a4b50e829de8e2559e89e04d5ad47f8fe397a",
+        "core": 48492870982,
+        "authority": 48492871398,
+        "continuity": 48492871488,
+        "isolation": 48492871319,
+        "operational": 48492871568,
+        "native": "PASS_5_OF_5",
+        "guards": "PASS_3_OF_3",
+        "regressions": "PASS_2_OF_2__4_SCOPED_JOBS_SKIPPED"
+      },
+      "release_held": true,
+      "old_client_auto_check": false,
+      "source_changes": "window/footer/quick utilities; scoped CI; signed old setup DPAPI fixture; separate 201 gate"
+    }
   }
 }

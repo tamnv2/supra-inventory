@@ -7,10 +7,10 @@
   "pr": 1013,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E526",
+    "id": "D173-E527",
     "date_vn": "2026-12-10",
-    "summary": "First candidate CI diagnosed; native PE test and current governance pointers repaired",
-    "status": "E526_FIRST_CI_FAILURES_REPAIRED__EXACT_RETEST_PENDING__FULL_PARITY_HOLD",
+    "summary": "Rust 2.0.1 window and subsequent release plumbing; exact 2.0.0 OTA limitation",
+    "status": "E527_WINDOW_FOOTER_SCOPED_CI_201_SIGNED_UPGRADE_FIXTURE_CODED__RELEASE_HELD",
     "branch": "release/d173-rust-v2.0.1",
     "pr": 1013,
     "field_pass": false,
@@ -12308,6 +12308,35 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E527",
+      "date_vn": "2026-12-10",
+      "kind": "TECHNICAL_FINDING",
+      "owner_approval": true,
+      "topic": "Rust 2.0.1 window and subsequent release plumbing; exact 2.0.0 OTA limitation",
+      "status": "E527_WINDOW_FOOTER_SCOPED_CI_201_SIGNED_UPGRADE_FIXTURE_CODED__RELEASE_HELD",
+      "facts": [
+        "E526 native CI 5/5, three guards and two scoped regressions PASS; four operational evidence jobs were skipped because initial PR1006 only. Scoped exact same-repo PR1013 evidence path enabled; hosted evidence remains scoped, not full pixel or full-client parity.",
+        "Main-window borderless maximized monitor work area and v195 minimum 900x560 clamped to work area; sidebar fixed 271px footer restores quick network and log entry points using existing guarded handlers. Theme selector/roster/PickList row action and visual coverage remain incomplete.",
+        "Released 2.0.0 exact source has only manual new-version check; its startup check is same-version browser repair only. A manifest cannot make an installed 2.0.0 client check automatically. Candidate 2.0.1 adds once-per-process authenticated Full network check on existing wake loop; old client requires one manual update action.",
+        "Subsequent 201 gate checks exact merged PR1013, source CI and guards, explicit full visual/operational/mixed/OTA flags; original provenance fallback preserved. Protected staging requires actual prior signed distribution and tests old setup then new setup and same-user synthetic DPAPI blob preservation. This is not live session or old-client OTA execution. Publisher remains initial-only; no release until full gates."
+      ],
+      "evidence": "{\"source_sha\":\"648a4b50e829de8e2559e89e04d5ad47f8fe397a\",\"core\":48492870982,\"authority\":48492871398,\"continuity\":48492871488,\"isolation\":48492871319,\"operational\":48492871568,\"native\":\"PASS_5_OF_5\",\"guards\":\"PASS_3_OF_3\",\"regressions\":\"PASS_2_OF_2__4_SCOPED_JOBS_SKIPPED\"}",
+      "next_action": "Complete native v195 parity including exact trackbar, controls, all screen/dialog comparisons and functional mixed clients; finish verified subsequent publication and real old-client OTA; run exact CI before merge/release.",
+      "unverified": [
+        "E527_EXACT_NATIVE_CI",
+        "FULL_PIXEL_DPI_THEME_AND_CONTROL_PARITY",
+        "FULL_AUTHENTICATED_MIXED_CLIENTS",
+        "SIGNED_200_TO_201_SETUP_TEST",
+        "OLD_CLIENT_OTA_RUNTIME",
+        "SUBSEQUENT_CHANNEL_PUBLICATION"
+      ],
+      "working_branch": "release/d173-rust-v2.0.1",
+      "source_pr": 1013,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -14356,6 +14385,22 @@
       "continuity_result": "FAIL_PR_POINTER_MISMATCH",
       "isolation_result": "PASS",
       "operational_regression_result": "PASS_2_OF_2__FULL_JOBS_SKIPPED"
+    },
+    "e527": {
+      "previous_ci": {
+        "source_sha": "648a4b50e829de8e2559e89e04d5ad47f8fe397a",
+        "core": 48492870982,
+        "authority": 48492871398,
+        "continuity": 48492871488,
+        "isolation": 48492871319,
+        "operational": 48492871568,
+        "native": "PASS_5_OF_5",
+        "guards": "PASS_3_OF_3",
+        "regressions": "PASS_2_OF_2__4_SCOPED_JOBS_SKIPPED"
+      },
+      "release_held": true,
+      "old_client_auto_check": false,
+      "source_changes": "window/footer/quick utilities; scoped CI; signed old setup DPAPI fixture; separate 201 gate"
     }
   }
 }

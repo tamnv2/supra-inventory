@@ -53,7 +53,7 @@ jobs:
 
   # Reuse same-run exact-source artifacts; the resolver requires native 5/5.
   resolve-native-evidence:
-    if: github.event.pull_request.number == 1006 && github.event.pull_request.head.repo.full_name == github.repository
+    if: (github.event.pull_request.number == 1006 || (github.event.pull_request.number == 1013 && github.event.pull_request.head.ref == 'release/d173-rust-v2.0.1')) && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 40
     outputs:
@@ -103,6 +103,7 @@ jobs:
           SOURCE_HEAD: ${{ github.event.pull_request.head.sha }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           NATIVE_RUN: ${{ needs.resolve-native-evidence.outputs.native_run }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           $ErrorActionPreference = 'Stop'
           $dir = Join-Path $env:RUNNER_TEMP 'rust-evidence'
@@ -126,6 +127,8 @@ jobs:
           if ($evidence.source_head -cne $env:SOURCE_HEAD -or $evidence.base_sha -cne $env:BASE_SHA -or
               [string]$evidence.native_run -cne $env:NATIVE_RUN -or [string]$evidence.operational_regression_run -cne $env:GITHUB_RUN_ID -or
               $evidence.record_kind -cne 'SANITIZED_OBSERVATIONS_ONLY__NOT_RELEASE_AUTHORIZATION') { throw 'Collector evidence identity mismatch' }
+          $evidence.source_pr = [int]$env:PR_NUMBER
+          if ($env:PR_NUMBER -eq '1013') { $evidence.target_version = '2.0.1' }
           $evidence.provenance = 'CI_VERIFIED_EXACT_SOURCE_BASE_NATIVE_RUN_AND_ARTIFACT_TREES__SCOPED_WINDOWS_OBSERVATIONS'
           $evidence.scoped_checks | Add-Member -NotePropertyName v195_rust_session_cas_and_generation_regression -NotePropertyValue ([pscustomobject]@{
             status='PASS'; actual='EXACT_SOURCE_MIXED_REGRESSION_JOB_SUCCESS__NOT_EXECUTING_FULL_LEGACY_HA_CLIENT'; run_id=$env:GITHUB_RUN_ID
@@ -145,7 +148,7 @@ jobs:
             checklist_passed=$passed; checklist_total=$rows.Count
             operational_regression='PASS'; mixed_fleet_regression='PASS'
             exact_source_head=$env:SOURCE_HEAD; run_id=$env:GITHUB_RUN_ID
-            scope='D173_E518_HOSTED_RUNNER_INITIAL_RELEASE_V1'; native_jobs_passed=5; native_run=[long]$env:NATIVE_RUN
+            scope=$(if ($env:PR_NUMBER -eq '1013') {'D173_E527_HOSTED_SCOPED_REGRESSION_V2'} else {'D173_E518_HOSTED_RUNNER_INITIAL_RELEASE_V1'}); native_jobs_passed=5; native_run=[long]$env:NATIVE_RUN
           })
           $evidence | ConvertTo-Json -Depth 12 | Set-Content -Encoding utf8 -LiteralPath $out
           Write-Host 'WINDOWS_PARITY_EVIDENCE_BEGIN'
@@ -166,7 +169,7 @@ jobs:
 
   operational-parity:
     needs: [operational-regression, windows-evidence]
-    if: always() && github.event.pull_request.number == 1006 && github.event.pull_request.head.repo.full_name == github.repository
+    if: always() && (github.event.pull_request.number == 1006 || (github.event.pull_request.number == 1013 && github.event.pull_request.head.ref == 'release/d173-rust-v2.0.1')) && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -180,7 +183,7 @@ jobs:
 
   mixed-fleet:
     needs: [mixed-fleet-regression, windows-evidence]
-    if: always() && github.event.pull_request.number == 1006 && github.event.pull_request.head.repo.full_name == github.repository
+    if: always() && (github.event.pull_request.number == 1006 || (github.event.pull_request.number == 1013 && github.event.pull_request.head.ref == 'release/d173-rust-v2.0.1')) && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:

@@ -42,6 +42,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Approved runtime missing' }
           $zip = Join-Path $dir 'Agent.WebView2.FixedRuntime.x64.zip'
           if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'f7f758131e025eb367b4e97bda59d4bf7f5506fcc703bf862d000daf25d45af2') { throw 'Approved runtime digest mismatch' }
+      - name: Download exact previous signed Rust distribution for isolated upgrade
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (Get-Content -Raw ops/d173-rust-v2-release-authorization.json | ConvertFrom-Json).target_version
+          if ($version -eq '2.0.1') {
+            gh release download relay-agent-rust-v2.0.0 --repo $env:GITHUB_REPOSITORY --pattern 'supra-agent-setup.exe' --pattern 'agent-rust-payload.zip' --pattern 'agent-rust-latest.json' --dir (Join-Path $env:RUNNER_TEMP 'rust-previous-dist')
+            if ($LASTEXITCODE -ne 0) { throw 'Previous signed distribution unavailable' }
+          }
       - name: Stage, sign and perform isolated signed installation tests
         shell: pwsh
         env:
@@ -51,7 +61,7 @@ jobs:
         run: |
           $dist = Join-Path $env:RUNNER_TEMP 'rust-signed-dist'
           $zip = Join-Path $env:RUNNER_TEMP 'rust-runtime-source/Agent.WebView2.FixedRuntime.x64.zip'
-          & ./relay-agent-rust/tools/stage-signed-package.ps1 -SourceSha $env:GITHUB_SHA -RuntimeArchive $zip -RuntimeSha256 'f7f758131e025eb367b4e97bda59d4bf7f5506fcc703bf862d000daf25d45af2' -ReleasePublicKey '98e4ab05510f608f5a0a8d4939d274fe57fc3781a7b28f27f9684cbad8c125c0' -OutputDirectory $dist
+          & ./relay-agent-rust/tools/stage-signed-package.ps1 -SourceSha $env:GITHUB_SHA -RuntimeArchive $zip -RuntimeSha256 'f7f758131e025eb367b4e97bda59d4bf7f5506fcc703bf862d000daf25d45af2' -ReleasePublicKey '98e4ab05510f608f5a0a8d4939d274fe57fc3781a7b28f27f9684cbad8c125c0' -OutputDirectory $dist -PreviousDistribution (Join-Path $env:RUNNER_TEMP 'rust-previous-dist')
       - name: Build public-only distribution verifier
         shell: pwsh
         working-directory: relay-agent-rust

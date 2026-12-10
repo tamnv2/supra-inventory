@@ -111,11 +111,45 @@ def check_package_ci(head, pr, base, main):
 def validate_jobs(jobs, required):
     rows={j.get("name"):j for j in jobs}
     return all(name in rows and rows[name].get("conclusion")=="success" for name in required)
+def check_201(a,s):
+    policy="D173_RUST_201_FULL_PARITY_AND_SIGNED_OTA_V1"
+    flags=("release_ready","operational_parity_pass","mixed_fleet_pass","native_visual_parity_pass","ota_200_to_201_pass")
+    if any(a.get(k) is not True for k in flags): deny("201_FULL_PARITY_OR_OTA_HELD")
+    if any(a.get(k)!=v for k,v in {"change_id":"D173","source_pr":1013,"target_version":"2.0.1",
+            "scope":"RUST_AGENT_HOST_SUBSEQUENT_INDEPENDENT_RELEASE_ONLY","owner_release_approved":True,
+            "acceptance_policy":policy,"d172_mutation":False,"stable_mutation":False,"legacy_channel_mutation":False}.items()): deny("201_AUTHORITY")
+    if any(s.get(k)!=v for k,v in {"target_version":"2.0.1","owner_release_approved":True,
+            "release_acceptance_policy":policy,"release_parity_ready":True,"full_operational_parity_verified":True,
+            "full_mixed_fleet_verified":True}.items()): deny("201_STATE")
+    if not re.search(r"(?m)^const RELEASE_PARITY_READY:bool=true;\s*$",(ROOT/"relay-agent-rust/src/agent_window.rs").read_text(encoding="utf-8")): deny("201_PARITY_HELD")
+    main=git("rev-parse","HEAD")
+    if main!=os.environ.get("GITHUB_SHA"): deny("201_MAIN_SHA")
+    pr=api("pulls/1013");head=pr.get("head",{}).get("sha");merge=pr.get("merge_commit_sha")
+    if not sha(head) or merge!=main: deny("201_EXACT_MERGE")
+    parents=git("rev-list","--parents","-n","1",main).split()
+    if len(parents)!=3: deny("201_TWO_PARENT_MERGE")
+    base=parents[1]
+    if base!="424a5e258ed60a642fbc1a5b65c3a933073106bb" or not merged_pr(pr,1013,main,head,base,"release/d173-rust-v2.0.1"): deny("201_PR_RECEIPT")
+    source=a.get("source_ci_sha")
+    if not sha(source) or not ancestor(base,source) or not ancestor(source,head): deny("201_SOURCE_ANCESTRY")
+    receipt_only={RECEIPT,"ops/change-continuity/D173.json","ops/project-state.json","ops/current-context.json"}
+    if names(source,head)-receipt_only: deny("201_SOURCE_DRIFT")
+    allowed=receipt_only|{"ops/authority-manifest.json",".github/workflows/agent-rust-core-ci.yml",
+        ".github/workflows/agent-rust-operational-parity.yml",".github/workflows/agent-rust-protected-release.yml"}
+    if any(p not in allowed and not p.startswith("relay-agent-rust/") for p in names(base,main)): deny("201_COMPONENT_SCOPE")
+    runs=a.get("required_runs")
+    if not isinstance(runs,dict) or set(runs)!=set(EXPECTED) or any(type(n) is not int or n<=0 for n in runs.values()) or len(set(runs.values()))!=len(EXPECTED): deny("201_REQUIRED_EVIDENCE")
+    for k,(workflow,jobs) in EXPECTED.items():
+        check_run_jobs(runs[k],k,workflow,jobs,source,pr,base,main)
+    check_final_guards(head,pr,base,main,"201_FINAL")
+    print("RUST_201_PROTECTED_RELEASE_GATE_PASS")
+
 def check():
     if os.environ.get("GITHUB_REPOSITORY")!=REPO or os.environ.get("GITHUB_REF")!="refs/heads/main": deny("MAIN_ONLY")
     if os.environ.get("GITHUB_EVENT_NAME") not in ("push","workflow_dispatch"): deny("EVENT")
     a=read(RECEIPT)
     s=read("ops/project-state.json").get("d173_rust_v2",{})
+    if a.get("target_version")=="2.0.1": return check_201(a,s)
     if any(a.get(k)!=v for k,v in {
         "change_id":"D173","source_pr":PR,"target_version":"2.0.0",
         "scope":"RUST_AGENT_HOST_INITIAL_INDEPENDENT_RELEASE_ONLY",

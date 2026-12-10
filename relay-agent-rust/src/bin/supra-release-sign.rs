@@ -9,6 +9,11 @@ fn run()->Result<(),()>{
         return supra_agent_core::release_signing::verify_distribution(std::path::Path::new(&args[1]),
             supra_agent_core::release_signing::RELEASE_PUBLIC_KEY,supra_agent_core::update_channel::Version::CURRENT,&args[2]).map_err(|_|());
     }
+    if args.len()==4&&args[0]=="verify-dist-version"{
+        let version=supra_agent_core::update_channel::Version::parse_tag(&args[3]).ok_or(())?;
+        return supra_agent_core::release_signing::verify_distribution(std::path::Path::new(&args[1]),
+            supra_agent_core::release_signing::RELEASE_PUBLIC_KEY,version,&args[2]).map_err(|_|());
+    }
     let check_only=args.len()==2&&args[0]=="check-key";
     if !check_only&&args.len()!=3{return Err(());}
     let domain=if check_only{None}else{Some(match args[0].as_str(){"manifest"=>MANIFEST_DOMAIN,"payload"=>PAYLOAD_DOMAIN,_=>return Err(())})};

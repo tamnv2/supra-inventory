@@ -34,6 +34,8 @@ struct GuiThreadInfo{size:u32,flags:u32,active:H,focus:H,capture:H,menu_owner:H,
 struct Msg{hwnd:H,msg:u32,w:usize,l:isize,time:u32,point:Point,private:u32}
 #[repr(C)]
 struct MinMax{reserved:Point,max_size:Point,max_pos:Point,min_track:Point,max_track:Point}
+#[repr(C)]
+struct MonitorInfo{size:u32,monitor:Rect,work:Rect,flags:u32}
 // Full NOTIFYICONDATAW layout, including the GUID and balloon icon fields.
 #[repr(C)]
 struct NotifyIconData{size:u32,window:H,id:u32,flags:u32,callback:u32,icon:H,tip:[u16;128],
@@ -74,6 +76,8 @@ extern "system"{
     fn LoadCursorW(instance:H,name:*const u16)->H;
     fn SetProcessDPIAware()->i32;
     fn GetDpiForWindow(hwnd:H)->u32;
+    fn MonitorFromWindow(hwnd:H,flags:u32)->H;
+    fn GetMonitorInfoW(monitor:H,info:*mut MonitorInfo)->i32;
     fn LoadIconW(instance:H,name:*const u16)->H;
     fn GetClassLongPtrW(hwnd:H,index:i32)->usize;
     fn RegisterWindowMessageW(name:*const u16)->u32;
@@ -102,6 +106,7 @@ const WS_CHILD:u32=0x40000000;
 const WS_VISIBLE:u32=0x10000000;
 const WS_TABSTOP:u32=0x00010000;
 const WS_OVERLAPPEDWINDOW:u32=0x00cf0000;
+const WS_AGENT_MAIN:u32=0x800a0000; // v195 borderless, retain system close/minimize
 const WM_SIZE:u32=5;
 const WM_SHOWWINDOW:u32=0x18;
 const WM_TIMER:u32=0x113;
@@ -198,6 +203,8 @@ const ID_COMPACT_AGENT:u16=231;
 const ID_COMPACT_PICK:u16=232;
 const ID_COMPACT_RESOURCES:u16=233;
 const ID_WEB_TOOLS:u16=234;
+const ID_QUICK_NETWORK:u16=235;
+const ID_QUICK_LOG:u16=236;
 const ID_SHIFT_TAB:u16=145;
 const ID_SHIFT_YES:u16=146;
 const ID_SHIFT_NO:u16=147;
@@ -230,6 +237,11 @@ fn tray_add(hwnd:H)->bool{
 }
 fn tray_remove(hwnd:H){let mut data=tray_data(hwnd);unsafe{Shell_NotifyIconW(2,&mut data);}}
 fn hide_presentation(hwnd:H){unsafe{ShowWindow(hwnd,0);}}
+fn monitor_work_area(hwnd:H)->Option<MonitorInfo>{
+    let mut info=MonitorInfo{size:std::mem::size_of::<MonitorInfo>() as u32,monitor:Rect::default(),work:Rect::default(),flags:0};
+    let monitor=unsafe{MonitorFromWindow(hwnd,2)};
+    if monitor.is_null()||unsafe{GetMonitorInfoW(monitor,&mut info)}==0{None}else{Some(info)}
+}
 fn restore_presentation(hwnd:H){unsafe{ShowWindow(hwnd,3);SetForegroundWindow(hwnd);}}
 fn tray_menu(hwnd:H,support:bool,support_busy:bool,summary:&str)->Option<u16>{
     let mut p=Point::default();
@@ -1253,7 +1265,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
         Ok(v)=>v,Err(_)=>Some(String::new())
     };
     let mut usage=UsageLane::default();let usage_commands=commands.clone();
-    let mut update=UpdateLane::default();let mut startup_repair_checked=false;
+    let mut update=UpdateLane::default();let mut startup_repair_checked=false;let mut startup_update_checked=false;
     let mut monitor=supra_agent_core::windows_web_monitor::Monitor::default();
     let mut monitor_pid=None;
     let mut visual_ready:Option<HostWindow>=None;
@@ -1511,7 +1523,14 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
                     watchdog_next=Instant::now()+Duration::from_secs(60);
                     if watchdog.ensure().is_err(){log.record(LogCode::ActionFailed,1);}
                 }
-                usage.auto(&mut runtime,business.network.as_ref().map_or(Mode::Unknown,|n|n.mode()),&usage_commands,&tx,window);
+                let mode=business.network.as_ref().map_or(Mode::Unknown,|n|n.mode());
+                // Once per process on a full network; reuse existing wake loop.
+                if !startup_update_checked&&runtime.session().is_some()&&mode==Mode::Full
+                    &&!business.storage_hold&&!ui_busy.load(Ordering::Acquire)&&update.task.is_none()&&update.ready.is_none()
+                    &&std::env::var_os("LOCALAPPDATA").map(PathBuf::from).is_some_and(|b|supra_agent_core::distribution::web_bundle_available(&b)){
+                    startup_update_checked=true;update.check(mode,&usage_commands,&tx,window,false,true);
+                }
+                usage.auto(&mut runtime,mode,&usage_commands,&tx,window);
                 if let Some((_,gateway))=config(){
                     if let Some(s)=runtime.log_session(){
                         if let Some(b)=business.owner.as_mut(){
@@ -1825,7 +1844,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
     log.finish()?;
     if clean{Ok(())}else{Err(io::Error::other("AGENT_SHUTDOWN_UNVERIFIED"))}
 }
-struct Controls{title:H,sidebar_version:H,compact_agent:H,compact_pick:H,compact_resources:H,compact_page:Cell<u8>,agent_panel:Cell<bool>,manual_on_overview:Cell<bool>,desktop_panel:Cell<bool>,web_tools:H,web_title:H,web_empty:H,heading:H,user_label:H,user:H,password_label:H,password:H,
+struct Controls{title:H,sidebar_version:H,quick_title:H,quick_network:H,quick_log:H,compact_agent:H,compact_pick:H,compact_resources:H,compact_page:Cell<u8>,agent_panel:Cell<bool>,manual_on_overview:Cell<bool>,desktop_panel:Cell<bool>,web_tools:H,web_title:H,web_empty:H,heading:H,user_label:H,user:H,password_label:H,password:H,
     login:H,code:H,logout:H,exit:H,exit_menu:H,handoff_nav:H,background:H,nav_up:H,nav_down:H,status:H,runtime:H,overview_tab:H,web_tab:H,
     web_open:H,web_check:H,web_protect:H,web_stop:H,web_reset:H,web_monitor:H,storage_open:H,storage_move:H,storage_refresh:H,storage_size:H,repair_button:H,viewport:H,
     manual_tab:H,manual_label:H,manual_query:H,manual_search:H,manual_rows:H,manual_confirm:H,manual_all:H,manual_prev:H,manual_next:H,manual_page_text:H,
@@ -2439,6 +2458,7 @@ impl Controls{
         let c=Self{
             title:label("Phát triển hệ thống · tamnv2 | Pick Pack 1291")?,
             sidebar_version:label(concat!("Agent v",env!("CARGO_PKG_VERSION")))?,
+            quick_title:label("TIỆN ÍCH NHANH")?,quick_network:button("Chọn mạng",ID_QUICK_NETWORK)?,quick_log:button("Log",ID_QUICK_LOG)?,
             compact_agent:button("Agent",ID_COMPACT_AGENT)?,compact_pick:button("PickList",ID_COMPACT_PICK)?,compact_resources:button("Tài nguyên",ID_COMPACT_RESOURCES)?,compact_page:Cell::new(0),agent_panel:Cell::new(false),manual_on_overview:Cell::new(false),desktop_panel:Cell::new(false),
             web_tools:button("Công cụ Web",ID_WEB_TOOLS)?,web_title:label("Web Confirm · Agent")?,web_empty:label("Web Confirm chưa sẵn sàng. Mở Web Agent để sử dụng.")?,
             heading:label("Hệ thống Agent | Chưa đăng nhập")?,
@@ -2531,7 +2551,7 @@ impl Controls{
         let nav_x=scale(10);let nav_w=(sidebar-scale(34)).max(scale(95));let mut y=12;
         // E038 uses full-height 50+5 logical rows. Keep the global footer
         // fixed, scroll the authorized rows only if they cannot all fit.
-        let footer=(logical_h-132).max(48);
+        let footer=(logical_h-24-271).max(48);
         let rows=self.nav_buttons(authenticated,has_locks,has_usage);
         let (offset,capacity,overflow)=nav_window(footer-12,rows.len(),nav_offset);
         let visible=&rows[offset..(offset+capacity).min(rows.len())];
@@ -2548,13 +2568,17 @@ impl Controls{
             enabled(self.nav_up,offset>0);enabled(self.nav_down,offset+capacity<rows.len());
         }
         // Permanent footer: one global theme choice, never per-tab.
-        at(self.theme_label,nav_x,footer,nav_w,22);
+        // D173E036 fixed footer; reuse existing guarded actions.
+        at(self.quick_title,nav_x,footer+5,nav_w,25);
+        at(self.autostart,nav_x,footer+33,nav_w,33);
+        at(self.quick_network,nav_x,footer+72,nav_w,33);
+        at(self.quick_log,nav_x,footer+111,nav_w,33);
+        at(self.theme_label,nav_x,footer+153,nav_w,20);
         let third=(nav_w-scale(6))/3;
-        at(self.theme_light,nav_x,footer+24,third,30);
-        at(self.theme_auto,nav_x+third+scale(3),footer+24,third,30);
-        at(self.theme_dark,nav_x+2*(third+scale(3)),footer+24,third,30);
-        at(self.autostart,nav_x,footer+59,nav_w,30);
-        at(self.sidebar_version,nav_x,footer+92,nav_w,20);
+        at(self.theme_light,nav_x,footer+178,third,30);
+        at(self.theme_auto,nav_x+third+scale(3),footer+178,third,30);
+        at(self.theme_dark,nav_x+2*(third+scale(3)),footer+178,third,30);
+        at(self.sidebar_version,nav_x,footer+244,nav_w,22);
         let overview=!(web||manual||sku||pda||shift||history||locks||usage||performance);
         self.agent_panel.set(false);self.manual_on_overview.set(false);self.desktop_panel.set(performance);
         for h in [self.compact_agent,self.compact_pick,self.compact_resources,self.web_tools,self.web_title,self.web_empty]{unsafe{ShowWindow(h,0);}}
@@ -2988,6 +3012,7 @@ impl State{
         enabled(self.controls.shift_early,shift&&self.shift.early);
         enabled(self.controls.network_refresh,self.business_ready()&&usable&&self.authenticated&&!self.network_busy);
         enabled(self.controls.network_config,self.business_ready()&&usable&&self.authenticated&&!self.sku_busy);
+        enabled(self.controls.quick_network,self.business_ready()&&usable&&self.authenticated&&!self.sku_busy);enabled(self.controls.quick_log,!self.busy);
         enabled(self.controls.network_test,self.business_ready()&&usable&&self.authenticated&&!self.sku_busy);
         enabled(self.controls.sku_refresh,self.business_ready()&&usable&&self.authenticated&&!self.sku_busy);
         enabled(self.controls.sku_run,self.business_ready()&&usable&&self.authenticated&&self.sku_ready&&!self.sku_busy);
@@ -3040,7 +3065,7 @@ impl State{
         let nav=if self.web_tab{self.controls.web_tab}else if self.manual_tab{self.controls.manual_tab}else if self.sku_tab{self.controls.sku_tab}else if self.pda_tab{self.controls.pda_tab}else if self.shift_tab{self.controls.shift_tab}else if self.history_tab{self.controls.history_tab}else if self.lock_tab{self.controls.lock_tab}else if self.usage_tab{self.controls.usage_tab}else if self.performance_tab{self.controls.performance_tab}else{self.controls.overview_tab};
         let buttons=self.controls.nav_buttons(self.authenticated,!self.lock_rows.is_empty(),self.usage_allowed);
         let dpi=unsafe{GetDpiForWindow(hwnd)}.max(96)as i32;let mut bounds=Rect::default();unsafe{GetClientRect(hwnd,&mut bounds);}
-        let available=(bounds.bottom*96/dpi-132).max(48)-12;
+        let available=(bounds.bottom*96/dpi-24-271).max(48)-12;
         let (mut offset,capacity,_)=nav_window(available,buttons.len(),self.nav_offset);
         if self.nav_last!=nav as usize{
             if let Some(index)=buttons.iter().position(|h|*h==nav){
@@ -3211,6 +3236,17 @@ impl State{
         if matches!(id,ID_OVERVIEW|ID_WEB_TAB|ID_MANUAL_TAB|ID_SKU_TAB|ID_PDA_TAB|ID_SHIFT_TAB|ID_LOCK_TAB){self.history_tab=false;}
         if matches!(id,ID_OVERVIEW|ID_WEB_TAB|ID_MANUAL_TAB|ID_SKU_TAB|ID_PDA_TAB|ID_SHIFT_TAB|ID_HISTORY_TAB){self.lock_tab=false;}
         match id{
+            ID_QUICK_NETWORK=>self.command(hwnd,ID_NETWORK_CONFIG),
+            ID_QUICK_LOG=>{
+                let options=[(ID_LOG_SEND,self.controls.log_send,"Gửi Logs"),(ID_LOG_OPEN,self.controls.log_open,"Mở file Logs"),(ID_SUPPORT_LOG,self.controls.log_support,"Yêu cầu log toàn hệ thống")];
+                let chosen=unsafe{let menu=CreatePopupMenu();let mut rect=Rect::default();if menu.is_null(){0}else{
+                    for (id,h,label) in options{AppendMenuW(menu,if IsWindowEnabled(h)!=0{0}else{1},id as usize,wide(label).as_ptr());}
+                    let id=if GetWindowRect(self.controls.quick_log,&mut rect)!=0{TrackPopupMenu(menu,0x0102,rect.left,rect.bottom,0,hwnd,ptr::null())}else{0};DestroyMenu(menu);id
+                }} as u16;
+                if options.iter().any(|(id,h,_)|*id==chosen&&unsafe{IsWindowEnabled(*h)!=0}){
+                    if chosen!=ID_LOG_SEND||unsafe{MessageBoxW(hwnd,wide("Gửi nhật ký chẩn đoán hiện có?").as_ptr(),wide("Xác nhận gửi Logs").as_ptr(),0x124)}==6{self.command(hwnd,chosen);}
+                }
+            },
             ID_AUTOSTART if RELEASE_PARITY_READY&&self.configured=>{
                 if let Some(current)=self.autostart{
                     let desired=!current;
@@ -3755,7 +3791,14 @@ unsafe extern "system" fn wndproc(hwnd:H,msg:u32,w:usize,l:isize)->isize{
         WM_GETMINMAXINFO if l!=0=>{
             let dpi=GetDpiForWindow(hwnd).max(96) as i32;
             let min=&mut *(l as *mut MinMax);
-            min.min_track=Point{x:900*dpi/96,y:740*dpi/96};return 0;
+            let mut x=900*dpi/96;let mut y=560*dpi/96;
+            if let Some(info)=monitor_work_area(hwnd){
+                let w=(info.work.right-info.work.left).max(1);let h=(info.work.bottom-info.work.top).max(1);
+                min.max_pos=Point{x:info.work.left-info.monitor.left,y:info.work.top-info.monitor.top};
+                min.max_size=Point{x:w,y:h};min.max_track=Point{x:w,y:h};
+                x=x.min(w);y=y.min(h);
+            }
+            min.min_track=Point{x,y};return 0;
         },
         WM_COMMAND|WM_SIZE|WM_CLOSE|WM_WORKER|WM_TRAY|WM_SHOWWINDOW|WM_TIMER=>{
             // Win32 can send nested messages during modal or control updates.
@@ -3798,7 +3841,7 @@ fn create_window()->io::Result<(H,Controls)>{
     if unsafe{RegisterClassW(&class)}==0{return Err(io::Error::last_os_error());}
     register_proof(instance)?;register_consent(instance)?;register_sku_approval(instance)?;register_network_editor(instance)?;desktop_chart::register(instance)?;agent_usage_cards::register(instance)?;
     let hwnd=unsafe{CreateWindowExW(0,name.as_ptr(),wide(concat!("Agent Auto Confirm Pick Pack v",env!("CARGO_PKG_VERSION"))).as_ptr(),
-        WS_OVERLAPPEDWINDOW,i32::MIN,i32::MIN,1120,790,ptr::null_mut(),ptr::null_mut(),instance,ptr::null_mut())};
+        WS_AGENT_MAIN,i32::MIN,i32::MIN,1120,790,ptr::null_mut(),ptr::null_mut(),instance,ptr::null_mut())};
     if hwnd.is_null(){return Err(io::Error::last_os_error());}
     match Controls::create(hwnd,instance){
         Ok(c)=>{c.layout(hwnd,false,false,false,false,false,false,false,false,false,false,false,false,0);agent_theme::apply_window(hwnd);Ok((hwnd,c))},
@@ -4003,7 +4046,8 @@ fn startup_smoke()->io::Result<i32>{
     // tray telemetry regression; still require native chart visibility.
     state.controls.compact_page.set(2);state.layout(hwnd,false);
     STATE.with(|slot|*slot.borrow_mut()=Some(state));
-    unsafe{ShowWindow(hwnd,5);SendMessageW(hwnd,WM_SYSCOMMAND,SC_MINIMIZE,0);}
+    restore_presentation(hwnd);
+    unsafe{SendMessageW(hwnd,WM_SYSCOMMAND,SC_MINIMIZE,0);}
     let hidden=unsafe{IsWindow(hwnd)!=0&&IsWindowVisible(hwnd)==0};
     let desktop_hidden=STATE.with(|s|s.borrow().as_ref().is_some_and(|s|!s.desktop_active));
     // Native modeless popup smoke: explicit button dispatch only, no provider.
@@ -4082,7 +4126,7 @@ pub fn run()->io::Result<i32>{
     state.update();
     let auto_started=RELEASE_PARITY_READY&&state.tray_available&&std::env::args().skip(1).any(|a|a=="--autostart");
     STATE.with(|slot|*slot.borrow_mut()=Some(state));
-    if !auto_started{unsafe{ShowWindow(hwnd,5);UpdateWindow(hwnd);}}
+    if !auto_started{restore_presentation(hwnd);unsafe{UpdateWindow(hwnd);}}
     let outcome=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||->io::Result<i32>{
     let code='run:loop{
         let mut msg=Msg{hwnd:ptr::null_mut(),msg:0,w:0,l:0,time:0,point:Point::default(),private:0};

@@ -6,7 +6,8 @@ param(
     [Parameter(Mandatory)][string]$RuntimeArchive,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$RuntimeSha256,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$ReleasePublicKey,
-    [Parameter(Mandatory)][string]$OutputDirectory
+    [Parameter(Mandatory)][string]$OutputDirectory,
+    [string]$PreviousDistribution
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -158,16 +159,30 @@ try {
         $legacy = Join-Path $isolated 'SUPRA Inventory'
         $null = New-Item -ItemType Directory -Path $legacy
         [IO.File]::WriteAllText((Join-Path $legacy 'keep.txt'),'legacy sentinel')
-        function Invoke-SignedSetup {
-            $proc = Start-Process -FilePath $stagedSetup -ArgumentList '--quiet' -PassThru
+        function Invoke-SignedSetup([string]$SetupPath=$stagedSetup) {
+            $proc = Start-Process -FilePath $SetupPath -ArgumentList '--quiet' -PassThru
             if (-not $proc.WaitForExit(120000)) { try {$proc.Kill()} catch {}; throw 'Signed setup timed out' }
             if ($proc.ExitCode -ne 0) { throw 'Signed setup failed' }
         }
-        Invoke-SignedSetup
+        if ($version -ceq '2.0.1') {
+            if ([string]::IsNullOrWhiteSpace($PreviousDistribution)) { throw 'Verified previous distribution required' }
+            $previous = (Resolve-Path -LiteralPath $PreviousDistribution).Path
+            & $signTool 'verify-dist-version' $previous '424a5e258ed60a642fbc1a5b65c3a933073106bb' 'relay-agent-rust-v2.0.0'
+            if ($LASTEXITCODE -ne 0) { throw 'Previous release signature/hash mismatch' }
+            Invoke-SignedSetup (Join-Path $previous 'supra-agent-setup.exe')
+            if ((Get-Item -LiteralPath (Join-Path $rustRoot 'App/SUPRA.Inventory.Agent.Rust.exe')).VersionInfo.FileVersion -notmatch '^2\.0\.0(?:\.0)?$') { throw 'Actual previous installed PE version mismatch' }
+        } else { Invoke-SignedSetup }
         $data = Join-Path $rustRoot 'Data'
         $null = New-Item -ItemType Directory -Force -Path $data
-        [IO.File]::WriteAllText((Join-Path $data 'session.bin'),'synthetic sentinel')
+        $plain = [Text.Encoding]::UTF8.GetBytes('synthetic sentinel')
+        $cipher = [Security.Cryptography.ProtectedData]::Protect($plain,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+        [IO.File]::WriteAllBytes((Join-Path $data 'session.bin'),$cipher)
+        $before=(Get-FileHash -LiteralPath (Join-Path $data 'session.bin') -Algorithm SHA256).Hash
         Invoke-SignedSetup
+        $after=(Get-FileHash -LiteralPath (Join-Path $data 'session.bin') -Algorithm SHA256).Hash
+        $decoded=[Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes((Join-Path $data 'session.bin')),$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+        if ($before -cne $after -or [Text.Encoding]::UTF8.GetString($decoded) -cne 'synthetic sentinel') { throw 'DPAPI upgrade preservation failed' }
+        if ($version -ceq '2.0.1') { Write-Host 'SIGNED_200_TO_201_INSTALL_AND_DPAPI_FIXTURE_PASS__NOT_LIVE_OTA' }
         $proof = $payloadStatement | ConvertFrom-Json
         $expected = @{
             'App/SUPRA.Inventory.Agent.Rust.exe' = $proof.agent_sha256
@@ -176,7 +191,7 @@ try {
         foreach ($name in $expected.Keys) {
             if ((Get-FileHash -LiteralPath (Join-Path $rustRoot $name) -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected[$name]) { throw 'Installed native pair hash mismatch' }
         }
-        if ((Get-Content -Raw (Join-Path $data 'session.bin')) -cne 'synthetic sentinel' -or (Get-Content -Raw (Join-Path $legacy 'keep.txt')) -cne 'legacy sentinel') { throw 'Install isolation failed' }
+        if ((Get-Content -Raw (Join-Path $legacy 'keep.txt')) -cne 'legacy sentinel') { throw 'Install isolation failed' }
         $installedRuntime = Join-Path $rustRoot 'Runtime/msedgewebview2.exe'
         if ((Get-AuthenticodeSignature -LiteralPath $installedRuntime).Status -ne 'Valid') { throw 'Installed runtime signature mismatch' }
         $installedAgent = Join-Path $rustRoot 'App/SUPRA.Inventory.Agent.Rust.exe'

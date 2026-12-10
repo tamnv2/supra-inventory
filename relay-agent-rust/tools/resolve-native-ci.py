@@ -30,9 +30,15 @@ def select_run(rows, head, base, pr):
 def main():
     head, base = os.environ["SOURCE_HEAD"], os.environ["BASE_SHA"]
     pr = int(os.environ["PR_NUMBER"])
-    if (os.environ.get("GITHUB_REPOSITORY") != REPO or pr != 1006
+    if (os.environ.get("GITHUB_REPOSITORY") != REPO or pr not in (1006, 1013)
             or not all(re.fullmatch(r"[0-9a-f]{40}", x) for x in (head, base))):
         raise SystemExit("EXACT_PR_SCOPE_REQUIRED")
+    receipt = api(f"pulls/{pr}")
+    if (receipt.get("state") != "open" or receipt.get("head", {}).get("sha") != head
+            or receipt.get("base", {}).get("sha") != base or receipt.get("base", {}).get("ref") != "main"
+            or (receipt.get("head", {}).get("repo") or {}).get("full_name") != REPO
+            or (pr == 1013 and receipt.get("head", {}).get("ref") != "release/d173-rust-v2.0.1")):
+        raise SystemExit("EXACT_OPEN_SAME_REPO_PR_REQUIRED")
     deadline = time.monotonic() + 38 * 60
     while time.monotonic() < deadline:
         data = api(f"actions/workflows/agent-rust-core-ci.yml/runs?head_sha={head}&event=pull_request&per_page=100")
