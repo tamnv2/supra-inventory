@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E519",
+    "id": "D173-E520",
     "date_vn": "2026-12-10",
-    "summary": "Repair hosted WinHTTP PAC exact-route fixture; E518 runtime and hosted gate unchanged; exact E519 CI and protected signed distribution pending.",
-    "status": "E519_PAC_RESOLVER_FIX_CODED__EXACT_CI_PENDING",
+    "summary": "E519 PAC resolver PASS, native request implicitly bypassed loopback origin; repair same-authority native request fixture, preserve all E518 release gates; exact E520 CI pending.",
+    "status": "E520_WINHTTP_REQUEST_PROXY_REPAIR_CODED__EXACT_CI_PENDING",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -12105,6 +12105,34 @@
       "owner_pass": true,
       "owner_pass_scope": "RUST_2_0_0_CANDIDATE_ONLY",
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E520",
+      "date_vn": "2026-12-10",
+      "kind": "TECHNICAL_FINDING",
+      "owner_approval": true,
+      "change_id": "D173",
+      "topic": "Repair native proxy request after E519 PAC resolution PASS; no release authorization",
+      "status": "E520_WINHTTP_REQUEST_PROXY_REPAIR_CODED__EXACT_CI_PENDING",
+      "facts": [
+        "Owner requests verification of exact E519; if Windows evidence fails, one repair commit, not receipt/merge. E519 Native 5/5, both regression lanes, native resolver and three mandatory guards PASS; Windows evidence FAIL; component parity jobs FAIL. Five actual run IDs recorded, not a release authorization.",
+        "E519 Windows job 148903390166: PAC fetches 2, access type 3, route exact true, bypass empty true; PROXY_OK_RECEIVE error 12002, direct_connections 1, proxy 200/407 counts 0. Actual direct-origin connection proves the request bypassed its proxy; E519 resolved PAC on TEST-NET but sent requests to loopback and used the unsupported bypass token; the resolver itself now passed.",
+        "Use only an existing private IPv4 assigned to the hosted runner as a passive exclusive origin sentinel, never serve HTTP there; fail closed if no eligible bind. Both HTTP responders remain loopback-only. No DNS, external endpoints, network settings, auth, provider traffic or credential changes. Resolve the same origin URL as the actual requests; apply the PAC-selected proxy to each request via WINHTTP_OPTION_PROXY (38), no bypass list, no fallback. Preserve exact route, fresh PAC fetch, native 200/407, zero direct connection, no credentials and exact proxy counts. The new fixture has not run on Windows yet.",
+        "E518 runtime true and hosted gates unchanged. Only collector and three ops files modified. No authorization receipt, merge, publication, accepted base promotion, C# v195, D172, Stable or legacy workflow changes."
+      ],
+      "evidence": "E519 c19c2cd68c490d3154f8a4f61aaea6b443b4fcc8; native 48472626519; authority 48472626538; continuity 48472626154; isolation 48472626162; operational 48472626224; Windows 148903390166. E520 exact CI pending.",
+      "unverified": [
+        "E520_WINDOWS_NATIVE_PROXY_200_407",
+        "E520_EXACT_REQUIRED_CI",
+        "PROTECTED_SIGNED_DISTRIBUTION_AND_FIELD"
+      ],
+      "next_action": "Verify exact E520 Native 5/5, both regression lanes, Windows evidence, both component gates and three mandatory guards. Only if PASS prepare subsequent ops-only authorization receipt and guarded release.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": true,
+      "owner_pass_scope": "RUST_2_0_0_CANDIDATE_ONLY",
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -12143,7 +12171,8 @@
       "D173-E516: Owner permits new Windows collector/workflow tests and requests real full parity before activation.",
       "D173-E517: Owner requests isolated local PAC repair and hosted-runner acceptance bundle; no additional screen-scale or production environment tests requested.",
       "D173-E518: Owner replaces initial Rust pre-release manual/full-client condition with exact-source hosted acceptance, activates runtime candidate, retains all required CI/security/signing and independent FIELD.",
-      "D173-E519: Owner requests one scoped PAC repair commit and synchronized state; no release receipt or merge."
+      "D173-E519: Owner requests one scoped PAC repair commit and synchronized state; no release receipt or merge.",
+      "D173-E520: Owner authorizes one technical repair commit if E519 Windows evidence fails; no receipt or merge on failure."
     ],
     "implemented": [
       "D173-E124: E123 four-component Production release success at main aa1aac2f (Worker/Web + Rules + signed Agent164/Android124), independent Gateway fail-closed; FIELD/BILLING/Owner pending.",
@@ -12197,7 +12226,7 @@
     ],
     "in_progress": [
       "E308 exact OTA trigger CI PASS; protected Agent195 release pending",
-      "D173-E519: PAC repair coded; E519 exact CI pending, receipt absent."
+      "D173-E520: native proxy request repair coded; exact CI pending, receipt absent."
     ],
     "pending_approval": [
       "E165 2h log cadence 06/08/10/12/14/16/18/20/22/00; Web-to-Service buffered delivery and Service automatic Drive archive; NO LOG CODE until Owner chooses.",
@@ -12218,7 +12247,7 @@
     ],
     "next_actions": [
       "Exact CI and protected OTA publication then real WMS coverage",
-      "D173-E519: verify exact hosted/native CI and mandatory guards; subsequent receipt-only authorization after green source."
+      "D173-E520: verify exact hosted/native CI and mandatory guards; subsequent ops-only receipt after all gates green."
     ],
     "release_boundary": "D173_E293_WEB3325_PRODUCTION_TECH_PASS__RUN44893780330_ATTEMPT1__FIELD_OWNER_PENDING__D172_HOLD__STABLE_OWNER_GATED",
     "pending": []
@@ -13423,19 +13452,19 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "E519_PAC_RESOLVER_FIX_CODED__EXACT_CI_PENDING",
-    "ci": "E519_EXACT_CI_PENDING",
+    "code": "E520_WINHTTP_REQUEST_PROXY_REPAIR_CODED__EXACT_CI_PENDING",
+    "ci": "E520_EXACT_CI_PENDING",
     "release": "PENDING_EXACT_HOSTED_CI_AND_PROTECTED_SIGNED_DISTRIBUTION",
     "field_pass": false,
     "owner_pass": true,
     "pr": 1006,
-    "core_ci_run": 48471306706,
-    "core_ci_source_sha": "0de938128529fd33d52adcc7704b9df165734b38",
+    "core_ci_run": 48472626519,
+    "core_ci_source_sha": "c19c2cd68c490d3154f8a4f61aaea6b443b4fcc8",
     "legacy_ci": "E441_EXACT_MAIN_BASE_6C50CF7_REPRODUCES_FOUR_FAILURE_FAMILIES__REQUIRED_APPLICABILITY_UNVERIFIED",
     "host_ci_run": 48442205001,
     "host_build": "E508_NATIVE_HOST_PASS",
-    "latest_candidate_sha": "0de938128529fd33d52adcc7704b9df165734b38",
-    "latest_candidate_ci": 48471306706,
+    "latest_candidate_sha": "c19c2cd68c490d3154f8a4f61aaea6b443b4fcc8",
+    "latest_candidate_ci": 48472626519,
     "agent_build": "E508_NATIVE_CORE_PACKAGE_EVIDENCE_PASS",
     "automation": "E518_HOSTED_INITIAL_RELEASE_POLICY__EXACT_SOURCE_AND_SIGNED_GATES_REQUIRED",
     "toolchain_candidate": "PINNED_PRIOR_EXACT_CI_PASS",
@@ -13461,9 +13490,9 @@
     "parity_next_queue": [],
     "parity_partial_coded_items": [],
     "parity_unresolved_items": 0,
-    "operational_regression": "E518_REGRESSION_PASS__E519_PENDING",
-    "mixed_fleet_regression": "E518_REGRESSION_PASS__E519_PENDING",
-    "operational_regression_run": 48471307018,
+    "operational_regression": "E519_REGRESSION_PASS__E520_PENDING",
+    "mixed_fleet_regression": "E519_REGRESSION_PASS__E520_PENDING",
+    "operational_regression_run": 48472626224,
     "release_parity_ready": true,
     "merge_ready": "PENDING_EXACT_CI_AND_RECEIPT",
     "owner_signoff": {
@@ -13940,6 +13969,74 @@
       "field_pass": false,
       "accepted_production_base_promoted": false,
       "status": "E519_PAC_RESOLVER_FIX_CODED__EXACT_CI_PENDING"
+    },
+    "e520_request_proxy_repair": {
+      "checkpoint": "D173-E520",
+      "parent_head": "c19c2cd68c490d3154f8a4f61aaea6b443b4fcc8",
+      "base_sha": "0d428cc5169eeba3111dff2bcc5b4bb7038d947f",
+      "source_ci": "PENDING_EXACT_E520",
+      "e519_results": {
+        "source_head": "c19c2cd68c490d3154f8a4f61aaea6b443b4fcc8",
+        "base_sha": "0d428cc5169eeba3111dff2bcc5b4bb7038d947f",
+        "native_run": 48472626519,
+        "native_jobs_pass": 5,
+        "authority_run": 48472626538,
+        "continuity_run": 48472626154,
+        "isolation_run": 48472626162,
+        "operational_run": 48472626224,
+        "operational_jobs": [
+          {
+            "name": "mixed-fleet-regression",
+            "id": 148900359945,
+            "conclusion": "success"
+          },
+          {
+            "name": "operational-regression",
+            "id": 148900360276,
+            "conclusion": "success"
+          },
+          {
+            "name": "resolve-native-evidence",
+            "id": 148900360494,
+            "conclusion": "success"
+          },
+          {
+            "name": "windows-evidence",
+            "id": 148903390166,
+            "conclusion": "failure"
+          },
+          {
+            "name": "mixed-fleet",
+            "id": 148903737862,
+            "conclusion": "failure"
+          },
+          {
+            "name": "operational-parity",
+            "id": 148903737918,
+            "conclusion": "failure"
+          }
+        ],
+        "windows_pac": {
+          "failure_stage": "PROXY_OK_RECEIVE",
+          "win32_error": 12002,
+          "pac_fetch_count": 2,
+          "proxy_ok_count": 0,
+          "proxy_407_count": 0,
+          "direct_connections": 1,
+          "proxy_access_type": 3,
+          "proxy_route_matches": true,
+          "proxy_bypass_empty": true
+        }
+      },
+      "root_cause": "NATIVE_HTTP_REQUEST_DIRECT_TO_LOOPBACK_ORIGIN_CONFIRMED__PAC_RESOLUTION_PASS",
+      "repair": "SAME_RUNNER_OWNED_PRIVATE_IPV4_ORIGIN__LOOPBACK_PAC_PROXY__NATIVE_REQUEST_PROXY_OPTION__NO_EXTERNAL_NETWORK_OR_SYSTEM_CHANGES",
+      "release_acceptance_policy": "D173_E518_HOSTED_RUNNER_INITIAL_RELEASE_V1",
+      "release_parity_ready": true,
+      "receipt_created": false,
+      "technical_release_pass": false,
+      "field_pass": false,
+      "accepted_production_base_promoted": false,
+      "status": "E520_WINHTTP_REQUEST_PROXY_REPAIR_CODED__EXACT_CI_PENDING"
     }
   }
 }

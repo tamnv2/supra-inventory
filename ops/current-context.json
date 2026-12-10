@@ -18,10 +18,10 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E519",
+    "checkpoint_id": "D173-E520",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "E519_PAC_RESOLVER_FIX_CODED__EXACT_CI_PENDING",
+    "status": "E520_WINHTTP_REQUEST_PROXY_REPAIR_CODED__EXACT_CI_PENDING",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
@@ -33,7 +33,7 @@
     "ci_scoped_pass": false,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "Repair hosted WinHTTP PAC exact-route fixture; E518 runtime and hosted gate unchanged; exact E519 CI and protected signed distribution pending.",
+    "scope": "E519 PAC resolver PASS, native request implicitly bypassed loopback origin; repair same-authority native request fixture, preserve all E518 release gates; exact E520 CI pending.",
     "parity_verified_items": 92,
     "parity_coded_items": 0,
     "parity_todo_items": 0,
@@ -340,16 +340,16 @@
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "target_version": "2.0.0",
-    "checkpoint": "D173-E519",
-    "code": "E519_PAC_RESOLVER_FIX_CODED__EXACT_CI_PENDING",
-    "ci": "E519_EXACT_CI_PENDING",
+    "checkpoint": "D173-E520",
+    "code": "E520_WINHTTP_REQUEST_PROXY_REPAIR_CODED__EXACT_CI_PENDING",
+    "ci": "E520_EXACT_CI_PENDING",
     "release": "PENDING_EXACT_HOSTED_CI_AND_PROTECTED_SIGNED_DISTRIBUTION",
-    "core_ci_run": 48471306706,
-    "core_ci_source_sha": "0de938128529fd33d52adcc7704b9df165734b38",
+    "core_ci_run": 48472626519,
+    "core_ci_source_sha": "c19c2cd68c490d3154f8a4f61aaea6b443b4fcc8",
     "host_ci_run": 48442205001,
     "host_build": "E508_NATIVE_HOST_PASS",
-    "latest_candidate_sha": "0de938128529fd33d52adcc7704b9df165734b38",
-    "latest_candidate_ci": 48471306706,
+    "latest_candidate_sha": "c19c2cd68c490d3154f8a4f61aaea6b443b4fcc8",
+    "latest_candidate_ci": 48472626519,
     "agent_build": "E508_NATIVE_CORE_PACKAGE_EVIDENCE_PASS",
     "parity_verified_items": 92,
     "parity_total_items": 92,
@@ -358,9 +358,9 @@
     "parity_next_queue": [],
     "parity_partial_coded_items": [],
     "parity_unresolved_items": 0,
-    "operational_regression": "E518_REGRESSION_PASS__E519_PENDING",
-    "mixed_fleet_regression": "E518_REGRESSION_PASS__E519_PENDING",
-    "operational_regression_run": 48471307018,
+    "operational_regression": "E519_REGRESSION_PASS__E520_PENDING",
+    "mixed_fleet_regression": "E519_REGRESSION_PASS__E520_PENDING",
+    "operational_regression_run": 48472626224,
     "release_parity_ready": true,
     "merge_ready": "PENDING_EXACT_CI_AND_RECEIPT",
     "field_pass": false,
@@ -840,6 +840,74 @@
       "field_pass": false,
       "accepted_production_base_promoted": false,
       "status": "E519_PAC_RESOLVER_FIX_CODED__EXACT_CI_PENDING"
+    },
+    "e520_request_proxy_repair": {
+      "checkpoint": "D173-E520",
+      "parent_head": "c19c2cd68c490d3154f8a4f61aaea6b443b4fcc8",
+      "base_sha": "0d428cc5169eeba3111dff2bcc5b4bb7038d947f",
+      "source_ci": "PENDING_EXACT_E520",
+      "e519_results": {
+        "source_head": "c19c2cd68c490d3154f8a4f61aaea6b443b4fcc8",
+        "base_sha": "0d428cc5169eeba3111dff2bcc5b4bb7038d947f",
+        "native_run": 48472626519,
+        "native_jobs_pass": 5,
+        "authority_run": 48472626538,
+        "continuity_run": 48472626154,
+        "isolation_run": 48472626162,
+        "operational_run": 48472626224,
+        "operational_jobs": [
+          {
+            "name": "mixed-fleet-regression",
+            "id": 148900359945,
+            "conclusion": "success"
+          },
+          {
+            "name": "operational-regression",
+            "id": 148900360276,
+            "conclusion": "success"
+          },
+          {
+            "name": "resolve-native-evidence",
+            "id": 148900360494,
+            "conclusion": "success"
+          },
+          {
+            "name": "windows-evidence",
+            "id": 148903390166,
+            "conclusion": "failure"
+          },
+          {
+            "name": "mixed-fleet",
+            "id": 148903737862,
+            "conclusion": "failure"
+          },
+          {
+            "name": "operational-parity",
+            "id": 148903737918,
+            "conclusion": "failure"
+          }
+        ],
+        "windows_pac": {
+          "failure_stage": "PROXY_OK_RECEIVE",
+          "win32_error": 12002,
+          "pac_fetch_count": 2,
+          "proxy_ok_count": 0,
+          "proxy_407_count": 0,
+          "direct_connections": 1,
+          "proxy_access_type": 3,
+          "proxy_route_matches": true,
+          "proxy_bypass_empty": true
+        }
+      },
+      "root_cause": "NATIVE_HTTP_REQUEST_DIRECT_TO_LOOPBACK_ORIGIN_CONFIRMED__PAC_RESOLUTION_PASS",
+      "repair": "SAME_RUNNER_OWNED_PRIVATE_IPV4_ORIGIN__LOOPBACK_PAC_PROXY__NATIVE_REQUEST_PROXY_OPTION__NO_EXTERNAL_NETWORK_OR_SYSTEM_CHANGES",
+      "release_acceptance_policy": "D173_E518_HOSTED_RUNNER_INITIAL_RELEASE_V1",
+      "release_parity_ready": true,
+      "receipt_created": false,
+      "technical_release_pass": false,
+      "field_pass": false,
+      "accepted_production_base_promoted": false,
+      "status": "E520_WINHTTP_REQUEST_PROXY_REPAIR_CODED__EXACT_CI_PENDING"
     }
   }
 }

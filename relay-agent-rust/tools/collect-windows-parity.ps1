@@ -64,7 +64,7 @@ function Invoke-Smoke([string]$Exe,[string]$Argument,[int]$TimeoutMs,$Observatio
         if ($null -ne $process) { $process.Dispose() }
     }
 }
-# WinHTTP explicit PAC and named HTTP proxy, all endpoints loopback.
+# WinHTTP explicit PAC and named HTTP proxy on loopback; origin sentinel on a runner-owned IPv4.
 # No system proxy/PAC, trust store, firewall, or provider modifications.
 function Invoke-LocalWinHttpPac($Observation) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -73,6 +73,7 @@ function Invoke-LocalWinHttpPac($Observation) {
 using System;
 using System.Net;
 using System.Net.Sockets;
+using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -99,6 +100,8 @@ public static class E517LocalWinHttp {
     private static extern IntPtr WinHttpOpenRequest(IntPtr h,string method,string path,string version,IntPtr referer,IntPtr accept,uint flags);
     [DllImport("winhttp.dll",SetLastError=true)]
     private static extern bool WinHttpSetOption(IntPtr h,uint option,ref uint value,uint len);
+    [DllImport("winhttp.dll",SetLastError=true)]
+    private static extern bool WinHttpSetOption(IntPtr h,uint option,ref ProxyInfo value,uint len);
     [DllImport("winhttp.dll",CharSet=CharSet.Unicode,SetLastError=true)]
     private static extern bool WinHttpSendRequest(IntPtr h,string headers,uint headerLen,IntPtr optional,uint optionalLen,uint totalLen,UIntPtr context);
     [DllImport("winhttp.dll",SetLastError=true)]
@@ -162,11 +165,12 @@ public static class E517LocalWinHttp {
         private volatile bool stopped;
         private int pac,ok,challenge,invalid;
         internal int Port {get;private set;}
+        private readonly string targetHost;
         private readonly int targetPort;
         private readonly bool pacOnly;
         private readonly int proxyPort;
-        internal Fixture(int targetPort,bool pacOnly,int proxyPort) {
-            this.targetPort=targetPort;this.pacOnly=pacOnly;this.proxyPort=proxyPort;
+        internal Fixture(string targetHost,int targetPort,bool pacOnly,int proxyPort) {
+            this.targetHost=targetHost;this.targetPort=targetPort;this.pacOnly=pacOnly;this.proxyPort=proxyPort;
             listener.Start(); Port=((IPEndPoint)listener.LocalEndpoint).Port;
             worker=new Thread(Serve);worker.IsBackground=true;worker.Start();
         }
@@ -187,7 +191,7 @@ public static class E517LocalWinHttp {
                             string[] parts=line.Split(' ');
                             string target=parts.Length==3 && parts[0]=="GET" &&
                                 (parts[2]=="HTTP/1.0"||parts[2]=="HTTP/1.1") ? parts[1] : "";
-                            string origin="http://127.0.0.1:"+targetPort;
+                            string origin="http://"+targetHost+":"+targetPort;
                             string status="400 Bad Request",type="text/plain",body="",extra="";
                             bool credential=request.IndexOf("\r\nAuthorization:",StringComparison.OrdinalIgnoreCase)>=0||
                                 request.IndexOf("\r\nProxy-Authorization:",StringComparison.OrdinalIgnoreCase)>=0;
@@ -196,7 +200,7 @@ public static class E517LocalWinHttp {
                                 // A standard ASCII PAC script with explicit HTTP MIME
                                 // and no DNS/network helper calls.
                                 body="function FindProxyForURL(url, host) {\r\n"+
-                                    "  if (host === \"192.0.2.1\") return \"PROXY 127.0.0.1:"+proxyPort+"\";\r\n"+
+                                    "  if (host === \""+targetHost+"\") return \"PROXY 127.0.0.1:"+proxyPort+"\";\r\n"+
                                     "  return \"DIRECT\";\r\n}\r\n";
                                 extra="Cache-Control: no-store, no-cache, must-revalidate\r\nPragma: no-cache\r\n";
                                 Interlocked.Increment(ref pac);
@@ -223,16 +227,22 @@ public static class E517LocalWinHttp {
             if(!worker.Join(6000))throw new InvalidOperationException("fixture shutdown");
         }
     }
-    private static uint Request(string proxy,ushort port,string path,string stage) {
-        IntPtr s=IntPtr.Zero,c=IntPtr.Zero,q=IntPtr.Zero;
+    private static uint Request(string host,string proxy,ushort port,string path,string stage) {
+        IntPtr s=IntPtr.Zero,c=IntPtr.Zero,q=IntPtr.Zero,proxyName=IntPtr.Zero;
         try {
             Stage=stage+"_OPEN";
-            // Explicit named proxy or explicit NO_PROXY; no default proxy.
-            s=WinHttpOpen("SUPRA-E517-local-fixture",proxy==null?1u:3u,proxy,proxy==null?null:"<-loopback>",0);
+            // No default/system proxy. For a resolved route, set the named
+            // proxy on the request itself, as documented for WinHttpGetProxyForUrl.
+            s=WinHttpOpen("SUPRA-E520-local-fixture",1,null,null,0);
             Check(s!=IntPtr.Zero,stage+"_OPEN");
             Check(WinHttpSetTimeouts(s,5000,5000,5000,5000),stage+"_TIMEOUTS");
-            c=WinHttpConnect(s,"127.0.0.1",port,0);Check(c!=IntPtr.Zero,stage+"_CONNECT");
+            c=WinHttpConnect(s,host,port,0);Check(c!=IntPtr.Zero,stage+"_CONNECT");
             q=WinHttpOpenRequest(c,"GET",path,"HTTP/1.1",IntPtr.Zero,IntPtr.Zero,0);Check(q!=IntPtr.Zero,stage+"_REQUEST");
+            if(proxy!=null) {
+                proxyName=Marshal.StringToHGlobalUni(proxy);
+                ProxyInfo route=new ProxyInfo{access=3,proxy=proxyName,bypass=IntPtr.Zero};
+                Check(WinHttpSetOption(q,38,ref route,(uint)Marshal.SizeOf(typeof(ProxyInfo))),stage+"_SET_PROXY");
+            }
             uint disable=2|4;Check(WinHttpSetOption(q,63,ref disable,4),stage+"_NO_REDIRECT_OR_AUTH");
             uint high=2;Check(WinHttpSetOption(q,77,ref high,4),stage+"_NO_AUTO_LOGON");
             Check(WinHttpSendRequest(q,null,0,IntPtr.Zero,0,0,UIntPtr.Zero),stage+"_SEND");
@@ -243,23 +253,51 @@ public static class E517LocalWinHttp {
             if(q!=IntPtr.Zero)WinHttpCloseHandle(q);
             if(c!=IntPtr.Zero)WinHttpCloseHandle(c);
             if(s!=IntPtr.Zero)WinHttpCloseHandle(s);
+            if(proxyName!=IntPtr.Zero)Marshal.FreeHGlobal(proxyName);
         }
+    }
+    private static TcpListener BindLocalOrigin() {
+        // E519 proved WinHTTP bypasses a loopback origin despite a valid PAC
+        // result. Select only an IPv4 already assigned to this running machine.
+        // No DNS, address assignment, routing changes, or external endpoint.
+        Stage="ORIGIN_BIND";
+        foreach(var nic in NetworkInterface.GetAllNetworkInterfaces()) {
+            if(nic.OperationalStatus!=OperationalStatus.Up)continue;
+            foreach(var entry in nic.GetIPProperties().UnicastAddresses) {
+                var ip=entry.Address;
+                if(ip.AddressFamily!=AddressFamily.InterNetwork||IPAddress.IsLoopback(ip))continue;
+                byte[] b=ip.GetAddressBytes();
+                // A normal private hosted-runner interface is sufficient.
+                bool privateIp=b[0]==10||(b[0]==172&&b[1]>=16&&b[1]<=31)||(b[0]==192&&b[1]==168);
+                if(!privateIp)continue;
+                var candidate=new TcpListener(ip,0);
+                try {
+                    candidate.ExclusiveAddressUse=true;
+                    candidate.Start(4);
+                    return candidate;
+                } catch(SocketException) {candidate.Stop();}
+            }
+        }
+        Assert(false,"ORIGIN_LOCAL_PRIVATE_IPV4_UNAVAILABLE");
+        return null;
     }
     public static void Run() {
         CheckRouteNormalization();
-        // Reserve a separate real loopback origin. A direct connection is
-        // a test failure, not a valid proxy response; no external DNS or port 1.
-        var origin=new TcpListener(IPAddress.Loopback,0);
-        Stage="ORIGIN_BIND";origin.Start();
+        // Bind an exclusive passive origin sentinel on a runner-owned address.
+        // It never serves HTTP; any direct connection is a test failure.
+        // Both real HTTP responders (PAC and proxy) remain loopback-only.
+        var origin=BindLocalOrigin();
         try {
-            ushort target=(ushort)((IPEndPoint)origin.LocalEndpoint).Port;
-            using(var proxyServer=new Fixture(target,false,0))
-            using(var pacServer=new Fixture(target,true,proxyServer.Port)) {
+            var endpoint=(IPEndPoint)origin.LocalEndpoint;
+            string targetHost=endpoint.Address.ToString();
+            ushort target=(ushort)endpoint.Port;
+            using(var proxyServer=new Fixture(targetHost,target,false,0))
+            using(var pacServer=new Fixture(targetHost,target,true,proxyServer.Port)) {
                 IntPtr s=IntPtr.Zero;AutoProxy options=new AutoProxy();ProxyInfo info=new ProxyInfo();
                 try {
                     // Confirm the local PAC HTTP endpoint using WinHTTP directly
                     // before asking the native PAC resolver to fetch/evaluate it.
-                    Assert(Request(null,(ushort)pacServer.Port,"/e517.pac","PAC_HTTP")==200,"PAC_HTTP_200");
+                    Assert(Request("127.0.0.1",null,(ushort)pacServer.Port,"/e517.pac","PAC_HTTP")==200,"PAC_HTTP_200");
                     int initialPac=pacServer.Pac;
                     Stage="PAC_OPEN";
                     s=WinHttpOpen("SUPRA-E517-PAC",1,null,null,0);Check(s!=IntPtr.Zero,"PAC_OPEN");
@@ -271,11 +309,9 @@ public static class E517LocalWinHttp {
                     options.flags=0x00000002|0x00080000|0x00100000;
                     options.config=Marshal.StringToHGlobalUni("http://127.0.0.1:"+pacServer.Port+"/e517.pac");
                     Stage="PAC_RESOLVE";
-                    // WinHTTP can implicitly bypass local destinations before PAC
-                    // evaluation. Use an RFC 5737 TEST-NET literal ONLY as the
-                    // resolver input: no HTTP request, DNS, or socket to this
-                    // address. The PAC and both actual HTTP requests stay loopback.
-                    Check(WinHttpGetProxyForUrl(s,"http://192.0.2.1:"+target+"/e517-ok",ref options,out info),"PAC_RESOLVE");
+                    // Resolve the same non-loopback, locally bound authority
+                    // that the subsequent native proxy requests will target.
+                    Check(WinHttpGetProxyForUrl(s,"http://"+targetHost+":"+target+"/e517-ok",ref options,out info),"PAC_RESOLVE");
                     string expected="127.0.0.1:"+proxyServer.Port;
                     string route=NormalizeProxy(Marshal.PtrToStringUni(info.proxy));
                     ProxyAccessType=info.access;
@@ -286,8 +322,9 @@ public static class E517LocalWinHttp {
                     Assert(ProxyRouteMatches,"PAC_EXACT_PROXY");
                     Assert(ProxyBypassEmpty,"PAC_UNEXPECTED_BYPASS");
                     // Use the actual PAC-selected authority, not a hardcoded success route.
-                    Assert(Request(route,target,"/e517-ok","PROXY_OK")==200,"PROXY_HTTP_200");
-                    Assert(Request(route,target,"/e517-challenge","PROXY_CHALLENGE")==407,"PROXY_HTTP_407");
+                    Assert(Request(targetHost,route,target,"/e517-ok","PROXY_OK")==200,"PROXY_HTTP_200");
+                    Assert(!origin.Pending(),"DIRECT_ORIGIN_AFTER_200");
+                    Assert(Request(targetHost,route,target,"/e517-challenge","PROXY_CHALLENGE")==407,"PROXY_HTTP_407");
                     Assert(!origin.Pending(),"DIRECT_ORIGIN_CONNECTION");
                     Assert(proxyServer.Ok==1&&proxyServer.Challenge==1&&proxyServer.Invalid==0&&pacServer.Invalid==0,"PROXY_REQUEST_COUNTS");
                     Stage="PASS";
