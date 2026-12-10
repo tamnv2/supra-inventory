@@ -6,7 +6,7 @@ pub const CHANNEL:&str="agent-rust-v2";
 #[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
 pub struct Version{pub major:u32,pub minor:u32,pub patch:u32}
 impl Version{
-    pub const CURRENT:Self=Self{major:2,minor:0,patch:0};
+    pub const CURRENT:Self=Self{major:2,minor:0,patch:1};
     pub fn number(self)->String{format!("{}.{}.{}",self.major,self.minor,self.patch)}
     pub fn tag(self)->String{format!("{TAG_PREFIX}{}",self.number())}
     pub fn parse_tag(tag:&str)->Option<Self>{
@@ -97,13 +97,14 @@ mod tests{
     use super::*;
     #[test]
     fn no_cross_channel_or_downgrade(){
-        let current=Version::CURRENT;
-        let newer=Version{patch:1,..current};
+        let current=Version{major:2,minor:0,patch:0};
+        let newer=Version{major:2,minor:0,patch:1};
         assert_eq!(candidate(CHANNEL,"relay-agent-rust-v2.0.1",newer,current),Some(newer));
         assert_eq!(candidate("legacy","relay-agent-rust-v2.0.1",newer,current),None);
         assert_eq!(candidate(CHANNEL,"relay-agent-v195",newer,current),None);
         assert_eq!(candidate(CHANNEL,"relay-agent-v200",newer,current),None);
         assert_eq!(candidate(CHANNEL,"relay-agent-rust-v2.0.0",current,newer),None);
+        assert_eq!(candidate(CHANNEL,"relay-agent-rust-v2.0.1",newer,newer),None);
         assert_eq!(candidate(CHANNEL,"relay-agent-rust-v2.0.1",current,current),None);
         for invalid in ["relay-agent-rust-v3.0.0","relay-agent-rust-v2.00.1",
             "relay-agent-rust-v2.0.1-beta","relay-agent-rust-v2.0.1.1","relay-agent-rust-v2.+1.0"]{

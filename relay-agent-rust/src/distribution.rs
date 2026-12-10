@@ -327,13 +327,19 @@ mod tests{
     #[test]fn install_upgrade_preserves_data_and_legacy(){
         let t=Temp::new();let(p,hash)=pack(&t,"a.zip",None);
         let legacy=t.0.join("SUPRA Inventory");fs::create_dir(&legacy).unwrap();fs::write(legacy.join("keep"),b"legacy").unwrap();
-        install(&t.0,&p,&hash,Version::CURRENT).unwrap();
-        let paths=LocalPaths::from_local_app_data(&t.0).unwrap();fs::create_dir_all(&paths.data).unwrap();fs::write(&paths.session,b"synthetic").unwrap();
-        install(&t.0,&p,&hash,Version{patch:1,..Version::CURRENT}).unwrap();
-        assert_eq!(fs::read(&paths.session).unwrap(),b"synthetic");
+        let old=Version{major:2,minor:0,patch:0};let new=Version{major:2,minor:0,patch:1};
+        install(&t.0,&p,&hash,old).unwrap();
+        let paths=LocalPaths::from_local_app_data(&t.0).unwrap();
+        fs::create_dir_all(&paths.data).unwrap();fs::create_dir_all(&paths.browser_profile).unwrap();fs::create_dir_all(&paths.logs).unwrap();
+        let files=[paths.session.clone(),paths.instance_id.clone(),paths.role_hints.clone(),paths.exit_verifier.clone(),
+            paths.log_checkpoint.clone(),paths.browser_storage_config.clone(),paths.browser_profile.join("cache"),paths.logs.join("keep.log")];
+        for (i,f) in files.iter().enumerate(){fs::write(f,format!("synthetic-{i}")).unwrap();}
+        install(&t.0,&p,&hash,new).unwrap();
+        for (i,f) in files.iter().enumerate(){assert_eq!(fs::read_to_string(f).unwrap(),format!("synthetic-{i}"));}
         assert_eq!(fs::read(legacy.join("keep")).unwrap(),b"legacy");
-        assert!(install(&t.0,&p,&hash,Version::CURRENT).is_err());
+        assert!(install(&t.0,&p,&hash,old).is_err());
         assert_eq!(fs::read_to_string(paths.install.join(VERSION_FILE)).unwrap(),"2.0.1");
+        assert!(startup_allowed(&t.0).unwrap());
     }
     #[test]fn signed_proof_installs_exact_archive_and_rejects_replacement(){
         use ring::signature::{Ed25519KeyPair,KeyPair};
@@ -372,17 +378,17 @@ mod tests{
         let t=Temp::new();let(p,h)=pack(&t,"good.zip",None);install(&t.0,&p,&h,Version::CURRENT).unwrap();
         let paths=LocalPaths::from_local_app_data(&t.0).unwrap();
         let before=fs::read(paths.install.join(EXE_NAME)).unwrap();
-        let v=Version{patch:1,..Version::CURRENT};
+        let v=Version{patch:Version::CURRENT.patch+1,..Version::CURRENT};
         assert!(install_inner(&t.0,&p,&h,v,|_|Err(denied()),|_|Ok(())).is_err());
         assert_eq!(fs::read(paths.install.join(EXE_NAME)).unwrap(),before);
-        assert_eq!(fs::read_to_string(paths.install.join(VERSION_FILE)).unwrap(),"2.0.0");
+        assert_eq!(fs::read_to_string(paths.install.join(VERSION_FILE)).unwrap(),version_text(Version::CURRENT));
         assert!(startup_allowed(&t.0).unwrap());
     }
     #[test]fn startup_validation_failure_rolls_back_both_directories(){
         let t=Temp::new();let(p,h)=pack(&t,"good.zip",None);install(&t.0,&p,&h,Version::CURRENT).unwrap();
         let paths=LocalPaths::from_local_app_data(&t.0).unwrap();
         let original=fs::read(paths.install.join(EXE_NAME)).unwrap();
-        let version=Version{patch:1,..Version::CURRENT};
+        let version=Version{patch:Version::CURRENT.patch+1,..Version::CURRENT};
         assert!(install_inner(&t.0,&p,&h,version,|_|Ok(()),|_|Err(denied())).is_err());
         assert_eq!(fs::read(paths.install.join(EXE_NAME)).unwrap(),original);
         assert_eq!(fs::read_to_string(paths.install.join(VERSION_FILE)).unwrap(),version_text(Version::CURRENT));

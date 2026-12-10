@@ -230,7 +230,7 @@ pub(super) unsafe fn message(hwnd:H,msg:u32,w:usize,l:isize,main:bool)->Option<i
         0x14=>{
             let mut r=Rect::default();GetClientRect(hwnd,&mut r);
             FillRect(w as H,&r,brush(|b|b.window));
-            if main{let dpi=GetDpiForWindow(hwnd).max(96);r.top=54*dpi as i32/96;r.right=sidebar_width(r.right-r.left,dpi)+24*dpi as i32/96;FillRect(w as H,&r,brush(|b|b.sidebar));}
+            if main{let dpi=GetDpiForWindow(hwnd).max(96);r.top=0;r.bottom=(r.bottom-24*dpi as i32/96).max(0);r.right=sidebar_width(r.right-r.left,dpi);FillRect(w as H,&r,brush(|b|b.sidebar));}
             Some(1)
         },
         0x133|0x134|0x135|0x138=>{

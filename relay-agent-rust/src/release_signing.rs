@@ -120,6 +120,25 @@ mod tests{
     // Deterministic TEST-ONLY key; never authorized for release.
     fn fixture()->(Ed25519KeyPair,String){let k=Ed25519KeyPair::from_seed_unchecked(&[7u8;32]).unwrap();let p=hex(k.public_key().as_ref());(k,p)}
     fn sign(k:&Ed25519KeyPair,d:&[u8],s:&str)->String{hex(k.sign(&signing_bytes(d,s.as_bytes()).unwrap()).as_ref())}
+    #[test]fn released_200_client_accepts_only_verified_201_manifest(){
+        let(k,p)=fixture();
+        let old=Version{major:2,minor:0,patch:0};
+        let next=Version{major:2,minor:0,patch:1};
+        let setup=b"test setup";let payload=b"test payload";
+        let statement=serde_json::json!({"schema_version":1,"channel":crate::update_channel::CHANNEL,
+            "tag":next.tag(),"version":next.number(),"source":"a".repeat(40),
+            "setup_sha256":format!("{:x}",Sha256::digest(setup)),"setup_size_bytes":setup.len(),
+            "payload_sha256":format!("{:x}",Sha256::digest(payload)),"payload_size_bytes":payload.len()}).to_string();
+        let signature=sign(&k,MANIFEST_DOMAIN,&statement);
+        let envelope=serde_json::json!({"statement":statement,"signature":signature}).to_string();
+        let m=signed_manifest(envelope.as_bytes(),&p,old).unwrap().unwrap();
+        assert_eq!(m.version,next);
+        assert!(verify_reader(&setup[..],&m.setup_sha256,1024,Some(m.setup_bytes)).is_ok());
+        assert!(verify_reader(&payload[..],&m.payload_sha256,1024,Some(m.payload_bytes)).is_ok());
+        assert!(verify_reader(&b"bad"[..],&m.payload_sha256,1024,Some(m.payload_bytes)).is_err());
+        assert!(signed_manifest(envelope.as_bytes(),&p,next).unwrap().is_none());
+        assert!(signed_manifest(envelope.as_bytes(),&"0".repeat(64),old).is_err());
+    }
     #[test]fn manifest_signature_binds_source_version_hashes_and_channel(){
         let(k,p)=fixture();let current=Version::CURRENT;let next=Version{patch:current.patch+1,..current};
         let s=serde_json::json!({"schema_version":1,"channel":crate::update_channel::CHANNEL,"tag":next.tag(),"version":next.number(),
@@ -149,7 +168,7 @@ mod tests{
         assert!(verify_distribution(&dir,&p,v,&"b".repeat(40)).is_err());
         assert!(signed_manifest(envelope.as_bytes(),&p,v).unwrap().is_none());
         assert_eq!(signed_manifest_for_repair(envelope.as_bytes(),&p,v).unwrap().version,v);
-        assert!(signed_manifest_for_repair(envelope.as_bytes(),&p,Version{patch:1,..v}).is_err());
+        assert!(signed_manifest_for_repair(envelope.as_bytes(),&p,Version{patch:v.patch+1,..v}).is_err());
         assert!(signed_manifest_for_repair(envelope.as_bytes(),&p,Version{major:1,..v}).is_err());
         assert!(signed_manifest_for_repair(envelope.as_bytes(),&"a".repeat(64),v).is_err());
         std::fs::write(dir.join(PAYLOAD_ASSET),b"tampered").unwrap();

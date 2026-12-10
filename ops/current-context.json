@@ -343,19 +343,19 @@
     "owner_code_approved": true
   },
   "rust_v2": {
-    "pr": 1006,
-    "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "target_version": "2.0.0",
-    "checkpoint": "D173-E523",
-    "code": "E520_EXACT_SOURCE_CODE_PASS",
-    "ci": "E520_EXACT_REQUIRED_CI_14_OF_14_PASS",
-    "release": "E523_RELEASE_PACKAGE_CRLF_REPAIR_CODED__EXACT_REPAIR_CI_PENDING",
-    "core_ci_run": 48474192132,
-    "core_ci_source_sha": "b1d1d1007fb2f24e922dc75317a3de8f2e98cdc5",
-    "host_ci_run": 48442205001,
+    "pr": null,
+    "branch": "release/d173-rust-v2.0.1",
+    "target_version": "2.0.1",
+    "checkpoint": "D173-E525",
+    "code": "E525_PARTIAL_UI_OTA_SOURCE_CANDIDATE",
+    "ci": "PENDING_EXACT_SHA",
+    "release": "HOLD_INCOMPLETE_PARITY",
+    "core_ci_run": null,
+    "core_ci_source_sha": null,
+    "host_ci_run": null,
     "host_build": "E508_NATIVE_HOST_PASS",
-    "latest_candidate_sha": "b1d1d1007fb2f24e922dc75317a3de8f2e98cdc5",
-    "latest_candidate_ci": 48474192132,
+    "latest_candidate_sha": null,
+    "latest_candidate_ci": null,
     "agent_build": "E508_NATIVE_CORE_PACKAGE_EVIDENCE_PASS",
     "parity_verified_items": 92,
     "parity_total_items": 92,
@@ -364,13 +364,13 @@
     "parity_next_queue": [],
     "parity_partial_coded_items": [],
     "parity_unresolved_items": 0,
-    "operational_regression": "E520_PASS",
-    "mixed_fleet_regression": "E520_PASS",
-    "operational_regression_run": 48474191556,
-    "release_parity_ready": true,
-    "merge_ready": "PR1006_MERGED",
+    "operational_regression": "PENDING",
+    "mixed_fleet_regression": "PENDING",
+    "operational_regression_run": null,
+    "release_parity_ready": false,
+    "merge_ready": false,
     "field_pass": false,
-    "owner_pass": true,
+    "owner_pass": false,
     "owner_signoff": {
       "checkpoint": "D173-E510",
       "date_vn": "2026-12-10",
@@ -778,7 +778,7 @@
       "accepted_production_base_promoted": false,
       "status": "E518_RUNTIME_ENABLED__HOSTED_INITIAL_RELEASE_POLICY_CODED__EXACT_CI_PENDING"
     },
-    "release_acceptance_policy": "D173_E518_HOSTED_RUNNER_INITIAL_RELEASE_V1",
+    "release_acceptance_policy": "SUBSEQUENT_RELEASE_REQUIRES_FULL_PARITY__PENDING_IMPLEMENTATION",
     "full_operational_parity_verified": false,
     "full_mixed_fleet_verified": false,
     "e519_pac_repair": {
@@ -915,8 +915,8 @@
       "accepted_production_base_promoted": false,
       "status": "E520_WINHTTP_REQUEST_PROXY_REPAIR_CODED__EXACT_CI_PENDING"
     },
-    "hosted_operational_pass": true,
-    "hosted_mixed_fleet_pass": true,
+    "hosted_operational_pass": false,
+    "hosted_mixed_fleet_pass": false,
     "e521_release_authorization": {
       "checkpoint": "D173-E521",
       "source_ci_sha": "b1d1d1007fb2f24e922dc75317a3de8f2e98cdc5",
@@ -1025,6 +1025,26 @@
       "release_technical_pass": false,
       "field_pass": false,
       "status": "E523_RELEASE_PACKAGE_CRLF_REPAIR_CODED__EXACT_REPAIR_CI_PENDING"
+    },
+    "previous_200_evidence": {
+      "target_version": "2.0.0",
+      "code": "E520_EXACT_SOURCE_CODE_PASS",
+      "ci": "E520_EXACT_REQUIRED_CI_14_OF_14_PASS",
+      "release": "E523_RELEASE_PACKAGE_CRLF_REPAIR_CODED__EXACT_REPAIR_CI_PENDING",
+      "core_ci_run": 48474192132,
+      "core_ci_source_sha": "b1d1d1007fb2f24e922dc75317a3de8f2e98cdc5",
+      "latest_candidate_sha": "b1d1d1007fb2f24e922dc75317a3de8f2e98cdc5",
+      "operational_regression_run": 48474191556
+    },
+    "e525_201": {
+      "checkpoint": "D173-E525",
+      "target_version": "2.0.1",
+      "base_sha": "424a5e258ed60a642fbc1a5b65c3a933073106bb",
+      "reference_sha": "1ad55bb30f65d2e4e374692401f9ae102e0769d8",
+      "code": "PARTIAL",
+      "release_parity_ready": false,
+      "owner_release_approved": true,
+      "field_pass": false
     }
   }
 }

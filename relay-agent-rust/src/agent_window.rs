@@ -194,6 +194,10 @@ const ID_NAV_UP:u16=227;
 const ID_NAV_DOWN:u16=228;
 const ID_EXIT_MENU:u16=229;
 const ID_HANDOFF_NAV:u16=230;
+const ID_COMPACT_AGENT:u16=231;
+const ID_COMPACT_PICK:u16=232;
+const ID_COMPACT_RESOURCES:u16=233;
+const ID_WEB_TOOLS:u16=234;
 const ID_SHIFT_TAB:u16=145;
 const ID_SHIFT_YES:u16=146;
 const ID_SHIFT_NO:u16=147;
@@ -217,7 +221,7 @@ fn agent_icon()->H{unsafe{LoadIconW(GetModuleHandleW(ptr::null()),101usize as *c
 fn tray_icon_data(hwnd:H)->NotifyIconData{
     let mut data=tray_data(hwnd);data.flags=7;data.callback=WM_TRAY;
     data.icon=agent_icon();
-    for (out,unit) in data.tip.iter_mut().zip(wide("SUPRA Inventory Agent Rust 2.0.0")){*out=unit;}
+    for (out,unit) in data.tip.iter_mut().zip(wide(concat!("SUPRA Inventory Agent Rust ",env!("CARGO_PKG_VERSION")))){*out=unit;}
     data
 }
 fn tray_add(hwnd:H)->bool{
@@ -369,7 +373,7 @@ fn manual_rows_confirm(runtime:&mut SessionRuntime<'_>,web:&mut Option<WebSessio
 // E518 Owner-authorized runtime activation in the initial Rust candidate.
 // Unsigned PR CI still has no protected build configuration. Distribution
 // requires exact-source hosted acceptance, protected merge and signed gates.
-const RELEASE_PARITY_READY:bool=true;
+const RELEASE_PARITY_READY:bool=false;
 
 // Only the private offline smoke owns IsolatedSmoke. It has an in-memory
 // command receiver, never SessionRuntime, provider credentials or a worker.
@@ -1821,7 +1825,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
     log.finish()?;
     if clean{Ok(())}else{Err(io::Error::other("AGENT_SHUTDOWN_UNVERIFIED"))}
 }
-struct Controls{title:H,heading:H,user_label:H,user:H,password_label:H,password:H,
+struct Controls{title:H,sidebar_version:H,compact_agent:H,compact_pick:H,compact_resources:H,compact_page:Cell<u8>,agent_panel:Cell<bool>,manual_on_overview:Cell<bool>,desktop_panel:Cell<bool>,web_tools:H,web_title:H,web_empty:H,heading:H,user_label:H,user:H,password_label:H,password:H,
     login:H,code:H,logout:H,exit:H,exit_menu:H,handoff_nav:H,background:H,nav_up:H,nav_down:H,status:H,runtime:H,overview_tab:H,web_tab:H,
     web_open:H,web_check:H,web_protect:H,web_stop:H,web_reset:H,web_monitor:H,storage_open:H,storage_move:H,storage_refresh:H,storage_size:H,repair_button:H,viewport:H,
     manual_tab:H,manual_label:H,manual_query:H,manual_search:H,manual_rows:H,manual_confirm:H,manual_all:H,manual_prev:H,manual_next:H,manual_page_text:H,
@@ -2433,9 +2437,12 @@ impl Controls{
             unsafe{ShowWindow(*h,0);}
         }
         let c=Self{
-            title:label("SUPRA Inventory · Agent Auto Confirm Pick Pack 2.0.0")?,
-            heading:label("Tổng quan vận hành · Hệ thống Agent")?,
-            user_label:label("Tài khoản")?,user:edit(ID_USER,0)?,
+            title:label("Phát triển hệ thống · tamnv2 | Pick Pack 1291")?,
+            sidebar_version:label(concat!("Agent v",env!("CARGO_PKG_VERSION")))?,
+            compact_agent:button("Agent",ID_COMPACT_AGENT)?,compact_pick:button("PickList",ID_COMPACT_PICK)?,compact_resources:button("Tài nguyên",ID_COMPACT_RESOURCES)?,compact_page:Cell::new(0),agent_panel:Cell::new(false),manual_on_overview:Cell::new(false),desktop_panel:Cell::new(false),
+            web_tools:button("Công cụ Web",ID_WEB_TOOLS)?,web_title:label("Web Confirm · Agent")?,web_empty:label("Web Confirm chưa sẵn sàng. Mở Web Agent để sử dụng.")?,
+            heading:label("Hệ thống Agent | Chưa đăng nhập")?,
+            user_label:label("Tài khoản quản trị Agent")?,user:edit(ID_USER,0)?,
             password_label:label("Mật khẩu / mã xác thực")?,password:edit(ID_PASSWORD,0x20)?,
             login:button("Đăng nhập Agent",ID_LOGIN)?,code:button("Gửi mã xác thực",ID_CODE)?,
             logout:button("Đăng xuất",ID_LOGOUT)?,exit:button("Tắt Agent",ID_EXIT)?,exit_menu:button("Thoát Agent",ID_EXIT_MENU)?,handoff_nav:button("Chuyển Agent chính",ID_HANDOFF_NAV)?,background:button("Xuống nền",ID_BACKGROUND)?,
@@ -2458,13 +2465,13 @@ impl Controls{
             manual_all:button("Xác nhận tất cả",ID_MANUAL_ALL)?,
             manual_prev:button("Trước",ID_MANUAL_PREV)?,manual_next:button("Tiếp",ID_MANUAL_NEXT)?,manual_page_text:label("")?,
             sku_tab:button("Đồng bộ danh mục SKU",ID_SKU_TAB)?,sku_refresh:button("Kiểm tra trạng thái",ID_SKU_REFRESH)?,
-            sku_run:button("Cập nhật thủ công",ID_SKU_RUN)?,
+            sku_run:button("Cập nhật ngay",ID_SKU_RUN)?,
             sku_rows:create_report_grid(hwnd,instance,&[("Lượt cập nhật",120),("Lịch",130),("Trạng thái",130),("Hoàn thành",130),("Người thực hiện",150),("Biên nhận",280)])?,
             sku_manual_grid:create_report_grid(hwnd,instance,&[("Lịch",130),("Trạng thái",130),("Hoàn thành",130),("Người thực hiện",150),("Biên nhận",280)])?,sku_manual_label:label("5 lượt cập nhật thủ công gần nhất")?,
             sku_context:label("Chưa xác minh vai trò Agent và Web Agent.")?,sku_progress:label("")?,sku_summary:label("Chưa có trạng thái SKU.")?,
             network:label("Mạng: Chưa xác định")?,network_refresh:button("Kiểm tra mạng",ID_NETWORK_REFRESH)?,
             network_config:button("Chọn mạng / Ưu tiên",ID_NETWORK_CONFIG)?,network_test:button("Thử kết nối Worker",ID_NETWORK_TEST)?,
-            pda_tab:button("PDA",ID_PDA_TAB)?,pda_refresh:button("Làm mới danh sách",ID_ROSTER_REFRESH)?,pda_kick:button("Kích User",ID_PICKER_KICK)?,pda_close:button("Dừng gọi",ID_CALL_CLOSE)?,pda_call:button("Gọi về bàn CV",ID_PICKER_CALL)?,pda_chat:button("Gửi chat",ID_PICKER_CHAT)?,pda_message:edit(ID_PICKER_MESSAGE,0)?,pda_resolve:button("Kết thúc cuộc gọi chọn",ID_CALL_RESOLVE)?,pda_bulk:button("Kích tất cả",ID_BULK_PREVIEW)?,pda_bulk_proof:edit(ID_BULK_PROOF,0x20)?,pda_remote:button("Kích Web / Agent",ID_REMOTE_ISSUE)?,pda_rows:create_report_grid_mode(hwnd,instance,&[("Nhà thầu",110),("MNV / User",105),("Họ tên / Máy",150),("Vị trí",105),("Phiên bản / Kênh",125),("Đăng nhập",105),("Hoạt động gần nhất",170),("Trạng thái",135),("Nguồn",130)],true)?,roster_filter:child(hwnd,instance,"COMBOBOX","",ID_ROSTER_FILTER,WS_TABSTOP|3|0x00200000,0)?,roster_search:edit(ID_ROSTER_SEARCH,0)?,roster_summary:label("Danh sách phiên chưa xác minh")?,overview_fleet:create_report_grid(hwnd,instance,&[("User",90),("Máy",120),("Vai trò",100),("Web",105),("Build",55),("Lần cuối",75)])?,
+            pda_tab:button("Danh sách phiên",ID_PDA_TAB)?,pda_refresh:button("Làm mới danh sách",ID_ROSTER_REFRESH)?,pda_kick:button("Kích User",ID_PICKER_KICK)?,pda_close:button("Dừng gọi",ID_CALL_CLOSE)?,pda_call:button("Gọi về bàn CV",ID_PICKER_CALL)?,pda_chat:button("Gửi chat",ID_PICKER_CHAT)?,pda_message:edit(ID_PICKER_MESSAGE,0)?,pda_resolve:button("Kết thúc cuộc gọi chọn",ID_CALL_RESOLVE)?,pda_bulk:button("Kích tất cả",ID_BULK_PREVIEW)?,pda_bulk_proof:edit(ID_BULK_PROOF,0x20)?,pda_remote:button("Kích Web / Agent",ID_REMOTE_ISSUE)?,pda_rows:create_report_grid_mode(hwnd,instance,&[("Nhà thầu",110),("MNV / User",105),("Họ tên / Máy",150),("Vị trí",105),("Phiên bản / Kênh",125),("Đăng nhập",105),("Hoạt động gần nhất",170),("Trạng thái",135),("Nguồn",130)],true)?,roster_filter:child(hwnd,instance,"COMBOBOX","",ID_ROSTER_FILTER,WS_TABSTOP|3|0x00200000,0)?,roster_search:edit(ID_ROSTER_SEARCH,0)?,roster_summary:label("Danh sách phiên chưa xác minh")?,overview_fleet:create_report_grid(hwnd,instance,&[("User",90),("Máy",120),("Vai trò",100),("Web",105),("Build",55),("Lần cuối",75)])?,
             roster_notices,
             shift_tab:button("Ca vận hành",ID_SHIFT_TAB)?,shift_status:label("Chưa xác minh lịch vận hành.")?,
             shift_yes:button("Có tăng ca",ID_SHIFT_YES)?,shift_no:button("Không tăng ca",ID_SHIFT_NO)?,
@@ -2472,15 +2479,15 @@ impl Controls{
             shift_early:button("Bật sớm trước 05:45",ID_SHIFT_EARLY)?,
             handoff_label:label("Chuyển Agent chính")?,handoff_rows:child(hwnd,instance,"LISTBOX","",ID_HANDOFF_ROWS,WS_TABSTOP|0x00200000|0x00100000,0x200)?,
             handoff_refresh:button("Kiểm tra Agent",ID_HANDOFF_REFRESH)?,handoff_send:button("Chuyển PRIMARY",ID_HANDOFF_SEND)?,
-            history_tab:button("Lịch sử",ID_HISTORY_TAB)?,history_status:label("Lịch sử xác nhận PickList")?,history_grid:create_report_grid(hwnd,instance,&HISTORY_COLUMNS)?,
+            history_tab:button("Lịch sử xác nhận PickList",ID_HISTORY_TAB)?,history_status:label("Lịch sử xác nhận PickList")?,history_grid:create_report_grid(hwnd,instance,&HISTORY_COLUMNS)?,
             log_status:label("Logs · nhật ký đã khử thông tin nhạy cảm.")?,log_open:button("Mở file Logs",ID_LOG_OPEN)?,log_send:button("Gửi Logs",ID_LOG_SEND)?,log_support:button("Yêu cầu log hệ thống",ID_SUPPORT_LOG)?,
-            lock_tab:button("Picker bị khóa",ID_LOCK_TAB)?,lock_status:label("Picker bị khóa")?,lock_grid:create_report_grid(hwnd,instance,&[("Picker",240),("Mức khóa",120),("Mở khóa lúc",180),("Còn lại",150)])?,lock_unlock:button("Mở khóa Picker",ID_LOCK_UNLOCK)?,
+            lock_tab:button("Mở khóa Picker",ID_LOCK_TAB)?,lock_status:label("Picker bị khóa")?,lock_grid:create_report_grid(hwnd,instance,&[("Picker",240),("Mức khóa",120),("Mở khóa lúc",180),("Còn lại",150)])?,lock_unlock:button("Mở khóa Picker",ID_LOCK_UNLOCK)?,
             performance_tab:button("Hiệu năng",ID_PERFORMANCE_TAB)?,
             desktop_title:label("TÀI NGUYÊN DESKTOP")?,
             desktop_interval:child(hwnd,instance,"COMBOBOX","",ID_DESKTOP_INTERVAL,WS_TABSTOP|3|0x00200000,0)?,
             desktop_values:label("Máy: CPU -- · RAM --\r\nỔ đĩa -- · GPU --\r\nMạng --\r\nAgent: CPU -- · RAM --")?,
             desktop_chart:desktop_chart::create(hwnd,instance)?,
-            usage_tab:button("Giám sát mức sử dụng",ID_USAGE_TAB)?,
+            usage_tab:button("Giám sát mức sử dụng dịch vụ",ID_USAGE_TAB)?,
             usage_range:child(hwnd,instance,"COMBOBOX","",ID_USAGE_RANGE,WS_TABSTOP|3|0x00200000,0)?,
             usage_export_mode:child(hwnd,instance,"COMBOBOX","",ID_USAGE_EXPORT_MODE,WS_TABSTOP|3|0x00200000,0)?,usage_export:button("Tải số liệu Usage (ZIP)",ID_USAGE_EXPORT)?,
             usage_refresh:button("Cập nhật ngay",ID_USAGE_REFRESH)?,update_button:button("Cập nhật",ID_UPDATE)?,autostart:button("Tự khởi động: chưa xác minh",ID_AUTOSTART)?,
@@ -2519,13 +2526,14 @@ impl Controls{
             unsafe{MoveWindow(h,x,scale(y),w,scale(hh),1);}
         };
         let field=inner.min(scale(440));let gap=scale(10);let half=(field-gap)/2;
-        at(self.title,scale(20),18,width-scale(40),28);
-        let nav_x=scale(10);let nav_w=sidebar+scale(4);let mut y=64;
+        let logical_h=r.bottom*96/dpi as i32;
+        at(self.title,(width-scale(370)).max(sidebar),logical_h-24,scale(358).min((width-sidebar).max(1)),24);
+        let nav_x=scale(10);let nav_w=(sidebar-scale(34)).max(scale(95));let mut y=12;
         // E038 uses full-height 50+5 logical rows. Keep the global footer
         // fixed, scroll the authorized rows only if they cannot all fit.
-        let footer=(r.bottom*96/dpi as i32-102).max(455);
+        let footer=(logical_h-132).max(48);
         let rows=self.nav_buttons(authenticated,has_locks,has_usage);
-        let (offset,capacity,overflow)=nav_window(footer-64,rows.len(),nav_offset);
+        let (offset,capacity,overflow)=nav_window(footer-12,rows.len(),nav_offset);
         let visible=&rows[offset..(offset+capacity).min(rows.len())];
         for h in [self.overview_tab,self.web_tab,self.manual_tab,self.sku_tab,self.pda_tab,self.shift_tab,self.history_tab,self.performance_tab,self.lock_tab,self.usage_tab]{
             if !visible.contains(&h){unsafe{ShowWindow(h,0);}}
@@ -2546,6 +2554,10 @@ impl Controls{
         at(self.theme_auto,nav_x+third+scale(3),footer+24,third,30);
         at(self.theme_dark,nav_x+2*(third+scale(3)),footer+24,third,30);
         at(self.autostart,nav_x,footer+59,nav_w,30);
+        at(self.sidebar_version,nav_x,footer+92,nav_w,20);
+        let overview=!(web||manual||sku||pda||shift||history||locks||usage||performance);
+        self.agent_panel.set(false);self.manual_on_overview.set(false);self.desktop_panel.set(performance);
+        for h in [self.compact_agent,self.compact_pick,self.compact_resources,self.web_tools,self.web_title,self.web_empty]{unsafe{ShowWindow(h,0);}}
         for h in [self.heading,self.user_label,self.user,self.login,self.code,self.logout,self.exit,self.exit_menu,self.handoff_nav,self.background,self.update_button]{
             unsafe{ShowWindow(h,if web||manual||sku||pda||shift||history||locks||usage||performance{0}else{5});}
         }
@@ -2640,55 +2652,130 @@ impl Controls{
             at(self.manual_prev,edge-2*pager_w-page_w-2*pager_gap,96,pager_w,24);
             unsafe{MoveWindow(self.manual_rows,left,scale(312),inner,(r.bottom-scale(332)).max(1),1);}
         }else if web{
-            let w=(inner-gap*4)/5;
-            for (i,h) in [self.web_open,self.web_check,self.web_protect,self.web_stop,self.web_reset].into_iter().enumerate(){
-                at(h,left+(w+gap)*i as i32,96,w,32);
-            }
-            at(self.storage_open,left,136,half,32);at(self.storage_move,left+half+gap,136,half,32);
-            at(self.repair_button,left,176,half,32);at(self.storage_refresh,left+half+gap,176,half,32);
-            at(self.web_monitor,left,214,half,30);
-            at(self.storage_size,left,250,inner,42);
-            at(self.password_label,left,294,field,22);at(self.password,left,317,field,28);
-            at(self.status,left,353,inner,26);at(self.runtime,left,382,inner,42);
-            unsafe{MoveWindow(self.viewport,left,scale(426),inner,(r.bottom-scale(446)).max(1),1);}
-        }else{
-            // Keep actual desktop telemetry in its own right-hand column at
-            // all supported widths; never overlap business status or controls.
-            let field=(inner-gap)*55/100;let half=(field-gap)/2;
-            let x=left+field+gap;let w=(inner-field-gap).max(1);
-            at(self.heading,left,96,inner,24);
-            for h in [self.password_label,self.password,self.login,self.code]{unsafe{ShowWindow(h,if authenticated{0}else{5});}}
-            unsafe{ShowWindow(self.logout,0);ShowWindow(self.exit,if authenticated{0}else{5});ShowWindow(self.exit_menu,if authenticated{5}else{0});ShowWindow(self.handoff_nav,if authenticated{5}else{0});}
-            let third=(field-2*gap)/3;
-            if authenticated{
-                at(self.user_label,left,131,field,20);at(self.user,left,154,field,28);
-                at(self.update_button,left,190,third,32);at(self.background,left+third+gap,190,third,32);at(self.exit_menu,left+2*(third+gap),190,third,32);
-                at(self.handoff_nav,left,228,field,30);
-            }else{
-                at(self.user_label,left,131,half,20);at(self.user,left,154,half,28);
-                at(self.password_label,left+half+gap,131,half,20);at(self.password,left+half+gap,154,half,28);
-                at(self.login,left,190,half,32);at(self.code,left+half+gap,190,half,32);
-                at(self.update_button,left,228,third,30);at(self.background,left+third+gap,228,third,30);at(self.exit,left+2*(third+gap),228,third,30);
-            }
-            at(self.status,left,268,field,44);at(self.runtime,left,314,field,48);
-            at(self.network,left,366,field,42);at(self.network_refresh,left,410,field,30);
-            at(self.storage_open,left,446,half,32);at(self.storage_move,left+half+gap,446,half,32);
-            at(self.repair_button,left,484,half,30);at(self.storage_refresh,left+half+gap,484,half,30);
-            at(self.storage_size,left,518,field,44);
-            at(self.desktop_title,x,131,(w-scale(102)).max(1),24);at(self.desktop_interval,x+(w-scale(94)).max(0),130,w.min(scale(94)),128);
-            at(self.desktop_values,x,202,w,126);
-            let room=(r.bottom-scale(350)).max(1);let chart_h=(room*55/100).max(1);
-            let fleet_count=unsafe{SendMessageW(self.overview_fleet,0x1004,0,0)}.clamp(1,2000)as i32;
-            let fleet_height=(room-chart_h).max(1).min(scale(24+fleet_count*22+3));
-            unsafe{MoveWindow(self.desktop_chart,x,scale(332),w,chart_h,1);MoveWindow(self.overview_fleet,x,scale(340)+chart_h,w,fleet_height,1);}
-            fit_report_columns(self.overview_fleet,[20;6],[17,20,13,19,12,19]);
+            // v195 Program.cs LayoutE143WebToolbar: 44 logical pixels,
+            // one toolbar row; the embedded viewport owns all remaining space.
+            // The existing Rust-only action entry points stay reachable in
+            // the tools menu while full v195 control placement is reconciled.
+            let x=sidebar;
+            let w=(width-x).max(1);
+            let action=(w-scale(32))/4;
+            for h in [self.web_open,self.web_check,self.web_stop,self.storage_open,self.storage_move,self.storage_refresh,self.storage_size,self.repair_button,self.password_label,self.password,self.status,self.runtime]{unsafe{ShowWindow(h,0);}}
+            for h in [self.web_title,self.web_tools,self.web_reset,self.web_protect]{unsafe{ShowWindow(h,5);}}
+            at(self.web_title,x+scale(14),5,(w-action*3-scale(30)).max(1),32);
+            at(self.web_tools,x+w-action*3-scale(24),6,action,31);
+            at(self.web_reset,x+w-action*2-scale(16),6,action,31);
+            at(self.web_protect,x+w-action-scale(8),6,action,31);
+            unsafe{MoveWindow(self.viewport,x,scale(44),w,(r.bottom-scale(68)).max(1),1);}
+            at(self.web_empty,x+scale(16),60,(w-scale(32)).max(1),48);
+        }else if overview{
+            self.layout_overview(dpi,sidebar,r.right,r.bottom,authenticated);
         }
+
     }
+    fn layout_overview(&self,dpi:u32,sidebar:i32,width:i32,height:i32,authenticated:bool){
+        let scale=|v:i32|v*dpi as i32/96;
+        let logical=|v:i32|v*96/dpi as i32;
+        let x=logical(sidebar)+12;
+        let w=(logical(width)-x-12).max(1);
+        let h=(logical(height)-48).max(1);
+        let g=overview_geometry(w,h);
+        let put=|control:H,x:i32,y:i32,w:i32,h:i32|unsafe{MoveWindow(control,scale(x),scale(y),scale(w.max(1)),scale(h.max(1)),1);};
+        let show=|controls:&[H],visible:bool|{for &control in controls{unsafe{ShowWindow(control,if visible{5}else{0});}}};
+        let mut page=self.compact_page.get();
+        if !authenticated&&page==1{page=0;self.compact_page.set(0);}
+        let agent=g.wide||page==0;let pick=g.wide||page==1;let resources=g.wide||page==2;
+        self.agent_panel.set(agent);self.manual_on_overview.set(pick);self.desktop_panel.set(resources);
+        show(&[self.compact_agent,self.compact_pick,self.compact_resources],!g.wide);
+        if !g.wide{
+            let cw=(w/3).max(1);
+            for (i,c) in [self.compact_agent,self.compact_pick,self.compact_resources].into_iter().enumerate(){put(c,x+i as i32*cw,12,cw,28);}
+            enabled(self.compact_pick,authenticated);
+        }
+        let top=if g.wide{12}else{44};
+        let aw=if g.wide{g.left-8}else{w};
+        let ah=if g.wide{g.agent-4}else{(g.upper-32).max(1)};
+        show(&[self.heading,self.user_label,self.user,self.status,self.runtime,self.update_button,self.background,self.network,self.storage_size,self.storage_open,self.web_tools],agent);
+        show(&[self.password_label,self.password,self.login,self.code,self.exit],agent&&!authenticated);
+        show(&[self.exit_menu,self.handoff_nav,self.repair_button,self.storage_move,self.storage_refresh,self.network_refresh,self.overview_fleet],agent&&authenticated);
+        show(&[self.logout],false);
+        if agent{
+            let ax=x+6;let inner=(aw-12).max(1);let gap=4;
+            let half=(inner-gap)/2;let q=(inner-3*gap)/4;
+            text(self.heading,if authenticated{"Hệ thống Agent"}else{"Hệ thống Agent | Chưa đăng nhập"});
+            put(self.heading,ax,top,inner,20);
+            if authenticated{
+                put(self.user_label,ax,top+22,inner/3,20);
+                put(self.user,ax+inner/3,top+22,inner-inner/3,23);
+                put(self.status,ax,top+47,inner,22);put(self.runtime,ax,top+70,inner,28);
+                for (i,c) in [self.handoff_nav,self.update_button,self.background,self.exit_menu].into_iter().enumerate(){put(c,ax+i as i32*(q+gap),top+100,q,27);}
+                for (i,c) in [self.repair_button,self.storage_open,self.storage_move,self.network_refresh].into_iter().enumerate(){put(c,ax+i as i32*(q+gap),top+131,q,27);}
+                put(self.web_tools,ax,top+162,q,27);put(self.storage_refresh,ax+q+gap,top+162,q,27);
+                put(self.storage_size,ax+2*(q+gap),top+162,(inner-2*(q+gap)).max(1),27);
+                put(self.network,ax,top+192,inner,27);
+                let fleet=(ah-223).max(0);
+                put(self.overview_fleet,ax,top+223,inner,fleet);
+                fit_report_columns(self.overview_fleet,[20;6],[17,20,13,19,12,19]);
+            }else{
+                put(self.user_label,ax,top+24,half,18);put(self.password_label,ax+half+gap,top+24,half,18);
+                put(self.user,ax,top+43,half,27);put(self.password,ax+half+gap,top+43,half,27);
+                put(self.login,ax,top+74,half,28);put(self.code,ax+half+gap,top+74,half,28);
+                for (i,c) in [self.update_button,self.background,self.exit,self.storage_open].into_iter().enumerate(){put(c,ax+i as i32*(q+gap),top+106,q,27);}
+                put(self.status,ax,top+136,inner,24);put(self.runtime,ax,top+161,inner,30);
+                put(self.network,ax,top+192,half,28);put(self.storage_size,ax+half+gap,top+192,half,28);
+                show(&[self.web_tools],false);
+            }
+        }
+        let pick_y=if g.wide{12+g.agent+4}else{top};
+        let pick_h=if g.wide{(g.upper-g.agent-4).max(1)}else{(g.upper-32).max(1)};
+        let manual=[self.manual_label,self.manual_query,self.manual_search,self.manual_rows,self.manual_confirm,self.manual_all,self.manual_prev,self.manual_next,self.manual_page_text];
+        show(&manual,pick&&authenticated);
+        if pick&&authenticated{
+            let inner=(aw-12).max(1);let px=x+6;let action=(inner/5).min(132).max(72);
+            put(self.manual_label,px,pick_y,inner-144,20);
+            put(self.manual_prev,px+inner-144,pick_y,50,20);put(self.manual_page_text,px+inner-92,pick_y,40,20);put(self.manual_next,px+inner-50,pick_y,50,20);
+            let q=(inner-3*action-12).max(1);
+            put(self.manual_query,px,pick_y+22,q,27);
+            put(self.manual_search,px+q+4,pick_y+22,action,27);
+            put(self.manual_confirm,px+q+action+8,pick_y+22,action,27);
+            put(self.manual_all,px+q+2*action+12,pick_y+22,action,27);
+            put(self.manual_rows,px,pick_y+53,inner,(pick_h-57).max(1));
+        }
+        show(&[self.desktop_title,self.desktop_interval,self.desktop_values,self.desktop_chart],resources);
+        if resources{
+            let rx=if g.wide{x+g.left+4}else{x+6};
+            let rw=if g.wide{(w-g.left-10).max(1)}else{(w-12).max(1)};
+            let rh=if g.wide{g.upper}else{(g.upper-32).max(1)};
+            put(self.desktop_title,rx,top,rw-98,22);put(self.desktop_interval,rx+(rw-96).max(0),top,96,120);
+            put(self.desktop_values,rx,top+25,rw,92);
+            put(self.desktop_chart,rx,top+119,rw,(rh-123).max(1));
+        }
+        // The lower 60% reuses the already-loaded session grid, not a second
+        // provider subscription. Privileged roster actions remain on the
+        // existing management page until row-action parity is complete.
+        let y=12+g.upper+4;let rw=(w-12).max(1);let rx=x+6;
+        show(&[self.roster_summary,self.pda_rows],true);
+        show(&[self.roster_filter,self.roster_search,self.pda_refresh],authenticated);
+        put(self.roster_summary,rx,y,rw,23);
+        let q=(rw-148).max(1)/2;
+        put(self.roster_filter,rx,y+25,q,120);put(self.roster_search,rx+q+4,y+25,q,27);put(self.pda_refresh,rx+2*q+8,y+25,140,27);
+        let grid_y=y+if authenticated{56}else{27};
+        put(self.pda_rows,rx,grid_y,rw,(12+h-grid_y).max(1));
+        fit_report_columns(self.pda_rows,[20;9],[65,100,90,63,105,85,130,130,65]);
+    }
+}
+// Source oracle: D173E179OverviewNoScroll.cs E207/E182. Pure geometry
+// deliberately uses logical pixels so native DPI conversion happens once.
+#[derive(Debug,PartialEq,Eq)]
+struct OverviewGeometry{upper:i32,lower:i32,left:i32,agent:i32,wide:bool}
+fn overview_geometry(width:i32,height:i32)->OverviewGeometry{
+    let upper=height*40/100;
+    OverviewGeometry{upper,lower:height-upper,left:width*70/100,agent:upper*65/100,wide:width>=1024&&upper>=375}
 }
 struct State{admission:UiAdmission,controls:Controls,configured:bool,busy:bool,ui_busy:Arc<AtomicBool>,authenticated:bool,
     tx:Option<Sender<Action>>,rx:Option<Receiver<Event>>,web_tab:bool,manual_tab:bool,sku_tab:bool,pda_tab:bool,shift_tab:bool,history_tab:bool,history_view:HistoryView,history_dirty:bool,lock_tab:bool,lock_rows:Vec<supra_agent_core::rate_wire::LockView>,lock_busy:bool,shift:ScheduleView,last_shift_prompt:Option<i64>,network_busy:bool,roster_busy:bool,kick_busy:bool,roster_notices:Vec<(String,Instant)>,roster_rows:Vec<supra_agent_core::picker_admin::Row>,roster_visible:Vec<supra_agent_core::picker_admin::Row>,pda_targets:Vec<Option<supra_agent_core::picker_admin::Target>>,pda_remote_targets:Vec<Option<supra_agent_core::remote_control::Target>>,own_calls:Vec<supra_agent_core::picker_admin::CallRef>,sku_ready:bool,sku_busy:bool,web_open:bool,web_locked:bool,web_window:Option<HostWindow>,visual_due:bool,visual_last:Option<Instant>,tray_available:bool,tray_recreated:u32,manual_rows:Vec<(String,&'static str)>,manual_page:usize,manual_slots:usize,manual_rendered:usize,manual_dirty:bool,last_consent_id:Option<String>,handoff_choices:Vec<(String,String)>,handoff_owner:bool,desktop:Option<desktop_resources::Lane>,desktop_tray:String,performance_tab:bool,desktop_ms:u32,desktop_active:bool,desktop_epoch:u64,usage_tab:bool,usage_allowed:bool,usage_busy:bool,usage_range:UsageWindow,usage_details:bool,usage_cache:std::collections::HashMap<UsageWindow,UsageSnapshot>,update_busy:bool,update_canceling:bool,update_repair:bool,update_percent:u8,update_ready:bool,repair_ready:bool,bundle_ready:bool,storage_measure_busy:bool,support_busy:bool,log_busy:bool,nav_offset:usize,nav_last:usize,autostart:Option<bool>,web_monitor:Option<bool>}
 impl State{
     fn business_ready(&self)->bool{RELEASE_PARITY_READY||matches!(self.admission,UiAdmission::IsolatedSmoke)}
+    fn manual_active(&self)->bool{self.manual_tab||(self.desktop_visible()&&!self.performance_tab&&self.controls.manual_on_overview.get())}
     fn desktop_visible(&self)->bool{!(self.web_tab||self.manual_tab||self.sku_tab||self.pda_tab||self.shift_tab||self.history_tab||self.lock_tab||self.usage_tab)}
     // E199 v195: bounded, local-only roster result notices. Never repeat a
     // provider request or alter the authoritative result to paint a notice.
@@ -2752,11 +2839,11 @@ impl State{
     fn manual_pager(&mut self){
         let list=self.controls.manual_rows;
         let pages=(self.manual_rows.len().div_ceil(self.manual_slots.max(1))).max(1);
-        let show=self.manual_tab&&pages>1;
+        let show=self.authenticated&&self.manual_active()&&pages>1;
         for h in [self.controls.manual_prev,self.controls.manual_next,self.controls.manual_page_text]{
             unsafe{ShowWindow(h,if show{5}else{0});}
         }
-        if !self.manual_tab{return;}
+        if !self.authenticated||!self.manual_active(){return;}
         let mut r=Rect::default();
         unsafe{GetClientRect(list,&mut r);}
         let row_height=unsafe{SendMessageW(list,0x01a1,0,0)};
@@ -2828,7 +2915,7 @@ impl State{
     fn desktop_reset(&mut self){self.desktop_epoch=self.desktop_epoch.wrapping_add(1);if let Some(lane)=self.desktop.as_mut(){lane.reset();}}
     fn desktop_reap(&mut self,hwnd:H){
         if let Some((epoch,value))=self.desktop.as_mut().and_then(|lane|lane.reap()){
-            if self.desktop_active&&epoch==self.desktop_epoch&&self.desktop_visible()&&unsafe{IsWindowVisible(hwnd)!=0&&IsIconic(hwnd)==0}{
+            if self.desktop_active&&epoch==self.desktop_epoch&&self.desktop_visible()&&self.controls.desktop_panel.get()&&unsafe{IsWindowVisible(hwnd)!=0&&IsIconic(hwnd)==0}{
                 if read_text(self.controls.desktop_values,512)!=value.text{text(self.controls.desktop_values,&value.text);}
                 self.desktop_tray=value.tray;
                 desktop_chart::push(self.controls.desktop_chart,value.values,value.details,value.overview);
@@ -2836,7 +2923,7 @@ impl State{
         }
     }
     fn desktop_sync(&mut self,hwnd:H,shown:bool){
-        let active=shown&&unsafe{IsIconic(hwnd)==0}&&self.desktop_visible();
+        let active=shown&&unsafe{IsIconic(hwnd)==0}&&self.desktop_visible()&&self.controls.desktop_panel.get();
         if !active{if self.desktop_active{unsafe{KillTimer(hwnd,DESKTOP_TIMER);}self.desktop_active=false;self.desktop_reset();}return;}
         let sel=unsafe{SendMessageW(self.controls.desktop_interval,0x0147,0,0)};
         let ms=[1000,2000,5000,10000].get(sel as usize).copied().unwrap_or(1000);
@@ -2953,7 +3040,7 @@ impl State{
         let nav=if self.web_tab{self.controls.web_tab}else if self.manual_tab{self.controls.manual_tab}else if self.sku_tab{self.controls.sku_tab}else if self.pda_tab{self.controls.pda_tab}else if self.shift_tab{self.controls.shift_tab}else if self.history_tab{self.controls.history_tab}else if self.lock_tab{self.controls.lock_tab}else if self.usage_tab{self.controls.usage_tab}else if self.performance_tab{self.controls.performance_tab}else{self.controls.overview_tab};
         let buttons=self.controls.nav_buttons(self.authenticated,!self.lock_rows.is_empty(),self.usage_allowed);
         let dpi=unsafe{GetDpiForWindow(hwnd)}.max(96)as i32;let mut bounds=Rect::default();unsafe{GetClientRect(hwnd,&mut bounds);}
-        let available=(bounds.bottom*96/dpi-102).max(455)-64;
+        let available=(bounds.bottom*96/dpi-132).max(48)-12;
         let (mut offset,capacity,_)=nav_window(available,buttons.len(),self.nav_offset);
         if self.nav_last!=nav as usize{
             if let Some(index)=buttons.iter().position(|h|*h==nav){
@@ -2967,11 +3054,11 @@ impl State{
         agent_theme::select(nav,mode);
         unsafe{ShowWindow(self.controls.usage_grid,if self.usage_tab&&self.usage_details{5}else{0});ShowWindow(self.controls.usage_cards,if self.usage_tab&&!self.usage_details{5}else{0});ShowWindow(self.controls.usage_range,if self.usage_tab&&self.usage_details{5}else{0});}
         text(self.controls.usage_details,if self.usage_details{"Thẻ chỉ số"}else{"Bảng số liệu"});
-        unsafe{ShowWindow(self.controls.web_monitor,if self.web_tab&&self.authenticated&&self.web_monitor.is_some(){5}else{0});}
+        unsafe{ShowWindow(self.controls.web_monitor,0);ShowWindow(self.controls.web_empty,if self.web_tab&&self.web_window.is_none(){5}else{0});}
         unsafe{ShowWindow(self.controls.pda_bulk,if self.pda_tab&&self.authenticated&&self.usage_allowed{5}else{0});ShowWindow(self.controls.log_support,if self.history_tab&&self.authenticated&&self.usage_allowed{5}else{0});}
         self.layout_roster_notices(hwnd);
-        unsafe{ShowWindow(self.controls.handoff_nav,if self.authenticated&&self.handoff_owner&&self.desktop_visible()&&!self.performance_tab{5}else{0});}
-        let mut fleet_bounds=Rect::default();unsafe{GetClientRect(self.controls.overview_fleet,&mut fleet_bounds);ShowWindow(self.controls.overview_fleet,if self.authenticated&&self.desktop_visible()&&!self.performance_tab&&fleet_bounds.bottom>=46*dpi/96{5}else{0});}
+        unsafe{ShowWindow(self.controls.handoff_nav,if self.authenticated&&self.handoff_owner&&self.desktop_visible()&&!self.performance_tab&&self.controls.agent_panel.get(){5}else{0});}
+        let mut fleet_bounds=Rect::default();unsafe{GetClientRect(self.controls.overview_fleet,&mut fleet_bounds);ShowWindow(self.controls.overview_fleet,if self.authenticated&&self.desktop_visible()&&!self.performance_tab&&self.controls.agent_panel.get()&&fleet_bounds.bottom>=46*dpi/96{5}else{0});}
         self.manual_pager();
         self.desktop_sync(hwnd,unsafe{IsWindowVisible(hwnd)!=0});
         if self.history_tab{
@@ -2983,6 +3070,7 @@ impl State{
             if self.web_tab{
                 let mut r=Rect::default();unsafe{GetClientRect(self.controls.viewport,&mut r);}
                 if window.embed(self.controls.viewport as usize,r.right-r.left,r.bottom-r.top).is_err(){
+                    text(self.controls.web_empty,"Chưa thể ghim Web Agent vào cửa sổ hiện tại.");unsafe{ShowWindow(self.controls.web_empty,5);}
                     text(self.controls.status,"Chưa thể ghim Web Agent vào cửa sổ hiện tại.");
                 }else if wake{let _=window.presentation_sync();}
             }else{let _=window.hide();}
@@ -3114,6 +3202,10 @@ impl State{
             return;
         }
         if self.busy{return;}
+        if matches!(id,ID_COMPACT_AGENT|ID_COMPACT_PICK|ID_COMPACT_RESOURCES)&&self.desktop_visible()&&!self.performance_tab{
+            if id==ID_COMPACT_PICK&&!self.authenticated{return;}
+            self.controls.compact_page.set(match id{ID_COMPACT_PICK=>1,ID_COMPACT_RESOURCES=>2,_=>0});self.layout(hwnd,false);return;
+        }
         if id==ID_NAV_UP||id==ID_NAV_DOWN{self.nav_offset=if id==ID_NAV_UP{self.nav_offset.saturating_sub(1)}else{self.nav_offset.saturating_add(1)};self.layout(hwnd,false);return;}
         if matches!(id,ID_OVERVIEW|ID_WEB_TAB|ID_MANUAL_TAB|ID_SKU_TAB|ID_PDA_TAB|ID_SHIFT_TAB|ID_HISTORY_TAB|ID_LOCK_TAB){self.usage_tab=false;}
         if matches!(id,ID_OVERVIEW|ID_WEB_TAB|ID_MANUAL_TAB|ID_SKU_TAB|ID_PDA_TAB|ID_SHIFT_TAB|ID_LOCK_TAB){self.history_tab=false;}
@@ -3254,7 +3346,7 @@ impl State{
             ID_CALL_CLOSE if self.business_ready()&&self.authenticated&&!self.kick_busy=>{
                 if unsafe{MessageBoxW(hwnd,wide("Kết thúc mọi yêu cầu gọi Picker về bàn CV còn hiệu lực? Không xóa khóa nhập sai PickList.").as_ptr(),wide("Xác nhận kết thúc gọi hàng loạt").as_ptr(),0x00000134)}==6{self.start(Action::CallClose);}
             },
-            ID_ROSTER_FILTER|ID_ROSTER_SEARCH if self.authenticated&&self.pda_tab=>self.render_roster(),
+            ID_ROSTER_FILTER|ID_ROSTER_SEARCH if self.authenticated&&(self.pda_tab||(self.desktop_visible()&&!self.performance_tab))=>self.render_roster(),
             ID_ROSTER_REFRESH if self.business_ready()&&self.authenticated&&!self.roster_busy=>self.start(Action::RosterRefresh),
             ID_HANDOFF_REFRESH if self.business_ready()&&self.authenticated&&self.handoff_owner=>self.start(Action::HandoffRefresh),
             ID_HANDOFF_SEND if self.business_ready()&&self.authenticated&&self.handoff_owner=>{
@@ -3302,12 +3394,12 @@ impl State{
                 else{self.start(Action::ManualSearch(raw));}
             },
             ID_MANUAL_ROWS=>self.update(),
-            ID_MANUAL_PREV|ID_MANUAL_NEXT if self.authenticated&&self.web_open&&self.web_locked&&self.manual_tab&&!self.manual_dirty=>{
+            ID_MANUAL_PREV|ID_MANUAL_NEXT if self.authenticated&&self.web_open&&self.web_locked&&self.manual_active()&&!self.manual_dirty=>{
                 let pages=self.manual_rows.len().div_ceil(self.manual_slots.max(1)).max(1);
                 let next=if id==ID_MANUAL_PREV{self.manual_page.saturating_sub(1)}else{(self.manual_page+1).min(pages-1)};
                 if next!=self.manual_page{self.manual_page=next;self.manual_dirty=true;self.manual_pager();}
             },
-            ID_MANUAL_CONFIRM if self.authenticated&&self.web_open&&self.web_locked&&self.manual_tab=>{
+            ID_MANUAL_CONFIRM if self.authenticated&&self.web_open&&self.web_locked&&self.manual_active()=>{
                 if let Some(selected)=self.manual_selected(){self.start(Action::ManualConfirm(Some(selected)));}
             },
             ID_MANUAL_ALL if self.authenticated&&self.web_open&&self.web_locked&&self.manual_rows.len()>=2=>{
@@ -3347,6 +3439,14 @@ impl State{
                     Ok(None)=>{},
                     Err(_)=>text(self.controls.status,"Không mở được hộp chọn thư mục.")
                 }
+            },
+            ID_WEB_TOOLS if self.authenticated=>{
+                let options=[(ID_WEB_OPEN,self.controls.web_open),(ID_WEB_CHECK,self.controls.web_check),(ID_WEB_STOP,self.controls.web_stop),(ID_WEB_REPAIR,self.controls.repair_button),(ID_STORAGE_OPEN,self.controls.storage_open),(ID_STORAGE_MOVE,self.controls.storage_move),(ID_STORAGE_MEASURE,self.controls.storage_refresh),(ID_WEB_MONITOR,self.controls.web_monitor)];
+                let chosen=unsafe{let menu=CreatePopupMenu();let mut rect=Rect::default();if menu.is_null(){0}else{
+                    for (id,h) in options{if id==ID_WEB_MONITOR&&self.web_monitor.is_none(){continue;}AppendMenuW(menu,if IsWindowEnabled(h)!=0{0}else{1},id as usize,wide(&read_text(h,256)).as_ptr());}
+                    let id=if GetWindowRect(self.controls.web_tools,&mut rect)!=0{TrackPopupMenu(menu,0x0102,rect.left,rect.bottom,0,hwnd,ptr::null())}else{0};DestroyMenu(menu);id
+                }} as u16;
+                if options.iter().any(|(id,h)|*id==chosen&&unsafe{IsWindowEnabled(*h)!=0}){self.command(hwnd,chosen);}
             },
             ID_WEB_MONITOR if RELEASE_PARITY_READY&&self.authenticated&&self.web_monitor.is_some()=>self.start(Action::ToggleWebMonitor),
             ID_WEB_RESET if RELEASE_PARITY_READY&&self.authenticated&&!self.sku_busy&&!self.update_busy&&!self.storage_measure_busy&&!self.update_ready&&!self.repair_ready=>{
@@ -3668,7 +3768,7 @@ unsafe extern "system" fn wndproc(hwnd:H,msg:u32,w:usize,l:isize)->isize{
                     WM_SHOWWINDOW=>{state.desktop_sync(hwnd,w!=0);if w==0{state.cancel_visual_probe(hwnd);}},
                     WM_TIMER if w==VISUAL_PROBE_TIMER=>state.run_visual_probe(hwnd),
                     WM_TIMER if w==ROSTER_NOTICE_TIMER=>state.expire_roster_notices(hwnd),
-                    WM_TIMER if w==DESKTOP_TIMER&&state.desktop_active=>{if IsWindowVisible(hwnd)!=0&&IsIconic(hwnd)==0&&state.desktop_visible(){state.desktop_sample(hwnd);}else{state.desktop_sync(hwnd,false);}},
+                    WM_TIMER if w==DESKTOP_TIMER&&state.desktop_active=>{if IsWindowVisible(hwnd)!=0&&IsIconic(hwnd)==0&&state.desktop_visible()&&state.controls.desktop_panel.get(){state.desktop_sample(hwnd);}else{state.desktop_sync(hwnd,false);}},
                     WM_SIZE=>state.layout(hwnd,false),
                     WM_CLOSE=>state.command(hwnd,ID_EXIT),
                     WM_WORKER=>{state.events(hwnd);if IsWindow(hwnd)!=0{state.accept_proof();}},
@@ -3697,7 +3797,7 @@ fn create_window()->io::Result<(H,Controls)>{
         background:6usize as H,menu:ptr::null(),class:name.as_ptr()};
     if unsafe{RegisterClassW(&class)}==0{return Err(io::Error::last_os_error());}
     register_proof(instance)?;register_consent(instance)?;register_sku_approval(instance)?;register_network_editor(instance)?;desktop_chart::register(instance)?;agent_usage_cards::register(instance)?;
-    let hwnd=unsafe{CreateWindowExW(0,name.as_ptr(),wide("SUPRA Inventory - Agent 2.0.0 (nội bộ)").as_ptr(),
+    let hwnd=unsafe{CreateWindowExW(0,name.as_ptr(),wide(concat!("Agent Auto Confirm Pick Pack v",env!("CARGO_PKG_VERSION"))).as_ptr(),
         WS_OVERLAPPEDWINDOW,i32::MIN,i32::MIN,1120,790,ptr::null_mut(),ptr::null_mut(),instance,ptr::null_mut())};
     if hwnd.is_null(){return Err(io::Error::last_os_error());}
     match Controls::create(hwnd,instance){
@@ -3899,6 +3999,9 @@ fn startup_smoke()->io::Result<i32>{
     let mut state=State{admission:UiAdmission::Live,controls,configured:false,busy:false,ui_busy:Arc::new(AtomicBool::new(false)),authenticated:false,tx:None,rx:None,
         web_tab:false,manual_tab:false,sku_tab:false,pda_tab:false,shift_tab:false,history_tab:false,history_view:Default::default(),history_dirty:true,lock_tab:false,lock_rows:vec![],lock_busy:false,shift:Default::default(),last_shift_prompt:None,network_busy:false,roster_busy:false,kick_busy:false,roster_notices:Vec::new(),roster_rows:Vec::new(),roster_visible:Vec::new(),pda_targets:vec![],pda_remote_targets:vec![],own_calls:vec![],sku_ready:false,sku_busy:false,web_open:false,web_locked:true,web_window:None,visual_due:false,visual_last:None,tray_available:true,tray_recreated:0,manual_rows:Vec::new(),manual_page:0,manual_slots:1,manual_rendered:0,manual_dirty:true,last_consent_id:None,handoff_choices:Vec::new(),handoff_owner:false,desktop:None,desktop_tray:String::new(),performance_tab:false,desktop_ms:1000,desktop_active:false,desktop_epoch:0,usage_tab:false,usage_allowed:false,usage_busy:false,usage_range:UsageWindow::Day,usage_details:false,usage_cache:Default::default(),update_busy:false,update_canceling:false,update_repair:false,update_percent:0,update_ready:false,repair_ready:false,bundle_ready:false,storage_measure_busy:false,support_busy:false,log_busy:false,nav_offset:0,nav_last:0,autostart:None,web_monitor:None};
     let business_ui_ok=isolated_business_ui_smoke(&mut state,hwnd);
+    // Explicitly select the resource pane at compact sizes for the existing
+    // tray telemetry regression; still require native chart visibility.
+    state.controls.compact_page.set(2);state.layout(hwnd,false);
     STATE.with(|slot|*slot.borrow_mut()=Some(state));
     unsafe{ShowWindow(hwnd,5);SendMessageW(hwnd,WM_SYSCOMMAND,SC_MINIMIZE,0);}
     let hidden=unsafe{IsWindow(hwnd)!=0&&IsWindowVisible(hwnd)==0};
@@ -4045,6 +4148,15 @@ mod handoff_tests{
         let wide=history_widths(floor,pref,sum+800,460);
         for i in 0..11{assert!(wide[i]>=pref[i]&&wide[i]<=460);if ![2,5,6,10].contains(&i){assert_eq!(wide[i],pref[i]);}}
         assert!(wide.iter().sum::<i32>()<=sum+800);
+    }
+    #[test]fn v195_overview_ratio_and_compact_boundary(){
+        assert_eq!(overview_geometry(1200,1000),OverviewGeometry{upper:400,lower:600,left:840,agent:260,wide:true});
+        assert!(!overview_geometry(1023,1000).wide);
+        assert!(!overview_geometry(1024,937).wide);
+        assert!(overview_geometry(1024,938).wide);
+        for (w,h) in [(650,600),(1000,700),(1500,1000)]{
+            let g=overview_geometry(w,h);assert_eq!(g.upper+g.lower,h);assert!(g.left<=w&&g.agent<=g.upper);
+        }
     }
     #[test]fn sidebar_scroll_keeps_fixed_rows_and_footer_accessible(){
         assert_eq!(nav_window(560,10,0),(0,10,false));
