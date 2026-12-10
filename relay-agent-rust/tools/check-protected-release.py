@@ -5,6 +5,16 @@ ROOT = Path(__file__).resolve().parents[2]
 REPO = "tamnv2/supra-inventory"
 RECEIPT = "ops/d173-rust-v2-release-authorization.json"
 PR = 1006
+ACCEPTANCE_POLICY = "D173_E518_HOSTED_RUNNER_INITIAL_RELEASE_V1"
+# The exact-source operational run must contain every real hosted evidence job,
+# not merely the two summary job names. No skipped required job is accepted.
+EXPECTED = {
+    "core": (".github/workflows/agent-rust-core-ci.yml", ["core","host","dom-syntax","package-smoke","candidate-evidence"]),
+    "authority": (".github/workflows/authority-guard.yml", ["authority"]),
+    "continuity": (".github/workflows/project-state-guard.yml", ["continuity"]),
+    "isolation": (".github/workflows/d173-d172-isolation.yml", None),
+    "operational": (".github/workflows/agent-rust-operational-parity.yml", ["operational-regression","mixed-fleet-regression","resolve-native-evidence","windows-evidence","operational-parity","mixed-fleet"]),
+}
 def deny(reason):
     raise SystemExit("RUST_PROTECTED_RELEASE_DENIED:" + reason)
 def git(*args):
@@ -35,9 +45,12 @@ def check():
     if any(a.get(k)!=v for k,v in {
         "change_id":"D173","source_pr":PR,"target_version":"2.0.0",
         "scope":"RUST_AGENT_HOST_INITIAL_INDEPENDENT_RELEASE_ONLY",
-        "owner_release_approved":True,"operational_parity_pass":True,"mixed_fleet_pass":True,
+        "owner_release_approved":True,"acceptance_policy":ACCEPTANCE_POLICY,
+        "hosted_operational_pass":True,"hosted_mixed_fleet_pass":True,
         "d172_mutation":False,"stable_mutation":False,"legacy_channel_mutation":False}.items()): deny("RELEASE_AUTHORITY")
-    if s.get("owner_release_approved") is not True or s.get("target_version")!="2.0.0": deny("STATE")
+    if (s.get("owner_release_approved") is not True or s.get("target_version")!="2.0.0"
+            or s.get("release_acceptance_policy")!=ACCEPTANCE_POLICY
+            or s.get("release_parity_ready") is not True): deny("STATE")
     if not re.search(r"(?m)^const RELEASE_PARITY_READY:bool=true;\s*$",(ROOT/"relay-agent-rust/src/agent_window.rs").read_text(encoding="utf-8")): deny("PARITY_HELD")
     source=a.get("source_ci_sha")
     if not sha(source): deny("SOURCE_PIN")
@@ -60,14 +73,9 @@ def check():
         "ops/project-state.json","ops/resource-registry.json",RECEIPT}
     changed=git("diff","--name-only",parents[1],main).splitlines()
     if not changed or any(p not in allowed and not p.startswith("relay-agent-rust/") for p in changed): deny("COMPONENT_SCOPE")
-    # The two operational jobs are deliberately required on the exact source.
-    # They do not exist in an incomplete candidate; there is no waiver path.
-    expected={
-      "core":(".github/workflows/agent-rust-core-ci.yml",["core","host","dom-syntax","package-smoke","candidate-evidence"]),
-      "authority":(".github/workflows/authority-guard.yml",["authority"]),
-      "continuity":(".github/workflows/project-state-guard.yml",["continuity"]),
-      "isolation":(".github/workflows/d173-d172-isolation.yml",None),
-      "operational":(".github/workflows/agent-rust-operational-parity.yml",["operational-parity","mixed-fleet"])}
+    # E518 replaces the old pre-release full-client/manual evidence criterion
+    # with the Owner-approved hosted-runner policy. Other protected gates stay.
+    expected=EXPECTED
     # Receipt is committed after source CI; never require a commit to contain its own SHA.
     runs=a.get("required_runs")
     if not isinstance(runs,dict) or set(runs)!=set(expected) or any(type(n) is not int or n<=0 for n in runs.values()) or len(set(runs.values()))!=len(expected): deny("REQUIRED_EVIDENCE")

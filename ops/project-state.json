@@ -7696,11 +7696,11 @@
     "journal": "ops/change-continuity/D173.json",
     "working_branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
-    "latest_checkpoint_id": "D173-E517",
+    "latest_checkpoint_id": "D173-E518",
     "checkpoint_date_vn": "2026-12-10",
     "capture_policy": "AGGREGATE_ALL_MATERIAL_FACTS_IN_ATOMIC_BATCH__VERIFY_READBACK__NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
-    "owner_release_gate": "RUST_V2_INDEPENDENT_RELEASE_AUTHORIZED__PARITY_AND_SIGNED_GATE_REQUIRED",
+    "owner_release_gate": "RUST_V2_INDEPENDENT_RELEASE_AUTHORIZED__E518_HOSTED_ACCEPTANCE_AND_SIGNED_GATE_REQUIRED",
     "repo_not_available": "REPO_NOT_VERIFIED__NO_INFERRED_STATUS_OR_MUTATION",
     "write_not_available": "CHECKPOINT_NOT_SAVED__DO_NOT_CLAIM_DURABLE",
     "working_pr": 1006,
@@ -15376,21 +15376,21 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "E517_PAC_REPAIR_AND_HOSTED_CANDIDATE_ACCEPTANCE_CODED__FULL_TECHNICAL_PARITY_HOLD",
-    "ci": "E517_EXACT_CI_PENDING__E516_NATIVE_5_OF_5_GUARDS_3_OF_3_SCOPED_REGRESSIONS_2_OF_2_PASS_WINDOWS_AND_FULL_JOBS_FAIL",
-    "release": "HOLD_FULL_OPERATIONAL_MIXED_FLEET_SIGNED_AND_REQUIRED_GATES",
+    "code": "E518_RUNTIME_ENABLED_AND_HOSTED_GATE_CODED__EXACT_SOURCE_CI_PENDING",
+    "ci": "E518_EXACT_CI_PENDING",
+    "release": "PENDING_EXACT_HOSTED_CI_AND_PROTECTED_SIGNED_DISTRIBUTION",
     "field_pass": false,
     "owner_pass": true,
     "pr": 1006,
-    "core_ci_run": 48463442314,
-    "core_ci_source_sha": "654ab2a6a5f57db35bcc26617c2e2c49152dc4f7",
+    "core_ci_run": 48470091103,
+    "core_ci_source_sha": "1e252d7659620b904e2821fd980fc7c32914e17f",
     "legacy_ci": "E506_EXACT_BASE_FAIL_RECEIPT_48390519112__E507_DIAGNOSTIC_REUSE_ONLY__FOUR_OUT_OF_SCOPE_WORKFLOWS_UNCHANGED",
     "host_ci_run": 48442205001,
     "host_build": "E508_NATIVE_HOST_PASS",
-    "latest_candidate_sha": "654ab2a6a5f57db35bcc26617c2e2c49152dc4f7",
-    "latest_candidate_ci": 48463442314,
+    "latest_candidate_sha": "1e252d7659620b904e2821fd980fc7c32914e17f",
+    "latest_candidate_ci": 48470091103,
     "agent_build": "E508_NATIVE_CORE_PACKAGE_EVIDENCE_PASS",
-    "automation": "PROTECTED_RELEASE_PIN_REPAIRED__OPERATIONAL_AND_MIXED_FLEET_EVIDENCE_REQUIRED",
+    "automation": "E518_HOSTED_INITIAL_RELEASE_POLICY__EXACT_SOURCE_AND_SIGNED_GATES_REQUIRED",
     "toolchain_candidate": "PINNED_PRIOR_EXACT_CI_PASS",
     "execution_policy": "D173_E362_PRODUCT_FIRST_CRITICAL_PATH__INTEGRATED_BATCHES",
     "grpc_lock_resolution_run": 47693816643,
@@ -15404,7 +15404,7 @@
     "release_signing_environment": "rust-release",
     "release_signing_secret_name": "SUPRA_RUST_RELEASE_PRIVATE_PKCS8_HEX",
     "release_key_verification": "OWNER_PUBLIC_PIN_ENFORCED__PROTECTED_SECRET_MATCH_PENDING",
-    "isolated_test_policy": "E413_OWNER_APPROVED_PRIVATE_OFFLINE_TEST_ADMISSION__NO_LIVE_WORKER__PRODUCTION_PARITY_UNCHANGED",
+    "isolated_test_policy": "E518_OWNER_APPROVED_HOSTED_INITIAL_ACCEPTANCE__NO_LIVE_PROVIDER_IN_PR_CI__FIELD_SEPARATE",
     "parity_tracker": "relay-agent-rust/PARITY_CHECKLIST.md",
     "parity_verified_items": 92,
     "parity_total_items": 92,
@@ -15414,12 +15414,12 @@
     "parity_next_queue": [],
     "parity_partial_coded_items": [],
     "parity_unresolved_items": 0,
-    "operational_regression": "E516_ISOLATED_PASS__E517_PENDING",
-    "mixed_fleet_regression": "E516_ISOLATED_PASS__E517_PENDING",
+    "operational_regression": "E517_REGRESSION_PASS__E518_PENDING",
+    "mixed_fleet_regression": "E517_REGRESSION_PASS__E518_PENDING",
     "windows_runbook": "relay-agent-rust/WINDOWS_PARITY_RUNBOOK.md",
-    "operational_regression_run": 48463442236,
-    "release_parity_ready": false,
-    "merge_ready": "HOLD",
+    "operational_regression_run": 48470090838,
+    "release_parity_ready": true,
+    "merge_ready": "PENDING_EXACT_CI_AND_RECEIPT",
     "owner_signoff": {
       "checkpoint": "D173-E510",
       "date_vn": "2026-12-10",
@@ -15725,6 +15725,109 @@
         "CURRENT_FULL_OPERATIONAL_AND_MIXED_FLEET_TECHNICAL_GATES_NOT_SATISFIED"
       ],
       "status": "E517_WINDOWS_LOCAL_PAC_FIX_AND_HOSTED_ACCEPTANCE_CODED__EXACT_CI_PENDING__FULL_TECHNICAL_GATE_HOLD"
-    }
+    },
+    "e518_initial_release_acceptance": {
+      "checkpoint": "D173-E518",
+      "parent_head": "1e252d7659620b904e2821fd980fc7c32914e17f",
+      "base_sha": "0d428cc5169eeba3111dff2bcc5b4bb7038d947f",
+      "owner_approved_gate_revision": true,
+      "release_acceptance_policy": "D173_E518_HOSTED_RUNNER_INITIAL_RELEASE_V1",
+      "technical_gate_revision_applied": true,
+      "owner_requested_runtime_activation": true,
+      "release_parity_ready": true,
+      "source_ci": "PENDING_EXACT_E518",
+      "e517_results": {
+        "source_head": "1e252d7659620b904e2821fd980fc7c32914e17f",
+        "base_sha": "0d428cc5169eeba3111dff2bcc5b4bb7038d947f",
+        "native_run": 48470091103,
+        "native_jobs_pass": 5,
+        "authority_run": 48470090855,
+        "continuity_run": 48470090416,
+        "isolation_run": 48470090396,
+        "operational_run": 48470090838,
+        "operational_jobs": [
+          {
+            "name": "mixed-fleet-regression",
+            "id": 148891830509,
+            "conclusion": "success",
+            "status": "completed"
+          },
+          {
+            "name": "resolve-native-evidence",
+            "id": 148891830962,
+            "conclusion": "success",
+            "status": "completed"
+          },
+          {
+            "name": "operational-regression",
+            "id": 148891831322,
+            "conclusion": "success",
+            "status": "completed"
+          },
+          {
+            "name": "windows-evidence",
+            "id": 148894527260,
+            "conclusion": "failure",
+            "status": "completed"
+          },
+          {
+            "name": "mixed-fleet",
+            "id": 148895025039,
+            "conclusion": "failure",
+            "status": "completed"
+          },
+          {
+            "name": "operational-parity",
+            "id": 148895025104,
+            "conclusion": "failure",
+            "status": "completed"
+          }
+        ],
+        "windows": {
+          "id": 148894527260,
+          "status": "completed",
+          "conclusion": "failure",
+          "pac": {
+            "status": "FAIL",
+            "actual": "LOCAL_WINHTTP_PAC_OR_PROXY_FAILED",
+            "elapsed_ms": 5052,
+            "failure_stage": "PAC_EXACT_PROXY",
+            "win32_error": 0,
+            "pac_fetch_count": 2,
+            "proxy_ok_count": 0,
+            "proxy_407_count": 0,
+            "direct_connections": 0
+          },
+          "startup": {
+            "expected": "Exit 0; no live session or provider access",
+            "actual": "EXIT_0",
+            "status": "PASS",
+            "exit_code": 0,
+            "elapsed_ms": 1104
+          },
+          "host": {
+            "expected": "Exit 0; actual fixed WebView2 loopback only",
+            "actual": "EXIT_0",
+            "status": "PASS",
+            "exit_code": 0,
+            "elapsed_ms": 8178
+          },
+          "hosted": "FAIL"
+        }
+      },
+      "pac_repair": "E517_PAC_FAILED__UNCLASSIFIED_DIAGNOSTIC_REQUIRES_REPAIR__NO_FALSE_PASS",
+      "hosted_operational_pass": null,
+      "hosted_mixed_fleet_pass": null,
+      "full_operational_parity_verified": false,
+      "full_mixed_fleet_verified": false,
+      "field_pass": false,
+      "technical_release_pass": false,
+      "receipt_created": false,
+      "accepted_production_base_promoted": false,
+      "status": "E518_RUNTIME_ENABLED__HOSTED_INITIAL_RELEASE_POLICY_CODED__EXACT_CI_PENDING"
+    },
+    "release_acceptance_policy": "D173_E518_HOSTED_RUNNER_INITIAL_RELEASE_V1",
+    "full_operational_parity_verified": false,
+    "full_mixed_fleet_verified": false
   }
 }

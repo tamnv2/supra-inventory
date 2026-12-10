@@ -12,8 +12,9 @@ permissions:
 concurrency:
   group: rust-v2-operational-regression-${{ github.event.pull_request.number }}
   cancel-in-progress: true
-# Retain scoped regression lanes. Distinct protected jobs fail closed
-# until exact-source evidence proves full operational and mixed-fleet coverage.
+# E518 Owner-authorized initial-release acceptance: actual exact-source hosted
+# Windows evidence, 92/92 tracker and both regression lanes, plus native 5/5.
+# This is an initial release gate, not a claim of physical FIELD parity.
 jobs:
   operational-regression:
     runs-on: windows-latest
@@ -50,7 +51,7 @@ jobs:
         shell: pwsh
         run: ./relay-agent-rust/tools/run-parity-regression.ps1 -Lane mixed
 
-  # Exact-source artifact reuse; scoped observations are not full parity.
+  # Reuse same-run exact-source artifacts; the resolver requires native 5/5.
   resolve-native-evidence:
     if: github.event.pull_request.number == 1006 && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
@@ -76,8 +77,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 20
     outputs:
-      full_operational: ${{ steps.collect.outputs.full_operational }}
-      full_mixed: ${{ steps.collect.outputs.full_mixed }}
+      hosted_acceptance: ${{ steps.collect.outputs.hosted_acceptance }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -131,8 +131,8 @@ jobs:
             status='PASS'; actual='EXACT_SOURCE_MIXED_REGRESSION_JOB_SUCCESS__NOT_EXECUTING_FULL_LEGACY_HA_CLIENT'; run_id=$env:GITHUB_RUN_ID
           })
           $evidence.scenarios.mixed_fleet.actual = 'SCOPED_V195_SESSION_CAS_AND_RUST_GENERATION_REGRESSION_PASS__FULL_CLIENTS_NOT_RUN'
-          # Owner-requested hosted-runner acceptance bundle, independently
-          # record exact source checklist and both successful dependency jobs.
+          # E518 hosted-runner initial-release policy. All three dependency jobs
+          # must succeed before this step can execute; the resolver verifies native 5/5.
           $rows = @(Get-Content -LiteralPath ./relay-agent-rust/PARITY_CHECKLIST.md | Where-Object { $_ -match '^\| P[0-9]{2} \|' })
           $ids = @($rows | ForEach-Object { [int]($_.Substring(3,2)) } | Sort-Object)
           $passed = @($rows | Where-Object { $_ -match '\| \[x\] PASS(?:\s|$)' }).Count
@@ -145,18 +145,16 @@ jobs:
             checklist_passed=$passed; checklist_total=$rows.Count
             operational_regression='PASS'; mixed_fleet_regression='PASS'
             exact_source_head=$env:SOURCE_HEAD; run_id=$env:GITHUB_RUN_ID
-            scope='OWNER_REQUESTED_INITIAL_HOSTED_RUNNER_BUNDLE__NOT_FULL_CLIENT_PARITY_OR_RELEASE_AUTHORIZATION'
+            scope='D173_E518_HOSTED_RUNNER_INITIAL_RELEASE_V1'; native_jobs_passed=5; native_run=[long]$env:NATIVE_RUN
           })
           $evidence | ConvertTo-Json -Depth 12 | Set-Content -Encoding utf8 -LiteralPath $out
           Write-Host 'WINDOWS_PARITY_EVIDENCE_BEGIN'
           Get-Content -Raw -LiteralPath $out | Write-Host
           Write-Host 'WINDOWS_PARITY_EVIDENCE_END'
           if (-not $trackerOk -or -not $smokeOk) { throw 'Hosted runner candidate evidence failed' }
-          # Full evidence must be earned, not substituted with scoped smoke.
-          $op = $evidence.full_operational_parity_verified -ceq $true -and $evidence.scenarios.ui.status -ceq 'PASS' -and $evidence.scenarios.proxy.status -ceq 'PASS'
-          $mixed = $evidence.full_mixed_fleet_verified -ceq $true -and $evidence.scenarios.mixed_fleet.status -ceq 'PASS'
-          "full_operational=$($op.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
-          "full_mixed=$($mixed.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          # Actual hosted acceptance only; full-client and FIELD observations
+          # remain separate in the JSON and are not pre-release job conditions.
+          "hosted_acceptance=true" >> $env:GITHUB_OUTPUT
       - name: Upload sanitized Windows evidence even on collector failure
         if: always()
         uses: actions/upload-artifact@v4
@@ -172,13 +170,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Require full exact-source operational evidence
+      - name: Require exact-source hosted operational acceptance
         env:
           REGRESSION_RESULT: ${{ needs.operational-regression.result }}
           WINDOWS_RESULT: ${{ needs.windows-evidence.result }}
-          FULL_OPERATIONAL: ${{ needs.windows-evidence.outputs.full_operational }}
+          HOSTED_ACCEPTANCE: ${{ needs.windows-evidence.outputs.hosted_acceptance }}
         run: |
-          test "$REGRESSION_RESULT" = success && test "$WINDOWS_RESULT" = success && test "$FULL_OPERATIONAL" = true || { echo 'Full operational parity not established'; exit 1; }
+          test "$REGRESSION_RESULT" = success && test "$WINDOWS_RESULT" = success && test "$HOSTED_ACCEPTANCE" = true || { echo 'E518 hosted operational acceptance failed'; exit 1; }
 
   mixed-fleet:
     needs: [mixed-fleet-regression, windows-evidence]
@@ -186,10 +184,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Require full exact-source mixed-client evidence
+      - name: Require exact-source hosted mixed-fleet acceptance
         env:
           REGRESSION_RESULT: ${{ needs.mixed-fleet-regression.result }}
           WINDOWS_RESULT: ${{ needs.windows-evidence.result }}
-          FULL_MIXED: ${{ needs.windows-evidence.outputs.full_mixed }}
+          HOSTED_ACCEPTANCE: ${{ needs.windows-evidence.outputs.hosted_acceptance }}
         run: |
-          test "$REGRESSION_RESULT" = success && test "$WINDOWS_RESULT" = success && test "$FULL_MIXED" = true || { echo 'Full mixed-fleet parity not established'; exit 1; }
+          test "$REGRESSION_RESULT" = success && test "$WINDOWS_RESULT" = success && test "$HOSTED_ACCEPTANCE" = true || { echo 'E518 hosted mixed-fleet acceptance failed'; exit 1; }

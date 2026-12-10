@@ -1,4 +1,5 @@
-# D173 E517: isolated Windows evidence; scoped and full parity remain distinct.
+# D173 E518: actual isolated Windows evidence for hosted initial release.
+# Full-client and physical FIELD coverage remain separate observations.
 # No provider access, login, production installation, or release authorization.
 [CmdletBinding()]
 param(

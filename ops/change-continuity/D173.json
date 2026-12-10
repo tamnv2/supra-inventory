@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E517",
+    "id": "D173-E518",
     "date_vn": "2026-12-10",
-    "summary": "Repair isolated WinHTTP/PAC fixture after E516 Windows failure; add exact-source hosted-runner candidate acceptance bundle; existing full technical release requirements remain unmet.",
-    "status": "E517_WINDOWS_LOCAL_PAC_FIX_AND_HOSTED_ACCEPTANCE_CODED__EXACT_CI_PENDING__FULL_TECHNICAL_GATE_HOLD",
+    "summary": "Owner replaces pre-release full-client/manual acceptance with exact-source native 5/5, regression 2/2, checklist 92/92 and actual hosted Windows evidence; runtime flag enabled; exact CI and signed distribution pending.",
+    "status": "E518_RUNTIME_ENABLED__HOSTED_INITIAL_RELEASE_POLICY_CODED__EXACT_CI_PENDING",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -12043,6 +12043,40 @@
       "owner_pass": true,
       "owner_pass_scope": "RUST_2_0_0_CANDIDATE_ONLY",
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E518",
+      "date_vn": "2026-12-10",
+      "kind": "DECISION",
+      "owner_approval": true,
+      "change_id": "D173",
+      "topic": "Explicit Owner initial Rust hosted-runner gate replacement and candidate runtime activation",
+      "status": "E518_RUNTIME_ENABLED__HOSTED_INITIAL_RELEASE_POLICY_CODED__EXACT_CI_PENDING",
+      "facts": [
+        "Owner replaces pre-release full-client/manual acceptance with exact-source native 5/5, regression 2/2, checklist 92/92 and actual hosted Windows evidence; runtime flag enabled; exact CI and signed distribution pending.",
+        "Policy D173_E518_HOSTED_RUNNER_INITIAL_RELEASE_V1 replaces the previous manual/full-client pre-release condition for initial Rust 2.0.0 only. Both named operational component jobs depend on actual successful Windows evidence and both regression lanes, and the native resolver verifies exact source/base native 5/5. The checker and receipt builder require all six actual operational jobs and the existing mandatory guards and receipt/source constraints.",
+        "E517 source 1e252d7659620b904e2821fd980fc7c32914e17f native 5/5, both regression lanes PASS, authority/continuity/isolation PASS; Windows completed/failure. PAC handling: E517_PAC_FAILED__UNCLASSIFIED_DIAGNOSTIC_REQUIRES_REPAIR__NO_FALSE_PASS. Exact E518 execution not yet verified.",
+        "RELEASE_PARITY_READY true in the candidate. Protected build configuration is still absent from unsigned PR CI; no production login or provider mutation. Full-client and physical observations remain distinct and unverified, not a condition in the revised initial hosted release gate.",
+        "Scope: no C# v195, D172, Stable, other legacy workflows, actual authorization receipt, main merge or release. Signed distribution, source pin, final guards and FIELD remain separate. Prior E515-E517 gate criteria are superseded for this initial release only; historical evidence retained."
+      ],
+      "evidence": "E517 1e252d7659620b904e2821fd980fc7c32914e17f; Native 48470091103; authority 48470090855; continuity 48470090416; isolation 48470090396; operational 48470090838. E518 exact CI pending.",
+      "unverified": [
+        "Exact E518 CI and hosted Windows PAC evidence",
+        "Protected signed independent release and OTA",
+        "Post-technical-release FIELD"
+      ],
+      "next_action": "Verify exact E518 native, operational, mixed-fleet, Windows, authority, continuity and isolation; only then prepare a subsequent receipt-only commit from the exact source.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": true,
+      "owner_pass_scope": "RUST_2_0_0_CANDIDATE_ONLY",
+      "privacy_safe": true,
+      "supersedes": [
+        "D173-E515",
+        "D173-E516",
+        "D173-E517"
+      ]
     }
   ],
   "resume": {
@@ -12079,7 +12113,8 @@
       "D173-E291 2026-11-21 Owner expressly orders actual PickPack-based Inventory UI implementation with goal of gated Production release, only D173 Web presentation on existing Worker.",
       "D173-E510: Owner explicitly accepts Rust 2.0.0 candidate based on E508 tracker and scoped green CI; technical and field evidence separate.",
       "D173-E516: Owner permits new Windows collector/workflow tests and requests real full parity before activation.",
-      "D173-E517: Owner requests isolated local PAC repair and hosted-runner acceptance bundle; no additional screen-scale or production environment tests requested."
+      "D173-E517: Owner requests isolated local PAC repair and hosted-runner acceptance bundle; no additional screen-scale or production environment tests requested.",
+      "D173-E518: Owner replaces initial Rust pre-release manual/full-client condition with exact-source hosted acceptance, activates runtime candidate, retains all required CI/security/signing and independent FIELD."
     ],
     "implemented": [
       "D173-E124: E123 four-component Production release success at main aa1aac2f (Worker/Web + Rules + signed Agent164/Android124), independent Gateway fail-closed; FIELD/BILLING/Owner pending.",
@@ -12132,7 +12167,8 @@
       "D173-E509: exact E508 Native 5/5, three guards and both isolated regression lanes PASS; 92/92 source tracker."
     ],
     "in_progress": [
-      "E308 exact OTA trigger CI PASS; protected Agent195 release pending"
+      "E308 exact OTA trigger CI PASS; protected Agent195 release pending",
+      "D173-E518: runtime enabled, revised hosted initial release gate coded; exact E518 CI and receipt pending."
     ],
     "pending_approval": [
       "E165 2h log cadence 06/08/10/12/14/16/18/20/22/00; Web-to-Service buffered delivery and Service automatic Drive archive; NO LOG CODE until Owner chooses.",
@@ -12149,16 +12185,11 @@
       "D173-E174 proposed full 10-slot log queue/ACK redesign for Android/Agent/Web/Service needs owner review before separate runtime release."
     ],
     "blocked": [
-      "Real Agent195 publish and full coverage still pending",
-      "Rust 2.0.0 operational/mixed-fleet and protected signed distribution HOLD; no merge or release under E506.",
-      "D173-E509: full operational/mixed-fleet evidence not established; RELEASE_PARITY_READY false, signed release HOLD; no further tests requested.",
-      "D173-E516: full client fixture absent; scoped tests and fail-closed official jobs coded, exact CI pending; runtime flag false.",
-      "D173-E517: E516 Windows local PAC FAIL; fix coded, exact E517 CI pending; full technical parity remains unverified and runtime held."
+      "Real Agent195 publish and full coverage still pending"
     ],
     "next_actions": [
       "Exact CI and protected OTA publication then real WMS coverage",
-      "Verify pinned Rust CI and candidate artifact evidence; complete integrated Agent/Host parity and signed independent distribution.",
-      "Verify E506 exact guards; obtain operational/mixed-fleet and independent signed setup/OTA evidence; preserve D172/Stable."
+      "D173-E518: verify exact hosted/native CI and mandatory guards, then create receipt-only commit; signed distribution and FIELD are separate."
     ],
     "release_boundary": "D173_E293_WEB3325_PRODUCTION_TECH_PASS__RUN44893780330_ATTEMPT1__FIELD_OWNER_PENDING__D172_HOLD__STABLE_OWNER_GATED",
     "pending": []
@@ -13363,21 +13394,21 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "E517_PAC_REPAIR_AND_HOSTED_CANDIDATE_ACCEPTANCE_CODED__FULL_TECHNICAL_PARITY_HOLD",
-    "ci": "E517_EXACT_CI_PENDING__E516_NATIVE_5_OF_5_GUARDS_3_OF_3_SCOPED_REGRESSIONS_2_OF_2_PASS_WINDOWS_AND_FULL_JOBS_FAIL",
-    "release": "HOLD_FULL_OPERATIONAL_MIXED_FLEET_SIGNED_AND_REQUIRED_GATES",
+    "code": "E518_RUNTIME_ENABLED_AND_HOSTED_GATE_CODED__EXACT_SOURCE_CI_PENDING",
+    "ci": "E518_EXACT_CI_PENDING",
+    "release": "PENDING_EXACT_HOSTED_CI_AND_PROTECTED_SIGNED_DISTRIBUTION",
     "field_pass": false,
     "owner_pass": true,
     "pr": 1006,
-    "core_ci_run": 48463442314,
-    "core_ci_source_sha": "654ab2a6a5f57db35bcc26617c2e2c49152dc4f7",
+    "core_ci_run": 48470091103,
+    "core_ci_source_sha": "1e252d7659620b904e2821fd980fc7c32914e17f",
     "legacy_ci": "E441_EXACT_MAIN_BASE_6C50CF7_REPRODUCES_FOUR_FAILURE_FAMILIES__REQUIRED_APPLICABILITY_UNVERIFIED",
     "host_ci_run": 48442205001,
     "host_build": "E508_NATIVE_HOST_PASS",
-    "latest_candidate_sha": "654ab2a6a5f57db35bcc26617c2e2c49152dc4f7",
-    "latest_candidate_ci": 48463442314,
+    "latest_candidate_sha": "1e252d7659620b904e2821fd980fc7c32914e17f",
+    "latest_candidate_ci": 48470091103,
     "agent_build": "E508_NATIVE_CORE_PACKAGE_EVIDENCE_PASS",
-    "automation": "PROTECTED_RELEASE_PIN_REPAIRED__OPERATIONAL_AND_MIXED_FLEET_EVIDENCE_REQUIRED",
+    "automation": "E518_HOSTED_INITIAL_RELEASE_POLICY__EXACT_SOURCE_AND_SIGNED_GATES_REQUIRED",
     "toolchain_candidate": "PINNED_PRIOR_EXACT_CI_PASS",
     "execution_policy": "D173_E362_PRODUCT_FIRST_CRITICAL_PATH__INTEGRATED_BATCHES",
     "grpc_lock_resolution_run": 47693816643,
@@ -13391,7 +13422,7 @@
     "release_signing_environment": "rust-release",
     "release_signing_secret_name": "SUPRA_RUST_RELEASE_PRIVATE_PKCS8_HEX",
     "release_key_verification": "OWNER_PUBLIC_PIN_ENFORCED__PROTECTED_SECRET_MATCH_PENDING",
-    "isolated_test_policy": "E413_OWNER_APPROVED_PRIVATE_OFFLINE_TEST_ADMISSION__NO_LIVE_WORKER__PRODUCTION_PARITY_UNCHANGED",
+    "isolated_test_policy": "E518_OWNER_APPROVED_HOSTED_INITIAL_ACCEPTANCE__NO_LIVE_PROVIDER_IN_PR_CI__FIELD_SEPARATE",
     "parity_tracker": "relay-agent-rust/PARITY_CHECKLIST.md",
     "parity_verified_items": 92,
     "parity_total_items": 92,
@@ -13401,11 +13432,11 @@
     "parity_next_queue": [],
     "parity_partial_coded_items": [],
     "parity_unresolved_items": 0,
-    "operational_regression": "E516_ISOLATED_PASS__E517_PENDING",
-    "mixed_fleet_regression": "E516_ISOLATED_PASS__E517_PENDING",
-    "operational_regression_run": 48463442236,
-    "release_parity_ready": false,
-    "merge_ready": "HOLD",
+    "operational_regression": "E517_REGRESSION_PASS__E518_PENDING",
+    "mixed_fleet_regression": "E517_REGRESSION_PASS__E518_PENDING",
+    "operational_regression_run": 48470090838,
+    "release_parity_ready": true,
+    "merge_ready": "PENDING_EXACT_CI_AND_RECEIPT",
     "owner_signoff": {
       "checkpoint": "D173-E510",
       "date_vn": "2026-12-10",
@@ -13711,6 +13742,109 @@
         "CURRENT_FULL_OPERATIONAL_AND_MIXED_FLEET_TECHNICAL_GATES_NOT_SATISFIED"
       ],
       "status": "E517_WINDOWS_LOCAL_PAC_FIX_AND_HOSTED_ACCEPTANCE_CODED__EXACT_CI_PENDING__FULL_TECHNICAL_GATE_HOLD"
-    }
+    },
+    "e518_initial_release_acceptance": {
+      "checkpoint": "D173-E518",
+      "parent_head": "1e252d7659620b904e2821fd980fc7c32914e17f",
+      "base_sha": "0d428cc5169eeba3111dff2bcc5b4bb7038d947f",
+      "owner_approved_gate_revision": true,
+      "release_acceptance_policy": "D173_E518_HOSTED_RUNNER_INITIAL_RELEASE_V1",
+      "technical_gate_revision_applied": true,
+      "owner_requested_runtime_activation": true,
+      "release_parity_ready": true,
+      "source_ci": "PENDING_EXACT_E518",
+      "e517_results": {
+        "source_head": "1e252d7659620b904e2821fd980fc7c32914e17f",
+        "base_sha": "0d428cc5169eeba3111dff2bcc5b4bb7038d947f",
+        "native_run": 48470091103,
+        "native_jobs_pass": 5,
+        "authority_run": 48470090855,
+        "continuity_run": 48470090416,
+        "isolation_run": 48470090396,
+        "operational_run": 48470090838,
+        "operational_jobs": [
+          {
+            "name": "mixed-fleet-regression",
+            "id": 148891830509,
+            "conclusion": "success",
+            "status": "completed"
+          },
+          {
+            "name": "resolve-native-evidence",
+            "id": 148891830962,
+            "conclusion": "success",
+            "status": "completed"
+          },
+          {
+            "name": "operational-regression",
+            "id": 148891831322,
+            "conclusion": "success",
+            "status": "completed"
+          },
+          {
+            "name": "windows-evidence",
+            "id": 148894527260,
+            "conclusion": "failure",
+            "status": "completed"
+          },
+          {
+            "name": "mixed-fleet",
+            "id": 148895025039,
+            "conclusion": "failure",
+            "status": "completed"
+          },
+          {
+            "name": "operational-parity",
+            "id": 148895025104,
+            "conclusion": "failure",
+            "status": "completed"
+          }
+        ],
+        "windows": {
+          "id": 148894527260,
+          "status": "completed",
+          "conclusion": "failure",
+          "pac": {
+            "status": "FAIL",
+            "actual": "LOCAL_WINHTTP_PAC_OR_PROXY_FAILED",
+            "elapsed_ms": 5052,
+            "failure_stage": "PAC_EXACT_PROXY",
+            "win32_error": 0,
+            "pac_fetch_count": 2,
+            "proxy_ok_count": 0,
+            "proxy_407_count": 0,
+            "direct_connections": 0
+          },
+          "startup": {
+            "expected": "Exit 0; no live session or provider access",
+            "actual": "EXIT_0",
+            "status": "PASS",
+            "exit_code": 0,
+            "elapsed_ms": 1104
+          },
+          "host": {
+            "expected": "Exit 0; actual fixed WebView2 loopback only",
+            "actual": "EXIT_0",
+            "status": "PASS",
+            "exit_code": 0,
+            "elapsed_ms": 8178
+          },
+          "hosted": "FAIL"
+        }
+      },
+      "pac_repair": "E517_PAC_FAILED__UNCLASSIFIED_DIAGNOSTIC_REQUIRES_REPAIR__NO_FALSE_PASS",
+      "hosted_operational_pass": null,
+      "hosted_mixed_fleet_pass": null,
+      "full_operational_parity_verified": false,
+      "full_mixed_fleet_verified": false,
+      "field_pass": false,
+      "technical_release_pass": false,
+      "receipt_created": false,
+      "accepted_production_base_promoted": false,
+      "status": "E518_RUNTIME_ENABLED__HOSTED_INITIAL_RELEASE_POLICY_CODED__EXACT_CI_PENDING"
+    },
+    "release_acceptance_policy": "D173_E518_HOSTED_RUNNER_INITIAL_RELEASE_V1",
+    "full_operational_parity_verified": false,
+    "full_mixed_fleet_verified": false
   }
 }

@@ -366,10 +366,10 @@ fn manual_rows_confirm(runtime:&mut SessionRuntime<'_>,web:&mut Option<WebSessio
     }
     Ok(())
 }
-// Not an environment flag or user switch: distribution is fail-closed
-// until the remaining v195 operational/security and signed-install gates
-// are implemented and verified. The real lifecycle below is compiled.
-const RELEASE_PARITY_READY:bool=false;
+// E518 Owner-authorized runtime activation in the initial Rust candidate.
+// Unsigned PR CI still has no protected build configuration. Distribution
+// requires exact-source hosted acceptance, protected merge and signed gates.
+const RELEASE_PARITY_READY:bool=true;
 
 // Only the private offline smoke owns IsolatedSmoke. It has an in-memory
 // command receiver, never SessionRuntime, provider credentials or a worker.

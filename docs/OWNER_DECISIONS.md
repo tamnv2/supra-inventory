@@ -5551,3 +5551,20 @@ Owner authorizes separation of isolated test activation from RELEASE_PARITY_READ
 ## D173-E510 — 10/12/2026: Owner accepts Rust 2.0.0 candidate
 
 Owner explicitly accepts the Rust Agent 2.0.0 candidate on E508 92/92 source tracker and four scoped CI/regression results and requests activation and protected release. Record scoped Owner acceptance, not blanket D173 closure, FIELD PASS, or proof of full operational/mixed-fleet parity. The existing protected release script has no Owner override field and still checks exact-source technical evidence and signed distribution. Technical release, runtime activation and accepted production base remain unchanged pending those gates. No C# v195, D172, Stable, provider or main mutation; no additional tests requested for this checkpoint.
+
+## D173-E518 — 10/12/2026: revised initial Rust hosted-runner release acceptance
+
+Owner explicitly replaces the earlier pre-release full-client/manual
+workstation evidence criterion for the first Rust Agent + Host 2.0.0
+release with D173_E518_HOSTED_RUNNER_INITIAL_RELEASE_V1: exact-source Native CI 5/5, operational and
+mixed-fleet regression 2/2, 92/92 checklist, actual Windows hosted
+startup/Host/UI and local PAC/proxy evidence. Activate the compile-time
+runtime flag on PR #1006; source CI and signed independent distribution
+remain mandatory. This is a change of release acceptance scope, not
+an assertion of full-client/physical execution. The two named component
+jobs must actually pass the revised policy; all required checks,
+authority/continuity/isolation, source and protected merge, signing and
+OTA gates remain. Physical DPI, Office/WMS, full authenticated mixed-fleet
+and other FIELD checks are recorded separately after technical release.
+No actual receipt, main merge, release, C# v195, D172, Stable, or legacy
+workflow mutation is authorized by this source-commit request.
