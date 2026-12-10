@@ -7,14 +7,15 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E509",
+    "id": "D173-E510",
     "date_vn": "2026-12-10",
-    "summary": "E508 exact Native/guards and both scoped regressions PASS; full parity and signed release blocked; no further tests authorized in E509.",
-    "status": "E509_E508_NATIVE_AND_ISOLATED_REGRESSIONS_PASS__FULL_PARITY_AND_SIGNED_RELEASE_HOLD",
+    "summary": "Owner explicitly accepts Rust 2.0.0 candidate on E508 evidence. Technical release and global D173 acceptance remain separate.",
+    "status": "E510_OWNER_ACCEPTANCE_RECORDED__PROTECTED_TECHNICAL_RELEASE_HOLD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
-    "owner_pass": false
+    "owner_pass": false,
+    "rust_candidate_owner_pass": true
   },
   "deployment_gate": "E294_WEB3323_EXACT_ROLLBACK_PRODUCTION_TECH_RELEASE_PASS_RUN44900247227__FIELD_OWNER_PENDING__D172_HOLD__STABLE_OWNER_GATED",
   "entries": [
@@ -11817,6 +11818,34 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E510",
+      "date_vn": "2026-12-10",
+      "kind": "DECISION",
+      "owner_approval": true,
+      "change_id": "D173",
+      "topic": "Explicit Owner sign-off on Rust 2.0.0 candidate and release request",
+      "status": "E510_OWNER_ACCEPTANCE_RECORDED__PROTECTED_TECHNICAL_RELEASE_HOLD",
+      "facts": [
+        "Owner explicitly accepts Rust Agent 2.0.0 based on 92/92 tracker and four reported E508 CI/regression results, requests activation and protected release, and intends to perform the PR merge personally. Record scoped Owner PASS, not a field test or technical release receipt and not blanket D173 closure.",
+        "Re-read protected release script blob 6f765d306507cae5302736c0eed718fe239f8ebb at E509. It requires owner_release_approved true, operational_parity_pass and mixed_fleet_pass true, distinct successful exact-source jobs operational-parity/mixed-fleet, RELEASE_PARITY_READY true in agent_window.rs, two-parent main merge and receipt. There is no Owner Sign-off/Override bypass field. E508 scoped jobs cannot substantiate the full technical assertions. Preserve actual runtime flag and merge HOLD; do not manufacture receipt.",
+        "E509 live PR #1006 open, Ready for review, not merged; Authority 48446986602, State 48446986379, D172 48446985707 and isolated regression 48446986184 completed SUCCESS at observation. E508 source and CI receipts retained.",
+        "Release workflow agent-rust-protected-release.yml, version tag relay-agent-rust-v2.0.0 and independent channel agent-rust-v2; workflow creates tags after verified signing. No manual tag or release created. No new tests or runtime/workflow changes; C# v195, D172, Stable, providers and main remain unchanged."
+      ],
+      "evidence": "Owner explicit E510 decision; E508 a7b88665bc783d2e8cd2923490df30ce6d35020f; E509 645bade95de1d72b7a6b54db6dcff6a1eeec5c0b; protected release script and workflow readback",
+      "unverified": [
+        "Full operational/mixed-fleet runtime coverage",
+        "Signed release and OTA",
+        "E510 exact guard CI"
+      ],
+      "next_action": "Retain independent technical gate; no additional tests in this checkpoint. Do not merge or publish as release-ready until mandatory technical evidence exists.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": true,
+      "owner_pass_scope": "RUST_2_0_0_CANDIDATE_ONLY",
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -11850,7 +11879,8 @@
       "D173-E278 Owner 2026-11-16 authorized Agent194 functional WMS Confirm HA, one incident mail, guarded existing Worker and Agent Production; D172 remains independent HOLD.",
       "D173-E289 Owner 21/11/2026 explicitly rejects Web3.3.24 visual result and orders complete Web frontend UI rebuild using PickPack PR2 as read-only visual reference, not CSS overlay on legacy.",
       "D173-E290 Owner explicitly clarifies: reuse actual tested PickPack Management frontend UI presentation sources (not screenshots/inspiration) as the Inventory replacement foundation; keep PickPack repository read-only and all D173 business logic.",
-      "D173-E291 2026-11-21 Owner expressly orders actual PickPack-based Inventory UI implementation with goal of gated Production release, only D173 Web presentation on existing Worker."
+      "D173-E291 2026-11-21 Owner expressly orders actual PickPack-based Inventory UI implementation with goal of gated Production release, only D173 Web presentation on existing Worker.",
+      "D173-E510: Owner explicitly accepts Rust 2.0.0 candidate based on E508 tracker and scoped green CI; technical and field evidence separate."
     ],
     "implemented": [
       "D173-E124: E123 four-component Production release success at main aa1aac2f (Worker/Web + Rules + signed Agent164/Android124), independent Gateway fail-closed; FIELD/BILLING/Owner pending.",
@@ -13136,7 +13166,7 @@
     "ci": "E508_NATIVE_5_OF_5_GUARDS_3_OF_3_ISOLATED_REGRESSION_2_OF_2_PASS",
     "release": "HOLD_FULL_OPERATIONAL_MIXED_FLEET_SIGNED_AND_REQUIRED_GATES",
     "field_pass": false,
-    "owner_pass": false,
+    "owner_pass": true,
     "pr": 1006,
     "core_ci_run": 48442205001,
     "core_ci_source_sha": "a7b88665bc783d2e8cd2923490df30ce6d35020f",
@@ -13174,6 +13204,27 @@
     "mixed_fleet_regression": "E508_ISOLATED_PASS__FULL_MIXED_FLEET_NOT_ASSERTED",
     "operational_regression_run": 48442204975,
     "release_parity_ready": false,
-    "merge_ready": "HOLD"
+    "merge_ready": "HOLD",
+    "owner_signoff": {
+      "checkpoint": "D173-E510",
+      "date_vn": "2026-12-10",
+      "scope": "RUST_AGENT_HOST_2_0_0_CANDIDATE_ONLY",
+      "owner_acceptance": true,
+      "owner_release_approved": true,
+      "source_ci_sha": "a7b88665bc783d2e8cd2923490df30ce6d35020f",
+      "source_tracker_pass": 92,
+      "source_tracker_total": 92,
+      "native_ci_run": 48442205001,
+      "isolation_run": 48442204721,
+      "operational_regression_run": 48442204975,
+      "mixed_fleet_regression_run": 48442204975,
+      "owner_acceptance_basis": "E508_SCOPED_TRACKER_AND_FOUR_REPORTED_GATE_RESULTS",
+      "field_pass": false,
+      "technical_release_pass": false,
+      "full_operational_parity_verified": false,
+      "full_mixed_fleet_verified": false,
+      "protected_override_supported": false,
+      "accepted_production_base_promoted": false
+    }
   }
 }

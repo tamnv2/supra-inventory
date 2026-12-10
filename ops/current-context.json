@@ -345,7 +345,7 @@
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "target_version": "2.0.0",
-    "checkpoint": "D173-E509",
+    "checkpoint": "D173-E510",
     "code": "E508_92_OF_92_SOURCE_TRACKER_PASS__FULL_OPERATIONAL_PARITY_HOLD",
     "ci": "E508_NATIVE_5_OF_5_GUARDS_3_OF_3_ISOLATED_REGRESSION_2_OF_2_PASS",
     "release": "HOLD_FULL_OPERATIONAL_MIXED_FLEET_SIGNED_AND_REQUIRED_GATES",
@@ -369,6 +369,28 @@
     "release_parity_ready": false,
     "merge_ready": "HOLD",
     "field_pass": false,
-    "owner_pass": false
+    "owner_pass": true,
+    "owner_signoff": {
+      "checkpoint": "D173-E510",
+      "date_vn": "2026-12-10",
+      "scope": "RUST_AGENT_HOST_2_0_0_CANDIDATE_ONLY",
+      "owner_acceptance": true,
+      "owner_release_approved": true,
+      "source_ci_sha": "a7b88665bc783d2e8cd2923490df30ce6d35020f",
+      "source_tracker_pass": 92,
+      "source_tracker_total": 92,
+      "native_ci_run": 48442205001,
+      "isolation_run": 48442204721,
+      "operational_regression_run": 48442204975,
+      "mixed_fleet_regression_run": 48442204975,
+      "owner_acceptance_basis": "E508_SCOPED_TRACKER_AND_FOUR_REPORTED_GATE_RESULTS",
+      "field_pass": false,
+      "technical_release_pass": false,
+      "full_operational_parity_verified": false,
+      "full_mixed_fleet_verified": false,
+      "protected_override_supported": false,
+      "accepted_production_base_promoted": false
+    },
+    "owner_release_approved": true
   }
 }
