@@ -7696,7 +7696,7 @@
     "journal": "ops/change-continuity/D173.json",
     "working_branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
-    "latest_checkpoint_id": "D173-E515",
+    "latest_checkpoint_id": "D173-E516",
     "checkpoint_date_vn": "2026-12-10",
     "capture_policy": "AGGREGATE_ALL_MATERIAL_FACTS_IN_ATOMIC_BATCH__VERIFY_READBACK__NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
@@ -7705,7 +7705,7 @@
     "write_not_available": "CHECKPOINT_NOT_SAVED__DO_NOT_CLAIM_DURABLE",
     "working_pr": 1006,
     "active_working_branch": "docs/d173-agent-rust-ui-review-20261206",
-    "working_pr_lifecycle": "PR1006_OPEN_DRAFT"
+    "working_pr_lifecycle": "PR1006_OPEN"
   },
   "d167_web_visual_layout_20261012": {
     "status": "OWNER_APPROVED_BETA_RELEASE__PENDING_MAIN_CI_DEPLOY_HEALTH",
@@ -15376,8 +15376,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "E508_92_OF_92_SOURCE_TRACKER_PASS__FULL_OPERATIONAL_PARITY_HOLD",
-    "ci": "E514_NATIVE_5_OF_5_GUARDS_3_OF_3_SCOPED_REGRESSIONS_2_OF_2_WINDOWS_SMOKE_PASS",
+    "code": "E516_SCOPED_EVIDENCE_COLLECTOR_AND_FAIL_CLOSED_JOBS_CODED__FULL_PARITY_HOLD",
+    "ci": "E516_EXACT_CI_PENDING__E514_PRIOR_SCOPED_PASS",
     "release": "HOLD_FULL_OPERATIONAL_MIXED_FLEET_SIGNED_AND_REQUIRED_GATES",
     "field_pass": false,
     "owner_pass": true,
@@ -15652,6 +15652,31 @@
       "accepted_production_base_promoted": false,
       "field_pass": false,
       "status": "E515_OWNER_REVISED_ACCEPTANCE_RECORDED__E514_SCOPED_CI_AND_WINDOWS_PASS__PROTECTED_RELEASE_HOLD"
+    },
+    "e516_windows_scope": {
+      "checkpoint": "D173-E516",
+      "parent_head": "d8f3c0e426a636094206a24465b244ae32627141",
+      "base_sha": "0d428cc5169eeba3111dff2bcc5b4bb7038d947f",
+      "owner_approved_collector_workflow_tests": true,
+      "owner_requested_runtime_activation": true,
+      "source_ci": "PENDING_EXACT_E516",
+      "scoped_ui": "NATIVE_WINDOW_TRAY_MESSAGE_HOST_SMOKE_REUSE__MULTI_DPI_THEME_NOT_RUN",
+      "scoped_proxy": "ACTUAL_WINHTTP_EXPLICIT_PAC_AND_LOOPBACK_200_407_CODED_NOT_RUN",
+      "scoped_mixed": "EXISTING_EXACT_V195_SESSION_CAS_AND_RUST_GENERATION_REGRESSION__NOT_FULL_HA_CLIENT",
+      "official_jobs": [
+        "operational-parity",
+        "mixed-fleet"
+      ],
+      "full_operational_parity_verified": false,
+      "full_mixed_fleet_verified": false,
+      "release_parity_ready": false,
+      "technical_release_pass": false,
+      "field_pass": false,
+      "remaining_blockers": [
+        "FULL_UI_DPI_THEME_COMPARISON_AND_AGENT_PROXY_TLS_RECOVERY",
+        "NO_ISOLATED_EXECUTING_V195_HA_AGENTSYNC_SKU_AND_RUST_AUTHENTICATED_RUNTIME_SHARED_TRANSPORT"
+      ],
+      "status": "E516_SCOPED_WINDOWS_PAC_UI_EVIDENCE_AND_FAIL_CLOSED_OFFICIAL_JOBS_CODED__EXACT_CI_PENDING__FULL_CLIENT_HOLD"
     }
   }
 }

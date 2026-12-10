@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E515",
+    "id": "D173-E516",
     "date_vn": "2026-12-10",
-    "summary": "Owner revised acceptance criteria recorded; E514 scoped CI and hosted Windows evidence PASS; protected technical release HOLD.",
-    "status": "E515_OWNER_REVISED_ACCEPTANCE_RECORDED__E514_SCOPED_CI_AND_WINDOWS_PASS__PROTECTED_RELEASE_HOLD",
+    "summary": "Owner permits collector/workflow testing; local WinHTTP PAC/proxy smoke and scoped UI/CAS observations added; official jobs fail closed; full client fixture and runtime activation remain blocked.",
+    "status": "E516_SCOPED_WINDOWS_PAC_UI_EVIDENCE_AND_FAIL_CLOSED_OFFICIAL_JOBS_CODED__EXACT_CI_PENDING__FULL_CLIENT_HOLD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -11989,6 +11989,33 @@
       "owner_pass": true,
       "owner_pass_scope": "RUST_2_0_0_CANDIDATE_ONLY",
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E516",
+      "date_vn": "2026-12-10",
+      "kind": "TECHNICAL_FINDING",
+      "owner_approval": true,
+      "change_id": "D173",
+      "topic": "Owner permits expanded Windows collector tests; scoped local evidence and protected jobs",
+      "status": "E516_SCOPED_WINDOWS_PAC_UI_EVIDENCE_AND_FAIL_CLOSED_OFFICIAL_JOBS_CODED__EXACT_CI_PENDING__FULL_CLIENT_HOLD",
+      "facts": [
+        "Owner permits collector/workflow testing; local WinHTTP PAC/proxy smoke and scoped UI/CAS observations added; official jobs fail closed; full client fixture and runtime activation remain blocked.",
+        "Existing startup smoke uses actual HWND and message-level tray handling, but shell availability is simulated; no 100/125/150 percent DPI or full theme comparison. Existing mixed_session uses unchanged v195 session gate with Rust on loopback; mixed_generation explicitly does not execute legacy HA coordinator.",
+        "New WinHTTP test uses only synthetic local PAC/proxy, checks exact route and HTTP200/407 without credentials, records observed DPI; no system network settings or provider mutation. Existing regression results remain scoped.",
+        "Two protected job names now exist but require actual full scenario PASS and exact-source collector success. No runtime flag change or release receipt because full-client fixture is absent. New collector and gates not yet executed; no CI PASS claimed."
+      ],
+      "evidence": "E515 parent d8f3c0e426a636094206a24465b244ae32627141; E514 immutable prior evidence preserved; E516 exact CI pending.",
+      "unverified": [
+        "FULL_UI_DPI_THEME_COMPARISON_AND_AGENT_PROXY_TLS_RECOVERY",
+        "NO_ISOLATED_EXECUTING_V195_HA_AGENTSYNC_SKU_AND_RUST_AUTHENTICATED_RUNTIME_SHARED_TRANSPORT"
+      ],
+      "next_action": "Run exact E516 Windows/CI; implement actual full isolated client transport and full operational UI/network checks before final runtime activation and exact-source protected release.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": true,
+      "owner_pass_scope": "RUST_2_0_0_CANDIDATE_ONLY",
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -12023,7 +12050,8 @@
       "D173-E289 Owner 21/11/2026 explicitly rejects Web3.3.24 visual result and orders complete Web frontend UI rebuild using PickPack PR2 as read-only visual reference, not CSS overlay on legacy.",
       "D173-E290 Owner explicitly clarifies: reuse actual tested PickPack Management frontend UI presentation sources (not screenshots/inspiration) as the Inventory replacement foundation; keep PickPack repository read-only and all D173 business logic.",
       "D173-E291 2026-11-21 Owner expressly orders actual PickPack-based Inventory UI implementation with goal of gated Production release, only D173 Web presentation on existing Worker.",
-      "D173-E510: Owner explicitly accepts Rust 2.0.0 candidate based on E508 tracker and scoped green CI; technical and field evidence separate."
+      "D173-E510: Owner explicitly accepts Rust 2.0.0 candidate based on E508 tracker and scoped green CI; technical and field evidence separate.",
+      "D173-E516: Owner permits new Windows collector/workflow tests and requests real full parity before activation."
     ],
     "implemented": [
       "D173-E124: E123 four-component Production release success at main aa1aac2f (Worker/Web + Rules + signed Agent164/Android124), independent Gateway fail-closed; FIELD/BILLING/Owner pending.",
@@ -12095,7 +12123,8 @@
     "blocked": [
       "Real Agent195 publish and full coverage still pending",
       "Rust 2.0.0 operational/mixed-fleet and protected signed distribution HOLD; no merge or release under E506.",
-      "D173-E509: full operational/mixed-fleet evidence not established; RELEASE_PARITY_READY false, signed release HOLD; no further tests requested."
+      "D173-E509: full operational/mixed-fleet evidence not established; RELEASE_PARITY_READY false, signed release HOLD; no further tests requested.",
+      "D173-E516: full client fixture absent; scoped tests and fail-closed official jobs coded, exact CI pending; runtime flag false."
     ],
     "next_actions": [
       "Exact CI and protected OTA publication then real WMS coverage",
@@ -13305,8 +13334,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "E508_92_OF_92_SOURCE_TRACKER_PASS__FULL_OPERATIONAL_PARITY_HOLD",
-    "ci": "E514_NATIVE_5_OF_5_GUARDS_3_OF_3_SCOPED_REGRESSIONS_2_OF_2_WINDOWS_SMOKE_PASS",
+    "code": "E516_SCOPED_EVIDENCE_COLLECTOR_AND_FAIL_CLOSED_JOBS_CODED__FULL_PARITY_HOLD",
+    "ci": "E516_EXACT_CI_PENDING__E514_PRIOR_SCOPED_PASS",
     "release": "HOLD_FULL_OPERATIONAL_MIXED_FLEET_SIGNED_AND_REQUIRED_GATES",
     "field_pass": false,
     "owner_pass": true,
@@ -13580,6 +13609,31 @@
       "accepted_production_base_promoted": false,
       "field_pass": false,
       "status": "E515_OWNER_REVISED_ACCEPTANCE_RECORDED__E514_SCOPED_CI_AND_WINDOWS_PASS__PROTECTED_RELEASE_HOLD"
+    },
+    "e516_windows_scope": {
+      "checkpoint": "D173-E516",
+      "parent_head": "d8f3c0e426a636094206a24465b244ae32627141",
+      "base_sha": "0d428cc5169eeba3111dff2bcc5b4bb7038d947f",
+      "owner_approved_collector_workflow_tests": true,
+      "owner_requested_runtime_activation": true,
+      "source_ci": "PENDING_EXACT_E516",
+      "scoped_ui": "NATIVE_WINDOW_TRAY_MESSAGE_HOST_SMOKE_REUSE__MULTI_DPI_THEME_NOT_RUN",
+      "scoped_proxy": "ACTUAL_WINHTTP_EXPLICIT_PAC_AND_LOOPBACK_200_407_CODED_NOT_RUN",
+      "scoped_mixed": "EXISTING_EXACT_V195_SESSION_CAS_AND_RUST_GENERATION_REGRESSION__NOT_FULL_HA_CLIENT",
+      "official_jobs": [
+        "operational-parity",
+        "mixed-fleet"
+      ],
+      "full_operational_parity_verified": false,
+      "full_mixed_fleet_verified": false,
+      "release_parity_ready": false,
+      "technical_release_pass": false,
+      "field_pass": false,
+      "remaining_blockers": [
+        "FULL_UI_DPI_THEME_COMPARISON_AND_AGENT_PROXY_TLS_RECOVERY",
+        "NO_ISOLATED_EXECUTING_V195_HA_AGENTSYNC_SKU_AND_RUST_AUTHENTICATED_RUNTIME_SHARED_TRANSPORT"
+      ],
+      "status": "E516_SCOPED_WINDOWS_PAC_UI_EVIDENCE_AND_FAIL_CLOSED_OFFICIAL_JOBS_CODED__EXACT_CI_PENDING__FULL_CLIENT_HOLD"
     }
   }
 }
