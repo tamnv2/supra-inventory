@@ -1847,7 +1847,7 @@ fn worker(mut runtime:SessionRuntime<'static>,rx:Receiver<Action>,commands:Sende
 struct Controls{title:H,sidebar_version:H,quick_title:H,quick_network:H,quick_log:H,compact_agent:H,compact_pick:H,compact_resources:H,compact_page:Cell<u8>,agent_panel:Cell<bool>,manual_on_overview:Cell<bool>,desktop_panel:Cell<bool>,web_tools:H,web_title:H,web_empty:H,heading:H,user_label:H,user:H,password_label:H,password:H,
     login:H,code:H,logout:H,exit:H,exit_menu:H,handoff_nav:H,background:H,nav_up:H,nav_down:H,status:H,runtime:H,overview_tab:H,web_tab:H,
     web_open:H,web_check:H,web_protect:H,web_stop:H,web_reset:H,web_monitor:H,storage_open:H,storage_move:H,storage_refresh:H,storage_size:H,repair_button:H,viewport:H,
-    manual_tab:H,manual_label:H,manual_query:H,manual_search:H,manual_rows:H,manual_confirm:H,manual_all:H,manual_prev:H,manual_next:H,manual_page_text:H,
+    manual_tab:H,manual_label:H,manual_status:H,manual_bulk:Cell<bool>,manual_query:H,manual_search:H,manual_rows:H,manual_confirm:H,manual_all:H,manual_prev:H,manual_next:H,manual_page_text:H,
     sku_tab:H,sku_refresh:H,sku_run:H,sku_rows:H,sku_manual_grid:H,sku_manual_label:H,sku_context:H,sku_progress:H,sku_summary:H,network:H,network_refresh:H,network_config:H,network_test:H,pda_tab:H,pda_refresh:H,pda_kick:H,pda_close:H,pda_call:H,pda_chat:H,pda_message:H,pda_resolve:H,pda_bulk:H,pda_bulk_proof:H,pda_remote:H,pda_rows:H,roster_filter:H,roster_search:H,roster_summary:H,overview_fleet:H,roster_notices:[H;ROSTER_NOTICE_COUNT],shift_tab:H,shift_status:H,shift_yes:H,shift_no:H,shift_extend:H,shift_cancel:H,shift_early:H,handoff_label:H,handoff_rows:H,handoff_refresh:H,handoff_send:H,history_tab:H,history_status:H,history_grid:H,log_status:H,log_open:H,log_send:H,log_support:H,lock_tab:H,lock_status:H,lock_grid:H,lock_unlock:H,performance_tab:H,desktop_title:H,desktop_interval:H,desktop_values:H,desktop_chart:H,usage_tab:H,usage_range:H,usage_refresh:H,usage_export_mode:H,usage_export:H,usage_status:H,usage_local:H,usage_grid:H,usage_cards:H,usage_details:H,update_button:H,autostart:H,theme_label:H,theme_light:H,theme_auto:H,theme_dark:H}
 fn child(parent:H,instance:H,class:&str,title:&str,id:u16,style:u32,ex:u32)->io::Result<H>{
     let style=if class=="BUTTON"{style|0x0b}else if class=="COMBOBOX"{style|0x10|0x200}else{style};
@@ -2244,14 +2244,20 @@ struct ListColumn{mask:u32,fmt:i32,cx:i32,text:*mut u16,max:i32,subitem:i32,imag
 struct ListItem{mask:u32,item:i32,subitem:i32,state:u32,state_mask:u32,text:*mut u16,max:i32,image:i32,param:isize,indent:i32,group_id:i32,columns:u32,column_ptr:*mut u32,column_fmt:*mut i32,group:i32}
 #[repr(C)]
 struct LockNotifyHeader{source:H,id:usize,code:i32}
+#[repr(C)]
+struct ItemActivate{header:LockNotifyHeader,item:i32,subitem:i32,new_state:u32,old_state:u32,changed:u32,point:Point,param:isize,key_flags:u32}
 const HISTORY_COLUMNS:[(&str,i32);11]=[("Thời gian",86),("MNV / User",120),("Họ tên",180),("Nhà thầu",140),("Cụm gửi",100),("Kết quả",210),("PickList đầy đủ",170),("Nhập sai",78),("Khóa",120),("Xử lý",82),("User Agent xử lý",145)];
 fn create_report_grid(parent:H,instance:H,columns:&[(&str,i32)])->io::Result<H>{
     create_report_grid_mode(parent,instance,columns,false)
 }
 fn create_report_grid_mode(parent:H,instance:H,columns:&[(&str,i32)],multi:bool)->io::Result<H>{
+    create_report_grid_id(parent,instance,columns,multi,0)
+}
+fn create_report_grid_id(parent:H,instance:H,columns:&[(&str,i32)],multi:bool,id:u16)->io::Result<H>{
     let info=CommonControls{size:std::mem::size_of::<CommonControls>() as u32,classes:1};
     if unsafe{InitCommonControlsEx(&info)}==0{return Err(io::Error::last_os_error());}
-    let h=child(parent,instance,"SysListView32","",0,WS_TABSTOP|1|if multi{0}else{4}|0x0008,0x200)?;
+    let style=WS_TABSTOP|1|(if multi{0}else{4})|0x0008|(if id==ID_MANUAL_ROWS{0x2000|0x8000}else{0});
+    let h=child(parent,instance,"SysListView32","",id,style,0x200)?;
     let dpi=unsafe{GetDpiForWindow(parent)}.max(96) as i32;
     unsafe{SendMessageW(h,0x1036,0,0x00010021);}
     for (i,(title,width)) in columns.iter().enumerate(){
@@ -2477,10 +2483,10 @@ impl Controls{
             repair_button:button("Tải Web Agent",ID_WEB_REPAIR)?,
             viewport:child(hwnd,instance,"STATIC","",0,0x02000000|0x04000000,0)?,
             manual_tab:button("PickList",ID_MANUAL_TAB)?,
-            manual_label:label("Tìm PickList · 3–20 chữ số, tối đa 10 từ khóa, cách nhau bằng dấu phẩy")?,
+            manual_label:label("Xử lý PickList | Chưa sẵn sàng")?,manual_status:label("")?,manual_bulk:Cell::new(false),
             manual_query:edit(ID_MANUAL_QUERY,0)?,
             manual_search:button("Tìm kiếm",ID_MANUAL_SEARCH)?,
-            manual_rows:child(hwnd,instance,"LISTBOX","",ID_MANUAL_ROWS,WS_TABSTOP|1|0x0100,0x200)?,
+            manual_rows:create_report_grid_id(hwnd,instance,&[("PickList",310),("Thao tác",118),("Trạng thái",130)],false,ID_MANUAL_ROWS)?,
             manual_confirm:button("Xác nhận dòng chọn",ID_MANUAL_CONFIRM)?,
             manual_all:button("Xác nhận tất cả",ID_MANUAL_ALL)?,
             manual_prev:button("Trước",ID_MANUAL_PREV)?,manual_next:button("Tiếp",ID_MANUAL_NEXT)?,manual_page_text:label("")?,
@@ -2591,7 +2597,7 @@ impl Controls{
         for h in [self.web_open,self.web_check,self.web_protect,self.web_stop,self.web_reset,self.viewport]{
             unsafe{ShowWindow(h,if web{5}else{0});}
         }
-        for h in [self.manual_label,self.manual_query,self.manual_search,self.manual_rows,self.manual_confirm,self.manual_all,self.manual_prev,self.manual_next,self.manual_page_text]{
+        for h in [self.manual_label,self.manual_status,self.manual_query,self.manual_search,self.manual_rows,self.manual_confirm,self.manual_all,self.manual_prev,self.manual_next,self.manual_page_text]{
             unsafe{ShowWindow(h,if manual{5}else{0});}
         }
         for h in [self.password_label,self.password]{unsafe{ShowWindow(h,if manual||sku||pda||shift||history||locks||usage||performance{0}else{5});}}
@@ -2662,19 +2668,8 @@ impl Controls{
             fit_report_columns(self.sku_rows,[80,85,85,85,90,150],[1,1,1,1,2,4]);
             fit_report_columns(self.sku_manual_grid,[85,85,85,90,150],[1,1,1,2,4]);
         }else if manual{
-            let action=scale(140);
-            at(self.manual_label,left,96,(inner-scale(166)).max(scale(100)),34);
-            at(self.manual_query,left,134,inner-action-gap,30);
-            at(self.manual_search,left+inner-action,134,action,30);
-            at(self.manual_confirm,left,178,(inner-gap)/2,32);
-            at(self.manual_all,left+(inner+gap)/2,178,(inner-gap)/2,32);
-            at(self.status,left,220,inner,44);
-            at(self.runtime,left,265,inner,42);
-            let edge=left+inner;let pager_w=scale(52);let page_w=scale(44);let pager_gap=scale(3);
-            at(self.manual_next,edge-pager_w,96,pager_w,24);
-            at(self.manual_page_text,edge-pager_w-page_w-pager_gap,96,page_w,24);
-            at(self.manual_prev,edge-2*pager_w-page_w-2*pager_gap,96,pager_w,24);
-            unsafe{MoveWindow(self.manual_rows,left,scale(312),inner,(r.bottom-scale(332)).max(1),1);}
+            self.layout_picklist(dpi,left*96/dpi as i32,12,inner*96/dpi as i32,(r.bottom*96/dpi as i32-48).max(1));
+            unsafe{ShowWindow(self.status,0);ShowWindow(self.runtime,0);}
         }else if web{
             // v195 Program.cs LayoutE143WebToolbar: 44 logical pixels,
             // one toolbar row; the embedded viewport owns all remaining space.
@@ -2695,6 +2690,29 @@ impl Controls{
             self.layout_overview(dpi,sidebar,r.right,r.bottom,authenticated);
         }
 
+    }
+    // Source: v195 LayoutManualPicklistCard + D173E179 pager.
+    // Keep existing business handlers and global page identity.
+    fn layout_picklist(&self,dpi:u32,x:i32,y:i32,width:i32,height:i32){
+        let scale=|v:i32|v*dpi as i32/96;
+        let w=width.max(220);let h=height.max(130);
+        let put=|control:H,a:i32,b:i32,c:i32,d:i32|unsafe{MoveWindow(control,scale(x+a),scale(y+b),scale(c.max(1)),scale(d.max(1)),1);};
+        let bulk=self.manual_bulk.get();let compact=w<730;let inline=compact&&bulk&&w>=410;
+        let grid_top=if compact&&bulk&&!inline{114}else{80};
+        put(self.manual_label,12,8,(w-174).max(100),24);
+        put(self.manual_prev,w-164,8,52,24);put(self.manual_page_text,w-109,8,44,24);put(self.manual_next,w-62,8,52,24);
+        if compact{
+            let search=((w-32)/4).clamp(75,110);
+            if inline{put(self.manual_query,16,42,(w-48-search-154).max(126),30);put(self.manual_search,w-16-154-6-search,40,search,32);put(self.manual_all,w-170,40,154,32);}
+            else{put(self.manual_query,16,42,(w-40-search).max(128),30);put(self.manual_search,w-16-search,40,search,32);put(self.manual_all,16,78,(w-32).min(170),30);}
+        }else{
+            put(self.manual_query,16,42,(w-346).max(150),30);put(self.manual_search,w-314,40,120,34);put(self.manual_all,w-176,40,160,34);
+        }
+        let status_h=if height<190{22}else{26};let grid_h=(h-grid_top-8-status_h-4).max(28);
+        put(self.manual_rows,16,grid_top,(w-32).max(180),grid_h);
+        put(self.manual_status,16,grid_top+grid_h+4,(w-32).max(180),status_h);
+        unsafe{ShowWindow(self.manual_confirm,0);ShowWindow(self.manual_all,if bulk{5}else{0});}
+        fit_report_columns(self.manual_rows,[110,75,90],[44,0,56]);
     }
     fn layout_overview(&self,dpi:u32,sidebar:i32,width:i32,height:i32,authenticated:bool){
         let scale=|v:i32|v*dpi as i32/96;
@@ -2751,19 +2769,9 @@ impl Controls{
         }
         let pick_y=if g.wide{12+g.agent+4}else{top};
         let pick_h=if g.wide{(g.upper-g.agent-4).max(1)}else{(g.upper-32).max(1)};
-        let manual=[self.manual_label,self.manual_query,self.manual_search,self.manual_rows,self.manual_confirm,self.manual_all,self.manual_prev,self.manual_next,self.manual_page_text];
+        let manual=[self.manual_label,self.manual_status,self.manual_query,self.manual_search,self.manual_rows,self.manual_confirm,self.manual_all,self.manual_prev,self.manual_next,self.manual_page_text];
         show(&manual,pick&&authenticated);
-        if pick&&authenticated{
-            let inner=(aw-12).max(1);let px=x+6;let action=(inner/5).min(132).max(72);
-            put(self.manual_label,px,pick_y,inner-144,20);
-            put(self.manual_prev,px+inner-144,pick_y,50,20);put(self.manual_page_text,px+inner-92,pick_y,40,20);put(self.manual_next,px+inner-50,pick_y,50,20);
-            let q=(inner-3*action-12).max(1);
-            put(self.manual_query,px,pick_y+22,q,27);
-            put(self.manual_search,px+q+4,pick_y+22,action,27);
-            put(self.manual_confirm,px+q+action+8,pick_y+22,action,27);
-            put(self.manual_all,px+q+2*action+12,pick_y+22,action,27);
-            put(self.manual_rows,px,pick_y+53,inner,(pick_h-57).max(1));
-        }
+        if pick&&authenticated{self.layout_picklist(dpi,x,pick_y,aw,pick_h);}
         show(&[self.desktop_title,self.desktop_interval,self.desktop_values,self.desktop_chart],resources);
         if resources{
             let rx=if g.wide{x+g.left+4}else{x+6};
@@ -2853,9 +2861,12 @@ impl State{
     }
     fn manual_selected(&self)->Option<(usize,String)>{
         let list=self.controls.manual_rows;
-        let n=unsafe{SendMessageW(list,0x0188,0,0)};
+        let n=unsafe{SendMessageW(list,0x100c,usize::MAX,2)};
+        self.manual_row_at(n)
+    }
+    fn manual_row_at(&self,n:isize)->Option<(usize,String)>{
         if n<0||n as usize>=self.manual_rendered||self.manual_dirty||
-            unsafe{SendMessageW(list,0x018b,0,0)}!=self.manual_rendered as isize{return None;}
+            unsafe{SendMessageW(self.controls.manual_rows,0x1004,0,0)}!=self.manual_rendered as isize{return None;}
         let i=self.manual_page.checked_mul(self.manual_slots)?.checked_add(n as usize)?;
         let (code,status)=self.manual_rows.get(i)?;
         (*status=="READY").then(||(i,code.clone()))
@@ -2868,28 +2879,18 @@ impl State{
             unsafe{ShowWindow(h,if show{5}else{0});}
         }
         if !self.authenticated||!self.manual_active(){return;}
-        let mut r=Rect::default();
-        unsafe{GetClientRect(list,&mut r);}
-        let row_height=unsafe{SendMessageW(list,0x01a1,0,0)};
-        let slots=if row_height>0{((r.bottom-r.top).max(0)as usize/row_height as usize).max(1)}else{1};
+        let slots=unsafe{SendMessageW(list,0x1028,0,0)}.max(1) as usize;
         let old_start=self.manual_page.saturating_mul(self.manual_slots);
         if slots!=self.manual_slots{self.manual_slots=slots;self.manual_page=old_start/slots;self.manual_dirty=true;}
         let pages=self.manual_rows.len().div_ceil(slots).max(1);
         self.manual_page=self.manual_page.min(pages-1);
         if self.manual_dirty{
             let start=self.manual_page*slots;let end=(start+slots).min(self.manual_rows.len());
-            unsafe{SendMessageW(list,0x000b,0,0);SendMessageW(list,0x0184,0,0);}
-            self.manual_rendered=0;
-            for (code,status) in &self.manual_rows[start.min(end)..end]{
-                let line=wide(&format!("{code}  ·  {}",manual_text(status)));
-                let added=unsafe{SendMessageW(list,0x0180,0,line.as_ptr() as isize)};
-                if added!=self.manual_rendered as isize{
-                    unsafe{SendMessageW(list,0x0184,0,0);}self.manual_rendered=0;break;
-                }
-                self.manual_rendered+=1;
-            }
-            unsafe{SendMessageW(list,0x000b,1,0);InvalidateRect(list,ptr::null(),1);}
-            self.manual_dirty=self.manual_rendered!=end-start;
+            let rows:Vec<[String;3]>=self.manual_rows[start.min(end)..end].iter().map(|(code,status)|[
+                code.clone(),if *status=="READY"{"Xác nhận".into()}else{"".into()},manual_text(status).into()]).collect();
+            let complete=render_report(list,&rows);
+            self.manual_rendered=if complete{rows.len()}else{unsafe{SendMessageW(list,0x1009,0,0);}0};
+            self.manual_dirty=!complete||self.manual_rendered!=end-start;
             if self.manual_dirty{text(self.controls.status,"Chưa hiển thị đủ trang kết quả PickList; không xác nhận dòng chưa hiển thị.");}
         }
         let visible=pages>1;
@@ -2897,9 +2898,15 @@ impl State{
         text(self.controls.manual_page_text,&format!("{}/{}",self.manual_page+1,pages));
         self.update();
     }
+    fn activate_manual_cell(&mut self,row:i32,column:i32){
+        if column==1&&!self.busy&&!proof_open()&&self.authenticated&&self.web_open&&self.web_locked&&self.manual_active(){
+            if let Some(target)=self.manual_row_at(row as isize){self.start(Action::ManualConfirm(Some(target)));}
+        }
+    }
     fn clear_manual_rows(&mut self){
         self.manual_rows.clear();self.manual_page=0;self.manual_rendered=0;self.manual_dirty=true;
-        unsafe{SendMessageW(self.controls.manual_rows,0x0184,0,0);}
+        unsafe{SendMessageW(self.controls.manual_rows,0x1009,0,0);}
+        self.controls.manual_bulk.set(false);text(self.controls.manual_status,"");
     }
     fn clear_usage(&mut self){
         self.usage_tab=false;self.usage_allowed=false;self.usage_busy=false;self.usage_details=false;self.usage_range=UsageWindow::Day;self.usage_cache.clear();agent_usage_cards::set(self.controls.usage_cards,vec![]);
@@ -3020,6 +3027,7 @@ impl State{
         enabled(self.controls.manual_query,manual);enabled(self.controls.manual_search,manual);
         enabled(self.controls.manual_rows,manual);
         enabled(self.controls.manual_confirm,manual&&self.manual_selected().is_some());
+        text(self.controls.manual_label,if manual{"Xử lý PickList | Sẵn sàng"}else{"Xử lý PickList | Chưa sẵn sàng"});
         let pages=self.manual_rows.len().div_ceil(self.manual_slots.max(1)).max(1);
         enabled(self.controls.manual_prev,manual&&!self.manual_dirty&&self.manual_page>0);
         enabled(self.controls.manual_next,manual&&!self.manual_dirty&&self.manual_page+1<pages);
@@ -3074,6 +3082,7 @@ impl State{
             self.nav_last=nav as usize;
         }
         self.nav_offset=nav_window(available,buttons.len(),offset).0;
+        self.controls.manual_bulk.set(self.manual_rows.len()>=2&&self.manual_rows.iter().any(|(_,s)|*s=="READY"));
         self.controls.layout(hwnd,self.web_tab,self.manual_tab,self.sku_tab,self.pda_tab,self.shift_tab,self.history_tab,self.lock_tab,!self.lock_rows.is_empty(),self.usage_tab,self.usage_allowed,self.performance_tab,self.authenticated,self.nav_offset);
         let mode=match agent_theme::choice(){agent_theme::Choice::Light=>self.controls.theme_light,agent_theme::Choice::Auto=>self.controls.theme_auto,agent_theme::Choice::Dark=>self.controls.theme_dark};
         agent_theme::select(nav,mode);
@@ -3426,8 +3435,8 @@ impl State{
             ID_SKU_RUN if self.business_ready()&&self.authenticated&&self.sku_tab&&self.sku_ready&&!self.sku_busy=>self.prompt_proof(hwnd,ProofKind::Sku),
             ID_MANUAL_SEARCH if self.authenticated&&self.web_open&&self.web_locked=>{
                 let raw=read_text(self.controls.manual_query,240);
-                if supra_agent_core::confirm_search::manual_terms(&raw).is_none(){text(self.controls.status,"Nhập 3–20 chữ số mỗi từ khóa, tối đa 10 từ khóa.");}
-                else{self.start(Action::ManualSearch(raw));}
+                if supra_agent_core::confirm_search::manual_terms(&raw).is_none(){text(self.controls.manual_status,"Nhập 3–20 chữ số mỗi từ khóa, tối đa 10 từ khóa.");}
+                else{text(self.controls.manual_status,"Đang tìm kiếm…");self.start(Action::ManualSearch(raw));}
             },
             ID_MANUAL_ROWS=>self.update(),
             ID_MANUAL_PREV|ID_MANUAL_NEXT if self.authenticated&&self.web_open&&self.web_locked&&self.manual_active()&&!self.manual_dirty=>{
@@ -3720,7 +3729,7 @@ impl State{
                         let same_codes=self.manual_rows.len()==rows.len()&&self.manual_rows.iter().zip(&rows).all(|(a,b)|a.0==b.0);
                         if !same_codes{self.manual_page=0;}
                         self.manual_rows=rows;self.manual_dirty=true;
-                        self.manual_pager();
+                        self.layout(hwnd,false);
                     }
                 },
                 Some(Event::Finished{authenticated,user,status,close,web_open,web_locked})=>{
@@ -3732,7 +3741,7 @@ impl State{
                     self.handoff_owner=authenticated&&user.as_ref().is_some_and(|u|u.eq_ignore_ascii_case("admin")||u.eq_ignore_ascii_case("tamnv2"));
                     if !authenticated{self.handoff_choices.clear();unsafe{SendMessageW(self.controls.handoff_rows,0x0184,0,0);}}
                     if let Some(user)=user{text(self.controls.user,&user);}
-                    text(self.controls.status,status);self.layout(hwnd,false);self.update();
+                    text(self.controls.status,status);if self.manual_active(){text(self.controls.manual_status,status);}self.layout(hwnd,false);self.update();
                     if close{unsafe{DestroyWindow(hwnd);}return;}
                 },
                 None=>return,
@@ -3750,6 +3759,16 @@ unsafe extern "system" fn wndproc(hwnd:H,msg:u32,w:usize,l:isize)->isize{
     if let Some(result)=agent_theme::message(hwnd,msg,w,l,true){return result;}
     if msg==WM_NOTIFY&&l!=0{
         let header=&*(l as *const LockNotifyHeader);
+        if header.code == -2 && STATE.with(|slot|slot.borrow().as_ref().is_some_and(|s|s.controls.manual_rows==header.source)){
+            let click=&*(l as *const ItemActivate);
+            let state=STATE.with(|slot|slot.borrow_mut().take());
+            if let Some(mut state)=state{
+                state.activate_manual_cell(click.item,click.subitem);
+                STATE.with(|slot|*slot.borrow_mut()=Some(state));
+                if DEFERRED_WORKER.with(|v|v.replace(false)){PostMessageW(hwnd,WM_WORKER,0,0);}
+            }
+            return 0;
+        }
         // LVN_ITEMCHANGED: enable only the exact selected, still-live row.
         // Other controls and custom-draw notifications are not intercepted.
         let lock_changed=header.code == -101&&STATE.with(|slot|slot.borrow().as_ref().is_some_and(|s|s.controls.lock_grid==header.source));
@@ -3948,8 +3967,9 @@ fn isolated_business_ui_smoke(state:&mut State,hwnd:H)->bool{
     ok&=state.manual_rendered>0&&state.manual_rendered<50;
     state.command(hwnd,ID_MANUAL_NEXT);let expected=state.manual_slots;
     ok&=state.manual_page==1&&state.manual_rendered>0;
-    unsafe{SendMessageW(state.controls.manual_rows,0x0186,0,0);}
-    state.command(hwnd,ID_MANUAL_CONFIRM);
+    state.activate_manual_cell(0,0);ok&=matches!(rx.try_recv(),Err(mpsc::TryRecvError::Empty));
+    state.activate_manual_cell(-1,1);ok&=matches!(rx.try_recv(),Err(mpsc::TryRecvError::Empty));
+    state.activate_manual_cell(0,1);
     ok&=matches!(rx.try_recv(),Ok(Action::ManualConfirm(Some((i,code)))) if i==expected&&code==format!("100000{expected:02}"));
     state.busy=false;state.ui_busy.store(false,Ordering::Release);state.clear_manual_rows();state.web_open=false;
     state.command(hwnd,ID_OVERVIEW);

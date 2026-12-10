@@ -7696,7 +7696,7 @@
     "journal": "ops/change-continuity/D173.json",
     "working_branch": "release/d173-rust-v2.0.1",
     "pr": 1013,
-    "latest_checkpoint_id": "D173-E527",
+    "latest_checkpoint_id": "D173-E528",
     "checkpoint_date_vn": "2026-12-10",
     "capture_policy": "AGGREGATE_ALL_MATERIAL_FACTS_IN_ATOMIC_BATCH__VERIFY_READBACK__NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
@@ -15376,8 +15376,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "E527_PARTIAL_NATIVE_AND_RELEASE_PLUMBING",
-    "ci": "E527_EXACT_RETEST_PENDING",
+    "code": "E528_PARTIAL_NATIVE_AND_CHANNEL_PLUMBING",
+    "ci": "E528_EXACT_RETEST_PENDING",
     "release": "HOLD_INCOMPLETE_PARITY",
     "field_pass": false,
     "owner_pass": false,
@@ -16085,7 +16085,7 @@
       "operational_regression_run": 48474191556
     },
     "branch": "release/d173-rust-v2.0.1",
-    "checkpoint": "D173-E527",
+    "checkpoint": "D173-E528",
     "e525_201": {
       "checkpoint": "D173-E525",
       "target_version": "2.0.1",
@@ -16125,6 +16125,11 @@
       "release_held": true,
       "old_client_auto_check": false,
       "source_changes": "window/footer/quick utilities; scoped CI; signed old setup DPAPI fixture; separate 201 gate"
+    },
+    "e528": {
+      "previous_head": "373a109d0ac7cb4373355f189d236b4f66246c7b",
+      "release_held": true,
+      "source_changes": "native PickList action grid and protected 201 channel publication"
     }
   }
 }
