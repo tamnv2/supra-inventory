@@ -18,10 +18,10 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E522",
+    "checkpoint_id": "D173-E523",
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "E522_POST_MERGE_PROVENANCE_FIX_CODED__HOTFIX_GUARDS_AND_SIGNED_RELEASE_PENDING",
+    "status": "E523_RELEASE_PACKAGE_CRLF_REPAIR_CODED__EXACT_REPAIR_CI_PENDING",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
@@ -39,7 +39,7 @@
     "ci_scoped_pass": true,
     "release_technical_pass": false,
     "target_agent_version": "2.0.0",
-    "scope": "PR1006 merged with E521 guards PASS; protected gate denied because GitHub removed run PR links; Owner authorizes single bounded E522 hotfix and protected independent Rust release.",
+    "scope": "E522 merged and protected gate PASS; gateway configuration passes on attempt 2; signed packaging fails to read Cargo version; narrow LF/CRLF repair and exact bounded release-tool provenance.",
     "parity_verified_items": 92,
     "parity_coded_items": 0,
     "parity_todo_items": 0,
@@ -346,10 +346,10 @@
     "pr": 1006,
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "target_version": "2.0.0",
-    "checkpoint": "D173-E522",
+    "checkpoint": "D173-E523",
     "code": "E520_EXACT_SOURCE_CODE_PASS",
     "ci": "E520_EXACT_REQUIRED_CI_14_OF_14_PASS",
-    "release": "E521_MERGED__POST_MERGE_METADATA_GATE_FAILED__E522_REPAIR_PENDING",
+    "release": "E523_RELEASE_PACKAGE_CRLF_REPAIR_CODED__EXACT_REPAIR_CI_PENDING",
     "core_ci_run": 48474192132,
     "core_ci_source_sha": "b1d1d1007fb2f24e922dc75317a3de8f2e98cdc5",
     "host_ci_run": 48442205001,
@@ -987,6 +987,44 @@
       "field_pass": false,
       "accepted_production_base_promoted": false,
       "status": "E522_POST_MERGE_PROVENANCE_FIX_CODED__HOTFIX_GUARDS_AND_SIGNED_RELEASE_PENDING"
+    },
+    "e523_release_package_repair": {
+      "checkpoint": "D173-E523",
+      "source_pr": 1006,
+      "source_ci_sha": "b1d1d1007fb2f24e922dc75317a3de8f2e98cdc5",
+      "previous_merge": "2d468cfb6af5a98aa83106cba4542c99961196e6",
+      "previous_hotfix_pr": 1010,
+      "previous_hotfix_head": "ebe71696d47bca677cdfdf346d48c9ba4eda02c4",
+      "previous_guard_runs": {
+        "authority": 48478685345,
+        "continuity": 48478684750,
+        "isolation": 48478685409
+      },
+      "previous_native_run": 48478685202,
+      "previous_regression_run": 48478685468,
+      "release_run": 48478784173,
+      "release_attempt": 2,
+      "gate_job": 148926416469,
+      "gate": "PASS",
+      "signed_job": 148926580369,
+      "gateway_configuration": "PASSED_FORMAT_CHECK",
+      "failure": "Rust v2 version unavailable",
+      "source_version": "2.0.0",
+      "root_cause": "CRLF_SENSITIVE_REGEX_REPRODUCED__WINDOWS_CHECKOUT_LINE_ENDING_NOT_DIRECTLY_CAPTURED",
+      "scope": [
+        "relay-agent-rust/tools/stage-signed-package.ps1",
+        "relay-agent-rust/tools/check-protected-release.py",
+        "ops/project-state.json",
+        "ops/change-continuity/D173.json",
+        "ops/current-context.json",
+        "ops/d173-rust-v2-release-authorization.json"
+      ],
+      "repair_branch": "fix/d173-rust-release-package-crlf",
+      "original_receipt_pins_unchanged": true,
+      "new_native_and_regression_and_guards_required": true,
+      "release_technical_pass": false,
+      "field_pass": false,
+      "status": "E523_RELEASE_PACKAGE_CRLF_REPAIR_CODED__EXACT_REPAIR_CI_PENDING"
     }
   }
 }

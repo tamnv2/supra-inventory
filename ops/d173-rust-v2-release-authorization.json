@@ -29,5 +29,13 @@
       "continuity": 48477840457,
       "isolation": 48477840360
     }
+  },
+  "package_recovery": {
+    "checkpoint": "D173-E523",
+    "previous_merge": "2d468cfb6af5a98aa83106cba4542c99961196e6",
+    "branch": "fix/d173-rust-release-package-crlf",
+    "failed_run": 48478784173,
+    "failed_attempt": 2,
+    "failed_job": 148926580369
   }
 }

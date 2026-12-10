@@ -63,7 +63,15 @@ function Test-PayloadPath([string]$name) {
             $part.Split('.')[0] -match '^(|CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$') { throw 'Runtime path outside installer policy' }
     }
 }
-$match = [regex]::Match((Get-Content -Raw -LiteralPath (Join-Path $root 'Cargo.toml')), '(?m)^version = "(2\.[0-9]+\.[0-9]+)"$')
+# Windows checkout may convert LF to CRLF. Match the exact version line
+# in either representation, without accepting prerelease/suffix text.
+$versionPattern = '(?m)^version = "(2\.[0-9]+\.[0-9]+)"\r?$'
+foreach ($lineEnding in @([string][char]10, ([string][char]13 + [string][char]10))) {
+    $sample = [regex]::Match(('version = "2.0.0"' + $lineEnding), $versionPattern)
+    if (-not $sample.Success -or $sample.Groups[1].Value -cne '2.0.0') { throw 'Rust version line ending regression' }
+    if ([regex]::IsMatch(('version = "2.0.0-beta"' + $lineEnding), $versionPattern)) { throw 'Rust prerelease version rejected' }
+}
+$match = [regex]::Match((Get-Content -Raw -LiteralPath (Join-Path $root 'Cargo.toml')), $versionPattern)
 if (-not $match.Success) { throw 'Rust v2 version unavailable' }
 $version = $match.Groups[1].Value
 $v = $version.Split('.')

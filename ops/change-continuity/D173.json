@@ -7,11 +7,11 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E522",
+    "id": "D173-E523",
     "date_vn": "2026-12-10",
-    "summary": "PR1006 merged with E521 guards PASS; protected gate denied because GitHub removed run PR links; Owner authorizes single bounded E522 hotfix and protected independent Rust release.",
-    "status": "E522_POST_MERGE_PROVENANCE_FIX_CODED__HOTFIX_GUARDS_AND_SIGNED_RELEASE_PENDING",
-    "branch": "fix/d173-post-merge-provenance",
+    "summary": "E522 merged and protected gate PASS; gateway configuration passes on attempt 2; signed packaging fails to read Cargo version; narrow LF/CRLF repair and exact bounded release-tool provenance.",
+    "status": "E523_RELEASE_PACKAGE_CRLF_REPAIR_CODED__EXACT_REPAIR_CI_PENDING",
+    "branch": "fix/d173-rust-release-package-crlf",
     "pr": 1006,
     "field_pass": false,
     "owner_pass": false,
@@ -12191,6 +12191,35 @@
       "owner_pass": true,
       "owner_pass_scope": "RUST_2_0_0_CANDIDATE_ONLY",
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E523",
+      "date_vn": "2026-12-10",
+      "kind": "TECHNICAL_FINDING",
+      "owner_approval": true,
+      "change_id": "D173",
+      "topic": "Release packaging line-ending repair following successful E522 provenance and gateway checks",
+      "status": "E523_RELEASE_PACKAGE_CRLF_REPAIR_CODED__EXACT_REPAIR_CI_PENDING",
+      "facts": [
+        "PR1010 merged as 2d468cfb6af5a98aa83106cba4542c99961196e6, final guards PASS; native 5/5 and two regression lanes PASS. Protected release run 48478784173 attempt 1 failed gateway configuration; attempt 2 gate and runtime digest PASS, progressed past gateway/Firebase configuration and key presence to stage-signed-package.ps1 line 67 Rust v2 version unavailable. No signed artifacts or release tags yet.",
+        "Cargo.toml exact source version 2.0.0; existing multiline regex accepts LF and rejects CRLF, reproduced with equivalent Python regex. Windows checkout CRLF is likely but not directly captured. Repair accepts only optional CR before line end, adds LF/CRLF and prerelease rejection self-check in signing script. No Cargo version or application runtime change.",
+        "Owner asks to check and continue existing approved independent release. E523 is limited to packaging parser, protection script and four ops files, requires exact single-commit two-parent recovery immediately after E522; original E520/521/522 pins and checks remain. Require new exact native 5/5, both regression lanes and 3 final guards; existing full hosted component jobs remain pinned to PR1006 as designed. No workflow change, signing bypass, provider mutation, C# v195, D172, Stable or accepted base promotion."
+      ],
+      "evidence": "Run 48478784173 attempt 2; gate 148926416469 PASS; signed 148926580369 FAIL; Cargo version 2.0.0. E523 exact CI and actual Windows signing pending.",
+      "unverified": [
+        "EXACT_E523_CI",
+        "WINDOWS_SIGNED_PACKAGE",
+        "KEY_MATCH",
+        "RELEASE_READBACK",
+        "FIELD"
+      ],
+      "next_action": "Verify exact E523 native, both regressions and final guards, then protected merge and actual signed release.",
+      "working_branch": "fix/d173-rust-release-package-crlf",
+      "source_pr": 1006,
+      "field_pass": false,
+      "owner_pass": true,
+      "owner_pass_scope": "RUST_2_0_0_CANDIDATE_ONLY",
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -12286,7 +12315,7 @@
     ],
     "in_progress": [
       "E308 exact OTA trigger CI PASS; protected Agent195 release pending",
-      "D173-E522: PR1006 merged; post-merge metadata denial; bounded recovery code and receipt metadata, exact hotfix guards pending."
+      "D173-E523: E522 gate PASS, attempt 2 gateway passes; release packaging parser repair and exact repair CI pending."
     ],
     "pending_approval": [
       "E165 2h log cadence 06/08/10/12/14/16/18/20/22/00; Web-to-Service buffered delivery and Service automatic Drive archive; NO LOG CODE until Owner chooses.",
@@ -12307,7 +12336,7 @@
     ],
     "next_actions": [
       "Exact CI and protected OTA publication then real WMS coverage",
-      "D173-E522: verify hotfix PR, final guards, protected gate, signed setup/OTA."
+      "D173-E523: verify exact repair CI, protected merge and signed release."
     ],
     "release_boundary": "D173_E293_WEB3325_PRODUCTION_TECH_PASS__RUN44893780330_ATTEMPT1__FIELD_OWNER_PENDING__D172_HOLD__STABLE_OWNER_GATED",
     "pending": []
@@ -13514,7 +13543,7 @@
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
     "code": "E520_EXACT_SOURCE_CODE_PASS",
     "ci": "E520_EXACT_REQUIRED_CI_14_OF_14_PASS",
-    "release": "E521_MERGED__POST_MERGE_METADATA_GATE_FAILED__E522_REPAIR_PENDING",
+    "release": "E523_RELEASE_PACKAGE_CRLF_REPAIR_CODED__EXACT_REPAIR_CI_PENDING",
     "field_pass": false,
     "owner_pass": true,
     "pr": 1006,
@@ -14170,6 +14199,44 @@
       "field_pass": false,
       "accepted_production_base_promoted": false,
       "status": "E522_POST_MERGE_PROVENANCE_FIX_CODED__HOTFIX_GUARDS_AND_SIGNED_RELEASE_PENDING"
+    },
+    "e523_release_package_repair": {
+      "checkpoint": "D173-E523",
+      "source_pr": 1006,
+      "source_ci_sha": "b1d1d1007fb2f24e922dc75317a3de8f2e98cdc5",
+      "previous_merge": "2d468cfb6af5a98aa83106cba4542c99961196e6",
+      "previous_hotfix_pr": 1010,
+      "previous_hotfix_head": "ebe71696d47bca677cdfdf346d48c9ba4eda02c4",
+      "previous_guard_runs": {
+        "authority": 48478685345,
+        "continuity": 48478684750,
+        "isolation": 48478685409
+      },
+      "previous_native_run": 48478685202,
+      "previous_regression_run": 48478685468,
+      "release_run": 48478784173,
+      "release_attempt": 2,
+      "gate_job": 148926416469,
+      "gate": "PASS",
+      "signed_job": 148926580369,
+      "gateway_configuration": "PASSED_FORMAT_CHECK",
+      "failure": "Rust v2 version unavailable",
+      "source_version": "2.0.0",
+      "root_cause": "CRLF_SENSITIVE_REGEX_REPRODUCED__WINDOWS_CHECKOUT_LINE_ENDING_NOT_DIRECTLY_CAPTURED",
+      "scope": [
+        "relay-agent-rust/tools/stage-signed-package.ps1",
+        "relay-agent-rust/tools/check-protected-release.py",
+        "ops/project-state.json",
+        "ops/change-continuity/D173.json",
+        "ops/current-context.json",
+        "ops/d173-rust-v2-release-authorization.json"
+      ],
+      "repair_branch": "fix/d173-rust-release-package-crlf",
+      "original_receipt_pins_unchanged": true,
+      "new_native_and_regression_and_guards_required": true,
+      "release_technical_pass": false,
+      "field_pass": false,
+      "status": "E523_RELEASE_PACKAGE_CRLF_REPAIR_CODED__EXACT_REPAIR_CI_PENDING"
     }
   }
 }

@@ -7,6 +7,8 @@ RECEIPT = "ops/d173-rust-v2-release-authorization.json"
 PR = 1006
 HOTFIX_BRANCH = "fix/d173-post-merge-provenance"
 GATE_PATH = "relay-agent-rust/tools/check-protected-release.py"
+PACKAGE_PATH = "relay-agent-rust/tools/stage-signed-package.ps1"
+PACKAGE_BRANCH = "fix/d173-rust-release-package-crlf"
 ACCEPTANCE_POLICY = "D173_E518_HOSTED_RUNNER_INITIAL_RELEASE_V1"
 # The exact-source operational run must contain every real hosted evidence job,
 # not merely the two summary job names. No skipped required job is accepted.
@@ -92,6 +94,20 @@ def check_final_guards(head, pr, base, main, prefix, pinned=None):
         n=max(candidates,key=lambda r:r["id"])["id"]
         if pinned is not None and n!=pinned.get(key): deny(prefix+"_GUARD_PIN_"+key)
         check_run_jobs(n,prefix+"_"+key,workflow,jobs,head,pr,base,main)
+def check_package_ci(head, pr, base, main):
+    # The Windows hosted component acceptance jobs are scoped by the existing
+    # workflow to PR1006. Preserve those exact E520 receipts; additionally
+    # require exact native 5/5, both regression lanes and all final guards for
+    # the release-tool-only E523 repair. Do not change the workflow.
+    rows=api(f"actions/runs?head_sha={head}&event=pull_request&per_page=100").get("workflow_runs",[])
+    for key, required in (("core",EXPECTED["core"][1]),
+                          ("operational",["operational-regression","mixed-fleet-regression"])):
+        workflow=EXPECTED[key][0]
+        candidates=[r for r in rows if validate_run(r,head,workflow)]
+        if not candidates: deny("PACKAGE_CI_"+key)
+        check_run_jobs(max(candidates,key=lambda r:r["id"])["id"],
+                       "PACKAGE_"+key,workflow,required,head,pr,base,main)
+    check_final_guards(head,pr,base,main,"PACKAGE")
 def validate_jobs(jobs, required):
     rows={j.get("name"):j for j in jobs}
     return all(name in rows and rows[name].get("conclusion")=="success" for name in required)
@@ -125,8 +141,37 @@ def check():
     receipt_only={RECEIPT,"ops/change-continuity/D173.json","ops/project-state.json","ops/current-context.json"}
     if names(source,head)-receipt_only: deny("SOURCE_DRIFT_AFTER_CI")
     recovery=a.get("post_merge_recovery")
+    package=a.get("package_recovery")
     hotfix=None
-    if main==original:
+    package_pr=None
+    recovery_main=main
+    if package is not None:
+        # A single additional, explicitly bounded packaging repair following
+        # the already verified E522 merge; no arbitrary descendant allowance.
+        recovery_main="2d468cfb6af5a98aa83106cba4542c99961196e6"
+        if package!={"checkpoint":"D173-E523","previous_merge":recovery_main,
+                     "branch":PACKAGE_BRANCH,"failed_run":48478784173,
+                     "failed_attempt":2,"failed_job":148926580369}:
+            deny("PACKAGE_RECOVERY_AUTHORITY")
+        if not ancestor(recovery_main,main) or recovery_main==main:
+            deny("PACKAGE_RECOVERY_ANCESTRY")
+        prior_receipt=json.loads(git("show",recovery_main+":"+RECEIPT))
+        if {k:v for k,v in a.items() if k!="package_recovery"}!=prior_receipt:
+            deny("PACKAGE_RECEIPT_DRIFT")
+        pp=git("rev-list","--parents","-n","1",main).split()
+        if len(pp)!=3 or pp[1]!=recovery_main: deny("PACKAGE_TWO_PARENT_MERGE")
+        package_head=pp[2]
+        if git("rev-list","--parents","-n","1",package_head).split()!=[package_head,recovery_main]:
+            deny("PACKAGE_SINGLE_COMMIT")
+        linked=api(f"commits/{main}/pulls")
+        matches=[p for p in linked if p.get("merge_commit_sha")==main and p.get("head",{}).get("ref")==PACKAGE_BRANCH]
+        if len(matches)!=1: deny("PACKAGE_PR_LINK")
+        package_pr=api(f"pulls/{matches[0]['number']}")
+        if not merged_pr(package_pr,matches[0]["number"],main,package_head,recovery_main,PACKAGE_BRANCH):
+            deny("PACKAGE_PR_RECEIPT")
+        if names(recovery_main,main)!=(receipt_only|{GATE_PATH,PACKAGE_PATH}):
+            deny("PACKAGE_SCOPE")
+    if recovery_main==original:
         if recovery is not None: deny("UNMERGED_RECOVERY")
     else:
         # Only the single Owner-authorized E522 recovery may follow #1006.
@@ -135,23 +180,24 @@ def check():
                          "authority":48477840288,"continuity":48477840457,"isolation":48477840360}}:
             deny("RECOVERY_AUTHORITY")
         original_receipt=json.loads(git("show",original+":"+RECEIPT))
-        if {k:v for k,v in a.items() if k!="post_merge_recovery"}!=original_receipt:
+        if {k:v for k,v in a.items() if k not in ("post_merge_recovery","package_recovery")}!=original_receipt:
             deny("ORIGINAL_RECEIPT_DRIFT")
-        mp=git("rev-list","--parents","-n","1",main).split()
+        mp=git("rev-list","--parents","-n","1",recovery_main).split()
         if len(mp)!=3 or mp[1]!=original: deny("RECOVERY_TWO_PARENT_MERGE")
         hot_head=mp[2]
         if git("rev-list","--parents","-n","1",hot_head).split()!=[hot_head,original]:
             deny("RECOVERY_SINGLE_COMMIT")
-        linked=api(f"commits/{main}/pulls")
-        matches=[p for p in linked if p.get("merge_commit_sha")==main and p.get("head",{}).get("ref")==HOTFIX_BRANCH]
+        linked=api(f"commits/{recovery_main}/pulls")
+        matches=[p for p in linked if p.get("merge_commit_sha")==recovery_main and p.get("head",{}).get("ref")==HOTFIX_BRANCH]
         if len(matches)!=1: deny("RECOVERY_PR_LINK")
         hotfix=api(f"pulls/{matches[0]['number']}")
-        if not merged_pr(hotfix,matches[0]["number"],main,hot_head,original,HOTFIX_BRANCH):
+        if not merged_pr(hotfix,matches[0]["number"],recovery_main,hot_head,original,HOTFIX_BRANCH):
             deny("RECOVERY_PR_RECEIPT")
-        if names(original,main)!=(receipt_only|{GATE_PATH}): deny("RECOVERY_SCOPE")
+        if names(original,recovery_main)!=(receipt_only|{GATE_PATH}): deny("RECOVERY_SCOPE")
     # The only permitted application-tree difference is this gate itself.
     # Packaging, runtime, tests, workflows and all unrelated paths stay exact.
-    if names(source,main,"relay-agent-rust/")-({GATE_PATH} if hotfix else set()):
+    allowed_tool_drift=({GATE_PATH} if hotfix else set())|({PACKAGE_PATH} if package_pr else set())
+    if names(source,main,"relay-agent-rust/")-allowed_tool_drift:
         deny("SOURCE_DRIFT_AFTER_CI")
     allowed={
         ".github/workflows/agent-rust-core-ci.yml",".github/workflows/agent-rust-legacy-baseline.yml",
@@ -172,6 +218,8 @@ def check():
     check_final_guards(head,pr,base,main,"FINAL",recovery["final_guard_runs"] if recovery else None)
     if hotfix is not None:
         check_final_guards(hotfix["head"]["sha"],hotfix,original,main,"RECOVERY")
+    if package_pr is not None:
+        check_package_ci(package_pr["head"]["sha"],package_pr,recovery_main,main)
     print("RUST_PROTECTED_RELEASE_GATE_PASS")
 if __name__=="__main__":
     check()
