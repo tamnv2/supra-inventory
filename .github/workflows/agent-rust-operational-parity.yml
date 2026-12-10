@@ -1,0 +1,45 @@
+name: D173 Rust isolated operational and mixed-fleet regression
+on:
+  pull_request:
+    paths:
+      - 'relay-agent-rust/**'
+      - '.github/workflows/agent-rust-operational-parity.yml'
+      - 'relay-agent/**'
+      - 'relay-agent-webview2-host/**'
+permissions:
+  contents: read
+concurrency:
+  group: rust-v2-operational-regression-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+# Scoped regression lanes only. The protected gate requires the distinct full
+# operational-parity and mixed-fleet jobs, intentionally not asserted here.
+# Do not rename these jobs to satisfy the gate until actual coverage exists.
+jobs:
+  operational-regression:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-rust-v2-cargo-${{ hashFiles('relay-agent-rust/Cargo.lock') }}
+      - name: Source-pinned operational regression and quota differential
+        shell: pwsh
+        run: ./relay-agent-rust/tools/run-parity-regression.ps1 -Lane operational
+  mixed-fleet-regression:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-rust-v2-cargo-${{ hashFiles('relay-agent-rust/Cargo.lock') }}
+      - name: Exact v195 session CAS and deterministic generation regression
+        shell: pwsh
+        run: ./relay-agent-rust/tools/run-parity-regression.ps1 -Lane mixed
