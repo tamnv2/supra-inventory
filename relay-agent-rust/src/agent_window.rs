@@ -29,6 +29,9 @@ struct Rect{left:i32,top:i32,right:i32,bottom:i32}
 #[derive(Default)]
 struct Point{x:i32,y:i32}
 #[repr(C)]
+struct ScrollInfo{size:u32,mask:u32,min:i32,max:i32,page:u32,pos:i32,track:i32}
+impl ScrollInfo{fn new(mask:u32)->Self{Self{size:std::mem::size_of::<Self>()as u32,mask,min:0,max:0,page:0,pos:0,track:0}}}
+#[repr(C)]
 struct GuiThreadInfo{size:u32,flags:u32,active:H,focus:H,capture:H,menu_owner:H,move_size:H,caret:H,caret_rect:Rect}
 #[repr(C)]
 struct Msg{hwnd:H,msg:u32,w:usize,l:isize,time:u32,point:Point,private:u32}
@@ -90,6 +93,9 @@ extern "system"{
     fn GetAncestor(hwnd:H,flags:u32)->H;
     fn IsWindowEnabled(hwnd:H)->i32;
     fn GetSystemMetrics(index:i32)->i32;
+    fn GetScrollInfo(hwnd:H,bar:i32,info:*mut ScrollInfo)->i32;
+    fn SetScrollInfo(hwnd:H,bar:i32,info:*const ScrollInfo,redraw:i32)->i32;
+    fn ShowScrollBar(hwnd:H,bar:i32,show:i32)->i32;
     fn IsWindowVisible(hwnd:H)->i32;
     fn IsWindow(hwnd:H)->i32;
     fn IsIconic(hwnd:H)->i32;
@@ -1854,7 +1860,7 @@ struct Controls{title:H,sidebar_version:H,quick_title:H,quick_network:H,quick_lo
     login:H,code:H,logout:H,exit:H,exit_menu:H,handoff_nav:H,background:H,nav_up:H,nav_down:H,status:H,runtime:H,overview_tab:H,web_tab:H,
     web_open:H,web_check:H,web_protect:H,web_stop:H,web_reset:H,web_monitor:H,storage_open:H,storage_move:H,storage_refresh:H,storage_size:H,repair_button:H,viewport:H,
     manual_tab:H,manual_label:H,manual_status:H,manual_bulk:Cell<bool>,manual_query:H,manual_search:H,manual_rows:H,manual_confirm:H,manual_all:H,manual_prev:H,manual_next:H,manual_page_text:H,
-    sku_tab:H,sku_refresh:H,sku_run:H,sku_rows:H,sku_manual_grid:H,sku_manual_label:H,sku_context:H,sku_progress:H,sku_summary:H,network:H,network_refresh:H,network_config:H,network_test:H,pda_tab:H,pda_refresh:H,pda_kick:H,pda_close:H,pda_call:H,pda_chat:H,pda_message:H,pda_resolve:H,pda_bulk:H,pda_bulk_proof:H,pda_remote:H,pda_rows:H,roster_filters:[H;5],roster_filter:Cell<usize>,roster_group:H,roster_privileged:Cell<bool>,roster_search:H,roster_summary:H,overview_fleet:H,roster_notices:[H;ROSTER_NOTICE_COUNT],shift_tab:H,shift_status:H,shift_yes:H,shift_no:H,shift_extend:H,shift_cancel:H,shift_early:H,handoff_label:H,handoff_rows:H,handoff_refresh:H,handoff_send:H,history_tab:H,history_status:H,history_grid:H,log_status:H,log_open:H,log_send:H,log_support:H,lock_tab:H,lock_status:H,lock_grid:H,lock_unlock:H,performance_tab:H,desktop_title:H,desktop_interval:H,desktop_values:H,desktop_chart:H,usage_tab:H,usage_range:H,usage_refresh:H,usage_export_mode:H,usage_export:H,usage_status:H,usage_local:H,usage_grid:H,usage_cards:H,usage_details:H,update_button:H,autostart:H,theme_label:H,theme_track:H,theme_caption:H,theme_icons:H}
+    sku_tab:H,sku_refresh:H,sku_run:H,sku_rows:H,sku_manual_grid:H,sku_manual_label:H,sku_context:H,sku_progress:H,sku_summary:H,network:H,network_refresh:H,network_config:H,network_test:H,pda_tab:H,pda_refresh:H,pda_kick:H,pda_close:H,pda_call:H,pda_chat:H,pda_message:H,pda_resolve:H,pda_bulk:H,pda_bulk_proof:H,pda_remote:H,pda_rows:H,roster_toolbar:H,roster_offset:Cell<i32>,roster_filters:[H;5],roster_filter:Cell<usize>,roster_group:H,roster_privileged:Cell<bool>,roster_search:H,roster_summary:H,overview_fleet:H,roster_notices:[H;ROSTER_NOTICE_COUNT],shift_tab:H,shift_status:H,shift_yes:H,shift_no:H,shift_extend:H,shift_cancel:H,shift_early:H,handoff_label:H,handoff_rows:H,handoff_refresh:H,handoff_send:H,history_tab:H,history_status:H,history_grid:H,log_status:H,log_open:H,log_send:H,log_support:H,lock_tab:H,lock_status:H,lock_grid:H,lock_unlock:H,performance_tab:H,desktop_title:H,desktop_interval:H,desktop_values:H,desktop_chart:H,usage_tab:H,usage_range:H,usage_refresh:H,usage_export_mode:H,usage_export:H,usage_status:H,usage_local:H,usage_grid:H,usage_cards:H,usage_details:H,update_button:H,autostart:H,theme_label:H,theme_track:H,theme_caption:H,theme_icons:H}
 fn child(parent:H,instance:H,class:&str,title:&str,id:u16,style:u32,ex:u32)->io::Result<H>{
     let style=if class=="BUTTON"&&id!=ID_AUTOSTART{style|0x0b}else if class=="COMBOBOX"{style|0x10|0x200}else{style};
     let hwnd=unsafe{CreateWindowExW(ex,wide(class).as_ptr(),wide(title).as_ptr(),
@@ -1862,6 +1868,23 @@ fn child(parent:H,instance:H,class:&str,title:&str,id:u16,style:u32,ex:u32)->io:
     if hwnd.is_null(){return Err(io::Error::last_os_error());}
     unsafe{SendMessageW(hwnd,WM_SETFONT,agent_theme::font(hwnd) as usize,1);}
     Ok(hwnd)
+}
+// The v195 roster toolbar is one clipped, horizontally scrollable row.
+// Its child controls retain their original IDs and command routing.
+const ROSTER_TOOLBAR_CLASS:&str="SupraInventoryRustRosterToolbar";
+unsafe extern "system" fn roster_toolbar_proc(hwnd:H,msg:u32,w:usize,l:isize)->isize{
+    if let Some(result)=agent_theme::message(hwnd,msg,w,l,false){return result;}
+    let root=GetAncestor(hwnd,2);
+    match msg{
+        WM_COMMAND=>SendMessageW(root,msg,w,l),
+        WM_HSCROLL if l==0=>SendMessageW(root,msg,w,hwnd as isize),
+        _=>DefWindowProcW(hwnd,msg,w,l),
+    }
+}
+fn register_roster_toolbar(instance:H)->io::Result<()>{
+    let name=wide(ROSTER_TOOLBAR_CLASS);
+    let class=WndClass{style:3,proc:Some(roster_toolbar_proc),cls_extra:0,wnd_extra:0,instance,icon:ptr::null_mut(),cursor:unsafe{LoadCursorW(ptr::null_mut(),32512usize as *const u16)},background:6usize as H,menu:ptr::null(),class:name.as_ptr()};
+    if unsafe{RegisterClassW(&class)}==0{Err(io::Error::last_os_error())}else{Ok(())}
 }
 // Owned proof window; keep worker events flowing without a nested loop.
 const PROOF_CLASS:&str="SupraInventoryRustV2ActionProof";
@@ -2522,6 +2545,8 @@ impl Controls{
         }
         let bars=CommonControls{size:std::mem::size_of::<CommonControls>() as u32,classes:4};
         if unsafe{InitCommonControlsEx(&bars)}==0{return Err(io::Error::last_os_error());}
+        let roster_toolbar=child(hwnd,instance,ROSTER_TOOLBAR_CLASS,"",0,0x02000000|0x00100000,0x00010000)?;
+        let roster_button=|s:&str,id:u16|child(roster_toolbar,instance,"BUTTON",s,id,WS_TABSTOP,0);
         let c=Self{
             title:label("Phát triển hệ thống · tamnv2 | Pick Pack 1291")?,
             sidebar_version:label(concat!("Agent v",env!("CARGO_PKG_VERSION")))?,
@@ -2558,7 +2583,7 @@ impl Controls{
             sku_context:label("Chưa xác minh vai trò Agent và Web Agent.")?,sku_progress:label("")?,sku_summary:label("Chưa có trạng thái SKU.")?,
             network:label("Mạng: Chưa xác định")?,network_refresh:button("Kiểm tra mạng",ID_NETWORK_REFRESH)?,
             network_config:button("Chọn mạng / Ưu tiên",ID_NETWORK_CONFIG)?,network_test:button("Thử kết nối Worker",ID_NETWORK_TEST)?,
-            pda_tab:button("Danh sách phiên",ID_PDA_TAB)?,pda_refresh:button("Làm mới danh sách",ID_ROSTER_REFRESH)?,pda_kick:button("Kích User",ID_PICKER_KICK)?,pda_close:button("Dừng gọi",ID_CALL_CLOSE)?,pda_call:button("Gọi về bàn CV",ID_PICKER_CALL)?,pda_chat:button("Gửi chat",ID_PICKER_CHAT)?,pda_message:edit(ID_PICKER_MESSAGE,0)?,pda_resolve:button("Kết thúc cuộc gọi chọn",ID_CALL_RESOLVE)?,pda_bulk:button("Kích tất cả",ID_BULK_PREVIEW)?,pda_bulk_proof:edit(ID_BULK_PROOF,0x20)?,pda_remote:button("Kích Web / Agent",ID_REMOTE_ISSUE)?,pda_rows:create_report_grid_id(hwnd,instance,&[("Nhà thầu",106),("Mã nhân viên / User",155),("Họ và tên",185),("Vị trí",100),("Phiên bản / Kênh",176),("Đăng nhập",126),("Hoạt động gần nhất",164),("Trạng thái",235),("Kích User",96),("Chuyên viên",118),("Kết thúc",82)],true,ID_ROSTER_GRID)?,roster_filters:[button("Tất cả (—)",240)?,button("Agent (—)",241)?,button("Web (—/—)",242)?,button("Picker (—)",243)?,button("Reporter (—)",244)?],roster_filter:Cell::new(0),roster_group:button("Liên hệ",ID_ROSTER_GROUP)?,roster_privileged:Cell::new(false),roster_search:edit(ID_ROSTER_SEARCH,0)?,roster_summary:label("Danh sách phiên chưa xác minh")?,overview_fleet:create_report_grid(hwnd,instance,&[("User",90),("Máy",120),("Vai trò",100),("Web",105),("Build",55),("Lần cuối",75)])?,
+            pda_tab:button("Danh sách phiên",ID_PDA_TAB)?,pda_refresh:roster_button("Làm mới danh sách",ID_ROSTER_REFRESH)?,pda_kick:button("Kích User",ID_PICKER_KICK)?,pda_close:roster_button("Dừng gọi",ID_CALL_CLOSE)?,pda_call:button("Gọi về bàn CV",ID_PICKER_CALL)?,pda_chat:button("Gửi chat",ID_PICKER_CHAT)?,pda_message:edit(ID_PICKER_MESSAGE,0)?,pda_resolve:button("Kết thúc cuộc gọi chọn",ID_CALL_RESOLVE)?,pda_bulk:roster_button("Kích tất cả",ID_BULK_PREVIEW)?,pda_bulk_proof:edit(ID_BULK_PROOF,0x20)?,pda_remote:button("Kích Web / Agent",ID_REMOTE_ISSUE)?,pda_rows:create_report_grid_id(hwnd,instance,&[("Nhà thầu",106),("Mã nhân viên / User",155),("Họ và tên",185),("Vị trí",100),("Phiên bản / Kênh",176),("Đăng nhập",126),("Hoạt động gần nhất",164),("Trạng thái",235),("Kích User",96),("Chuyên viên",118),("Kết thúc",82)],true,ID_ROSTER_GRID)?,roster_toolbar,roster_offset:Cell::new(0),roster_filters:[roster_button("Tất cả (—)",240)?,roster_button("Agent (—)",241)?,roster_button("Web (—/—)",242)?,roster_button("Picker (—)",243)?,roster_button("Reporter (—)",244)?],roster_filter:Cell::new(0),roster_group:roster_button("Liên hệ",ID_ROSTER_GROUP)?,roster_privileged:Cell::new(false),roster_search:child(roster_toolbar,instance,"EDIT","",ID_ROSTER_SEARCH,WS_TABSTOP|0x80,0x200)?,roster_summary:label("Danh sách phiên chưa xác minh")?,overview_fleet:create_report_grid(hwnd,instance,&[("User",90),("Máy",120),("Vai trò",100),("Web",105),("Build",55),("Lần cuối",75)])?,
             roster_notices,
             shift_tab:button("Ca vận hành",ID_SHIFT_TAB)?,shift_status:label("Chưa xác minh lịch vận hành.")?,
             shift_yes:button("Có tăng ca",ID_SHIFT_YES)?,shift_no:button("Không tăng ca",ID_SHIFT_NO)?,
@@ -2647,6 +2672,7 @@ impl Controls{
         at(self.theme_caption,nav_x,footer+224,nav_w,18);
         at(self.sidebar_version,nav_x,footer+244,nav_w,22);
         let overview=!(web||manual||sku||pda||shift||history||locks||usage||performance);
+        if !authenticated||!(overview||pda){unsafe{ShowWindow(self.roster_toolbar,0);}if !authenticated{self.roster_offset.set(0);}}
         self.agent_panel.set(false);self.manual_on_overview.set(false);self.desktop_panel.set(performance);
         for h in [self.compact_agent,self.compact_pick,self.compact_resources,self.web_tools,self.web_title,self.web_empty]{unsafe{ShowWindow(h,0);}}
         for h in [self.heading,self.user_label,self.user,self.login,self.code,self.logout,self.exit,self.exit_menu,self.handoff_nav,self.background,self.update_button]{
@@ -2864,10 +2890,8 @@ impl Controls{
         unsafe{MoveWindow(self.pda_rows,scale(rx),grid_y,scale(rw).max(1),(scale(12+h)-grid_y).max(1),1);}
         fit_roster_columns(self.pda_rows);
     }
-    // D119AgentFeatures.cs LayoutD173RosterToolbar: search, five filters,
-    // refresh/close/group/bulk. Measure native text; wrap only when narrow.
-    // The narrow wrap is a conservative candidate fallback, not a claim of
-    // pixel parity with the v195 horizontal scrolling toolbar.
+    // D119AgentFeatures.cs LayoutD173RosterToolbar: one measured row,
+    // action group right-aligned when it fits; horizontal scroll otherwise.
     fn layout_roster_toolbar(&self,dpi:u32,x:i32,y:i32,width:i32,authenticated:bool)->i32{
         let scale=|v:i32|(v*dpi as i32/96).max(1);
         let width=width.max(1);let gap=scale(4);let height=scale(28);
@@ -2878,26 +2902,47 @@ impl Controls{
         for &c in &controls{unsafe{ShowWindow(c,if authenticated{5}else{0});}}
         unsafe{ShowWindow(self.roster_summary,if authenticated{0}else{5});}
         if !authenticated{
-            unsafe{MoveWindow(self.roster_summary,x,y,width,height,1);}
+            self.roster_offset.set(0);
+            unsafe{ShowWindow(self.roster_toolbar,0);MoveWindow(self.roster_summary,x,y,width,height,1);}
             return y+height+gap;
         }
         let desired:Vec<i32>=controls.iter().enumerate().map(|(i,&c)|if i==0{(width/11).clamp(scale(74),scale(110))}else{(agent_theme::measure_label(c,scale(2048),false).0+scale(18)).max(scale(48))}).collect();
-        let (positions,rows)=roster_toolbar_positions(width,gap,&desired,6);
-        for (&c,&(cx,row,cw)) in controls.iter().zip(&positions){unsafe{MoveWindow(c,x+cx,y+row*(height+gap),cw,height,1);}}
-        y+rows*(height+gap)+scale(6)
+        let (positions,content_width)=roster_toolbar_positions(width,gap,&desired,6);
+        let overflow=content_width>width;
+        let offset=self.roster_offset.get().clamp(0,(content_width-width).max(0));self.roster_offset.set(offset);
+        let toolbar_height=scale(if overflow{53}else{35});
+        let mut info=ScrollInfo::new(0x7);info.max=content_width-1;info.page=width as u32;info.pos=offset;
+        unsafe{
+            MoveWindow(self.roster_toolbar,x,y,width,toolbar_height,1);
+            SetScrollInfo(self.roster_toolbar,0,&info,1);
+            ShowScrollBar(self.roster_toolbar,0,overflow as i32);
+            for (&c,&(cx,cw)) in controls.iter().zip(&positions){MoveWindow(c,cx-offset,scale(3),cw,height,1);}
+            ShowWindow(self.roster_toolbar,5);
+        }
+        y+toolbar_height+scale(6)
+    }
+    fn scroll_roster_toolbar(&self,request:u16){
+        let mut info=ScrollInfo::new(0x17);
+        if unsafe{GetScrollInfo(self.roster_toolbar,0,&mut info)}==0{return;}
+        let limit=(info.max-info.page as i32+1).max(0);
+        let step=(32*unsafe{GetDpiForWindow(self.roster_toolbar)}.max(96)as i32/96).max(1);
+        self.roster_offset.set(roster_scroll_position(request,info.pos,info.track,info.page as i32,limit,step));
     }
 }
-fn roster_toolbar_positions(width:i32,gap:i32,desired:&[i32],action_offset:usize)->(Vec<(i32,i32,i32)>,i32){
+fn roster_scroll_position(request:u16,pos:i32,track:i32,page:i32,limit:i32,step:i32)->i32{
+    let next=match request{0=>pos-step,1=>pos+step,2=>pos-page,3=>pos+page,4|5=>track,6=>0,7=>limit,_=>pos};
+    next.clamp(0,limit.max(0))
+}
+fn roster_toolbar_positions(width:i32,gap:i32,desired:&[i32],action_offset:usize)->(Vec<(i32,i32)>,i32){
     let width=width.max(1);let gap=gap.max(0);
-    let widths:Vec<_>=desired.iter().map(|&w|w.clamp(1,width)).collect();
+    let widths:Vec<_>=desired.iter().map(|&w|w.max(1)).collect();
     let required=widths.iter().sum::<i32>()+gap*(widths.len().saturating_sub(1) as i32);
-    let mut positions=Vec::with_capacity(widths.len());let mut x=0;let mut row=0;
+    let mut positions=Vec::with_capacity(widths.len());let mut x=0;
     for (i,&w) in widths.iter().enumerate(){
         if required<=width&&i==action_offset{x=width-widths[i..].iter().sum::<i32>()-gap*(widths.len()-i-1)as i32;}
-        if x>0&&x+w>width{row+=1;x=0;}
-        positions.push((x,row,w));x+=w+gap;
+        positions.push((x,w));x+=w+gap;
     }
-    (positions,row+1)
+    (positions,required.max(width))
 }
 // Source oracle: D173E179OverviewNoScroll.cs E207/E182. Pure geometry
 // deliberately uses logical pixels so native DPI conversion happens once.
@@ -4055,6 +4100,9 @@ unsafe extern "system" fn wndproc(hwnd:H,msg:u32,w:usize,l:isize)->isize{
                 match msg{
                     WM_COMMAND if (w&0xffff) as u16==ID_DESKTOP_INTERVAL=>state.desktop_sync(hwnd,IsWindowVisible(hwnd)!=0),
                     WM_COMMAND=>state.command(hwnd,(w&0xffff) as u16),
+                    WM_HSCROLL if l as H==state.controls.roster_toolbar=>{
+                        if state.authenticated&&state.roster_active(){state.controls.scroll_roster_toolbar((w&0xffff)as u16);state.layout(hwnd,false);}
+                    },
                     WM_HSCROLL if l as H==state.controls.theme_track=>{
                         let value=SendMessageW(state.controls.theme_track,0x400,0,0);
                         if !proof_open()&&value!=agent_theme::choice().index() as isize{
@@ -4093,7 +4141,7 @@ fn create_window()->io::Result<(H,Controls)>{
         icon,cursor:unsafe{LoadCursorW(ptr::null_mut(),32512usize as *const u16)},
         background:6usize as H,menu:ptr::null(),class:name.as_ptr()};
     if unsafe{RegisterClassW(&class)}==0{return Err(io::Error::last_os_error());}
-    register_proof(instance)?;register_consent(instance)?;register_sku_approval(instance)?;register_network_editor(instance)?;desktop_chart::register(instance)?;agent_usage_cards::register(instance)?;
+    register_proof(instance)?;register_consent(instance)?;register_sku_approval(instance)?;register_network_editor(instance)?;register_roster_toolbar(instance)?;desktop_chart::register(instance)?;agent_usage_cards::register(instance)?;
     let hwnd=unsafe{CreateWindowExW(0,name.as_ptr(),wide(concat!("Agent Auto Confirm Pick Pack v",env!("CARGO_PKG_VERSION"))).as_ptr(),
         WS_AGENT_MAIN,i32::MIN,i32::MIN,1120,790,ptr::null_mut(),ptr::null_mut(),instance,ptr::null_mut())};
     if hwnd.is_null(){return Err(io::Error::last_os_error());}
@@ -4465,10 +4513,17 @@ mod handoff_tests{
     }
     #[test]fn roster_toolbar_measures_and_keeps_actions_reachable(){
         let widths=[100,90,75,95,90,100,90,75,80,90];
-        let (wide,rows)=roster_toolbar_positions(1200,4,&widths,6);assert_eq!(rows,1);assert_eq!(wide.last().unwrap().0+wide.last().unwrap().2,1200);
-        let (narrow,rows)=roster_toolbar_positions(360,4,&widths,6);assert!(rows>1);
-        for &(x,_,w) in &narrow{assert!(x>=0&&x+w<=360);}
-        for pair in narrow.windows(2){if pair[0].1==pair[1].1{assert!(pair[0].0+pair[0].2<=pair[1].0);}}
+        let (wide,extent)=roster_toolbar_positions(1200,4,&widths,6);assert_eq!(extent,1200);assert_eq!(wide.last().unwrap().0+wide.last().unwrap().1,1200);
+        let (narrow,extent)=roster_toolbar_positions(360,4,&widths,6);assert!(extent>360);
+        assert_eq!(narrow.iter().map(|p|p.1).collect::<Vec<_>>(),widths);
+        for pair in narrow.windows(2){assert_eq!(pair[0].0+pair[0].1+4,pair[1].0);}
+        let limit=extent-360;let last=narrow.last().unwrap();assert_eq!(last.0+last.1-limit,360);
+        assert_eq!(roster_scroll_position(7,0,0,360,limit,32),limit);
+        assert_eq!(roster_scroll_position(0,0,0,360,limit,32),0);
+        assert_eq!(roster_scroll_position(5,0,123,360,limit,32),123);
+        assert_eq!(roster_scroll_position(3,limit-1,0,360,limit,32),limit);
+        assert_eq!(roster_scroll_position(6,limit,0,360,limit,32),0);
+        assert_eq!(roster_toolbar_positions(30,4,&[100],6),(vec![(0,100)],100));
     }
     #[test]fn roster_filter_uses_typed_source_fields_not_status_or_display_separator(){
         use supra_agent_core::roster_view::{self,Filter};

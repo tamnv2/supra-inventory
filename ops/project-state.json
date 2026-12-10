@@ -7696,7 +7696,7 @@
     "journal": "ops/change-continuity/D173.json",
     "working_branch": "release/d173-rust-v2.0.1",
     "pr": 1013,
-    "latest_checkpoint_id": "D173-E532",
+    "latest_checkpoint_id": "D173-E533",
     "checkpoint_date_vn": "2026-12-10",
     "capture_policy": "AGGREGATE_ALL_MATERIAL_FACTS_IN_ATOMIC_BATCH__VERIFY_READBACK__NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
@@ -15377,7 +15377,7 @@
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
     "code": "E531_PARTIAL_NATIVE_PARITY",
-    "ci": "E532_EXACT_RETEST_PENDING",
+    "ci": "E533_EXACT_RETEST_PENDING",
     "release": "HOLD_INCOMPLETE_PARITY",
     "field_pass": false,
     "owner_pass": false,
@@ -16085,7 +16085,7 @@
       "operational_regression_run": 48474191556
     },
     "branch": "release/d173-rust-v2.0.1",
-    "checkpoint": "D173-E532",
+    "checkpoint": "D173-E533",
     "e525_201": {
       "checkpoint": "D173-E525",
       "target_version": "2.0.1",
@@ -16190,6 +16190,31 @@
       "failure": "AUTHORITY_GUARD_FAIL: latest checkpoint mismatch",
       "root_cause": "E531 updated state and journal checkpoint but left current_governance_work.checkpoint_id at E530",
       "repair": "Synchronize current-context index with journal/state/manifest without changing guard logic",
+      "release_held": true
+    },
+    "e533": {
+      "previous_exact_ci": {
+        "source_sha": "3319f8c61375a02765917a2502166e0efc271d67",
+        "core": 48505485068,
+        "authority": 48505485459,
+        "continuity": 48505485105,
+        "isolation": 48505485918,
+        "operational": 48505485100,
+        "jobs_pass": 14,
+        "jobs_total": 14,
+        "windows_job": 149013710900,
+        "legacy_diagnostic": 48505485592,
+        "legacy_fail": [
+          "E190",
+          "E019",
+          "UI",
+          "E278"
+        ],
+        "full_visual": false,
+        "full_mixed": false,
+        "signed_upgrade": false
+      },
+      "source_changes": "Replace narrow roster wrap with native clipped single-row horizontal scrollbar per v195 D119AgentFeatures.cs LayoutD173RosterToolbar; preserve original action IDs and RBAC; add geometry/scroll tests. No business or release gate changes.",
       "release_held": true
     }
   }

@@ -7,10 +7,10 @@
   "pr": 1013,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E532",
+    "id": "D173-E533",
     "date_vn": "2026-12-10",
-    "summary": "Repair E531 authority index checkpoint mismatch",
-    "status": "E532_AUTHORITY_INDEX_COUPLING_REPAIRED__EXACT_CI_PENDING__FULL_PARITY_HOLD",
+    "summary": "Restore v195 one-row roster toolbar horizontal scrolling",
+    "status": "E533_V195_ROSTER_HORIZONTAL_SCROLL_CODED__EXACT_CI_PENDING__FULL_PARITY_HOLD",
     "branch": "release/d173-rust-v2.0.1",
     "pr": 1013,
     "field_pass": false,
@@ -12470,6 +12470,31 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E533",
+      "date_vn": "2026-12-10",
+      "kind": "IMPLEMENTATION",
+      "owner_approval": true,
+      "topic": "Restore v195 one-row roster toolbar horizontal scrolling",
+      "status": "E533_V195_ROSTER_HORIZONTAL_SCROLL_CODED__EXACT_CI_PENDING__FULL_PARITY_HOLD",
+      "facts": [
+        "E532 exact Native 5/5, operational 6/6, guards 3/3 passed. Windows log explicitly excludes full visual/authenticated mixed fleet; prior initial acceptance is not 2.0.1 release proof.",
+        "Replace narrow toolbar wrapping with a clipped single row and native horizontal scrolling using original controls, action IDs and authorization; test layout and scroll clamping. No new runtime authority."
+      ],
+      "evidence": "{\"previous_exact_ci\":{\"source_sha\":\"3319f8c61375a02765917a2502166e0efc271d67\",\"core\":48505485068,\"authority\":48505485459,\"continuity\":48505485105,\"isolation\":48505485918,\"operational\":48505485100,\"jobs_pass\":14,\"jobs_total\":14,\"windows_job\":149013710900,\"legacy_diagnostic\":48505485592,\"legacy_fail\":[\"E190\",\"E019\",\"UI\",\"E278\"],\"full_visual\":false,\"full_mixed\":false,\"signed_upgrade\":false},\"source_changes\":\"Replace narrow roster wrap with native clipped single-row horizontal scrollbar per v195 D119AgentFeatures.cs LayoutD173RosterToolbar; preserve original action IDs and RBAC; add geometry/scroll tests. No business or release gate changes.\",\"release_held\":true}",
+      "unverified": [
+        "E533_EXACT_CI",
+        "FULL_V195_VISUAL_AND_BEHAVIOR_PARITY",
+        "FULL_AUTHENTICATED_MIXED_FLEET",
+        "REAL_SIGNED_OTA"
+      ],
+      "next_action": "Verify exact-head native/operational CI, then complete paired visual and full authenticated mixed-fleet/OTA evidence before any merge.",
+      "working_branch": "release/d173-rust-v2.0.1",
+      "source_pr": 1013,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -13792,7 +13817,7 @@
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
     "code": "E520_EXACT_SOURCE_CODE_PASS",
-    "ci": "E520_EXACT_REQUIRED_CI_14_OF_14_PASS",
+    "ci": "E533_EXACT_RETEST_PENDING",
     "release": "E523_RELEASE_PACKAGE_CRLF_REPAIR_CODED__EXACT_REPAIR_CI_PENDING",
     "field_pass": false,
     "owner_pass": true,
@@ -14599,6 +14624,32 @@
       "failure": "AUTHORITY_GUARD_FAIL: latest checkpoint mismatch",
       "root_cause": "E531 updated state and journal checkpoint but left current_governance_work.checkpoint_id at E530",
       "repair": "Synchronize current-context index with journal/state/manifest without changing guard logic",
+      "release_held": true
+    },
+    "checkpoint": "D173-E533",
+    "e533": {
+      "previous_exact_ci": {
+        "source_sha": "3319f8c61375a02765917a2502166e0efc271d67",
+        "core": 48505485068,
+        "authority": 48505485459,
+        "continuity": 48505485105,
+        "isolation": 48505485918,
+        "operational": 48505485100,
+        "jobs_pass": 14,
+        "jobs_total": 14,
+        "windows_job": 149013710900,
+        "legacy_diagnostic": 48505485592,
+        "legacy_fail": [
+          "E190",
+          "E019",
+          "UI",
+          "E278"
+        ],
+        "full_visual": false,
+        "full_mixed": false,
+        "signed_upgrade": false
+      },
+      "source_changes": "Replace narrow roster wrap with native clipped single-row horizontal scrollbar per v195 D119AgentFeatures.cs LayoutD173RosterToolbar; preserve original action IDs and RBAC; add geometry/scroll tests. No business or release gate changes.",
       "release_held": true
     }
   }

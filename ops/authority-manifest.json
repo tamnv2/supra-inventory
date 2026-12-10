@@ -262,8 +262,8 @@
     ],
     "active_working_change_id": "D173",
     "active_working_pr": 1013,
-    "ref_rule": "E532_AUTHORITY_INDEX_COUPLING_REPAIRED__EXACT_CI_PENDING__FULL_PARITY_HOLD",
-    "freshness": "2026_12_10_D173_E532",
+    "ref_rule": "E533_V195_ROSTER_HORIZONTAL_SCROLL_CODED__EXACT_CI_PENDING__FULL_PARITY_HOLD",
+    "freshness": "2026_12_10_D173_E533",
     "conflict_rule": "E126_OWNER_DOCS_BACKLOG_ONLY__NO_CODE_OR_RELEASE__E125_AGENT165_TECH_PASS_UNCHANGED__D172_HOLD__STABLE_OWNER_GATED",
     "d172_isolated_exception": {
       "approved": "2026-10-22",
