@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E508",
+    "id": "D173-E509",
     "date_vn": "2026-12-10",
-    "summary": "E508: exact E507 Native 5/5 and three guards PASS; source-pinned isolated regression lanes, actual quota differential and deterministic generation scenario plus Windows evidence runbook; partial automation only, full operational/mixed-fleet HOLD.",
-    "status": "RUST_E508_E507_NATIVE_GUARDS_PASS__ISOLATED_REGRESSION_SOURCE_PREPARED__FULL_PARITY_HOLD",
+    "summary": "E508 exact Native/guards and both scoped regressions PASS; full parity and signed release blocked; no further tests authorized in E509.",
+    "status": "E509_E508_NATIVE_AND_ISOLATED_REGRESSIONS_PASS__FULL_PARITY_AND_SIGNED_RELEASE_HOLD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -11789,6 +11789,34 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E509",
+      "date_vn": "2026-12-10",
+      "kind": "BLOCKER",
+      "owner_approval": true,
+      "change_id": "D173",
+      "topic": "E509 final release instruction and exact E508 gate reconciliation",
+      "status": "E509_E508_NATIVE_AND_ISOLATED_REGRESSIONS_PASS__FULL_PARITY_AND_SIGNED_RELEASE_HOLD",
+      "facts": [
+        "Owner E509 orders no additional unit/integration/runbook work; requests final independent Rust 2.0.0 packaging, PR review and protected merge/release subject to mandatory gates.",
+        "Exact E508 a7b88665bc783d2e8cd2923490df30ce6d35020f Native 48442205001 5/5 SUCCESS; Authority 48442204294, State 48442204905, D172 isolation 48442204721 SUCCESS. Isolated operational/mixed-fleet 48442204975 jobs 148796554293 and 148796553985 SUCCESS; 92/92 source tracker PASS.",
+        "E508 workflow and run-parity-regression.ps1 explicitly distinguish scoped regressions from full parity. WINDOWS_PARITY_RUNBOOK.md identifies missing executing legacy HA/AgentSync/SKU client and Rust authenticated isolated shared-authority integration and full runtime/UI coverage. Existing protected gate requires distinct full jobs, exact source and RELEASE_PARITY_READY true; actual flag false. No relabeling, weakening or activation.",
+        "Four legacy failures remain E190 48442204775, E278 48442204362, E019 48442204808, UI 48442204891. PR open, draft at observation, base 6c50cf71150f09ca9fabc7dee5ecd358aa254dee, mergeable_state behind. No release authorization receipt; protected release requires main two-parent merge and signed distribution. Version tag relay-agent-rust-v2.0.0 absent; E508 artifacts unsigned CI only. Connector lacks workflow dispatch/release publication actions.",
+        "No new tests, runtime/workflow, C# v195, D172, Stable, provider or main changes. No FIELD/OWNER PASS or accepted-base promotion."
+      ],
+      "evidence": "Native 48442205001; authority 48442204294; continuity 48442204905; D172 48442204721; isolated operational/mixed 48442204975; exact E508 SHA a7b88665bc783d2e8cd2923490df30ce6d35020f",
+      "unverified": [
+        "Full operational and mixed-fleet runtime evidence",
+        "Protected signed installation, OTA and release",
+        "Branch protection required-check applicability"
+      ],
+      "next_action": "No new test development per Owner E509. Retain fail-closed release gate; review without merge until genuine required evidence exists.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -11871,11 +11899,11 @@
       "D173-E293 2026-11-21 Production Web3.3.25 exact main b566f532, push Worker/Web run 44893780330 attempt1 SUCCESS; live official domain GET/health HTTP200 source match, SQLite17/17 operational7/7, Auth/API/OAuth/PDA smoke PASS; FIELD/OWNER pending.",
       "D173-E506: 92/92 tracker PASS on exact E505 Native 5/5; management checkpoint pointers repaired.",
       "D173-E506 exact Native 5/5 and Authority/State/Isolation 3/3 PASS; D173-E507 exact-main baseline evidence reuse configured.",
-      "D173-E507 exact Native 5/5 and guards 3/3 PASS; E508 scoped regression source and runbook prepared."
+      "D173-E507 exact Native 5/5 and guards 3/3 PASS; E508 scoped regression source and runbook prepared.",
+      "D173-E509: exact E508 Native 5/5, three guards and both isolated regression lanes PASS; 92/92 source tracker."
     ],
     "in_progress": [
-      "E308 exact OTA trigger CI PASS; protected Agent195 release pending",
-      "D173-E508 Native/guards and new isolated regression lanes pending; full operational/mixed-fleet gates not asserted."
+      "E308 exact OTA trigger CI PASS; protected Agent195 release pending"
     ],
     "pending_approval": [
       "E165 2h log cadence 06/08/10/12/14/16/18/20/22/00; Web-to-Service buffered delivery and Service automatic Drive archive; NO LOG CODE until Owner chooses.",
@@ -11893,7 +11921,8 @@
     ],
     "blocked": [
       "Real Agent195 publish and full coverage still pending",
-      "Rust 2.0.0 operational/mixed-fleet and protected signed distribution HOLD; no merge or release under E506."
+      "Rust 2.0.0 operational/mixed-fleet and protected signed distribution HOLD; no merge or release under E506.",
+      "D173-E509: full operational/mixed-fleet evidence not established; RELEASE_PARITY_READY false, signed release HOLD; no further tests requested."
     ],
     "next_actions": [
       "Exact CI and protected OTA publication then real WMS coverage",
@@ -13103,20 +13132,20 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "RUST_E505_90_PASS_2_CODED__EXACT_CI_PENDING__PARITY_HOLD",
-    "ci": "E504_NATIVE_5_OF_5_AND_GUARDS_PASS__E505_PENDING",
-    "release": "HOLD_PARITY_AND_REQUIRED_GATES",
+    "code": "E508_92_OF_92_SOURCE_TRACKER_PASS__FULL_OPERATIONAL_PARITY_HOLD",
+    "ci": "E508_NATIVE_5_OF_5_GUARDS_3_OF_3_ISOLATED_REGRESSION_2_OF_2_PASS",
+    "release": "HOLD_FULL_OPERATIONAL_MIXED_FLEET_SIGNED_AND_REQUIRED_GATES",
     "field_pass": false,
     "owner_pass": false,
     "pr": 1006,
-    "core_ci_run": 48386503651,
-    "core_ci_source_sha": "838438149199535585adfaa69ce9a46d8a4f2b46",
+    "core_ci_run": 48442205001,
+    "core_ci_source_sha": "a7b88665bc783d2e8cd2923490df30ce6d35020f",
     "legacy_ci": "E441_EXACT_MAIN_BASE_6C50CF7_REPRODUCES_FOUR_FAILURE_FAMILIES__REQUIRED_APPLICABILITY_UNVERIFIED",
-    "host_ci_run": 48386503651,
-    "host_build": "E504_NATIVE_HOST_PASS",
-    "latest_candidate_sha": "838438149199535585adfaa69ce9a46d8a4f2b46",
-    "latest_candidate_ci": 48386503651,
-    "agent_build": "E504_NATIVE_CORE_PACKAGE_EVIDENCE_PASS",
+    "host_ci_run": 48442205001,
+    "host_build": "E508_NATIVE_HOST_PASS",
+    "latest_candidate_sha": "a7b88665bc783d2e8cd2923490df30ce6d35020f",
+    "latest_candidate_ci": 48442205001,
+    "agent_build": "E508_NATIVE_CORE_PACKAGE_EVIDENCE_PASS",
     "automation": "PROTECTED_RELEASE_PIN_REPAIRED__OPERATIONAL_AND_MIXED_FLEET_EVIDENCE_REQUIRED",
     "toolchain_candidate": "PINNED_PRIOR_EXACT_CI_PASS",
     "execution_policy": "D173_E362_PRODUCT_FIRST_CRITICAL_PATH__INTEGRATED_BATCHES",
@@ -13133,16 +13162,18 @@
     "release_key_verification": "OWNER_PUBLIC_PIN_ENFORCED__PROTECTED_SECRET_MATCH_PENDING",
     "isolated_test_policy": "E413_OWNER_APPROVED_PRIVATE_OFFLINE_TEST_ADMISSION__NO_LIVE_WORKER__PRODUCTION_PARITY_UNCHANGED",
     "parity_tracker": "relay-agent-rust/PARITY_CHECKLIST.md",
-    "parity_verified_items": 90,
+    "parity_verified_items": 92,
     "parity_total_items": 92,
     "parity_mapping": "RECONSTRUCTED_85_FILES_PLUS_7_SUBFLOWS__NOT_HISTORICAL_ID_EQUIVALENCE",
-    "parity_coded_items": 2,
+    "parity_coded_items": 0,
     "parity_todo_items": 0,
-    "parity_next_queue": [
-      "P43",
-      "P60"
-    ],
+    "parity_next_queue": [],
     "parity_partial_coded_items": [],
-    "parity_unresolved_items": 2
+    "parity_unresolved_items": 0,
+    "operational_regression": "E508_ISOLATED_PASS__FULL_OPERATIONAL_PARITY_NOT_ASSERTED",
+    "mixed_fleet_regression": "E508_ISOLATED_PASS__FULL_MIXED_FLEET_NOT_ASSERTED",
+    "operational_regression_run": 48442204975,
+    "release_parity_ready": false,
+    "merge_ready": "HOLD"
   }
 }
