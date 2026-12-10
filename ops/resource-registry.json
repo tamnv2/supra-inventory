@@ -3181,5 +3181,13 @@
     "stable_mutation": false,
     "data_storage": "D173 d173_sku_base_units table and d167_sku_stage.base_units in existing InventoryCore SQLite",
     "new_provider_resources": false
+  },
+  "d173_rust_release_signing": {
+    "owner_decision": "D173-E396",
+    "secret_alias": "SUPRA_RUST_RELEASE_PRIVATE_PKCS8_HEX",
+    "public_pin": "SUPRA_RUST_RELEASE_PUBLIC_KEY",
+    "algorithm": "Ed25519",
+    "status": "NOT_PROVISIONED__NO_SECRET_VALUE_READ_OR_WRITTEN",
+    "channel": "agent-rust-v2"
   }
 }

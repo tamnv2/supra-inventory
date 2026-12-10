@@ -1,0 +1,328 @@
+name: D173 Rust Agent core CI (no release)
+on:
+  pull_request:
+    paths:
+      - 'relay-agent-rust/**'
+      - '.github/workflows/agent-rust-core-ci.yml'
+permissions:
+  contents: read
+# Only supersede read-only Rust candidate builds, never release workflows.
+concurrency:
+  group: rust-v2-candidate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  core:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: relay-agent-rust
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Cache Cargo dependencies (no executable or target cache)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-rust-v2-cargo-${{ hashFiles('relay-agent-rust/Cargo.lock') }}
+      - name: Check pinned toolchain
+        run: |
+          rustc --version
+          cargo --version
+      - name: Parse signed package staging script (no signing or provider access)
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Get-Location) 'tools/stage-signed-package.ps1'), [ref]$tokens, [ref]$errors)
+          if ($errors.Count -ne 0) { throw 'Signed packaging script parser failure' }
+      - name: Parse protected release publication script (no signing or provider access)
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Get-Location) 'tools/publish-initial-release.ps1'), [ref]$tokens, [ref]$errors)
+          if ($errors.Count -ne 0) { throw 'Protected release script parser failure' }
+          python -c "import ast,pathlib; ast.parse(pathlib.Path('tools/check-protected-release.py').read_text(encoding='utf-8'))"
+          if ($LASTEXITCODE -ne 0) { throw 'Release gate parser failure' }
+          python -c "import ast,json,pathlib; ast.parse(pathlib.Path('tools/prepare-release-receipt.py').read_text(encoding='utf-8')); json.loads(pathlib.Path('release-authorization.example.json').read_text(encoding='utf-8')); json.loads(pathlib.Path('WINDOWS_PARITY_EVIDENCE.example.json').read_text(encoding='utf-8'))"
+          if ($LASTEXITCODE -ne 0) { throw 'E511 receipt tooling or template parser failure' }
+          $tokens = $null
+          $errors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Get-Location) 'tools/collect-windows-parity.ps1'), [ref]$tokens, [ref]$errors)
+          if ($errors.Count -ne 0) { throw 'E511 Windows collector parser failure' }
+      - name: Test deterministic core
+        run: cargo test --locked --all-targets
+      - name: Verify actual v195 and Rust shared session CAS on isolated loopback
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $source = (Resolve-Path '../relay-agent/FirestoreAgentSessionGate.cs').Path
+          if ((git hash-object $source).Trim() -cne 'b9dbbe956928bf2f9fbce846a6ddcafdd3aa7269') { throw 'Exact v195 session gate source mismatch' }
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+          if (-not (Test-Path -LiteralPath $csc -PathType Leaf)) { throw 'Legacy compiler unavailable' }
+          $dir = New-Item -ItemType Directory -Force -Path 'target/ci-mixed-session'
+          $fixture = Join-Path $dir.FullName 'legacy-session-fixture.exe'
+          & $csc /nologo /target:exe /reference:System.Web.Extensions.dll "/out:$fixture" $source (Resolve-Path 'tests/legacy-session-fixture.cs').Path
+          if ($LASTEXITCODE -ne 0) { throw 'Exact v195 session fixture build failed' }
+          $env:SUPRA_CI_LEGACY_SESSION_FIXTURE = $fixture
+          try {
+            cargo test --locked --test mixed_session -- --ignored --exact actual_v195_rust_shared_session_cas
+            if ($LASTEXITCODE -ne 0) { throw 'Cross-version session CAS failed' }
+          } finally { Remove-Item Env:SUPRA_CI_LEGACY_SESSION_FIXTURE -ErrorAction SilentlyContinue }
+          Write-Host 'ACTUAL_V195_RUST_SESSION_CAS_PASS__ISOLATED_TRANSPORT__NOT_FULL_MIXED_FLEET'
+      - name: Build native Agent and library (no release)
+        run: cargo build --locked --release
+      - name: Smoke native Agent window with no network or live session
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path 'target/release/supra-agent-rust.exe').Path
+          $p = Start-Process -FilePath $exe -ArgumentList '--startup-smoke' -PassThru
+          if (-not $p.WaitForExit(20000)) { try { $p.Kill() } catch {}; throw 'Rust Agent startup smoke timed out' }
+          if ($p.ExitCode -ne 0) { throw 'Rust Agent startup smoke failed' }
+          Write-Host 'RUST_AGENT_NATIVE_STARTUP_SMOKE_PASS__NO_PROVIDER_REQUESTS'
+      - name: Record unsigned agent candidate and checksum (no release)
+        shell: pwsh
+        env:
+          SOURCE_HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          $exe = (Resolve-Path 'target/release/supra-agent-rust.exe').Path
+          $dir = New-Item -ItemType Directory -Force -Path 'target/ci-candidate'
+          Copy-Item $exe $dir.FullName
+          $digest = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant()
+          "$digest  supra-agent-rust.exe" | Set-Content -Encoding ascii (Join-Path $dir.FullName 'SHA256SUMS.txt')
+          $tree = (git rev-parse 'HEAD^{tree}').Trim()
+          if ($LASTEXITCODE -ne 0 -or $tree -notmatch '^[0-9a-f]{40}$') { throw 'Candidate source tree unavailable' }
+          @{source_head=$env:SOURCE_HEAD; base_sha=$env:BASE_SHA; source_tree=$tree; native_run=$env:GITHUB_RUN_ID} | ConvertTo-Json -Compress | Set-Content -Encoding utf8 (Join-Path $dir.FullName 'SOURCE.json')
+      - name: Verify independent clean native Agent rebuild (P88)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $first = (Resolve-Path 'target/ci-candidate/supra-agent-rust.exe').Path
+          $expected = (Get-FileHash -Algorithm SHA256 -LiteralPath $first).Hash
+          # Same immutable checkout, toolchain, absolute target path and release
+          # profile; no reuse of any compiled release object or binary.
+          # Keep the already-built debug test harness and dependency downloads.
+          cargo clean --release
+          if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath 'target/release/supra-agent-rust.exe')) { throw 'Clean release target unavailable' }
+          cargo build --locked --release
+          if ($LASTEXITCODE -ne 0) { throw 'Independent native rebuild failed' }
+          $second = (Resolve-Path 'target/release/supra-agent-rust.exe').Path
+          $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $second).Hash
+          if ($expected -cne $actual -or (Get-FileHash -Algorithm SHA256 -LiteralPath $first).Hash -cne $expected) { throw "Native Agent reproducibility mismatch first=$expected second=$actual" }
+          Write-Host "P88_CLEAN_NATIVE_AGENT_REBUILD_SHA256_PASS $actual"
+      - uses: actions/upload-artifact@v4
+        with:
+          # Artifacts are scoped to this immutable workflow run; partial job reruns reuse successful siblings.
+          name: rust-v2-agent-unsigned-ci
+          overwrite: true
+          path: relay-agent-rust/target/ci-candidate/
+          if-no-files-found: error
+          retention-days: 3
+      - name: Retain the already-built test harness for isolated package verification
+        shell: pwsh
+        run: |
+          # Cargo's build directory layout is toolchain-dependent. Query the
+          # exact already-built lib test executable from Cargo, never guess it.
+          $records = @(cargo test --locked --all-targets --no-run --message-format=json)
+          if ($LASTEXITCODE -ne 0) { throw 'Cargo test artifact metadata unavailable' }
+          $harness = @($records | ForEach-Object { if ($_.StartsWith('{')) { $_ | ConvertFrom-Json } } | Where-Object {
+            $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'supra_agent_core' -and
+            $_.target.kind -contains 'lib' -and $_.profile.test -eq $true -and $_.executable
+          } | ForEach-Object { $_.executable } | Select-Object -Unique)
+          if ($harness.Count -ne 1 -or -not (Test-Path -LiteralPath $harness[0] -PathType Leaf)) { throw 'Expected exactly one Cargo core test executable' }
+          $listed = @(& $harness[0] --list)
+          if ($LASTEXITCODE -ne 0 -or -not ($listed -contains 'distribution::tests::ci_built_pair_roundtrip: test')) { throw 'Wrong package test executable' }
+          $dir = New-Item -ItemType Directory -Force -Path 'target/ci-package-test'
+          Copy-Item -LiteralPath $harness[0] -Destination (Join-Path $dir.FullName 'package-tests.exe')
+          $digest = (Get-FileHash -Algorithm SHA256 (Join-Path $dir.FullName 'package-tests.exe')).Hash.ToLowerInvariant()
+          $digest | Set-Content -Encoding ascii (Join-Path $dir.FullName 'SHA256.txt')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-v2-package-test-harness-ci
+          overwrite: true
+          path: relay-agent-rust/target/ci-package-test/
+          if-no-files-found: error
+          retention-days: 3
+  host:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: relay-agent-rust/host
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache Cargo dependencies (no executable or target cache)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-rust-v2-cargo-${{ hashFiles('relay-agent-rust/host/Cargo.lock') }}
+      - name: Check pinned toolchain
+        run: |
+          rustc --version
+          cargo --version
+      - name: Test Host policies without WMS or network runtime
+        run: cargo test --locked --all-targets
+      - name: Build native Host executable (no release)
+        run: cargo build --locked --release
+
+      - name: Record unsigned host candidate and checksum (no release)
+        shell: pwsh
+        env:
+          SOURCE_HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          $exe = (Resolve-Path 'target/release/supra-agent-webview2-host-rust.exe').Path
+          $dir = New-Item -ItemType Directory -Force -Path 'target/ci-candidate'
+          Copy-Item $exe $dir.FullName
+          $digest = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant()
+          "$digest  supra-agent-webview2-host-rust.exe" | Set-Content -Encoding ascii (Join-Path $dir.FullName 'SHA256SUMS.txt')
+          $tree = (git rev-parse 'HEAD^{tree}').Trim()
+          if ($LASTEXITCODE -ne 0 -or $tree -notmatch '^[0-9a-f]{40}$') { throw 'Candidate source tree unavailable' }
+          @{source_head=$env:SOURCE_HEAD; base_sha=$env:BASE_SHA; source_tree=$tree; native_run=$env:GITHUB_RUN_ID} | ConvertTo-Json -Compress | Set-Content -Encoding utf8 (Join-Path $dir.FullName 'SOURCE.json')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-v2-host-unsigned-ci
+          overwrite: true
+          path: relay-agent-rust/host/target/ci-candidate/
+          if-no-files-found: error
+          retention-days: 3
+
+  dom-syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Syntax check source-pinned Web Confirm DOM expressions
+        run: |
+          set -euo pipefail
+          for file in relay-agent-rust/src/dom/*.js; do node --check "$file"; done
+          node --check relay-agent-rust/tests/mock-cdp.mjs
+
+
+  package-smoke:
+    needs: [core, host]
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify legacy v195 kernel names without running legacy business
+        shell: pwsh
+        run: |
+          $src = Get-Content -Raw relay-agent/Program.cs
+          if (-not $src.Contains('MainInstanceMutexName = @"Local\AgentAutoConfirmPickPack.MainInstance"') -or -not $src.Contains('MainInstanceActivateEventName = @"Local\AgentAutoConfirmPickPack.Activate"')) { throw 'Legacy namespace drift' }
+      - uses: actions/download-artifact@v4
+        with:
+          name: rust-v2-agent-unsigned-ci
+          path: candidate/agent
+      - uses: actions/download-artifact@v4
+        with:
+          name: rust-v2-host-unsigned-ci
+          path: candidate/host
+      - uses: actions/download-artifact@v4
+        with:
+          name: rust-v2-package-test-harness-ci
+          path: candidate/test
+      - name: Verify same-run native pair and test actual isolated installation
+        shell: pwsh
+        timeout-minutes: 4
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $agent = (Resolve-Path 'candidate/agent/supra-agent-rust.exe').Path
+          $hostExe = (Resolve-Path 'candidate/host/supra-agent-webview2-host-rust.exe').Path
+          $harness = (Resolve-Path 'candidate/test/package-tests.exe').Path
+          foreach ($pair in @(@($agent, 'candidate/agent/SHA256SUMS.txt'), @($hostExe, 'candidate/host/SHA256SUMS.txt'), @($harness, 'candidate/test/SHA256.txt'))) {
+            $expected = ((Get-Content -Raw $pair[1]).Trim() -split '\s+')[0].ToLowerInvariant()
+            if ((Get-FileHash -Algorithm SHA256 $pair[0]).Hash.ToLowerInvariant() -ne $expected) { throw 'Candidate checksum mismatch' }
+          }
+          $env:SUPRA_CI_AGENT_EXE = $agent
+          $env:SUPRA_CI_HOST_EXE = $hostExe
+          $legacyMutexName = 'Local\AgentAutoConfirmPickPack.MainInstance'
+          $legacyEventName = 'Local\AgentAutoConfirmPickPack.Activate'
+          $created = $false
+          $legacyMutex = [Threading.Mutex]::new($true,$legacyMutexName,[ref]$created)
+          if (-not $created) { $legacyMutex.Dispose(); throw 'Unexpected existing legacy mutex on isolated CI runner' }
+          $legacyEvent = [Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::AutoReset,$legacyEventName)
+          try {
+            & $harness distribution::tests::ci_built_pair_roundtrip --ignored --exact --nocapture
+            if ($LASTEXITCODE -ne 0) { throw 'Isolated signed package smoke failed' }
+            if ($legacyEvent.WaitOne(0)) { throw 'Rust unexpectedly activated legacy namespace' }
+          } finally {
+            $legacyEvent.Dispose()
+            $legacyMutex.ReleaseMutex()
+            $legacyMutex.Dispose()
+          }
+          Write-Host 'CI_SIGNED_NATIVE_PAIR_INSTALL_SMOKE_AND_LEGACY_MUTEX_ISOLATION_PASS__EPHEMERAL_KEY__SYNTHETIC_RUNTIME__NOT_RELEASE'
+      - name: Test actual same-run Agent and Host on approved fixed WebView2 runtime
+        shell: pwsh
+        timeout-minutes: 8
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $agent = (Resolve-Path 'candidate/agent/supra-agent-rust.exe').Path
+          $hostExe = (Resolve-Path 'candidate/host/supra-agent-webview2-host-rust.exe').Path
+          $base = Join-Path ([IO.Path]::GetTempPath()) ('supra-rust-host-smoke-'+[guid]::NewGuid().ToString('N'))
+          $null = New-Item -ItemType Directory -Path $base
+          $prior = $env:LOCALAPPDATA
+          try {
+            gh release download inventory-channel --repo $env:GITHUB_REPOSITORY --pattern 'Agent.WebView2.FixedRuntime.x64.zip' --dir $base
+            if ($LASTEXITCODE -ne 0) { throw 'Approved runtime unavailable' }
+            $zip = Join-Path $base 'Agent.WebView2.FixedRuntime.x64.zip'
+            if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'f7f758131e025eb367b4e97bda59d4bf7f5506fcc703bf862d000daf25d45af2') { throw 'Approved runtime SHA mismatch' }
+            $unpack = Join-Path $base 'unpack'
+            [IO.Compression.ZipFile]::ExtractToDirectory($zip,$unpack)
+            $root = Join-Path $base 'SUPRA Inventory Agent Rust v2'
+            $app = Join-Path $root 'App'
+            $null = New-Item -ItemType Directory -Path $app -Force
+            Move-Item -LiteralPath (Join-Path $unpack 'runtime') -Destination (Join-Path $root 'Runtime')
+            $runtime = Join-Path $root 'Runtime/msedgewebview2.exe'
+            if ((Get-AuthenticodeSignature -LiteralPath $runtime).Status -ne 'Valid') { throw 'Genuine fixed runtime required' }
+            $installedAgent = Join-Path $app 'SUPRA.Inventory.Agent.Rust.exe'
+            Copy-Item -LiteralPath $agent -Destination $installedAgent
+            Copy-Item -LiteralPath $hostExe -Destination (Join-Path $app 'SUPRA.Inventory.WebView2Host.Rust.exe')
+            $env:LOCALAPPDATA = $base
+            $p = Start-Process -FilePath $installedAgent -ArgumentList '--offline-host-smoke' -PassThru
+            if (-not $p.WaitForExit(150000)) { try {$p.Kill()} catch {}; throw 'Real Host migration smoke timed out' }
+            if ($p.ExitCode -ne 0) { throw ('Actual native Host runtime smoke failed; stage=' + $p.ExitCode) }
+            Write-Host 'REAL_FIXED_WEBVIEW2_HOST_PROTECTED_LOOPBACK_CDP_AND_STORAGE_REOPEN_SMOKE_PASS__NO_WMS'
+          } finally {
+            $env:LOCALAPPDATA = $prior
+            Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
+          }
+  candidate-evidence:
+    needs: [core, host, dom-syntax, package-smoke]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: rust-v2-agent-unsigned-ci
+          path: candidate/agent
+      - uses: actions/download-artifact@v4
+        with:
+          name: rust-v2-host-unsigned-ci
+          path: candidate/host
+      - name: Verify exact artifact checksums and retain explicit release hold
+        shell: bash
+        env:
+          SOURCE_HEAD: ${{ github.event.pull_request.head.sha }}
+          TESTED_MERGE: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          (cd candidate/agent && sha256sum -c SHA256SUMS.txt)
+          (cd candidate/host && sha256sum -c SHA256SUMS.txt)
+          {
+            echo "Rust 2.0.0 CI candidate only — NOT FOR OPERATION OR RELEASE"
+            echo "PR source: $SOURCE_HEAD"
+            echo "Tested merge: $TESTED_MERGE"
+            echo "Core/Host/DOM/ephemeral-signed native-pair install, local legacy mutex isolation and real fixed WebView2 offline smoke, artifact hashes: PASS"
+            echo "Release: HOLD — parity, signed distribution and mixed-fleet gates are separate."
+          } | tee -a "$GITHUB_STEP_SUMMARY"

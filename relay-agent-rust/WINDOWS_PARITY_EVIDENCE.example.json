@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "change_id": "D173",
+  "source_pr": 1006,
+  "target_version": "2.0.0",
+  "record_kind": "SANITIZED_OBSERVATIONS_ONLY__NOT_RELEASE_AUTHORIZATION",
+  "source_head": null,
+  "base_sha": null,
+  "native_run": null,
+  "operational_regression_run": null,
+  "artifact_sha256": {
+    "agent": null,
+    "host": null,
+    "fixed_runtime_archive": null
+  },
+  "provenance": null,
+  "windows_version": null,
+  "dpi_percent": null,
+  "scenarios": {
+    "artifact_checksum": {
+      "expected": "Exact same-run Agent and Host manifests; approved runtime archive SHA256 and genuine Microsoft runtime signature",
+      "actual": null,
+      "status": "NOT RUN",
+      "exit_code": null,
+      "elapsed_ms": null
+    },
+    "startup_smoke": {
+      "expected": "Exit 0; no live session or provider access",
+      "actual": null,
+      "status": "NOT RUN",
+      "exit_code": null,
+      "elapsed_ms": null
+    },
+    "offline_host_smoke": {
+      "expected": "Exit 0; actual fixed WebView2 loopback only",
+      "actual": null,
+      "status": "NOT RUN",
+      "exit_code": null,
+      "elapsed_ms": null
+    },
+    "ui": {
+      "expected": "Startup/tray/restore/close and 100/125/150 percent DPI, light/dark match approved v195; no legacy mutation",
+      "actual": null,
+      "status": "NOT RUN",
+      "exit_code": null,
+      "elapsed_ms": null
+    },
+    "proxy": {
+      "expected": "Approved Office/Internet proxy/PAC/TLS and 407 safe-read; bounded recovery, no bypass",
+      "actual": null,
+      "status": "NOT RUN",
+      "exit_code": null,
+      "elapsed_ms": null
+    },
+    "mixed_fleet": {
+      "expected": "Only after full isolated client fixture exists: both PRIMARY transfers, session replacement/coexistence, stale generation rejection, Confirm/ACK dedup, SKU grant continuation/expiry",
+      "actual": null,
+      "status": "NOT RUN",
+      "exit_code": null,
+      "elapsed_ms": null
+    }
+  },
+  "role_generation_transitions": [],
+  "duplicate_count": null,
+  "retry_count": null,
+  "metrics": {
+    "cpu": null,
+    "ram_bytes": null,
+    "network_bytes": null,
+    "provider_usage_delta": null
+  },
+  "blockers": [],
+  "owner_review": null,
+  "owner_review_date_vn": null,
+  "post_technical_release_field": {
+    "status": "NOT RUN",
+    "official_signed_tag": null,
+    "office_wms": null,
+    "p31": null,
+    "p43_usage_33_metrics_and_export": null,
+    "p60_sku": null,
+    "ui": null,
+    "mixed_fleet": null,
+    "usage_delta": null,
+    "independent_signed_update_and_rollback": null
+  }
+}

@@ -5519,5 +5519,52 @@ Owner approves verified Base Units in the existing SKU Master producer, FULL/DEL
 
 Owner supplied the actual HY1 Bin Inventory export requested by E302. Aggregate inspection: 8,598 data rows; 2,560 distinct SKUs; Base Units column present; all 2,560 have one consistent unit, no conflicts. E302 Owner approval covers verified field only and supersedes SKU/name-only restrictions for this unit field. Preserve codes verbatim after trim and validation; use current export/HA and existing FULL/DELTA; no additional WMS route or request. Add isolated D173 SQLite unit table and stage column, separate from legacy Web/PDA cache watermark. Agent195 and existing Worker deployment authorized subject to exact-source native/SQLite/D172/authority CI, protected release gate, key preflight, Worker transport and Agent OTA readback, then authenticated complete active-catalog readback. No D172/Stable/Firebase/Confirm/Web/PDA session or other-project mutation. Historical absent SKUs remain unknown unless authoritative evidence appears. See `docs/D173_E303_BASE_UNITS_INTEGRATION_2026-12-06.md`.
 
+
+## D173 — 06/12/2026: Owner approves independent Rust Agent v2.0.0
+
+Owner approves rewriting Agent and WebView2 Host in Rust, keeping WebView2 Runtime and all v195 business logic, features and security behavior. Initial v2.0.0 is a manual independent install, able to coexist with v195; no v195-to-v2 automatic update. Subsequent v2.x updates remain on a separate channel. Proposed local isolation includes installation, process identity, configuration, profile, startup and update state; retain server session claim, HA/PRIMARY and confirmation dedupe without bypass. Verify legacy numeric build compatibility before any shared contract change. Preserve D172, Stable, Web/PDA and existing provider resources. Implementation approved; independent release remains subject to exact-source CI, parity, mixed-version and signed distribution gates; no CODE/RELEASE/FIELD/OWNER PASS inferred. PR #1006 records the decision.
+
+### Owner clarification — mixed v195 / v2.x fleet
+Both executables may run simultaneously on the same Windows PC and authenticate with different eligible accounts. The existing global per-account Agent session gate must remain shared across versions: no two valid Agent sessions for the same account; preserve conflict confirmation and session replacement. Both versions use the same authoritative HA/PRIMARY coordination, VPS priority, readiness, lease, reclaim/consent, fallback and deduplication; version and machine co-location do not establish independent leadership. Local installation/process/profile/update isolation is not server-side fleet isolation. Verify mixed-version interoperability before release. No runtime change or PASS inferred.
+
+
+### Owner direction — 07/12/2026: direct v195 workflow migration
+Use the existing v195 source as the sole business reference; reuse completed Rust modules, integrate whole operational flows and run consolidated regression against v195 instead of repeated isolated work. Preserve all previously approved independent installation, shared session/HA and release gates; no new business design or scope. Owner authorizes completion and independent release only after the existing parity and signed gates. No FIELD/OWNER PASS inferred.
+
 ## D173-E355 — 07/12/2026: streamlined execution and Rust CI
 Owner authorizes aligning repository governance and the Rust build workflow with coherent implementation batches, targeted repo-first bootstrap, one atomic checkpoint per meaningful batch, relevant consolidated CI, and reuse of exact-base legacy diagnostic evidence. Existing protected checks, resource boundaries, D172 independent HOLD, security, Stable gate, signed distribution and operational/mixed-fleet parity gates are unchanged. No application/provider deployment or new resource authorization from this process change. The Rust migration remains on its separately approved PR; no incomplete Agent code may merge as part of this governance-only change.
+
+## D173-E362 — 07/12/2026: Owner orders product-first accelerated Rust integration
+
+Owner requires a change in execution method to shorten the remaining Agent Rust 2.0.0 migration, given complete v195 Agent and WebView2 Host source. Prioritize direct end-to-end port and existing runtime integration over isolated modules, repetitive checkpoints, CI tuning or minor UI work. Batch source, integrated tests and required records; reuse exact verified evidence; no repeat approval within existing scope. The stricter execution policy is recorded in docs/AI_WORKING_CONTRACT.md section 2A on PR1006. No additional provider/Stable/D172 scope or release waiver; full operational parity, mixed-version safety, exact required gates and signed independent distribution remain mandatory. No new CODE/RELEASE/FIELD/OWNER PASS is asserted.
+
+
+## D173-E396 — 07/12/2026: Owner approves independent cryptographic Rust release signatures
+
+Owner approves retaining C# v195 controlled GitHub Release and SHA-256 distribution, with a dedicated pinned Ed25519 release key for Rust 2.x. Mandatory Windows Authenticode for Rust Agent, Host and setup is replaced by signed manifests and signed payload proofs; Windows publisher reputation/SmartScreen warnings may remain. No Windows trust-store modification, no C# or Android signer/channel change, no new provider, D172 or Stable mutation. Private key must be provisioned securely in protected GitHub Secrets, never chat/source/logs. Exact-source CI, operational parity, mixed-fleet, signed installation/OTA and protected release remain mandatory; no release waiver or Owner PASS.
+
+
+## D173-E413 — 07/12/2026: Owner approves isolated Rust integrated testing
+
+Owner authorizes separation of isolated test activation from RELEASE_PARITY_READY, parallel independent work and reuse of valid exact-source v195 evidence. Test paths must remain isolated from live provider/business mutations, credentials and production session authority. Live WMS field testing remains after technical release; full operational parity, actual C#/Rust mixed-fleet security, exact mandatory CI, signed independent setup and OTA gates are unchanged. Once all required evidence exists, set RELEASE_PARITY_READY true and complete protected independent release without repeated approval. No D172, Stable, provider, C# channel or accepted-base promotion. This decision does not establish CODE/CI/RELEASE/FIELD/OWNER PASS.
+
+## D173-E510 — 10/12/2026: Owner accepts Rust 2.0.0 candidate
+
+Owner explicitly accepts the Rust Agent 2.0.0 candidate on E508 92/92 source tracker and four scoped CI/regression results and requests activation and protected release. Record scoped Owner acceptance, not blanket D173 closure, FIELD PASS, or proof of full operational/mixed-fleet parity. The existing protected release script has no Owner override field and still checks exact-source technical evidence and signed distribution. Technical release, runtime activation and accepted production base remain unchanged pending those gates. No C# v195, D172, Stable, provider or main mutation; no additional tests requested for this checkpoint.
+
+## D173-E518 — 10/12/2026: revised initial Rust hosted-runner release acceptance
+
+Owner explicitly replaces the earlier pre-release full-client/manual
+workstation evidence criterion for the first Rust Agent + Host 2.0.0
+release with D173_E518_HOSTED_RUNNER_INITIAL_RELEASE_V1: exact-source Native CI 5/5, operational and
+mixed-fleet regression 2/2, 92/92 checklist, actual Windows hosted
+startup/Host/UI and local PAC/proxy evidence. Activate the compile-time
+runtime flag on PR #1006; source CI and signed independent distribution
+remain mandatory. This is a change of release acceptance scope, not
+an assertion of full-client/physical execution. The two named component
+jobs must actually pass the revised policy; all required checks,
+authority/continuity/isolation, source and protected merge, signing and
+OTA gates remain. Physical DPI, Office/WMS, full authenticated mixed-fleet
+and other FIELD checks are recorded separately after technical release.
+No actual receipt, main merge, release, C# v195, D172, Stable, or legacy
+workflow mutation is authorized by this source-commit request.
