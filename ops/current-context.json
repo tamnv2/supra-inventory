@@ -18,10 +18,10 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E528",
+    "checkpoint_id": "D173-E529",
     "pr": 1013,
     "branch": "release/d173-rust-v2.0.1",
-    "status": "E528_PICKLIST_NATIVE_GRID_AND_CHANNEL_SWAP_CODED__FULL_PARITY_HOLD",
+    "status": "E529_OWNER_MANUAL_200_OTA_APPROVED__E528_SCOPED_CI_14_OF_14__NATIVE_THEME_WEB_HEADER_CODED__FULL_PARITY_HOLD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
@@ -340,9 +340,9 @@
     "pr": 1013,
     "branch": "release/d173-rust-v2.0.1",
     "target_version": "2.0.1",
-    "checkpoint": "D173-E528",
-    "code": "E528_PARTIAL_NATIVE_AND_CHANNEL_PLUMBING",
-    "ci": "E528_EXACT_RETEST_PENDING",
+    "checkpoint": "D173-E529",
+    "code": "E529_PARTIAL_NATIVE_PARITY",
+    "ci": "E529_EXACT_RETEST_PENDING",
     "release": "HOLD_INCOMPLETE_PARITY",
     "core_ci_run": null,
     "core_ci_source_sha": null,
@@ -1074,6 +1074,28 @@
       "previous_head": "373a109d0ac7cb4373355f189d236b4f66246c7b",
       "release_held": true,
       "source_changes": "native PickList action grid and protected 201 channel publication"
+    },
+    "e529": {
+      "owner_manual_200_check_approved": true,
+      "previous_exact_ci": {
+        "source_sha": "e0b4e443fc902be35a375084d056730df412b4e5",
+        "core": 48496936411,
+        "authority": 48496936343,
+        "continuity": 48496936301,
+        "isolation": 48496936529,
+        "operational": 48496936003,
+        "jobs_pass": 14,
+        "jobs_total": 14,
+        "windows_job": 148985083315,
+        "host_smoke_ms": 7754,
+        "pac_http_200": 1,
+        "pac_http_407": 1,
+        "pac_direct": 0,
+        "full_visual": false,
+        "full_mixed": false
+      },
+      "release_held": true,
+      "source_changes": "native theme trackbar/autostart checkbox, web toolbar measured source layout, Agent header flow"
     }
   }
 }

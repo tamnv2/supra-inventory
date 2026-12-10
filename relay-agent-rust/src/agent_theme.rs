@@ -7,6 +7,7 @@ pub(super) const TIMER:usize=202;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(super) enum Choice{Light,Auto,Dark}
 impl Choice{
+    pub(super) fn index(self)->usize{match self{Self::Light=>0,Self::Auto=>1,Self::Dark=>2}}
     fn text(self)->&'static str{match self{Self::Light=>"LIGHT",Self::Auto=>"AUTO",Self::Dark=>"DARK"}}
     fn parse(s:&str)->Self{if s.trim().eq_ignore_ascii_case("LIGHT"){Self::Light}else if s.trim().eq_ignore_ascii_case("DARK"){Self::Dark}else{Self::Auto}}
     fn dark_at(self,ms:i64)->bool{match self{Self::Light=>false,Self::Dark=>true,Self::Auto=>{let hour=(ms.div_euclid(3_600_000)+7).rem_euclid(24);!(6..18).contains(&hour)}}}
@@ -23,6 +24,9 @@ fn colors(dark:bool)->Palette{if dark{
 extern "system"{
     fn CreateSolidBrush(color:u32)->H;
     fn CreatePen(style:i32,width:i32,color:u32)->H;
+    fn Ellipse(dc:H,left:i32,top:i32,right:i32,bottom:i32)->i32;
+    fn Rectangle(dc:H,left:i32,top:i32,right:i32,bottom:i32)->i32;
+    fn Polygon(dc:H,points:*const super::Point,count:i32)->i32;
     fn MoveToEx(dc:H,x:i32,y:i32,old:*mut super::Point)->i32;
     fn LineTo(dc:H,x:i32,y:i32)->i32;
     fn DeleteObject(object:H)->i32;
@@ -36,6 +40,8 @@ extern "system"{
 #[link(name="user32")]
 extern "system"{
     fn FillRect(dc:H,r:*const Rect,brush:H)->i32;
+    fn GetDC(hwnd:H)->H;
+    fn ReleaseDC(hwnd:H,dc:H)->i32;
     fn GetDlgCtrlID(hwnd:H)->i32;
     fn FrameRect(dc:H,r:*const Rect,brush:H)->i32;
     fn DrawFocusRect(dc:H,r:*const Rect)->i32;
@@ -102,6 +108,18 @@ pub(super) fn font(hwnd:H)->H{
         let h=unsafe{CreateFontW(-(13*dpi as i32/96),0,0,0,400,0,0,0,1,0,0,5,0,wide("Segoe UI").as_ptr())};
         if h.is_null(){unsafe{GetStockObject(17)}}else{f.push((dpi,h as usize));h}
     })
+}
+// Native GDI measurement using the same per-DPI font as rendering.
+pub(super) fn measure_label(hwnd:H,width:i32,wrap:bool)->(i32,i32){
+    unsafe{
+        let dc=GetDC(hwnd);if dc.is_null(){return (0,0);}
+        let old=SelectObject(dc,font(hwnd));
+        let text=wide(&read_text(hwnd,2048));
+        let mut rect=Rect{left:0,top:0,right:width.max(1),bottom:0};
+        DrawTextW(dc,text.as_ptr(),(text.len()-1) as i32,&mut rect,0x400|0x800|if wrap{0x10}else{0x20});
+        if !old.is_null()&&old as isize!=-1{SelectObject(dc,old);}
+        ReleaseDC(hwnd,dc);(rect.right-rect.left,rect.bottom-rect.top)
+    }
 }
 pub(super) fn clear(){
     SELECTED.with(|s|s.set([0,0]));
@@ -192,7 +210,40 @@ fn semantic_green(s:&str)->bool{
 fn grid_colors(p:Palette,index:usize,selected:bool)->(u32,u32){
     (p.text,if selected{p.selection}else if index%2==0{p.row}else{p.alternate})
 }
+unsafe fn draw_theme_icons(item:&DrawItem)->bool{
+    // v195 D173PaintThemeIcons: sun, monitor, crescent. Local GDI only.
+    FillRect(item.dc,&item.rect,brush(|b|b.sidebar));
+    let dpi=GetDpiForWindow(item.hwnd).max(96) as i32;
+    let scale=|n:i32|n*dpi/96;
+    let selected=choice().index();
+    for i in 0..3{
+        let cx=item.rect.left+(2*i as i32+1)*(item.rect.right-item.rect.left)/6;
+        let cy=(item.rect.top+item.rect.bottom)/2;
+        let color=if i==selected{rgb(48,171,245)}else{rgb(169,200,230)};
+        let pen=CreatePen(0,scale(2).max(1),color);let solid=CreateSolidBrush(color);
+        if pen.is_null()||solid.is_null(){if !pen.is_null(){DeleteObject(pen);}if !solid.is_null(){DeleteObject(solid);}continue;}
+        let prev_pen=SelectObject(item.dc,pen);let prev_brush=SelectObject(item.dc,GetStockObject(5));
+        let line=|a:i32,b:i32,c:i32,d:i32|{MoveToEx(item.dc,cx+scale(a),cy+scale(b),ptr::null_mut());LineTo(item.dc,cx+scale(c),cy+scale(d));};
+        if i==0{
+            Ellipse(item.dc,cx-scale(4),cy-scale(4),cx+scale(4),cy+scale(4));
+            for (a,b,c,d) in [(6,0,8,0),(-6,0,-8,0),(0,6,0,8),(0,-6,0,-8),(4,4,6,6),(-4,4,-6,6),(4,-4,6,-6),(-4,-4,-6,-6)]{line(a,b,c,d);}
+        }else if i==1{
+            Rectangle(item.dc,cx-scale(7),cy-scale(6),cx+scale(7),cy+scale(4));line(0,4,0,7);line(-4,7,4,7);
+        }else{
+            SelectObject(item.dc,solid);
+            let points=[(-2,-8),(5,1),(1,7),(-6,5),(-7,-3)].map(|(a,b)|super::Point{x:cx+scale(a),y:cy+scale(b)});
+            Polygon(item.dc,points.as_ptr(),points.len() as i32);
+            SelectObject(item.dc,brush(|b|b.sidebar));SelectObject(item.dc,GetStockObject(8));
+            Ellipse(item.dc,cx-scale(2),cy-scale(8),cx+scale(9),cy+scale(3));
+        }
+        if !prev_pen.is_null()&&prev_pen as isize!=-1{SelectObject(item.dc,prev_pen);}
+        if !prev_brush.is_null()&&prev_brush as isize!=-1{SelectObject(item.dc,prev_brush);}
+        DeleteObject(pen);DeleteObject(solid);
+    }
+    true
+}
 unsafe fn draw_item(item:&DrawItem)->bool{
+    if item.kind==5&&item.id==super::ID_THEME_ICONS as u32{return draw_theme_icons(item);}
     if !matches!(item.kind,3|4){return false;} // combo or button
     let p=palette();
     let disabled=item.state&4!=0;let selected=SELECTED.with(|s|s.get().contains(&(item.hwnd as usize)));
@@ -233,7 +284,7 @@ pub(super) unsafe fn message(hwnd:H,msg:u32,w:usize,l:isize,main:bool)->Option<i
             if main{let dpi=GetDpiForWindow(hwnd).max(96);r.top=0;r.bottom=(r.bottom-24*dpi as i32/96).max(0);r.right=sidebar_width(r.right-r.left,dpi);FillRect(w as H,&r,brush(|b|b.sidebar));}
             Some(1)
         },
-        0x133|0x134|0x135|0x138=>{
+        0x133|0x134|0x135|0x138|0x136=>{
             let p=palette();let dc=w as H;
             if msg==0x138&&l!=0{
                 let id=GetDlgCtrlID(l as H);
@@ -243,6 +294,7 @@ pub(super) unsafe fn message(hwnd:H,msg:u32,w:usize,l:isize,main:bool)->Option<i
                     return Some(brush(|b|b.roster_notice)as isize);
                 }
             }
+            if l!=0&&GetDlgCtrlID(l as H)==super::ID_AUTOSTART as i32{SetTextColor(dc,p.text);SetBkColor(dc,p.sidebar);SetBkMode(dc,2);return Some(brush(|b|b.sidebar) as isize);}
             let input=matches!(msg,0x133|0x134);
             let fg=if msg==0x138&&l!=0&&semantic_green(&read_text(l as H,256)){p.success}else{p.text};
             SetTextColor(dc,fg);SetBkColor(dc,if input{p.input}else{p.window});SetBkMode(dc,2);

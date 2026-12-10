@@ -7696,7 +7696,7 @@
     "journal": "ops/change-continuity/D173.json",
     "working_branch": "release/d173-rust-v2.0.1",
     "pr": 1013,
-    "latest_checkpoint_id": "D173-E528",
+    "latest_checkpoint_id": "D173-E529",
     "checkpoint_date_vn": "2026-12-10",
     "capture_policy": "AGGREGATE_ALL_MATERIAL_FACTS_IN_ATOMIC_BATCH__VERIFY_READBACK__NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
@@ -15376,8 +15376,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "E528_PARTIAL_NATIVE_AND_CHANNEL_PLUMBING",
-    "ci": "E528_EXACT_RETEST_PENDING",
+    "code": "E529_PARTIAL_NATIVE_PARITY",
+    "ci": "E529_EXACT_RETEST_PENDING",
     "release": "HOLD_INCOMPLETE_PARITY",
     "field_pass": false,
     "owner_pass": false,
@@ -16085,7 +16085,7 @@
       "operational_regression_run": 48474191556
     },
     "branch": "release/d173-rust-v2.0.1",
-    "checkpoint": "D173-E528",
+    "checkpoint": "D173-E529",
     "e525_201": {
       "checkpoint": "D173-E525",
       "target_version": "2.0.1",
@@ -16130,6 +16130,28 @@
       "previous_head": "373a109d0ac7cb4373355f189d236b4f66246c7b",
       "release_held": true,
       "source_changes": "native PickList action grid and protected 201 channel publication"
+    },
+    "e529": {
+      "owner_manual_200_check_approved": true,
+      "previous_exact_ci": {
+        "source_sha": "e0b4e443fc902be35a375084d056730df412b4e5",
+        "core": 48496936411,
+        "authority": 48496936343,
+        "continuity": 48496936301,
+        "isolation": 48496936529,
+        "operational": 48496936003,
+        "jobs_pass": 14,
+        "jobs_total": 14,
+        "windows_job": 148985083315,
+        "host_smoke_ms": 7754,
+        "pac_http_200": 1,
+        "pac_http_407": 1,
+        "pac_direct": 0,
+        "full_visual": false,
+        "full_mixed": false
+      },
+      "release_held": true,
+      "source_changes": "native theme trackbar/autostart checkbox, web toolbar measured source layout, Agent header flow"
     }
   }
 }

@@ -262,8 +262,8 @@
     ],
     "active_working_change_id": "D173",
     "active_working_pr": 1013,
-    "ref_rule": "E528_PICKLIST_NATIVE_GRID_AND_CHANNEL_SWAP_CODED__FULL_PARITY_HOLD",
-    "freshness": "2026_12_10_D173_E528",
+    "ref_rule": "E529_OWNER_MANUAL_200_OTA_APPROVED__E528_SCOPED_CI_14_OF_14__NATIVE_THEME_WEB_HEADER_CODED__FULL_PARITY_HOLD",
+    "freshness": "2026_12_10_D173_E529",
     "conflict_rule": "E126_OWNER_DOCS_BACKLOG_ONLY__NO_CODE_OR_RELEASE__E125_AGENT165_TECH_PASS_UNCHANGED__D172_HOLD__STABLE_OWNER_GATED",
     "d172_isolated_exception": {
       "approved": "2026-10-22",
