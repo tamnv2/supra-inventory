@@ -1,4 +1,4 @@
-# D173 E516: scoped Windows observations, not full client parity.
+# D173 E517: isolated Windows evidence; scoped and full parity remain distinct.
 # No provider access, login, production installation, or release authorization.
 [CmdletBinding()]
 param(
@@ -31,7 +31,7 @@ $record | Add-Member -NotePropertyName full_operational_parity_verified -NotePro
 $record | Add-Member -NotePropertyName full_mixed_fleet_verified -NotePropertyValue $false
 $record | Add-Member -NotePropertyName scoped_checks -NotePropertyValue ([pscustomobject]@{
     native_ui_host = [pscustomobject]@{status='NOT RUN'; actual=$null; elapsed_ms=$null}
-    winhttp_loopback_pac = [pscustomobject]@{status='NOT RUN'; actual=$null; elapsed_ms=$null}
+    winhttp_loopback_pac = [pscustomobject]@{status='NOT RUN'; actual=$null; elapsed_ms=$null; failure_stage=$null; win32_error=$null; pac_fetch_count=$null; proxy_ok_count=$null; proxy_407_count=$null; direct_connections=$null}
 })
 
 function Get-VerifiedHash([string]$Directory,[string]$Name) {
@@ -76,7 +76,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 
-public static class E516LocalWinHttp {
+public static class E517LocalWinHttp {
     [StructLayout(LayoutKind.Sequential)]
     private struct AutoProxy {
         public uint flags, detect;
@@ -108,8 +108,19 @@ public static class E516LocalWinHttp {
     [DllImport("kernel32.dll")] private static extern IntPtr GlobalFree(IntPtr p);
     [DllImport("user32.dll")] private static extern uint GetDpiForSystem();
     [DllImport("user32.dll")] private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    // Fixed stage labels and numeric error only: never expose raw proxy/HTTP data.
+    public static string Stage { get; private set; } = "INITIALIZE";
+    public static int NativeError { get; private set; }
+    public static int PacFetchCount { get; private set; }
+    public static int ProxyOkCount { get; private set; }
+    public static int Proxy407Count { get; private set; }
+    public static int DirectConnections { get; private set; }
     private static void Check(bool ok,string stage) {
-        if(!ok) throw new InvalidOperationException(stage+":"+Marshal.GetLastWin32Error());
+        int err=Marshal.GetLastWin32Error();
+        if(!ok) { Stage=stage; NativeError=err; throw new InvalidOperationException("WinHTTP fixture native failure"); }
+    }
+    private static void Assert(bool ok,string stage) {
+        if(!ok) { Stage=stage; NativeError=0; throw new InvalidOperationException("WinHTTP fixture assertion failure"); }
     }
     public static uint Dpi() {
         IntPtr prior=SetThreadDpiAwarenessContext(new IntPtr(-4));
@@ -123,7 +134,11 @@ public static class E516LocalWinHttp {
         private volatile bool stopped;
         private int pac,ok,challenge,invalid;
         internal int Port {get;private set;}
-        internal Fixture() {
+        private readonly int targetPort;
+        private readonly bool pacOnly;
+        private readonly int proxyPort;
+        internal Fixture(int targetPort,bool pacOnly,int proxyPort) {
+            this.targetPort=targetPort;this.pacOnly=pacOnly;this.proxyPort=proxyPort;
             listener.Start(); Port=((IPEndPoint)listener.LocalEndpoint).Port;
             worker=new Thread(Serve);worker.IsBackground=true;worker.Start();
         }
@@ -131,7 +146,7 @@ public static class E516LocalWinHttp {
             while(!stopped) {
                 try {
                     using(TcpClient c=listener.AcceptTcpClient()) {
-                        c.ReceiveTimeout=4000;c.SendTimeout=4000;
+                        c.ReceiveTimeout=2000;c.SendTimeout=5000;
                         using(NetworkStream stream=c.GetStream()) {
                             byte[] buf=new byte[16384];int n=0;
                             while(n<buf.Length) {
@@ -139,17 +154,22 @@ public static class E516LocalWinHttp {
                                 if(n>=4&&buf[n-4]==13&&buf[n-3]==10&&buf[n-2]==13&&buf[n-1]==10)break;
                             }
                             string request=Encoding.ASCII.GetString(buf,0,n);
+                            if(n==0)continue; // an idle preconnection is not an HTTP request
                             string line=request.Split(new string[]{"\r\n"},StringSplitOptions.None)[0];
+                            string[] parts=line.Split(' ');
+                            string target=parts.Length==3 && parts[0]=="GET" &&
+                                (parts[2]=="HTTP/1.0"||parts[2]=="HTTP/1.1") ? parts[1] : "";
+                            string origin="http://127.0.0.1:"+targetPort;
                             string status="400 Bad Request",type="text/plain",body="",extra="";
                             bool credential=request.IndexOf("\r\nAuthorization:",StringComparison.OrdinalIgnoreCase)>=0||
                                 request.IndexOf("\r\nProxy-Authorization:",StringComparison.OrdinalIgnoreCase)>=0;
-                            if(!credential&&line=="GET /e516.pac HTTP/1.1") {
+                            if(!credential&&pacOnly&&target=="/e517.pac") {
                                 status="200 OK";type="application/x-ns-proxy-autoconfig";
-                                body="function FindProxyForURL(url,host){return 'PROXY 127.0.0.1:"+Port+"';}";
+                                body="function FindProxyForURL(url,host){return 'PROXY 127.0.0.1:"+proxyPort+"';}";
                                 Interlocked.Increment(ref pac);
-                            } else if(!credential&&line=="GET http://127.0.0.1:1/e516-ok HTTP/1.1") {
+                            } else if(!credential&&!pacOnly&&target==origin+"/e517-ok") {
                                 status="200 OK";body="LOCAL_PROXY_OK";Interlocked.Increment(ref ok);
-                            } else if(!credential&&line=="GET http://127.0.0.1:1/e516-challenge HTTP/1.1") {
+                            } else if(!credential&&!pacOnly&&target==origin+"/e517-challenge") {
                                 status="407 Proxy Authentication Required";extra="Proxy-Authenticate: Basic realm=\"synthetic\"\r\n";
                                 Interlocked.Increment(ref challenge);
                             } else Interlocked.Increment(ref invalid);
@@ -161,26 +181,30 @@ public static class E516LocalWinHttp {
                 } catch(Exception) {if(!stopped)Interlocked.Increment(ref invalid);}
             }
         }
-        internal void Verify() {
-            Check(Volatile.Read(ref pac)>=1&&Volatile.Read(ref ok)==1&&Volatile.Read(ref challenge)==1&&Volatile.Read(ref invalid)==0,"loopback observations");
-        }
+        internal int Pac {get{return Volatile.Read(ref pac);}}
+        internal int Ok {get{return Volatile.Read(ref ok);}}
+        internal int Challenge {get{return Volatile.Read(ref challenge);}}
+        internal int Invalid {get{return Volatile.Read(ref invalid);}}
         public void Dispose() {
             stopped=true;listener.Stop();
             if(!worker.Join(6000))throw new InvalidOperationException("fixture shutdown");
         }
     }
-    private static uint Request(string proxy,string path) {
+    private static uint Request(string proxy,ushort port,string path,string stage) {
         IntPtr s=IntPtr.Zero,c=IntPtr.Zero,q=IntPtr.Zero;
         try {
-            s=WinHttpOpen("SUPRA-E516-local-fixture",3,proxy,"<-loopback>",0);Check(s!=IntPtr.Zero,"proxy session");
-            Check(WinHttpSetTimeouts(s,4000,4000,4000,4000),"timeouts");
-            c=WinHttpConnect(s,"127.0.0.1",1,0);Check(c!=IntPtr.Zero,"connect");
-            q=WinHttpOpenRequest(c,"GET",path,null,IntPtr.Zero,IntPtr.Zero,0);Check(q!=IntPtr.Zero,"request");
-            uint disable=2;Check(WinHttpSetOption(q,63,ref disable,4),"no redirects");
-            uint high=2;Check(WinHttpSetOption(q,77,ref high,4),"no automatic credentials");
-            Check(WinHttpSendRequest(q,null,0,IntPtr.Zero,0,0,UIntPtr.Zero),"send");
-            Check(WinHttpReceiveResponse(q,IntPtr.Zero),"receive");
-            uint size=4,status;Check(WinHttpQueryHeaders(q,19|0x20000000,IntPtr.Zero,out status,ref size,IntPtr.Zero),"status");
+            Stage=stage+"_OPEN";
+            // Explicit named proxy or explicit NO_PROXY; no default proxy.
+            s=WinHttpOpen("SUPRA-E517-local-fixture",proxy==null?1u:3u,proxy,proxy==null?null:"<-loopback>",0);
+            Check(s!=IntPtr.Zero,stage+"_OPEN");
+            Check(WinHttpSetTimeouts(s,5000,5000,5000,5000),stage+"_TIMEOUTS");
+            c=WinHttpConnect(s,"127.0.0.1",port,0);Check(c!=IntPtr.Zero,stage+"_CONNECT");
+            q=WinHttpOpenRequest(c,"GET",path,"HTTP/1.1",IntPtr.Zero,IntPtr.Zero,0);Check(q!=IntPtr.Zero,stage+"_REQUEST");
+            uint disable=2|4;Check(WinHttpSetOption(q,63,ref disable,4),stage+"_NO_REDIRECT_OR_AUTH");
+            uint high=2;Check(WinHttpSetOption(q,77,ref high,4),stage+"_NO_AUTO_LOGON");
+            Check(WinHttpSendRequest(q,null,0,IntPtr.Zero,0,0,UIntPtr.Zero),stage+"_SEND");
+            Check(WinHttpReceiveResponse(q,IntPtr.Zero),stage+"_RECEIVE");
+            uint size=4,status;Check(WinHttpQueryHeaders(q,19|0x20000000,IntPtr.Zero,out status,ref size,IntPtr.Zero),stage+"_STATUS");
             return status;
         } finally {
             if(q!=IntPtr.Zero)WinHttpCloseHandle(q);
@@ -189,37 +213,73 @@ public static class E516LocalWinHttp {
         }
     }
     public static void Run() {
-        using(var fixture=new Fixture()) {
-            IntPtr s=IntPtr.Zero;AutoProxy options=new AutoProxy();ProxyInfo info=new ProxyInfo();
-            try {
-                s=WinHttpOpen("SUPRA-E516-PAC",1,null,null,0);Check(s!=IntPtr.Zero,"PAC session");
-                Check(WinHttpSetTimeouts(s,4000,4000,4000,4000),"PAC timeouts");
-                options.flags=2; // explicit PAC only; no WPAD or auto logon
-                options.config=Marshal.StringToHGlobalUni("http://127.0.0.1:"+fixture.Port+"/e516.pac");
-                Check(WinHttpGetProxyForUrl(s,"http://127.0.0.1:1/e516-ok",ref options,out info),"PAC resolve");
-                string expected="127.0.0.1:"+fixture.Port;
-                string proxy=Marshal.PtrToStringUni(info.proxy);
-                Check(info.access==3&&(proxy==expected||proxy=="PROXY "+expected),"exact PAC proxy");
-                Check(Request(expected,"/e516-ok")==200,"proxy 200");
-                Check(Request(expected,"/e516-challenge")==407,"proxy 407");
-                fixture.Verify();
-            } finally {
-                if(info.proxy!=IntPtr.Zero)GlobalFree(info.proxy);
-                if(info.bypass!=IntPtr.Zero)GlobalFree(info.bypass);
-                if(options.config!=IntPtr.Zero)Marshal.FreeHGlobal(options.config);
-                if(s!=IntPtr.Zero)WinHttpCloseHandle(s);
+        // Reserve a separate real loopback origin. A direct connection is
+        // a test failure, not a valid proxy response; no external DNS or port 1.
+        var origin=new TcpListener(IPAddress.Loopback,0);
+        Stage="ORIGIN_BIND";origin.Start();
+        try {
+            ushort target=(ushort)((IPEndPoint)origin.LocalEndpoint).Port;
+            using(var proxyServer=new Fixture(target,false,0))
+            using(var pacServer=new Fixture(target,true,proxyServer.Port)) {
+                IntPtr s=IntPtr.Zero;AutoProxy options=new AutoProxy();ProxyInfo info=new ProxyInfo();
+                try {
+                    // Confirm the local PAC HTTP endpoint using WinHTTP directly
+                    // before asking the native PAC resolver to fetch/evaluate it.
+                    Assert(Request(null,(ushort)pacServer.Port,"/e517.pac","PAC_HTTP")==200,"PAC_HTTP_200");
+                    int initialPac=pacServer.Pac;
+                    Stage="PAC_OPEN";
+                    s=WinHttpOpen("SUPRA-E517-PAC",1,null,null,0);Check(s!=IntPtr.Zero,"PAC_OPEN");
+                    Check(WinHttpSetTimeouts(s,5000,5000,5000,5000),"PAC_TIMEOUTS");
+                    // CONFIG_URL | RUN_INPROCESS | NO_CACHE_CLIENT | NO_CACHE_SVC.
+                    // No WPAD, no fallback to system proxy, no automatic credentials.
+                    options.flags=0x00010002|0x00080000|0x00100000;
+                    options.config=Marshal.StringToHGlobalUni("http://127.0.0.1:"+pacServer.Port+"/e517.pac");
+                    Stage="PAC_RESOLVE";
+                    Check(WinHttpGetProxyForUrl(s,"http://127.0.0.1:"+target+"/e517-ok",ref options,out info),"PAC_RESOLVE");
+                    string expected="127.0.0.1:"+proxyServer.Port;
+                    string route=Marshal.PtrToStringUni(info.proxy);
+                    if(route!=null&&route.StartsWith("PROXY ",StringComparison.OrdinalIgnoreCase))route=route.Substring(6);
+                    Assert(info.access==3&&route==expected&&String.IsNullOrEmpty(Marshal.PtrToStringUni(info.bypass)),"PAC_EXACT_PROXY");
+                    Assert(pacServer.Pac>initialPac,"PAC_RESOLVER_FETCH_NOT_OBSERVED");
+                    // Use the actual PAC-selected authority, not a hardcoded success route.
+                    Assert(Request(route,target,"/e517-ok","PROXY_OK")==200,"PROXY_HTTP_200");
+                    Assert(Request(route,target,"/e517-challenge","PROXY_CHALLENGE")==407,"PROXY_HTTP_407");
+                    Assert(!origin.Pending(),"DIRECT_ORIGIN_CONNECTION");
+                    Assert(proxyServer.Ok==1&&proxyServer.Challenge==1&&proxyServer.Invalid==0&&pacServer.Invalid==0,"PROXY_REQUEST_COUNTS");
+                    Stage="PASS";
+                } finally {
+                    PacFetchCount=pacServer.Pac;ProxyOkCount=proxyServer.Ok;Proxy407Count=proxyServer.Challenge;
+                    DirectConnections=origin.Pending()?1:0;
+                    if(info.proxy!=IntPtr.Zero)GlobalFree(info.proxy);
+                    if(info.bypass!=IntPtr.Zero)GlobalFree(info.bypass);
+                    if(options.config!=IntPtr.Zero)Marshal.FreeHGlobal(options.config);
+                    if(s!=IntPtr.Zero)WinHttpCloseHandle(s);
+                }
             }
-        }
+        } finally {origin.Stop();}
     }
 }
 '@
-        [E516LocalWinHttp]::Run()
-        $record.dpi_percent = [math]::Round(100 * [E516LocalWinHttp]::Dpi() / 96)
-        $Observation.actual = 'ACTUAL_WINHTTP_EXPLICIT_PAC_LOOPBACK_PROXY_200_407_NO_CREDENTIALS'
-        $Observation.status = 'PASS'
+        try {
+            [E517LocalWinHttp]::Run()
+            $Observation.actual = 'ACTUAL_WINHTTP_EXPLICIT_PAC_LOOPBACK_PROXY_200_407_NO_CREDENTIALS'
+            $Observation.status = 'PASS'
+        } finally {
+            $Observation.pac_fetch_count = [E517LocalWinHttp]::PacFetchCount
+            $Observation.proxy_ok_count = [E517LocalWinHttp]::ProxyOkCount
+            $Observation.proxy_407_count = [E517LocalWinHttp]::Proxy407Count
+            $Observation.direct_connections = [E517LocalWinHttp]::DirectConnections
+        }
+        # DPI is an observed runner property only, not a prerequisite for PAC.
+        try { $record.dpi_percent = [math]::Round(100 * [E517LocalWinHttp]::Dpi() / 96) } catch {}
     } catch {
         $Observation.status = 'FAIL'
         $Observation.actual = 'LOCAL_WINHTTP_PAC_OR_PROXY_FAILED'
+        $Observation.failure_stage = 'FIXTURE_COMPILE_OR_INITIALIZATION'
+        if ('E517LocalWinHttp' -as [type]) {
+            $Observation.failure_stage = [E517LocalWinHttp]::Stage
+            $Observation.win32_error = [E517LocalWinHttp]::NativeError
+        }
         throw
     } finally {
         $timer.Stop()
@@ -268,13 +328,19 @@ try {
     $record.scoped_checks.native_ui_host.elapsed_ms = $record.scenarios.startup_smoke.elapsed_ms + $record.scenarios.offline_host_smoke.elapsed_ms
     $record.scenarios.ui.actual = 'SCOPED_NATIVE_UI_HOST_PASS__FULL_DPI_THEME_COMPARISON_NOT_RUN'
     $phase = 'proxy'
+    # Browser smoke alone needs an isolated profile; use the normal runner
+    # environment for the local PAC resolver, never a modified system proxy.
+    $env:LOCALAPPDATA = $prior
     Invoke-LocalWinHttpPac $record.scoped_checks.winhttp_loopback_pac
     $record.scenarios.proxy.actual = 'SCOPED_WINHTTP_PAC_PROXY_PASS__AGENT_TLS_OFFICE_RECOVERY_NOT_RUN'
 } catch {
     $failed = $true
     $observation = $record.scenarios.$phase
     $observation.status = 'FAIL'
-    if ($null -eq $observation.actual) { $observation.actual = 'EXECUTION_OR_VALIDATION_FAILED' }
+    if ($phase -eq 'proxy') {
+        $observation.actual = $record.scoped_checks.winhttp_loopback_pac.actual
+        $observation.elapsed_ms = $record.scoped_checks.winhttp_loopback_pac.elapsed_ms
+    } elseif ($null -eq $observation.actual) { $observation.actual = 'EXECUTION_OR_VALIDATION_FAILED' }
     $record.blockers += ('LOCAL_' + $phase.ToUpperInvariant() + '_FAILED')
 } finally {
     $env:LOCALAPPDATA = $prior
