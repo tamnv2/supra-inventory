@@ -7696,7 +7696,7 @@
     "journal": "ops/change-continuity/D173.json",
     "working_branch": "release/d173-rust-v2.0.1",
     "pr": 1013,
-    "latest_checkpoint_id": "D173-E529",
+    "latest_checkpoint_id": "D173-E530",
     "checkpoint_date_vn": "2026-12-10",
     "capture_policy": "AGGREGATE_ALL_MATERIAL_FACTS_IN_ATOMIC_BATCH__VERIFY_READBACK__NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
@@ -15376,8 +15376,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "E529_PARTIAL_NATIVE_PARITY",
-    "ci": "E529_EXACT_RETEST_PENDING",
+    "code": "E530_PARTIAL_NATIVE_PARITY",
+    "ci": "E530_EXACT_RETEST_PENDING",
     "release": "HOLD_INCOMPLETE_PARITY",
     "field_pass": false,
     "owner_pass": false,
@@ -16085,7 +16085,7 @@
       "operational_regression_run": 48474191556
     },
     "branch": "release/d173-rust-v2.0.1",
-    "checkpoint": "D173-E529",
+    "checkpoint": "D173-E530",
     "e525_201": {
       "checkpoint": "D173-E525",
       "target_version": "2.0.1",
@@ -16152,6 +16152,11 @@
       },
       "release_held": true,
       "source_changes": "native theme trackbar/autostart checkbox, web toolbar measured source layout, Agent header flow"
+    },
+    "e530": {
+      "previous_head": "98697218b7b4bbd76bb30dffddf5e4a6489b85af",
+      "release_held": true,
+      "source_changes": "v195 11-column native roster and direct exact-target protected actions; action-cell native paint"
     }
   }
 }

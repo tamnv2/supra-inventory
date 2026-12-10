@@ -7,10 +7,10 @@
   "pr": 1013,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E529",
+    "id": "D173-E530",
     "date_vn": "2026-12-10",
-    "summary": "Owner accepts one manual update check from released 2.0.0; continue 2.0.1 parity and release",
-    "status": "E529_OWNER_MANUAL_200_OTA_APPROVED__E528_SCOPED_CI_14_OF_14__NATIVE_THEME_WEB_HEADER_CODED__FULL_PARITY_HOLD",
+    "summary": "Port actual v195 roster action columns and exact-target dialogs",
+    "status": "E530_V195_ROSTER_ACTION_COLUMNS_AND_EXACT_TARGET_PROOF_CODED__FULL_PARITY_HOLD",
     "branch": "release/d173-rust-v2.0.1",
     "pr": 1013,
     "field_pass": false,
@@ -12391,6 +12391,33 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E530",
+      "date_vn": "2026-12-10",
+      "kind": "TECHNICAL_FINDING",
+      "owner_approval": true,
+      "topic": "Port actual v195 roster action columns and exact-target dialogs",
+      "status": "E530_V195_ROSTER_ACTION_COLUMNS_AND_EXACT_TARGET_PROOF_CODED__FULL_PARITY_HOLD",
+      "facts": [
+        "Native roster now uses source's eleven visible columns in v195 order, no technical source column; adaptive E212 budgets and in-grid action buttons for kick/contact/resolve. Both overview and current management page reuse one roster model/grid, no extra reads.",
+        "Direct row action binds immutable typed generation/UID or remote target. Single Picker kick keeps two warnings, remote web/Agent proof remains protected and rechecks exact current target and role, chat rechecks exact picker generation before dispatch; own call resolution retains authoritative worker CAS. Double click exposes eight source data fields in native details dialog. No RBAC/provider change.",
+        "Native manual and roster action cells use actual ListView subitem paint and click routing, not concept images. Source geometry and native tests extended; exact new CI and all pixel/dialog/DPI comparisons remain outstanding. Existing secondary nav/toolbar and modal wording still differ; do not label full parity.",
+        "E529 guards and Host/DOM passed and native core build was underway when this integrated batch was prepared. E528 exact 14/14 scoped proof is historical, not new SHA evidence. Owner-approved one manual 200 update check retained; no release."
+      ],
+      "evidence": "{\"previous_head\":\"98697218b7b4bbd76bb30dffddf5e4a6489b85af\",\"core\":48500282721,\"operational\":48500282767,\"authority\":48500282771,\"continuity\":48500282744,\"isolation\":48500283080}",
+      "next_action": "Verify exact CI and remaining toolbar/dialog/tab/DPI parity, full authenticated mixed fleet and signed actual upgrade before release gate.",
+      "unverified": [
+        "E530_EXACT_CI",
+        "FULL_V195_VISUAL_AND_BEHAVIOR_PARITY",
+        "FULL_AUTHENTICATED_MIXED_FLEET",
+        "REAL_SIGNED_OTA"
+      ],
+      "working_branch": "release/d173-rust-v2.0.1",
+      "source_pr": 1013,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -14482,6 +14509,11 @@
       },
       "release_held": true,
       "source_changes": "native theme trackbar/autostart checkbox, web toolbar measured source layout, Agent header flow"
+    },
+    "e530": {
+      "previous_head": "98697218b7b4bbd76bb30dffddf5e4a6489b85af",
+      "release_held": true,
+      "source_changes": "v195 11-column native roster and direct exact-target protected actions; action-cell native paint"
     }
   }
 }

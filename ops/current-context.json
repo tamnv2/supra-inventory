@@ -18,10 +18,10 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E529",
+    "checkpoint_id": "D173-E530",
     "pr": 1013,
     "branch": "release/d173-rust-v2.0.1",
-    "status": "E529_OWNER_MANUAL_200_OTA_APPROVED__E528_SCOPED_CI_14_OF_14__NATIVE_THEME_WEB_HEADER_CODED__FULL_PARITY_HOLD",
+    "status": "E530_V195_ROSTER_ACTION_COLUMNS_AND_EXACT_TARGET_PROOF_CODED__FULL_PARITY_HOLD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
@@ -340,9 +340,9 @@
     "pr": 1013,
     "branch": "release/d173-rust-v2.0.1",
     "target_version": "2.0.1",
-    "checkpoint": "D173-E529",
-    "code": "E529_PARTIAL_NATIVE_PARITY",
-    "ci": "E529_EXACT_RETEST_PENDING",
+    "checkpoint": "D173-E530",
+    "code": "E530_PARTIAL_NATIVE_PARITY",
+    "ci": "E530_EXACT_RETEST_PENDING",
     "release": "HOLD_INCOMPLETE_PARITY",
     "core_ci_run": null,
     "core_ci_source_sha": null,
@@ -1096,6 +1096,11 @@
       },
       "release_held": true,
       "source_changes": "native theme trackbar/autostart checkbox, web toolbar measured source layout, Agent header flow"
+    },
+    "e530": {
+      "previous_head": "98697218b7b4bbd76bb30dffddf5e4a6489b85af",
+      "release_held": true,
+      "source_changes": "v195 11-column native roster and direct exact-target protected actions; action-cell native paint"
     }
   }
 }

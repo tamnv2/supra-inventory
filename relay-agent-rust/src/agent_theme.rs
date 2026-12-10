@@ -312,7 +312,29 @@ pub(super) unsafe fn message(hwnd:H,msg:u32,w:usize,l:isize,main:bool)->Option<i
             if draw.base.stage==1{Some(0x20)}
             else if draw.base.stage==0x10001{
                 let p=palette();
-                let (fg,bg)=grid_colors(p,draw.base.item,draw.base.state&1!=0);draw.text=fg;draw.bk=bg;Some(2)
+                let (fg,bg)=grid_colors(p,draw.base.item,draw.base.state&1!=0);draw.text=fg;draw.bk=bg;
+                let id=GetDlgCtrlID(header.hwnd);
+                Some(if id==super::ID_MANUAL_ROWS as i32||id==super::ID_ROSTER_GRID as i32{0x20|2}else{2})
+            }else if draw.base.stage==0x30001{
+                let id=GetDlgCtrlID(header.hwnd);
+                if (id==super::ID_MANUAL_ROWS as i32&&draw.subitem==1)||(id==super::ID_ROSTER_GRID as i32&&(8..=10).contains(&draw.subitem)){
+                    let mut buffer=[0u16;128];let mut cell:super::ListItem=std::mem::zeroed();
+                    cell.subitem=draw.subitem;cell.text=buffer.as_mut_ptr();cell.max=buffer.len() as i32;
+                    let len=SendMessageW(header.hwnd,0x1073,draw.base.item,&mut cell as *mut _ as isize);
+                    let mut rect=Rect{left:0,top:draw.subitem,right:0,bottom:0};
+                    if len>0&&(len as usize)<buffer.len()&&SendMessageW(header.hwnd,0x1038,draw.base.item,&mut rect as *mut _ as isize)!=0{
+                        let p=palette();let dpi=GetDpiForWindow(header.hwnd).max(96) as i32;let gap=(3*dpi/96).max(1);
+                        FillRect(draw.base.dc,&rect,brush(|b|if draw.base.state&1!=0{b.selection}else if draw.base.item%2==0{b.card}else{b.surface}));
+                        rect.left+=gap;rect.right-=gap;rect.top+=gap;rect.bottom-=gap;
+                        if rect.right>rect.left&&rect.bottom>rect.top{
+                            FillRect(draw.base.dc,&rect,brush(|b|b.surface));FrameRect(draw.base.dc,&rect,brush(|b|b.border));
+                            SetTextColor(draw.base.dc,p.text);SetBkMode(draw.base.dc,1);
+                            DrawTextW(draw.base.dc,buffer.as_ptr(),len as i32,&mut rect,0x1|0x4|0x20|0x8000|0x800);
+                        }
+                        return Some(4);
+                    }
+                }
+                Some(0)
             }else{Some(0)}
         },
         _=>None
