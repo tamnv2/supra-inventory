@@ -5,6 +5,8 @@ ROOT = Path(__file__).resolve().parents[2]
 REPO = "tamnv2/supra-inventory"
 RECEIPT = "ops/d173-rust-v2-release-authorization.json"
 PR = 1006
+HOTFIX_BRANCH = "fix/d173-post-merge-provenance"
+GATE_PATH = "relay-agent-rust/tools/check-protected-release.py"
 ACCEPTANCE_POLICY = "D173_E518_HOSTED_RUNNER_INITIAL_RELEASE_V1"
 # The exact-source operational run must contain every real hosted evidence job,
 # not merely the two summary job names. No skipped required job is accepted.
@@ -34,6 +36,62 @@ def validate_run(run, source, workflow):
     return (run.get("head_sha")==source and run.get("event")=="pull_request"
             and run.get("conclusion")=="success" and run.get("status")=="completed"
             and run.get("path","").split("@")[0]==workflow)
+def ancestor(old, new):
+    # A non-ancestor and a git error both fail closed.
+    return bool(sha(old) and sha(new) and subprocess.run(
+        ["git", "merge-base", "--is-ancestor", old, new], cwd=ROOT,
+        capture_output=True).returncode == 0)
+def names(old, new, *paths):
+    return set(git("diff", "--no-renames", "--name-only", old, new, "--", *paths).splitlines())
+def merged_pr(pr, number, merge, head, base, branch):
+    h, b = pr.get("head", {}), pr.get("base", {})
+    return (pr.get("number")==number and pr.get("merged") is True
+            and pr.get("state")=="closed" and pr.get("merge_commit_sha")==merge
+            and h.get("sha")==head and h.get("ref")==branch
+            and (h.get("repo") or {}).get("full_name")==REPO
+            and b.get("ref")=="main" and b.get("sha")==base
+            and (b.get("repo") or {}).get("full_name")==REPO
+            and git("rev-list","--parents","-n","1",merge).split()==[merge,base,head]
+            and ancestor(base,head) and ancestor(head,merge)
+            and not names(head,merge))
+def run_provenance(run, pr, base, main):
+    h=pr.get("head", {})
+    merge=pr.get("merge_commit_sha")
+    run_sha=run.get("head_sha")
+    # The fallback is only for an explicitly empty array on an already
+    # validated merged PR. Nonempty contradictory metadata is never ignored.
+    if not (pr.get("merged") is True and run.get("event")=="pull_request"
+            and run.get("head_branch")==h.get("ref")
+            and (run.get("repository") or {}).get("full_name")==REPO
+            and (run.get("head_repository") or {}).get("full_name")==REPO
+            and ancestor(base,run_sha) and ancestor(run_sha,h.get("sha"))
+            and ancestor(run_sha,merge) and ancestor(merge,main)):
+        return False
+    links=run.get("pull_requests")
+    if not isinstance(links,list):
+        return False
+    if links:
+        return any(p.get("number")==pr.get("number") and p.get("base",{}).get("sha")==base for p in links)
+    # GitHub drops association metadata after closure. The exact SHA,
+    # same-repo branch, immutable two-parent merge and live PR receipt above
+    # replace that association only; never weaken workflow or job checks.
+    return True
+def check_run_jobs(n, key, workflow, jobs, source, pr, base, main):
+    run=api(f"actions/runs/{n}")
+    if run.get("id")!=n or not validate_run(run,source,workflow): deny("EXACT_RUN_"+key)
+    if not run_provenance(run,pr,base,main): deny("RUN_PR_BASE_"+key)
+    actual=api(f"actions/runs/{n}/jobs?per_page=100").get("jobs",[])
+    if not actual or (jobs is not None and not validate_jobs(actual,jobs)) or any(j.get("conclusion") not in ("success","skipped") for j in actual): deny("JOB_"+key)
+    if jobs is None and not any(j.get("conclusion")=="success" for j in actual): deny("ISOLATION_NOT_EXECUTED_"+key)
+def check_final_guards(head, pr, base, main, prefix, pinned=None):
+    rows=api(f"actions/runs?head_sha={head}&event=pull_request&per_page=100").get("workflow_runs",[])
+    for key in ("authority","continuity","isolation"):
+        workflow,jobs=EXPECTED[key]
+        candidates=[r for r in rows if validate_run(r,head,workflow)]
+        if not candidates: deny(prefix+"_GUARD_"+key)
+        n=max(candidates,key=lambda r:r["id"])["id"]
+        if pinned is not None and n!=pinned.get(key): deny(prefix+"_GUARD_PIN_"+key)
+        check_run_jobs(n,prefix+"_"+key,workflow,jobs,head,pr,base,main)
 def validate_jobs(jobs, required):
     rows={j.get("name"):j for j in jobs}
     return all(name in rows and rows[name].get("conclusion")=="success" for name in required)
@@ -56,22 +114,52 @@ def check():
     if not sha(source): deny("SOURCE_PIN")
     main=git("rev-parse","HEAD")
     if main!=os.environ.get("GITHUB_SHA"): deny("MAIN_SHA")
-    parents=git("rev-list","--parents","-n","1","HEAD").split()
-    if len(parents)!=3: deny("EXACT_TWO_PARENT_MERGE")
-    head=parents[2]
-    if git("merge-base",source,head)!=source or git("merge-base",parents[1],source)!=parents[1]: deny("SOURCE_ANCESTRY")
-    receipt_only={RECEIPT,"ops/change-continuity/D173.json","ops/project-state.json","ops/current-context.json"}
-    if set(git("diff","--name-only",source,head).splitlines())-receipt_only: deny("SOURCE_DRIFT_AFTER_CI")
-    if git("diff","--name-only",head,main): deny("MERGE_TREE_DRIFT")
     pr=api(f"pulls/{PR}")
-    if not pr.get("merged") or pr.get("merge_commit_sha")!=main or pr.get("head",{}).get("sha")!=head or pr.get("base",{}).get("ref")!="main": deny("PR_RECEIPT")
+    original=pr.get("merge_commit_sha")
+    head=pr.get("head",{}).get("sha")
+    if not sha(original) or not sha(head): deny("PR_RECEIPT")
+    parents=git("rev-list","--parents","-n","1",original).split()
+    if len(parents)!=3 or not merged_pr(pr,PR,original,head,parents[1],pr.get("head",{}).get("ref")): deny("PR_RECEIPT")
+    base=parents[1]
+    if not (ancestor(base,source) and ancestor(source,head) and ancestor(original,main)): deny("SOURCE_ANCESTRY")
+    receipt_only={RECEIPT,"ops/change-continuity/D173.json","ops/project-state.json","ops/current-context.json"}
+    if names(source,head)-receipt_only: deny("SOURCE_DRIFT_AFTER_CI")
+    recovery=a.get("post_merge_recovery")
+    hotfix=None
+    if main==original:
+        if recovery is not None: deny("UNMERGED_RECOVERY")
+    else:
+        # Only the single Owner-authorized E522 recovery may follow #1006.
+        if recovery!={"checkpoint":"D173-E522","original_merge":original,
+                     "hotfix_branch":HOTFIX_BRANCH,"final_guard_runs":{
+                         "authority":48477840288,"continuity":48477840457,"isolation":48477840360}}:
+            deny("RECOVERY_AUTHORITY")
+        original_receipt=json.loads(git("show",original+":"+RECEIPT))
+        if {k:v for k,v in a.items() if k!="post_merge_recovery"}!=original_receipt:
+            deny("ORIGINAL_RECEIPT_DRIFT")
+        mp=git("rev-list","--parents","-n","1",main).split()
+        if len(mp)!=3 or mp[1]!=original: deny("RECOVERY_TWO_PARENT_MERGE")
+        hot_head=mp[2]
+        if git("rev-list","--parents","-n","1",hot_head).split()!=[hot_head,original]:
+            deny("RECOVERY_SINGLE_COMMIT")
+        linked=api(f"commits/{main}/pulls")
+        matches=[p for p in linked if p.get("merge_commit_sha")==main and p.get("head",{}).get("ref")==HOTFIX_BRANCH]
+        if len(matches)!=1: deny("RECOVERY_PR_LINK")
+        hotfix=api(f"pulls/{matches[0]['number']}")
+        if not merged_pr(hotfix,matches[0]["number"],main,hot_head,original,HOTFIX_BRANCH):
+            deny("RECOVERY_PR_RECEIPT")
+        if names(original,main)!=(receipt_only|{GATE_PATH}): deny("RECOVERY_SCOPE")
+    # The only permitted application-tree difference is this gate itself.
+    # Packaging, runtime, tests, workflows and all unrelated paths stay exact.
+    if names(source,main,"relay-agent-rust/")-({GATE_PATH} if hotfix else set()):
+        deny("SOURCE_DRIFT_AFTER_CI")
     allowed={
         ".github/workflows/agent-rust-core-ci.yml",".github/workflows/agent-rust-legacy-baseline.yml",
         ".github/workflows/agent-rust-protected-release.yml",".github/workflows/agent-rust-operational-parity.yml",
         "docs/AI_WORKING_CONTRACT.md","docs/OWNER_DECISIONS.md","ops/authority-manifest.json",
         "ops/change-continuity/D173.json","ops/current-context.json","ops/project-scope.json",
         "ops/project-state.json","ops/resource-registry.json",RECEIPT}
-    changed=git("diff","--name-only",parents[1],main).splitlines()
+    changed=names(base,original)
     if not changed or any(p not in allowed and not p.startswith("relay-agent-rust/") for p in changed): deny("COMPONENT_SCOPE")
     # E518 replaces the old pre-release full-client/manual evidence criterion
     # with the Owner-approved hosted-runner policy. Other protected gates stay.
@@ -79,22 +167,11 @@ def check():
     # Receipt is committed after source CI; never require a commit to contain its own SHA.
     runs=a.get("required_runs")
     if not isinstance(runs,dict) or set(runs)!=set(expected) or any(type(n) is not int or n<=0 for n in runs.values()) or len(set(runs.values()))!=len(expected): deny("REQUIRED_EVIDENCE")
-    final_runs=api(f"actions/runs?head_sha={head}&event=pull_request&per_page=100").get("workflow_runs",[])
     for k,(workflow,jobs) in expected.items():
-        n=runs[k]
-        run=api(f"actions/runs/{n}")
-        if not validate_run(run,source,workflow): deny("EXACT_RUN_"+k)
-        if not any(p.get("number")==PR and p.get("base",{}).get("sha")==parents[1] for p in run.get("pull_requests",[])): deny("RUN_PR_BASE_"+k)
-        if k in ("authority","continuity","isolation"):
-            candidates=[r for r in final_runs if validate_run(r,head,workflow)]
-            if not candidates: deny("FINAL_GUARD_"+k)
-            n=max(candidates,key=lambda r:r["id"])["id"]
-            run=api(f"actions/runs/{n}")
-            if not validate_run(run,head,workflow): deny("FINAL_GUARD_RUN_"+k)
-            if not any(p.get("number")==PR and p.get("base",{}).get("sha")==parents[1] for p in run.get("pull_requests",[])): deny("FINAL_GUARD_BASE_"+k)
-        actual=api(f"actions/runs/{n}/jobs?per_page=100").get("jobs",[])
-        if not actual or (jobs is not None and not validate_jobs(actual,jobs)) or any(j.get("conclusion") not in ("success","skipped") for j in actual): deny("JOB_"+k)
-        if jobs is None and not any(j.get("conclusion")=="success" for j in actual): deny("ISOLATION_NOT_EXECUTED")
+        check_run_jobs(runs[k],k,workflow,jobs,source,pr,base,main)
+    check_final_guards(head,pr,base,main,"FINAL",recovery["final_guard_runs"] if recovery else None)
+    if hotfix is not None:
+        check_final_guards(hotfix["head"]["sha"],hotfix,original,main,"RECOVERY")
     print("RUST_PROTECTED_RELEASE_GATE_PASS")
 if __name__=="__main__":
     check()

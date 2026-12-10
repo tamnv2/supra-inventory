@@ -19,5 +19,15 @@
   "hosted_operational_pass": true,
   "hosted_mixed_fleet_pass": true,
   "operational_parity_pass": true,
-  "mixed_fleet_pass": true
+  "mixed_fleet_pass": true,
+  "post_merge_recovery": {
+    "checkpoint": "D173-E522",
+    "original_merge": "4e6f4cfa026d1ed1ee53b5028218bd1e478c615d",
+    "hotfix_branch": "fix/d173-post-merge-provenance",
+    "final_guard_runs": {
+      "authority": 48477840288,
+      "continuity": 48477840457,
+      "isolation": 48477840360
+    }
+  }
 }

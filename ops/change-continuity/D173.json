@@ -7,11 +7,11 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E521",
+    "id": "D173-E522",
     "date_vn": "2026-12-10",
-    "summary": "Exact E520 14/14 required jobs PASS under E518 hosted initial-release policy; Owner orders ops-only authorization, final guards and protected two-parent merge/signed independent release.",
-    "status": "E521_EXACT_E520_CI_PASS__RECEIPT_ONLY__FINAL_GUARDS_AND_PROTECTED_RELEASE_PENDING",
-    "branch": "docs/d173-agent-rust-ui-review-20261206",
+    "summary": "PR1006 merged with E521 guards PASS; protected gate denied because GitHub removed run PR links; Owner authorizes single bounded E522 hotfix and protected independent Rust release.",
+    "status": "E522_POST_MERGE_PROVENANCE_FIX_CODED__HOTFIX_GUARDS_AND_SIGNED_RELEASE_PENDING",
+    "branch": "fix/d173-post-merge-provenance",
     "pr": 1006,
     "field_pass": false,
     "owner_pass": false,
@@ -12162,6 +12162,35 @@
       "owner_pass": true,
       "owner_pass_scope": "RUST_2_0_0_CANDIDATE_ONLY",
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E522",
+      "date_vn": "2026-12-10",
+      "kind": "DECISION",
+      "owner_approval": true,
+      "change_id": "D173",
+      "topic": "Repair post-merge provenance and permit only E522 protected recovery",
+      "status": "E522_POST_MERGE_PROVENANCE_FIX_CODED__HOTFIX_GUARDS_AND_SIGNED_RELEASE_PENDING",
+      "facts": [
+        "E521 exact final guards 3/3 PASS; PR1006 merged via 2-parent commit 4e6f4cfa026d1ed1ee53b5028218bd1e478c615d; source tree matched E521. Protected run 48477982650 failed RUN_PR_BASE_core, signed job skipped; no release tags published.",
+        "Live API confirms all eight original run PR association arrays empty after merge; exact run SHA, event, branch, repository and workflow paths retained. Fallback only for explicit empty list on a validated merged same-repository PR with exact two-parent merge/tree and source ancestry. Nonempty contradictory or missing metadata denied.",
+        "E522 also fixes HEAD binding to original merged PR and requires one immediate two-parent recovery merge, one hotfix commit, exact approved 5-path diff, original receipt unchanged apart from recovery metadata, no other Rust/application/workflow drift. Verify original five source jobs, original final guard pins and hotfix final guards. No signing, scope or security bypass.",
+        "Owner authorizes E522 hotfix and release; receipt recovery metadata triggers existing protected workflow via its existing path filter. C# v195, D172, Stable, legacy workflows and accepted base unchanged. Signing key provision not verified."
+      ],
+      "evidence": "E520 b1d1d1007fb2f24e922dc75317a3de8f2e98cdc5; E521 ae0038e9be95dd8eba5e72896c2101f9927dc68b; main 4e6f4cfa026d1ed1ee53b5028218bd1e478c615d; final guards 48477840288, 48477840457, 48477840360; failed release run 48477982650; job 148918167777.",
+      "unverified": [
+        "E522_EXACT_HOTFIX_GUARDS",
+        "E522_PROTECTED_GATE",
+        "SIGNED_INSTALLER_OTA",
+        "POST_RELEASE_FIELD"
+      ],
+      "next_action": "Open and verify E522 hotfix PR; merge only with exact final guards; verify automatic protected release and assets.",
+      "working_branch": "fix/d173-post-merge-provenance",
+      "source_pr": 1006,
+      "field_pass": false,
+      "owner_pass": true,
+      "owner_pass_scope": "RUST_2_0_0_CANDIDATE_ONLY",
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -12202,7 +12231,8 @@
       "D173-E518: Owner replaces initial Rust pre-release manual/full-client condition with exact-source hosted acceptance, activates runtime candidate, retains all required CI/security/signing and independent FIELD.",
       "D173-E519: Owner requests one scoped PAC repair commit and synchronized state; no release receipt or merge.",
       "D173-E520: Owner authorizes one technical repair commit if E519 Windows evidence fails; no receipt or merge on failure.",
-      "D173-E521: Owner explicitly orders ops-only exact E520 receipt and protected two-parent merge/signed Rust-only release after final guards."
+      "D173-E521: Owner explicitly orders ops-only exact E520 receipt and protected two-parent merge/signed Rust-only release after final guards.",
+      "D173-E522: Owner authorizes bounded provenance recovery hotfix and independent release after mandatory guards."
     ],
     "implemented": [
       "D173-E124: E123 four-component Production release success at main aa1aac2f (Worker/Web + Rules + signed Agent164/Android124), independent Gateway fail-closed; FIELD/BILLING/Owner pending.",
@@ -12256,7 +12286,7 @@
     ],
     "in_progress": [
       "E308 exact OTA trigger CI PASS; protected Agent195 release pending",
-      "D173-E521: exact E520 required CI 14/14 PASS; receipt prepared; exact final guards, protected merge and signed release pending."
+      "D173-E522: PR1006 merged; post-merge metadata denial; bounded recovery code and receipt metadata, exact hotfix guards pending."
     ],
     "pending_approval": [
       "E165 2h log cadence 06/08/10/12/14/16/18/20/22/00; Web-to-Service buffered delivery and Service automatic Drive archive; NO LOG CODE until Owner chooses.",
@@ -12277,7 +12307,7 @@
     ],
     "next_actions": [
       "Exact CI and protected OTA publication then real WMS coverage",
-      "D173-E521: verify final authority/continuity/isolation, protected two-parent merge, signed setup/OTA and release readback."
+      "D173-E522: verify hotfix PR, final guards, protected gate, signed setup/OTA."
     ],
     "release_boundary": "D173_E293_WEB3325_PRODUCTION_TECH_PASS__RUN44893780330_ATTEMPT1__FIELD_OWNER_PENDING__D172_HOLD__STABLE_OWNER_GATED",
     "pending": []
@@ -13484,7 +13514,7 @@
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
     "code": "E520_EXACT_SOURCE_CODE_PASS",
     "ci": "E520_EXACT_REQUIRED_CI_14_OF_14_PASS",
-    "release": "E521_RECEIPT_CREATED__FINAL_GUARDS_PROTECTED_MERGE_SIGNED_RELEASE_PENDING",
+    "release": "E521_MERGED__POST_MERGE_METADATA_GATE_FAILED__E522_REPAIR_PENDING",
     "field_pass": false,
     "owner_pass": true,
     "pr": 1006,
@@ -13524,7 +13554,7 @@
     "mixed_fleet_regression": "E520_PASS",
     "operational_regression_run": 48474191556,
     "release_parity_ready": true,
-    "merge_ready": "PENDING_EXACT_E521_FINAL_GUARDS",
+    "merge_ready": "PR1006_MERGED",
     "owner_signoff": {
       "checkpoint": "D173-E510",
       "date_vn": "2026-12-10",
@@ -14110,6 +14140,36 @@
       "field_pass": false,
       "accepted_production_base_promoted": false,
       "status": "E521_EXACT_E520_CI_PASS__RECEIPT_ONLY__FINAL_GUARDS_AND_PROTECTED_RELEASE_PENDING"
+    },
+    "e522_post_merge_provenance": {
+      "checkpoint": "D173-E522",
+      "source_pr": 1006,
+      "source_ci_sha": "b1d1d1007fb2f24e922dc75317a3de8f2e98cdc5",
+      "source_merge": "4e6f4cfa026d1ed1ee53b5028218bd1e478c615d",
+      "source_final_head": "ae0038e9be95dd8eba5e72896c2101f9927dc68b",
+      "source_final_guards": {
+        "authority": 48477840288,
+        "continuity": 48477840457,
+        "isolation": 48477840360
+      },
+      "failed_release_run": 48477982650,
+      "failed_gate_job": 148918167777,
+      "error": "RUN_PR_BASE_core",
+      "observed": "ALL_EIGHT_SOURCE_AND_FINAL_RUNS_PULL_REQUESTS_EMPTY_AFTER_MERGE",
+      "hotfix_branch": "fix/d173-post-merge-provenance",
+      "hotfix_scope": [
+        "relay-agent-rust/tools/check-protected-release.py",
+        "ops/project-state.json",
+        "ops/change-continuity/D173.json",
+        "ops/current-context.json",
+        "ops/d173-rust-v2-release-authorization.json"
+      ],
+      "receipt_source_pins_unchanged": true,
+      "hotfix_guards": "PENDING",
+      "technical_release_pass": false,
+      "field_pass": false,
+      "accepted_production_base_promoted": false,
+      "status": "E522_POST_MERGE_PROVENANCE_FIX_CODED__HOTFIX_GUARDS_AND_SIGNED_RELEASE_PENDING"
     }
   }
 }

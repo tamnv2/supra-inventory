@@ -7696,7 +7696,7 @@
     "journal": "ops/change-continuity/D173.json",
     "working_branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
-    "latest_checkpoint_id": "D173-E521",
+    "latest_checkpoint_id": "D173-E522",
     "checkpoint_date_vn": "2026-12-10",
     "capture_policy": "AGGREGATE_ALL_MATERIAL_FACTS_IN_ATOMIC_BATCH__VERIFY_READBACK__NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
@@ -15378,7 +15378,7 @@
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
     "code": "E520_EXACT_SOURCE_CODE_PASS",
     "ci": "E520_EXACT_REQUIRED_CI_14_OF_14_PASS",
-    "release": "E521_RECEIPT_CREATED__FINAL_GUARDS_PROTECTED_MERGE_SIGNED_RELEASE_PENDING",
+    "release": "E521_MERGED__POST_MERGE_METADATA_GATE_FAILED__E522_REPAIR_PENDING",
     "field_pass": false,
     "owner_pass": true,
     "pr": 1006,
@@ -15419,7 +15419,7 @@
     "windows_runbook": "relay-agent-rust/WINDOWS_PARITY_RUNBOOK.md",
     "operational_regression_run": 48474191556,
     "release_parity_ready": true,
-    "merge_ready": "PENDING_EXACT_E521_FINAL_GUARDS",
+    "merge_ready": "PR1006_MERGED",
     "owner_signoff": {
       "checkpoint": "D173-E510",
       "date_vn": "2026-12-10",
@@ -16005,6 +16005,36 @@
       "field_pass": false,
       "accepted_production_base_promoted": false,
       "status": "E521_EXACT_E520_CI_PASS__RECEIPT_ONLY__FINAL_GUARDS_AND_PROTECTED_RELEASE_PENDING"
+    },
+    "e522_post_merge_provenance": {
+      "checkpoint": "D173-E522",
+      "source_pr": 1006,
+      "source_ci_sha": "b1d1d1007fb2f24e922dc75317a3de8f2e98cdc5",
+      "source_merge": "4e6f4cfa026d1ed1ee53b5028218bd1e478c615d",
+      "source_final_head": "ae0038e9be95dd8eba5e72896c2101f9927dc68b",
+      "source_final_guards": {
+        "authority": 48477840288,
+        "continuity": 48477840457,
+        "isolation": 48477840360
+      },
+      "failed_release_run": 48477982650,
+      "failed_gate_job": 148918167777,
+      "error": "RUN_PR_BASE_core",
+      "observed": "ALL_EIGHT_SOURCE_AND_FINAL_RUNS_PULL_REQUESTS_EMPTY_AFTER_MERGE",
+      "hotfix_branch": "fix/d173-post-merge-provenance",
+      "hotfix_scope": [
+        "relay-agent-rust/tools/check-protected-release.py",
+        "ops/project-state.json",
+        "ops/change-continuity/D173.json",
+        "ops/current-context.json",
+        "ops/d173-rust-v2-release-authorization.json"
+      ],
+      "receipt_source_pins_unchanged": true,
+      "hotfix_guards": "PENDING",
+      "technical_release_pass": false,
+      "field_pass": false,
+      "accepted_production_base_promoted": false,
+      "status": "E522_POST_MERGE_PROVENANCE_FIX_CODED__HOTFIX_GUARDS_AND_SIGNED_RELEASE_PENDING"
     }
   }
 }
