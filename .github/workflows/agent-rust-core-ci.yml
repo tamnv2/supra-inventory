@@ -87,12 +87,18 @@ jobs:
           Write-Host 'RUST_AGENT_NATIVE_STARTUP_SMOKE_PASS__NO_PROVIDER_REQUESTS'
       - name: Record unsigned agent candidate and checksum (no release)
         shell: pwsh
+        env:
+          SOURCE_HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           $exe = (Resolve-Path 'target/release/supra-agent-rust.exe').Path
           $dir = New-Item -ItemType Directory -Force -Path 'target/ci-candidate'
           Copy-Item $exe $dir.FullName
           $digest = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant()
           "$digest  supra-agent-rust.exe" | Set-Content -Encoding ascii (Join-Path $dir.FullName 'SHA256SUMS.txt')
+          $tree = (git rev-parse 'HEAD^{tree}').Trim()
+          if ($LASTEXITCODE -ne 0 -or $tree -notmatch '^[0-9a-f]{40}$') { throw 'Candidate source tree unavailable' }
+          @{source_head=$env:SOURCE_HEAD; base_sha=$env:BASE_SHA; source_tree=$tree; native_run=$env:GITHUB_RUN_ID} | ConvertTo-Json -Compress | Set-Content -Encoding utf8 (Join-Path $dir.FullName 'SOURCE.json')
       - name: Verify independent clean native Agent rebuild (P88)
         shell: pwsh
         run: |
@@ -168,12 +174,18 @@ jobs:
 
       - name: Record unsigned host candidate and checksum (no release)
         shell: pwsh
+        env:
+          SOURCE_HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           $exe = (Resolve-Path 'target/release/supra-agent-webview2-host-rust.exe').Path
           $dir = New-Item -ItemType Directory -Force -Path 'target/ci-candidate'
           Copy-Item $exe $dir.FullName
           $digest = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant()
           "$digest  supra-agent-webview2-host-rust.exe" | Set-Content -Encoding ascii (Join-Path $dir.FullName 'SHA256SUMS.txt')
+          $tree = (git rev-parse 'HEAD^{tree}').Trim()
+          if ($LASTEXITCODE -ne 0 -or $tree -notmatch '^[0-9a-f]{40}$') { throw 'Candidate source tree unavailable' }
+          @{source_head=$env:SOURCE_HEAD; base_sha=$env:BASE_SHA; source_tree=$tree; native_run=$env:GITHUB_RUN_ID} | ConvertTo-Json -Compress | Set-Content -Encoding utf8 (Join-Path $dir.FullName 'SOURCE.json')
       - uses: actions/upload-artifact@v4
         with:
           name: rust-v2-host-unsigned-ci

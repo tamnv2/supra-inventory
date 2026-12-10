@@ -8,6 +8,7 @@ on:
       - 'relay-agent-webview2-host/**'
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: rust-v2-operational-regression-${{ github.event.pull_request.number }}
   cancel-in-progress: true
@@ -43,3 +44,88 @@ jobs:
       - name: Exact v195 session CAS and deterministic generation regression
         shell: pwsh
         run: ./relay-agent-rust/tools/run-parity-regression.ps1 -Lane mixed
+
+  # Offline evidence collection is not full operational parity.
+  resolve-native-evidence:
+    if: github.event.pull_request.number == 1006 && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    outputs:
+      native_run: ${{ steps.native.outputs.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Resolve exact-source successful native CI without rebuilding
+        id: native
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: python3 relay-agent-rust/tools/resolve-native-ci.py
+
+  windows-evidence:
+    needs: [operational-regression, mixed-fleet-regression, resolve-native-evidence]
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: rust-v2-agent-unsigned-ci
+          path: ${{ runner.temp }}/rust-evidence/agent
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.resolve-native-evidence.outputs.native_run }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: rust-v2-host-unsigned-ci
+          path: ${{ runner.temp }}/rust-evidence/host
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.resolve-native-evidence.outputs.native_run }}
+      - name: Verify provenance and collect actual Windows offline smoke evidence
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          NATIVE_RUN: ${{ needs.resolve-native-evidence.outputs.native_run }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'rust-evidence'
+          $tree = (git rev-parse 'HEAD^{tree}').Trim()
+          if ($LASTEXITCODE -ne 0 -or $tree -notmatch '^[0-9a-f]{40}$') { throw 'Source tree unavailable' }
+          foreach ($part in @('agent','host')) {
+            $pin = Get-Content -Raw -LiteralPath (Join-Path $dir "$part/SOURCE.json") | ConvertFrom-Json
+            if ($pin.source_head -cne $env:SOURCE_HEAD -or $pin.base_sha -cne $env:BASE_SHA -or
+                $pin.source_tree -cne $tree -or [string]$pin.native_run -cne $env:NATIVE_RUN) { throw 'Native artifact source provenance mismatch' }
+          }
+          gh release download inventory-channel --repo $env:GITHUB_REPOSITORY --pattern 'Agent.WebView2.FixedRuntime.x64.zip' --dir $dir
+          if ($LASTEXITCODE -ne 0) { throw 'Approved fixed runtime unavailable' }
+          $out = Join-Path $dir 'WINDOWS_PARITY_EVIDENCE.json'
+          & pwsh -NoProfile -File ./relay-agent-rust/tools/collect-windows-parity.ps1 -SourceSha $env:SOURCE_HEAD -BaseSha $env:BASE_SHA -NativeRun $env:NATIVE_RUN -OperationalRegressionRun $env:GITHUB_RUN_ID -AgentArtifactDirectory (Join-Path $dir 'agent') -HostArtifactDirectory (Join-Path $dir 'host') -RuntimeArchive (Join-Path $dir 'Agent.WebView2.FixedRuntime.x64.zip') -DisposableVm > $out
+          $code = $LASTEXITCODE
+          $evidence = Get-Content -Raw -LiteralPath $out | ConvertFrom-Json
+          if ($evidence.source_head -cne $env:SOURCE_HEAD -or $evidence.base_sha -cne $env:BASE_SHA -or
+              [string]$evidence.native_run -cne $env:NATIVE_RUN -or [string]$evidence.operational_regression_run -cne $env:GITHUB_RUN_ID -or
+              $evidence.record_kind -cne 'SANITIZED_OBSERVATIONS_ONLY__NOT_RELEASE_AUTHORIZATION') { throw 'Collector evidence identity mismatch' }
+          $evidence.provenance = 'CI_VERIFIED_EXACT_SOURCE_BASE_NATIVE_RUN_AND_ARTIFACT_TREES__OFFLINE_SMOKE_ONLY'
+          $evidence | ConvertTo-Json -Depth 12 | Set-Content -Encoding utf8 -LiteralPath $out
+          Write-Host 'WINDOWS_PARITY_EVIDENCE_BEGIN'
+          Get-Content -Raw -LiteralPath $out | Write-Host
+          Write-Host 'WINDOWS_PARITY_EVIDENCE_END'
+          if ($code -ne 0 -or $evidence.scenarios.artifact_checksum.status -cne 'PASS' -or
+              $evidence.scenarios.startup_smoke.status -cne 'PASS' -or $evidence.scenarios.offline_host_smoke.status -cne 'PASS') { throw 'Offline Windows evidence failed' }
+          if ($evidence.scenarios.mixed_fleet.status -cne 'NOT RUN') { throw 'Unexpected full mixed-fleet assertion' }
+      - name: Upload sanitized Windows evidence even on collector failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-v2-windows-parity-evidence
+          path: ${{ runner.temp }}/rust-evidence/WINDOWS_PARITY_EVIDENCE.json
+          if-no-files-found: error
+          retention-days: 7

@@ -109,3 +109,21 @@ not proof of an unexecuted scenario.
   The protected main gate independently checks the final guards, merge
   ancestry, allowed source scope and live CI. The receipt builder is not a
   waiver, and the manual Windows record cannot replace full-client CI.
+
+## F. E512 automated Windows evidence on PR #1006
+
+No Owner workstation commands are required for the offline smoke checks.
+The existing operational/mixed regression jobs remain unchanged. An Ubuntu
+resolver waits at most 38 minutes for successful exact-head/base Native CI,
+checks the five native job conclusions, and passes the immutable run ID to
+`windows-evidence` on GitHub-hosted Windows. The Windows job downloads the
+two same-run native artifacts (no redundant compilation), verifies their
+source-tree metadata and the existing checksums, retrieves the approved
+fixed runtime and calls the existing collector against a disposable profile.
+The JSON is printed between the evidence markers and uploaded as
+`rust-v2-windows-parity-evidence` for seven days. Failure is not waived.
+This is offline Windows smoke evidence, not full operational/mixed-fleet
+evidence. UI DPI/theme observations, actual Office proxy and live WMS are
+not fabricated on a public runner. Full isolated authenticated native and
+legacy-client command-to-result integration still requires implementation.
+The protected gate and compile-time flag are unchanged.
