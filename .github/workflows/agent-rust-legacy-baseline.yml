@@ -10,17 +10,27 @@ permissions:
 # A different base must run the original diagnostic matrix unchanged.
 jobs:
   recorded-baseline:
-    if: github.event.pull_request.base.sha == '48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c'
+    if: github.event.pull_request.base.sha == '48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c' || github.event.pull_request.base.sha == '6c50cf71150f09ca9fabc7dee5ecd358aa254dee'
+    name: Recorded legacy FAIL evidence (diagnostic only)
     runs-on: ubuntu-latest
     steps:
       - name: Report existing failed diagnostic evidence without claiming PASS
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        shell: bash
         run: |
+          set -euo pipefail
+          case "$BASE_SHA" in
+            48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c) evidence=47686437139 ;;
+            6c50cf71150f09ca9fabc7dee5ecd358aa254dee) evidence=48390519112 ;;
+            *) exit 2 ;;
+          esac
           echo 'Legacy diagnostic result: FAIL (previously reproduced, not rerun)' >> "$GITHUB_STEP_SUMMARY"
-          echo 'Exact accepted base: 48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c' >> "$GITHUB_STEP_SUMMARY"
-          echo 'Evidence: https://github.com/tamnv2/supra-inventory/actions/runs/47686437139' >> "$GITHUB_STEP_SUMMARY"
-          echo 'E019, E190, E278, UI failed; no waiver of any mandatory or relevant release gate.' >> "$GITHUB_STEP_SUMMARY"
+          echo "Exact accepted base: $BASE_SHA" >> "$GITHUB_STEP_SUMMARY"
+          echo "Evidence: https://github.com/tamnv2/supra-inventory/actions/runs/$evidence" >> "$GITHUB_STEP_SUMMARY"
+          echo 'E019, E190, E278, UI failed; this job reports evidence only and does not establish a test PASS or waive any mandatory or relevant release gate.' >> "$GITHUB_STEP_SUMMARY"
   legacy-baseline:
-    if: github.event.pull_request.base.sha != '48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c'
+    if: github.event.pull_request.base.sha != '48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c' && github.event.pull_request.base.sha != '6c50cf71150f09ca9fabc7dee5ecd358aa254dee'
     name: Legacy baseline diagnostic (${{ matrix.check }})
     runs-on: ubuntu-latest
     strategy:

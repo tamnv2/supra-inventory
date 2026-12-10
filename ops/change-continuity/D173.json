@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E506",
+    "id": "D173-E507",
     "date_vn": "2026-12-10",
-    "summary": "E506: promote P43/P60 on exact E505 Native 5/5 PASS per Owner; 92/92 tracker PASS, 0 CODED, 0 TODO. Repair stale change_continuity.latest_checkpoint_id and synchronize four management files. E506 exact CI pending; operational/mixed-fleet and signed release HOLD.",
-    "status": "RUST_E506_92_TRACKER_PASS__E505_NATIVE_5_OF_5_PASS__E506_GUARDS_PENDING__RELEASE_HOLD",
+    "summary": "E507: verify exact E506 Native 5/5 and three guards; reuse exact-base recorded legacy FAIL evidence within existing Rust diagnostic scope, preserve four out-of-scope workflows and all mandatory gates. 92/92 tracker PASS; merge/release not authorized by this checkpoint.",
+    "status": "RUST_E507_E506_NATIVE_AND_GUARDS_PASS__92_TRACKER_PASS__EXACT_BASE_DIAGNOSTIC_REUSE__RELEASE_HOLD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -11737,6 +11737,32 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E507",
+      "date_vn": "2026-12-10",
+      "kind": "TECHNICAL_FINDING",
+      "owner_approval": true,
+      "change_id": "D173",
+      "topic": "E506 Native receipt and scoped legacy diagnostic trigger deduplication",
+      "status": "RUST_E507_E506_NATIVE_AND_GUARDS_PASS__92_TRACKER_PASS__EXACT_BASE_DIAGNOSTIC_REUSE__RELEASE_HOLD",
+      "facts": [
+        "E506 exact 3199be86bbeeba0e0fa7d3c8f47eefec697b152d Native 48390518863 5/5 SUCCESS: Core 148612775486, DOM 148612776057, Host 148612776302, Package Smoke 148617625137, Candidate Evidence 148618059200. Authority 48390518673, State 48390519066, D172 Isolation 48390518727 SUCCESS; Agent/Host checksums verified, tested merge 8b690e10dd3a6afa7efced047adb01a8be26ca08. 92/92 scoped tracker PASS; requested short SHA 2417dc8b not found by GitHub, use live HEAD.",
+        "E506 legacy FAIL E190 48390518962, E278 48390519043, E019 48390518698, UI 48390519162. Exact base diagnostic 48390519112: E278 job 148612776193 VERSION_194_REQUIRED, E190 148612776681 three failed tests, E019 148612776727 one origin/identity assertion, UI 148612776730 eight invariants; all checkout exact 6c50cf71150f09ca9fabc7dee5ecd358aa254dee. Existing diagnostic definition unchanged; reuse this immutable failed baseline evidence, retaining prior 48c5ccf pin; any other base reruns original matrix. Recorded evidence reporting is not a test PASS.",
+        "Protected Rust release check-protected-release.py allowed paths include agent-rust-legacy-baseline.yml but exclude d173-e190-native-browser.yml, d173-e278-agent194-confirm.yml, d173-e019-source-ci.yml and ui-design-guard.yml. E190 is C# source/build; E278 is Agent194-specific preflight but includes Worker and D172 regression; E019 includes official-origin/identity, shared Worker and D172 tests; UI includes Web/Android/Worker, usage and operational guards. Leave all four unmodified; no branch exclusions, no weakening of required/safety checks or release allowlist. Active ruleset requires authority and continuity; other branch protection administration read unavailable; no changes to protection.",
+        "PR remains draft, no merge. Operational-parity workflow and full mixed-fleet evidence remain absent/unverified, RELEASE_PARITY_READY false, protected signed setup/OTA HOLD. Exact E507 Native and guards pending. No runtime, legacy source, D172, Stable, provider or main mutation."
+      ],
+      "evidence": "E506 exact 3199be86bbeeba0e0fa7d3c8f47eefec697b152d Native 48390518863 5/5 SUCCESS: Core 148612775486, DOM 148612776057, Host 148612776302, Package Smoke 148617625137, Candidate Evidence 148618059200. Authority 48390518673, State 48390519066, D172 Isolation 48390518727 SUCCESS; Agent/Host checksums verified, tested merge 8b690e10dd3a6afa7efced047adb01a8be26ca08. 92/92 scoped tracker PASS; requested short SHA 2417dc8b not found by GitHub, use live HEAD. E506 legacy FAIL E190 48390518962, E278 48390519043, E019 48390518698, UI 48390519162. Exact base diagnostic 48390519112: E278 job 148612776193 VERSION_194_REQUIRED, E190 148612776681 three failed tests, E019 148612776727 one origin/identity assertion, UI 148612776730 eight invariants; all checkout exact 6c50cf71150f09ca9fabc7dee5ecd358aa254dee. Existing diagnostic definition unchanged; reuse this immutable failed baseline evidence, retaining prior 48c5ccf pin; any other base reruns original matrix. Recorded evidence reporting is not a test PASS.",
+      "unverified": [
+        "Exact E507 Native and guards",
+        "Operational/mixed-fleet and signed release evidence"
+      ],
+      "next_action": "Verify E507 guards and Native; retain four out-of-scope legacy gate failures, resolve actual operational and signed release blockers before merge/release.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -11817,11 +11843,12 @@
       "D173-E291 PR993 working frontend candidate Web3.3.25: exact PickPack Office CSS source copied; all 19 Inventory legacy CSS imports removed; new sidebar/topbar/login and D173 CSS adaptation; real Inventory handlers preserved at source level.",
       "D173-E292 exact source c4490a2d Web build + Chromium real app 6/6 + D172 isolation/regression PASS; separate authority/state guard pass; four scoped CI runs pinned in auth.",
       "D173-E293 2026-11-21 Production Web3.3.25 exact main b566f532, push Worker/Web run 44893780330 attempt1 SUCCESS; live official domain GET/health HTTP200 source match, SQLite17/17 operational7/7, Auth/API/OAuth/PDA smoke PASS; FIELD/OWNER pending.",
-      "D173-E506: 92/92 tracker PASS on exact E505 Native 5/5; management checkpoint pointers repaired."
+      "D173-E506: 92/92 tracker PASS on exact E505 Native 5/5; management checkpoint pointers repaired.",
+      "D173-E506 exact Native 5/5 and Authority/State/Isolation 3/3 PASS; D173-E507 exact-main baseline evidence reuse configured."
     ],
     "in_progress": [
       "E308 exact OTA trigger CI PASS; protected Agent195 release pending",
-      "D173-E506 exact CI/Authority/State/Isolation pending."
+      "D173-E507 exact Native and guards pending; no mandatory gate waiver."
     ],
     "pending_approval": [
       "E165 2h log cadence 06/08/10/12/14/16/18/20/22/00; Web-to-Service buffered delivery and Service automatic Drive archive; NO LOG CODE until Owner chooses.",
