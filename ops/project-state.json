@@ -7696,7 +7696,7 @@
     "journal": "ops/change-continuity/D173.json",
     "working_branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
-    "latest_checkpoint_id": "D173-E508",
+    "latest_checkpoint_id": "D173-E511",
     "checkpoint_date_vn": "2026-12-10",
     "capture_policy": "AGGREGATE_ALL_MATERIAL_FACTS_IN_ATOMIC_BATCH__VERIFY_READBACK__NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
@@ -15424,6 +15424,23 @@
       "full_mixed_fleet_verified": false,
       "protected_override_supported": false,
       "accepted_production_base_promoted": false
+    },
+    "e511_preparation": {
+      "checkpoint": "D173-E511",
+      "baseline_head": "9d7e035a8d777f0e9b9e178a2aca9b392b8f1acd",
+      "receipt_template": "relay-agent-rust/release-authorization.example.json",
+      "receipt_builder": "relay-agent-rust/tools/prepare-release-receipt.py",
+      "windows_evidence_template": "relay-agent-rust/WINDOWS_PARITY_EVIDENCE.example.json",
+      "windows_collector": "relay-agent-rust/tools/collect-windows-parity.ps1",
+      "status": "E511_EVIDENCE_COLLECTION_AND_RECEIPT_TOOLS_PREPARED__FULL_CLIENT_GATE_HOLD",
+      "local_validation": "RECEIPT_BUILDER_PYTHON_3_SYNTHETIC_LOGIC_CASES_PASS__NOT_RUNTIME_PARITY",
+      "windows_collector_execution": "NOT_RUN_WINDOWS_RUNTIME_UNAVAILABLE",
+      "source_ci": "PENDING_EXACT_E511",
+      "full_operational_parity_verified": false,
+      "full_mixed_fleet_verified": false,
+      "release_parity_ready": false,
+      "owner_release_approved": true,
+      "field_pass": false
     }
   }
 }

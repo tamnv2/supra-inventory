@@ -48,6 +48,12 @@ jobs:
           if ($errors.Count -ne 0) { throw 'Protected release script parser failure' }
           python -c "import ast,pathlib; ast.parse(pathlib.Path('tools/check-protected-release.py').read_text(encoding='utf-8'))"
           if ($LASTEXITCODE -ne 0) { throw 'Release gate parser failure' }
+          python -c "import ast,json,pathlib; ast.parse(pathlib.Path('tools/prepare-release-receipt.py').read_text(encoding='utf-8')); json.loads(pathlib.Path('release-authorization.example.json').read_text(encoding='utf-8')); json.loads(pathlib.Path('WINDOWS_PARITY_EVIDENCE.example.json').read_text(encoding='utf-8'))"
+          if ($LASTEXITCODE -ne 0) { throw 'E511 receipt tooling or template parser failure' }
+          $tokens = $null
+          $errors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Get-Location) 'tools/collect-windows-parity.ps1'), [ref]$tokens, [ref]$errors)
+          if ($errors.Count -ne 0) { throw 'E511 Windows collector parser failure' }
       - name: Test deterministic core
         run: cargo test --locked --all-targets
       - name: Verify actual v195 and Rust shared session CAS on isolated loopback

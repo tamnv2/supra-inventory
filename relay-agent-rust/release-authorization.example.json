@@ -1,0 +1,20 @@
+{
+  "change_id": "D173",
+  "source_pr": 1006,
+  "target_version": "2.0.0",
+  "scope": "RUST_AGENT_HOST_INITIAL_INDEPENDENT_RELEASE_ONLY",
+  "owner_release_approved": true,
+  "operational_parity_pass": false,
+  "mixed_fleet_pass": false,
+  "d172_mutation": false,
+  "stable_mutation": false,
+  "legacy_channel_mutation": false,
+  "source_ci_sha": null,
+  "required_runs": {
+    "core": null,
+    "authority": null,
+    "continuity": null,
+    "isolation": null,
+    "operational": null
+  }
+}

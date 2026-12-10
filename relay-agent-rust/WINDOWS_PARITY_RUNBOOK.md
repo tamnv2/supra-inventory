@@ -79,3 +79,33 @@ unexpected mutation or duplicate operation; do not retry unsafe requests.
 Store private detailed logs locally; only sanitized summaries and immutable
 run links belong in the public repository. A runbook or a PASS assertion is
 not proof of an unexecuted scenario.
+
+## E. E511 evidence preparation (not gate activation)
+
+- `WINDOWS_PARITY_EVIDENCE.example.json` is the sanitized observation record.
+  On an approved disposable Windows VM with an exact clean checkout, staged
+  same-run Agent/Host artifact directories and the already downloaded approved
+  fixed runtime archive, use `tools/collect-windows-parity.ps1` with
+  `-SourceSha`, `-BaseSha`, `-NativeRun`, `-OperationalRegressionRun`,
+  `-AgentArtifactDirectory`, `-HostArtifactDirectory`, `-RuntimeArchive`
+  and `-DisposableVm`. It emits JSON, verifies local checksums/pinned runtime
+  and executes only the existing two offline smoke switches in a temporary
+  profile. Keep the record local until sanitized and reviewed. Run IDs are
+  caller-recorded; this tool does not establish GitHub run provenance or full
+  parity. UI/proxy/mixed-fleet observations and post-release FIELD stay NOT RUN
+  until actually performed. Do not run an unsigned candidate with live WMS.
+- `release-authorization.example.json` has the exact receipt schema, but
+  intentionally contains false parity flags and null source/run IDs. It is
+  not the protected receipt. There is no Windows manual-observation field in
+  `check-protected-release.py`.
+- After genuine full isolated coverage exists, the compile-time flag has been
+  activated in the verified source, and all five exact PR workflow runs have
+  succeeded, run `python relay-agent-rust/tools/prepare-release-receipt.py`
+  from the clean exact source checkout with read-only GitHub CLI access.
+  It prints JSON only after live CI validation; save the successful output
+  to `ops/d173-rust-v2-release-authorization.json` in the subsequent receipt
+  commit. Do not redirect into the repository before validation (the clean
+  checkout check will reject a newly created untracked file).
+  The protected main gate independently checks the final guards, merge
+  ancestry, allowed source scope and live CI. The receipt builder is not a
+  waiver, and the manual Windows record cannot replace full-client CI.

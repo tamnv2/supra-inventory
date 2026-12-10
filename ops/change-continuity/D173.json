@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E510",
+    "id": "D173-E511",
     "date_vn": "2026-12-10",
-    "summary": "Owner explicitly accepts Rust 2.0.0 candidate on E508 evidence. Technical release and global D173 acceptance remain separate.",
-    "status": "E510_OWNER_ACCEPTANCE_RECORDED__PROTECTED_TECHNICAL_RELEASE_HOLD",
+    "summary": "Receipt and Windows observation tooling prepared without weakening full-client technical gates.",
+    "status": "E511_EVIDENCE_COLLECTION_AND_RECEIPT_TOOLS_PREPARED__FULL_CLIENT_GATE_HOLD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -11846,6 +11846,35 @@
       "owner_pass": true,
       "owner_pass_scope": "RUST_2_0_0_CANDIDATE_ONLY",
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E511",
+      "date_vn": "2026-12-10",
+      "kind": "IMPLEMENTATION",
+      "owner_approval": true,
+      "change_id": "D173",
+      "topic": "Fail-closed release receipt preparation and Windows evidence collection",
+      "status": "E511_EVIDENCE_COLLECTION_AND_RECEIPT_TOOLS_PREPARED__FULL_CLIENT_GATE_HOLD",
+      "facts": [
+        "Owner E511 authorizes genuine completion of the full isolated runtime gates and explicitly forbids job renaming or release gate bypass. C# v195, D172, Stable, providers and four legacy workflows must remain untouched.",
+        "Exact E510 HEAD 9d7e035a8d777f0e9b9e178a2aca9b392b8f1acd runbook and workflow require executing v195 HA/AgentSync/SKU and authenticated Rust runtime against one authorized isolated transport; contested CAS, lease renewal, simultaneous takeover, remote revocation, PICKLIST/LOGIN generation, SKU grant expiry, Confirm/ACK dedup, log ingestion, native command/result and active parameter/UI coverage remain missing.",
+        "Add a fail-closed receipt builder using the existing protected gate validators and live exact-source PR/CI records, plus non-authorizing JSON example; regression jobs or held flag cannot produce a receipt. Three local Python logic scenarios (valid synthetic metadata, regression-only rejection, held flag rejection) passed; this is not operational parity.",
+        "Add sanitized Windows observation template and collector reusing existing native startup and fixed WebView2 offline smoke, validating local artifact manifests and pinned runtime; not executed on Windows in this task. Manual UI/proxy/mixed observations stay NOT RUN; run IDs are caller-recorded, not verified by the collector. FIELD Office/WMS and real provider/usage measurements remain post-technical-release, not new pre-release Owner requirements.",
+        "Existing full-client fixture/authorized runtime integration is not implemented by E511. No full jobs added, existing regression lanes and RELEASE_PARITY_READY=false unchanged, no protected receipt or publication. Local environment lacks Windows and Rust toolchain; exact E511 CI pending. E508 historical source-tracker 92/92 and scoped PASS remain unchanged."
+      ],
+      "evidence": "E510 exact source 9d7e035a8d777f0e9b9e178a2aca9b392b8f1acd; E508 existing CI unchanged; local receipt builder logic 3/3; exact E511 CI pending",
+      "unverified": [
+        "Full executing legacy HA/AgentSync/SKU and Rust authenticated shared-authority fixture and operational UI path",
+        "Windows collector syntax/runtime on Windows",
+        "Full operational and mixed-fleet GitHub Actions jobs, protected signed release and OTA"
+      ],
+      "next_action": "Implement and execute the actual isolated full-client fixture and native end-to-end coverage; only then activate parity flag, run full exact-source CI, generate receipt, and use protected merge/signing workflow. No Owner workstation assertion substitutes for mandatory jobs.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": true,
+      "owner_pass_scope": "RUST_2_0_0_CANDIDATE_ONLY",
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -13225,6 +13254,23 @@
       "full_mixed_fleet_verified": false,
       "protected_override_supported": false,
       "accepted_production_base_promoted": false
+    },
+    "e511_preparation": {
+      "checkpoint": "D173-E511",
+      "baseline_head": "9d7e035a8d777f0e9b9e178a2aca9b392b8f1acd",
+      "receipt_template": "relay-agent-rust/release-authorization.example.json",
+      "receipt_builder": "relay-agent-rust/tools/prepare-release-receipt.py",
+      "windows_evidence_template": "relay-agent-rust/WINDOWS_PARITY_EVIDENCE.example.json",
+      "windows_collector": "relay-agent-rust/tools/collect-windows-parity.ps1",
+      "status": "E511_EVIDENCE_COLLECTION_AND_RECEIPT_TOOLS_PREPARED__FULL_CLIENT_GATE_HOLD",
+      "local_validation": "RECEIPT_BUILDER_PYTHON_3_SYNTHETIC_LOGIC_CASES_PASS__NOT_RUNTIME_PARITY",
+      "windows_collector_execution": "NOT_RUN_WINDOWS_RUNTIME_UNAVAILABLE",
+      "source_ci": "PENDING_EXACT_E511",
+      "full_operational_parity_verified": false,
+      "full_mixed_fleet_verified": false,
+      "release_parity_ready": false,
+      "owner_release_approved": true,
+      "field_pass": false
     }
   }
 }
