@@ -7695,17 +7695,17 @@
     "current_change_id": "D173",
     "journal": "ops/change-continuity/D173.json",
     "working_branch": "release/d173-rust-v2.0.1",
-    "pr": null,
-    "latest_checkpoint_id": "D173-E525",
+    "pr": 1013,
+    "latest_checkpoint_id": "D173-E526",
     "checkpoint_date_vn": "2026-12-10",
     "capture_policy": "AGGREGATE_ALL_MATERIAL_FACTS_IN_ATOMIC_BATCH__VERIFY_READBACK__NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
     "owner_release_gate": "RUST_2_0_1_OWNER_AUTHORIZED_AFTER_FULL_PARITY_AND_SIGNED_OTA__HOLD",
     "repo_not_available": "REPO_NOT_VERIFIED__NO_INFERRED_STATUS_OR_MUTATION",
     "write_not_available": "CHECKPOINT_NOT_SAVED__DO_NOT_CLAIM_DURABLE",
-    "working_pr": null,
+    "working_pr": 1013,
     "active_working_branch": "release/d173-rust-v2.0.1",
-    "working_pr_lifecycle": "BRANCH_CANDIDATE_PENDING_PR"
+    "working_pr_lifecycle": "PR1013_OPEN_DRAFT_PARTIAL_CANDIDATE"
   },
   "d167_web_visual_layout_20261012": {
     "status": "OWNER_APPROVED_BETA_RELEASE__PENDING_MAIN_CI_DEPLOY_HEALTH",
@@ -15377,11 +15377,11 @@
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
     "code": "E525_PARTIAL_UI_OTA_SOURCE_CANDIDATE",
-    "ci": "PENDING_EXACT_SHA",
+    "ci": "E526_RETEST_PENDING",
     "release": "HOLD_INCOMPLETE_PARITY",
     "field_pass": false,
     "owner_pass": false,
-    "pr": null,
+    "pr": 1013,
     "core_ci_run": null,
     "core_ci_source_sha": null,
     "legacy_ci": "E506_EXACT_BASE_FAIL_RECEIPT_48390519112__E507_DIAGNOSTIC_REUSE_ONLY__FOUR_OUT_OF_SCOPE_WORKFLOWS_UNCHANGED",
@@ -16085,7 +16085,7 @@
       "operational_regression_run": 48474191556
     },
     "branch": "release/d173-rust-v2.0.1",
-    "checkpoint": "D173-E525",
+    "checkpoint": "D173-E526",
     "e525_201": {
       "checkpoint": "D173-E525",
       "target_version": "2.0.1",
@@ -16095,6 +16095,20 @@
       "release_parity_ready": false,
       "owner_release_approved": true,
       "field_pass": false
-    }
+    },
+    "e526_ci_repair": {
+      "source_sha": "d3e0638bcbf822450c9ae12bba684f137f168fd1",
+      "core": 48492055030,
+      "authority": 48492054959,
+      "continuity": 48492055419,
+      "isolation": 48492055472,
+      "operational": 48492055540,
+      "core_result": "FAIL_NATIVE_PE_VERSION_TEST_EXPECTED_2_0_0_ACTUAL_2_0_1",
+      "authority_result": "FAIL_WORKING_PR_POINTER_MISMATCH",
+      "continuity_result": "FAIL_PR_POINTER_MISMATCH",
+      "isolation_result": "PASS",
+      "operational_regression_result": "PASS_2_OF_2__FULL_JOBS_SKIPPED"
+    },
+    "parity_201_status": "PARTIAL__HISTORICAL_200_TRACKER_NOT_CURRENT_VISUAL_EVIDENCE"
   }
 }

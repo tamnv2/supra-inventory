@@ -81,6 +81,11 @@ fn built_native_exe_exposes_exact_file_and_product_version(){
     let fixed=unsafe{std::slice::from_raw_parts(value.cast::<u8>(),52)};
     let dword=|i:usize|u32::from_le_bytes(fixed[i..i+4].try_into().unwrap());
     assert_eq!(dword(0),0xfeef04bd);
-    assert_eq!((dword(8),dword(12)),(0x00020000,0));
-    assert_eq!((dword(16),dword(20)),(0x00020000,0));
+    // Compare both actual PE version fields with the package version, not a stale release constant.
+    let parts:Vec<u32>=env!("CARGO_PKG_VERSION").split('.').map(|part|part.parse::<u32>().unwrap()).collect();
+    assert_eq!(parts.len(),3);
+    assert!(parts.iter().all(|&part|part<=0xffff));
+    let expected=((parts[0]<<16)|parts[1],parts[2]<<16);
+    assert_eq!((dword(8),dword(12)),expected);
+    assert_eq!((dword(16),dword(20)),expected);
 }

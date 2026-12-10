@@ -18,28 +18,22 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E523",
-    "pr": 1006,
-    "branch": "docs/d173-agent-rust-ui-review-20261206",
-    "status": "E523_RELEASE_PACKAGE_CRLF_REPAIR_CODED__EXACT_REPAIR_CI_PENDING",
+    "checkpoint_id": "D173-E526",
+    "pr": 1013,
+    "branch": "release/d173-rust-v2.0.1",
+    "status": "E526_FIRST_CI_FAILURES_REPAIRED__EXACT_RETEST_PENDING__FULL_PARITY_HOLD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
-    "source_main_sha": "0d428cc5169eeba3111dff2bcc5b4bb7038d947f",
-    "source_ci_sha": "b1d1d1007fb2f24e922dc75317a3de8f2e98cdc5",
-    "source_ci_run_ids": [
-      48474192132,
-      48474191561,
-      48474192122,
-      48474192044,
-      48474191556
-    ],
-    "code_scoped_pass": true,
-    "ci_scoped_pass": true,
+    "source_main_sha": "424a5e258ed60a642fbc1a5b65c3a933073106bb",
+    "source_ci_sha": null,
+    "source_ci_run_ids": [],
+    "code_scoped_pass": false,
+    "ci_scoped_pass": false,
     "release_technical_pass": false,
-    "target_agent_version": "2.0.0",
-    "scope": "E522 merged and protected gate PASS; gateway configuration passes on attempt 2; signed packaging fails to read Cargo version; narrow LF/CRLF repair and exact bounded release-tool provenance.",
+    "target_agent_version": "2.0.1",
+    "scope": "Rust-only 2.0.1 v195 native parity and signed upgrade; partial candidate held; historical 2.0.0 tracker is not evidence of current visual parity.",
     "parity_verified_items": 92,
     "parity_coded_items": 0,
     "parity_todo_items": 0,
@@ -343,12 +337,12 @@
     "owner_code_approved": true
   },
   "rust_v2": {
-    "pr": null,
+    "pr": 1013,
     "branch": "release/d173-rust-v2.0.1",
     "target_version": "2.0.1",
-    "checkpoint": "D173-E525",
+    "checkpoint": "D173-E526",
     "code": "E525_PARTIAL_UI_OTA_SOURCE_CANDIDATE",
-    "ci": "PENDING_EXACT_SHA",
+    "ci": "E526_RETEST_PENDING",
     "release": "HOLD_INCOMPLETE_PARITY",
     "core_ci_run": null,
     "core_ci_source_sha": null,
@@ -1045,6 +1039,20 @@
       "release_parity_ready": false,
       "owner_release_approved": true,
       "field_pass": false
-    }
+    },
+    "e526_ci_repair": {
+      "source_sha": "d3e0638bcbf822450c9ae12bba684f137f168fd1",
+      "core": 48492055030,
+      "authority": 48492054959,
+      "continuity": 48492055419,
+      "isolation": 48492055472,
+      "operational": 48492055540,
+      "core_result": "FAIL_NATIVE_PE_VERSION_TEST_EXPECTED_2_0_0_ACTUAL_2_0_1",
+      "authority_result": "FAIL_WORKING_PR_POINTER_MISMATCH",
+      "continuity_result": "FAIL_PR_POINTER_MISMATCH",
+      "isolation_result": "PASS",
+      "operational_regression_result": "PASS_2_OF_2__FULL_JOBS_SKIPPED"
+    },
+    "parity_201_status": "PARTIAL__HISTORICAL_200_TRACKER_NOT_CURRENT_VISUAL_EVIDENCE"
   }
 }
