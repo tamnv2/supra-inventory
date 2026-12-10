@@ -7,10 +7,10 @@
   "pr": 1013,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E531",
+    "id": "D173-E532",
     "date_vn": "2026-12-10",
-    "summary": "Port v195 roster toolbar and group contact to native Rust controls",
-    "status": "E531_ROSTER_FILTER_AND_GROUP_TOOLBAR_CODED__EXACT_CI_PENDING__FULL_PARITY_HOLD",
+    "summary": "Repair E531 authority index checkpoint mismatch",
+    "status": "E532_AUTHORITY_INDEX_COUPLING_REPAIRED__EXACT_CI_PENDING__FULL_PARITY_HOLD",
     "branch": "release/d173-rust-v2.0.1",
     "pr": 1013,
     "field_pass": false,
@@ -12445,6 +12445,31 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E532",
+      "date_vn": "2026-12-10",
+      "kind": "TECHNICAL_FINDING",
+      "owner_approval": true,
+      "topic": "Repair E531 authority index checkpoint mismatch",
+      "status": "E532_AUTHORITY_INDEX_COUPLING_REPAIRED__EXACT_CI_PENDING__FULL_PARITY_HOLD",
+      "facts": [
+        "E531 Authority Guard failed due to stale current-context current_governance_work checkpoint pointer. Continuity and D172 isolation passed; native and operational CI were in progress. No release gate change.",
+        "Synchronize the derived index with the current checkpoint; no source/test/guard weakening. New exact-head evidence required."
+      ],
+      "evidence": "{\"previous_head\":\"b8dc24b46cb54f87884928ccd1704742885ddcef\",\"authority_run\":48505224698,\"authority_job\":149009288512,\"failure\":\"AUTHORITY_GUARD_FAIL: latest checkpoint mismatch\",\"root_cause\":\"E531 updated state and journal checkpoint but left current_governance_work.checkpoint_id at E530\",\"repair\":\"Synchronize current-context index with journal/state/manifest without changing guard logic\",\"release_held\":true}",
+      "unverified": [
+        "E532_EXACT_CI",
+        "FULL_V195_VISUAL_AND_BEHAVIOR_PARITY",
+        "FULL_AUTHENTICATED_MIXED_FLEET",
+        "REAL_SIGNED_OTA"
+      ],
+      "next_action": "Verify exact-head CI and remaining v195 visual/dialog/operational and signed upgrade requirements before any merge.",
+      "working_branch": "release/d173-rust-v2.0.1",
+      "source_pr": 1013,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -14566,6 +14591,15 @@
       "source_changes": "v195 roster search + five counted filters and guarded refresh/close/group/bulk; group chat exact-generation verification; narrow wrapping candidate (v195 scroll not yet matched)",
       "release_held": true,
       "owner_direct_execution": true
+    },
+    "e532": {
+      "previous_head": "b8dc24b46cb54f87884928ccd1704742885ddcef",
+      "authority_run": 48505224698,
+      "authority_job": 149009288512,
+      "failure": "AUTHORITY_GUARD_FAIL: latest checkpoint mismatch",
+      "root_cause": "E531 updated state and journal checkpoint but left current_governance_work.checkpoint_id at E530",
+      "repair": "Synchronize current-context index with journal/state/manifest without changing guard logic",
+      "release_held": true
     }
   }
 }

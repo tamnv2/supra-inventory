@@ -18,10 +18,10 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E530",
+    "checkpoint_id": "D173-E532",
     "pr": 1013,
     "branch": "release/d173-rust-v2.0.1",
-    "status": "E530_V195_ROSTER_ACTION_COLUMNS_AND_EXACT_TARGET_PROOF_CODED__FULL_PARITY_HOLD",
+    "status": "E532_AUTHORITY_INDEX_COUPLING_REPAIRED__EXACT_CI_PENDING__FULL_PARITY_HOLD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
@@ -340,9 +340,9 @@
     "pr": 1013,
     "branch": "release/d173-rust-v2.0.1",
     "target_version": "2.0.1",
-    "checkpoint": "D173-E531",
+    "checkpoint": "D173-E532",
     "code": "E531_PARTIAL_NATIVE_PARITY",
-    "ci": "E531_EXACT_RETEST_PENDING",
+    "ci": "E532_EXACT_RETEST_PENDING",
     "release": "HOLD_INCOMPLETE_PARITY",
     "core_ci_run": null,
     "core_ci_source_sha": null,
@@ -1126,6 +1126,15 @@
       "source_changes": "v195 roster search + five counted filters and guarded refresh/close/group/bulk; group chat exact-generation verification; narrow wrapping candidate (v195 scroll not yet matched)",
       "release_held": true,
       "owner_direct_execution": true
+    },
+    "e532": {
+      "previous_head": "b8dc24b46cb54f87884928ccd1704742885ddcef",
+      "authority_run": 48505224698,
+      "authority_job": 149009288512,
+      "failure": "AUTHORITY_GUARD_FAIL: latest checkpoint mismatch",
+      "root_cause": "E531 updated state and journal checkpoint but left current_governance_work.checkpoint_id at E530",
+      "repair": "Synchronize current-context index with journal/state/manifest without changing guard logic",
+      "release_held": true
     }
   }
 }
