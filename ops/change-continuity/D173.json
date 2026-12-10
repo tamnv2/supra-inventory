@@ -7,10 +7,10 @@
   "pr": 1013,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E533",
+    "id": "D173-E534",
     "date_vn": "2026-12-10",
-    "summary": "Restore v195 one-row roster toolbar horizontal scrolling",
-    "status": "E533_V195_ROSTER_HORIZONTAL_SCROLL_CODED__EXACT_CI_PENDING__FULL_PARITY_HOLD",
+    "summary": "Repair E533 journal kind rejected by continuity guard",
+    "status": "E534_E533_JOURNAL_KIND_REPAIRED__EXACT_CI_PENDING__FULL_PARITY_HOLD",
     "branch": "release/d173-rust-v2.0.1",
     "pr": 1013,
     "field_pass": false,
@@ -12474,7 +12474,7 @@
     {
       "id": "D173-E533",
       "date_vn": "2026-12-10",
-      "kind": "IMPLEMENTATION",
+      "kind": "TECHNICAL_FINDING",
       "owner_approval": true,
       "topic": "Restore v195 one-row roster toolbar horizontal scrolling",
       "status": "E533_V195_ROSTER_HORIZONTAL_SCROLL_CODED__EXACT_CI_PENDING__FULL_PARITY_HOLD",
@@ -12490,6 +12490,31 @@
         "REAL_SIGNED_OTA"
       ],
       "next_action": "Verify exact-head native/operational CI, then complete paired visual and full authenticated mixed-fleet/OTA evidence before any merge.",
+      "working_branch": "release/d173-rust-v2.0.1",
+      "source_pr": 1013,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
+    },
+    {
+      "id": "D173-E534",
+      "date_vn": "2026-12-10",
+      "kind": "TECHNICAL_FINDING",
+      "owner_approval": true,
+      "topic": "Repair E533 journal kind rejected by continuity guard",
+      "status": "E534_E533_JOURNAL_KIND_REPAIRED__EXACT_CI_PENDING__FULL_PARITY_HOLD",
+      "facts": [
+        "E533 authority/isolation pass, continuity failed because IMPLEMENTATION is not a supported journal kind.",
+        "Correct E533 kind to TECHNICAL_FINDING; no guard, candidate or release change."
+      ],
+      "evidence": "{\"previous_head\":\"8cc652311c1d39dd877555cb1f4bb73add7f78a9\",\"continuity_run\":48557131484,\"continuity_job\":149189271935,\"failure\":\"CHANGE_CONTINUITY_GUARD_FAIL: kind/status missing: D173-E533\",\"repair\":\"Use established TECHNICAL_FINDING journal kind; append audit trail; preserve guard and candidate source.\",\"release_held\":true}",
+      "unverified": [
+        "E534_EXACT_CI",
+        "FULL_V195_VISUAL_AND_BEHAVIOR_PARITY",
+        "FULL_AUTHENTICATED_MIXED_FLEET",
+        "REAL_SIGNED_OTA"
+      ],
+      "next_action": "Verify exact-head native and required CI; complete full parity and signed upgrade evidence.",
       "working_branch": "release/d173-rust-v2.0.1",
       "source_pr": 1013,
       "field_pass": false,
@@ -13817,7 +13842,7 @@
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
     "code": "E520_EXACT_SOURCE_CODE_PASS",
-    "ci": "E533_EXACT_RETEST_PENDING",
+    "ci": "E534_EXACT_RETEST_PENDING",
     "release": "E523_RELEASE_PACKAGE_CRLF_REPAIR_CODED__EXACT_REPAIR_CI_PENDING",
     "field_pass": false,
     "owner_pass": true,
@@ -14626,7 +14651,7 @@
       "repair": "Synchronize current-context index with journal/state/manifest without changing guard logic",
       "release_held": true
     },
-    "checkpoint": "D173-E533",
+    "checkpoint": "D173-E534",
     "e533": {
       "previous_exact_ci": {
         "source_sha": "3319f8c61375a02765917a2502166e0efc271d67",
@@ -14650,6 +14675,14 @@
         "signed_upgrade": false
       },
       "source_changes": "Replace narrow roster wrap with native clipped single-row horizontal scrollbar per v195 D119AgentFeatures.cs LayoutD173RosterToolbar; preserve original action IDs and RBAC; add geometry/scroll tests. No business or release gate changes.",
+      "release_held": true
+    },
+    "e534": {
+      "previous_head": "8cc652311c1d39dd877555cb1f4bb73add7f78a9",
+      "continuity_run": 48557131484,
+      "continuity_job": 149189271935,
+      "failure": "CHANGE_CONTINUITY_GUARD_FAIL: kind/status missing: D173-E533",
+      "repair": "Use established TECHNICAL_FINDING journal kind; append audit trail; preserve guard and candidate source.",
       "release_held": true
     }
   }

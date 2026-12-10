@@ -18,10 +18,10 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E533",
+    "checkpoint_id": "D173-E534",
     "pr": 1013,
     "branch": "release/d173-rust-v2.0.1",
-    "status": "E533_V195_ROSTER_HORIZONTAL_SCROLL_CODED__EXACT_CI_PENDING__FULL_PARITY_HOLD",
+    "status": "E534_E533_JOURNAL_KIND_REPAIRED__EXACT_CI_PENDING__FULL_PARITY_HOLD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
@@ -340,9 +340,9 @@
     "pr": 1013,
     "branch": "release/d173-rust-v2.0.1",
     "target_version": "2.0.1",
-    "checkpoint": "D173-E533",
+    "checkpoint": "D173-E534",
     "code": "E531_PARTIAL_NATIVE_PARITY",
-    "ci": "E533_EXACT_RETEST_PENDING",
+    "ci": "E534_EXACT_RETEST_PENDING",
     "release": "HOLD_INCOMPLETE_PARITY",
     "core_ci_run": null,
     "core_ci_source_sha": null,
@@ -1159,6 +1159,14 @@
         "signed_upgrade": false
       },
       "source_changes": "Replace narrow roster wrap with native clipped single-row horizontal scrollbar per v195 D119AgentFeatures.cs LayoutD173RosterToolbar; preserve original action IDs and RBAC; add geometry/scroll tests. No business or release gate changes.",
+      "release_held": true
+    },
+    "e534": {
+      "previous_head": "8cc652311c1d39dd877555cb1f4bb73add7f78a9",
+      "continuity_run": 48557131484,
+      "continuity_job": 149189271935,
+      "failure": "CHANGE_CONTINUITY_GUARD_FAIL: kind/status missing: D173-E533",
+      "repair": "Use established TECHNICAL_FINDING journal kind; append audit trail; preserve guard and candidate source.",
       "release_held": true
     }
   }
