@@ -7,10 +7,10 @@
   "pr": 1006,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E513",
+    "id": "D173-E514",
     "date_vn": "2026-12-10",
-    "summary": "Integrated latest main unchanged D172; repaired source provenance mismatch; full parity HOLD.",
-    "status": "E513_CURRENT_MAIN_INTEGRATED__E512_WINDOWS_PROVENANCE_FAILURE_REPAIRED__FULL_PARITY_HOLD",
+    "summary": "Fixed collector temporary profile prefix to satisfy existing Host offline admission; E513 evidence recorded; full parity HOLD.",
+    "status": "E514_COLLECTOR_HOST_SMOKE_ADMISSION_PREFIX_FIXED__EXACT_CI_PENDING__FULL_PARITY_HOLD",
     "branch": "docs/d173-agent-rust-ui-review-20261206",
     "pr": 1006,
     "field_pass": false,
@@ -11933,6 +11933,34 @@
       "owner_pass": true,
       "owner_pass_scope": "RUST_2_0_0_CANDIDATE_ONLY",
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E514",
+      "date_vn": "2026-12-10",
+      "kind": "STATUS",
+      "owner_approval": true,
+      "change_id": "D173",
+      "topic": "Repair Windows collector temporary profile name against unchanged offline Host admission",
+      "status": "E514_COLLECTOR_HOST_SMOKE_ADMISSION_PREFIX_FIXED__EXACT_CI_PENDING__FULL_PARITY_HOLD",
+      "facts": [
+        "E513 native 48458547007 (5/5), authority 48458546818, continuity 48458547154, D172 isolation 48458547044 and E022 48458547099 PASS. Both scoped regression jobs and exact native resolver in 48458547340 PASS. Windows collector job 148856558575 ran and uploaded artifact 16359029969; JSON read directly from its evidence log verifies provenance, artifact SHA256, runtime signature and startup smoke exit 0 (1039 ms), then offline Host smoke exit 2 (37 ms). UI/proxy/full mixed fleet NOT RUN.",
+        "Root cause: collector uses prefix supra-rust-e511-evidence- but unchanged offline_host_smoke() in windows_host_process.rs admits only canonical temporary roots starting with supra-rust-host-smoke-. Main maps the rejected admission to exit 2. Existing core package-smoke uses the required prefix and passed. Change only collector temporary root prefix to the established admission convention; keep Rust admission, runtime isolation, timeouts, cleanup, and gate unchanged.",
+        "New base diagnostic run 48458547371 reproduced E019/E190/E278/UI failures on exact base 0d428cc5169eeba3111dff2bcc5b4bb7038d947f. No baseline PASS asserted or legacy workflow modified.",
+        "E514 exact Windows execution pending; local environment cannot execute Windows collector. No receipt, full-client parity, flag activation, main merge or publication. Owner workstation commands not required for hosted smoke."
+      ],
+      "evidence": "E513 Windows run 48458547340 job 148856558575 artifact 16359029969; JSON evidence markers in job log; native CI 48458547007; source offline_host_smoke admission and collector prefix compared at a84826e40968465ad351b63f383ddeb890f796de; base diagnostic 48458547371",
+      "unverified": [
+        "E514 actual hosted Windows offline smoke result",
+        "Full operational and mixed-fleet client integration",
+        "Protected signed release"
+      ],
+      "next_action": "Read E514 exact hosted Windows evidence and CI; continue genuine full-client isolated native/legacy integration before activating and obtaining exact-source release receipts.",
+      "working_branch": "docs/d173-agent-rust-ui-review-20261206",
+      "pr": 1006,
+      "field_pass": false,
+      "owner_pass": true,
+      "owner_pass_scope": "RUST_2_0_0_CANDIDATE_ONLY",
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -13369,6 +13397,39 @@
       "release_parity_ready": false,
       "full_operational_parity_verified": false,
       "full_mixed_fleet_verified": false,
+      "field_pass": false
+    },
+    "e514_collector_repair": {
+      "checkpoint": "D173-E514",
+      "previous_head": "a84826e40968465ad351b63f383ddeb890f796de",
+      "base_sha": "0d428cc5169eeba3111dff2bcc5b4bb7038d947f",
+      "previous_native_run": 48458547007,
+      "previous_authority_run": 48458546818,
+      "previous_continuity_run": 48458547154,
+      "previous_isolation_run": 48458547044,
+      "previous_e022_run": 48458547099,
+      "previous_operational_run": 48458547340,
+      "previous_windows_job": 148856558575,
+      "previous_windows_artifact": 16359029969,
+      "previous_windows_artifact_digest": "sha256:53ac60f46c691600bbf6363620944d1c0416a57591ac374f4a39b463f1fb7a97",
+      "previous_windows_evidence": {
+        "provenance": "PASS",
+        "artifact_checksum": "PASS",
+        "startup_smoke_exit": 0,
+        "startup_smoke_elapsed_ms": 1039,
+        "offline_host_smoke_exit": 2,
+        "offline_host_smoke_elapsed_ms": 37,
+        "ui": "NOT RUN",
+        "proxy": "NOT RUN",
+        "mixed_fleet": "NOT RUN"
+      },
+      "previous_legacy_baseline_run": 48458547371,
+      "previous_legacy_baseline_result": "FAIL_E019_E190_E278_UI_ON_EXACT_CURRENT_BASE__DIAGNOSTIC_ONLY",
+      "status": "E514_COLLECTOR_HOST_SMOKE_ADMISSION_PREFIX_FIXED__EXACT_CI_PENDING__FULL_PARITY_HOLD",
+      "source_ci": "PENDING_EXACT_E514",
+      "full_operational_parity_verified": false,
+      "full_mixed_fleet_verified": false,
+      "release_parity_ready": false,
       "field_pass": false
     }
   }

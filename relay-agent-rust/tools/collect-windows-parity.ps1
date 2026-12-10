@@ -59,7 +59,8 @@ function Invoke-Smoke([string]$Exe,[string]$Argument,[int]$TimeoutMs,$Observatio
 }
 $phase = 'artifact_checksum'
 $failed = $false
-$base = Join-Path ([IO.Path]::GetTempPath()) ('supra-rust-e511-evidence-' + [guid]::NewGuid().ToString('N'))
+# Match the existing Rust offline_host_smoke admission boundary; do not weaken it.
+$base = Join-Path ([IO.Path]::GetTempPath()) ('supra-rust-host-smoke-' + [guid]::NewGuid().ToString('N'))
 $prior = $env:LOCALAPPDATA
 try {
     $agentName = 'supra-agent-rust.exe'
