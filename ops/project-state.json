@@ -7696,7 +7696,7 @@
     "journal": "ops/change-continuity/D173.json",
     "working_branch": "release/d173-rust-v2.0.1",
     "pr": 1013,
-    "latest_checkpoint_id": "D173-E530",
+    "latest_checkpoint_id": "D173-E531",
     "checkpoint_date_vn": "2026-12-10",
     "capture_policy": "AGGREGATE_ALL_MATERIAL_FACTS_IN_ATOMIC_BATCH__VERIFY_READBACK__NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
@@ -15376,8 +15376,8 @@
     "owner_release_approved": true,
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "E530_PARTIAL_NATIVE_PARITY",
-    "ci": "E530_EXACT_RETEST_PENDING",
+    "code": "E531_PARTIAL_NATIVE_PARITY",
+    "ci": "E531_EXACT_RETEST_PENDING",
     "release": "HOLD_INCOMPLETE_PARITY",
     "field_pass": false,
     "owner_pass": false,
@@ -15397,7 +15397,7 @@
     "grpc_lock_sha256": "1917f501191fec16ed5f0c4f85c07241b7848515f35a2819db932dd5631c70ad",
     "baseline_release_target_sha": "1ad55bb30f65d2e4e374692401f9ae102e0769d8",
     "field_wms_policy": "OWNER_FIELD_TEST_AFTER_TECHNICAL_RELEASE__NO_PRE_RELEASE_LIVE_WMS_REQUIRED",
-    "continuation": "OWNER_HOURLY_D173_RUST_COMPLETION__NO_GATE_WAIVER",
+    "continuation": "OWNER_DIRECT_EXECUTION__NO_GATE_WAIVER",
     "signature_policy": "OWNER_E396_ED25519_PINNED_KEY_DOMAIN_SEPARATED_MANIFEST_AND_PAYLOAD__NO_MANDATORY_AUTHENTICODE__OWNER_PROVISIONING_RECORDED_MATCH_PENDING",
     "ota_policy": "INDEPENDENT_GITHUB_AGENT_RUST_V2_CHANNEL__SIGNED_MANIFEST_SETUP_HASH_SIGNED_PAYLOAD__NOT_PUBLISHED",
     "release_public_key": "98e4ab05510f608f5a0a8d4939d274fe57fc3781a7b28f27f9684cbad8c125c0",
@@ -16085,7 +16085,7 @@
       "operational_regression_run": 48474191556
     },
     "branch": "release/d173-rust-v2.0.1",
-    "checkpoint": "D173-E530",
+    "checkpoint": "D173-E531",
     "e525_201": {
       "checkpoint": "D173-E525",
       "target_version": "2.0.1",
@@ -16157,6 +16157,31 @@
       "previous_head": "98697218b7b4bbd76bb30dffddf5e4a6489b85af",
       "release_held": true,
       "source_changes": "v195 11-column native roster and direct exact-target protected actions; action-cell native paint"
+    },
+    "e531": {
+      "previous_exact_ci": {
+        "source_sha": "dbde351108186197f394c34dfbf5a2e2c87f8d68",
+        "core": 48501129852,
+        "authority": 48501129759,
+        "continuity": 48501129517,
+        "isolation": 48501129594,
+        "operational": 48501129552,
+        "jobs_pass": 14,
+        "jobs_total": 14,
+        "legacy_diagnostic": 48501129604,
+        "legacy_fail": [
+          "E190",
+          "E019",
+          "UI",
+          "E278"
+        ],
+        "full_visual": false,
+        "full_mixed": false,
+        "signed_upgrade": false
+      },
+      "source_changes": "v195 roster search + five counted filters and guarded refresh/close/group/bulk; group chat exact-generation verification; narrow wrapping candidate (v195 scroll not yet matched)",
+      "release_held": true,
+      "owner_direct_execution": true
     }
   }
 }

@@ -340,9 +340,9 @@
     "pr": 1013,
     "branch": "release/d173-rust-v2.0.1",
     "target_version": "2.0.1",
-    "checkpoint": "D173-E530",
-    "code": "E530_PARTIAL_NATIVE_PARITY",
-    "ci": "E530_EXACT_RETEST_PENDING",
+    "checkpoint": "D173-E531",
+    "code": "E531_PARTIAL_NATIVE_PARITY",
+    "ci": "E531_EXACT_RETEST_PENDING",
     "release": "HOLD_INCOMPLETE_PARITY",
     "core_ci_run": null,
     "core_ci_source_sha": null,
@@ -1101,6 +1101,31 @@
       "previous_head": "98697218b7b4bbd76bb30dffddf5e4a6489b85af",
       "release_held": true,
       "source_changes": "v195 11-column native roster and direct exact-target protected actions; action-cell native paint"
+    },
+    "e531": {
+      "previous_exact_ci": {
+        "source_sha": "dbde351108186197f394c34dfbf5a2e2c87f8d68",
+        "core": 48501129852,
+        "authority": 48501129759,
+        "continuity": 48501129517,
+        "isolation": 48501129594,
+        "operational": 48501129552,
+        "jobs_pass": 14,
+        "jobs_total": 14,
+        "legacy_diagnostic": 48501129604,
+        "legacy_fail": [
+          "E190",
+          "E019",
+          "UI",
+          "E278"
+        ],
+        "full_visual": false,
+        "full_mixed": false,
+        "signed_upgrade": false
+      },
+      "source_changes": "v195 roster search + five counted filters and guarded refresh/close/group/bulk; group chat exact-generation verification; narrow wrapping candidate (v195 scroll not yet matched)",
+      "release_held": true,
+      "owner_direct_execution": true
     }
   }
 }
