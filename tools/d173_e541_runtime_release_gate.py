@@ -9,6 +9,7 @@ from d173_e541_lite_release_gate import (
     REPO, BASE, REQUIRED, require, git, api, ancestor, same_tree,
     valid_sha, validate_run,
 )
+from d173_e541_recovery import ORIGINAL_MERGE, verify_recovery_merge
 MARKER = "D173-E541_AGENT196_RUNTIME_RELEASE:"
 COMPONENTS = {"worker", "firestore", "rtdb", "agent"}
 EXTRA = {
@@ -41,6 +42,13 @@ def ci_runs(source):
         validate_run(run, jobs, name, expected, source, {"pull_request"})
     return {r["name"]: r["id"] for r in runs if r.get("conclusion") not in
             ("success", "skipped", "neutral")}
+def check_agent_version():
+    require(Path("relay-agent/VERSION").read_text(encoding="utf-8").strip() == "196"
+            and "AgentBuild = 196;" in Path("relay-agent/AgentConfig.cs").read_text(encoding="utf-8")
+            and "0.196.0.0" in Path("relay-agent/SupraInventoryRelayAgent.csproj").read_text(encoding="utf-8")
+            and "RequiredHostBuild = 14;" in Path("relay-agent/AgentBrowserBundle.cs").read_text(encoding="utf-8"),
+            "v196/Host14 pin")
+
 def authorize(component):
     require(component in COMPONENTS, "component")
     require(os.environ.get("GITHUB_REPOSITORY") == REPO and
@@ -63,14 +71,13 @@ def authorize(component):
             and valid_sha(source) and valid_sha(merge), "protected PR merge")
     require(git("rev-list", "--parents", "-n", "1", merge).split() == [merge, BASE, source]
             and ancestor(merge, head) and git("show", "-s", "--format=%s", merge).startswith(MARKER)
-            and same_tree(source, head), "exact main merge / source drift")
+            and same_tree(source, merge), "exact original protected merge / source drift")
+    if head != merge:
+        require(merge == ORIGINAL_MERGE and component in {"firestore", "agent"}, "recovery component scope")
+        verify_recovery_merge(head, api, validate_run)
     require(subprocess.run(["git", "diff", "--quiet", BASE, head, "--", *IMMUTABLE]).returncode == 0,
             "D172/provider/Host14/PDA/Web immutable")
-    require(Path("relay-agent/VERSION").read_text().strip() == "196"
-            and "AgentBuild = 196;" in Path("relay-agent/AgentConfig.cs").read_text()
-            and "0.196.0.0" in Path("relay-agent/SupraInventoryRelayAgent.csproj").read_text()
-            and "RequiredHostBuild = 14;" in Path("relay-agent/AgentBrowserBundle.cs").read_text(),
-            "v196/Host14 pin")
+    check_agent_version()
     failures = ci_runs(source)
     if failures:
         review = lite.get("runtime_failure_review", {})
@@ -84,5 +91,13 @@ def authorize(component):
     print("E541_RUNTIME_GATE_PASS", component, source, head)
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--component", choices=sorted(COMPONENTS), required=True)
-    authorize(parser.parse_args().component)
+    parser.add_argument("--component", choices=sorted(COMPONENTS))
+    parser.add_argument("--self-test", action="store_true")
+    args = parser.parse_args()
+    if args.self_test:
+        check_agent_version()
+        print("E541_WINDOWS_UTF8_VERSION_PIN_PASS")
+    elif args.component:
+        authorize(args.component)
+    else:
+        parser.error("component required")

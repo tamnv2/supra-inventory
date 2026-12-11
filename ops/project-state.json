@@ -7694,18 +7694,18 @@
     "protocol": "docs/CHANGE_CONTINUITY_PROTOCOL.md",
     "current_change_id": "D173",
     "journal": "ops/change-continuity/D173.json",
-    "working_branch": "feat/d173-e541-agent-lite",
-    "pr": 1016,
+    "working_branch": "fix/d173-e541-release-recovery",
+    "pr": 1017,
     "latest_checkpoint_id": "D173-E541",
     "checkpoint_date_vn": "2026-12-11",
     "capture_policy": "AGGREGATE_ALL_MATERIAL_FACTS_IN_ATOMIC_BATCH__VERIFY_READBACK__NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
-    "owner_release_gate": "RUST_ALL_REVOKED__CSHARP_195_FINAL__NO_NEW_RELEASE_AUTHORIZATION",
+    "owner_release_gate": "E541_OWNER_APPROVED_SCOPED_RECOVERY__STABLE_OWNER_GATED",
     "repo_not_available": "REPO_NOT_VERIFIED__NO_INFERRED_STATUS_OR_MUTATION",
     "write_not_available": "CHECKPOINT_NOT_SAVED__DO_NOT_CLAIM_DURABLE",
-    "working_pr": 1016,
-    "active_working_branch": "feat/d173-e541-agent-lite",
-    "working_pr_lifecycle": "AGENT_LITE_DRAFT_INCOMPLETE__NO_RELEASE",
+    "working_pr": 1017,
+    "active_working_branch": "fix/d173-e541-release-recovery",
+    "working_pr_lifecycle": "COMPATIBILITY_PARTIAL_DEPLOY__WORKER_RTDB_PASS__FIRESTORE_AGENT196_RECOVERY_PENDING",
     "cleanup_branch": "chore/d173-e540-cancellation-receipt"
   },
   "d167_web_visual_layout_20261012": {
@@ -15444,7 +15444,7 @@
   },
   "d173_agent_lite": {
     "checkpoint": "D173-E541",
-    "status": "OWNER_APPROVED__IMPLEMENTATION_INCOMPLETE__NO_RELEASE",
+    "status": "COMPATIBILITY_PARTIAL_DEPLOY__WORKER_RTDB_PASS__FIRESTORE_AGENT196_RECOVERY_PENDING",
     "working_branch": "feat/d173-e541-agent-lite",
     "base_sha": "d819cf329c9db8b3641f5ce4a8cce9681457ac11",
     "owner_code_approved": true,
@@ -15549,32 +15549,25 @@
       "status": "PASS_NATIVE_REST_GRPC_PDA_PARSERS__LIVE_WMS_PENDING"
     },
     "latest_verified_ci": {
-      "sha": "15cb528ad252a1f805ebe413aeaf76e42c7f494e",
+      "sha": "137649d0b3010f44d306d54ce692f4e3f399f74b",
       "workflow_counts": {
         "success": 35,
         "failure": 14,
-        "skipped": 33,
-        "in_progress": 0
+        "skipped": 33
       },
-      "native": 48846489978,
-      "scoped": 48846493126,
-      "authority": 48846490408,
-      "state": 48846490241,
-      "isolation": 48846490565,
-      "e175": 48846490450,
-      "e126": 48846490574,
-      "e127": 48846490020,
-      "e109": 48846493045,
-      "artifact_id": 16556491329,
-      "exe_sha256": "c7826d312ddbaef958a7a16966e80cbc6a4d72d1c919de43586f694bf5004ad8",
+      "native": 48847805233,
+      "scoped": 48847805654,
+      "authority": 48847806088,
+      "state": 48847808456,
+      "isolation": 48847807955,
+      "e175": 48847805310,
+      "e126": 48847805384,
+      "e127": 48847805629,
+      "e109": 48847807551,
+      "artifact_id": 16556877055,
+      "exe_sha256": "f77806997b08e90105cf0341314190abf4a9c738d6a7fb4b1ca54f0b41afaf0e",
       "exe_size": 6685696,
-      "artifact_digest": "sha256:ee11075f221e79a3d752466c532e210377f933fbe246c43ea8c46b42425710b0",
-      "historical_review": {
-        "matched": 14,
-        "total": 14,
-        "job": 150200209215,
-        "unresolved": []
-      }
+      "artifact_digest": "sha256:72842003e396c5fa2c7fbef24dee3945bd009cc9c89d1864090eced1211de5bd"
     },
     "runtime_failure_review": {
       "source_sha": "15cb528ad252a1f805ebe413aeaf76e42c7f494e",
@@ -15671,6 +15664,19 @@
     "shared_regression_repair": {
       "status": "CODE_AND_TEST__EXACT_CI_PENDING",
       "scope": "E097_REAL_SCHEMA_METHODS_E127_HISTORICAL_DENIAL_E541_SOURCE_ONLY_AND_STRICT_KICK_SQL"
+    },
+    "runtime_recovery": {
+      "original_merge": "834a5328234369ea0d60e2e6735c0c4e07dc52a7",
+      "original_source": "137649d0b3010f44d306d54ce692f4e3f399f74b",
+      "source_pr": 1016,
+      "working_branch": "fix/d173-e541-release-recovery",
+      "worker_run": 48848737730,
+      "rtdb_run": 48848737313,
+      "firestore_failed_run": 48848737470,
+      "agent_failed_run": 48848737385,
+      "status": "COMPATIBILITY_PARTIAL_DEPLOY__WORKER_RTDB_PASS__FIRESTORE_AGENT196_RECOVERY_PENDING",
+      "provider_mutation_scope": "Existing Firestore Rules and Agent196 OTA only; Worker/RTDB exact prior PASS reused; no new index, resource, PDA, Host14, D172, Stable or accepted base change",
+      "pr": 1017
     }
   }
 }

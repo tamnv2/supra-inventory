@@ -32,12 +32,14 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $originalRuntime = '834a5328234369ea0d60e2e6735c0c4e07dc52a7'
           foreach ($workflow in @('deploy-beta.yml','deploy-beta-firestore.yml','deploy-beta-rtdb-rules.yml')) {
+            $receiptSource = if ($workflow -eq 'deploy-beta-firestore.yml') { $env:GITHUB_SHA } else { $originalRuntime }
             $passed = $false
             for ($i=0; $i -lt 120; $i++) {
-              $runs = @(gh run list --repo $env:GITHUB_REPOSITORY --workflow $workflow --commit $env:GITHUB_SHA --event push --limit 20 --json status,conclusion,headSha,databaseId | ConvertFrom-Json)
+              $runs = @(gh run list --repo $env:GITHUB_REPOSITORY --workflow $workflow --commit $receiptSource --event push --limit 20 --json status,conclusion,headSha,databaseId | ConvertFrom-Json)
               if ($LASTEXITCODE -ne 0) { throw 'Runtime receipt lookup failed' }
-              $exact = @($runs | Where-Object { $_.headSha -eq $env:GITHUB_SHA })
+              $exact = @($runs | Where-Object { $_.headSha -eq $receiptSource })
               if ($exact.Count -gt 1) { throw 'Ambiguous deployment receipt' }
               if ($exact.Count -eq 1 -and $exact[0].status -eq 'completed') {
                 if ($exact[0].conclusion -ne 'success') { throw "$workflow deployment did not pass" }
@@ -48,7 +50,7 @@ jobs:
             if (!$passed) { throw "$workflow exact deployment receipt missing" }
           }
           $health = Invoke-RestMethod 'https://inventory.supra.cc.cd/health' -TimeoutSec 20
-          if ($health.status -ne 'ok' -or $health.environment -ne 'beta' -or $health.source_commit -ne $env:GITHUB_SHA -or !$health.storage.ok) { throw 'Exact Worker health mismatch' }
+          if ($health.status -ne 'ok' -or $health.environment -ne 'beta' -or $health.source_commit -ne $originalRuntime -or !$health.storage.ok) { throw 'Exact Worker health mismatch' }
           Write-Host 'E541_EXISTING_RUNTIME_EXACT_DEPLOYMENT_PASS'
       - name: Protect prior Agent195 and immutable Host14 OTA channel
         shell: pwsh
