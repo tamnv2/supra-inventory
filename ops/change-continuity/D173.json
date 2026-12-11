@@ -12242,6 +12242,28 @@
       "privacy_safe": true
     },
     {
+      "id": "D173-E540",
+      "date_vn": "2026-12-11",
+      "kind": "STATUS",
+      "owner_approval": true,
+      "topic": "Agent Rust cancellation and verified withdrawal complete; C# v195 FINAL",
+      "status": "OWNER_CANCELLED_AGENT_RUST_ALL__DISTRIBUTION_WITHDRAWN__CSHARP_V195_FINAL_ONLY",
+      "facts": [
+        "PR1014 merged into main; 114 Rust source files, four Rust workflows and release authorization removed. Authority, Continuity, and D172 Business Isolation passed on exact cleanup PR SHA; main Authority and Continuity passed.",
+        "Protected withdrawal workflow succeeded; the two retired releases and their tags each return GitHub API 404. Active Rust source path returns 404. C# v195 release and inventory-channel EXE remain identical by SHA-256.",
+        "Four unrelated nonrequired legacy checks failed against unchanged C# and Web source and were not marked PASS; branch protection was not altered. No new Agent release, accepted-base promotion, or D173 field/Owner PASS.",
+        "Prior Rust logic and components are not active or reusable. Git history/audit retained without rewriting; no remote device uninstall, no verified deletion of dormant signing secret.",
+        "Initial receipt PR continuity run 48711018121 rejected an unsupported journal kind; corrected to existing STATUS kind without changing any guard, approval, or runtime source."
+      ],
+      "evidence": "PR1014 merge d819cf329c9db8b3641f5ce4a8cce9681457ac11; exact PR authority 48710511072 / continuity 48710510920 / isolation 48710510980 SUCCESS; main authority 48710763543 / continuity 48710763463 SUCCESS; withdrawal 48710763257 job 149733179579 SUCCESS and four 404 readbacks. C# v195 SHA256 a89da5c1550054d472c530ee47beb7eb611a473c46157b9f1ed7e2c40ec52c16 unchanged.",
+      "next_action": "None for Agent Rust; cancelled permanently. Remove one-time administrative withdrawal workflow in same receipt commit. C# v195 sole FINAL baseline; no automatic upgrade or new release.",
+      "working_branch": "chore/d173-e540-cancellation-receipt",
+      "source_pr": 1014,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
+    },
+    {
       "id": "D173-E541",
       "date_vn": "2026-12-11",
       "kind": "OWNER_COMMAND",
@@ -12280,7 +12302,8 @@
         "Exact 35c09b287e18f52cd0daa9fc4d7cef353f7432f6: E175 Windows native Agent and Host compile job 150054544051 PASS, real C# REST/gRPC parser and legacy PDA negative/positive self-test marker E541_NATIVE_REST_GRPC_AND_PDA_PARSER_PASS. E541 Windows run 48805478508 job 150054541299 PASS, actual installer/upgrade/rollback/uninstall and released v195 executable isolation PASS. Artifact 16534396803, setup SUPRA.Agent.Lite.Setup.1.0.0.exe 6201399 bytes SHA256 32770ae2a8fef5ba2fc1d048330cc93edf1e12c7033ef8a835f70f4821a337ea, ZIP digest af3e0257c5aea65a5412b676011b558258114c98aaf0aa0d15e2483871263264. Worker scoped auth/relay/RTDB/Firestore transaction 48805478495, D171 exact scope/emulator 48805478430, Firestore emulator 48805480056, D172 Isolation 48805480081, Authority 48805479366, State 48805481887 PASS. At readback 28 success/14 failure/28 skipped/4 in progress; E175 source failed. Native and scoped PASS do not waive failures or prove field operation. No merge, production mutation or release; PR1015 open. GitHub branch protection read API returned 403, mandatory check list not independently verified. Remaining material gaps: distinct Lite session visibility in Stable roster, exact cross-provider kick authorization/cleanup race, real authenticated mixed Lite/v195/PDA/PRIMARY failover integration and usage measurement, compatible Stable capability deployment/independent OTA channel and required release gates. Current released v195 does not advertise Lite capability, so cannot truthfully ship the candidate as usable Production Lite. Next: finish these functional/security gaps, classify exact legacy guards under authority, verify actual protected rollout and same-source release. No accepted-base promotion.",
         "Exact 1bc59bd9b530e682e3592ea4442a073aa34f0737: all 74 PR workflow runs completed, 29 success/17 failure/28 skipped. E541 Windows 48806139741 job 150056887634 PASS, artifact 16532683343 exact head; E541 scoped auth, Firestore transaction integration and RTDB 48806140314 PASS (3 jobs). E175 native Agent/Android and Firestore Rules emulator PASS, source contract FAIL; E190 source FAIL/native skipped. Authority 48806142587, State 48806140221, D172 Isolation 48806139924, Rules 48806139779, Firestore Security 48806139467 PASS. Required status checks read returned 403; no required-gate waiver. Compared with 35c09b28 only two ops files changed. PR1015 still open; E540 withdrawal job 149733179579 success. Latest official release relay-agent-v195; no Lite release.",
         "Identified stale-account UI exposure and incomplete client session revocation: structured SESSION_REPLACED relay replies could leave local auth and roster/history visible; renewal denial could forget credentials without clearing visible rows; refresh/logout could overlap. Repair candidate centralizes authenticated response fencing and explicit revocation under existing renewal gate, clears in-memory credentials before local deletion, hides unauthenticated grids, prevents rendering stale rows, clears old roster at account load, serializes refresh/logout UI, preserves pending request identities. Added isolated native self-test for revoked view and explicit revocation classification. No new network calls, shared provider mutation, D172, v195 source or release. Exact new native/scoped CI required; distinct Lite session visibility, cross-provider kick fence, real mixed-fleet/usage and protected rollout remain unresolved.",
-        "Exact 0ca99567c7ad2376449f8988c017314361cc3291: Windows native build plus revoked-view self-test, installation/upgrade/rollback/uninstallation and v195 binary isolation run 48824275824 job 150121133093 PASS; candidate artifact 16543649164 SHA 0ca99567c7ad2376449f8988c017314361cc3291, ZIP digest cb9337a0c62932990627ce4bf922e708564911376c6d1f81e06cf564afa4a8dd. E541 Worker/security 48824273602, Authority 48824274257, State 48824274008, D172 Isolation 48824273767, Firestore 48824274418 and scoped Rules 48824273370 PASS. All 74 runs complete: 29 success/17 failure/28 skipped; E175/E190 remain FAIL. Additional defensive review identified fallible DPAPI load could leave old grid rows at account switch; clear all previous account rows and reset persistence path before reading next account, only enable submit after successful load, reuse on logout, extend native self-test. Exact final retest required. No new provider call, D172, Stable environment, release or owner-pass change."
+        "Exact 0ca99567c7ad2376449f8988c017314361cc3291: Windows native build plus revoked-view self-test, installation/upgrade/rollback/uninstallation and v195 binary isolation run 48824275824 job 150121133093 PASS; candidate artifact 16543649164 SHA 0ca99567c7ad2376449f8988c017314361cc3291, ZIP digest cb9337a0c62932990627ce4bf922e708564911376c6d1f81e06cf564afa4a8dd. E541 Worker/security 48824273602, Authority 48824274257, State 48824274008, D172 Isolation 48824273767, Firestore 48824274418 and scoped Rules 48824273370 PASS. All 74 runs complete: 29 success/17 failure/28 skipped; E175/E190 remain FAIL. Additional defensive review identified fallible DPAPI load could leave old grid rows at account switch; clear all previous account rows and reset persistence path before reading next account, only enable submit after successful load, reuse on logout, extend native self-test. Exact final retest required. No new provider call, D172, Stable environment, release or owner-pass change.",
+        "Exact 39c8da2afdb450da2aef11669d571c4db8209fd7: E541 Windows candidate 48824930967 PASS (account reset/revocation hardening, install/upgrade/rollback/uninstall), E541 scoped auth/relay/security 48824930281 PASS, Authority 48824930357, State 48824930439, D172 isolation 48824931224, isolated Firestore security 48824933691 PASS. PR1015 merged E540 receipt only at main 38c75cba7821271f0526685e893653c4acc0dd19; ruleset 23574276 strict required authority/continuity verified, classic branch-protection API 403; E540 exact required checks and isolation PASS; legacy failures not waived. Reconcile main E540 receipt into E541 draft without runtime changes or Rust reuse. Merge-head CI required separately. No release, field or Owner PASS."
       ],
       "evidence": "Exact main d819cf329c9db8b3641f5ce4a8cce9681457ac11; relay-agent/Program.cs, FirestoreAgentSessionGate.cs, FirestoreAgentLeaderCoordinator.cs, FirestoreConfirmationTransport.cs, D119AgentFeatures.cs; firebase/firestore.rules lines 122–160, 316–409, 529–550; service/src/index.ts. PR1015 receipt not merged. Source-only label changes below; no Windows build executed. Draft PR #1016 opened; initial exact-source CI queued/in progress, not a PASS. Initial source commit bd76512e662035586f204acc5e51e6243ddbe00e.; pre-change CI runs 48780118854, 48780119478, 48780118706; PR1015 HEAD 6c93b4186c8a681c285327eb5ec8d7ea0e947811.; ba4dfdd exact CI 20 success/15 failure/26 skipped; run IDs 48782039763, 48782039164, 48782039219, 48782039660, 48782039459, 48782039151.; auth CI failure 48787511838/149991612349; D172 shared typecheck failure 48787511159/149991610473; prior exact SHA 3f3672f067204ac5b0ef02e0b7ebb57e4c89f959.",
       "next_action": "Implement isolated C# Lite executable with server-enforced scoped authentication, same-account session fencing, roster/contact paths, submit/ACK including stable source parser, independent OTA and consolidated negative/auth/HA/PDA/D172/runtime tests; resolve exact current branch authority, build and release only complete candidate.",
@@ -12373,7 +12396,7 @@
       "D173-E293 2026-11-21 Production Web3.3.25 exact main b566f532, push Worker/Web run 44893780330 attempt1 SUCCESS; live official domain GET/health HTTP200 source match, SQLite17/17 operational7/7, Auth/API/OAuth/PDA smoke PASS; FIELD/OWNER pending."
     ],
     "in_progress": [
-      "D173-E541: 35c09b28 exact native/installer/OTA fixture/real parser and scoped security PASS; artifact 16534396803 is candidate only. Complete Lite session roster, generation-safe kick, live mixed-client integration/usage, applicable legacy guards and protected rollout before release."
+      "E541 exact 39c8da2afdb450da2aef11669d571c4db8209fd7 native/account reset/scoped security PASS; remaining Lite roster visibility, cross-provider kick fence, mixed-fleet integration/usage, applicable CI and protected signed rollout."
     ],
     "pending_approval": [
       "E165 2h log cadence 06/08/10/12/14/16/18/20/22/00; Web-to-Service buffered delivery and Service automatic Drive archive; NO LOG CODE until Owner chooses.",
@@ -12390,10 +12413,9 @@
       "D173-E174 proposed full 10-slot log queue/ACK redesign for Android/Agent/Web/Service needs owner review before separate runtime release."
     ],
     "blocked": [
-      "D173-E541: no verified complete source/build; local git DNS and Windows compiler unavailable; must use exact-source GitHub CI and implement server-side capability enforcement before release."
+      "E541: complete operational/security integration and actual compatible Stable/Lite rollout not verified. Local Windows compiler unavailable; use exact-source CI. No incomplete release."
     ],
     "next_actions": [
-      "Verify protected administrative withdrawal of Rust release/channel; no Rust engineering backlog.",
       "Implement isolated C# Lite executable with server-enforced scoped authentication, same-account session fencing, roster/contact paths, submit/ACK including stable source parser, independent OTA and consolidated negative/auth/HA/PDA/D172/runtime tests; resolve exact current branch authority, build and release only complete candidate."
     ],
     "release_boundary": "E541_OWNER_APPROVED_SCOPED_IMPLEMENTATION_AND_GATED_ROLLOUT__RUST_CANCELLED__NO_INCOMPLETE_RELEASE__D172_HOLD__STABLE_OWNER_GATED",
@@ -13601,6 +13623,26 @@
     "merge_ready": false,
     "never_resume_or_reuse": true,
     "final_agent": "relay-agent-v195",
-    "distribution_withdrawal": "PENDING_PROTECTED_CLEANUP_WORKFLOW"
+    "distribution_withdrawal": "PASS_RELEASE_AND_TAG_ABSENCE_VERIFIED",
+    "withdrawal_receipt": {
+      "checkpoint": "D173-E540",
+      "date_vn": "2026-12-11",
+      "cleanup_pr": 1014,
+      "cleanup_main_sha": "d819cf329c9db8b3641f5ce4a8cce9681457ac11",
+      "workflow_run_id": 48710763257,
+      "workflow_job_id": 149733179579,
+      "conclusion": "success",
+      "withdrawn_release_tags": [
+        "agent-rust-v2",
+        "relay-agent-rust-v2.0.0"
+      ],
+      "release_and_tag_readback": "404_CONFIRMED_ALL_FOUR_ENDPOINTS",
+      "main_rust_source_readback": "404_CONFIRMED",
+      "v195_release_channel_digest_match": true,
+      "v195_sha256": "a89da5c1550054d472c530ee47beb7eb611a473c46157b9f1ed7e2c40ec52c16",
+      "local_uninstall": "NOT_PERFORMED",
+      "retired_signing_secret_removal": "NOT_VERIFIED",
+      "historical_git_audit": "PRESERVED_NOT_IMPLEMENTATION_AUTHORITY"
+    }
   }
 }

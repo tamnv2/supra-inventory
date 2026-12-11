@@ -7706,7 +7706,7 @@
     "working_pr": 1016,
     "active_working_branch": "feat/d173-e541-agent-lite",
     "working_pr_lifecycle": "AGENT_LITE_DRAFT_INCOMPLETE__NO_RELEASE",
-    "cleanup_branch": "chore/d173-e539-cancel-rust-agent"
+    "cleanup_branch": "chore/d173-e540-cancellation-receipt"
   },
   "d167_web_visual_layout_20261012": {
     "status": "OWNER_APPROVED_BETA_RELEASE__PENDING_MAIN_CI_DEPLOY_HEALTH",
@@ -15379,7 +15379,27 @@
     "merge_ready": false,
     "never_resume_or_reuse": true,
     "final_agent": "relay-agent-v195",
-    "distribution_withdrawal": "PENDING_PROTECTED_CLEANUP_WORKFLOW"
+    "distribution_withdrawal": "PASS_RELEASE_AND_TAG_ABSENCE_VERIFIED",
+    "withdrawal_receipt": {
+      "checkpoint": "D173-E540",
+      "date_vn": "2026-12-11",
+      "cleanup_pr": 1014,
+      "cleanup_main_sha": "d819cf329c9db8b3641f5ce4a8cce9681457ac11",
+      "workflow_run_id": 48710763257,
+      "workflow_job_id": 149733179579,
+      "conclusion": "success",
+      "withdrawn_release_tags": [
+        "agent-rust-v2",
+        "relay-agent-rust-v2.0.0"
+      ],
+      "release_and_tag_readback": "404_CONFIRMED_ALL_FOUR_ENDPOINTS",
+      "main_rust_source_readback": "404_CONFIRMED",
+      "v195_release_channel_digest_match": true,
+      "v195_sha256": "a89da5c1550054d472c530ee47beb7eb611a473c46157b9f1ed7e2c40ec52c16",
+      "local_uninstall": "NOT_PERFORMED",
+      "retired_signing_secret_removal": "NOT_VERIFIED",
+      "historical_git_audit": "PRESERVED_NOT_IMPLEMENTATION_AUTHORITY"
+    }
   },
   "d173_agent_final": {
     "checkpoint": "D173-E539",
@@ -15399,8 +15419,28 @@
     "owner_pass_scope": "FINAL_AGENT_BASELINE_SELECTION_ONLY",
     "rust_all_cancelled": true,
     "owner_release_approved": false,
-    "rust_distribution_withdrawal": "PENDING_PROTECTED_CLEANUP_WORKFLOW",
-    "cleanup_branch": "chore/d173-e539-cancel-rust-agent"
+    "rust_distribution_withdrawal": "PASS_RELEASE_AND_TAG_ABSENCE_VERIFIED",
+    "cleanup_branch": "chore/d173-e539-cancel-rust-agent",
+    "withdrawal_receipt": {
+      "checkpoint": "D173-E540",
+      "date_vn": "2026-12-11",
+      "cleanup_pr": 1014,
+      "cleanup_main_sha": "d819cf329c9db8b3641f5ce4a8cce9681457ac11",
+      "workflow_run_id": 48710763257,
+      "workflow_job_id": 149733179579,
+      "conclusion": "success",
+      "withdrawn_release_tags": [
+        "agent-rust-v2",
+        "relay-agent-rust-v2.0.0"
+      ],
+      "release_and_tag_readback": "404_CONFIRMED_ALL_FOUR_ENDPOINTS",
+      "main_rust_source_readback": "404_CONFIRMED",
+      "v195_release_channel_digest_match": true,
+      "v195_sha256": "a89da5c1550054d472c530ee47beb7eb611a473c46157b9f1ed7e2c40ec52c16",
+      "local_uninstall": "NOT_PERFORMED",
+      "retired_signing_secret_removal": "NOT_VERIFIED",
+      "historical_git_audit": "PRESERVED_NOT_IMPLEMENTATION_AUTHORITY"
+    }
   },
   "d173_agent_lite": {
     "checkpoint": "D173-E541",
@@ -15509,28 +15549,31 @@
       "status": "PASS_NATIVE_REST_GRPC_PDA_PARSERS__LIVE_WMS_PENDING"
     },
     "latest_verified_ci": {
-      "sha": "0ca99567c7ad2376449f8988c017314361cc3291",
+      "sha": "39c8da2afdb450da2aef11669d571c4db8209fd7",
       "workflow_counts": {
-        "success": 29,
-        "failure": 17,
-        "skipped": 28
+        "success": 30,
+        "skipped": 28,
+        "failure": 16
       },
-      "native": 48824275824,
-      "artifact_id": 16543649164,
-      "artifact_digest": "sha256:cb9337a0c62932990627ce4bf922e708564911376c6d1f81e06cf564afa4a8dd",
-      "scoped": 48824273602,
-      "authority": 48824274257,
-      "state": 48824274008,
-      "isolation": 48824273767,
-      "rules": 48824273370,
-      "firestore_security": 48824274418,
-      "required_checks_read": "FORBIDDEN_403"
+      "native": 48824930967,
+      "scoped": 48824930281,
+      "authority": 48824930357,
+      "state": 48824930439,
+      "isolation": 48824931224,
+      "firestore_security": 48824933691,
+      "required_ruleset": 23574276,
+      "required_checks": [
+        "authority",
+        "continuity"
+      ],
+      "classic_protection_api": "FORBIDDEN_403"
     },
     "client_revocation_repair": {
-      "status": "FIRST_NATIVE_REPAIR_PASS__ACCOUNT_RESET_HARDENING_EXACT_RETEST_PENDING",
-      "verified_sha": "0ca99567c7ad2376449f8988c017314361cc3291",
+      "status": "EXACT_NATIVE_ACCOUNT_RESET_AND_REVOCATION_TEST_PASS",
+      "verified_sha": "39c8da2afdb450da2aef11669d571c4db8209fd7",
       "scope": "LITE_ONLY_AUTHENTICATED_RESPONSE_REVOKED_VIEW_ACCOUNT_RESET",
       "remaining": "LITE_ROSTER_VISIBILITY__CROSS_PROVIDER_KICK_FENCE__MIXED_FLEET__USAGE__PROTECTED_RELEASE"
-    }
+    },
+    "reconciled_main_sha": "38c75cba7821271f0526685e893653c4acc0dd19"
   }
 }
