@@ -15757,7 +15757,8 @@
           "success": 26,
           "failure": 7,
           "skipped": 25
-        }
+        },
+        "kick_signal_failure_convergence": "CODED_EXACT_WORKER_CALLBACK__REGRESSION_AND_SHARED_GATES_PENDING"
       }
     }
   }
