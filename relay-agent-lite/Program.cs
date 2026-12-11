@@ -257,6 +257,7 @@ namespace SupraAgentLite
             call=new Button{Text="Liên hệ Picker"},chat=new Button{Text="Nhắn tin"},end=new Button{Text="Kết thúc"},kick=new Button{Text="Kích User"};
         private readonly Label status=new Label{AutoSize=true,Text="Chưa đăng nhập"},identity=new Label{AutoSize=true,Text="SUPRA Agent Lite "+LiteApi.ClientVersion};
         private readonly CheckBox startup=new CheckBox{Text="Khởi động cùng Windows",AutoSize=true};
+        private readonly ComboBox rosterFilter=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=132};
         private readonly DateTimePicker historyDay=new DateTimePicker{Format=DateTimePickerFormat.Custom,CustomFormat="dd/MM/yyyy",Width=120,Value=DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(7)).Date};
         private readonly DataGridView history=Grid(),roster=Grid();
         private readonly NotifyIcon tray=new NotifyIcon{Icon=SystemIcons.Application,Text="SUPRA Agent Lite",Visible=true};
@@ -275,14 +276,15 @@ namespace SupraAgentLite
             Controls.Add(root);username.Width=145;password.Width=150;input.Width=185;search.Width=220;
             var auth=Bar();Add(auth,identity,new Label{Text="Tài khoản",AutoSize=true},username,new Label{Text="Mật khẩu / OTP",AutoSize=true},password,login,otp,logout);root.Controls.Add(auth,0,0);
             var action=Bar();Add(action,new Label{Text="Picklist",AutoSize=true},input,submit,refresh,recover,logs,update,startup);root.Controls.Add(action,0,1);
-            var filter=Bar();Add(filter,new Label{Text="Tìm nhân sự",AutoSize=true},search,call,chat,end,kick,status);root.Controls.Add(filter,0,2);
+            var filter=Bar();rosterFilter.Items.AddRange(new object[]{"Tất cả","PDA Picker","Agent Stable","Agent Lite","Web","PDA khác"});rosterFilter.SelectedIndex=0;
+            Add(filter,new Label{Text="Tìm nhân sự",AutoSize=true},search,rosterFilter,call,chat,end,kick,status);root.Controls.Add(filter,0,2);
             var split=new SplitContainer{Dock=DockStyle.Fill,Orientation=Orientation.Horizontal};root.Controls.Add(split,0,3);
             split.Panel1.Controls.Add(roster);
             var historyLayout=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=2,ColumnCount=1};
             historyLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));historyLayout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
             var historyBar=Bar();Add(historyBar,new Label{Text="Lịch sử ngày (VN)",AutoSize=true},historyDay);
             historyLayout.Controls.Add(historyBar,0,0);historyLayout.Controls.Add(history,0,1);split.Panel2.Controls.Add(historyLayout);
-            roster.Columns.Add("Code","Mã NV");roster.Columns.Add("Name","Họ tên");roster.Columns.Add("Contractor","Nhà thầu");roster.Columns.Add("Version","PDA");roster.Columns.Add("Login","Đăng nhập");roster.Columns.Add("Seen","Hoạt động");roster.Columns.Add("Contact","Liên hệ");
+            roster.Columns.Add("Kind","Loại");roster.Columns.Add("Code","Mã NV");roster.Columns.Add("Name","Họ tên / Máy");roster.Columns.Add("Contractor","Nhà thầu");roster.Columns.Add("Version","Phiên bản");roster.Columns.Add("Login","Đăng nhập");roster.Columns.Add("Seen","Hoạt động");roster.Columns.Add("Contact","Liên hệ");
             history.Columns.Add("Time","Thời gian");history.Columns.Add("Input","Đã gửi");history.Columns.Add("State","Trạng thái");history.Columns.Add("Result","Kết quả");history.Columns.Add("Picklist","Picklist");history.Columns.Add("Agent","Agent xử lý");
             root.Controls.Add(new Label{Text="SUPRA Agent Lite • Không điều phối HA / WMS",Dock=DockStyle.Fill,AutoSize=true},0,4);
             foreach(var b in new[]{login,otp,logout,submit,refresh,recover,logs,call,chat,end,kick})b.AutoSize=true;
@@ -292,7 +294,7 @@ namespace SupraAgentLite
             input.KeyDown+=async(s,e)=>{if(e.KeyCode==Keys.Enter){e.SuppressKeyPress=true;await Submit();}};
             refresh.Click+=async(s,e)=>await Safe(RefreshState);
             recover.Click+=async(s,e)=>{if(history.CurrentRow?.Tag is Job j)await Safe(()=>Recover(j));};
-            search.TextChanged+=(s,e)=>RenderRoster();
+            search.TextChanged+=(s,e)=>RenderRoster();rosterFilter.SelectedIndexChanged+=(s,e)=>RenderRoster();
             roster.SelectionChanged+=(s,e)=>Buttons();
             call.Click+=async(s,e)=>await RosterAction("call");chat.Click+=async(s,e)=>await RosterAction("chat");
             end.Click+=async(s,e)=>await RosterAction("end");kick.Click+=async(s,e)=>await RosterAction("kick");
@@ -308,7 +310,10 @@ namespace SupraAgentLite
             Shown+=async(s,e)=>{await Safe(async()=>{try{await api.Restore();}finally{if(api.Session!=null)LoadAccount();}if(api.Session!=null){await RefreshState();await RecoverAll();}});Buttons();};
             Buttons();
         }
-        private Dictionary<string,object> SelectedPicker => roster.CurrentRow?.Tag as Dictionary<string,object>;
+        private Dictionary<string,object> SelectedPicker {
+            get {var row=roster.CurrentRow?.Tag as Dictionary<string,object>;
+                return LocalState.Get(row,"row_kind")=="PICKER"&&LocalState.Get(row,"can_manage")=="True"?row:null;}
+        }
         private void Buttons(){
             var logged=api.Session!=null;
             // Keep pending job objects for durable same-ID recovery, but never
@@ -358,10 +363,15 @@ namespace SupraAgentLite
             int i=history.Rows.Add(DateTimeOffset.FromUnixTimeMilliseconds(j.SentAt).ToOffset(TimeSpan.FromHours(7)).ToString("dd/MM HH:mm:ss"),j.Suffix,j.State,j.Result,j.Picklist,j.Agent);history.Rows[i].Tag=j;
         }}
         private void RenderRoster(){roster.Rows.Clear();if(api.Session==null)return;var q=search.Text.Trim();foreach(var p in people){
+            var kind=LocalState.Get(p,"row_kind");
+            var kinds=new[]{"","PICKER","STABLE","LITE","WEB","ANDROID_OTHER"};
+            var labels=new[]{"","PDA Picker","Agent Stable","Agent Lite","Web","PDA khác"};
+            var ki=Array.IndexOf(kinds,kind);if(ki<1||rosterFilter.SelectedIndex>0&&rosterFilter.SelectedIndex!=ki)continue;
             string[] row={"employee_code","display_name","contractor_name","app_version","login_at","device_seen_at"};
-            var values=row.Select(k=>LocalState.Get(p,k)).ToArray();
+            var values=new[]{labels[ki]+" • "+LocalState.Get(p,"role")}.Concat(row.Select(k=>LocalState.Get(p,k))).ToArray();
             if(q.Length==0||values.Any(x=>x.IndexOf(q,StringComparison.CurrentCultureIgnoreCase)>=0)){
-                var contact=LocalState.Get(p,"call_active")=="True"?(LocalState.Get(p,"call_owned")=="True"?"Đang gọi":"Agent khác đang gọi"):"";
+                var contact=kind=="PICKER"?(LocalState.Get(p,"call_active")=="True"?(LocalState.Get(p,"call_owned")=="True"?"Đang gọi":"Agent khác đang gọi"):"PDA sẵn sàng"):
+                    LocalState.Get(p,"connection_status")=="SOCKET_CONNECTED"?"Có WebSocket • chỉ xem":"Phiên ghi nhận • chỉ xem";
                 var index=roster.Rows.Add(values.Concat(new[]{contact}).ToArray());roster.Rows[index].Tag=p;
             }
         }}
@@ -369,10 +379,11 @@ namespace SupraAgentLite
             var ownsBusy=!busyRoster;
             if(ownsBusy){busyRoster=true;Buttons();}
             try{
-                var r=await api.Relay("readiness");ready=LocalState.Get(r,"status")=="OK"&&r.TryGetValue("ready",out var v)&&v is bool b&&b;
-                status.Text=ready?"Kết nối • PRIMARY sẵn sàng":"PRIMARY chưa sẵn sàng";
                 var rosterResult=await api.Relay("roster");
                 if(LocalState.Get(rosterResult,"status")!="OK")throw new ApiException(0,"ROSTER_UNAVAILABLE");
+                ready=rosterResult.TryGetValue("ready",out var v)&&v is bool b&&b;
+                status.Text=(ready?"Kết nối • PRIMARY sẵn sàng":"PRIMARY chưa sẵn sàng")+
+                    (LocalState.Get(rosterResult,"roster_partial")=="True"?" • Roster thiếu nguồn":"");
                 people=((System.Collections.IEnumerable)rosterResult["rows"]).Cast<object>().Select(LocalState.Map).Where(x=>x!=null).ToList();RenderRoster();
             }finally{if(ownsBusy){busyRoster=false;Buttons();}}
         }

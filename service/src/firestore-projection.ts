@@ -843,13 +843,32 @@ export function agentLiteRelayStore(env:ProjectionWriteEnv) {
     async roster(actor:AgentLiteRelayActor){
       if(!valid(actor))throw new Error("LITE_ACTOR_INVALID");
       return withTransaction(async(tx,headers)=>{
-        const [session,projection,sync]=await read(tx,headers,[name("relay_poc_agent_sessions",actor.uid),name("picker_presence_projection","current"),name("relay_poc_coordination","agent_sync")]);
+        const [session,projection,sync,roles]=await read(tx,headers,[name("relay_poc_agent_sessions",actor.uid),name("picker_presence_projection","current"),name("relay_poc_coordination","agent_sync"),name("relay_poc_coordination","roles")]);
         if(!current(session,actor))return {status:"SESSION_REPLACED",rows:[]};
         const rows=pickerRows(projection),active=locks(sync);
         if(!rows||!active)return {status:"UNAVAILABLE",rows:[]};
-        return {status:"OK",rows:rows.map(({firebase_uid:_uid,...row})=>{
-          const lock=active.find(x=>x.target_user_id===row.user_id);
-          return {...row,call_id:lock?.call_id||"",call_active:!!lock?.active,
+        const calls=new Map(active.map(lock=>[lock.target_user_id,lock]));
+        // Same agent_sync read, no additional HA query or candidate registration.
+        const fleet: Array<Record<string,unknown>>=[];
+        let fleetStatus="OK";
+        try{
+          const raw=JSON.parse(s(sync,"fleet_json")||"[]");
+          if(!Array.isArray(raw)||raw.length>10)throw new Error("LITE_FLEET_INVALID");
+          for(const item of raw){
+            if(!item||typeof item.agent_instance_id!=="string"||!safeId(item.agent_instance_id)||
+               item.agent_instance_id.startsWith("lite-")||typeof item.machine!=="string"||
+               typeof item.version!=="string"||!["PRIMARY","STANDBY","DEEP_HIBERNATE"].includes(item.role))continue;
+            const beat=Number(item.heartbeat_at_ms);
+            fleet.push({row_kind:"STABLE",role:item.role,channel:"AGENT",display_name:item.machine.slice(0,160),
+              app_version:item.version.slice(0,32),device_seen_at:Number.isSafeInteger(beat)&&beat>0&&beat<=Date.now()+30000?new Date(beat).toISOString():"",
+              connection_status:"UNKNOWN",can_manage:false});
+          }
+        }catch{fleetStatus="UNAVAILABLE";}
+        return {status:"OK",ready:await ready(roles,tx,headers),fleet_status:fleetStatus,agent_rows:fleet,
+          rows:rows.map(({firebase_uid:_uid,...row})=>{
+          const lock=calls.get(row.user_id);
+          return {...row,row_kind:"PICKER",role:"PICKER",channel:"ANDROID",connection_status:"PDA_READY",can_manage:true,
+            call_id:lock?.call_id||"",call_active:!!lock?.active,
             call_owned:!!lock&&lock.sender_agent_id===actor.instance,lock_until_ms:lock?.lock_until_ms||0};
         })};
       });

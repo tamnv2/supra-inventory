@@ -99,7 +99,15 @@ test("roster actions bind exact session, target generation, role, idempotent cal
    pickers:{arrayValue:{values:[{mapValue:{fields:{user_id:s("picker-1"),firebase_uid:s("uid-picker"),session_generation:n(4),status:s("PDA_READY")}}}]}}});
  h.set(name("relay_poc_coordination","agent_sync"),{schema_version:n(4),version:n(1),calls_json:s("[]"),sku_status_json:s("untouched")});
  const aid=x=>"lite-act-"+Date.now()+"-"+x.repeat(32);
- const rows=(await h.store.roster(actor)).rows;assert.equal(rows.length,1);assert.equal(rows[0].firebase_uid,undefined);
+ const roster=await h.store.roster(actor),rows=roster.rows;assert.equal(rows.length,1);assert.equal(rows[0].firebase_uid,undefined);
+ assert.equal(roster.ready,true);assert.equal(rows[0].row_kind,"PICKER");assert.equal(rows[0].can_manage,true);
+ assert.deepEqual(h.calls,["beginTransaction","batchGet","batchGet","batchGet","rollback"]); // one shared session read/transaction
+ h.set(name("relay_poc_coordination","agent_sync"),{schema_version:n(4),version:n(1),calls_json:s("[]"),sku_status_json:s("untouched"),
+   fleet_json:s(JSON.stringify([{agent_instance_id:"stable-primary",machine:"Fixture PC",version:"195",role:"PRIMARY",heartbeat_at_ms:Date.now()},
+   {agent_instance_id:actor.instance,machine:"Lite",version:"1.0.0",role:"PRIMARY"}]))});
+ const fleet=(await h.store.roster(actor)).agent_rows;
+ assert.equal(fleet.length,1);assert.equal(fleet[0].row_kind,"STABLE");assert.equal(fleet[0].can_manage,false);
+ assert.equal(fleet[0].connection_status,"UNKNOWN");
  assert.equal((await h.store.contact(actor,"picker-1",3,"call",aid("a"),"","")).status,"TARGET_OR_SESSION_CHANGED");
  assert.equal((await h.store.contact({...actor,role:"PICKER"},"picker-1",4,"call",aid("a"),"","")).status,"INVALID");
  const call=aid("a");

@@ -1827,6 +1827,9 @@ export default {
           },
           exchange: customToken => exchangeCustomToken(env, customToken),
           privileged: user => isPrivilegedOneTimeUser(user),
+          interactiveRoster: actor => coreStub(env).fetch("https://inventory-core.internal/authorized/agent/lite-roster",{
+            headers:{"x-supra-auth-uid":actor.uid,"x-supra-session-channel":"AGENT_LITE"}
+          }),
           kick: async (actor,target,requestId) => {
             const picker=await getUserByFirebaseUid(env,target.firebase_uid);
             if(!picker||picker.user_id!==target.user_id||picker.role!=="PICKER"||picker.base_role!=="PICKER"||

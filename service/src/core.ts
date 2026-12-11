@@ -1176,6 +1176,20 @@ export class InventoryCore {
         || response({ error: "not_found" }, 404);
     }
 
+    // Separate internal read-only Lite capability. Worker has already verified
+    // the signed actor and current shared claim in the roster transaction.
+    if(request.method==="GET"&&url.pathname==="/authorized/agent/lite-roster"){
+      const uid=String(request.headers.get("x-supra-auth-uid")||"").trim();
+      if(!uid||request.headers.get("x-supra-session-channel")!=="AGENT_LITE")
+        return response({error:"LITE_SESSION_REQUIRED"},401);
+      const user=this.getUserByFirebaseUid(uid);
+      if(!user||user.status!=="ACTIVE"||Number(user.firebase_agent_ready||0)!==1||
+         user.base_role!==user.role||!["ADMIN","PICKPACK_ADMIN"].includes(user.role))
+        return response({error:"LITE_OPERATOR_REQUIRED"},403);
+      return (await handleReadModelCoreRequest(this.state,
+        new Request("https://inventory-core.internal/read/realtime/agent-reporters")))||response({error:"not_found"},404);
+    }
+
     if (request.method === "GET" && url.pathname === "/authorized/agent/read") {
       const uid = String(request.headers.get("x-supra-auth-uid") || "").trim();
       const channel = String(request.headers.get("x-supra-session-channel") || "").toUpperCase();

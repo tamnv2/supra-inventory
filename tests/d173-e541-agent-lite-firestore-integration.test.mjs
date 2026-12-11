@@ -15,10 +15,14 @@ const src=readFileSync(new URL("../service/src/firestore-projection.ts",import.m
 const compiled=ts.transpileModule(src,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
 const exports={};
 const headers={authorization:"Bearer owner","content-type":"application/json"};
+const measured={requests:0,read_documents_requested:0,commit_writes_requested:0};
 const localFetch=async(url,init)=>{
   const u=new URL(url);
   assert.equal(u.origin,"https://firestore.googleapis.com");
   assert.ok(u.pathname.startsWith("/v1/"+root));
+  measured.requests++;
+  if(u.pathname.endsWith(":batchGet"))measured.read_documents_requested+=JSON.parse(init.body).documents.length;
+  if(u.pathname.endsWith(":commit"))measured.commit_writes_requested+=JSON.parse(init.body).writes.length;
   return fetch("http://"+host+u.pathname+u.search,{...init,headers,redirect:"error"});
 };
 vm.runInNewContext(compiled,{exports,require:n=>n==="./hr-source"?{getServiceAccountAccessToken:async()=>({accessToken:"owner"})}:{},
@@ -108,4 +112,18 @@ test("Lite roster reads real current session claims only; Stable replacement dis
  assert.equal(row.app_version,"1.0.0");assert.equal(row.machine,"Fixture PC");assert.equal(row.connection_status,"UNKNOWN");
  await seed("relay_poc_agent_sessions/"+a.uid,{...claim(a),agent_instance_id:s("stable-replaced"),machine:s("Fixture PC"),claimed_at_ms:n(now)});
  assert.equal((await exports.readLiteSessionRoster(env)).some(x=>x.instance_id===a.instance),false);
+});
+
+ test("measure actual isolated Firestore transport: one roster and one new submit",async()=>{
+ const a=actor("8");await seed("relay_poc_agent_sessions/"+a.uid,claim(a));
+ await primary("stable-measure","measure-uid","measure-user");
+ await seed("picker_presence_projection/current",{schema_version:n(4),presence_source:s("ANDROID_SESSION_AUTHORITY"),pickers:{arrayValue:{values:[]}}});
+ await seed("relay_poc_coordination/agent_sync",{schema_version:n(4),calls_json:s("[]"),fleet_json:s("[]")});
+ for(const k of Object.keys(measured))measured[k]=0;
+ assert.equal((await store.roster(a)).ready,true);
+ assert.equal((await store.submit(a,id("8"),"12345")).status,"PENDING");
+ assert.equal(measured.read_documents_requested,11);
+ assert.equal(measured.commit_writes_requested,1);
+ assert.equal(measured.requests,10);
+ console.log("E541_EMULATOR_ROSTER_SUBMIT_USAGE "+JSON.stringify(measured)+" (explicit Firestore requests/document operations only; not billable usage, DO or production)");
 });
