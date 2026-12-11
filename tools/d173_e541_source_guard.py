@@ -20,7 +20,7 @@ if pr["head"]["ref"] == "feat/d173-e541-lite-field-ui":
     require(pr["number"] == 1018 and pr["base"]["ref"] == "main" and pr["base"]["sha"] == base, "E542 exact PR/base")
     require(pr["head"]["repo"]["full_name"] == repo and pr["base"]["repo"]["full_name"] == repo, "E542 repository")
     require(git("merge-base", base, head) == base and git("rev-parse", "HEAD^{tree}") == git("rev-parse", head+"^{tree}"), "E542 exact tree")
-    allowed = set([".github/workflows/d171-deploy-isolated-test-rules.yml","relay-agent-lite/Program.cs","relay-agent-lite/FinalLayout.cs","service/src/firestore-projection.ts","service/src/d173-agent-lite-auth.ts","firebase/firestore.rules","tools/d169-peer-test/test.cjs","tests/d173-e541-agent-lite-auth.test.mjs","ops/project-state.json","ops/change-continuity/D173.json","ops/authority-manifest.json","ops/current-context.json","docs/OWNER_DECISIONS.md","docs/D173_E541_LITE_FIELD_FOLLOWUP_2026-12-12.md","tools/d173_e541_source_guard.py","tests/d170-official-client-hosts.test.mjs",".github/workflows/d173-e175-source.yml",".github/workflows/d173-e126-badge-ci.yml",".github/workflows/d173-e127-source.yml","relay-agent-lite/RosterSync.cs","relay-agent-lite/SupraAgentLite.csproj","relay-agent-lite/GenerateLiteIcon.ps1","tests/d173-e541-agent-lite-firestore-integration.test.mjs"])
+    allowed = set([".github/workflows/d171-deploy-isolated-test-rules.yml",".github/workflows/d173-e541-agent-lite-native.yml","relay-agent-lite/Program.cs","relay-agent-lite/FinalLayout.cs","service/src/firestore-projection.ts","service/src/d173-agent-lite-auth.ts","firebase/firestore.rules","tools/d169-peer-test/test.cjs","tests/d173-e541-agent-lite-auth.test.mjs","ops/project-state.json","ops/change-continuity/D173.json","ops/authority-manifest.json","ops/current-context.json","docs/OWNER_DECISIONS.md","docs/D173_E541_LITE_FIELD_FOLLOWUP_2026-12-12.md","tools/d173_e541_source_guard.py","tests/d170-official-client-hosts.test.mjs",".github/workflows/d173-e175-source.yml",".github/workflows/d173-e126-badge-ci.yml",".github/workflows/d173-e127-source.yml","relay-agent-lite/RosterSync.cs","relay-agent-lite/SupraAgentLite.csproj","relay-agent-lite/GenerateLiteIcon.ps1","tests/d173-e541-agent-lite-firestore-integration.test.mjs"])
     changed = set(git("diff","--name-only",base,head).splitlines())
     require(bool(changed) and changed <= allowed, "E542 unexpected paths: "+repr(sorted(changed-allowed)))
     original = subprocess.check_output(["git","show",base+":firebase/firestore.rules"],text=True)
@@ -34,6 +34,11 @@ if pr["head"]["ref"] == "feat/d173-e541-lite-field-ui":
     require(state["owner_code_approved"] is True and state["owner_release_approved"] is True and entry["owner_approval"] is True, "E542 Owner scope")
     require(not state["release_pass"] and not state["field_pass"] and not state["owner_pass"] and not entry["field_pass"] and not entry["owner_pass"], "E542 no false receipts")
     require(journal["accepted_base"] == "D171_LIMITED_OWNER_PASS" and journal["rust_v2"]["status"] == "CANCELLED" and Path("relay-agent/VERSION").read_text().strip() == "196", "E542 baseline")
+    # Owner requires common Agent/Lite changes to exercise both native editions.
+    # Retain both existing jobs and their exact self-tests; extend triggers only.
+    native = Path(".github/workflows/d173-e541-agent-lite-native.yml").read_text(encoding="utf-8")
+    for required in ('"relay-agent/**"', '"relay-agent-lite/**"', '"service/src/auth.ts"', '"service/src/core.ts"', '"service/src/index.ts"', '"service/src/firestore-projection.ts"', '"service/src/read-model-core.ts"', '"firebase/firestore.rules"', '"firebase/database.rules.json"', '"relay-agent-webview2-host/**"', "  native-lite:", "  native-agent196:", "--e541-lite-transport-self-test", "--self-test", "agent-lite-native-ui-evidence"):
+        require(required in native, "E542 common edition/native visual contract: "+required)
     print("E542_SOURCE_SCOPE_PASS (not release authorization)")
     raise SystemExit(0)
 base = "38c75cba7821271f0526685e893653c4acc0dd19"

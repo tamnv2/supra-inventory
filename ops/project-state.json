@@ -15734,7 +15734,7 @@
         "status": "NATIVE_AND_SCOPED_PASS__OVERALL_CI_FAIL__NEW_HEAD_RETEST_REQUIRED"
       },
       "neutral_ui_and_kick_candidate": {
-        "status": "SOURCE_CODED__NATIVE_CI_FIELD_PENDING",
+        "status": "PRIOR_NATIVE_SCOPED_PASS__NEW_VISUAL_AND_DUAL_EDITION_GATE_RETEST_PENDING",
         "prior_sha": "ae75bb22b3dfc5ee5d8af891a0cd3604f3250304",
         "prior_native_run": 48865073572,
         "prior_scoped_run": 48865073542,
@@ -15746,7 +15746,18 @@
           "complete roster events",
           "approved Remote transport and security scope",
           "official gates"
-        ]
+        ],
+        "verified_source_sha": "946378bfe86ca8ae4a793dc2c96c538d587b982f",
+        "verified_native_run": 48866238428,
+        "verified_scoped_run": 48866238532,
+        "artifact_id": 16564963877,
+        "exe_sha256": "6fd0606836f4be7da13a5bb76705ac050c9a3b2f930ac915c3d3e31ed2d00aec",
+        "exe_bytes": 6709760,
+        "ci": {
+          "success": 26,
+          "failure": 7,
+          "skipped": 25
+        }
       }
     }
   }

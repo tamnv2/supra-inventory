@@ -307,7 +307,10 @@ namespace SupraAgentLite
         private static DataGridView Grid()=>new DataGridView{Dock=DockStyle.Fill,ReadOnly=true,AllowUserToAddRows=false,AllowUserToDeleteRows=false,RowHeadersVisible=false,AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill,SelectionMode=DataGridViewSelectionMode.FullRowSelect,MultiSelect=false,BackgroundColor=Color.White};
         private static FlowLayoutPanel Bar()=>new FlowLayoutPanel{Dock=DockStyle.Fill,AutoSize=true,WrapContents=true,Padding=new Padding(5)};
         private static void Add(FlowLayoutPanel bar,params Control[] controls){foreach(var c in controls)bar.Controls.Add(c);}
-        internal MainForm(){
+        private readonly bool visualFixture;
+        private bool layoutEvidenceActive;
+        internal MainForm(bool visualFixture=false){
+            this.visualFixture=visualFixture;
             Text="SUPRA Agent Lite v"+LiteApi.ClientVersion;Size=new Size(1150,720);MinimumSize=new Size(850,550);Font=new Font("Segoe UI",10);StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;
             appIcon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);if(appIcon!=null){Icon=appIcon;tray.Icon=appIcon;}
             BuildFinalLayout();
@@ -335,7 +338,7 @@ namespace SupraAgentLite
             tray.DoubleClick+=(s,e)=>{Show();WindowState=FormWindowState.Normal;Activate();};
             Resize+=(s,e)=>{if(WindowState==FormWindowState.Minimized)Hide();};
             FormClosing+=(s,e)=>{if(!closing&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;Hide();}};
-            Shown+=async(s,e)=>{await Safe(async()=>{try{await api.Restore();}finally{if(api.Session!=null)LoadAccount();}if(api.Session!=null){await RefreshState();await RecoverAll();}});Buttons();};
+            if(!visualFixture)Shown+=async(s,e)=>{await Safe(async()=>{try{await api.Restore();}finally{if(api.Session!=null)LoadAccount();}if(api.Session!=null){await RefreshState();await RecoverAll();}});Buttons();};
             InitializeRosterSync();
             Buttons();
         }
@@ -344,6 +347,7 @@ namespace SupraAgentLite
                 return LocalState.Get(row,"row_kind")=="PICKER"&&LocalState.Get(row,"can_manage")=="True"?row:null;}
         }
         private void Buttons(){
+            if(layoutEvidenceActive)return;
             var logged=api.Session!=null;
             // Keep pending job objects for durable same-ID recovery, but never
             // expose another account's rows after the active session is revoked.
@@ -590,7 +594,11 @@ namespace SupraAgentLite
                 if(!Regex.IsMatch(id,@"\Alite-[0-9]{13}-[0-9a-f]{32}\z"))return 2;
                 var file="selftest-"+Guid.NewGuid().ToString("N")+".dpapi";
                 try{LocalState.Save(file,new List<Job>{new Job{Id=id,State="UNKNOWN"}});if(LocalState.Load<List<Job>>(file)[0].Id!=id)return 3;}finally{LocalState.Delete(file);}
-                using(var form=new MainForm()){if(!form.Text.Contains("Lite")||!form.RevokedViewSelfTest()||!form.FinalLayoutSelfTest())return 4;}
+                using(var form=new MainForm(true)){
+                    if(!form.Text.Contains("Lite")||!form.RevokedViewSelfTest()||!form.FinalLayoutSelfTest())return 4;
+                    var evidence=Environment.GetEnvironmentVariable("SUPRA_LITE_UI_EVIDENCE_DIR");
+                    if(!string.IsNullOrWhiteSpace(evidence))form.CaptureFinalLayoutEvidence(evidence);
+                }
                 var kickReceipt=new Dictionary<string,object>{{"status","OK"},{"revoked_generation",8L}};
                 if(!MainForm.KickReceiptValid(kickReceipt,7)||MainForm.KickReceiptValid(kickReceipt,8)||
                     MainForm.KickReceiptValid(new Dictionary<string,object>{{"status","OK"}},7)||
