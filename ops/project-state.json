@@ -15705,9 +15705,12 @@
       "realtime_scope": "DATA_FREE_EXACT_SIGNAL_PICKER_AND_LITE_EVENTS__VISIBLE_5M_RECONCILE_ALL_SOURCES__NO_NEW_COLLECTION",
       "release_blockers": [
         "exact new CI",
+        "all-source roster events",
         "native visual verification",
+        "permitted Office transport",
+        "approved compliant remote WMS support scope/transport",
         "authenticated mixed-fleet and usage evidence",
-        "protected new-source deployment/distribution receipts"
+        "protected PR1018 and new-source runtime/distribution receipts"
       ],
       "latest_source_repair": {
         "prior_sha": "f2a8d61d37c5979a2a16d8169451faecc36acc61",
@@ -15716,21 +15719,20 @@
         "status": "PR_ONLY_EXACT_SOURCE_GUARD_ROUTE__FULL_EMULATOR_AND_DEPLOY_GATE_PRESERVED__RETEST_PENDING"
       },
       "latest_verified_candidate": {
-        "sha": "f2a8d61d37c5979a2a16d8169451faecc36acc61",
+        "sha": "e90dbea81fc3932ffc0c51e41d625052a200b75e",
         "ci": {
-          "success": 25,
+          "success": 31,
           "failure": 8,
-          "skipped": 25
+          "skipped": 26
         },
-        "native_run": 48857635740,
-        "artifact_id": 16560717338,
-        "exe_sha256": "4db5dd91885f5fbe41e37f917e296c0c51cd0335246e92e4b7bc45ad615c1e6d",
-        "exe_bytes": 6706688,
-        "scope_run": 48857636011,
-        "authority_run": 48857636191,
-        "state_run": 48857635756,
-        "d172_run": 48857636785,
-        "d171_failed_run": 48857636768,
+        "native_run": 48868611559,
+        "artifact_id": 16566578127,
+        "exe_sha256": "a7de5e179533f69e239c5f784e56284c376a78feeacd254039d5fdc36f68f869",
+        "exe_bytes": 6715392,
+        "scope_run": 48868610894,
+        "authority_run": 48868611421,
+        "state_run": 48868611417,
+        "d172_run": 48868611529,
         "status": "NATIVE_AND_SCOPED_PASS__OVERALL_CI_FAIL__NEW_HEAD_RETEST_REQUIRED"
       },
       "neutral_ui_and_kick_candidate": {
@@ -15759,6 +15761,11 @@
           "skipped": 25
         },
         "kick_signal_failure_convergence": "CODED_EXACT_WORKER_CALLBACK__REGRESSION_AND_SHARED_GATES_PENDING"
+      },
+      "roster_reconnect_repair": {
+        "status": "SOURCE_AND_NATIVE_SELF_TEST_CODED__EXACT_CI_PENDING",
+        "scope": "LITE_ONLY_GRPC_DENIAL_COOLDOWN__CURRENT_RESET__NO_REPEATED_PRE_CURRENT_ROSTER_READS",
+        "prior_sha": "e90dbea81fc3932ffc0c51e41d625052a200b75e"
       }
     }
   }

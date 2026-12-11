@@ -550,6 +550,12 @@ namespace SupraAgentLite
             ready=true;Buttons();RenderRoster();
             if(roster.Rows.Count!=0||ready||submit.Enabled||call.Enabled||kick.Enabled||unlock.Enabled||jobs.Count!=1)return false;
             if(IsUnresolved(new Job{State="ACK"})||!IsUnresolved(new Job{State="UNKNOWN"}))return false;
+            if(!RosterPermissionDenied(new ApiException(0,"ROSTER_LISTENER_DENIED"))||
+               !RosterPermissionDenied(new RpcException(new Status(StatusCode.PermissionDenied,"synthetic")))||
+               !RosterPermissionDenied(new RpcException(new Status(StatusCode.Unauthenticated,"synthetic")))||
+               RosterPermissionDenied(new RpcException(new Status(StatusCode.Unavailable,"synthetic")))||
+               RosterRetryDelay(60000,true,false)!=2000||RosterRetryDelay(2000,false,true)!=300000||
+               RosterRetryDelay(8000,false,false)!=8000||RosterRetryDelay(300000,false,false)!=60000)return false;
             people.Add(new Dictionary<string,object>{{"display_name","stale"}});roster.Rows.Add("stale");rosterSignature="stale";
             InvalidateRoster();
             if(roster.Rows.Count!=0||people.Count!=0||ready||rosterSignature!=""||jobs.Count!=1||submit.Enabled)return false;

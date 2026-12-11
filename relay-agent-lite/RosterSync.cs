@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using Grpc.Core;
 
 namespace SupraAgentLite {
     internal sealed partial class MainForm {
@@ -54,9 +55,17 @@ namespace SupraAgentLite {
             try{BeginInvoke(new Action(()=>{if(!ct.IsCancellationRequested&&api.Session?.Instance==instance&&!closing)action();}));}
             catch(InvalidOperationException){}
         }
+        internal static bool RosterPermissionDenied(Exception ex){
+            return (ex is ApiException a&&a.Message=="ROSTER_LISTENER_DENIED")||
+                (ex is RpcException rpc&&(rpc.StatusCode==StatusCode.PermissionDenied||rpc.StatusCode==StatusCode.Unauthenticated));
+        }
+        internal static int RosterRetryDelay(int delay,bool reachedCurrent,bool denied){
+            return denied?300000:reachedCurrent?2000:Math.Min(60000,Math.Max(2000,delay));
+        }
         private async Task RosterLoop(string instance,CancellationToken ct){
             int delay=2000;
             while(!ct.IsCancellationRequested&&api.Session?.Instance==instance){
+                int reachedCurrent=0;bool denied=false;
                 try{
                     var token=await api.Token();
                     using(var stream=CancellationTokenSource.CreateLinkedTokenSource(ct)){
@@ -64,19 +73,27 @@ namespace SupraAgentLite {
                         stream.CancelAfter(TimeSpan.FromMinutes(50));
                         await listener.WatchRoster(token,
                             ()=>RosterUi(instance,ct,QueueRosterRefresh),
-                            ()=>RosterUi(instance,ct,()=>{rosterConnected=true;UpdateRosterStatus();}),stream.Token);
+                            ()=>{Interlocked.Exchange(ref reachedCurrent,1);RosterUi(instance,ct,()=>{rosterConnected=true;UpdateRosterStatus();});},stream.Token);
                     }
                 }catch(OperationCanceledException){if(ct.IsCancellationRequested)break;}
                 catch(Exception ex){
                     if(ct.IsCancellationRequested)break;
                     LocalState.Log("ROSTER_LISTEN",ex is ApiException a?a.Message:ex.GetType().Name);
                     // Rule denial is not a reason for a rapid retry loop.
-                    if(ex is ApiException ae&&ae.Message=="ROSTER_LISTENER_DENIED")delay=300000;
+                    denied=RosterPermissionDenied(ex);
                 }
                 if(ct.IsCancellationRequested)break;
-                RosterUi(instance,ct,()=>{rosterConnected=false;InvalidateRoster();UpdateRosterStatus();QueueRosterRefresh();});
-                try{await Task.Delay(delay,ct);}catch(OperationCanceledException){break;}
-                delay=Math.Min(60000,Math.Max(2000,delay*2));
+                RosterUi(instance,ct,()=>{
+                    // A transient failure before CURRENT is not an authoritative roster change.
+                    // Reconcile a lost live stream once; avoid extra reads on every failed reconnect.
+                    var reconcile=rosterConnected||denied;
+                    rosterConnected=false;
+                    if(reconcile){InvalidateRoster();QueueRosterRefresh();}
+                    UpdateRosterStatus();
+                });
+                var wait=RosterRetryDelay(delay,Volatile.Read(ref reachedCurrent)!=0,denied);
+                try{await Task.Delay(wait,ct);}catch(OperationCanceledException){break;}
+                delay=Math.Min(60000,wait*2);
             }
         }
     }
