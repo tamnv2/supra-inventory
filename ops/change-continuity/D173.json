@@ -7,10 +7,10 @@
   "pr": 1013,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E537",
+    "id": "D173-E538",
     "date_vn": "2026-12-11",
-    "summary": "Verify real previous release upgrade with isolated native candidate and retained local data",
-    "status": "E537_ACTUAL_PREVIOUS_RELEASE_ISOLATED_UPGRADE_TEST_CODED__EXACT_CI_PENDING__FULL_PARITY_HOLD",
+    "summary": "E537 exact scoped CI and actual prior installation upgrade fixture PASS; full parity and protected OTA still held",
+    "status": "E538_E537_EXACT_SCOPED_CI_14_OF_14__ACTUAL_200_INSTALL_UPGRADE_FIXTURE_PASS__FULL_PARITY_HOLD",
     "branch": "release/d173-rust-v2.0.1",
     "pr": 1013,
     "field_pass": false,
@@ -12596,6 +12596,35 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E538",
+      "date_vn": "2026-12-11",
+      "kind": "TEST",
+      "owner_approval": true,
+      "topic": "Exact E537 scoped CI and real previous release upgrade fixture verified",
+      "status": "E538_E537_EXACT_SCOPED_CI_14_OF_14__ACTUAL_200_INSTALL_UPGRADE_FIXTURE_PASS__FULL_PARITY_HOLD",
+      "facts": [
+        "E537 exact Native 5/5, operational 6/6 and guards 3/3 PASS. Native package job log confirms actual released 200 installed and candidate 201 native pair upgrade with ephemeral signature and old authentic runtime, DPAPI/identity/profile/config preservation and downgrade/tamper rejection; test 30.11s. This is NOT production-signed OTA.",
+        "Windows evidence explicitly records full operational and mixed-fleet parity false; full DPI/theme comparisons not run. Existing legacy diagnostic failure stays separate, no PASS inferred.",
+        "Old 200 updater reads only the canonical signed Rust GitHub channel and requires the pinned production key. Existing production signer runs only after the protected main gate, which itself requires OTA pass. Do not fabricate the flag, publish an unapproved candidate, expose signing key to PR code, or redirect trust. No scope or accepted-base promotion.",
+        "Receipt-only checkpoint. Retain exact E537 code, manifest, workflows and release authorization; no rebuild of unchanged source necessary solely to store the receipt. Final guards still apply."
+      ],
+      "evidence": "{\"source_sha\":\"8fcee1594328ed7cf280aef116934cb29cf7013d\",\"core\":48706617956,\"authority\":48706617842,\"continuity\":48706617725,\"isolation\":48706617805,\"operational\":48706617680,\"jobs_pass\":14,\"jobs_total\":14,\"package_job\":149721486565,\"upgrade_test\":\"distribution::tests::ci_previous_signed_upgrade\",\"upgrade_seconds\":30.11,\"upgrade_result\":\"ACTUAL_RELEASED_200_TO_EPHEMERAL_SIGNED_201_NATIVE_PAIR_DPAPI_IDENTITY_PROFILE_PRESERVATION_PASS__NO_LIVE_OTA\",\"windows_job\":149722316540,\"proxy_http_200\":1,\"proxy_http_407\":1,\"proxy_direct\":0,\"legacy_diagnostic\":48706618140,\"full_visual\":false,\"full_operational\":false,\"full_mixed\":false,\"production_signed_ota\":false,\"release_ready\":false,\"blocker\":\"Existing protected signing only runs after main gate. Old 200 updater has an immutable canonical GitHub asset path and pinned production public key. Actual live old-client OTA cannot be demonstrated before canonical manifest publication, and the current premerge gate requires the signed OTA flag. Never expose key to unmerged candidate or replace old endpoint/TLS. A trusted protected prepublication staging and explicit sequencing decision is necessary; full visual/operational/mixed-client proof remains required.\",\"release_held\":true}",
+      "unverified": [
+        "FULL_V195_VISUAL_AND_BEHAVIOR_PARITY",
+        "FULL_AUTHENTICATED_MIXED_FLEET",
+        "PRODUCTION_SIGNED_201_INSTALL_AND_REAL_200_OTA",
+        "RELEASE",
+        "FIELD",
+        "OWNER"
+      ],
+      "next_action": "Complete full paired native and authenticated mixed-fleet evidence, and reconcile protected signing/staging and old-client OTA sequence explicitly with Owner before merge or publish. No gate waiver.",
+      "working_branch": "release/d173-rust-v2.0.1",
+      "source_pr": 1013,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -13918,7 +13947,7 @@
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
     "code": "E520_EXACT_SOURCE_CODE_PASS",
-    "ci": "E537_EXACT_RETEST_PENDING",
+    "ci": "E537_EXACT_SCOPED_CI_14_OF_14__ACTUAL_200_CANDIDATE_INSTALL_FIXTURE_PASS__NOT_RELEASE",
     "release": "E523_RELEASE_PACKAGE_CRLF_REPAIR_CODED__EXACT_REPAIR_CI_PENDING",
     "field_pass": false,
     "owner_pass": true,
@@ -14727,7 +14756,7 @@
       "repair": "Synchronize current-context index with journal/state/manifest without changing guard logic",
       "release_held": true
     },
-    "checkpoint": "D173-E537",
+    "checkpoint": "D173-E538",
     "e533": {
       "previous_exact_ci": {
         "source_sha": "3319f8c61375a02765917a2502166e0efc271d67",
@@ -14817,6 +14846,32 @@
       "old_session_source_blob": "ad40a9319080a58ffeb80a5f71ba98adbb732bc9",
       "old_identity_source_blob": "34c89afc397efea81c47a23e814a6a26f4f71dc2",
       "source_changes": "Add native CI upgrade test from verified actual 200 distribution to same-run ephemeral-signed candidate with authentic previous Runtime entries, real DPAPI format, identity/config/profile/log preservation, tamper and actual old setup downgrade rejection. Extend protected stage preservation tests without changing release gate or production signing. No live OTA assertion.",
+      "release_held": true
+    },
+    "e538": {
+      "source_sha": "8fcee1594328ed7cf280aef116934cb29cf7013d",
+      "core": 48706617956,
+      "authority": 48706617842,
+      "continuity": 48706617725,
+      "isolation": 48706617805,
+      "operational": 48706617680,
+      "jobs_pass": 14,
+      "jobs_total": 14,
+      "package_job": 149721486565,
+      "upgrade_test": "distribution::tests::ci_previous_signed_upgrade",
+      "upgrade_seconds": 30.11,
+      "upgrade_result": "ACTUAL_RELEASED_200_TO_EPHEMERAL_SIGNED_201_NATIVE_PAIR_DPAPI_IDENTITY_PROFILE_PRESERVATION_PASS__NO_LIVE_OTA",
+      "windows_job": 149722316540,
+      "proxy_http_200": 1,
+      "proxy_http_407": 1,
+      "proxy_direct": 0,
+      "legacy_diagnostic": 48706618140,
+      "full_visual": false,
+      "full_operational": false,
+      "full_mixed": false,
+      "production_signed_ota": false,
+      "release_ready": false,
+      "blocker": "Existing protected signing only runs after main gate. Old 200 updater has an immutable canonical GitHub asset path and pinned production public key. Actual live old-client OTA cannot be demonstrated before canonical manifest publication, and the current premerge gate requires the signed OTA flag. Never expose key to unmerged candidate or replace old endpoint/TLS. A trusted protected prepublication staging and explicit sequencing decision is necessary; full visual/operational/mixed-client proof remains required.",
       "release_held": true
     }
   }
