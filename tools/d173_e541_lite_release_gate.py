@@ -24,7 +24,7 @@ PINNED = ("relay-agent-lite/", "relay-agent/", "service/", "firebase/",
 REQUIRED = {
     "native_run_id": ("D173 E541 Agent Lite Windows candidate", {"native-lite", "native-agent196"}),
     "scoped_run_id": ("D173 E541 Agent Lite scoped authentication",
-                      {"scoped-auth", "rtdb-security", "firestore-transaction-integration"}),
+                      {"scoped-auth", "rtdb-security", "firestore-transaction-integration", "historical-failure-evidence"}),
     "e175_run_id": ("D173 E175 Unified Network, Logs and Agent Overview",
                     {"source-and-d172", "agent-native", "android-native", "firestore-rules-emulator"}),
     "authority_run_id": ("Repo Authority Guard", {"authority"}),

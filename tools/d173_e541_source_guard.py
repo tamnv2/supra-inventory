@@ -28,6 +28,7 @@ allowed = set(""".github/workflows/d171-deploy-isolated-test-rules.yml
 .github/workflows/deploy-beta-firestore.yml
 .github/workflows/deploy-beta-rtdb-rules.yml
 .github/workflows/d173-e127-source.yml
+.github/workflows/d173-e126-badge-ci.yml
 docs/D173_E541_AGENT_LITE_SCOPE_2026-12-11.md
 docs/OWNER_DECISIONS.md
 firebase/database.rules.json
@@ -71,6 +72,7 @@ tools/d173_e097_startup_regression.mjs
 tools/d173_e541_source_guard.py
 tools/d173_e541_lite_release_gate.py
 tools/d173_e541_runtime_release_gate.py
+tools/d173_e541_baseline_failure_review.py
 """.splitlines())
 changed = set(git("diff", "--name-only", base, head).splitlines())
 require(bool(changed) and changed <= allowed, "unexpected paths: " + repr(sorted(changed - allowed)))

@@ -13,6 +13,7 @@ MARKER = "D173-E541_AGENT196_RUNTIME_RELEASE:"
 COMPONENTS = {"worker", "firestore", "rtdb", "agent"}
 EXTRA = {
     "D173 E127 Log Archive Source and D172 Guard": set(),
+    "D173 E126 Reporter Badge Sequence Fence and D172 Guard": {"badge-contract"},
     "D173 E109 DO optimization code only": set(),
     "Deploy Beta Firestore Relay": {"beta-firestore-relay"},
     "Deploy Beta RTDB Rules": {"beta-rtdb-rules"},

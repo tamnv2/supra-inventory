@@ -8,6 +8,7 @@ on:
       - "tools/d173_e541_source_guard.py"
       - "tools/d173_e541_lite_release_gate.py"
       - "tools/d173_e541_runtime_release_gate.py"
+      - "tools/d173_e541_baseline_failure_review.py"
       - ".github/workflows/d173-e541-agent196-ota.yml"
       - ".github/workflows/d173-e541-lite-official-release.yml"
       - "service/src/firestore-projection.ts"
@@ -96,3 +97,23 @@ jobs:
           npm install --no-save --ignore-scripts --no-audit --no-fund --prefix service
           npm install --no-audit --no-fund --global firebase-tools@14.16.0
           firebase emulators:exec --non-interactive --only firestore --project demo-e541-relay "node --test tests/d173-e541-agent-lite-firestore-integration.test.mjs"
+
+  historical-failure-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Existing test dependencies
+        run: npm install --prefix service --no-save --ignore-scripts --no-audit --no-fund
+      - name: Compare historical failing source contracts to immutable main
+        run: python3 tools/d173_e541_baseline_failure_review.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: e541-historical-failure-evidence
+          path: e541-baseline-review.json

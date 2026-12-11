@@ -153,6 +153,16 @@ jobs:
             }
             python3 tools/d173_e182_agent181_release_gate.py --component agent --preflight
             echo 'E182_AGENT181_AGENT_ONLY__ANDROID125_SIGNING_DENIED__D172_UNCHANGED'
+          elif [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$GITHUB_HEAD_REF" = "feat/d173-e541-agent-lite" ]; then
+            set +e
+            denial="$(python3 tools/d173_e126_release_gate.py --component android --preflight 2>&1)"
+            result=$?
+            set -e
+            test "$result" -ne 0
+            printf '%s\n' "$denial" | grep -q 'D173_E126_ANDROID_RELEASE_DENIED:'
+            git diff --quiet 38c75cba7821271f0526685e893653c4acc0dd19 HEAD -- android/ web/ obpp1291/ pda-management/ functions/ ops/apps-script/ relay-agent-webview2-host/
+            python3 tools/d173_e541_source_guard.py
+            echo E541_OLD_ANDROID_GRANT_DENIED__PDA_AND_D172_SOURCE_IMMUTABLE
           else
             python3 tools/d173_e126_release_gate.py --component android --preflight
           fi
