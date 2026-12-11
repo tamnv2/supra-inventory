@@ -22,6 +22,7 @@ allowed = set(""".github/workflows/d171-deploy-isolated-test-rules.yml
 .github/workflows/d173-e175-source.yml
 .github/workflows/d173-e541-agent-lite-native.yml
 .github/workflows/d173-e541-agent-lite.yml
+.github/workflows/d173-e541-lite-official-release.yml
 .github/workflows/d173-e127-source.yml
 docs/D173_E541_AGENT_LITE_SCOPE_2026-12-11.md
 docs/OWNER_DECISIONS.md
@@ -64,6 +65,7 @@ tools/d169-peer-test/e541-rtdb.cjs
 tools/d169-peer-test/test.cjs
 tools/d173_e097_startup_regression.mjs
 tools/d173_e541_source_guard.py
+tools/d173_e541_lite_release_gate.py
 """.splitlines())
 changed = set(git("diff", "--name-only", base, head).splitlines())
 require(bool(changed) and changed <= allowed, "unexpected paths: " + repr(sorted(changed - allowed)))

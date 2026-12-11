@@ -6,6 +6,8 @@ on:
       - "service/src/core.ts"
       - "tests/d173-e541-agent-lite-core.test.mjs"
       - "tools/d173_e541_source_guard.py"
+      - "tools/d173_e541_lite_release_gate.py"
+      - ".github/workflows/d173-e541-lite-official-release.yml"
       - "service/src/firestore-projection.ts"
       - "service/src/index.ts"
       - "service/src/d173-agent-lite-auth.ts"
@@ -42,6 +44,8 @@ jobs:
         run: node --test tests/d173-e541-agent-lite-auth.test.mjs tests/d173-e541-agent-lite-relay.test.mjs tests/d173-e541-agent-lite-core.test.mjs
       - name: Exact E541 source scope only (no release authorization)
         run: python3 tools/d173_e541_source_guard.py
+      - name: Official distribution gate negative tests (no release)
+        run: python3 tools/d173_e541_lite_release_gate.py --self-test
       - name: Existing D172 shared auth regression
         run: node --test tests/d172-*.test.mjs
       - name: Public repository secret guard
