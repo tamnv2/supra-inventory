@@ -40,7 +40,7 @@ import {
 } from "./privileged-auth";
 import { latestAgentAppRelease, latestAgentBrowserBundle, latestLauncherRelease, latestPdaAppRelease, redirectLatestAgentBrowserBundle, redirectLatestAgentBrowserChecksum, redirectLatestAgentChecksum, redirectLatestAgentExe, redirectLatestLauncherApk, redirectLatestLauncherChecksum, redirectLatestPdaApk, redirectPublicPdaApk, redirectLatestPdaChecksum } from "./app-tools";
 import { handleD119Internal } from "./internal-d119";
-import { clearPickerNotificationTargets, mirrorPickerNotificationTarget, publishAgentSupportLogRequest, publishAgentRemoteCommand, publishPickerSessionRevocation, reconcileRecentAgentKicks, refreshPickerProjectionBestEffort } from "./firestore-projection";
+import { clearPickerNotificationTargets, deleteLiteNotificationTargetIfUnchanged, mirrorPickerNotificationTarget, publishAgentSupportLogRequest, publishAgentRemoteCommand, publishPickerSessionRevocation, publishPickerShiftCutoffRevocation, reconcileRecentAgentKicks, refreshPickerProjectionBestEffort } from "./firestore-projection";
 import { maybeRunRelayAuditExport } from "./relay-audit";
 import { handlePdaRegistryApi, reconcilePdaRegistrySheet } from "./pda-registry";
 import { ensureDailyLauncherPassword, handleLauncherPasswordApi, shouldRetryDailyLauncherPassword, PROJECT_ADMIN_EMAIL } from "./launcher-password";
@@ -1836,7 +1836,7 @@ export default {
             const response=await coreStub(env).fetch("https://inventory-core.internal/auth/revoke-android-session",{
               method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify({
                 user_id:target.user_id,firebase_uid:target.firebase_uid,revoked_generation:target.generation,
-                force_current:false,request_id:requestId,issued_by_user_id:actor.userId
+                force_current:false,strict_generation:true,request_id:requestId,issued_by_user_id:actor.userId
               })
             });
             const payload=await response.json() as Record<string,unknown>;
@@ -1844,11 +1844,13 @@ export default {
             const generation=Number(payload.revoked_generation);
             if(!Number.isSafeInteger(generation)||generation!==target.generation+1)return json({error:"LITE_KICK_UNCERTAIN"},502);
             try{
-              await publishPickerSessionRevocation(env,{user_id:target.user_id,firebase_uid:target.firebase_uid,
-                revoked_generation:generation,kicked_at_ms:Date.now(),issued_by_user_id:actor.userId,issued_by_agent_instance_id:actor.instance});
+              // Existing monotonic maximum transform prevents a late signal
+              // from lowering a newer generation fence.
+              await publishPickerShiftCutoffRevocation(env,{user_id:target.user_id,firebase_uid:target.firebase_uid,
+                revoked_generation:generation,kicked_at_ms:Date.now()});
             }catch{return json({error:"PICKER_SESSION_SIGNAL_FAILED",authority_revoked:true},502);}
-            await closeUserRealtime(env,target.user_id,"ANDROID");
-            await mirrorPickerNotificationTarget(env,{user_id:target.user_id,device_id:"",platform:"ANDROID",enabled:false}).catch(()=>undefined);
+            await closeUserRealtime(env,target.user_id,"ANDROID","session-kicked",target.generation);
+            await deleteLiteNotificationTargetIfUnchanged(env,target.user_id,target.notification_update_time).catch(()=>undefined);
             await refreshPickerProjectionBestEffort(env,"AGENT_KICK",[{user_id:target.user_id,session_generation:generation}]).catch(()=>undefined);
             return json({status:"OK",revoked_generation:generation});
           },

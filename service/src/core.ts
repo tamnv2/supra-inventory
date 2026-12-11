@@ -2113,6 +2113,7 @@ export class InventoryCore {
         firebase_uid?: string;
         revoked_generation?: number;
         force_current?: boolean;
+        strict_generation?: boolean;
         request_id?: string;
         issued_by_user_id?: string;
       };
@@ -2120,6 +2121,7 @@ export class InventoryCore {
       const firebaseUid = String(body.firebase_uid || "").trim();
       const requestedGeneration = Math.max(0, Math.trunc(Number(body.revoked_generation || 0)));
       const forceCurrent = body.force_current === true;
+      const strictGeneration = body.strict_generation === true;
       const requestId = String(body.request_id || "").trim();
       const issuedByUserId = String(body.issued_by_user_id || "").trim();
       if (!userId || !firebaseUid || requestedGeneration <= 0) {
@@ -2132,6 +2134,7 @@ export class InventoryCore {
         return response({ error: "invalid_single_revoke_actor" }, 400);
       }
 
+      if (strictGeneration && (forceCurrent || !requestId)) return response({ error: "invalid_strict_revoke" }, 400);
       const commandKey = requestId ? `d161_single_picker_revoke:${requestId}` : "";
       if (commandKey) {
         const existing = this.state.storage.sql.exec<{ value_json: string | null }>(
@@ -2143,7 +2146,9 @@ export class InventoryCore {
             const replay = JSON.parse(String(existing.value_json)) as Record<string, unknown>;
             if (
               String(replay.user_id || "") !== userId ||
-              String(replay.firebase_uid || "") !== firebaseUid
+              String(replay.firebase_uid || "") !== firebaseUid ||
+              (strictGeneration && (Number(replay.previous_generation) !== requestedGeneration ||
+                String(replay.issued_by_user_id || "") !== issuedByUserId))
             ) {
               return response({ error: "single_revoke_request_conflict" }, 409);
             }
@@ -2157,8 +2162,12 @@ export class InventoryCore {
       const current = this.state.storage.sql.exec<{
         firebase_uid: string | null;
         android_session_generation: number;
+        android_session_started_at: string | null;
+        role: string;
+        base_role: string;
+        status: string;
       }>(
-        "SELECT firebase_uid, android_session_generation FROM users WHERE user_id = ? LIMIT 1",
+        "SELECT firebase_uid, android_session_generation, android_session_started_at, role, base_role, status FROM users WHERE user_id = ? LIMIT 1",
         userId,
       ).toArray()[0];
       if (!current || String(current.firebase_uid || "") !== firebaseUid) {
@@ -2166,6 +2175,9 @@ export class InventoryCore {
       }
 
       const currentGeneration = Number(current.android_session_generation || 0);
+      if (strictGeneration && (currentGeneration !== requestedGeneration || !current.android_session_started_at ||
+          current.role !== "PICKER" || current.base_role !== "PICKER" || current.status !== "ACTIVE"))
+        return response({ error: "strict_picker_session_changed" }, 409);
       if (!forceCurrent && currentGeneration > requestedGeneration) {
         return response({
           status: "android_session_already_superseded",

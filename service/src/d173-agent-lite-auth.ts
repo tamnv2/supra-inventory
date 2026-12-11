@@ -27,7 +27,7 @@ interface AuthDeps<T extends AgentLiteUser> {
   verifyProof: (user: T, proof: string) => Promise<boolean>;
   exchange: (customToken: string) => Promise<{ id_token: string; refresh_token: string; expires_in: number }>;
   privileged?: (user:T)=>boolean;
-  kick?: (actor:AgentLiteRelayActor,target:{user_id:string;firebase_uid:string;generation:number},requestId:string)=>Promise<Response>;
+  kick?: (actor:AgentLiteRelayActor,target:{user_id:string;firebase_uid:string;generation:number;notification_update_time:string},requestId:string)=>Promise<Response>;
 }
 
 function reply(payload: unknown, status = 200): Response {
@@ -126,9 +126,9 @@ async function handleRelay<T extends AgentLiteUser>(request: Request, env: LiteE
       typeof body.generation!=="number"||!/^lite-act-[0-9]{13}-[0-9a-f]{32}$/.test(id))return deny("INVALID_LITE_KICK",400);
     const age=Date.now()-Number(id.split("-")[2]);
     if(!(age>=-30000&&age<=120000))return deny("LITE_ACTION_EXPIRED",409);
-    const target=await store.target(actor,stringField(body,"user_id"),body.generation);
-    if(!target)return deny("LITE_TARGET_OR_SESSION_CHANGED",409);
     if(!deps.kick)return deny("LITE_KICK_UNAVAILABLE",503);
+    const target=await store.authorizeKick(actor,stringField(body,"user_id"),body.generation);
+    if(!target)return deny("LITE_TARGET_OR_SESSION_CHANGED",409);
     return deps.kick(actor,target,actor.instance+"-"+id);
   }
   if (path === "/api/agent-lite/relay/readiness" && request.method === "GET") {

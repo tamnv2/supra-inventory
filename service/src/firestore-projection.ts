@@ -370,6 +370,18 @@ export async function clearPickerNotificationTargets(
   return deleted;
 }
 
+// Do not delete a replacement PDA's newly mirrored token.
+export async function deleteLiteNotificationTargetIfUnchanged(
+  env: ProjectionWriteEnv,userId:string,updateTime:string,
+):Promise<void>{
+  if(!updateTime||!Number.isFinite(Date.parse(updateTime)))return;
+  const token=await accessToken(env);
+  const response=await fetch(documentUrl(env,"picker_notification_targets",userId)+"?"+new URLSearchParams({"currentDocument.updateTime":updateTime}),{
+    method:"DELETE",headers:{authorization:"Bearer "+token,accept:"application/json"},
+  });
+  if(!response.ok&&![404,409,412].includes(response.status))throw new Error("LITE_NOTIFICATION_CLEANUP_HTTP_"+response.status);
+}
+
 export async function mirrorPickerNotificationTarget(
   env: ProjectionEnv,
   input: {
@@ -762,7 +774,7 @@ export function agentLiteRelayStore(env:ProjectionWriteEnv) {
     const controlName=name("picker_session_controls",row.firebase_uid);
     const [control]=await read(tx,headers,[controlName]);
     if(control&&(s(control,"firebase_uid")!==row.firebase_uid||s(control,"user_id")!==userId||n(control,"revoked_generation")>=generation))return null;
-    return {row,control,controlName};
+    return {row,control,controlName,session};
   }
   function patch(path:string,fields:Record<string,unknown>,previous:LiteRelayDoc|null,mask=true){
     return {update:{name:path,...document(fields)},currentDocument:previous?{updateTime:previous.updateTime}:{exists:false},
@@ -794,6 +806,22 @@ export function agentLiteRelayStore(env:ProjectionWriteEnv) {
     async target(actor:AgentLiteRelayActor,userId:string,generation:number){
       if(!valid(actor)||!safeId(userId)||!Number.isSafeInteger(generation)||generation<=0)return null;
       return withTransaction(async(tx,headers)=>(await target(tx,headers,actor,userId,generation))?.row||null);
+    },
+    // Commit the exact session verification before crossing into Core.
+    // A replacement before this authorization point denies the action.
+    // An admitted in-flight action binds only the observed PDA generation.
+    async authorizeKick(actor:AgentLiteRelayActor,userId:string,generation:number){
+      if(!valid(actor)||!safeId(userId)||!Number.isSafeInteger(generation)||generation<=0)return null;
+      return withTransaction(async(tx,headers,mark)=>{
+        const selected=await target(tx,headers,actor,userId,generation);
+        if(!selected||!selected.session?.updateTime)return null;
+        const [notification]=await read(tx,headers,[name("picker_notification_targets",userId)]);
+        const result=await writeAction(tx,headers,mark,[{
+          verify:name("relay_poc_agent_sessions",actor.uid),currentDocument:{updateTime:selected.session.updateTime}
+        }]);
+        if(result.status!=="OK")return null;
+        return {...selected.row,notification_update_time:notification?.updateTime||""};
+      });
     },
     async contact(actor:AgentLiteRelayActor,userId:string,generation:number,kind:"call"|"chat"|"end",requestId:string,message:string,expectedCall:string){
       if(!valid(actor)||!safeId(userId)||!Number.isSafeInteger(generation)||generation<=0||

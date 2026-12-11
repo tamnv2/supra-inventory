@@ -79,3 +79,18 @@ test("actual Firestore transaction: concurrent Lite clients, same ID, cross-owne
   assert.equal((await store.result(a,request)).status,"SESSION_REPLACED");
   assert.equal((await store.submit(a,id("a"),"12345")).status,"SESSION_REPLACED");
 });
+
+
+test("real emulator kick authorization verification and replacement fence",async()=>{
+ const a=actor("e");
+ await seed("relay_poc_agent_sessions/"+a.uid,claim(a));
+ await seed("picker_presence_projection/current",{schema_version:n(4),presence_source:s("ANDROID_SESSION_AUTHORITY"),
+  pickers:{arrayValue:{values:[{mapValue:{fields:{user_id:s("picker-k"),firebase_uid:s("uid-picker-k"),session_generation:n(7),status:s("PDA_READY")}}}]}}});
+ await seed("picker_notification_targets/picker-k",{user_id:s("picker-k")});
+ const before=await doc("relay_poc_agent_sessions/"+a.uid);
+ const authorized=await store.authorizeKick(a,"picker-k",7);
+ assert.equal(authorized.firebase_uid,"uid-picker-k");assert.ok(authorized.notification_update_time);
+ assert.equal((await doc("relay_poc_agent_sessions/"+a.uid)).updateTime,before.updateTime);
+ await seed("relay_poc_agent_sessions/"+a.uid,claim({...a,instance:"lite-"+"f".repeat(32)}));
+ assert.equal(await store.authorizeKick(a,"picker-k",7),null);
+});

@@ -30,10 +30,11 @@ function harness(){
    assert.equal(op,"commit");writes.push(body.writes);
    if(changed)return new Response(null,{status:409});
    for(const w of body.writes){
-     const old=docs.get(w.update.name);
+     const old=docs.get(w.verify||w.update.name);
      if(w.currentDocument.exists===false?!!old:old?.updateTime!==w.currentDocument.updateTime)return new Response(null,{status:409});
    }
    for(const w of body.writes){
+     if(w.verify)continue;
      const old=docs.get(w.update.name);
      if(w.updateTransforms)assert.equal(w.updateTransforms[0].setToServerValue,"REQUEST_TIME");
      set(w.update.name,{...(w.updateMask?old?.fields:{}),...w.update.fields,...(w.updateTransforms?{created_at:{timestampValue:new Date().toISOString()}}:{})});
@@ -113,6 +114,11 @@ test("roster actions bind exact session, target generation, role, idempotent cal
  const chat=aid("e");assert.equal((await h.store.contact(actor,"picker-1",4,"chat",chat,"test","")).status,"OK");
  assert.equal((await h.store.contact(actor,"picker-1",4,"chat",chat,"changed","")).status,"CONFLICT");
  assert.equal((await h.store.target(actor,"picker-1",4)).firebase_uid,"uid-picker");
+ h.set(name("picker_notification_targets","picker-1"),{user_id:s("picker-1")});
+ const authorized=await h.store.authorizeKick(actor,"picker-1",4);
+ assert.equal(authorized.firebase_uid,"uid-picker");assert.ok(authorized.notification_update_time);
+ assert.equal(h.writes.at(-1)[0].verify,h.session);
+ h.changed=true;assert.equal(await h.store.authorizeKick(actor,"picker-1",4),null);h.changed=false;
  h.set(name("picker_session_controls","uid-picker"),{firebase_uid:s("uid-picker"),user_id:s("picker-1"),revoked_generation:n(4)});
  assert.equal(await h.store.target(actor,"picker-1",4),null);
  assert.equal((await h.store.contact(actor,"picker-1",4,"chat",aid("f"),"test","")).status,"TARGET_OR_SESSION_CHANGED");

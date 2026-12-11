@@ -15589,8 +15589,16 @@
         "build": "PASS",
         "standalone": "FAIL_EXIT_5",
         "fix": "REUSE_V195_COSTURA_NATIVE_RESOLVER",
-        "status": "EXACT_RETEST_PENDING"
+        "status": "EXACT_PORTABLE_NATIVE_CI_PASS",
+        "verified_sha": "93f938a8eeaad718ebbde47db5c80a7a0f4f6a76",
+        "verified_run": 48827745086
       }
+    },
+    "kick_repair": {
+      "status": "SOURCE_CANDIDATE__EXACT_CI_PENDING",
+      "authorization": "FIRESTORE_TRANSACTION_VERIFY_THEN_CORE_STRICT_GENERATION",
+      "signal": "MONOTONIC_MAX",
+      "cleanup": "GENERATION_SCOPE_AND_NOTIFICATION_CAS"
     }
   }
 }
