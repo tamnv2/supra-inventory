@@ -18,6 +18,9 @@ namespace SupraInventoryRelayAgent
         internal string RequestId;
         internal string Suffix;
         internal string PickerUid;
+        internal string LiteSenderInstance;
+        internal bool IsAgentLite { get { return !string.IsNullOrEmpty(LiteSenderInstance); } }
+        internal string RateIdentity { get { return IsAgentLite ? "lite:" + PickerUid : PickerUid; } }
         internal string PickerUserId;
         internal string PickerEmployeeCode;
         internal string PickerDisplayName;
@@ -409,7 +412,7 @@ namespace SupraInventoryRelayAgent
             if (doc.Work == null)
                 return (doc.Source ?? "") + "|" + (doc.Name ?? "");
             var work = doc.Work;
-            return (work.RequestId ?? "") + "|" +
+            return (work.IsAgentLite ? "AGENT_LITE_CONFIRM_V1|" + work.LiteSenderInstance + "|" : "") + (work.RequestId ?? "") + "|" +
                    (work.Suffix ?? "") + "|" +
                    (work.PickerUid ?? "") + "|" +
                    (work.PickerUserId ?? "") + "|" +
@@ -447,7 +450,7 @@ namespace SupraInventoryRelayAgent
                 }
 
                 if (doc.Work == null) continue;
-                try { _pickerActivityHandler(doc.Work); } catch { }
+                if (!doc.Work.IsAgentLite) { try { _pickerActivityHandler(doc.Work); } catch { } }
                 var ageMs = NowMs() - doc.Work.CreatedAtMs;
                 if (doc.Work.CreatedAtMs <= 0 || ageMs > MaxPendingAgeMs ||
                     (ageMs > NormalPendingAgeMs &&
@@ -524,7 +527,7 @@ namespace SupraInventoryRelayAgent
                      " role=" + (_coordinator == null ? "UNKNOWN" : _coordinator.RoleName) +
                      " queue_age_ms=" + Math.Max(0L, NowMs() - work.CreatedAtMs));
                 _onRequest();
-                _audit("PDA_REQUEST request=" + Short(work.RequestId) +
+                _audit((work.IsAgentLite ? "LITE_REQUEST request=" : "PDA_REQUEST request=") + Short(work.RequestId) +
                     " picker=" + Safe(work.PickerUserId) +
                     " picklist_suffix=redacted transport=FIRESTORE" +
                     " admin=" + Safe(session.AppUserId) +
@@ -682,7 +685,7 @@ namespace SupraInventoryRelayAgent
             var summaryDay = FindBusinessDay(work.RequestId);
             MarkD157SummaryDirty(summaryDay);
             try { _onDurableAck(summaryDay, outcome); } catch { }
-            try { _pickerTerminalActivityHandler(work, outcome); } catch { }
+            if (!work.IsAgentLite) { try { _pickerTerminalActivityHandler(work, outcome); } catch { } }
             _lastOutcomeState = "Relay: PRIMARY · " + UserFacingOutcome(outcome);
             return true;
         }
@@ -831,6 +834,57 @@ namespace SupraInventoryRelayAgent
             return result;
         }
 
+        // Network-free native regression of the real parsers, not a duplicate
+        // implementation. The fixture uses the Worker-written schema and the
+        // unchanged Android shape, and never invokes WMS or writes Firebase.
+        internal static bool SelfTestLiteTransport()
+        {
+            var transport = new FirestoreConfirmationTransport(null, null, "test", null, null, null, null, null,
+                null, null, null, null, null, null, null, null, null, null);
+            var now = DateTimeOffset.UtcNow;
+            var id = "lite-" + now.ToUnixTimeMilliseconds() + "-" + new string('a', 32);
+            var instance = "lite-" + new string('b', 32);
+            var name = "projects/demo-lite/databases/(default)/documents/relay_poc_jobs/" + id;
+            var fields = new Dictionary<string, object> {
+                {"source",StringField("AGENT_LITE_CONFIRM_V1")},{"request_id",StringField(id)},
+                {"status",StringField("PENDING")},{"suffix",StringField("12345")},
+                {"sender_uid",StringField("test-uid")},{"sender_user_id",StringField("test-user")},
+                {"sender_agent_instance_id",StringField(instance)},{"sender_employee_code",StringField("test-code")},
+                {"sender_display_name",StringField("test-name")},{"client_sent_at_ms",IntField(now.ToUnixTimeMilliseconds())},
+                {"recovery_protocol",IntField(1)},{"created_at",new Dictionary<string,object>{{"timestampValue",now.ToString("o",CultureInfo.InvariantCulture)}}}
+            };
+            var rest = new Dictionary<string, object>{{"name",name},{"updateTime",now.ToString("o",CultureInfo.InvariantCulture)},{"fields",fields}};
+            var grpc = new Google.Cloud.Firestore.V1.Document {Name=name,UpdateTime=Google.Protobuf.WellKnownTypes.Timestamp.FromDateTime(now.UtcDateTime)};
+            foreach(var pair in fields)
+            {
+                var value=(Dictionary<string,object>)pair.Value;
+                if(value.ContainsKey("stringValue")) grpc.Fields.Add(pair.Key,new Google.Cloud.Firestore.V1.Value{StringValue=Convert.ToString(value["stringValue"])});
+                else if(value.ContainsKey("integerValue")) grpc.Fields.Add(pair.Key,new Google.Cloud.Firestore.V1.Value{IntegerValue=Convert.ToInt64(value["integerValue"],CultureInfo.InvariantCulture)});
+                else grpc.Fields.Add(pair.Key,new Google.Cloud.Firestore.V1.Value{TimestampValue=Google.Protobuf.WellKnownTypes.Timestamp.FromDateTime(now.UtcDateTime)});
+            }
+            Func<PendingDocument,bool> lite = p => p!=null && p.Work!=null && p.Work.IsAgentLite &&
+                p.Work.RequestId==id && p.Work.Suffix=="12345" && p.Work.PickerUid=="test-uid" &&
+                p.Work.PickerUserId=="test-user" && p.Work.LiteSenderInstance==instance &&
+                p.Work.RateIdentity=="lite:test-uid" && p.Work.PickerSessionGeneration==0 &&
+                p.Work.PickerContractorName=="Agent Lite" && p.Work.RecoveryProtocol==1;
+            if(!lite(transport.ParsePendingDocument(rest)) || !lite(transport.ParsePendingDocument(grpc))) return false;
+            Action<string,string> set = (key,value) => {
+                fields[key]=StringField(value);
+                grpc.Fields[key]=new Google.Cloud.Firestore.V1.Value{StringValue=value};
+            };
+            Func<bool> rejected = () => transport.ParsePendingDocument(rest)==null && transport.ParsePendingDocument(grpc)==null;
+            set("sender_agent_instance_id","not-a-lite-instance");if(!rejected())return false;set("sender_agent_instance_id",instance);
+            set("suffix","bad");if(!rejected())return false;set("suffix","12345");
+            set("status","ACK");if(!rejected())return false;set("status","PENDING");
+            set("source","UNKNOWN");if(!rejected())return false;
+            set("source","ANDROID_CONFIRM_V1");if(!rejected())return false; // Lite sender fields alone are never PDA.
+            set("picker_uid","test-uid");set("picker_user_id","test-user");set("picker_employee_code","pda-code");set("picker_display_name","pda-name");
+            fields["picker_session_generation"]=IntField(42);grpc.Fields["picker_session_generation"]=new Google.Cloud.Firestore.V1.Value{IntegerValue=42};
+            Func<PendingDocument,bool> pda = p => p!=null && p.Work!=null && !p.Work.IsAgentLite &&
+                p.Work.RateIdentity=="test-uid" && p.Work.PickerSessionGeneration==42 && p.Work.PickerEmployeeCode=="pda-code";
+            return pda(transport.ParsePendingDocument(rest)) && pda(transport.ParsePendingDocument(grpc));
+        }
+
         private PendingDocument ParsePendingDocument(Google.Cloud.Firestore.V1.Document doc)
         {
             if (doc == null || string.IsNullOrWhiteSpace(doc.Name)) return null;
@@ -864,10 +918,13 @@ namespace SupraInventoryRelayAgent
                 };
             }
 
-            if (!string.Equals(source, "ANDROID_CONFIRM_V1", StringComparison.Ordinal)) return null;
+            var isLite = string.Equals(source, "AGENT_LITE_CONFIRM_V1", StringComparison.Ordinal);
+            if (!isLite && !string.Equals(source, "ANDROID_CONFIRM_V1", StringComparison.Ordinal)) return null;
             var suffix = GrpcString(fields, "suffix");
-            var pickerUid = GrpcString(fields, "picker_uid");
-            var pickerUserId = GrpcString(fields, "picker_user_id");
+            var pickerUid = GrpcString(fields, isLite ? "sender_uid" : "picker_uid");
+            var pickerUserId = GrpcString(fields, isLite ? "sender_user_id" : "picker_user_id");
+            var liteInstance = isLite ? GrpcString(fields, "sender_agent_instance_id") : "";
+            if (isLite && (!ValidLiteIdentity(jobId, liteInstance) || GrpcLong(fields, "recovery_protocol") != 1)) return null;
             if (!ValidSuffix(suffix) || string.IsNullOrWhiteSpace(pickerUid) || string.IsNullOrWhiteSpace(pickerUserId))
                 return null;
 
@@ -882,9 +939,11 @@ namespace SupraInventoryRelayAgent
                     Suffix = suffix,
                     PickerUid = pickerUid,
                     PickerUserId = pickerUserId,
-                    PickerEmployeeCode = GrpcString(fields, "picker_employee_code"),
-                    PickerDisplayName = GrpcString(fields, "picker_display_name"),
-                    PickerSessionGeneration = GrpcLong(fields, "picker_session_generation"),
+                    LiteSenderInstance = liteInstance,
+                    PickerEmployeeCode = GrpcString(fields, isLite ? "sender_employee_code" : "picker_employee_code"),
+                    PickerDisplayName = GrpcString(fields, isLite ? "sender_display_name" : "picker_display_name"),
+                    PickerContractorName = isLite ? "Agent Lite" : null,
+                    PickerSessionGeneration = isLite ? 0 : GrpcLong(fields, "picker_session_generation"),
                     ClientSentAtMs = GrpcLong(fields, "client_sent_at_ms"),
                 RecoveryProtocol = GrpcLong(fields, "recovery_protocol"),
                     CreatedAtMs = createdAtMs
@@ -989,10 +1048,13 @@ namespace SupraInventoryRelayAgent
                 };
             }
 
-            if (!string.Equals(source, "ANDROID_CONFIRM_V1", StringComparison.Ordinal)) return null;
+            var isLite = string.Equals(source, "AGENT_LITE_CONFIRM_V1", StringComparison.Ordinal);
+            if (!isLite && !string.Equals(source, "ANDROID_CONFIRM_V1", StringComparison.Ordinal)) return null;
             var suffix = FieldString(fields, "suffix");
-            var pickerUid = FieldString(fields, "picker_uid");
-            var pickerUserId = FieldString(fields, "picker_user_id");
+            var pickerUid = FieldString(fields, isLite ? "sender_uid" : "picker_uid");
+            var pickerUserId = FieldString(fields, isLite ? "sender_user_id" : "picker_user_id");
+            var liteInstance = isLite ? FieldString(fields, "sender_agent_instance_id") : "";
+            if (isLite && (!ValidLiteIdentity(jobId, liteInstance) || FieldLong(fields, "recovery_protocol") != 1)) return null;
             if (!ValidSuffix(suffix) ||
                 string.IsNullOrWhiteSpace(pickerUid) || string.IsNullOrWhiteSpace(pickerUserId))
                 return null;
@@ -1008,9 +1070,11 @@ namespace SupraInventoryRelayAgent
                     Suffix = suffix,
                     PickerUid = pickerUid,
                     PickerUserId = pickerUserId,
-                    PickerEmployeeCode = FieldString(fields, "picker_employee_code"),
-                    PickerDisplayName = FieldString(fields, "picker_display_name"),
-                    PickerSessionGeneration = FieldLong(fields, "picker_session_generation"),
+                    LiteSenderInstance = liteInstance,
+                    PickerEmployeeCode = FieldString(fields, isLite ? "sender_employee_code" : "picker_employee_code"),
+                    PickerDisplayName = FieldString(fields, isLite ? "sender_display_name" : "picker_display_name"),
+                    PickerContractorName = isLite ? "Agent Lite" : null,
+                    PickerSessionGeneration = isLite ? 0 : FieldLong(fields, "picker_session_generation"),
                     ClientSentAtMs = FieldLong(fields, "client_sent_at_ms"),
                 RecoveryProtocol = FieldLong(fields, "recovery_protocol"),
                     CreatedAtMs = createdAtMs
@@ -1830,6 +1894,12 @@ namespace SupraInventoryRelayAgent
                 sb.Append("updateMask.fieldPaths=").Append(Uri.EscapeDataString(field));
             }
             return sb.ToString();
+        }
+
+        internal static bool ValidLiteIdentity(string requestId, string instance)
+        {
+            return System.Text.RegularExpressions.Regex.IsMatch(requestId ?? "", @"\Alite-[0-9]{13}-[0-9a-f]{32}\z") &&
+                System.Text.RegularExpressions.Regex.IsMatch(instance ?? "", @"\Alite-[0-9a-f]{32}\z");
         }
 
         private static bool ValidSuffix(string value)

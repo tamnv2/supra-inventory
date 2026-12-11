@@ -12,8 +12,17 @@ service cloud.firestore {
         && request.auth.token.picker_shift_logout_at_ms > request.time.toMillis();
     }
 
+    // E541: scope fence. Until dedicated Lite grants exist, a Lite-scoped
+    // token must not inherit any legacy Agent/Picker/Admin permission.
+    // Legacy tokens without a channel retain their current behavior.
+    function nonLiteSession() {
+      return request.auth != null
+        && request.auth.token.get('app_session_channel', '') != 'AGENT_LITE';
+    }
+
     function isPicker() {
       return request.auth != null
+        && nonLiteSession()
         && request.auth.token.app_role == 'PICKER'
         && request.auth.token.app_user_id != null
         && pickerShiftStillValid();
@@ -114,6 +123,7 @@ service cloud.firestore {
 
     function isRealAdmin() {
       return request.auth != null
+        && nonLiteSession()
         && request.auth.token.app_role == 'ADMIN'
         && request.auth.token.app_base_role == 'ADMIN'
         && request.auth.token.app_user_id != null;
@@ -121,6 +131,7 @@ service cloud.firestore {
 
     function isAgentOperator() {
       return request.auth != null
+        && nonLiteSession()
         && request.auth.token.app_user_id != null
         && (
           (
@@ -146,6 +157,7 @@ service cloud.firestore {
 
     function isPickerContactOperator() {
       return request.auth != null
+        && nonLiteSession()
         && request.auth.token.app_user_id != null
         && (
           (
@@ -313,6 +325,28 @@ service cloud.firestore {
       }
     }
 
+    // E541: Lite exact own-request access; no queue mutation permission.
+    function currentLiteSession() {
+      return request.auth != null
+        && request.auth.token.get('app_session_channel','') == 'AGENT_LITE'
+        && request.auth.token.get('app_role','') == 'AGENT_LITE'
+        && request.auth.token.get('app_base_role','') == 'AGENT_LITE'
+        && request.auth.token.get('lite_operator_role','') in ['ADMIN','PICKPACK_ADMIN']
+        && request.auth.token.get('lite_agent_instance_id','').matches('^lite-[0-9a-f]{32}$')
+        && get(/databases/$(database)/documents/relay_poc_agent_sessions/$(request.auth.uid)).data.firebase_uid == request.auth.uid
+        && get(/databases/$(database)/documents/relay_poc_agent_sessions/$(request.auth.uid)).data.agent_admin_user_id == request.auth.token.app_user_id
+        && get(/databases/$(database)/documents/relay_poc_agent_sessions/$(request.auth.uid)).data.agent_instance_id == request.auth.token.lite_agent_instance_id;
+    }
+
+    function litePrimaryMatches(instance) {
+      return instance is string && instance.size() >= 8 && instance.size() <= 160
+        && !instance.matches('^lite-.*$')
+        && get(/databases/$(database)/documents/relay_poc_coordination/roles).data.primary_agent_instance_id == instance
+        && get(/databases/$(database)/documents/relay_poc_agent_sessions/$(request.auth.uid)).data.firebase_uid == request.auth.uid
+        && get(/databases/$(database)/documents/relay_poc_agent_sessions/$(request.auth.uid)).data.agent_admin_user_id == request.auth.token.app_user_id
+        && get(/databases/$(database)/documents/relay_poc_agent_sessions/$(request.auth.uid)).data.agent_instance_id == instance;
+    }
+
     match /relay_poc_jobs/{jobId} {
       allow create: if isPicker()
         && request.resource.data.keys().hasOnly([
@@ -341,7 +375,12 @@ service cloud.firestore {
             || request.resource.data.recovery_protocol == 1);
 
       allow get: if isAgentOperator()
-        || (isPicker() && resource.data.picker_uid == request.auth.uid);
+        || (isPicker() && resource.data.picker_uid == request.auth.uid)
+        || (currentLiteSession() && resource.data.source == 'AGENT_LITE_CONFIRM_V1'
+          && resource.data.sender_uid == request.auth.uid
+          && resource.data.sender_user_id == request.auth.token.app_user_id
+          && resource.data.sender_agent_instance_id == request.auth.token.lite_agent_instance_id
+          && resource.data.request_id == jobId);
 
       allow list: if isAgentOperator();
 
@@ -349,6 +388,8 @@ service cloud.firestore {
         && resource.data.status == 'PENDING'
         && (
           resource.data.source == 'ANDROID_CONFIRM_V1'
+          || (resource.data.source == 'AGENT_LITE_CONFIRM_V1'
+            && litePrimaryMatches(request.resource.data.agent_instance_id))
           || (
             jobId == 'picker_presence_current'
             && resource.data.source == 'ANDROID_PRESENCE_V1'
@@ -380,7 +421,9 @@ service cloud.firestore {
       // these fields; this transition remains PENDING and is never a fake ACK.
       allow update: if isAgentOperator()
         && resource.data.status == 'PENDING'
-        && resource.data.source == 'ANDROID_CONFIRM_V1'
+        && (resource.data.source == 'ANDROID_CONFIRM_V1'
+          || (resource.data.source == 'AGENT_LITE_CONFIRM_V1'
+            && litePrimaryMatches(request.resource.data.recovery_agent_instance_id)))
         && resource.data.recovery_protocol == 1
         && request.resource.data.status == 'PENDING'
         && !resource.data.keys().hasAny(['recovery_generation'])

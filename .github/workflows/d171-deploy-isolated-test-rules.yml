@@ -18,6 +18,7 @@ on:
         required: true
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: d171-scoped-firestore-rules
   cancel-in-progress: false
@@ -36,9 +37,15 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Prove previous D171 scoped parity or E140 Owner multi-component authorization
+      - name: Prove previous D171 scoped parity or explicit Owner component authorization
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if { [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$GITHUB_HEAD_REF" = "feat/d173-e175-unified-network-logs-ui-20261110" ]; } ||
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [[ "$(git log -1 --format=%s)" == D173-E541_AGENT196_RUNTIME_RELEASE:* ]]; then
+            # Retain the full emulator below. Only the separate protected E541
+            # production workflow may deploy these Rules, never the old D171 job.
+            python3 tools/d173_e541_runtime_release_gate.py --component firestore
+          elif { [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$GITHUB_HEAD_REF" = "feat/d173-e175-unified-network-logs-ui-20261110" ]; } ||
              { [ "$GITHUB_EVENT_NAME" = "push" ] && [[ "$(git log -1 --format=%s)" == D173-E175_UNIFIED_PRODUCTION_RELEASE:* ]]; }; then
             # E175 is independently Owner-approved; the existing Rules file has
             # identical semantics to the protected main baseline. Its full
@@ -55,6 +62,41 @@ jobs:
             else
               python3 tools/d173_e140_release_gate.py --component firestore --preflight
             fi
+          elif [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$GITHUB_HEAD_REF" = "feat/d173-e541-agent-lite" ]; then
+            # E541 explicitly authorizes a distinct Lite capability and its
+            # shared Rules delta. This is a PR-only exact source check, never
+            # permission for the old D171 deployment job to publish E541.
+            # The same full emulator remains mandatory immediately below.
+            python3 - <<'E541'
+          import json, os, subprocess
+          from pathlib import Path
+          event=json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
+          pr=event['pull_request']
+          assert event['number']==1016 and os.environ['GITHUB_REPOSITORY']=='tamnv2/supra-inventory'
+          assert pr['head']['repo']['full_name']=='tamnv2/supra-inventory'
+          assert pr['head']['ref']=='feat/d173-e541-agent-lite' and pr['base']['ref']=='main'
+          base='d819cf329c9db8b3641f5ce4a8cce9681457ac11'
+          rules_source='dd46874a36cab6795519a8576f72a0d1869f78be'
+          # E540 is the verified receipt-only protected merge; retain original rule/source pin.
+          reconciled='38c75cba7821271f0526685e893653c4acc0dd19'
+          assert pr['base']['sha']==reconciled, 'E541 reconciled base drift'
+          subprocess.check_call(['git','diff','--quiet',base,reconciled,'--','firebase/','service/','relay-agent/','android/','web/','obpp1291/'])
+          subprocess.check_call(['git','merge-base','--is-ancestor',reconciled,'HEAD'])
+          state=json.loads(Path('ops/project-state.json').read_text())
+          lite=state['d173_agent_lite']
+          assert lite['checkpoint']=='D173-E541' and lite['pr']==1016 and lite['base_sha']==base
+          assert lite['owner_code_approved'] is True and lite['owner_scoped_rollout_approved'] is True
+          assert 'D173-E541 — Agent Lite v1.0.0 Owner authorization' in Path('docs/OWNER_DECISIONS.md').read_text()
+          assert state['change_control']['current_change_id']=='D173'
+          assert state['change_control']['accepted_base_change_id']=='D171'
+          # Byte-exact emulator-verified Rules candidate; configuration/indexes
+          # and D172 application remain untouched. Future Rules edits require
+          # a fresh independently tested source pin, not a generic exemption.
+          subprocess.check_call(['git','diff','--quiet',rules_source,'HEAD','--','firebase/firestore.rules','firebase/database.rules.json'])
+          subprocess.check_call(['git','diff','--quiet',base,'HEAD','--','firebase/firestore.indexes.json','firebase.json','obpp1291/'])
+          assert Path('firebase/firestore.rules').read_text().count('match /d169_diag_sessions/{sid}')==1
+          print('E541_EXACT_PR_RULES_SCOPE_PASS__NO_PROVIDER_PERMISSION')
+          E541
           else
             python3 - <<'PY'
           from pathlib import Path
@@ -112,7 +154,7 @@ jobs:
           firebase emulators:exec --non-interactive --only firestore --project demo-d169-isolated "node tools/d169-peer-test/test.cjs"
   deploy-scoped-beta-only:
     needs: rules-security-gate
-    if: ((github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.confirmation == 'D171_OWNER_APPROVED_TEMP_TEST_RULES'))) && !startsWith(github.event.head_commit.message, 'D173-E123_OWNER_PRODUCTION_RELEASE:') && !startsWith(github.event.head_commit.message, 'D173-E140_OWNER_PRODUCTION_RELEASE:') && !startsWith(github.event.head_commit.message, 'D173-E175_UNIFIED_PRODUCTION_RELEASE:')) || (github.event_name == 'pull_request' && github.head_ref == 'deploy/d171-provider-readback-20261019' && github.event.pull_request.head.repo.full_name == 'tamnv2/supra-inventory')
+    if: ((github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.confirmation == 'D171_OWNER_APPROVED_TEMP_TEST_RULES'))) && !startsWith(github.event.head_commit.message, 'D173-E123_OWNER_PRODUCTION_RELEASE:') && !startsWith(github.event.head_commit.message, 'D173-E140_OWNER_PRODUCTION_RELEASE:') && !startsWith(github.event.head_commit.message, 'D173-E175_UNIFIED_PRODUCTION_RELEASE:') && !startsWith(github.event.head_commit.message, 'D173-E541_AGENT196_RUNTIME_RELEASE:')) || (github.event_name == 'pull_request' && github.head_ref == 'deploy/d171-provider-readback-20261019' && github.event.pull_request.head.repo.full_name == 'tamnv2/supra-inventory')
     runs-on: ubuntu-latest
     environment: beta
     timeout-minutes: 20

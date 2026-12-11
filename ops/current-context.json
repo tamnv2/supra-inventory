@@ -18,17 +18,15 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E540",
-    "pr": null,
-    "branch": "main",
-    "cleanup_branch": "chore/d173-e540-cancellation-receipt",
-    "status": "OWNER_CANCELLED_AGENT_RUST_ALL__DISTRIBUTION_WITHDRAWN__CSHARP_V195_FINAL_ONLY",
-    "owner_code_approved": false,
-    "owner_release_approved": false,
+    "checkpoint_id": "D173-E541",
+    "pr": 1016,
+    "branch": "feat/d173-e541-agent-lite",
+    "status": "OWNER_APPROVED__IMPLEMENTATION_INCOMPLETE__NO_RELEASE",
+    "owner_code_approved": true,
+    "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
-    "target_agent_version": "195",
-    "scope": "Cancellation and verified administrative withdrawal complete; C# v195 sole final Agent baseline"
+    "scope": "Agent Lite v1.0.0 independent scoped rollout after all gates; C# v195/Host14 baseline, no Rust reuse"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",

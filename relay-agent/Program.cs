@@ -59,6 +59,14 @@ namespace SupraInventoryRelayAgent
                 return;
             }
 
+            // E541 uses the existing native executable test dispatch, with
+            // no UI, session, network or WMS access.
+            if (args != null && Array.Exists(args, item => string.Equals(item, "--e541-lite-transport-self-test", StringComparison.OrdinalIgnoreCase)))
+            {
+                try { Environment.ExitCode = FirestoreConfirmationTransport.SelfTestLiteTransport() ? 0 : 61; }
+                catch { Environment.ExitCode = 62; }
+                return;
+            }
             AgentDiagnostics.Initialize();
 
             var d134GrpcNativeSelfTest = args != null && Array.Exists(args, item =>

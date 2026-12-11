@@ -5572,3 +5572,20 @@ OTA gates remain. Physical DPI, Office/WMS, full authenticated mixed-fleet
 and other FIELD checks are recorded separately after technical release.
 No actual receipt, main merge, release, C# v195, D172, Stable, or legacy
 workflow mutation is authorized by this source-commit request.
+
+## D173-E541 — Agent Lite v1.0.0 Owner authorization (2026-12-11)
+Owner approves a separate C# Agent Lite using the v195 source and existing services. Same administrative account eligibility and single-Agent-session claim as Stable, protected tray/logout/exit, roster controls restricted by existing permissions, manual/scanned Picklist submission to Stable PRIMARY, own daily submission/ACK history, no submission when authoritative PRIMARY unavailable, uncertain outcome not re-submitted, independent installation/data/OTA, Stable/Lite version identification. Lite is not a WMS processor, HA participant, browser host or SKU producer. Different accounts may coexist on the same PC. Minimum Stable/relay/backend/rules changes and scoped gated rollout approved, not technical Stable promotion, Rust reuse, new provider resources, D172 business change or accepted-base promotion. No client-provided mode flag as authority: separate authenticated Lite capability, session fencing and denied HA/ACK rights are mandatory. Release only after complete end-to-end implementation and exact required tests; current draft is incomplete.
+
+
+## D173-E541 — Owner portable distribution decision (2026-12-11)
+
+Owner supersedes installer distribution with a standalone Windows x64 `SUPRA.Agent.Lite.1.0.0.exe` and direct portable EXE OTA. No Setup, installation, demo/test official release or automatic replacement of existing Agent v195. Portable native build/OTA tests replace installer-only acceptance; security, actual operational integration, signed/verified distribution, D172 isolation, existing resource scope and protected release gates remain mandatory.
+
+## D173-E541 — Owner authorizes Agent v196 compatibility release (2026-12-12)
+
+Owner explicitly approves upgrading the existing C# operational Agent from v195 to v196 for Agent Lite interoperability, and gated release of both Agent196 and Agent Lite 1.0.0 portable. This supersedes the earlier v195-final-version selection only for this narrowly scoped compatibility release. Host14, immutable v195 tag and rollback payload, existing PDA/Web and D172 remain unchanged. Existing operational Beta Worker/Firestore/RTDB only; no technical Stable promotion, Rust, new provider resources, bypass of required checks, or accepted-base promotion. Actual mixed-fleet/usage acceptance and protected distribution gates remain mandatory; no incomplete Lite release.
+
+
+## D173-E541 — Owner renews release priority (2026-12-12)
+
+Owner orders complete code and priority release for direct testing, within the already approved E541 Agent196 and portable Lite 1.0.0 scope. Complete protected compatibility rollout as soon as mandatory gates pass; do not confuse technical publication with physical FIELD or OWNER PASS. No waiver of security, actual operational compatibility, mixed-fleet/usage acceptance or existing release gates is inferred. No APK/Web/Host14/D172/technical Stable, new provider resources or accepted-base promotion.

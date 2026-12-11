@@ -1,4 +1,5 @@
 import { handlePickfaceSkuApi } from "./d173-pickface-sku";
+import { handleAgentLiteAuth } from "./d173-agent-lite-auth";
 import { verifyD173SqlAuditSignature, D173_SQL_AUDIT_PATH } from "./d173-sql-audit-auth";
 import { InventoryCore } from "./core";
 import { d173PickerShiftLogoutAtMs, d173PickerShiftIsExpired } from "./d173-picker-shift";
@@ -39,7 +40,7 @@ import {
 } from "./privileged-auth";
 import { latestAgentAppRelease, latestAgentBrowserBundle, latestLauncherRelease, latestPdaAppRelease, redirectLatestAgentBrowserBundle, redirectLatestAgentBrowserChecksum, redirectLatestAgentChecksum, redirectLatestAgentExe, redirectLatestLauncherApk, redirectLatestLauncherChecksum, redirectLatestPdaApk, redirectPublicPdaApk, redirectLatestPdaChecksum } from "./app-tools";
 import { handleD119Internal } from "./internal-d119";
-import { clearPickerNotificationTargets, mirrorPickerNotificationTarget, publishAgentSupportLogRequest, publishAgentRemoteCommand, publishPickerSessionRevocation, reconcileRecentAgentKicks, refreshPickerProjectionBestEffort } from "./firestore-projection";
+import { clearPickerNotificationTargets, deleteLiteNotificationTargetIfUnchanged, mirrorPickerNotificationTarget, publishAgentSupportLogRequest, publishAgentRemoteCommand, publishPickerSessionRevocation, publishPickerShiftCutoffRevocation, readLiteSessionRoster, reconcileRecentAgentKicks, refreshPickerProjectionBestEffort } from "./firestore-projection";
 import { maybeRunRelayAuditExport } from "./relay-audit";
 import { handlePdaRegistryApi, reconcilePdaRegistrySheet } from "./pda-registry";
 import { ensureDailyLauncherPassword, handleLauncherPasswordApi, shouldRetryDailyLauncherPassword, PROJECT_ADMIN_EMAIL } from "./launcher-password";
@@ -933,6 +934,7 @@ async function login(request: Request, env: Env): Promise<Response> {
   }
 
   const requested = String(body.client_type || "").trim().toUpperCase();
+  if (requested === "AGENT_LITE") return json({ error: "LITE_AUTH_ENDPOINT_REQUIRED" }, 400);
   const channel: "WEB" | "ANDROID" = requested === "ANDROID" ? "ANDROID" : "WEB";
   let user = await getUserByUsername(env, username);
   if (!user || user.status !== "ACTIVE") return json({ error: "INVALID_CREDENTIALS" }, 401);
@@ -1812,6 +1814,51 @@ export default {
         });
       }
 
+      if (url.pathname.startsWith("/api/agent-lite/session/") || url.pathname.startsWith("/api/agent-lite/relay/")) {
+        return handleAgentLiteAuth(request, env, {
+          getByUsername: username => getUserByUsername(env, username),
+          getByUid: uid => getUserByFirebaseUid(env, uid),
+          verifyProof: async (user, proof) => {
+            try { return await verifyAgentControlProof(env, user, proof); }
+            catch (error) {
+              if (error instanceof PrivilegedAuthError) throw privilegedAuthErrorResponse(error);
+              throw error;
+            }
+          },
+          exchange: customToken => exchangeCustomToken(env, customToken),
+          privileged: user => isPrivilegedOneTimeUser(user),
+          interactiveRoster: actor => coreStub(env).fetch("https://inventory-core.internal/authorized/agent/lite-roster",{
+            headers:{"x-supra-auth-uid":actor.uid,"x-supra-session-channel":"AGENT_LITE"}
+          }),
+          kick: async (actor,target,requestId) => {
+            const picker=await getUserByFirebaseUid(env,target.firebase_uid);
+            if(!picker||picker.user_id!==target.user_id||picker.role!=="PICKER"||picker.base_role!=="PICKER"||
+              picker.status!=="ACTIVE"||picker.android_session_generation!==target.generation||
+              !picker.android_session_started_at)return json({error:"LITE_TARGET_CHANGED"},409);
+            // Never force-revoke a newer PDA generation.
+            const response=await coreStub(env).fetch("https://inventory-core.internal/auth/revoke-android-session",{
+              method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify({
+                user_id:target.user_id,firebase_uid:target.firebase_uid,revoked_generation:target.generation,
+                force_current:false,strict_generation:true,request_id:requestId,issued_by_user_id:actor.userId
+              })
+            });
+            const payload=await response.json() as Record<string,unknown>;
+            if(!response.ok||payload.status!=="android_session_revoked")return json({error:"LITE_TARGET_CHANGED"},409);
+            const generation=Number(payload.revoked_generation);
+            if(!Number.isSafeInteger(generation)||generation!==target.generation+1)return json({error:"LITE_KICK_UNCERTAIN"},502);
+            try{
+              // Existing monotonic maximum transform prevents a late signal
+              // from lowering a newer generation fence.
+              await publishPickerShiftCutoffRevocation(env,{user_id:target.user_id,firebase_uid:target.firebase_uid,
+                revoked_generation:generation,kicked_at_ms:Date.now()});
+            }catch{return json({error:"PICKER_SESSION_SIGNAL_FAILED",authority_revoked:true},502);}
+            await closeUserRealtime(env,target.user_id,"ANDROID","session-kicked",target.generation);
+            await deleteLiteNotificationTargetIfUnchanged(env,target.user_id,target.notification_update_time).catch(()=>undefined);
+            await refreshPickerProjectionBestEffort(env,"AGENT_KICK",[{user_id:target.user_id,session_generation:generation}]).catch(()=>undefined);
+            return json({status:"OK",revoked_generation:generation});
+          },
+        });
+      }
       if (request.method === "POST" && url.pathname === "/api/auth/privileged-code") return requestPrivilegedCode(request, env);
       if (request.method === "POST" && url.pathname === "/api/auth/privileged-agent-login") return privilegedAgentLogin(request, env);
       if (request.method === "POST" && url.pathname === "/api/auth/login") return login(request, env);
@@ -2844,7 +2891,13 @@ export default {
 
       if (request.method === "GET" && url.pathname === "/api/agent/d173/reporter-online") {
         // D173: role-limited AGENT token; no arbitrary Web/Android session.
-        return authorizedAgentRead(request, env, "reporter-online");
+        const result=await authorizedAgentRead(request,env,"reporter-online");
+        if(!result.ok||url.searchParams.get("include_lite")!=="1")return result;
+        // Reuse the existing authorized roster request and cadence. No new
+        // timer, listener, HA query or separate client request.
+        const payload=await result.json() as Record<string,unknown>;
+        try{return json({...payload,lite_status:"OK",lite_sessions:await readLiteSessionRoster(env)});}
+        catch{return json({...payload,lite_status:"UNAVAILABLE",lite_sessions:[]});}
       }
 
       const readResponse = await handleReadApi(request, env);

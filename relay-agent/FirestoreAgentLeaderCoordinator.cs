@@ -2457,11 +2457,19 @@ namespace SupraInventoryRelayAgent
                 overrideUntilMs = _sharedRelayOverrideUntilMs;
             }
 
+            var heartbeatAtMs = NowMs();
             var fields = new Dictionary<string, object>
             {
                 { "generation", StringField(_generation) },
                 { "primary_agent_instance_id", StringField(_instanceId) },
-                { "heartbeat_at_ms", IntField(NowMs()) },
+                { "heartbeat_at_ms", IntField(heartbeatAtMs) },
+                // E541 capability belongs to this exact lease update. An old
+                // binary's later heartbeat cannot retain a valid Lite marker.
+                { "agent_lite_protocol", IntField(1) },
+                { "agent_lite_ready_at_ms", IntField(heartbeatAtMs) },
+                { "agent_lite_ready", BoolField(_relayEnabled() && _wmsReady()) },
+                { "agent_lite_primary_uid", StringField(session.UserId ?? "") },
+                { "agent_lite_primary_user_id", StringField(session.AppUserId ?? "") },
                 { "cross_network_liveness_v1", BoolField(true) },
                 { "wms_ready", BoolField(_wmsReady()) },
                 { "schedule_key", StringField(scheduleKey) },

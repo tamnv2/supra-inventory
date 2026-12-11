@@ -1,0 +1,155 @@
+name: D173 E541 Agent196 protected OTA
+on:
+  push:
+    branches: [main]
+    paths: ["relay-agent/**", "service/**", "firebase/**", ".github/workflows/d173-e541-agent196-ota.yml", "ops/project-state.json"]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  agent196-ota:
+    if: github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'D173-E541_AGENT196_RUNTIME_RELEASE:')
+    runs-on: windows-latest
+    environment: beta
+    timeout-minutes: 40
+    env:
+      FIREBASE_API_KEY_BETA: ${{ vars.FIREBASE_WEB_API_KEY_BETA || secrets.FIREBASE_WEB_API_KEY_BETA }}
+      AGENT_LOG_GATEWAY_URL_BETA: ${{ vars.AGENT_LOG_GATEWAY_URL_BETA }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-dotnet@v5
+        with: {dotnet-version: "8.0.x"}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - name: Gate exact Owner merge, CI and D172 scope
+        shell: pwsh
+        run: |
+          python3 tools/d173_e541_runtime_release_gate.py --component agent
+          if ($LASTEXITCODE -ne 0) { throw 'E541 release gate denied' }
+      - name: Verify exact Worker, Firestore and RTDB deployment receipts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($workflow in @('deploy-beta.yml','deploy-beta-firestore.yml','deploy-beta-rtdb-rules.yml')) {
+            $passed = $false
+            for ($i=0; $i -lt 120; $i++) {
+              $runs = @(gh run list --repo $env:GITHUB_REPOSITORY --workflow $workflow --commit $env:GITHUB_SHA --event push --limit 20 --json status,conclusion,headSha,databaseId | ConvertFrom-Json)
+              if ($LASTEXITCODE -ne 0) { throw 'Runtime receipt lookup failed' }
+              $exact = @($runs | Where-Object { $_.headSha -eq $env:GITHUB_SHA })
+              if ($exact.Count -gt 1) { throw 'Ambiguous deployment receipt' }
+              if ($exact.Count -eq 1 -and $exact[0].status -eq 'completed') {
+                if ($exact[0].conclusion -ne 'success') { throw "$workflow deployment did not pass" }
+                $passed = $true; break
+              }
+              Start-Sleep -Seconds 10
+            }
+            if (!$passed) { throw "$workflow exact deployment receipt missing" }
+          }
+          $health = Invoke-RestMethod 'https://inventory.supra.cc.cd/health' -TimeoutSec 20
+          if ($health.status -ne 'ok' -or $health.environment -ne 'beta' -or $health.source_commit -ne $env:GITHUB_SHA -or !$health.storage.ok) { throw 'Exact Worker health mismatch' }
+          Write-Host 'E541_EXISTING_RUNTIME_EXACT_DEPLOYMENT_PASS'
+      - name: Protect prior Agent195 and immutable Host14 OTA channel
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'e541-prev'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          gh release download inventory-channel --repo $env:GITHUB_REPOSITORY --pattern 'agent-latest.json' --pattern 'agent-browser-latest.json' --pattern 'Agent.Auto.Confirm.Pick.Pack.exe' --pattern 'Agent.Auto.Confirm.Pick.Pack.exe.sha256' --dir $dir
+          if ($LASTEXITCODE -ne 0) { throw 'Previous Agent OTA manifest unavailable' }
+          $previous = Get-Content (Join-Path $dir 'agent-latest.json') -Raw | ConvertFrom-Json
+          $browserHost = Get-Content (Join-Path $dir 'agent-browser-latest.json') -Raw | ConvertFrom-Json
+          if ($previous.tag -ne 'relay-agent-v195' -or $previous.sha256 -ne 'a89da5c1550054d472c530ee47beb7eb611a473c46157b9f1ed7e2c40ec52c16' -or [int]$browserHost.host_build -ne 14) { throw 'Expected v195/Host14 baseline drift' }
+          $oldExe = Join-Path $dir 'Agent.Auto.Confirm.Pick.Pack.exe'
+          if ((Get-FileHash $oldExe -Algorithm SHA256).Hash.ToLowerInvariant() -ne $previous.sha256 -or (Get-Content "$oldExe.sha256" -Raw).Trim() -ne $previous.sha256) { throw 'v195 rollback package mismatch' }
+          $oldHostDigest = (Get-FileHash (Join-Path $dir 'agent-browser-latest.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($oldHostDigest -ne 'ab75e07f48cd076ded0de314167262288783bde3416ea021f107aa932341d1d1') { throw 'Host14 manifest drift' }
+          $tags = @(gh release list --repo $env:GITHUB_REPOSITORY --limit 400 --json tagName --jq '.[].tagName')
+          if ($LASTEXITCODE -ne 0 -or $tags -contains 'relay-agent-v196') { throw 'Tag v196 exists or index unavailable' }
+      - name: Inject existing protected Firebase and Apps Script configuration
+        shell: pwsh
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:FIREBASE_API_KEY_BETA) -or $env:FIREBASE_API_KEY_BETA.Contains('__')) { throw 'Firebase config missing' }
+          $gateway = ([string]$env:AGENT_LOG_GATEWAY_URL_BETA).Trim()
+          $uri = $null
+          if (-not [System.Uri]::TryCreate($gateway,[System.UriKind]::Absolute,[ref]$uri) -or $uri.Scheme -ne 'https' -or $uri.Host -ne 'script.google.com' -or -not $uri.AbsolutePath.EndsWith('/exec')) { throw 'Gateway invalid' }
+          $path = 'relay-agent/AgentConfig.cs'
+          $src = Get-Content $path -Raw
+          if (-not $src.Contains('__FIREBASE_API_KEY_BETA__') -or -not $src.Contains('__AGENT_LOG_GATEWAY_URL_BETA__')) { throw 'Placeholders missing' }
+          Set-Content $path ($src.Replace('__FIREBASE_API_KEY_BETA__',$env:FIREBASE_API_KEY_BETA).Replace('__AGENT_LOG_GATEWAY_URL_BETA__',$gateway)) -Encoding utf8
+      - name: Build Agent196 native WinForms and smoke
+        shell: pwsh
+        run: |
+          dotnet build relay-agent/SupraInventoryRelayAgent.csproj -c Release -p:PlatformTarget=x64
+          if ($LASTEXITCODE -ne 0) { throw 'Agent196 build failed' }
+          $exe = (Resolve-Path 'relay-agent/bin/Release/net48/Agent Auto Confirm Pick Pack.exe').Path
+          foreach ($arg in @('--startup-smoke','--d173-sku-base-units-self-test','--d167-sku-schedule-self-test','--d167-sku-cdp-replay-self-test','--e100-roster-self-test','--e103-activity-self-test','--d140-sync-safety-self-test','--e541-lite-transport-self-test','--d134-grpc-native-self-test')) {
+            $p = Start-Process -FilePath $exe -ArgumentList $arg -PassThru
+            if (-not $p.WaitForExit(20000)) { try {$p.Kill()} catch {}; throw "Agent196 smoke timeout $arg" }
+            if ($p.ExitCode -ne 0) { throw "Agent196 smoke failed $arg" }
+          }
+          New-Item -ItemType Directory -Force -Path relay-agent/dist | Out-Null
+          Copy-Item $exe 'relay-agent/dist/Agent.Auto.Confirm.Pick.Pack.exe'
+          $sha = (Get-FileHash 'relay-agent/dist/Agent.Auto.Confirm.Pick.Pack.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
+          $sha | Set-Content 'relay-agent/dist/Agent.Auto.Confirm.Pick.Pack.exe.sha256' -Encoding utf8
+      - name: Publish SHA-verified Agent196 tag and switch Agent-only OTA
+        shell: pwsh
+        run: |
+          python3 tools/d173_e541_runtime_release_gate.py --component agent
+          if ($LASTEXITCODE -ne 0) { throw 'Release gate drift' }
+          $tag = 'relay-agent-v196'
+          $base = 'relay-agent/dist'
+          $exe = "$base/Agent.Auto.Confirm.Pick.Pack.exe"
+          $checksum = "$exe.sha256"
+          $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ((Get-Content $checksum -Raw).Trim().Split(' ')[0].ToLowerInvariant() -ne $sha) { throw 'Local hash mismatch' }
+          gh release create $tag "$exe#Agent.Auto.Confirm.Pick.Pack.exe" "$checksum#Agent.Auto.Confirm.Pick.Pack.exe.sha256" --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Agent Auto Confirm Pick Pack v196' --notes 'D173-E541: operational C# v196 compatibility with scoped Agent Lite, shared session/PRIMARY and roster. Host14, PDA, Web, D172 and technical Stable unchanged. FIELD pending.' --prerelease
+          if ($LASTEXITCODE -ne 0) { throw 'Release tag publish failed' }
+          $check = Join-Path $env:RUNNER_TEMP 'e541-tag'
+          New-Item -ItemType Directory -Force -Path $check | Out-Null
+          gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern 'Agent.Auto.Confirm.Pick.Pack.exe' --pattern 'Agent.Auto.Confirm.Pick.Pack.exe.sha256' --dir $check
+          if ($LASTEXITCODE -ne 0) { throw 'Tag readback missing' }
+          $actual = (Get-FileHash (Join-Path $check 'Agent.Auto.Confirm.Pick.Pack.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
+          $remoteText = (Get-Content (Join-Path $check 'Agent.Auto.Confirm.Pick.Pack.exe.sha256') -Raw).Trim().Split(' ')[0].ToLowerInvariant()
+          if ($actual -ne $sha -or $remoteText -ne $sha) { throw 'Tag SHA mismatch; OTA unchanged' }
+          $manifest = [ordered]@{
+            schema_version = 1; channel = 'beta'; tag = $tag
+            name = 'Agent Auto Confirm Pick Pack v196'
+            published_at = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+            source = $env:GITHUB_SHA
+            asset_name = 'Agent.Auto.Confirm.Pick.Pack.exe'
+            size_bytes = (Get-Item (Join-Path $check 'Agent.Auto.Confirm.Pick.Pack.exe')).Length
+            sha256 = $sha
+            release_notes = @('Agent196: E541 compatible Lite transport, roster and PRIMARY; Host14 unchanged. FIELD pending.')
+          } | ConvertTo-Json -Compress
+          $manifest | Set-Content "$base/agent-latest.json" -Encoding utf8
+          try {
+            gh release upload inventory-channel $exe $checksum --repo $env:GITHUB_REPOSITORY --clobber
+            if ($LASTEXITCODE -ne 0) { throw 'EXE update failed, manifest unchanged' }
+            gh release upload inventory-channel "$base/agent-latest.json" --repo $env:GITHUB_REPOSITORY --clobber
+            if ($LASTEXITCODE -ne 0) { throw 'Manifest switch failed' }
+            $final = Join-Path $env:RUNNER_TEMP 'e541-final'
+            New-Item -ItemType Directory -Force -Path $final | Out-Null
+            gh release download inventory-channel --repo $env:GITHUB_REPOSITORY --pattern 'Agent.Auto.Confirm.Pick.Pack.exe' --pattern 'Agent.Auto.Confirm.Pick.Pack.exe.sha256' --pattern 'agent-latest.json' --dir $final
+            if ($LASTEXITCODE -ne 0) { throw 'Channel readback missing' }
+            $finalSha = (Get-FileHash (Join-Path $final 'Agent.Auto.Confirm.Pick.Pack.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
+            $fText = (Get-Content (Join-Path $final 'Agent.Auto.Confirm.Pick.Pack.exe.sha256') -Raw).Trim().Split(' ')[0].ToLowerInvariant()
+            $fManifest = Get-Content (Join-Path $final 'agent-latest.json') -Raw | ConvertFrom-Json
+            if ($finalSha -ne $sha -or $fText -ne $sha -or $fManifest.tag -ne $tag -or $fManifest.sha256 -ne $sha) { throw 'OTA SHA mismatch' }
+            $hostCheck = Join-Path $env:RUNNER_TEMP 'e541-host-readback'
+            New-Item -ItemType Directory -Force $hostCheck | Out-Null
+            gh release download inventory-channel --repo $env:GITHUB_REPOSITORY --pattern 'agent-browser-latest.json' --dir $hostCheck
+            if ($LASTEXITCODE -ne 0 -or (Get-FileHash (Join-Path $hostCheck 'agent-browser-latest.json') -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'ab75e07f48cd076ded0de314167262288783bde3416ea021f107aa932341d1d1') { throw 'Host14 manifest changed' }
+          } catch {
+            $rollback = Join-Path $env:RUNNER_TEMP 'e541-prev'
+            gh release upload inventory-channel (Join-Path $rollback 'Agent.Auto.Confirm.Pick.Pack.exe') (Join-Path $rollback 'Agent.Auto.Confirm.Pick.Pack.exe.sha256') --repo $env:GITHUB_REPOSITORY --clobber
+            if ($LASTEXITCODE -ne 0) { throw 'E541 rollback payload upload failed; urgent recovery required' }
+            gh release upload inventory-channel (Join-Path $rollback 'agent-latest.json') --repo $env:GITHUB_REPOSITORY --clobber
+            if ($LASTEXITCODE -ne 0) { throw 'E541 rollback manifest upload failed; urgent recovery required' }
+            $restore = Join-Path $env:RUNNER_TEMP 'e541-rollback-readback'
+            New-Item -ItemType Directory -Force $restore | Out-Null
+            gh release download inventory-channel --repo $env:GITHUB_REPOSITORY --pattern 'Agent.Auto.Confirm.Pick.Pack.exe' --pattern 'agent-latest.json' --dir $restore
+            if ($LASTEXITCODE -ne 0 -or (Get-FileHash (Join-Path $restore 'Agent.Auto.Confirm.Pick.Pack.exe') -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'a89da5c1550054d472c530ee47beb7eb611a473c46157b9f1ed7e2c40ec52c16' -or (Get-Content (Join-Path $restore 'agent-latest.json') -Raw | ConvertFrom-Json).tag -ne 'relay-agent-v195') { throw 'E541 rollback readback failed; urgent recovery required' }
+            throw 'E541 v196 channel switch failed; v195 rollback verified'
+          }
+          Write-Host "E541_AGENT196_OTA_TECH_PASS sha256=$sha FIELD_OWNER_PENDING"

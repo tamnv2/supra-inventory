@@ -61,7 +61,7 @@ namespace SupraInventoryRelayAgent
             var appSession = SnapshotSession();
             foreach (var work in works)
             {
-                var rate = _firestoreRateLimiter.Check(appSession, work.PickerUid, work.PickerUserId);
+                var rate = _firestoreRateLimiter.Check(appSession, work.RateIdentity, work.PickerUserId);
                 if (!rate.IsLocked) continue;
                 outcomes[work.RequestId] = new FirestoreConfirmationOutcome
                 {
@@ -309,7 +309,7 @@ namespace SupraInventoryRelayAgent
                     }
 
                     var rate = _firestoreRateLimiter.RecordNotFound(
-                        session, work.PickerUid, work.PickerUserId, work.RequestId);
+                        session, work.RateIdentity, work.PickerUserId, work.RequestId);
                     var miss = D160Outcome(
                         work,
                         rate.IsLocked ? "PICKER_LOCKED" : "NOT_FOUND",
@@ -334,7 +334,7 @@ namespace SupraInventoryRelayAgent
                 }
 
                 var code = candidates[0];
-                _firestoreRateLimiter.ClearFound(session, work.PickerUid);
+                _firestoreRateLimiter.ClearFound(session, work.RateIdentity);
                 if (!D160CanStartMutation(work))
                 {
                     outcomes[work.RequestId] = D160Outcome(

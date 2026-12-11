@@ -1176,6 +1176,20 @@ export class InventoryCore {
         || response({ error: "not_found" }, 404);
     }
 
+    // Separate internal read-only Lite capability. Worker has already verified
+    // the signed actor and current shared claim in the roster transaction.
+    if(request.method==="GET"&&url.pathname==="/authorized/agent/lite-roster"){
+      const uid=String(request.headers.get("x-supra-auth-uid")||"").trim();
+      if(!uid||request.headers.get("x-supra-session-channel")!=="AGENT_LITE")
+        return response({error:"LITE_SESSION_REQUIRED"},401);
+      const user=this.getUserByFirebaseUid(uid);
+      if(!user||user.status!=="ACTIVE"||Number(user.firebase_agent_ready||0)!==1||
+         user.base_role!==user.role||!["ADMIN","PICKPACK_ADMIN"].includes(user.role))
+        return response({error:"LITE_OPERATOR_REQUIRED"},403);
+      return (await handleReadModelCoreRequest(this.state,
+        new Request("https://inventory-core.internal/read/realtime/agent-reporters")))||response({error:"not_found"},404);
+    }
+
     if (request.method === "GET" && url.pathname === "/authorized/agent/read") {
       const uid = String(request.headers.get("x-supra-auth-uid") || "").trim();
       const channel = String(request.headers.get("x-supra-session-channel") || "").toUpperCase();
@@ -2113,6 +2127,7 @@ export class InventoryCore {
         firebase_uid?: string;
         revoked_generation?: number;
         force_current?: boolean;
+        strict_generation?: boolean;
         request_id?: string;
         issued_by_user_id?: string;
       };
@@ -2120,6 +2135,7 @@ export class InventoryCore {
       const firebaseUid = String(body.firebase_uid || "").trim();
       const requestedGeneration = Math.max(0, Math.trunc(Number(body.revoked_generation || 0)));
       const forceCurrent = body.force_current === true;
+      const strictGeneration = body.strict_generation === true;
       const requestId = String(body.request_id || "").trim();
       const issuedByUserId = String(body.issued_by_user_id || "").trim();
       if (!userId || !firebaseUid || requestedGeneration <= 0) {
@@ -2132,6 +2148,8 @@ export class InventoryCore {
         return response({ error: "invalid_single_revoke_actor" }, 400);
       }
 
+      if (strictGeneration && (forceCurrent || !requestId || !Number.isSafeInteger(body.revoked_generation) ||
+          requestedGeneration >= Number.MAX_SAFE_INTEGER)) return response({ error: "invalid_strict_revoke" }, 400);
       const commandKey = requestId ? `d161_single_picker_revoke:${requestId}` : "";
       if (commandKey) {
         const existing = this.state.storage.sql.exec<{ value_json: string | null }>(
@@ -2143,7 +2161,9 @@ export class InventoryCore {
             const replay = JSON.parse(String(existing.value_json)) as Record<string, unknown>;
             if (
               String(replay.user_id || "") !== userId ||
-              String(replay.firebase_uid || "") !== firebaseUid
+              String(replay.firebase_uid || "") !== firebaseUid ||
+              (strictGeneration && (Number(replay.previous_generation) !== requestedGeneration ||
+                String(replay.issued_by_user_id || "") !== issuedByUserId))
             ) {
               return response({ error: "single_revoke_request_conflict" }, 409);
             }
@@ -2157,8 +2177,12 @@ export class InventoryCore {
       const current = this.state.storage.sql.exec<{
         firebase_uid: string | null;
         android_session_generation: number;
+        android_session_started_at: string | null;
+        role: string;
+        base_role: string;
+        status: string;
       }>(
-        "SELECT firebase_uid, android_session_generation FROM users WHERE user_id = ? LIMIT 1",
+        "SELECT firebase_uid, android_session_generation, android_session_started_at, role, base_role, status FROM users WHERE user_id = ? LIMIT 1",
         userId,
       ).toArray()[0];
       if (!current || String(current.firebase_uid || "") !== firebaseUid) {
@@ -2166,6 +2190,9 @@ export class InventoryCore {
       }
 
       const currentGeneration = Number(current.android_session_generation || 0);
+      if (strictGeneration && (currentGeneration !== requestedGeneration || !current.android_session_started_at ||
+          current.role !== "PICKER" || current.base_role !== "PICKER" || current.status !== "ACTIVE"))
+        return response({ error: "strict_picker_session_changed" }, 409);
       if (!forceCurrent && currentGeneration > requestedGeneration) {
         return response({
           status: "android_session_already_superseded",
@@ -2216,7 +2243,11 @@ export class InventoryCore {
           "UPDATE fcm_devices SET enabled = 0, updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND platform = 'ANDROID'",
           userId,
         );
-        this.state.storage.sql.exec("DELETE FROM presence_sessions WHERE user_id = ?", userId);
+        if (strictGeneration) {
+          this.state.storage.sql.exec("DELETE FROM presence_sessions WHERE user_id = ? AND client_type = 'ANDROID'", userId);
+        } else {
+          this.state.storage.sql.exec("DELETE FROM presence_sessions WHERE user_id = ?", userId);
+        }
         if (commandKey) {
           this.state.storage.sql.exec(
             `INSERT INTO app_config (key, value_json, updated_at, updated_by)

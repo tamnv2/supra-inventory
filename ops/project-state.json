@@ -7694,18 +7694,18 @@
     "protocol": "docs/CHANGE_CONTINUITY_PROTOCOL.md",
     "current_change_id": "D173",
     "journal": "ops/change-continuity/D173.json",
-    "working_branch": "main",
-    "pr": null,
-    "latest_checkpoint_id": "D173-E540",
+    "working_branch": "feat/d173-e541-agent-lite",
+    "pr": 1016,
+    "latest_checkpoint_id": "D173-E541",
     "checkpoint_date_vn": "2026-12-11",
     "capture_policy": "AGGREGATE_ALL_MATERIAL_FACTS_IN_ATOMIC_BATCH__VERIFY_READBACK__NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
     "owner_release_gate": "RUST_ALL_REVOKED__CSHARP_195_FINAL__NO_NEW_RELEASE_AUTHORIZATION",
     "repo_not_available": "REPO_NOT_VERIFIED__NO_INFERRED_STATUS_OR_MUTATION",
     "write_not_available": "CHECKPOINT_NOT_SAVED__DO_NOT_CLAIM_DURABLE",
-    "working_pr": null,
-    "active_working_branch": "main",
-    "working_pr_lifecycle": "RUST_CANCELLED_AND_WITHDRAWN__NO_ACTIVE_RUST_WORK",
+    "working_pr": 1016,
+    "active_working_branch": "feat/d173-e541-agent-lite",
+    "working_pr_lifecycle": "AGENT_LITE_DRAFT_INCOMPLETE__NO_RELEASE",
     "cleanup_branch": "chore/d173-e540-cancellation-receipt"
   },
   "d167_web_visual_layout_20261012": {
@@ -15440,6 +15440,237 @@
       "local_uninstall": "NOT_PERFORMED",
       "retired_signing_secret_removal": "NOT_VERIFIED",
       "historical_git_audit": "PRESERVED_NOT_IMPLEMENTATION_AUTHORITY"
+    }
+  },
+  "d173_agent_lite": {
+    "checkpoint": "D173-E541",
+    "status": "OWNER_APPROVED__IMPLEMENTATION_INCOMPLETE__NO_RELEASE",
+    "working_branch": "feat/d173-e541-agent-lite",
+    "base_sha": "d819cf329c9db8b3641f5ce4a8cce9681457ac11",
+    "owner_code_approved": true,
+    "owner_scoped_rollout_approved": true,
+    "code_pass": false,
+    "ci_pass": false,
+    "release_pass": false,
+    "field_pass": false,
+    "owner_pass": false,
+    "release_boundary": "E541_OWNER_APPROVED_SCOPED_IMPLEMENTATION_AND_GATED_ROLLOUT__RUST_CANCELLED__NO_INCOMPLETE_RELEASE__D172_HOLD__STABLE_OWNER_GATED",
+    "pr": 1016,
+    "auth_source": "PASS_SCOPED_AUTH_CI_122971DA__LIVE_FIREBASE_AND_NATIVE_PENDING",
+    "prior_security_ci": {
+      "sha": "ba4dfdd82664bf4b9168a3b91730f69eb6173813",
+      "firestore_emulator_run": 48782039660,
+      "authority_run": 48782039763,
+      "state_run": 48782039164,
+      "d172_guard_run": 48782039219,
+      "success": 20,
+      "failure": 15,
+      "skipped": 26
+    },
+    "auth_first_ci": {
+      "sha": "3f3672f067204ac5b0ef02e0b7ebb57e4c89f959",
+      "scoped_run": 48787511838,
+      "d172_run": 48787511159,
+      "typecheck": "FAIL_TS2322_LEGACY_API_CHANNEL_TYPE",
+      "authority_run": 48787511818,
+      "firestore_emulator_run": 48787511222
+    },
+    "auth_verified_ci": {
+      "sha": "122971da2716c591a53409b8c689667117130756",
+      "scoped_run": 48787870688,
+      "d172_run": 48787870852,
+      "firestore_emulator_run": 48787871308,
+      "authority_run": 48787870928,
+      "state_run": 48787870909
+    },
+    "relay_source": "CODED_WORKER_TRANSACTION_STABLE_REST_GRPC_RULES_AUDIT__EXACT_TEST_PENDING",
+    "relay_ci_repair": {
+      "sha": "16d06b3b5ad3519fec4f325c674df41eac1d8534",
+      "auth_run": 48790604902,
+      "emulator_run": 48790605145,
+      "authority_run": 48790604924,
+      "root_causes": [
+        "rules replacement expansion",
+        "synthetic fixture secret guard"
+      ],
+      "status": "REPAIRED_RETEST_PENDING"
+    },
+    "native_source": "CODED_WINFORMS_DPAPI_RELAY_LISTENER_ROSTER__WINDOWS_CI_PENDING",
+    "installer_source": "CODED_INNO_CANDIDATE__NO_RELEASE_OR_SIGNING",
+    "native_candidate_ci": {
+      "sha": "35c09b287e18f52cd0daa9fc4d7cef353f7432f6",
+      "run": 48805478508,
+      "job": 150054541299,
+      "status": "PASS_BUILD_INSTALL_UPGRADE_ROLLBACK_UNINSTALL_RELEASED_V195_BINARY_ISOLATION",
+      "artifact_id": 16534396803,
+      "setup_bytes": 6201399,
+      "setup_sha256": "32770ae2a8fef5ba2fc1d048330cc93edf1e12c7033ef8a835f70f4821a337ea"
+    },
+    "scoped_ci": {
+      "sha": "35c09b287e18f52cd0daa9fc4d7cef353f7432f6",
+      "auth": 48805478495,
+      "rules_scope": 48805478430,
+      "emulator": 48805480056,
+      "d172": 48805480081,
+      "authority": 48805479366,
+      "state": 48805481887,
+      "success": 28,
+      "failure": 14,
+      "skipped": 28,
+      "in_progress": 4
+    },
+    "roster_source": "CODED_CURRENT_GENERATION_CALL_CHAT_END_KICK__EXACT_TEST_PENDING",
+    "roster_candidate_ci": {
+      "sha": "aa085885456e78635a40c3a4d50ff83cf396ff5f",
+      "auth": 48798336090,
+      "native": 48798333518,
+      "firestore": 48798333399,
+      "d172": 48798334311,
+      "authority": 48798334300,
+      "state": 48798332874
+    },
+    "ota_source": "PASS_WINDOWS_FIXTURE_DD46874__OFFICIAL_CHANNEL_PENDING",
+    "rtdb_test": "REAL_EMULATOR_SOURCE_CODED__PENDING",
+    "ota_ci_repair": {
+      "sha": "43c9b558f13221562edd9f9dd1161631bb43a2c2",
+      "run": 48801093382,
+      "job": 150039004981,
+      "actual_upgrade": "PASS",
+      "rollback": "FAIL_TIMEOUT_BEFORE_INSTALLER_START",
+      "repair": "PE_FORMAT_VALIDATION_BEFORE_PROCESS_START",
+      "retest": "PENDING"
+    },
+    "coexistence_test": "PASS_RELEASED_V195_BINARY_NETWORK_FREE__MIXED_FIELD_PENDING",
+    "rules_guard": "PASS_EXACT_E541_PR_SCOPE_AND_FULL_EMULATOR__NO_PROVIDER_PERMISSION",
+    "native_transport_test": {
+      "sha": "35c09b287e18f52cd0daa9fc4d7cef353f7432f6",
+      "run": 48805479377,
+      "job": 150054544051,
+      "status": "PASS_NATIVE_REST_GRPC_PDA_PARSERS__LIVE_WMS_PENDING"
+    },
+    "latest_verified_ci": {
+      "sha": "15cb528ad252a1f805ebe413aeaf76e42c7f494e",
+      "workflow_counts": {
+        "success": 35,
+        "failure": 14,
+        "skipped": 33,
+        "in_progress": 0
+      },
+      "native": 48846489978,
+      "scoped": 48846493126,
+      "authority": 48846490408,
+      "state": 48846490241,
+      "isolation": 48846490565,
+      "e175": 48846490450,
+      "e126": 48846490574,
+      "e127": 48846490020,
+      "e109": 48846493045,
+      "artifact_id": 16556491329,
+      "exe_sha256": "c7826d312ddbaef958a7a16966e80cbc6a4d72d1c919de43586f694bf5004ad8",
+      "exe_size": 6685696,
+      "artifact_digest": "sha256:ee11075f221e79a3d752466c532e210377f933fbe246c43ea8c46b42425710b0",
+      "historical_review": {
+        "matched": 14,
+        "total": 14,
+        "job": 150200209215,
+        "unresolved": []
+      }
+    },
+    "runtime_failure_review": {
+      "source_sha": "15cb528ad252a1f805ebe413aeaf76e42c7f494e",
+      "verified": true,
+      "required_checks_excluded": false,
+      "nonblocking_run_ids": {
+        "D173 E084 Agent153 Usage/Sidebar safety": 48846493083,
+        "D173 E032 UI Code Only Guard": 48846492969,
+        "D173 E086 Worker Hibernation Regression / D172": 48846490622,
+        "D173 E149 Agent170 CODE ONLY Activity Web Tab D172 Guard": 48846490580,
+        "D173-E052 Zero-New-Usage and Agent Layout Guard": 48846490593,
+        "D173 E278 Agent194 Confirm HA Owner Alert": 48846490265,
+        "D173 E190 Agent native Web Confirm CODE ONLY": 48846490221,
+        "D173 E192 Agent187 protected release": 48846490078,
+        "D169 Agent Web Tab Canary Guard": 48846489979,
+        "D173-E060 VPS Usage Agent Isolation & Regression": 48846490138,
+        "UI Design Guard": 48846489959,
+        "D167 predeploy product verify (no deployment)": 48846490647,
+        "D173 E019 official-only source and D172 regression": 48846490325,
+        "D170 Official Client Host Compatibility": 48846490652
+      },
+      "evidence_run": 48846493126,
+      "evidence_job": 150200209215,
+      "evidence_artifact_id": 16557446155,
+      "evidence_artifact_digest": "sha256:e636cf4eeda4d8c837b826cf77a13b3e3f92993f15a7528e3c5fa040ca739aef",
+      "matched_signatures": 14,
+      "total_failures": 14,
+      "review_scope": "Exact immutable base and actual failed job steps reviewed; no failed workflow marked PASS; applicable component checks passed; GitHub active ruleset authority/continuity preserved, classic protection not readable; protected merge still enforces any additional checks. No waiver of mixed-fleet/usage or official Lite release gate."
+    },
+    "owner_priority": "2026-12-12_EXPLICIT_COMPLETE_AND_RELEASE_FOR_DIRECT_FIELD_TEST__NO_SECURITY_OR_REQUIRED_GATE_WAIVER",
+    "stable_compatibility": {
+      "target_version": 196,
+      "base_version": 195,
+      "host_build": 14,
+      "status": "OWNER_V196_RELEASE_APPROVED__GATED_RUNTIME_PENDING",
+      "owner_v196_release_approved": true,
+      "release_pass": false,
+      "scope": "E541 minimum compatible C# transport/roster/lease; Owner-authorized gated v196 operational Beta rollout only; immutable v195 tag, Host14 and technical Stable preserved"
+    },
+    "client_revocation_repair": {
+      "status": "EXACT_NATIVE_ACCOUNT_RESET_AND_REVOCATION_TEST_PASS",
+      "verified_sha": "39c8da2afdb450da2aef11669d571c4db8209fd7",
+      "scope": "LITE_ONLY_AUTHENTICATED_RESPONSE_REVOKED_VIEW_ACCOUNT_RESET",
+      "remaining": "LITE_ROSTER_VISIBILITY__CROSS_PROVIDER_KICK_FENCE__MIXED_FLEET__USAGE__PROTECTED_RELEASE"
+    },
+    "reconciled_main_sha": "38c75cba7821271f0526685e893653c4acc0dd19",
+    "portable": {
+      "owner_approved": true,
+      "artifact": {
+        "sha": "8b3d32ba1d711e03081417d5d3abe5b3208082f5",
+        "run": 48831502095,
+        "id": 16547531273,
+        "zip_sha256": "36ee1bb710d20efa23bd52671fcf661f506f987666455001879e46b0f55d564d",
+        "candidate_only": true
+      },
+      "status": "EXACT_NATIVE_PORTABLE_CANDIDATE_PASS__NO_RELEASE",
+      "setup": "SUPERSEDED",
+      "ota": "DIRECT_EXE_ATOMIC_REPLACE_SELF_TEST_ROLLBACK",
+      "base_guard": "E540_EXACT_RECEIPT_ONLY_RECONCILIATION",
+      "native_repair": {
+        "failed_sha": "a450ddd6f9521a28fccf7a27714d4a368c7aa4cf",
+        "run": 48827159703,
+        "job": 150131411738,
+        "build": "PASS",
+        "standalone": "FAIL_EXIT_5",
+        "fix": "REUSE_V195_COSTURA_NATIVE_RESOLVER",
+        "status": "EXACT_PORTABLE_NATIVE_CI_PASS",
+        "verified_sha": "93f938a8eeaad718ebbde47db5c80a7a0f4f6a76",
+        "verified_run": 48827745086
+      },
+      "lifecycle": {
+        "status": "NATIVE_CANDIDATE_CI_PASS__FIELD_PENDING",
+        "startup": "OPT_IN_HKCU_ONLY",
+        "history": "VN_DATE_FILTER",
+        "usage": "HOSTED_NO_LOGIN_IDLE_SAMPLE_PENDING"
+      }
+    },
+    "kick_repair": {
+      "status": "EXACT_SCOPED_AUTH_AND_EMULATOR_PASS__CROSS_PROVIDER_FIELD_PENDING",
+      "authorization": "FIRESTORE_TRANSACTION_VERIFY_THEN_CORE_STRICT_GENERATION",
+      "signal": "MONOTONIC_MAX",
+      "cleanup": "GENERATION_SCOPE_AND_NOTIFICATION_CAS",
+      "verified_sha": "4d23d6bfbd4fe33dd61bcf32c1396bb98b4b28fd",
+      "verified_run": 48828503249
+    },
+    "roster_visibility": {
+      "status": "SCOPED_EMULATOR_NATIVE_PASS__LIVE_FIELD_PENDING",
+      "authority": "CURRENT_SHARED_SESSION_CLAIM",
+      "transport": "EXISTING_AUTHORIZED_ROSTER_CADENCE__NO_NEW_TIMER",
+      "connection": "UNKNOWN_UNLESS_PROVEN",
+      "ha": "EXCLUDED",
+      "limit": 100
+    },
+    "shared_regression_repair": {
+      "status": "CODE_AND_TEST__EXACT_CI_PENDING",
+      "scope": "E097_REAL_SCHEMA_METHODS_E127_HISTORICAL_DENIAL_E541_SOURCE_ONLY_AND_STRICT_KICK_SQL"
     }
   }
 }

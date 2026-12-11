@@ -1,0 +1,93 @@
+name: D173 E541 Agent Lite official portable release
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "ops/project-state.json"
+      - ".github/workflows/d173-e541-lite-official-release.yml"
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: supra-inventory-agent-lite-official-release
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'D173-E541_LITE_OFFICIAL_RELEASE:'))
+    runs-on: windows-latest
+    environment: beta
+    permissions:
+      contents: write
+      actions: read
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact protected source, mandatory CI and deployed compatible runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python tools/d173_e541_lite_release_gate.py
+          if ($LASTEXITCODE -ne 0) { throw 'E541 release not authorized' }
+          $state = Get-Content ops/project-state.json -Raw | ConvertFrom-Json
+          $r = $state.d173_agent_lite.release_authorization
+          $package = Join-Path $env:RUNNER_TEMP 'e541-official'
+          New-Item -ItemType Directory -Path $package | Out-Null
+          gh run download "$($r.native_run_id)" --repo $env:GITHUB_REPOSITORY --name agent-lite-windows-candidate --dir $package
+          if ($LASTEXITCODE -ne 0) { throw 'Exact candidate artifact unavailable' }
+          python tools/d173_e541_lite_release_gate.py --package $package
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate verification failed' }
+          $exe = Join-Path $package 'SUPRA.Agent.Lite.1.0.0.exe'
+          $info = (Get-Item $exe).VersionInfo
+          if ($info.OriginalFilename -ne 'SUPRA.Agent.Lite.exe' -or "$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart)" -ne '1.0.0') { throw 'Product/version mismatch' }
+          $p = Start-Process $exe -ArgumentList '--self-test' -PassThru
+          if (!$p.WaitForExit(60000)) { $p.Kill(); throw 'Exact release payload self-test timeout' }
+          if ($p.ExitCode -ne 0) { throw 'Exact release payload self-test failed' }
+      - name: Publish official version then independent manifest with digest readback
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python tools/d173_e541_lite_release_gate.py
+          if ($LASTEXITCODE -ne 0) { throw 'Release gate changed' }
+          $r = (Get-Content ops/project-state.json -Raw | ConvertFrom-Json).d173_agent_lite.release_authorization
+          $package = Join-Path $env:RUNNER_TEMP 'e541-official'
+          $exe = Join-Path $package 'SUPRA.Agent.Lite.1.0.0.exe'
+          $manifest = Join-Path $package 'agent-lite-latest.json'
+          $tag = 'agent-lite-v1.0.0'
+          $channel = 'agent-lite-channel'
+          $digest = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($digest -ne $r.exe_sha256) { throw 'Exact candidate changed' }
+          $tags = @(gh api --paginate "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          if ($LASTEXITCODE -ne 0) { throw 'Release index unavailable' }
+          if ($tags -contains $tag -or $tags -contains $channel) { throw 'Existing release/channel: explicit recovery required; no overwrite' }
+          gh release create $tag $exe "$exe.sha256" $manifest --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --draft --latest=false --title 'SUPRA Agent Lite v1.0.0' --notes 'Official Windows x64 portable EXE. Independent Lite distribution, no Setup. D173-E541 scoped release.'
+          if ($LASTEXITCODE -ne 0) { throw 'Draft version publish failed' }
+          $read = Join-Path $env:RUNNER_TEMP 'e541-release-readback'
+          New-Item -ItemType Directory -Path $read | Out-Null
+          gh release download $tag --repo $env:GITHUB_REPOSITORY --dir $read --pattern 'SUPRA.Agent.Lite.1.0.0.exe' --pattern 'SUPRA.Agent.Lite.1.0.0.exe.sha256' --pattern 'agent-lite-latest.json'
+          if ($LASTEXITCODE -ne 0) { throw 'Draft version readback failed' }
+          $remote = Join-Path $read 'SUPRA.Agent.Lite.1.0.0.exe'
+          $remoteManifest = Get-Content (Join-Path $read 'agent-lite-latest.json') -Raw | ConvertFrom-Json
+          if ((Get-FileHash $remote -Algorithm SHA256).Hash.ToLowerInvariant() -ne $digest -or (Get-Content "$remote.sha256" -Raw).Trim() -ne $digest -or $remoteManifest.sha256 -ne $digest -or $remoteManifest.candidate -ne $false -or $remoteManifest.source -ne $r.source_ci_sha -or $remoteManifest.size_bytes -ne (Get-Item $remote).Length) { throw 'Draft version SHA/manifest mismatch' }
+          gh release edit $tag --repo $env:GITHUB_REPOSITORY --draft=false --latest=false
+          if ($LASTEXITCODE -ne 0) { throw 'Official version publish failed' }
+          gh release create $channel $manifest --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --prerelease --latest=false --title 'SUPRA Agent Lite OTA channel' --notes 'Independent Agent Lite manifest only; never the existing Agent inventory channel.'
+          if ($LASTEXITCODE -ne 0) { throw 'OTA channel publish failed; release not complete' }
+          $channelRead = Join-Path $env:RUNNER_TEMP 'e541-channel-readback'
+          New-Item -ItemType Directory -Path $channelRead | Out-Null
+          gh release download $channel --repo $env:GITHUB_REPOSITORY --dir $channelRead --pattern 'agent-lite-latest.json'
+          if ($LASTEXITCODE -ne 0) { throw 'OTA channel readback failed' }
+          $published = Get-Content (Join-Path $channelRead 'agent-lite-latest.json') -Raw | ConvertFrom-Json
+          if ($published.tag -ne $tag -or $published.sha256 -ne $digest -or $published.source -ne $r.source_ci_sha -or $published.candidate -ne $false) { throw 'OTA readback mismatch' }
+          $released = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $released.draft -or $released.prerelease) { throw 'Official release metadata invalid' }
+          $assets = @($released.assets | Where-Object { $_.name -eq 'SUPRA.Agent.Lite.1.0.0.exe' })
+          if ($assets.Count -ne 1 -or $assets[0].digest -ne "sha256:$digest") { throw 'Official GitHub asset digest mismatch' }
+          Write-Host "E541_OFFICIAL_PORTABLE_RELEASE_PASS tag=$tag sha256=$digest source=$($r.source_ci_sha)"

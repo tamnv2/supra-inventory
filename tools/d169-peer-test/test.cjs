@@ -40,6 +40,73 @@ const {doc,setDoc,getDoc,updateDoc,collection,getDocs,query,where,orderBy,server
     await assertFails(getDoc(doc(expiredPicker,lockDoc)));
     await assertFails(getDocs(collection(picker,"relay_poc_rate_limits")));
     await assertSucceeds(getDocs(collection(admin,"relay_poc_rate_limits")));
+
+    // E541: no role fallback for a signed Lite-scoped token, even if an
+    // issuer accidentally carries over the legacy administrative role.
+    for (const role of ["ADMIN", "PICKPACK_ADMIN"]) {
+      const lite = env.authenticatedContext(adminId, {
+        app_role:role, app_base_role:role, app_user_id:"admin_x",
+        app_session_channel:"AGENT_LITE"
+      }).firestore();
+      const job = "relay_poc_jobs/e541_security_test";
+      await env.withSecurityRulesDisabled(async ctx => {
+        await setDoc(doc(ctx.firestore(),job), {
+          source:"ANDROID_CONFIRM_V1", status:"PENDING", picker_uid:pickerId
+        });
+      });
+      await assertFails(getDoc(doc(lite,job)));
+      await assertFails(getDocs(collection(lite,"relay_poc_jobs")));
+      await assertFails(updateDoc(doc(lite,job), {
+        status:"ACK", agent_admin_user_id:"admin_x"
+      }));
+      await assertFails(setDoc(doc(lite,"relay_poc_coordination/roles"),{generation:"forbidden"}));
+      await assertFails(setDoc(doc(lite,"relay_poc_agents/e541-forbidden"),{wms_ready:true}));
+      await assertFails(setDoc(doc(lite,"relay_poc_confirm_guards/e541-forbidden"),{status:"PENDING"}));
+      await assertFails(setDoc(doc(lite,"relay_poc_agent_sessions/"+adminId),{
+        firebase_uid:adminId, agent_admin_user_id:"admin_x",
+        agent_instance_id:"e541-forbidden", machine:"test", claimed_at_ms:Date.now()
+      }));
+      await assertFails(getDocs(collection(lite,"picker_presence_projection")));
+      await assertFails(getDocs(collection(lite,"relay_poc_rate_limits")));
+    }
+    // E541: exact own-doc observation, server-only creation, fenced PRIMARY ACK.
+    const liteUid="e541_lite_uid", liteInstance="lite-"+"a".repeat(32);
+    const liteClient=env.authenticatedContext(liteUid,{
+      app_role:"AGENT_LITE",app_base_role:"AGENT_LITE",app_user_id:"lite_user",
+      app_session_channel:"AGENT_LITE",lite_operator_role:"ADMIN",lite_agent_instance_id:liteInstance
+    }).firestore();
+    const liteJob="relay_poc_jobs/lite-1797000000000-"+"b".repeat(32);
+    const otherJob="relay_poc_jobs/lite-1797000000000-"+"c".repeat(32);
+    const sessionPath="relay_poc_agent_sessions/"+liteUid;
+    const primaryInstance="stable-e541-primary";
+    const litePayload={source:"AGENT_LITE_CONFIRM_V1",request_id:liteJob.split("/")[1],status:"PENDING",
+      sender_uid:liteUid,sender_user_id:"lite_user",sender_agent_instance_id:liteInstance,suffix:"12345",recovery_protocol:1};
+    await env.withSecurityRulesDisabled(async ctx=>{
+      const db=ctx.firestore();
+      await setDoc(doc(db,sessionPath),{firebase_uid:liteUid,agent_admin_user_id:"lite_user",agent_instance_id:liteInstance});
+      await setDoc(doc(db,"relay_poc_agent_sessions/"+adminId),{firebase_uid:adminId,agent_admin_user_id:"admin_x",agent_instance_id:primaryInstance});
+      await setDoc(doc(db,"relay_poc_coordination/roles"),{primary_agent_instance_id:primaryInstance,generation:"f".repeat(32)});
+      await setDoc(doc(db,liteJob),litePayload);
+      await setDoc(doc(db,otherJob),{...litePayload,request_id:otherJob.split("/")[1],sender_uid:"other"});
+    });
+    await assertSucceeds(getDoc(doc(liteClient,liteJob)));
+    await assertFails(getDoc(doc(liteClient,otherJob)));
+    await assertFails(getDocs(collection(liteClient,"relay_poc_jobs")));
+    await assertFails(setDoc(doc(liteClient,"relay_poc_jobs/lite-spoof"),litePayload));
+    await assertFails(updateDoc(doc(liteClient,liteJob),{status:"ACK",agent_instance_id:primaryInstance,agent_admin_user_id:"lite_user"}));
+    await assertFails(updateDoc(doc(agentB,liteJob),{status:"ACK",agent_instance_id:primaryInstance,agent_admin_user_id:"agent_b"}));
+    await assertSucceeds(updateDoc(doc(admin,liteJob),{status:"ACK",agent_instance_id:primaryInstance,agent_admin_user_id:"admin_x",lookup_status:"CONFIRMED"}));
+    await assertSucceeds(getDoc(doc(liteClient,liteJob)));
+    await env.withSecurityRulesDisabled(async ctx=>{
+      await updateDoc(doc(ctx.firestore(),sessionPath),{agent_instance_id:"lite-"+"d".repeat(32)});
+    });
+    await assertFails(getDoc(doc(liteClient,liteJob)));
+    // Compatibility: direct existing Agent sign-in tokens may omit channel.
+    const legacy = env.authenticatedContext("legacy_admin", {
+      app_role:"ADMIN", app_base_role:"ADMIN", app_user_id:"legacy_admin"
+    }).firestore();
+    await assertSucceeds(getDoc(doc(legacy,"relay_poc_jobs/e541_security_test")));
+    await assertSucceeds(getDoc(doc(admin,"relay_poc_jobs/e541_security_test")));
     await assertFails(updateDoc(doc(picker,lockDoc),{locked_until_ms:0}));
     await assertSucceeds(getDoc(doc(picker,"relay_poc_coordination/operating_schedule")));
     await assertFails(getDoc(doc(expiredPicker,"relay_poc_coordination/operating_schedule")));

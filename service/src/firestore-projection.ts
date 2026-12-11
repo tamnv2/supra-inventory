@@ -370,6 +370,18 @@ export async function clearPickerNotificationTargets(
   return deleted;
 }
 
+// Do not delete a replacement PDA's newly mirrored token.
+export async function deleteLiteNotificationTargetIfUnchanged(
+  env: ProjectionWriteEnv,userId:string,updateTime:string,
+):Promise<void>{
+  if(!updateTime||!Number.isFinite(Date.parse(updateTime)))return;
+  const token=await accessToken(env);
+  const response=await fetch(documentUrl(env,"picker_notification_targets",userId)+"?"+new URLSearchParams({"currentDocument.updateTime":updateTime}),{
+    method:"DELETE",headers:{authorization:"Bearer "+token,accept:"application/json"},
+  });
+  if(!response.ok&&![404,409,412].includes(response.status))throw new Error("LITE_NOTIFICATION_CLEANUP_HTTP_"+response.status);
+}
+
 export async function mirrorPickerNotificationTarget(
   env: ProjectionEnv,
   input: {
@@ -581,4 +593,410 @@ export async function refreshPickerProjectionBestEffort(env: ProjectionEnv, reas
   } catch {
     // D119 projection failure must never roll back existing login/device business behavior.
   }
+}
+
+
+// E541: same per-account Firestore document and precondition contract as
+// FirestoreAgentSessionGate.cs v195. The Worker alone chooses the Lite instance.
+// No alternate session collection or periodic task is introduced.
+export interface AgentLiteClaim {
+  uid: string;
+  userId: string;
+  instance: string;
+  machine: string;
+  updateTime: string;
+}
+// Presentation metadata only: the existing machine field is a display
+// string, never identity or authority. Retains compatibility with v195's
+// five-field session CAS and avoids an additional document or index.
+export function liteMachineLabel(machine:string,version:string):string {
+  const raw=machine.replace(/^\[Lite [0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}\] /,"");
+  return /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(version)
+    ? ("[Lite "+version+"] "+raw).slice(0,160):machine;
+}
+
+// Read current shared claims only, never HA candidates. A retained Agent
+// session does not prove a connected process, so no online/heartbeat claim.
+export async function readLiteSessionRoster(env:ProjectionWriteEnv) {
+  const token=await accessToken(env);
+  const endpoint="https://firestore.googleapis.com/v1/projects/"+encodeURIComponent(env.FIREBASE_PROJECT_ID)+"/databases/(default)/documents:runQuery";
+  const path="agent_instance_id";
+  const result=await fetch(endpoint,{method:"POST",headers:{authorization:"Bearer "+token,"content-type":"application/json",accept:"application/json"},
+    body:JSON.stringify({structuredQuery:{
+      from:[{collectionId:"relay_poc_agent_sessions"}],
+      select:{fields:["agent_instance_id","agent_admin_user_id","machine","claimed_at_ms"].map(fieldPath=>({fieldPath}))},
+      where:{compositeFilter:{op:"AND",filters:[
+        {fieldFilter:{field:{fieldPath:path},op:"GREATER_THAN_OR_EQUAL",value:{stringValue:"lite-"}}},
+        {fieldFilter:{field:{fieldPath:path},op:"LESS_THAN",value:{stringValue:"lite."}}}
+      ]}},limit:101
+    }})});
+  if(!result.ok)throw new Error("LITE_ROSTER_QUERY_HTTP_"+result.status);
+  const response=await result.json() as Array<{document?:{fields?:Record<string,FirestoreValue>}}>;
+  if(!Array.isArray(response))throw new Error("LITE_ROSTER_QUERY_INVALID");
+  const docs=response.filter(row=>row.document);
+  if(docs.length>100)throw new Error("LITE_ROSTER_LIMIT");
+  return docs.flatMap(row=>{
+    const fields=row.document?.fields;
+    const get=(key:string)=>{const v=fields?.[key];return v&&"stringValue" in v?v.stringValue:"";};
+    const instance=get("agent_instance_id"),user=get("agent_admin_user_id"),label=get("machine");
+    const stamp=fields?.claimed_at_ms;const at=stamp&&"integerValue" in stamp?Number(stamp.integerValue):NaN;
+    if(!/^lite-[0-9a-f]{32}$/.test(instance)||!user||user.length>180||label.length>160||
+       !Number.isSafeInteger(at)||at<=0||at>Date.now()+30000)return [];
+    const version=label.match(/^\[Lite (\d{1,5}\.\d{1,5}\.\d{1,5})\] /);
+    return [{user_id:user,instance_id:instance,machine:version?label.slice(version[0].length):label,
+      app_version:version?version[1]:"",login_at:new Date(at).toISOString(),connection_status:"UNKNOWN"}];
+  });
+}
+
+export function agentLiteSessionStore(env: ProjectionWriteEnv) {
+  function url(uid: string): string {
+    if (!uid || uid.length > 128 || /[\/\x00-\x1f\x7f]/.test(uid)) throw new Error("LITE_UID_INVALID");
+    return documentUrl(env, "relay_poc_agent_sessions", uid);
+  }
+  async function headers(): Promise<Record<string, string>> {
+    return { authorization: "Bearer " + await accessToken(env), accept: "application/json", "content-type": "application/json" };
+  }
+  const race = (status: number) => status === 409 || status === 412;
+  return {
+    async read(uid: string): Promise<AgentLiteClaim | null> {
+      const response = await fetch(url(uid), { headers: await headers() });
+      if (response.status === 404) return null;
+      if (!response.ok) throw new Error("LITE_SESSION_READ_HTTP_" + response.status);
+      const doc = await response.json() as { updateTime?: string; fields?: Record<string, { stringValue?: string }> };
+      const read = (key: string) => firestoreString(doc.fields, key);
+      const instance = read("agent_instance_id");
+      const userId = read("agent_admin_user_id");
+      const machine = read("machine");
+      if (read("firebase_uid") !== uid || !userId || userId.length > 180 ||
+          instance.length < 8 || instance.length > 160 || /[\x00-\x1f\x7f]/.test(instance) ||
+          !doc.updateTime || !Number.isFinite(Date.parse(doc.updateTime))) throw new Error("LITE_SESSION_MALFORMED");
+      return { uid, userId, instance, machine, updateTime: doc.updateTime };
+    },
+    async claim(uid: string, userId: string, instance: string, machine: string, previous: AgentLiteClaim | null): Promise<boolean> {
+      if (!/^lite-[0-9a-f]{32}$/.test(instance) || !userId || userId.length > 180 ||
+          !machine || machine.length > 160 || /[\x00-\x1f\x7f]/.test(machine) ||
+          (previous && (previous.uid !== uid || previous.userId !== userId || !previous.updateTime))) {
+        throw new Error("LITE_SESSION_CLAIM_INVALID");
+      }
+      const fields = { firebase_uid: uid, agent_instance_id: instance, agent_admin_user_id: userId,
+        machine, claimed_at_ms: Date.now() };
+      const query = new URLSearchParams();
+      for (const name of Object.keys(fields)) query.append("updateMask.fieldPaths", name);
+      if (previous) query.set("currentDocument.updateTime", previous.updateTime);
+      else query.set("currentDocument.exists", "false");
+      const response = await fetch(url(uid) + "?" + query.toString(), {
+        method: "PATCH", headers: await headers(), body: JSON.stringify(document(fields)),
+      });
+      if (race(response.status)) return false;
+      if (!response.ok) throw new Error("LITE_SESSION_CLAIM_HTTP_" + response.status);
+      return true;
+    },
+    async updateMachineLabel(current:AgentLiteClaim,machine:string):Promise<boolean>{
+      if(machine===current.machine)return true;
+      if(!/^lite-[0-9a-f]{32}$/.test(current.instance)||!machine||machine.length>160||!current.updateTime)return false;
+      const query=new URLSearchParams({"updateMask.fieldPaths":"machine","currentDocument.updateTime":current.updateTime});
+      const response=await fetch(url(current.uid)+"?"+query,{method:"PATCH",headers:await headers(),body:JSON.stringify(document({machine}))});
+      if(race(response.status)||response.status===404)return false;
+      if(!response.ok)throw new Error("LITE_SESSION_METADATA_HTTP_"+response.status);
+      return true;
+    },
+    async release(current: AgentLiteClaim): Promise<boolean> {
+      if (!/^lite-[0-9a-f]{32}$/.test(current.instance) || !current.updateTime) throw new Error("LITE_SESSION_RELEASE_INVALID");
+      const query = new URLSearchParams({ "currentDocument.updateTime": current.updateTime });
+      const response = await fetch(url(current.uid) + "?" + query.toString(), {
+        method: "DELETE", headers: await headers(),
+      });
+      if (race(response.status) || response.status === 404) return false;
+      if (!response.ok) throw new Error("LITE_SESSION_RELEASE_HTTP_" + response.status);
+      return true;
+    },
+  };
+}
+
+
+// E541: only the Worker can create Lite relay jobs. The existing Firestore
+// session, roles, lease and job are read in one transaction, never in a
+// background loop. A v195 lease without the explicit current heartbeat
+// capability marker cannot admit Lite work.
+export interface AgentLiteRelayActor {
+  uid:string; userId:string; instance:string; employeeCode:string; displayName:string; role:"ADMIN"|"PICKPACK_ADMIN";
+}
+type LiteRelayDoc = {name:string;updateTime?:string;fields?:Record<string,FirestoreValue>};
+type LiteRelayResult = {status:string;request_id?:string;suffix?:string;lookup_status?:string;
+  resolved_picklist_code?:string;agent_instance_id?:string;agent_login_name?:string;
+  terminal_at_ms?:number;reason?:string};
+export function agentLiteRelayStore(env:ProjectionWriteEnv) {
+  const root="projects/"+env.FIREBASE_PROJECT_ID+"/databases/(default)/documents";
+  const endpoint="https://firestore.googleapis.com/v1/"+root;
+  const name=(collection:string,id:string)=>root+"/"+collection+"/"+id;
+  const s=(doc:LiteRelayDoc|null|undefined,k:string)=> {
+    const v=doc?.fields?.[k];return v&&"stringValue" in v?v.stringValue:"";
+  };
+  const n=(doc:LiteRelayDoc|null|undefined,k:string)=> {
+    const v=doc?.fields?.[k];return v&&"integerValue" in v?Number(v.integerValue):NaN;
+  };
+  const b=(doc:LiteRelayDoc|null|undefined,k:string)=> {
+    const v=doc?.fields?.[k];return !!(v&&"booleanValue" in v&&v.booleanValue);
+  };
+  const safeId=(v:string)=>v.length>0&&v.length<=180&&!/[\/\x00-\x1f\x7f]/.test(v)&&v!=="."&&v!=="..";
+  const valid=(actor:AgentLiteRelayActor)=>safeId(actor.uid)&&!!actor.userId&&/^lite-[0-9a-f]{32}$/.test(actor.instance)&&["ADMIN","PICKPACK_ADMIN"].includes(actor.role);
+  const current=(doc:LiteRelayDoc|null|undefined,a:AgentLiteRelayActor)=>
+    s(doc,"firebase_uid")===a.uid&&s(doc,"agent_admin_user_id")===a.userId&&s(doc,"agent_instance_id")===a.instance;
+  const owns=(doc:LiteRelayDoc|null|undefined,a:AgentLiteRelayActor,id:string)=>
+    s(doc,"source")==="AGENT_LITE_CONFIRM_V1"&&s(doc,"request_id")===id&&s(doc,"sender_uid")===a.uid&&
+    s(doc,"sender_user_id")===a.userId&&s(doc,"sender_agent_instance_id")===a.instance;
+  const project=(doc:LiteRelayDoc,id:string):LiteRelayResult=>{
+    const status=s(doc,"status");
+    if(status==="PENDING")return {status:"PENDING",request_id:id,suffix:s(doc,"suffix")};
+    if(status!=="ACK")return {status:"UNKNOWN",request_id:id};
+    return {status:"ACK",request_id:id,suffix:s(doc,"suffix"),lookup_status:s(doc,"lookup_status"),
+      resolved_picklist_code:s(doc,"resolved_picklist_code"),agent_instance_id:s(doc,"agent_instance_id"),
+      agent_login_name:s(doc,"agent_login_name"),terminal_at_ms:n(doc,"terminal_at_ms")};
+  };
+  async function withTransaction<T>(fn:(transaction:string,headers:Record<string,string>,markCommitted:()=>void)=>Promise<T>):Promise<T>{
+    const headers={authorization:"Bearer "+await accessToken(env),"content-type":"application/json",accept:"application/json"};
+    const begun=await fetch(endpoint+":beginTransaction",{method:"POST",headers,body:JSON.stringify({options:{readWrite:{}}})});
+    if(!begun.ok)throw new Error("LITE_TRANSACTION_BEGIN");
+    const transaction=(await begun.json() as {transaction?:string}).transaction;
+    if(!transaction)throw new Error("LITE_TRANSACTION_MISSING");
+    let committed=false;
+    try{return await fn(transaction,headers,()=>{committed=true;});}
+    finally{
+      // A commit may already have finished; rollback is best effort, not retry.
+      if(!committed) await fetch(endpoint+":rollback",{method:"POST",headers,body:JSON.stringify({transaction})}).catch(()=>undefined);
+    }
+  }
+  async function read(transaction:string,headers:Record<string,string>,names:string[]){
+    const response=await fetch(endpoint+":batchGet",{method:"POST",headers,body:JSON.stringify({documents:names,transaction})});
+    if(!response.ok)throw new Error("LITE_TRANSACTION_READ");
+    const rows=await response.json() as Array<{found?:LiteRelayDoc;missing?:string}>;
+    if(!Array.isArray(rows))throw new Error("LITE_TRANSACTION_RESPONSE");
+    const map=new Map<string,LiteRelayDoc|null>();
+    for(const row of rows){
+      const id=row.found?.name||row.missing;
+      if(!id||!names.includes(id)||map.has(id)||(!row.found&&!row.missing))throw new Error("LITE_TRANSACTION_RESPONSE");
+      map.set(id,row.found||null);
+    }
+    if(map.size!==names.length)throw new Error("LITE_TRANSACTION_INCOMPLETE");
+    return names.map(id=>map.get(id)||null);
+  }
+  async function ready(roles:LiteRelayDoc|null,tx:string,headers:Record<string,string>){
+    const generation=s(roles,"generation"),primary=s(roles,"primary_agent_instance_id");
+    if(!/^[0-9a-f]{32}$/.test(generation)||!safeId(primary)||primary.startsWith("lite-"))return false;
+    const [lease]=await read(tx,headers,[name("relay_poc_coordination","lease_"+generation)]);
+    const updated=Date.parse(lease?.updateTime||"");
+    const age=Date.now()-updated;
+    const heartbeat=n(lease,"heartbeat_at_ms");
+    // A recent unrelated PATCH must not revive an old capability heartbeat.
+    // Allow bounded client clock skew relative to the authoritative write time.
+    if(!(age>=0&&age<15000)||!Number.isSafeInteger(heartbeat)||heartbeat<=0||Math.abs(updated-heartbeat)>=15000||
+      s(lease,"generation")!==generation||s(lease,"primary_agent_instance_id")!==primary||
+      !b(lease,"wms_ready")||!b(lease,"agent_lite_ready")||n(lease,"agent_lite_ready_at_ms")!==heartbeat||
+      n(lease,"agent_lite_protocol")!==1)return false;
+    const uid=s(lease,"agent_lite_primary_uid"),userId=s(lease,"agent_lite_primary_user_id");
+    if(!safeId(uid)||!userId)return false;
+    const [claim]=await read(tx,headers,[name("relay_poc_agent_sessions",uid)]);
+    return s(claim,"firebase_uid")===uid&&s(claim,"agent_admin_user_id")===userId&&s(claim,"agent_instance_id")===primary;
+  }
+  function pickerRows(projection:LiteRelayDoc|null) {
+    if(n(projection,"schema_version")!==4||s(projection,"presence_source")!=="ANDROID_SESSION_AUTHORITY")return null;
+    const array=projection?.fields?.pickers;
+    const rows=array&&"arrayValue" in array?(array.arrayValue.values||[]):[];
+    return rows.slice(0,2000).flatMap(v=>{
+      if(!("mapValue" in v))return [];
+      const d={name:"",fields:v.mapValue.fields};
+      if(s(d,"status")!=="PDA_READY"||!safeId(s(d,"user_id"))||!safeId(s(d,"firebase_uid")))return [];
+      return [{user_id:s(d,"user_id"),firebase_uid:s(d,"firebase_uid"),generation:n(d,"session_generation"),
+        employee_code:s(d,"employee_code"),display_name:s(d,"display_name"),contractor_name:s(d,"contractor_name"),
+        app_version:s(d,"app_version"),login_at:s(d,"login_at"),device_seen_at:s(d,"device_seen_at")}];
+    });
+  }
+  type Lock={target_user_id:string;call_id:string;sender_agent_id:string;sender_role:string;active:boolean;lock_until_ms:number};
+  function locks(sync:LiteRelayDoc|null):Lock[]|null{
+    if(!sync||n(sync,"schema_version")!==4)return null;
+    try {
+      const a=JSON.parse(s(sync,"calls_json")||"[]");
+      if(!Array.isArray(a)||a.length>2000||a.some(x=>!x||typeof x.target_user_id!=="string"||
+        typeof x.call_id!=="string"||typeof x.sender_agent_id!=="string"||typeof x.sender_role!=="string"||
+        typeof x.active!=="boolean"||!Number.isFinite(x.lock_until_ms)))return null;
+      return a.filter(x=>x.lock_until_ms>Date.now());
+    }catch{return null;}
+  }
+  async function target(tx:string,headers:Record<string,string>,actor:AgentLiteRelayActor,userId:string,generation:number){
+    const [session,projection]=await read(tx,headers,[name("relay_poc_agent_sessions",actor.uid),name("picker_presence_projection","current")]);
+    if(!current(session,actor))return null;
+    const row=pickerRows(projection)?.find(x=>x.user_id===userId&&x.generation===generation);
+    if(!row)return null;
+    const controlName=name("picker_session_controls",row.firebase_uid);
+    const [control]=await read(tx,headers,[controlName]);
+    if(control&&(s(control,"firebase_uid")!==row.firebase_uid||s(control,"user_id")!==userId||n(control,"revoked_generation")>=generation))return null;
+    return {row,control,controlName,session};
+  }
+  function patch(path:string,fields:Record<string,unknown>,previous:LiteRelayDoc|null,mask=true){
+    return {update:{name:path,...document(fields)},currentDocument:previous?{updateTime:previous.updateTime}:{exists:false},
+      ...(mask?{updateMask:{fieldPaths:Object.keys(fields)}}:{})};
+  }
+  async function writeAction(tx:string,headers:Record<string,string>,mark:()=>void,writes:unknown[]){
+    try{
+      const response=await fetch(endpoint+":commit",{method:"POST",headers,body:JSON.stringify({transaction:tx,writes})});
+      if(!response.ok)return {status:"UNKNOWN"};
+      mark();const receipt=await response.json() as {writeResults?:unknown[];commitTime?:string};
+      return {status:receipt.writeResults?.length===writes.length&&receipt.commitTime?"OK":"UNKNOWN"};
+    }catch{return {status:"UNKNOWN"};}
+  }
+  return {
+    async roster(actor:AgentLiteRelayActor){
+      if(!valid(actor))throw new Error("LITE_ACTOR_INVALID");
+      return withTransaction(async(tx,headers)=>{
+        const [session,projection,sync,roles]=await read(tx,headers,[name("relay_poc_agent_sessions",actor.uid),name("picker_presence_projection","current"),name("relay_poc_coordination","agent_sync"),name("relay_poc_coordination","roles")]);
+        if(!current(session,actor))return {status:"SESSION_REPLACED",rows:[]};
+        const rows=pickerRows(projection),active=locks(sync);
+        if(!rows||!active)return {status:"UNAVAILABLE",rows:[]};
+        const calls=new Map(active.map(lock=>[lock.target_user_id,lock]));
+        // Same agent_sync read, no additional HA query or candidate registration.
+        const fleet: Array<Record<string,unknown>>=[];
+        let fleetStatus="OK";
+        try{
+          const raw=JSON.parse(s(sync,"fleet_json")||"[]");
+          if(!Array.isArray(raw)||raw.length>10)throw new Error("LITE_FLEET_INVALID");
+          for(const item of raw){
+            if(!item||typeof item.agent_instance_id!=="string"||!safeId(item.agent_instance_id)||
+               item.agent_instance_id.startsWith("lite-")||typeof item.machine!=="string"||
+               typeof item.version!=="string"||!["PRIMARY","STANDBY","DEEP_HIBERNATE"].includes(item.role))continue;
+            const beat=Number(item.heartbeat_at_ms);
+            fleet.push({row_kind:"STABLE",role:item.role,channel:"AGENT",display_name:item.machine.slice(0,160),
+              app_version:item.version.slice(0,32),device_seen_at:Number.isSafeInteger(beat)&&beat>0&&beat<=Date.now()+30000?new Date(beat).toISOString():"",
+              connection_status:"UNKNOWN",can_manage:false});
+          }
+        }catch{fleetStatus="UNAVAILABLE";}
+        return {status:"OK",ready:await ready(roles,tx,headers),fleet_status:fleetStatus,agent_rows:fleet,
+          rows:rows.map(({firebase_uid:_uid,...row})=>{
+          const lock=calls.get(row.user_id);
+          return {...row,row_kind:"PICKER",role:"PICKER",channel:"ANDROID",connection_status:"PDA_READY",can_manage:true,
+            call_id:lock?.call_id||"",call_active:!!lock?.active,
+            call_owned:!!lock&&lock.sender_agent_id===actor.instance,lock_until_ms:lock?.lock_until_ms||0};
+        })};
+      });
+    },
+    async target(actor:AgentLiteRelayActor,userId:string,generation:number){
+      if(!valid(actor)||!safeId(userId)||!Number.isSafeInteger(generation)||generation<=0)return null;
+      return withTransaction(async(tx,headers)=>(await target(tx,headers,actor,userId,generation))?.row||null);
+    },
+    // Commit the exact session verification before crossing into Core.
+    // A replacement before this authorization point denies the action.
+    // An admitted in-flight action binds only the observed PDA generation.
+    async authorizeKick(actor:AgentLiteRelayActor,userId:string,generation:number){
+      if(!valid(actor)||!safeId(userId)||!Number.isSafeInteger(generation)||generation<=0)return null;
+      return withTransaction(async(tx,headers,mark)=>{
+        const selected=await target(tx,headers,actor,userId,generation);
+        if(!selected||!selected.session?.updateTime)return null;
+        const [notification]=await read(tx,headers,[name("picker_notification_targets",userId)]);
+        const result=await writeAction(tx,headers,mark,[{
+          verify:name("relay_poc_agent_sessions",actor.uid),currentDocument:{updateTime:selected.session.updateTime}
+        }]);
+        if(result.status!=="OK")return null;
+        return {...selected.row,notification_update_time:notification?.updateTime||""};
+      });
+    },
+    async contact(actor:AgentLiteRelayActor,userId:string,generation:number,kind:"call"|"chat"|"end",requestId:string,message:string,expectedCall:string){
+      if(!valid(actor)||!safeId(userId)||!Number.isSafeInteger(generation)||generation<=0||
+        !/^lite-act-[0-9]{13}-[0-9a-f]{32}$/.test(requestId)||!["call","chat","end"].includes(kind)||
+        message.length>200||(kind==="chat"&&!message.trim()))return {status:"INVALID"};
+      const age=Date.now()-Number(requestId.split("-")[2]);
+      if(!(age>=-30000&&age<=120000))return {status:"EXPIRED"};
+      const key=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(actor.instance+"|"+requestId))))
+        .slice(0,16).map(x=>x.toString(16).padStart(2,"0")).join("");
+      const role=actor.role==="ADMIN"?"INVENTORY":"PICK_PACK";
+      return withTransaction(async(tx,headers,mark)=>{
+        const selected=await target(tx,headers,actor,userId,generation);
+        if(!selected)return {status:"TARGET_OR_SESSION_CHANGED"};
+        const {row,control,controlName}=selected;const now=Date.now();
+        if(kind==="chat"){
+          const alert="alert-"+key,alertName=name("picker_alerts",alert);
+          const [old]=await read(tx,headers,[alertName]);
+          if(old)return {status:s(old,"sender_agent_id")===actor.instance&&s(old,"target_user_id")===userId&&s(old,"message")===message.trim()?"OK":"CONFLICT"};
+          const expires=now+1800000;
+          return writeAction(tx,headers,mark,[
+            patch(controlName,{firebase_uid:row.firebase_uid,user_id:userId,chat_id:alert,chat_command_type:"CHAT_MESSAGE",
+              chat_message:message.trim(),chat_sender_user_id:actor.userId,chat_sender_agent_id:actor.instance,
+              chat_sender_role:role,chat_created_at_ms:now,chat_expires_at_ms:expires},control),
+            patch(alertName,{alert_id:alert,target_user_id:userId,command_type:"CHAT_MESSAGE",message:message.trim(),
+              status:"PENDING",source:"AGENT_PICKER_CONTACT_V1",sender_user_id:actor.userId,sender_agent_id:actor.instance,expires_at_ms:expires},null,false)
+          ]);
+        }
+        const activeName=name("picker_active_calls",userId),syncName=name("relay_poc_coordination","agent_sync");
+        const [active,sync]=await read(tx,headers,[activeName,syncName]);
+        const list=locks(sync);
+        if(!list||!sync||!Number.isSafeInteger(n(sync,"version")))return {status:"UNAVAILABLE"};
+        const previous=list.find(x=>x.target_user_id===userId);
+        let lock:Lock,fields:Record<string,unknown>;
+        if(kind==="call"){
+          const call="call-"+key;
+          if(s(active,"call_id")===call)return {status:s(active,"sender_agent_id")===actor.instance?"OK":"CONFLICT"};
+          if((previous&&previous.lock_until_ms>now)||n(active,"lock_until_ms")>now)return {status:"CALL_LOCKED"};
+          const text=role==="PICK_PACK"?"Vui lòng di chuyển về bàn chuyên viên Pick Pack để phối hợp xử lý công việc.":
+            "Vui lòng di chuyển về bàn chuyên viên Inventory để phối hợp xử lý công việc.";
+          lock={target_user_id:userId,call_id:call,sender_agent_id:actor.instance,sender_role:role,active:true,lock_until_ms:now+60000};
+          fields={call_id:call,target_user_id:userId,command_type:"CALL_SPECIALIST",message:text,status:"ACTIVE",
+            source:"AGENT_PICKER_ACTIVE_CALL_V2",sender_user_id:actor.userId,sender_agent_id:actor.instance,sender_role:role,
+            created_at_ms:now,lock_until_ms:lock.lock_until_ms};
+        }else{
+          if(!active||!previous||!/^call-[0-9a-f]{32}$/.test(expectedCall)||s(active,"call_id")!==expectedCall||
+            previous.call_id!==expectedCall||previous.sender_agent_id!==actor.instance||s(active,"sender_agent_id")!==actor.instance||
+            s(active,"sender_user_id")!==actor.userId)return {status:"NOT_CALL_OWNER"};
+          if(s(active,"status")==="RESOLVED")return {status:"OK"};
+          if(s(active,"status")!=="ACTIVE")return {status:"TARGET_OR_SESSION_CHANGED"};
+          lock={...previous,active:false};fields={status:"RESOLVED",resolved_by_user_id:actor.userId,resolved_by_agent_id:actor.instance,resolved_at_ms:now};
+        }
+        const next=list.filter(x=>x.target_user_id!==userId).concat(lock).sort((a,b)=>a.target_user_id.localeCompare(b.target_user_id));
+        return writeAction(tx,headers,mark,[
+          patch(activeName,fields,active,kind==="end"),
+          patch(syncName,{calls_json:JSON.stringify(next),version:Math.max(n(sync,"version")+1,now),updated_at_ms:now},sync)
+        ]);
+      });
+    },
+    async readiness(actor:AgentLiteRelayActor){
+      if(!valid(actor))throw new Error("LITE_ACTOR_INVALID");
+      return withTransaction(async(tx,headers)=>{
+        const [session,roles]=await read(tx,headers,[name("relay_poc_agent_sessions",actor.uid),name("relay_poc_coordination","roles")]);
+        if(!current(session,actor))return {status:"SESSION_REPLACED",ready:false};
+        return {status:"OK",ready:await ready(roles,tx,headers)};
+      });
+    },
+    async result(actor:AgentLiteRelayActor,id:string):Promise<LiteRelayResult>{
+      if(!valid(actor)||!/^lite-[0-9]{13}-[0-9a-f]{32}$/.test(id))throw new Error("LITE_REQUEST_INVALID");
+      return withTransaction(async(tx,headers)=>{
+        const [session,job]=await read(tx,headers,[name("relay_poc_agent_sessions",actor.uid),name("relay_poc_jobs",id)]);
+        if(!current(session,actor))return {status:"SESSION_REPLACED"};
+        return job&&owns(job,actor,id)?project(job,id):{status:"NOT_FOUND"};
+      });
+    },
+    async submit(actor:AgentLiteRelayActor,id:string,suffix:string):Promise<LiteRelayResult>{
+      if(!valid(actor)||!/^lite-[0-9]{13}-[0-9a-f]{32}$/.test(id)||!/^\d{3,20}$/.test(suffix))throw new Error("LITE_REQUEST_INVALID");
+      return withTransaction(async(tx,headers,markCommitted)=>{
+        const jobName=name("relay_poc_jobs",id);
+        const [session,job,roles]=await read(tx,headers,[name("relay_poc_agent_sessions",actor.uid),jobName,name("relay_poc_coordination","roles")]);
+        if(!current(session,actor))return {status:"SESSION_REPLACED"};
+        if(job)return owns(job,actor,id)&&s(job,"suffix")===suffix?project(job,id):{status:"CONFLICT"};
+        const age=Date.now()-Number(id.split("-")[1]);
+        if(!(age>=-30000&&age<=120000))return {status:"REQUEST_EXPIRED",request_id:id};
+        if(!await ready(roles,tx,headers))return {status:"NOT_READY",request_id:id};
+        const fields=document({source:"AGENT_LITE_CONFIRM_V1",request_id:id,status:"PENDING",suffix,
+          sender_uid:actor.uid,sender_user_id:actor.userId,sender_agent_instance_id:actor.instance,
+          sender_employee_code:actor.employeeCode,sender_display_name:actor.displayName,
+          client_sent_at_ms:Date.now(),recovery_protocol:1});
+        try{
+          const response=await fetch(endpoint+":commit",{method:"POST",headers,body:JSON.stringify({transaction:tx,writes:[
+            {update:{name:jobName,...fields},currentDocument:{exists:false},updateTransforms:[{fieldPath:"created_at",setToServerValue:"REQUEST_TIME"}]}
+          ]})});
+          // Any uncertain response requires a same-ID lookup; never retry the write.
+          if(!response.ok)return {status:"UNKNOWN",request_id:id};
+          markCommitted();
+          const receipt=await response.json() as {writeResults?:unknown[];commitTime?:string};
+          if(receipt.writeResults?.length!==1||!receipt.commitTime)return {status:"UNKNOWN",request_id:id};
+          return {status:"PENDING",request_id:id,suffix};
+        }catch{return {status:"UNKNOWN",request_id:id};}
+      });
+    },
+  };
 }

@@ -1,0 +1,119 @@
+name: D173 E541 Agent Lite scoped authentication
+on:
+  pull_request:
+    paths:
+      - "service/src/auth.ts"
+      - "service/src/core.ts"
+      - "tests/d173-e541-agent-lite-core.test.mjs"
+      - "tools/d173_e541_source_guard.py"
+      - "tools/d173_e541_lite_release_gate.py"
+      - "tools/d173_e541_runtime_release_gate.py"
+      - "tools/d173_e541_baseline_failure_review.py"
+      - ".github/workflows/d173-e541-agent196-ota.yml"
+      - ".github/workflows/d173-e541-lite-official-release.yml"
+      - "service/src/firestore-projection.ts"
+      - "service/src/index.ts"
+      - "service/src/d173-agent-lite-auth.ts"
+      - "tests/d173-e541-agent-lite-auth.test.mjs"
+      - "tests/d173-e541-agent-lite-relay.test.mjs"
+      - "tests/d173-e541-agent-lite-firestore-integration.test.mjs"
+      - "relay-agent-lite/**"
+      - "relay-agent/**"
+      - "firebase/firestore.rules"
+      - "firebase/database.rules.json"
+      - "tools/d169-peer-test/e541-rtdb.cjs"
+      - "service/src/relay-audit.ts"
+      - ".github/workflows/d173-e541-agent-lite.yml"
+permissions:
+  contents: read
+jobs:
+  scoped-auth:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Existing Worker dependencies and typecheck
+        working-directory: service
+        run: |
+          npm install --no-save --ignore-scripts --no-audit --no-fund
+          npm run typecheck
+      - name: Real cryptographic grant and session CAS contract tests (isolated upstream fixtures)
+        run: node --test tests/d173-e541-agent-lite-auth.test.mjs tests/d173-e541-agent-lite-relay.test.mjs tests/d173-e541-agent-lite-core.test.mjs
+      - name: Exact E541 source scope only (no release authorization)
+        run: python3 tools/d173_e541_source_guard.py
+      - name: Official distribution gate negative tests (no release)
+        run: |
+          python3 tools/d173_e541_lite_release_gate.py --self-test
+          python3 -m py_compile tools/d173_e541_runtime_release_gate.py
+          if python3 tools/d173_e541_runtime_release_gate.py --component agent; then
+            echo 'E541 PR must not grant runtime release'; exit 1
+          fi
+      - name: Existing D172 shared auth regression
+        run: node --test tests/d172-*.test.mjs
+      - name: Public repository secret guard
+        run: python3 tools/public_repo_secret_guard.py
+  rtdb-security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Real RTDB emulator scoped denial and legacy compatibility
+        run: |
+          npm install --no-audit --no-fund --prefix tools/d169-peer-test
+          npm install --no-audit --no-fund --global firebase-tools@14.16.0
+          firebase emulators:exec --non-interactive --only database --project demo-e541-rtdb "node tools/d169-peer-test/e541-rtdb.cjs"
+
+  firestore-transaction-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Real Firestore emulator with actual Worker transaction implementation
+        run: |
+          npm install --no-save --ignore-scripts --no-audit --no-fund --prefix service
+          npm install --no-audit --no-fund --global firebase-tools@14.16.0
+          firebase emulators:exec --non-interactive --only firestore --project demo-e541-relay "node --test tests/d173-e541-agent-lite-firestore-integration.test.mjs"
+
+  historical-failure-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Existing test dependencies
+        run: npm install --prefix service --no-save --ignore-scripts --no-audit --no-fund
+      - name: Compare historical failing source contracts to immutable main
+        run: python3 tools/d173_e541_baseline_failure_review.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: e541-historical-failure-evidence
+          path: e541-baseline-review.json

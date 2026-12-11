@@ -59,14 +59,18 @@ async function coreUserByFirebaseUid(env: BusinessEnv, uid: string): Promise<Int
   return payload.user ?? null;
 }
 
-async function requireIdentity(request: Request, env: BusinessEnv): Promise<FirebaseIdentity> {
+async function requireIdentity(request: Request, env: BusinessEnv): Promise<FirebaseIdentity & { sessionChannel: "WEB" | "ANDROID" | "AGENT" | "" }> {
   const token = readBearerToken(request);
   if (!token) throw json({ error: "AUTH_REQUIRED" }, 401);
+  let identity: FirebaseIdentity;
   try {
-    return await verifyFirebaseIdToken(token, env.FIREBASE_PROJECT_ID);
+    identity = await verifyFirebaseIdToken(token, env.FIREBASE_PROJECT_ID);
   } catch {
     throw json({ error: "INVALID_AUTH_TOKEN" }, 401);
   }
+  // E541: never forward Lite into legacy business/read/realtime authority.
+  if (identity.sessionChannel === "AGENT_LITE") throw json({ error: "LITE_SESSION_SCOPE_FORBIDDEN" }, 403);
+  return { ...identity, sessionChannel: identity.sessionChannel };
 }
 
 function authorizedHeaders(identity: FirebaseIdentity, contentType = false): Headers {
