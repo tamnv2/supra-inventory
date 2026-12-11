@@ -1826,6 +1826,7 @@ export default {
             }
           },
           exchange: customToken => exchangeCustomToken(env, customToken),
+          privileged: user => isPrivilegedOneTimeUser(user),
           kick: async (actor,target,requestId) => {
             const picker=await getUserByFirebaseUid(env,target.firebase_uid);
             if(!picker||picker.user_id!==target.user_id||picker.role!=="PICKER"||picker.base_role!=="PICKER"||

@@ -10,11 +10,14 @@
   <ItemGroup>
     <Reference Include="System.Web.Extensions"/><Reference Include="System.Security"/>
     <Reference Include="System.Net.Http"/>
+    <Compile Remove="update-helper/**/*.cs"/>
+    <ProjectReference Include="update-helper/LiteUpdateHelper.csproj" ReferenceOutputAssembly="false" Private="false"/>
     <PackageReference Include="Google.Cloud.Firestore.V1" Version="4.4.0"/>
     <PackageReference Include="Grpc.Core" Version="2.46.6" GeneratePathProperty="true"/>
     <Compile Include="../relay-agent/ExitAuthorization.cs" Link="ExitAuthorization.cs"/>
   </ItemGroup>
   <Target Name="CopyGrpcNative" AfterTargets="Build">
+    <Copy SourceFiles="$(MSBuildProjectDirectory)/update-helper/bin/$(Configuration)/net48/SUPRA.Agent.Lite.Update.exe" DestinationFolder="$(TargetDir)" />
     <Copy SourceFiles="$(PkgGrpc_Core)/runtimes/win-x64/native/grpc_csharp_ext.x64.dll" DestinationFolder="$(TargetDir)" />
   </Target>
 </Project>

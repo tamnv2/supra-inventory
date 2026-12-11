@@ -26,6 +26,7 @@ interface AuthDeps<T extends AgentLiteUser> {
   getByUid: (uid: string) => Promise<T | null>;
   verifyProof: (user: T, proof: string) => Promise<boolean>;
   exchange: (customToken: string) => Promise<{ id_token: string; refresh_token: string; expires_in: number }>;
+  privileged?: (user:T)=>boolean;
   kick?: (actor:AgentLiteRelayActor,target:{user_id:string;firebase_uid:string;generation:number},requestId:string)=>Promise<Response>;
 }
 
@@ -170,7 +171,7 @@ async function issue<T extends AgentLiteUser>(
   // No Firebase refresh/custom token is ever exposed to the Lite client.
   return { id_token: exchanged.id_token, renewal_grant: renewal,
     expires_in: Math.max(0, Math.min(exchanged.expires_in, (identity.expiresAt || 0) - Math.floor(Date.now() / 1000))),
-    session_channel: "AGENT_LITE", agent_instance_id: instance, user: publicLiteUser(user) };
+    session_channel: "AGENT_LITE", agent_instance_id: instance, proof_mode:deps.privileged?.(user)===false?"PASSWORD":"OTP", user: publicLiteUser(user) };
 }
 async function checkGrant(secret: string, token: string, purpose: AgentLiteGrant["purpose"]): Promise<AgentLiteGrant> {
   try { return await verifyAgentLiteGrant(secret, token, purpose); }
@@ -191,7 +192,7 @@ export async function handleAgentLiteAuth<T extends AgentLiteUser>(
         user: publicLiteUser(current.user) });
     }
     if (!["/api/agent-lite/session/login", "/api/agent-lite/session/takeover",
-          "/api/agent-lite/session/renew", "/api/agent-lite/session/logout"].includes(path)) {
+          "/api/agent-lite/session/renew", "/api/agent-lite/session/logout", "/api/agent-lite/session/verify"].includes(path)) {
       return deny("NOT_FOUND", 404);
     }
     if (request.method !== "POST") return deny("METHOD_NOT_ALLOWED", 405);
@@ -242,6 +243,10 @@ export async function handleAgentLiteAuth<T extends AgentLiteUser>(
     const current = await requireAgentLiteIdentity(request, env, deps.getByUid);
     const proof = stringField(body, "proof");
     if (!proof || proof.length > 1024 || !await deps.verifyProof(current.user, proof)) return deny("CURRENT_PASSWORD_INVALID", 403);
+    if (path === "/api/agent-lite/session/verify") {
+      assertCurrent(await store.read(current.claim.uid),current.user,current.claim.instance);
+      return reply({status:"verified"});
+    }
     if (!await store.release(current.claim)) return deny("LITE_SESSION_REPLACED", 409);
     return reply({ status: "ended" });
   } catch (error) {

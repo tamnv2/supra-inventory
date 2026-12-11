@@ -15471,6 +15471,17 @@
       "authority": 48796334930,
       "state": 48796334466
     },
-    "roster_source": "CODED_CURRENT_GENERATION_CALL_CHAT_END_KICK__EXACT_TEST_PENDING"
+    "roster_source": "CODED_CURRENT_GENERATION_CALL_CHAT_END_KICK__EXACT_TEST_PENDING",
+    "roster_candidate_ci": {
+      "sha": "aa085885456e78635a40c3a4d50ff83cf396ff5f",
+      "auth": 48798336090,
+      "native": 48798333518,
+      "firestore": 48798333399,
+      "d172": 48798334311,
+      "authority": 48798334300,
+      "state": 48798332874
+    },
+    "ota_source": "CODED_INDEPENDENT_MANUAL_MANIFEST_SHA_HELPER_ROLLBACK__EXACT_TEST_PENDING",
+    "rtdb_test": "REAL_EMULATOR_SOURCE_CODED__PENDING"
   }
 }

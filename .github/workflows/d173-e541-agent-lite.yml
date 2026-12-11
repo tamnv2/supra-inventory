@@ -10,6 +10,8 @@ on:
       - "tests/d173-e541-agent-lite-relay.test.mjs"
       - "relay-agent/**"
       - "firebase/firestore.rules"
+      - "firebase/database.rules.json"
+      - "tools/d169-peer-test/e541-rtdb.cjs"
       - "service/src/relay-audit.ts"
       - ".github/workflows/d173-e541-agent-lite.yml"
 permissions:
@@ -36,3 +38,22 @@ jobs:
         run: node --test tests/d172-*.test.mjs
       - name: Public repository secret guard
         run: python3 tools/public_repo_secret_guard.py
+  rtdb-security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Real RTDB emulator scoped denial and legacy compatibility
+        run: |
+          npm install --no-audit --no-fund --prefix tools/d169-peer-test
+          npm install --no-audit --no-fund --global firebase-tools@14.16.0
+          firebase emulators:exec --non-interactive --only database --project demo-e541-rtdb "node tools/d169-peer-test/e541-rtdb.cjs"

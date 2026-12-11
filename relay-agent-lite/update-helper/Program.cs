@@ -1,0 +1,62 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Threading;
+
+namespace SupraAgentLite {
+    internal static class UpdateHelper {
+        private static int Main(){
+            using(var mutex=new Mutex(true,@"Local\SUPRA.Agent.Lite.Update.v1",out var first)){
+                if(!first)return 8;
+                try{return Apply();}
+                catch(Exception e){UpdateProtocol.Log("UPDATE_FAILED_"+e.GetType().Name);return 1;}
+            }
+        }
+        private static int Apply(){
+            var p=UpdateProtocol.Load();
+            if(p==null||!UpdateProtocol.ValidVersion(p.Version)||!UpdateProtocol.Verify(UpdateProtocol.InstallerPath(p.Version),p.Size,p.Sha256))
+                throw new InvalidOperationException("OTA_PLAN_INVALID");
+            // Consume plan before changing files. Old process identity guards PID reuse.
+            File.Delete(UpdateProtocol.PlanPath);
+            try{
+                using(var parent=Process.GetProcessById(p.ParentPid)){
+                    if(parent.StartTime.ToUniversalTime().Ticks==p.ParentStartUtcTicks&&!parent.WaitForExit(30000))
+                        throw new InvalidOperationException("OTA_PARENT_ACTIVE");
+                }
+            }catch(ArgumentException){}
+            var dir=UpdateProtocol.AppDir;var exe=Path.Combine(dir,UpdateProtocol.ExeName);
+            if(Version.Parse(p.Version)<=UpdateProtocol.InstalledVersion()||UpdateProtocol.Reparse(dir))throw new InvalidOperationException("OTA_TARGET_INVALID");
+            var backup=Path.Combine(UpdateProtocol.ProductRoot,"App.rollback-"+Guid.NewGuid().ToString("N"));
+            CopyTree(dir,backup);var oldHash=UpdateProtocol.Hash(exe);
+            if(UpdateProtocol.Hash(Path.Combine(backup,UpdateProtocol.ExeName))!=oldHash)throw new InvalidOperationException("OTA_BACKUP_INVALID");
+            bool installed=false;
+            try{
+                using(var installer=Process.Start(new ProcessStartInfo{FileName=UpdateProtocol.InstallerPath(p.Version),
+                    Arguments="/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=\""+dir+"\"",UseShellExecute=false})){
+                    if(installer==null)throw new InvalidOperationException("OTA_INSTALL_START");
+                    installer.WaitForExit();
+                    installed=installer.ExitCode==0&&UpdateProtocol.InstalledVersion()==Version.Parse(p.Version);
+                }
+            }catch(Exception e){UpdateProtocol.Log("INSTALL_FAILED_"+e.GetType().Name);}
+            if(!installed){
+                var failed=Path.Combine(UpdateProtocol.ProductRoot,"App.failed-"+Guid.NewGuid().ToString("N"));
+                if(Directory.Exists(dir))Directory.Move(dir,failed);
+                Directory.Move(backup,dir);
+                if(UpdateProtocol.Hash(exe)!=oldHash)throw new InvalidOperationException("OTA_ROLLBACK_VERIFY");
+                UpdateProtocol.Log("OTA_ROLLBACK_PASS");Restart(exe);return 2;
+            }
+            try{Directory.Delete(backup,true);}catch{UpdateProtocol.Log("OTA_BACKUP_RETAINED");}
+            UpdateProtocol.Log("OTA_APPLY_PASS");Restart(exe);return 0;
+        }
+        private static void CopyTree(string from,string to){
+            if(UpdateProtocol.Reparse(from))throw new InvalidOperationException("OTA_REPARSE_DENIED");
+            Directory.CreateDirectory(to);
+            foreach(var file in Directory.GetFiles(from)){
+                if(UpdateProtocol.Reparse(file))throw new InvalidOperationException("OTA_REPARSE_DENIED");
+                File.Copy(file,Path.Combine(to,Path.GetFileName(file)));
+            }
+            foreach(var child in Directory.GetDirectories(from))CopyTree(child,Path.Combine(to,Path.GetFileName(child)));
+        }
+        private static void Restart(string exe){Process.Start(new ProcessStartInfo{FileName=exe,WorkingDirectory=Path.GetDirectoryName(exe),UseShellExecute=false});}
+    }
+}

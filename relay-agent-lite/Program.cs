@@ -86,6 +86,7 @@ namespace SupraAgentLite
         public string DisplayName {get;set;}
         public string Username {get;set;}
         public string Renewal {get;set;}
+        public string ProofMode {get;set;}
     }
     internal sealed class Job
     {
@@ -125,7 +126,7 @@ namespace SupraAgentLite
         private void Accept(Dictionary<string,object> map,string username){
             var user=LocalState.Map(map["user"]);var next=new LiteSession {
                 UserId=LocalState.Get(user,"user_id"),DisplayName=LocalState.Get(user,"display_name"),
-                Username=username,Instance=LocalState.Get(map,"agent_instance_id"),Renewal=LocalState.Get(map,"renewal_grant")
+                Username=username,Instance=LocalState.Get(map,"agent_instance_id"),Renewal=LocalState.Get(map,"renewal_grant"),ProofMode=LocalState.Get(map,"proof_mode")
             };
             var nextToken=LocalState.Get(map,"id_token");
             if(LocalState.Get(map,"session_channel")!="AGENT_LITE"||!Regex.IsMatch(next.Instance??"",@"\Alite-[0-9a-f]{32}\z")||
@@ -161,6 +162,10 @@ namespace SupraAgentLite
         internal async Task<Dictionary<string,object>> Relay(string route,object payload=null){
             var bearer=await Token();try{return await Call("/api/agent-lite/relay/"+route,payload,bearer);}
             catch(ApiException e){if(e.Status==401||e.Status==403){expires=DateTime.MinValue;}throw;}
+        }
+        internal async Task Verify(string proof){
+            var map=await Call("/api/agent-lite/session/verify",new {proof},await Token());
+            if(LocalState.Get(map,"status")!="verified")throw new ApiException(403,"CURRENT_PASSWORD_INVALID");
         }
         internal async Task Logout(string proof){
             var map=await Call("/api/agent-lite/session/logout",new {proof},await Token());
@@ -221,7 +226,8 @@ namespace SupraAgentLite
         private readonly List<Job> jobs=new List<Job>();
         private readonly HashSet<string> active=new HashSet<string>(StringComparer.Ordinal);
         private List<Dictionary<string,object>> people=new List<Dictionary<string,object>>();
-        private bool closing,busyAuth,ready,busyRoster;
+        private bool closing,busyAuth,ready,busyRoster,busyUpdate;
+        private readonly Button update=new Button{Text="Kiểm tra cập nhật",AutoSize=true};
         private string historyPath="";
         private static DataGridView Grid()=>new DataGridView{Dock=DockStyle.Fill,ReadOnly=true,AllowUserToAddRows=false,AllowUserToDeleteRows=false,RowHeadersVisible=false,AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill,SelectionMode=DataGridViewSelectionMode.FullRowSelect,MultiSelect=false,BackgroundColor=Color.White};
         private static FlowLayoutPanel Bar()=>new FlowLayoutPanel{Dock=DockStyle.Fill,AutoSize=true,WrapContents=true,Padding=new Padding(5)};
@@ -231,7 +237,7 @@ namespace SupraAgentLite
             var root=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=5,ColumnCount=1};root.RowStyles.Add(new RowStyle(SizeType.AutoSize));root.RowStyles.Add(new RowStyle(SizeType.AutoSize));root.RowStyles.Add(new RowStyle(SizeType.AutoSize));root.RowStyles.Add(new RowStyle(SizeType.Percent,100));root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             Controls.Add(root);username.Width=145;password.Width=150;input.Width=185;search.Width=220;
             var auth=Bar();Add(auth,identity,new Label{Text="Tài khoản",AutoSize=true},username,new Label{Text="Mật khẩu / OTP",AutoSize=true},password,login,otp,logout);root.Controls.Add(auth,0,0);
-            var action=Bar();Add(action,new Label{Text="Picklist",AutoSize=true},input,submit,refresh,recover,logs);root.Controls.Add(action,0,1);
+            var action=Bar();Add(action,new Label{Text="Picklist",AutoSize=true},input,submit,refresh,recover,logs,update);root.Controls.Add(action,0,1);
             var filter=Bar();Add(filter,new Label{Text="Tìm nhân sự",AutoSize=true},search,call,chat,end,kick,status);root.Controls.Add(filter,0,2);
             var split=new SplitContainer{Dock=DockStyle.Fill,Orientation=Orientation.Horizontal};root.Controls.Add(split,0,3);
             split.Panel1.Controls.Add(roster);split.Panel2.Controls.Add(history);
@@ -249,17 +255,19 @@ namespace SupraAgentLite
             roster.SelectionChanged+=(s,e)=>Buttons();
             call.Click+=async(s,e)=>await RosterAction("call");chat.Click+=async(s,e)=>await RosterAction("chat");
             end.Click+=async(s,e)=>await RosterAction("end");kick.Click+=async(s,e)=>await RosterAction("kick");
+            update.Click+=async(s,e)=>await UpdateApp();
             logs.Click+=(s,e)=>{try{Directory.CreateDirectory(LocalState.Root);Process.Start("explorer.exe",LocalState.Root);}catch(Exception ex){Error("LOGS",ex);}};
             var menu=new ContextMenuStrip();menu.Items.Add("Mở Agent Lite",null,(s,e)=>{Show();WindowState=FormWindowState.Normal;Activate();});menu.Items.Add("Thoát",null,async(s,e)=>await Exit());tray.ContextMenuStrip=menu;
             tray.DoubleClick+=(s,e)=>{Show();WindowState=FormWindowState.Normal;Activate();};
             Resize+=(s,e)=>{if(WindowState==FormWindowState.Minimized)Hide();};
-            FormClosing+=(s,e)=>{if(!closing&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;Hide();}};
+            FormClosing+=(s,e)=>{if(!closing&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;BeginInvoke(new Action(async()=>await Exit()));}};
             Shown+=async(s,e)=>{await Safe(async()=>{try{await api.Restore();}finally{if(api.Session!=null)LoadAccount();}if(api.Session!=null){await RefreshState();await RecoverAll();}});Buttons();};
             Buttons();
         }
         private Dictionary<string,object> SelectedPicker => roster.CurrentRow?.Tag as Dictionary<string,object>;
         private void Buttons(){
             var logged=api.Session!=null;
+            update.Enabled=!busyAuth&&!busyRoster&&!busyUpdate&&active.Count==0;
             login.Enabled=!logged&&!busyAuth&&active.Count==0;otp.Enabled=!logged&&!busyAuth;logout.Enabled=logged&&!busyAuth&&!busyRoster&&active.Count==0;
             submit.Enabled=logged&&ready&&!busyAuth&&historyPath!=""&&active.Count<8;input.Enabled=submit.Enabled;
             refresh.Enabled=logged&&!busyAuth&&!busyRoster;recover.Enabled=logged&&!busyAuth&&active.Count<8;
@@ -276,7 +284,11 @@ namespace SupraAgentLite
             try{
                 var map=await api.Login(user,proof);var grant=LocalState.Get(map,"takeover_grant");
                 if(grant!=""&&MessageBox.Show(this,"Tài khoản đã có phiên Agent. Thay thế phiên hiện tại?","Xác nhận",MessageBoxButtons.YesNo,MessageBoxIcon.Warning)==DialogResult.Yes)await api.Takeover(grant,user);
-                if(api.Session!=null){LoadAccount();await RefreshState();await RecoverAll();}
+                if(api.Session!=null){
+                    if(api.Session.ProofMode=="PASSWORD")ExitAuthorization.SaveVerifier(VerifierPath(api.Session.UserId),api.Session.UserId,proof);
+                    else if(File.Exists(VerifierPath(api.Session.UserId)))File.Delete(VerifierPath(api.Session.UserId));
+                    LoadAccount();await Safe(RefreshState);await RecoverAll();
+                }
             }catch(Exception ex){Error("LOGIN",ex);}finally{busyAuth=false;Buttons();}
         }
         private void LoadAccount(){
@@ -372,7 +384,31 @@ namespace SupraAgentLite
                 await Safe(async()=>{await api.Logout(dialog.PasswordValue);jobs.Clear();people.Clear();ready=false;RenderRoster();RenderHistory();status.Text="Đã đăng xuất";});
             }
         }
-        private async Task Exit(){Show();Activate();if(api.Session!=null){await EndSession();if(api.Session!=null)return;}closing=true;Close();}
+        private static string VerifierPath(string user)=>Path.Combine(LocalState.Root,"exit-"+LocalState.AccountPath(user)+".dpapi");
+        private async Task<bool> AuthorizeExit(string title){
+            if(active.Count!=0||busyAuth||busyRoster)return false;
+            var session=api.Session;if(session==null)return true;
+            using(var dialog=new AgentPasswordVerificationDialog(session.Username,title,"Nhập mật khẩu hoặc OTP hiện tại.","Xác nhận")){
+                if(dialog.ShowDialog(this)!=DialogResult.OK)return false;
+                var proof=dialog.PasswordValue;
+                try{await api.Verify(proof);return true;}
+                catch(HttpRequestException){return session.ProofMode=="PASSWORD"&&ExitAuthorization.Verify(VerifierPath(session.UserId),session.UserId,proof);}
+                catch(TaskCanceledException){return session.ProofMode=="PASSWORD"&&ExitAuthorization.Verify(VerifierPath(session.UserId),session.UserId,proof);}
+                catch(Exception e){Error("EXIT_VERIFY",e);return false;}
+            }
+        }
+        private async Task Exit(){Show();Activate();if(busyUpdate||!await AuthorizeExit("Thoát SUPRA Agent Lite"))return;closing=true;Close();}
+        private async Task UpdateApp(){
+            if(!update.Enabled)return;busyUpdate=true;Buttons();
+            try{
+                var manifest=await Task.Run(()=>LiteUpdater.Check());
+                if(manifest==null){status.Text="Agent Lite đang ở phiên bản mới nhất.";return;}
+                if(MessageBox.Show(this,"Cập nhật Agent Lite lên "+manifest.Version+"?","Cập nhật",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
+                var installer=await Task.Run(()=>LiteUpdater.Download(manifest));
+                if(!await AuthorizeExit("Xác nhận cập nhật Agent Lite"))return;
+                LiteUpdater.Prepare(manifest,installer);closing=true;Close();
+            }catch(Exception e){Error("UPDATE",e);}finally{busyUpdate=false;if(!IsDisposed)Buttons();}
+        }
         protected override void OnFormClosed(FormClosedEventArgs e){lifetime.Cancel();tray.Visible=false;tray.Dispose();listener.Dispose();api.Dispose();lifetime.Dispose();base.OnFormClosed(e);}
     }
     internal static class LiteSelfTest
@@ -385,6 +421,7 @@ namespace SupraAgentLite
                 var file="selftest-"+Guid.NewGuid().ToString("N")+".dpapi";
                 try{LocalState.Save(file,new List<Job>{new Job{Id=id,State="UNKNOWN"}});if(LocalState.Load<List<Job>>(file)[0].Id!=id)return 3;}finally{LocalState.Delete(file);}
                 using(var form=new MainForm()){if(!form.Text.Contains("Lite"))return 4;}
+                if(!LiteUpdater.SelfTest())return 6;
                 return 0;
             }catch{return 5;}
         }

@@ -36,7 +36,7 @@ jobs:
           & $iscc relay-agent-lite/installer.iss
           if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
           $setup = (Resolve-Path 'relay-agent-lite/dist/SUPRA.Agent.Lite.Setup.1.0.0.exe').Path
-          $dir = Join-Path $env:RUNNER_TEMP 'lite-install-e541'
+          $dir = Join-Path $env:LOCALAPPDATA 'SUPRA Agent Lite\App'
           $stable = Join-Path $env:RUNNER_TEMP 'stable-sentinel-e541'
           New-Item -ItemType Directory -Force $stable | Out-Null
           Set-Content (Join-Path $stable 'stable.txt') 'stable'
@@ -49,6 +49,39 @@ jobs:
             if (!$p.WaitForExit(30000)) { $p.Kill(); throw 'Installed self-test timeout' }
             if ($p.ExitCode -ne 0) { throw 'Installed self-test failed' }
           }
+          # Build a real higher-version fixture, not an official release.
+          dotnet build relay-agent-lite/SupraAgentLite.csproj -c Release -p:PlatformTarget=x64 -p:AssemblyVersion=1.0.1.0 -p:FileVersion=1.0.1.0 -p:Version=1.0.1
+          if ($LASTEXITCODE -ne 0) { throw 'Upgrade fixture build failed' }
+          & $iscc /DAppVersion=1.0.1 relay-agent-lite/installer.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Upgrade fixture installer failed' }
+          $upgrade = (Resolve-Path 'relay-agent-lite/dist/SUPRA.Agent.Lite.Setup.1.0.1.exe').Path
+          $updates = Join-Path $env:LOCALAPPDATA 'SUPRA Agent Lite\Data\Updates'
+          $versionDir = Join-Path $updates '1.0.1'
+          New-Item -ItemType Directory -Force $versionDir | Out-Null
+          $staged = Join-Path $versionDir 'SUPRA.Agent.Lite.Setup.1.0.1.exe'
+          Copy-Item $upgrade $staged
+          $helper = Join-Path $versionDir 'SUPRA.Agent.Lite.Update.exe'
+          Copy-Item (Join-Path $dir 'SUPRA.Agent.Lite.Update.exe') $helper
+          $plan = @{Version='1.0.1';Sha256=(Get-FileHash $staged -Algorithm SHA256).Hash.ToLowerInvariant();Size=(Get-Item $staged).Length;ParentPid=2147483647;ParentStartUtcTicks=0} | ConvertTo-Json -Compress
+          Add-Type -AssemblyName System.Security
+          $entropy = [Text.Encoding]::UTF8.GetBytes('SUPRA.Agent.Lite.Update.v1')
+          $protected = [Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($plan),$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+          [IO.File]::WriteAllBytes((Join-Path $updates 'apply.dpapi'),$protected)
+          $p = Start-Process $helper -PassThru -Wait
+          if ($p.ExitCode -ne 0 -or (Get-Item (Join-Path $dir 'SUPRA.Agent.Lite.exe')).VersionInfo.FileVersion -ne '1.0.1.0') { throw 'Actual updater upgrade failed' }
+          Get-Process -Name 'SUPRA.Agent.Lite' -ErrorAction SilentlyContinue | Stop-Process -Force
+          # Deliberate invalid higher-version binary exercises real helper rollback.
+          $badDir = Join-Path $updates '1.0.2'
+          New-Item -ItemType Directory -Force $badDir | Out-Null
+          $bad = Join-Path $badDir 'SUPRA.Agent.Lite.Setup.1.0.2.exe'
+          [IO.File]::WriteAllText($bad,'isolated invalid installer fixture')
+          $old = (Get-FileHash (Join-Path $dir 'SUPRA.Agent.Lite.exe') -Algorithm SHA256).Hash
+          $plan = @{Version='1.0.2';Sha256=(Get-FileHash $bad -Algorithm SHA256).Hash.ToLowerInvariant();Size=(Get-Item $bad).Length;ParentPid=2147483647;ParentStartUtcTicks=0} | ConvertTo-Json -Compress
+          [IO.File]::WriteAllBytes((Join-Path $updates 'apply.dpapi'),[Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($plan),$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser))
+          $p = Start-Process $helper -PassThru -Wait
+          if ($p.ExitCode -ne 2 -or (Get-FileHash (Join-Path $dir 'SUPRA.Agent.Lite.exe') -Algorithm SHA256).Hash -ne $old) { throw 'Updater rollback failed' }
+          Get-Process -Name 'SUPRA.Agent.Lite' -ErrorAction SilentlyContinue | Stop-Process -Force
+          Remove-Item $upgrade
           $u = Start-Process (Join-Path $dir 'unins000.exe') -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru -Wait
           if ($u.ExitCode -ne 0 -or (Test-Path (Join-Path $dir 'SUPRA.Agent.Lite.exe'))) { throw 'Uninstall failed' }
           if ((Get-Content (Join-Path $stable 'stable.txt') -Raw).Trim() -ne 'stable') { throw 'Stable sentinel changed' }
