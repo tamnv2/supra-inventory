@@ -13,6 +13,7 @@ namespace SupraAgentLite {
             }
         }
         private static int Apply(){
+            UpdateProtocol.Log("OTA_START");
             var p=UpdateProtocol.Load();
             if(p==null||!UpdateProtocol.ValidVersion(p.Version)||!UpdateProtocol.Verify(UpdateProtocol.InstallerPath(p.Version),p.Size,p.Sha256))
                 throw new InvalidOperationException("OTA_PLAN_INVALID");
@@ -24,17 +25,24 @@ namespace SupraAgentLite {
                         throw new InvalidOperationException("OTA_PARENT_ACTIVE");
                 }
             }catch(ArgumentException){}
+            UpdateProtocol.Log("OTA_PARENT_EXITED");
             var dir=UpdateProtocol.AppDir;var exe=Path.Combine(dir,UpdateProtocol.ExeName);
             if(Version.Parse(p.Version)<=UpdateProtocol.InstalledVersion()||UpdateProtocol.Reparse(dir))throw new InvalidOperationException("OTA_TARGET_INVALID");
             var backup=Path.Combine(UpdateProtocol.ProductRoot,"App.rollback-"+Guid.NewGuid().ToString("N"));
             CopyTree(dir,backup);var oldHash=UpdateProtocol.Hash(exe);
             if(UpdateProtocol.Hash(Path.Combine(backup,UpdateProtocol.ExeName))!=oldHash)throw new InvalidOperationException("OTA_BACKUP_INVALID");
+            UpdateProtocol.Log("OTA_BACKUP_VERIFIED");
             bool installed=false;
             try{
                 using(var installer=Process.Start(new ProcessStartInfo{FileName=UpdateProtocol.InstallerPath(p.Version),
-                    Arguments="/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=\""+dir+"\"",UseShellExecute=false})){
+                    Arguments="/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCLOSEAPPLICATIONS /DIR=\""+dir+"\" /LOG=\""+Path.Combine(UpdateProtocol.Updates,"installer.log")+"\"",UseShellExecute=false})){
                     if(installer==null)throw new InvalidOperationException("OTA_INSTALL_START");
-                    installer.WaitForExit();
+                    UpdateProtocol.Log("OTA_INSTALLER_STARTED");
+                    if(!installer.WaitForExit(90000)){
+                        // Do not roll back a directory while setup could still be writing.
+                        UpdateProtocol.Log("OTA_INSTALLER_TIMEOUT_BACKUP_RETAINED");return 3;
+                    }
+                    UpdateProtocol.Log("OTA_INSTALLER_EXIT_"+installer.ExitCode);
                     installed=installer.ExitCode==0&&UpdateProtocol.InstalledVersion()==Version.Parse(p.Version);
                 }
             }catch(Exception e){UpdateProtocol.Log("INSTALL_FAILED_"+e.GetType().Name);}

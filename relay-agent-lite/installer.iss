@@ -15,7 +15,8 @@ OutputDir=dist
 OutputBaseFilename=SUPRA.Agent.Lite.Setup.{#AppVersion}
 Compression=lzma2
 SolidCompression=yes
-CloseApplications=yes
+CloseApplications=no
+AppMutex=Local\SUPRA.Agent.Lite.v1
 RestartApplications=no
 UninstallDisplayIcon={app}\SUPRA.Agent.Lite.exe
 [Files]

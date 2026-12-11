@@ -72,6 +72,8 @@ jobs:
           [IO.File]::WriteAllBytes((Join-Path $updates 'apply.dpapi'),$protected)
           $p = Start-Process $helper -PassThru
           if (!$p.WaitForExit(120000)) { $p.Kill(); throw "Updater helper timeout" }
+          Get-Content (Join-Path $updates 'update.log') -ErrorAction SilentlyContinue
+          Get-Content (Join-Path $updates 'installer.log') -Tail 30 -ErrorAction SilentlyContinue
           if ($p.ExitCode -ne 0 -or (Get-Item (Join-Path $dir 'SUPRA.Agent.Lite.exe')).VersionInfo.FileVersion -ne '1.0.1.0') { throw 'Actual updater upgrade failed' }
           Get-Process -Name 'SUPRA.Agent.Lite' -ErrorAction SilentlyContinue | Stop-Process -Force
           # Deliberate invalid higher-version binary exercises real helper rollback.
@@ -84,6 +86,8 @@ jobs:
           [IO.File]::WriteAllBytes((Join-Path $updates 'apply.dpapi'),[Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($plan),$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser))
           $p = Start-Process $helper -PassThru
           if (!$p.WaitForExit(120000)) { $p.Kill(); throw "Updater helper timeout" }
+          Get-Content (Join-Path $updates 'update.log') -ErrorAction SilentlyContinue
+          Get-Content (Join-Path $updates 'installer.log') -Tail 30 -ErrorAction SilentlyContinue
           if ($p.ExitCode -ne 2 -or (Get-FileHash (Join-Path $dir 'SUPRA.Agent.Lite.exe') -Algorithm SHA256).Hash -ne $old) { throw 'Updater rollback failed' }
           Get-Process -Name 'SUPRA.Agent.Lite' -ErrorAction SilentlyContinue | Stop-Process -Force
           Remove-Item $upgrade
@@ -94,6 +98,12 @@ jobs:
           $sha | Set-Content "$setup.sha256"
           @{schema_version=1;channel='agent-lite';version='1.0.0';tag='agent-lite-v1.0.0';source=(git rev-parse HEAD);asset_name=(Split-Path $setup -Leaf);sha256=$sha;size_bytes=(Get-Item $setup).Length;candidate=$true} | ConvertTo-Json | Set-Content relay-agent-lite/dist/agent-lite-candidate.json
           Write-Host "E541_CANDIDATE file=$(Split-Path $setup -Leaf) size=$((Get-Item $setup).Length) sha256=$sha source=$(git rev-parse HEAD)"
+      - name: Collect isolated installer diagnostics on failure
+        if: failure()
+        shell: pwsh
+        run: |
+          $updates = Join-Path $env:LOCALAPPDATA 'SUPRA Agent Lite\Data\Updates'
+          Get-ChildItem $updates -Filter '*.log' -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_.Name; Get-Content $_.FullName -Tail 80 }
       - uses: actions/upload-artifact@v4
         with:
           name: agent-lite-windows-candidate
