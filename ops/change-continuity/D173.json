@@ -7,13 +7,13 @@
   "pr": null,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E539",
+    "id": "D173-E540",
     "date_vn": "2026-12-11",
-    "summary": "Owner cancels all Agent Rust work and selects C# Agent195 as sole current final baseline",
-    "status": "OWNER_CANCELLED_AGENT_RUST_ALL__CSHARP_V195_FINAL_ONLY",
+    "summary": "Agent Rust cancelled and distribution withdrawal verified; C# v195 sole final Agent baseline",
+    "status": "OWNER_CANCELLED_AGENT_RUST_ALL__DISTRIBUTION_WITHDRAWN__CSHARP_V195_FINAL_ONLY",
     "branch": "main",
     "pr": null,
-    "cleanup_branch": "chore/d173-e539-cancel-rust-agent",
+    "cleanup_branch": "chore/d173-e540-cancellation-receipt",
     "field_pass": false,
     "owner_pass": false
   },
@@ -12241,6 +12241,27 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E540",
+      "date_vn": "2026-12-11",
+      "kind": "IMPLEMENTATION_RECEIPT",
+      "owner_approval": true,
+      "topic": "Agent Rust cancellation and verified withdrawal complete; C# v195 FINAL",
+      "status": "OWNER_CANCELLED_AGENT_RUST_ALL__DISTRIBUTION_WITHDRAWN__CSHARP_V195_FINAL_ONLY",
+      "facts": [
+        "PR1014 merged into main; 114 Rust source files, four Rust workflows and release authorization removed. Authority, Continuity, and D172 Business Isolation passed on exact cleanup PR SHA; main Authority and Continuity passed.",
+        "Protected withdrawal workflow succeeded; the two retired releases and their tags each return GitHub API 404. Active Rust source path returns 404. C# v195 release and inventory-channel EXE remain identical by SHA-256.",
+        "Four unrelated nonrequired legacy checks failed against unchanged C# and Web source and were not marked PASS; branch protection was not altered. No new Agent release, accepted-base promotion, or D173 field/Owner PASS.",
+        "Prior Rust logic and components are not active or reusable. Git history/audit retained without rewriting; no remote device uninstall, no verified deletion of dormant signing secret."
+      ],
+      "evidence": "PR1014 merge d819cf329c9db8b3641f5ce4a8cce9681457ac11; exact PR authority 48710511072 / continuity 48710510920 / isolation 48710510980 SUCCESS; main authority 48710763543 / continuity 48710763463 SUCCESS; withdrawal 48710763257 job 149733179579 SUCCESS and four 404 readbacks. C# v195 SHA256 a89da5c1550054d472c530ee47beb7eb611a473c46157b9f1ed7e2c40ec52c16 unchanged.",
+      "next_action": "None for Agent Rust; cancelled permanently. Remove one-time administrative withdrawal workflow in same receipt commit. C# v195 sole FINAL baseline; no automatic upgrade or new release.",
+      "working_branch": "chore/d173-e540-cancellation-receipt",
+      "source_pr": 1014,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -12339,10 +12360,8 @@
       "D173-E174 proposed full 10-slot log queue/ACK redesign for Android/Agent/Web/Service needs owner review before separate runtime release."
     ],
     "blocked": [],
-    "next_actions": [
-      "Verify protected administrative withdrawal of Rust release/channel; no Rust engineering backlog."
-    ],
-    "release_boundary": "RUST_CANCELLED__CSHARP_AGENT195_FINAL__D172_INDEPENDENT_HOLD__STABLE_OWNER_GATED",
+    "next_actions": [],
+    "release_boundary": "RUST_CANCELLED_AND_WITHDRAWN__CSHARP_AGENT195_FINAL__D172_INDEPENDENT_HOLD__STABLE_OWNER_GATED",
     "pending": []
   },
   "d173_e089": {
@@ -13547,6 +13566,26 @@
     "merge_ready": false,
     "never_resume_or_reuse": true,
     "final_agent": "relay-agent-v195",
-    "distribution_withdrawal": "PENDING_PROTECTED_CLEANUP_WORKFLOW"
+    "distribution_withdrawal": "PASS_RELEASE_AND_TAG_ABSENCE_VERIFIED",
+    "withdrawal_receipt": {
+      "checkpoint": "D173-E540",
+      "date_vn": "2026-12-11",
+      "cleanup_pr": 1014,
+      "cleanup_main_sha": "d819cf329c9db8b3641f5ce4a8cce9681457ac11",
+      "workflow_run_id": 48710763257,
+      "workflow_job_id": 149733179579,
+      "conclusion": "success",
+      "withdrawn_release_tags": [
+        "agent-rust-v2",
+        "relay-agent-rust-v2.0.0"
+      ],
+      "release_and_tag_readback": "404_CONFIRMED_ALL_FOUR_ENDPOINTS",
+      "main_rust_source_readback": "404_CONFIRMED",
+      "v195_release_channel_digest_match": true,
+      "v195_sha256": "a89da5c1550054d472c530ee47beb7eb611a473c46157b9f1ed7e2c40ec52c16",
+      "local_uninstall": "NOT_PERFORMED",
+      "retired_signing_secret_removal": "NOT_VERIFIED",
+      "historical_git_audit": "PRESERVED_NOT_IMPLEMENTATION_AUTHORITY"
+    }
   }
 }

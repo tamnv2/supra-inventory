@@ -3205,7 +3205,27 @@
     "owner_pass_scope": "FINAL_AGENT_BASELINE_SELECTION_ONLY",
     "rust_all_cancelled": true,
     "owner_release_approved": false,
-    "rust_distribution_withdrawal": "PENDING_PROTECTED_CLEANUP_WORKFLOW",
-    "cleanup_branch": "chore/d173-e539-cancel-rust-agent"
+    "rust_distribution_withdrawal": "PASS_RELEASE_AND_TAG_ABSENCE_VERIFIED",
+    "cleanup_branch": "chore/d173-e539-cancel-rust-agent",
+    "withdrawal_receipt": {
+      "checkpoint": "D173-E540",
+      "date_vn": "2026-12-11",
+      "cleanup_pr": 1014,
+      "cleanup_main_sha": "d819cf329c9db8b3641f5ce4a8cce9681457ac11",
+      "workflow_run_id": 48710763257,
+      "workflow_job_id": 149733179579,
+      "conclusion": "success",
+      "withdrawn_release_tags": [
+        "agent-rust-v2",
+        "relay-agent-rust-v2.0.0"
+      ],
+      "release_and_tag_readback": "404_CONFIRMED_ALL_FOUR_ENDPOINTS",
+      "main_rust_source_readback": "404_CONFIRMED",
+      "v195_release_channel_digest_match": true,
+      "v195_sha256": "a89da5c1550054d472c530ee47beb7eb611a473c46157b9f1ed7e2c40ec52c16",
+      "local_uninstall": "NOT_PERFORMED",
+      "retired_signing_secret_removal": "NOT_VERIFIED",
+      "historical_git_audit": "PRESERVED_NOT_IMPLEMENTATION_AUTHORITY"
+    }
   }
 }
