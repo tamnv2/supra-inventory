@@ -30,6 +30,8 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "Lite self-test failed: $($p.ExitCode)" }
       - name: Build independent installer and verify installation lifecycle
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (!(Test-Path $iscc)) { choco install innosetup --version=6.4.3 -y --no-progress; if ($LASTEXITCODE -ne 0) { throw 'Inno Setup install failed' } }
@@ -37,9 +39,22 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
           $setup = (Resolve-Path 'relay-agent-lite/dist/SUPRA.Agent.Lite.Setup.1.0.0.exe').Path
           $dir = Join-Path $env:LOCALAPPDATA 'SUPRA Agent Lite\App'
-          $stable = Join-Path $env:RUNNER_TEMP 'stable-sentinel-e541'
+          # Use the actual released v195 EXE, not a sentinel or a rebuilt
+          # approximation. Pin its already verified immutable release hash.
+          $stable = Join-Path $env:RUNNER_TEMP 'stable-v195-e541'
           New-Item -ItemType Directory -Force $stable | Out-Null
-          Set-Content (Join-Path $stable 'stable.txt') 'stable'
+          gh release download relay-agent-v195 --repo $env:GITHUB_REPOSITORY --pattern 'Agent.Auto.Confirm.Pick.Pack.exe' --pattern 'Agent.Auto.Confirm.Pick.Pack.exe.sha256' --dir $stable
+          if ($LASTEXITCODE -ne 0) { throw 'Released v195 compatibility artifact unavailable' }
+          $stableExe = Join-Path $stable 'Agent.Auto.Confirm.Pick.Pack.exe'
+          $stableHash = 'a89da5c1550054d472c530ee47beb7eb611a473c46157b9f1ed7e2c40ec52c16'
+          $stableCompanion = (Get-Content "$stableExe.sha256" -Raw).Trim().Split(' ')[0].ToLowerInvariant()
+          if ((Get-FileHash $stableExe -Algorithm SHA256).Hash.ToLowerInvariant() -ne $stableHash -or $stableCompanion -ne $stableHash) { throw 'Released v195 digest mismatch' }
+          $stableVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($stableExe)
+          if ($stableVersion.FileMajorPart -ne 0 -or $stableVersion.FileMinorPart -ne 195) { throw 'Released v195 identity mismatch' }
+          # No account, Firebase session, live WMS mutation or Stable install.
+          function Assert-StableUnchanged {
+            if ((Get-FileHash $stableExe -Algorithm SHA256).Hash.ToLowerInvariant() -ne $stableHash) { throw 'Stable v195 binary changed' }
+          }
           foreach ($cycle in 1,2) {
             $p = Start-Process $setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -PassThru -Wait
             if ($p.ExitCode -ne 0) { throw 'Install/update candidate failed' }
@@ -49,8 +64,11 @@ jobs:
             Write-Host "Installed version: $($version.FileVersion); path: $exe"
             if ("$($version.FileMajorPart).$($version.FileMinorPart).$($version.FileBuildPart).$($version.FilePrivatePart)" -ne '1.0.0.0') { throw 'Installed version invalid' }
             $p = Start-Process $exe -ArgumentList '--self-test' -PassThru
+            $q = Start-Process $stableExe -ArgumentList '--e100-roster-self-test' -PassThru
             if (!$p.WaitForExit(30000)) { $p.Kill(); throw 'Installed self-test timeout' }
-            if ($p.ExitCode -ne 0) { throw 'Installed self-test failed' }
+            if (!$q.WaitForExit(30000)) { $q.Kill(); throw 'Released v195 self-test timeout' }
+            if ($p.ExitCode -ne 0 -or $q.ExitCode -ne 0) { throw 'Side-by-side native self-test failed' }
+            Assert-StableUnchanged
           }
           # Build a real higher-version fixture, not an official release.
           dotnet build relay-agent-lite/SupraAgentLite.csproj -c Release -p:PlatformTarget=x64 -p:AssemblyVersion=1.0.1.0 -p:FileVersion=1.0.1.0 -p:Version=1.0.1
@@ -93,7 +111,11 @@ jobs:
           Remove-Item $upgrade
           $u = Start-Process (Join-Path $dir 'unins000.exe') -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru -Wait
           if ($u.ExitCode -ne 0 -or (Test-Path (Join-Path $dir 'SUPRA.Agent.Lite.exe'))) { throw 'Uninstall failed' }
-          if ((Get-Content (Join-Path $stable 'stable.txt') -Raw).Trim() -ne 'stable') { throw 'Stable sentinel changed' }
+          Assert-StableUnchanged
+          $q = Start-Process $stableExe -ArgumentList '--e100-roster-self-test' -PassThru
+          if (!$q.WaitForExit(30000)) { $q.Kill(); throw 'Post-uninstall v195 self-test timeout' }
+          if ($q.ExitCode -ne 0) { throw 'Post-uninstall v195 self-test failed' }
+          Write-Host "E541_RELEASED_V195_BINARY_ISOLATION_PASS sha256=$stableHash (network-free self-tests; not live mixed-fleet FIELD)"
           $sha = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLowerInvariant()
           $sha | Set-Content "$setup.sha256"
           @{schema_version=1;channel='agent-lite';version='1.0.0';tag='agent-lite-v1.0.0';source=(git rev-parse HEAD);asset_name=(Split-Path $setup -Leaf);sha256=$sha;size_bytes=(Get-Item $setup).Length;candidate=$true} | ConvertTo-Json | Set-Content relay-agent-lite/dist/agent-lite-candidate.json

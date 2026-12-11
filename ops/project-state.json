@@ -15458,18 +15458,24 @@
     "native_source": "CODED_WINFORMS_DPAPI_RELAY_LISTENER_ROSTER__WINDOWS_CI_PENDING",
     "installer_source": "CODED_INNO_CANDIDATE__NO_RELEASE_OR_SIGNING",
     "native_candidate_ci": {
-      "sha": "9f6aebffebad49f012119d72888cb46dd135394e",
-      "run": 48796335475,
-      "job": 150022362145,
-      "status": "PASS_BUILD_INSTALL_REINSTALL_UNINSTALL_FIXTURE"
+      "sha": "dd46874a36cab6795519a8576f72a0d1869f78be",
+      "run": 48802834261,
+      "job": 150045185668,
+      "status": "PASS_BUILD_INSTALL_UPGRADE_ROLLBACK_UNINSTALL",
+      "artifact_id": 16531063741,
+      "setup_bytes": 6201326,
+      "setup_sha256": "dc40734920cd9e406ec02c94b92e8ead7320d1d696bafac46e7e002c135e5471"
     },
     "scoped_ci": {
-      "sha": "43c9b558f13221562edd9f9dd1161631bb43a2c2",
-      "auth": 48801092887,
-      "emulator": 48801092946,
-      "d172": 48801096965,
-      "authority": 48801096918,
-      "state": 48801094003
+      "sha": "dd46874a36cab6795519a8576f72a0d1869f78be",
+      "auth": 48802833029,
+      "emulator": 48802833558,
+      "d172": 48802833536,
+      "authority": 48802836135,
+      "state": 48802833690,
+      "success": 29,
+      "failure": 17,
+      "skipped": 28
     },
     "roster_source": "CODED_CURRENT_GENERATION_CALL_CHAT_END_KICK__EXACT_TEST_PENDING",
     "roster_candidate_ci": {
@@ -15481,7 +15487,7 @@
       "authority": 48798334300,
       "state": 48798332874
     },
-    "ota_source": "CODED_INDEPENDENT_MANUAL_MANIFEST_SHA_HELPER_ROLLBACK__EXACT_TEST_PENDING",
+    "ota_source": "PASS_WINDOWS_FIXTURE_DD46874__OFFICIAL_CHANNEL_PENDING",
     "rtdb_test": "REAL_EMULATOR_SOURCE_CODED__PENDING",
     "ota_ci_repair": {
       "sha": "43c9b558f13221562edd9f9dd1161631bb43a2c2",
@@ -15491,6 +15497,8 @@
       "rollback": "FAIL_TIMEOUT_BEFORE_INSTALLER_START",
       "repair": "PE_FORMAT_VALIDATION_BEFORE_PROCESS_START",
       "retest": "PENDING"
-    }
+    },
+    "coexistence_test": "CODED_RELEASED_V195_DIGEST_AND_NATIVE_SIDE_BY_SIDE__CI_PENDING",
+    "rules_guard": "CODED_EXACT_E541_PR_ONLY__DEPLOYMENT_UNCHANGED__CI_PENDING"
   }
 }

@@ -55,6 +55,37 @@ jobs:
             else
               python3 tools/d173_e140_release_gate.py --component firestore --preflight
             fi
+          elif [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$GITHUB_HEAD_REF" = "feat/d173-e541-agent-lite" ]; then
+            # E541 explicitly authorizes a distinct Lite capability and its
+            # shared Rules delta. This is a PR-only exact source check, never
+            # permission for the old D171 deployment job to publish E541.
+            # The same full emulator remains mandatory immediately below.
+            python3 - <<'E541'
+          import json, os, subprocess
+          from pathlib import Path
+          event=json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
+          pr=event['pull_request']
+          assert event['number']==1016 and os.environ['GITHUB_REPOSITORY']=='tamnv2/supra-inventory'
+          assert pr['head']['repo']['full_name']=='tamnv2/supra-inventory'
+          assert pr['head']['ref']=='feat/d173-e541-agent-lite' and pr['base']['ref']=='main'
+          base='d819cf329c9db8b3641f5ce4a8cce9681457ac11'
+          rules_source='dd46874a36cab6795519a8576f72a0d1869f78be'
+          assert pr['base']['sha']==base, 'E541 approved base drift'
+          state=json.loads(Path('ops/project-state.json').read_text())
+          lite=state['d173_agent_lite']
+          assert lite['checkpoint']=='D173-E541' and lite['pr']==1016 and lite['base_sha']==base
+          assert lite['owner_code_approved'] is True and lite['owner_scoped_rollout_approved'] is True
+          assert 'D173-E541 — Agent Lite v1.0.0 Owner authorization' in Path('docs/OWNER_DECISIONS.md').read_text()
+          assert state['change_control']['current_change_id']=='D173'
+          assert state['change_control']['accepted_base_change_id']=='D171'
+          # Byte-exact emulator-verified Rules candidate; configuration/indexes
+          # and D172 application remain untouched. Future Rules edits require
+          # a fresh independently tested source pin, not a generic exemption.
+          subprocess.check_call(['git','diff','--quiet',rules_source,'HEAD','--','firebase/firestore.rules','firebase/database.rules.json'])
+          subprocess.check_call(['git','diff','--quiet',base,'HEAD','--','firebase/firestore.indexes.json','firebase.json','obpp1291/'])
+          assert Path('firebase/firestore.rules').read_text().count('match /d169_diag_sessions/{sid}')==1
+          print('E541_EXACT_PR_RULES_SCOPE_PASS__NO_PROVIDER_PERMISSION')
+          E541
           else
             python3 - <<'PY'
           from pathlib import Path
