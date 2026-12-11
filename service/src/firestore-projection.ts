@@ -731,6 +731,23 @@ export function agentLiteRelayStore(env:ProjectionWriteEnv) {
     return s(claim,"firebase_uid")===uid&&s(claim,"agent_admin_user_id")===userId&&s(claim,"agent_instance_id")===primary;
   }
   return {
+    async roster(actor:AgentLiteRelayActor){
+      if(!valid(actor))throw new Error("LITE_ACTOR_INVALID");
+      return withTransaction(async(tx,headers)=>{
+        const [session,projection]=await read(tx,headers,[name("relay_poc_agent_sessions",actor.uid),name("picker_presence_projection","current")]);
+        if(!current(session,actor))return {status:"SESSION_REPLACED",rows:[]};
+        if(n(projection,"schema_version")!==4||s(projection,"presence_source")!=="ANDROID_SESSION_AUTHORITY")return {status:"UNAVAILABLE",rows:[]};
+        const values=projection?.fields?.pickers;
+        const rows=values&&"arrayValue" in values?(values.arrayValue.values||[]):[];
+        return {status:"OK",rows:rows.slice(0,2000).flatMap(v=>{
+          if(!("mapValue" in v))return [];
+          const p={name:"",fields:v.mapValue.fields};
+          if(s(p,"status")!=="PDA_READY"||!s(p,"user_id"))return [];
+          return [{user_id:s(p,"user_id"),employee_code:s(p,"employee_code"),display_name:s(p,"display_name"),
+            contractor_name:s(p,"contractor_name"),app_version:s(p,"app_version"),login_at:s(p,"login_at"),device_seen_at:s(p,"device_seen_at")}];
+        })};
+      });
+    },
     async readiness(actor:AgentLiteRelayActor){
       if(!valid(actor))throw new Error("LITE_ACTOR_INVALID");
       return withTransaction(async(tx,headers)=>{

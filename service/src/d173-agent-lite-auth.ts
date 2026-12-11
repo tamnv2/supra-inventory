@@ -106,6 +106,10 @@ async function handleRelay<T extends AgentLiteUser>(request: Request, env: LiteE
     employeeCode:(user.employee_code||"").slice(0,64),displayName:user.display_name.slice(0,160),
   };
   const store = agentLiteRelayStore(env);
+  if (path === "/api/agent-lite/relay/roster" && request.method === "GET") {
+    const state=await store.roster(actor);
+    return reply(state,state.status==="SESSION_REPLACED"?401:state.status==="UNAVAILABLE"?503:200);
+  }
   if (path === "/api/agent-lite/relay/readiness" && request.method === "GET") {
     const state = await store.readiness(actor);
     return reply(state, state.status === "SESSION_REPLACED" ? 401 : 200);

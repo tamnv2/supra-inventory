@@ -15454,6 +15454,8 @@
         "synthetic fixture secret guard"
       ],
       "status": "REPAIRED_RETEST_PENDING"
-    }
+    },
+    "native_source": "CODED_WINFORMS_DPAPI_RELAY_LISTENER_ROSTER__WINDOWS_CI_PENDING",
+    "installer_source": "CODED_INNO_CANDIDATE__NO_RELEASE_OR_SIGNING"
   }
 }

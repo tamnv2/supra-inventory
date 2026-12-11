@@ -1,0 +1,350 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+using Grpc.Core;
+using Google.Cloud.Firestore.V1;
+using SupraInventoryRelayAgent;
+using Microsoft.Win32;
+
+namespace SupraAgentLite
+{
+    internal static class Program
+    {
+        [STAThread] private static int Main(string[] args)
+        {
+            Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
+            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+            if (args.Contains("--self-test")) return LiteSelfTest.Run();
+            using (var mutex = new Mutex(true, @"Local\SUPRA.Agent.Lite.v1", out var first))
+            {
+                if (!first) return 0;
+                Application.Run(new MainForm());
+            }
+            return 0;
+        }
+    }
+
+    internal static class LocalState
+    {
+        internal static readonly string Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SUPRA Agent Lite", "Data");
+        private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("SUPRA.Agent.Lite.v1");
+        internal static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
+        internal static string Get(Dictionary<string,object> map, string key) => map != null && map.TryGetValue(key,out var v) ? Convert.ToString(v,CultureInfo.InvariantCulture) ?? "" : "";
+        internal static Dictionary<string,object> Map(object v) => v as Dictionary<string,object>;
+        internal static string AccountPath(string user) {
+            using(var sha=SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(user))).Replace("-","").ToLowerInvariant();
+        }
+        internal static void Save(string path, object value) {
+            Directory.CreateDirectory(Root);
+            var target=Path.Combine(Root,path);var temp=target+".tmp";
+            var raw=Encoding.UTF8.GetBytes(Json.Serialize(value));
+            try {
+                var cipher=ProtectedData.Protect(raw,Entropy,DataProtectionScope.CurrentUser);
+                File.WriteAllBytes(temp,cipher);
+                if(File.Exists(target))File.Replace(temp,target,null);else File.Move(temp,target);
+            } finally { Array.Clear(raw,0,raw.Length);if(File.Exists(temp))File.Delete(temp); }
+        }
+        internal static T Load<T>(string path) where T:class {
+            var target=Path.Combine(Root,path);
+            if(!File.Exists(target))return null;
+            var raw=ProtectedData.Unprotect(File.ReadAllBytes(target),Entropy,DataProtectionScope.CurrentUser);
+            try{return Json.Deserialize<T>(Encoding.UTF8.GetString(raw));}finally{Array.Clear(raw,0,raw.Length);}
+        }
+        internal static void Delete(string path){var target=Path.Combine(Root,path);if(File.Exists(target))File.Delete(target);}
+        internal static void Log(string operation,string code){
+            try {
+                Directory.CreateDirectory(Root);
+                var path=Path.Combine(Root,"errors.log");
+                if(File.Exists(path)&&new FileInfo(path).Length>262144)File.Delete(path);
+                File.AppendAllText(path,DateTime.UtcNow.ToString("o")+" "+operation+" "+Regex.Replace(code??"UNKNOWN",@"[^A-Za-z0-9_:-]","")+"\r\n");
+            } catch {}
+        }
+    }
+    internal sealed class ApiException:Exception
+    {
+        internal readonly int Status;
+        internal ApiException(int status,string code):base(code){Status=status;}
+    }
+    internal sealed class LiteSession
+    {
+        public string UserId {get;set;}
+        public string Instance {get;set;}
+        public string DisplayName {get;set;}
+        public string Username {get;set;}
+        public string Renewal {get;set;}
+    }
+    internal sealed class Job
+    {
+        public string Id {get;set;}
+        public string Suffix {get;set;}
+        public string Instance {get;set;}
+        public string State {get;set;}
+        public string Result {get;set;}
+        public string Picklist {get;set;}
+        public string Agent {get;set;}
+        public long SentAt {get;set;}
+    }
+    internal sealed class LiteApi:IDisposable
+    {
+        internal const string Base="https://inventory.supra.cc.cd";
+        internal const string Db="projects/supra-inventory-beta/databases/(default)";
+        private readonly HttpClient http=new HttpClient(new HttpClientHandler { AllowAutoRedirect=false }) {Timeout=TimeSpan.FromSeconds(15)};
+        private readonly SemaphoreSlim renewGate=new SemaphoreSlim(1,1);
+        internal LiteSession Session {get;private set;}
+        private string token="";
+        private DateTime expires=DateTime.MinValue;
+        internal async Task<Dictionary<string,object>> Call(string route,object payload=null,string bearer=null){
+            using(var req=new HttpRequestMessage(payload==null?HttpMethod.Get:HttpMethod.Post,Base+route)){
+                req.Headers.UserAgent.ParseAdd("SUPRA-Agent-Lite/1.0.0");
+                if(!string.IsNullOrEmpty(bearer))req.Headers.Authorization=new AuthenticationHeaderValue("Bearer",bearer);
+                if(payload!=null)req.Content=new StringContent(LocalState.Json.Serialize(payload),Encoding.UTF8,"application/json");
+                using(var res=await http.SendAsync(req).ConfigureAwait(false)){
+                    var map=LocalState.Map(LocalState.Json.DeserializeObject(await res.Content.ReadAsStringAsync().ConfigureAwait(false)));
+                    if(map==null)throw new ApiException((int)res.StatusCode,"INVALID_RESPONSE");
+                    // Structured relay outcomes are authoritative even when HTTP is non-2xx.
+                    if(!res.IsSuccessStatusCode && LocalState.Get(map,"status")=="" &&
+                        LocalState.Get(map,"takeover_grant")=="")throw new ApiException((int)res.StatusCode,LocalState.Get(map,"error"));
+                    return map;
+                }
+            }
+        }
+        private void Accept(Dictionary<string,object> map,string username){
+            var user=LocalState.Map(map["user"]);var next=new LiteSession {
+                UserId=LocalState.Get(user,"user_id"),DisplayName=LocalState.Get(user,"display_name"),
+                Username=username,Instance=LocalState.Get(map,"agent_instance_id"),Renewal=LocalState.Get(map,"renewal_grant")
+            };
+            var nextToken=LocalState.Get(map,"id_token");
+            if(LocalState.Get(map,"session_channel")!="AGENT_LITE"||!Regex.IsMatch(next.Instance??"",@"\Alite-[0-9a-f]{32}\z")||
+                string.IsNullOrEmpty(next.UserId)||string.IsNullOrEmpty(next.Renewal)||string.IsNullOrEmpty(nextToken))throw new ApiException(0,"INVALID_SCOPE");
+            if(!int.TryParse(LocalState.Get(map,"expires_in"),out var ttl)||ttl<=0)throw new ApiException(0,"INVALID_EXPIRY");
+            LocalState.Save("session.dpapi",next);
+            Session=next;token=nextToken;expires=DateTime.UtcNow.AddSeconds(ttl);
+        }
+        internal async Task<Dictionary<string,object>> Login(string user,string proof){
+            var map=await Call("/api/agent-lite/session/login",new {username=user,password=proof,machine=Environment.MachineName});
+            if(LocalState.Get(map,"takeover_grant")=="")Accept(map,user);
+            return map;
+        }
+        internal async Task Takeover(string grant,string user){Accept(await Call("/api/agent-lite/session/takeover",new {takeover_grant=grant}),user);}
+        internal async Task Restore(){
+            Session=LocalState.Load<LiteSession>("session.dpapi");
+            if(Session!=null)await Token();
+        }
+        internal async Task<string> Token(){
+            await renewGate.WaitAsync().ConfigureAwait(false);
+            try{
+                if(Session==null)throw new ApiException(401,"AUTH_REQUIRED");
+                if(DateTime.UtcNow.AddSeconds(45)<expires&&!string.IsNullOrEmpty(token))return token;
+                var current=Session;
+                try {
+                    var result=await Call("/api/agent-lite/session/renew",new {renewal_grant=current.Renewal}).ConfigureAwait(false);
+                    if(LocalState.Get(result,"agent_instance_id")!=current.Instance)throw new ApiException(401,"SESSION_REPLACED");
+                    Accept(result,current.Username);
+                }catch(ApiException e){if(e.Status==401||e.Status==403)Forget();throw;}
+                return token;
+            }finally{renewGate.Release();}
+        }
+        internal async Task<Dictionary<string,object>> Relay(string route,object payload=null){
+            var bearer=await Token();try{return await Call("/api/agent-lite/relay/"+route,payload,bearer);}
+            catch(ApiException e){if(e.Status==401||e.Status==403){expires=DateTime.MinValue;}throw;}
+        }
+        internal async Task Logout(string proof){
+            var map=await Call("/api/agent-lite/session/logout",new {proof},await Token());
+            if(LocalState.Get(map,"status")!="ended")throw new ApiException(0,"LOGOUT_NOT_CONFIRMED");
+            Forget();
+        }
+        internal void Forget(){LocalState.Delete("session.dpapi");Session=null;token="";expires=DateTime.MinValue;}
+        public void Dispose(){http.Dispose();renewGate.Dispose();}
+    }
+
+    // Uses the same Firestore Listen protocol and exact document target as v195.
+    // No recurring result GETs; a lost stream becomes unknown until explicit
+    // reconnect or lookup of the original request ID.
+    internal sealed class ResultListener:IDisposable
+    {
+        private Channel channel;
+        internal async Task Watch(string id,string token,CancellationToken ct){
+            if(!Regex.IsMatch(id,@"\Alite-[0-9]{13}-[0-9a-f]{32}\z"))throw new InvalidOperationException("INVALID_REQUEST_ID");
+            if(channel==null){
+                var native=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"grpc_csharp_ext.x64.dll");
+                if(File.Exists(native))Environment.SetEnvironmentVariable("GRPC_CSHARP_EXT_OVERRIDE_LOCATION",native);
+                var target=new Uri("https://firestore.googleapis.com");
+                var proxy=WebRequest.DefaultWebProxy?.GetProxy(target);
+                if(proxy!=null&&proxy.Host!=target.Host)Environment.SetEnvironmentVariable("grpc_proxy",proxy.GetLeftPart(UriPartial.Authority));
+                channel=new Channel("firestore.googleapis.com",443,new SslCredentials());
+            }
+            var client=new Firestore.FirestoreClient(channel);
+            var headers=new Metadata {{"authorization","Bearer "+token},{"google-cloud-resource-prefix",LiteApi.Db},{"x-goog-request-params","database="+Uri.EscapeDataString(LiteApi.Db)}};
+            using(var call=client.Listen(headers,cancellationToken:ct)){
+                var target=new Target.Types.DocumentsTarget();
+                target.Documents.Add(LiteApi.Db+"/documents/relay_poc_jobs/"+id);
+                await call.RequestStream.WriteAsync(new ListenRequest{Database=LiteApi.Db,AddTarget=new Target{TargetId=1,Documents=target}}).ConfigureAwait(false);
+                while(await call.ResponseStream.MoveNext(ct).ConfigureAwait(false)){
+                    var r=call.ResponseStream.Current;
+                    if(r.TargetChange?.Cause?.Code>0)throw new ApiException(0,"LISTENER_DENIED");
+                    var d=r.DocumentChange?.Document;
+                    if(d!=null&&d.Fields.TryGetValue("status",out var status)&&status.StringValue=="ACK")return;
+                    if(r.DocumentDelete!=null||r.DocumentRemove!=null)throw new ApiException(0,"RESULT_NOT_AVAILABLE");
+                }
+                throw new ApiException(0,"LISTENER_CLOSED");
+            }
+        }
+        public void Dispose(){if(channel!=null){_ = channel.ShutdownAsync();channel=null;}}
+    }
+
+    internal sealed class MainForm:Form
+    {
+        private readonly LiteApi api=new LiteApi();
+        private readonly ResultListener listener=new ResultListener();
+        private readonly CancellationTokenSource lifetime=new CancellationTokenSource();
+        private readonly TextBox username=new TextBox(),password=new TextBox{UseSystemPasswordChar=true},input=new TextBox(),search=new TextBox();
+        private readonly Button login=new Button{Text="Đăng nhập"},otp=new Button{Text="Gửi mã OTP"},logout=new Button{Text="Đăng xuất"},
+            submit=new Button{Text="Gửi Picklist"},refresh=new Button{Text="Làm mới"},recover=new Button{Text="Tra cứu yêu cầu"},logs=new Button{Text="Nhật ký lỗi"};
+        private readonly Label status=new Label{AutoSize=true,Text="Chưa đăng nhập"},identity=new Label{AutoSize=true,Text="SUPRA Agent Lite 1.0.0"};
+        private readonly DataGridView history=Grid(),roster=Grid();
+        private readonly NotifyIcon tray=new NotifyIcon{Icon=SystemIcons.Application,Text="SUPRA Agent Lite",Visible=true};
+        private readonly List<Job> jobs=new List<Job>();
+        private readonly HashSet<string> active=new HashSet<string>(StringComparer.Ordinal);
+        private List<Dictionary<string,object>> people=new List<Dictionary<string,object>>();
+        private bool closing,busyAuth,ready;
+        private string historyPath="";
+        private static DataGridView Grid()=>new DataGridView{Dock=DockStyle.Fill,ReadOnly=true,AllowUserToAddRows=false,AllowUserToDeleteRows=false,RowHeadersVisible=false,AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill,SelectionMode=DataGridViewSelectionMode.FullRowSelect,MultiSelect=false,BackgroundColor=Color.White};
+        private static FlowLayoutPanel Bar()=>new FlowLayoutPanel{Dock=DockStyle.Fill,AutoSize=true,WrapContents=true,Padding=new Padding(5)};
+        private static void Add(FlowLayoutPanel bar,params Control[] controls){foreach(var c in controls)bar.Controls.Add(c);}
+        internal MainForm(){
+            Text="SUPRA Agent Lite v1.0.0";Size=new Size(1150,720);MinimumSize=new Size(850,550);Font=new Font("Segoe UI",10);StartPosition=FormStartPosition.CenterScreen;
+            var root=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=5,ColumnCount=1};root.RowStyles.Add(new RowStyle(SizeType.AutoSize));root.RowStyles.Add(new RowStyle(SizeType.AutoSize));root.RowStyles.Add(new RowStyle(SizeType.AutoSize));root.RowStyles.Add(new RowStyle(SizeType.Percent,100));root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            Controls.Add(root);username.Width=145;password.Width=150;input.Width=185;search.Width=220;
+            var auth=Bar();Add(auth,identity,new Label{Text="Tài khoản",AutoSize=true},username,new Label{Text="Mật khẩu / OTP",AutoSize=true},password,login,otp,logout);root.Controls.Add(auth,0,0);
+            var action=Bar();Add(action,new Label{Text="Picklist",AutoSize=true},input,submit,refresh,recover,logs);root.Controls.Add(action,0,1);
+            var filter=Bar();Add(filter,new Label{Text="Tìm nhân sự",AutoSize=true},search,status);root.Controls.Add(filter,0,2);
+            var split=new SplitContainer{Dock=DockStyle.Fill,Orientation=Orientation.Horizontal};root.Controls.Add(split,0,3);
+            split.Panel1.Controls.Add(roster);split.Panel2.Controls.Add(history);
+            roster.Columns.Add("Code","Mã NV");roster.Columns.Add("Name","Họ tên");roster.Columns.Add("Contractor","Nhà thầu");roster.Columns.Add("Version","PDA");roster.Columns.Add("Login","Đăng nhập");roster.Columns.Add("Seen","Hoạt động");
+            history.Columns.Add("Time","Thời gian");history.Columns.Add("Input","Đã gửi");history.Columns.Add("State","Trạng thái");history.Columns.Add("Result","Kết quả");history.Columns.Add("Picklist","Picklist");history.Columns.Add("Agent","Agent xử lý");
+            root.Controls.Add(new Label{Text="SUPRA Agent Lite • Không điều phối HA / WMS",Dock=DockStyle.Fill,AutoSize=true},0,4);
+            foreach(var b in new[]{login,otp,logout,submit,refresh,recover,logs})b.AutoSize=true;
+            login.Click+=async(s,e)=>await Login();otp.Click+=async(s,e)=>await Safe(async()=>{await api.Call("/api/auth/privileged-code",new{username=username.Text.Trim()});status.Text="Đã yêu cầu mã OTP";});
+            logout.Click+=async(s,e)=>await EndSession();
+            submit.Click+=async(s,e)=>await Submit();
+            input.KeyDown+=async(s,e)=>{if(e.KeyCode==Keys.Enter){e.SuppressKeyPress=true;await Submit();}};
+            refresh.Click+=async(s,e)=>await Safe(RefreshState);
+            recover.Click+=async(s,e)=>{if(history.CurrentRow?.Tag is Job j)await Safe(()=>Recover(j));};
+            search.TextChanged+=(s,e)=>RenderRoster();
+            logs.Click+=(s,e)=>{try{Directory.CreateDirectory(LocalState.Root);Process.Start("explorer.exe",LocalState.Root);}catch(Exception ex){Error("LOGS",ex);}};
+            var menu=new ContextMenuStrip();menu.Items.Add("Mở Agent Lite",null,(s,e)=>{Show();WindowState=FormWindowState.Normal;Activate();});menu.Items.Add("Thoát",null,async(s,e)=>await Exit());tray.ContextMenuStrip=menu;
+            tray.DoubleClick+=(s,e)=>{Show();WindowState=FormWindowState.Normal;Activate();};
+            Resize+=(s,e)=>{if(WindowState==FormWindowState.Minimized)Hide();};
+            FormClosing+=(s,e)=>{if(!closing&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;Hide();}};
+            Shown+=async(s,e)=>{await Safe(async()=>{await api.Restore();if(api.Session!=null){LoadAccount();await RefreshState();await RecoverAll();}});Buttons();};
+            Buttons();
+        }
+        private void Buttons(){var logged=api.Session!=null;login.Enabled=!logged&&!busyAuth;otp.Enabled=!logged&&!busyAuth;logout.Enabled=logged&&!busyAuth&&active.Count==0;submit.Enabled=logged&&ready&&active.Count<8;input.Enabled=submit.Enabled;refresh.Enabled=logged&&!busyAuth;recover.Enabled=logged&&!busyAuth;identity.Text=logged?"SUPRA Agent Lite • "+api.Session.DisplayName:"SUPRA Agent Lite 1.0.0";}
+        private void Error(string op,Exception e){var code=e is ApiException ae?ae.Message:e.GetType().Name;LocalState.Log(op,code);status.Text="Lỗi: "+code;ready=false;Buttons();}
+        private async Task Safe(Func<Task> action){try{await action();}catch(Exception e){Error("REQUEST",e);}finally{Buttons();}}
+        private async Task Login(){
+            if(busyAuth||api.Session!=null)return;busyAuth=true;Buttons();
+            var user=username.Text.Trim();var proof=password.Text;password.Clear();
+            try{
+                var map=await api.Login(user,proof);var grant=LocalState.Get(map,"takeover_grant");
+                if(grant!=""&&MessageBox.Show(this,"Tài khoản đã có phiên Agent. Thay thế phiên hiện tại?","Xác nhận",MessageBoxButtons.YesNo,MessageBoxIcon.Warning)==DialogResult.Yes)await api.Takeover(grant,user);
+                if(api.Session!=null){LoadAccount();await RefreshState();await RecoverAll();}
+            }catch(Exception ex){Error("LOGIN",ex);}finally{busyAuth=false;Buttons();}
+        }
+        private void LoadAccount(){
+            historyPath="history-"+LocalState.AccountPath(api.Session.UserId)+".dpapi";
+            jobs.Clear();jobs.AddRange(LocalState.Load<List<Job>>(historyPath)??new List<Job>());RenderHistory();
+        }
+        private void Persist(){if(historyPath!="")LocalState.Save(historyPath,jobs);}
+        private void RenderHistory(){history.Rows.Clear();foreach(var j in jobs.OrderByDescending(x=>x.SentAt)){
+            int i=history.Rows.Add(DateTimeOffset.FromUnixTimeMilliseconds(j.SentAt).ToLocalTime().ToString("dd/MM HH:mm:ss"),j.Suffix,j.State,j.Result,j.Picklist,j.Agent);history.Rows[i].Tag=j;
+        }}
+        private void RenderRoster(){roster.Rows.Clear();var q=search.Text.Trim();foreach(var p in people){
+            string[] row={"employee_code","display_name","contractor_name","app_version","login_at","device_seen_at"};
+            var values=row.Select(k=>LocalState.Get(p,k)).ToArray();
+            if(q.Length==0||values.Any(x=>x.IndexOf(q,StringComparison.CurrentCultureIgnoreCase)>=0))roster.Rows.Add(values);
+        }}
+        private async Task RefreshState(){
+            var r=await api.Relay("readiness");ready=LocalState.Get(r,"status")=="OK"&&r.TryGetValue("ready",out var v)&&v is bool b&&b;
+            if(LocalState.Get(r,"status")=="SESSION_REPLACED"){api.Forget();people.Clear();jobs.Clear();RenderRoster();RenderHistory();throw new ApiException(401,"SESSION_REPLACED");}
+            status.Text=ready?"Kết nối • PRIMARY sẵn sàng":"PRIMARY chưa sẵn sàng";
+            Buttons();
+            var rosterResult=await api.Relay("roster");
+            if(LocalState.Get(rosterResult,"status")!="OK")throw new ApiException(0,"ROSTER_UNAVAILABLE");
+            people=((System.Collections.IEnumerable)rosterResult["rows"]).Cast<object>().Select(LocalState.Map).Where(x=>x!=null).ToList();RenderRoster();
+        }
+        private async Task Submit(){
+            if(!submit.Enabled||api.Session==null)return;var suffix=input.Text.Trim();
+            if(!Regex.IsMatch(suffix,@"\A[0-9]{3,20}\z")){status.Text="Picklist phải gồm 3–20 chữ số";return;}
+            if(jobs.Any(j=>j.Instance==api.Session.Instance&&j.Suffix==suffix&&(j.State=="PENDING"||j.State=="SENDING"||j.State=="UNKNOWN"))){status.Text="Đã có yêu cầu cùng Picklist chưa xác định; tra cứu yêu cầu cũ.";return;}
+            var now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var job=new Job{Id="lite-"+now+"-"+Guid.NewGuid().ToString("N"),Suffix=suffix,Instance=api.Session.Instance,State="SENDING",SentAt=now};
+            jobs.Add(job);active.Add(job.Id);input.Clear();Buttons();RenderHistory();
+            try{
+                Persist(); // Durable local identity before any network mutation.
+                var map=await api.Relay("submit",new{request_id=job.Id,suffix=job.Suffix});Apply(job,map);
+                if(job.State=="PENDING")await Observe(job);
+            }catch(Exception ex){job.State="UNKNOWN";Error("SUBMIT",ex);}finally{active.Remove(job.Id);Persist();RenderHistory();Buttons();}
+        }
+        private void Apply(Job j,Dictionary<string,object> map){
+            var state=LocalState.Get(map,"status");
+            if(state=="ACK"){j.State="ACK";j.Result=LocalState.Get(map,"lookup_status");j.Picklist=LocalState.Get(map,"resolved_picklist_code");j.Agent=LocalState.Get(map,"agent_login_name");}
+            else if(state=="NOT_FOUND"){j.State="UNKNOWN";j.Result="NOT_FOUND";}
+            else if(state=="SESSION_REPLACED"){j.State="UNKNOWN";j.Result=state;ready=false;}
+            else{j.State=string.IsNullOrEmpty(state)?"UNKNOWN":state;j.Result=LocalState.Get(map,"reason");}
+            Persist();RenderHistory();
+        }
+        private async Task Observe(Job j){
+            using(var ct=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token)){
+                ct.CancelAfter(TimeSpan.FromSeconds(50));
+                try{
+                    await listener.Watch(j.Id,await api.Token(),ct.Token);
+                    Apply(j,await api.Relay("result/"+j.Id));
+                }catch(Exception ex){j.State="UNKNOWN";j.Result="Cần tra cứu lại";LocalState.Log("LISTEN",ex.GetType().Name);}
+            }
+        }
+        private async Task Recover(Job j){
+            if(api.Session==null||j.Instance!=api.Session.Instance||j.State=="ACK"||!active.Add(j.Id))return;
+            Buttons();try{Apply(j,await api.Relay("result/"+j.Id));if(j.State=="PENDING")await Observe(j);}
+            finally{active.Remove(j.Id);Persist();RenderHistory();Buttons();}
+        }
+        private async Task RecoverAll(){foreach(var j in jobs.Where(x=>x.Instance==api.Session.Instance&&(x.State=="SENDING"||x.State=="PENDING"||x.State=="UNKNOWN")).Take(8).ToArray())await Safe(()=>Recover(j));}
+        private async Task EndSession(){
+            if(api.Session==null||active.Count!=0)return;
+            using(var dialog=new AgentPasswordVerificationDialog(api.Session.Username,"Đăng xuất Agent Lite","Nhập mật khẩu hoặc OTP hiện tại.","Đăng xuất")){
+                if(dialog.ShowDialog(this)!=DialogResult.OK)return;
+                await Safe(async()=>{await api.Logout(dialog.PasswordValue);jobs.Clear();people.Clear();ready=false;RenderRoster();RenderHistory();status.Text="Đã đăng xuất";});
+            }
+        }
+        private async Task Exit(){Show();Activate();if(api.Session!=null){await EndSession();if(api.Session!=null)return;}closing=true;Close();}
+        protected override void OnFormClosed(FormClosedEventArgs e){lifetime.Cancel();tray.Visible=false;tray.Dispose();listener.Dispose();api.Dispose();lifetime.Dispose();base.OnFormClosed(e);}
+    }
+    internal static class LiteSelfTest
+    {
+        internal static int Run(){
+            try{
+                if(LocalState.AccountPath("a")==LocalState.AccountPath("b"))return 1;
+                var id="lite-"+DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+"-"+Guid.NewGuid().ToString("N");
+                if(!Regex.IsMatch(id,@"\Alite-[0-9]{13}-[0-9a-f]{32}\z"))return 2;
+                var file="selftest-"+Guid.NewGuid().ToString("N")+".dpapi";
+                try{LocalState.Save(file,new List<Job>{new Job{Id=id,State="UNKNOWN"}});if(LocalState.Load<List<Job>>(file)[0].Id!=id)return 3;}finally{LocalState.Delete(file);}
+                using(var form=new MainForm()){if(!form.Text.Contains("Lite"))return 4;}
+                return 0;
+            }catch{return 5;}
+        }
+    }
+}
