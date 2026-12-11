@@ -15708,7 +15708,13 @@
         "native visual verification",
         "authenticated mixed-fleet and usage evidence",
         "protected new-source deployment/distribution receipts"
-      ]
+      ],
+      "latest_source_repair": {
+        "prior_sha": "a7dc05398b70dcc62a21d00fe13816d2be935dd8",
+        "authority_failed_run": 48857249277,
+        "root_cause": "STALE_DERIVED_CURRENT_CONTEXT_PR1017_E541",
+        "status": "REPAIRED_POINTER_AND_NATIVE_STALE_ROSTER_FENCE__EXACT_CI_PENDING"
+      }
     }
   }
 }

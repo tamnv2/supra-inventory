@@ -49,8 +49,12 @@ namespace SupraAgentLite {
             entry.Controls.Add(new Label{Text="Picklist:",AutoSize=true,Anchor=AnchorStyles.Left},0,0);input.Dock=DockStyle.Fill;input.Margin=new Padding(5,8,5,0);entry.Controls.Add(input,1,0);Style(submit,Green);entry.Controls.Add(submit,2,0);pick.Controls.Add(entry,0,1);top.Controls.Add(pick,0,0);
             var state=Card();state.BackColor=Color.FromArgb(234,246,240);state.RowStyles.Add(new RowStyle(SizeType.AutoSize));state.RowStyles.Add(new RowStyle(SizeType.Percent,100));
             primaryStatus.Font=new Font("Segoe UI",14,FontStyle.Bold);state.Controls.Add(primaryStatus,0,0);
-            var stateLine=Strip();stateLine.Padding=Padding.Empty;status.AutoSize=true;status.MaximumSize=new Size(390,0);status.ForeColor=Ink;status.Font=new Font("Segoe UI",9);
-            Style(recover,Amber,true);syncStatus.ForeColor=Green;syncStatus.Font=new Font("Segoe UI",9,FontStyle.Bold);Add(stateLine,syncStatus,status,recover);state.Controls.Add(stateLine,0,1);top.Controls.Add(state,1,0);root.Controls.Add(top,0,2);
+            var stateLine=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=2,Margin=Padding.Empty};
+            stateLine.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));stateLine.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            stateLine.RowStyles.Add(new RowStyle(SizeType.AutoSize));stateLine.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+            status.AutoSize=false;status.Dock=DockStyle.Fill;status.AutoEllipsis=true;status.TextAlign=ContentAlignment.MiddleLeft;status.ForeColor=Ink;status.Font=new Font("Segoe UI",9);
+            Style(recover,Amber,true);recover.Anchor=AnchorStyles.Right;syncStatus.AutoSize=false;syncStatus.Height=22;syncStatus.Dock=DockStyle.Fill;syncStatus.AutoEllipsis=true;syncStatus.ForeColor=Green;syncStatus.Font=new Font("Segoe UI",9,FontStyle.Bold);
+            stateLine.Controls.Add(syncStatus,0,0);stateLine.SetColumnSpan(syncStatus,2);stateLine.Controls.Add(status,0,1);stateLine.Controls.Add(recover,1,1);state.Controls.Add(stateLine,0,1);top.Controls.Add(state,1,0);root.Controls.Add(top,0,2);
             var devices=Card(3);devices.Margin=new Padding(12,5,12,7);devices.Padding=new Padding(10,7,10,10);
             devices.RowStyles.Add(new RowStyle(SizeType.AutoSize));devices.RowStyles.Add(new RowStyle(SizeType.AutoSize));devices.RowStyles.Add(new RowStyle(SizeType.Percent,100));
             devices.Controls.Add(Heading("Danh sách thiết bị",14),0,0);

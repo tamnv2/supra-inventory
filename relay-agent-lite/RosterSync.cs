@@ -47,7 +47,7 @@ namespace SupraAgentLite {
         }
         private void UpdateRosterStatus(){
             if(IsDisposed)return;
-            syncStatus.Text=api.Session==null?"Chưa kết nối":rosterConnected?"Tự động cập nhật • Realtime":"Tự động cập nhật • định kỳ 5 phút";
+            syncStatus.Text=api.Session==null?"Chưa kết nối":rosterConnected?"Picker/Lite realtime · Web/Agent 5 phút":"Đối soát khi mở · 5 phút";
         }
         private void RosterUi(string instance,CancellationToken ct,Action action){
             if(ct.IsCancellationRequested||IsDisposed||!IsHandleCreated)return;
@@ -74,7 +74,7 @@ namespace SupraAgentLite {
                     if(ex is ApiException ae&&ae.Message=="ROSTER_LISTENER_DENIED")delay=300000;
                 }
                 if(ct.IsCancellationRequested)break;
-                RosterUi(instance,ct,()=>{rosterConnected=false;ready=false;UpdateRosterStatus();Buttons();QueueRosterRefresh();});
+                RosterUi(instance,ct,()=>{rosterConnected=false;InvalidateRoster();UpdateRosterStatus();QueueRosterRefresh();});
                 try{await Task.Delay(delay,ct);}catch(OperationCanceledException){break;}
                 delay=Math.Min(60000,Math.Max(2000,delay*2));
             }

@@ -375,9 +375,12 @@ namespace SupraAgentLite
                 }
             }catch(Exception ex){Error("LOGIN",ex);}finally{busyAuth=false;Buttons();}
         }
+        private void InvalidateRoster(){
+            ready=false;people.Clear();rosterSignature="";lastRosterUtc=DateTime.MinValue;
+            roster.Rows.Clear();Buttons();
+        }
         private void ResetAccountView(){
-            StopRosterSync();ready=false;historyPath="";jobs.Clear();people.Clear();rosterSignature="";
-            roster.Rows.Clear();
+            StopRosterSync();historyPath="";jobs.Clear();InvalidateRoster();
         }
         private void LoadAccount(){
             var session=api.Session;
@@ -416,12 +419,13 @@ namespace SupraAgentLite
         }roster.ClearSelection();if(key!=""){foreach(DataGridViewRow r in roster.Rows){if(r.Tag is Dictionary<string,object> item&&RowKey(item)==key){roster.CurrentCell=r.Cells[0];r.Selected=true;break;}}}if(top>=0&&top<roster.Rows.Count)roster.FirstDisplayedScrollingRowIndex=top;
         }finally{roster.ResumeLayout();Buttons();}}
         private async Task RefreshState(){
+            var instance=api.Session?.Instance;
+            if(instance==null){InvalidateRoster();return;}
             var ownsBusy=!busyRoster;
             if(ownsBusy){busyRoster=true;Buttons();}
             try{
-                var instance=api.Session?.Instance;
                 var rosterResult=await api.Relay("roster");
-                if(instance==null||api.Session?.Instance!=instance)return;
+                if(api.Session?.Instance!=instance){InvalidateRoster();return;}
                 if(LocalState.Get(rosterResult,"status")!="OK")throw new ApiException(0,"ROSTER_UNAVAILABLE");
                 ready=rosterResult.TryGetValue("ready",out var v)&&v is bool b&&b;
                 status.Text=(ready?"Kết nối • PRIMARY sẵn sàng":"PRIMARY chưa sẵn sàng")+
@@ -429,7 +433,8 @@ namespace SupraAgentLite
                 var next=((System.Collections.IEnumerable)rosterResult["rows"]).Cast<object>().Select(LocalState.Map).Where(x=>x!=null).ToList();
                 var signature=LocalState.Json.Serialize(next);if(signature!=rosterSignature){people=next;rosterSignature=signature;RenderRoster();}
                 lastRosterUtc=DateTime.UtcNow;UpdateRosterStatus();
-            }finally{if(ownsBusy){busyRoster=false;Buttons();}}
+            }catch{InvalidateRoster();throw;}
+            finally{if(ownsBusy){busyRoster=false;Buttons();}}
         }
         private static string ActionId()=>"lite-act-"+DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+"-"+Guid.NewGuid().ToString("N");
         private async Task RosterAction(string kind){
@@ -522,6 +527,9 @@ namespace SupraAgentLite
             ready=true;Buttons();RenderRoster();
             if(roster.Rows.Count!=0||ready||submit.Enabled||call.Enabled||kick.Enabled||unlock.Enabled||jobs.Count!=1)return false;
             if(IsUnresolved(new Job{State="ACK"})||!IsUnresolved(new Job{State="UNKNOWN"}))return false;
+            people.Add(new Dictionary<string,object>{{"display_name","stale"}});roster.Rows.Add("stale");rosterSignature="stale";
+            InvalidateRoster();
+            if(roster.Rows.Count!=0||people.Count!=0||ready||rosterSignature!=""||jobs.Count!=1||submit.Enabled)return false;
             historyPath="synthetic-history";roster.Rows.Add("synthetic");ResetAccountView();
             return roster.Rows.Count==0&&jobs.Count==0&&people.Count==0&&historyPath==""&&roster.Columns.Count==8&&exit.Text=="Thoát phần mềm";
         }
