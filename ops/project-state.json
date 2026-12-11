@@ -15732,6 +15732,21 @@
         "d172_run": 48857636785,
         "d171_failed_run": 48857636768,
         "status": "NATIVE_AND_SCOPED_PASS__OVERALL_CI_FAIL__NEW_HEAD_RETEST_REQUIRED"
+      },
+      "neutral_ui_and_kick_candidate": {
+        "status": "SOURCE_CODED__NATIVE_CI_FIELD_PENDING",
+        "prior_sha": "ae75bb22b3dfc5ee5d8af891a0cd3604f3250304",
+        "prior_native_run": 48865073572,
+        "prior_scoped_run": 48865073542,
+        "scope": "LITE_NEUTRAL_LAYOUT_AND_EXACT_KICK_RECEIPT__NO_PROVIDER_OR_HOST_CHANGE",
+        "remaining": [
+          "native screenshot DPI",
+          "real kick PDA logout and mixed fleet",
+          "Office scoped transport",
+          "complete roster events",
+          "approved Remote transport and security scope",
+          "official gates"
+        ]
       }
     }
   }

@@ -81,7 +81,8 @@ namespace SupraAgentLite
     internal sealed class ApiException:Exception
     {
         internal readonly int Status;
-        internal ApiException(int status,string code):base(code){Status=status;}
+        internal readonly bool AuthorityRevoked;
+        internal ApiException(int status,string code,bool authorityRevoked=false):base(code){Status=status;AuthorityRevoked=authorityRevoked;}
     }
     internal sealed class LiteSession
     {
@@ -125,7 +126,8 @@ namespace SupraAgentLite
                     if(map==null)throw new ApiException((int)res.StatusCode,"INVALID_RESPONSE");
                     // Structured relay outcomes are authoritative even when HTTP is non-2xx.
                     if(!res.IsSuccessStatusCode && LocalState.Get(map,"status")=="" &&
-                        LocalState.Get(map,"takeover_grant")=="")throw new ApiException((int)res.StatusCode,LocalState.Get(map,"error"));
+                        LocalState.Get(map,"takeover_grant")=="")throw new ApiException((int)res.StatusCode,
+                        LocalState.Get(map,"error"),map.TryGetValue("authority_revoked",out var revoked)&&revoked is bool applied&&applied);
                     return map;
                 }
             }
@@ -310,8 +312,9 @@ namespace SupraAgentLite
             appIcon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);if(appIcon!=null){Icon=appIcon;tray.Icon=appIcon;}
             BuildFinalLayout();
             roster.Columns.Add("Kind","Loại");roster.Columns.Add("Code","Mã NV");roster.Columns.Add("Name","Họ tên / Máy");roster.Columns.Add("Contractor","Nhà thầu");roster.Columns.Add("Version","Phiên bản");roster.Columns.Add("Login","Đăng nhập");roster.Columns.Add("Seen","Hoạt động");roster.Columns.Add("Contact","Liên hệ");
-            float[] weights={15,9,17,11,9,14,13,12};
-            for(int i=0;i<weights.Length;i++){roster.Columns[i].FillWeight=weights[i];roster.Columns[i].MinimumWidth=52;roster.Columns[i].SortMode=DataGridViewColumnSortMode.NotSortable;}
+            float[] weights={15,8,16,10,8,13,13,17};
+            int[] widths={158,84,168,105,84,137,136,178};
+            for(int i=0;i<weights.Length;i++){roster.Columns[i].FillWeight=weights[i];roster.Columns[i].MinimumWidth=widths[i];roster.Columns[i].SortMode=DataGridViewColumnSortMode.NotSortable;}
             exit.Click+=async(s,e)=>await Exit();
             unlock.Click+=async(s,e)=>await Safe(UnlockPicker);
             login.Click+=async(s,e)=>await Login();otp.Click+=async(s,e)=>await Safe(async()=>{await api.Call("/api/auth/privileged-code",new{username=username.Text.Trim()});status.Text="Đã yêu cầu mã OTP";});
@@ -345,9 +348,9 @@ namespace SupraAgentLite
             // Keep pending job objects for durable same-ID recovery, but never
             // expose another account's rows after the active session is revoked.
             if(!logged){ready=false;StopRosterSync();}
-            roster.Visible=logged;loginPanel.Visible=!logged;loginPanel.Parent.Visible=!logged;accountPanel.Visible=logged;logout.Visible=logged;
+            loginPanel.Visible=!logged;loginPanel.Parent.Visible=!logged;accountPanel.Visible=logged;logout.Visible=logged;
             primaryStatus.Text=!logged?"Chưa đăng nhập":ready?"PRIMARY sẵn sàng":"PRIMARY chưa sẵn sàng";
-            primaryStatus.ForeColor=ready&&logged?Color.FromArgb(5,110,55):Color.FromArgb(170,86,10);
+            UpdateFinalLayoutState(logged);
             exit.Enabled=!busyAuth&&!busyUpdate&&!busyRoster&&active.Count==0;
             unlock.Enabled=logged&&!busyAuth&&!busyUpdate&&!busyRoster;
             update.Enabled=!busyAuth&&!busyRoster&&!busyUpdate&&active.Count==0;
@@ -437,6 +440,11 @@ namespace SupraAgentLite
             finally{if(ownsBusy){busyRoster=false;Buttons();}}
         }
         private static string ActionId()=>"lite-act-"+DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+"-"+Guid.NewGuid().ToString("N");
+        // Do not infer actual PDA logout from a server receipt. Never replay a
+        // kick against a potentially newer session after an ambiguous response.
+        internal static bool KickReceiptValid(Dictionary<string,object> response,long generation)=>
+            generation>0&&generation<long.MaxValue&&LocalState.Get(response,"status")=="OK"&&
+            long.TryParse(LocalState.Get(response,"revoked_generation"),NumberStyles.None,CultureInfo.InvariantCulture,out var next)&&next==generation+1;
         private async Task RosterAction(string kind){
             var target=SelectedPicker;if(target==null||api.Session==null||busyRoster||busyAuth||busyUpdate)return;
             var instance=api.Session.Instance;
@@ -462,8 +470,19 @@ namespace SupraAgentLite
                 else response=await api.Relay("contact",new{user_id=user,generation,request_id=id,kind,message,call_id=LocalState.Get(target,"call_id")});
                 var outcome=LocalState.Get(response,"status");
                 if(outcome!="OK")throw new ApiException(0,"ROSTER_"+outcome);
-                await RefreshState();status.Text="Thao tác thành công";
-            }catch(Exception e){Error("ROSTER_ACTION",e);}finally{busyRoster=false;Buttons();}
+                if(kind=="kick"&&!KickReceiptValid(response,generation))throw new ApiException(0,"LITE_KICK_UNCERTAIN");
+                // Preserve the authoritative outcome even if the following
+                // read-only reconciliation fails. A receipt is not PDA FIELD proof.
+                var receipt=kind=="kick"?"Đã thu hồi phiên máy chủ; chờ PDA cập nhật.":"Đã gửi thao tác tới hệ thống.";
+                try{await RefreshState();status.Text=receipt;}
+                catch(Exception refreshError){Error("ROSTER_REFRESH_AFTER_ACTION",refreshError);status.Text=receipt+" Chưa làm mới được danh sách.";}
+            }catch(Exception e){
+                if(kind=="kick"){
+                    InvalidateRoster();Error("ROSTER_KICK",e);
+                    if(e is ApiException failure&&failure.AuthorityRevoked)
+                        status.Text="Đã thu hồi phiên máy chủ; chưa xác nhận tín hiệu PDA. Không kích lại tự động.";
+                }else Error("ROSTER_ACTION",e);
+            }finally{busyRoster=false;Buttons();}
         }
         private async Task Submit(){
             if(!submit.Enabled||api.Session==null)return;var suffix=input.Text.Trim();
@@ -571,7 +590,11 @@ namespace SupraAgentLite
                 if(!Regex.IsMatch(id,@"\Alite-[0-9]{13}-[0-9a-f]{32}\z"))return 2;
                 var file="selftest-"+Guid.NewGuid().ToString("N")+".dpapi";
                 try{LocalState.Save(file,new List<Job>{new Job{Id=id,State="UNKNOWN"}});if(LocalState.Load<List<Job>>(file)[0].Id!=id)return 3;}finally{LocalState.Delete(file);}
-                using(var form=new MainForm()){if(!form.Text.Contains("Lite")||!form.RevokedViewSelfTest())return 4;}
+                using(var form=new MainForm()){if(!form.Text.Contains("Lite")||!form.RevokedViewSelfTest()||!form.FinalLayoutSelfTest())return 4;}
+                var kickReceipt=new Dictionary<string,object>{{"status","OK"},{"revoked_generation",8L}};
+                if(!MainForm.KickReceiptValid(kickReceipt,7)||MainForm.KickReceiptValid(kickReceipt,8)||
+                    MainForm.KickReceiptValid(new Dictionary<string,object>{{"status","OK"}},7)||
+                    MainForm.KickReceiptValid(new Dictionary<string,object>{{"status","UNKNOWN"},{"revoked_generation",8L}},7))return 8;
                 if(!LiteApi.IsRevoked(new ApiException(401,"SESSION_REPLACED"))||
                     !LiteApi.IsRevoked(new ApiException(409,"LITE_SESSION_REPLACED"))||
                     !LiteApi.IsRevoked(new ApiException(403,"LITE_OPERATOR_REQUIRED"))||
