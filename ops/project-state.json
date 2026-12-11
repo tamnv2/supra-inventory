@@ -7696,8 +7696,8 @@
     "journal": "ops/change-continuity/D173.json",
     "working_branch": "release/d173-rust-v2.0.1",
     "pr": 1013,
-    "latest_checkpoint_id": "D173-E534",
-    "checkpoint_date_vn": "2026-12-10",
+    "latest_checkpoint_id": "D173-E535",
+    "checkpoint_date_vn": "2026-12-11",
     "capture_policy": "AGGREGATE_ALL_MATERIAL_FACTS_IN_ATOMIC_BATCH__VERIFY_READBACK__NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
     "owner_release_gate": "RUST_2_0_1_OWNER_AUTHORIZED_AFTER_FULL_PARITY_AND_SIGNED_OTA__HOLD",
@@ -15377,7 +15377,7 @@
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
     "code": "E531_PARTIAL_NATIVE_PARITY",
-    "ci": "E534_EXACT_RETEST_PENDING",
+    "ci": "E535_EXACT_RETEST_PENDING",
     "release": "HOLD_INCOMPLETE_PARITY",
     "field_pass": false,
     "owner_pass": false,
@@ -16085,7 +16085,7 @@
       "operational_regression_run": 48474191556
     },
     "branch": "release/d173-rust-v2.0.1",
-    "checkpoint": "D173-E534",
+    "checkpoint": "D173-E535",
     "e525_201": {
       "checkpoint": "D173-E525",
       "target_version": "2.0.1",
@@ -16223,6 +16223,24 @@
       "continuity_job": 149189271935,
       "failure": "CHANGE_CONTINUITY_GUARD_FAIL: kind/status missing: D173-E533",
       "repair": "Use established TECHNICAL_FINDING journal kind; append audit trail; preserve guard and candidate source.",
+      "release_held": true
+    },
+    "e535": {
+      "previous_exact_ci": {
+        "source_sha": "19ac366ff0259c2f04f77c6a5d5ab545b36d4d0c",
+        "core": 48557420820,
+        "authority": 48557421477,
+        "continuity": 48557420777,
+        "isolation": 48557420705,
+        "operational": 48557420685,
+        "jobs_pass": 14,
+        "jobs_total": 14,
+        "windows_job": 149195302680,
+        "full_visual": false,
+        "full_mixed": false,
+        "signed_upgrade": false
+      },
+      "source_changes": "Port v195 contact choice and multiline 200 UTF-16 chat editor with live count, cancellation and no implicit Enter send; preserve original typed target/session fences and protected proof dialogs. Exercise actual popup HWNDs through the existing isolated native startup smoke.",
       "release_held": true
     }
   }

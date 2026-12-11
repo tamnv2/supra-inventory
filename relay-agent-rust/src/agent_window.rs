@@ -1889,9 +1889,9 @@ fn register_roster_toolbar(instance:H)->io::Result<()>{
 // Owned proof window; keep worker events flowing without a nested loop.
 const PROOF_CLASS:&str="SupraInventoryRustV2ActionProof";
 #[derive(Clone,Copy)]
-enum ProofKind{Logout,Exit,UnlockWeb,StopWeb,ResetWeb,Sku,Bulk(usize),RosterRemote,RosterChat}
+enum ProofKind{Logout,Exit,UnlockWeb,StopWeb,ResetWeb,Sku,Bulk(usize),RosterRemote,RosterChoice,RosterChat}
 impl ProofKind{
-    fn title(self)->&'static str{match self{Self::Logout=>"Đăng xuất Agent",Self::Exit=>"Tắt SUPRA Inventory Agent",Self::UnlockWeb=>"Hiện Web Confirm",Self::StopWeb=>"Tắt Web Confirm",Self::ResetWeb=>"Xác nhận xóa phiên Web",Self::Sku=>"Xác nhận cập nhật SKU",Self::Bulk(_)=>"Xác nhận Kích toàn bộ user",Self::RosterRemote=>"Xác thực Agent",Self::RosterChat=>"Gửi chat Picker"}}
+    fn title(self)->&'static str{match self{Self::Logout=>"Đăng xuất Agent",Self::Exit=>"Tắt SUPRA Inventory Agent",Self::UnlockWeb=>"Hiện Web Confirm",Self::StopWeb=>"Tắt Web Confirm",Self::ResetWeb=>"Xác nhận xóa phiên Web",Self::Sku=>"Xác nhận cập nhật SKU",Self::Bulk(_)=>"Xác nhận Kích toàn bộ user",Self::RosterRemote=>"Xác thực Agent",Self::RosterChoice=>"Liên hệ Picker",Self::RosterChat=>"Gửi thông báo tới Picker"}}
     fn message(self)->&'static str{match self{
         Self::Logout=>"Nhập mật khẩu xác nhận. admin/tamnv2 dùng mã một lần hoặc mật khẩu khẩn cấp; VPS chỉ dùng mã một lần.",
         Self::Exit=>"Nhập mật khẩu xác nhận để tắt Agent. admin/tamnv2 dùng mã một lần hoặc mật khẩu khẩn cấp; VPS chỉ dùng mã một lần.",
@@ -1901,26 +1901,46 @@ impl ProofKind{
         Self::Sku=>"Nhập mật khẩu Agent hiện tại. Tài khoản đặc quyền dùng mã xác thực theo quy định. Worker xác minh trước khi cập nhật SKU.",
         Self::Bulk(_)=>"Nhập mật khẩu Agent hiện tại để xác nhận thao tác phá huỷ này.",
         Self::RosterRemote=>"Nhập mật khẩu hoặc mã một lần của Agent để thực hiện thao tác trên đúng phiên đã chọn.",
-        Self::RosterChat=>"Nhập nội dung chat gửi đến Picker đã chọn (tối đa 200 ký tự).",
+        Self::RosterChoice=>"Chọn cách liên hệ Picker:",
+        Self::RosterChat=>"Tối đa 200 ký tự. Picker bấm Xác nhận để đóng cảnh báo; không gửi ACK về Agent.",
     }}
-    fn confirm_label(self)->&'static str{match self{Self::Logout=>"Đăng xuất",Self::Exit=>"Tắt Agent",Self::UnlockWeb=>"Hiện Web",Self::StopWeb=>"Tắt Web",Self::RosterChat=>"Gửi chat",_=>"Xác nhận"}}
-    fn action(self,proof:SecretText)->Option<Action>{Some(match self{Self::Logout=>Action::Logout(proof),Self::Exit=>Action::Exit(proof),Self::UnlockWeb=>Action::UnlockWeb(proof),Self::StopWeb=>Action::StopWeb(proof),Self::ResetWeb=>Action::ResetWeb(proof),Self::Sku=>Action::SkuManual(proof),Self::Bulk(n)=>Action::BulkApply(n,proof),Self::RosterRemote|Self::RosterChat=>return None})}
+    fn confirm_label(self)->&'static str{match self{Self::Logout=>"Đăng xuất",Self::Exit=>"Tắt Agent",Self::UnlockWeb=>"Hiện Web",Self::StopWeb=>"Tắt Web",Self::RosterChoice=>"Gửi nội dung chat",Self::RosterChat=>"Gửi",_=>"Xác nhận"}}
+    fn action(self,proof:SecretText)->Option<Action>{Some(match self{Self::Logout=>Action::Logout(proof),Self::Exit=>Action::Exit(proof),Self::UnlockWeb=>Action::UnlockWeb(proof),Self::StopWeb=>Action::StopWeb(proof),Self::ResetWeb=>Action::ResetWeb(proof),Self::Sku=>Action::SkuManual(proof),Self::Bulk(n)=>Action::BulkApply(n,proof),Self::RosterRemote|Self::RosterChoice|Self::RosterChat=>return None})}
 }
-enum RosterPrompt{Remote(supra_agent_core::remote_control::Target,Option<supra_agent_core::remote_control::Action>),Chat(supra_agent_core::picker_admin::Target),GroupChat(Vec<supra_agent_core::picker_admin::Target>)}
-struct ProofPopup{hwnd:H,owner:H,edit:H,yes:H,no:H,kind:ProofKind,user:String}
+enum RosterPrompt{ChoiceSingle(supra_agent_core::picker_admin::Target),ChoiceGroup(Vec<supra_agent_core::picker_admin::Target>),Remote(supra_agent_core::remote_control::Target,Option<supra_agent_core::remote_control::Action>),Chat(supra_agent_core::picker_admin::Target),GroupChat(Vec<supra_agent_core::picker_admin::Target>)}
+struct ProofPopup{hwnd:H,owner:H,edit:H,yes:H,no:H,counter:H,kind:ProofKind,user:String}
 thread_local!{
     static PROOF_UI:RefCell<Option<ProofPopup>>=const{RefCell::new(None)};
     static PROOF_READY:RefCell<Option<(String,ProofKind,SecretText)>>=const{RefCell::new(None)};
 }
 fn proof_open()->bool{PROOF_UI.with(|s|s.borrow().is_some())||PROOF_READY.with(|s|s.borrow().is_some())}
-fn finish_proof(confirm:bool){
-    let edit=PROOF_UI.with(|s|s.borrow().as_ref().map(|p|p.edit));
-    let proof=if confirm{let Some(edit)=edit else{return;};let p=SecretText(read_text(edit,1024));if p.0.is_empty(){unsafe{SetFocus(edit);}return;}Some(p)}else{None};
+fn complete_proof(proof:Option<SecretText>){
     let p=PROOF_UI.with(|s|s.borrow_mut().take());
     if let Some(p)=p{
-        text(p.edit,"");
+        if !matches!(p.kind,ProofKind::RosterChoice){text(p.edit,"");}
         if let Some(proof)=proof{PROOF_READY.with(|s|*s.borrow_mut()=Some((p.user,p.kind,proof)));}
         unsafe{DestroyWindow(p.hwnd);if IsWindow(p.owner)!=0{EnableWindow(p.owner,1);SetForegroundWindow(p.owner);PostMessageW(p.owner,WM_WORKER,0,0);}}
+    }
+}
+fn finish_proof(confirm:bool){
+    if !confirm{complete_proof(None);return;}
+    let p=PROOF_UI.with(|s|s.borrow().as_ref().map(|p|(p.hwnd,p.edit,p.kind)));
+    let Some((hwnd,edit,kind))=p else{return;};
+    if matches!(kind,ProofKind::RosterChoice){complete_proof(Some(SecretText("chat".into())));return;}
+    let chat=matches!(kind,ProofKind::RosterChat);
+    let p=SecretText(read_text(edit,if chat{200}else{1024}));
+    if chat{
+        if !supra_agent_core::picker_admin::valid_message(p.0.trim()){
+            unsafe{MessageBoxW(hwnd,wide("Nhập nội dung từ 1 đến 200 ký tự.").as_ptr(),wide("Nội dung chưa hợp lệ").as_ptr(),0x40);SetFocus(edit);}return;
+        }
+    }else if p.0.is_empty(){unsafe{SetFocus(edit);}return;}
+    complete_proof(Some(p));
+}
+fn refresh_chat_counter(){
+    let controls=PROOF_UI.with(|s|s.borrow().as_ref().filter(|p|matches!(p.kind,ProofKind::RosterChat)).map(|p|(p.edit,p.counter)));
+    if let Some((edit,counter))=controls{
+        let n=unsafe{GetWindowTextLengthW(edit)}.max(0);
+        text(counter,&format!("{n} / 200"));
     }
 }
 fn cancel_proof(){PROOF_READY.with(|s|{s.borrow_mut().take();});finish_proof(false);}
@@ -1928,7 +1948,14 @@ unsafe extern "system" fn proof_proc(hwnd:H,msg:u32,w:usize,l:isize)->isize{
     if let Some(result)=agent_theme::message(hwnd,msg,w,l,false){return result;}
     match msg{
         WM_CLOSE=>{finish_proof(false);return 0;},
-        WM_COMMAND=>{match (w&0xffff)as u16{1=>finish_proof(true),2=>finish_proof(false),_=>{}}return 0;},
+        WM_COMMAND=>{match (w&0xffff)as u16{
+            1=>finish_proof(true),2=>finish_proof(false),
+            3=>{
+                let choice=PROOF_UI.with(|s|s.borrow().as_ref().is_some_and(|p|matches!(p.kind,ProofKind::RosterChoice)));
+                if choice&&(w>>16)==0{complete_proof(Some(SecretText("call".into())));}
+                else if (w>>16)==0x0300{refresh_chat_counter();}
+            },_=>{}
+        }return 0;},
         WM_DESTROY=>{let p=PROOF_UI.with(|s|{let mut v=s.borrow_mut();if v.as_ref().is_some_and(|p|p.hwnd==hwnd){v.take()}else{None}});if let Some(p)=p{if IsWindow(p.owner)!=0{EnableWindow(p.owner,1);}}return 0;},
         _=>{}
     }
@@ -1939,11 +1966,17 @@ fn register_proof(instance:H)->io::Result<()>{
     let c=WndClass{style:3,proc:Some(proof_proc),cls_extra:0,wnd_extra:0,instance,icon:ptr::null_mut(),cursor:unsafe{LoadCursorW(ptr::null_mut(),32512usize as *const u16)},background:6usize as H,menu:ptr::null(),class:name.as_ptr()};
     if unsafe{RegisterClassW(&c)}==0{Err(io::Error::last_os_error())}else{Ok(())}
 }
-fn show_proof(owner:H,user:String,kind:ProofKind)->io::Result<()>{
+fn show_proof(owner:H,user:String,kind:ProofKind)->io::Result<()>{show_proof_target(owner,user,kind,None)}
+// v195 D119AgentFeatures.cs ShowPickerContactChoice / PromptPickerChatMessage.
+// Keep the existing owner-modal message path and exact-session checks; the
+// contact choice is a fixed UI decision, never an authentication credential.
+fn show_proof_target(owner:H,user:String,kind:ProofKind,target:Option<&str>)->io::Result<()>{
     if proof_open(){return Err(io::Error::other("PROOF_ALREADY_OPEN"));}
     let instance=unsafe{GetModuleHandleW(ptr::null())};let dpi=unsafe{GetDpiForWindow(owner)}.max(96)as i32;let scale=|n:i32|n*dpi/96;
+    let chat=matches!(kind,ProofKind::RosterChat);let choice=matches!(kind,ProofKind::RosterChoice);
     let style=0x00c80000;let ex=0x00000088;
-    let mut client=Rect{left:0,top:0,right:scale(440),bottom:scale(186)};
+    let (cw,ch)=if chat{(520,260)}else if choice{(470,190)}else{(440,186)};
+    let mut client=Rect{left:0,top:0,right:scale(cw),bottom:scale(ch)};
     if unsafe{AdjustWindowRectEx(&mut client,style,0,ex)}==0{return Err(io::Error::last_os_error());}
     let (width,height)=(client.right-client.left,client.bottom-client.top);
     let mut parent=Rect::default();
@@ -1952,18 +1985,34 @@ fn show_proof(owner:H,user:String,kind:ProofKind)->io::Result<()>{
     }else{unsafe{((GetSystemMetrics(0)-width).max(0)/2,(GetSystemMetrics(1)-height).max(0)/2)}};
     let hwnd=unsafe{CreateWindowExW(ex,wide(PROOF_CLASS).as_ptr(),wide(kind.title()).as_ptr(),style,x,y,width,height,owner,ptr::null_mut(),instance,ptr::null_mut())};
     if hwnd.is_null(){return Err(io::Error::last_os_error());}
-    let controls=(||->io::Result<(H,H,H)>{
-        let label=child(hwnd,instance,"STATIC",kind.message(),0,0,0)?;
-        let account=child(hwnd,instance,"STATIC",&format!("Tài khoản Agent: {user}"),0,0,0)?;
-        let chat=matches!(kind,ProofKind::RosterChat);
-        let edit=child(hwnd,instance,"EDIT","",3,WS_TABSTOP|0x80|if chat{0}else{0x20},0x200)?;
-        let no=child(hwnd,instance,"BUTTON","Hủy",2,WS_TABSTOP,0)?;
-        let yes=child(hwnd,instance,"BUTTON",kind.confirm_label(),1,WS_TABSTOP,0)?;
-        unsafe{SendMessageW(edit,0x00c5,if chat{200}else{1024},0);MoveWindow(label,scale(18),scale(18),scale(400),scale(42),1);MoveWindow(account,scale(18),scale(66),scale(400),scale(20),1);MoveWindow(edit,scale(18),scale(90),scale(400),scale(27),1);MoveWindow(no,scale(232),scale(136),scale(88),scale(32),1);MoveWindow(yes,scale(330),scale(136),scale(88),scale(32),1);}
-        Ok((edit,yes,no))
+    let controls=(||->io::Result<(H,H,H,H)>{
+        let label=|s:&str|child(hwnd,instance,"STATIC",s,0,0,0);
+        let button=|s:&str,id:u16|child(hwnd,instance,"BUTTON",s,id,WS_TABSTOP,0);
+        let place=|h:H,x:i32,y:i32,w:i32,hgt:i32|{unsafe{MoveWindow(h,scale(x),scale(y),scale(w),scale(hgt),1);}};
+        if choice{
+            let title=label(&format!("Chọn cách liên hệ {}:",target.unwrap_or("Picker")))?;
+            let direct=button("Gọi thẳng về bàn CV",3)?;let chat=button(kind.confirm_label(),1)?;let no=button("Hủy",2)?;
+            place(title,18,16,430,42);place(direct,18,72,205,44);place(chat,241,72,205,44);place(no,341,136,105,32);
+            return Ok((direct,chat,no,ptr::null_mut()));
+        }
+        if chat{
+            let title=label(&format!("Gửi nội dung tới {}",target.unwrap_or("Picker")))?;
+            let note=label(kind.message())?;
+            let edit=child(hwnd,instance,"EDIT","",3,WS_TABSTOP|0x00200000|0x1000|0x0040|0x0004,0x200)?;
+            let counter=label("0 / 200")?;let yes=button(kind.confirm_label(),1)?;let no=button("Hủy",2)?;
+            unsafe{SendMessageW(edit,EM_SETLIMITTEXT,200,0);}
+            place(title,18,14,480,28);place(note,18,44,480,34);place(edit,18,84,480,92);place(counter,18,180,120,22);place(yes,286,212,100,34);place(no,398,212,100,34);
+            return Ok((edit,yes,no,counter));
+        }
+        let note=label(kind.message())?;let account=label(&format!("Tài khoản Agent: {user}"))?;
+        let edit=child(hwnd,instance,"EDIT","",3,WS_TABSTOP|0x80|0x20,0x200)?;
+        let no=button("Hủy",2)?;let yes=button(kind.confirm_label(),1)?;
+        unsafe{SendMessageW(edit,EM_SETLIMITTEXT,1024,0);}
+        place(note,18,18,400,42);place(account,18,66,400,20);place(edit,18,90,400,27);place(no,232,136,88,32);place(yes,330,136,88,32);
+        Ok((edit,yes,no,ptr::null_mut()))
     })();
     match controls{
-        Ok((edit,yes,no))=>{PROOF_UI.with(|s|*s.borrow_mut()=Some(ProofPopup{hwnd,owner,edit,yes,no,kind,user}));unsafe{EnableWindow(owner,0);ShowWindow(hwnd,5);SetForegroundWindow(hwnd);SetFocus(edit);}Ok(())},
+        Ok((edit,yes,no,counter))=>{PROOF_UI.with(|s|*s.borrow_mut()=Some(ProofPopup{hwnd,owner,edit,yes,no,counter,kind,user}));unsafe{EnableWindow(owner,0);ShowWindow(hwnd,5);SetForegroundWindow(hwnd);SetFocus(edit);}Ok(())},
         Err(e)=>{unsafe{DestroyWindow(hwnd);}Err(e)}
     }
 }
@@ -2024,13 +2073,26 @@ fn route_sidebar_wheel(msg:&Msg)->bool{
 fn proof_tab_index(index:usize,reverse:bool)->usize{(index+if reverse{2}else{1})%3}
 fn proof_key(msg:&Msg)->bool{
     if msg.msg!=0x0100{return false;}
-    let p=PROOF_UI.with(|s|s.borrow().as_ref().map(|p|(p.hwnd,p.edit,p.yes,p.no)));
-    let Some((hwnd,edit,yes,no))=p else{return false;};
+    let p=PROOF_UI.with(|s|s.borrow().as_ref().map(|p|(p.hwnd,p.edit,p.yes,p.no,p.kind)));
+    let Some((hwnd,edit,yes,no,kind))=p else{return false;};
     if ![hwnd,edit,yes,no].contains(&msg.hwnd){return false;}
-    match msg.w{13=>{finish_proof(msg.hwnd!=no);true},27=>{finish_proof(false);true},9=>{
-        let order=[edit,no,yes];let i=order.iter().position(|h|*h==msg.hwnd).unwrap_or(2);
-        unsafe{SetFocus(order[proof_tab_index(i,GetKeyState(0x10)<0)]);}true
-    },_=>false}
+    let chat=matches!(kind,ProofKind::RosterChat);let choice=matches!(kind,ProofKind::RosterChoice);
+    match msg.w{
+        13=>{
+            if chat&&msg.hwnd==edit{return false;} // newline; never submit multiline chat implicitly
+            if choice{
+                if msg.hwnd==edit{complete_proof(Some(SecretText("call".into())));}
+                else if msg.hwnd==yes{finish_proof(true);}
+                else if msg.hwnd==no{finish_proof(false);}
+            }else{finish_proof(msg.hwnd!=no);}
+            true
+        },
+        27=>{finish_proof(false);true},
+        9=>{
+            let order=if chat||choice{[edit,yes,no]}else{[edit,no,yes]};let i=order.iter().position(|h|*h==msg.hwnd).unwrap_or(2);
+            unsafe{SetFocus(order[proof_tab_index(i,GetKeyState(0x10)<0)]);}true
+        },_=>false
+    }
 }
 
 // Modeless native D169 consent; the main window and Confirm worker keep
@@ -3355,7 +3417,7 @@ impl State{
         roster_anchor(row,&self.roster_rows)?;Some(row)
     }
     fn activate_roster_cell(&mut self,hwnd:H,index:i32,column:i32,details:bool){
-        use supra_agent_core::{picker_admin::ContactKind,remote_control::{Target as RemoteTarget,Action as RemoteAction}};
+        use supra_agent_core::remote_control::{Target as RemoteTarget,Action as RemoteAction};
         if !self.authenticated||!self.roster_active()||proof_open(){return;}
         let Some(row)=self.roster_row_at(index).cloned()else{return;};
         if details{
@@ -3388,10 +3450,7 @@ impl State{
             9=>if let Some(target)=row.1{
                 let active=supra_agent_core::roster_view::all_picker_targets(&self.roster_rows);
                 if !active.iter().any(|t|t.same(&target)){return;}
-                let answer=unsafe{MessageBoxW(hwnd,wide(&format!("Liên hệ {}\nYes: Gọi về bàn chuyên viên.\nNo: Gửi chat.\nCancel: Hủy.",target.label)).as_ptr(),wide("Liên hệ picker").as_ptr(),0x223)};
-                if answer==6{
-                    if unsafe{MessageBoxW(hwnd,wide(&format!("Gọi {} về bàn chuyên viên? Sau khi gửi, nút gọi sẽ khóa đủ 60 giây để tránh gửi lặp.",target.label)).as_ptr(),wide("Xác nhận gọi Picker").as_ptr(),0x124)}==6{self.start(Action::PickerContact(vec![target],ContactKind::Call));}
-                }else if answer==7{self.prompt_roster(hwnd,ProofKind::RosterChat,RosterPrompt::Chat(target));}
+                self.prompt_roster(hwnd,ProofKind::RosterChoice,RosterPrompt::ChoiceSingle(target));
             },
             10=>if let Some(target)=row.1{
                 let Some(call)=self.own_calls.iter().find(|c|c.user==target.user&&c.until>now).cloned()else{return;};
@@ -3403,7 +3462,8 @@ impl State{
     fn prompt_roster(&mut self,hwnd:H,kind:ProofKind,pending:RosterPrompt){
         if self.busy||!self.authenticated||proof_open(){return;}
         self.roster_prompt=None;text(self.controls.password,"");text(self.controls.pda_bulk_proof,"");
-        if show_proof(hwnd,read_text(self.controls.user,128),kind).is_ok(){self.roster_prompt=Some(pending);}
+        let target=match &pending{RosterPrompt::ChoiceSingle(t)|RosterPrompt::Chat(t)=>Some(t.label.clone()),RosterPrompt::ChoiceGroup(t)|RosterPrompt::GroupChat(t)=>Some(format!("{} Picker",t.len())),_=>None};
+        if show_proof_target(hwnd,read_text(self.controls.user,128),kind,target.as_deref()).is_ok(){self.roster_prompt=Some(pending);}
         else{text(self.controls.status,"Không mở được hộp xác nhận; chưa thực hiện thao tác.");}
     }
     fn selected_indices(&self)->Option<Vec<i32>>{
@@ -3442,13 +3502,29 @@ impl State{
             ProofKind::ResetWeb=>RELEASE_PARITY_READY&&!self.sku_busy&&!self.update_busy&&!self.storage_measure_busy&&!self.update_ready&&!self.repair_ready,
             ProofKind::Sku=>self.business_ready()&&self.sku_tab&&self.sku_ready&&!self.sku_busy,
             ProofKind::Bulk(n)=>n>0&&self.business_ready()&&self.roster_active()&&self.usage_allowed&&!self.kick_busy,
-            ProofKind::RosterRemote|ProofKind::RosterChat=>self.business_ready()&&self.roster_active()&&!self.kick_busy,
+            ProofKind::RosterRemote|ProofKind::RosterChoice|ProofKind::RosterChat=>self.business_ready()&&self.roster_active()&&!self.kick_busy,
         };
         if !allowed{return;}
         match (kind,pending){
             (ProofKind::RosterRemote,Some(RosterPrompt::Remote(target,action)))=>{
                 let role_ok=match &target{ supra_agent_core::remote_control::Target::Web{..}=>action.is_none(),supra_agent_core::remote_control::Target::Agent{..}=>self.usage_allowed&&action.is_some()};
                 if role_ok&&target.valid()&&self.roster_rows.iter().filter(|r|r.2.as_ref()==Some(&target)).count()==1{self.start(Action::RemoteIssue(target,action,proof));}
+            },
+            (ProofKind::RosterChoice,Some(RosterPrompt::ChoiceSingle(target)))=>{
+                use supra_agent_core::picker_admin::ContactKind;
+                let active=supra_agent_core::roster_view::all_picker_targets(&self.roster_rows);
+                if !active.iter().any(|t|t.same(&target)){return;}
+                if proof.0=="call"{
+                    if unsafe{MessageBoxW(hwnd,wide(&format!("Gọi {} về bàn chuyên viên? Sau khi gửi, nút gọi sẽ khóa đủ 60 giây để tránh gửi lặp.",target.label)).as_ptr(),wide("Xác nhận gọi Picker").as_ptr(),0x124)}==6{self.start(Action::PickerContact(vec![target],ContactKind::Call));}
+                }else if proof.0=="chat"{self.prompt_roster(hwnd,ProofKind::RosterChat,RosterPrompt::Chat(target));}
+            },
+            (ProofKind::RosterChoice,Some(RosterPrompt::ChoiceGroup(targets)))=>{
+                use supra_agent_core::picker_admin::ContactKind;
+                let active=supra_agent_core::roster_view::all_picker_targets(&self.roster_rows);
+                if targets.is_empty()||!targets.iter().all(|t|active.iter().any(|a|a.same(t))){return;}
+                if proof.0=="call"{
+                    if unsafe{MessageBoxW(hwnd,wide(&format!("GỌI VỀ BÀN cho {} Picker?\nMỗi Picker nhận một thông báo trên phiên riêng; số ghi Firestore theo số người nhận.",targets.len())).as_ptr(),wide("Xác nhận liên hệ nhóm").as_ptr(),0x134)}==6{self.start(Action::PickerContact(targets,ContactKind::Call));}
+                }else if proof.0=="chat"{self.prompt_roster(hwnd,ProofKind::RosterChat,RosterPrompt::GroupChat(targets));}
             },
             (ProofKind::RosterChat,Some(RosterPrompt::Chat(target)))=>{
                 let active=supra_agent_core::roster_view::all_picker_targets(&self.roster_rows);
@@ -3466,7 +3542,7 @@ impl State{
                     }
                 }
             },
-            (ProofKind::RosterRemote|ProofKind::RosterChat,_)=>{},
+            (ProofKind::RosterRemote|ProofKind::RosterChoice|ProofKind::RosterChat,_)=>{},
             _=>if let Some(action)=kind.action(proof){self.start(action);},
         }
     }
@@ -3639,7 +3715,6 @@ impl State{
             },
             ID_ROSTER_SEARCH if self.authenticated&&self.roster_active()=>self.render_roster(hwnd),
             ID_ROSTER_GROUP if self.business_ready()&&self.authenticated&&self.roster_active()&&!self.kick_busy=>{
-                use supra_agent_core::picker_admin::ContactKind;
                 let Some(selected)=self.selected_pickers()else{return;};
                 let count=unsafe{SendMessageW(self.controls.pda_rows,0x1032,0,0)};
                 if count>0&&selected.is_empty(){unsafe{MessageBoxW(hwnd,wide("Reporter chỉ xem, không thuộc danh sách liên hệ Picker.").as_ptr(),wide("Liên hệ nhóm").as_ptr(),0x40);}return;}
@@ -3650,10 +3725,7 @@ impl State{
                 let targets=if selected.is_empty(){
                     if unsafe{MessageBoxW(hwnd,wide(&format!("Chưa chọn hàng nào. Liên hệ tất cả {} Picker đang có phiên hợp lệ?",active.len())).as_ptr(),wide("Xác nhận phạm vi").as_ptr(),0x124)}!=6{return;}active
                 }else{match unsafe{MessageBoxW(hwnd,wide(&format!("Yes: Liên hệ {} Picker đã chọn.\nNo: Liên hệ tất cả {} Picker có phiên hợp lệ.\nCancel: Hủy.",selected.len(),active.len())).as_ptr(),wide("Phạm vi liên hệ nhóm").as_ptr(),0x223)}{6=>selected,7=>active,_=>return}};
-                match unsafe{MessageBoxW(hwnd,wide(&format!("Liên hệ {} Picker\nYes: Gọi về bàn chuyên viên.\nNo: Gửi chat.\nCancel: Hủy.",targets.len())).as_ptr(),wide("Liên hệ nhóm").as_ptr(),0x223)}{
-                    6=>if unsafe{MessageBoxW(hwnd,wide(&format!("GỌI VỀ BÀN cho {} Picker?\nMỗi Picker nhận một thông báo trên phiên riêng; số ghi Firestore theo số người nhận.",targets.len())).as_ptr(),wide("Xác nhận liên hệ nhóm").as_ptr(),0x134)}==6{self.start(Action::PickerContact(targets,ContactKind::Call));},
-                    7=>self.prompt_roster(hwnd,ProofKind::RosterChat,RosterPrompt::GroupChat(targets)),_=>{}
-                }
+                self.prompt_roster(hwnd,ProofKind::RosterChoice,RosterPrompt::ChoiceGroup(targets));
             },
             ID_ROSTER_REFRESH if self.business_ready()&&self.authenticated&&!self.roster_busy=>self.start(Action::RosterRefresh),
             ID_HANDOFF_REFRESH if self.business_ready()&&self.authenticated&&self.handoff_owner=>self.start(Action::HandoffRefresh),
@@ -4231,6 +4303,28 @@ fn isolated_business_ui_smoke(state:&mut State,hwnd:H)->bool{
     ok&=unsafe{SendMessageW(SendMessageW(state.controls.pda_rows,0x101f,0,0) as H,0x1200,0,0)==11};
     state.activate_roster_cell(hwnd,-1,8,false);state.activate_roster_cell(hwnd,0,7,false);ok&=matches!(rx.try_recv(),Err(mpsc::TryRecvError::Empty));
     state.command(hwnd,ID_ROSTER_FILTER_FIRST+3);ok&=state.roster_visible.len()==1&&state.roster_visible[0].0.contains("E1");state.clear_roster_rows();
+    // Exercise real contact-choice and multiline editor HWNDs. Only the
+    // isolated local action receiver is attached; never contact a provider.
+    let target=supra_agent_core::picker_admin::Target{user:"picker-fixture".into(),uid:"uid-fixture".into(),generation:3,label:"Fixture Picker".into()};
+    state.roster_rows=vec![("Fixture Picker".into(),Some(target.clone()),None,None)];
+    state.prompt_roster(hwnd,ProofKind::RosterChoice,RosterPrompt::ChoiceSingle(target.clone()));
+    if let Some((popup,direct,chat,cancel))=PROOF_UI.with(|s|s.borrow().as_ref().map(|p|(p.hwnd,p.edit,p.yes,p.no))){
+        ok&=read_text(direct,128)=="Gọi thẳng về bàn CV"&&read_text(chat,128)=="Gửi nội dung chat"&&read_text(cancel,128)=="Hủy";
+        unsafe{SendMessageW(popup,WM_COMMAND,1,0);}
+        state.accept_proof(hwnd);
+        if let Some((popup,edit,counter,send))=PROOF_UI.with(|s|s.borrow().as_ref().map(|p|(p.hwnd,p.edit,p.counter,p.yes))){
+            ok&=read_text(send,128)=="Gửi"&&read_text(counter,128)=="0 / 200";
+            let enter=Msg{hwnd:edit,msg:0x100,w:13,l:0,time:0,point:Point::default(),private:0};
+            ok&=!proof_key(&enter);
+            text(edit,"A\r\nB");
+            ok&=read_text(counter,128)=="4 / 200";
+            unsafe{SendMessageW(popup,WM_COMMAND,1,0);}
+            state.accept_proof(hwnd);
+            ok&=matches!(rx.try_recv(),Ok(Action::PickerContact(targets,supra_agent_core::picker_admin::ContactKind::Chat(message))) if targets.len()==1&&targets[0].same(&target)&&message=="A\r\nB");
+        }else{ok=false;}
+    }else{ok=false;}
+    cancel_proof();state.busy=false;state.ui_busy.store(false,Ordering::Release);
+    state.roster_prompt=None;state.clear_roster_rows();
     let before=state.roster_notices.len();
     state.notify_roster(hwnd," ".into());ok&=state.roster_notices.len()==before;
     for i in 0..6{state.notify_roster(hwnd,format!("Fixture result {i}"));}

@@ -18,10 +18,10 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E534",
+    "checkpoint_id": "D173-E535",
     "pr": 1013,
     "branch": "release/d173-rust-v2.0.1",
-    "status": "E534_E533_JOURNAL_KIND_REPAIRED__EXACT_CI_PENDING__FULL_PARITY_HOLD",
+    "status": "E535_V195_CONTACT_DIALOGS_AND_NATIVE_SMOKE_CODED__EXACT_CI_PENDING__FULL_PARITY_HOLD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
@@ -340,9 +340,9 @@
     "pr": 1013,
     "branch": "release/d173-rust-v2.0.1",
     "target_version": "2.0.1",
-    "checkpoint": "D173-E534",
+    "checkpoint": "D173-E535",
     "code": "E531_PARTIAL_NATIVE_PARITY",
-    "ci": "E534_EXACT_RETEST_PENDING",
+    "ci": "E535_EXACT_RETEST_PENDING",
     "release": "HOLD_INCOMPLETE_PARITY",
     "core_ci_run": null,
     "core_ci_source_sha": null,
@@ -1167,6 +1167,24 @@
       "continuity_job": 149189271935,
       "failure": "CHANGE_CONTINUITY_GUARD_FAIL: kind/status missing: D173-E533",
       "repair": "Use established TECHNICAL_FINDING journal kind; append audit trail; preserve guard and candidate source.",
+      "release_held": true
+    },
+    "e535": {
+      "previous_exact_ci": {
+        "source_sha": "19ac366ff0259c2f04f77c6a5d5ab545b36d4d0c",
+        "core": 48557420820,
+        "authority": 48557421477,
+        "continuity": 48557420777,
+        "isolation": 48557420705,
+        "operational": 48557420685,
+        "jobs_pass": 14,
+        "jobs_total": 14,
+        "windows_job": 149195302680,
+        "full_visual": false,
+        "full_mixed": false,
+        "signed_upgrade": false
+      },
+      "source_changes": "Port v195 contact choice and multiline 200 UTF-16 chat editor with live count, cancellation and no implicit Enter send; preserve original typed target/session fences and protected proof dialogs. Exercise actual popup HWNDs through the existing isolated native startup smoke.",
       "release_held": true
     }
   }
