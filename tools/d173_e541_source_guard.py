@@ -61,6 +61,7 @@ service/src/firestore-projection.ts
 service/src/index.ts
 service/src/read-api.ts
 service/src/relay-audit.ts
+tests/d170-official-client-hosts.test.mjs
 tests/d173-e175-unified-network.test.mjs
 tests/d173-e541-agent-lite-auth.test.mjs
 tests/d173-e541-agent-lite-firestore-integration.test.mjs
@@ -86,4 +87,14 @@ require(state.get("stable_compatibility", {}).get("owner_v196_release_approved")
 require(state["release_pass"] is False and state["field_pass"] is False and state["owner_pass"] is False, "source-only evidence")
 require(entry["owner_approval"] and not entry["field_pass"] and not entry["owner_pass"], "journal scope")
 require(journal["accepted_base"] == "D171_LIMITED_OWNER_PASS" and journal["rust_v2"]["status"] == "CANCELLED", "accepted base or Rust")
+# Preserve the D171 independently emulator-verified exact Rules candidate.
+# Historical host/Rules checks may invoke this source-only guard, but it
+# never grants any old release permission or accepts arbitrary Rules edits.
+rules_source = "dd46874a36cab6795519a8576f72a0d1869f78be"
+require(subprocess.run(["git", "diff", "--quiet", rules_source, head, "--",
+                        "firebase/firestore.rules", "firebase/database.rules.json"]).returncode == 0,
+        "exact E541 Rules source pin")
+require(subprocess.run(["git", "diff", "--quiet", base, head, "--",
+                        "firebase/firestore.indexes.json", "firebase.json", "obpp1291/"]).returncode == 0,
+        "immutable Rules configuration and D172")
 print("E541_SOURCE_SCOPE_PASS (not release authorization)")

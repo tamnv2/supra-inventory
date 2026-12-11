@@ -15549,22 +15549,35 @@
       "status": "PASS_NATIVE_REST_GRPC_PDA_PARSERS__LIVE_WMS_PENDING"
     },
     "latest_verified_ci": {
-      "sha": "30fb05705af55e2ab4f735769d82f670946b7693",
+      "sha": "81feea3648fea7d2e3c98ae3731ce5f4e0bebac3",
       "workflow_counts": {
-        "success": 30,
-        "failure": 15,
-        "skipped": 30,
-        "in_progress": 2
+        "success": 34,
+        "failure": 14,
+        "skipped": 33,
+        "in_progress": 1
       },
-      "native": 48839804871,
-      "scoped": 48839799521,
-      "authority": 48839804639,
-      "state": 48839800739,
-      "isolation": 48839800522,
-      "e175": 48839800466,
-      "artifact_id": 16552723181,
-      "exe_sha256": "3637b812ec22a7faf243f6e7f7336a891490810a893b4fbc3d7011ddc6bc2e17",
-      "exe_size": 6685184
+      "native": 48845508430,
+      "scoped": 48845508736,
+      "authority": 48845511779,
+      "state": 48845511169,
+      "isolation": 48845508372,
+      "e175": 48845508474,
+      "e126": 48845508546,
+      "e127": 48845507642,
+      "e109": 48845514473,
+      "artifact_id": 16555212061,
+      "exe_sha256": "7ed864c9b61fface376e10ef897a2de943f3d8ee7095106b94e82afca6afc553",
+      "exe_size": 6685696,
+      "artifact_digest": "sha256:a86a4254e2cb77320b9440ea8024e38afe3988bc19a9b82cc7c5a7f4ef270931",
+      "historical_review": {
+        "matched": 12,
+        "total": 14,
+        "job": 150196667420,
+        "unresolved": [
+          "D170",
+          "E019"
+        ]
+      }
     },
     "stable_compatibility": {
       "target_version": 196,

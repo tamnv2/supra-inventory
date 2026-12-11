@@ -42,6 +42,12 @@ def signature(command, cwd):
            ("PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "TEMP", "TMP", "LANG", "TZ")}
     env["GITHUB_EVENT_NAME"] = "pull_request"
     env["GITHUB_HEAD_REF"] = "feat/d173-e541-agent-lite"
+    # Candidate-only source guard requires the real PR event and exact tree.
+    # Do not synthesize an event, and never copy credentials into diagnostics.
+    if cwd == ROOT:
+        for key in ("GITHUB_EVENT_PATH", "GITHUB_REPOSITORY"):
+            if key in os.environ:
+                env[key] = os.environ[key]
     p = subprocess.run(command, cwd=cwd, env=env, text=True,
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
     output = p.stdout.replace(str(cwd), "<TREE>")
