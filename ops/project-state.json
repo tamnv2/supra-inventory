@@ -15581,7 +15581,16 @@
       "status": "SOURCE_CANDIDATE__EXACT_PORTABLE_CI_PENDING",
       "setup": "SUPERSEDED",
       "ota": "DIRECT_EXE_ATOMIC_REPLACE_SELF_TEST_ROLLBACK",
-      "base_guard": "E540_EXACT_RECEIPT_ONLY_RECONCILIATION"
+      "base_guard": "E540_EXACT_RECEIPT_ONLY_RECONCILIATION",
+      "native_repair": {
+        "failed_sha": "a450ddd6f9521a28fccf7a27714d4a368c7aa4cf",
+        "run": 48827159703,
+        "job": 150131411738,
+        "build": "PASS",
+        "standalone": "FAIL_EXIT_5",
+        "fix": "REUSE_V195_COSTURA_NATIVE_RESOLVER",
+        "status": "EXACT_RETEST_PENDING"
+      }
     }
   }
 }

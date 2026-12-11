@@ -204,11 +204,18 @@ namespace SupraAgentLite
     internal sealed class ResultListener:IDisposable
     {
         private Channel channel;
+        // Identical to the v195 Costura native resolver; no adjacent DLL or
+        // untrusted current-directory native library is accepted.
+        internal static void PrepareGrpcNative(){
+            var assemblyDirectory=Path.GetDirectoryName(typeof(Channel).Assembly.Location)??"";
+            var native=Path.Combine(assemblyDirectory,"win-x64","grpc_csharp_ext.x64.dll");
+            if(!File.Exists(native))throw new FileNotFoundException("Embedded gRPC native runtime unavailable.");
+            Environment.SetEnvironmentVariable("GRPC_CSHARP_EXT_OVERRIDE_LOCATION",native);
+        }
         internal async Task Watch(string id,string token,CancellationToken ct){
             if(!Regex.IsMatch(id,@"\Alite-[0-9]{13}-[0-9a-f]{32}\z"))throw new InvalidOperationException("INVALID_REQUEST_ID");
             if(channel==null){
-                var native=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"grpc_csharp_ext.x64.dll");
-                if(File.Exists(native))Environment.SetEnvironmentVariable("GRPC_CSHARP_EXT_OVERRIDE_LOCATION",native);
+                PrepareGrpcNative();
                 var target=new Uri("https://firestore.googleapis.com");
                 var proxy=WebRequest.DefaultWebProxy?.GetProxy(target);
                 if(proxy!=null&&proxy.Host!=target.Host)Environment.SetEnvironmentVariable("grpc_proxy",proxy.GetLeftPart(UriPartial.Authority));
@@ -480,10 +487,11 @@ namespace SupraAgentLite
                     LiteApi.IsRevoked(new ApiException(401,"INVALID_AUTH_TOKEN")))return 7;
                 if(!LiteUpdater.SelfTest())return 6;
                 // Load the real embedded native gRPC runtime without contacting a provider.
+                ResultListener.PrepareGrpcNative();
                 var channel=new Channel("127.0.0.1",1,ChannelCredentials.Insecure);
                 channel.ShutdownAsync().GetAwaiter().GetResult();
                 return 0;
-            }catch{return 5;}
+            }catch(Exception ex){LocalState.Log("SELF_TEST",ex.GetType().Name);return 5;}
         }
     }
 }

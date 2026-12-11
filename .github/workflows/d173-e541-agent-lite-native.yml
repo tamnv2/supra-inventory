@@ -97,6 +97,13 @@ jobs:
           $sha | Set-Content "$asset.sha256"
           @{schema_version=1;channel='agent-lite';version='1.0.0';tag='agent-lite-v1.0.0';source=(git rev-parse HEAD);asset_name=(Split-Path $asset -Leaf);sha256=$sha;size_bytes=(Get-Item $asset).Length;candidate=$true} | ConvertTo-Json | Set-Content (Join-Path $dist 'agent-lite-candidate.json')
           Write-Host "E541_PORTABLE_CANDIDATE sha256=$sha size=$((Get-Item $asset).Length)"
+      - name: Collect sanitized portable diagnostics on failure
+        if: failure()
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:LOCALAPPDATA 'SUPRA Agent Lite/Data'
+          Get-Content (Join-Path $root 'errors.log') -Tail 20 -ErrorAction SilentlyContinue
+          Get-Content (Join-Path $root 'Updates/update.log') -Tail 20 -ErrorAction SilentlyContinue
       - uses: actions/upload-artifact@v4
         with:
           name: agent-lite-windows-candidate
