@@ -139,6 +139,16 @@ async function handleRelay<T extends AgentLiteUser>(request: Request, env: LiteE
     return reply({...state,agent_rows:undefined,rows:[...state.rows,...(state.agent_rows||[]),...liteRows,...interactiveRows],
       roster_partial:state.fleet_status!=="OK"||lite.status!=="fulfilled"||interactive.status!=="fulfilled"});
   }
+  if (path === "/api/agent-lite/relay/locks" && request.method === "GET") {
+    const state=await store.lockedPickers(actor);
+    return reply(state,state.status==="OK"?200:state.status==="SESSION_REPLACED"?401:503);
+  }
+  if (path === "/api/agent-lite/relay/unlock" && request.method === "POST") {
+    const body=await input(request);
+    if(Object.keys(body).some(k=>!["key","update_time"].includes(k)))return deny("INVALID_LITE_UNLOCK",400);
+    const state=await store.unlockPicker(actor,stringField(body,"key"),stringField(body,"update_time"));
+    return reply(state,state.status==="OK"?200:state.status==="SESSION_REPLACED"?401:state.status==="UNKNOWN"?503:409);
+  }
   if (path === "/api/agent-lite/relay/contact" && request.method === "POST") {
     const body=await input(request);
     if(Object.keys(body).some(k=>!["user_id","generation","kind","request_id","message","call_id"].includes(k))||

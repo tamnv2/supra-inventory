@@ -253,7 +253,7 @@ namespace SupraAgentLite
         public void Dispose(){Channel closing;lock(channelGate){disposed=true;closing=channel;channel=null;}if(closing!=null)_=closing.ShutdownAsync();}
     }
 
-    internal sealed class MainForm:Form
+    internal sealed partial class MainForm:Form
     {
         private readonly LiteApi api=new LiteApi();
         private readonly ResultListener listener=new ResultListener();
@@ -265,8 +265,11 @@ namespace SupraAgentLite
         private readonly Label status=new Label{AutoSize=true,Text="Chưa đăng nhập"},identity=new Label{AutoSize=true,Text="SUPRA Agent Lite "+LiteApi.ClientVersion};
         private readonly CheckBox startup=new CheckBox{Text="Khởi động cùng Windows",AutoSize=true};
         private readonly ComboBox rosterFilter=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=132};
-        private readonly DateTimePicker historyDay=new DateTimePicker{Format=DateTimePickerFormat.Custom,CustomFormat="dd/MM/yyyy",Width=120,Value=DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(7)).Date};
-        private readonly DataGridView history=Grid(),roster=Grid();
+        private readonly DataGridView roster=Grid();
+        private readonly Button exit=new Button{Text="Thoát phần mềm"},unlock=new Button{Text="Mở khóa User"};
+        private readonly Label primaryStatus=new Label{AutoSize=true,Text="Chưa đăng nhập"};
+        private Panel loginPanel,accountPanel;
+        private Icon appIcon;
         private readonly NotifyIcon tray=new NotifyIcon{Icon=SystemIcons.Application,Text="SUPRA Agent Lite",Visible=true};
         private readonly List<Job> jobs=new List<Job>();
         private readonly HashSet<string> active=new HashSet<string>(StringComparer.Ordinal);
@@ -278,42 +281,32 @@ namespace SupraAgentLite
         private static FlowLayoutPanel Bar()=>new FlowLayoutPanel{Dock=DockStyle.Fill,AutoSize=true,WrapContents=true,Padding=new Padding(5)};
         private static void Add(FlowLayoutPanel bar,params Control[] controls){foreach(var c in controls)bar.Controls.Add(c);}
         internal MainForm(){
-            Text="SUPRA Agent Lite v"+LiteApi.ClientVersion;Size=new Size(1150,720);MinimumSize=new Size(850,550);Font=new Font("Segoe UI",10);StartPosition=FormStartPosition.CenterScreen;
-            var root=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=5,ColumnCount=1};root.RowStyles.Add(new RowStyle(SizeType.AutoSize));root.RowStyles.Add(new RowStyle(SizeType.AutoSize));root.RowStyles.Add(new RowStyle(SizeType.AutoSize));root.RowStyles.Add(new RowStyle(SizeType.Percent,100));root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            Controls.Add(root);username.Width=145;password.Width=150;input.Width=185;search.Width=220;
-            var auth=Bar();Add(auth,identity,new Label{Text="Tài khoản",AutoSize=true},username,new Label{Text="Mật khẩu / OTP",AutoSize=true},password,login,otp,logout);root.Controls.Add(auth,0,0);
-            var action=Bar();Add(action,new Label{Text="Picklist",AutoSize=true},input,submit,refresh,recover,logs,update,startup);root.Controls.Add(action,0,1);
-            var filter=Bar();rosterFilter.Items.AddRange(new object[]{"Tất cả","PDA Picker","Agent Stable","Agent Lite","Web","PDA khác"});rosterFilter.SelectedIndex=0;
-            Add(filter,new Label{Text="Tìm nhân sự",AutoSize=true},search,rosterFilter,call,chat,end,kick,status);root.Controls.Add(filter,0,2);
-            var split=new SplitContainer{Dock=DockStyle.Fill,Orientation=Orientation.Horizontal};root.Controls.Add(split,0,3);
-            split.Panel1.Controls.Add(roster);
-            var historyLayout=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=2,ColumnCount=1};
-            historyLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));historyLayout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-            var historyBar=Bar();Add(historyBar,new Label{Text="Lịch sử ngày (VN)",AutoSize=true},historyDay);
-            historyLayout.Controls.Add(historyBar,0,0);historyLayout.Controls.Add(history,0,1);split.Panel2.Controls.Add(historyLayout);
+            Text="SUPRA Agent Lite v"+LiteApi.ClientVersion;Size=new Size(1150,720);MinimumSize=new Size(850,550);Font=new Font("Segoe UI",10);StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;
+            appIcon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);if(appIcon!=null){Icon=appIcon;tray.Icon=appIcon;}
+            BuildFinalLayout();
             roster.Columns.Add("Kind","Loại");roster.Columns.Add("Code","Mã NV");roster.Columns.Add("Name","Họ tên / Máy");roster.Columns.Add("Contractor","Nhà thầu");roster.Columns.Add("Version","Phiên bản");roster.Columns.Add("Login","Đăng nhập");roster.Columns.Add("Seen","Hoạt động");roster.Columns.Add("Contact","Liên hệ");
-            history.Columns.Add("Time","Thời gian");history.Columns.Add("Input","Đã gửi");history.Columns.Add("State","Trạng thái");history.Columns.Add("Result","Kết quả");history.Columns.Add("Picklist","Picklist");history.Columns.Add("Agent","Agent xử lý");
-            root.Controls.Add(new Label{Text="SUPRA Agent Lite • Không điều phối HA / WMS",Dock=DockStyle.Fill,AutoSize=true},0,4);
-            foreach(var b in new[]{login,otp,logout,submit,refresh,recover,logs,call,chat,end,kick})b.AutoSize=true;
+            float[] weights={15,9,17,11,9,14,13,12};
+            for(int i=0;i<weights.Length;i++){roster.Columns[i].FillWeight=weights[i];roster.Columns[i].MinimumWidth=52;roster.Columns[i].SortMode=DataGridViewColumnSortMode.NotSortable;}
+            exit.Click+=async(s,e)=>await Exit();
+            unlock.Click+=async(s,e)=>await Safe(UnlockPicker);
             login.Click+=async(s,e)=>await Login();otp.Click+=async(s,e)=>await Safe(async()=>{await api.Call("/api/auth/privileged-code",new{username=username.Text.Trim()});status.Text="Đã yêu cầu mã OTP";});
             logout.Click+=async(s,e)=>await EndSession();
             submit.Click+=async(s,e)=>await Submit();
             input.KeyDown+=async(s,e)=>{if(e.KeyCode==Keys.Enter){e.SuppressKeyPress=true;await Submit();}};
             refresh.Click+=async(s,e)=>await Safe(RefreshState);
-            recover.Click+=async(s,e)=>{if(history.CurrentRow?.Tag is Job j)await Safe(()=>Recover(j));};
+            recover.Click+=async(s,e)=>await Safe(RecoverAll);
             search.TextChanged+=(s,e)=>RenderRoster();rosterFilter.SelectedIndexChanged+=(s,e)=>RenderRoster();
             roster.SelectionChanged+=(s,e)=>Buttons();
             call.Click+=async(s,e)=>await RosterAction("call");chat.Click+=async(s,e)=>await RosterAction("chat");
             end.Click+=async(s,e)=>await RosterAction("end");kick.Click+=async(s,e)=>await RosterAction("kick");
             update.Click+=async(s,e)=>await UpdateApp();
-            historyDay.ValueChanged+=(s,e)=>RenderHistory();
             try{startup.Checked=PortableStartup.Enabled();}catch{startup.Enabled=false;}
             startup.Click+=(s,e)=>{try{PortableStartup.Set(startup.Checked);}catch(Exception ex){try{startup.Checked=PortableStartup.Enabled();}catch{startup.Enabled=false;}Error("STARTUP",ex);}};
             logs.Click+=(s,e)=>{try{Directory.CreateDirectory(LocalState.Root);Process.Start("explorer.exe",LocalState.Root);}catch(Exception ex){Error("LOGS",ex);}};
             var menu=new ContextMenuStrip();menu.Items.Add("Mở Agent Lite",null,(s,e)=>{Show();WindowState=FormWindowState.Normal;Activate();});menu.Items.Add("Thoát",null,async(s,e)=>await Exit());tray.ContextMenuStrip=menu;
             tray.DoubleClick+=(s,e)=>{Show();WindowState=FormWindowState.Normal;Activate();};
             Resize+=(s,e)=>{if(WindowState==FormWindowState.Minimized)Hide();};
-            FormClosing+=(s,e)=>{if(!closing&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;BeginInvoke(new Action(async()=>await Exit()));}};
+            FormClosing+=(s,e)=>{if(!closing&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;Hide();}};
             Shown+=async(s,e)=>{await Safe(async()=>{try{await api.Restore();}finally{if(api.Session!=null)LoadAccount();}if(api.Session!=null){await RefreshState();await RecoverAll();}});Buttons();};
             Buttons();
         }
@@ -326,11 +319,15 @@ namespace SupraAgentLite
             // Keep pending job objects for durable same-ID recovery, but never
             // expose another account's rows after the active session is revoked.
             if(!logged)ready=false;
-            roster.Visible=logged;history.Visible=logged;historyDay.Enabled=logged;
+            roster.Visible=logged;loginPanel.Visible=!logged;accountPanel.Visible=logged;
+            primaryStatus.Text=!logged?"Chưa đăng nhập":ready?"PRIMARY sẵn sàng":"PRIMARY chưa sẵn sàng";
+            primaryStatus.ForeColor=ready&&logged?Color.FromArgb(5,110,55):Color.FromArgb(170,86,10);
+            exit.Enabled=!busyAuth&&!busyUpdate&&!busyRoster&&active.Count==0;
+            unlock.Enabled=logged&&!busyAuth&&!busyUpdate&&!busyRoster;
             update.Enabled=!busyAuth&&!busyRoster&&!busyUpdate&&active.Count==0;
             login.Enabled=!logged&&!busyAuth&&!busyRoster&&!busyUpdate&&active.Count==0;otp.Enabled=!logged&&!busyAuth&&!busyUpdate;logout.Enabled=logged&&!busyAuth&&!busyUpdate&&!busyRoster&&active.Count==0;
             submit.Enabled=logged&&ready&&!busyAuth&&!busyUpdate&&historyPath!=""&&active.Count<8;input.Enabled=submit.Enabled;
-            refresh.Enabled=logged&&!busyAuth&&!busyUpdate&&!busyRoster;recover.Enabled=logged&&!busyAuth&&!busyUpdate&&active.Count<8;
+            refresh.Enabled=logged&&!busyAuth&&!busyUpdate&&!busyRoster;recover.Enabled=logged&&!busyAuth&&!busyUpdate&&active.Count<8&&jobs.Any(IsUnresolved);recover.Visible=logged&&jobs.Any(IsUnresolved);
             identity.Text=logged?"SUPRA Agent Lite "+LiteApi.ClientVersion+" • "+api.Session.DisplayName:"SUPRA Agent Lite "+LiteApi.ClientVersion;
             var p=SelectedPicker;var actions=logged&&!busyAuth&&!busyUpdate&&!busyRoster&&p!=null;
             call.Enabled=actions&&(!long.TryParse(LocalState.Get(p,"lock_until_ms"),out var until)||until<=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
@@ -353,7 +350,7 @@ namespace SupraAgentLite
         }
         private void ResetAccountView(){
             ready=false;historyPath="";jobs.Clear();people.Clear();
-            history.Rows.Clear();roster.Rows.Clear();
+            roster.Rows.Clear();
         }
         private void LoadAccount(){
             var session=api.Session;
@@ -361,15 +358,23 @@ namespace SupraAgentLite
             // Clear prior account data before any fallible DPAPI read.
             // Do not enable submit until the new account history is loaded.
             ResetAccountView();
-            var nextPath="history-"+LocalState.AccountPath(session.UserId)+".dpapi";
-            jobs.AddRange(LocalState.Load<List<Job>>(nextPath)??new List<Job>());
-            historyPath=nextPath;RenderHistory();RenderRoster();
+            var key=LocalState.AccountPath(session.UserId);
+            var nextPath="pending-"+key+".dpapi";
+            var oldPath="history-"+key+".dpapi";
+            var current=LocalState.Load<List<Job>>(nextPath)??new List<Job>();
+            var previous=LocalState.Load<List<Job>>(oldPath)??new List<Job>();
+            jobs.AddRange(current.Concat(previous).Where(IsUnresolved).GroupBy(j=>j.Id,StringComparer.Ordinal).Select(g=>g.First()));
+            historyPath=nextPath;Persist();LocalState.Delete(oldPath);RenderRoster();
         }
-        private void Persist(){if(historyPath!="")LocalState.Save(historyPath,jobs);}
-        private void RenderHistory(){history.Rows.Clear();if(api.Session==null)return;foreach(var j in jobs.Where(x=>DateTimeOffset.FromUnixTimeMilliseconds(x.SentAt).ToOffset(TimeSpan.FromHours(7)).Date==historyDay.Value.Date).OrderByDescending(x=>x.SentAt)){
-            int i=history.Rows.Add(DateTimeOffset.FromUnixTimeMilliseconds(j.SentAt).ToOffset(TimeSpan.FromHours(7)).ToString("dd/MM HH:mm:ss"),j.Suffix,j.State,j.Result,j.Picklist,j.Agent);history.Rows[i].Tag=j;
-        }}
-        private void RenderRoster(){roster.Rows.Clear();if(api.Session==null)return;var q=search.Text.Trim();foreach(var p in people){
+        private static bool IsUnresolved(Job j)=>j.State=="SENDING"||j.State=="PENDING"||j.State=="UNKNOWN";
+        private void Persist(){
+            if(historyPath=="")return;
+            var pending=jobs.Where(IsUnresolved).ToList();
+            if(pending.Count==0)LocalState.Delete(historyPath);else LocalState.Save(historyPath,pending);
+        }
+        private void RenderHistory(){jobs.RemoveAll(j=>!IsUnresolved(j)&&!active.Contains(j.Id));Buttons();}
+        private static string RowKey(Dictionary<string,object> p)=>LocalState.Get(p,"row_kind")+"|"+LocalState.Get(p,"user_id")+"|"+LocalState.Get(p,"generation")+"|"+LocalState.Get(p,"employee_code")+"|"+LocalState.Get(p,"display_name")+"|"+LocalState.Get(p,"login_at");
+        private void RenderRoster(){var selected=roster.CurrentRow?.Tag as Dictionary<string,object>;var key=selected==null?"":RowKey(selected);var top=roster.FirstDisplayedScrollingRowIndex;roster.SuspendLayout();try{roster.Rows.Clear();if(api.Session==null)return;var q=search.Text.Trim();foreach(var p in people){
             var kind=LocalState.Get(p,"row_kind");
             var kinds=new[]{"","PICKER","STABLE","LITE","WEB","ANDROID_OTHER"};
             var labels=new[]{"","PDA Picker","Agent Stable","Agent Lite","Web","PDA khác"};
@@ -381,7 +386,8 @@ namespace SupraAgentLite
                     LocalState.Get(p,"connection_status")=="SOCKET_CONNECTED"?"Có WebSocket • chỉ xem":"Phiên ghi nhận • chỉ xem";
                 var index=roster.Rows.Add(values.Concat(new[]{contact}).ToArray());roster.Rows[index].Tag=p;
             }
-        }}
+        }roster.ClearSelection();if(key!=""){foreach(DataGridViewRow r in roster.Rows){if(r.Tag is Dictionary<string,object> item&&RowKey(item)==key){roster.CurrentCell=r.Cells[0];r.Selected=true;break;}}}if(top>=0&&top<roster.Rows.Count)roster.FirstDisplayedScrollingRowIndex=top;
+        }finally{roster.ResumeLayout();Buttons();}}
         private async Task RefreshState(){
             var ownsBusy=!busyRoster;
             if(ownsBusy){busyRoster=true;Buttons();}
@@ -438,10 +444,10 @@ namespace SupraAgentLite
         }
         private void Apply(Job j,Dictionary<string,object> map){
             var state=LocalState.Get(map,"status");
-            if(state=="ACK"){j.State="ACK";j.Result=LocalState.Get(map,"lookup_status");j.Picklist=LocalState.Get(map,"resolved_picklist_code");j.Agent=LocalState.Get(map,"agent_login_name");}
+            if(state=="ACK"){j.State="ACK";j.Result=LocalState.Get(map,"lookup_status");j.Picklist=LocalState.Get(map,"resolved_picklist_code");j.Agent=LocalState.Get(map,"agent_login_name");status.Text="Picklist "+j.Suffix+" • "+j.Result;}
             else if(state=="NOT_FOUND"){j.State="UNKNOWN";j.Result="NOT_FOUND";}
             else if(state=="SESSION_REPLACED"){j.State="UNKNOWN";j.Result=state;ready=false;}
-            else{j.State=string.IsNullOrEmpty(state)?"UNKNOWN":state;j.Result=LocalState.Get(map,"reason");if(state=="NOT_READY")ready=false;}
+            else{j.State=state=="PENDING"||state=="NOT_READY"||state=="REQUEST_EXPIRED"?state:"UNKNOWN";j.Result=LocalState.Get(map,"reason");if(state=="NOT_READY")ready=false;status.Text="Picklist "+j.Suffix+" • "+(j.Result!=""?j.Result:j.State);}
             Persist();RenderHistory();
         }
         private async Task Observe(Job j){
@@ -451,7 +457,7 @@ namespace SupraAgentLite
                     await listener.Watch(j.Id,await api.Token(),ct.Token);
                     Apply(j,await api.Relay("result/"+j.Id));
                 }catch(Exception ex){
-                    j.State="UNKNOWN";j.Result="Cần tra cứu lại";LocalState.Log("LISTEN",ex.GetType().Name);
+                    j.State="UNKNOWN";j.Result="Cần tra cứu lại";status.Text="Chưa xác định kết quả • Tra cứu yêu cầu";LocalState.Log("LISTEN",ex.GetType().Name);
                     // One authoritative read on permission denial, never a resubmit
                     // or recurring poll. This also fences a remotely replaced session.
                     if((ex is ApiException ae&&ae.Message=="LISTENER_DENIED")||
@@ -479,14 +485,14 @@ namespace SupraAgentLite
         }
         internal bool RevokedViewSelfTest(){
             if(api.Session!=null)return false;
-            jobs.Add(new Job{Id="synthetic",SentAt=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()});
+            jobs.Add(new Job{Id="synthetic",State="UNKNOWN",SentAt=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()});
             people.Add(new Dictionary<string,object>{{"display_name","synthetic"}});
-            history.Rows.Add("synthetic");roster.Rows.Add("synthetic");
-            ready=true;Buttons();RenderHistory();RenderRoster();
-            if(history.Rows.Count!=0||roster.Rows.Count!=0||ready||submit.Enabled||call.Enabled||kick.Enabled||jobs.Count!=1)return false;
-            historyPath="synthetic-history";history.Rows.Add("synthetic");roster.Rows.Add("synthetic");
-            ResetAccountView();
-            return history.Rows.Count==0&&roster.Rows.Count==0&&jobs.Count==0&&people.Count==0&&historyPath=="";
+            roster.Rows.Add("synthetic");
+            ready=true;Buttons();RenderRoster();
+            if(roster.Rows.Count!=0||ready||submit.Enabled||call.Enabled||kick.Enabled||unlock.Enabled||jobs.Count!=1)return false;
+            if(IsUnresolved(new Job{State="ACK"})||!IsUnresolved(new Job{State="UNKNOWN"}))return false;
+            historyPath="synthetic-history";roster.Rows.Add("synthetic");ResetAccountView();
+            return roster.Rows.Count==0&&jobs.Count==0&&people.Count==0&&historyPath==""&&roster.Columns.Count==8&&exit.Text=="Thoát phần mềm";
         }
         private static string VerifierPath(string user)=>Path.Combine(LocalState.Root,"exit-"+LocalState.AccountPath(user)+".dpapi");
         private async Task<bool> AuthorizeExit(string title){
@@ -515,7 +521,7 @@ namespace SupraAgentLite
                 LiteUpdater.Prepare(manifest,portable);closing=true;Close();
             }catch(Exception e){Error("UPDATE",e);}finally{busyUpdate=false;if(!IsDisposed)Buttons();}
         }
-        protected override void OnFormClosed(FormClosedEventArgs e){lifetime.Cancel();tray.Visible=false;tray.Dispose();listener.Dispose();api.Dispose();lifetime.Dispose();base.OnFormClosed(e);}
+        protected override void OnFormClosed(FormClosedEventArgs e){lifetime.Cancel();tray.Visible=false;tray.Dispose();if(appIcon!=null)appIcon.Dispose();listener.Dispose();api.Dispose();lifetime.Dispose();base.OnFormClosed(e);}
     }
     internal static class LiteSelfTest
     {
