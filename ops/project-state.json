@@ -15710,10 +15710,28 @@
         "protected new-source deployment/distribution receipts"
       ],
       "latest_source_repair": {
-        "prior_sha": "a7dc05398b70dcc62a21d00fe13816d2be935dd8",
-        "authority_failed_run": 48857249277,
-        "root_cause": "STALE_DERIVED_CURRENT_CONTEXT_PR1017_E541",
-        "status": "REPAIRED_POINTER_AND_NATIVE_STALE_ROSTER_FENCE__EXACT_CI_PENDING"
+        "prior_sha": "f2a8d61d37c5979a2a16d8169451faecc36acc61",
+        "failed_run": 48857636768,
+        "root_cause": "D171_HISTORICAL_PR_GATE_MISSING_E542_EXACT_SCOPE",
+        "status": "PR_ONLY_EXACT_SOURCE_GUARD_ROUTE__FULL_EMULATOR_AND_DEPLOY_GATE_PRESERVED__RETEST_PENDING"
+      },
+      "latest_verified_candidate": {
+        "sha": "f2a8d61d37c5979a2a16d8169451faecc36acc61",
+        "ci": {
+          "success": 25,
+          "failure": 8,
+          "skipped": 25
+        },
+        "native_run": 48857635740,
+        "artifact_id": 16560717338,
+        "exe_sha256": "4db5dd91885f5fbe41e37f917e296c0c51cd0335246e92e4b7bc45ad615c1e6d",
+        "exe_bytes": 6706688,
+        "scope_run": 48857636011,
+        "authority_run": 48857636191,
+        "state_run": 48857635756,
+        "d172_run": 48857636785,
+        "d171_failed_run": 48857636768,
+        "status": "NATIVE_AND_SCOPED_PASS__OVERALL_CI_FAIL__NEW_HEAD_RETEST_REQUIRED"
       }
     }
   }

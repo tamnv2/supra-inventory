@@ -62,6 +62,10 @@ jobs:
             else
               python3 tools/d173_e140_release_gate.py --component firestore --preflight
             fi
+          elif [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$GITHUB_HEAD_REF" = "feat/d173-e541-lite-field-ui" ]; then
+            # E542 exact same-repository PR, pinned base and signal-only Rules delta.
+            # Source scope only: keep the mandatory full emulator and original deploy gate.
+            python3 tools/d173_e541_source_guard.py
           elif [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$GITHUB_HEAD_REF" = "feat/d173-e541-agent-lite" ]; then
             # E541 explicitly authorizes a distinct Lite capability and its
             # shared Rules delta. This is a PR-only exact source check, never
