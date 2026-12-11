@@ -34,6 +34,10 @@ namespace SupraAgentLite {
             UpdateProtocol.Log("OTA_BACKUP_VERIFIED");
             bool installed=false;
             try{
+                // Do not call CreateProcess on malformed binaries: Windows may
+                // display a blocking executable-format or compatibility dialog.
+                if(!UpdateProtocol.IsPortableExecutable(UpdateProtocol.InstallerPath(p.Version)))
+                    throw new InvalidDataException("OTA_INSTALLER_FORMAT_INVALID");
                 using(var installer=Process.Start(new ProcessStartInfo{FileName=UpdateProtocol.InstallerPath(p.Version),
                     Arguments="/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCLOSEAPPLICATIONS /DIR=\""+dir+"\" /LOG=\""+Path.Combine(UpdateProtocol.Updates,"installer.log")+"\"",UseShellExecute=false})){
                     if(installer==null)throw new InvalidOperationException("OTA_INSTALL_START");

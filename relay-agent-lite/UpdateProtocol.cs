@@ -29,6 +29,26 @@ namespace SupraAgentLite {
         internal static string InstallerPath(string v)=>Path.Combine(Updates,v,InstallerName(v));
         internal static string Hash(string file){using(var s=File.OpenRead(file))using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(s)).Replace("-","").ToLowerInvariant();}
         internal static bool Verify(string file,long size,string hash)=>ValidSha(hash)&&size>0&&size<=200*1024*1024&&File.Exists(file)&&new FileInfo(file).Length==size&&Hash(file)==hash;
+        internal static bool IsPortableExecutable(string file){
+            using(var stream=File.OpenRead(file))
+            using(var reader=new BinaryReader(stream)){
+                if(stream.Length<64||reader.ReadUInt16()!=0x5a4d)return false;
+                stream.Position=60;var pe=reader.ReadInt32();
+                if(pe<64||pe>stream.Length-26)return false;
+                stream.Position=pe;
+                if(reader.ReadUInt32()!=0x00004550)return false;
+                var machine=reader.ReadUInt16();
+                var sections=reader.ReadUInt16();
+                stream.Position=pe+20;
+                var optionalSize=reader.ReadUInt16();
+                var flags=reader.ReadUInt16();
+                if((machine!=0x14c&&machine!=0x8664)||sections==0||optionalSize<2||
+                    (flags&2)==0||(flags&0x2000)!=0||
+                    pe+24L+optionalSize+40L*sections>stream.Length)return false;
+                var magic=reader.ReadUInt16();
+                return (machine==0x14c&&magic==0x10b)||(machine==0x8664&&magic==0x20b);
+            }
+        }
         internal static Version InstalledVersion(){
             var file=Path.Combine(AppDir,ExeName);if(!File.Exists(file))throw new InvalidOperationException("LITE_INSTALL_REQUIRED");
             var info=FileVersionInfo.GetVersionInfo(file);

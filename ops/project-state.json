@@ -15464,12 +15464,12 @@
       "status": "PASS_BUILD_INSTALL_REINSTALL_UNINSTALL_FIXTURE"
     },
     "scoped_ci": {
-      "sha": "9f6aebffebad49f012119d72888cb46dd135394e",
-      "auth": 48796335005,
-      "emulator": 48796334324,
-      "d172": 48796334771,
-      "authority": 48796334930,
-      "state": 48796334466
+      "sha": "43c9b558f13221562edd9f9dd1161631bb43a2c2",
+      "auth": 48801092887,
+      "emulator": 48801092946,
+      "d172": 48801096965,
+      "authority": 48801096918,
+      "state": 48801094003
     },
     "roster_source": "CODED_CURRENT_GENERATION_CALL_CHAT_END_KICK__EXACT_TEST_PENDING",
     "roster_candidate_ci": {
@@ -15482,6 +15482,15 @@
       "state": 48798332874
     },
     "ota_source": "CODED_INDEPENDENT_MANUAL_MANIFEST_SHA_HELPER_ROLLBACK__EXACT_TEST_PENDING",
-    "rtdb_test": "REAL_EMULATOR_SOURCE_CODED__PENDING"
+    "rtdb_test": "REAL_EMULATOR_SOURCE_CODED__PENDING",
+    "ota_ci_repair": {
+      "sha": "43c9b558f13221562edd9f9dd1161631bb43a2c2",
+      "run": 48801093382,
+      "job": 150039004981,
+      "actual_upgrade": "PASS",
+      "rollback": "FAIL_TIMEOUT_BEFORE_INSTALLER_START",
+      "repair": "PE_FORMAT_VALIDATION_BEFORE_PROCESS_START",
+      "retest": "PENDING"
+    }
   }
 }
