@@ -582,3 +582,70 @@ export async function refreshPickerProjectionBestEffort(env: ProjectionEnv, reas
     // D119 projection failure must never roll back existing login/device business behavior.
   }
 }
+
+
+// E541: same per-account Firestore document and precondition contract as
+// FirestoreAgentSessionGate.cs v195. The Worker alone chooses the Lite instance.
+// No alternate session collection or periodic task is introduced.
+export interface AgentLiteClaim {
+  uid: string;
+  userId: string;
+  instance: string;
+  machine: string;
+  updateTime: string;
+}
+export function agentLiteSessionStore(env: ProjectionWriteEnv) {
+  function url(uid: string): string {
+    if (!uid || uid.length > 128 || /[\/\x00-\x1f\x7f]/.test(uid)) throw new Error("LITE_UID_INVALID");
+    return documentUrl(env, "relay_poc_agent_sessions", uid);
+  }
+  async function headers(): Promise<Record<string, string>> {
+    return { authorization: "Bearer " + await accessToken(env), accept: "application/json", "content-type": "application/json" };
+  }
+  const race = (status: number) => status === 409 || status === 412;
+  return {
+    async read(uid: string): Promise<AgentLiteClaim | null> {
+      const response = await fetch(url(uid), { headers: await headers() });
+      if (response.status === 404) return null;
+      if (!response.ok) throw new Error("LITE_SESSION_READ_HTTP_" + response.status);
+      const doc = await response.json() as { updateTime?: string; fields?: Record<string, { stringValue?: string }> };
+      const read = (key: string) => firestoreString(doc.fields, key);
+      const instance = read("agent_instance_id");
+      const userId = read("agent_admin_user_id");
+      const machine = read("machine");
+      if (read("firebase_uid") !== uid || !userId || userId.length > 180 ||
+          instance.length < 8 || instance.length > 160 || /[\x00-\x1f\x7f]/.test(instance) ||
+          !doc.updateTime || !Number.isFinite(Date.parse(doc.updateTime))) throw new Error("LITE_SESSION_MALFORMED");
+      return { uid, userId, instance, machine, updateTime: doc.updateTime };
+    },
+    async claim(uid: string, userId: string, instance: string, machine: string, previous: AgentLiteClaim | null): Promise<boolean> {
+      if (!/^lite-[0-9a-f]{32}$/.test(instance) || !userId || userId.length > 180 ||
+          !machine || machine.length > 160 || /[\x00-\x1f\x7f]/.test(machine) ||
+          (previous && (previous.uid !== uid || previous.userId !== userId || !previous.updateTime))) {
+        throw new Error("LITE_SESSION_CLAIM_INVALID");
+      }
+      const fields = { firebase_uid: uid, agent_instance_id: instance, agent_admin_user_id: userId,
+        machine, claimed_at_ms: Date.now() };
+      const query = new URLSearchParams();
+      for (const name of Object.keys(fields)) query.append("updateMask.fieldPaths", name);
+      if (previous) query.set("currentDocument.updateTime", previous.updateTime);
+      else query.set("currentDocument.exists", "false");
+      const response = await fetch(url(uid) + "?" + query.toString(), {
+        method: "PATCH", headers: await headers(), body: JSON.stringify(document(fields)),
+      });
+      if (race(response.status)) return false;
+      if (!response.ok) throw new Error("LITE_SESSION_CLAIM_HTTP_" + response.status);
+      return true;
+    },
+    async release(current: AgentLiteClaim): Promise<boolean> {
+      if (!/^lite-[0-9a-f]{32}$/.test(current.instance) || !current.updateTime) throw new Error("LITE_SESSION_RELEASE_INVALID");
+      const query = new URLSearchParams({ "currentDocument.updateTime": current.updateTime });
+      const response = await fetch(url(current.uid) + "?" + query.toString(), {
+        method: "DELETE", headers: await headers(),
+      });
+      if (race(response.status) || response.status === 404) return false;
+      if (!response.ok) throw new Error("LITE_SESSION_RELEASE_HTTP_" + response.status);
+      return true;
+    },
+  };
+}

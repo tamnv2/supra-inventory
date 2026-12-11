@@ -15415,6 +15415,17 @@
     "field_pass": false,
     "owner_pass": false,
     "release_boundary": "E541_OWNER_APPROVED_SCOPED_IMPLEMENTATION_AND_GATED_ROLLOUT__RUST_CANCELLED__NO_INCOMPLETE_RELEASE__D172_HOLD__STABLE_OWNER_GATED",
-    "pr": 1016
+    "pr": 1016,
+    "auth_source": "CODED_WORKER_LOGIN_TAKEOVER_RENEW_PROTECTED_LOGOUT__EXACT_TEST_PENDING",
+    "prior_security_ci": {
+      "sha": "ba4dfdd82664bf4b9168a3b91730f69eb6173813",
+      "firestore_emulator_run": 48782039660,
+      "authority_run": 48782039763,
+      "state_run": 48782039164,
+      "d172_guard_run": 48782039219,
+      "success": 20,
+      "failure": 15,
+      "skipped": 26
+    }
   }
 }

@@ -3,7 +3,9 @@ export type AppRole = "PICKER" | "REPORTER" | "ADMIN" | "PICKPACK_ADMIN" | "OBPP
 export interface FirebaseIdentity {
   uid: string;
   email?: string;
-  sessionChannel: "WEB" | "ANDROID" | "AGENT" | "";
+  sessionChannel: "WEB" | "ANDROID" | "AGENT" | "AGENT_LITE" | "";
+  liteInstanceId?: string;
+  liteOperatorRole?: "ADMIN" | "PICKPACK_ADMIN";
   obppChannel: boolean;
   issuedAt: number;
   // Verified JWT expiry (seconds), used only to bind negotiated command sockets.
@@ -30,6 +32,10 @@ interface FirebaseJwtClaims {
   email?: string;
   app_session_channel?: string;
   app_session_generation?: string | number;
+  app_role?: string;
+  app_base_role?: string;
+  lite_agent_instance_id?: string;
+  lite_operator_role?: string;
 }
 
 interface FirebaseJwk extends JsonWebKey {
@@ -220,9 +226,14 @@ async function verifyWithKey(
   if (!claims.exp || claims.exp <= now || !claims.iat || claims.iat > now + 300) throw new Error("firebase_token_expired_or_invalid");
   const rawChannel = String(claims.app_session_channel || "").toUpperCase();
   const sessionChannel =
-    rawChannel === "WEB" || rawChannel === "ANDROID" || rawChannel === "AGENT"
+    rawChannel === "WEB" || rawChannel === "ANDROID" || rawChannel === "AGENT" || rawChannel === "AGENT_LITE"
       ? rawChannel
       : "";
+  if (sessionChannel === "AGENT_LITE" && (
+    claims.app_role !== "AGENT_LITE" || claims.app_base_role !== "AGENT_LITE" ||
+    !/^lite-[0-9a-f]{32}$/.test(claims.lite_agent_instance_id || "") ||
+    (claims.lite_operator_role !== "ADMIN" && claims.lite_operator_role !== "PICKPACK_ADMIN")
+  )) throw new Error("firebase_lite_scope_invalid");
   const sessionGeneration = Number(claims.app_session_generation || 0);
   return {
     uid: claims.sub,
@@ -230,6 +241,10 @@ async function verifyWithKey(
     issuedAt: Number(claims.iat),
     expiresAt: Number(claims.exp),
     sessionChannel,
+    ...(sessionChannel === "AGENT_LITE" ? {
+      liteInstanceId: claims.lite_agent_instance_id,
+      liteOperatorRole: claims.lite_operator_role as "ADMIN" | "PICKPACK_ADMIN",
+    } : {}),
     obppChannel: rawChannel === "OBPP1291",
     sessionGeneration: Number.isFinite(sessionGeneration) ? sessionGeneration : 0,
   };
@@ -253,4 +268,80 @@ export function readBearerToken(request: Request): string | null {
   const authorization = request.headers.get("authorization") || "";
   const match = authorization.match(/^Bearer\s+(.+)$/i);
   return match?.[1]?.trim() || null;
+}
+
+
+// E541: renewal/takeover grants are Worker-only, not Firebase credentials.
+// Use the registered service-account signer with an independent audience and
+// token type. Never send the Firebase refresh token or a custom token to Lite.
+export type AgentLiteRole = "ADMIN" | "PICKPACK_ADMIN";
+export type AgentLiteGrantPurpose = "renewal" | "takeover";
+export interface AgentLiteGrant {
+  purpose: AgentLiteGrantPurpose;
+  uid: string;
+  userId: string;
+  role: AgentLiteRole;
+  instance: string;
+  passwordStamp: string;
+  machine: string;
+}
+const LITE_GRANT_AUD = "supra-inventory/agent-lite/grant/v1";
+const LITE_GRANT_TYP = "SUPRA-LITE-GRANT+JWT";
+const liteGrantLifetime = (purpose: AgentLiteGrantPurpose) => purpose === "renewal" ? 7 * 86400 : 120;
+function validLiteGrant(g: AgentLiteGrant): boolean {
+  const clean = (v: unknown, min: number, max: number) =>
+    typeof v === "string" && v.length >= min && v.length <= max && !/[\x00-\x1f\x7f]/.test(v);
+  return (g.purpose === "renewal" || g.purpose === "takeover") &&
+    clean(g.uid, 1, 128) && !g.uid.includes("/") &&
+    clean(g.userId, 1, 180) &&
+    (g.role === "ADMIN" || g.role === "PICKPACK_ADMIN") &&
+    clean(g.instance, 8, 160) &&
+    (g.purpose !== "renewal" || /^lite-[0-9a-f]{32}$/.test(g.instance)) &&
+    clean(g.passwordStamp, 0, 128) && clean(g.machine, 0, 160);
+}
+export async function signAgentLiteGrant(
+  raw: string, grant: AgentLiteGrant, now = Math.floor(Date.now() / 1000),
+): Promise<string> {
+  if (!validLiteGrant(grant) || !Number.isSafeInteger(now) || now <= 0) throw new Error("LITE_GRANT_INVALID");
+  const sa = parseServiceAccount(raw);
+  const h = base64UrlEncode(JSON.stringify({ alg: "RS256", typ: LITE_GRANT_TYP }));
+  const p = base64UrlEncode(JSON.stringify({
+    ...grant, iss: sa.client_email, aud: LITE_GRANT_AUD, iat: now,
+    exp: now + liteGrantLifetime(grant.purpose),
+  }));
+  const unsigned = h + "." + p;
+  const key = await crypto.subtle.importKey("pkcs8", pemToArrayBuffer(sa.private_key),
+    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
+  const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(unsigned));
+  return unsigned + "." + base64UrlEncode(new Uint8Array(signature));
+}
+export async function verifyAgentLiteGrant(
+  raw: string, token: string, purpose: AgentLiteGrantPurpose, now = Math.floor(Date.now() / 1000),
+): Promise<AgentLiteGrant> {
+  if (typeof token !== "string" || token.length > 8192) throw new Error("LITE_GRANT_INVALID");
+  const parts = token.split(".");
+  if (parts.length !== 3 || parts.some(p => !/^[A-Za-z0-9_-]+$/.test(p))) throw new Error("LITE_GRANT_INVALID");
+  const h = decodeJsonPart<{ alg?: string; typ?: string }>(parts[0]);
+  if (h.alg !== "RS256" || h.typ !== LITE_GRANT_TYP) throw new Error("LITE_GRANT_INVALID");
+  const sa = parseServiceAccount(raw);
+  // Only n/e are imported into the verification key. Private material is never
+  // returned, logged or stored outside the existing protected Worker secret.
+  const privateKey = await crypto.subtle.importKey("pkcs8", pemToArrayBuffer(sa.private_key),
+    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, true, ["sign"]);
+  const jwk = await crypto.subtle.exportKey("jwk", privateKey);
+  const publicKey = await crypto.subtle.importKey("jwk",
+    { kty: "RSA", n: jwk.n, e: jwk.e, alg: "RS256", ext: true },
+    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
+  if (!await crypto.subtle.verify("RSASSA-PKCS1-v1_5", publicKey,
+    toArrayBuffer(base64UrlDecode(parts[2])), new TextEncoder().encode(parts[0] + "." + parts[1]))) {
+    throw new Error("LITE_GRANT_INVALID");
+  }
+  const p = decodeJsonPart<AgentLiteGrant & { iss: string; aud: string; iat: number; exp: number }>(parts[1]);
+  if (p.iss !== sa.client_email || p.aud !== LITE_GRANT_AUD || p.purpose !== purpose ||
+      !validLiteGrant(p) || !Number.isSafeInteger(p.iat) || !Number.isSafeInteger(p.exp) ||
+      p.iat <= 0 || p.iat > now + 30 || p.exp <= now || p.exp !== p.iat + liteGrantLifetime(purpose)) {
+    throw new Error("LITE_GRANT_INVALID");
+  }
+  return { purpose: p.purpose, uid: p.uid, userId: p.userId, role: p.role,
+    instance: p.instance, passwordStamp: p.passwordStamp, machine: p.machine };
 }

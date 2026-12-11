@@ -1,4 +1,5 @@
 import { handlePickfaceSkuApi } from "./d173-pickface-sku";
+import { handleAgentLiteAuth } from "./d173-agent-lite-auth";
 import { verifyD173SqlAuditSignature, D173_SQL_AUDIT_PATH } from "./d173-sql-audit-auth";
 import { InventoryCore } from "./core";
 import { d173PickerShiftLogoutAtMs, d173PickerShiftIsExpired } from "./d173-picker-shift";
@@ -933,6 +934,7 @@ async function login(request: Request, env: Env): Promise<Response> {
   }
 
   const requested = String(body.client_type || "").trim().toUpperCase();
+  if (requested === "AGENT_LITE") return json({ error: "LITE_AUTH_ENDPOINT_REQUIRED" }, 400);
   const channel: "WEB" | "ANDROID" = requested === "ANDROID" ? "ANDROID" : "WEB";
   let user = await getUserByUsername(env, username);
   if (!user || user.status !== "ACTIVE") return json({ error: "INVALID_CREDENTIALS" }, 401);
@@ -1812,6 +1814,20 @@ export default {
         });
       }
 
+      if (url.pathname.startsWith("/api/agent-lite/session/")) {
+        return handleAgentLiteAuth(request, env, {
+          getByUsername: username => getUserByUsername(env, username),
+          getByUid: uid => getUserByFirebaseUid(env, uid),
+          verifyProof: async (user, proof) => {
+            try { return await verifyAgentControlProof(env, user, proof); }
+            catch (error) {
+              if (error instanceof PrivilegedAuthError) throw privilegedAuthErrorResponse(error);
+              throw error;
+            }
+          },
+          exchange: customToken => exchangeCustomToken(env, customToken),
+        });
+      }
       if (request.method === "POST" && url.pathname === "/api/auth/privileged-code") return requestPrivilegedCode(request, env);
       if (request.method === "POST" && url.pathname === "/api/auth/privileged-agent-login") return privilegedAgentLogin(request, env);
       if (request.method === "POST" && url.pathname === "/api/auth/login") return login(request, env);
