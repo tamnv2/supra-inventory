@@ -12245,7 +12245,7 @@
     {
       "id": "D173-E540",
       "date_vn": "2026-12-11",
-      "kind": "IMPLEMENTATION_RECEIPT",
+      "kind": "STATUS",
       "owner_approval": true,
       "topic": "Agent Rust cancellation and verified withdrawal complete; C# v195 FINAL",
       "status": "OWNER_CANCELLED_AGENT_RUST_ALL__DISTRIBUTION_WITHDRAWN__CSHARP_V195_FINAL_ONLY",
@@ -12253,7 +12253,8 @@
         "PR1014 merged into main; 114 Rust source files, four Rust workflows and release authorization removed. Authority, Continuity, and D172 Business Isolation passed on exact cleanup PR SHA; main Authority and Continuity passed.",
         "Protected withdrawal workflow succeeded; the two retired releases and their tags each return GitHub API 404. Active Rust source path returns 404. C# v195 release and inventory-channel EXE remain identical by SHA-256.",
         "Four unrelated nonrequired legacy checks failed against unchanged C# and Web source and were not marked PASS; branch protection was not altered. No new Agent release, accepted-base promotion, or D173 field/Owner PASS.",
-        "Prior Rust logic and components are not active or reusable. Git history/audit retained without rewriting; no remote device uninstall, no verified deletion of dormant signing secret."
+        "Prior Rust logic and components are not active or reusable. Git history/audit retained without rewriting; no remote device uninstall, no verified deletion of dormant signing secret.",
+        "Initial receipt PR continuity run 48711018121 rejected an unsupported journal kind; corrected to existing STATUS kind without changing any guard, approval, or runtime source."
       ],
       "evidence": "PR1014 merge d819cf329c9db8b3641f5ce4a8cce9681457ac11; exact PR authority 48710511072 / continuity 48710510920 / isolation 48710510980 SUCCESS; main authority 48710763543 / continuity 48710763463 SUCCESS; withdrawal 48710763257 job 149733179579 SUCCESS and four 404 readbacks. C# v195 SHA256 a89da5c1550054d472c530ee47beb7eb611a473c46157b9f1ed7e2c40ec52c16 unchanged.",
       "next_action": "None for Agent Rust; cancelled permanently. Remove one-time administrative withdrawal workflow in same receipt commit. C# v195 sole FINAL baseline; no automatic upgrade or new release.",
