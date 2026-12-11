@@ -7,12 +7,21 @@ import ts from "../service/node_modules/typescript/lib/typescript.js";
 // D173-E097: prove the fast startup path is read-only, fail-closed, and
 // refuses incomplete D172/business/operational schemas.
 const core = readFileSync("service/src/core.ts", "utf8");
-const begin = core.indexOf("  private hasColumn(");
-const end = core.indexOf("  private initializeSchema():", begin);
-assert.ok(begin > 0 && end > begin, "must keep schema guard before legacy initializer");
-const method = core.slice(begin, end);
+// Match the real methods by TypeScript syntax, not an obsolete byte window.
+const ast=ts.createSourceFile("core.ts",core,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+const cls=ast.statements.find(x=>ts.isClassDeclaration(x)&&x.name?.text==="InventoryCore");
+assert.ok(cls,"InventoryCore class missing");
+const findMethod=name=>cls.members.find(x=>ts.isMethodDeclaration(x)&&x.name.getText(ast)===name);
+const columnMethod=findMethod("hasColumn"),readyMethod=findMethod("isExistingSchemaReady"),initialize=findMethod("initializeSchema");
+assert.ok(columnMethod&&readyMethod&&initialize&&columnMethod.pos<readyMethod.pos&&readyMethod.pos<initialize.pos,
+  "must keep schema guard before legacy initializer");
+const method=[columnMethod,readyMethod].map(x=>x.getText(ast)).join("\n");
 assert.match(method, /private isExistingSchemaReady\(/);
-assert.match(core.slice(end, end + 600), /if \(this\.isExistingSchemaReady\(\)\) return;/);
+const initStatements=initialize.body.statements;
+const early=initStatements.findIndex(x=>ts.isIfStatement(x)&&x.expression.getText(ast)==="this.isExistingSchemaReady()"&&ts.isReturnStatement(x.thenStatement));
+const legacy=initStatements.findIndex(x=>x.getText(ast).includes('this.startupPhase = "base_schema_migration"'));
+assert.ok(early>=0&&legacy>early,"early readiness return must precede expensive legacy migration");
+assert.match(initialize.getText(ast),/if \(this\.isExistingSchemaReady\(\)\) return;/);
 assert.match(core, /inventorycore_bootstrap_failed/);
 assert.match(core, /blockConcurrencyWhile/);
 assert.doesNotMatch(method, /\b(?:DELETE|UPDATE|INSERT|ALTER|DROP|CREATE)\b/i, "readiness must never mutate SQLite");
@@ -27,12 +36,12 @@ const Probe = vm.runInNewContext(compiled.outputText + "\nProbe;", {
 });
 
 const objects = [
-  "table:users", "table:sku_master", "table:report_batches", "table:report_tickets",
+  "table:users", "table:contractor_catalog", "table:sku_master", "table:report_batches", "table:report_tickets",
   "table:idempotency_keys", "table:realtime_events", "table:result_acknowledgements",
   "table:result_event_snapshots", "table:notification_delivery_attempts", "table:batch_summaries",
   "table:obpp_sessions", "table:obpp_records", "table:obpp_record_changes",
   "table:obpp_locations", "table:obpp_outbox",
-  "table:obpp_migrations", "table:d167_sku_jobs", "table:d167_sku_active",
+  "table:obpp_migrations", "table:d167_sku_jobs", "table:d167_sku_active", "table:d167_sku_stage",
   "table:runtime_log_buffer", "table:launcher_log_folder", "table:d173_usage_counters",
   "index:idx_d167_pending_sku_day", "index:idx_d167_open_picker_sku_day",
   "index:obpp_pending_idx", "index:obpp_records_page_idx",
@@ -72,6 +81,8 @@ let ctx = mock();
 assert.equal(new Probe(ctx.state).isExistingSchemaReady(), true, "ready schema must fast boot");
 assert.ok(ctx.calls.every((sql) => /^(SELECT|PRAGMA)\b/.test(sql)), "warm boot has only read probes");
 assert.equal(new Probe(mock({schemaVersion:"16"}).state).isExistingSchemaReady(), false);
+for(const missing of ["table:contractor_catalog","table:d167_sku_stage"])
+  assert.equal(new Probe(mock({objects:objects.filter(x=>x!==missing)}).state).isExistingSchemaReady(),false,"missing accepted schema object "+missing);
 assert.equal(new Probe(mock({objects:objects.filter(x=>x!=="table:obpp_outbox")}).state).isExistingSchemaReady(), false);
 // D172-E059: an already-running v9 DO lacks the E057 history journal and
 // pagination index; it MUST enter the additive schema initializer once.
@@ -418,6 +429,14 @@ if (process.env.GITHUB_EVENT_NAME === "pull_request" &&
   execFileSync("python3", ["tools/d173_e185_release_gate.py",
     "--component", "worker", "--preflight"], { stdio: "pipe" });
   console.log("D173_E185_SQLITE_TEST_PASS__E097_OLD_RELEASE_DENIED");
+} else if(process.env.GITHUB_EVENT_NAME==="pull_request"&&process.env.GITHUB_HEAD_REF==="feat/d173-e541-agent-lite"){
+  // Every original runtime/SQLite assertion above remains mandatory.
+  const denied=spawnSync("python3",["tools/d173_e097_release_gate.py","--component","worker","--preflight"],{encoding:"utf8"});
+  assert.equal(denied.error,undefined);
+  assert.notEqual(denied.status,0,"E541 cannot inherit E097 production release");
+  assert.match(denied.stderr,/D173_E097_WORKER_RELEASE_DENIED:/);
+  execFileSync("python3",["tools/d173_e541_source_guard.py"],{stdio:"pipe"});
+  console.log("E541_SQLITE_STARTUP_RUNTIME_PASS__OLD_WORKER_GRANT_DENIED");
 } else {
   execFileSync("python3", ["tools/d173_e097_release_gate.py", "--component", "worker", "--preflight"], { stdio: "pipe" });
 }

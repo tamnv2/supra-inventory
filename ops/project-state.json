@@ -15549,19 +15549,18 @@
       "status": "PASS_NATIVE_REST_GRPC_PDA_PARSERS__LIVE_WMS_PENDING"
     },
     "latest_verified_ci": {
-      "sha": "4d23d6bfbd4fe33dd61bcf32c1396bb98b4b28fd",
+      "sha": "8b3d32ba1d711e03081417d5d3abe5b3208082f5",
       "workflow_counts": {
-        "skipped": 30,
-        "in_progress": 2,
-        "success": 29,
-        "failure": 16
+        "success": 30,
+        "failure": 17,
+        "skipped": 30
       },
-      "native": 48828496110,
-      "scoped": 48828503249,
-      "authority": 48828495855,
-      "state": 48828496322,
-      "isolation": 48828496371,
-      "rules": 48828496318
+      "native": 48831502095,
+      "scoped": 48831505921,
+      "authority": 48831501580,
+      "state": 48831506287,
+      "isolation": 48831501986,
+      "rules": 48831501531
     },
     "client_revocation_repair": {
       "status": "EXACT_NATIVE_ACCOUNT_RESET_AND_REVOCATION_TEST_PASS",
@@ -15573,14 +15572,13 @@
     "portable": {
       "owner_approved": true,
       "artifact": {
-        "sha": "93f938a8eeaad718ebbde47db5c80a7a0f4f6a76",
-        "run": 48827745086,
-        "id": 16546985337,
-        "exe_bytes": 6680576,
-        "exe_sha256": "d5904c71da835b160822c7bae51e583673de151f90eec2addb25133714287cb0",
+        "sha": "8b3d32ba1d711e03081417d5d3abe5b3208082f5",
+        "run": 48831502095,
+        "id": 16547531273,
+        "zip_sha256": "36ee1bb710d20efa23bd52671fcf661f506f987666455001879e46b0f55d564d",
         "candidate_only": true
       },
-      "status": "SOURCE_CANDIDATE__EXACT_PORTABLE_CI_PENDING",
+      "status": "EXACT_NATIVE_PORTABLE_CANDIDATE_PASS__NO_RELEASE",
       "setup": "SUPERSEDED",
       "ota": "DIRECT_EXE_ATOMIC_REPLACE_SELF_TEST_ROLLBACK",
       "base_guard": "E540_EXACT_RECEIPT_ONLY_RECONCILIATION",
@@ -15596,7 +15594,7 @@
         "verified_run": 48827745086
       },
       "lifecycle": {
-        "status": "SOURCE_CANDIDATE__EXACT_NATIVE_TEST_PENDING",
+        "status": "NATIVE_CANDIDATE_CI_PASS__FIELD_PENDING",
         "startup": "OPT_IN_HKCU_ONLY",
         "history": "VN_DATE_FILTER",
         "usage": "HOSTED_NO_LOGIN_IDLE_SAMPLE_PENDING"
@@ -15611,12 +15609,16 @@
       "verified_run": 48828503249
     },
     "roster_visibility": {
-      "status": "SOURCE_CANDIDATE__EXACT_CI_PENDING",
+      "status": "SCOPED_EMULATOR_NATIVE_PASS__LIVE_FIELD_PENDING",
       "authority": "CURRENT_SHARED_SESSION_CLAIM",
       "transport": "EXISTING_AUTHORIZED_ROSTER_CADENCE__NO_NEW_TIMER",
       "connection": "UNKNOWN_UNLESS_PROVEN",
       "ha": "EXCLUDED",
       "limit": 100
+    },
+    "shared_regression_repair": {
+      "status": "CODE_AND_TEST__EXACT_CI_PENDING",
+      "scope": "E097_REAL_SCHEMA_METHODS_E127_HISTORICAL_DENIAL_E541_SOURCE_ONLY_AND_STRICT_KICK_SQL"
     }
   }
 }

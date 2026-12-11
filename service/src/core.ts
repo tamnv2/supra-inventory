@@ -2148,7 +2148,8 @@ export class InventoryCore {
         return response({ error: "invalid_single_revoke_actor" }, 400);
       }
 
-      if (strictGeneration && (forceCurrent || !requestId)) return response({ error: "invalid_strict_revoke" }, 400);
+      if (strictGeneration && (forceCurrent || !requestId || !Number.isSafeInteger(body.revoked_generation) ||
+          requestedGeneration >= Number.MAX_SAFE_INTEGER)) return response({ error: "invalid_strict_revoke" }, 400);
       const commandKey = requestId ? `d161_single_picker_revoke:${requestId}` : "";
       if (commandKey) {
         const existing = this.state.storage.sql.exec<{ value_json: string | null }>(
@@ -2242,7 +2243,11 @@ export class InventoryCore {
           "UPDATE fcm_devices SET enabled = 0, updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND platform = 'ANDROID'",
           userId,
         );
-        this.state.storage.sql.exec("DELETE FROM presence_sessions WHERE user_id = ?", userId);
+        if (strictGeneration) {
+          this.state.storage.sql.exec("DELETE FROM presence_sessions WHERE user_id = ? AND client_type = 'ANDROID'", userId);
+        } else {
+          this.state.storage.sql.exec("DELETE FROM presence_sessions WHERE user_id = ?", userId);
+        }
         if (commandKey) {
           this.state.storage.sql.exec(
             `INSERT INTO app_config (key, value_json, updated_at, updated_by)
