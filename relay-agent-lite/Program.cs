@@ -316,12 +316,19 @@ namespace SupraAgentLite
                 }
             }catch(Exception ex){Error("LOGIN",ex);}finally{busyAuth=false;Buttons();}
         }
+        private void ResetAccountView(){
+            ready=false;historyPath="";jobs.Clear();people.Clear();
+            history.Rows.Clear();roster.Rows.Clear();
+        }
         private void LoadAccount(){
             var session=api.Session;
             if(session==null)return;
-            ready=false;people.Clear();
-            historyPath="history-"+LocalState.AccountPath(session.UserId)+".dpapi";
-            jobs.Clear();jobs.AddRange(LocalState.Load<List<Job>>(historyPath)??new List<Job>());RenderHistory();RenderRoster();
+            // Clear prior account data before any fallible DPAPI read.
+            // Do not enable submit until the new account history is loaded.
+            ResetAccountView();
+            var nextPath="history-"+LocalState.AccountPath(session.UserId)+".dpapi";
+            jobs.AddRange(LocalState.Load<List<Job>>(nextPath)??new List<Job>());
+            historyPath=nextPath;RenderHistory();RenderRoster();
         }
         private void Persist(){if(historyPath!="")LocalState.Save(historyPath,jobs);}
         private void RenderHistory(){history.Rows.Clear();if(api.Session==null)return;foreach(var j in jobs.OrderByDescending(x=>x.SentAt)){
@@ -413,7 +420,7 @@ namespace SupraAgentLite
                 if(dialog.ShowDialog(this)!=DialogResult.OK)return;
                 if(api.Session==null||active.Count!=0||busyRoster)return;
                 busyAuth=true;Buttons();
-                try{await Safe(async()=>{await api.Logout(dialog.PasswordValue);jobs.Clear();people.Clear();ready=false;RenderRoster();RenderHistory();status.Text="Đã đăng xuất";});}
+                try{await Safe(async()=>{await api.Logout(dialog.PasswordValue);ResetAccountView();status.Text="Đã đăng xuất";});}
                 finally{busyAuth=false;Buttons();}
             }
         }
@@ -423,7 +430,10 @@ namespace SupraAgentLite
             people.Add(new Dictionary<string,object>{{"display_name","synthetic"}});
             history.Rows.Add("synthetic");roster.Rows.Add("synthetic");
             ready=true;Buttons();RenderHistory();RenderRoster();
-            return history.Rows.Count==0&&roster.Rows.Count==0&&!ready&&!submit.Enabled&&!call.Enabled&&!kick.Enabled&&jobs.Count==1;
+            if(history.Rows.Count!=0||roster.Rows.Count!=0||ready||submit.Enabled||call.Enabled||kick.Enabled||jobs.Count!=1)return false;
+            historyPath="synthetic-history";history.Rows.Add("synthetic");roster.Rows.Add("synthetic");
+            ResetAccountView();
+            return history.Rows.Count==0&&roster.Rows.Count==0&&jobs.Count==0&&people.Count==0&&historyPath=="";
         }
         private static string VerifierPath(string user)=>Path.Combine(LocalState.Root,"exit-"+LocalState.AccountPath(user)+".dpapi");
         private async Task<bool> AuthorizeExit(string title){

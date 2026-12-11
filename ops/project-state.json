@@ -15509,26 +15509,27 @@
       "status": "PASS_NATIVE_REST_GRPC_PDA_PARSERS__LIVE_WMS_PENDING"
     },
     "latest_verified_ci": {
-      "sha": "1bc59bd9b530e682e3592ea4442a073aa34f0737",
+      "sha": "0ca99567c7ad2376449f8988c017314361cc3291",
       "workflow_counts": {
         "success": 29,
         "failure": 17,
         "skipped": 28
       },
-      "native": 48806139741,
-      "artifact_id": 16532683343,
-      "artifact_digest": "sha256:e039ed755d4f6639e0ba69c99c81ed5e68afa4327368e347cdc416b84586a366",
-      "scoped": 48806140314,
-      "authority": 48806142587,
-      "state": 48806140221,
-      "isolation": 48806139924,
-      "rules": 48806139779,
-      "firestore_security": 48806139467,
+      "native": 48824275824,
+      "artifact_id": 16543649164,
+      "artifact_digest": "sha256:cb9337a0c62932990627ce4bf922e708564911376c6d1f81e06cf564afa4a8dd",
+      "scoped": 48824273602,
+      "authority": 48824274257,
+      "state": 48824274008,
+      "isolation": 48824273767,
+      "rules": 48824273370,
+      "firestore_security": 48824274418,
       "required_checks_read": "FORBIDDEN_403"
     },
     "client_revocation_repair": {
-      "status": "SOURCE_REPAIR__EXACT_NATIVE_CI_PENDING",
-      "scope": "LITE_ONLY_AUTHENTICATED_RESPONSE_AND_REVOKED_VIEW",
+      "status": "FIRST_NATIVE_REPAIR_PASS__ACCOUNT_RESET_HARDENING_EXACT_RETEST_PENDING",
+      "verified_sha": "0ca99567c7ad2376449f8988c017314361cc3291",
+      "scope": "LITE_ONLY_AUTHENTICATED_RESPONSE_REVOKED_VIEW_ACCOUNT_RESET",
       "remaining": "LITE_ROSTER_VISIBILITY__CROSS_PROVIDER_KICK_FENCE__MIXED_FLEET__USAGE__PROTECTED_RELEASE"
     }
   }
