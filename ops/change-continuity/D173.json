@@ -7,10 +7,10 @@
   "pr": 1013,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E536",
+    "id": "D173-E537",
     "date_vn": "2026-12-11",
-    "summary": "Correct Win32 multiline input stimulus and test exact-target cancellation",
-    "status": "E536_NATIVE_CHAT_INPUT_FIXTURE_CORRECTED__EXACT_CI_PENDING__FULL_PARITY_HOLD",
+    "summary": "Verify real previous release upgrade with isolated native candidate and retained local data",
+    "status": "E537_ACTUAL_PREVIOUS_RELEASE_ISOLATED_UPGRADE_TEST_CODED__EXACT_CI_PENDING__FULL_PARITY_HOLD",
     "branch": "release/d173-rust-v2.0.1",
     "pr": 1013,
     "field_pass": false,
@@ -12570,6 +12570,32 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E537",
+      "date_vn": "2026-12-11",
+      "kind": "TECHNICAL_FINDING",
+      "owner_approval": true,
+      "topic": "Verify real previous release upgrade with isolated native candidate and retained local data",
+      "status": "E537_ACTUAL_PREVIOUS_RELEASE_ISOLATED_UPGRADE_TEST_CODED__EXACT_CI_PENDING__FULL_PARITY_HOLD",
+      "facts": [
+        "E536 exact native 5/5, operational 6/6 and 3/3 guards PASS. Collector still explicitly reports full visual/authenticated mixed-fleet NOT RUN. Prior 200 session and local identity blobs match candidate exactly.",
+        "Add previous official release signature and hash verification, actual 200 setup, real candidate native pair with old authenticated Runtime entries and ephemeral signing, real DPAPI serialization, exact local data preservation, changed archive rejection and actual older signed setup downgrade rejection. Extend protected stage test to preserve all key data files. Existing tests and guards unchanged; no production key exposed to PR.",
+        "This is isolated installation evidence, not actual production-signed 201 manifest acceptance by the deployed 200 updater. Protected main-only signing and full parity gates are unchanged; no merge or publication while outstanding."
+      ],
+      "evidence": "{\"previous_exact_ci\":{\"source_sha\":\"262f29da2841d6fb99cac464bb75a16c11df252d\",\"core\":48705036349,\"authority\":48705036425,\"continuity\":48705036819,\"isolation\":48705036428,\"operational\":48705036368,\"jobs_pass\":14,\"jobs_total\":14,\"windows_job\":149716747007,\"legacy_diagnostic\":48705036682,\"full_visual\":false,\"full_mixed\":false,\"signed_upgrade\":false},\"old_release_source\":\"424a5e258ed60a642fbc1a5b65c3a933073106bb\",\"old_session_source_blob\":\"ad40a9319080a58ffeb80a5f71ba98adbb732bc9\",\"old_identity_source_blob\":\"34c89afc397efea81c47a23e814a6a26f4f71dc2\",\"source_changes\":\"Add native CI upgrade test from verified actual 200 distribution to same-run ephemeral-signed candidate with authentic previous Runtime entries, real DPAPI format, identity/config/profile/log preservation, tamper and actual old setup downgrade rejection. Extend protected stage preservation tests without changing release gate or production signing. No live OTA assertion.\",\"release_held\":true}",
+      "unverified": [
+        "E537_EXACT_CI",
+        "FULL_V195_VISUAL_AND_BEHAVIOR_PARITY",
+        "FULL_AUTHENTICATED_MIXED_FLEET",
+        "REAL_SIGNED_OTA"
+      ],
+      "next_action": "Verify exact-head native and required CI including actual 200 candidate upgrade; complete paired visual/mixed-client and real production-signed OTA evidence before protected release.",
+      "working_branch": "release/d173-rust-v2.0.1",
+      "source_pr": 1013,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -13892,7 +13918,7 @@
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
     "code": "E520_EXACT_SOURCE_CODE_PASS",
-    "ci": "E536_EXACT_RETEST_PENDING",
+    "ci": "E537_EXACT_RETEST_PENDING",
     "release": "E523_RELEASE_PACKAGE_CRLF_REPAIR_CODED__EXACT_REPAIR_CI_PENDING",
     "field_pass": false,
     "owner_pass": true,
@@ -14701,7 +14727,7 @@
       "repair": "Synchronize current-context index with journal/state/manifest without changing guard logic",
       "release_held": true
     },
-    "checkpoint": "D173-E536",
+    "checkpoint": "D173-E537",
     "e533": {
       "previous_exact_ci": {
         "source_sha": "3319f8c61375a02765917a2502166e0efc271d67",
@@ -14769,6 +14795,28 @@
         "https://learn.microsoft.com/en-us/windows/win32/controls/about-edit-controls"
       ],
       "source_changes": "Fix isolated native input stimulus, require explicit Send or Cancel even when chat dialog root owns focus, and assert stale-generation chat rejection and group cancel with the actual modeless native controls/local receiver.",
+      "release_held": true
+    },
+    "e537": {
+      "previous_exact_ci": {
+        "source_sha": "262f29da2841d6fb99cac464bb75a16c11df252d",
+        "core": 48705036349,
+        "authority": 48705036425,
+        "continuity": 48705036819,
+        "isolation": 48705036428,
+        "operational": 48705036368,
+        "jobs_pass": 14,
+        "jobs_total": 14,
+        "windows_job": 149716747007,
+        "legacy_diagnostic": 48705036682,
+        "full_visual": false,
+        "full_mixed": false,
+        "signed_upgrade": false
+      },
+      "old_release_source": "424a5e258ed60a642fbc1a5b65c3a933073106bb",
+      "old_session_source_blob": "ad40a9319080a58ffeb80a5f71ba98adbb732bc9",
+      "old_identity_source_blob": "34c89afc397efea81c47a23e814a6a26f4f71dc2",
+      "source_changes": "Add native CI upgrade test from verified actual 200 distribution to same-run ephemeral-signed candidate with authentic previous Runtime entries, real DPAPI format, identity/config/profile/log preservation, tamper and actual old setup downgrade rejection. Extend protected stage preservation tests without changing release gate or production signing. No live OTA assertion.",
       "release_held": true
     }
   }

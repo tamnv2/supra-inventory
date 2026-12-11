@@ -211,7 +211,7 @@ jobs:
   package-smoke:
     needs: [core, host]
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Verify legacy v195 kernel names without running legacy business
@@ -233,7 +233,12 @@ jobs:
           path: candidate/test
       - name: Verify same-run native pair and test actual isolated installation
         shell: pwsh
-        timeout-minutes: 4
+        timeout-minutes: 15
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          SUPRA_CI_SOURCE_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           $ErrorActionPreference = 'Stop'
           $agent = (Resolve-Path 'candidate/agent/supra-agent-rust.exe').Path
@@ -245,6 +250,14 @@ jobs:
           }
           $env:SUPRA_CI_AGENT_EXE = $agent
           $env:SUPRA_CI_HOST_EXE = $hostExe
+          if ($env:PR_NUMBER -eq '1013' -and $env:PR_REPOSITORY -ceq 'tamnv2/supra-inventory') {
+            $prior = Join-Path $env:RUNNER_TEMP 'rust-previous-dist-ci'
+            gh release download relay-agent-rust-v2.0.0 --repo $env:GITHUB_REPOSITORY --pattern 'supra-agent-setup.exe' --pattern 'agent-rust-payload.zip' --pattern 'agent-rust-latest.json' --dir $prior
+            if ($LASTEXITCODE -ne 0) { throw 'Official signed previous distribution unavailable' }
+            $env:SUPRA_CI_PREVIOUS_DIST = $prior
+          }
+          # No GitHub credentials inherited by the offline executable fixtures.
+          Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
           $legacyMutexName = 'Local\AgentAutoConfirmPickPack.MainInstance'
           $legacyEventName = 'Local\AgentAutoConfirmPickPack.Activate'
           $created = $false
@@ -254,6 +267,10 @@ jobs:
           try {
             & $harness distribution::tests::ci_built_pair_roundtrip --ignored --exact --nocapture
             if ($LASTEXITCODE -ne 0) { throw 'Isolated signed package smoke failed' }
+            if ($env:SUPRA_CI_PREVIOUS_DIST) {
+              & $harness distribution::tests::ci_previous_signed_upgrade --ignored --exact --nocapture
+              if ($LASTEXITCODE -ne 0) { throw 'Official 200 to candidate 201 isolated upgrade failed' }
+            }
             if ($legacyEvent.WaitOne(0)) { throw 'Rust unexpectedly activated legacy namespace' }
           } finally {
             $legacyEvent.Dispose()

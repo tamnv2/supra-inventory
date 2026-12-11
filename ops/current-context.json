@@ -18,10 +18,10 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E536",
+    "checkpoint_id": "D173-E537",
     "pr": 1013,
     "branch": "release/d173-rust-v2.0.1",
-    "status": "E536_NATIVE_CHAT_INPUT_FIXTURE_CORRECTED__EXACT_CI_PENDING__FULL_PARITY_HOLD",
+    "status": "E537_ACTUAL_PREVIOUS_RELEASE_ISOLATED_UPGRADE_TEST_CODED__EXACT_CI_PENDING__FULL_PARITY_HOLD",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
@@ -340,9 +340,9 @@
     "pr": 1013,
     "branch": "release/d173-rust-v2.0.1",
     "target_version": "2.0.1",
-    "checkpoint": "D173-E536",
+    "checkpoint": "D173-E537",
     "code": "E531_PARTIAL_NATIVE_PARITY",
-    "ci": "E536_EXACT_RETEST_PENDING",
+    "ci": "E537_EXACT_RETEST_PENDING",
     "release": "HOLD_INCOMPLETE_PARITY",
     "core_ci_run": null,
     "core_ci_source_sha": null,
@@ -1203,6 +1203,28 @@
         "https://learn.microsoft.com/en-us/windows/win32/controls/about-edit-controls"
       ],
       "source_changes": "Fix isolated native input stimulus, require explicit Send or Cancel even when chat dialog root owns focus, and assert stale-generation chat rejection and group cancel with the actual modeless native controls/local receiver.",
+      "release_held": true
+    },
+    "e537": {
+      "previous_exact_ci": {
+        "source_sha": "262f29da2841d6fb99cac464bb75a16c11df252d",
+        "core": 48705036349,
+        "authority": 48705036425,
+        "continuity": 48705036819,
+        "isolation": 48705036428,
+        "operational": 48705036368,
+        "jobs_pass": 14,
+        "jobs_total": 14,
+        "windows_job": 149716747007,
+        "legacy_diagnostic": 48705036682,
+        "full_visual": false,
+        "full_mixed": false,
+        "signed_upgrade": false
+      },
+      "old_release_source": "424a5e258ed60a642fbc1a5b65c3a933073106bb",
+      "old_session_source_blob": "ad40a9319080a58ffeb80a5f71ba98adbb732bc9",
+      "old_identity_source_blob": "34c89afc397efea81c47a23e814a6a26f4f71dc2",
+      "source_changes": "Add native CI upgrade test from verified actual 200 distribution to same-run ephemeral-signed candidate with authentic previous Runtime entries, real DPAPI format, identity/config/profile/log preservation, tamper and actual old setup downgrade rejection. Extend protected stage preservation tests without changing release gate or production signing. No live OTA assertion.",
       "release_held": true
     }
   }

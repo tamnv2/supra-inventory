@@ -174,14 +174,44 @@ try {
         } else { Invoke-SignedSetup }
         $data = Join-Path $rustRoot 'Data'
         $null = New-Item -ItemType Directory -Force -Path $data
-        $plain = [Text.Encoding]::UTF8.GetBytes('synthetic sentinel')
+        # Same JSON schema and CurrentUser/no-entropy DPAPI format used by
+        # both immutable 2.0.0 and current windows_session.rs. Never use a
+        # real account token or load this fixture into the live Agent.
+        $session = [ordered]@{
+            refresh_token='fixture-not-a-real-token';firebase_uid='fixture-uid';app_user_id='fixture-user'
+            login_name='fixture-login';role='INVENTORY';base_role='INVENTORY'
+        } | ConvertTo-Json -Compress
+        $plain = [Text.Encoding]::UTF8.GetBytes($session)
         $cipher = [Security.Cryptography.ProtectedData]::Protect($plain,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
         [IO.File]::WriteAllBytes((Join-Path $data 'session.bin'),$cipher)
-        $before=(Get-FileHash -LiteralPath (Join-Path $data 'session.bin') -Algorithm SHA256).Hash
+        $profile = Join-Path $rustRoot 'ConfirmBrowser/webview2-fixed-profile'
+        $logs = Join-Path $rustRoot 'Logs'
+        $null = New-Item -ItemType Directory -Force -Path $profile,$logs
+        $fixture = [ordered]@{
+            'Data/agent-instance-id.txt'='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+            'Data/theme-choice.txt'='DARK'
+            'Data/agent-role-hints.json'='{"fixture":true}'
+            'Data/exit-verifier.bin'='synthetic-fixture-not-a-verifier'
+            'Data/agent-log-upload-checkpoint.txt'='synthetic-log-checkpoint'
+            'Data/browser-storage-root.txt'='synthetic-storage-setting'
+            'ConfirmBrowser/webview2-fixed-profile/fixture-profile.txt'='synthetic-profile'
+            'Logs/fixture.log'='synthetic-log'
+        }
+        foreach ($name in $fixture.Keys) { [IO.File]::WriteAllText((Join-Path $rustRoot $name),$fixture[$name]) }
+        $before=@{}
+        foreach ($name in @('Data/session.bin')+@($fixture.Keys)) { $before[$name]=(Get-FileHash -LiteralPath (Join-Path $rustRoot $name) -Algorithm SHA256).Hash }
         Invoke-SignedSetup
-        $after=(Get-FileHash -LiteralPath (Join-Path $data 'session.bin') -Algorithm SHA256).Hash
+        foreach ($name in $before.Keys) {
+            if ((Get-FileHash -LiteralPath (Join-Path $rustRoot $name) -Algorithm SHA256).Hash -cne $before[$name]) { throw 'Independent local data preservation failed' }
+        }
         $decoded=[Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes((Join-Path $data 'session.bin')),$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
-        if ($before -cne $after -or [Text.Encoding]::UTF8.GetString($decoded) -cne 'synthetic sentinel') { throw 'DPAPI upgrade preservation failed' }
+        if ([Text.Encoding]::UTF8.GetString($decoded) -cne $session) { throw 'DPAPI upgrade preservation failed' }
+        # The separate Host smoke requires an empty isolated profile and no
+        # storage override. Remove only these two synthetic fixtures AFTER
+        # verifying their exact preservation, never from a real installation.
+        Remove-Item -LiteralPath (Join-Path $profile 'fixture-profile.txt')
+        Remove-Item -LiteralPath $profile
+        Remove-Item -LiteralPath (Join-Path $data 'browser-storage-root.txt')
         if ($version -ceq '2.0.1') { Write-Host 'SIGNED_200_TO_201_INSTALL_AND_DPAPI_FIXTURE_PASS__NOT_LIVE_OTA' }
         $proof = $payloadStatement | ConvertFrom-Json
         $expected = @{

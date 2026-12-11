@@ -476,6 +476,130 @@ mod tests{
         #[cfg(windows)]
         assert!(std::process::Command::new(paths.install.join(EXE_NAME)).arg("--startup-smoke").status().unwrap().success());
     }
+    // E537: test a real released 2.0.0 installation followed by the exact
+    // same-run 2.0.1 native pair. The candidate signature is ephemeral and
+    // intentionally cannot be accepted by the production OTA public key.
+    // No provider, live credentials, real account storage, or publication.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires previous official distribution and exact native CI artifacts"]
+    fn ci_previous_signed_upgrade(){
+        use ring::{rand::SystemRandom,signature::{Ed25519KeyPair,KeyPair}};
+        use crate::{release_signing::{self,PayloadProof,PAYLOAD_DOMAIN,signing_bytes},windows_session::{self,StoredSession}};
+        use std::{process::{Command,Stdio},time::{Duration,Instant},thread};
+        let t=Temp::new();
+        let base=t.0.join("isolated-user");fs::create_dir(&base).unwrap();
+        let base=base.canonicalize().unwrap();
+        let paths=LocalPaths::from_local_app_data(&base).unwrap();
+        let old=PathBuf::from(std::env::var_os("SUPRA_CI_PREVIOUS_DIST").expect("official 200 distribution"));
+        let agent=PathBuf::from(std::env::var_os("SUPRA_CI_AGENT_EXE").expect("Agent artifact"));
+        let host=PathBuf::from(std::env::var_os("SUPRA_CI_HOST_EXE").expect("Host artifact"));
+        let source=std::env::var("SUPRA_CI_SOURCE_HEAD").expect("candidate source");
+        assert!(release_signing::decode::<20>(&source).is_some());
+        let v200=Version{major:2,minor:0,patch:0};
+        let v201=Version{major:2,minor:0,patch:1};
+        assert_eq!(Version::CURRENT,v201);
+        release_signing::verify_distribution(&old,release_signing::RELEASE_PUBLIC_KEY,v200,
+            "424a5e258ed60a642fbc1a5b65c3a933073106bb").unwrap();
+        let run_old_setup=||{
+            let mut child=Command::new(old.join(crate::update_channel::SETUP_ASSET))
+                .arg("--quiet").env("LOCALAPPDATA",&base)
+                .env_remove("GH_TOKEN").env_remove("GITHUB_TOKEN")
+                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+            let deadline=Instant::now()+Duration::from_secs(120);
+            loop{
+                if let Some(s)=child.try_wait().unwrap(){return s.code();}
+                if Instant::now()>=deadline{let _=child.kill();let _=child.wait();panic!("official setup timed out");}
+                thread::sleep(Duration::from_millis(50));
+            }
+        };
+        assert_eq!(run_old_setup(),Some(0));
+        assert_eq!(fs::read_to_string(paths.install.join(VERSION_FILE)).unwrap(),"2.0.0");
+        let mut prior=zip::ZipArchive::new(release_signing::open_locked(&old.join(crate::update_channel::PAYLOAD_ASSET)).unwrap()).unwrap();
+        let old_hashes=[EXE_NAME,HOST_EXE_NAME].map(|name|{
+            let digest=hash_reader(&mut prior.by_name(&format!("App/{name}")).unwrap()).unwrap();
+            assert_eq!(hash_reader(&mut File::open(paths.install.join(name)).unwrap()).unwrap(),digest);
+            digest
+        });
+        let runtime_hash=hash_reader(&mut File::open(paths.runtime.join("msedgewebview2.exe")).unwrap()).unwrap();
+        assert_eq!(hash_reader(&mut prior.by_name("Runtime/msedgewebview2.exe").unwrap()).unwrap(),runtime_hash);
+        fs::create_dir_all(&paths.data).unwrap();fs::create_dir_all(&paths.browser_profile).unwrap();fs::create_dir_all(&paths.logs).unwrap();
+        let session=StoredSession{refresh_token:"fixture-not-a-real-token".into(),firebase_uid:"fixture-uid".into(),
+            app_user_id:"fixture-user".into(),login_name:"fixture-login".into(),role:"INVENTORY".into(),base_role:"INVENTORY".into()};
+        windows_session::save_session(&paths.session,&session).unwrap();
+        let instance=windows_session::load_or_create_instance_id(&paths.instance_id).unwrap();
+        windows_session::save_theme_choice(&paths.data,"DARK").unwrap();
+        let extra=[paths.role_hints.clone(),paths.exit_verifier.clone(),paths.log_checkpoint.clone(),paths.browser_storage_config.clone(),
+            paths.browser_profile.join("fixture-profile"),paths.logs.join("fixture.log")];
+        for (i,path) in extra.iter().enumerate(){fs::write(path,format!("isolated-fixture-{i}")).unwrap();}
+        let mut keep=vec![paths.session.clone(),paths.instance_id.clone(),paths.data.join("theme-choice.txt")];
+        keep.extend(extra);
+        let legacy=base.join("SUPRA Inventory");fs::create_dir(&legacy).unwrap();
+        let legacy_file=legacy.join("fixture-legacy");fs::write(&legacy_file,b"legacy fixture").unwrap();keep.push(legacy_file);
+        let before:Vec<_>=keep.iter().map(|p|fs::read(p).unwrap()).collect();
+        let verify_preserved=||{
+            for (p,expected) in keep.iter().zip(&before){assert_eq!(&fs::read(p).unwrap(),expected);}
+            let restored=windows_session::load_session(&paths.session).unwrap().unwrap();
+            assert!(restored.refresh_token==session.refresh_token&&restored.firebase_uid==session.firebase_uid&&restored.app_user_id==session.app_user_id&&
+                restored.login_name==session.login_name&&restored.role==session.role&&restored.base_role==session.base_role);
+            assert_eq!(windows_session::load_or_create_instance_id(&paths.instance_id).unwrap(),instance);
+        };
+        // Reuse the authenticated Runtime entries without decompressing and
+        // recompressing the entire fixed runtime. Only replace Agent and Host.
+        let payload=t.0.join("candidate-201.zip");
+        let mut z=zip::ZipWriter::new(File::create(&payload).unwrap());
+        for (name,file) in [(EXE_NAME,&agent),(HOST_EXE_NAME,&host)]{
+            z.start_file(format!("App/{name}"),SimpleFileOptions::default()).unwrap();
+            io::copy(&mut File::open(file).unwrap(),&mut z).unwrap();
+        }
+        for i in 0..prior.len(){
+            let e=prior.by_index(i).unwrap();
+            if e.name()=="Runtime/"||e.name().starts_with("Runtime/"){
+                entry_path(e.name(),e.is_dir()).unwrap();
+                if e.is_dir(){z.add_directory(e.name(),SimpleFileOptions::default()).unwrap();}
+                else{z.raw_copy_file(e).unwrap();}
+            }
+        }
+        z.finish().unwrap();drop(prior);
+        let hashes=[&agent,&host].map(|p|hash_reader(&mut File::open(p).unwrap()).unwrap());
+        let hash=hash_reader(&mut File::open(&payload).unwrap()).unwrap();
+        let der=Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+        let key=Ed25519KeyPair::from_pkcs8(der.as_ref()).unwrap();
+        let hex=|v:&[u8]|v.iter().map(|b|format!("{b:02x}")).collect::<String>();
+        let pubkey=hex(key.public_key().as_ref());
+        let statement=serde_json::json!({"schema_version":1,"channel":crate::update_channel::CHANNEL,
+            "tag":v201.tag(),"version":v201.number(),"source":source,"payload_sha256":hash,
+            "agent_sha256":hashes[0],"host_sha256":hashes[1]}).to_string();
+        let signature=hex(key.sign(&signing_bytes(PAYLOAD_DOMAIN,statement.as_bytes()).unwrap()).as_ref());
+        assert!(PayloadProof::verified(release_signing::RELEASE_PUBLIC_KEY,&statement,&signature,v201).is_err());
+        let proof=PayloadProof::verified(&pubkey,&statement,&signature,v201).unwrap();
+        let guard=match crate::local_identity::single_instance::MainInstance::acquire().unwrap(){
+            crate::local_identity::single_instance::Launch::First(i)=>i,_=>panic!("Rust mutex unavailable")};
+        // A candidate with a changed archive must leave the actual old pair
+        // and DPAPI data untouched. Append one byte, then restore the exact bytes.
+        let original_len=fs::metadata(&payload).unwrap().len();
+        OpenOptions::new().append(true).open(&payload).unwrap().write_all(b"X").unwrap();
+        assert!(install_signed(&base,&payload,&proof).is_err());
+        for (name,hash) in [EXE_NAME,HOST_EXE_NAME].iter().zip(&old_hashes){
+            assert_eq!(&hash_reader(&mut File::open(paths.install.join(name)).unwrap()).unwrap(),hash);
+        }
+        assert_eq!(fs::read_to_string(paths.install.join(VERSION_FILE)).unwrap(),"2.0.0");verify_preserved();
+        OpenOptions::new().write(true).open(&payload).unwrap().set_len(original_len).unwrap();
+        install_signed(&base,&payload,&proof).unwrap();
+        let verify_new=||{
+            assert_eq!(fs::read_to_string(paths.install.join(VERSION_FILE)).unwrap(),"2.0.1");
+            for (name,hash) in [EXE_NAME,HOST_EXE_NAME].iter().zip(&hashes){
+                assert_eq!(&hash_reader(&mut File::open(paths.install.join(name)).unwrap()).unwrap(),hash);
+            }
+            assert_eq!(hash_reader(&mut File::open(paths.runtime.join("msedgewebview2.exe")).unwrap()).unwrap(),runtime_hash);
+            assert!(startup_allowed(&base).unwrap());verify_preserved();
+        };
+        verify_new();drop(guard);
+        // The actual old setup must now reject a downgrade, not replace the
+        // candidate. The v2 mutex is free, so this exercises version policy.
+        assert_eq!(run_old_setup(),Some(2));verify_new();
+        println!("ACTUAL_RELEASED_200_TO_EPHEMERAL_SIGNED_201_NATIVE_PAIR_DPAPI_IDENTITY_PROFILE_PRESERVATION_PASS__NO_LIVE_OTA");
+    }
     #[test]fn interrupted_pair_restores_prior_install(){
         let t=Temp::new();let(p,h)=pack(&t,"good.zip",None);install(&t.0,&p,&h,Version::CURRENT).unwrap();
         let (root,updates)=root_dirs(&t.0).unwrap();
