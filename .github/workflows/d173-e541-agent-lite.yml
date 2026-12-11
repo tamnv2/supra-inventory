@@ -7,6 +7,8 @@ on:
       - "tests/d173-e541-agent-lite-core.test.mjs"
       - "tools/d173_e541_source_guard.py"
       - "tools/d173_e541_lite_release_gate.py"
+      - "tools/d173_e541_runtime_release_gate.py"
+      - ".github/workflows/d173-e541-agent196-ota.yml"
       - ".github/workflows/d173-e541-lite-official-release.yml"
       - "service/src/firestore-projection.ts"
       - "service/src/index.ts"
@@ -45,7 +47,12 @@ jobs:
       - name: Exact E541 source scope only (no release authorization)
         run: python3 tools/d173_e541_source_guard.py
       - name: Official distribution gate negative tests (no release)
-        run: python3 tools/d173_e541_lite_release_gate.py --self-test
+        run: |
+          python3 tools/d173_e541_lite_release_gate.py --self-test
+          python3 -m py_compile tools/d173_e541_runtime_release_gate.py
+          if python3 tools/d173_e541_runtime_release_gate.py --component agent; then
+            echo 'E541 PR must not grant runtime release'; exit 1
+          fi
       - name: Existing D172 shared auth regression
         run: node --test tests/d172-*.test.mjs
       - name: Public repository secret guard

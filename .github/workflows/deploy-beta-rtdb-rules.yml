@@ -22,6 +22,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: supra-inventory-beta-rtdb-rules
@@ -37,8 +38,13 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: E541 exact scoped RTDB Rules release authorization
+        if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'D173-E541_AGENT196_RUNTIME_RELEASE:')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/d173_e541_runtime_release_gate.py --component rtdb
       - name: D167 Owner release authorization for rtdb
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && !startsWith(github.event.head_commit.message, 'D173-E541_AGENT196_RUNTIME_RELEASE:')
         run: python3 tools/d167_release_gate.py --component rtdb
 
       - name: Validate Rules source and target

@@ -57,8 +57,13 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: E541 exact scoped Firestore release authorization
+        if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'D173-E541_AGENT196_RUNTIME_RELEASE:')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/d173_e541_runtime_release_gate.py --component firestore
       - name: D167 Owner release authorization for firestore
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && !startsWith(github.event.head_commit.message, 'D173-E541_AGENT196_RUNTIME_RELEASE:')
         env:
           E140_FIRESTORE_STAGE: ${{ inputs.e140_production && 'true' || 'false' }}
         run: python3 tools/d167_release_gate.py --component firestore
@@ -216,7 +221,7 @@ jobs:
       - name: Ensure D099 Firebase email/password provider
         shell: bash
         env:
-          MUTATE: ${{ github.event_name != 'pull_request' && !startsWith(github.event.head_commit.message, 'D173-E123_OWNER_PRODUCTION_RELEASE:') && !inputs.e140_production }}
+          MUTATE: ${{ github.event_name != 'pull_request' && !startsWith(github.event.head_commit.message, 'D173-E123_OWNER_PRODUCTION_RELEASE:') && !startsWith(github.event.head_commit.message, 'D173-E541_AGENT196_RUNTIME_RELEASE:') && !inputs.e140_production }}
         run: |
           set -euo pipefail
           project="supra-inventory-beta"
@@ -251,7 +256,7 @@ jobs:
           echo "D099 Firebase email/password provider ENABLED"
 
       - name: D099 synthetic PBKDF2 Firebase sign-in probe
-        if: github.event_name != 'pull_request' && !startsWith(github.event.head_commit.message, 'D173-E123_OWNER_PRODUCTION_RELEASE:') && !inputs.e140_production
+        if: github.event_name != 'pull_request' && !startsWith(github.event.head_commit.message, 'D173-E123_OWNER_PRODUCTION_RELEASE:') && !startsWith(github.event.head_commit.message, 'D173-E541_AGENT196_RUNTIME_RELEASE:') && !inputs.e140_production
         shell: bash
         env:
           FIREBASE_WEB_API_KEY_BETA: ${{ vars.FIREBASE_WEB_API_KEY_BETA || secrets.FIREBASE_WEB_API_KEY_BETA }}
@@ -341,8 +346,8 @@ jobs:
       - name: Check/create Beta default Firestore database
         shell: bash
         env:
-          MUTATE: ${{ github.event_name != 'pull_request' && !startsWith(github.event.head_commit.message, 'D173-E123_OWNER_PRODUCTION_RELEASE:') && !inputs.e140_production }}
-          E123_EXACT: ${{ github.event_name == 'push' && startsWith(github.event.head_commit.message, 'D173-E123_OWNER_PRODUCTION_RELEASE:') }}
+          MUTATE: ${{ github.event_name != 'pull_request' && !startsWith(github.event.head_commit.message, 'D173-E123_OWNER_PRODUCTION_RELEASE:') && !startsWith(github.event.head_commit.message, 'D173-E541_AGENT196_RUNTIME_RELEASE:') && !inputs.e140_production }}
+          E123_EXACT: ${{ github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'D173-E123_OWNER_PRODUCTION_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E541_AGENT196_RUNTIME_RELEASE:')) }}
         run: |
           set -euo pipefail
           project="supra-inventory-beta"
@@ -368,7 +373,7 @@ jobs:
           echo "Firestore database create/readback PASS"
 
       - name: Ensure D097 pending queue composite index on main
-        if: github.event_name != 'pull_request' && !startsWith(github.event.head_commit.message, 'D173-E123_OWNER_PRODUCTION_RELEASE:') && !inputs.e140_production
+        if: github.event_name != 'pull_request' && !startsWith(github.event.head_commit.message, 'D173-E123_OWNER_PRODUCTION_RELEASE:') && !startsWith(github.event.head_commit.message, 'D173-E541_AGENT196_RUNTIME_RELEASE:') && !inputs.e140_production
         shell: bash
         run: |
           set -euo pipefail
@@ -441,6 +446,12 @@ jobs:
           echo "previous_ruleset=$old" >> "$GITHUB_OUTPUT"
           echo "Previous Firebase Rules release: $old" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: E541 verify existing default database and unchanged queue index
+        if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'D173-E541_AGENT196_RUNTIME_RELEASE:')
+        run: |
+          set -euo pipefail
+          gcloud firestore databases describe --project=supra-inventory-beta --database='(default)' --format=json | jq -e '.locationId == "asia-southeast1"' >/dev/null
+          gcloud firestore indexes composite list --project=supra-inventory-beta --database='(default)' --format=json | jq -e 'any(.[]; .collectionGroup=="relay_poc_jobs" and .state=="READY" and any(.fields[]?; .fieldPath=="status" and .order=="ASCENDING") and any(.fields[]?; .fieldPath=="created_at" and .order=="ASCENDING"))' >/dev/null
       - name: Deploy Firestore Rules via Rules Management API on main
         if: github.event_name != 'pull_request'
         shell: bash

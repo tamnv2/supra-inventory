@@ -5580,3 +5580,7 @@ Owner approves a separate C# Agent Lite using the v195 source and existing servi
 ## D173-E541 — Owner portable distribution decision (2026-12-11)
 
 Owner supersedes installer distribution with a standalone Windows x64 `SUPRA.Agent.Lite.1.0.0.exe` and direct portable EXE OTA. No Setup, installation, demo/test official release or automatic replacement of existing Agent v195. Portable native build/OTA tests replace installer-only acceptance; security, actual operational integration, signed/verified distribution, D172 isolation, existing resource scope and protected release gates remain mandatory.
+
+## D173-E541 — Owner authorizes Agent v196 compatibility release (2026-12-12)
+
+Owner explicitly approves upgrading the existing C# operational Agent from v195 to v196 for Agent Lite interoperability, and gated release of both Agent196 and Agent Lite 1.0.0 portable. This supersedes the earlier v195-final-version selection only for this narrowly scoped compatibility release. Host14, immutable v195 tag and rollback payload, existing PDA/Web and D172 remain unchanged. Existing operational Beta Worker/Firestore/RTDB only; no technical Stable promotion, Rust, new provider resources, bypass of required checks, or accepted-base promotion. Actual mixed-fleet/usage acceptance and protected distribution gates remain mandatory; no incomplete Lite release.

@@ -15570,9 +15570,10 @@
       "target_version": 196,
       "base_version": 195,
       "host_build": 14,
-      "status": "SOURCE_CANDIDATE_ONLY__V195_RELEASE_UNCHANGED",
+      "status": "OWNER_V196_RELEASE_APPROVED__GATED_RUNTIME_PENDING",
+      "owner_v196_release_approved": true,
       "release_pass": false,
-      "scope": "E541 minimum compatible C# transport/roster/lease; separate monotonic version, no automatic OTA or production mutation"
+      "scope": "E541 minimum compatible C# transport/roster/lease; Owner-authorized gated v196 operational Beta rollout only; immutable v195 tag, Host14 and technical Stable preserved"
     },
     "client_revocation_repair": {
       "status": "EXACT_NATIVE_ACCOUNT_RESET_AND_REVOCATION_TEST_PASS",

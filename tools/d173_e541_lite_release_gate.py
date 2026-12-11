@@ -22,7 +22,7 @@ PINNED = ("relay-agent-lite/", "relay-agent/", "service/", "firebase/",
           "ops/resource-registry.json", "web/", "android/",
           "relay-agent-webview2-host/", "obpp1291/", "functions/", "pda-management/")
 REQUIRED = {
-    "native_run_id": ("D173 E541 Agent Lite Windows candidate", {"native-lite"}),
+    "native_run_id": ("D173 E541 Agent Lite Windows candidate", {"native-lite", "native-agent196"}),
     "scoped_run_id": ("D173 E541 Agent Lite scoped authentication",
                       {"scoped-auth", "rtdb-security", "firestore-transaction-integration"}),
     "e175_run_id": ("D173 E175 Unified Network, Logs and Agent Overview",
@@ -37,7 +37,7 @@ RUNTIME = {
     "worker_deploy_run_id": ("Deploy Beta Worker", set()),
     "firestore_deploy_run_id": ("Deploy Beta Firestore Relay", set()),
     "rtdb_deploy_run_id": ("Deploy Beta RTDB Rules", set()),
-    "stable_compat_run_id": ("Verify Beta Relay Agent", set()),
+    "stable_compat_run_id": ("D173 E541 Agent196 protected OTA", {"agent196-ota"}),
     "mixed_fleet_run_id": ("D173 E541 authenticated mixed fleet acceptance",
                          {"authenticated-mixed-fleet", "authenticated-usage"}),
 }
