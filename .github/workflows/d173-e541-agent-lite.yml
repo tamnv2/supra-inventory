@@ -8,6 +8,8 @@ on:
       - "service/src/d173-agent-lite-auth.ts"
       - "tests/d173-e541-agent-lite-auth.test.mjs"
       - "tests/d173-e541-agent-lite-relay.test.mjs"
+      - "tests/d173-e541-agent-lite-firestore-integration.test.mjs"
+      - "relay-agent-lite/**"
       - "relay-agent/**"
       - "firebase/firestore.rules"
       - "firebase/database.rules.json"
@@ -57,3 +59,23 @@ jobs:
           npm install --no-audit --no-fund --prefix tools/d169-peer-test
           npm install --no-audit --no-fund --global firebase-tools@14.16.0
           firebase emulators:exec --non-interactive --only database --project demo-e541-rtdb "node tools/d169-peer-test/e541-rtdb.cjs"
+
+  firestore-transaction-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Real Firestore emulator with actual Worker transaction implementation
+        run: |
+          npm install --no-save --ignore-scripts --no-audit --no-fund --prefix service
+          npm install --no-audit --no-fund --global firebase-tools@14.16.0
+          firebase emulators:exec --non-interactive --only firestore --project demo-e541-relay "node --test tests/d173-e541-agent-lite-firestore-integration.test.mjs"
