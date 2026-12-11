@@ -37,7 +37,7 @@ function harness(){
  const compiled=ts.transpileModule(source("service/src/firestore-projection.ts"),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
  const exports={};
  vm.runInNewContext(compiled,{exports,require:n=>n==="./hr-source"?{getServiceAccountAccessToken:async()=>({accessToken:"test"})}:{},fetch:http,URL,URLSearchParams,Date,Map,console});
- return {store:exports.agentLiteRelayStore({FIREBASE_PROJECT_ID:"demo-lite",GOOGLE_RUNTIME_SA_JSON:"test"}),docs,writes,calls,session,lease,set,set changed(v){changed=v},set loseResponse(v){loseResponse=v}};
+ return {store:exports.agentLiteRelayStore({FIREBASE_PROJECT_ID:"demo-lite",GOOGLE_RUNTIME_SA_JSON:JSON.stringify({fixture:true})}),docs,writes,calls,session,lease,set,set changed(v){changed=v},set loseResponse(v){loseResponse=v}};
 }
 test("transaction creates one server-owned job and exact same-ID recovery",async()=>{
  const h=harness(),request=id(),path=name("relay_poc_jobs",request);

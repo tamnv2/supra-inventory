@@ -15443,6 +15443,17 @@
       "authority_run": 48787870928,
       "state_run": 48787870909
     },
-    "relay_source": "CODED_WORKER_TRANSACTION_STABLE_REST_GRPC_RULES_AUDIT__EXACT_TEST_PENDING"
+    "relay_source": "CODED_WORKER_TRANSACTION_STABLE_REST_GRPC_RULES_AUDIT__EXACT_TEST_PENDING",
+    "relay_ci_repair": {
+      "sha": "16d06b3b5ad3519fec4f325c674df41eac1d8534",
+      "auth_run": 48790604902,
+      "emulator_run": 48790605145,
+      "authority_run": 48790604924,
+      "root_causes": [
+        "rules replacement expansion",
+        "synthetic fixture secret guard"
+      ],
+      "status": "REPAIRED_RETEST_PENDING"
+    }
   }
 }
