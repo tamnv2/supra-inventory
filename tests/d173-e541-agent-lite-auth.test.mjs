@@ -127,6 +127,7 @@ test("reject mis-scoped exchanged token, legacy bearer, disabled role and lost C
   assert.equal((await h.call("status",null,legacy,"GET")).status,403);
   h.user.password_changed_at="2026-12-12";
   assert.equal((await h.call("renew",{renewal_grant:first.body.renewal_grant})).status,403);
+  assert.equal((await h.call("status",null,first.body.id_token,"GET")).status,403);
   h.user.status="DISABLED";
   assert.equal((await h.call("status",null,first.body.id_token,"GET")).status,403);
   assert.equal((await h.login()).status,401);
@@ -138,4 +139,7 @@ test("technical Stable environment and old auth endpoints remain outside Lite au
   assert.match(core,/channel !== "" && channel !== "AGENT"/);
   assert.match(worker,/requested === "AGENT_LITE".*LITE_AUTH_ENDPOINT_REQUIRED/);
   assert.match(worker,/handleAgentLiteAuth\(request, env/);
+  for(const file of ["service/src/business-api.ts","service/src/read-api.ts"]){
+    assert.match(source(file),/if \(identity\.sessionChannel === "AGENT_LITE"\) throw json\(\{ error: "LITE_SESSION_SCOPE_FORBIDDEN" \}, 403\)/);
+  }
 });

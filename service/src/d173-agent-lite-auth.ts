@@ -72,7 +72,7 @@ function assertCurrent(claim: AgentLiteClaim | null, user: AgentLiteUser, instan
 }
 function verifiedScope(identity: FirebaseIdentity, user: AgentLiteUser, instance?: string): boolean {
   return identity.sessionChannel === "AGENT_LITE" && identity.uid === user.firebase_uid &&
-    identity.liteOperatorRole === user.role && !!identity.liteInstanceId &&
+    identity.liteOperatorRole === user.role && identity.litePasswordStamp === stamp(user) && !!identity.liteInstanceId &&
     (!instance || identity.liteInstanceId === instance);
 }
 
@@ -100,7 +100,7 @@ async function issue<T extends AgentLiteUser>(
   const custom = await createFirebaseCustomToken(secret, user.firebase_uid, {
     app_role: "AGENT_LITE", app_base_role: "AGENT_LITE", app_user_id: user.user_id,
     app_session_channel: "AGENT_LITE", app_session_generation: 0,
-    lite_agent_instance_id: instance, lite_operator_role: user.role,
+    lite_agent_instance_id: instance, lite_operator_role: user.role, lite_password_stamp: stamp(user),
   });
   const exchanged = await deps.exchange(custom);
   const identity = await verifyFirebaseIdToken(exchanged.id_token, env.FIREBASE_PROJECT_ID);

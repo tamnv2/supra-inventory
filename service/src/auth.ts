@@ -6,6 +6,7 @@ export interface FirebaseIdentity {
   sessionChannel: "WEB" | "ANDROID" | "AGENT" | "AGENT_LITE" | "";
   liteInstanceId?: string;
   liteOperatorRole?: "ADMIN" | "PICKPACK_ADMIN";
+  litePasswordStamp?: string;
   obppChannel: boolean;
   issuedAt: number;
   // Verified JWT expiry (seconds), used only to bind negotiated command sockets.
@@ -36,6 +37,7 @@ interface FirebaseJwtClaims {
   app_base_role?: string;
   lite_agent_instance_id?: string;
   lite_operator_role?: string;
+  lite_password_stamp?: string;
 }
 
 interface FirebaseJwk extends JsonWebKey {
@@ -232,7 +234,8 @@ async function verifyWithKey(
   if (sessionChannel === "AGENT_LITE" && (
     claims.app_role !== "AGENT_LITE" || claims.app_base_role !== "AGENT_LITE" ||
     !/^lite-[0-9a-f]{32}$/.test(claims.lite_agent_instance_id || "") ||
-    (claims.lite_operator_role !== "ADMIN" && claims.lite_operator_role !== "PICKPACK_ADMIN")
+    (claims.lite_operator_role !== "ADMIN" && claims.lite_operator_role !== "PICKPACK_ADMIN") ||
+    typeof claims.lite_password_stamp !== "string" || claims.lite_password_stamp.length > 128 || /[\x00-\x1f\x7f]/.test(claims.lite_password_stamp)
   )) throw new Error("firebase_lite_scope_invalid");
   const sessionGeneration = Number(claims.app_session_generation || 0);
   return {
@@ -244,6 +247,7 @@ async function verifyWithKey(
     ...(sessionChannel === "AGENT_LITE" ? {
       liteInstanceId: claims.lite_agent_instance_id,
       liteOperatorRole: claims.lite_operator_role as "ADMIN" | "PICKPACK_ADMIN",
+      litePasswordStamp: claims.lite_password_stamp,
     } : {}),
     obppChannel: rawChannel === "OBPP1291",
     sessionGeneration: Number.isFinite(sessionGeneration) ? sessionGeneration : 0,

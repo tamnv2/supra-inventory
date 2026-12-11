@@ -27,14 +27,18 @@ function core(env: ReadApiEnv): DurableObjectStub {
   return env.INVENTORY_CORE.get(env.INVENTORY_CORE.idFromName("inventory-core"));
 }
 
-async function requireIdentity(request: Request, env: ReadApiEnv): Promise<FirebaseIdentity> {
+async function requireIdentity(request: Request, env: ReadApiEnv): Promise<FirebaseIdentity & { sessionChannel: "WEB" | "ANDROID" | "AGENT" | "" }> {
   const token = readBearerToken(request);
   if (!token) throw json({ error: "AUTH_REQUIRED" }, 401);
+  let identity: FirebaseIdentity;
   try {
-    return await verifyFirebaseIdToken(token, env.FIREBASE_PROJECT_ID);
+    identity = await verifyFirebaseIdToken(token, env.FIREBASE_PROJECT_ID);
   } catch {
     throw json({ error: "INVALID_AUTH_TOKEN" }, 401);
   }
+  // E541: never forward Lite into legacy business/read/realtime authority.
+  if (identity.sessionChannel === "AGENT_LITE") throw json({ error: "LITE_SESSION_SCOPE_FORBIDDEN" }, 403);
+  return { ...identity, sessionChannel: identity.sessionChannel };
 }
 
 function authorizedHeaders(identity: FirebaseIdentity): Headers {
