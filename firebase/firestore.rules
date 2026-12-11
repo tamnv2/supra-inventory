@@ -12,8 +12,17 @@ service cloud.firestore {
         && request.auth.token.picker_shift_logout_at_ms > request.time.toMillis();
     }
 
+    // E541: scope fence. Until dedicated Lite grants exist, a Lite-scoped
+    // token must not inherit any legacy Agent/Picker/Admin permission.
+    // Legacy tokens without a channel retain their current behavior.
+    function nonLiteSession() {
+      return request.auth != null
+        && request.auth.token.get('app_session_channel', '') != 'AGENT_LITE';
+    }
+
     function isPicker() {
       return request.auth != null
+        && nonLiteSession()
         && request.auth.token.app_role == 'PICKER'
         && request.auth.token.app_user_id != null
         && pickerShiftStillValid();
@@ -114,6 +123,7 @@ service cloud.firestore {
 
     function isRealAdmin() {
       return request.auth != null
+        && nonLiteSession()
         && request.auth.token.app_role == 'ADMIN'
         && request.auth.token.app_base_role == 'ADMIN'
         && request.auth.token.app_user_id != null;
@@ -121,6 +131,7 @@ service cloud.firestore {
 
     function isAgentOperator() {
       return request.auth != null
+        && nonLiteSession()
         && request.auth.token.app_user_id != null
         && (
           (
@@ -146,6 +157,7 @@ service cloud.firestore {
 
     function isPickerContactOperator() {
       return request.auth != null
+        && nonLiteSession()
         && request.auth.token.app_user_id != null
         && (
           (

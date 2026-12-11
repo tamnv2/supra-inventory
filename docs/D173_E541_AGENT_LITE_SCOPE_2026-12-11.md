@@ -23,3 +23,8 @@ Baseline: C# Agent v195 / Host14. Draft branch from d819cf329c9db8b3641f5ce4a8cc
  
 ## Current working status
 Stable roster label source change only, not built or published. No Lite application, token/relay implementation or passing tests yet. PR #1015 E540 is a separate pending receipt; reconcile the journal before promotion. No accepted baseline or runtime change.
+
+### E541 continuation: security fence first
+- Reserve signed `app_session_channel=AGENT_LITE` for the future scoped capability. Existing Firestore role grants and RTDB grants deny this channel, including a token accidentally carrying ADMIN/PICKPACK_ADMIN claims. This is a deny-only step, not authentication or Lite access implementation. No such token is minted by this patch; do not expose a broad legacy Firebase token to Lite. Existing unscoped legacy and AGENT/ANDROID roles remain on the prior paths.
+- Existing Firestore emulator now checks denied queue reads/ACK, HA, guard, Agent session and roster access, and positive existing Agent read compatibility. New exact CI, RTDB runtime and D172 regression evidence pending. No new provider calls or resources.
+- Derived context corrected to PR1016 following Authority failure at pre-change HEAD 2939f006. E175 source contract and E190 source regression remain failed; native Agent/Android on prior E175 HEAD passed only. Do not merge until all applicable guards pass and E540 receipt is reconciled.
