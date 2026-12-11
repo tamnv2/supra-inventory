@@ -37,3 +37,7 @@ Stable roster label source change only, not built or published. No Lite applicat
 
 ### First authentication CI repair
 - Exact 3f3672f0 failed TypeScript at the two legacy Business/Read API identity returns. Deny Lite at those ingress helpers rather than widen types/permissions. Add signed password-change stamp to bearer validation (renewal was already bound); regression covers stale bearer after password change. CI 48787511838 and D172 48787511159 failed before auth runtime/regression execution; exact retest mandatory. No deployment.
+
+### Auth repair evidence and Worker relay candidate
+- Exact 122971da scoped auth CI 48787870688, D172 48787870852, Firestore emulator 48787871308, Authority 48787870928 and State 48787870909 PASS; scoped fixture tests do not establish actual Firebase or complete app PASS.
+- Worker relay transaction requires current sender and PRIMARY claims, roles, same-generation fresh lease and an explicit current-heartbeat Lite capability marker. Existing queue only, server-authored source/identity, immutable time-bound request ID, no retry of uncertain write. Exact own-session result endpoint returns sanitized outcome, no direct Firebase read or write grant. Current v195 cannot admit Lite work until compatible source and release are ready. Stable integration, relay tests, roster, client and distribution still pending.

@@ -2,7 +2,7 @@ import {
   createFirebaseCustomToken, readBearerToken, signAgentLiteGrant, verifyAgentLiteGrant, verifyFirebaseIdToken,
   type AgentLiteGrant, type AgentLiteRole, type FirebaseIdentity,
 } from "./auth";
-import { agentLiteSessionStore, type AgentLiteClaim } from "./firestore-projection";
+import { agentLiteSessionStore, agentLiteRelayStore, type AgentLiteClaim, type AgentLiteRelayActor } from "./firestore-projection";
 
 interface LiteEnv {
   APP_ENV: string;
@@ -78,9 +78,9 @@ function verifiedScope(identity: FirebaseIdentity, user: AgentLiteUser, instance
 
 // The verified signed scope plus live user and exact session claim is the only
 // entrypoint for future Lite business routes. Never trust a request mode flag.
-export async function requireAgentLiteIdentity<T extends AgentLiteUser>(
+async function requireAgentLiteActor<T extends AgentLiteUser>(
   request: Request, env: LiteEnv, getByUid: (uid: string) => Promise<T | null>,
-): Promise<{ user: T & { firebase_uid: string; role: AgentLiteRole }; identity: FirebaseIdentity; claim: AgentLiteClaim }> {
+): Promise<{ user: T & { firebase_uid: string; role: AgentLiteRole }; identity: FirebaseIdentity }> {
   requireConfigured(env);
   const token = readBearerToken(request);
   if (!token) return deny("AUTH_REQUIRED", 401);
@@ -90,8 +90,42 @@ export async function requireAgentLiteIdentity<T extends AgentLiteUser>(
   if (identity.sessionChannel !== "AGENT_LITE" || !identity.liteInstanceId) return deny("LITE_SESSION_REQUIRED", 403);
   const user = await getByUid(identity.uid);
   if (!eligible(user) || !verifiedScope(identity, user)) return deny("LITE_OPERATOR_REQUIRED", 403);
-  const claim = assertCurrent(await agentLiteSessionStore(env).read(identity.uid), user, identity.liteInstanceId);
+  return { user, identity };
+}
+export async function requireAgentLiteIdentity<T extends AgentLiteUser>(
+  request: Request, env: LiteEnv, getByUid: (uid: string) => Promise<T | null>,
+) {
+  const { user, identity } = await requireAgentLiteActor(request, env, getByUid);
+  const claim = assertCurrent(await agentLiteSessionStore(env).read(identity.uid), user, identity.liteInstanceId!);
   return { user, identity, claim };
+}
+async function handleRelay<T extends AgentLiteUser>(request: Request, env: LiteEnv, deps: AuthDeps<T>, path: string): Promise<Response> {
+  const {user,identity} = await requireAgentLiteActor(request,env,deps.getByUid);
+  const actor: AgentLiteRelayActor = {
+    uid:identity.uid,userId:user.user_id,instance:identity.liteInstanceId!,
+    employeeCode:(user.employee_code||"").slice(0,64),displayName:user.display_name.slice(0,160),
+  };
+  const store = agentLiteRelayStore(env);
+  if (path === "/api/agent-lite/relay/readiness" && request.method === "GET") {
+    const state = await store.readiness(actor);
+    return reply(state, state.status === "SESSION_REPLACED" ? 401 : 200);
+  }
+  if (path === "/api/agent-lite/relay/submit" && request.method === "POST") {
+    const body=await input(request);
+    const id=stringField(body,"request_id"),suffix=stringField(body,"suffix");
+    if (Object.keys(body).some(k=>k!=="request_id"&&k!=="suffix") ||
+        !/^lite-[0-9]{13}-[0-9a-f]{32}$/.test(id)||!/^\d{3,20}$/.test(suffix)) return deny("INVALID_LITE_REQUEST",400);
+    const result=await store.submit(actor,id,suffix);
+    const code=result.status==="SESSION_REPLACED"?401:result.status==="CONFLICT"?409:
+      result.status==="NOT_READY"||result.status==="REQUEST_EXPIRED"?409:result.status==="UNKNOWN"?503:200;
+    return reply(result,code);
+  }
+  const m=path.match(/^\/api\/agent-lite\/relay\/result\/(lite-[0-9]{13}-[0-9a-f]{32})$/);
+  if(m&&request.method==="GET"){
+    const result=await store.result(actor,m[1]);
+    return reply(result,result.status==="SESSION_REPLACED"?401:result.status==="NOT_FOUND"?404:200);
+  }
+  return deny("NOT_FOUND",404);
 }
 async function issue<T extends AgentLiteUser>(
   env: LiteEnv, deps: AuthDeps<T>, user: T & { firebase_uid: string; role: AgentLiteRole }, instance: string,
@@ -124,6 +158,7 @@ export async function handleAgentLiteAuth<T extends AgentLiteUser>(
   try {
     const secret = requireConfigured(env);
     const path = new URL(request.url).pathname;
+    if (path.startsWith("/api/agent-lite/relay/")) return await handleRelay(request,env,deps,path);
     const store = agentLiteSessionStore(env);
     if (path === "/api/agent-lite/session/status") {
       if (request.method !== "GET") return deny("METHOD_NOT_ALLOWED", 405);

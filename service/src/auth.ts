@@ -231,6 +231,9 @@ async function verifyWithKey(
     rawChannel === "WEB" || rawChannel === "ANDROID" || rawChannel === "AGENT" || rawChannel === "AGENT_LITE"
       ? rawChannel
       : "";
+  const hasLiteScope = claims.app_role === "AGENT_LITE" || claims.app_base_role === "AGENT_LITE" ||
+    claims.lite_agent_instance_id !== undefined || claims.lite_operator_role !== undefined || claims.lite_password_stamp !== undefined;
+  if (hasLiteScope && sessionChannel !== "AGENT_LITE") throw new Error("firebase_lite_scope_invalid");
   if (sessionChannel === "AGENT_LITE" && (
     claims.app_role !== "AGENT_LITE" || claims.app_base_role !== "AGENT_LITE" ||
     !/^lite-[0-9a-f]{32}$/.test(claims.lite_agent_instance_id || "") ||

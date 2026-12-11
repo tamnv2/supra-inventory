@@ -15416,7 +15416,7 @@
     "owner_pass": false,
     "release_boundary": "E541_OWNER_APPROVED_SCOPED_IMPLEMENTATION_AND_GATED_ROLLOUT__RUST_CANCELLED__NO_INCOMPLETE_RELEASE__D172_HOLD__STABLE_OWNER_GATED",
     "pr": 1016,
-    "auth_source": "CODED_WORKER_AUTH__TS2322_REPAIRED__EXACT_RETEST_PENDING",
+    "auth_source": "PASS_SCOPED_AUTH_CI_122971DA__LIVE_FIREBASE_AND_NATIVE_PENDING",
     "prior_security_ci": {
       "sha": "ba4dfdd82664bf4b9168a3b91730f69eb6173813",
       "firestore_emulator_run": 48782039660,
@@ -15434,6 +15434,15 @@
       "typecheck": "FAIL_TS2322_LEGACY_API_CHANNEL_TYPE",
       "authority_run": 48787511818,
       "firestore_emulator_run": 48787511222
-    }
+    },
+    "auth_verified_ci": {
+      "sha": "122971da2716c591a53409b8c689667117130756",
+      "scoped_run": 48787870688,
+      "d172_run": 48787870852,
+      "firestore_emulator_run": 48787871308,
+      "authority_run": 48787870928,
+      "state_run": 48787870909
+    },
+    "relay_source": "CODED_WORKER_TRANSACTION__STABLE_CAPABILITY_NOT_YET_IMPLEMENTED__TEST_PENDING"
   }
 }

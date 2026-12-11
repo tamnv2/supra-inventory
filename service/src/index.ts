@@ -1814,7 +1814,7 @@ export default {
         });
       }
 
-      if (url.pathname.startsWith("/api/agent-lite/session/")) {
+      if (url.pathname.startsWith("/api/agent-lite/session/") || url.pathname.startsWith("/api/agent-lite/relay/")) {
         return handleAgentLiteAuth(request, env, {
           getByUsername: username => getUserByUsername(env, username),
           getByUid: uid => getUserByFirebaseUid(env, uid),

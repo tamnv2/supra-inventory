@@ -649,3 +649,128 @@ export function agentLiteSessionStore(env: ProjectionWriteEnv) {
     },
   };
 }
+
+
+// E541: only the Worker can create Lite relay jobs. The existing Firestore
+// session, roles, lease and job are read in one transaction, never in a
+// background loop. A v195 lease without the explicit current heartbeat
+// capability marker cannot admit Lite work.
+export interface AgentLiteRelayActor {
+  uid:string; userId:string; instance:string; employeeCode:string; displayName:string;
+}
+type LiteRelayDoc = {name:string;updateTime?:string;fields?:Record<string,FirestoreValue>};
+type LiteRelayResult = {status:string;request_id?:string;suffix?:string;lookup_status?:string;
+  resolved_picklist_code?:string;agent_instance_id?:string;agent_login_name?:string;
+  terminal_at_ms?:number;reason?:string};
+export function agentLiteRelayStore(env:ProjectionWriteEnv) {
+  const root="projects/"+env.FIREBASE_PROJECT_ID+"/databases/(default)/documents";
+  const endpoint="https://firestore.googleapis.com/v1/"+root;
+  const name=(collection:string,id:string)=>root+"/"+collection+"/"+id;
+  const s=(doc:LiteRelayDoc|null|undefined,k:string)=> {
+    const v=doc?.fields?.[k];return v&&"stringValue" in v?v.stringValue:"";
+  };
+  const n=(doc:LiteRelayDoc|null|undefined,k:string)=> {
+    const v=doc?.fields?.[k];return v&&"integerValue" in v?Number(v.integerValue):NaN;
+  };
+  const b=(doc:LiteRelayDoc|null|undefined,k:string)=> {
+    const v=doc?.fields?.[k];return !!(v&&"booleanValue" in v&&v.booleanValue);
+  };
+  const safeId=(v:string)=>v.length>0&&v.length<=180&&!/[\/\x00-\x1f\x7f]/.test(v)&&v!=="."&&v!=="..";
+  const valid=(actor:AgentLiteRelayActor)=>safeId(actor.uid)&&!!actor.userId&&/^lite-[0-9a-f]{32}$/.test(actor.instance);
+  const current=(doc:LiteRelayDoc|null|undefined,a:AgentLiteRelayActor)=>
+    s(doc,"firebase_uid")===a.uid&&s(doc,"agent_admin_user_id")===a.userId&&s(doc,"agent_instance_id")===a.instance;
+  const owns=(doc:LiteRelayDoc|null|undefined,a:AgentLiteRelayActor,id:string)=>
+    s(doc,"source")==="AGENT_LITE_CONFIRM_V1"&&s(doc,"request_id")===id&&s(doc,"sender_uid")===a.uid&&
+    s(doc,"sender_user_id")===a.userId&&s(doc,"sender_agent_instance_id")===a.instance;
+  const project=(doc:LiteRelayDoc,id:string):LiteRelayResult=>{
+    const status=s(doc,"status");
+    if(status==="PENDING")return {status:"PENDING",request_id:id,suffix:s(doc,"suffix")};
+    if(status!=="ACK")return {status:"UNKNOWN",request_id:id};
+    return {status:"ACK",request_id:id,suffix:s(doc,"suffix"),lookup_status:s(doc,"lookup_status"),
+      resolved_picklist_code:s(doc,"resolved_picklist_code"),agent_instance_id:s(doc,"agent_instance_id"),
+      agent_login_name:s(doc,"agent_login_name"),terminal_at_ms:n(doc,"terminal_at_ms")};
+  };
+  async function withTransaction<T>(fn:(transaction:string,headers:Record<string,string>)=>Promise<T>):Promise<T>{
+    const headers={authorization:"Bearer "+await accessToken(env),"content-type":"application/json",accept:"application/json"};
+    const begun=await fetch(endpoint+":beginTransaction",{method:"POST",headers,body:JSON.stringify({options:{readWrite:{}}})});
+    if(!begun.ok)throw new Error("LITE_TRANSACTION_BEGIN");
+    const transaction=(await begun.json() as {transaction?:string}).transaction;
+    if(!transaction)throw new Error("LITE_TRANSACTION_MISSING");
+    try{return await fn(transaction,headers);}
+    finally{
+      // A commit may already have finished; rollback is best effort, not retry.
+      await fetch(endpoint+":rollback",{method:"POST",headers,body:JSON.stringify({transaction})}).catch(()=>undefined);
+    }
+  }
+  async function read(transaction:string,headers:Record<string,string>,names:string[]){
+    const response=await fetch(endpoint+":batchGet",{method:"POST",headers,body:JSON.stringify({documents:names,transaction})});
+    if(!response.ok)throw new Error("LITE_TRANSACTION_READ");
+    const rows=await response.json() as Array<{found?:LiteRelayDoc;missing?:string}>;
+    if(!Array.isArray(rows))throw new Error("LITE_TRANSACTION_RESPONSE");
+    const map=new Map<string,LiteRelayDoc|null>();
+    for(const row of rows){
+      const id=row.found?.name||row.missing;
+      if(!id||!names.includes(id)||map.has(id)||(!row.found&&!row.missing))throw new Error("LITE_TRANSACTION_RESPONSE");
+      map.set(id,row.found||null);
+    }
+    if(map.size!==names.length)throw new Error("LITE_TRANSACTION_INCOMPLETE");
+    return names.map(id=>map.get(id)||null);
+  }
+  async function ready(roles:LiteRelayDoc|null,tx:string,headers:Record<string,string>){
+    const generation=s(roles,"generation"),primary=s(roles,"primary_agent_instance_id");
+    if(!/^[0-9a-f]{32}$/.test(generation)||!safeId(primary)||primary.startsWith("lite-"))return false;
+    const [lease]=await read(tx,headers,[name("relay_poc_coordination","lease_"+generation)]);
+    const age=Date.now()-Date.parse(lease?.updateTime||"");
+    if(!(age>=0&&age<15000)||s(lease,"generation")!==generation||s(lease,"primary_agent_instance_id")!==primary||
+      !b(lease,"wms_ready")||!b(lease,"agent_lite_ready")||n(lease,"agent_lite_ready_at_ms")!==n(lease,"heartbeat_at_ms")||
+      n(lease,"agent_lite_protocol")!==1)return false;
+    const uid=s(lease,"agent_lite_primary_uid"),userId=s(lease,"agent_lite_primary_user_id");
+    if(!safeId(uid)||!userId)return false;
+    const [claim]=await read(tx,headers,[name("relay_poc_agent_sessions",uid)]);
+    return s(claim,"firebase_uid")===uid&&s(claim,"agent_admin_user_id")===userId&&s(claim,"agent_instance_id")===primary;
+  }
+  return {
+    async readiness(actor:AgentLiteRelayActor){
+      if(!valid(actor))throw new Error("LITE_ACTOR_INVALID");
+      return withTransaction(async(tx,headers)=>{
+        const [session,roles]=await read(tx,headers,[name("relay_poc_agent_sessions",actor.uid),name("relay_poc_coordination","roles")]);
+        if(!current(session,actor))return {status:"SESSION_REPLACED",ready:false};
+        return {status:"OK",ready:await ready(roles,tx,headers)};
+      });
+    },
+    async result(actor:AgentLiteRelayActor,id:string):Promise<LiteRelayResult>{
+      if(!valid(actor)||!/^lite-[0-9]{13}-[0-9a-f]{32}$/.test(id))throw new Error("LITE_REQUEST_INVALID");
+      return withTransaction(async(tx,headers)=>{
+        const [session,job]=await read(tx,headers,[name("relay_poc_agent_sessions",actor.uid),name("relay_poc_jobs",id)]);
+        if(!current(session,actor))return {status:"SESSION_REPLACED"};
+        return job&&owns(job,actor,id)?project(job,id):{status:"NOT_FOUND"};
+      });
+    },
+    async submit(actor:AgentLiteRelayActor,id:string,suffix:string):Promise<LiteRelayResult>{
+      if(!valid(actor)||!/^lite-[0-9]{13}-[0-9a-f]{32}$/.test(id)||!/^\d{3,20}$/.test(suffix))throw new Error("LITE_REQUEST_INVALID");
+      return withTransaction(async(tx,headers)=>{
+        const jobName=name("relay_poc_jobs",id);
+        const [session,job,roles]=await read(tx,headers,[name("relay_poc_agent_sessions",actor.uid),jobName,name("relay_poc_coordination","roles")]);
+        if(!current(session,actor))return {status:"SESSION_REPLACED"};
+        if(job)return owns(job,actor,id)&&s(job,"suffix")===suffix?project(job,id):{status:"CONFLICT"};
+        const age=Date.now()-Number(id.split("-")[1]);
+        if(!(age>=-30000&&age<=120000))return {status:"REQUEST_EXPIRED",request_id:id};
+        if(!await ready(roles,tx,headers))return {status:"NOT_READY",request_id:id};
+        const fields=document({source:"AGENT_LITE_CONFIRM_V1",request_id:id,status:"PENDING",suffix,
+          sender_uid:actor.uid,sender_user_id:actor.userId,sender_agent_instance_id:actor.instance,
+          sender_employee_code:actor.employeeCode,sender_display_name:actor.displayName,
+          client_sent_at_ms:Date.now(),recovery_protocol:1});
+        try{
+          const response=await fetch(endpoint+":commit",{method:"POST",headers,body:JSON.stringify({transaction:tx,writes:[
+            {update:{name:jobName,...fields},currentDocument:{exists:false},updateTransforms:[{fieldPath:"created_at",setToServerValue:"REQUEST_TIME"}]}
+          ]})});
+          // Any uncertain response requires a same-ID lookup; never retry the write.
+          if(!response.ok)return {status:"UNKNOWN",request_id:id};
+          const receipt=await response.json() as {writeResults?:unknown[];commitTime?:string};
+          if(receipt.writeResults?.length!==1||!receipt.commitTime)return {status:"UNKNOWN",request_id:id};
+          return {status:"PENDING",request_id:id,suffix};
+        }catch{return {status:"UNKNOWN",request_id:id};}
+      });
+    },
+  };
+}

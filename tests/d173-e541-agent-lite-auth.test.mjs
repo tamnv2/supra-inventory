@@ -143,3 +143,14 @@ test("technical Stable environment and old auth endpoints remain outside Lite au
     assert.match(source(file),/if \(identity\.sessionChannel === "AGENT_LITE"\) throw json\(\{ error: "LITE_SESSION_SCOPE_FORBIDDEN" \}, 403\)/);
   }
 });
+
+test("signed Lite markers cannot fall back to legacy channel-less Agent access",async()=>{
+  const h=harness();
+  for(const channel of ["","AGENT","WEB","ANDROID","UNKNOWN"]){
+    const token=await fakeId({app_role:"AGENT_LITE",app_base_role:"AGENT_LITE",app_session_channel:channel,
+      lite_agent_instance_id:"lite-"+"ab".repeat(16),lite_operator_role:"ADMIN",lite_password_stamp:"2026-12-11"});
+    await assert.rejects(h.auth.verifyFirebaseIdToken(token,"demo-lite"));
+  }
+  const old=await fakeId({app_role:"ADMIN",app_base_role:"ADMIN"});
+  assert.equal((await h.auth.verifyFirebaseIdToken(old,"demo-lite")).sessionChannel,"");
+});
