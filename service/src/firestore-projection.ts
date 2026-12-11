@@ -690,16 +690,17 @@ export function agentLiteRelayStore(env:ProjectionWriteEnv) {
       resolved_picklist_code:s(doc,"resolved_picklist_code"),agent_instance_id:s(doc,"agent_instance_id"),
       agent_login_name:s(doc,"agent_login_name"),terminal_at_ms:n(doc,"terminal_at_ms")};
   };
-  async function withTransaction<T>(fn:(transaction:string,headers:Record<string,string>)=>Promise<T>):Promise<T>{
+  async function withTransaction<T>(fn:(transaction:string,headers:Record<string,string>,markCommitted:()=>void)=>Promise<T>):Promise<T>{
     const headers={authorization:"Bearer "+await accessToken(env),"content-type":"application/json",accept:"application/json"};
     const begun=await fetch(endpoint+":beginTransaction",{method:"POST",headers,body:JSON.stringify({options:{readWrite:{}}})});
     if(!begun.ok)throw new Error("LITE_TRANSACTION_BEGIN");
     const transaction=(await begun.json() as {transaction?:string}).transaction;
     if(!transaction)throw new Error("LITE_TRANSACTION_MISSING");
-    try{return await fn(transaction,headers);}
+    let committed=false;
+    try{return await fn(transaction,headers,()=>{committed=true;});}
     finally{
       // A commit may already have finished; rollback is best effort, not retry.
-      await fetch(endpoint+":rollback",{method:"POST",headers,body:JSON.stringify({transaction})}).catch(()=>undefined);
+      if(!committed) await fetch(endpoint+":rollback",{method:"POST",headers,body:JSON.stringify({transaction})}).catch(()=>undefined);
     }
   }
   async function read(transaction:string,headers:Record<string,string>,names:string[]){
@@ -748,7 +749,7 @@ export function agentLiteRelayStore(env:ProjectionWriteEnv) {
     },
     async submit(actor:AgentLiteRelayActor,id:string,suffix:string):Promise<LiteRelayResult>{
       if(!valid(actor)||!/^lite-[0-9]{13}-[0-9a-f]{32}$/.test(id)||!/^\d{3,20}$/.test(suffix))throw new Error("LITE_REQUEST_INVALID");
-      return withTransaction(async(tx,headers)=>{
+      return withTransaction(async(tx,headers,markCommitted)=>{
         const jobName=name("relay_poc_jobs",id);
         const [session,job,roles]=await read(tx,headers,[name("relay_poc_agent_sessions",actor.uid),jobName,name("relay_poc_coordination","roles")]);
         if(!current(session,actor))return {status:"SESSION_REPLACED"};
@@ -766,6 +767,7 @@ export function agentLiteRelayStore(env:ProjectionWriteEnv) {
           ]})});
           // Any uncertain response requires a same-ID lookup; never retry the write.
           if(!response.ok)return {status:"UNKNOWN",request_id:id};
+          markCommitted();
           const receipt=await response.json() as {writeResults?:unknown[];commitTime?:string};
           if(receipt.writeResults?.length!==1||!receipt.commitTime)return {status:"UNKNOWN",request_id:id};
           return {status:"PENDING",request_id:id,suffix};

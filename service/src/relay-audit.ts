@@ -134,7 +134,7 @@ async function queryJobs(env: RelayAuditEnv, token: string, dayKey: string): Pro
   return rows
     .map((row) => row.document)
     .filter((doc): doc is FirestoreDoc => Boolean(doc?.fields))
-    .filter((doc) => fieldString(doc.fields, "source") === "ANDROID_CONFIRM_V1");
+    .filter((doc) => ["ANDROID_CONFIRM_V1","AGENT_LITE_CONFIRM_V1"].includes(fieldString(doc.fields, "source")));
 }
 
 function xmlEscape(value: unknown): string {
@@ -164,15 +164,17 @@ function buildExcelXml(dayKey: string, docs: FirestoreDoc[]): Uint8Array {
     "Quản trị Agent",
     "Thời gian hoàn tất",
     "Thời gian xử lý (ms)",
+    "Nguồn yêu cầu",
   ];
   const rows = docs.map((doc) => {
     const f = doc.fields;
+    const lite = fieldString(f,"source") === "AGENT_LITE_CONFIRM_V1";
     return [
       fieldString(f, "request_id"),
-      fieldString(f, "picker_employee_code"),
-      fieldString(f, "picker_display_name"),
-      fieldString(f, "picker_contractor_name"),
-      fieldString(f, "picker_user_id"),
+      fieldString(f, lite?"sender_employee_code":"picker_employee_code"),
+      fieldString(f, lite?"sender_display_name":"picker_display_name"),
+      lite?"Agent Lite":fieldString(f, "picker_contractor_name"),
+      fieldString(f, lite?"sender_user_id":"picker_user_id"),
       fieldTimestamp(f, "created_at") || fieldLong(f, "client_sent_at_ms"),
       fieldString(f, "suffix"),
       fieldString(f, "resolved_picklist_code"),
@@ -184,6 +186,7 @@ function buildExcelXml(dayKey: string, docs: FirestoreDoc[]): Uint8Array {
       fieldString(f, "agent_admin_user_id"),
       fieldLong(f, "terminal_at_ms") || fieldLong(f, "agent_ack_at_ms"),
       fieldLong(f, "terminal_duration_ms") || fieldLong(f, "lookup_ms"),
+      fieldString(f,"source"),
     ];
   });
   const allRows = [headers, ...rows];
