@@ -15549,18 +15549,30 @@
       "status": "PASS_NATIVE_REST_GRPC_PDA_PARSERS__LIVE_WMS_PENDING"
     },
     "latest_verified_ci": {
-      "sha": "8b3d32ba1d711e03081417d5d3abe5b3208082f5",
+      "sha": "30fb05705af55e2ab4f735769d82f670946b7693",
       "workflow_counts": {
         "success": 30,
-        "failure": 17,
-        "skipped": 30
+        "failure": 15,
+        "skipped": 30,
+        "in_progress": 2
       },
-      "native": 48831502095,
-      "scoped": 48831505921,
-      "authority": 48831501580,
-      "state": 48831506287,
-      "isolation": 48831501986,
-      "rules": 48831501531
+      "native": 48839804871,
+      "scoped": 48839799521,
+      "authority": 48839804639,
+      "state": 48839800739,
+      "isolation": 48839800522,
+      "e175": 48839800466,
+      "artifact_id": 16552723181,
+      "exe_sha256": "3637b812ec22a7faf243f6e7f7336a891490810a893b4fbc3d7011ddc6bc2e17",
+      "exe_size": 6685184
+    },
+    "stable_compatibility": {
+      "target_version": 196,
+      "base_version": 195,
+      "host_build": 14,
+      "status": "SOURCE_CANDIDATE_ONLY__V195_RELEASE_UNCHANGED",
+      "release_pass": false,
+      "scope": "E541 minimum compatible C# transport/roster/lease; separate monotonic version, no automatic OTA or production mutation"
     },
     "client_revocation_repair": {
       "status": "EXACT_NATIVE_ACCOUNT_RESET_AND_REVOCATION_TEST_PASS",

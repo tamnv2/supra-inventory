@@ -18,7 +18,7 @@ namespace SupraAgentLite {
         internal static LiteManifest Parse(string json,Version current) {
             var m=LocalState.Map(LocalState.Json.DeserializeObject(json));
             if(m==null||Get(m,"schema_version")!="1"||Get(m,"channel")!="agent-lite"||
-              Get(m,"candidate").Equals("True",StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException("OTA_MANIFEST_INVALID");
+              !m.TryGetValue("candidate",out var candidate)||!(candidate is bool isCandidate)||isCandidate)throw new InvalidOperationException("OTA_MANIFEST_INVALID");
             var v=Get(m,"version");var tag=Get(m,"tag");var source=Get(m,"source");var asset=Get(m,"asset_name");var hash=Get(m,"sha256");
             if(!UpdateProtocol.ValidVersion(v)||tag!="agent-lite-v"+v||asset!=UpdateProtocol.AssetName(v)||
               !Regex.IsMatch(source??"",@"\A[0-9a-f]{40}\z")||!UpdateProtocol.ValidSha(hash)||
@@ -84,9 +84,12 @@ namespace SupraAgentLite {
                 throw new InvalidOperationException("OTA_HELPER_FAILED");
         }
         internal static bool SelfTest(){
-            var manifest=new Dictionary<string,object>{{"schema_version",1},{"channel","agent-lite"},{"version","1.0.1"},{"tag","agent-lite-v1.0.1"},{"source",new string('a',40)},{"sha256",new string('b',64)},{"asset_name","SUPRA.Agent.Lite.1.0.1.exe"},{"size_bytes",10}};
+            var manifest=new Dictionary<string,object>{{"schema_version",1},{"channel","agent-lite"},{"version","1.0.1"},{"tag","agent-lite-v1.0.1"},{"source",new string('a',40)},{"sha256",new string('b',64)},{"asset_name","SUPRA.Agent.Lite.1.0.1.exe"},{"size_bytes",10},{"candidate",false}};
             if(Parse(LocalState.Json.Serialize(manifest),new Version(1,0,0))?.Version!="1.0.1")return false;
             if(Parse(LocalState.Json.Serialize(manifest),new Version(1,0,1))!=null)return false;
+            manifest.Remove("candidate");
+            try{Parse(LocalState.Json.Serialize(manifest),new Version(1,0,0));return false;}catch(InvalidOperationException){}
+            manifest["candidate"]=false;
             manifest["channel"]="inventory-channel";
             try{Parse(LocalState.Json.Serialize(manifest),new Version(1,0,0));return false;}catch(InvalidOperationException){}
             manifest["channel"]="agent-lite";manifest["candidate"]=true;

@@ -28,8 +28,11 @@ test("overview remains balanced with network status and refresh on Agent card", 
   const version = read("relay-agent/VERSION").trim();
   const final = JSON.parse(read("ops/project-state.json")).d173_agent_final;
   const owner195 = version === "195" && final?.owner_final_version === true && final?.version === 195 && final?.tag === "relay-agent-v195" && final?.host_build === 14 && final?.source_main_sha === "1ad55bb30f65d2e4e374692401f9ae102e0769d8";
+  const lite = JSON.parse(read("ops/project-state.json")).d173_agent_lite;
+  const compat196 = version === "196" && final?.owner_final_version === true && final?.version === 195 && final?.tag === "relay-agent-v195" && lite?.checkpoint === "D173-E541" && lite?.owner_code_approved === true && lite?.owner_scoped_rollout_approved === true && lite?.stable_compatibility?.target_version === 196;
   if (version === "195") assert.ok(owner195, "v195 must match the explicit final Owner baseline, not a new release grant");
-  if (owner195) {
+  if (version === "196") assert.ok(compat196, "v196 is E541 compatibility source only");
+  if (owner195 || compat196) {
     const top = read("relay-agent/D173E179OverviewNoScroll.cs");
     assert.ok(agent.includes("InstallD173E179NoScrollTop("));
     assert.ok(agent.includes("RowStyle(SizeType.Percent, 40F)") && agent.includes("RowStyle(SizeType.Percent, 60F)"));

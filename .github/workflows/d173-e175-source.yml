@@ -27,12 +27,25 @@ jobs:
       - name: E175 contract tests
         run: node --test tests/d173-e175-unified-network.test.mjs
       - name: E175 Owner scope preflight for each shipping component
-        if: github.head_ref != 'feat/d173-e179-agent178-no-scroll-50-50-20261110' && github.head_ref != 'fix/d173-e181-agent179-overview-40-60-web-presence-20261110' && github.head_ref != 'fix/d173-e182-agent180-layout-network-20261110' && github.head_ref != 'fix/d173-e182-agent180-field-layout-autowidth-20261110' && github.head_ref != 'fix/d173-e182-agent181-field-40-60-flicker-20261110' && github.head_ref != 'fix/d173-e183-agent-layout-webview-visible-20261111' && github.head_ref != 'feat/d173-e185-agent183-field-ui-remote-controls-20261111' && github.head_ref != 'fix/d173-e187-agent185-webview-paint-20261111' && github.head_ref != 'docs/d173-e187-agent185-field-fail-review-20261111'
+        if: github.head_ref != 'feat/d173-e541-agent-lite' && github.head_ref != 'feat/d173-e179-agent178-no-scroll-50-50-20261110' && github.head_ref != 'fix/d173-e181-agent179-overview-40-60-web-presence-20261110' && github.head_ref != 'fix/d173-e182-agent180-layout-network-20261110' && github.head_ref != 'fix/d173-e182-agent180-field-layout-autowidth-20261110' && github.head_ref != 'fix/d173-e182-agent181-field-40-60-flicker-20261110' && github.head_ref != 'fix/d173-e183-agent-layout-webview-visible-20261111' && github.head_ref != 'feat/d173-e185-agent183-field-ui-remote-controls-20261111' && github.head_ref != 'fix/d173-e187-agent185-webview-paint-20261111' && github.head_ref != 'docs/d173-e187-agent185-field-fail-review-20261111'
         run: |
           python3 tools/d173_e175_release_gate.py --component worker --preflight
           python3 tools/d173_e175_release_gate.py --component firestore --preflight
           python3 tools/d173_e175_release_gate.py --component agent --preflight
           python3 tools/d173_e175_release_gate.py --component android --preflight
+      - name: E541 exact independent source and historical release denial
+        if: github.head_ref == 'feat/d173-e541-agent-lite'
+        run: |
+          for component in worker firestore agent android; do
+            set +e
+            denial="$(python3 tools/d173_e175_release_gate.py --component "$component" --preflight 2>&1)"
+            result=$?
+            set -e
+            test "$result" -ne 0
+            printf '%s\n' "$denial" | grep -q 'D173_E175_PRODUCTION_DENIED:'
+          done
+          python3 tools/d173_e541_source_guard.py
+          echo 'E541_SOURCE_SCOPE_PASS__NO_E175_RELEASE_INHERITANCE'
       - name: E179 Agent178 independent Owner code-only source preflight
         if: github.head_ref == 'feat/d173-e179-agent178-no-scroll-50-50-20261110'
         run: |

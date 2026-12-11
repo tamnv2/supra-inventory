@@ -38,6 +38,9 @@ relay-agent-lite/PortableUpdate.cs
 relay-agent-lite/Program.cs
 relay-agent-lite/SupraAgentLite.csproj
 relay-agent-lite/UpdateProtocol.cs
+relay-agent/AgentConfig.cs
+relay-agent/VERSION
+relay-agent/SupraInventoryRelayAgent.csproj
 relay-agent/D119AgentFeatures.cs
 relay-agent/D160ConfirmPipeline.cs
 relay-agent/D173ReporterPresence.cs
@@ -69,6 +72,7 @@ journal = json.loads(Path("ops/change-continuity/D173.json").read_text())
 entry = next(x for x in journal["entries"] if x["id"] == "D173-E541")
 require(state["checkpoint"] == "D173-E541" and state["pr"] == 1016 and state["working_branch"] == branch, "checkpoint")
 require(state["reconciled_main_sha"] == base and state["owner_code_approved"] is True and state["owner_scoped_rollout_approved"] is True, "owner scope")
+require(state.get("stable_compatibility", {}).get("target_version") == 196 and Path("relay-agent/VERSION").read_text().strip() == "196", "distinct compatibility candidate version")
 require(state["release_pass"] is False and state["field_pass"] is False and state["owner_pass"] is False, "source-only evidence")
 require(entry["owner_approval"] and not entry["field_pass"] and not entry["owner_pass"], "journal scope")
 require(journal["accepted_base"] == "D171_LIMITED_OWNER_PASS" and journal["rust_v2"]["status"] == "CANCELLED", "accepted base or Rust")

@@ -210,6 +210,8 @@ namespace SupraAgentLite
     internal sealed class ResultListener:IDisposable
     {
         private Channel channel;
+        private readonly object channelGate=new object();
+        private bool disposed;
         // Identical to the v195 Costura native resolver; no adjacent DLL or
         // untrusted current-directory native library is accepted.
         internal static void PrepareGrpcNative(){
@@ -220,14 +222,19 @@ namespace SupraAgentLite
         }
         internal async Task Watch(string id,string token,CancellationToken ct){
             if(!Regex.IsMatch(id,@"\Alite-[0-9]{13}-[0-9a-f]{32}\z"))throw new InvalidOperationException("INVALID_REQUEST_ID");
-            if(channel==null){
+            Channel shared;
+            lock(channelGate){
+              if(disposed)throw new ObjectDisposedException(nameof(ResultListener));
+              if(channel==null){
                 PrepareGrpcNative();
                 var target=new Uri("https://firestore.googleapis.com");
                 var proxy=WebRequest.DefaultWebProxy?.GetProxy(target);
                 if(proxy!=null&&proxy.Host!=target.Host)Environment.SetEnvironmentVariable("grpc_proxy",proxy.GetLeftPart(UriPartial.Authority));
                 channel=new Channel("firestore.googleapis.com",443,new SslCredentials());
+              }
+              shared=channel;
             }
-            var client=new Firestore.FirestoreClient(channel);
+            var client=new Firestore.FirestoreClient(shared);
             var headers=new Metadata {{"authorization","Bearer "+token},{"google-cloud-resource-prefix",LiteApi.Db},{"x-goog-request-params","database="+Uri.EscapeDataString(LiteApi.Db)}};
             using(var call=client.Listen(headers,cancellationToken:ct)){
                 var target=new Target.Types.DocumentsTarget();
@@ -243,7 +250,7 @@ namespace SupraAgentLite
                 throw new ApiException(0,"LISTENER_CLOSED");
             }
         }
-        public void Dispose(){if(channel!=null){_ = channel.ShutdownAsync();channel=null;}}
+        public void Dispose(){Channel closing;lock(channelGate){disposed=true;closing=channel;channel=null;}if(closing!=null)_=closing.ShutdownAsync();}
     }
 
     internal sealed class MainForm:Form
@@ -485,14 +492,16 @@ namespace SupraAgentLite
         private async Task<bool> AuthorizeExit(string title){
             if(active.Count!=0||busyAuth||busyRoster)return false;
             var session=api.Session;if(session==null)return true;
-            using(var dialog=new AgentPasswordVerificationDialog(session.Username,title,"Nhập mật khẩu hoặc OTP hiện tại.","Xác nhận")){
+            busyAuth=true;Buttons();
+            try{using(var dialog=new AgentPasswordVerificationDialog(session.Username,title,"Nhập mật khẩu hoặc OTP hiện tại.","Xác nhận")){
                 if(dialog.ShowDialog(this)!=DialogResult.OK)return false;
                 var proof=dialog.PasswordValue;
-                try{await api.Verify(proof);return true;}
-                catch(HttpRequestException){return session.ProofMode=="PASSWORD"&&ExitAuthorization.Verify(VerifierPath(session.UserId),session.UserId,proof);}
-                catch(TaskCanceledException){return session.ProofMode=="PASSWORD"&&ExitAuthorization.Verify(VerifierPath(session.UserId),session.UserId,proof);}
+                if(api.Session?.Instance!=session.Instance||active.Count!=0||busyRoster)return false;
+                try{await api.Verify(proof);return api.Session?.Instance==session.Instance&&active.Count==0&&!busyRoster;}
+                catch(HttpRequestException){return api.Session?.Instance==session.Instance&&session.ProofMode=="PASSWORD"&&ExitAuthorization.Verify(VerifierPath(session.UserId),session.UserId,proof);}
+                catch(TaskCanceledException){return api.Session?.Instance==session.Instance&&session.ProofMode=="PASSWORD"&&ExitAuthorization.Verify(VerifierPath(session.UserId),session.UserId,proof);}
                 catch(Exception e){Error("EXIT_VERIFY",e);return false;}
-            }
+            }}finally{busyAuth=false;Buttons();}
         }
         private async Task Exit(){Show();Activate();if(busyUpdate||!await AuthorizeExit("Thoát SUPRA Agent Lite"))return;closing=true;Close();}
         private async Task UpdateApp(){
