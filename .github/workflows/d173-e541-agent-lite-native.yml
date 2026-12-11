@@ -93,6 +93,23 @@ jobs:
           Copy-Item (Join-Path $fixture 'bin/Release/net48/SUPRA.Agent.Lite.exe') $bad
           Apply-Update '1.0.2' $bad 2
           if ((Get-FileHash $stableExe -Algorithm SHA256).Hash.ToLowerInvariant() -ne $stableHash) { throw 'Stable v195 binary changed' }
+          # Actual no-login UI idle measurement, no production credentials/provider use.
+          $measure = Start-Process $target -PassThru
+          try {
+            Start-Sleep -Seconds 3
+            $measure.Refresh()
+            if ($measure.HasExited) { throw 'Portable UI startup failed' }
+            $cpu0 = $measure.TotalProcessorTime.TotalMilliseconds
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            Start-Sleep -Seconds 10
+            $measure.Refresh()
+            if ($measure.HasExited) { throw 'Portable UI exited during idle sample' }
+            $elapsed = $timer.Elapsed.TotalMilliseconds
+            $tcp = @(Get-NetTCPConnection -OwningProcess $measure.Id -ErrorAction SilentlyContinue).Count
+            $data = Join-Path $env:LOCALAPPDATA 'SUPRA Agent Lite/Data'
+            $disk = (Get-ChildItem $data -File -Recurse -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+            Write-Host "E541_PORTABLE_IDLE_SAMPLE elapsed_ms=$([int]$elapsed) cpu_ms=$([int]($measure.TotalProcessorTime.TotalMilliseconds-$cpu0)) working_set_bytes=$($measure.WorkingSet64) private_bytes=$($measure.PrivateMemorySize64) tcp_connections=$tcp data_bytes=$disk scope=NO_LOGIN_HOSTED_RUNNER"
+          } finally { if (!$measure.HasExited) { $measure.Kill(); $measure.WaitForExit() } }
           $sha = (Get-FileHash $asset -Algorithm SHA256).Hash.ToLowerInvariant()
           $sha | Set-Content "$asset.sha256"
           @{schema_version=1;channel='agent-lite';version='1.0.0';tag='agent-lite-v1.0.0';source=(git rev-parse HEAD);asset_name=(Split-Path $asset -Leaf);sha256=$sha;size_bytes=(Get-Item $asset).Length;candidate=$true} | ConvertTo-Json | Set-Content (Join-Path $dist 'agent-lite-candidate.json')

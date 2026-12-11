@@ -33,7 +33,10 @@ namespace SupraAgentLite
             using (var mutex = new Mutex(true, @"Local\SUPRA.Agent.Lite.v1", out var first))
             {
                 if (!first) return 0;
-                Application.Run(new MainForm());
+                using(var form=new MainForm()){
+                    if(args.SequenceEqual(new[]{"--autostart"}))form.Shown+=(sender,e)=>{form.WindowState=FormWindowState.Minimized;form.Hide();};
+                    Application.Run(form);
+                }
             }
             return 0;
         }
@@ -252,7 +255,9 @@ namespace SupraAgentLite
         private readonly Button login=new Button{Text="Đăng nhập"},otp=new Button{Text="Gửi mã OTP"},logout=new Button{Text="Đăng xuất"},
             submit=new Button{Text="Gửi Picklist"},refresh=new Button{Text="Làm mới"},recover=new Button{Text="Tra cứu yêu cầu"},logs=new Button{Text="Nhật ký lỗi"},
             call=new Button{Text="Liên hệ Picker"},chat=new Button{Text="Nhắn tin"},end=new Button{Text="Kết thúc"},kick=new Button{Text="Kích User"};
-        private readonly Label status=new Label{AutoSize=true,Text="Chưa đăng nhập"},identity=new Label{AutoSize=true,Text="SUPRA Agent Lite 1.0.0"};
+        private readonly Label status=new Label{AutoSize=true,Text="Chưa đăng nhập"},identity=new Label{AutoSize=true,Text="SUPRA Agent Lite "+LiteApi.ClientVersion};
+        private readonly CheckBox startup=new CheckBox{Text="Khởi động cùng Windows",AutoSize=true};
+        private readonly DateTimePicker historyDay=new DateTimePicker{Format=DateTimePickerFormat.Custom,CustomFormat="dd/MM/yyyy",Width=120,Value=DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(7)).Date};
         private readonly DataGridView history=Grid(),roster=Grid();
         private readonly NotifyIcon tray=new NotifyIcon{Icon=SystemIcons.Application,Text="SUPRA Agent Lite",Visible=true};
         private readonly List<Job> jobs=new List<Job>();
@@ -265,14 +270,18 @@ namespace SupraAgentLite
         private static FlowLayoutPanel Bar()=>new FlowLayoutPanel{Dock=DockStyle.Fill,AutoSize=true,WrapContents=true,Padding=new Padding(5)};
         private static void Add(FlowLayoutPanel bar,params Control[] controls){foreach(var c in controls)bar.Controls.Add(c);}
         internal MainForm(){
-            Text="SUPRA Agent Lite v1.0.0";Size=new Size(1150,720);MinimumSize=new Size(850,550);Font=new Font("Segoe UI",10);StartPosition=FormStartPosition.CenterScreen;
+            Text="SUPRA Agent Lite v"+LiteApi.ClientVersion;Size=new Size(1150,720);MinimumSize=new Size(850,550);Font=new Font("Segoe UI",10);StartPosition=FormStartPosition.CenterScreen;
             var root=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=5,ColumnCount=1};root.RowStyles.Add(new RowStyle(SizeType.AutoSize));root.RowStyles.Add(new RowStyle(SizeType.AutoSize));root.RowStyles.Add(new RowStyle(SizeType.AutoSize));root.RowStyles.Add(new RowStyle(SizeType.Percent,100));root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             Controls.Add(root);username.Width=145;password.Width=150;input.Width=185;search.Width=220;
             var auth=Bar();Add(auth,identity,new Label{Text="Tài khoản",AutoSize=true},username,new Label{Text="Mật khẩu / OTP",AutoSize=true},password,login,otp,logout);root.Controls.Add(auth,0,0);
-            var action=Bar();Add(action,new Label{Text="Picklist",AutoSize=true},input,submit,refresh,recover,logs,update);root.Controls.Add(action,0,1);
+            var action=Bar();Add(action,new Label{Text="Picklist",AutoSize=true},input,submit,refresh,recover,logs,update,startup);root.Controls.Add(action,0,1);
             var filter=Bar();Add(filter,new Label{Text="Tìm nhân sự",AutoSize=true},search,call,chat,end,kick,status);root.Controls.Add(filter,0,2);
             var split=new SplitContainer{Dock=DockStyle.Fill,Orientation=Orientation.Horizontal};root.Controls.Add(split,0,3);
-            split.Panel1.Controls.Add(roster);split.Panel2.Controls.Add(history);
+            split.Panel1.Controls.Add(roster);
+            var historyLayout=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=2,ColumnCount=1};
+            historyLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));historyLayout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+            var historyBar=Bar();Add(historyBar,new Label{Text="Lịch sử ngày (VN)",AutoSize=true},historyDay);
+            historyLayout.Controls.Add(historyBar,0,0);historyLayout.Controls.Add(history,0,1);split.Panel2.Controls.Add(historyLayout);
             roster.Columns.Add("Code","Mã NV");roster.Columns.Add("Name","Họ tên");roster.Columns.Add("Contractor","Nhà thầu");roster.Columns.Add("Version","PDA");roster.Columns.Add("Login","Đăng nhập");roster.Columns.Add("Seen","Hoạt động");roster.Columns.Add("Contact","Liên hệ");
             history.Columns.Add("Time","Thời gian");history.Columns.Add("Input","Đã gửi");history.Columns.Add("State","Trạng thái");history.Columns.Add("Result","Kết quả");history.Columns.Add("Picklist","Picklist");history.Columns.Add("Agent","Agent xử lý");
             root.Controls.Add(new Label{Text="SUPRA Agent Lite • Không điều phối HA / WMS",Dock=DockStyle.Fill,AutoSize=true},0,4);
@@ -288,6 +297,9 @@ namespace SupraAgentLite
             call.Click+=async(s,e)=>await RosterAction("call");chat.Click+=async(s,e)=>await RosterAction("chat");
             end.Click+=async(s,e)=>await RosterAction("end");kick.Click+=async(s,e)=>await RosterAction("kick");
             update.Click+=async(s,e)=>await UpdateApp();
+            historyDay.ValueChanged+=(s,e)=>RenderHistory();
+            try{startup.Checked=PortableStartup.Enabled();}catch{startup.Enabled=false;}
+            startup.Click+=(s,e)=>{try{PortableStartup.Set(startup.Checked);}catch(Exception ex){try{startup.Checked=PortableStartup.Enabled();}catch{startup.Enabled=false;}Error("STARTUP",ex);}};
             logs.Click+=(s,e)=>{try{Directory.CreateDirectory(LocalState.Root);Process.Start("explorer.exe",LocalState.Root);}catch(Exception ex){Error("LOGS",ex);}};
             var menu=new ContextMenuStrip();menu.Items.Add("Mở Agent Lite",null,(s,e)=>{Show();WindowState=FormWindowState.Normal;Activate();});menu.Items.Add("Thoát",null,async(s,e)=>await Exit());tray.ContextMenuStrip=menu;
             tray.DoubleClick+=(s,e)=>{Show();WindowState=FormWindowState.Normal;Activate();};
@@ -302,12 +314,12 @@ namespace SupraAgentLite
             // Keep pending job objects for durable same-ID recovery, but never
             // expose another account's rows after the active session is revoked.
             if(!logged)ready=false;
-            roster.Visible=logged;history.Visible=logged;
+            roster.Visible=logged;history.Visible=logged;historyDay.Enabled=logged;
             update.Enabled=!busyAuth&&!busyRoster&&!busyUpdate&&active.Count==0;
             login.Enabled=!logged&&!busyAuth&&!busyRoster&&!busyUpdate&&active.Count==0;otp.Enabled=!logged&&!busyAuth&&!busyUpdate;logout.Enabled=logged&&!busyAuth&&!busyUpdate&&!busyRoster&&active.Count==0;
             submit.Enabled=logged&&ready&&!busyAuth&&!busyUpdate&&historyPath!=""&&active.Count<8;input.Enabled=submit.Enabled;
             refresh.Enabled=logged&&!busyAuth&&!busyUpdate&&!busyRoster;recover.Enabled=logged&&!busyAuth&&!busyUpdate&&active.Count<8;
-            identity.Text=logged?"SUPRA Agent Lite • "+api.Session.DisplayName:"SUPRA Agent Lite 1.0.0";
+            identity.Text=logged?"SUPRA Agent Lite "+LiteApi.ClientVersion+" • "+api.Session.DisplayName:"SUPRA Agent Lite "+LiteApi.ClientVersion;
             var p=SelectedPicker;var actions=logged&&!busyAuth&&!busyUpdate&&!busyRoster&&p!=null;
             call.Enabled=actions&&(!long.TryParse(LocalState.Get(p,"lock_until_ms"),out var until)||until<=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             chat.Enabled=actions;kick.Enabled=actions;end.Enabled=actions&&LocalState.Get(p,"call_active")=="True"&&LocalState.Get(p,"call_owned")=="True";
@@ -342,8 +354,8 @@ namespace SupraAgentLite
             historyPath=nextPath;RenderHistory();RenderRoster();
         }
         private void Persist(){if(historyPath!="")LocalState.Save(historyPath,jobs);}
-        private void RenderHistory(){history.Rows.Clear();if(api.Session==null)return;foreach(var j in jobs.OrderByDescending(x=>x.SentAt)){
-            int i=history.Rows.Add(DateTimeOffset.FromUnixTimeMilliseconds(j.SentAt).ToLocalTime().ToString("dd/MM HH:mm:ss"),j.Suffix,j.State,j.Result,j.Picklist,j.Agent);history.Rows[i].Tag=j;
+        private void RenderHistory(){history.Rows.Clear();if(api.Session==null)return;foreach(var j in jobs.Where(x=>DateTimeOffset.FromUnixTimeMilliseconds(x.SentAt).ToOffset(TimeSpan.FromHours(7)).Date==historyDay.Value.Date).OrderByDescending(x=>x.SentAt)){
+            int i=history.Rows.Add(DateTimeOffset.FromUnixTimeMilliseconds(j.SentAt).ToOffset(TimeSpan.FromHours(7)).ToString("dd/MM HH:mm:ss"),j.Suffix,j.State,j.Result,j.Picklist,j.Agent);history.Rows[i].Tag=j;
         }}
         private void RenderRoster(){roster.Rows.Clear();if(api.Session==null)return;var q=search.Text.Trim();foreach(var p in people){
             string[] row={"employee_code","display_name","contractor_name","app_version","login_at","device_seen_at"};

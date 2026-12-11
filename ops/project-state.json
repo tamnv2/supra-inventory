@@ -15594,6 +15594,12 @@
         "status": "EXACT_PORTABLE_NATIVE_CI_PASS",
         "verified_sha": "93f938a8eeaad718ebbde47db5c80a7a0f4f6a76",
         "verified_run": 48827745086
+      },
+      "lifecycle": {
+        "status": "SOURCE_CANDIDATE__EXACT_NATIVE_TEST_PENDING",
+        "startup": "OPT_IN_HKCU_ONLY",
+        "history": "VN_DATE_FILTER",
+        "usage": "HOSTED_NO_LOGIN_IDLE_SAMPLE_PENDING"
       }
     },
     "kick_repair": {
