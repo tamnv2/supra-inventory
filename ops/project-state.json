@@ -15458,24 +15458,21 @@
     "native_source": "CODED_WINFORMS_DPAPI_RELAY_LISTENER_ROSTER__WINDOWS_CI_PENDING",
     "installer_source": "CODED_INNO_CANDIDATE__NO_RELEASE_OR_SIGNING",
     "native_candidate_ci": {
-      "sha": "dd46874a36cab6795519a8576f72a0d1869f78be",
-      "run": 48802834261,
-      "job": 150045185668,
-      "status": "PASS_BUILD_INSTALL_UPGRADE_ROLLBACK_UNINSTALL",
-      "artifact_id": 16531063741,
-      "setup_bytes": 6201326,
-      "setup_sha256": "dc40734920cd9e406ec02c94b92e8ead7320d1d696bafac46e7e002c135e5471"
+      "sha": "187c7720a1e47be5006fc35b041608a082261228",
+      "run": 48804650774,
+      "job": 150051620598,
+      "status": "PASS_BUILD_INSTALL_UPGRADE_ROLLBACK_UNINSTALL_RELEASED_V195_BINARY_ISOLATION",
+      "artifact_id": 16533396473,
+      "setup_bytes": 6201295,
+      "setup_sha256": "73c076f1e21a8c6a32c263af37ec43dc65b1713a41d897dc0eae4e48ac7335c6"
     },
     "scoped_ci": {
-      "sha": "dd46874a36cab6795519a8576f72a0d1869f78be",
-      "auth": 48802833029,
-      "emulator": 48802833558,
-      "d172": 48802833536,
-      "authority": 48802836135,
-      "state": 48802833690,
-      "success": 29,
-      "failure": 17,
-      "skipped": 28
+      "sha": "187c7720a1e47be5006fc35b041608a082261228",
+      "auth": 48804653369,
+      "rules_scope": 48804650458,
+      "d172": 48804650025,
+      "authority": 48804649994,
+      "state": 48804649874
     },
     "roster_source": "CODED_CURRENT_GENERATION_CALL_CHAT_END_KICK__EXACT_TEST_PENDING",
     "roster_candidate_ci": {
@@ -15498,7 +15495,8 @@
       "repair": "PE_FORMAT_VALIDATION_BEFORE_PROCESS_START",
       "retest": "PENDING"
     },
-    "coexistence_test": "CODED_RELEASED_V195_DIGEST_AND_NATIVE_SIDE_BY_SIDE__CI_PENDING",
-    "rules_guard": "CODED_EXACT_E541_PR_ONLY__DEPLOYMENT_UNCHANGED__CI_PENDING"
+    "coexistence_test": "PASS_RELEASED_V195_BINARY_NETWORK_FREE__MIXED_FIELD_PENDING",
+    "rules_guard": "PASS_EXACT_E541_PR_SCOPE_AND_FULL_EMULATOR__NO_PROVIDER_PERMISSION",
+    "native_transport_test": "CODED_ACTUAL_REST_GRPC_PARSER_TEST__EXACT_CI_PENDING"
   }
 }

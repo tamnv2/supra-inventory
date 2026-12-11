@@ -834,6 +834,57 @@ namespace SupraInventoryRelayAgent
             return result;
         }
 
+        // Network-free native regression of the real parsers, not a duplicate
+        // implementation. The fixture uses the Worker-written schema and the
+        // unchanged Android shape, and never invokes WMS or writes Firebase.
+        internal static bool SelfTestLiteTransport()
+        {
+            var transport = new FirestoreConfirmationTransport(null, null, "test", null, null, null, null, null,
+                null, null, null, null, null, null, null, null, null, null);
+            var now = DateTimeOffset.UtcNow;
+            var id = "lite-" + now.ToUnixTimeMilliseconds() + "-" + new string('a', 32);
+            var instance = "lite-" + new string('b', 32);
+            var name = "projects/demo-lite/databases/(default)/documents/relay_poc_jobs/" + id;
+            var fields = new Dictionary<string, object> {
+                {"source",StringField("AGENT_LITE_CONFIRM_V1")},{"request_id",StringField(id)},
+                {"status",StringField("PENDING")},{"suffix",StringField("12345")},
+                {"sender_uid",StringField("test-uid")},{"sender_user_id",StringField("test-user")},
+                {"sender_agent_instance_id",StringField(instance)},{"sender_employee_code",StringField("test-code")},
+                {"sender_display_name",StringField("test-name")},{"client_sent_at_ms",IntField(now.ToUnixTimeMilliseconds())},
+                {"recovery_protocol",IntField(1)},{"created_at",new Dictionary<string,object>{{"timestampValue",now.ToString("o",CultureInfo.InvariantCulture)}}}
+            };
+            var rest = new Dictionary<string, object>{{"name",name},{"updateTime",now.ToString("o",CultureInfo.InvariantCulture)},{"fields",fields}};
+            var grpc = new Google.Cloud.Firestore.V1.Document {Name=name,UpdateTime=Google.Protobuf.WellKnownTypes.Timestamp.FromDateTime(now.UtcDateTime)};
+            foreach(var pair in fields)
+            {
+                var value=(Dictionary<string,object>)pair.Value;
+                if(value.ContainsKey("stringValue")) grpc.Fields.Add(pair.Key,new Google.Cloud.Firestore.V1.Value{StringValue=Convert.ToString(value["stringValue"])});
+                else if(value.ContainsKey("integerValue")) grpc.Fields.Add(pair.Key,new Google.Cloud.Firestore.V1.Value{IntegerValue=Convert.ToInt64(value["integerValue"],CultureInfo.InvariantCulture)});
+                else grpc.Fields.Add(pair.Key,new Google.Cloud.Firestore.V1.Value{TimestampValue=Google.Protobuf.WellKnownTypes.Timestamp.FromDateTime(now.UtcDateTime)});
+            }
+            Func<PendingDocument,bool> lite = p => p!=null && p.Work!=null && p.Work.IsAgentLite &&
+                p.Work.RequestId==id && p.Work.Suffix=="12345" && p.Work.PickerUid=="test-uid" &&
+                p.Work.PickerUserId=="test-user" && p.Work.LiteSenderInstance==instance &&
+                p.Work.RateIdentity=="lite:test-uid" && p.Work.PickerSessionGeneration==0 &&
+                p.Work.PickerContractorName=="Agent Lite" && p.Work.RecoveryProtocol==1;
+            if(!lite(transport.ParsePendingDocument(rest)) || !lite(transport.ParsePendingDocument(grpc))) return false;
+            Action<string,string> set = (key,value) => {
+                fields[key]=StringField(value);
+                grpc.Fields[key]=new Google.Cloud.Firestore.V1.Value{StringValue=value};
+            };
+            Func<bool> rejected = () => transport.ParsePendingDocument(rest)==null && transport.ParsePendingDocument(grpc)==null;
+            set("sender_agent_instance_id","not-a-lite-instance");if(!rejected())return false;set("sender_agent_instance_id",instance);
+            set("suffix","bad");if(!rejected())return false;set("suffix","12345");
+            set("status","ACK");if(!rejected())return false;set("status","PENDING");
+            set("source","UNKNOWN");if(!rejected())return false;
+            set("source","ANDROID_CONFIRM_V1");if(!rejected())return false; // Lite sender fields alone are never PDA.
+            set("picker_uid","test-uid");set("picker_user_id","test-user");set("picker_employee_code","pda-code");set("picker_display_name","pda-name");
+            fields["picker_session_generation"]=IntField(42);grpc.Fields["picker_session_generation"]=new Google.Cloud.Firestore.V1.Value{IntegerValue=42};
+            Func<PendingDocument,bool> pda = p => p!=null && p.Work!=null && !p.Work.IsAgentLite &&
+                p.Work.RateIdentity=="test-uid" && p.Work.PickerSessionGeneration==42 && p.Work.PickerEmployeeCode=="pda-code";
+            return pda(transport.ParsePendingDocument(rest)) && pda(transport.ParsePendingDocument(grpc));
+        }
+
         private PendingDocument ParsePendingDocument(Google.Cloud.Firestore.V1.Document doc)
         {
             if (doc == null || string.IsNullOrWhiteSpace(doc.Name)) return null;

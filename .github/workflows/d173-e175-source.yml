@@ -162,6 +162,12 @@ jobs:
         run: |
           dotnet build relay-agent-webview2-host/SupraInventoryWebView2Host.csproj -c Release -p:PlatformTarget=x64
           dotnet build relay-agent/SupraInventoryRelayAgent.csproj -c Release -p:PlatformTarget=x64
+          if ($LASTEXITCODE -ne 0) { throw 'Native Agent build failed' }
+          $exe = (Resolve-Path 'relay-agent/bin/Release/net48/Agent Auto Confirm Pick Pack.exe').Path
+          $p = Start-Process $exe -ArgumentList '--e541-lite-transport-self-test' -PassThru
+          if (!$p.WaitForExit(30000)) { $p.Kill(); throw 'E541 native transport self-test timeout' }
+          if ($p.ExitCode -ne 0) { throw "E541 native transport self-test failed: $($p.ExitCode)" }
+          Write-Host 'E541_NATIVE_REST_GRPC_AND_PDA_PARSER_PASS'
   android-native:
     runs-on: ubuntu-latest
     timeout-minutes: 35
