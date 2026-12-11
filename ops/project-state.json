@@ -15507,6 +15507,29 @@
       "run": 48805479377,
       "job": 150054544051,
       "status": "PASS_NATIVE_REST_GRPC_PDA_PARSERS__LIVE_WMS_PENDING"
+    },
+    "latest_verified_ci": {
+      "sha": "1bc59bd9b530e682e3592ea4442a073aa34f0737",
+      "workflow_counts": {
+        "success": 29,
+        "failure": 17,
+        "skipped": 28
+      },
+      "native": 48806139741,
+      "artifact_id": 16532683343,
+      "artifact_digest": "sha256:e039ed755d4f6639e0ba69c99c81ed5e68afa4327368e347cdc416b84586a366",
+      "scoped": 48806140314,
+      "authority": 48806142587,
+      "state": 48806140221,
+      "isolation": 48806139924,
+      "rules": 48806139779,
+      "firestore_security": 48806139467,
+      "required_checks_read": "FORBIDDEN_403"
+    },
+    "client_revocation_repair": {
+      "status": "SOURCE_REPAIR__EXACT_NATIVE_CI_PENDING",
+      "scope": "LITE_ONLY_AUTHENTICATED_RESPONSE_AND_REVOKED_VIEW",
+      "remaining": "LITE_ROSTER_VISIBILITY__CROSS_PROVIDER_KICK_FENCE__MIXED_FLEET__USAGE__PROTECTED_RELEASE"
     }
   }
 }

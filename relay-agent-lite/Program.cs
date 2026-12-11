@@ -159,20 +159,41 @@ namespace SupraAgentLite
                 return token;
             }finally{renewGate.Release();}
         }
-        internal async Task<Dictionary<string,object>> Relay(string route,object payload=null){
-            var bearer=await Token();try{return await Call("/api/agent-lite/relay/"+route,payload,bearer);}
-            catch(ApiException e){if(e.Status==401||e.Status==403){expires=DateTime.MinValue;}throw;}
+        internal static bool IsRevoked(ApiException error) =>
+            error.Message=="SESSION_REPLACED"||error.Message=="LITE_SESSION_REPLACED"||
+            error.Message=="LITE_OPERATOR_REQUIRED"||error.Message=="LITE_SESSION_REQUIRED";
+        private async Task<Dictionary<string,object>> AuthenticatedCall(string route,object payload=null){
+            var instance=Session?.Instance;
+            var bearer=await Token().ConfigureAwait(false);
+            if(instance==null||Session?.Instance!=instance)throw new ApiException(401,"SESSION_REPLACED");
+            try{
+                var result=await Call(route,payload,bearer).ConfigureAwait(false);
+                if(LocalState.Get(result,"status")=="SESSION_REPLACED"||Session?.Instance!=instance)
+                    throw new ApiException(401,"SESSION_REPLACED");
+                return result;
+            }catch(ApiException error){
+                await renewGate.WaitAsync().ConfigureAwait(false);
+                try{
+                    if(Session?.Instance==instance){
+                        if(IsRevoked(error))Forget();
+                        else if(error.Status==401||error.Status==403)expires=DateTime.MinValue;
+                    }
+                }finally{renewGate.Release();}
+                throw;
+            }
         }
+        internal Task<Dictionary<string,object>> Relay(string route,object payload=null) =>
+            AuthenticatedCall("/api/agent-lite/relay/"+route,payload);
         internal async Task Verify(string proof){
-            var map=await Call("/api/agent-lite/session/verify",new {proof},await Token());
+            var map=await AuthenticatedCall("/api/agent-lite/session/verify",new {proof});
             if(LocalState.Get(map,"status")!="verified")throw new ApiException(403,"CURRENT_PASSWORD_INVALID");
         }
         internal async Task Logout(string proof){
-            var map=await Call("/api/agent-lite/session/logout",new {proof},await Token());
+            var map=await AuthenticatedCall("/api/agent-lite/session/logout",new {proof});
             if(LocalState.Get(map,"status")!="ended")throw new ApiException(0,"LOGOUT_NOT_CONFIRMED");
             Forget();
         }
-        internal void Forget(){LocalState.Delete("session.dpapi");Session=null;token="";expires=DateTime.MinValue;}
+        internal void Forget(){Session=null;token="";expires=DateTime.MinValue;LocalState.Delete("session.dpapi");}
         public void Dispose(){http.Dispose();renewGate.Dispose();}
     }
 
@@ -267,8 +288,12 @@ namespace SupraAgentLite
         private Dictionary<string,object> SelectedPicker => roster.CurrentRow?.Tag as Dictionary<string,object>;
         private void Buttons(){
             var logged=api.Session!=null;
+            // Keep pending job objects for durable same-ID recovery, but never
+            // expose another account's rows after the active session is revoked.
+            if(!logged)ready=false;
+            roster.Visible=logged;history.Visible=logged;
             update.Enabled=!busyAuth&&!busyRoster&&!busyUpdate&&active.Count==0;
-            login.Enabled=!logged&&!busyAuth&&!busyUpdate&&active.Count==0;otp.Enabled=!logged&&!busyAuth&&!busyUpdate;logout.Enabled=logged&&!busyAuth&&!busyUpdate&&!busyRoster&&active.Count==0;
+            login.Enabled=!logged&&!busyAuth&&!busyRoster&&!busyUpdate&&active.Count==0;otp.Enabled=!logged&&!busyAuth&&!busyUpdate;logout.Enabled=logged&&!busyAuth&&!busyUpdate&&!busyRoster&&active.Count==0;
             submit.Enabled=logged&&ready&&!busyAuth&&!busyUpdate&&historyPath!=""&&active.Count<8;input.Enabled=submit.Enabled;
             refresh.Enabled=logged&&!busyAuth&&!busyUpdate&&!busyRoster;recover.Enabled=logged&&!busyAuth&&!busyUpdate&&active.Count<8;
             identity.Text=logged?"SUPRA Agent Lite • "+api.Session.DisplayName:"SUPRA Agent Lite 1.0.0";
@@ -292,14 +317,17 @@ namespace SupraAgentLite
             }catch(Exception ex){Error("LOGIN",ex);}finally{busyAuth=false;Buttons();}
         }
         private void LoadAccount(){
-            historyPath="history-"+LocalState.AccountPath(api.Session.UserId)+".dpapi";
-            jobs.Clear();jobs.AddRange(LocalState.Load<List<Job>>(historyPath)??new List<Job>());RenderHistory();
+            var session=api.Session;
+            if(session==null)return;
+            ready=false;people.Clear();
+            historyPath="history-"+LocalState.AccountPath(session.UserId)+".dpapi";
+            jobs.Clear();jobs.AddRange(LocalState.Load<List<Job>>(historyPath)??new List<Job>());RenderHistory();RenderRoster();
         }
         private void Persist(){if(historyPath!="")LocalState.Save(historyPath,jobs);}
-        private void RenderHistory(){history.Rows.Clear();foreach(var j in jobs.OrderByDescending(x=>x.SentAt)){
+        private void RenderHistory(){history.Rows.Clear();if(api.Session==null)return;foreach(var j in jobs.OrderByDescending(x=>x.SentAt)){
             int i=history.Rows.Add(DateTimeOffset.FromUnixTimeMilliseconds(j.SentAt).ToLocalTime().ToString("dd/MM HH:mm:ss"),j.Suffix,j.State,j.Result,j.Picklist,j.Agent);history.Rows[i].Tag=j;
         }}
-        private void RenderRoster(){roster.Rows.Clear();var q=search.Text.Trim();foreach(var p in people){
+        private void RenderRoster(){roster.Rows.Clear();if(api.Session==null)return;var q=search.Text.Trim();foreach(var p in people){
             string[] row={"employee_code","display_name","contractor_name","app_version","login_at","device_seen_at"};
             var values=row.Select(k=>LocalState.Get(p,k)).ToArray();
             if(q.Length==0||values.Any(x=>x.IndexOf(q,StringComparison.CurrentCultureIgnoreCase)>=0)){
@@ -308,13 +336,15 @@ namespace SupraAgentLite
             }
         }}
         private async Task RefreshState(){
-            var r=await api.Relay("readiness");ready=LocalState.Get(r,"status")=="OK"&&r.TryGetValue("ready",out var v)&&v is bool b&&b;
-            if(LocalState.Get(r,"status")=="SESSION_REPLACED"){Persist();api.Forget();people.Clear();RenderRoster();history.Rows.Clear();throw new ApiException(401,"SESSION_REPLACED");}
-            status.Text=ready?"Kết nối • PRIMARY sẵn sàng":"PRIMARY chưa sẵn sàng";
-            Buttons();
-            var rosterResult=await api.Relay("roster");
-            if(LocalState.Get(rosterResult,"status")!="OK")throw new ApiException(0,"ROSTER_UNAVAILABLE");
-            people=((System.Collections.IEnumerable)rosterResult["rows"]).Cast<object>().Select(LocalState.Map).Where(x=>x!=null).ToList();RenderRoster();
+            var ownsBusy=!busyRoster;
+            if(ownsBusy){busyRoster=true;Buttons();}
+            try{
+                var r=await api.Relay("readiness");ready=LocalState.Get(r,"status")=="OK"&&r.TryGetValue("ready",out var v)&&v is bool b&&b;
+                status.Text=ready?"Kết nối • PRIMARY sẵn sàng":"PRIMARY chưa sẵn sàng";
+                var rosterResult=await api.Relay("roster");
+                if(LocalState.Get(rosterResult,"status")!="OK")throw new ApiException(0,"ROSTER_UNAVAILABLE");
+                people=((System.Collections.IEnumerable)rosterResult["rows"]).Cast<object>().Select(LocalState.Map).Where(x=>x!=null).ToList();RenderRoster();
+            }finally{if(ownsBusy){busyRoster=false;Buttons();}}
         }
         private static string ActionId()=>"lite-act-"+DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+"-"+Guid.NewGuid().ToString("N");
         private async Task RosterAction(string kind){
@@ -378,11 +408,22 @@ namespace SupraAgentLite
         }
         private async Task RecoverAll(){if(api.Session==null)return;var instance=api.Session.Instance;await Task.WhenAll(jobs.Where(x=>x.Instance==instance&&(x.State=="SENDING"||x.State=="PENDING"||x.State=="UNKNOWN")).Take(8).ToArray().Select(j=>Safe(()=>Recover(j))));}
         private async Task EndSession(){
-            if(api.Session==null||active.Count!=0)return;
+            if(api.Session==null||active.Count!=0||busyAuth||busyRoster||busyUpdate)return;
             using(var dialog=new AgentPasswordVerificationDialog(api.Session.Username,"Đăng xuất Agent Lite","Nhập mật khẩu hoặc OTP hiện tại.","Đăng xuất")){
                 if(dialog.ShowDialog(this)!=DialogResult.OK)return;
-                await Safe(async()=>{await api.Logout(dialog.PasswordValue);jobs.Clear();people.Clear();ready=false;RenderRoster();RenderHistory();status.Text="Đã đăng xuất";});
+                if(api.Session==null||active.Count!=0||busyRoster)return;
+                busyAuth=true;Buttons();
+                try{await Safe(async()=>{await api.Logout(dialog.PasswordValue);jobs.Clear();people.Clear();ready=false;RenderRoster();RenderHistory();status.Text="Đã đăng xuất";});}
+                finally{busyAuth=false;Buttons();}
             }
+        }
+        internal bool RevokedViewSelfTest(){
+            if(api.Session!=null)return false;
+            jobs.Add(new Job{Id="synthetic",SentAt=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()});
+            people.Add(new Dictionary<string,object>{{"display_name","synthetic"}});
+            history.Rows.Add("synthetic");roster.Rows.Add("synthetic");
+            ready=true;Buttons();RenderHistory();RenderRoster();
+            return history.Rows.Count==0&&roster.Rows.Count==0&&!ready&&!submit.Enabled&&!call.Enabled&&!kick.Enabled&&jobs.Count==1;
         }
         private static string VerifierPath(string user)=>Path.Combine(LocalState.Root,"exit-"+LocalState.AccountPath(user)+".dpapi");
         private async Task<bool> AuthorizeExit(string title){
@@ -420,7 +461,12 @@ namespace SupraAgentLite
                 if(!Regex.IsMatch(id,@"\Alite-[0-9]{13}-[0-9a-f]{32}\z"))return 2;
                 var file="selftest-"+Guid.NewGuid().ToString("N")+".dpapi";
                 try{LocalState.Save(file,new List<Job>{new Job{Id=id,State="UNKNOWN"}});if(LocalState.Load<List<Job>>(file)[0].Id!=id)return 3;}finally{LocalState.Delete(file);}
-                using(var form=new MainForm()){if(!form.Text.Contains("Lite"))return 4;}
+                using(var form=new MainForm()){if(!form.Text.Contains("Lite")||!form.RevokedViewSelfTest())return 4;}
+                if(!LiteApi.IsRevoked(new ApiException(401,"SESSION_REPLACED"))||
+                    !LiteApi.IsRevoked(new ApiException(409,"LITE_SESSION_REPLACED"))||
+                    !LiteApi.IsRevoked(new ApiException(403,"LITE_OPERATOR_REQUIRED"))||
+                    LiteApi.IsRevoked(new ApiException(403,"CURRENT_PASSWORD_INVALID"))||
+                    LiteApi.IsRevoked(new ApiException(401,"INVALID_AUTH_TOKEN")))return 7;
                 if(!LiteUpdater.SelfTest())return 6;
                 return 0;
             }catch{return 5;}
