@@ -7696,7 +7696,7 @@
     "journal": "ops/change-continuity/D173.json",
     "working_branch": "release/d173-rust-v2.0.1",
     "pr": 1013,
-    "latest_checkpoint_id": "D173-E535",
+    "latest_checkpoint_id": "D173-E536",
     "checkpoint_date_vn": "2026-12-11",
     "capture_policy": "AGGREGATE_ALL_MATERIAL_FACTS_IN_ATOMIC_BATCH__VERIFY_READBACK__NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
@@ -15377,7 +15377,7 @@
     "owner_code_approved": true,
     "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
     "code": "E531_PARTIAL_NATIVE_PARITY",
-    "ci": "E535_EXACT_RETEST_PENDING",
+    "ci": "E536_EXACT_RETEST_PENDING",
     "release": "HOLD_INCOMPLETE_PARITY",
     "field_pass": false,
     "owner_pass": false,
@@ -16085,7 +16085,7 @@
       "operational_regression_run": 48474191556
     },
     "branch": "release/d173-rust-v2.0.1",
-    "checkpoint": "D173-E535",
+    "checkpoint": "D173-E536",
     "e525_201": {
       "checkpoint": "D173-E525",
       "target_version": "2.0.1",
@@ -16241,6 +16241,24 @@
         "signed_upgrade": false
       },
       "source_changes": "Port v195 contact choice and multiline 200 UTF-16 chat editor with live count, cancellation and no implicit Enter send; preserve original typed target/session fences and protected proof dialogs. Exercise actual popup HWNDs through the existing isolated native startup smoke.",
+      "release_held": true
+    },
+    "e536": {
+      "previous_head": "11432ccf26b146c2347911f54c510efcf7d406c2",
+      "previous_guard_runs": {
+        "authority": 48704745579,
+        "continuity": 48704745707,
+        "isolation": 48704745747
+      },
+      "previous_native_run": 48704745523,
+      "previous_operational_run": 48704745839,
+      "previous_ci_status": "IN_PROGRESS_AT_SUPERSEDING_COMMIT__NO_FULL_PASS_CLAIM",
+      "finding": "Microsoft Win32 EN_CHANGE documentation: WM_SETTEXT on ES_MULTILINE does not notify; use EM_REPLACESEL to exercise actual edit change rather than changing expected results.",
+      "references": [
+        "https://learn.microsoft.com/en-us/windows/win32/controls/en-change",
+        "https://learn.microsoft.com/en-us/windows/win32/controls/about-edit-controls"
+      ],
+      "source_changes": "Fix isolated native input stimulus, require explicit Send or Cancel even when chat dialog root owns focus, and assert stale-generation chat rejection and group cancel with the actual modeless native controls/local receiver.",
       "release_held": true
     }
   }

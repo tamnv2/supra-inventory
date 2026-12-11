@@ -2084,6 +2084,8 @@ fn proof_key(msg:&Msg)->bool{
                 if msg.hwnd==edit{complete_proof(Some(SecretText("call".into())));}
                 else if msg.hwnd==yes{finish_proof(true);}
                 else if msg.hwnd==no{finish_proof(false);}
+            }else if chat{
+                if msg.hwnd==yes{finish_proof(true);}else if msg.hwnd==no{finish_proof(false);}
             }else{finish_proof(msg.hwnd!=no);}
             true
         },
@@ -4316,7 +4318,9 @@ fn isolated_business_ui_smoke(state:&mut State,hwnd:H)->bool{
             ok&=read_text(send,128)=="Gửi"&&read_text(counter,128)=="0 / 200";
             let enter=Msg{hwnd:edit,msg:0x100,w:13,l:0,time:0,point:Point::default(),private:0};
             ok&=!proof_key(&enter);
-            text(edit,"A\r\nB");
+            // WM_SETTEXT does not send EN_CHANGE on ES_MULTILINE;
+            // use native edit insertion, which exercises the real notification.
+            unsafe{SendMessageW(edit,0x00c2,1,wide("A\r\nB").as_ptr() as isize);}
             ok&=read_text(counter,128)=="4 / 200";
             unsafe{SendMessageW(popup,WM_COMMAND,1,0);}
             state.accept_proof(hwnd);
@@ -4324,7 +4328,23 @@ fn isolated_business_ui_smoke(state:&mut State,hwnd:H)->bool{
         }else{ok=false;}
     }else{ok=false;}
     cancel_proof();state.busy=false;state.ui_busy.store(false,Ordering::Release);
-    state.roster_prompt=None;state.clear_roster_rows();
+    // Replacing a selected session while the chat editor is open must not
+    // retarget its text to the new session; canceling the group choice is inert.
+    state.prompt_roster(hwnd,ProofKind::RosterChat,RosterPrompt::Chat(target.clone()));
+    if let Some((popup,edit))=PROOF_UI.with(|s|s.borrow().as_ref().map(|p|(p.hwnd,p.edit))){
+        let mut replacement=target.clone();replacement.generation+=1;
+        state.roster_rows=vec![("Fixture Picker".into(),Some(replacement),None,None)];
+        unsafe{SendMessageW(edit,0x00c2,1,wide("Fixture stale message").as_ptr() as isize);SendMessageW(popup,WM_COMMAND,1,0);}
+        state.accept_proof(hwnd);
+        ok&=!state.busy&&matches!(rx.try_recv(),Err(mpsc::TryRecvError::Empty));
+    }else{ok=false;}
+    state.prompt_roster(hwnd,ProofKind::RosterChoice,RosterPrompt::ChoiceGroup(vec![target]));
+    if let Some(popup)=PROOF_UI.with(|s|s.borrow().as_ref().map(|p|p.hwnd)){
+        unsafe{SendMessageW(popup,WM_CLOSE,0,0);}
+        state.accept_proof(hwnd);
+        ok&=!proof_open()&&!state.busy&&matches!(rx.try_recv(),Err(mpsc::TryRecvError::Empty));
+    }else{ok=false;}
+    cancel_proof();state.roster_prompt=None;state.clear_roster_rows();
     let before=state.roster_notices.len();
     state.notify_roster(hwnd," ".into());ok&=state.roster_notices.len()==before;
     for i in 0..6{state.notify_roster(hwnd,format!("Fixture result {i}"));}
