@@ -26,6 +26,7 @@ interface AuthDeps<T extends AgentLiteUser> {
   getByUid: (uid: string) => Promise<T | null>;
   verifyProof: (user: T, proof: string) => Promise<boolean>;
   exchange: (customToken: string) => Promise<{ id_token: string; refresh_token: string; expires_in: number }>;
+  kick?: (actor:AgentLiteRelayActor,target:{user_id:string;firebase_uid:string;generation:number},requestId:string)=>Promise<Response>;
 }
 
 function reply(payload: unknown, status = 200): Response {
@@ -103,12 +104,31 @@ async function handleRelay<T extends AgentLiteUser>(request: Request, env: LiteE
   const {user,identity} = await requireAgentLiteActor(request,env,deps.getByUid);
   const actor: AgentLiteRelayActor = {
     uid:identity.uid,userId:user.user_id,instance:identity.liteInstanceId!,
-    employeeCode:(user.employee_code||"").slice(0,64),displayName:user.display_name.slice(0,160),
+    employeeCode:(user.employee_code||"").slice(0,64),displayName:user.display_name.slice(0,160),role:user.role,
   };
   const store = agentLiteRelayStore(env);
   if (path === "/api/agent-lite/relay/roster" && request.method === "GET") {
     const state=await store.roster(actor);
     return reply(state,state.status==="SESSION_REPLACED"?401:state.status==="UNAVAILABLE"?503:200);
+  }
+  if (path === "/api/agent-lite/relay/contact" && request.method === "POST") {
+    const body=await input(request);
+    if(Object.keys(body).some(k=>!["user_id","generation","kind","request_id","message","call_id"].includes(k))||
+      !["call","chat","end"].includes(stringField(body,"kind"))||typeof body.generation!=="number")return deny("INVALID_LITE_CONTACT",400);
+    const state=await store.contact(actor,stringField(body,"user_id"),body.generation,stringField(body,"kind") as "call"|"chat"|"end",
+      stringField(body,"request_id"),stringField(body,"message"),stringField(body,"call_id"));
+    return reply(state,state.status==="OK"?200:state.status==="UNKNOWN"||state.status==="UNAVAILABLE"?503:409);
+  }
+  if (path === "/api/agent-lite/relay/kick" && request.method === "POST") {
+    const body=await input(request),id=stringField(body,"request_id");
+    if(Object.keys(body).some(k=>!["user_id","generation","request_id"].includes(k))||
+      typeof body.generation!=="number"||!/^lite-act-[0-9]{13}-[0-9a-f]{32}$/.test(id))return deny("INVALID_LITE_KICK",400);
+    const age=Date.now()-Number(id.split("-")[2]);
+    if(!(age>=-30000&&age<=120000))return deny("LITE_ACTION_EXPIRED",409);
+    const target=await store.target(actor,stringField(body,"user_id"),body.generation);
+    if(!target)return deny("LITE_TARGET_OR_SESSION_CHANGED",409);
+    if(!deps.kick)return deny("LITE_KICK_UNAVAILABLE",503);
+    return deps.kick(actor,target,actor.instance+"-"+id);
   }
   if (path === "/api/agent-lite/relay/readiness" && request.method === "GET") {
     const state = await store.readiness(actor);

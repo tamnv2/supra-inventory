@@ -1826,6 +1826,31 @@ export default {
             }
           },
           exchange: customToken => exchangeCustomToken(env, customToken),
+          kick: async (actor,target,requestId) => {
+            const picker=await getUserByFirebaseUid(env,target.firebase_uid);
+            if(!picker||picker.user_id!==target.user_id||picker.role!=="PICKER"||picker.base_role!=="PICKER"||
+              picker.status!=="ACTIVE"||picker.android_session_generation!==target.generation||
+              !picker.android_session_started_at)return json({error:"LITE_TARGET_CHANGED"},409);
+            // Never force-revoke a newer PDA generation.
+            const response=await coreStub(env).fetch("https://inventory-core.internal/auth/revoke-android-session",{
+              method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify({
+                user_id:target.user_id,firebase_uid:target.firebase_uid,revoked_generation:target.generation,
+                force_current:false,request_id:requestId,issued_by_user_id:actor.userId
+              })
+            });
+            const payload=await response.json() as Record<string,unknown>;
+            if(!response.ok||payload.status!=="android_session_revoked")return json({error:"LITE_TARGET_CHANGED"},409);
+            const generation=Number(payload.revoked_generation);
+            if(!Number.isSafeInteger(generation)||generation!==target.generation+1)return json({error:"LITE_KICK_UNCERTAIN"},502);
+            try{
+              await publishPickerSessionRevocation(env,{user_id:target.user_id,firebase_uid:target.firebase_uid,
+                revoked_generation:generation,kicked_at_ms:Date.now(),issued_by_user_id:actor.userId,issued_by_agent_instance_id:actor.instance});
+            }catch{return json({error:"PICKER_SESSION_SIGNAL_FAILED",authority_revoked:true},502);}
+            await closeUserRealtime(env,target.user_id,"ANDROID");
+            await mirrorPickerNotificationTarget(env,{user_id:target.user_id,device_id:"",platform:"ANDROID",enabled:false}).catch(()=>undefined);
+            await refreshPickerProjectionBestEffort(env,"AGENT_KICK",[{user_id:target.user_id,session_generation:generation}]).catch(()=>undefined);
+            return json({status:"OK",revoked_generation:generation});
+          },
         });
       }
       if (request.method === "POST" && url.pathname === "/api/auth/privileged-code") return requestPrivilegedCode(request, env);

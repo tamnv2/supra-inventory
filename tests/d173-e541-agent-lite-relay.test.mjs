@@ -8,7 +8,7 @@ const ts=require("typescript");
 const source=p=>readFileSync(new URL("../"+p,import.meta.url),"utf8");
 const root="projects/demo-lite/databases/(default)/documents/";
 const name=(collection,id)=>root+collection+"/"+id;
-const actor={uid:"lite-uid",userId:"lite-user",instance:"lite-"+"a".repeat(32),employeeCode:"test",displayName:"Test"};
+const actor={uid:"lite-uid",userId:"lite-user",instance:"lite-"+"a".repeat(32),employeeCode:"test",displayName:"Test",role:"ADMIN"};
 const id=()=> "lite-"+Date.now()+"-"+"b".repeat(32);
 const s=stringValue=>({stringValue}),n=x=>({integerValue:String(x)}),b=booleanValue=>({booleanValue});
 function harness(){
@@ -28,15 +28,22 @@ function harness(){
    if(op==="batchGet")return Response.json(body.documents.map(key=>docs.has(key)?{found:docs.get(key)}:{missing:key}));
    if(op==="rollback")return Response.json({});
    assert.equal(op,"commit");writes.push(body.writes);
-   const w=body.writes[0];assert.equal(w.currentDocument.exists,false);assert.equal(w.updateTransforms[0].setToServerValue,"REQUEST_TIME");
-   if(changed||docs.has(w.update.name))return new Response(null,{status:409});
-   set(w.update.name,{...w.update.fields,created_at:{timestampValue:new Date().toISOString()}});
+   if(changed)return new Response(null,{status:409});
+   for(const w of body.writes){
+     const old=docs.get(w.update.name);
+     if(w.currentDocument.exists===false?!!old:old?.updateTime!==w.currentDocument.updateTime)return new Response(null,{status:409});
+   }
+   for(const w of body.writes){
+     const old=docs.get(w.update.name);
+     if(w.updateTransforms)assert.equal(w.updateTransforms[0].setToServerValue,"REQUEST_TIME");
+     set(w.update.name,{...(w.updateMask?old?.fields:{}),...w.update.fields,...(w.updateTransforms?{created_at:{timestampValue:new Date().toISOString()}}:{})});
+   }
    if(loseResponse)throw new Error("simulated lost response after durable write");
-   return Response.json({writeResults:[{}],commitTime:new Date().toISOString()});
+   return Response.json({writeResults:body.writes.map(()=>({})),commitTime:new Date().toISOString()});
  };
  const compiled=ts.transpileModule(source("service/src/firestore-projection.ts"),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
  const exports={};
- vm.runInNewContext(compiled,{exports,require:n=>n==="./hr-source"?{getServiceAccountAccessToken:async()=>({accessToken:"test"})}:{},fetch:http,URL,URLSearchParams,Date,Map,console});
+ vm.runInNewContext(compiled,{exports,require:n=>n==="./hr-source"?{getServiceAccountAccessToken:async()=>({accessToken:"test"})}:{},fetch:http,URL,URLSearchParams,Date,Map,crypto:globalThis.crypto,TextEncoder,Uint8Array,console});
  return {store:exports.agentLiteRelayStore({FIREBASE_PROJECT_ID:"demo-lite",GOOGLE_RUNTIME_SA_JSON:JSON.stringify({fixture:true})}),docs,writes,calls,session,lease,set,set changed(v){changed=v},set loseResponse(v){loseResponse=v}};
 }
 test("transaction creates one server-owned job and exact same-ID recovery",async()=>{
@@ -83,4 +90,30 @@ test("both C# parsers accept distinct Lite source without PDA presence mutation"
  assert.match(source("relay-agent/D160ConfirmPipeline.cs"),/work.RateIdentity/);
  assert.match(source("relay-agent/FirestoreAgentLeaderCoordinator.cs"),/"agent_lite_ready_at_ms", IntField\(heartbeatAtMs\)/);
  assert.match(source("service/src/relay-audit.ts"),/"ANDROID_CONFIRM_V1","AGENT_LITE_CONFIRM_V1"/);
+});
+
+test("roster actions bind exact session, target generation, role, idempotent call/chat and owner-only end",async()=>{
+ const h=harness();
+ h.set(name("picker_presence_projection","current"),{schema_version:n(4),presence_source:s("ANDROID_SESSION_AUTHORITY"),
+   pickers:{arrayValue:{values:[{mapValue:{fields:{user_id:s("picker-1"),firebase_uid:s("uid-picker"),session_generation:n(4),status:s("PDA_READY")}}}]}}});
+ h.set(name("relay_poc_coordination","agent_sync"),{schema_version:n(4),version:n(1),calls_json:s("[]"),sku_status_json:s("untouched")});
+ const aid=x=>"lite-act-"+Date.now()+"-"+x.repeat(32);
+ const rows=(await h.store.roster(actor)).rows;assert.equal(rows.length,1);assert.equal(rows[0].firebase_uid,undefined);
+ assert.equal((await h.store.contact(actor,"picker-1",3,"call",aid("a"),"","")).status,"TARGET_OR_SESSION_CHANGED");
+ assert.equal((await h.store.contact({...actor,role:"PICKER"},"picker-1",4,"call",aid("a"),"","")).status,"INVALID");
+ const call=aid("a");
+ assert.equal((await h.store.contact(actor,"picker-1",4,"call",call,"","")).status,"OK");
+ const active=h.docs.get(name("picker_active_calls","picker-1")).fields;
+ assert.equal(active.sender_role.stringValue,"INVENTORY");assert.equal(active.sender_agent_id.stringValue,actor.instance);
+ assert.equal((await h.store.contact(actor,"picker-1",4,"call",call,"","")).status,"OK");assert.equal(h.writes.length,1);
+ assert.equal((await h.store.contact(actor,"picker-1",4,"call",aid("b"),"","")).status,"CALL_LOCKED");
+ assert.equal((await h.store.contact(actor,"picker-1",4,"end",aid("c"),"","call-"+"0".repeat(32))).status,"NOT_CALL_OWNER");
+ assert.equal((await h.store.contact(actor,"picker-1",4,"end",aid("d"),"",active.call_id.stringValue)).status,"OK");
+ assert.equal(h.docs.get(name("relay_poc_coordination","agent_sync")).fields.sku_status_json.stringValue,"untouched");
+ const chat=aid("e");assert.equal((await h.store.contact(actor,"picker-1",4,"chat",chat,"test","")).status,"OK");
+ assert.equal((await h.store.contact(actor,"picker-1",4,"chat",chat,"changed","")).status,"CONFLICT");
+ assert.equal((await h.store.target(actor,"picker-1",4)).firebase_uid,"uid-picker");
+ h.set(name("picker_session_controls","uid-picker"),{firebase_uid:s("uid-picker"),user_id:s("picker-1"),revoked_generation:n(4)});
+ assert.equal(await h.store.target(actor,"picker-1",4),null);
+ assert.equal((await h.store.contact(actor,"picker-1",4,"chat",aid("f"),"test","")).status,"TARGET_OR_SESSION_CHANGED");
 });

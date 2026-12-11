@@ -656,7 +656,7 @@ export function agentLiteSessionStore(env: ProjectionWriteEnv) {
 // background loop. A v195 lease without the explicit current heartbeat
 // capability marker cannot admit Lite work.
 export interface AgentLiteRelayActor {
-  uid:string; userId:string; instance:string; employeeCode:string; displayName:string;
+  uid:string; userId:string; instance:string; employeeCode:string; displayName:string; role:"ADMIN"|"PICKPACK_ADMIN";
 }
 type LiteRelayDoc = {name:string;updateTime?:string;fields?:Record<string,FirestoreValue>};
 type LiteRelayResult = {status:string;request_id?:string;suffix?:string;lookup_status?:string;
@@ -676,7 +676,7 @@ export function agentLiteRelayStore(env:ProjectionWriteEnv) {
     const v=doc?.fields?.[k];return !!(v&&"booleanValue" in v&&v.booleanValue);
   };
   const safeId=(v:string)=>v.length>0&&v.length<=180&&!/[\/\x00-\x1f\x7f]/.test(v)&&v!=="."&&v!=="..";
-  const valid=(actor:AgentLiteRelayActor)=>safeId(actor.uid)&&!!actor.userId&&/^lite-[0-9a-f]{32}$/.test(actor.instance);
+  const valid=(actor:AgentLiteRelayActor)=>safeId(actor.uid)&&!!actor.userId&&/^lite-[0-9a-f]{32}$/.test(actor.instance)&&["ADMIN","PICKPACK_ADMIN"].includes(actor.role);
   const current=(doc:LiteRelayDoc|null|undefined,a:AgentLiteRelayActor)=>
     s(doc,"firebase_uid")===a.uid&&s(doc,"agent_admin_user_id")===a.userId&&s(doc,"agent_instance_id")===a.instance;
   const owns=(doc:LiteRelayDoc|null|undefined,a:AgentLiteRelayActor,id:string)=>
@@ -730,22 +730,126 @@ export function agentLiteRelayStore(env:ProjectionWriteEnv) {
     const [claim]=await read(tx,headers,[name("relay_poc_agent_sessions",uid)]);
     return s(claim,"firebase_uid")===uid&&s(claim,"agent_admin_user_id")===userId&&s(claim,"agent_instance_id")===primary;
   }
+  function pickerRows(projection:LiteRelayDoc|null) {
+    if(n(projection,"schema_version")!==4||s(projection,"presence_source")!=="ANDROID_SESSION_AUTHORITY")return null;
+    const array=projection?.fields?.pickers;
+    const rows=array&&"arrayValue" in array?(array.arrayValue.values||[]):[];
+    return rows.slice(0,2000).flatMap(v=>{
+      if(!("mapValue" in v))return [];
+      const d={name:"",fields:v.mapValue.fields};
+      if(s(d,"status")!=="PDA_READY"||!safeId(s(d,"user_id"))||!safeId(s(d,"firebase_uid")))return [];
+      return [{user_id:s(d,"user_id"),firebase_uid:s(d,"firebase_uid"),generation:n(d,"session_generation"),
+        employee_code:s(d,"employee_code"),display_name:s(d,"display_name"),contractor_name:s(d,"contractor_name"),
+        app_version:s(d,"app_version"),login_at:s(d,"login_at"),device_seen_at:s(d,"device_seen_at")}];
+    });
+  }
+  type Lock={target_user_id:string;call_id:string;sender_agent_id:string;sender_role:string;active:boolean;lock_until_ms:number};
+  function locks(sync:LiteRelayDoc|null):Lock[]|null{
+    if(!sync||n(sync,"schema_version")!==4)return null;
+    try {
+      const a=JSON.parse(s(sync,"calls_json")||"[]");
+      if(!Array.isArray(a)||a.length>2000||a.some(x=>!x||typeof x.target_user_id!=="string"||
+        typeof x.call_id!=="string"||typeof x.sender_agent_id!=="string"||typeof x.sender_role!=="string"||
+        typeof x.active!=="boolean"||!Number.isFinite(x.lock_until_ms)))return null;
+      return a.filter(x=>x.lock_until_ms>Date.now());
+    }catch{return null;}
+  }
+  async function target(tx:string,headers:Record<string,string>,actor:AgentLiteRelayActor,userId:string,generation:number){
+    const [session,projection]=await read(tx,headers,[name("relay_poc_agent_sessions",actor.uid),name("picker_presence_projection","current")]);
+    if(!current(session,actor))return null;
+    const row=pickerRows(projection)?.find(x=>x.user_id===userId&&x.generation===generation);
+    if(!row)return null;
+    const controlName=name("picker_session_controls",row.firebase_uid);
+    const [control]=await read(tx,headers,[controlName]);
+    if(control&&(s(control,"firebase_uid")!==row.firebase_uid||s(control,"user_id")!==userId||n(control,"revoked_generation")>=generation))return null;
+    return {row,control,controlName};
+  }
+  function patch(path:string,fields:Record<string,unknown>,previous:LiteRelayDoc|null,mask=true){
+    return {update:{name:path,...document(fields)},currentDocument:previous?{updateTime:previous.updateTime}:{exists:false},
+      ...(mask?{updateMask:{fieldPaths:Object.keys(fields)}}:{})};
+  }
+  async function writeAction(tx:string,headers:Record<string,string>,mark:()=>void,writes:unknown[]){
+    try{
+      const response=await fetch(endpoint+":commit",{method:"POST",headers,body:JSON.stringify({transaction:tx,writes})});
+      if(!response.ok)return {status:"UNKNOWN"};
+      mark();const receipt=await response.json() as {writeResults?:unknown[];commitTime?:string};
+      return {status:receipt.writeResults?.length===writes.length&&receipt.commitTime?"OK":"UNKNOWN"};
+    }catch{return {status:"UNKNOWN"};}
+  }
   return {
     async roster(actor:AgentLiteRelayActor){
       if(!valid(actor))throw new Error("LITE_ACTOR_INVALID");
       return withTransaction(async(tx,headers)=>{
-        const [session,projection]=await read(tx,headers,[name("relay_poc_agent_sessions",actor.uid),name("picker_presence_projection","current")]);
+        const [session,projection,sync]=await read(tx,headers,[name("relay_poc_agent_sessions",actor.uid),name("picker_presence_projection","current"),name("relay_poc_coordination","agent_sync")]);
         if(!current(session,actor))return {status:"SESSION_REPLACED",rows:[]};
-        if(n(projection,"schema_version")!==4||s(projection,"presence_source")!=="ANDROID_SESSION_AUTHORITY")return {status:"UNAVAILABLE",rows:[]};
-        const values=projection?.fields?.pickers;
-        const rows=values&&"arrayValue" in values?(values.arrayValue.values||[]):[];
-        return {status:"OK",rows:rows.slice(0,2000).flatMap(v=>{
-          if(!("mapValue" in v))return [];
-          const p={name:"",fields:v.mapValue.fields};
-          if(s(p,"status")!=="PDA_READY"||!s(p,"user_id"))return [];
-          return [{user_id:s(p,"user_id"),employee_code:s(p,"employee_code"),display_name:s(p,"display_name"),
-            contractor_name:s(p,"contractor_name"),app_version:s(p,"app_version"),login_at:s(p,"login_at"),device_seen_at:s(p,"device_seen_at")}];
+        const rows=pickerRows(projection),active=locks(sync);
+        if(!rows||!active)return {status:"UNAVAILABLE",rows:[]};
+        return {status:"OK",rows:rows.map(({firebase_uid:_uid,...row})=>{
+          const lock=active.find(x=>x.target_user_id===row.user_id);
+          return {...row,call_id:lock?.call_id||"",call_active:!!lock?.active,
+            call_owned:!!lock&&lock.sender_agent_id===actor.instance,lock_until_ms:lock?.lock_until_ms||0};
         })};
+      });
+    },
+    async target(actor:AgentLiteRelayActor,userId:string,generation:number){
+      if(!valid(actor)||!safeId(userId)||!Number.isSafeInteger(generation)||generation<=0)return null;
+      return withTransaction(async(tx,headers)=>(await target(tx,headers,actor,userId,generation))?.row||null);
+    },
+    async contact(actor:AgentLiteRelayActor,userId:string,generation:number,kind:"call"|"chat"|"end",requestId:string,message:string,expectedCall:string){
+      if(!valid(actor)||!safeId(userId)||!Number.isSafeInteger(generation)||generation<=0||
+        !/^lite-act-[0-9]{13}-[0-9a-f]{32}$/.test(requestId)||!["call","chat","end"].includes(kind)||
+        message.length>200||(kind==="chat"&&!message.trim()))return {status:"INVALID"};
+      const age=Date.now()-Number(requestId.split("-")[2]);
+      if(!(age>=-30000&&age<=120000))return {status:"EXPIRED"};
+      const key=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(actor.instance+"|"+requestId))))
+        .slice(0,16).map(x=>x.toString(16).padStart(2,"0")).join("");
+      const role=actor.role==="ADMIN"?"INVENTORY":"PICK_PACK";
+      return withTransaction(async(tx,headers,mark)=>{
+        const selected=await target(tx,headers,actor,userId,generation);
+        if(!selected)return {status:"TARGET_OR_SESSION_CHANGED"};
+        const {row,control,controlName}=selected;const now=Date.now();
+        if(kind==="chat"){
+          const alert="alert-"+key,alertName=name("picker_alerts",alert);
+          const [old]=await read(tx,headers,[alertName]);
+          if(old)return {status:s(old,"sender_agent_id")===actor.instance&&s(old,"target_user_id")===userId&&s(old,"message")===message.trim()?"OK":"CONFLICT"};
+          const expires=now+1800000;
+          return writeAction(tx,headers,mark,[
+            patch(controlName,{firebase_uid:row.firebase_uid,user_id:userId,chat_id:alert,chat_command_type:"CHAT_MESSAGE",
+              chat_message:message.trim(),chat_sender_user_id:actor.userId,chat_sender_agent_id:actor.instance,
+              chat_sender_role:role,chat_created_at_ms:now,chat_expires_at_ms:expires},control),
+            patch(alertName,{alert_id:alert,target_user_id:userId,command_type:"CHAT_MESSAGE",message:message.trim(),
+              status:"PENDING",source:"AGENT_PICKER_CONTACT_V1",sender_user_id:actor.userId,sender_agent_id:actor.instance,expires_at_ms:expires},null,false)
+          ]);
+        }
+        const activeName=name("picker_active_calls",userId),syncName=name("relay_poc_coordination","agent_sync");
+        const [active,sync]=await read(tx,headers,[activeName,syncName]);
+        const list=locks(sync);
+        if(!list||!sync||!Number.isSafeInteger(n(sync,"version")))return {status:"UNAVAILABLE"};
+        const previous=list.find(x=>x.target_user_id===userId);
+        let lock:Lock,fields:Record<string,unknown>;
+        if(kind==="call"){
+          const call="call-"+key;
+          if(s(active,"call_id")===call)return {status:s(active,"sender_agent_id")===actor.instance?"OK":"CONFLICT"};
+          if((previous&&previous.lock_until_ms>now)||n(active,"lock_until_ms")>now)return {status:"CALL_LOCKED"};
+          const text=role==="PICK_PACK"?"Vui lòng di chuyển về bàn chuyên viên Pick Pack để phối hợp xử lý công việc.":
+            "Vui lòng di chuyển về bàn chuyên viên Inventory để phối hợp xử lý công việc.";
+          lock={target_user_id:userId,call_id:call,sender_agent_id:actor.instance,sender_role:role,active:true,lock_until_ms:now+60000};
+          fields={call_id:call,target_user_id:userId,command_type:"CALL_SPECIALIST",message:text,status:"ACTIVE",
+            source:"AGENT_PICKER_ACTIVE_CALL_V2",sender_user_id:actor.userId,sender_agent_id:actor.instance,sender_role:role,
+            created_at_ms:now,lock_until_ms:lock.lock_until_ms};
+        }else{
+          if(!active||!previous||!/^call-[0-9a-f]{32}$/.test(expectedCall)||s(active,"call_id")!==expectedCall||
+            previous.call_id!==expectedCall||previous.sender_agent_id!==actor.instance||s(active,"sender_agent_id")!==actor.instance||
+            s(active,"sender_user_id")!==actor.userId)return {status:"NOT_CALL_OWNER"};
+          if(s(active,"status")==="RESOLVED")return {status:"OK"};
+          if(s(active,"status")!=="ACTIVE")return {status:"TARGET_OR_SESSION_CHANGED"};
+          lock={...previous,active:false};fields={status:"RESOLVED",resolved_by_user_id:actor.userId,resolved_by_agent_id:actor.instance,resolved_at_ms:now};
+        }
+        const next=list.filter(x=>x.target_user_id!==userId).concat(lock).sort((a,b)=>a.target_user_id.localeCompare(b.target_user_id));
+        return writeAction(tx,headers,mark,[
+          patch(activeName,fields,active,kind==="end"),
+          patch(syncName,{calls_json:JSON.stringify(next),version:Math.max(n(sync,"version")+1,now),updated_at_ms:now},sync)
+        ]);
       });
     },
     async readiness(actor:AgentLiteRelayActor){

@@ -15456,6 +15456,21 @@
       "status": "REPAIRED_RETEST_PENDING"
     },
     "native_source": "CODED_WINFORMS_DPAPI_RELAY_LISTENER_ROSTER__WINDOWS_CI_PENDING",
-    "installer_source": "CODED_INNO_CANDIDATE__NO_RELEASE_OR_SIGNING"
+    "installer_source": "CODED_INNO_CANDIDATE__NO_RELEASE_OR_SIGNING",
+    "native_candidate_ci": {
+      "sha": "9f6aebffebad49f012119d72888cb46dd135394e",
+      "run": 48796335475,
+      "job": 150022362145,
+      "status": "PASS_BUILD_INSTALL_REINSTALL_UNINSTALL_FIXTURE"
+    },
+    "scoped_ci": {
+      "sha": "9f6aebffebad49f012119d72888cb46dd135394e",
+      "auth": 48796335005,
+      "emulator": 48796334324,
+      "d172": 48796334771,
+      "authority": 48796334930,
+      "state": 48796334466
+    },
+    "roster_source": "CODED_CURRENT_GENERATION_CALL_CHAT_END_KICK__EXACT_TEST_PENDING"
   }
 }
