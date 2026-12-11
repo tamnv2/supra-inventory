@@ -3,7 +3,7 @@
   "project_key": "supra-inventory",
   "repository": "tamnv2/supra-inventory",
   "snapshot_kind": "DERIVED_READ_OPTIMIZED_INDEX__VERIFY_AGAINST_LIVE_GITHUB",
-  "as_of_vn": "2026-12-11",
+  "as_of_vn": "2026-12-12",
   "accepted_base_change_id": "D171",
   "active_change_id": "D173",
   "pending_web_rollback": {
@@ -19,14 +19,14 @@
   },
   "current_governance_work": {
     "checkpoint_id": "D173-E541",
-    "pr": 1016,
-    "branch": "feat/d173-e541-agent-lite",
-    "status": "OWNER_APPROVED__IMPLEMENTATION_INCOMPLETE__NO_RELEASE",
+    "pr": null,
+    "branch": "fix/d173-e541-release-recovery",
+    "status": "COMPATIBILITY_PARTIAL_DEPLOY__WORKER_RTDB_PASS__FIRESTORE_AGENT196_RECOVERY_PENDING",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
-    "scope": "Agent Lite v1.0.0 independent scoped rollout after all gates; C# v195/Host14 baseline, no Rust reuse"
+    "scope": "E541 exact release-only recovery; Worker/RTDB already deployed, Firestore/Agent196 pending, official Lite separately gated"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",
@@ -83,6 +83,13 @@
       "agent195": "PUBLISHED_TAG_AND_CHANNEL_DIGEST_MATCH__FIELD_NOT_INFERRED",
       "field": "PENDING",
       "owner_pass": false
+    },
+    "e541_runtime": {
+      "worker_source_main_sha": "834a5328234369ea0d60e2e6735c0c4e07dc52a7",
+      "worker_run": 48848737730,
+      "rtdb_run": 48848737313,
+      "firestore": "RECOVERY_PENDING",
+      "agent196": "RECOVERY_PENDING"
     }
   },
   "d172": {

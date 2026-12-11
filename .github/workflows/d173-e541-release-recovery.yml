@@ -1,0 +1,51 @@
+name: D173 E541 release recovery validation
+on:
+  pull_request:
+    paths:
+      - "tools/d173_e541_recovery.py"
+      - "tools/d173_e541_runtime_release_gate.py"
+      - "tools/d173_e541_lite_release_gate.py"
+      - ".github/workflows/deploy-beta-firestore.yml"
+      - ".github/workflows/d173-e541-agent196-ota.yml"
+      - ".github/workflows/d173-e541-release-recovery.yml"
+permissions:
+  contents: read
+jobs:
+  recovery-linux:
+    runs-on: ubuntu-latest
+    if: github.head_ref == 'fix/d173-e541-release-recovery'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: |
+          python tools/d173_e541_recovery.py --pr
+          python tools/d173_e541_recovery.py --self-test
+          python tools/d173_e541_runtime_release_gate.py --self-test
+          python tools/d173_e541_lite_release_gate.py --self-test
+  recovery-windows:
+    runs-on: windows-latest
+    if: github.head_ref == 'fix/d173-e541-release-recovery'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify version pins using Windows non-UTF8 default
+        shell: pwsh
+        run: |
+          python -X utf8=0 tools/d173_e541_recovery.py --pr
+          if ($LASTEXITCODE -ne 0) { throw 'Scope check failed' }
+          python -X utf8=0 tools/d173_e541_runtime_release_gate.py --self-test
+          if ($LASTEXITCODE -ne 0) { throw 'Windows version pin check failed' }
+          python -X utf8=0 tools/d173_e541_recovery.py --self-test
+          if ($LASTEXITCODE -ne 0) { throw 'Metadata fixtures failed' }
+          python -X utf8=0 tools/d173_e541_lite_release_gate.py --self-test
+          if ($LASTEXITCODE -ne 0) { throw 'Lite gate fixtures failed' }

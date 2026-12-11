@@ -9,6 +9,10 @@ def git(*args):
 require(os.environ.get("GITHUB_EVENT_NAME") == "pull_request", "PR event required")
 event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
 pr = event["pull_request"]
+if pr["head"]["ref"] == "fix/d173-e541-release-recovery":
+    from d173_e541_recovery import pr_scope
+    pr_scope()
+    raise SystemExit(0)
 repo = "tamnv2/supra-inventory"
 base = "38c75cba7821271f0526685e893653c4acc0dd19"
 branch = "feat/d173-e541-agent-lite"

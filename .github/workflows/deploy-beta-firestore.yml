@@ -450,8 +450,11 @@ jobs:
         if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'D173-E541_AGENT196_RUNTIME_RELEASE:')
         run: |
           set -euo pipefail
-          gcloud firestore databases describe --project=supra-inventory-beta --database='(default)' --format=json | jq -e '.locationId == "asia-southeast1"' >/dev/null
-          gcloud firestore indexes composite list --project=supra-inventory-beta --database='(default)' --format=json | jq -e 'any(.[]; .collectionGroup=="relay_poc_jobs" and .state=="READY" and any(.fields[]?; .fieldPath=="status" and .order=="ASCENDING") and any(.fields[]?; .fieldPath=="created_at" and .order=="ASCENDING"))' >/dev/null
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          gcloud firestore databases describe --project=supra-inventory-beta --database='(default)' --format=json > "$tmp/database.json"
+          gcloud firestore indexes composite list --project=supra-inventory-beta --database='(default)' --format=json > "$tmp/indexes.json"
+          python3 tools/d173_e541_recovery.py --metadata "$tmp/database.json" "$tmp/indexes.json"
       - name: Deploy Firestore Rules via Rules Management API on main
         if: github.event_name != 'pull_request'
         shell: bash
