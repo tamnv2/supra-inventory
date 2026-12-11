@@ -15549,36 +15549,62 @@
       "status": "PASS_NATIVE_REST_GRPC_PDA_PARSERS__LIVE_WMS_PENDING"
     },
     "latest_verified_ci": {
-      "sha": "81feea3648fea7d2e3c98ae3731ce5f4e0bebac3",
+      "sha": "15cb528ad252a1f805ebe413aeaf76e42c7f494e",
       "workflow_counts": {
-        "success": 34,
+        "success": 35,
         "failure": 14,
         "skipped": 33,
-        "in_progress": 1
+        "in_progress": 0
       },
-      "native": 48845508430,
-      "scoped": 48845508736,
-      "authority": 48845511779,
-      "state": 48845511169,
-      "isolation": 48845508372,
-      "e175": 48845508474,
-      "e126": 48845508546,
-      "e127": 48845507642,
-      "e109": 48845514473,
-      "artifact_id": 16555212061,
-      "exe_sha256": "7ed864c9b61fface376e10ef897a2de943f3d8ee7095106b94e82afca6afc553",
+      "native": 48846489978,
+      "scoped": 48846493126,
+      "authority": 48846490408,
+      "state": 48846490241,
+      "isolation": 48846490565,
+      "e175": 48846490450,
+      "e126": 48846490574,
+      "e127": 48846490020,
+      "e109": 48846493045,
+      "artifact_id": 16556491329,
+      "exe_sha256": "c7826d312ddbaef958a7a16966e80cbc6a4d72d1c919de43586f694bf5004ad8",
       "exe_size": 6685696,
-      "artifact_digest": "sha256:a86a4254e2cb77320b9440ea8024e38afe3988bc19a9b82cc7c5a7f4ef270931",
+      "artifact_digest": "sha256:ee11075f221e79a3d752466c532e210377f933fbe246c43ea8c46b42425710b0",
       "historical_review": {
-        "matched": 12,
+        "matched": 14,
         "total": 14,
-        "job": 150196667420,
-        "unresolved": [
-          "D170",
-          "E019"
-        ]
+        "job": 150200209215,
+        "unresolved": []
       }
     },
+    "runtime_failure_review": {
+      "source_sha": "15cb528ad252a1f805ebe413aeaf76e42c7f494e",
+      "verified": true,
+      "required_checks_excluded": false,
+      "nonblocking_run_ids": {
+        "D173 E084 Agent153 Usage/Sidebar safety": 48846493083,
+        "D173 E032 UI Code Only Guard": 48846492969,
+        "D173 E086 Worker Hibernation Regression / D172": 48846490622,
+        "D173 E149 Agent170 CODE ONLY Activity Web Tab D172 Guard": 48846490580,
+        "D173-E052 Zero-New-Usage and Agent Layout Guard": 48846490593,
+        "D173 E278 Agent194 Confirm HA Owner Alert": 48846490265,
+        "D173 E190 Agent native Web Confirm CODE ONLY": 48846490221,
+        "D173 E192 Agent187 protected release": 48846490078,
+        "D169 Agent Web Tab Canary Guard": 48846489979,
+        "D173-E060 VPS Usage Agent Isolation & Regression": 48846490138,
+        "UI Design Guard": 48846489959,
+        "D167 predeploy product verify (no deployment)": 48846490647,
+        "D173 E019 official-only source and D172 regression": 48846490325,
+        "D170 Official Client Host Compatibility": 48846490652
+      },
+      "evidence_run": 48846493126,
+      "evidence_job": 150200209215,
+      "evidence_artifact_id": 16557446155,
+      "evidence_artifact_digest": "sha256:e636cf4eeda4d8c837b826cf77a13b3e3f92993f15a7528e3c5fa040ca739aef",
+      "matched_signatures": 14,
+      "total_failures": 14,
+      "review_scope": "Exact immutable base and actual failed job steps reviewed; no failed workflow marked PASS; applicable component checks passed; GitHub active ruleset authority/continuity preserved, classic protection not readable; protected merge still enforces any additional checks. No waiver of mixed-fleet/usage or official Lite release gate."
+    },
+    "owner_priority": "2026-12-12_EXPLICIT_COMPLETE_AND_RELEASE_FOR_DIRECT_FIELD_TEST__NO_SECURITY_OR_REQUIRED_GATE_WAIVER",
     "stable_compatibility": {
       "target_version": 196,
       "base_version": 195,

@@ -5584,3 +5584,8 @@ Owner supersedes installer distribution with a standalone Windows x64 `SUPRA.Age
 ## D173-E541 — Owner authorizes Agent v196 compatibility release (2026-12-12)
 
 Owner explicitly approves upgrading the existing C# operational Agent from v195 to v196 for Agent Lite interoperability, and gated release of both Agent196 and Agent Lite 1.0.0 portable. This supersedes the earlier v195-final-version selection only for this narrowly scoped compatibility release. Host14, immutable v195 tag and rollback payload, existing PDA/Web and D172 remain unchanged. Existing operational Beta Worker/Firestore/RTDB only; no technical Stable promotion, Rust, new provider resources, bypass of required checks, or accepted-base promotion. Actual mixed-fleet/usage acceptance and protected distribution gates remain mandatory; no incomplete Lite release.
+
+
+## D173-E541 — Owner renews release priority (2026-12-12)
+
+Owner orders complete code and priority release for direct testing, within the already approved E541 Agent196 and portable Lite 1.0.0 scope. Complete protected compatibility rollout as soon as mandatory gates pass; do not confuse technical publication with physical FIELD or OWNER PASS. No waiver of security, actual operational compatibility, mixed-fleet/usage acceptance or existing release gates is inferred. No APK/Web/Host14/D172/technical Stable, new provider resources or accepted-base promotion.

@@ -55,3 +55,8 @@ Stable roster label source change only, not built or published. No Lite applicat
 
 ### Owner v196 compatibility rollout authorization (2026-12-12)
 - Owner explicitly authorizes operational Agent196 and both releases subject to E541 gates. Existing production-serving Beta channel only; technical Stable unchanged. Preserve the immutable v195 tag and Host14. Rollout order: exact protected source/applicable CI, existing Firestore/RTDB Rules and Worker readback, then Agent196 distribution with native smoke/checksum and v195 rollback on failed channel switch. Lite official publishing still requires actual authenticated mixed-fleet/usage acceptance and deployment evidence.
+
+
+### Exact-source readiness and release priority (2026-12-12)
+- Exact `15cb528a` native/scoped/E175/authority/continuity/D172 and applicable component checks PASS. The historical evidence job matched 14/14 remaining failure signatures; these remain FAIL, not waived checks. See `ops/project-state.json#d173_agent_lite.runtime_failure_review` for actual run IDs and evidence. The metadata-only checkpoint preserves the verified source tree. Existing protected merge must still enforce all required checks.
+- Owner prioritizes official distribution for direct testing; proceed with existing gated compatibility rollout first. No declaration of FIELD/OWNER PASS or waiver of authenticated mixed-fleet/usage acceptance. PDA/Web/Host14/D172 remain unchanged.
