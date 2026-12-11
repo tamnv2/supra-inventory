@@ -63,13 +63,17 @@ test("transaction creates one server-owned job and exact same-ID recovery",async
  assert.equal((await h.store.result({...actor,instance:"lite-"+"c".repeat(32)},request)).status,"NOT_FOUND");
 });
 test("unready/stale PRIMARY, expired ID and transaction contention deny new work",async()=>{
- for(const mutation of ["old","stale","downgraded","wrong-primary","unready"]){
+ for(const mutation of ["old","stale","downgraded","wrong-primary","unready","stale-marker-fresh-write","future-marker","fractional-marker"]){
   const h=harness(),lease=h.docs.get(h.lease);
   if(mutation==="old")delete lease.fields.agent_lite_protocol;
   if(mutation==="stale")lease.updateTime=new Date(Date.now()-16000).toISOString();
   if(mutation==="downgraded")lease.fields.heartbeat_at_ms=n(Date.now()+1000);
   if(mutation==="wrong-primary")lease.fields.primary_agent_instance_id=s("different");
   if(mutation==="unready")lease.fields.agent_lite_ready=b(false);
+  if(["stale-marker-fresh-write","future-marker","fractional-marker"].includes(mutation)){
+    const stamp=mutation==="stale-marker-fresh-write"?Date.now()-60000:mutation==="future-marker"?Date.now()+60000:Date.now()+0.5;
+    lease.fields.heartbeat_at_ms=n(stamp);lease.fields.agent_lite_ready_at_ms=n(stamp);
+  }
   assert.equal((await h.store.submit(actor,id(),"12345")).status,"NOT_READY",mutation);assert.equal(h.writes.length,0);
  }
  const h=harness();

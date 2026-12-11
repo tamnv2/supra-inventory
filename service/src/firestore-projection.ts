@@ -784,9 +784,14 @@ export function agentLiteRelayStore(env:ProjectionWriteEnv) {
     const generation=s(roles,"generation"),primary=s(roles,"primary_agent_instance_id");
     if(!/^[0-9a-f]{32}$/.test(generation)||!safeId(primary)||primary.startsWith("lite-"))return false;
     const [lease]=await read(tx,headers,[name("relay_poc_coordination","lease_"+generation)]);
-    const age=Date.now()-Date.parse(lease?.updateTime||"");
-    if(!(age>=0&&age<15000)||s(lease,"generation")!==generation||s(lease,"primary_agent_instance_id")!==primary||
-      !b(lease,"wms_ready")||!b(lease,"agent_lite_ready")||n(lease,"agent_lite_ready_at_ms")!==n(lease,"heartbeat_at_ms")||
+    const updated=Date.parse(lease?.updateTime||"");
+    const age=Date.now()-updated;
+    const heartbeat=n(lease,"heartbeat_at_ms");
+    // A recent unrelated PATCH must not revive an old capability heartbeat.
+    // Allow bounded client clock skew relative to the authoritative write time.
+    if(!(age>=0&&age<15000)||!Number.isSafeInteger(heartbeat)||heartbeat<=0||Math.abs(updated-heartbeat)>=15000||
+      s(lease,"generation")!==generation||s(lease,"primary_agent_instance_id")!==primary||
+      !b(lease,"wms_ready")||!b(lease,"agent_lite_ready")||n(lease,"agent_lite_ready_at_ms")!==heartbeat||
       n(lease,"agent_lite_protocol")!==1)return false;
     const uid=s(lease,"agent_lite_primary_uid"),userId=s(lease,"agent_lite_primary_user_id");
     if(!safeId(uid)||!userId)return false;

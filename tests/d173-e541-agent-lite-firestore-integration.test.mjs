@@ -41,11 +41,11 @@ const actor=(c)=>({uid:"uid-"+c,userId:"user-"+c,instance:"lite-"+c.repeat(32),e
 const claim=a=>({firebase_uid:s(a.uid),agent_admin_user_id:s(a.userId),agent_instance_id:s(a.instance)});
 const id=c=>"lite-"+Date.now()+"-"+c.repeat(32);
 const generation="f".repeat(32);
-async function primary(instance,uid,user,enabled=true){
+async function primary(instance,uid,user,enabled=true,epoch=generation){
   await seed("relay_poc_agent_sessions/"+uid,{firebase_uid:s(uid),agent_admin_user_id:s(user),agent_instance_id:s(instance)});
-  await seed("relay_poc_coordination/roles",{generation:s(generation),primary_agent_instance_id:s(instance)});
+  await seed("relay_poc_coordination/roles",{generation:s(epoch),primary_agent_instance_id:s(instance)});
   const stamp=Date.now();
-  await seed("relay_poc_coordination/lease_"+generation,{generation:s(generation),primary_agent_instance_id:s(instance),
+  await seed("relay_poc_coordination/lease_"+epoch,{generation:s(epoch),primary_agent_instance_id:s(instance),
     wms_ready:b(true),agent_lite_ready:b(enabled),agent_lite_protocol:n(1),heartbeat_at_ms:n(stamp),agent_lite_ready_at_ms:n(stamp),
     agent_lite_primary_uid:s(uid),agent_lite_primary_user_id:s(user)});
 }
@@ -71,10 +71,28 @@ test("actual Firestore transaction: concurrent Lite clients, same ID, cross-owne
   assert.equal((await store.result(c,request)).status,"NOT_FOUND");
   assert.equal((await store.submit(c,request,"12345")).status,"CONFLICT");
   assert.equal((await store.submit(a,request,"54321")).status,"CONFLICT");
-  await primary("stable-b","stable-uid-b","stable-user-b",false);
+  const nextEpoch="e".repeat(32);
+  // A true generation rollover, not merely changing the instance in the same lease.
+  await primary("stable-b","stable-uid-b","stable-user-b",false,nextEpoch);
   assert.equal((await store.submit(a,id("e"),"12345")).status,"NOT_READY");
-  await primary("stable-b","stable-uid-b","stable-user-b",true);
+  await primary("stable-b","stable-uid-b","stable-user-b",true,nextEpoch);
+  const leasePath="relay_poc_coordination/lease_"+nextEpoch;
+  const newLease=await doc(leasePath);
+  const oldStamp=Date.now()-60000;
+  await seed(leasePath,{...newLease.fields,heartbeat_at_ms:n(oldStamp),agent_lite_ready_at_ms:n(oldStamp)});
+  assert.equal((await store.submit(a,id("e"),"12345")).status,"NOT_READY");
+  await primary("stable-b","stable-uid-b","stable-user-b",true,nextEpoch);
+  await seed("relay_poc_agent_sessions/stable-uid-b",{firebase_uid:s("stable-uid-b"),agent_admin_user_id:s("stable-user-b"),agent_instance_id:s("stable-replaced")});
+  assert.equal((await store.submit(a,id("e"),"12345")).status,"NOT_READY");
+  await primary("stable-b","stable-uid-b","stable-user-b",true,nextEpoch);
   assert.equal((await store.submit(a,id("e"),"12345")).status,"PENDING");
+  // Lite may not recover or overwrite a pre-existing PDA request even by guessing its ID.
+  const pda=id("7"),pdaPath="relay_poc_jobs/"+pda;
+  await seed(pdaPath,{source:s("ANDROID_CONFIRM_V1"),request_id:s(pda),status:s("PENDING"),suffix:s("12345"),picker_uid:s("fixture-pda")});
+  const pdaBefore=await doc(pdaPath);
+  assert.equal((await store.result(a,pda)).status,"NOT_FOUND");
+  assert.equal((await store.submit(a,pda,"12345")).status,"CONFLICT");
+  assert.equal((await doc(pdaPath)).updateTime,pdaBefore.updateTime);
   const path="relay_poc_jobs/"+request;
   const before=await doc(path);
   await seed(path,{...before.fields,status:s("ACK"),lookup_status:s("CONFIRMED"),agent_instance_id:s("stable-b"),agent_login_name:s("Fixture primary"),terminal_at_ms:n(Date.now())});

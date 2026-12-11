@@ -52,6 +52,7 @@ service/src/firestore-projection.ts
 service/src/index.ts
 service/src/read-api.ts
 service/src/relay-audit.ts
+tests/d173-e175-unified-network.test.mjs
 tests/d173-e541-agent-lite-auth.test.mjs
 tests/d173-e541-agent-lite-firestore-integration.test.mjs
 tests/d173-e541-agent-lite-relay.test.mjs

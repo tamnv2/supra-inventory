@@ -389,7 +389,8 @@ namespace SupraAgentLite
         }
         private static string ActionId()=>"lite-act-"+DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+"-"+Guid.NewGuid().ToString("N");
         private async Task RosterAction(string kind){
-            var target=SelectedPicker;if(target==null||api.Session==null||busyRoster)return;
+            var target=SelectedPicker;if(target==null||api.Session==null||busyRoster||busyAuth||busyUpdate)return;
+            var instance=api.Session.Instance;
             if(!long.TryParse(LocalState.Get(target,"generation"),out var generation)||generation<=0){status.Text="Phiên Picker không hợp lệ; làm mới.";return;}
             var label=LocalState.Get(target,"display_name");var message="";
             if(kind=="chat"){
@@ -403,6 +404,9 @@ namespace SupraAgentLite
                 if(MessageBox.Show(this,title+" • "+label+"?","Xác nhận",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
                 if(kind=="kick"&&MessageBox.Show(this,"Xác nhận thu hồi đúng phiên PDA hiện tại?","Kích User · bước 2/2",MessageBoxButtons.YesNo,MessageBoxIcon.Warning)!=DialogResult.Yes)return;
             }
+            // A modal dialog pumps the UI message loop. Never send a stale selection
+            // under a replacement account or after another roster operation started.
+            if(api.Session?.Instance!=instance||busyRoster||busyAuth||busyUpdate)return;
             busyRoster=true;Buttons();try{
                 var id=ActionId();var user=LocalState.Get(target,"user_id");Dictionary<string,object> response;
                 if(kind=="kick")response=await api.Relay("kick",new{user_id=user,generation,request_id=id});
@@ -430,7 +434,7 @@ namespace SupraAgentLite
             if(state=="ACK"){j.State="ACK";j.Result=LocalState.Get(map,"lookup_status");j.Picklist=LocalState.Get(map,"resolved_picklist_code");j.Agent=LocalState.Get(map,"agent_login_name");}
             else if(state=="NOT_FOUND"){j.State="UNKNOWN";j.Result="NOT_FOUND";}
             else if(state=="SESSION_REPLACED"){j.State="UNKNOWN";j.Result=state;ready=false;}
-            else{j.State=string.IsNullOrEmpty(state)?"UNKNOWN":state;j.Result=LocalState.Get(map,"reason");}
+            else{j.State=string.IsNullOrEmpty(state)?"UNKNOWN":state;j.Result=LocalState.Get(map,"reason");if(state=="NOT_READY")ready=false;}
             Persist();RenderHistory();
         }
         private async Task Observe(Job j){
@@ -439,7 +443,15 @@ namespace SupraAgentLite
                 try{
                     await listener.Watch(j.Id,await api.Token(),ct.Token);
                     Apply(j,await api.Relay("result/"+j.Id));
-                }catch(Exception ex){j.State="UNKNOWN";j.Result="Cần tra cứu lại";LocalState.Log("LISTEN",ex.GetType().Name);}
+                }catch(Exception ex){
+                    j.State="UNKNOWN";j.Result="Cần tra cứu lại";LocalState.Log("LISTEN",ex.GetType().Name);
+                    // One authoritative read on permission denial, never a resubmit
+                    // or recurring poll. This also fences a remotely replaced session.
+                    if((ex is ApiException ae&&ae.Message=="LISTENER_DENIED")||
+                        (ex is RpcException rpc&&(rpc.StatusCode==StatusCode.PermissionDenied||rpc.StatusCode==StatusCode.Unauthenticated))){
+                        try{Apply(j,await api.Relay("result/"+j.Id));}catch(Exception err){Error("RESULT_AUTH",err);}
+                    }
+                }
             }
         }
         private async Task Recover(Job j){
