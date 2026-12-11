@@ -886,12 +886,9 @@
     "consumer_read_only": true
   },
   "d173_rust_release_signing": {
-    "owner_decision": "D173-E396",
-    "scope": "RUST_V2_ONLY",
-    "provider": "EXISTING_GITHUB_ACTIONS_SECRET",
-    "secret_alias": "SUPRA_RUST_RELEASE_PRIVATE_PKCS8_HEX",
-    "public_pin": "SUPRA_RUST_RELEASE_PUBLIC_KEY",
-    "status": "AUTHORIZED_NOT_PROVISIONED",
-    "guard": "NO_PRIVATE_KEY_IN_SOURCE_CHAT_LOGS_ARTIFACTS__PROTECTED_RELEASE_ONLY__NO_CSHARP_ANDROID_D172_STABLE_CHANGE"
+    "status": "OWNER_REVOKED__NO_USE_OR_PROVISIONING",
+    "checkpoint": "D173-E539",
+    "scope": "RETIRED_AGENT_RUST_ONLY",
+    "secret_removal": "NOT_VERIFIED"
   }
 }

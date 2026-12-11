@@ -150,6 +150,17 @@ def main() -> None:
                 or proof.get("main_merge_sha") != "9ff6560959a14b24a9128b7fdd2e57a5009f1017"
                 or proof.get("field_pass") is not False or proof.get("owner_pass") is not False):
             fail("latest verified D173-E281 Agent194 signed OTA proof mismatch")
+    elif agent == "relay-agent-v195":
+        proof = state.get("d173_agent_final", {})
+        if (proof.get("tag") != agent or proof.get("version") != 195
+                or proof.get("language") != "C#" or proof.get("owner_final_version") is not True
+                or proof.get("source_main_sha") != "1ad55bb30f65d2e4e374692401f9ae102e0769d8"
+                or proof.get("exe_sha256") != "a89da5c1550054d472c530ee47beb7eb611a473c46157b9f1ed7e2c40ec52c16"
+                or proof.get("exe_sha256") != production.get("agent", {}).get("sha256")
+                or proof.get("host_build") != 14 or proof.get("tag_channel_asset_match") is not True
+                or proof.get("rust_all_cancelled") is not True
+                or proof.get("field_pass") is not False or proof.get("owner_pass") is not False):
+            fail("D173-E539 final Agent195 release proof mismatch")
     elif state.get("d173_e185", {}).get("agent_release_tag") != agent:
         fail("latest verified D173-E185 historical Agent release proof mismatch")
     if not web_version or f"WEB_{web_version.replace('.', '_')}" not in cs.get("web", ""):

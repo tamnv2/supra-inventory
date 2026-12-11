@@ -217,13 +217,13 @@
       "picker_default_password_secret": "PICKER_DEFAULT_PASSWORD",
       "legacy_picker_uninitialized_password_bootstrap": "DEPLOYED_BETA_PASS_PROTECTED_RUNTIME_DEFAULT_WITH_ROOT_BOOTSTRAP_FALLBACK",
       "relay_poc_status": "D125_PICKLIST_RELAY_RETIRED__FIRESTORE_REUSE_FOR_OFFICE_INVENTORY_BRIDGE",
-      "relay_agent_release": "relay-agent-v194__D173_E281_SIGNED_OTA_TECH_PASS__FIELD_OWNER_PENDING",
+      "relay_agent_release": "relay-agent-v195__OWNER_FINAL_BASELINE__TAG_CHANNEL_DIGEST_MATCH__FIELD_UNVERIFIED",
       "firebase_rtdb_rules_deploy": "D087_PR_GATE_PASS_RUN_35495453228__MAIN_SOURCE_MERGED",
       "deploy_health_proof": "SOURCE_COMMIT_EQUALS_GITHUB_SHA__RUNTIME_SCHEMA_EQUALS_SOURCE_SCHEMA__AGENT_AUTH_MIGRATION_ZERO_REMAINING",
       "deploy_health_proof_status": "D156_PASS_RUN_36645477945__SOURCE_859A7DFB__SCHEMA16_16__AGENT_MIGRATION0_0__OPERATIONAL5_5",
-      "relay_agent_release_target": "relay-agent-v185__RELEASED",
+      "relay_agent_release_target": "relay-agent-v195",
       "next_signed_beta_release_target": "D161_FEATURE_MIN_VC94",
-      "next_relay_agent_release_target": "D162_FIELD_USAGE_VALIDATION__V114_UNCHANGED__NO_VERSION_BUMP_UNLESS_REPAIR_REQUIRED",
+      "next_relay_agent_release_target": "NONE_AUTHORIZED",
       "d113_source_status": "TECHNICAL_RUNTIME_RELEASE_PASS__OA033_FIELD_READY",
       "d114_source_status": "OWNER_FIELD_ACCEPTED_PASS__POST_PASS_RELAY_DIAGNOSTIC_OPEN",
       "d115_source_status": "TECHNICAL_RUNTIME_RELEASE_PASS__SIGNED_BETA_VC71__AGENT_V34__OA035_FIELD_READY",
@@ -3183,11 +3183,29 @@
     "new_provider_resources": false
   },
   "d173_rust_release_signing": {
-    "owner_decision": "D173-E396",
-    "secret_alias": "SUPRA_RUST_RELEASE_PRIVATE_PKCS8_HEX",
-    "public_pin": "SUPRA_RUST_RELEASE_PUBLIC_KEY",
-    "algorithm": "Ed25519",
-    "status": "NOT_PROVISIONED__NO_SECRET_VALUE_READ_OR_WRITTEN",
-    "channel": "agent-rust-v2"
+    "status": "OWNER_REVOKED__NO_USE_OR_PROVISIONING",
+    "checkpoint": "D173-E539",
+    "secret_removal": "NOT_VERIFIED"
+  },
+  "d173_agent_final": {
+    "checkpoint": "D173-E539",
+    "date_vn": "2026-12-11",
+    "owner_final_version": true,
+    "language": "C#",
+    "version": 195,
+    "tag": "relay-agent-v195",
+    "source_main_sha": "1ad55bb30f65d2e4e374692401f9ae102e0769d8",
+    "exe_sha256": "a89da5c1550054d472c530ee47beb7eb611a473c46157b9f1ed7e2c40ec52c16",
+    "host_build": 14,
+    "channel": "inventory-channel",
+    "release_id": 471103875,
+    "tag_channel_asset_match": true,
+    "field_pass": false,
+    "owner_pass": false,
+    "owner_pass_scope": "FINAL_AGENT_BASELINE_SELECTION_ONLY",
+    "rust_all_cancelled": true,
+    "owner_release_approved": false,
+    "rust_distribution_withdrawal": "PENDING_PROTECTED_CLEANUP_WORKFLOW",
+    "cleanup_branch": "chore/d173-e539-cancel-rust-agent"
   }
 }
