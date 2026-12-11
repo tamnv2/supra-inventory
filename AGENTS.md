@@ -1,3 +1,7 @@
+# ACTIVE OWNER DECISION — D173-E539 (2026-12-11)
+
+C# Agent v195 is the sole final Agent baseline. All Agent Rust work and approvals are cancelled; never resume or reuse. Read main:ops/authority-manifest.json and canonical D173 state before work. D172 independent HOLD, Stable OWNER-GATED, accepted base unchanged. No new Agent release authorization.
+
 # ACTIVE ENTRYPOINT — D173-E355
 
 Read main:ops/authority-manifest.json first and follow its current essential bootstrap; use docs/AI_WORKING_CONTRACT.md and docs/CHANGE_CONTINUITY_PROTOCOL.md. Verify live PR/head, relevant source and CI/release; ops/current-context.json is an index only. Reconcile ops/project-state.json, ops/project-scope.json, docs/OWNER_DECISIONS.md, docs/PROJECT_CONTEXT.md and docs/OPERATING_PROTOCOL.md as relevant. Do not load historical sections by default.

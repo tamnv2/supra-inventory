@@ -1,0 +1,58 @@
+name: D173 E539 one-time cancelled Agent distribution withdrawal
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/d173-e539-retire-agent-distribution.yml']
+permissions:
+  contents: read
+jobs:
+  withdraw:
+    if: github.repository == 'tamnv2/supra-inventory' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'D173-E539_CANCEL_RUST_AGENT:')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify cancellation and exact release identity; withdraw only two retired releases and tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, subprocess
+          def gh(*args):
+              return subprocess.check_output(["gh", *args], text=True).strip()
+          def api(path):
+              return json.loads(gh("api", "repos/tamnv2/supra-inventory/" + path))
+          state=json.loads(pathlib.Path("ops/project-state.json").read_text())
+          proof=state["d173_agent_final"]
+          retired=state["d173_rust_v2"]
+          assert proof["checkpoint"]=="D173-E539" and proof["rust_all_cancelled"] is True
+          assert retired["status"]=="CANCELLED" and retired["owner_release_approved"] is False
+          assert not pathlib.Path("relay-agent-rust").exists()
+          assert len(subprocess.check_output(["git","rev-list","--parents","-n","1","HEAD"],text=True).split())==3
+          assert not subprocess.check_output(["git","diff","--name-only","HEAD^1","HEAD","--","relay-agent/","relay-agent-webview2-host/","service/","web/","android/","obpp1291/"],text=True).strip()
+          def protect_csharp():
+              for tag in ("relay-agent-v195","inventory-channel"):
+                  release=api("releases/tags/"+tag)
+                  assets=[a for a in release["assets"] if a["name"]=="Agent.Auto.Confirm.Pick.Pack.exe"]
+                  assert len(assets)==1 and assets[0]["digest"]=="sha256:a89da5c1550054d472c530ee47beb7eb611a473c46157b9f1ed7e2c40ec52c16"
+          protect_csharp()
+          targets=[("agent-rust-v2",476236409,{"agent-rust-latest.json"}),("relay-agent-rust-v2.0.0",476236107,{"agent-rust-latest.json","agent-rust-payload.zip","supra-agent-setup.exe"})]
+          for tag,rid,names in targets:
+              release=api("releases/tags/"+tag)
+              assert release["id"]==rid and release["tag_name"]==tag
+              assert release["target_commitish"]=="424a5e258ed60a642fbc1a5b65c3a933073106bb"
+              assert {a["name"] for a in release["assets"]}==names
+          for tag,_,_ in targets:
+              gh("release","delete",tag,"--repo","tamnv2/supra-inventory","--cleanup-tag","--yes")
+              print("Withdrawn:",tag,flush=True)
+          for tag,_,_ in targets:
+              for endpoint in ("releases/tags/"+tag,"git/ref/tags/"+tag):
+                  p=subprocess.run(["gh","api","--include","repos/tamnv2/supra-inventory/"+endpoint],capture_output=True,text=True)
+                  assert p.returncode!=0 and any(line.startswith("HTTP/") and " 404" in line for line in p.stdout.splitlines()), "Withdrawal not verified: "+endpoint
+          protect_csharp()
+          print("D173_E539_RUST_DISTRIBUTION_WITHDRAWAL_PASS__CSHARP_V195_UNCHANGED")
+          PY

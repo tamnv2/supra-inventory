@@ -1,3 +1,7 @@
+## D173-E539 — Owner cancellation of Agent Rust; C# Agent v195 FINAL (2026-12-11)
+
+All Agent Rust 2.x work is CANCELLED, including prior code/release approvals, UI/Host/business logic, tests, release/OTA and automations. Do not resume or reuse any Rust Agent implementation. C# `relay-agent-v195` and its existing Host14 are the sole current final Agent baseline. Exact tag and `inventory-channel` EXE digest match: `a89da5c1550054d472c530ee47beb7eb611a473c46157b9f1ed7e2c40ec52c16`. This is baseline selection, not blanket D173 FIELD/OWNER PASS or new release permission. D172 remains independent PENDING/HOLD, Stable OWNER-GATED, accepted project base unchanged. PR1012/1013 closed unmerged; protected administrative distribution withdrawal is required. Historical records are audit evidence only, never authority to restart the cancelled work.
+
 # CURRENT RUNTIME AUTHORITY — 11/11/2026 (D173-E186)
 
 - **Official Production**: `inventory.supra.cc.cd` routes to existing technical `supra-inventory-beta` Worker/InventoryCore; `inventory-beta.supra.cc.cd` is a historical retired host, **not** today's user-facing Production.

@@ -3,19 +3,19 @@
   "project_key": "supra-inventory",
   "source_repo": "tamnv2/supra-inventory",
   "change_id": "D173",
-  "working_branch": "docs/d173-agent-rust-ui-review-20261206",
-  "pr": 1006,
+  "working_branch": "main",
+  "pr": null,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E523",
-    "date_vn": "2026-12-10",
-    "summary": "E522 merged and protected gate PASS; gateway configuration passes on attempt 2; signed packaging fails to read Cargo version; narrow LF/CRLF repair and exact bounded release-tool provenance.",
-    "status": "E523_RELEASE_PACKAGE_CRLF_REPAIR_CODED__EXACT_REPAIR_CI_PENDING",
-    "branch": "fix/d173-rust-release-package-crlf",
-    "pr": 1006,
+    "id": "D173-E539",
+    "date_vn": "2026-12-11",
+    "summary": "Owner cancels all Agent Rust work and selects C# Agent195 as sole current final baseline",
+    "status": "OWNER_CANCELLED_AGENT_RUST_ALL__CSHARP_V195_FINAL_ONLY",
+    "branch": "main",
+    "pr": null,
+    "cleanup_branch": "chore/d173-e539-cancel-rust-agent",
     "field_pass": false,
-    "owner_pass": false,
-    "rust_candidate_owner_pass": true
+    "owner_pass": false
   },
   "deployment_gate": "E294_WEB3323_EXACT_ROLLBACK_PRODUCTION_TECH_RELEASE_PASS_RUN44900247227__FIELD_OWNER_PENDING__D172_HOLD__STABLE_OWNER_GATED",
   "entries": [
@@ -12220,6 +12220,27 @@
       "owner_pass": true,
       "owner_pass_scope": "RUST_2_0_0_CANDIDATE_ONLY",
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E539",
+      "date_vn": "2026-12-11",
+      "kind": "DECISION",
+      "owner_approval": true,
+      "topic": "Owner cancels Agent Rust entirely; C# Agent v195 is sole final baseline",
+      "status": "OWNER_CANCELLED_AGENT_RUST_ALL__CSHARP_V195_FINAL_ONLY",
+      "facts": [
+        "All Agent Rust 2.x code, logic, UI, Host, tests, plans and distribution work are cancelled and must not be resumed or reused. Previous Rust-specific approvals are revoked. PR1012 and PR1013 closed without merge; three Rust automations disabled and overwritten with cancellation instruction.",
+        "Remove active Rust source, four Rust-specific workflows and release authorization; no change to C# v195, Host14, Web, Android, D172, Stable, shared provider resources, or accepted project base. Keep immutable audit history only, not an active implementation authority.",
+        "Verified v195 tag and inventory-channel EXE SHA-256 match; C# and Host source unchanged compared with v195 release target. Owner selects v195 as final Agent baseline only; no inferred full FIELD or D173 Owner PASS.",
+        "Rust 2.0.0 release and independent OTA channel existed at intake; withdraw them via narrow protected main-only retirement job, verify absence and preserve C# channel. Existing installed clients are not remotely uninstalled."
+      ],
+      "evidence": "PR1012/1013 closed; v195 tag source 1ad55bb30f65d2e4e374692401f9ae102e0769d8; tag/channel SHA256 a89da5c1550054d472c530ee47beb7eb611a473c46157b9f1ed7e2c40ec52c16; main 424a5e258ed60a642fbc1a5b65c3a933073106bb; Rust releases IDs 476236107 and 476236409; no queued or in-progress Actions at intake.",
+      "next_action": "Complete protected cleanup PR and exact required guards; verify distribution withdrawal receipt. No Rust implementation or new Agent release is authorized.",
+      "working_branch": "chore/d173-e539-cancel-rust-agent",
+      "source_pr": 1013,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -12254,14 +12275,7 @@
       "D173-E289 Owner 21/11/2026 explicitly rejects Web3.3.24 visual result and orders complete Web frontend UI rebuild using PickPack PR2 as read-only visual reference, not CSS overlay on legacy.",
       "D173-E290 Owner explicitly clarifies: reuse actual tested PickPack Management frontend UI presentation sources (not screenshots/inspiration) as the Inventory replacement foundation; keep PickPack repository read-only and all D173 business logic.",
       "D173-E291 2026-11-21 Owner expressly orders actual PickPack-based Inventory UI implementation with goal of gated Production release, only D173 Web presentation on existing Worker.",
-      "D173-E510: Owner explicitly accepts Rust 2.0.0 candidate based on E508 tracker and scoped green CI; technical and field evidence separate.",
-      "D173-E516: Owner permits new Windows collector/workflow tests and requests real full parity before activation.",
-      "D173-E517: Owner requests isolated local PAC repair and hosted-runner acceptance bundle; no additional screen-scale or production environment tests requested.",
-      "D173-E518: Owner replaces initial Rust pre-release manual/full-client condition with exact-source hosted acceptance, activates runtime candidate, retains all required CI/security/signing and independent FIELD.",
-      "D173-E519: Owner requests one scoped PAC repair commit and synchronized state; no release receipt or merge.",
-      "D173-E520: Owner authorizes one technical repair commit if E519 Windows evidence fails; no receipt or merge on failure.",
-      "D173-E521: Owner explicitly orders ops-only exact E520 receipt and protected two-parent merge/signed Rust-only release after final guards.",
-      "D173-E522: Owner authorizes bounded provenance recovery hotfix and independent release after mandatory guards."
+      "D173-E539: Owner selects C# Agent v195 as sole final Agent baseline and revokes all Rust work and release approvals."
     ],
     "implemented": [
       "D173-E124: E123 four-component Production release success at main aa1aac2f (Worker/Web + Rules + signed Agent164/Android124), independent Gateway fail-closed; FIELD/BILLING/Owner pending.",
@@ -12307,16 +12321,9 @@
       "D173-E251 Web3317 Worker/Web release technical PASS main d8aa54cf run43362731384 /health200, D172 guarded; FIELD/Owner pending.",
       "D173-E291 PR993 working frontend candidate Web3.3.25: exact PickPack Office CSS source copied; all 19 Inventory legacy CSS imports removed; new sidebar/topbar/login and D173 CSS adaptation; real Inventory handlers preserved at source level.",
       "D173-E292 exact source c4490a2d Web build + Chromium real app 6/6 + D172 isolation/regression PASS; separate authority/state guard pass; four scoped CI runs pinned in auth.",
-      "D173-E293 2026-11-21 Production Web3.3.25 exact main b566f532, push Worker/Web run 44893780330 attempt1 SUCCESS; live official domain GET/health HTTP200 source match, SQLite17/17 operational7/7, Auth/API/OAuth/PDA smoke PASS; FIELD/OWNER pending.",
-      "D173-E506: 92/92 tracker PASS on exact E505 Native 5/5; management checkpoint pointers repaired.",
-      "D173-E506 exact Native 5/5 and Authority/State/Isolation 3/3 PASS; D173-E507 exact-main baseline evidence reuse configured.",
-      "D173-E507 exact Native 5/5 and guards 3/3 PASS; E508 scoped regression source and runbook prepared.",
-      "D173-E509: exact E508 Native 5/5, three guards and both isolated regression lanes PASS; 92/92 source tracker."
+      "D173-E293 2026-11-21 Production Web3.3.25 exact main b566f532, push Worker/Web run 44893780330 attempt1 SUCCESS; live official domain GET/health HTTP200 source match, SQLite17/17 operational7/7, Auth/API/OAuth/PDA smoke PASS; FIELD/OWNER pending."
     ],
-    "in_progress": [
-      "E308 exact OTA trigger CI PASS; protected Agent195 release pending",
-      "D173-E523: E522 gate PASS, attempt 2 gateway passes; release packaging parser repair and exact repair CI pending."
-    ],
+    "in_progress": [],
     "pending_approval": [
       "E165 2h log cadence 06/08/10/12/14/16/18/20/22/00; Web-to-Service buffered delivery and Service automatic Drive archive; NO LOG CODE until Owner chooses.",
       "Any E109 production/main merge/Worker-Web-APK/OTA/provider update requires a later explicit Owner release instruction.",
@@ -12331,14 +12338,11 @@
       "E158 Agent172: owner has NOT authorized code/CI/release; retain Owner's listed defects only, exclude unsolicited feature suggestions. No release until explicit order.",
       "D173-E174 proposed full 10-slot log queue/ACK redesign for Android/Agent/Web/Service needs owner review before separate runtime release."
     ],
-    "blocked": [
-      "Real Agent195 publish and full coverage still pending"
-    ],
+    "blocked": [],
     "next_actions": [
-      "Exact CI and protected OTA publication then real WMS coverage",
-      "D173-E523: verify exact repair CI, protected merge and signed release."
+      "Verify protected administrative withdrawal of Rust release/channel; no Rust engineering backlog."
     ],
-    "release_boundary": "D173_E293_WEB3325_PRODUCTION_TECH_PASS__RUN44893780330_ATTEMPT1__FIELD_OWNER_PENDING__D172_HOLD__STABLE_OWNER_GATED",
+    "release_boundary": "RUST_CANCELLED__CSHARP_AGENT195_FINAL__D172_INDEPENDENT_HOLD__STABLE_OWNER_GATED",
     "pending": []
   },
   "d173_e089": {
@@ -13535,708 +13539,14 @@
     "global_ci_pass": false
   },
   "rust_v2": {
-    "target_version": "2.0.0",
-    "baseline_tag": "relay-agent-v195",
-    "baseline_main_sha": "48c5ccfe8f8c10787eb9ff2961cfb265bb18ee6c",
-    "owner_release_approved": true,
-    "owner_code_approved": true,
-    "scope": "D173 Agent-only separate installation/channel; shared session/HA; no other provider or component mutation",
-    "code": "E520_EXACT_SOURCE_CODE_PASS",
-    "ci": "E520_EXACT_REQUIRED_CI_14_OF_14_PASS",
-    "release": "E523_RELEASE_PACKAGE_CRLF_REPAIR_CODED__EXACT_REPAIR_CI_PENDING",
-    "field_pass": false,
-    "owner_pass": true,
-    "pr": 1006,
-    "core_ci_run": 48474192132,
-    "core_ci_source_sha": "b1d1d1007fb2f24e922dc75317a3de8f2e98cdc5",
-    "legacy_ci": "E441_EXACT_MAIN_BASE_6C50CF7_REPRODUCES_FOUR_FAILURE_FAMILIES__REQUIRED_APPLICABILITY_UNVERIFIED",
-    "host_ci_run": 48442205001,
-    "host_build": "E508_NATIVE_HOST_PASS",
-    "latest_candidate_sha": "b1d1d1007fb2f24e922dc75317a3de8f2e98cdc5",
-    "latest_candidate_ci": 48474192132,
-    "agent_build": "E508_NATIVE_CORE_PACKAGE_EVIDENCE_PASS",
-    "automation": "E518_HOSTED_INITIAL_RELEASE_POLICY__EXACT_SOURCE_AND_SIGNED_GATES_REQUIRED",
-    "toolchain_candidate": "PINNED_PRIOR_EXACT_CI_PASS",
-    "execution_policy": "D173_E362_PRODUCT_FIRST_CRITICAL_PATH__INTEGRATED_BATCHES",
-    "grpc_lock_resolution_run": 47693816643,
-    "grpc_lock_sha256": "1917f501191fec16ed5f0c4f85c07241b7848515f35a2819db932dd5631c70ad",
-    "baseline_release_target_sha": "1ad55bb30f65d2e4e374692401f9ae102e0769d8",
-    "field_wms_policy": "OWNER_FIELD_TEST_AFTER_TECHNICAL_RELEASE__NO_PRE_RELEASE_LIVE_WMS_REQUIRED",
-    "continuation": "OWNER_HOURLY_D173_RUST_COMPLETION__NO_GATE_WAIVER",
-    "signature_policy": "OWNER_E396_ED25519_PINNED_KEY_DOMAIN_SEPARATED_MANIFEST_AND_PAYLOAD__NO_MANDATORY_AUTHENTICODE__OWNER_PROVISIONING_RECORDED_MATCH_PENDING",
-    "ota_policy": "INDEPENDENT_GITHUB_AGENT_RUST_V2_CHANNEL__SIGNED_MANIFEST_SETUP_HASH_SIGNED_PAYLOAD__NOT_PUBLISHED",
-    "release_public_key": "98e4ab05510f608f5a0a8d4939d274fe57fc3781a7b28f27f9684cbad8c125c0",
-    "release_signing_environment": "rust-release",
-    "release_signing_secret_name": "SUPRA_RUST_RELEASE_PRIVATE_PKCS8_HEX",
-    "release_key_verification": "OWNER_PUBLIC_PIN_ENFORCED__PROTECTED_SECRET_MATCH_PENDING",
-    "isolated_test_policy": "E518_OWNER_APPROVED_HOSTED_INITIAL_ACCEPTANCE__NO_LIVE_PROVIDER_IN_PR_CI__FIELD_SEPARATE",
-    "parity_tracker": "relay-agent-rust/PARITY_CHECKLIST.md",
-    "parity_verified_items": 92,
-    "parity_total_items": 92,
-    "parity_mapping": "RECONSTRUCTED_85_FILES_PLUS_7_SUBFLOWS__NOT_HISTORICAL_ID_EQUIVALENCE",
-    "parity_coded_items": 0,
-    "parity_todo_items": 0,
-    "parity_next_queue": [],
-    "parity_partial_coded_items": [],
-    "parity_unresolved_items": 0,
-    "operational_regression": "E520_PASS",
-    "mixed_fleet_regression": "E520_PASS",
-    "operational_regression_run": 48474191556,
-    "release_parity_ready": true,
-    "merge_ready": "PR1006_MERGED",
-    "owner_signoff": {
-      "checkpoint": "D173-E510",
-      "date_vn": "2026-12-10",
-      "scope": "RUST_AGENT_HOST_2_0_0_CANDIDATE_ONLY",
-      "owner_acceptance": true,
-      "owner_release_approved": true,
-      "source_ci_sha": "a7b88665bc783d2e8cd2923490df30ce6d35020f",
-      "source_tracker_pass": 92,
-      "source_tracker_total": 92,
-      "native_ci_run": 48442205001,
-      "isolation_run": 48442204721,
-      "operational_regression_run": 48442204975,
-      "mixed_fleet_regression_run": 48442204975,
-      "owner_acceptance_basis": "E508_SCOPED_TRACKER_AND_FOUR_REPORTED_GATE_RESULTS",
-      "field_pass": false,
-      "technical_release_pass": false,
-      "full_operational_parity_verified": false,
-      "full_mixed_fleet_verified": false,
-      "protected_override_supported": false,
-      "accepted_production_base_promoted": false
-    },
-    "e511_preparation": {
-      "checkpoint": "D173-E511",
-      "baseline_head": "9d7e035a8d777f0e9b9e178a2aca9b392b8f1acd",
-      "receipt_template": "relay-agent-rust/release-authorization.example.json",
-      "receipt_builder": "relay-agent-rust/tools/prepare-release-receipt.py",
-      "windows_evidence_template": "relay-agent-rust/WINDOWS_PARITY_EVIDENCE.example.json",
-      "windows_collector": "relay-agent-rust/tools/collect-windows-parity.ps1",
-      "status": "E511_EVIDENCE_COLLECTION_AND_RECEIPT_TOOLS_PREPARED__FULL_CLIENT_GATE_HOLD",
-      "local_validation": "RECEIPT_BUILDER_PYTHON_3_SYNTHETIC_LOGIC_CASES_PASS__NOT_RUNTIME_PARITY",
-      "windows_collector_execution": "NOT_RUN_WINDOWS_RUNTIME_UNAVAILABLE",
-      "source_ci": "PENDING_EXACT_E511",
-      "full_operational_parity_verified": false,
-      "full_mixed_fleet_verified": false,
-      "release_parity_ready": false,
-      "owner_release_approved": true,
-      "field_pass": false
-    },
-    "e512_automation": {
-      "checkpoint": "D173-E512",
-      "baseline_head": "2c65309dd85092cca3e93c778ff2bbe68cada18c",
-      "workflow": ".github/workflows/agent-rust-operational-parity.yml",
-      "resolver": "relay-agent-rust/tools/resolve-native-ci.py",
-      "job": "windows-evidence",
-      "artifact": "rust-v2-windows-parity-evidence",
-      "e511_native_run": 48454400245,
-      "e511_operational_regression_run": 48454400402,
-      "e511_isolation_run": 48454400692,
-      "e511_authority_failure": 48454400571,
-      "e511_continuity_failure": 48454400271,
-      "e511_e022_failure": 48454400574,
-      "status": "E512_AUTOMATED_WINDOWS_OFFLINE_EVIDENCE__EXACT_NATIVE_ARTIFACT_REUSE__FULL_PARITY_HOLD",
-      "execution": "PENDING_EXACT_E512_CI",
-      "full_operational_parity_verified": false,
-      "full_mixed_fleet_verified": false,
-      "release_parity_ready": false,
-      "owner_release_approved": true,
-      "field_pass": false
-    },
-    "e513_base_repair": {
-      "checkpoint": "D173-E513",
-      "previous_head": "0a78b4f3838de55ef26959a842f063599afab0e9",
-      "current_main_sha": "0d428cc5169eeba3111dff2bcc5b4bb7038d947f",
-      "github_tested_merge_sha": "225531a5a3d7c7fbc56af78afd50d9a44c6f8f6c",
-      "previous_native_ci": 48456819130,
-      "previous_authority": 48456818900,
-      "previous_continuity": 48456819103,
-      "previous_isolation": 48456819106,
-      "previous_operational_run": 48456818693,
-      "previous_windows_job": 148850227503,
-      "previous_windows_result": "FAIL_SOURCE_TREE_MISMATCH__NO_ARTIFACT",
-      "previous_regressions": "PASS_2_OF_2",
-      "status": "E513_CURRENT_MAIN_INTEGRATED__E512_WINDOWS_PROVENANCE_FAILURE_REPAIRED__FULL_PARITY_HOLD",
-      "source_ci": "PENDING_EXACT_E513",
-      "release_parity_ready": false,
-      "full_operational_parity_verified": false,
-      "full_mixed_fleet_verified": false,
-      "field_pass": false
-    },
-    "e514_collector_repair": {
-      "checkpoint": "D173-E514",
-      "previous_head": "a84826e40968465ad351b63f383ddeb890f796de",
-      "base_sha": "0d428cc5169eeba3111dff2bcc5b4bb7038d947f",
-      "previous_native_run": 48458547007,
-      "previous_authority_run": 48458546818,
-      "previous_continuity_run": 48458547154,
-      "previous_isolation_run": 48458547044,
-      "previous_e022_run": 48458547099,
-      "previous_operational_run": 48458547340,
-      "previous_windows_job": 148856558575,
-      "previous_windows_artifact": 16359029969,
-      "previous_windows_artifact_digest": "sha256:53ac60f46c691600bbf6363620944d1c0416a57591ac374f4a39b463f1fb7a97",
-      "previous_windows_evidence": {
-        "provenance": "PASS",
-        "artifact_checksum": "PASS",
-        "startup_smoke_exit": 0,
-        "startup_smoke_elapsed_ms": 1039,
-        "offline_host_smoke_exit": 2,
-        "offline_host_smoke_elapsed_ms": 37,
-        "ui": "NOT RUN",
-        "proxy": "NOT RUN",
-        "mixed_fleet": "NOT RUN"
-      },
-      "previous_legacy_baseline_run": 48458547371,
-      "previous_legacy_baseline_result": "FAIL_E019_E190_E278_UI_ON_EXACT_CURRENT_BASE__DIAGNOSTIC_ONLY",
-      "status": "E514_COLLECTOR_HOST_SMOKE_ADMISSION_PREFIX_FIXED__EXACT_CI_PENDING__FULL_PARITY_HOLD",
-      "source_ci": "PENDING_EXACT_E514",
-      "full_operational_parity_verified": false,
-      "full_mixed_fleet_verified": false,
-      "release_parity_ready": false,
-      "field_pass": false
-    },
-    "e515_owner_acceptance": {
-      "checkpoint": "D173-E515",
-      "source_ci_sha": "654ab2a6a5f57db35bcc26617c2e2c49152dc4f7",
-      "base_sha": "0d428cc5169eeba3111dff2bcc5b4bb7038d947f",
-      "owner_acceptance": true,
-      "owner_requested_initial_release_criteria": [
-        "92/92 source parity checklist",
-        "Native CI 5/5",
-        "Operational and mixed-fleet regression 2/2",
-        "Windows offline smoke evidence"
-      ],
-      "owner_requested_no_additional_integration_tests": true,
-      "owner_requested_gate_revision_and_activation": true,
-      "owner_requested_criteria_satisfied": true,
-      "technical_gate_revision_applied": false,
-      "reason_gate_revision_not_applied": "CURRENT_MANDATORY_COMPONENT_RELEASE_AND_SECURITY_GATES_REQUIRE_FULL_RUNTIME_AND_MIXED_FLEET_EVIDENCE",
-      "native_run": 48463442314,
-      "authority_run": 48463442359,
-      "continuity_run": 48463442188,
-      "isolation_run": 48463442351,
-      "operational_regression_run": 48463442236,
-      "windows_job": 148872581482,
-      "windows_artifact": 16362083556,
-      "windows_artifact_digest": "sha256:a301a419a2d1d5f104101de9784b638c2878320e64d95c78dfe1f0208af36e04",
-      "windows_evidence": {
-        "schema_version": 1,
-        "change_id": "D173",
-        "source_pr": 1006,
-        "target_version": "2.0.0",
-        "record_kind": "SANITIZED_OBSERVATIONS_ONLY__NOT_RELEASE_AUTHORIZATION",
-        "source_head": "654ab2a6a5f57db35bcc26617c2e2c49152dc4f7",
-        "base_sha": "0d428cc5169eeba3111dff2bcc5b4bb7038d947f",
-        "native_run": 48463442314,
-        "operational_regression_run": 48463442236,
-        "artifact_sha256": {
-          "agent": "0208fab4f559e8a4c234f74f209d98d1178112e9df2358c5ad5894258150c762",
-          "host": "abb4d1a4736ed2518fd81b0e1254c425543dd9a1201b186b3b25fe08c993fcc2",
-          "fixed_runtime_archive": "f7f758131e025eb367b4e97bda59d4bf7f5506fcc703bf862d000daf25d45af2"
-        },
-        "provenance": "CI_VERIFIED_EXACT_SOURCE_BASE_NATIVE_RUN_AND_ARTIFACT_TREES__OFFLINE_SMOKE_ONLY",
-        "windows_version": "10.0.26100.0",
-        "dpi_percent": null,
-        "scenarios": {
-          "artifact_checksum": {
-            "expected": "Exact same-run Agent and Host manifests; approved runtime archive SHA256 and genuine Microsoft runtime signature",
-            "actual": "LOCAL_MANIFESTS_AND_APPROVED_RUNTIME_MATCH",
-            "status": "PASS",
-            "exit_code": null,
-            "elapsed_ms": null
-          },
-          "startup_smoke": {
-            "expected": "Exit 0; no live session or provider access",
-            "actual": "EXIT_0",
-            "status": "PASS",
-            "exit_code": 0,
-            "elapsed_ms": 950
-          },
-          "offline_host_smoke": {
-            "expected": "Exit 0; actual fixed WebView2 loopback only",
-            "actual": "EXIT_0",
-            "status": "PASS",
-            "exit_code": 0,
-            "elapsed_ms": 8372
-          },
-          "ui": {
-            "expected": "Startup/tray/restore/close and 100/125/150 percent DPI, light/dark match approved v195; no legacy mutation",
-            "actual": null,
-            "status": "NOT RUN",
-            "exit_code": null,
-            "elapsed_ms": null
-          },
-          "proxy": {
-            "expected": "Approved Office/Internet proxy/PAC/TLS and 407 safe-read; bounded recovery, no bypass",
-            "actual": null,
-            "status": "NOT RUN",
-            "exit_code": null,
-            "elapsed_ms": null
-          },
-          "mixed_fleet": {
-            "expected": "Only after full isolated client fixture exists: both PRIMARY transfers, session replacement/coexistence, stale generation rejection, Confirm/ACK dedup, SKU grant continuation/expiry",
-            "actual": null,
-            "status": "NOT RUN",
-            "exit_code": null,
-            "elapsed_ms": null
-          }
-        },
-        "role_generation_transitions": [],
-        "duplicate_count": null,
-        "retry_count": null,
-        "metrics": {
-          "cpu": null,
-          "ram_bytes": null,
-          "network_bytes": null,
-          "provider_usage_delta": null
-        },
-        "blockers": [
-          "FULL_CLIENT_OPERATIONAL_AND_MIXED_FLEET_NOT_ESTABLISHED_BY_THIS_COLLECTOR"
-        ],
-        "owner_review": null,
-        "owner_review_date_vn": null,
-        "post_technical_release_field": {
-          "status": "NOT RUN",
-          "official_signed_tag": null,
-          "office_wms": null,
-          "p31": null,
-          "p43_usage_33_metrics_and_export": null,
-          "p60_sku": null,
-          "ui": null,
-          "mixed_fleet": null,
-          "usage_delta": null,
-          "independent_signed_update_and_rollback": null
-        }
-      },
-      "full_operational_parity_verified": false,
-      "full_mixed_fleet_verified": false,
-      "release_parity_ready": false,
-      "technical_release_pass": false,
-      "accepted_production_base_promoted": false,
-      "field_pass": false,
-      "status": "E515_OWNER_REVISED_ACCEPTANCE_RECORDED__E514_SCOPED_CI_AND_WINDOWS_PASS__PROTECTED_RELEASE_HOLD"
-    },
-    "e516_windows_scope": {
-      "checkpoint": "D173-E516",
-      "parent_head": "d8f3c0e426a636094206a24465b244ae32627141",
-      "base_sha": "0d428cc5169eeba3111dff2bcc5b4bb7038d947f",
-      "owner_approved_collector_workflow_tests": true,
-      "owner_requested_runtime_activation": true,
-      "source_ci": "PENDING_EXACT_E516",
-      "scoped_ui": "NATIVE_WINDOW_TRAY_MESSAGE_HOST_SMOKE_REUSE__MULTI_DPI_THEME_NOT_RUN",
-      "scoped_proxy": "ACTUAL_WINHTTP_EXPLICIT_PAC_AND_LOOPBACK_200_407_CODED_NOT_RUN",
-      "scoped_mixed": "EXISTING_EXACT_V195_SESSION_CAS_AND_RUST_GENERATION_REGRESSION__NOT_FULL_HA_CLIENT",
-      "official_jobs": [
-        "operational-parity",
-        "mixed-fleet"
-      ],
-      "full_operational_parity_verified": false,
-      "full_mixed_fleet_verified": false,
-      "release_parity_ready": false,
-      "technical_release_pass": false,
-      "field_pass": false,
-      "remaining_blockers": [
-        "FULL_UI_DPI_THEME_COMPARISON_AND_AGENT_PROXY_TLS_RECOVERY",
-        "NO_ISOLATED_EXECUTING_V195_HA_AGENTSYNC_SKU_AND_RUST_AUTHENTICATED_RUNTIME_SHARED_TRANSPORT"
-      ],
-      "status": "E516_SCOPED_WINDOWS_PAC_UI_EVIDENCE_AND_FAIL_CLOSED_OFFICIAL_JOBS_CODED__EXACT_CI_PENDING__FULL_CLIENT_HOLD"
-    },
-    "e517_windows_pac_repair": {
-      "checkpoint": "D173-E517",
-      "parent_head": "a301ce5aeb6f717f74a5be5d9e57693fcf74d1bf",
-      "base_sha": "0d428cc5169eeba3111dff2bcc5b4bb7038d947f",
-      "owner_requested_hosted_runner_acceptance": true,
-      "owner_requested_runtime_activation": true,
-      "owner_requested_full_flags_from_scoped_bundle": true,
-      "technical_gate_revision_applied": false,
-      "source_ci": "PENDING_EXACT_E517",
-      "e516_results": {
-        "source_head": "a301ce5aeb6f717f74a5be5d9e57693fcf74d1bf",
-        "base_sha": "0d428cc5169eeba3111dff2bcc5b4bb7038d947f",
-        "native_run": 48467081987,
-        "native_jobs_pass": 5,
-        "authority_run": 48467082027,
-        "continuity_run": 48467082008,
-        "isolation_run": 48467081874,
-        "operational_run": 48467081964,
-        "operational_regression": "PASS",
-        "mixed_fleet_regression": "PASS",
-        "windows_job": 148884771060,
-        "windows_evidence": "FAIL",
-        "startup_ms": 747,
-        "host_ms": 9017,
-        "artifact_checksum": "PASS",
-        "native_ui_host": "PASS",
-        "winhttp_loopback_pac": "FAIL",
-        "winhttp_elapsed_ms": 5000,
-        "winhttp_native_error": null,
-        "operational_parity": "FAIL",
-        "mixed_fleet": "FAIL",
-        "legacy_diagnostic_run": 48467081997,
-        "legacy_diagnostic": "FAIL"
-      },
-      "hosted_runner_candidate_acceptance": "CODED__EXACT_SOURCE_CHECKLIST_92_OF_92_AND_ACTUAL_WINDOWS_SMOKE_AND_BOTH_REGRESSIONS_REQUIRED",
-      "pac_repair": "SEPARATE_LOCAL_PAC_PROXY_ORIGIN__EXPLICIT_INPROCESS_UNCACHED_PAC__DIRECT_HTTP_PRECHECK__ACTUAL_ROUTE__NUMERIC_STAGE_DIAGNOSTICS",
-      "root_cause": "E516_COLLECTOR_DROPPED_NATIVE_ERROR__EXACT_CAUSE_NOT_PROVEN",
-      "full_operational_parity_verified": false,
-      "full_mixed_fleet_verified": false,
-      "release_parity_ready": false,
-      "technical_release_pass": false,
-      "field_pass": false,
-      "remaining_blockers": [
-        "E517_EXACT_WINDOWS_PAC_FIX_NOT_RUN",
-        "CURRENT_FULL_OPERATIONAL_AND_MIXED_FLEET_TECHNICAL_GATES_NOT_SATISFIED"
-      ],
-      "status": "E517_WINDOWS_LOCAL_PAC_FIX_AND_HOSTED_ACCEPTANCE_CODED__EXACT_CI_PENDING__FULL_TECHNICAL_GATE_HOLD"
-    },
-    "e518_initial_release_acceptance": {
-      "checkpoint": "D173-E518",
-      "parent_head": "1e252d7659620b904e2821fd980fc7c32914e17f",
-      "base_sha": "0d428cc5169eeba3111dff2bcc5b4bb7038d947f",
-      "owner_approved_gate_revision": true,
-      "release_acceptance_policy": "D173_E518_HOSTED_RUNNER_INITIAL_RELEASE_V1",
-      "technical_gate_revision_applied": true,
-      "owner_requested_runtime_activation": true,
-      "release_parity_ready": true,
-      "source_ci": "PENDING_EXACT_E518",
-      "e517_results": {
-        "source_head": "1e252d7659620b904e2821fd980fc7c32914e17f",
-        "base_sha": "0d428cc5169eeba3111dff2bcc5b4bb7038d947f",
-        "native_run": 48470091103,
-        "native_jobs_pass": 5,
-        "authority_run": 48470090855,
-        "continuity_run": 48470090416,
-        "isolation_run": 48470090396,
-        "operational_run": 48470090838,
-        "operational_jobs": [
-          {
-            "name": "mixed-fleet-regression",
-            "id": 148891830509,
-            "conclusion": "success",
-            "status": "completed"
-          },
-          {
-            "name": "resolve-native-evidence",
-            "id": 148891830962,
-            "conclusion": "success",
-            "status": "completed"
-          },
-          {
-            "name": "operational-regression",
-            "id": 148891831322,
-            "conclusion": "success",
-            "status": "completed"
-          },
-          {
-            "name": "windows-evidence",
-            "id": 148894527260,
-            "conclusion": "failure",
-            "status": "completed"
-          },
-          {
-            "name": "mixed-fleet",
-            "id": 148895025039,
-            "conclusion": "failure",
-            "status": "completed"
-          },
-          {
-            "name": "operational-parity",
-            "id": 148895025104,
-            "conclusion": "failure",
-            "status": "completed"
-          }
-        ],
-        "windows": {
-          "id": 148894527260,
-          "status": "completed",
-          "conclusion": "failure",
-          "pac": {
-            "status": "FAIL",
-            "actual": "LOCAL_WINHTTP_PAC_OR_PROXY_FAILED",
-            "elapsed_ms": 5052,
-            "failure_stage": "PAC_EXACT_PROXY",
-            "win32_error": 0,
-            "pac_fetch_count": 2,
-            "proxy_ok_count": 0,
-            "proxy_407_count": 0,
-            "direct_connections": 0
-          },
-          "startup": {
-            "expected": "Exit 0; no live session or provider access",
-            "actual": "EXIT_0",
-            "status": "PASS",
-            "exit_code": 0,
-            "elapsed_ms": 1104
-          },
-          "host": {
-            "expected": "Exit 0; actual fixed WebView2 loopback only",
-            "actual": "EXIT_0",
-            "status": "PASS",
-            "exit_code": 0,
-            "elapsed_ms": 8178
-          },
-          "hosted": "FAIL"
-        }
-      },
-      "pac_repair": "E517_PAC_FAILED__UNCLASSIFIED_DIAGNOSTIC_REQUIRES_REPAIR__NO_FALSE_PASS",
-      "hosted_operational_pass": null,
-      "hosted_mixed_fleet_pass": null,
-      "full_operational_parity_verified": false,
-      "full_mixed_fleet_verified": false,
-      "field_pass": false,
-      "technical_release_pass": false,
-      "receipt_created": false,
-      "accepted_production_base_promoted": false,
-      "status": "E518_RUNTIME_ENABLED__HOSTED_INITIAL_RELEASE_POLICY_CODED__EXACT_CI_PENDING"
-    },
-    "release_acceptance_policy": "D173_E518_HOSTED_RUNNER_INITIAL_RELEASE_V1",
-    "full_operational_parity_verified": false,
-    "full_mixed_fleet_verified": false,
-    "e519_pac_repair": {
-      "checkpoint": "D173-E519",
-      "parent_head": "0de938128529fd33d52adcc7704b9df165734b38",
-      "base_sha": "0d428cc5169eeba3111dff2bcc5b4bb7038d947f",
-      "source_ci": "PENDING_EXACT_E519",
-      "e517_windows_job": 148894527260,
-      "e518_results": {
-        "source_head": "0de938128529fd33d52adcc7704b9df165734b38",
-        "base_sha": "0d428cc5169eeba3111dff2bcc5b4bb7038d947f",
-        "native_run": 48471306706,
-        "native_jobs_pass": 5,
-        "authority_run": 48471307145,
-        "continuity_run": 48471307051,
-        "isolation_run": 48471306811,
-        "operational_run": 48471307018,
-        "operational_jobs": [
-          {
-            "name": "mixed-fleet-regression",
-            "id": 148895920936,
-            "conclusion": "success"
-          },
-          {
-            "name": "operational-regression",
-            "id": 148895921294,
-            "conclusion": "success"
-          },
-          {
-            "name": "resolve-native-evidence",
-            "id": 148895921360,
-            "conclusion": "success"
-          },
-          {
-            "name": "windows-evidence",
-            "id": 148899087736,
-            "conclusion": "failure"
-          },
-          {
-            "name": "mixed-fleet",
-            "id": 148899486504,
-            "conclusion": "failure"
-          },
-          {
-            "name": "operational-parity",
-            "id": 148899486526,
-            "conclusion": "failure"
-          }
-        ],
-        "windows_pac": {
-          "failure_stage": "PAC_EXACT_PROXY",
-          "win32_error": 0,
-          "pac_fetch_count": 2,
-          "proxy_ok_count": 0,
-          "proxy_407_count": 0,
-          "direct_connections": 0
-        }
-      },
-      "root_cause": "IMPLICIT_LOCAL_BYPASS_OR_NATIVE_ROUTE_REPRESENTATION_PLAUSIBLE__NOT_PROVEN_FROM_E517_E518_LOGS",
-      "repair": "RFC5737_RESOLVER_INPUT_ONLY__ALL_HTTP_LOOPBACK__EXPLICIT_PAC_NO_CACHE__STRICT_SINGLE_ROUTE_AND_SANITIZED_STAGE_DIAGNOSTICS",
-      "release_acceptance_policy": "D173_E518_HOSTED_RUNNER_INITIAL_RELEASE_V1",
-      "release_parity_ready": true,
-      "receipt_created": false,
-      "technical_release_pass": false,
-      "field_pass": false,
-      "accepted_production_base_promoted": false,
-      "status": "E519_PAC_RESOLVER_FIX_CODED__EXACT_CI_PENDING"
-    },
-    "e520_request_proxy_repair": {
-      "checkpoint": "D173-E520",
-      "parent_head": "c19c2cd68c490d3154f8a4f61aaea6b443b4fcc8",
-      "base_sha": "0d428cc5169eeba3111dff2bcc5b4bb7038d947f",
-      "source_ci": "PENDING_EXACT_E520",
-      "e519_results": {
-        "source_head": "c19c2cd68c490d3154f8a4f61aaea6b443b4fcc8",
-        "base_sha": "0d428cc5169eeba3111dff2bcc5b4bb7038d947f",
-        "native_run": 48472626519,
-        "native_jobs_pass": 5,
-        "authority_run": 48472626538,
-        "continuity_run": 48472626154,
-        "isolation_run": 48472626162,
-        "operational_run": 48472626224,
-        "operational_jobs": [
-          {
-            "name": "mixed-fleet-regression",
-            "id": 148900359945,
-            "conclusion": "success"
-          },
-          {
-            "name": "operational-regression",
-            "id": 148900360276,
-            "conclusion": "success"
-          },
-          {
-            "name": "resolve-native-evidence",
-            "id": 148900360494,
-            "conclusion": "success"
-          },
-          {
-            "name": "windows-evidence",
-            "id": 148903390166,
-            "conclusion": "failure"
-          },
-          {
-            "name": "mixed-fleet",
-            "id": 148903737862,
-            "conclusion": "failure"
-          },
-          {
-            "name": "operational-parity",
-            "id": 148903737918,
-            "conclusion": "failure"
-          }
-        ],
-        "windows_pac": {
-          "failure_stage": "PROXY_OK_RECEIVE",
-          "win32_error": 12002,
-          "pac_fetch_count": 2,
-          "proxy_ok_count": 0,
-          "proxy_407_count": 0,
-          "direct_connections": 1,
-          "proxy_access_type": 3,
-          "proxy_route_matches": true,
-          "proxy_bypass_empty": true
-        }
-      },
-      "root_cause": "NATIVE_HTTP_REQUEST_DIRECT_TO_LOOPBACK_ORIGIN_CONFIRMED__PAC_RESOLUTION_PASS",
-      "repair": "SAME_RUNNER_OWNED_PRIVATE_IPV4_ORIGIN__LOOPBACK_PAC_PROXY__NATIVE_REQUEST_PROXY_OPTION__NO_EXTERNAL_NETWORK_OR_SYSTEM_CHANGES",
-      "release_acceptance_policy": "D173_E518_HOSTED_RUNNER_INITIAL_RELEASE_V1",
-      "release_parity_ready": true,
-      "receipt_created": false,
-      "technical_release_pass": false,
-      "field_pass": false,
-      "accepted_production_base_promoted": false,
-      "status": "E520_WINHTTP_REQUEST_PROXY_REPAIR_CODED__EXACT_CI_PENDING"
-    },
-    "hosted_operational_pass": true,
-    "hosted_mixed_fleet_pass": true,
-    "e521_release_authorization": {
-      "checkpoint": "D173-E521",
-      "source_ci_sha": "b1d1d1007fb2f24e922dc75317a3de8f2e98cdc5",
-      "base_sha": "0d428cc5169eeba3111dff2bcc5b4bb7038d947f",
-      "required_runs": {
-        "core": 48474192132,
-        "authority": 48474191561,
-        "continuity": 48474192122,
-        "isolation": 48474192044,
-        "operational": 48474191556
-      },
-      "required_jobs_passed": 14,
-      "required_jobs_total": 14,
-      "native_jobs_passed": 5,
-      "operational_jobs_passed": 6,
-      "guard_jobs_passed": 3,
-      "windows_job": 148909451026,
-      "windows_pac": {
-        "status": "PASS",
-        "elapsed_ms": 3944,
-        "pac_fetch_count": 2,
-        "proxy_ok_count": 1,
-        "proxy_407_count": 1,
-        "direct_connections": 0,
-        "proxy_access_type": 3,
-        "proxy_route_matches": true,
-        "proxy_bypass_empty": true
-      },
-      "acceptance_policy": "D173_E518_HOSTED_RUNNER_INITIAL_RELEASE_V1",
-      "hosted_operational_pass": true,
-      "hosted_mixed_fleet_pass": true,
-      "receipt_path": "ops/d173-rust-v2-release-authorization.json",
-      "receipt_created": true,
-      "final_guards": "PENDING_EXACT_E521",
-      "merge": "OWNER_APPROVED__FINAL_GUARDS_REQUIRED__TWO_PARENT_ONLY",
-      "signed_release": "PENDING_PROTECTED_GATE_AND_SIGNING",
-      "technical_release_pass": false,
-      "field_pass": false,
-      "accepted_production_base_promoted": false,
-      "status": "E521_EXACT_E520_CI_PASS__RECEIPT_ONLY__FINAL_GUARDS_AND_PROTECTED_RELEASE_PENDING"
-    },
-    "e522_post_merge_provenance": {
-      "checkpoint": "D173-E522",
-      "source_pr": 1006,
-      "source_ci_sha": "b1d1d1007fb2f24e922dc75317a3de8f2e98cdc5",
-      "source_merge": "4e6f4cfa026d1ed1ee53b5028218bd1e478c615d",
-      "source_final_head": "ae0038e9be95dd8eba5e72896c2101f9927dc68b",
-      "source_final_guards": {
-        "authority": 48477840288,
-        "continuity": 48477840457,
-        "isolation": 48477840360
-      },
-      "failed_release_run": 48477982650,
-      "failed_gate_job": 148918167777,
-      "error": "RUN_PR_BASE_core",
-      "observed": "ALL_EIGHT_SOURCE_AND_FINAL_RUNS_PULL_REQUESTS_EMPTY_AFTER_MERGE",
-      "hotfix_branch": "fix/d173-post-merge-provenance",
-      "hotfix_scope": [
-        "relay-agent-rust/tools/check-protected-release.py",
-        "ops/project-state.json",
-        "ops/change-continuity/D173.json",
-        "ops/current-context.json",
-        "ops/d173-rust-v2-release-authorization.json"
-      ],
-      "receipt_source_pins_unchanged": true,
-      "hotfix_guards": "PENDING",
-      "technical_release_pass": false,
-      "field_pass": false,
-      "accepted_production_base_promoted": false,
-      "status": "E522_POST_MERGE_PROVENANCE_FIX_CODED__HOTFIX_GUARDS_AND_SIGNED_RELEASE_PENDING"
-    },
-    "e523_release_package_repair": {
-      "checkpoint": "D173-E523",
-      "source_pr": 1006,
-      "source_ci_sha": "b1d1d1007fb2f24e922dc75317a3de8f2e98cdc5",
-      "previous_merge": "2d468cfb6af5a98aa83106cba4542c99961196e6",
-      "previous_hotfix_pr": 1010,
-      "previous_hotfix_head": "ebe71696d47bca677cdfdf346d48c9ba4eda02c4",
-      "previous_guard_runs": {
-        "authority": 48478685345,
-        "continuity": 48478684750,
-        "isolation": 48478685409
-      },
-      "previous_native_run": 48478685202,
-      "previous_regression_run": 48478685468,
-      "release_run": 48478784173,
-      "release_attempt": 2,
-      "gate_job": 148926416469,
-      "gate": "PASS",
-      "signed_job": 148926580369,
-      "gateway_configuration": "PASSED_FORMAT_CHECK",
-      "failure": "Rust v2 version unavailable",
-      "source_version": "2.0.0",
-      "root_cause": "CRLF_SENSITIVE_REGEX_REPRODUCED__WINDOWS_CHECKOUT_LINE_ENDING_NOT_DIRECTLY_CAPTURED",
-      "scope": [
-        "relay-agent-rust/tools/stage-signed-package.ps1",
-        "relay-agent-rust/tools/check-protected-release.py",
-        "ops/project-state.json",
-        "ops/change-continuity/D173.json",
-        "ops/current-context.json",
-        "ops/d173-rust-v2-release-authorization.json"
-      ],
-      "repair_branch": "fix/d173-rust-release-package-crlf",
-      "original_receipt_pins_unchanged": true,
-      "new_native_and_regression_and_guards_required": true,
-      "release_technical_pass": false,
-      "field_pass": false,
-      "status": "E523_RELEASE_PACKAGE_CRLF_REPAIR_CODED__EXACT_REPAIR_CI_PENDING"
-    }
+    "status": "CANCELLED",
+    "checkpoint": "D173-E539",
+    "owner_code_approved": false,
+    "owner_release_approved": false,
+    "release_parity_ready": false,
+    "merge_ready": false,
+    "never_resume_or_reuse": true,
+    "final_agent": "relay-agent-v195",
+    "distribution_withdrawal": "PENDING_PROTECTED_CLEANUP_WORKFLOW"
   }
 }
