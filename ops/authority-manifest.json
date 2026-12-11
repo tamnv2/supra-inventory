@@ -262,7 +262,7 @@
     "active_working_change_id": "D173",
     "active_working_pr": null,
     "ref_rule": "OWNER_CANCELLED_AGENT_RUST_ALL__CSHARP_V195_FINAL_ONLY",
-    "freshness": "2026_12_11_D173_E539",
+    "freshness": "2026_12_11_D173_E541",
     "conflict_rule": "E126_OWNER_DOCS_BACKLOG_ONLY__NO_CODE_OR_RELEASE__E125_AGENT165_TECH_PASS_UNCHANGED__D172_HOLD__STABLE_OWNER_GATED",
     "d172_isolated_exception": {
       "approved": "2026-10-22",
@@ -392,7 +392,7 @@
       "state": "E063_WORKER_AND_SIGNED_AGENT149_OTA_RELEASE_PASS__FIELD_OWNER_PENDING__D172_HOLD",
       "release_receipt": "docs/D173_E063_AGENT149_VPS_USAGE_PRODUCTION_RELEASE_2026-10-27.md"
     },
-    "active_working_branch": "main",
+    "active_working_branch": "feat/d173-e541-agent-lite",
     "parallel_d173_e162": {
       "branch": "feat/d173-e162-daily-usage-2200-20261107",
       "pr": 866,
@@ -472,7 +472,12 @@
       "owner_command": "2026-11-10_YEU_CAU_PHAT_HANH"
     },
     "working_pr_lifecycle": "RUST_CANCELLED__NO_ACTIVE_RUST_PR",
-    "cleanup_branch": "chore/d173-e539-cancel-rust-agent"
+    "cleanup_branch": "chore/d173-e539-cancel-rust-agent",
+    "agent_lite": {
+      "branch": "feat/d173-e541-agent-lite",
+      "status": "OWNER_APPROVED__IMPLEMENTATION_INCOMPLETE__NO_RELEASE",
+      "base_sha": "d819cf329c9db8b3641f5ce4a8cce9681457ac11"
+    }
   },
   "bootstrap_read_policy": {
     "mode": "CURRENT_ESSENTIALS_ONLY__HISTORY_ON_DEMAND",

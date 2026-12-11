@@ -3134,20 +3134,20 @@ namespace SupraInventoryRelayAgent
                         if (!string.IsNullOrWhiteSpace(query) &&
                             id.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0 &&
                             machine.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0 &&
-                            "Agent".IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                            "Agent Stable".IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0) continue;
                         var row = UpsertD173RosterRow(nextRowIndex++,
                             "AGENT|" + (agent.AgentInstanceId ?? "") + "|" + id + "|" + machine,
                             agent,
                             "Agent", string.IsNullOrWhiteSpace(id) ? "—" : id,
                             string.IsNullOrWhiteSpace(machine) ? "—" : machine,
                             "—", "AGENT · " + (agent.Role ?? "—"),
-                            agent.Version ?? "—", "—", "—", "—",
+                            (string.IsNullOrWhiteSpace(agent.Version) ? "—" : agent.Version) + " · Agent Stable", "—", "—", "—",
                             "Desktop", "—",
                             E090LocalHeartbeat(agent.HeartbeatAtMs),
                             agent.WmsReady ? "WMS sẵn sàng" : "WMS chưa sẵn sàng");
                         D173SetRosterSummaryCells(row,
                             "— - " + (string.IsNullOrWhiteSpace(id) ? "—" : id) + " - " + machine + "\nAgent",
-                            (string.IsNullOrWhiteSpace(agent.Version) ? "Chưa ghi nhận" : agent.Version) + "\nDesktop",
+                            (string.IsNullOrWhiteSpace(agent.Version) ? "Chưa ghi nhận" : agent.Version) + "\nAgent Stable",
                             "—",
                             D173AgentActivityText(agent),
                             "HA: " + (agent.Role ?? "—") + "\n" +

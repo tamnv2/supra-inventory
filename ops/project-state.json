@@ -15401,5 +15401,19 @@
     "owner_release_approved": false,
     "rust_distribution_withdrawal": "PENDING_PROTECTED_CLEANUP_WORKFLOW",
     "cleanup_branch": "chore/d173-e539-cancel-rust-agent"
+  },
+  "d173_agent_lite": {
+    "checkpoint": "D173-E541",
+    "status": "OWNER_APPROVED__IMPLEMENTATION_INCOMPLETE__NO_RELEASE",
+    "working_branch": "feat/d173-e541-agent-lite",
+    "base_sha": "d819cf329c9db8b3641f5ce4a8cce9681457ac11",
+    "owner_code_approved": true,
+    "owner_scoped_rollout_approved": true,
+    "code_pass": false,
+    "ci_pass": false,
+    "release_pass": false,
+    "field_pass": false,
+    "owner_pass": false,
+    "release_boundary": "E541_OWNER_APPROVED_SCOPED_IMPLEMENTATION_AND_GATED_ROLLOUT__RUST_CANCELLED__NO_INCOMPLETE_RELEASE__D172_HOLD__STABLE_OWNER_GATED"
   }
 }

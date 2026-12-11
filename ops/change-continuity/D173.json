@@ -3,17 +3,16 @@
   "project_key": "supra-inventory",
   "source_repo": "tamnv2/supra-inventory",
   "change_id": "D173",
-  "working_branch": "main",
+  "working_branch": "feat/d173-e541-agent-lite",
   "pr": null,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E539",
+    "id": "D173-E541",
     "date_vn": "2026-12-11",
-    "summary": "Owner cancels all Agent Rust work and selects C# Agent195 as sole current final baseline",
-    "status": "OWNER_CANCELLED_AGENT_RUST_ALL__CSHARP_V195_FINAL_ONLY",
-    "branch": "main",
+    "summary": "Owner approves Agent Lite v1.0.0 and minimum compatible C# Agent Stable changes",
+    "status": "OWNER_APPROVED__IMPLEMENTATION_INCOMPLETE__NO_RELEASE",
+    "branch": "feat/d173-e541-agent-lite",
     "pr": null,
-    "cleanup_branch": "chore/d173-e539-cancel-rust-agent",
     "field_pass": false,
     "owner_pass": false
   },
@@ -12241,6 +12240,27 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E541",
+      "date_vn": "2026-12-11",
+      "kind": "OWNER_COMMAND",
+      "owner_approval": true,
+      "topic": "Owner approves Agent Lite v1.0.0 and minimum compatible C# Agent Stable changes",
+      "status": "OWNER_APPROVED__IMPLEMENTATION_INCOMPLETE__NO_RELEASE",
+      "facts": [
+        "Use C# v195 and Host14 as the sole current Stable baseline; no Rust reuse. Independent Lite EXE/data/OTA. Lite displays current roster and existing role-scoped contacts/kicks; submit Picklist through current relay, display own daily history and ACK. No browser, WMS mutation, SKU producer or HA candidacy in Lite. Share per-account Agent session exclusivity, conflict confirmation, protected logout/exit, tray and runtime lifecycle; different accounts may coexist on one PC.",
+        "Owner authorizes code, tests and scoped rollout only after exact required security, component and protected release gates. No new resources, D172 business changes, technical Stable environment promotion or accepted-base promotion.",
+        "Live source review: Firestore rules currently allow only Android Picker to create ANDROID_CONFIRM_V1, and isAgentOperator permits broad HA/ACK writes. Stable transport parses Android source only. Existing Agent direct Firebase credentials have broad claims. A client-side mode flag or reusing Picker identity cannot enforce Lite separation. Need authoritative Lite capability/session verification, precise allowed create/own-read and deny HA/ACK, end-to-end source parsing and original dedup/recovery, preserving legacy client compatibility. Do not register Lite as an HA candidate or place untrusted Lite heartbeat in the bounded HA selection query.",
+        "PR1014 merged at d819cf329c9db8b3641f5ce4a8cce9681457ac11; E540 receipt PR1015 remains separate and open at 6c93b4186c8a681c285327eb5ec8d7ea0e947811. Reconcile journal semantics before any merge. Current E541 working branch is independent; no modification of cancellation receipt scope.",
+        "Local environment cannot resolve github.com and has no Windows/.NET compiler; GitHub connector read/write is available. Only the Stable roster label portion is edited in this draft; Lite executable, authority, transport, tests and release remain incomplete. No operational or CI PASS inferred."
+      ],
+      "evidence": "Exact main d819cf329c9db8b3641f5ce4a8cce9681457ac11; relay-agent/Program.cs, FirestoreAgentSessionGate.cs, FirestoreAgentLeaderCoordinator.cs, FirestoreConfirmationTransport.cs, D119AgentFeatures.cs; firebase/firestore.rules lines 122–160, 316–409, 529–550; service/src/index.ts. PR1015 receipt not merged. Source-only label changes below; no Windows build executed.",
+      "next_action": "Implement isolated C# Lite executable with server-enforced scoped authentication, same-account session fencing, roster/contact paths, submit/ACK including stable source parser, independent OTA and consolidated negative/auth/HA/PDA/D172/runtime tests; resolve exact current branch authority, build and release only complete candidate.",
+      "working_branch": "feat/d173-e541-agent-lite",
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -12275,7 +12295,8 @@
       "D173-E289 Owner 21/11/2026 explicitly rejects Web3.3.24 visual result and orders complete Web frontend UI rebuild using PickPack PR2 as read-only visual reference, not CSS overlay on legacy.",
       "D173-E290 Owner explicitly clarifies: reuse actual tested PickPack Management frontend UI presentation sources (not screenshots/inspiration) as the Inventory replacement foundation; keep PickPack repository read-only and all D173 business logic.",
       "D173-E291 2026-11-21 Owner expressly orders actual PickPack-based Inventory UI implementation with goal of gated Production release, only D173 Web presentation on existing Worker.",
-      "D173-E539: Owner selects C# Agent v195 as sole final Agent baseline and revokes all Rust work and release approvals."
+      "D173-E539: Owner selects C# Agent v195 as sole final Agent baseline and revokes all Rust work and release approvals.",
+      "D173-E541: Owner approved all eight Agent Lite requirements and authorized implementation and gated rollout in existing resources."
     ],
     "implemented": [
       "D173-E124: E123 four-component Production release success at main aa1aac2f (Worker/Web + Rules + signed Agent164/Android124), independent Gateway fail-closed; FIELD/BILLING/Owner pending.",
@@ -12323,7 +12344,9 @@
       "D173-E292 exact source c4490a2d Web build + Chromium real app 6/6 + D172 isolation/regression PASS; separate authority/state guard pass; four scoped CI runs pinned in auth.",
       "D173-E293 2026-11-21 Production Web3.3.25 exact main b566f532, push Worker/Web run 44893780330 attempt1 SUCCESS; live official domain GET/health HTTP200 source match, SQLite17/17 operational7/7, Auth/API/OAuth/PDA smoke PASS; FIELD/OWNER pending."
     ],
-    "in_progress": [],
+    "in_progress": [
+      "D173-E541 Agent Lite: Stable roster label draft only; all end-to-end implementation remains pending."
+    ],
     "pending_approval": [
       "E165 2h log cadence 06/08/10/12/14/16/18/20/22/00; Web-to-Service buffered delivery and Service automatic Drive archive; NO LOG CODE until Owner chooses.",
       "Any E109 production/main merge/Worker-Web-APK/OTA/provider update requires a later explicit Owner release instruction.",
@@ -12338,11 +12361,14 @@
       "E158 Agent172: owner has NOT authorized code/CI/release; retain Owner's listed defects only, exclude unsolicited feature suggestions. No release until explicit order.",
       "D173-E174 proposed full 10-slot log queue/ACK redesign for Android/Agent/Web/Service needs owner review before separate runtime release."
     ],
-    "blocked": [],
-    "next_actions": [
-      "Verify protected administrative withdrawal of Rust release/channel; no Rust engineering backlog."
+    "blocked": [
+      "D173-E541: no verified complete source/build; local git DNS and Windows compiler unavailable; must use exact-source GitHub CI and implement server-side capability enforcement before release."
     ],
-    "release_boundary": "RUST_CANCELLED__CSHARP_AGENT195_FINAL__D172_INDEPENDENT_HOLD__STABLE_OWNER_GATED",
+    "next_actions": [
+      "Verify protected administrative withdrawal of Rust release/channel; no Rust engineering backlog.",
+      "Implement isolated C# Lite executable with server-enforced scoped authentication, same-account session fencing, roster/contact paths, submit/ACK including stable source parser, independent OTA and consolidated negative/auth/HA/PDA/D172/runtime tests; resolve exact current branch authority, build and release only complete candidate."
+    ],
+    "release_boundary": "E541_OWNER_APPROVED_SCOPED_IMPLEMENTATION_AND_GATED_ROLLOUT__RUST_CANCELLED__NO_INCOMPLETE_RELEASE__D172_HOLD__STABLE_OWNER_GATED",
     "pending": []
   },
   "d173_e089": {
