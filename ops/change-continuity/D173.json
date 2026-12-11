@@ -3,16 +3,16 @@
   "project_key": "supra-inventory",
   "source_repo": "tamnv2/supra-inventory",
   "change_id": "D173",
-  "working_branch": "fix/d173-e541-release-recovery",
-  "pr": 1017,
+  "working_branch": "feat/d173-e541-lite-field-ui",
+  "pr": 1018,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E541",
-    "date_vn": "2026-12-11",
-    "summary": "E541 protected partial rollout and release-only recovery",
-    "status": "COMPATIBILITY_PARTIAL_DEPLOY__WORKER_RTDB_PASS__FIRESTORE_AGENT196_RECOVERY_PENDING",
-    "branch": "fix/d173-e541-release-recovery",
-    "pr": 1017,
+    "id": "D173-E542",
+    "date_vn": "2026-12-12",
+    "summary": "Owner approved final Lite UI and E140 unlock; source candidate and exact CI pending",
+    "status": "E542_LITE_FIELD_SOURCE_CANDIDATE__EXACT_CI_AND_RELEASE_PENDING",
+    "branch": "feat/d173-e541-lite-field-ui",
+    "pr": 1018,
     "field_pass": false,
     "owner_pass": false
   },
@@ -12332,6 +12332,28 @@
       "owner_pass": false,
       "privacy_safe": true,
       "working_pr": 1017
+    },
+    {
+      "id": "D173-E542",
+      "date_vn": "2026-12-12",
+      "kind": "OWNER_COMMAND",
+      "owner_approval": true,
+      "topic": "Agent Lite field UI, automatic roster, pending-only retention, tray and E140 unlock",
+      "status": "E542_LITE_FIELD_SOURCE_CANDIDATE__EXACT_CI_AND_RELEASE_PENDING",
+      "facts": [
+        "Owner reports basic Lite test satisfactory, approves final navy/blue/green WinForms drawing and explicit scoped code/release; no full FIELD or OWNER PASS.",
+        "PR1018 first candidate 38d7ca3a Windows candidate run48855598450 PASS, emulator job150232403279 PASS, authority and isolation PASS; scoped source guard and state coupling FAIL due old PR pin/missing checkpoint.",
+        "Exact data-free invalidation document within existing registered coordination collection, service-only writes on Picker projection and Lite lifecycle/contact changes; visible five-minute reconciliation of all sources follows existing main-Agent sampling rather than exposing full agent_sync or adding a provider resource. No claim of instant Web/Stable events; no polling while hidden.",
+        "Pending-only DPAPI migration for current account; preserve unresolved same-ID fences, remove completed history UI and retention. E140 lock reset requires exact updateTime and current operator claim; no client direct write permission.",
+        "PR1017 verified Agent196 and Firestore release recovery; v195/Agent196/Host14 unchanged by this follow-up. Official Lite1.0.0 not yet released. Keep original distribution gate intact; new source needs exact protected authorization and real mixed-fleet/usage evidence."
+      ],
+      "evidence": "PR1018, source 38d7ca3a865af088235d1f1ad4b64c67f5d307fe, runs 48855598450/48855598267/48855598395/48855598293/48855598265; PR1017 final receipt f6a140d0721da32dacb706f88d04a9a03bbfccb8.",
+      "next_action": "Verify new exact-head CI, native visual layout, all-source event convergence/usage and protected runtime + official release receipts; no incomplete publication.",
+      "working_branch": "feat/d173-e541-lite-field-ui",
+      "working_pr": 1018,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   ],
   "resume": {
@@ -12367,7 +12389,8 @@
       "D173-E290 Owner explicitly clarifies: reuse actual tested PickPack Management frontend UI presentation sources (not screenshots/inspiration) as the Inventory replacement foundation; keep PickPack repository read-only and all D173 business logic.",
       "D173-E291 2026-11-21 Owner expressly orders actual PickPack-based Inventory UI implementation with goal of gated Production release, only D173 Web presentation on existing Worker.",
       "D173-E539: Owner selects C# Agent v195 as sole final Agent baseline and revokes all Rust work and release approvals.",
-      "D173-E541: Owner approved all eight Agent Lite requirements and authorized implementation and gated rollout in existing resources."
+      "D173-E541: Owner approved all eight Agent Lite requirements and authorized implementation and gated rollout in existing resources.",
+      "E542 Owner approves seven Agent Lite field changes and scoped gated release, no Stable or D172 changes."
     ],
     "implemented": [
       "D173-E124: E123 four-component Production release success at main aa1aac2f (Worker/Web + Rules + signed Agent164/Android124), independent Gateway fail-closed; FIELD/BILLING/Owner pending.",
@@ -12416,7 +12439,7 @@
       "D173-E293 2026-11-21 Production Web3.3.25 exact main b566f532, push Worker/Web run 44893780330 attempt1 SUCCESS; live official domain GET/health HTTP200 source match, SQLite17/17 operational7/7, Auth/API/OAuth/PDA smoke PASS; FIELD/OWNER pending."
     ],
     "in_progress": [
-      "E541 portable/account auth/OTA exact 703684a PASS; full roster/filter and combined readiness candidate added, exact new CI pending; field mixed-fleet/Kick/provider usage, legacy failures, distribution and compatible Stable rollout unresolved."
+      "E542 PR1018 native UI and E140 reset, data-free roster hint and bounded reconciliation; exact source CI and authenticated operational verification pending."
     ],
     "pending_approval": [
       "E165 2h log cadence 06/08/10/12/14/16/18/20/22/00; Web-to-Service buffered delivery and Service automatic Drive archive; NO LOG CODE until Owner chooses.",
@@ -12433,12 +12456,12 @@
       "D173-E174 proposed full 10-slot log queue/ACK redesign for Android/Agent/Web/Service needs owner review before separate runtime release."
     ],
     "blocked": [
-      "E541 live mixed-fleet/operational verification, scoped release gate and independently verified signature not established. No incomplete release; preserve v195 and D172."
+      "E542 exact CI/native visual, actual mixed-fleet/usage, protected follow-up deployment/distribution receipts absent. Official Lite remains gated."
     ],
     "next_actions": [
-      "Verify full roster/readiness exact native, auth, emulator, isolation/authority/continuity. Classify actual failed and skipped mandatory jobs, complete real mixed-client/HA and usage acceptance, protect signed independent distribution; no incomplete release."
+      "Verify exact PR1018 source and required gates; verify complete roster convergence and actual mixed fleet/usage, native visual parity, then scoped protected rollout and distribution."
     ],
-    "release_boundary": "E541_OWNER_APPROVED_SCOPED_IMPLEMENTATION_AND_GATED_ROLLOUT__RUST_CANCELLED__NO_INCOMPLETE_RELEASE__D172_HOLD__STABLE_OWNER_GATED",
+    "release_boundary": "E542_OWNER_APPROVED_LITE_SCOPED_ROLLOUT__NO_INCOMPLETE_RELEASE__D172_HOLD__STABLE_OWNER_GATED",
     "pending": []
   },
   "d173_e089": {

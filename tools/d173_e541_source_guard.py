@@ -14,6 +14,28 @@ if pr["head"]["ref"] == "fix/d173-e541-release-recovery":
     pr_scope()
     raise SystemExit(0)
 repo = "tamnv2/supra-inventory"
+if pr["head"]["ref"] == "feat/d173-e541-lite-field-ui":
+    base = "f6a140d0721da32dacb706f88d04a9a03bbfccb8"
+    head = pr["head"]["sha"]
+    require(pr["number"] == 1018 and pr["base"]["ref"] == "main" and pr["base"]["sha"] == base, "E542 exact PR/base")
+    require(pr["head"]["repo"]["full_name"] == repo and pr["base"]["repo"]["full_name"] == repo, "E542 repository")
+    require(git("merge-base", base, head) == base and git("rev-parse", "HEAD^{tree}") == git("rev-parse", head+"^{tree}"), "E542 exact tree")
+    allowed = set(["relay-agent-lite/Program.cs","relay-agent-lite/FinalLayout.cs","service/src/firestore-projection.ts","service/src/d173-agent-lite-auth.ts","firebase/firestore.rules","tools/d169-peer-test/test.cjs","tests/d173-e541-agent-lite-auth.test.mjs","ops/project-state.json","ops/change-continuity/D173.json","ops/authority-manifest.json","ops/current-context.json","docs/OWNER_DECISIONS.md","docs/D173_E541_LITE_FIELD_FOLLOWUP_2026-12-12.md","tools/d173_e541_source_guard.py","tests/d170-official-client-hosts.test.mjs",".github/workflows/d173-e175-source.yml",".github/workflows/d173-e126-badge-ci.yml",".github/workflows/d173-e127-source.yml","relay-agent-lite/RosterSync.cs","relay-agent-lite/SupraAgentLite.csproj","relay-agent-lite/GenerateLiteIcon.ps1","tests/d173-e541-agent-lite-firestore-integration.test.mjs"])
+    changed = set(git("diff","--name-only",base,head).splitlines())
+    require(bool(changed) and changed <= allowed, "E542 unexpected paths: "+repr(sorted(changed-allowed)))
+    original = subprocess.check_output(["git","show",base+":firebase/firestore.rules"],text=True)
+    old = "    match /relay_poc_coordination/{docId} {\n      allow get, create, update, delete: if isAgentOperator()\n        && docId != 'vps_ready' && docId != 'vps_reclaim';\n      allow list: if false;\n    }"
+    new = "    // E542: exact data-free roster invalidation; no Agent sync, HA, or\n    // Picker projection fields are exposed to Lite. Service account writes only.\n    match /relay_poc_coordination/lite_roster_signal {\n      allow get: if currentLiteSession();\n      allow list, create, update, delete: if false;\n    }\n\n    match /relay_poc_coordination/{docId} {\n      allow get, create, update, delete: if isAgentOperator()\n        && docId != 'vps_ready' && docId != 'vps_reclaim'\n        && docId != 'lite_roster_signal';\n      allow list: if false;\n    }"
+    require(original.count(old)==1 and Path("firebase/firestore.rules").read_text(encoding="utf-8")==original.replace(old,new), "E542 exact signal-only Rules addition")
+    state = json.loads(Path("ops/project-state.json").read_text())["d173_agent_lite"]["field_followup"]
+    journal = json.loads(Path("ops/change-continuity/D173.json").read_text())
+    entry = next(x for x in journal["entries"] if x["id"] == "D173-E542")
+    require(state["checkpoint"] == "D173-E542" and state["pr"] == 1018 and state["working_branch"] == "feat/d173-e541-lite-field-ui" and state["base_sha"] == base, "E542 state")
+    require(state["owner_code_approved"] is True and state["owner_release_approved"] is True and entry["owner_approval"] is True, "E542 Owner scope")
+    require(not state["release_pass"] and not state["field_pass"] and not state["owner_pass"] and not entry["field_pass"] and not entry["owner_pass"], "E542 no false receipts")
+    require(journal["accepted_base"] == "D171_LIMITED_OWNER_PASS" and journal["rust_v2"]["status"] == "CANCELLED" and Path("relay-agent/VERSION").read_text().strip() == "196", "E542 baseline")
+    print("E542_SOURCE_SCOPE_PASS (not release authorization)")
+    raise SystemExit(0)
 base = "38c75cba7821271f0526685e893653c4acc0dd19"
 branch = "feat/d173-e541-agent-lite"
 require(pr["number"] == 1016 and pr["head"]["ref"] == branch, "PR/branch")

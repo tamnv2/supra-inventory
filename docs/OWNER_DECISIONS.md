@@ -5589,3 +5589,6 @@ Owner explicitly approves upgrading the existing C# operational Agent from v195 
 ## D173-E541 — Owner renews release priority (2026-12-12)
 
 Owner orders complete code and priority release for direct testing, within the already approved E541 Agent196 and portable Lite 1.0.0 scope. Complete protected compatibility rollout as soon as mandatory gates pass; do not confuse technical publication with physical FIELD or OWNER PASS. No waiver of security, actual operational compatibility, mixed-fleet/usage acceptance or existing release gates is inferred. No APK/Web/Host14/D172/technical Stable, new provider resources or accepted-base promotion.
+
+## D173-E542 — Owner Agent Lite field follow-up (2026-12-12)
+Owner approves the final WinForms layout drawing, automatic device-list updates like the operational Agent, SUPRA Lite icon, no completed local history, close-to-tray and explicit protected exit, plus E140 Picker unlock. Owner explicitly orders implementation, testing and gated release. Pending exact-ID recovery only; current authenticated Lite capability remains separate, no general Agent/HA/ACK permission. Existing registered resources only, no new collection or service; D172, Agent196, Host14, accepted base and technical Stable unchanged. No incomplete release, no inferred full FIELD/OWNER PASS.

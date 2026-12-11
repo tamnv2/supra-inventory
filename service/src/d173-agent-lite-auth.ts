@@ -2,7 +2,7 @@ import {
   createFirebaseCustomToken, readBearerToken, signAgentLiteGrant, verifyAgentLiteGrant, verifyFirebaseIdToken,
   type AgentLiteGrant, type AgentLiteRole, type FirebaseIdentity,
 } from "./auth";
-import { agentLiteSessionStore, agentLiteRelayStore, liteMachineLabel, readLiteSessionRoster, type AgentLiteClaim, type AgentLiteRelayActor } from "./firestore-projection";
+import { agentLiteSessionStore, agentLiteRelayStore, liteMachineLabel, readLiteSessionRoster, publishLiteRosterSignal, type AgentLiteClaim, type AgentLiteRelayActor } from "./firestore-projection";
 
 interface LiteEnv {
   APP_ENV: string;
@@ -112,7 +112,7 @@ async function handleRelay<T extends AgentLiteUser>(request: Request, env: LiteE
   if (path === "/api/agent-lite/relay/roster" && request.method === "GET") {
     const state=await store.roster(actor);
     if(state.status!=="OK")return reply(state,state.status==="SESSION_REPLACED"?401:503);
-    // Explicit refresh only. Additional rows never grant management/HA rights.
+    // Authenticated roster snapshot; event hints never grant management/HA rights.
     const [lite,interactive]=await Promise.allSettled([
       readLiteSessionRoster(env),
       deps.interactiveRoster?deps.interactiveRoster(actor).then(async r=>{
@@ -155,6 +155,7 @@ async function handleRelay<T extends AgentLiteUser>(request: Request, env: LiteE
       !["call","chat","end"].includes(stringField(body,"kind"))||typeof body.generation!=="number")return deny("INVALID_LITE_CONTACT",400);
     const state=await store.contact(actor,stringField(body,"user_id"),body.generation,stringField(body,"kind") as "call"|"chat"|"end",
       stringField(body,"request_id"),stringField(body,"message"),stringField(body,"call_id"));
+    if(state.status==="OK")await publishLiteRosterSignal(env).catch(()=>undefined);
     return reply(state,state.status==="OK"?200:state.status==="UNKNOWN"||state.status==="UNAVAILABLE"?503:409);
   }
   if (path === "/api/agent-lite/relay/kick" && request.method === "POST") {
@@ -257,6 +258,7 @@ export async function handleAgentLiteAuth<T extends AgentLiteUser>(
       const instance = freshInstance();
       const result = await issue(env, deps, user, instance);
       if (!await store.claim(user.firebase_uid, user.user_id, instance, machine, null)) return deny("LITE_SESSION_CHANGED_REAUTH", 409);
+      await publishLiteRosterSignal(env).catch(()=>undefined);
       return reply(result);
     }
     if (path === "/api/agent-lite/session/takeover") {
@@ -267,6 +269,7 @@ export async function handleAgentLiteAuth<T extends AgentLiteUser>(
       const instance = freshInstance();
       const result = await issue(env, deps, user, instance);
       if (!await store.claim(g.uid, user.user_id, instance, g.machine, previous)) return deny("LITE_SESSION_CHANGED_REAUTH", 409);
+      await publishLiteRosterSignal(env).catch(()=>undefined);
       return reply(result);
     }
     if (path === "/api/agent-lite/session/renew") {
@@ -275,7 +278,7 @@ export async function handleAgentLiteAuth<T extends AgentLiteUser>(
       if (!eligible(user) || !grantMatches(g, user)) return deny("LITE_OPERATOR_REQUIRED", 403);
       const current=assertCurrent(await store.read(g.uid), user, g.instance);
       const label=liteMachineLabel(current.machine,stringField(body,"version"));
-      if(label!==current.machine&&!await store.updateMachineLabel(current,label))return deny("LITE_SESSION_REPLACED",401);
+      if(label!==current.machine){if(!await store.updateMachineLabel(current,label))return deny("LITE_SESSION_REPLACED",401);await publishLiteRosterSignal(env).catch(()=>undefined);}
       return reply(await issue(env, deps, user, g.instance));
     }
     // Protected logout: prove the live account again and delete only the exact
@@ -288,6 +291,7 @@ export async function handleAgentLiteAuth<T extends AgentLiteUser>(
       return reply({status:"verified"});
     }
     if (!await store.release(current.claim)) return deny("LITE_SESSION_REPLACED", 409);
+    await publishLiteRosterSignal(env).catch(()=>undefined);
     return reply({ status: "ended" });
   } catch (error) {
     if (error instanceof Response) return error;

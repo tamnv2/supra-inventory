@@ -222,20 +222,9 @@ namespace SupraAgentLite
         }
         internal async Task Watch(string id,string token,CancellationToken ct){
             if(!Regex.IsMatch(id,@"\Alite-[0-9]{13}-[0-9a-f]{32}\z"))throw new InvalidOperationException("INVALID_REQUEST_ID");
-            Channel shared;
-            lock(channelGate){
-              if(disposed)throw new ObjectDisposedException(nameof(ResultListener));
-              if(channel==null){
-                PrepareGrpcNative();
-                var target=new Uri("https://firestore.googleapis.com");
-                var proxy=WebRequest.DefaultWebProxy?.GetProxy(target);
-                if(proxy!=null&&proxy.Host!=target.Host)Environment.SetEnvironmentVariable("grpc_proxy",proxy.GetLeftPart(UriPartial.Authority));
-                channel=new Channel("firestore.googleapis.com",443,new SslCredentials());
-              }
-              shared=channel;
-            }
+            var shared=GetChannel();
             var client=new Firestore.FirestoreClient(shared);
-            var headers=new Metadata {{"authorization","Bearer "+token},{"google-cloud-resource-prefix",LiteApi.Db},{"x-goog-request-params","database="+Uri.EscapeDataString(LiteApi.Db)}};
+            var headers=Headers(token);
             using(var call=client.Listen(headers,cancellationToken:ct)){
                 var target=new Target.Types.DocumentsTarget();
                 target.Documents.Add(LiteApi.Db+"/documents/relay_poc_jobs/"+id);
@@ -248,6 +237,42 @@ namespace SupraAgentLite
                     if(r.DocumentDelete!=null||r.DocumentRemove!=null)throw new ApiException(0,"RESULT_NOT_AVAILABLE");
                 }
                 throw new ApiException(0,"LISTENER_CLOSED");
+            }
+        }
+        private Channel GetChannel(){
+            lock(channelGate){
+              if(disposed)throw new ObjectDisposedException(nameof(ResultListener));
+              if(channel==null){
+                PrepareGrpcNative();
+                var target=new Uri("https://firestore.googleapis.com");
+                var proxy=WebRequest.DefaultWebProxy?.GetProxy(target);
+                if(proxy!=null&&proxy.Host!=target.Host)Environment.SetEnvironmentVariable("grpc_proxy",proxy.GetLeftPart(UriPartial.Authority));
+                channel=new Channel("firestore.googleapis.com",443,new SslCredentials());
+              }
+              return channel;
+            }
+        }
+        private static Metadata Headers(string token)=>new Metadata {{"authorization","Bearer "+token},{"google-cloud-resource-prefix",LiteApi.Db},{"x-goog-request-params","database="+Uri.EscapeDataString(LiteApi.Db)}};
+        internal async Task WatchRoster(string token,Action changed,Action connected,CancellationToken ct){
+            var client=new Firestore.FirestoreClient(GetChannel());
+            var path=LiteApi.Db+"/documents/relay_poc_coordination/lite_roster_signal";
+            using(var call=client.Listen(Headers(token),cancellationToken:ct)){
+                var target=new Target.Types.DocumentsTarget();target.Documents.Add(path);
+                await call.RequestStream.WriteAsync(new ListenRequest{Database=LiteApi.Db,AddTarget=new Target{TargetId=2,Documents=target}}).ConfigureAwait(false);
+                var current=false;string revision="";
+                while(await call.ResponseStream.MoveNext(ct).ConfigureAwait(false)){
+                    var r=call.ResponseStream.Current;var change=r.TargetChange;
+                    if(change?.Cause?.Code>0)throw new ApiException(0,"ROSTER_LISTENER_DENIED");
+                    var d=r.DocumentChange?.Document;
+                    if(d!=null&&d.Name==path&&d.Fields.TryGetValue("revision",out var v)&&v.StringValue!=revision){
+                        revision=v.StringValue;if(current)changed();
+                    }
+                    if(change!=null&&change.TargetChangeType==TargetChange.Types.TargetChangeType.Current&&!current){
+                        current=true;connected();changed();
+                    }
+                    if(current&&(r.DocumentDelete!=null||r.DocumentRemove!=null))changed();
+                }
+                throw new ApiException(0,"ROSTER_LISTENER_CLOSED");
             }
         }
         public void Dispose(){Channel closing;lock(channelGate){disposed=true;closing=channel;channel=null;}if(closing!=null)_=closing.ShutdownAsync();}
@@ -308,18 +333,19 @@ namespace SupraAgentLite
             Resize+=(s,e)=>{if(WindowState==FormWindowState.Minimized)Hide();};
             FormClosing+=(s,e)=>{if(!closing&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;Hide();}};
             Shown+=async(s,e)=>{await Safe(async()=>{try{await api.Restore();}finally{if(api.Session!=null)LoadAccount();}if(api.Session!=null){await RefreshState();await RecoverAll();}});Buttons();};
+            InitializeRosterSync();
             Buttons();
         }
         private Dictionary<string,object> SelectedPicker {
-            get {var row=roster.CurrentRow?.Tag as Dictionary<string,object>;
+            get {var row=roster.SelectedRows.Count==1?roster.SelectedRows[0].Tag as Dictionary<string,object>:null;
                 return LocalState.Get(row,"row_kind")=="PICKER"&&LocalState.Get(row,"can_manage")=="True"?row:null;}
         }
         private void Buttons(){
             var logged=api.Session!=null;
             // Keep pending job objects for durable same-ID recovery, but never
             // expose another account's rows after the active session is revoked.
-            if(!logged)ready=false;
-            roster.Visible=logged;loginPanel.Visible=!logged;accountPanel.Visible=logged;
+            if(!logged){ready=false;StopRosterSync();}
+            roster.Visible=logged;loginPanel.Visible=!logged;loginPanel.Parent.Visible=!logged;accountPanel.Visible=logged;logout.Visible=logged;
             primaryStatus.Text=!logged?"Chưa đăng nhập":ready?"PRIMARY sẵn sàng":"PRIMARY chưa sẵn sàng";
             primaryStatus.ForeColor=ready&&logged?Color.FromArgb(5,110,55):Color.FromArgb(170,86,10);
             exit.Enabled=!busyAuth&&!busyUpdate&&!busyRoster&&active.Count==0;
@@ -328,10 +354,11 @@ namespace SupraAgentLite
             login.Enabled=!logged&&!busyAuth&&!busyRoster&&!busyUpdate&&active.Count==0;otp.Enabled=!logged&&!busyAuth&&!busyUpdate;logout.Enabled=logged&&!busyAuth&&!busyUpdate&&!busyRoster&&active.Count==0;
             submit.Enabled=logged&&ready&&!busyAuth&&!busyUpdate&&historyPath!=""&&active.Count<8;input.Enabled=submit.Enabled;
             refresh.Enabled=logged&&!busyAuth&&!busyUpdate&&!busyRoster;recover.Enabled=logged&&!busyAuth&&!busyUpdate&&active.Count<8&&jobs.Any(IsUnresolved);recover.Visible=logged&&jobs.Any(IsUnresolved);
-            identity.Text=logged?"SUPRA Agent Lite "+LiteApi.ClientVersion+" • "+api.Session.DisplayName:"SUPRA Agent Lite "+LiteApi.ClientVersion;
+            identity.Text=logged?api.Session.DisplayName:"Chưa đăng nhập";
             var p=SelectedPicker;var actions=logged&&!busyAuth&&!busyUpdate&&!busyRoster&&p!=null;
             call.Enabled=actions&&(!long.TryParse(LocalState.Get(p,"lock_until_ms"),out var until)||until<=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             chat.Enabled=actions;kick.Enabled=actions;end.Enabled=actions&&LocalState.Get(p,"call_active")=="True"&&LocalState.Get(p,"call_owned")=="True";
+            ScheduleRosterRefresh();
         }
         private void Error(string op,Exception e){var code=e is ApiException ae?ae.Message:e.GetType().Name;LocalState.Log(op,code);status.Text="Lỗi: "+code;ready=false;Buttons();}
         private async Task Safe(Func<Task> action){try{await action();}catch(Exception e){Error("REQUEST",e);}finally{Buttons();}}
@@ -349,7 +376,7 @@ namespace SupraAgentLite
             }catch(Exception ex){Error("LOGIN",ex);}finally{busyAuth=false;Buttons();}
         }
         private void ResetAccountView(){
-            ready=false;historyPath="";jobs.Clear();people.Clear();
+            StopRosterSync();ready=false;historyPath="";jobs.Clear();people.Clear();rosterSignature="";
             roster.Rows.Clear();
         }
         private void LoadAccount(){
@@ -364,7 +391,7 @@ namespace SupraAgentLite
             var current=LocalState.Load<List<Job>>(nextPath)??new List<Job>();
             var previous=LocalState.Load<List<Job>>(oldPath)??new List<Job>();
             jobs.AddRange(current.Concat(previous).Where(IsUnresolved).GroupBy(j=>j.Id,StringComparer.Ordinal).Select(g=>g.First()));
-            historyPath=nextPath;Persist();LocalState.Delete(oldPath);RenderRoster();
+            historyPath=nextPath;Persist();LocalState.Delete(oldPath);RenderRoster();StartRosterSync();
         }
         private static bool IsUnresolved(Job j)=>j.State=="SENDING"||j.State=="PENDING"||j.State=="UNKNOWN";
         private void Persist(){
@@ -374,7 +401,7 @@ namespace SupraAgentLite
         }
         private void RenderHistory(){jobs.RemoveAll(j=>!IsUnresolved(j)&&!active.Contains(j.Id));Buttons();}
         private static string RowKey(Dictionary<string,object> p)=>LocalState.Get(p,"row_kind")+"|"+LocalState.Get(p,"user_id")+"|"+LocalState.Get(p,"generation")+"|"+LocalState.Get(p,"employee_code")+"|"+LocalState.Get(p,"display_name")+"|"+LocalState.Get(p,"login_at");
-        private void RenderRoster(){var selected=roster.CurrentRow?.Tag as Dictionary<string,object>;var key=selected==null?"":RowKey(selected);var top=roster.FirstDisplayedScrollingRowIndex;roster.SuspendLayout();try{roster.Rows.Clear();if(api.Session==null)return;var q=search.Text.Trim();foreach(var p in people){
+        private void RenderRoster(){var selected=roster.SelectedRows.Count==1?roster.SelectedRows[0].Tag as Dictionary<string,object>:null;var key=selected==null?"":RowKey(selected);var top=roster.FirstDisplayedScrollingRowIndex;roster.SuspendLayout();try{roster.Rows.Clear();if(api.Session==null)return;var q=search.Text.Trim();foreach(var p in people){
             var kind=LocalState.Get(p,"row_kind");
             var kinds=new[]{"","PICKER","STABLE","LITE","WEB","ANDROID_OTHER"};
             var labels=new[]{"","PDA Picker","Agent Stable","Agent Lite","Web","PDA khác"};
@@ -392,12 +419,16 @@ namespace SupraAgentLite
             var ownsBusy=!busyRoster;
             if(ownsBusy){busyRoster=true;Buttons();}
             try{
+                var instance=api.Session?.Instance;
                 var rosterResult=await api.Relay("roster");
+                if(instance==null||api.Session?.Instance!=instance)return;
                 if(LocalState.Get(rosterResult,"status")!="OK")throw new ApiException(0,"ROSTER_UNAVAILABLE");
                 ready=rosterResult.TryGetValue("ready",out var v)&&v is bool b&&b;
                 status.Text=(ready?"Kết nối • PRIMARY sẵn sàng":"PRIMARY chưa sẵn sàng")+
                     (LocalState.Get(rosterResult,"roster_partial")=="True"?" • Roster thiếu nguồn":"");
-                people=((System.Collections.IEnumerable)rosterResult["rows"]).Cast<object>().Select(LocalState.Map).Where(x=>x!=null).ToList();RenderRoster();
+                var next=((System.Collections.IEnumerable)rosterResult["rows"]).Cast<object>().Select(LocalState.Map).Where(x=>x!=null).ToList();
+                var signature=LocalState.Json.Serialize(next);if(signature!=rosterSignature){people=next;rosterSignature=signature;RenderRoster();}
+                lastRosterUtc=DateTime.UtcNow;UpdateRosterStatus();
             }finally{if(ownsBusy){busyRoster=false;Buttons();}}
         }
         private static string ActionId()=>"lite-act-"+DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+"-"+Guid.NewGuid().ToString("N");
@@ -521,7 +552,7 @@ namespace SupraAgentLite
                 LiteUpdater.Prepare(manifest,portable);closing=true;Close();
             }catch(Exception e){Error("UPDATE",e);}finally{busyUpdate=false;if(!IsDisposed)Buttons();}
         }
-        protected override void OnFormClosed(FormClosedEventArgs e){lifetime.Cancel();tray.Visible=false;tray.Dispose();if(appIcon!=null)appIcon.Dispose();listener.Dispose();api.Dispose();lifetime.Dispose();base.OnFormClosed(e);}
+        protected override void OnFormClosed(FormClosedEventArgs e){StopRosterSync();rosterFallback?.Dispose();rosterDebounce?.Dispose();lifetime.Cancel();tray.Visible=false;tray.Dispose();if(appIcon!=null)appIcon.Dispose();listener.Dispose();api.Dispose();lifetime.Dispose();base.OnFormClosed(e);}
     }
     internal static class LiteSelfTest
     {

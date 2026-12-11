@@ -29,6 +29,11 @@ function harness() {
     const u=new URL(url);
     if(u.hostname==="www.googleapis.com")return Response.json({keys:[publicJwk]},{headers:{"cache-control":"max-age=3600"}});
     assert.equal(u.hostname,"firestore.googleapis.com");
+    if(u.pathname.endsWith("/relay_poc_coordination/lite_roster_signal")){
+      assert.equal(init.method,"PATCH");const data=JSON.parse(init.body).fields;
+      assert.deepEqual(Object.keys(data).sort(),["changed_at_ms","revision","schema_version"]);
+      return Response.json({});
+    }
     assert.match(u.pathname,/\/relay_poc_agent_sessions\/admin%3Atest$/);
     const method=init.method||"GET";
     if(method==="GET")return stored?Response.json(stored):new Response(null,{status:404});

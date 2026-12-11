@@ -324,6 +324,10 @@ async function putDocument(
   if (!response.ok) throw new Error(`FIRESTORE_PROJECTION_WRITE_HTTP_${response.status}`);
 }
 
+// Existing registered coordination collection; strictly data-free invalidation.
+export async function publishLiteRosterSignal(env:ProjectionWriteEnv):Promise<void>{
+  await putDocument(env,"relay_poc_coordination","lite_roster_signal",{schema_version:1,revision:crypto.randomUUID(),changed_at_ms:Date.now()});
+}
 async function deleteDocument(env: ProjectionWriteEnv, collection: string, id: string): Promise<void> {
   const token = await accessToken(env);
   const response = await fetch(documentUrl(env, collection, id), {
@@ -472,6 +476,9 @@ async function writePickerPresenceProjection(
     });
   }
 
+  // Best-effort hint only; never change the outcome of an already committed
+  // authoritative Picker projection. The bounded client fallback reconciles loss.
+  if(writeProjection)await publishLiteRosterSignal(env).catch(()=>undefined);
   // D132: one fixed single-slot control event restores event-driven delivery to
   // the current PRIMARY without adding a new poll loop or per-PDA heartbeat.
   // Repeated changes overwrite this same document; Agent ACK is race-safe by updateTime.

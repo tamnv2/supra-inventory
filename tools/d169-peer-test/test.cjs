@@ -87,9 +87,17 @@ const {doc,setDoc,getDoc,updateDoc,collection,getDocs,query,where,orderBy,server
       await setDoc(doc(db,"relay_poc_agent_sessions/"+adminId),{firebase_uid:adminId,agent_admin_user_id:"admin_x",agent_instance_id:primaryInstance});
       await setDoc(doc(db,"relay_poc_coordination/roles"),{primary_agent_instance_id:primaryInstance,generation:"f".repeat(32)});
       await setDoc(doc(db,liteJob),litePayload);
+      await setDoc(doc(db,"relay_poc_coordination/lite_roster_signal"),{schema_version:1,revision:"fixture",changed_at_ms:Date.now()});
       await setDoc(doc(db,otherJob),{...litePayload,request_id:otherJob.split("/")[1],sender_uid:"other"});
     });
     await assertSucceeds(getDoc(doc(liteClient,liteJob)));
+    await assertSucceeds(getDoc(doc(liteClient,"relay_poc_coordination/lite_roster_signal")));
+    await assertFails(getDoc(doc(liteClient,"relay_poc_coordination/agent_sync")));
+    await assertFails(getDoc(doc(liteClient,"relay_poc_coordination/roles")));
+    await assertFails(getDoc(doc(liteClient,"picker_presence_projection/current")));
+    await assertFails(getDocs(collection(liteClient,"relay_poc_coordination")));
+    await assertFails(updateDoc(doc(liteClient,"relay_poc_coordination/lite_roster_signal"),{revision:"spoof"}));
+    await assertFails(updateDoc(doc(admin,"relay_poc_coordination/lite_roster_signal"),{revision:"spoof"}));
     await assertFails(getDoc(doc(liteClient,otherJob)));
     await assertFails(getDocs(collection(liteClient,"relay_poc_jobs")));
     await assertFails(setDoc(doc(liteClient,"relay_poc_jobs/lite-spoof"),litePayload));
@@ -101,6 +109,7 @@ const {doc,setDoc,getDoc,updateDoc,collection,getDocs,query,where,orderBy,server
       await updateDoc(doc(ctx.firestore(),sessionPath),{agent_instance_id:"lite-"+"d".repeat(32)});
     });
     await assertFails(getDoc(doc(liteClient,liteJob)));
+    await assertFails(getDoc(doc(liteClient,"relay_poc_coordination/lite_roster_signal")));
     // Compatibility: direct existing Agent sign-in tokens may omit channel.
     const legacy = env.authenticatedContext("legacy_admin", {
       app_role:"ADMIN", app_base_role:"ADMIN", app_user_id:"legacy_admin"
