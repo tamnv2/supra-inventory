@@ -19,7 +19,7 @@ CloseApplications=yes
 RestartApplications=no
 UninstallDisplayIcon={app}\SUPRA.Agent.Lite.exe
 [Files]
-Source: "bin\Release\net48\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "*.pdb"
+Source: "bin\Release\net48\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "*.pdb,grpc_csharp_ext.x86.dll,libgrpc_csharp_ext.x64.dylib,libgrpc_csharp_ext.x64.so"
 [Icons]
 Name: "{group}\SUPRA Agent Lite"; Filename: "{app}\SUPRA.Agent.Lite.exe"
 [Registry]

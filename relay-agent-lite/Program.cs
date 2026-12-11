@@ -268,11 +268,11 @@ namespace SupraAgentLite
         private void Buttons(){
             var logged=api.Session!=null;
             update.Enabled=!busyAuth&&!busyRoster&&!busyUpdate&&active.Count==0;
-            login.Enabled=!logged&&!busyAuth&&active.Count==0;otp.Enabled=!logged&&!busyAuth;logout.Enabled=logged&&!busyAuth&&!busyRoster&&active.Count==0;
-            submit.Enabled=logged&&ready&&!busyAuth&&historyPath!=""&&active.Count<8;input.Enabled=submit.Enabled;
-            refresh.Enabled=logged&&!busyAuth&&!busyRoster;recover.Enabled=logged&&!busyAuth&&active.Count<8;
+            login.Enabled=!logged&&!busyAuth&&!busyUpdate&&active.Count==0;otp.Enabled=!logged&&!busyAuth&&!busyUpdate;logout.Enabled=logged&&!busyAuth&&!busyUpdate&&!busyRoster&&active.Count==0;
+            submit.Enabled=logged&&ready&&!busyAuth&&!busyUpdate&&historyPath!=""&&active.Count<8;input.Enabled=submit.Enabled;
+            refresh.Enabled=logged&&!busyAuth&&!busyUpdate&&!busyRoster;recover.Enabled=logged&&!busyAuth&&!busyUpdate&&active.Count<8;
             identity.Text=logged?"SUPRA Agent Lite • "+api.Session.DisplayName:"SUPRA Agent Lite 1.0.0";
-            var p=SelectedPicker;var actions=logged&&!busyAuth&&!busyRoster&&p!=null;
+            var p=SelectedPicker;var actions=logged&&!busyAuth&&!busyUpdate&&!busyRoster&&p!=null;
             call.Enabled=actions&&(!long.TryParse(LocalState.Get(p,"lock_until_ms"),out var until)||until<=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             chat.Enabled=actions;kick.Enabled=actions;end.Enabled=actions&&LocalState.Get(p,"call_active")=="True"&&LocalState.Get(p,"call_owned")=="True";
         }

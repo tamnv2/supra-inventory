@@ -41,10 +41,13 @@ jobs:
           New-Item -ItemType Directory -Force $stable | Out-Null
           Set-Content (Join-Path $stable 'stable.txt') 'stable'
           foreach ($cycle in 1,2) {
-            $p = Start-Process $setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=$dir") -PassThru -Wait
+            $p = Start-Process $setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -PassThru -Wait
             if ($p.ExitCode -ne 0) { throw 'Install/update candidate failed' }
             $exe = Join-Path $dir 'SUPRA.Agent.Lite.exe'
-            if (!(Test-Path $exe) -or (Get-Item $exe).VersionInfo.FileVersion -ne '1.0.0.0') { throw 'Installed version invalid' }
+            if (!(Test-Path $exe)) { throw "Installed EXE missing: $exe" }
+            $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
+            Write-Host "Installed version: $($version.FileVersion); path: $exe"
+            if ("$($version.FileMajorPart).$($version.FileMinorPart).$($version.FileBuildPart).$($version.FilePrivatePart)" -ne '1.0.0.0') { throw 'Installed version invalid' }
             $p = Start-Process $exe -ArgumentList '--self-test' -PassThru
             if (!$p.WaitForExit(30000)) { $p.Kill(); throw 'Installed self-test timeout' }
             if ($p.ExitCode -ne 0) { throw 'Installed self-test failed' }
@@ -67,7 +70,8 @@ jobs:
           $entropy = [Text.Encoding]::UTF8.GetBytes('SUPRA.Agent.Lite.Update.v1')
           $protected = [Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($plan),$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
           [IO.File]::WriteAllBytes((Join-Path $updates 'apply.dpapi'),$protected)
-          $p = Start-Process $helper -PassThru -Wait
+          $p = Start-Process $helper -PassThru
+          if (!$p.WaitForExit(120000)) { $p.Kill(); throw "Updater helper timeout" }
           if ($p.ExitCode -ne 0 -or (Get-Item (Join-Path $dir 'SUPRA.Agent.Lite.exe')).VersionInfo.FileVersion -ne '1.0.1.0') { throw 'Actual updater upgrade failed' }
           Get-Process -Name 'SUPRA.Agent.Lite' -ErrorAction SilentlyContinue | Stop-Process -Force
           # Deliberate invalid higher-version binary exercises real helper rollback.
@@ -78,7 +82,8 @@ jobs:
           $old = (Get-FileHash (Join-Path $dir 'SUPRA.Agent.Lite.exe') -Algorithm SHA256).Hash
           $plan = @{Version='1.0.2';Sha256=(Get-FileHash $bad -Algorithm SHA256).Hash.ToLowerInvariant();Size=(Get-Item $bad).Length;ParentPid=2147483647;ParentStartUtcTicks=0} | ConvertTo-Json -Compress
           [IO.File]::WriteAllBytes((Join-Path $updates 'apply.dpapi'),[Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($plan),$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser))
-          $p = Start-Process $helper -PassThru -Wait
+          $p = Start-Process $helper -PassThru
+          if (!$p.WaitForExit(120000)) { $p.Kill(); throw "Updater helper timeout" }
           if ($p.ExitCode -ne 2 -or (Get-FileHash (Join-Path $dir 'SUPRA.Agent.Lite.exe') -Algorithm SHA256).Hash -ne $old) { throw 'Updater rollback failed' }
           Get-Process -Name 'SUPRA.Agent.Lite' -ErrorAction SilentlyContinue | Stop-Process -Force
           Remove-Item $upgrade
@@ -87,7 +92,8 @@ jobs:
           if ((Get-Content (Join-Path $stable 'stable.txt') -Raw).Trim() -ne 'stable') { throw 'Stable sentinel changed' }
           $sha = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLowerInvariant()
           $sha | Set-Content "$setup.sha256"
-          @{schema_version=1;channel='agent-lite';version='1.0.0';tag='agent-lite-v1.0.0';source=$env:GITHUB_SHA;asset_name=(Split-Path $setup -Leaf);sha256=$sha;size_bytes=(Get-Item $setup).Length;candidate=$true} | ConvertTo-Json | Set-Content relay-agent-lite/dist/agent-lite-candidate.json
+          @{schema_version=1;channel='agent-lite';version='1.0.0';tag='agent-lite-v1.0.0';source=(git rev-parse HEAD);asset_name=(Split-Path $setup -Leaf);sha256=$sha;size_bytes=(Get-Item $setup).Length;candidate=$true} | ConvertTo-Json | Set-Content relay-agent-lite/dist/agent-lite-candidate.json
+          Write-Host "E541_CANDIDATE file=$(Split-Path $setup -Leaf) size=$((Get-Item $setup).Length) sha256=$sha source=$(git rev-parse HEAD)"
       - uses: actions/upload-artifact@v4
         with:
           name: agent-lite-windows-candidate
