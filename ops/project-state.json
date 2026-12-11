@@ -7695,7 +7695,7 @@
     "current_change_id": "D173",
     "journal": "ops/change-continuity/D173.json",
     "working_branch": "fix/d173-e541-release-recovery",
-    "pr": null,
+    "pr": 1017,
     "latest_checkpoint_id": "D173-E541",
     "checkpoint_date_vn": "2026-12-11",
     "capture_policy": "AGGREGATE_ALL_MATERIAL_FACTS_IN_ATOMIC_BATCH__VERIFY_READBACK__NO_DUPLICATE",
@@ -7703,7 +7703,7 @@
     "owner_release_gate": "E541_OWNER_APPROVED_SCOPED_RECOVERY__STABLE_OWNER_GATED",
     "repo_not_available": "REPO_NOT_VERIFIED__NO_INFERRED_STATUS_OR_MUTATION",
     "write_not_available": "CHECKPOINT_NOT_SAVED__DO_NOT_CLAIM_DURABLE",
-    "working_pr": null,
+    "working_pr": 1017,
     "active_working_branch": "fix/d173-e541-release-recovery",
     "working_pr_lifecycle": "COMPATIBILITY_PARTIAL_DEPLOY__WORKER_RTDB_PASS__FIRESTORE_AGENT196_RECOVERY_PENDING",
     "cleanup_branch": "chore/d173-e540-cancellation-receipt"
@@ -15675,7 +15675,8 @@
       "firestore_failed_run": 48848737470,
       "agent_failed_run": 48848737385,
       "status": "COMPATIBILITY_PARTIAL_DEPLOY__WORKER_RTDB_PASS__FIRESTORE_AGENT196_RECOVERY_PENDING",
-      "provider_mutation_scope": "Existing Firestore Rules and Agent196 OTA only; Worker/RTDB exact prior PASS reused; no new index, resource, PDA, Host14, D172, Stable or accepted base change"
+      "provider_mutation_scope": "Existing Firestore Rules and Agent196 OTA only; Worker/RTDB exact prior PASS reused; no new index, resource, PDA, Host14, D172, Stable or accepted base change",
+      "pr": 1017
     }
   }
 }

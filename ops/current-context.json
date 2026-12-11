@@ -19,7 +19,7 @@
   },
   "current_governance_work": {
     "checkpoint_id": "D173-E541",
-    "pr": null,
+    "pr": 1017,
     "branch": "fix/d173-e541-release-recovery",
     "status": "COMPATIBILITY_PARTIAL_DEPLOY__WORKER_RTDB_PASS__FIRESTORE_AGENT196_RECOVERY_PENDING",
     "owner_code_approved": true,
