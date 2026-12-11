@@ -28,7 +28,8 @@ namespace SupraAgentLite
         {
             Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
-            if (args.Contains("--self-test")) return LiteSelfTest.Run();
+            if (args.SequenceEqual(new[]{"--apply-portable-update"})) return PortableUpdate.Apply();
+            if (args.SequenceEqual(new[]{"--self-test"})) return LiteSelfTest.Run();
             using (var mutex = new Mutex(true, @"Local\SUPRA.Agent.Lite.v1", out var first))
             {
                 if (!first) return 0;
@@ -455,9 +456,9 @@ namespace SupraAgentLite
                 var manifest=await Task.Run(()=>LiteUpdater.Check());
                 if(manifest==null){status.Text="Agent Lite đang ở phiên bản mới nhất.";return;}
                 if(MessageBox.Show(this,"Cập nhật Agent Lite lên "+manifest.Version+"?","Cập nhật",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
-                var installer=await Task.Run(()=>LiteUpdater.Download(manifest));
+                var portable=await Task.Run(()=>LiteUpdater.Download(manifest));
                 if(!await AuthorizeExit("Xác nhận cập nhật Agent Lite"))return;
-                LiteUpdater.Prepare(manifest,installer);closing=true;Close();
+                LiteUpdater.Prepare(manifest,portable);closing=true;Close();
             }catch(Exception e){Error("UPDATE",e);}finally{busyUpdate=false;if(!IsDisposed)Buttons();}
         }
         protected override void OnFormClosed(FormClosedEventArgs e){lifetime.Cancel();tray.Visible=false;tray.Dispose();listener.Dispose();api.Dispose();lifetime.Dispose();base.OnFormClosed(e);}
@@ -478,6 +479,9 @@ namespace SupraAgentLite
                     LiteApi.IsRevoked(new ApiException(403,"CURRENT_PASSWORD_INVALID"))||
                     LiteApi.IsRevoked(new ApiException(401,"INVALID_AUTH_TOKEN")))return 7;
                 if(!LiteUpdater.SelfTest())return 6;
+                // Load the real embedded native gRPC runtime without contacting a provider.
+                var channel=new Channel("127.0.0.1",1,ChannelCredentials.Insecure);
+                channel.ShutdownAsync().GetAwaiter().GetResult();
                 return 0;
             }catch{return 5;}
         }

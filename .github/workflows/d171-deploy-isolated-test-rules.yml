@@ -70,7 +70,11 @@ jobs:
           assert pr['head']['ref']=='feat/d173-e541-agent-lite' and pr['base']['ref']=='main'
           base='d819cf329c9db8b3641f5ce4a8cce9681457ac11'
           rules_source='dd46874a36cab6795519a8576f72a0d1869f78be'
-          assert pr['base']['sha']==base, 'E541 approved base drift'
+          # E540 is the verified receipt-only protected merge; retain original rule/source pin.
+          reconciled='38c75cba7821271f0526685e893653c4acc0dd19'
+          assert pr['base']['sha']==reconciled, 'E541 reconciled base drift'
+          subprocess.check_call(['git','diff','--quiet',base,reconciled,'--','firebase/','service/','relay-agent/','android/','web/','obpp1291/'])
+          subprocess.check_call(['git','merge-base','--is-ancestor',reconciled,'HEAD'])
           state=json.loads(Path('ops/project-state.json').read_text())
           lite=state['d173_agent_lite']
           assert lite['checkpoint']=='D173-E541' and lite['pr']==1016 and lite['base_sha']==base

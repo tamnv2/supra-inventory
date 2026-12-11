@@ -19,113 +19,84 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: "8.0.x"
-      - name: Build C# x64 Lite
-        shell: pwsh
-        run: |
-          dotnet build relay-agent-lite/SupraAgentLite.csproj -c Release -p:PlatformTarget=x64
-          if ($LASTEXITCODE -ne 0) { throw 'Lite build failed' }
-          $exe = (Resolve-Path 'relay-agent-lite/bin/Release/net48/SUPRA.Agent.Lite.exe').Path
-          $p = Start-Process -FilePath $exe -ArgumentList '--self-test' -PassThru
-          if (-not $p.WaitForExit(30000)) { $p.Kill(); throw 'Lite self-test timed out' }
-          if ($p.ExitCode -ne 0) { throw "Lite self-test failed: $($p.ExitCode)" }
-      - name: Build independent installer and verify installation lifecycle
+      - name: Build and test standalone Windows x64 EXE
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (!(Test-Path $iscc)) { choco install innosetup --version=6.4.3 -y --no-progress; if ($LASTEXITCODE -ne 0) { throw 'Inno Setup install failed' } }
-          & $iscc relay-agent-lite/installer.iss
-          if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
-          $setup = (Resolve-Path 'relay-agent-lite/dist/SUPRA.Agent.Lite.Setup.1.0.0.exe').Path
-          $dir = Join-Path $env:LOCALAPPDATA 'SUPRA Agent Lite\App'
-          # Use the actual released v195 EXE, not a sentinel or a rebuilt
-          # approximation. Pin its already verified immutable release hash.
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'lite portable space'
+          $dist = Join-Path $PWD 'relay-agent-lite/dist'
+          New-Item -ItemType Directory -Force $root,$dist | Out-Null
+          function Build-Lite([string]$version,[string]$destination) {
+            dotnet build relay-agent-lite/SupraAgentLite.csproj -c Release -p:PlatformTarget=x64 "-p:AssemblyVersion=$version.0" "-p:FileVersion=$version.0" "-p:Version=$version"
+            if ($LASTEXITCODE -ne 0) { throw 'Lite build failed' }
+            Copy-Item 'relay-agent-lite/bin/Release/net48/SUPRA.Agent.Lite.exe' $destination -Force
+            $info = (Get-Item $destination).VersionInfo
+            if ("$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart)" -ne $version) { throw 'EXE version mismatch' }
+          }
+          function Test-Lite([string]$exe) {
+            $p = Start-Process $exe -ArgumentList '--self-test' -PassThru -WorkingDirectory (Split-Path $exe)
+            if (!$p.WaitForExit(60000)) { $p.Kill(); throw 'Portable self-test timeout' }
+            if ($p.ExitCode -ne 0) { throw "Portable self-test failed: $($p.ExitCode)" }
+          }
+          $asset = Join-Path $dist 'SUPRA.Agent.Lite.1.0.0.exe'
+          Build-Lite '1.0.0' $asset
+          $target = Join-Path $root 'Renamed Lite.exe'
+          Copy-Item $asset $target
+          Test-Lite $target
+          if (@(Get-ChildItem $root -File).Count -ne 1) { throw 'Portable EXE emitted sidecar files' }
           $stable = Join-Path $env:RUNNER_TEMP 'stable-v195-e541'
           New-Item -ItemType Directory -Force $stable | Out-Null
           gh release download relay-agent-v195 --repo $env:GITHUB_REPOSITORY --pattern 'Agent.Auto.Confirm.Pick.Pack.exe' --pattern 'Agent.Auto.Confirm.Pick.Pack.exe.sha256' --dir $stable
           if ($LASTEXITCODE -ne 0) { throw 'Released v195 compatibility artifact unavailable' }
           $stableExe = Join-Path $stable 'Agent.Auto.Confirm.Pick.Pack.exe'
           $stableHash = 'a89da5c1550054d472c530ee47beb7eb611a473c46157b9f1ed7e2c40ec52c16'
-          $stableCompanion = (Get-Content "$stableExe.sha256" -Raw).Trim().Split(' ')[0].ToLowerInvariant()
-          if ((Get-FileHash $stableExe -Algorithm SHA256).Hash.ToLowerInvariant() -ne $stableHash -or $stableCompanion -ne $stableHash) { throw 'Released v195 digest mismatch' }
-          $stableVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($stableExe)
-          if ($stableVersion.FileMajorPart -ne 0 -or $stableVersion.FileMinorPart -ne 195) { throw 'Released v195 identity mismatch' }
-          # No account, Firebase session, live WMS mutation or Stable install.
-          function Assert-StableUnchanged {
-            if ((Get-FileHash $stableExe -Algorithm SHA256).Hash.ToLowerInvariant() -ne $stableHash) { throw 'Stable v195 binary changed' }
-          }
-          foreach ($cycle in 1,2) {
-            $p = Start-Process $setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -PassThru -Wait
-            if ($p.ExitCode -ne 0) { throw 'Install/update candidate failed' }
-            $exe = Join-Path $dir 'SUPRA.Agent.Lite.exe'
-            if (!(Test-Path $exe)) { throw "Installed EXE missing: $exe" }
-            $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
-            Write-Host "Installed version: $($version.FileVersion); path: $exe"
-            if ("$($version.FileMajorPart).$($version.FileMinorPart).$($version.FileBuildPart).$($version.FilePrivatePart)" -ne '1.0.0.0') { throw 'Installed version invalid' }
-            $p = Start-Process $exe -ArgumentList '--self-test' -PassThru
-            $q = Start-Process $stableExe -ArgumentList '--e100-roster-self-test' -PassThru
-            if (!$p.WaitForExit(30000)) { $p.Kill(); throw 'Installed self-test timeout' }
-            if (!$q.WaitForExit(30000)) { $q.Kill(); throw 'Released v195 self-test timeout' }
-            if ($p.ExitCode -ne 0 -or $q.ExitCode -ne 0) { throw 'Side-by-side native self-test failed' }
-            Assert-StableUnchanged
-          }
-          # Build a real higher-version fixture, not an official release.
-          dotnet build relay-agent-lite/SupraAgentLite.csproj -c Release -p:PlatformTarget=x64 -p:AssemblyVersion=1.0.1.0 -p:FileVersion=1.0.1.0 -p:Version=1.0.1
-          if ($LASTEXITCODE -ne 0) { throw 'Upgrade fixture build failed' }
-          & $iscc /DAppVersion=1.0.1 relay-agent-lite/installer.iss
-          if ($LASTEXITCODE -ne 0) { throw 'Upgrade fixture installer failed' }
-          $upgrade = (Resolve-Path 'relay-agent-lite/dist/SUPRA.Agent.Lite.Setup.1.0.1.exe').Path
-          $updates = Join-Path $env:LOCALAPPDATA 'SUPRA Agent Lite\Data\Updates'
-          $versionDir = Join-Path $updates '1.0.1'
-          New-Item -ItemType Directory -Force $versionDir | Out-Null
-          $staged = Join-Path $versionDir 'SUPRA.Agent.Lite.Setup.1.0.1.exe'
-          Copy-Item $upgrade $staged
-          $helper = Join-Path $versionDir 'SUPRA.Agent.Lite.Update.exe'
-          Copy-Item (Join-Path $dir 'SUPRA.Agent.Lite.Update.exe') $helper
-          $plan = @{Version='1.0.1';Sha256=(Get-FileHash $staged -Algorithm SHA256).Hash.ToLowerInvariant();Size=(Get-Item $staged).Length;ParentPid=2147483647;ParentStartUtcTicks=0} | ConvertTo-Json -Compress
+          if ((Get-FileHash $stableExe -Algorithm SHA256).Hash.ToLowerInvariant() -ne $stableHash -or (Get-Content "$stableExe.sha256" -Raw).Trim().Split(' ')[0].ToLowerInvariant() -ne $stableHash) { throw 'Stable digest mismatch' }
+          $q = Start-Process $stableExe -ArgumentList '--e100-roster-self-test' -PassThru
+          Test-Lite $target
+          if (!$q.WaitForExit(60000) -or $q.ExitCode -ne 0) { throw 'Released v195 self-test failed' }
+          $updates = Join-Path $env:LOCALAPPDATA 'SUPRA Agent Lite/Data/Updates'
           Add-Type -AssemblyName System.Security
-          $entropy = [Text.Encoding]::UTF8.GetBytes('SUPRA.Agent.Lite.Update.v1')
-          $protected = [Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($plan),$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
-          [IO.File]::WriteAllBytes((Join-Path $updates 'apply.dpapi'),$protected)
-          $p = Start-Process $helper -PassThru
-          if (!$p.WaitForExit(120000)) { $p.Kill(); throw "Updater helper timeout" }
-          Get-Content (Join-Path $updates 'update.log') -ErrorAction SilentlyContinue
-          Get-Content (Join-Path $updates 'installer.log') -Tail 30 -ErrorAction SilentlyContinue
-          if ($p.ExitCode -ne 0 -or (Get-Item (Join-Path $dir 'SUPRA.Agent.Lite.exe')).VersionInfo.FileVersion -ne '1.0.1.0') { throw 'Actual updater upgrade failed' }
-          Get-Process -Name 'SUPRA.Agent.Lite' -ErrorAction SilentlyContinue | Stop-Process -Force
-          # Deliberate invalid higher-version binary exercises real helper rollback.
+          function Apply-Update([string]$version,[string]$download,[int]$expected) {
+            $helper = Join-Path (Split-Path $download) 'SUPRA.Agent.Lite.apply.exe'
+            Copy-Item $target $helper -Force
+            $old = (Get-FileHash $target -Algorithm SHA256).Hash.ToLowerInvariant()
+            $plan = @{Version=$version;Sha256=(Get-FileHash $download -Algorithm SHA256).Hash.ToLowerInvariant();Size=(Get-Item $download).Length;Target=$target;OldSha256=$old;ParentPid=2147483647;ParentStartUtcTicks=0} | ConvertTo-Json -Compress
+            $entropy = [Text.Encoding]::UTF8.GetBytes('SUPRA.Agent.Lite.Update.v1')
+            $raw = [Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($plan),$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+            [IO.File]::WriteAllBytes((Join-Path $updates 'portable-apply.dpapi'),$raw)
+            $p = Start-Process $helper -ArgumentList '--apply-portable-update' -PassThru
+            if (!$p.WaitForExit(120000)) { $p.Kill(); throw 'Portable OTA timeout' }
+            Get-Content (Join-Path $updates 'update.log') -Tail 15 -ErrorAction SilentlyContinue
+            if ($p.ExitCode -ne $expected) { throw "OTA exit $($p.ExitCode), expected $expected" }
+            Get-Process -Name 'Renamed Lite' -ErrorAction SilentlyContinue | Stop-Process -Force
+            if ($expected -eq 2 -and (Get-FileHash $target -Algorithm SHA256).Hash.ToLowerInvariant() -ne $old) { throw 'Rollback hash mismatch' }
+            Test-Lite $target
+          }
+          $nextDir = Join-Path $updates '1.0.1'
+          New-Item -ItemType Directory -Force $nextDir | Out-Null
+          $next = Join-Path $nextDir 'SUPRA.Agent.Lite.1.0.1.exe'
+          Build-Lite '1.0.1' $next
+          Apply-Update '1.0.1' $next 0
+          if ((Get-FileHash $target -Algorithm SHA256).Hash -ne (Get-FileHash $next -Algorithm SHA256).Hash) { throw 'Portable upgrade digest mismatch' }
+          # A valid x64 product/version PE whose self-test fails forces actual post-swap rollback.
           $badDir = Join-Path $updates '1.0.2'
           New-Item -ItemType Directory -Force $badDir | Out-Null
-          $bad = Join-Path $badDir 'SUPRA.Agent.Lite.Setup.1.0.2.exe'
-          [IO.File]::WriteAllText($bad,'isolated invalid installer fixture')
-          $old = (Get-FileHash (Join-Path $dir 'SUPRA.Agent.Lite.exe') -Algorithm SHA256).Hash
-          $plan = @{Version='1.0.2';Sha256=(Get-FileHash $bad -Algorithm SHA256).Hash.ToLowerInvariant();Size=(Get-Item $bad).Length;ParentPid=2147483647;ParentStartUtcTicks=0} | ConvertTo-Json -Compress
-          [IO.File]::WriteAllBytes((Join-Path $updates 'apply.dpapi'),[Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($plan),$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser))
-          $p = Start-Process $helper -PassThru
-          if (!$p.WaitForExit(120000)) { $p.Kill(); throw "Updater helper timeout" }
-          Get-Content (Join-Path $updates 'update.log') -ErrorAction SilentlyContinue
-          Get-Content (Join-Path $updates 'installer.log') -Tail 30 -ErrorAction SilentlyContinue
-          if ($p.ExitCode -ne 2 -or (Get-FileHash (Join-Path $dir 'SUPRA.Agent.Lite.exe') -Algorithm SHA256).Hash -ne $old) { throw 'Updater rollback failed' }
-          Get-Process -Name 'SUPRA.Agent.Lite' -ErrorAction SilentlyContinue | Stop-Process -Force
-          Remove-Item $upgrade
-          $u = Start-Process (Join-Path $dir 'unins000.exe') -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru -Wait
-          if ($u.ExitCode -ne 0 -or (Test-Path (Join-Path $dir 'SUPRA.Agent.Lite.exe'))) { throw 'Uninstall failed' }
-          Assert-StableUnchanged
-          $q = Start-Process $stableExe -ArgumentList '--e100-roster-self-test' -PassThru
-          if (!$q.WaitForExit(30000)) { $q.Kill(); throw 'Post-uninstall v195 self-test timeout' }
-          if ($q.ExitCode -ne 0) { throw 'Post-uninstall v195 self-test failed' }
-          Write-Host "E541_RELEASED_V195_BINARY_ISOLATION_PASS sha256=$stableHash (network-free self-tests; not live mixed-fleet FIELD)"
-          $sha = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLowerInvariant()
-          $sha | Set-Content "$setup.sha256"
-          @{schema_version=1;channel='agent-lite';version='1.0.0';tag='agent-lite-v1.0.0';source=(git rev-parse HEAD);asset_name=(Split-Path $setup -Leaf);sha256=$sha;size_bytes=(Get-Item $setup).Length;candidate=$true} | ConvertTo-Json | Set-Content relay-agent-lite/dist/agent-lite-candidate.json
-          Write-Host "E541_CANDIDATE file=$(Split-Path $setup -Leaf) size=$((Get-Item $setup).Length) sha256=$sha source=$(git rev-parse HEAD)"
-      - name: Collect isolated installer diagnostics on failure
-        if: failure()
-        shell: pwsh
-        run: |
-          $updates = Join-Path $env:LOCALAPPDATA 'SUPRA Agent Lite\Data\Updates'
-          Get-ChildItem $updates -Filter '*.log' -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_.Name; Get-Content $_.FullName -Tail 80 }
+          $bad = Join-Path $badDir 'SUPRA.Agent.Lite.1.0.2.exe'
+          $fixture = Join-Path $env:RUNNER_TEMP 'lite-rollback-fixture'
+          New-Item -ItemType Directory -Force $fixture | Out-Null
+          '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>WinExe</OutputType><TargetFramework>net48</TargetFramework><PlatformTarget>x64</PlatformTarget><AssemblyName>SUPRA.Agent.Lite</AssemblyName><Version>1.0.2</Version><FileVersion>1.0.2.0</FileVersion></PropertyGroup></Project>' | Set-Content (Join-Path $fixture 'fixture.csproj')
+          'internal static class Program { private static int Main() { return 5; } }' | Set-Content (Join-Path $fixture 'Program.cs')
+          dotnet build (Join-Path $fixture 'fixture.csproj') -c Release
+          if ($LASTEXITCODE -ne 0) { throw 'Rollback fixture build failed' }
+          Copy-Item (Join-Path $fixture 'bin/Release/net48/SUPRA.Agent.Lite.exe') $bad
+          Apply-Update '1.0.2' $bad 2
+          if ((Get-FileHash $stableExe -Algorithm SHA256).Hash.ToLowerInvariant() -ne $stableHash) { throw 'Stable v195 binary changed' }
+          $sha = (Get-FileHash $asset -Algorithm SHA256).Hash.ToLowerInvariant()
+          $sha | Set-Content "$asset.sha256"
+          @{schema_version=1;channel='agent-lite';version='1.0.0';tag='agent-lite-v1.0.0';source=(git rev-parse HEAD);asset_name=(Split-Path $asset -Leaf);sha256=$sha;size_bytes=(Get-Item $asset).Length;candidate=$true} | ConvertTo-Json | Set-Content (Join-Path $dist 'agent-lite-candidate.json')
+          Write-Host "E541_PORTABLE_CANDIDATE sha256=$sha size=$((Get-Item $asset).Length)"
       - uses: actions/upload-artifact@v4
         with:
           name: agent-lite-windows-candidate

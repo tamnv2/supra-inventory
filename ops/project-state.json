@@ -15574,6 +15574,14 @@
       "scope": "LITE_ONLY_AUTHENTICATED_RESPONSE_REVOKED_VIEW_ACCOUNT_RESET",
       "remaining": "LITE_ROSTER_VISIBILITY__CROSS_PROVIDER_KICK_FENCE__MIXED_FLEET__USAGE__PROTECTED_RELEASE"
     },
-    "reconciled_main_sha": "38c75cba7821271f0526685e893653c4acc0dd19"
+    "reconciled_main_sha": "38c75cba7821271f0526685e893653c4acc0dd19",
+    "portable": {
+      "owner_approved": true,
+      "artifact": "SUPRA.Agent.Lite.1.0.0.exe",
+      "status": "SOURCE_CANDIDATE__EXACT_PORTABLE_CI_PENDING",
+      "setup": "SUPERSEDED",
+      "ota": "DIRECT_EXE_ATOMIC_REPLACE_SELF_TEST_ROLLBACK",
+      "base_guard": "E540_EXACT_RECEIPT_ONLY_RECONCILIATION"
+    }
   }
 }

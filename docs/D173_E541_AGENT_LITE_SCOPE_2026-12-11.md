@@ -44,3 +44,6 @@ Stable roster label source change only, not built or published. No Lite applicat
 
 ### Integrated relay source
 - 935d3450 scoped auth CI and D172/Authority/State/Firestore emulator PASS; new relay tests not included in that run. Existing Stable lease advertises heartbeat-bound Lite protocol only when relay/WMS ready; no new heartbeat. REST/gRPC accept both explicit sources, Lite rate identity isolated, no synthetic PDA presence. Exact own-request get while current Lite claim; no list/write. Stable Lite ACK/recovery fence current PRIMARY/account session. Existing audit export covers both sources. Worker fixtures and emulator tests added; current CI/native integration pending. No deployment.
+
+### Latest Owner decision — portable distribution
+- Windows x64 standalone `SUPRA.Agent.Lite.1.0.0.exe`; no Setup, installation, or helper artifact. Reuse the existing v195 Costura embedding approach for managed and native dependencies. Independent DPAPI data remains under the existing Lite path. OTA replaces the running portable EXE at its actual path using a temporary copy of the same binary, with SHA-256, product/version checks, parent exit, atomic replacement, self-test and rollback. No new provider resource or signing authority. Installer tests are superseded by direct EXE and portable OTA tests; security/compatibility gates remain mandatory.

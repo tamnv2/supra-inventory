@@ -20,7 +20,7 @@ namespace SupraAgentLite {
             if(m==null||Get(m,"schema_version")!="1"||Get(m,"channel")!="agent-lite"||
               Get(m,"candidate").Equals("True",StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException("OTA_MANIFEST_INVALID");
             var v=Get(m,"version");var tag=Get(m,"tag");var source=Get(m,"source");var asset=Get(m,"asset_name");var hash=Get(m,"sha256");
-            if(!UpdateProtocol.ValidVersion(v)||tag!="agent-lite-v"+v||asset!=UpdateProtocol.InstallerName(v)||
+            if(!UpdateProtocol.ValidVersion(v)||tag!="agent-lite-v"+v||asset!=UpdateProtocol.AssetName(v)||
               !Regex.IsMatch(source??"",@"\A[0-9a-f]{40}\z")||!UpdateProtocol.ValidSha(hash)||
               !long.TryParse(Get(m,"size_bytes"),NumberStyles.None,CultureInfo.InvariantCulture,out var size)||size<=0||size>200*1024*1024)
                 throw new InvalidOperationException("OTA_MANIFEST_INVALID");
@@ -60,7 +60,7 @@ namespace SupraAgentLite {
             while((n=input.Read(buffer,0,buffer.Length))>0){total+=n;if(total>limit)throw new InvalidOperationException("OTA_SIZE_LIMIT");output.Write(buffer,0,n);}
         }
         internal static string Download(LiteManifest m){
-            var file=UpdateProtocol.InstallerPath(m.Version);Directory.CreateDirectory(Path.GetDirectoryName(file));
+            var file=UpdateProtocol.AssetPath(m.Version);Directory.CreateDirectory(Path.GetDirectoryName(file));
             if(UpdateProtocol.Verify(file,m.Size,m.Sha256))return file;
             var temp=file+".download";try{
                 using(var response=Open(m.Tag+"/"+m.Asset))
@@ -71,18 +71,20 @@ namespace SupraAgentLite {
             }finally{if(File.Exists(temp))File.Delete(temp);}
         }
         internal static void Prepare(LiteManifest m,string file){
-            var expected=Path.Combine(UpdateProtocol.AppDir,UpdateProtocol.ExeName);
-            if(!string.Equals(Path.GetFullPath(Assembly.GetExecutingAssembly().Location),Path.GetFullPath(expected),StringComparison.OrdinalIgnoreCase)||
-                UpdateProtocol.Reparse(UpdateProtocol.AppDir))throw new InvalidOperationException("OTA_REQUIRES_LITE_INSTALL");
-            if(file!=UpdateProtocol.InstallerPath(m.Version)||!UpdateProtocol.Verify(file,m.Size,m.Sha256)||Version.Parse(m.Version)<=UpdateProtocol.InstalledVersion())
-                throw new InvalidOperationException("OTA_PLAN_INVALID");
-            var helper=Path.Combine(Path.GetDirectoryName(file),UpdateProtocol.HelperName);
-            File.Copy(Path.Combine(UpdateProtocol.AppDir,UpdateProtocol.HelperName),helper,true);
-            using(var me=Process.GetCurrentProcess())UpdateProtocol.Save(new UpdatePlan{Version=m.Version,Sha256=m.Sha256,Size=m.Size,ParentPid=me.Id,ParentStartUtcTicks=me.StartTime.ToUniversalTime().Ticks});
-            if(Process.Start(new ProcessStartInfo{FileName=helper,UseShellExecute=false,CreateNoWindow=true})==null)throw new InvalidOperationException("OTA_HELPER_FAILED");
+            var target=Path.GetFullPath(Assembly.GetExecutingAssembly().Location);
+            if(!UpdateProtocol.SafeTarget(target)||file!=UpdateProtocol.AssetPath(m.Version)||
+                !UpdateProtocol.Verify(file,m.Size,m.Sha256)||UpdateProtocol.FileVersion(file)!=Version.Parse(m.Version)||
+                Version.Parse(m.Version)<=UpdateProtocol.FileVersion(target))throw new InvalidOperationException("OTA_PLAN_INVALID");
+            // Copy only this executable, never an installer or an external script.
+            var helper=Path.Combine(Path.GetDirectoryName(file),"SUPRA.Agent.Lite.apply.exe");
+            File.Copy(target,helper,true);
+            using(var me=Process.GetCurrentProcess())UpdateProtocol.Save(new UpdatePlan{Version=m.Version,Sha256=m.Sha256,Size=m.Size,
+                Target=target,OldSha256=UpdateProtocol.Hash(target),ParentPid=me.Id,ParentStartUtcTicks=me.StartTime.ToUniversalTime().Ticks});
+            if(Process.Start(new ProcessStartInfo{FileName=helper,Arguments="--apply-portable-update",UseShellExecute=false,CreateNoWindow=true})==null)
+                throw new InvalidOperationException("OTA_HELPER_FAILED");
         }
         internal static bool SelfTest(){
-            var manifest=new Dictionary<string,object>{{"schema_version",1},{"channel","agent-lite"},{"version","1.0.1"},{"tag","agent-lite-v1.0.1"},{"source",new string('a',40)},{"sha256",new string('b',64)},{"asset_name","SUPRA.Agent.Lite.Setup.1.0.1.exe"},{"size_bytes",10}};
+            var manifest=new Dictionary<string,object>{{"schema_version",1},{"channel","agent-lite"},{"version","1.0.1"},{"tag","agent-lite-v1.0.1"},{"source",new string('a',40)},{"sha256",new string('b',64)},{"asset_name","SUPRA.Agent.Lite.1.0.1.exe"},{"size_bytes",10}};
             if(Parse(LocalState.Json.Serialize(manifest),new Version(1,0,0))?.Version!="1.0.1")return false;
             if(Parse(LocalState.Json.Serialize(manifest),new Version(1,0,1))!=null)return false;
             manifest["channel"]="inventory-channel";
