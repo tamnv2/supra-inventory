@@ -2,7 +2,7 @@ import {
   createFirebaseCustomToken, readBearerToken, signAgentLiteGrant, verifyAgentLiteGrant, verifyFirebaseIdToken,
   type AgentLiteGrant, type AgentLiteRole, type FirebaseIdentity,
 } from "./auth";
-import { agentLiteSessionStore, agentLiteRelayStore, type AgentLiteClaim, type AgentLiteRelayActor } from "./firestore-projection";
+import { agentLiteSessionStore, agentLiteRelayStore, liteMachineLabel, type AgentLiteClaim, type AgentLiteRelayActor } from "./firestore-projection";
 
 interface LiteEnv {
   APP_ENV: string;
@@ -200,9 +200,10 @@ export async function handleAgentLiteAuth<T extends AgentLiteUser>(
     if (path === "/api/agent-lite/session/login") {
       const username = stringField(body, "username").trim().toLowerCase();
       const proof = stringField(body, "password");
-      const machine = stringField(body, "machine").trim();
+      const rawMachine=stringField(body,"machine").trim();
+      const machine = rawMachine?liteMachineLabel(rawMachine,stringField(body,"version")):"";
       if (!/^[a-z0-9._-]{1,64}$/.test(username) || !proof || proof.length > 1024 ||
-          !machine || machine.length > 160 || /[\x00-\x1f\x7f]/.test(machine)) return deny("INVALID_CREDENTIALS", 401);
+          !rawMachine || rawMachine.length > 160 || /[\x00-\x1f\x7f]/.test(rawMachine)) return deny("INVALID_CREDENTIALS", 401);
       const user = await deps.getByUsername(username);
       if (!eligible(user) || !await deps.verifyProof(user, proof)) return deny("INVALID_CREDENTIALS", 401);
       const previous = await store.read(user.firebase_uid);
@@ -235,7 +236,9 @@ export async function handleAgentLiteAuth<T extends AgentLiteUser>(
       const g = await checkGrant(secret, stringField(body, "renewal_grant"), "renewal");
       const user = await deps.getByUid(g.uid);
       if (!eligible(user) || !grantMatches(g, user)) return deny("LITE_OPERATOR_REQUIRED", 403);
-      assertCurrent(await store.read(g.uid), user, g.instance);
+      const current=assertCurrent(await store.read(g.uid), user, g.instance);
+      const label=liteMachineLabel(current.machine,stringField(body,"version"));
+      if(label!==current.machine&&!await store.updateMachineLabel(current,label))return deny("LITE_SESSION_REPLACED",401);
       return reply(await issue(env, deps, user, g.instance));
     }
     // Protected logout: prove the live account again and delete only the exact

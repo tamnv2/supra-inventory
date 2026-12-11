@@ -104,6 +104,9 @@ namespace SupraAgentLite
     {
         internal const string Base="https://inventory.supra.cc.cd";
         internal const string Db="projects/supra-inventory-beta/databases/(default)";
+        internal static string ClientVersion {
+            get {var v=System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;return new Version(v.Major,v.Minor,v.Build).ToString();}
+        }
         private readonly HttpClient http=new HttpClient(new HttpClientHandler { AllowAutoRedirect=false }) {Timeout=TimeSpan.FromSeconds(15)};
         private readonly SemaphoreSlim renewGate=new SemaphoreSlim(1,1);
         internal LiteSession Session {get;private set;}
@@ -137,7 +140,7 @@ namespace SupraAgentLite
             Session=next;token=nextToken;expires=DateTime.UtcNow.AddSeconds(ttl);
         }
         internal async Task<Dictionary<string,object>> Login(string user,string proof){
-            var map=await Call("/api/agent-lite/session/login",new {username=user,password=proof,machine=Environment.MachineName});
+            var map=await Call("/api/agent-lite/session/login",new {username=user,password=proof,machine=Environment.MachineName,version=ClientVersion});
             if(LocalState.Get(map,"takeover_grant")=="")Accept(map,user);
             return map;
         }
@@ -153,7 +156,7 @@ namespace SupraAgentLite
                 if(DateTime.UtcNow.AddSeconds(45)<expires&&!string.IsNullOrEmpty(token))return token;
                 var current=Session;
                 try {
-                    var result=await Call("/api/agent-lite/session/renew",new {renewal_grant=current.Renewal}).ConfigureAwait(false);
+                    var result=await Call("/api/agent-lite/session/renew",new {renewal_grant=current.Renewal,version=ClientVersion}).ConfigureAwait(false);
                     if(LocalState.Get(result,"agent_instance_id")!=current.Instance)throw new ApiException(401,"SESSION_REPLACED");
                     Accept(result,current.Username);
                 }catch(ApiException e){if(e.Status==401||e.Status==403)Forget();throw;}

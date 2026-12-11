@@ -28,6 +28,7 @@ namespace SupraInventoryRelayAgent
     {
         private readonly JavaScriptSerializer _json = new JavaScriptSerializer();
         private readonly Action<string> _log;
+        internal bool LiteRosterUnavailable {get;private set;}=true;
         internal D173ReporterPresenceClient(Action<string> log) { _log = log; }
 
         internal List<ReporterOnlineView> Load(AgentSession session)
@@ -35,7 +36,7 @@ namespace SupraInventoryRelayAgent
             if (session == null || string.IsNullOrWhiteSpace(session.IdToken))
                 throw new InvalidOperationException("AGENT_SESSION_REQUIRED");
             var raw = FirestoreHttpTransport.SendJson(
-                "GET", AgentConfig.ApiBaseUrl + "/api/agent/d173/reporter-online",
+                "GET", AgentConfig.ApiBaseUrl + "/api/agent/d173/reporter-online?include_lite=1",
                 session.IdToken, null,
                 "SUPRA-Inventory-Relay-Agent/" + AgentConfig.AgentBuild,
                 10000, false, _log, "reporter-online", 1);
@@ -48,6 +49,7 @@ namespace SupraInventoryRelayAgent
                 (schema == 2 && source == "AUTHENTICATED_INTERACTIVE_SESSION")))
                 throw new InvalidOperationException("REPORTER_PRESENCE_INVALID_SOURCE");
             var rows = new List<ReporterOnlineView>();
+            LiteRosterUnavailable=!payload.ContainsKey("lite_status")||Convert.ToString(payload["lite_status"])!="OK";
             // New additive v1 sessions are typed Inventory WebSocket connections.
             // Only these authenticated attachments count; never read Firebase
             // user records or foreign app logins to infer online status.
@@ -88,6 +90,7 @@ namespace SupraInventoryRelayAgent
                     });
                     if (rows.Count >= 300) break;
                 }
+                AddLiteSessions(payload,rows);
                 return rows;
             }
             var values = payload.ContainsKey("reporters") ? payload["reporters"] as IEnumerable : null;
@@ -114,7 +117,30 @@ namespace SupraInventoryRelayAgent
                 rows.Add(new ReporterOnlineView { EmployeeCode = code, DisplayName = name, Channel = channel, AppVersion = version });
                 if (rows.Count >= 100) break;
             }
+            AddLiteSessions(payload,rows);
             return rows;
+        }
+        private void AddLiteSessions(Dictionary<string,object> payload,List<ReporterOnlineView> rows)
+        {
+            if(LiteRosterUnavailable)return;
+            var list=payload.ContainsKey("lite_sessions")?payload["lite_sessions"] as IEnumerable:null;
+            if(list==null){LiteRosterUnavailable=true;return;}
+            var added=0;
+            foreach(var value in list){
+                var row=value as Dictionary<string,object>;if(row==null)continue;
+                Func<string,string> get=k=>row.ContainsKey(k)?Convert.ToString(row[k])??"":"";
+                var instance=get("instance_id");var user=get("user_id");var machine=get("machine");var version=get("app_version");
+                DateTimeOffset login;
+                if(!System.Text.RegularExpressions.Regex.IsMatch(instance,@"\Alite-[0-9a-f]{32}\z")||
+                    string.IsNullOrWhiteSpace(user)||user.Length>180||machine.Length>160||
+                    (version.Length>0&&!System.Text.RegularExpressions.Regex.IsMatch(version,@"\A\d{1,5}\.\d{1,5}\.\d{1,5}\z"))||
+                    !DateTimeOffset.TryParse(get("login_at"),out login)||get("connection_status")!="UNKNOWN")continue;
+                rows.Add(new ReporterOnlineView{EmployeeCode=user,UserId=user,DisplayName=machine,Channel="AGENT_LITE",
+                    Role="AGENT_LITE",AppVersion=version,LoginAt=get("login_at"),LastActivityType="LOGIN",
+                    LastActivityAt=get("login_at"),SessionGeneration=login.ToUnixTimeMilliseconds(),
+                    HasConnectionEvidence=false,Connected=false});
+                if(++added>=100)break;
+            }
         }
     }
 }

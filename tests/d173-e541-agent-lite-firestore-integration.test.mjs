@@ -94,3 +94,18 @@ test("real emulator kick authorization verification and replacement fence",async
  await seed("relay_poc_agent_sessions/"+a.uid,claim({...a,instance:"lite-"+"f".repeat(32)}));
  assert.equal(await store.authorizeKick(a,"picker-k",7),null);
 });
+
+
+test("Lite roster reads real current session claims only; Stable replacement disappears",async()=>{
+ const a=actor("9"),now=Date.now();
+ const label=exports.liteMachineLabel("Fixture PC","1.0.0");
+ assert.equal(label,"[Lite 1.0.0] Fixture PC");
+ assert.equal(exports.liteMachineLabel(label,"1.0.1"),"[Lite 1.0.1] Fixture PC");
+ await seed("relay_poc_agent_sessions/"+a.uid,{...claim(a),machine:s(label),claimed_at_ms:n(now)});
+ const env={FIREBASE_PROJECT_ID:project,GOOGLE_RUNTIME_SA_JSON:JSON.stringify({fixture:true})};
+ const first=await exports.readLiteSessionRoster(env);
+ const row=first.find(x=>x.instance_id===a.instance);
+ assert.equal(row.app_version,"1.0.0");assert.equal(row.machine,"Fixture PC");assert.equal(row.connection_status,"UNKNOWN");
+ await seed("relay_poc_agent_sessions/"+a.uid,{...claim(a),agent_instance_id:s("stable-replaced"),machine:s("Fixture PC"),claimed_at_ms:n(now)});
+ assert.equal((await exports.readLiteSessionRoster(env)).some(x=>x.instance_id===a.instance),false);
+});

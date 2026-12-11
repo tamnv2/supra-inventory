@@ -1822,6 +1822,7 @@ namespace SupraInventoryRelayAgent
         {
             return "Phiên ghi nhận · Web/PDA mẫu 5 phút/lần" +
                 (_d173WebPresenceUnavailable ? " · Web không khả dụng" : "") +
+                (_d173ReporterClient==null||_d173ReporterClient.LiteRosterUnavailable?" · Lite chưa xác minh":"")+
                 (primary ? " · PRIMARY" : " · standby");
         }
 
@@ -1836,7 +1837,7 @@ namespace SupraInventoryRelayAgent
                 .Where(x => x != null)
                 .OrderBy(x => string.IsNullOrWhiteSpace(x.LoginAt) ? "9999" : x.LoginAt, StringComparer.Ordinal)
                 .ThenBy(x => x.EmployeeCode ?? "", StringComparer.OrdinalIgnoreCase)
-                .Take(300).ToList();
+                .GroupBy(x=>x.Channel=="AGENT_LITE").SelectMany(g=>g.Take(g.Key?100:300)).ToList();
             RenderPickerOnlineSnapshot();
             var primary = _leaderCoordinator != null && _leaderCoordinator.IsLeader;
             _pickerOnlineStatus.Text = D173OnlineRosterStatus(primary);
@@ -2748,15 +2749,17 @@ namespace SupraInventoryRelayAgent
         private void UpdateD173RosterSummary()
         {
             var agents = _leaderCoordinator == null ? 0 : _leaderCoordinator.OnlineAgents.Count;
+            var lite = _d173ReporterOnline.Count(x=>x.Channel=="AGENT_LITE");
+            var liteUnavailable=_d173ReporterClient==null||_d173ReporterClient.LiteRosterUnavailable;
             var pickers = _pickerOnlineSnapshot.Count;
             var web = _d173ReporterOnline.Count(x => x.Channel == "WEB");
             var reporters = _d173ReporterOnline.Count(x => x.Channel == "ANDROID");
             var webOnline = _d173ReporterOnline.Count(x => x.Channel == "WEB" && x.HasConnectionEvidence && x.Connected);
             var webOffline = _d173ReporterOnline.Count(x => x.Channel == "WEB" && x.HasConnectionEvidence && !x.Connected);
-            var knownTotal = agents + pickers + (_d173WebPresenceUnavailable ? 0 : web + reporters);
+            var knownTotal = agents + lite + pickers + (_d173WebPresenceUnavailable ? 0 : web + reporters);
             var numbers = new[] {
-                (_d173WebPresenceUnavailable ? "≥" : "") + knownTotal.ToString("N0"),
-                agents.ToString("N0"),
+                (_d173WebPresenceUnavailable||liteUnavailable ? "≥" : "") + knownTotal.ToString("N0"),
+                (liteUnavailable?"≥":"")+(agents+lite).ToString("N0"),
                 _d173WebPresenceUnavailable ? "—/—" :
                     webOnline.ToString("N0") + "/" +
                     (webOnline + webOffline).ToString("N0"),
@@ -3063,15 +3066,17 @@ namespace SupraInventoryRelayAgent
                 // distinct typed Tag: Picker-specific commands stay fail-closed.
                 foreach (var reporter in _d173ReporterOnline)
                 {
-                    var rosterChannel = reporter.Channel == "ANDROID" ? "PDA_REPORTER" : "WEB";
+                    var isLite=reporter.Channel=="AGENT_LITE";
+                    var rosterChannel = isLite?"AGENT":reporter.Channel == "ANDROID" ? "PDA_REPORTER" : "WEB";
                     if (_d173RosterFilter != "ALL" && _d173RosterFilter != rosterChannel) continue;
                     var code = string.IsNullOrWhiteSpace(reporter.EmployeeCode) ? "—" : reporter.EmployeeCode;
                     var name = string.IsNullOrWhiteSpace(reporter.DisplayName) ? "—" : reporter.DisplayName;
                     if (!string.IsNullOrWhiteSpace(query) &&
                         code.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0 &&
                         name.IndexOf(query, StringComparison.CurrentCultureIgnoreCase) < 0 &&
-                        (reporter.Role ?? "Reporter").IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0) continue;
-                    var roleLabel = reporter.Role == "ROOT" ? "Root" :
+                        (reporter.Role ?? "Reporter").IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0 &&
+                        (!isLite||"Agent Lite".IndexOf(query,StringComparison.OrdinalIgnoreCase)<0)) continue;
+                    var roleLabel = isLite?"Agent Lite":reporter.Role == "ROOT" ? "Root" :
                         reporter.Role == "ADMIN" ? "Admin" :
                         reporter.Role == "PICKPACK_ADMIN" ? "Quản trị PP" :
                         reporter.Role == "PICKER" ? "Picker Web" : "Reporter";
@@ -3087,15 +3092,16 @@ namespace SupraInventoryRelayAgent
                         (string.IsNullOrWhiteSpace(reporter.ContractorName) ? "—" : reporter.ContractorName) +
                             " - " + code + " - " + name + "\n" + roleLabel,
                         (string.IsNullOrWhiteSpace(reporter.AppVersion) ? "Chưa ghi nhận" : reporter.AppVersion) +
-                            "\n" + rosterChannel,
+                            "\n" + (isLite?"Agent Lite":rosterChannel),
                         E090LocalSessionTime(reporter.LoginAt),
                         (reporter.LastActivityType == "LOGIN" ? "Đăng nhập: " : "Chưa ghi nhận: ") +
                             E090LocalSessionTime(reporter.LastActivityAt),
+                        isLite?"Phiên Lite được giữ · chưa xác minh kết nối":
                         reporter.Channel == "WEB"
                             ? (!reporter.HasConnectionEvidence ? "Chưa xác định · thiếu dữ liệu kết nối" :
                                 (reporter.Connected ? "Online · WebSocket kết nối" : "Offline · WebSocket đã ngắt"))
                             : (reporter.Connected ? "WebSocket kết nối · Chỉ xem" : "Phiên ghi nhận · Chỉ xem"),
-                        "AUTH_SESSION G" + reporter.SessionGeneration);
+                        isLite?"LITE_SESSION · KHÔNG HA":"AUTH_SESSION G" + reporter.SessionGeneration);
                     row.Cells["D173SummarySortKey"].Value = D173SessionSortKey(reporter.LoginAt,
                         rosterChannel + "|" + code + "|" + reporter.SessionGeneration);
                     foreach (var column in new[] { "KickUser", "CallSpecialist", "ResolveContact" })

@@ -40,7 +40,7 @@ import {
 } from "./privileged-auth";
 import { latestAgentAppRelease, latestAgentBrowserBundle, latestLauncherRelease, latestPdaAppRelease, redirectLatestAgentBrowserBundle, redirectLatestAgentBrowserChecksum, redirectLatestAgentChecksum, redirectLatestAgentExe, redirectLatestLauncherApk, redirectLatestLauncherChecksum, redirectLatestPdaApk, redirectPublicPdaApk, redirectLatestPdaChecksum } from "./app-tools";
 import { handleD119Internal } from "./internal-d119";
-import { clearPickerNotificationTargets, deleteLiteNotificationTargetIfUnchanged, mirrorPickerNotificationTarget, publishAgentSupportLogRequest, publishAgentRemoteCommand, publishPickerSessionRevocation, publishPickerShiftCutoffRevocation, reconcileRecentAgentKicks, refreshPickerProjectionBestEffort } from "./firestore-projection";
+import { clearPickerNotificationTargets, deleteLiteNotificationTargetIfUnchanged, mirrorPickerNotificationTarget, publishAgentSupportLogRequest, publishAgentRemoteCommand, publishPickerSessionRevocation, publishPickerShiftCutoffRevocation, readLiteSessionRoster, reconcileRecentAgentKicks, refreshPickerProjectionBestEffort } from "./firestore-projection";
 import { maybeRunRelayAuditExport } from "./relay-audit";
 import { handlePdaRegistryApi, reconcilePdaRegistrySheet } from "./pda-registry";
 import { ensureDailyLauncherPassword, handleLauncherPasswordApi, shouldRetryDailyLauncherPassword, PROJECT_ADMIN_EMAIL } from "./launcher-password";
@@ -2888,7 +2888,13 @@ export default {
 
       if (request.method === "GET" && url.pathname === "/api/agent/d173/reporter-online") {
         // D173: role-limited AGENT token; no arbitrary Web/Android session.
-        return authorizedAgentRead(request, env, "reporter-online");
+        const result=await authorizedAgentRead(request,env,"reporter-online");
+        if(!result.ok||url.searchParams.get("include_lite")!=="1")return result;
+        // Reuse the existing authorized roster request and cadence. No new
+        // timer, listener, HA query or separate client request.
+        const payload=await result.json() as Record<string,unknown>;
+        try{return json({...payload,lite_status:"OK",lite_sessions:await readLiteSessionRoster(env)});}
+        catch{return json({...payload,lite_status:"UNAVAILABLE",lite_sessions:[]});}
       }
 
       const readResponse = await handleReadApi(request, env);

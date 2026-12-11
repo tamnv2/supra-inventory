@@ -606,6 +606,48 @@ export interface AgentLiteClaim {
   machine: string;
   updateTime: string;
 }
+// Presentation metadata only: the existing machine field is a display
+// string, never identity or authority. Retains compatibility with v195's
+// five-field session CAS and avoids an additional document or index.
+export function liteMachineLabel(machine:string,version:string):string {
+  const raw=machine.replace(/^\[Lite [0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}\] /,"");
+  return /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(version)
+    ? ("[Lite "+version+"] "+raw).slice(0,160):machine;
+}
+
+// Read current shared claims only, never HA candidates. A retained Agent
+// session does not prove a connected process, so no online/heartbeat claim.
+export async function readLiteSessionRoster(env:ProjectionWriteEnv) {
+  const token=await accessToken(env);
+  const endpoint="https://firestore.googleapis.com/v1/projects/"+encodeURIComponent(env.FIREBASE_PROJECT_ID)+"/databases/(default)/documents:runQuery";
+  const path="agent_instance_id";
+  const result=await fetch(endpoint,{method:"POST",headers:{authorization:"Bearer "+token,"content-type":"application/json",accept:"application/json"},
+    body:JSON.stringify({structuredQuery:{
+      from:[{collectionId:"relay_poc_agent_sessions"}],
+      select:{fields:["agent_instance_id","agent_admin_user_id","machine","claimed_at_ms"].map(fieldPath=>({fieldPath}))},
+      where:{compositeFilter:{op:"AND",filters:[
+        {fieldFilter:{field:{fieldPath:path},op:"GREATER_THAN_OR_EQUAL",value:{stringValue:"lite-"}}},
+        {fieldFilter:{field:{fieldPath:path},op:"LESS_THAN",value:{stringValue:"lite."}}}
+      ]}},limit:101
+    }})});
+  if(!result.ok)throw new Error("LITE_ROSTER_QUERY_HTTP_"+result.status);
+  const response=await result.json() as Array<{document?:{fields?:Record<string,FirestoreValue>}}>;
+  if(!Array.isArray(response))throw new Error("LITE_ROSTER_QUERY_INVALID");
+  const docs=response.filter(row=>row.document);
+  if(docs.length>100)throw new Error("LITE_ROSTER_LIMIT");
+  return docs.flatMap(row=>{
+    const fields=row.document?.fields;
+    const get=(key:string)=>{const v=fields?.[key];return v&&"stringValue" in v?v.stringValue:"";};
+    const instance=get("agent_instance_id"),user=get("agent_admin_user_id"),label=get("machine");
+    const stamp=fields?.claimed_at_ms;const at=stamp&&"integerValue" in stamp?Number(stamp.integerValue):NaN;
+    if(!/^lite-[0-9a-f]{32}$/.test(instance)||!user||user.length>180||label.length>160||
+       !Number.isSafeInteger(at)||at<=0||at>Date.now()+30000)return [];
+    const version=label.match(/^\[Lite (\d{1,5}\.\d{1,5}\.\d{1,5})\] /);
+    return [{user_id:user,instance_id:instance,machine:version?label.slice(version[0].length):label,
+      app_version:version?version[1]:"",login_at:new Date(at).toISOString(),connection_status:"UNKNOWN"}];
+  });
+}
+
 export function agentLiteSessionStore(env: ProjectionWriteEnv) {
   function url(uid: string): string {
     if (!uid || uid.length > 128 || /[\/\x00-\x1f\x7f]/.test(uid)) throw new Error("LITE_UID_INVALID");
@@ -647,6 +689,15 @@ export function agentLiteSessionStore(env: ProjectionWriteEnv) {
       });
       if (race(response.status)) return false;
       if (!response.ok) throw new Error("LITE_SESSION_CLAIM_HTTP_" + response.status);
+      return true;
+    },
+    async updateMachineLabel(current:AgentLiteClaim,machine:string):Promise<boolean>{
+      if(machine===current.machine)return true;
+      if(!/^lite-[0-9a-f]{32}$/.test(current.instance)||!machine||machine.length>160||!current.updateTime)return false;
+      const query=new URLSearchParams({"updateMask.fieldPaths":"machine","currentDocument.updateTime":current.updateTime});
+      const response=await fetch(url(current.uid)+"?"+query,{method:"PATCH",headers:await headers(),body:JSON.stringify(document({machine}))});
+      if(race(response.status)||response.status===404)return false;
+      if(!response.ok)throw new Error("LITE_SESSION_METADATA_HTTP_"+response.status);
       return true;
     },
     async release(current: AgentLiteClaim): Promise<boolean> {

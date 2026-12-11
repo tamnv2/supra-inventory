@@ -15549,24 +15549,19 @@
       "status": "PASS_NATIVE_REST_GRPC_PDA_PARSERS__LIVE_WMS_PENDING"
     },
     "latest_verified_ci": {
-      "sha": "39c8da2afdb450da2aef11669d571c4db8209fd7",
+      "sha": "4d23d6bfbd4fe33dd61bcf32c1396bb98b4b28fd",
       "workflow_counts": {
-        "success": 30,
-        "skipped": 28,
+        "skipped": 30,
+        "in_progress": 2,
+        "success": 29,
         "failure": 16
       },
-      "native": 48824930967,
-      "scoped": 48824930281,
-      "authority": 48824930357,
-      "state": 48824930439,
-      "isolation": 48824931224,
-      "firestore_security": 48824933691,
-      "required_ruleset": 23574276,
-      "required_checks": [
-        "authority",
-        "continuity"
-      ],
-      "classic_protection_api": "FORBIDDEN_403"
+      "native": 48828496110,
+      "scoped": 48828503249,
+      "authority": 48828495855,
+      "state": 48828496322,
+      "isolation": 48828496371,
+      "rules": 48828496318
     },
     "client_revocation_repair": {
       "status": "EXACT_NATIVE_ACCOUNT_RESET_AND_REVOCATION_TEST_PASS",
@@ -15577,7 +15572,14 @@
     "reconciled_main_sha": "38c75cba7821271f0526685e893653c4acc0dd19",
     "portable": {
       "owner_approved": true,
-      "artifact": "SUPRA.Agent.Lite.1.0.0.exe",
+      "artifact": {
+        "sha": "93f938a8eeaad718ebbde47db5c80a7a0f4f6a76",
+        "run": 48827745086,
+        "id": 16546985337,
+        "exe_bytes": 6680576,
+        "exe_sha256": "d5904c71da835b160822c7bae51e583673de151f90eec2addb25133714287cb0",
+        "candidate_only": true
+      },
       "status": "SOURCE_CANDIDATE__EXACT_PORTABLE_CI_PENDING",
       "setup": "SUPERSEDED",
       "ota": "DIRECT_EXE_ATOMIC_REPLACE_SELF_TEST_ROLLBACK",
@@ -15595,10 +15597,20 @@
       }
     },
     "kick_repair": {
-      "status": "SOURCE_CANDIDATE__EXACT_CI_PENDING",
+      "status": "EXACT_SCOPED_AUTH_AND_EMULATOR_PASS__CROSS_PROVIDER_FIELD_PENDING",
       "authorization": "FIRESTORE_TRANSACTION_VERIFY_THEN_CORE_STRICT_GENERATION",
       "signal": "MONOTONIC_MAX",
-      "cleanup": "GENERATION_SCOPE_AND_NOTIFICATION_CAS"
+      "cleanup": "GENERATION_SCOPE_AND_NOTIFICATION_CAS",
+      "verified_sha": "4d23d6bfbd4fe33dd61bcf32c1396bb98b4b28fd",
+      "verified_run": 48828503249
+    },
+    "roster_visibility": {
+      "status": "SOURCE_CANDIDATE__EXACT_CI_PENDING",
+      "authority": "CURRENT_SHARED_SESSION_CLAIM",
+      "transport": "EXISTING_AUTHORIZED_ROSTER_CADENCE__NO_NEW_TIMER",
+      "connection": "UNKNOWN_UNLESS_PROVEN",
+      "ha": "EXCLUDED",
+      "limit": 100
     }
   }
 }
