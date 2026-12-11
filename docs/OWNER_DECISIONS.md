@@ -5592,3 +5592,7 @@ Owner orders complete code and priority release for direct testing, within the a
 
 ## D173-E542 — Owner Agent Lite field follow-up (2026-12-12)
 Owner approves the final WinForms layout drawing, automatic device-list updates like the operational Agent, SUPRA Lite icon, no completed local history, close-to-tray and explicit protected exit, plus E140 Picker unlock. Owner explicitly orders implementation, testing and gated release. Pending exact-ID recovery only; current authenticated Lite capability remains separate, no general Agent/HA/ACK permission. Existing registered resources only, no new collection or service; D172, Agent196, Host14, accepted base and technical Stable unchanged. No incomplete release, no inferred full FIELD/OWNER PASS.
+
+### D173-E542 — Owner final Lite UI approval (2026-12-12)
+
+2026-12-12 Owner explicitly approves the neutral final Lite UI proposal exactly as previously rendered: 1150x720 default, 850x550 minimum, Segoe UI, white/gray surfaces, #235A91 primary, #A52C30 destructive accent, 34px buttons/rows, no gradients/shadows/animation, existing eight roster columns, existing controls, no completed history, preserve original icon. Native Windows screenshot/DPI comparison required before visual acceptance; design approval is not FIELD/OWNER PASS. Owner requires all exposed Lite business capabilities to work reliably like main Agent and applicable future common changes to be synchronized across editions.
