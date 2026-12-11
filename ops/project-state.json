@@ -15458,21 +15458,26 @@
     "native_source": "CODED_WINFORMS_DPAPI_RELAY_LISTENER_ROSTER__WINDOWS_CI_PENDING",
     "installer_source": "CODED_INNO_CANDIDATE__NO_RELEASE_OR_SIGNING",
     "native_candidate_ci": {
-      "sha": "187c7720a1e47be5006fc35b041608a082261228",
-      "run": 48804650774,
-      "job": 150051620598,
+      "sha": "35c09b287e18f52cd0daa9fc4d7cef353f7432f6",
+      "run": 48805478508,
+      "job": 150054541299,
       "status": "PASS_BUILD_INSTALL_UPGRADE_ROLLBACK_UNINSTALL_RELEASED_V195_BINARY_ISOLATION",
-      "artifact_id": 16533396473,
-      "setup_bytes": 6201295,
-      "setup_sha256": "73c076f1e21a8c6a32c263af37ec43dc65b1713a41d897dc0eae4e48ac7335c6"
+      "artifact_id": 16534396803,
+      "setup_bytes": 6201399,
+      "setup_sha256": "32770ae2a8fef5ba2fc1d048330cc93edf1e12c7033ef8a835f70f4821a337ea"
     },
     "scoped_ci": {
-      "sha": "187c7720a1e47be5006fc35b041608a082261228",
-      "auth": 48804653369,
-      "rules_scope": 48804650458,
-      "d172": 48804650025,
-      "authority": 48804649994,
-      "state": 48804649874
+      "sha": "35c09b287e18f52cd0daa9fc4d7cef353f7432f6",
+      "auth": 48805478495,
+      "rules_scope": 48805478430,
+      "emulator": 48805480056,
+      "d172": 48805480081,
+      "authority": 48805479366,
+      "state": 48805481887,
+      "success": 28,
+      "failure": 14,
+      "skipped": 28,
+      "in_progress": 4
     },
     "roster_source": "CODED_CURRENT_GENERATION_CALL_CHAT_END_KICK__EXACT_TEST_PENDING",
     "roster_candidate_ci": {
@@ -15497,6 +15502,11 @@
     },
     "coexistence_test": "PASS_RELEASED_V195_BINARY_NETWORK_FREE__MIXED_FIELD_PENDING",
     "rules_guard": "PASS_EXACT_E541_PR_SCOPE_AND_FULL_EMULATOR__NO_PROVIDER_PERMISSION",
-    "native_transport_test": "CODED_ACTUAL_REST_GRPC_PARSER_TEST__EXACT_CI_PENDING"
+    "native_transport_test": {
+      "sha": "35c09b287e18f52cd0daa9fc4d7cef353f7432f6",
+      "run": 48805479377,
+      "job": 150054544051,
+      "status": "PASS_NATIVE_REST_GRPC_PDA_PARSERS__LIVE_WMS_PENDING"
+    }
   }
 }
