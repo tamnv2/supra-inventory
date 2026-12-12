@@ -1,0 +1,7 @@
+# PDA Manager 0.4.0 service candidate — 2026-12-12
+
+Owner approved Launcher 0.4.0 ALL OPTIONAL and separate portable PDA Manager 1.0.0, with Inventory as temporary read-only employee source, service as relay and local EXE as long-term history authority. This is an additive source candidate for the existing official production Worker / InventoryCore, not a deployment. No new resources, Web UI, Agent195 release, existing business route, D172 data/code or historical Stable changes. D173-E541 release recovery remains separate.
+
+Implemented: exact active employee lookup through existing users data; narrow authenticated Agent-management endpoints; per-device random credential digest (registry DeviceKey is not authentication); isolated current device/loan/app/policy tables; concurrent manager cursors and acknowledgement queue, per-employee limit, return pending until PDA confirmation, per-package/cert global or device policy revision, delta snapshots, bounded input. No production data used.
+
+Pending: independent full Worker/D172 regression, service security review (enrollment/credential rotation/revocation, manager retirement, queue recovery), authenticated device provisioning, offline session conflict and replay reconciliation, local history bootstrap/backup, full EXE and APK transport wiring, production field verification. No production deploy or release. Do not merge while required gates are missing. The new endpoints accept Agent-channel authenticated administrative users only; existing Web user management and Android sessions are unchanged.
