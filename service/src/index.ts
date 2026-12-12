@@ -2871,6 +2871,44 @@ export default {
       const launcherPasswordResponse = await handleLauncherPasswordApi(request, env);
       if (launcherPasswordResponse) return launcherPasswordResponse;
 
+      // PDA Manager has its own narrow authenticated boundary. Never reuse
+      // Web interactive sessions or forward caller-provided actor headers.
+      const pdamAdmin = /^\/api\/agent\/pda-manager\/v1\/(employee|register|enroll|sync|ack|limit|policy|return)$/.exec(url.pathname);
+      const pdamDevice = /^\/api\/pda\/manager\/v1\/(sync|apps|borrow|offline-borrow|return-ack)$/.exec(url.pathname);
+      if (pdamAdmin || pdamDevice) {
+        if(request.method!=="POST")return json({error:"METHOD_NOT_ALLOWED"},405);
+        const headers=new Headers({"content-type":"application/json"});
+        if(pdamAdmin){
+          const operator=await requireAgentUser(request,env,["ADMIN","PICKPACK_ADMIN"]);
+          headers.set("x-pdam-actor",operator.user_id);
+        }else{
+          const key=request.headers.get("x-pda-device-key")||"";
+          const token=request.headers.get("x-pda-device-token")||"";
+          if(!/^[a-f0-9]{64}$/.test(key)||! /^[a-f0-9]{64}$/.test(token))return json({error:"DEVICE_CREDENTIAL_REQUIRED"},401);
+          headers.set("x-pdam-device",key);
+          headers.set("x-pdam-token",token);
+        }
+        const maximum=262144;
+        if(Number(request.headers.get("content-length")||0)>maximum)return json({error:"PAYLOAD_TOO_LARGE"},413);
+        const reader=request.body?.getReader();
+        if(!reader)return json({error:"INVALID_JSON"},400);
+        const decoder=new TextDecoder("utf-8",{fatal:true});
+        let length=0,raw="";
+        try{
+          for(;;){
+            const chunk=await reader.read();if(chunk.done)break;
+            length+=chunk.value.byteLength;
+            if(length>maximum){await reader.cancel();return json({error:"PAYLOAD_TOO_LARGE"},413);}
+            raw+=decoder.decode(chunk.value,{stream:true});
+          }
+          raw+=decoder.decode();
+        }catch{return json({error:"INVALID_JSON"},400);}
+        const kind=pdamAdmin?"admin":"device";
+        const operation=(pdamAdmin||pdamDevice)![1];
+        return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/"+kind+"/"+operation,
+          {method:"POST",headers,body:raw});
+      }
+
       const pdaRegistryResponse = await handlePdaRegistryApi(request, env);
       if (pdaRegistryResponse) return pdaRegistryResponse;
 
