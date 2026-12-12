@@ -76,3 +76,13 @@ test("actual websocket close scopes old Android generation, preserving new Andro
  const res=await close({getWebSockets:()=>sockets},new Request("https://core.invalid",{method:"POST",body:JSON.stringify({user_id:"picker",client_type:"ANDROID",session_generation:7,reason:"session-kicked"})}));
  assert.equal(res.status,200);assert.deepEqual(closed,[0]);assert.equal((await res.json()).closed,1);
 });
+
+test("Lite roster invalidation is isolated, data-free and expiry fenced",()=>{
+ const src=readFileSync(new URL("../service/src/d173-agent-lite-roster-stream.ts",import.meta.url),"utf8");
+ const notify=compile(src.replace(/export /g,"")+"\nnotifyLiteRosterSockets;");
+ const now=10000,sent=[],closed=[];
+ const socket=(uid,expiry,i)=>({deserializeAttachment:()=>({lite_roster_uid:uid,lite_roster_expires_at_ms:expiry}),send:x=>sent.push([i,JSON.parse(x)]),close:code=>closed.push([i,code])});
+ notify({getWebSockets:tag=>{assert.equal(tag,"e541-lite-roster");return [socket("fixture",now+1,1),socket("old",now,2),socket("",now+1,3),{deserializeAttachment:()=>{throw Error("closed")}},socket("other",now+10,4)];}},now);
+ assert.deepEqual(sent,[[1,{type:"roster_changed"}],[4,{type:"roster_changed"}]]);
+ assert.deepEqual(closed,[[2,4401],[3,4401]]);
+});

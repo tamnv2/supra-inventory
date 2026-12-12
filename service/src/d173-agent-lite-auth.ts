@@ -28,6 +28,7 @@ interface AuthDeps<T extends AgentLiteUser> {
   exchange: (customToken: string) => Promise<{ id_token: string; refresh_token: string; expires_in: number }>;
   privileged?: (user:T)=>boolean;
   interactiveRoster?: (actor:AgentLiteRelayActor)=>Promise<Response>;
+  rosterStream?: (actor:AgentLiteRelayActor,expiresAtMs:number)=>Promise<Response>;
   kick?: (actor:AgentLiteRelayActor,target:{user_id:string;firebase_uid:string;generation:number;notification_update_time:string},requestId:string)=>Promise<Response>;
 }
 
@@ -109,10 +110,17 @@ async function handleRelay<T extends AgentLiteUser>(request: Request, env: LiteE
     employeeCode:(user.employee_code||"").slice(0,64),displayName:user.display_name.slice(0,160),role:user.role,
   };
   const store = agentLiteRelayStore(env);
+  if(path==="/api/agent-lite/relay/roster-stream"&&request.method==="GET"){
+    if((request.headers.get("Upgrade")||"").toLowerCase()!=="websocket")return deny("WEBSOCKET_UPGRADE_REQUIRED",426);
+    const expiresAtMs=Number(identity.expiresAt)*1000;
+    if(!Number.isSafeInteger(expiresAtMs)||expiresAtMs<=Date.now()||!deps.rosterStream)return deny("LITE_STREAM_UNAVAILABLE",503);
+    assertCurrent(await agentLiteSessionStore(env).read(identity.uid),user,actor.instance);
+    return deps.rosterStream(actor,expiresAtMs);
+  }
   if (path === "/api/agent-lite/relay/roster" && request.method === "GET") {
     const state=await store.roster(actor);
     if(state.status!=="OK")return reply(state,state.status==="SESSION_REPLACED"?401:503);
-    // Explicit refresh only. Additional rows never grant management/HA rights.
+    // Scoped snapshots on roster invalidation or explicit refresh; no direct roster grant.
     const [lite,interactive]=await Promise.allSettled([
       readLiteSessionRoster(env),
       deps.interactiveRoster?deps.interactiveRoster(actor).then(async r=>{

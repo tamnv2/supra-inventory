@@ -10,6 +10,7 @@ import { handleReadModelCoreRequest } from "./read-model-core";
 import { d173LocalNamespace, handleD173WebSocketFrame } from "./d173-command-protocol";
 import { scheduleD173ShortageFcm } from "./business-api";
 import { handleNotificationCoreRequest } from "./notifications-core";
+import { openLiteRosterSocket, notifyLiteRosterSockets } from "./d173-agent-lite-roster-stream";
 import { handleUserManagementCoreRequest } from "./user-management-core";
 import { handleArchiveCoreRequest } from "./archive-core";
 import { handleSystemMetricsCoreRequest } from "./system-metrics-core";
@@ -1178,7 +1179,7 @@ export class InventoryCore {
 
     // Separate internal read-only Lite capability. Worker has already verified
     // the signed actor and current shared claim in the roster transaction.
-    if(request.method==="GET"&&url.pathname==="/authorized/agent/lite-roster"){
+    if(request.method==="GET"&&["/authorized/agent/lite-roster","/authorized/agent/lite-roster-stream"].includes(url.pathname)){
       const uid=String(request.headers.get("x-supra-auth-uid")||"").trim();
       if(!uid||request.headers.get("x-supra-session-channel")!=="AGENT_LITE")
         return response({error:"LITE_SESSION_REQUIRED"},401);
@@ -1186,6 +1187,7 @@ export class InventoryCore {
       if(!user||user.status!=="ACTIVE"||Number(user.firebase_agent_ready||0)!==1||
          user.base_role!==user.role||!["ADMIN","PICKPACK_ADMIN"].includes(user.role))
         return response({error:"LITE_OPERATOR_REQUIRED"},403);
+      if(url.pathname==="/authorized/agent/lite-roster-stream")return openLiteRosterSocket(this.state,request,uid,Number(request.headers.get("x-supra-auth-expires-at-ms")));
       return (await handleReadModelCoreRequest(this.state,
         new Request("https://inventory-core.internal/read/realtime/agent-reporters")))||response({error:"not_found"},404);
     }
@@ -2656,7 +2658,12 @@ export class InventoryCore {
     if (userManagement) return userManagement;
 
     const notifications = await handleNotificationCoreRequest(this.state, request);
-    if (notifications) return notifications;
+    if(notifications){
+      if(notifications.ok&&request.method==="PUT"&&url.pathname==="/notifications/online-pickers/projection-ack"){
+        try{notifyLiteRosterSockets(this.state);}catch{/* no impact on login/logout authority */}
+      }
+      return notifications;
+    }
 
     const systemReset = await handleSystemResetCoreRequest(this.state, request);
     if (systemReset) return systemReset;

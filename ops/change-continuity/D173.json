@@ -3,16 +3,16 @@
   "project_key": "supra-inventory",
   "source_repo": "tamnv2/supra-inventory",
   "change_id": "D173",
-  "working_branch": "fix/d173-e541-release-recovery",
-  "pr": 1017,
+  "working_branch": "docs/d173-e541-lite-field-fail-20261212",
+  "pr": 1019,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
     "id": "D173-E541",
     "date_vn": "2026-12-11",
-    "summary": "E541 protected partial rollout and release-only recovery",
-    "status": "COMPATIBILITY_PARTIAL_DEPLOY__WORKER_RTDB_PASS__FIRESTORE_AGENT196_RECOVERY_PENDING",
-    "branch": "fix/d173-e541-release-recovery",
-    "pr": 1017,
+    "summary": "Owner FIELD FAIL and E541 field repair source candidate",
+    "status": "FIELD_FAIL_REPAIR_SOURCE_CANDIDATE__CI_AND_LIVE_ACCEPTANCE_PENDING",
+    "branch": "docs/d173-e541-lite-field-fail-20261212",
+    "pr": 1019,
     "field_pass": false,
     "owner_pass": false
   },
@@ -12269,7 +12269,7 @@
       "kind": "OWNER_COMMAND",
       "owner_approval": true,
       "topic": "Owner approves Agent Lite v1.0.0 and minimum compatible C# Agent Stable changes",
-      "status": "COMPATIBILITY_PARTIAL_DEPLOY__WORKER_RTDB_PASS__FIRESTORE_AGENT196_RECOVERY_PENDING",
+      "status": "FIELD_FAIL_REPAIR_SOURCE_CANDIDATE__CI_AND_LIVE_ACCEPTANCE_PENDING",
       "facts": [
         "Use C# v195 and Host14 as the sole current Stable baseline; no Rust reuse. Independent Lite EXE/data/OTA. Lite displays current roster and existing role-scoped contacts/kicks; submit Picklist through current relay, display own daily history and ACK. No browser, WMS mutation, SKU producer or HA candidacy in Lite. Share per-account Agent session exclusivity, conflict confirmation, protected logout/exit, tray and runtime lifecycle; different accounts may coexist on one PC.",
         "Owner authorizes code, tests and scoped rollout only after exact required security, component and protected release gates. No new resources, D172 business changes, technical Stable environment promotion or accepted-base promotion.",
@@ -12326,15 +12326,16 @@
         "Recovery PR1017 initial exact HEAD 8664b5cc: Authority 48849827027, D172 48849827015, Firestore read-only 48849827055 and Linux metadata/UTF8 fixtures PASS. Continuity 48849827095 and E022 48849827130 FAIL solely because last_checkpoint date was changed instead of preserving immutable E541 entry date. Correct pointer/date coupling using actual PR1017 and original entry date; no guard change and no runtime source change. Recovery release remains gated.",
         "2026-12-12 Owner direct test of latest Agent Lite candidate: FIELD FAIL, kick user unsuccessful, PDA online list requires manual refresh instead of operational Agent-style automatic synchronization, controls including inputs not vertically centered on each row, overall approved business logic not accepted. No official Lite release, FIELD or OWNER PASS. Exact installed candidate hash and live error trace not supplied; do not infer specific kick root cause.",
         "Main f6a140d0721da32dacb706f88d04a9a03bbfccb8 source inspection: relay-agent-lite/Program.cs lines 278-279 use unaligned FlowLayoutPanel; roster refresh at 302/317/350/423 only on user action, restore/login and roster action; service/src/d173-agent-lite-auth.ts line 115 explicitly refresh-only. Kick handler exists at client 398-424 and Worker 150-159 with generation and session checks; actual failure cause requires live sanitized trace and end-to-end evidence. PR1017 final receipt verifies Agent196 compatibility rollout; Lite official release remains gated, candidate 137649d0b3010f44d306d54ce692f4e3f399f74b not official.",
-        "Field repair acceptance: reuse existing authenticated roster change notification/cadence without broad direct Firebase permissions or additional polling; synchronize initial/reconnect and online/offline changes, preserve selection and avoid stale generation. Compare role-scoped kick flow to operational Agent, verify exact generation and actual PDA session revocation, deny stale/unauthorized requests. Vertically center all same-row inputs/labels/buttons and grid cells at supported DPI. Retest all five acceptance groups in docs/D173_E541_AGENT_LITE_SCOPE_2026-12-11.md, including mixed clients, usage and lifecycle. No app code or deployment in this evidence-only checkpoint; preserve D172, existing compatibility runtime and accepted base. Field root-cause trace and authenticated mixed-fleet tests remain unavailable."
+        "Field repair acceptance: reuse existing authenticated roster change notification/cadence without broad direct Firebase permissions or additional polling; synchronize initial/reconnect and online/offline changes, preserve selection and avoid stale generation. Compare role-scoped kick flow to operational Agent, verify exact generation and actual PDA session revocation, deny stale/unauthorized requests. Vertically center all same-row inputs/labels/buttons and grid cells at supported DPI. Retest all five acceptance groups in docs/D173_E541_AGENT_LITE_SCOPE_2026-12-11.md, including mixed clients, usage and lifecycle. No app code or deployment in this evidence-only checkpoint; preserve D172, existing compatibility runtime and accepted base. Field root-cause trace and authenticated mixed-fleet tests remain unavailable.",
+        "Owner 2026-12-12 directs maximum priority repair and full acceptance. Candidate reuses existing InventoryCore projection acknowledgement and isolated hibernating socket for data-free roster invalidation; authenticated snapshots, no direct Firebase grant, new provider resource or timer polling. Session-bound stream/reconnect, queued invalidation during busy UI, row selection preservation, vertical alignment and strict kick receipt/cleanup. Redundant preliminary Core read removed; strict transaction unchanged. Actual kick root cause and live delivery, independent fleet/readiness events, full business/usage acceptance and exact CI remain pending. No official release or Rules/Agent196/Android/Web/D172 mutation."
       ],
       "evidence": "Exact main d819cf329c9db8b3641f5ce4a8cce9681457ac11; relay-agent/Program.cs, FirestoreAgentSessionGate.cs, FirestoreAgentLeaderCoordinator.cs, FirestoreConfirmationTransport.cs, D119AgentFeatures.cs; firebase/firestore.rules lines 122–160, 316–409, 529–550; service/src/index.ts. PR1015 receipt not merged. Source-only label changes below; no Windows build executed. Draft PR #1016 opened; initial exact-source CI queued/in progress, not a PASS. Initial source commit bd76512e662035586f204acc5e51e6243ddbe00e.; pre-change CI runs 48780118854, 48780119478, 48780118706; PR1015 HEAD 6c93b4186c8a681c285327eb5ec8d7ea0e947811.; ba4dfdd exact CI 20 success/15 failure/26 skipped; run IDs 48782039763, 48782039164, 48782039219, 48782039660, 48782039459, 48782039151.; auth CI failure 48787511838/149991612349; D172 shared typecheck failure 48787511159/149991610473; prior exact SHA 3f3672f067204ac5b0ef02e0b7ebb57e4c89f959.",
-      "next_action": "Complete protected Firestore/Agent196 recovery only; verify runtime receipts; then authenticated mixed-fleet/usage acceptance and official Lite release.",
-      "working_branch": "fix/d173-e541-release-recovery",
+      "next_action": "Run exact source CI and native build; diagnose actual kick failure, verify event convergence, full business, mixed fleet and usage; official release remains gated.",
+      "working_branch": "docs/d173-e541-lite-field-fail-20261212",
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true,
-      "working_pr": 1017
+      "working_pr": 1019
     }
   ],
   "resume": {
@@ -12419,7 +12420,7 @@
       "D173-E293 2026-11-21 Production Web3.3.25 exact main b566f532, push Worker/Web run 44893780330 attempt1 SUCCESS; live official domain GET/health HTTP200 source match, SQLite17/17 operational7/7, Auth/API/OAuth/PDA smoke PASS; FIELD/OWNER pending."
     ],
     "in_progress": [
-      "E541 portable/account auth/OTA exact 703684a PASS; full roster/filter and combined readiness candidate added, exact new CI pending; field mixed-fleet/Kick/provider usage, legacy failures, distribution and compatible Stable rollout unresolved."
+      "E541 FIELD FAIL repair PR1019 candidate; exact CI and live acceptance pending."
     ],
     "pending_approval": [
       "E165 2h log cadence 06/08/10/12/14/16/18/20/22/00; Web-to-Service buffered delivery and Service automatic Drive archive; NO LOG CODE until Owner chooses.",
@@ -12436,10 +12437,10 @@
       "D173-E174 proposed full 10-slot log queue/ACK redesign for Android/Agent/Web/Service needs owner review before separate runtime release."
     ],
     "blocked": [
-      "E541 live mixed-fleet/operational verification, scoped release gate and independently verified signature not established. No incomplete release; preserve v195 and D172."
+      "Live authenticated field traces and actual mixed-fleet/usage acceptance unavailable; official Lite release gated."
     ],
     "next_actions": [
-      "Verify full roster/readiness exact native, auth, emulator, isolation/authority/continuity. Classify actual failed and skipped mandatory jobs, complete real mixed-client/HA and usage acceptance, protect signed independent distribution; no incomplete release."
+      "Verify exact source CI/native artifact, remaining business logic, actual mixed-fleet and usage gates before official release."
     ],
     "release_boundary": "E541_OWNER_APPROVED_SCOPED_IMPLEMENTATION_AND_GATED_ROLLOUT__RUST_CANCELLED__NO_INCOMPLETE_RELEASE__D172_HOLD__STABLE_OWNER_GATED",
     "pending": []

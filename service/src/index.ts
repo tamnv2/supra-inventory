@@ -1830,11 +1830,11 @@ export default {
           interactiveRoster: actor => coreStub(env).fetch("https://inventory-core.internal/authorized/agent/lite-roster",{
             headers:{"x-supra-auth-uid":actor.uid,"x-supra-session-channel":"AGENT_LITE"}
           }),
+          rosterStream:(actor,expiresAtMs)=>coreStub(env).fetch("https://inventory-core.internal/authorized/agent/lite-roster-stream",{
+            headers:{"Upgrade":"websocket","x-supra-auth-uid":actor.uid,"x-supra-session-channel":"AGENT_LITE","x-supra-auth-expires-at-ms":String(expiresAtMs)}
+          }),
           kick: async (actor,target,requestId) => {
-            const picker=await getUserByFirebaseUid(env,target.firebase_uid);
-            if(!picker||picker.user_id!==target.user_id||picker.role!=="PICKER"||picker.base_role!=="PICKER"||
-              picker.status!=="ACTIVE"||picker.android_session_generation!==target.generation||
-              !picker.android_session_started_at)return json({error:"LITE_TARGET_CHANGED"},409);
+            // Core validates uid, role, status and generation atomically; avoid duplicate DO preflight.
             // Never force-revoke a newer PDA generation.
             const response=await coreStub(env).fetch("https://inventory-core.internal/auth/revoke-android-session",{
               method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify({
@@ -1846,16 +1846,18 @@ export default {
             if(!response.ok||payload.status!=="android_session_revoked")return json({error:"LITE_TARGET_CHANGED"},409);
             const generation=Number(payload.revoked_generation);
             if(!Number.isSafeInteger(generation)||generation!==target.generation+1)return json({error:"LITE_KICK_UNCERTAIN"},502);
+            let signaled=true;
             try{
               // Existing monotonic maximum transform prevents a late signal
               // from lowering a newer generation fence.
               await publishPickerShiftCutoffRevocation(env,{user_id:target.user_id,firebase_uid:target.firebase_uid,
                 revoked_generation:generation,kicked_at_ms:Date.now()});
-            }catch{return json({error:"PICKER_SESSION_SIGNAL_FAILED",authority_revoked:true},502);}
+            }catch{signaled=false;}
+            // Generation already committed; finish scoped cleanup even if the signal failed.
             await closeUserRealtime(env,target.user_id,"ANDROID","session-kicked",target.generation);
             await deleteLiteNotificationTargetIfUnchanged(env,target.user_id,target.notification_update_time).catch(()=>undefined);
             await refreshPickerProjectionBestEffort(env,"AGENT_KICK",[{user_id:target.user_id,session_generation:generation}]).catch(()=>undefined);
-            return json({status:"OK",revoked_generation:generation});
+            return json({status:signaled?"OK":"SIGNAL_PENDING",authority_revoked:true,revoked_generation:generation},signaled?200:502);
           },
         });
       }

@@ -14,6 +14,33 @@ if pr["head"]["ref"] == "fix/d173-e541-release-recovery":
     pr_scope()
     raise SystemExit(0)
 repo = "tamnv2/supra-inventory"
+if pr["number"] == 1019 and pr["head"]["ref"] == "docs/d173-e541-lite-field-fail-20261212":
+    base = "f6a140d0721da32dacb706f88d04a9a03bbfccb8"
+    head = pr["head"]["sha"]
+    require(pr["head"]["repo"]["full_name"] == repo and pr["base"]["repo"]["full_name"] == repo, "field repair repository")
+    require(pr["base"]["sha"] == base and pr["base"]["ref"] == "main" and git("merge-base",base,head)==base, "field repair exact base")
+    require(git("rev-parse","HEAD^{tree}")==git("rev-parse",head+"^{tree}"), "field repair checkout tree")
+    allowed=set("""relay-agent-lite/Program.cs
+service/src/d173-agent-lite-auth.ts
+service/src/index.ts
+service/src/core.ts
+tests/d173-e541-agent-lite-core.test.mjs
+tools/d173_e541_source_guard.py
+ops/change-continuity/D173.json
+ops/project-state.json
+ops/authority-manifest.json
+ops/current-context.json
+docs/D173_E541_AGENT_LITE_SCOPE_2026-12-11.md
+service/src/d173-agent-lite-roster-stream.ts""".splitlines())
+    changed=set(git("diff","--name-only",base,head).splitlines())
+    require(bool(changed) and changed<=allowed,"field repair unexpected paths: "+repr(sorted(changed-allowed)))
+    state=json.loads(Path("ops/project-state.json").read_text())["d173_agent_lite"]
+    journal=json.loads(Path("ops/change-continuity/D173.json").read_text())
+    require(state["pr"]==1019 and state["working_branch"]==pr["head"]["ref"] and state["owner_code_approved"] is True and not state["release_pass"] and not state["field_pass"] and not state["owner_pass"],"field repair scope")
+    require(journal["accepted_base"]=="D171_LIMITED_OWNER_PASS" and journal["rust_v2"]["status"]=="CANCELLED","accepted base/Rust")
+    require(git("diff","--name-only",base,head,"--","firebase/","relay-agent/","android/","web/","obpp1291/")== "","no shared Rules, Agent, Android, Web or D172 mutation")
+    print("E541_FIELD_REPAIR_SOURCE_SCOPE_PASS (not release authorization)")
+    raise SystemExit(0)
 base = "38c75cba7821271f0526685e893653c4acc0dd19"
 branch = "feat/d173-e541-agent-lite"
 require(pr["number"] == 1016 and pr["head"]["ref"] == branch, "PR/branch")
