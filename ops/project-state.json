@@ -15706,12 +15706,13 @@
       "picker_only_roster": {
         "owner_approved": true,
         "date_vn": "2026-12-12",
-        "status": "SOURCE_CANDIDATE__EXACT_CI_AND_FIELD_PENDING",
+        "status": "NATIVE_AND_SCOPED_CI_PASS__REAL_FIELD_PENDING",
+        "verified_source": "4b3a39f880ca2a8d284757c4719db8117ff81ba2",
         "excluded": ["AGENT_STABLE", "AGENT_LITE", "WEB", "ANDROID_OTHER"],
         "retained": ["PICKER_KICK", "PICKER_CHAT", "PICKER_CALL", "PICKER_END", "E140_UNLOCK", "PICKLIST_PRIMARY_READINESS"]
       },
       "release_blockers": [
-        "exact new CI",
+        "exact final protected candidate CI and historical review reconciliation",
         "Picker-only roster exact source and field verification",
         "native visual verification",
         "permitted Office transport",
@@ -15725,21 +15726,38 @@
         "status": "PR_ONLY_EXACT_SOURCE_GUARD_ROUTE__FULL_EMULATOR_AND_DEPLOY_GATE_PRESERVED__RETEST_PENDING"
       },
       "latest_verified_candidate": {
-        "sha": "5f21fcae722867871a0aa4e53da7cc9ec2910e4c",
+        "sha": "4b3a39f880ca2a8d284757c4719db8117ff81ba2",
         "ci": {
-          "skipped": 31,
           "success": 35,
-          "failure": 5
+          "failure": 5,
+          "skipped": 31
         },
-        "native_run": 48952505342,
-        "artifact_id": 16607791184,
-        "exe_sha256": "a25acf946c68bfc58a80217e6cf3b7ae1b0f7b5151c494b3c8230149eed36d8a",
+        "native_run": 48952912081,
+        "artifact_id": 16607945662,
+        "exe_sha256": "5aa63c71c1779deec2894e0d773aed9b0fa61d0cf9795d74a2183175d6902bdb",
         "exe_bytes": 6716416,
-        "scope_run": 48952505279,
-        "authority_run": 48952505191,
-        "state_run": 48952505310,
-        "d172_run": 48952505361,
-        "status": "PICKER_ONLY_NATIVE_AND_SCOPED_PASS__RELEASE_PENDING"
+        "scope_run": 48952911700,
+        "authority_run": 48952913124,
+        "state_run": 48952911684,
+        "d172_run": 48952913057,
+        "status": "PICKER_ONLY_NATIVE_AND_SCOPED_PASS__FIVE_HISTORICAL_FAILURES__FIELD_RELEASE_PENDING"
+      },
+      "runtime_failure_review": {
+        "source_sha": "4b3a39f880ca2a8d284757c4719db8117ff81ba2",
+        "verified": true,
+        "required_checks_excluded": false,
+        "nonblocking_run_ids": {
+          "D167 predeploy product verify (no deployment)": 48952913076,
+          "D173-E060 VPS Usage Agent Isolation & Regression": 48952911936,
+          "D173 E190 Agent native Web Confirm CODE ONLY": 48952912033,
+          "D173 E086 Worker Hibernation Regression / D172": 48952911948,
+          "UI Design Guard": 48952912007
+        },
+        "evidence_run_id": 48952911700,
+        "evidence_job": 150564106624,
+        "evidence_artifact_id": 16608025275,
+        "evidence_artifact_digest": "sha256:9d8aa4cf972606e8679a4aa8a49ea494e2cd800c94f21872356b3f97c684115b",
+        "review_scope": "Actual failing steps and exact immutable f6a140d0 baseline comparison match all five; required Authority/Continuity and applicable component checks remain mandatory. Failures stay FAIL; no global CI PASS, branch protection bypass or release authorization."
       },
       "neutral_ui_and_kick_candidate": {
         "status": "PRIOR_NATIVE_SCOPED_PASS__NEW_VISUAL_AND_DUAL_EDITION_GATE_RETEST_PENDING",
