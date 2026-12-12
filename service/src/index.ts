@@ -2873,13 +2873,51 @@ export default {
 
       // PDA Manager has its own narrow authenticated boundary. Never reuse
       // Web interactive sessions or forward caller-provided actor headers.
-      const pdamAdmin = /^\/api\/agent\/pda-manager\/v1\/(employee|register|enroll|sync|ack|limit|policy|return|resolve-conflict)$/.exec(url.pathname);
+      const pdamAuth = /^\/api\/pda-manager\/auth\/(login|code|logout)$/.exec(url.pathname);
+      const pdamEligible=(user:InternalUser|null|undefined):user is InternalUser=>Boolean(user&&
+        isPrivilegedOneTimeUser(user)&&["tamnv2","admin","vps"].includes(privilegedLoginName(user))&&
+        ["ADMIN","PICKPACK_ADMIN","ROOT"].includes(user.role));
+      if(pdamAuth){
+        if(request.method!=="POST")return json({error:"METHOD_NOT_ALLOWED"},405);
+        if(pdamAuth[1]==="logout"){
+          const token=readBearerToken(request)||"";
+          return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/auth/revoke",{
+            method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({token})});
+        }
+        let body:{username?:string;password?:string}={};
+        try{body=await request.json() as typeof body;}catch{return json({error:"INVALID_JSON"},400);}
+        const username=String(body.username||"").trim().toLowerCase();
+        if(!["tamnv2","admin","vps"].includes(username))return json({error:"INVALID_CREDENTIALS"},401);
+        const user=await getUserByUsername(env,username);
+        if(!pdamEligible(user))return json({error:"INVALID_CREDENTIALS"},401);
+        try{
+          if(pdamAuth[1]==="code"){
+            const issued=await sendPrivilegedOneTimeCode(env,user,false);
+            return json({status:"code_sent",expires_at:issued.expires_at},202);
+          }
+          const proof=String(body.password||"");
+          if(proof.length>1024||!(await verifyPrivilegedProof(env,user,proof,true)).valid)
+            return json({error:"INVALID_CREDENTIALS"},401);
+          // No Inventory Web, Android, Agent or Firebase session is created.
+          return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/auth/create",{
+            method:"POST",headers:{"content-type":"application/json","x-pdam-actor":user.user_id},body:"{}"});
+        }catch(error){return privilegedAuthErrorResponse(error);}
+      }
+      const pdamAdmin = /^\/api\/agent\/pda-manager\/v1\/(employee|register|enroll|sync|ack|limit|policy|return|resolve-conflict|fleet-key|rotate-fleet-key)$/.exec(url.pathname);
       const pdamDevice = /^\/api\/pda\/manager\/v1\/(sync|apps|borrow|offline-borrow|return-ack|conflict-ack)$/.exec(url.pathname);
       if (pdamAdmin || pdamDevice) {
         if(request.method!=="POST")return json({error:"METHOD_NOT_ALLOWED"},405);
         const headers=new Headers({"content-type":"application/json"});
         if(pdamAdmin){
-          const operator=await requireAgentUser(request,env,["ADMIN","PICKPACK_ADMIN"]);
+          const token=readBearerToken(request)||"";
+          if(!/^[a-f0-9]{64}$/.test(token))return json({error:"PDA_MANAGER_AUTH_REQUIRED"},401);
+          const checked=await coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/auth/check",{
+            method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({token})});
+          if(!checked.ok)return checked;
+          const {actor}=await checked.json() as {actor:string};
+          const operator=await getUserById(env,actor);
+          if(!pdamEligible(operator))return json({error:"PDA_MANAGER_OPERATOR_REQUIRED"},403);
+          if(pdamAdmin[1]==="rotate-fleet-key"&&privilegedLoginName(operator)!=="tamnv2")return json({error:"OWNER_REQUIRED"},403);
           headers.set("x-pdam-actor",operator.user_id);
         }else{
           const key=request.headers.get("x-pda-device-key")||"";

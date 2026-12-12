@@ -30,6 +30,8 @@ function init(s:DurableObjectState){
   q.exec("CREATE TABLE IF NOT EXISTS pdam_policy(device_key TEXT NOT NULL, package_name TEXT NOT NULL, cert_hash TEXT NOT NULL, allowed INTEGER NOT NULL CHECK(allowed IN(0,1)), PRIMARY KEY(device_key,package_name,cert_hash))");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_events(seq INTEGER PRIMARY KEY,event_id TEXT NOT NULL UNIQUE,device_key TEXT NOT NULL,loan_rev INTEGER NOT NULL,payload TEXT NOT NULL,UNIQUE(device_key,loan_rev))");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_managers(client_id TEXT PRIMARY KEY, actor TEXT NOT NULL, ack_seq INTEGER NOT NULL, delivered_seq INTEGER NOT NULL)");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_auth_session(token_hash TEXT PRIMARY KEY,actor TEXT NOT NULL,expires_at INTEGER NOT NULL)");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_fleet_key(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,secret TEXT NOT NULL)");
   ready.add(s);
 }
 function first(s:DurableObjectState,sql:string,...args:SqlStorageValue[]):Row|undefined{
@@ -72,6 +74,19 @@ function prune(s:DurableObjectState){
   const min=first(s,"SELECT min(ack_seq) AS n FROM pdam_managers")?.n;
   if(typeof min==="number")s.storage.sql.exec("DELETE FROM pdam_events WHERE seq<=?",min);
 }
+function randomKey():string{
+  return Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,"0")).join("");
+}
+function fleetKey(s:DurableObjectState,rotate=false):Row{
+  const q=s.storage.sql;
+  let row=first(s,"SELECT version,secret FROM pdam_fleet_key WHERE id=1");
+  if(!row||rotate){
+    const version=Number(row?.version||0)+1,secret=randomKey();
+    q.exec("INSERT INTO pdam_fleet_key VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version,secret=excluded.secret",version,secret);
+    row={version,secret};
+  }
+  return row;
+}
 function admin(s:DurableObjectState,operation:string,b:Body,actor:string):Result{
   const q=s.storage.sql, id=str(b.client_id), key=str(b.device_key);
   if(operation==="employee"){
@@ -96,6 +111,10 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string):Result
   }
   const m=manager(s,id,actor);
   if(!m)return fail(403,"MANAGER_NOT_REGISTERED");
+  if(operation==="fleet-key"||operation==="rotate-fleet-key"){
+    const row=fleetKey(s,operation==="rotate-fleet-key");
+    return ok({key_version:Number(row.version),secret:str(row.secret)});
+  }
   if(operation==="enroll"){
     const digest=str(b.credential_hash);
     if(!keyRe.test(key)||!keyRe.test(digest))return fail(400,"INVALID_ENROLLMENT");
@@ -184,7 +203,12 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
       if(rows.length>10000)return fail(503,"EMPLOYEE_DIRECTORY_TOO_LARGE");
       employee_codes=rows.map(r=>str(r.employee_code)).filter(code=>employeeRe.test(code));
     }
-    return ok({employee_codes,server_now_ms:Date.now(),device_key:key,loan_rev:current,session:str(d.session),employee_code:str(d.employee),
+    // Return the shared OTP secret only to authenticated enrolled devices,
+    // and only when their installed key version differs.
+    const fleet=first(s,"SELECT version,secret FROM pdam_fleet_key WHERE id=1");
+    const fleet_version=Number(fleet?.version||0);
+    const fleet_secret=fleet&&int(b.fleet_version)!==fleet_version?str(fleet.secret):undefined;
+    return ok({employee_codes,fleet_version,fleet_secret,server_now_ms:Date.now(),device_key:key,loan_rev:current,session:str(d.session),employee_code:str(d.employee),
       return_pending:Number(d.return_pending)===1,conflict_session:str(d.conflict_session),conflict_discard:Number(d.conflict_discard)===1,policy_rev:Number(meta(s).policy_rev),policy});
   }
   if(operation==="apps"){
@@ -260,12 +284,35 @@ function equal(a:string,b:string):boolean{
 }
 export async function handlePdaManagerRelay(s:DurableObjectState,request:Request):Promise<Response|null>{
   const path=new URL(request.url).pathname;
-  const match=/^\/pda-manager\/v1\/(admin|device)\/([a-z-]+)$/.exec(path);
+  const match=/^\/pda-manager\/v1\/(admin|device|auth)\/([a-z-]+)$/.exec(path);
   if(!match)return null;
   if(request.method!=="POST")return reply(fail(405,"METHOD_NOT_ALLOWED"));
   let b:Body;
   try{b=await request.json() as Body;if(!b||typeof b!=="object"||Array.isArray(b))throw Error();}catch{return reply(fail(400,"INVALID_JSON"));}
   const actor=request.headers.get("x-pdam-actor")||"";
+  if(match[1]==="auth"){
+    // This internal route is never forwarded from arbitrary external URLs.
+    init(s);const q=s.storage.sql,operation=match[2];
+    if(operation==="create"){
+      if(!actor)return reply(fail(401,"ADMIN_REQUIRED"));
+      const token=randomKey(),hash=await digestHex(token),expires=Date.now()+12*60*60_000;
+      return reply(s.storage.transactionSync(()=>{
+        q.exec("DELETE FROM pdam_auth_session WHERE expires_at<=?",Date.now());
+        q.exec("INSERT INTO pdam_auth_session VALUES(?,?,?)",hash,actor,expires);
+        return ok({token,expires_at:expires});
+      }));
+    }
+    const token=str(b.token);
+    if(!keyRe.test(token))return reply(fail(401,"PDA_MANAGER_AUTH_REQUIRED"));
+    const hash=await digestHex(token);
+    return reply(s.storage.transactionSync(()=>{
+      const row=first(s,"SELECT actor,expires_at FROM pdam_auth_session WHERE token_hash=?",hash);
+      if(!row||Number(row.expires_at)<=Date.now())return fail(401,"PDA_MANAGER_SESSION_EXPIRED");
+      if(operation==="revoke"){q.exec("DELETE FROM pdam_auth_session WHERE token_hash=?",hash);return ok({revoked:true});}
+      if(operation==="check")return ok({actor:str(row.actor),expires_at:Number(row.expires_at)});
+      return fail(404,"NOT_FOUND");
+    }));
+  }
   if(match[1]==="admin"){
     if(!actor)return reply(fail(401,"ADMIN_REQUIRED"));
     init(s);

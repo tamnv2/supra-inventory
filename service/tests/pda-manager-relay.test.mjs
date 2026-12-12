@@ -161,3 +161,25 @@ test("authenticated opt-in offline employee directory excludes disabled and ambi
   assert.equal((await f.d("sync",{employee_directory:true},f.key,"d".repeat(64))).status,401);
   f.db.close();
 });
+
+
+test("PDA Manager independent opaque sessions and fleet key visibility",async()=>{
+  const f=fixture();
+  const unauthorized=await f.call("auth","create",{},{});assert.equal(unauthorized.status,401);
+  const session=await f.call("auth","create",{},{"x-pdam-actor":"operator-a"});
+  assert.equal(session.status,200);const token=session.body.token;
+  assert.match(token,/^[0-9a-f]{64}$/);
+  const stored=f.db.prepare("SELECT token_hash FROM pdam_auth_session").get().token_hash;
+  assert.equal(stored,createHash("sha256").update(token).digest("hex"));
+  assert.equal((await f.call("auth","check",{token},{})).body.actor,"operator-a");
+  assert.equal((await f.call("auth","check",{token:"f".repeat(64)},{})).status,401);
+  assert.equal((await f.call("auth","revoke",{token},{})).status,200);
+  assert.equal((await f.call("auth","check",{token},{})).status,401);
+  await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+  const k=await f.a("fleet-key");assert.equal(k.status,200);assert.match(k.body.secret,/^[a-f0-9]{64}$/);
+  const p=await f.d("sync",{fleet_version:0});assert.equal(p.body.fleet_secret,k.body.secret);
+  assert.equal((await f.d("sync",{fleet_version:k.body.key_version})).body.fleet_secret,undefined);
+  const rotated=await f.a("rotate-fleet-key");assert.equal(rotated.body.key_version,k.body.key_version+1);
+  assert.notEqual(rotated.body.secret,k.body.secret);
+  f.db.close();
+});
