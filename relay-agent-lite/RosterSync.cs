@@ -37,7 +37,7 @@ namespace SupraAgentLite {
             _=RosterLoop(instance,rosterCts.Token);
         }
         private void StopRosterSync(){
-            rosterFallback?.Stop();rosterDebounce?.Stop();
+            rosterFallback?.Stop();rosterDebounce?.Stop();contactExpiryTimer.Stop();
             var old=rosterCts;rosterCts=null;if(old!=null){old.Cancel();old.Dispose();}
             rosterDirty=false;rosterConnected=false;lastRosterUtc=DateTime.MinValue;UpdateRosterStatus();
         }
