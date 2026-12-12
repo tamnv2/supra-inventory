@@ -21,6 +21,11 @@ if pr["head"]["ref"] == "feat/d173-e541-lite-field-ui":
     require(pr["head"]["repo"]["full_name"] == repo and pr["base"]["repo"]["full_name"] == repo, "E542 repository")
     require(git("merge-base", base, head) == base and git("rev-parse", "HEAD^{tree}") == git("rev-parse", head+"^{tree}"), "E542 exact tree")
     allowed = set([".github/workflows/d171-deploy-isolated-test-rules.yml",".github/workflows/d173-e541-agent-lite-native.yml","relay-agent-lite/Program.cs","relay-agent-lite/FinalLayout.cs","service/src/firestore-projection.ts","service/src/d173-agent-lite-auth.ts","service/src/index.ts","firebase/firestore.rules","tools/d169-peer-test/test.cjs","tests/d173-e541-agent-lite-auth.test.mjs","ops/project-state.json","ops/change-continuity/D173.json","ops/authority-manifest.json","ops/current-context.json","docs/OWNER_DECISIONS.md","docs/D173_E541_LITE_FIELD_FOLLOWUP_2026-12-12.md","tools/d173_e541_source_guard.py","tests/d170-official-client-hosts.test.mjs",".github/workflows/d173-e175-source.yml",".github/workflows/d173-e126-badge-ci.yml",".github/workflows/d173-e127-source.yml","relay-agent-lite/RosterSync.cs","relay-agent-lite/SupraAgentLite.csproj","relay-agent-lite/GenerateLiteIcon.ps1","tests/d173-e541-agent-lite-firestore-integration.test.mjs"])
+    # E278 historical release remains denied; only its regression workflow may
+    # run for this exact current PR after the current source guard.
+    allowed.add(".github/workflows/d173-e278-agent194-confirm.yml")
+    require(git("rev-parse",base+":tools/d173_e278_release_gate.py")==git("rev-parse",head+":tools/d173_e278_release_gate.py"), "E278 historic release gate immutable")
+    require(git("rev-parse",base+":.github/workflows/d173-e278-agent194-ota.yml")==git("rev-parse",head+":.github/workflows/d173-e278-agent194-ota.yml"), "E278 historic OTA immutable")
     # Owner-approved release scope split: Remote is deferred, not accepted.
     # Preserve every operational Agent/Host/resource file at the immutable base.
     for protected in ("relay-agent/Program.cs", "relay-agent/SupraInventoryRelayAgent.csproj", "relay-agent-webview2-host/Program.cs", "ops/resource-registry.json"):

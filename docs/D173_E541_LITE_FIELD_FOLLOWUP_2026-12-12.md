@@ -56,3 +56,8 @@ Acceptance criteria before activation: (1) exact enterprise-approved data classe
 
 2026-12-12 Owner explicitly approves core Lite release first; defer Remote (including non-WMS diagnostics) outside this release. Preserve diagnostic work and exact CI history at b34288fead0e8eb268c27714cbe33130c53cf5d7; no Remote activation, endpoint, dependency, UI or operational Agent/Host modification from that work in the Lite candidate. Required CI/security, mixed-fleet/usage, Office, complete roster, E140/Kick, visual and protected release gates remain. No release/FIELD/OWNER PASS.
 Restored Agent196 and Host14 source and resource registry to exact PR base. Excluded Remote project, runtime integrations, and Remote-only tests from this release scope; their full source and tests remain in the immutable previous PR commit. Core native dual-edition tests and mandatory scope checks remain. Exact CI and all core release blockers still pending.
+
+
+### Core release CI recovery – E278
+
+E278 regression routing: exact PR1018 current source guard first, assert historical Agent194 preflight still denies VERSION_194_REQUIRED, then run unchanged incident/HA, E140, D172, TypeScript and native smoke tests. Historical release gate and OTA immutable; no waiver and no CI PASS inferred until run completes.

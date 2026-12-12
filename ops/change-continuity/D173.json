@@ -12341,6 +12341,7 @@
       "topic": "Agent Lite field UI, automatic roster, pending-only retention, tray and E140 unlock",
       "status": "E542_LITE_FIELD_SOURCE_CANDIDATE__EXACT_CI_AND_RELEASE_PENDING",
       "facts": [
+        "E278 regression routing: exact PR1018 current source guard first, assert historical Agent194 preflight still denies VERSION_194_REQUIRED, then run unchanged incident/HA, E140, D172, TypeScript and native smoke tests. Historical release gate and OTA immutable; no waiver and no CI PASS inferred until run completes.",
         "2026-12-12 Owner explicitly approves core Lite release first; defer Remote (including non-WMS diagnostics) outside this release. Preserve diagnostic work and exact CI history at b34288fead0e8eb268c27714cbe33130c53cf5d7; no Remote activation, endpoint, dependency, UI or operational Agent/Host modification from that work in the Lite candidate. Required CI/security, mixed-fleet/usage, Office, complete roster, E140/Kick, visual and protected release gates remain. No release/FIELD/OWNER PASS.",
         "Owner reports basic Lite test satisfactory, approves final navy/blue/green WinForms drawing and explicit scoped code/release; no full FIELD or OWNER PASS.",
         "PR1018 first candidate 38d7ca3a Windows candidate run48855598450 PASS, emulator job150232403279 PASS, authority and isolation PASS; scoped source guard and state coupling FAIL due old PR pin/missing checkpoint.",
