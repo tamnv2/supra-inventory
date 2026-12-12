@@ -113,21 +113,26 @@ def auth():
     require(same_tree(runtime, head), "source drift after runtime")
     require(git("rev-parse", "HEAD:relay-agent/VERSION") == git("rev-parse", source + ":relay-agent/VERSION")
             and Path("relay-agent/VERSION").read_text(encoding="utf-8").strip() == "196", "compatible version")
-    pr = api("pulls/1016")
-    require(pr.get("merged") is True and pr.get("base", {}).get("ref") == "main"
-            and valid_sha(pr.get("merge_commit_sha")) and ancestor(pr["merge_commit_sha"], runtime)
-            and source == pr.get("head", {}).get("sha"), "protected PR merge")
-    original = pr["merge_commit_sha"]
-    require(same_tree(source, original), "original exact source tree")
-    if runtime != original:
-        from d173_e541_recovery import ORIGINAL_MERGE, verify_recovery_merge
-        require(original == ORIGINAL_MERGE, "recovery original merge pin")
-        verify_recovery_merge(runtime, api, validate_run)
-    for key, spec in REQUIRED.items():
-        check_run(r, key, spec, source, {"pull_request"})
-    for key, spec in RUNTIME.items():
-        deployed_sha = original if key in ("worker_deploy_run_id", "rtdb_deploy_run_id") else runtime
-        check_run(r, key, spec, deployed_sha, {"push", "workflow_dispatch"})
+    if r.get("source_pr") == 1018:
+        from d173_e542_release_gate import authorize_distribution
+        authorize_distribution(lite, r, source, runtime, head)
+    else:
+        require(r.get("source_pr", 1016) == 1016, "unknown Lite source PR")
+        pr = api("pulls/1016")
+        require(pr.get("merged") is True and pr.get("base", {}).get("ref") == "main"
+                and valid_sha(pr.get("merge_commit_sha")) and ancestor(pr["merge_commit_sha"], runtime)
+                and source == pr.get("head", {}).get("sha"), "protected PR merge")
+        original = pr["merge_commit_sha"]
+        require(same_tree(source, original), "original exact source tree")
+        if runtime != original:
+            from d173_e541_recovery import ORIGINAL_MERGE, verify_recovery_merge
+            require(original == ORIGINAL_MERGE, "recovery original merge pin")
+            verify_recovery_merge(runtime, api, validate_run)
+        for key, spec in REQUIRED.items():
+            check_run(r, key, spec, source, {"pull_request"})
+        for key, spec in RUNTIME.items():
+            deployed_sha = original if key in ("worker_deploy_run_id", "rtdb_deploy_run_id") else runtime
+            check_run(r, key, spec, deployed_sha, {"push", "workflow_dispatch"})
     require(r.get("stable_compat_tag") == "relay-agent-v196"
             and isinstance(r.get("stable_compat_sha256"), str)
             and HEX64.fullmatch(r["stable_compat_sha256"]), "compatibility release receipt")
@@ -191,6 +196,8 @@ def self_test():
     else:
         raise AssertionError("skipped required check accepted")
     print("E541_RELEASE_GATE_NEGATIVE_FIXTURES_PASS")
+    from d173_e542_release_gate import self_test as e542_self_test
+    e542_self_test()
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

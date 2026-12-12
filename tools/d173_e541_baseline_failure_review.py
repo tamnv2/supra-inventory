@@ -41,7 +41,7 @@ def signature(command, cwd):
     env = {k: v for k, v in os.environ.items() if k in
            ("PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "TEMP", "TMP", "LANG", "TZ")}
     env["GITHUB_EVENT_NAME"] = "pull_request"
-    env["GITHUB_HEAD_REF"] = "feat/d173-e541-agent-lite"
+    env["GITHUB_HEAD_REF"] = os.environ.get("GITHUB_HEAD_REF", "feat/d173-e541-agent-lite")
     # Candidate-only source guard requires the real PR event and exact tree.
     # Do not synthesize an event, and never copy credentials into diagnostics.
     if cwd == ROOT:
@@ -74,12 +74,20 @@ def signature(command, cwd):
 
 def main():
     head = git("rev-parse", "HEAD")
-    if git("merge-base", BASE, head) != BASE:
+    base_sha = BASE
+    if os.environ.get("GITHUB_HEAD_REF") == "feat/d173-e541-lite-field-ui":
+        pr = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))["pull_request"]
+        base_sha = "f6a140d0721da32dacb706f88d04a9a03bbfccb8"
+        if (pr["number"] != 1018 or pr["base"]["sha"] != base_sha
+                or pr["head"]["sha"] != head
+                or pr["head"]["repo"]["full_name"] != "tamnv2/supra-inventory"):
+            raise SystemExit("E542 exact baseline review denied")
+    if git("merge-base", base_sha, head) != base_sha:
         raise SystemExit("E541 immutable base mismatch")
-    evidence = {"source_sha": head, "base_sha": BASE, "results": {}, "usage_source_unchanged": False}
+    evidence = {"source_sha": head, "base_sha": base_sha, "results": {}, "usage_source_unchanged": False}
     with tempfile.TemporaryDirectory() as d:
         base = Path(d) / "base"
-        git("worktree", "add", "--detach", str(base), BASE)
+        git("worktree", "add", "--detach", str(base), base_sha)
         try:
             # Dependencies are only reused when the source package is identical.
             if (ROOT / "service/node_modules").is_dir():
