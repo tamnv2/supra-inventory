@@ -15775,7 +15775,7 @@
         "verified_sha": "8a6c01b08cab794bd07e35e6661d71979881c049"
       },
       "non_wms_diagnostic_core": {
-        "status": "OWNER_COMPLETION_APPROVED__SESSION_BINDING_REPLAY_HARDENING_CANDIDATE",
+        "status": "LOCAL_SESSION_HARDENING_CORE_PASS__LOOPBACK_TLS_TEST_CANDIDATE",
         "transport_id": "d173-e542-local-diagnostic-inproc-v1",
         "default_enabled": false,
         "wms_access": false,
@@ -15795,7 +15795,8 @@
           "wss_code_only_connection_implementation_and_strict_upgrade_parser",
           "immutable_empty_wss_allowlist_and_peer_route_activation_denial",
           "session_bound_typed_local_exchange_no_raw_payload",
-          "local_and_wss_replay_order_and_absolute_deadline"
+          "local_and_wss_replay_order_and_absolute_deadline",
+          "ci_only_actual_loopback_tls_websocket_test"
         ],
         "remaining": [
           "approved_registered_WSS_endpoint_and_peer_route_authority",
@@ -15812,20 +15813,13 @@
           "status": "PASS"
         },
         "latest_verified_source": {
-          "sha": "6ad5373fbe1df6dcf85d2621cf355512e85d0cd0",
-          "core_run": 48920926873,
-          "native_run": 48920926869,
-          "scoped_run": 48920927063,
-          "synthetic_run": 48920926749,
-          "authority_run": 48920926880,
-          "state_run": 48920926538,
-          "d172_run": 48920926781,
-          "overall_readback": {
-            "success": 32,
-            "failure": 14,
-            "skipped": 27,
-            "in_progress": 3
-          }
+          "sha": "c2ec36837a7987652872e6af08b9a34e4ad67c8e",
+          "core_run": 48926238923,
+          "agent196_job": 150477306376,
+          "d172_run": 48926237612,
+          "authority_run": 48926237275,
+          "state_run": 48926237254,
+          "synthetic_run": 48926237779
         },
         "latest_owner_scope": "2026-12-12_NON_WMS_EXISTING_WORKER_DO_CONDITIONAL__FULL_GATED_RELEASE__NO_NEW_RESOURCE_OR_STABLE"
       },

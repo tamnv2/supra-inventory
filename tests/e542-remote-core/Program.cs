@@ -1,4 +1,15 @@
 using System;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Net.WebSockets;
+using System.Reflection;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using SupraInventoryRemoteDiagnostics;
@@ -15,6 +26,140 @@ internal static class Program
     {
         try { action(); return false; }
         catch (InvalidOperationException) { return true; }
+    }
+
+    // CI-only localhost TLS fixture. The private protocol path is exercised
+    // without changing the production endpoint registry or its authentication gate.
+    // Neither peer is a deployed Agent, and the certificate is ephemeral.
+    private static void ReadExactly(Stream stream, byte[] bytes)
+    {
+        for (int offset = 0; offset < bytes.Length;)
+        {
+            var count = stream.Read(bytes, offset, bytes.Length - offset);
+            if (count == 0) throw new IOException("Unexpected fixture EOF.");
+            offset += count;
+        }
+    }
+
+    private static string ReadHeader(Stream stream)
+    {
+        var bytes = new byte[8192];
+        for (int i = 0; i < bytes.Length; i++)
+        {
+            var next = stream.ReadByte();
+            if (next < 0) throw new IOException("Fixture header EOF.");
+            bytes[i] = (byte)next;
+            if (i >= 3 && bytes[i-3] == 13 && bytes[i-2] == 10 &&
+                bytes[i-1] == 13 && bytes[i] == 10)
+                return Encoding.ASCII.GetString(bytes, 0, i+1);
+        }
+        throw new IOException("Fixture header too large.");
+    }
+
+    private static void ServeLoopback(TcpListener listener, X509Certificate2 cert, Guid id)
+    {
+        using (var tcp = listener.AcceptTcpClient())
+        using (var tls = new SslStream(tcp.GetStream(), false))
+        {
+            tcp.ReceiveTimeout = tcp.SendTimeout = 8000;
+            tls.ReadTimeout = tls.WriteTimeout = 8000;
+            tls.AuthenticateAsServer(cert, false, SslProtocols.Tls12, false);
+            var request = ReadHeader(tls);
+            if (!request.StartsWith("GET /session HTTP/1.1\r\n", StringComparison.Ordinal))
+                throw new IOException("Unexpected fixture path.");
+            const string keyHeader = "Sec-WebSocket-Key: ";
+            var key = request.Split(new[]{"\r\n"}, StringSplitOptions.None)
+                .Single(line => line.StartsWith(keyHeader, StringComparison.Ordinal))
+                .Substring(keyHeader.Length);
+            string accept;
+            using (var sha = SHA1.Create())
+                accept = Convert.ToBase64String(sha.ComputeHash(Encoding.ASCII.GetBytes(
+                    key+"258EAFA5-E914-47DA-95CA-C5AB0DC85B11")));
+            var response = Encoding.ASCII.GetBytes("HTTP/1.1 101 Switching Protocols\r\n" +
+                "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "+accept+"\r\n\r\n");
+            tls.Write(response, 0, response.Length); tls.Flush();
+            // One strictly bounded text frame, masked by the real client.
+            var header = new byte[2];
+            ReadExactly(tls, header);
+            int length = header[1] & 127;
+            if (header[0] != 0x81 || (header[1] & 128) == 0 || length < 1 || length > 64)
+                throw new IOException("Unexpected fixture frame.");
+            var mask = new byte[4]; var message = new byte[length];
+            ReadExactly(tls, mask); ReadExactly(tls, message);
+            for (int i = 0; i < length; i++) message[i] ^= mask[i%4];
+            if (DiagnosticSignal.Decode(DiagnosticSignalKind.Offer, Encoding.ASCII.GetString(message)) != id)
+                throw new IOException("Fixture session mismatch.");
+            var answer = Encoding.ASCII.GetBytes(DiagnosticSignal.Encode(DiagnosticSignalKind.Answer, id));
+            tls.WriteByte(0x81); tls.WriteByte((byte)answer.Length);
+            tls.Write(answer, 0, answer.Length); tls.Flush();
+            // The client must abort on a replay without transmitting a second frame.
+            int next = tls.ReadByte();
+            if (next >= 0) throw new IOException("Unexpected data after fixed exchange.");
+        }
+    }
+
+    private static void TestLoopbackTls()
+    {
+        var id = Guid.NewGuid();
+        using (var key = new RSACng(2048))
+        {
+            var req = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256,
+                RSASignaturePadding.Pkcs1);
+            using (var generated = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(10)))
+            using (var cert = new X509Certificate2(generated.Export(X509ContentType.Pfx), "",
+                X509KeyStorageFlags.UserKeySet))
+            {
+                var listener = new TcpListener(IPAddress.Loopback, 0);
+                listener.Start(1);
+                var server = Task.Run(() => ServeLoopback(listener, cert, id));
+                try
+                {
+                    var endpoint = new Uri("wss://localhost:"+((IPEndPoint)listener.LocalEndpoint).Port+"/session");
+                    using (var tcp = new TcpClient(AddressFamily.InterNetwork))
+                    using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12)))
+                    {
+                        tcp.Connect(IPAddress.Loopback, endpoint.Port);
+                        using (var tls = new SslStream(tcp.GetStream(), false,
+                            (sender, received, chain, errors) => received != null &&
+                                received.GetCertHashString() == cert.GetCertHashString() &&
+                                (errors & ~SslPolicyErrors.RemoteCertificateChainErrors) == SslPolicyErrors.None))
+                        {
+                            tls.AuthenticateAsClient("localhost", null, SslProtocols.Tls12, false);
+                            var upgrade = typeof(WssDiagnosticTransport).GetMethod("UpgradeAsync",
+                                BindingFlags.NonPublic | BindingFlags.Static);
+                            ((Task)upgrade.Invoke(null, new object[]{tls, endpoint, endpoint.Port, timeout.Token}))
+                                .GetAwaiter().GetResult();
+                            using (var socket = WebSocket.CreateClientWebSocket(tls, null, 4096, 4096,
+                                TimeSpan.Zero, false, WebSocket.CreateClientBuffer(4096, 4096)))
+                            using (var transport = (WssDiagnosticTransport)Activator.CreateInstance(
+                                typeof(WssDiagnosticTransport), BindingFlags.NonPublic | BindingFlags.Instance,
+                                null, new object[]{id, tcp, tls, socket}, null))
+                            {
+                                transport.PublishAsync(DiagnosticSignalKind.Offer, id, timeout.Token).GetAwaiter().GetResult();
+                                Check(transport.ReadAsync(DiagnosticSignalKind.Answer, timeout.Token).GetAwaiter().GetResult() == id &&
+                                    transport.CompletedPayloadBytes == DiagnosticSignal.Encode(DiagnosticSignalKind.Offer,id).Length +
+                                    DiagnosticSignal.Encode(DiagnosticSignalKind.Answer,id).Length,
+                                    "actual localhost TLS/WebSocket typed exchange");
+                                Check(Denied(() => transport.PublishAsync(DiagnosticSignalKind.Offer, id, timeout.Token)
+                                    .GetAwaiter().GetResult()) && !transport.HasOpenSocket && !transport.HasIdleTimer,
+                                    "WSS duplicate offer aborts socket and timer");
+                            }
+                        }
+                    }
+                    try
+                    {
+                        if (!server.Wait(12000)) throw new IOException("Fixture server did not exit.");
+                    }
+                    catch (AggregateException e) when (e.InnerException is IOException &&
+                        e.InnerException.InnerException is SocketException socketError &&
+                        (socketError.SocketErrorCode == SocketError.ConnectionReset ||
+                         socketError.SocketErrorCode == SocketError.ConnectionAborted))
+                    { /* Expected abort of the established TLS transport. */ }
+                    Check(server.IsCompleted, "loopback server exited");
+                }
+                finally { listener.Stop(); }
+            }
+        }
     }
 
     private static void Main()
@@ -157,5 +302,7 @@ internal static class Program
                 !replayRead.IsActive && !replayRead.HasIdleTimer, "duplicate read revokes transport");
         }
         Console.WriteLine("E542_LOCAL_CORE_PASS_NO_NETWORK_OR_CAPTURE");
+        TestLoopbackTls();
+        Console.WriteLine("E542_LOOPBACK_TLS_PASS_NO_PROVIDER_OR_CAPTURE");
     }
 }
