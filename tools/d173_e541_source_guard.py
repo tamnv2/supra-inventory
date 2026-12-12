@@ -23,6 +23,16 @@ if pr["head"]["ref"] == "feat/d173-e541-lite-field-ui":
     allowed = set([".github/workflows/d171-deploy-isolated-test-rules.yml",".github/workflows/d173-e541-agent-lite-native.yml","relay-agent-lite/Program.cs","relay-agent-lite/FinalLayout.cs","service/src/firestore-projection.ts","service/src/d173-agent-lite-auth.ts","service/src/index.ts","firebase/firestore.rules","tools/d169-peer-test/test.cjs","tests/d173-e541-agent-lite-auth.test.mjs","ops/project-state.json","ops/change-continuity/D173.json","ops/authority-manifest.json","ops/current-context.json","docs/OWNER_DECISIONS.md","docs/D173_E541_LITE_FIELD_FOLLOWUP_2026-12-12.md","tools/d173_e541_source_guard.py","tests/d170-official-client-hosts.test.mjs",".github/workflows/d173-e175-source.yml",".github/workflows/d173-e126-badge-ci.yml",".github/workflows/d173-e127-source.yml","relay-agent-lite/RosterSync.cs","relay-agent-lite/SupraAgentLite.csproj","relay-agent-lite/GenerateLiteIcon.ps1","tests/d173-e541-agent-lite-firestore-integration.test.mjs"])
     # E542 Owner-approved synthetic-only test scope; no runtime or provider path added.
     allowed.update({"tests/d173-e542-secure-remote-fixture.py", ".github/workflows/d173-e542-secure-remote-fixture.yml"})
+    # E542 local diagnostic core: no remote endpoint or operational browser target.
+    allowed.update(["remote-diagnostics/RemoteDiagnostics.csproj","remote-diagnostics/EphemeralSessionToken.cs","remote-diagnostics/DiagnosticTransportPolicy.cs","remote-diagnostics/LocalDiagnosticExchange.cs","relay-agent-webview2-host/ImmutableWmsExclusionGuard.cs","tests/e542-remote-core/RemoteCoreTests.csproj","tests/e542-remote-core/Program.cs",".github/workflows/d173-e542-remote-diagnostic-core.yml","ops/resource-registry.json","relay-agent-webview2-host/Program.cs"])
+    registry_before = json.loads(subprocess.check_output(["git","show",base+":ops/resource-registry.json"],text=True))
+    registry_now = json.loads(Path("ops/resource-registry.json").read_text(encoding="utf-8"))
+    diagnostic = registry_now.pop("d173_e542_local_diagnostic_transport", None)
+    require(diagnostic == {"transport_id":"d173-e542-local-diagnostic-inproc-v1","scope":"non_wms_diagnostic_only","wms_access":False,"default_enabled":False,"kind":"in_process_only","external_network":False,"endpoint":None,"status":"CODE_ONLY_NO_PROVIDER_OR_CROSS_DEVICE_ACTIVATION"} and registry_now == registry_before, "E542 exact local diagnostic registration")
+    protected_host = subprocess.check_output(["git","show",base+":relay-agent-webview2-host/Program.cs"],text=True)
+    protected_anchor = "                var options = HostOptions.Parse(args);"
+    require(protected_host.count(protected_anchor)==1 and Path("relay-agent-webview2-host/Program.cs").read_text(encoding="utf-8")==protected_host.replace(protected_anchor,"                ImmutableWmsExclusionGuard.RejectRemoteMode(args);\n"+protected_anchor), "E542 managed host exclusion only")
+    require(git("rev-parse",base+":ops/project-scope.json")==git("rev-parse",head+":ops/project-scope.json"), "E542 immutable project scope")
     changed = set(git("diff","--name-only",base,head).splitlines())
     require(bool(changed) and changed <= allowed, "E542 unexpected paths: "+repr(sorted(changed-allowed)))
     original = subprocess.check_output(["git","show",base+":firebase/firestore.rules"],text=True)

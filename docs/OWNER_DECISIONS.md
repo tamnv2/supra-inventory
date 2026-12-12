@@ -5619,3 +5619,7 @@ Project Owner approves external transmission for the proposed emergency browser-
 ### D173-E542 — Local authentication and synthetic-only test boundary (2026-12-12)
 
 Owner retains the existing WMS credential prohibition and approves mock WebRTC tests. Local WMS authentication only; no production transport or input activation in this batch. The fixture uses invented states, colors and a fixed counter command, no real business data or external provider. Existing security and release gates remain mandatory.
+
+### D173-E542 — Non-WMS diagnostic code boundary and GitHub CI verification (2026-12-12)
+
+Owner authorizes default-off diagnostic source, immutable exclusion of the managed operational browser, no WMS target/data/authentication, a separately registered non-WMS diagnostic-only transport with no implied provider activation, and direct Draft PR1018 code commits verified by GitHub Actions instead of local pre-push build. Existing scope, E278, synthetic fixture and D172 gates remain unchanged. Current source batch is local in-process core only; cross-device transport, actual target/consent/auth checks, dual-edition integration and production idle evidence remain pending. No merge or release approval inferred.

@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../remote-diagnostics/RemoteDiagnostics.csproj"/>
+    <Compile Include="../../relay-agent-webview2-host/ImmutableWmsExclusionGuard.cs" Link="ImmutableWmsExclusionGuard.cs"/>
+  </ItemGroup>
+</Project>
