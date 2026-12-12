@@ -204,3 +204,22 @@ test("ADB ticket serial binding, replay and local device policy scope",async()=>
   assert.equal(f.db.prepare("SELECT device_key FROM pdam_policy").get().device_key,f.key);
   f.db.close();
 });
+
+test("Manager independently receives changed global and per-device rules without resending device rows",async()=>{
+  const f=fixture();await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+  const cert="e".repeat(64);
+  const first=await f.a("sync",{state_cursor:0,policy_rev:-1});
+  assert.deepEqual(first.body.policy,[]);
+  const cursor=first.body.state_cursor;
+  await f.a("policy",{package_name:"test.app",cert_hash:cert,allowed:true,expected_revision:0});
+  await f.a("policy",{device_key:f.key,package_name:"test.app",cert_hash:cert,allowed:false,expected_revision:1});
+  const changed=await f.a("sync",{state_cursor:cursor,policy_rev:0});
+  assert.equal(changed.body.devices.length,0);
+  assert.equal(changed.body.policy_rev,2);
+  assert.equal(changed.body.policy.length,2);
+  assert.equal(changed.body.policy.find(x=>x.device_key===f.key).allowed,0);
+  const unchanged=await f.a("sync",{state_cursor:changed.body.state_cursor,policy_rev:2});
+  assert.equal(unchanged.body.policy,undefined);
+  const time=await f.a("fleet-key");assert.ok(Math.abs(time.body.server_now_ms-Date.now())<5000);
+  f.db.close();
+});

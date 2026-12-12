@@ -125,7 +125,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string):Result
   if(!m)return fail(403,"MANAGER_NOT_REGISTERED");
   if(operation==="fleet-key"||operation==="rotate-fleet-key"){
     const row=fleetKey(s,operation==="rotate-fleet-key");
-    return ok({key_version:Number(row.version),secret:str(row.secret)});
+    return ok({key_version:Number(row.version),secret:str(row.secret),server_now_ms:Date.now()});
   }
   if(operation==="enroll"){
     const digest=str(b.credential_hash);
@@ -147,9 +147,16 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string):Result
     const devices=q.exec<Row>("SELECT * FROM pdam_device WHERE state_rev>? ORDER BY state_rev LIMIT 100",stateCursor).toArray();
     const delivered=events.length?Number(events[events.length-1].seq):Number(m.ack_seq);
     if(delivered>Number(m.delivered_seq))q.exec("UPDATE pdam_managers SET delivered_seq=? WHERE client_id=?",delivered,id);
+    const policy_rev=Number(meta(s).policy_rev);
+    // Independent policy cursor: a rule change must be visible even if the
+    // app inventory and loan state did not change. Never duplicate device
+    // state revisions or send the full fleet policy on unchanged refresh.
+    const policy=int(b.policy_rev)!==policy_rev
+      ?q.exec<Row>("SELECT device_key,package_name,cert_hash,allowed FROM pdam_policy ORDER BY device_key,package_name,cert_hash LIMIT 10001").toArray():undefined;
+    if(policy&&policy.length>10000)return fail(503,"MANAGER_POLICY_TOO_LARGE");
     return ok({events:events.map(e=>({seq:Number(e.seq),event:JSON.parse(str(e.payload))})),
       devices:devices.map(safeDevice),state_cursor:devices.length?Number(devices[devices.length-1].state_rev):Number(meta(s).state_rev),
-      policy_rev:Number(meta(s).policy_rev),more:events.length===100||devices.length===100});
+      policy_rev,policy,more:events.length===100||devices.length===100});
   }
   if(operation==="ack"){
     const seq=int(b.seq);
