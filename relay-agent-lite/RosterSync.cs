@@ -63,7 +63,8 @@ namespace SupraAgentLite {
             catch(InvalidOperationException){}
         }
         internal static bool RosterPermissionDenied(Exception ex){
-            return (ex is ApiException a&&a.Message=="ROSTER_LISTENER_DENIED")||
+            return DirectInternetPolicy.IsDenied(ex)||
+                (ex is ApiException a&&a.Message=="ROSTER_LISTENER_DENIED")||
                 (ex is RpcException rpc&&(rpc.StatusCode==StatusCode.PermissionDenied||rpc.StatusCode==StatusCode.Unauthenticated));
         }
         internal static int RosterRetryDelay(int delay,bool reachedCurrent,bool denied){

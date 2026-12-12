@@ -104,6 +104,43 @@ namespace SupraAgentLite
         public string Agent {get;set;}
         public long SentAt {get;set;}
     }
+    // Respect the effective Windows proxy policy. Lite must stop on a route
+    // requiring a proxy; it must not change proxy settings or select another network.
+    internal sealed class DirectInternetPolicy:IWebProxy
+    {
+        internal const string Denied="LITE_DIRECT_INTERNET_REQUIRED";
+        private static readonly string[] ProxyVariables={"grpc_proxy","https_proxy","http_proxy","all_proxy"};
+        public ICredentials Credentials {get;set;}
+        private static bool Allowed(Uri target,IWebProxy system,Func<string,string> readVariable){
+            return !ProxyVariables.Any(name=>!string.IsNullOrWhiteSpace(readVariable(name)))&&
+                (system==null||system.IsBypassed(target));
+        }
+        internal static void Require(Uri target){
+            try{
+                if(Allowed(target,WebRequest.DefaultWebProxy,Environment.GetEnvironmentVariable))return;
+            }catch(Exception ex){throw new InvalidOperationException(Denied,ex);}
+            throw new InvalidOperationException(Denied);
+        }
+        // Never return a proxy or suppress an enforced system proxy policy.
+        public Uri GetProxy(Uri destination){Require(destination);return destination;}
+        public bool IsBypassed(Uri host){Require(host);return true;}
+        internal static bool IsDenied(Exception ex){
+            for(var current=ex;current!=null;current=current.InnerException)
+                if(current.Message==Denied)return true;
+            return false;
+        }
+        internal static bool SelfTest(){
+            var target=new Uri("https://example.invalid/");
+            Func<string,string> empty=name=>null;
+            if(!Allowed(target,null,empty)||!Allowed(target,new WebProxy(),empty))return false;
+            var proxy=new WebProxy("http://127.0.0.1:9");
+            if(Allowed(target,proxy,empty))return false;
+            foreach(var name in ProxyVariables)
+                if(Allowed(target,null,key=>key==name?"http://127.0.0.1:9":null))return false;
+            return IsDenied(new HttpRequestException("fixture",new InvalidOperationException(Denied)))&&
+                !IsDenied(new InvalidOperationException("fixture"));
+        }
+    }
     internal sealed class LiteApi:IDisposable
     {
         internal const string Base="https://inventory.supra.cc.cd";
@@ -111,12 +148,13 @@ namespace SupraAgentLite
         internal static string ClientVersion {
             get {var v=System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;return new Version(v.Major,v.Minor,v.Build).ToString();}
         }
-        private readonly HttpClient http=new HttpClient(new HttpClientHandler { AllowAutoRedirect=false }) {Timeout=TimeSpan.FromSeconds(15)};
+        private readonly HttpClient http=new HttpClient(new HttpClientHandler { AllowAutoRedirect=false, Proxy=new DirectInternetPolicy() }) {Timeout=TimeSpan.FromSeconds(15)};
         private readonly SemaphoreSlim renewGate=new SemaphoreSlim(1,1);
         internal LiteSession Session {get;private set;}
         private string token="";
         private DateTime expires=DateTime.MinValue;
         internal async Task<Dictionary<string,object>> Call(string route,object payload=null,string bearer=null){
+            DirectInternetPolicy.Require(new Uri(Base+route));
             using(var req=new HttpRequestMessage(payload==null?HttpMethod.Get:HttpMethod.Post,Base+route)){
                 req.Headers.UserAgent.ParseAdd("SUPRA-Agent-Lite/1.0.0");
                 if(!string.IsNullOrEmpty(bearer))req.Headers.Authorization=new AuthenticationHeaderValue("Bearer",bearer);
@@ -249,13 +287,11 @@ namespace SupraAgentLite
             }
         }
         private Channel GetChannel(){
+            DirectInternetPolicy.Require(new Uri("https://firestore.googleapis.com"));
             lock(channelGate){
               if(disposed)throw new ObjectDisposedException(nameof(ResultListener));
               if(channel==null){
                 PrepareGrpcNative();
-                var target=new Uri("https://firestore.googleapis.com");
-                var proxy=WebRequest.DefaultWebProxy?.GetProxy(target);
-                if(proxy!=null&&proxy.Host!=target.Host)Environment.SetEnvironmentVariable("grpc_proxy",proxy.GetLeftPart(UriPartial.Authority));
                 channel=new Channel("firestore.googleapis.com",443,new SslCredentials());
               }
               return channel;
@@ -401,7 +437,7 @@ namespace SupraAgentLite
             call.Enabled=actions&&ContactUntil(p)<=now;
             chat.Enabled=actions;kick.Enabled=actions;end.Enabled=actions&&ContactActive(p,now)&&LocalState.Get(p,"call_owned")=="True";
         }
-        private void Error(string op,Exception e){var code=e is ApiException ae?ae.Message:e.GetType().Name;LocalState.Log(op,code);status.Text=e is HttpRequestException||e is TaskCanceledException?"Không kết nối được · Kiểm tra Internet được phép":"Lỗi: "+code;ready=false;Buttons();}
+        private void Error(string op,Exception e){var directDenied=DirectInternetPolicy.IsDenied(e);var code=directDenied?DirectInternetPolicy.Denied:e is ApiException ae?ae.Message:e.GetType().Name;LocalState.Log(op,code);status.Text=directDenied?"Đường kết nối không được hỗ trợ · Cần Internet trực tiếp được phép":e is HttpRequestException||e is TaskCanceledException?"Không kết nối được · Kiểm tra Internet được phép":"Lỗi: "+code;ready=false;Buttons();}
         private async Task Safe(Func<Task> action){try{await action();}catch(Exception e){Error("REQUEST",e);}finally{Buttons();}}
         private async Task Login(){
             if(busyAuth||api.Session!=null)return;busyAuth=true;Buttons();
@@ -671,6 +707,7 @@ namespace SupraAgentLite
                !RosterPermissionDenied(new RpcException(new Status(StatusCode.PermissionDenied,"synthetic")))||
                !RosterPermissionDenied(new RpcException(new Status(StatusCode.Unauthenticated,"synthetic")))||
                RosterPermissionDenied(new RpcException(new Status(StatusCode.Unavailable,"synthetic")))||
+               !RosterPermissionDenied(new InvalidOperationException(DirectInternetPolicy.Denied))||
                RosterRetryDelay(60000,true,false)!=2000||RosterRetryDelay(2000,false,true)!=300000||
                RosterRetryDelay(8000,false,false)!=8000||RosterRetryDelay(300000,false,false)!=60000)return false;
             people.Add(new Dictionary<string,object>{{"display_name","stale"}});roster.Rows.Add("stale");rosterSignature="stale";
@@ -691,6 +728,7 @@ namespace SupraAgentLite
                 try{await api.Verify(proof);return api.Session?.Instance==session.Instance&&active.Count==0&&!busyRoster;}
                 catch(HttpRequestException){return api.Session?.Instance==session.Instance&&session.ProofMode=="PASSWORD"&&ExitAuthorization.Verify(VerifierPath(session.UserId),session.UserId,proof);}
                 catch(TaskCanceledException){return api.Session?.Instance==session.Instance&&session.ProofMode=="PASSWORD"&&ExitAuthorization.Verify(VerifierPath(session.UserId),session.UserId,proof);}
+                catch(InvalidOperationException e) when(DirectInternetPolicy.IsDenied(e)){return api.Session?.Instance==session.Instance&&session.ProofMode=="PASSWORD"&&ExitAuthorization.Verify(VerifierPath(session.UserId),session.UserId,proof);}
                 catch(Exception e){Error("EXIT_VERIFY",e);return false;}
             }}finally{busyAuth=false;Buttons();}
         }
@@ -732,6 +770,7 @@ namespace SupraAgentLite
                     LiteApi.IsRevoked(new ApiException(403,"CURRENT_PASSWORD_INVALID"))||
                     LiteApi.IsRevoked(new ApiException(401,"INVALID_AUTH_TOKEN")))return 7;
                 if(!LiteUpdater.SelfTest())return 6;
+                if(!DirectInternetPolicy.SelfTest())return 9;
                 // Load the real embedded native gRPC runtime without contacting a provider.
                 ResultListener.PrepareGrpcNative();
                 var channel=new Channel("127.0.0.1",1,ChannelCredentials.Insecure);

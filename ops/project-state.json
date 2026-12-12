@@ -15685,7 +15685,7 @@
       "base_sha": "f6a140d0721da32dacb706f88d04a9a03bbfccb8",
       "owner_code_approved": true,
       "owner_release_approved": true,
-      "source_status": "INTERNET_ONLY_SCOPE_NATIVE_VISUAL_AND_APPLICABLE_CI_PASS__AUTHENTICATED_FIELD_AND_PROTECTED_RELEASE_PENDING",
+      "source_status": "DIRECT_INTERNET_PROXY_REFUSAL_CODED__EXACT_CI_AND_AUTHENTICATED_FIELD_PENDING",
       "official_version": "1.0.0",
       "prior_candidate_sha": "38d7ca3a865af088235d1f1ad4b64c67f5d307fe",
       "prior_native_run": 48855598450,
@@ -15891,7 +15891,8 @@
         "mode": "APPROVED_DIRECT_INTERNET_ONLY",
         "office_support": "EXCLUDED_NOT_VERIFIED",
         "office_fallback_forbidden": true,
-        "internet_transport_verified": false
+        "internet_transport_verified": false,
+        "proxy_policy_source": "CODED_FAIL_CLOSED_WINDOWS_PROXY_AND_ENVIRONMENT_REFUSAL__NATIVE_CI_PENDING"
       },
       "native_visual_review": {
         "source_sha": "53d16f08b56d08a9889e5beb338877be7e45c4fc",

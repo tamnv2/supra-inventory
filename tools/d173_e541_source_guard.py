@@ -25,6 +25,8 @@ if pr["head"]["ref"] == "feat/d173-e541-lite-field-ui":
     # run for this exact current PR after the current source guard.
     allowed.update({".github/workflows/d173-e278-agent194-confirm.yml", "tools/d173_e097_startup_regression.mjs", "tests/d170-d171-release-parity.test.mjs"})
     allowed.add("tests/d173-e541-agent-lite-relay.test.mjs")
+    # Owner-approved direct-Internet-only scope also covers the existing Lite OTA client.
+    allowed.add("relay-agent-lite/LiteUpdater.cs")
     allowed.update({"tools/d173_e542_release_gate.py", "tools/d173_e541_lite_release_gate.py", "tools/d173_e541_runtime_release_gate.py", "tools/d173_e541_baseline_failure_review.py", ".github/workflows/deploy-beta.yml", ".github/workflows/deploy-beta-firestore.yml", ".github/workflows/d173-e541-lite-official-release.yml"})
     require(git("rev-parse",base+":web/src/web-version.ts")==git("rev-parse",head+":web/src/web-version.ts"), "E542 existing Web version immutable")
     require(git("rev-parse",base+":tools/d173_e097_release_gate.py")==git("rev-parse",head+":tools/d173_e097_release_gate.py"), "E097 historic release gate immutable")
