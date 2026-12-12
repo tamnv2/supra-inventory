@@ -453,7 +453,7 @@ namespace SupraAgentLite
         private async Task RosterAction(string kind){
             var target=SelectedPicker;if(target==null||api.Session==null||busyRoster||busyAuth||busyUpdate)return;
             var instance=api.Session.Instance;
-            if(!long.TryParse(LocalState.Get(target,"generation"),out var generation)||generation<=0){status.Text="Phiên Picker không hợp lệ; làm mới.";return;}
+            if(!long.TryParse(LocalState.Get(target,"generation"),out var generation)||generation<=0){InvalidateRosterAndQueueRefresh();status.Text="Phiên Picker không hợp lệ; làm mới.";return;}
             var label=LocalState.Get(target,"display_name");var message="";
             if(kind=="chat"){
                 using(var dialog=new Form{Text="Nhắn tin Picker",Width=470,Height=180,StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false}){
@@ -480,10 +480,12 @@ namespace SupraAgentLite
                 // read-only reconciliation fails. A receipt is not PDA FIELD proof.
                 var receipt=kind=="kick"?"Đã thu hồi phiên máy chủ; chờ PDA cập nhật.":"Đã gửi thao tác tới hệ thống.";
                 try{await RefreshState();status.Text=receipt;}
-                catch(Exception refreshError){Error("ROSTER_REFRESH_AFTER_ACTION",refreshError);status.Text=receipt+" Chưa làm mới được danh sách.";}
+                catch(Exception refreshError){Error("ROSTER_REFRESH_AFTER_ACTION",refreshError);status.Text=receipt+" Chưa làm mới được danh sách.";if(api.Session?.Instance==instance)QueueRosterRefresh();}
             }catch(Exception e){
                 if(kind=="kick"){
-                    InvalidateRoster();Error("ROSTER_KICK",e);
+                    if(api.Session?.Instance==instance)InvalidateRosterAndQueueRefresh();
+                    else InvalidateRoster();
+                    Error("ROSTER_KICK",e);
                     if(e is ApiException failure&&failure.AuthorityRevoked)
                         status.Text="Đã thu hồi phiên máy chủ; chưa xác nhận tín hiệu PDA. Không kích lại tự động.";
                 }else Error("ROSTER_ACTION",e);
@@ -558,10 +560,10 @@ namespace SupraAgentLite
                RosterRetryDelay(60000,true,false)!=2000||RosterRetryDelay(2000,false,true)!=300000||
                RosterRetryDelay(8000,false,false)!=8000||RosterRetryDelay(300000,false,false)!=60000)return false;
             people.Add(new Dictionary<string,object>{{"display_name","stale"}});roster.Rows.Add("stale");rosterSignature="stale";
-            InvalidateRoster();
-            if(roster.Rows.Count!=0||people.Count!=0||ready||rosterSignature!=""||jobs.Count!=1||submit.Enabled)return false;
+            InvalidateRosterAndQueueRefresh();
+            if(roster.Rows.Count!=0||people.Count!=0||ready||rosterSignature!=""||jobs.Count!=1||submit.Enabled||!rosterDirty||rosterDebounce.Enabled)return false;
             historyPath="synthetic-history";roster.Rows.Add("synthetic");ResetAccountView();
-            return roster.Rows.Count==0&&jobs.Count==0&&people.Count==0&&historyPath==""&&roster.Columns.Count==8&&exit.Text=="Thoát phần mềm";
+            return roster.Rows.Count==0&&jobs.Count==0&&people.Count==0&&historyPath==""&&roster.Columns.Count==8&&exit.Text=="Thoát phần mềm"&&!rosterDirty;
         }
         private static string VerifierPath(string user)=>Path.Combine(LocalState.Root,"exit-"+LocalState.AccountPath(user)+".dpapi");
         private async Task<bool> AuthorizeExit(string title){

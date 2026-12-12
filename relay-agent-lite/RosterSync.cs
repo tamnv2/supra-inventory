@@ -42,6 +42,9 @@ namespace SupraAgentLite {
             rosterDirty=false;rosterConnected=false;lastRosterUtc=DateTime.MinValue;UpdateRosterStatus();
         }
         private void QueueRosterRefresh(){rosterDirty=true;ScheduleRosterRefresh();}
+        // Read-only, coalesced reconciliation after an ambiguous roster action.
+        // No Kick replay, no periodic retries; the normal session/visibility gates apply.
+        private void InvalidateRosterAndQueueRefresh(){InvalidateRoster();QueueRosterRefresh();}
         private void ScheduleRosterRefresh(){
             if(rosterDirty&&rosterDebounce!=null&&api.Session!=null&&Visible&&!busyAuth&&!busyRoster&&!busyUpdate&&!closing&&!rosterDebounce.Enabled)
                 rosterDebounce.Start();
@@ -88,7 +91,7 @@ namespace SupraAgentLite {
                     // Reconcile a lost live stream once; avoid extra reads on every failed reconnect.
                     var reconcile=rosterConnected||denied;
                     rosterConnected=false;
-                    if(reconcile){InvalidateRoster();QueueRosterRefresh();}
+                    if(reconcile)InvalidateRosterAndQueueRefresh();
                     UpdateRosterStatus();
                 });
                 var wait=RosterRetryDelay(delay,Volatile.Read(ref reachedCurrent)!=0,denied);
