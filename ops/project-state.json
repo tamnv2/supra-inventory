@@ -15702,7 +15702,7 @@
         "agent196_run": 48850589165,
         "firestore_run": 48850588910
       },
-      "realtime_scope": "DATA_FREE_EXACT_SIGNAL_PICKER_AND_LITE_EVENTS__VISIBLE_5M_RECONCILE_ALL_SOURCES__NO_NEW_COLLECTION",
+      "realtime_scope": "PICKER_LITE_AND_ELIGIBLE_INTERACTIVE_SESSION_EVENT_HINTS__VISIBLE_5M_RECONCILIATION__MAIN_AGENT_AND_SOCKET_CHANGES_NOT_FULLY_EVENT_DRIVEN",
       "release_blockers": [
         "exact new CI",
         "all-source roster events",
@@ -15719,20 +15719,20 @@
         "status": "PR_ONLY_EXACT_SOURCE_GUARD_ROUTE__FULL_EMULATOR_AND_DEPLOY_GATE_PRESERVED__RETEST_PENDING"
       },
       "latest_verified_candidate": {
-        "sha": "e90dbea81fc3932ffc0c51e41d625052a200b75e",
+        "sha": "20b9284f09e086fe66c7445b8235d218475a6214",
         "ci": {
           "success": 31,
           "failure": 8,
           "skipped": 26
         },
-        "native_run": 48868611559,
-        "artifact_id": 16566578127,
-        "exe_sha256": "a7de5e179533f69e239c5f784e56284c376a78feeacd254039d5fdc36f68f869",
-        "exe_bytes": 6715392,
-        "scope_run": 48868610894,
-        "authority_run": 48868611421,
-        "state_run": 48868611417,
-        "d172_run": 48868611529,
+        "native_run": 48870523260,
+        "artifact_id": 16567503149,
+        "exe_sha256": "62cfe7507ae582b129559ff3005863ec0436f85e6e9bc08e76697dde349ce124",
+        "exe_bytes": 6716416,
+        "scope_run": 48870523351,
+        "authority_run": 48870523757,
+        "state_run": 48870523850,
+        "d172_run": 48870523400,
         "status": "NATIVE_AND_SCOPED_PASS__OVERALL_CI_FAIL__NEW_HEAD_RETEST_REQUIRED"
       },
       "neutral_ui_and_kick_candidate": {
@@ -15763,9 +15763,15 @@
         "kick_signal_failure_convergence": "CODED_EXACT_WORKER_CALLBACK__REGRESSION_AND_SHARED_GATES_PENDING"
       },
       "roster_reconnect_repair": {
-        "status": "SOURCE_AND_NATIVE_SELF_TEST_CODED__EXACT_CI_PENDING",
+        "status": "EXACT_NATIVE_AND_SCOPED_CI_PASS",
         "scope": "LITE_ONLY_GRPC_DENIAL_COOLDOWN__CURRENT_RESET__NO_REPEATED_PRE_CURRENT_ROSTER_READS",
-        "prior_sha": "e90dbea81fc3932ffc0c51e41d625052a200b75e"
+        "prior_sha": "e90dbea81fc3932ffc0c51e41d625052a200b75e",
+        "verified_sha": "20b9284f09e086fe66c7445b8235d218475a6214"
+      },
+      "interactive_event_repair": {
+        "status": "CODE_AND_REGRESSION_ADDED__EXACT_CI_PENDING",
+        "scope": "BETA_ONLY_WEB_REPORTER_ADMIN_PICKPACK_ADMIN_ROOT_ANDROID_REPORTER_ADMIN_LOGIN_LOGOUT_AND_WEB_REVOKE__ONE_BEST_EFFORT_EXISTING_DATA_FREE_SIGNAL_PER_ELIGIBLE_EVENT",
+        "remaining": "Main Agent fleet/connection event coverage, actual authenticated convergence and usage"
       }
     }
   }

@@ -212,3 +212,30 @@ test("actual Lite Worker kick callback: committed revoke still converges old soc
     assert.deepEqual(calls,[],"stale observed generation must not revoke a replacement");
   }
 });
+
+test("E542 interactive session hints are beta-only, roster-role bounded and best-effort", async()=>{
+  const worker=source("service/src/index.ts");
+  const start=worker.indexOf("function signalLiteInteractiveRoster(");
+  assert.ok(start>=0);
+  const end=worker.indexOf("\n}\n",start)+2;
+  const pending=[];const calls=[];
+  let fail=false;
+  const ctx={waitUntil:p=>pending.push(p)};
+  const fn=vm.runInNewContext(ts.transpile("("+worker.slice(start,end)+")",{target:ts.ScriptTarget.ES2022}),{
+    publishLiteRosterSignal:async env=>{calls.push(env.APP_ENV);if(fail)throw Error("fixture unavailable");}
+  });
+  for(const role of ["REPORTER","ADMIN","PICKPACK_ADMIN","ROOT"])fn(ctx,{APP_ENV:"beta"},"WEB",role);
+  for(const role of ["REPORTER","ADMIN"])fn(ctx,{APP_ENV:"beta"},"ANDROID",role);
+  for(const role of ["PICKER","OBPP_COORDINATOR","UNKNOWN"])for(const ch of ["WEB","ANDROID"])fn(ctx,{APP_ENV:"beta"},ch,role);
+  fn(ctx,{APP_ENV:"beta"},"ANDROID","ROOT");
+  fn(ctx,{APP_ENV:"beta"},"ANDROID","PICKPACK_ADMIN");
+  fn(ctx,{APP_ENV:"stable"},"WEB","ADMIN");
+  fn(ctx,{APP_ENV:"beta"},"OBPP","ADMIN");
+  assert.equal(calls.length,6);assert.equal(pending.length,6);
+  fail=true;fn(ctx,{APP_ENV:"beta"},"WEB","ADMIN");
+  await Promise.all(pending);
+  assert.equal(calls.length,7);
+  assert.match(worker,/signalLiteInteractiveRoster\(ctx, env, channel, user\.base_role\);/);
+  assert.match(worker,/ended\.ok && currentGeneration === identity\.sessionGeneration && currentDevice === deviceId/);
+  assert.match(worker,/env\.APP_ENV === "beta" && payload\.status === "web_session_revoked"/);
+});
