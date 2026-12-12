@@ -33,12 +33,15 @@ namespace SupraInventoryRemoteDiagnostics
         private WebSocket socket;
         private Timer idleTimer;
         private long deadline;
+        private readonly long absoluteDeadline;
+        private bool offerSent, offerReceived, answerSent, answerReceived;
         private int sendBusy, receiveBusy;
         private long payloadBytes;
 
         private WssDiagnosticTransport(Guid id, TcpClient tcp, SslStream tls, WebSocket socket)
         {
             sessionId = id; this.tcp = tcp; this.tls = tls; this.socket = socket;
+            absoluteDeadline = Stopwatch.GetTimestamp() + 120L * Stopwatch.Frequency;
             idleTimer = new Timer(OnIdle, null, Timeout.Infinite, Timeout.Infinite);
             try { lock (gate) TouchLocked(); }
             catch { Close(); throw; }
@@ -182,7 +185,7 @@ namespace SupraInventoryRemoteDiagnostics
 
         public async Task PublishAsync(DiagnosticSignalKind kind, Guid id, CancellationToken cancellationToken)
         {
-            if (id != sessionId) throw new InvalidOperationException("Diagnostic session mismatch.");
+            if (id != sessionId) { Close(); throw new InvalidOperationException("Diagnostic session mismatch."); }
             var bytes = Encoding.ASCII.GetBytes(DiagnosticSignal.Encode(kind, id));
             if (Interlocked.CompareExchange(ref sendBusy, 1, 0) != 0)
                 throw new InvalidOperationException("Diagnostic send already active.");
@@ -192,6 +195,12 @@ namespace SupraInventoryRemoteDiagnostics
                 {
                     timeout.CancelAfter(OperationLimit);
                     var current = RequireSocket();
+                    lock (gate)
+                    {
+                        if (kind == DiagnosticSignalKind.Offer && !offerSent && !offerReceived) offerSent = true;
+                        else if (kind == DiagnosticSignalKind.Answer && offerReceived && !answerSent) answerSent = true;
+                        else throw new InvalidOperationException("Unexpected or replayed diagnostic send.");
+                    }
                     await current.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text,
                         true, timeout.Token).ConfigureAwait(false);
                     lock (gate)
@@ -233,6 +242,9 @@ namespace SupraInventoryRemoteDiagnostics
                             lock (gate)
                             {
                                 if (socket != current) throw new InvalidOperationException("Diagnostic transport closed.");
+                                if (kind == DiagnosticSignalKind.Offer && !offerReceived && !offerSent) offerReceived = true;
+                                else if (kind == DiagnosticSignalKind.Answer && offerSent && !answerReceived) answerReceived = true;
+                                else throw new InvalidOperationException("Unexpected or replayed diagnostic receive.");
                                 payloadBytes += total;
                                 TouchLocked();
                             }
@@ -261,8 +273,8 @@ namespace SupraInventoryRemoteDiagnostics
 
         private void TouchLocked()
         {
-            deadline = Stopwatch.GetTimestamp() + (long)(IdleLimit.TotalSeconds * Stopwatch.Frequency);
-            idleTimer.Change(IdleLimit, Timeout.InfiniteTimeSpan);
+            deadline = Math.Min(absoluteDeadline, Stopwatch.GetTimestamp() + (long)(IdleLimit.TotalSeconds * Stopwatch.Frequency));
+            idleTimer.Change(TimeSpan.FromMilliseconds(Math.Max(1, Math.Ceiling((deadline - Stopwatch.GetTimestamp()) * 1000.0 / Stopwatch.Frequency))), Timeout.InfiniteTimeSpan);
         }
 
         private void OnIdle(object ignored)

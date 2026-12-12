@@ -20,10 +20,11 @@ internal static class Program
     private static void Main()
     {
         var id = DiagnosticTransportPolicy.TransportId;
+        var session = Guid.NewGuid();
         Check(!DiagnosticTransportPolicy.DefaultEnabled && !DiagnosticTransportPolicy.WmsAccess, "default-off immutable policy");
-        Check(Denied(() => LocalDiagnosticExchange.Open(false, id, true, out _)), "disabled denies before token creation");
-        Check(Denied(() => LocalDiagnosticExchange.Open(true, "unregistered", true, out _)), "unknown transport denied");
-        Check(Denied(() => LocalDiagnosticExchange.Open(true, id, false, out _)), "missing local consent denied");
+        Check(Denied(() => LocalDiagnosticExchange.Open(false, id, session, true, out _)), "disabled denies before token creation");
+        Check(Denied(() => LocalDiagnosticExchange.Open(true, "unregistered", session, true, out _)), "unknown transport denied");
+        Check(Denied(() => LocalDiagnosticExchange.Open(true, id, session, false, out _)), "missing local consent denied");
         Check(!DiagnosticTransportPolicy.AllowsNetworkEndpoint("127.0.0.1") &&
             !DiagnosticTransportPolicy.AllowsNetworkEndpoint("https://example.invalid"), "no network endpoint permitted");
         Check(!ImmutableWmsExclusionGuard.RemoteTargetAllowed &&
@@ -31,23 +32,24 @@ internal static class Program
             Denied(() => ImmutableWmsExclusionGuard.RejectRemoteMode(new[] {"--diagnostic"})), "managed host denies diagnostic startup");
         ImmutableWmsExclusionGuard.RejectRemoteMode(new[] {"--protected-default"});
         byte[] token;
-        using (var exchange = LocalDiagnosticExchange.Open(true, id, true, out token))
+        using (var exchange = LocalDiagnosticExchange.Open(true, id, session, true, out token))
         {
             Check(!exchange.IsActive && exchange.HasHandshakeTimer, "handshake pending");
-            Check(Denied(() => exchange.SetOffer("v=0\r\n")), "offer before handshake denied");
+            Check(Denied(() => exchange.PublishAsync(DiagnosticSignalKind.Offer, session, CancellationToken.None).GetAwaiter().GetResult()), "offer before handshake denied");
             Check(!exchange.Accept(new byte[32]), "wrong token denied");
             int successes = 0;
             Parallel.For(0, 16, _ => { if (exchange.Accept(token)) Interlocked.Increment(ref successes); });
             Array.Clear(token, 0, token.Length);
             Check(successes == 1 && !exchange.HasHandshakeTimer, "single-use concurrent handshake and timer disposed");
             Check(exchange.IsActive && !exchange.Accept(token), "replay denied");
-            exchange.SetOffer("v=0\r\ns=local offer\r\n");
-            exchange.SetAnswer("v=0\r\ns=local answer\r\n");
-            Check(exchange.GetOffer().Contains("local offer") && exchange.GetAnswer().Contains("local answer"), "in-process offer/answer exchange");
+            exchange.PublishAsync(DiagnosticSignalKind.Offer, session, CancellationToken.None).GetAwaiter().GetResult();
+            exchange.PublishAsync(DiagnosticSignalKind.Answer, session, CancellationToken.None).GetAwaiter().GetResult();
+            Check(exchange.ReadAsync(DiagnosticSignalKind.Offer, CancellationToken.None).GetAwaiter().GetResult() == session &&
+                exchange.ReadAsync(DiagnosticSignalKind.Answer, CancellationToken.None).GetAwaiter().GetResult() == session, "in-process offer/answer exchange");
             exchange.KillSwitch();
             exchange.Close();
             Check(!exchange.IsActive && !exchange.HasHandshakeTimer && !exchange.HasIdleTimer &&
-                Denied(() => exchange.GetOffer()), "kill-switch closes adapter and drops descriptions");
+                Denied(() => exchange.ReadAsync(DiagnosticSignalKind.Offer, CancellationToken.None).GetAwaiter().GetResult()), "kill-switch closes adapter and drops descriptions");
         }
         using (var expiring = EphemeralSessionToken.Issue(TimeSpan.FromMilliseconds(100), out token))
         {
@@ -73,15 +75,15 @@ internal static class Program
             !allow.AllowsIceCandidate("candidate:x 1 tcp 1 192.0.2.1 5000 typ host") &&
             !allow.AllowsIceCandidate("candidate:x 1 udp 1 192.0.2.1 5000 typ relay") &&
             !allow.AllowsIceCandidate("candidate:x 1 udp 1 192.0.2.1 5000 typ host raddr 198.51.100.1"), "ICE denies unapproved and unsupported candidates");
-        using (var idle = LocalDiagnosticExchange.Open(true, id, true, TimeSpan.FromMilliseconds(150), out token))
+        using (var idle = LocalDiagnosticExchange.Open(true, id, session, true, TimeSpan.FromMilliseconds(150), out token))
         {
             ISignalingTransport transport = idle;
             Check(idle.Accept(token) && transport.IsActive, "local interface handshake");
             Array.Clear(token, 0, token.Length);
             Check(SpinWait.SpinUntil(() => !idle.HasIdleTimer, 5000), "idle timeout disposes actual timer");
-            Check(!idle.IsActive && !idle.HasHandshakeTimer && Denied(() => idle.GetOffer()), "idle expiry revokes access");
+            Check(!idle.IsActive && !idle.HasHandshakeTimer && Denied(() => idle.ReadAsync(DiagnosticSignalKind.Offer, CancellationToken.None).GetAwaiter().GetResult()), "idle expiry revokes access");
         }
-        using (var pending = LocalDiagnosticExchange.Open(true, id, true, out token))
+        using (var pending = LocalDiagnosticExchange.Open(true, id, session, true, out token))
         {
             pending.Close();
             Check(!pending.IsActive && !pending.HasHandshakeTimer && !pending.HasIdleTimer &&
@@ -89,7 +91,6 @@ internal static class Program
             Array.Clear(token, 0, token.Length);
         }
         Check(DiagnosticSessionController.SelfTest(), "default-off controller, close and irreversible kill switch");
-        var session = Guid.NewGuid();
         Check(AuthGuard.AuthorizeLocal(session, false, true, true, null, 0, IntPtr.Zero, null, null, false, false, false) == null &&
             AuthGuard.AuthorizeLocal(session, true, false, true, null, 0, IntPtr.Zero, null, null, false, false, false) == null &&
             AuthGuard.AuthorizeLocal(session, true, true, true, null, 0, IntPtr.Zero, null, null, null, false, false) == null,
@@ -117,7 +118,7 @@ internal static class Program
             !WssDiagnosticTransport.ValidateUpgradeResponse(upgrade.Replace("s3pPL", "wrong"), challenge) &&
             !WssDiagnosticTransport.ValidateUpgradeResponse(upgrade.Replace("Connection: Upgrade", "Connection: Upgrade\r\nSec-WebSocket-Extensions: x"), challenge),
             "strict RFC6455 upgrade and redirect/extension rejection");
-        using (var typed = LocalDiagnosticExchange.Open(true, id, true, out token))
+        using (var typed = LocalDiagnosticExchange.Open(true, id, session, true, out token))
         {
             Check(typed.Accept(token), "typed transport local proof");
             Array.Clear(token, 0, token.Length);
@@ -129,6 +130,31 @@ internal static class Program
                 "typed data-free signaling interface");
             Check(Denied(() => DiagnosticSignal.Decode(DiagnosticSignalKind.Offer, "arbitrary payload")),
                 "unstructured remote data denied");
+        }
+        Check(Denied(() => LocalDiagnosticExchange.Open(true, id, Guid.Empty, true, out _)), "empty session denied");
+        using (var mismatch = LocalDiagnosticExchange.Open(true, id, session, true, out token))
+        {
+            Check(mismatch.Accept(token), "session bound handshake");
+            Array.Clear(token, 0, token.Length);
+            Check(Denied(() => mismatch.PublishAsync(DiagnosticSignalKind.Offer, Guid.NewGuid(), CancellationToken.None).GetAwaiter().GetResult()) &&
+                !mismatch.IsActive && !mismatch.HasIdleTimer, "wrong session revokes transport");
+        }
+        using (var replay = LocalDiagnosticExchange.Open(true, id, session, true, out token))
+        {
+            Check(replay.Accept(token), "replay test handshake");
+            Array.Clear(token, 0, token.Length);
+            replay.PublishAsync(DiagnosticSignalKind.Offer, session, CancellationToken.None).GetAwaiter().GetResult();
+            Check(Denied(() => replay.PublishAsync(DiagnosticSignalKind.Offer, session, CancellationToken.None).GetAwaiter().GetResult()) &&
+                !replay.IsActive && !replay.HasIdleTimer, "duplicate offer revokes transport");
+        }
+        using (var replayRead = LocalDiagnosticExchange.Open(true, id, session, true, out token))
+        {
+            Check(replayRead.Accept(token), "read replay test handshake");
+            Array.Clear(token, 0, token.Length);
+            replayRead.PublishAsync(DiagnosticSignalKind.Offer, session, CancellationToken.None).GetAwaiter().GetResult();
+            replayRead.ReadAsync(DiagnosticSignalKind.Offer, CancellationToken.None).GetAwaiter().GetResult();
+            Check(Denied(() => replayRead.ReadAsync(DiagnosticSignalKind.Offer, CancellationToken.None).GetAwaiter().GetResult()) &&
+                !replayRead.IsActive && !replayRead.HasIdleTimer, "duplicate read revokes transport");
         }
         Console.WriteLine("E542_LOCAL_CORE_PASS_NO_NETWORK_OR_CAPTURE");
     }

@@ -26,7 +26,7 @@ namespace SupraInventoryRemoteDiagnostics
                 if (disposed || !enabled || exchange != null ||
                     authorization == null || !authorization.TryConsume(sessionId)) return false;
                 exchange = LocalDiagnosticExchange.Open(true, DiagnosticTransportPolicy.TransportId,
-                    true, out proof);
+                    sessionId, true, out proof);
                 return true;
             }
         }

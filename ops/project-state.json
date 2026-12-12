@@ -15775,7 +15775,7 @@
         "verified_sha": "8a6c01b08cab794bd07e35e6661d71979881c049"
       },
       "non_wms_diagnostic_core": {
-        "status": "LOCAL_CORE_AND_DUAL_NATIVE_CI_PASS__WSS_UNACTIVATED__PRODUCTION_REMOTE_INCOMPLETE",
+        "status": "OWNER_COMPLETION_APPROVED__SESSION_BINDING_REPLAY_HARDENING_CANDIDATE",
         "transport_id": "d173-e542-local-diagnostic-inproc-v1",
         "default_enabled": false,
         "wms_access": false,
@@ -15793,7 +15793,9 @@
           "both_native_executable_selftests",
           "typed_data_free_signaling_interface",
           "wss_code_only_connection_implementation_and_strict_upgrade_parser",
-          "immutable_empty_wss_allowlist_and_peer_route_activation_denial"
+          "immutable_empty_wss_allowlist_and_peer_route_activation_denial",
+          "session_bound_typed_local_exchange_no_raw_payload",
+          "local_and_wss_replay_order_and_absolute_deadline"
         ],
         "remaining": [
           "approved_registered_WSS_endpoint_and_peer_route_authority",
@@ -15824,7 +15826,8 @@
             "skipped": 27,
             "in_progress": 3
           }
-        }
+        },
+        "latest_owner_scope": "2026-12-12_NON_WMS_EXISTING_WORKER_DO_CONDITIONAL__FULL_GATED_RELEASE__NO_NEW_RESOURCE_OR_STABLE"
       },
       "remote_wms": {
         "status": "OWNER_PROJECT_APPROVED__SECURITY_RESOURCE_AND_TRANSPORT_REVIEW_BLOCKED__NOT_IMPLEMENTED",
