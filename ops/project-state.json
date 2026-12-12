@@ -15682,8 +15682,13 @@
       "date_vn": "2026-12-12",
       "base_sha": "f6a140d0721da32dacb706f88d04a9a03bbfccb8",
       "owner_reported_field_fail": true,
-      "owner_priority": true,
-      "source_candidate": "DURABLE_KICK_SIGNAL_AND_VISIBLE_ROSTER_PARITY",
+      "owner_priority": {
+        "date_vn": "2026-12-12",
+        "business_acceptance": "HIGHEST_PRIORITY",
+        "usage_testing": "DEFERRED_BY_OWNER_NOT_PASS",
+        "mandatory_release_gate_unchanged": true
+      },
+      "source_candidate": "DURABLE_KICK_SIGNAL_VISIBLE_ROSTER_PARITY_AND_CONTACT_EXPIRY",
       "tests": "EXACT_CI_PENDING",
       "live_acceptance": "PENDING",
       "runtime_compatibility_receipt": "PR1017_FINAL_VERIFIED_AGENT196_FIRESTORE_WORKER_RTDB",

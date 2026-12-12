@@ -310,6 +310,7 @@ namespace SupraAgentLite
         private CancellationTokenSource rosterWatch;
         private readonly System.Windows.Forms.Timer rosterParityTimer=new System.Windows.Forms.Timer{Interval=300000};
         private DateTime lastRosterSnapshot=DateTime.MinValue;
+        private readonly System.Windows.Forms.Timer contactExpiryTimer=new System.Windows.Forms.Timer();
         private readonly List<FlowLayoutPanel> alignedBars=new List<FlowLayoutPanel>();
         private readonly Button update=new Button{Text="Kiểm tra cập nhật",AutoSize=true};
         private string historyPath="";
@@ -362,7 +363,8 @@ namespace SupraAgentLite
             Resize+=(s,e)=>{if(WindowState==FormWindowState.Minimized)Hide();};
             FormClosing+=(s,e)=>{if(!closing&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;BeginInvoke(new Action(async()=>await Exit()));}};
             rosterParityTimer.Tick+=(s,e)=>QueueParityRefresh();
-            VisibleChanged+=(s,e)=>{if(Visible)QueueParityRefresh();UpdateParityTimer();};
+            contactExpiryTimer.Tick+=(s,e)=>{contactExpiryTimer.Stop();if(!closing&&!IsDisposed&&api.Session!=null)RenderRoster();};
+            VisibleChanged+=(s,e)=>{if(closing||IsDisposed)return;if(Visible){QueueParityRefresh();RenderRoster();}UpdateParityTimer();ScheduleContactExpiry();};
             Shown+=async(s,e)=>{await Safe(async()=>{try{await api.Restore();}finally{if(api.Session!=null)LoadAccount();}if(api.Session!=null)StartRosterWatch();});Buttons();};
             Buttons();
         }
@@ -378,7 +380,26 @@ namespace SupraAgentLite
             if(api.Session==null||!Visible||closing||rosterWatch==null||!IsHandleCreated)return;
             if((DateTime.UtcNow-lastRosterSnapshot).TotalMinutes>=5){recoverOnConnect=true;rosterDirty=true;Buttons();}
         }
+        private static long ContactUntil(Dictionary<string,object> row){
+            return long.TryParse(LocalState.Get(row,"lock_until_ms"),NumberStyles.Integer,CultureInfo.InvariantCulture,out var until)?until:0;
+        }
+        private static bool ContactActive(Dictionary<string,object> row,long now){
+            return ContactUntil(row)>now&&LocalState.Get(row,"call_active")=="True";
+        }
+        private void ScheduleContactExpiry(){
+            contactExpiryTimer.Stop();
+            if(closing||IsDisposed||api.Session==null||!Visible)return;
+            var now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            // One local deadline; no server polling or additional authority.
+            long next=people.Where(p=>LocalState.Get(p,"row_kind")=="PICKER")
+                .Select(ContactUntil).Where(t=>t>now).DefaultIfEmpty(0).Min();
+            if(next>now){
+                contactExpiryTimer.Interval=(int)Math.Min(int.MaxValue,Math.Max(1,next-now));
+                contactExpiryTimer.Start();
+            }
+        }
         private void Buttons(){
+            if(closing||IsDisposed)return;
             UpdateParityTimer();
             var logged=api.Session!=null;
             // Keep pending job objects for durable same-ID recovery, but never
@@ -402,8 +423,9 @@ namespace SupraAgentLite
             refresh.Enabled=logged&&!busyAuth&&!busyUpdate&&!busyRoster;recover.Enabled=logged&&!busyAuth&&!busyUpdate&&active.Count<8;
             identity.Text=logged?"SUPRA Agent Lite "+LiteApi.ClientVersion+" • "+api.Session.DisplayName:"SUPRA Agent Lite "+LiteApi.ClientVersion;
             var p=SelectedPicker;var actions=logged&&!busyAuth&&!busyUpdate&&!busyRoster&&p!=null;
-            call.Enabled=actions&&(!long.TryParse(LocalState.Get(p,"lock_until_ms"),out var until)||until<=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-            chat.Enabled=actions;kick.Enabled=actions;end.Enabled=actions&&LocalState.Get(p,"call_active")=="True"&&LocalState.Get(p,"call_owned")=="True";
+            var now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            call.Enabled=actions&&ContactUntil(p)<=now;
+            chat.Enabled=actions;kick.Enabled=actions;end.Enabled=actions&&ContactActive(p,now)&&LocalState.Get(p,"call_owned")=="True";
         }
         private void Error(string op,Exception e){var code=e is ApiException ae?ae.Message:e.GetType().Name;LocalState.Log(op,code);status.Text="Lỗi: "+code;ready=false;Buttons();}
         private async Task Safe(Func<Task> action){try{await action();}catch(Exception e){Error("REQUEST",e);}finally{Buttons();}}
@@ -444,7 +466,7 @@ namespace SupraAgentLite
         }
         private void RenderRoster(){
             var selected=RosterKey(roster.CurrentRow?.Tag as Dictionary<string,object>);
-            var scroll=roster.FirstDisplayedScrollingRowIndex;roster.SuspendLayout();
+            var scroll=roster.FirstDisplayedScrollingRowIndex;var now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();roster.SuspendLayout();
             try{roster.Rows.Clear();if(api.Session==null)return;var q=search.Text.Trim();foreach(var p in people){
             var kind=LocalState.Get(p,"row_kind");
             if(kind=="PICKER"&&kickedGenerations.TryGetValue(LocalState.Get(p,"user_id"),out var removed)&&
@@ -455,7 +477,7 @@ namespace SupraAgentLite
             string[] row={"employee_code","display_name","contractor_name","app_version","login_at","device_seen_at"};
             var values=new[]{labels[ki]+" • "+LocalState.Get(p,"role")}.Concat(row.Select(k=>LocalState.Get(p,k))).ToArray();
             if(q.Length==0||values.Any(x=>x.IndexOf(q,StringComparison.CurrentCultureIgnoreCase)>=0)){
-                var contact=kind=="PICKER"?(LocalState.Get(p,"call_active")=="True"?(LocalState.Get(p,"call_owned")=="True"?"Đang gọi":"Agent khác đang gọi"):"PDA sẵn sàng"):
+                var contact=kind=="PICKER"?(ContactActive(p,now)?(LocalState.Get(p,"call_owned")=="True"?"Đang gọi":"Agent khác đang gọi"):ContactUntil(p)>now?"Đang khóa gọi":"PDA sẵn sàng"):
                     LocalState.Get(p,"connection_status")=="SOCKET_CONNECTED"?"Có WebSocket • chỉ xem":"Phiên ghi nhận • chỉ xem";
                 var index=roster.Rows.Add(values.Concat(new[]{contact}).ToArray());roster.Rows[index].Tag=p;
             }
@@ -465,9 +487,9 @@ namespace SupraAgentLite
                 foreach(DataGridViewRow row in roster.Rows)if(RosterKey(row.Tag as Dictionary<string,object>)==selected){roster.CurrentCell=row.Cells[0];break;}
             }
             if(scroll>=0&&scroll<roster.Rows.Count)roster.FirstDisplayedScrollingRowIndex=scroll;
-            }finally{roster.ResumeLayout();Buttons();}
+            }finally{roster.ResumeLayout();Buttons();ScheduleContactExpiry();}
         }
-        private void StopRosterWatch(){var old=rosterWatch;rosterWatch=null;rosterDirty=false;recoverOnConnect=false;rosterEpoch++;rosterParityTimer.Stop();lastRosterSnapshot=DateTime.MinValue;if(old!=null)old.Cancel();}
+        private void StopRosterWatch(){contactExpiryTimer.Stop();var old=rosterWatch;rosterWatch=null;rosterDirty=false;recoverOnConnect=false;rosterEpoch++;rosterParityTimer.Stop();lastRosterSnapshot=DateTime.MinValue;if(old!=null)old.Cancel();}
         private void StartRosterWatch(){
             StopRosterWatch();var instance=api.Session?.Instance;if(instance==null)return;
             var watch=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);rosterWatch=watch;
@@ -630,6 +652,12 @@ namespace SupraAgentLite
                 finally{busyAuth=false;Buttons();}
             }
         }
+        internal static bool ContactExpirySelfTest(){
+            var row=new Dictionary<string,object>{{"lock_until_ms",60000L},{"call_active",true},{"call_owned",true}};
+            if(!ContactActive(row,59999)||ContactActive(row,60000)||ContactUntil(row)!=60000L)return false;
+            row["call_active"]=false;
+            return !ContactActive(row,59999)&&ContactUntil(row)>59999&&ContactUntil(row)<=60000&&ContactUntil(null)==0;
+        }
         internal bool AlignedControlsSelfTest(){
             using(var probe=new FlowLayoutPanel{Width=600,Height=80,WrapContents=false}){
                 var label=new Label{Text="Test",AutoSize=true};var text=new TextBox{Width=150};var button=new Button{Text="Test",Height=36};
@@ -678,7 +706,7 @@ namespace SupraAgentLite
                 LiteUpdater.Prepare(manifest,portable);closing=true;Close();
             }catch(Exception e){Error("UPDATE",e);}finally{busyUpdate=false;if(!IsDisposed)Buttons();}
         }
-        protected override void OnFormClosed(FormClosedEventArgs e){closing=true;StopRosterWatch();rosterParityTimer.Dispose();lifetime.Cancel();tray.Visible=false;tray.Dispose();listener.Dispose();api.Dispose();lifetime.Dispose();base.OnFormClosed(e);}
+        protected override void OnFormClosed(FormClosedEventArgs e){closing=true;StopRosterWatch();rosterParityTimer.Dispose();contactExpiryTimer.Dispose();lifetime.Cancel();tray.Visible=false;tray.Dispose();listener.Dispose();api.Dispose();lifetime.Dispose();base.OnFormClosed(e);}
     }
     internal static class LiteSelfTest
     {
@@ -689,7 +717,7 @@ namespace SupraAgentLite
                 if(!Regex.IsMatch(id,@"\Alite-[0-9]{13}-[0-9a-f]{32}\z"))return 2;
                 var file="selftest-"+Guid.NewGuid().ToString("N")+".dpapi";
                 try{LocalState.Save(file,new List<Job>{new Job{Id=id,State="UNKNOWN"}});if(LocalState.Load<List<Job>>(file)[0].Id!=id)return 3;}finally{LocalState.Delete(file);}
-                using(var form=new MainForm()){if(!form.Text.Contains("Lite")||!form.AlignedControlsSelfTest()||!form.RevokedViewSelfTest())return 4;}
+                using(var form=new MainForm()){if(!form.Text.Contains("Lite")||!form.AlignedControlsSelfTest()||!MainForm.ContactExpirySelfTest()||!form.RevokedViewSelfTest())return 4;}
                 if(!LiteApi.IsRevoked(new ApiException(401,"SESSION_REPLACED"))||
                     !LiteApi.IsRevoked(new ApiException(409,"LITE_SESSION_REPLACED"))||
                     !LiteApi.IsRevoked(new ApiException(403,"LITE_OPERATOR_REQUIRED"))||
