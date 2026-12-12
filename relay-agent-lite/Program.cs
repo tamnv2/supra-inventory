@@ -161,9 +161,10 @@ namespace SupraAgentLite
                 var current=Session;
                 try {
                     var result=await Call("/api/agent-lite/session/renew",new {renewal_grant=current.Renewal,version=ClientVersion}).ConfigureAwait(false);
-                    if(LocalState.Get(result,"agent_instance_id")!=current.Instance)throw new ApiException(401,"SESSION_REPLACED");
+                    if(!MatchesSession(Session,current.Instance)||LocalState.Get(result,"agent_instance_id")!=current.Instance)
+                        throw new ApiException(401,"SESSION_REPLACED");
                     Accept(result,current.Username);
-                }catch(ApiException e){if(e.Status==401||e.Status==403)Forget();throw;}
+                }catch(ApiException e){if((e.Status==401||e.Status==403)&&MatchesSession(Session,current.Instance))Forget();throw;}
                 return token;
             }finally{renewGate.Release();}
         }
@@ -225,12 +226,21 @@ namespace SupraAgentLite
             var map=await AuthenticatedCall("/api/agent-lite/session/verify",new {proof});
             if(LocalState.Get(map,"status")!="verified")throw new ApiException(403,"CURRENT_PASSWORD_INVALID");
         }
+        internal static bool MatchesSession(LiteSession current,string instance) =>
+            current!=null&&!string.IsNullOrEmpty(instance)&&string.Equals(current.Instance,instance,StringComparison.Ordinal);
         internal async Task Logout(string proof){
+            var instance=Session?.Instance;
             var map=await AuthenticatedCall("/api/agent-lite/session/logout",new {proof});
             if(LocalState.Get(map,"status")!="ended")throw new ApiException(0,"LOGOUT_NOT_CONFIRMED");
-            Forget();
+            // Drain a renewal already in flight before deleting the local grant.
+            // A late renew response must never resurrect a completed logout.
+            await renewGate.WaitAsync().ConfigureAwait(false);
+            try{
+                if(MatchesSession(Session,instance))Forget();
+                else if(Session!=null)throw new ApiException(401,"SESSION_REPLACED");
+            }finally{renewGate.Release();}
         }
-        internal void Forget(){Session=null;token="";expires=DateTime.MinValue;LocalState.Delete("session.dpapi");}
+        private void Forget(){Session=null;token="";expires=DateTime.MinValue;LocalState.Delete("session.dpapi");}
         public void Dispose(){http.Dispose();renewGate.Dispose();}
     }
 
@@ -367,7 +377,17 @@ namespace SupraAgentLite
             rosterParityTimer.Tick+=(s,e)=>QueueParityRefresh();
             contactExpiryTimer.Tick+=(s,e)=>{contactExpiryTimer.Stop();if(!closing&&!IsDisposed&&api.Session!=null)RenderRoster();};
             VisibleChanged+=(s,e)=>{if(closing||IsDisposed)return;if(Visible){QueueParityRefresh();RenderRoster();}UpdateParityTimer();ScheduleContactExpiry();};
-            Shown+=async(s,e)=>{await Safe(async()=>{try{await api.Restore();}finally{if(api.Session!=null)LoadAccount();}if(api.Session!=null)StartRosterWatch();});Buttons();};
+            Shown+=async(s,e)=>{
+                busyAuth=true;Buttons();
+                try{await Safe(async()=>{
+                    try{await api.Restore();}
+                    finally{
+                        // A temporary network failure must not strand a cached
+                        // session without its existing reconnect path.
+                        if(api.Session!=null){LoadAccount();StartRosterWatch();}
+                    }
+                });}finally{busyAuth=false;Buttons();}
+            };
             Buttons();
         }
         private Dictionary<string,object> SelectedPicker {
@@ -775,6 +795,9 @@ namespace SupraAgentLite
                     !LiteApi.IsRevoked(new ApiException(403,"LITE_OPERATOR_REQUIRED"))||
                     LiteApi.IsRevoked(new ApiException(403,"CURRENT_PASSWORD_INVALID"))||
                     LiteApi.IsRevoked(new ApiException(401,"INVALID_AUTH_TOKEN")))return 7;
+                if(!LiteApi.MatchesSession(new LiteSession{Instance="a"},"a")||
+                    LiteApi.MatchesSession(new LiteSession{Instance="b"},"a")||
+                    LiteApi.MatchesSession(null,"a")||LiteApi.MatchesSession(new LiteSession{Instance=""},""))return 8;
                 if(!LiteUpdater.SelfTest())return 6;
                 // Load the real embedded native gRPC runtime without contacting a provider.
                 ResultListener.PrepareGrpcNative();
