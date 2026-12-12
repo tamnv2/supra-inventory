@@ -300,6 +300,8 @@ namespace SupraAgentLite
         private readonly NotifyIcon tray=new NotifyIcon{Icon=SystemIcons.Application,Text="SUPRA Agent Lite",Visible=true};
         private readonly List<Job> jobs=new List<Job>();
         private readonly HashSet<string> active=new HashSet<string>(StringComparer.Ordinal);
+        private readonly Dictionary<string,long> recoveryOrder=new Dictionary<string,long>(StringComparer.Ordinal);
+        private long recoverySequence;
         private List<Dictionary<string,object>> people=new List<Dictionary<string,object>>();
         private bool closing,busyAuth,ready,busyRoster,busyUpdate,rosterDirty,rosterRefreshScheduled,recoverOnConnect,admittingSubmit;
         private long rosterEpoch;
@@ -354,7 +356,7 @@ namespace SupraAgentLite
             call.Click+=async(s,e)=>await RosterAction("call");chat.Click+=async(s,e)=>await RosterAction("chat");
             end.Click+=async(s,e)=>await RosterAction("end");kick.Click+=async(s,e)=>await RosterAction("kick");
             update.Click+=async(s,e)=>await UpdateApp();
-            historyDay.ValueChanged+=(s,e)=>RenderHistory();
+            historyDay.ValueChanged+=(s,e)=>RenderHistory();history.SelectionChanged+=(s,e)=>Buttons();
             try{startup.Checked=PortableStartup.Enabled();}catch{startup.Enabled=false;}
             startup.Click+=(s,e)=>{try{PortableStartup.Set(startup.Checked);}catch(Exception ex){try{startup.Checked=PortableStartup.Enabled();}catch{startup.Enabled=false;}Error("STARTUP",ex);}};
             logs.Click+=(s,e)=>{try{Directory.CreateDirectory(LocalState.Root);Process.Start("explorer.exe",LocalState.Root);}catch(Exception ex){Error("LOGS",ex);}};
@@ -420,7 +422,7 @@ namespace SupraAgentLite
             update.Enabled=!busyAuth&&!busyRoster&&!busyUpdate&&active.Count==0;
             login.Enabled=!logged&&!busyAuth&&!busyRoster&&!busyUpdate&&active.Count==0;otp.Enabled=!logged&&!busyAuth&&!busyUpdate;logout.Enabled=logged&&!busyAuth&&!busyUpdate&&!busyRoster&&active.Count==0;
             input.Enabled=CanInput();submit.Enabled=CanInput()&&ready&&!admittingSubmit;
-            refresh.Enabled=logged&&!busyAuth&&!busyUpdate&&!busyRoster;recover.Enabled=logged&&!busyAuth&&!busyUpdate&&active.Count<8;
+            refresh.Enabled=logged&&!busyAuth&&!busyUpdate&&!busyRoster;recover.Enabled=logged&&!busyAuth&&!busyUpdate&&active.Count<8&&history.CurrentRow?.Tag is Job pending&&CanRecover(pending,api.Session.Instance,active);
             identity.Text=logged?"SUPRA Agent Lite "+LiteApi.ClientVersion+" • "+api.Session.DisplayName:"SUPRA Agent Lite "+LiteApi.ClientVersion;
             var p=SelectedPicker;var actions=logged&&!busyAuth&&!busyUpdate&&!busyRoster&&p!=null;
             var now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -443,7 +445,7 @@ namespace SupraAgentLite
             }catch(Exception ex){Error("LOGIN",ex);}finally{busyAuth=false;Buttons();}
         }
         private void ResetAccountView(){
-            StopRosterWatch();ready=false;readyAt=DateTime.MinValue;lastReadinessAttempt=DateTime.MinValue;historyPath="";jobs.Clear();people.Clear();kickedGenerations.Clear();
+            StopRosterWatch();ready=false;readyAt=DateTime.MinValue;lastReadinessAttempt=DateTime.MinValue;historyPath="";jobs.Clear();people.Clear();kickedGenerations.Clear();recoveryOrder.Clear();recoverySequence=0;
             history.Rows.Clear();roster.Rows.Clear();
         }
         private void LoadAccount(){
@@ -532,7 +534,7 @@ namespace SupraAgentLite
         private static string ActionId()=>"lite-act-"+DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+"-"+Guid.NewGuid().ToString("N");
         private async Task RosterAction(string kind){
             var target=SelectedPicker;if(target==null||api.Session==null||busyRoster||busyAuth||busyUpdate)return;
-            var instance=api.Session.Instance;
+            var instance=api.Session.Instance;var epoch=rosterEpoch;
             if(!long.TryParse(LocalState.Get(target,"generation"),out var generation)||generation<=0){status.Text="Phiên Picker không hợp lệ; làm mới.";return;}
             var label=LocalState.Get(target,"display_name");var message="";
             if(kind=="chat"){
@@ -549,8 +551,16 @@ namespace SupraAgentLite
             // A modal dialog pumps the UI message loop. Never send a stale selection
             // under a replacement account or after another roster operation started.
             if(api.Session?.Instance!=instance||busyRoster||busyAuth||busyUpdate)return;
+            var user=LocalState.Get(target,"user_id");
+            var current=people.FirstOrDefault(p=>SamePickerSession(target,p));
+            if(epoch!=rosterEpoch||current==null||
+                (kickedGenerations.TryGetValue(user,out var removed)&&generation<=removed)||
+                !ContactActionCurrent(kind,target,current,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())){
+                status.Text="Phiên PDA hoặc trạng thái liên hệ đã thay đổi; chọn lại.";return;
+            }
+            target=current;
             busyRoster=true;Buttons();try{
-                var id=ActionId();var user=LocalState.Get(target,"user_id");Dictionary<string,object> response;
+                var id=ActionId();Dictionary<string,object> response;
                 if(kind=="kick")response=await api.Relay("kick",new{user_id=user,generation,request_id=id});
                 else response=await api.Relay("contact",new{user_id=user,generation,request_id=id,kind,message,call_id=LocalState.Get(target,"call_id")});
                 var outcome=LocalState.Get(response,"status");
@@ -636,21 +646,63 @@ namespace SupraAgentLite
                 }
             }
         }
+        private static bool CanRecover(Job j,string instance,HashSet<string> inFlight){
+            return j!=null&&instance!=null&&j.Instance==instance&&!string.IsNullOrEmpty(j.Id)&&
+                (j.State=="SENDING"||j.State=="PENDING"||j.State=="UNKNOWN")&&!inFlight.Contains(j.Id);
+        }
+        private static Job[] RecoveryBatch(IEnumerable<Job> source,string instance,HashSet<string> inFlight,Dictionary<string,long> order){
+            return source.Where(j=>CanRecover(j,instance,inFlight)).OrderBy(j=>order.TryGetValue(j.Id,out var previous)?previous:0)
+                .ThenBy(j=>j.SentAt).Take(Math.Max(0,8-inFlight.Count)).ToArray();
+        }
         private async Task Recover(Job j){
-            if(api.Session==null||j.Instance!=api.Session.Instance||j.State=="ACK"||!active.Add(j.Id))return;
-            Buttons();try{Apply(j,await api.Relay("result/"+j.Id));if(j.State=="PENDING")await Observe(j);}
+            var instance=api.Session?.Instance;
+            if(active.Count>=8||!CanRecover(j,instance,active)||!active.Add(j.Id))return;
+            recoveryOrder[j.Id]=++recoverySequence;
+            Buttons();try{Apply(j,await api.Relay("result/"+j.Id));if(j.State=="PENDING"&&api.Session?.Instance==instance)await Observe(j);}
             finally{active.Remove(j.Id);Persist();RenderHistory();Buttons();}
         }
-        private async Task RecoverAll(){if(api.Session==null)return;var instance=api.Session.Instance;await Task.WhenAll(jobs.Where(x=>x.Instance==instance&&(x.State=="SENDING"||x.State=="PENDING"||x.State=="UNKNOWN")).Take(8).ToArray().Select(j=>Safe(()=>Recover(j))));}
+        private async Task RecoverAll(){
+            var instance=api.Session?.Instance;if(instance==null)return;
+            var batch=RecoveryBatch(jobs,instance,active,recoveryOrder);
+            await Task.WhenAll(batch.Select(j=>Safe(()=>Recover(j))));
+        }
         private async Task EndSession(){
             if(api.Session==null||active.Count!=0||busyAuth||busyRoster||busyUpdate)return;
-            using(var dialog=new AgentPasswordVerificationDialog(api.Session.Username,"Đăng xuất Agent Lite","Nhập mật khẩu hoặc OTP hiện tại.","Đăng xuất")){
+            var session=api.Session;
+            using(var dialog=new AgentPasswordVerificationDialog(session.Username,"Đăng xuất Agent Lite","Nhập mật khẩu hoặc OTP hiện tại.","Đăng xuất")){
                 if(dialog.ShowDialog(this)!=DialogResult.OK)return;
-                if(api.Session==null||active.Count!=0||busyRoster)return;
+                if(api.Session?.Instance!=session.Instance||active.Count!=0||busyAuth||busyRoster||busyUpdate)return;
                 busyAuth=true;Buttons();
                 try{await Safe(async()=>{await api.Logout(dialog.PasswordValue);ResetAccountView();status.Text="Đã đăng xuất";});}
                 finally{busyAuth=false;Buttons();}
             }
+        }
+        private static bool SamePickerSession(Dictionary<string,object> prior,Dictionary<string,object> current){
+            var user=LocalState.Get(prior,"user_id");var generation=LocalState.Get(prior,"generation");
+            return user!=""&&generation!=""&&LocalState.Get(current,"row_kind")=="PICKER"&&
+                LocalState.Get(current,"can_manage")=="True"&&LocalState.Get(current,"user_id")==user&&LocalState.Get(current,"generation")==generation;
+        }
+        private static bool ContactActionCurrent(string kind,Dictionary<string,object> prior,Dictionary<string,object> current,long now){
+            if(kind=="call")return ContactUntil(current)<=now;
+            if(kind=="end")return ContactActive(current,now)&&LocalState.Get(current,"call_owned")=="True"&&
+                LocalState.Get(prior,"call_id")!=""&&LocalState.Get(current,"call_id")==LocalState.Get(prior,"call_id");
+            return kind=="chat"||kind=="kick";
+        }
+        internal static bool RecoveryAndActionSelfTest(){
+            var pending=Enumerable.Range(1,12).Select(i=>new Job{Id=i.ToString(),Instance="a",State="UNKNOWN",SentAt=i}).ToList();
+            pending.Add(new Job{Id="other",Instance="b",State="UNKNOWN"});pending.Add(new Job{Id="terminal",Instance="a",State="NOT_READY"});
+            var inFlight=new HashSet<string>{"1","2","3","4","5","6","7"};var order=new Dictionary<string,long>{{"8",1}};
+            var batch=RecoveryBatch(pending,"a",inFlight,order);
+            if(batch.Length!=1||batch[0].Id!="9")return false;
+            inFlight.Add("9");if(RecoveryBatch(pending,"a",inFlight,order).Length!=0)return false;
+            inFlight.Clear();if(RecoveryBatch(pending,"a",inFlight,order).Length!=8||
+                CanRecover(pending.Last(),"a",inFlight)||CanRecover(pending[pending.Count-2],"a",inFlight))return false;
+            var row=new Dictionary<string,object>{{"row_kind","PICKER"},{"can_manage",true},{"user_id","p"},{"generation",1L},{"call_id","c"},{"lock_until_ms",60000L},{"call_active",true},{"call_owned",true}};
+            var next=new Dictionary<string,object>(row);
+            if(!SamePickerSession(row,next)||!ContactActionCurrent("end",row,next,59999)||ContactActionCurrent("call",row,next,59999))return false;
+            next["call_id"]="different";if(ContactActionCurrent("end",row,next,59999))return false;
+            next["generation"]=2L;if(SamePickerSession(row,next))return false;
+            return ContactActionCurrent("call",row,row,60000)&&!ContactActionCurrent("end",row,row,60000);
         }
         internal static bool ContactExpirySelfTest(){
             var row=new Dictionary<string,object>{{"lock_until_ms",60000L},{"call_active",true},{"call_owned",true}};
@@ -717,7 +769,7 @@ namespace SupraAgentLite
                 if(!Regex.IsMatch(id,@"\Alite-[0-9]{13}-[0-9a-f]{32}\z"))return 2;
                 var file="selftest-"+Guid.NewGuid().ToString("N")+".dpapi";
                 try{LocalState.Save(file,new List<Job>{new Job{Id=id,State="UNKNOWN"}});if(LocalState.Load<List<Job>>(file)[0].Id!=id)return 3;}finally{LocalState.Delete(file);}
-                using(var form=new MainForm()){if(!form.Text.Contains("Lite")||!form.AlignedControlsSelfTest()||!MainForm.ContactExpirySelfTest()||!form.RevokedViewSelfTest())return 4;}
+                using(var form=new MainForm()){if(!form.Text.Contains("Lite")||!form.AlignedControlsSelfTest()||!MainForm.ContactExpirySelfTest()||!MainForm.RecoveryAndActionSelfTest()||!form.RevokedViewSelfTest())return 4;}
                 if(!LiteApi.IsRevoked(new ApiException(401,"SESSION_REPLACED"))||
                     !LiteApi.IsRevoked(new ApiException(409,"LITE_SESSION_REPLACED"))||
                     !LiteApi.IsRevoked(new ApiException(403,"LITE_OPERATOR_REQUIRED"))||
