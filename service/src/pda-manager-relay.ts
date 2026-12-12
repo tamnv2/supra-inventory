@@ -103,6 +103,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string):Result
     const ticket_hash=str(b.ticket_hash);
     if(!serial||serial.length>96||serial==="UNKNOWN"||!keyRe.test(ticket_hash))return fail(400,"INVALID_SETUP_TICKET");
     q.exec("DELETE FROM pdam_setup_ticket WHERE expires_at<=?",Date.now());
+    fleetKey(s);
     q.exec("INSERT INTO pdam_setup_ticket(ticket_hash,serial,expires_at) VALUES(?,?,?)",ticket_hash,serial,Date.now()+10*60_000);
     return ok({issued:true});
   }
