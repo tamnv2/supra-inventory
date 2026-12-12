@@ -20,21 +20,21 @@ function reply(r:Result):Response{return new Response(JSON.stringify(r.body),{st
 function init(s:DurableObjectState){
   if(ready.has(s))return;
   const q=s.storage.sql;
-  q.exec("CREATE TABLE IF NOT EXISTS pdam_meta(id INTEGER PRIMARY KEY CHECK(id=1), policy_rev INTEGER NOT NULL, state_rev INTEGER NOT NULL)");
-  q.exec("INSERT OR IGNORE INTO pdam_meta VALUES(1,0,0)");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_meta(id INTEGER PRIMARY KEY CHECK(id=1), policy_rev INTEGER NOT NULL, state_rev INTEGER NOT NULL, event_seq INTEGER NOT NULL)");
+  q.exec("INSERT OR IGNORE INTO pdam_meta VALUES(1,0,0,0)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_device(device_key TEXT PRIMARY KEY, credential_hash TEXT NOT NULL, serial TEXT NOT NULL, model TEXT NOT NULL, state_rev INTEGER NOT NULL, loan_rev INTEGER NOT NULL DEFAULT 0, session TEXT NOT NULL DEFAULT '', employee TEXT NOT NULL DEFAULT '', full_name TEXT NOT NULL DEFAULT '', contractor TEXT NOT NULL DEFAULT '', borrowed_at INTEGER NOT NULL DEFAULT 0, return_pending INTEGER NOT NULL DEFAULT 0, app_hash TEXT NOT NULL DEFAULT '', apps_json TEXT NOT NULL DEFAULT '[]')");
   q.exec("CREATE INDEX IF NOT EXISTS pdam_employee_active ON pdam_device(employee) WHERE session<>''");
   q.exec("CREATE INDEX IF NOT EXISTS pdam_device_delta ON pdam_device(state_rev)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_employee_limit(employee TEXT PRIMARY KEY, max_devices INTEGER NOT NULL)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_policy(device_key TEXT NOT NULL, package_name TEXT NOT NULL, cert_hash TEXT NOT NULL, allowed INTEGER NOT NULL CHECK(allowed IN(0,1)), PRIMARY KEY(device_key,package_name,cert_hash))");
-  q.exec("CREATE TABLE IF NOT EXISTS pdam_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,event_id TEXT NOT NULL UNIQUE,device_key TEXT NOT NULL,loan_rev INTEGER NOT NULL,payload TEXT NOT NULL,UNIQUE(device_key,loan_rev))");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_events(seq INTEGER PRIMARY KEY,event_id TEXT NOT NULL UNIQUE,device_key TEXT NOT NULL,loan_rev INTEGER NOT NULL,payload TEXT NOT NULL,UNIQUE(device_key,loan_rev))");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_managers(client_id TEXT PRIMARY KEY, actor TEXT NOT NULL, ack_seq INTEGER NOT NULL, delivered_seq INTEGER NOT NULL)");
   ready.add(s);
 }
 function first(s:DurableObjectState,sql:string,...args:SqlStorageValue[]):Row|undefined{
   return s.storage.sql.exec<Row>(sql,...args).toArray()[0];
 }
-function meta(s:DurableObjectState){return first(s,"SELECT policy_rev,state_rev FROM pdam_meta WHERE id=1")!;}
+function meta(s:DurableObjectState){return first(s,"SELECT policy_rev,state_rev,event_seq FROM pdam_meta WHERE id=1")!;}
 function bump(s:DurableObjectState,policy=false):number{
   s.storage.sql.exec(policy?"UPDATE pdam_meta SET state_rev=state_rev+1,policy_rev=policy_rev+1 WHERE id=1":"UPDATE pdam_meta SET state_rev=state_rev+1 WHERE id=1");
   return Number(meta(s).state_rev);
@@ -49,16 +49,16 @@ function safeDevice(r:Row){
   return {...safe,apps:JSON.parse(str(apps_json)||"[]")};
 }
 function maxSeq(s:DurableObjectState):number{
-  // sqlite_sequence remains monotonic even after acknowledged events are deleted.
-  return Number(first(s,"SELECT seq FROM sqlite_sequence WHERE name='pdam_events'")?.seq||0);
+  return Number(meta(s).event_seq);
 }
 function addLoanEvent(s:DurableObjectState,d:Row,returned:boolean,at:number){
   const revision=Number(d.loan_rev)+1;
   const event_id=crypto.randomUUID();
   const payload={id:event_id,device:str(d.device_key),revision,session:str(d.session),
     employee:str(d.employee),name:str(d.full_name),contractor:str(d.contractor),at,returned};
-  s.storage.sql.exec("INSERT INTO pdam_events(event_id,device_key,loan_rev,payload) VALUES(?,?,?,?)",
-    event_id,str(d.device_key),revision,JSON.stringify(payload));
+  s.storage.sql.exec("UPDATE pdam_meta SET event_seq=event_seq+1 WHERE id=1");
+  s.storage.sql.exec("INSERT INTO pdam_events(seq,event_id,device_key,loan_rev,payload) VALUES(?,?,?,?,?)",
+    maxSeq(s),event_id,str(d.device_key),revision,JSON.stringify(payload));
   return revision;
 }
 function pendingCount(s:DurableObjectState):number{
