@@ -15685,7 +15685,23 @@
       "base_sha": "f6a140d0721da32dacb706f88d04a9a03bbfccb8",
       "owner_code_approved": true,
       "owner_release_approved": true,
-      "source_status": "DIRECT_INTERNET_PROXY_REFUSAL_CODED__EXACT_CI_AND_AUTHENTICATED_FIELD_PENDING",
+      "source_status": "OWNER_FIELD_POST_RELEASE__TECHNICAL_RELEASE_GATE_UPDATE_CI_PENDING",
+      "field_acceptance_deferral": {
+        "checkpoint": "D173-E542",
+        "pr": 1018,
+        "version": "1.0.0",
+        "owner_approved": true,
+        "mode": "POST_RELEASE_FIELD_ONLY",
+        "field_pass": false,
+        "internet_transport_verified": false,
+        "mixed_fleet_verified": false,
+        "usage_verified": false,
+        "automated_ci_retained": true,
+        "security_gates_retained": true,
+        "runtime_readback_required": true,
+        "candidate_publication_forbidden": true,
+        "date_vn": "2026-12-12"
+      },
       "official_version": "1.0.0",
       "prior_candidate_sha": "38d7ca3a865af088235d1f1ad4b64c67f5d307fe",
       "prior_native_run": 48855598450,
@@ -15724,10 +15740,9 @@
         ]
       },
       "release_blockers": [
-        "Picker-only roster exact source and field verification",
-        "approved direct Internet transport on actual Windows/PDA/Agent196, no Office fallback",
-        "authenticated mixed-fleet and usage evidence",
-        "protected PR1018 and new-source runtime/distribution receipts"
+        "Exact source CI and failure review for Owner field-deferral gate",
+        "Protected PR1018 runtime authorization and Worker/Firestore deploy/readback",
+        "Official distribution receipt, exact artifact and OTA digest readback"
       ],
       "latest_source_repair": {
         "prior_sha": "f2a8d61d37c5979a2a16d8169451faecc36acc61",

@@ -5640,3 +5640,8 @@ Owner 2026-12-12 narrows Lite roster to actionable PDA Picker only and orders re
 ### D173-E542 — Owner approves Lite 1.0.0 direct Internet-only scope (2026-12-12)
 
 Owner approves Core-only release without Office support after source review found no verified permitted Lite Office path. Supported connection is approved ordinary direct Internet, with no Office fallback, proxy, bridge, forced network switch, new resource or change to operational Agent196/Host14. This supersedes only the Lite Office feature/acceptance requirement; direct Internet field readiness, all approved Core functions, mixed-fleet and Usage release evidence, security, D172 isolation, and protected publication remain mandatory. No candidate publication. Remote and deep Usage optimization deferred; five historical CI failures stay FAIL with exact baseline evidence. No FIELD/OWNER/RELEASE PASS inferred.
+
+
+### D173-E542 — Owner moves physical field acceptance to post-release (2026-12-12)
+
+Owner explicitly orders completion and official Agent Lite 1.0.0 release after the preceding proposal to defer physical device testing and actual authenticated Usage to post-release. This is a one-version PR1018 Core-only scheduling decision, not a FIELD/OWNER PASS or security/CI waiver. Actual direct Internet device readiness and mixed-fleet/Usage remain unverified; Office and Remote excluded. Retain all automated native, security, regression, Authority/Continuity/D172, exact baseline failure review, protected Worker/Firestore deploy and readback, Agent196/Host14/RTDB preservation, exact EXE/OTA integrity and rollback verification. No candidate publication, no new resources, no Stable or D172 release. Official publication only after the retained technical gates pass.

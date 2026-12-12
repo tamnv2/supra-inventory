@@ -120,17 +120,61 @@ def internet_only_scope(f):
             and scope.get("office_support") == "EXCLUDED_NOT_VERIFIED"
             and scope.get("office_fallback_forbidden") is True)
 
+# Explicit one-version Owner scheduling decision; never represents a field PASS.
+# Automated CI, security, immutable scope, runtime readback and exact package gates
+# remain mandatory. A malformed or contradictory decision cannot authorize release.
+FIELD_DEFERRED = "POST_RELEASE_FIELD_ONLY"
+FIELD_DECISION = {
+    "checkpoint": "D173-E542",
+    "pr": 1018,
+    "version": "1.0.0",
+    "owner_approved": True,
+    "mode": FIELD_DEFERRED,
+    "field_pass": False,
+    "internet_transport_verified": False,
+    "mixed_fleet_verified": False,
+    "usage_verified": False,
+    "automated_ci_retained": True,
+    "security_gates_retained": True,
+    "runtime_readback_required": True,
+    "candidate_publication_forbidden": True,
+}
+
+def field_deferred(f):
+    if "field_acceptance_deferral" not in f:
+        return False
+    decision = f["field_acceptance_deferral"]
+    require(isinstance(decision, dict)
+            and all(type(decision.get(k)) is type(v) and decision[k] == v
+                    for k, v in FIELD_DECISION.items())
+            and f.get("checkpoint") == "D173-E542" and f.get("pr") == 1018
+            and f.get("official_version") == "1.0.0"
+            and f.get("field_pass") is False and f.get("owner_pass") is False
+            and f.get("network_release_scope", {}).get("internet_transport_verified") is False,
+            "E542 invalid Owner field deferral")
+    return True
+
 def runtime_ready(f, source):
     receipt = f.get("runtime_authorization", {})
     require(f.get("picker_only_roster", {}).get("owner_approved") is True
             and receipt.get("owner_release_approved") is True and receipt.get("source_reviewed") is True
-            and receipt.get("picker_roster_ready") is True
             and internet_only_scope(f)
-            and receipt.get("internet_transport_ready") is True
             and receipt.get("office_excluded") is True
             and receipt.get("office_fallback_used") is False
             and receipt.get("native_visual_verified") is True
             and receipt.get("remote_excluded") is True, "E542 Core source readiness receipt missing")
+    if field_deferred(f):
+        require(receipt.get("field_acceptance") == FIELD_DEFERRED
+                and receipt.get("picker_roster_source_verified") is True
+                and receipt.get("direct_policy_ci_verified") is True
+                and receipt.get("internet_transport_ready") is False
+                and receipt.get("field_pass") is False
+                and receipt.get("picker_roster_ready") is not True,
+                "E542 deferred field readiness is not field PASS")
+    else:
+        require(receipt.get("picker_roster_ready") is True
+                and receipt.get("internet_transport_ready") is True,
+                "E542 actual field readiness missing")
     reviewed = receipt.get("source_sha")
     require(valid_sha(reviewed) and ancestor(reviewed, source) and same_tree(reviewed, source),
             "E542 readiness source drift")
@@ -158,7 +202,17 @@ def authorize_distribution(lite, receipt, source, runtime, head):
     verify_review(source, f)
     for key, spec in REQUIRED.items():
         check_run(receipt, key, spec, source, {"pull_request"})
+    deferred = field_deferred(f)
+    if deferred:
+        require(receipt.get("field_acceptance") == FIELD_DEFERRED
+                and receipt.get("field_pass") is False
+                and receipt.get("mixed_fleet_run_id") is None,
+                "E542 no fabricated mixed-fleet receipt")
     for key, spec in RUNTIME.items():
+        if key == "mixed_fleet_run_id" and deferred:
+            # Owner explicitly moved only the physical acceptance/usage to
+            # post-release. No invented CI run or reduction of other checks.
+            continue
         expected = ORIGINAL if key == "rtdb_deploy_run_id" else BASE if key == "stable_compat_run_id" else runtime
         check_run(receipt, key, spec, expected, {"push", "workflow_dispatch"})
     require(receipt.get("stable_compat_run_id") == 48850589165
@@ -188,6 +242,28 @@ def self_test():
             pass
         else:
             raise AssertionError("incomplete readiness accepted")
+    deferred_base = {**base, "checkpoint": "D173-E542", "pr": 1018,
+                     "official_version": "1.0.0", "field_pass": False, "owner_pass": False,
+                     "network_release_scope": {**scope, "internet_transport_verified": False}}
+    assert not field_deferred(deferred_base)
+    assert field_deferred({**deferred_base, "field_acceptance_deferral": dict(FIELD_DECISION)})
+    for key in FIELD_DECISION:
+        try:
+            field_deferred({**deferred_base, "field_acceptance_deferral":
+                            {k: v for k, v in FIELD_DECISION.items() if k != key}})
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError("incomplete field deferral accepted: " + key)
+    for changed in ({"pr": 1016}, {"official_version": "1.0.1"},
+                    {"field_pass": True}, {"owner_pass": True},
+                    {"network_release_scope": {**scope, "internet_transport_verified": True}}):
+        try:
+            field_deferred({**deferred_base, "field_acceptance_deferral": dict(FIELD_DECISION), **changed})
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError("field deferral scope drift accepted")
     for component in ("agent", "rtdb"):
         try:
             authorize_runtime(component)
