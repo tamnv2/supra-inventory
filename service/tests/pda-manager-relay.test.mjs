@@ -100,3 +100,26 @@ test("retry enrollment and return after a lost response; refuse missing history"
   assert.equal((await f.a("register",{history_cursor:2},f.admin2,"operator-b")).status,200);
   f.db.close();
 });
+
+test("offline limit conflict remains locked until manager resolves exact session",async()=>{
+  const f=fixture();await f.a("register");
+  for(const k of [f.key,f.other])await f.a("enroll",{device_key:k,credential_hash:f.hash});
+  await f.d("borrow",{employee_code:"NV001",expected_revision:0});
+  const session="offline:1111222233334444";
+  const body={employee_code:"NV001",expected_revision:0,session};
+  assert.equal((await f.d("offline-borrow",body,f.other)).body.error,"EMPLOYEE_LIMIT_REACHED");
+  const m=await f.a("sync",{state_cursor:0});
+  const d=m.body.devices.find(x=>x.device_key===f.other);
+  assert.equal(d.conflict_session,session);
+  assert.equal((await f.a("resolve-conflict",{device_key:f.other,session,expected_revision:d.state_rev-1})).status,409);
+  assert.equal((await f.d("conflict-ack",{session},f.other)).status,409);
+  assert.equal((await f.a("resolve-conflict",{device_key:f.other,session,expected_revision:d.state_rev})).status,200);
+  assert.equal((await f.d("sync",{policy_rev:0},f.other)).body.conflict_discard,true);
+  assert.equal((await f.d("offline-borrow",body,f.other)).status,409);
+  assert.equal((await f.d("conflict-ack",{session},f.other)).status,200);
+  assert.equal((await f.d("conflict-ack",{session},f.other)).status,200);
+  await f.a("limit",{employee_code:"NV001",max_devices:2});
+  assert.equal((await f.d("offline-borrow",body,f.other)).body.error,"OFFLINE_SESSION_REPLAY");
+  assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_events").get().n,1);
+  f.db.close();
+});
