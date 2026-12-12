@@ -148,3 +148,16 @@ test("unchanged policy does not increment revision or write another policy chang
   assert.equal(f.db.prepare("SELECT state_rev FROM pdam_meta").get().state_rev,before);
   f.db.close();
 });
+
+
+test("authenticated opt-in offline employee directory excludes disabled and ambiguous codes",async()=>{
+  const f=fixture();
+  f.db.exec("INSERT INTO users VALUES('NV003','A','Test','ACTIVE','PICKER'),('nv003','B','Test','ACTIVE','PICKER'),('NV004','Root','Test','ACTIVE','ROOT')");
+  assert.equal((await f.d("sync",{employee_directory:true})).status,401);
+  await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+  assert.equal((await f.d("sync",{})).body.employee_codes,undefined);
+  const dir=await f.d("sync",{employee_directory:true});assert.equal(dir.status,200);
+  assert.deepEqual(dir.body.employee_codes,["NV001"]);
+  assert.equal((await f.d("sync",{employee_directory:true},f.key,"d".repeat(64))).status,401);
+  f.db.close();
+});

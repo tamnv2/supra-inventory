@@ -176,7 +176,15 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
   if(operation==="sync"){
     const changed=int(b.policy_rev)!==Number(meta(s).policy_rev);
     const policy=changed?q.exec<Row>("SELECT device_key,package_name,cert_hash,allowed FROM pdam_policy WHERE device_key='' OR device_key=? ORDER BY device_key,package_name,cert_hash",key).toArray():undefined;
-    return ok({server_now_ms:Date.now(),device_key:key,loan_rev:current,session:str(d.session),employee_code:str(d.employee),
+    // Opt-in refresh only: authenticated, enrolled PDA; minimum data (employee code).
+    // Match the exact online lookup: ambiguous active codes are excluded.
+    let employee_codes:string[]|undefined;
+    if(b.employee_directory===true){
+      const rows=q.exec<Row>("SELECT MIN(employee_code) AS employee_code FROM users WHERE status='ACTIVE' AND role NOT IN('ROOT','OBPP_COORDINATOR') GROUP BY lower(employee_code) HAVING count(*)=1 ORDER BY lower(employee_code) LIMIT 10001").toArray();
+      if(rows.length>10000)return fail(503,"EMPLOYEE_DIRECTORY_TOO_LARGE");
+      employee_codes=rows.map(r=>str(r.employee_code)).filter(code=>employeeRe.test(code));
+    }
+    return ok({employee_codes,server_now_ms:Date.now(),device_key:key,loan_rev:current,session:str(d.session),employee_code:str(d.employee),
       return_pending:Number(d.return_pending)===1,conflict_session:str(d.conflict_session),conflict_discard:Number(d.conflict_discard)===1,policy_rev:Number(meta(s).policy_rev),policy});
   }
   if(operation==="apps"){
