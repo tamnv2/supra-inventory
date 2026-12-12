@@ -15938,5 +15938,27 @@
         "field_pass": false
       }
     }
+  },
+  "pda_manager_040_relay": {
+    "status": "SCOPED_RELAY_CI_PASS__INTEGRATION_AND_RELEASE_PENDING",
+    "date_vn": "2026-12-12",
+    "owner_code_approved": true,
+    "owner_release_approved": true,
+    "launcher_scope": "ALL_OPTIONAL",
+    "pr": 1020,
+    "working_branch": "feat/pda-manager-040-relay",
+    "launcher_pr": 39,
+    "source_ci_sha": "dbb37248f57f2e3d9ea423f48caffd21e49819cf",
+    "relay_ci_run": 48980167252,
+    "d172_ci_run": 48980167261,
+    "authority_run": 48980167222,
+    "global_ci_pass": false,
+    "field_pass": false,
+    "production_deployed": false,
+    "notes": [
+      "Independent additive PDA Manager relay; preserve current E541 work and D172 isolation.",
+      "Inventory supplies employee lookup; long-term history remains local EXE; relay queue is temporary.",
+      "Client integration, enrollment, Windows GUI, protected release and live acceptance pending."
+    ]
   }
 }

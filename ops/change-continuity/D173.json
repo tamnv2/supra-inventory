@@ -13733,5 +13733,29 @@
       "retired_signing_secret_removal": "NOT_VERIFIED",
       "historical_git_audit": "PRESERVED_NOT_IMPLEMENTATION_AUTHORITY"
     }
+  },
+  "parallel_pda_manager_040": {
+    "entry": {
+      "id": "D173-E542",
+      "date_vn": "2026-12-12",
+      "kind": "OWNER_COMMAND",
+      "owner_approval": true,
+      "topic": "Independent PDA Launcher 0.4.0 and PDA Manager 1.0.0 relay candidate",
+      "status": "SCOPED_RELAY_CI_PASS__INTEGRATION_AND_RELEASE_PENDING",
+      "facts": [
+        "Owner approved ALL OPTIONAL Launcher scope and complete gated release; employee source Inventory, local EXE history, per-device offline OTP, global approval plus exceptions, multi-manager temporary relay.",
+        "Add isolated service route and SQL storage in existing Worker/Core; no new resource, Web UI, D172, Agent or production mutation.",
+        "Exact dbb37248f57f2e3d9ea423f48caffd21e49819cf: scoped relay CI 48980167252, D172 48980167261, authority 48980167222 PASS. Global CI not all PASS; Project State Guard requires canonical state update (now added). E019 historical version assertion expects Web 3.3.8 versus 3.3.23; not waived.",
+        "Launcher PR39 and relay PR1020 remain draft. Secure provisioning, integrated transport, Windows GUI, full security/live verification and protected publication remain pending. No release receipt or field PASS."
+      ],
+      "evidence": "PR1020; PR39 tamnv2/supra-pda-launcher; docs/PDA_MANAGER_RELAY_040_CHECKPOINT.md",
+      "next_action": "Finish integrated clients and exact full CI; obtain required protected deployment and release receipts.",
+      "working_branch": "feat/pda-manager-040-relay",
+      "working_pr": 1020,
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
+    },
+    "scope": "Independent Launcher management relay; preserve canonical E541 active pointer, history and release authority."
   }
 }
