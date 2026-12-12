@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Exact PDA Manager source isolation and independent historical CI comparison.
+No provider calls, deployment permission or waiver of existing checks.
+"""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+BASE = "f6a140d0721da32dacb706f88d04a9a03bbfccb8"
+ROOT = Path.cwd()
+ALLOWED = {
+    ".github/workflows/pda-manager-relay-ci.yml",
+    "docs/PDA_MANAGER_RELAY_040_CHECKPOINT.md",
+    "ops/change-continuity/D173.json",
+    "ops/project-state.json",
+    "service/src/core.ts",
+    "service/src/index.ts",
+    "service/src/pda-manager-relay.ts",
+    "service/tests/pda-manager-relay.test.mjs",
+    "tools/pda_manager_source_review.py",
+}
+COMMANDS = {
+    "E032": ["node","--test","--test-reporter=tap","tests/d173-e032-ui-code-only.test.mjs"],
+    "E278": ["python3","tools/d173_e278_release_gate.py","--preflight"],
+    "E019": ["node","--test","--test-reporter=tap","tests/d173-e019-host-sunset.test.mjs","tests/d170-domain-cutover.test.mjs","tests/d170-oauth-single-production.test.mjs","tests/d170-official-client-hosts.test.mjs","tests/d170-d171-release-parity.test.mjs"],
+    "E190": ["node","--test","--test-reporter=tap","tests/d173-e190-native-tab-browser.test.mjs","tests/d173-e192-agent187-roster-overlap.test.mjs"],
+    "UI Design": ["python3","tools/ui_design_guard.py"],
+    "D170": ["node","--test","--test-reporter=tap","tests/d170-official-client-hosts.test.mjs","tests/d170-public-identity.test.mjs","tests/d170-d171-release-parity.test.mjs"],
+    "E060": ["python3","tools/d173_e060_vps_usage_guard.py"],
+    "D167": ["node","--test","--test-reporter=tap","tests/d167-web-ux-consistency.test.mjs"],
+}
+def git(*args):
+    return subprocess.check_output(["git",*args],cwd=ROOT,text=True).strip()
+def require(ok,why):
+    if not ok: raise SystemExit("PDAM_SOURCE_DENIED: "+why)
+def signature(command,cwd):
+    env={k:v for k,v in os.environ.items() if k in ("PATH","HOME","LANG","TZ","TMPDIR")}
+    env["GITHUB_EVENT_NAME"]="pull_request"
+    env["GITHUB_HEAD_REF"]="feat/pda-manager-040-relay"
+    p=subprocess.run(command,cwd=cwd,env=env,text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=100)
+    raw=p.stdout.replace(str(cwd),"<TREE>")
+    return {
+        "exit":p.returncode,
+        "tests":re.findall(r"^not ok \d+ - (.+)$",raw,re.M),
+        "totals":re.findall(r"^# (?:tests|pass|fail|skipped|todo) \d+$",raw,re.M),
+        "denials":re.findall(r"^(?:D173_[A-Z0-9_]+_DENIED:[A-Z0-9_]+|UI_DESIGN_GUARD_FAIL: .+)$",raw,re.M),
+        "assertions":re.findall(r"^\s*at (?:.*?\()?((?:file://)?<TREE>/tests/[^\s)]+)",raw,re.M),
+        "errors":re.findall(r"^(?:AssertionError|[A-Za-z]+Error)(?::[^\n]*)?$",raw,re.M),
+    }
+def main():
+    event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+    pr=event["pull_request"]
+    head=pr["head"]["sha"]
+    require(pr["number"]==1020 and pr["head"]["ref"]=="feat/pda-manager-040-relay","exact PR")
+    require(pr["base"]["ref"]=="main" and pr["base"]["sha"]==BASE,"base changed; reconcile first")
+    require(pr["head"]["repo"]["full_name"]==pr["base"]["repo"]["full_name"]=="tamnv2/supra-inventory","repository")
+    require(git("rev-parse","HEAD^{tree}")==git("rev-parse",head+"^{tree}"),"checkout tree")
+    changed=set(git("diff","--name-only",BASE,head).splitlines())
+    require(bool(changed) and changed<=ALLOWED,"unexpected source paths "+repr(sorted(changed-ALLOWED)))
+    def old(path):
+        return subprocess.check_output(["git","show",BASE+":"+path],cwd=ROOT).decode()
+    index=Path("service/src/index.ts").read_text()
+    start=index.index("      // PDA Manager has its own narrow authenticated boundary.")
+    end=index.index("      const pdaRegistryResponse = await handlePdaRegistryApi",start)
+    require(index[:start]+index[end:]==old("service/src/index.ts"),"shared Worker route drift")
+    core=Path("service/src/core.ts").read_text().replace('import { handlePdaManagerRelay } from "./pda-manager-relay";\n','',1).replace(
+        "    const pdaManagerRelay = await handlePdaManagerRelay(this.state, request);\n    if (pdaManagerRelay) return pdaManagerRelay;\n\n","",1)
+    require(core==old("service/src/core.ts"),"shared Core drift")
+    print("PDAM_EXACT_SOURCE_ISOLATION_PASS (not deployment authorization)")
+    evidence={"base":BASE,"head":head,"unchanged_other_source":True,"historical":{}}
+    with tempfile.TemporaryDirectory() as d:
+        base=Path(d)/"base"
+        git("worktree","add","--detach",str(base),BASE)
+        try:
+            for name,command in COMMANDS.items():
+                old_result=signature(command,base)
+                new_result=signature(command,ROOT)
+                classified=bool(old_result["tests"] or old_result["denials"] or old_result["errors"])
+                match=old_result==new_result and old_result["exit"]!=0 and classified
+                result="INHERITED_FAIL" if match else ("BOTH_PASS" if old_result["exit"]==new_result["exit"]==0 else "REVIEW_REQUIRED")
+                evidence["historical"][name]={"result":result,"baseline":old_result,"candidate":new_result}
+                print("PDAM_HISTORICAL_REVIEW",name,result)
+        finally:
+            git("worktree","remove","--force",str(base))
+    evidence["legacy_scope_denials_not_waived"]=["E127","E086","E109","E175","E541"]
+    Path("pda-manager-source-review.json").write_text(json.dumps(evidence,indent=2)+"\n")
+    print("PDAM_REVIEW_EVIDENCE_WRITTEN; no global PASS inference")
+if __name__=="__main__":
+    main()
