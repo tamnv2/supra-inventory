@@ -15,7 +15,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
-using SupraInventoryRemoteDiagnostics;
 using Grpc.Core;
 using Google.Cloud.Firestore.V1;
 using SupraInventoryRelayAgent;
@@ -31,7 +30,6 @@ namespace SupraAgentLite
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
             if (args.SequenceEqual(new[]{"--apply-portable-update"})) return PortableUpdate.Apply();
             if (args.SequenceEqual(new[]{"--self-test"})) return LiteSelfTest.Run();
-            if (args.SequenceEqual(new[]{"--e542-remote-idle-self-test"})) return DiagnosticSessionController.SelfTest()?0:63;
             using (var mutex = new Mutex(true, @"Local\SUPRA.Agent.Lite.v1", out var first))
             {
                 if (!first) return 0;
@@ -285,7 +283,6 @@ namespace SupraAgentLite
     internal sealed partial class MainForm:Form
     {
         private readonly LiteApi api=new LiteApi();
-        private readonly DiagnosticSessionController remoteDiagnostics=new DiagnosticSessionController();
         private readonly ResultListener listener=new ResultListener();
         private readonly CancellationTokenSource lifetime=new CancellationTokenSource();
         private readonly TextBox username=new TextBox(),password=new TextBox{UseSystemPasswordChar=true},input=new TextBox(),search=new TextBox();
@@ -338,9 +335,6 @@ namespace SupraAgentLite
             startup.Click+=(s,e)=>{try{PortableStartup.Set(startup.Checked);}catch(Exception ex){try{startup.Checked=PortableStartup.Enabled();}catch{startup.Enabled=false;}Error("STARTUP",ex);}};
             logs.Click+=(s,e)=>{try{Directory.CreateDirectory(LocalState.Root);Process.Start("explorer.exe",LocalState.Root);}catch(Exception ex){Error("LOGS",ex);}};
             var menu=new ContextMenuStrip();menu.Items.Add("Mở Agent Lite",null,(s,e)=>{Show();WindowState=FormWindowState.Normal;Activate();});
-            var remoteStatus=new ToolStripMenuItem("Chẩn đoán Remote: Tắt"){Enabled=false};
-            menu.Items.Add(remoteStatus);menu.Items.Add("Dừng chẩn đoán Remote",null,(s,e)=>remoteDiagnostics.KillSwitch());
-            menu.Opening+=(s,e)=>remoteStatus.Text="Chẩn đoán Remote: "+remoteDiagnostics.Status;
             menu.Items.Add("Thoát",null,async(s,e)=>await Exit());tray.ContextMenuStrip=menu;
             tray.DoubleClick+=(s,e)=>{Show();WindowState=FormWindowState.Normal;Activate();};
             Resize+=(s,e)=>{if(WindowState==FormWindowState.Minimized)Hide();};
@@ -358,7 +352,7 @@ namespace SupraAgentLite
             var logged=api.Session!=null;
             // Keep pending job objects for durable same-ID recovery, but never
             // expose another account's rows after the active session is revoked.
-            if(!logged){remoteDiagnostics.Close();ready=false;StopRosterSync();}
+            if(!logged){ready=false;StopRosterSync();}
             loginPanel.Visible=!logged;loginPanel.Parent.Visible=!logged;accountPanel.Visible=logged;logout.Visible=logged;
             primaryStatus.Text=!logged?"Chưa đăng nhập":ready?"PRIMARY sẵn sàng":"PRIMARY chưa sẵn sàng";
             UpdateFinalLayoutState(logged);
@@ -394,7 +388,6 @@ namespace SupraAgentLite
             roster.Rows.Clear();Buttons();
         }
         private void ResetAccountView(){
-            remoteDiagnostics.Close();
             StopRosterSync();historyPath="";jobs.Clear();InvalidateRoster();
         }
         private void LoadAccount(){
@@ -597,7 +590,7 @@ namespace SupraAgentLite
                 LiteUpdater.Prepare(manifest,portable);closing=true;Close();
             }catch(Exception e){Error("UPDATE",e);}finally{busyUpdate=false;if(!IsDisposed)Buttons();}
         }
-        protected override void OnFormClosed(FormClosedEventArgs e){remoteDiagnostics.KillSwitch();StopRosterSync();rosterFallback?.Dispose();rosterDebounce?.Dispose();lifetime.Cancel();tray.Visible=false;tray.Dispose();if(appIcon!=null)appIcon.Dispose();listener.Dispose();api.Dispose();lifetime.Dispose();base.OnFormClosed(e);}
+        protected override void OnFormClosed(FormClosedEventArgs e){StopRosterSync();rosterFallback?.Dispose();rosterDebounce?.Dispose();lifetime.Cancel();tray.Visible=false;tray.Dispose();if(appIcon!=null)appIcon.Dispose();listener.Dispose();api.Dispose();lifetime.Dispose();base.OnFormClosed(e);}
     }
     internal static class LiteSelfTest
     {

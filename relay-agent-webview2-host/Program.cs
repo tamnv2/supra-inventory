@@ -19,7 +19,6 @@ namespace SupraInventoryWebView2Host
             Application.SetCompatibleTextRenderingDefault(false);
             try
             {
-                ImmutableWmsExclusionGuard.RejectRemoteMode(args);
                 var options = HostOptions.Parse(args);
                 Application.Run(new BrowserForm(options));
             }

@@ -5627,3 +5627,8 @@ Owner authorizes default-off diagnostic source, immutable exclusion of the manag
 ### D173-E542 — Owner completion and protected release authorization (2026-12-12)
 
 Owner approves non-WMS diagnostic-only scope, investigation and conditional use of existing registered Worker/InventoryCore with no new service or added cost, default-off mutually authenticated on-demand sessions with explicit local consent and immediate safe termination, repair of relevant CI without gate weakening, and protected merge/official Agent196 and Agent Lite release only after all mandatory gates. No managed WMS browser, OS desktop/control, credential transmission, new provider resource, Office bypass, D172 change or Stable promotion. Actual endpoint registration, enterprise permission, peer/route verification and physical field evidence remain required before activation/release; no permission to waive E278.
+
+
+### D173-E542 — Owner prioritizes core Agent Lite release (2026-12-12)
+
+2026-12-12 Owner explicitly approves core Lite release first; defer Remote (including non-WMS diagnostics) outside this release. Preserve diagnostic work and exact CI history at b34288fead0e8eb268c27714cbe33130c53cf5d7; no Remote activation, endpoint, dependency, UI or operational Agent/Host modification from that work in the Lite candidate. Required CI/security, mixed-fleet/usage, Office, complete roster, E140/Kick, visual and protected release gates remain. No release/FIELD/OWNER PASS.

@@ -15708,7 +15708,6 @@
         "all-source roster events",
         "native visual verification",
         "permitted Office transport",
-        "approved compliant remote WMS support scope/transport",
         "authenticated mixed-fleet and usage evidence",
         "protected PR1018 and new-source runtime/distribution receipts"
       ],
@@ -15773,6 +15772,13 @@
         "scope": "BETA_ONLY_WEB_REPORTER_ADMIN_PICKPACK_ADMIN_ROOT_ANDROID_REPORTER_ADMIN_LOGIN_LOGOUT_AND_WEB_REVOKE__ONE_BEST_EFFORT_EXISTING_DATA_FREE_SIGNAL_PER_ELIGIBLE_EVENT",
         "remaining": "Main Agent fleet/connection event coverage, actual authenticated convergence and usage",
         "verified_sha": "8a6c01b08cab794bd07e35e6661d71979881c049"
+      },
+      "owner_core_release_scope_split": {
+        "approved": true,
+        "date_vn": "2026-12-12",
+        "remote_deferred": true,
+        "historical_remote_source": "b34288fead0e8eb268c27714cbe33130c53cf5d7",
+        "status": "CORE_ONLY_SOURCE_SCOPE_SPLIT__EXACT_CI_AND_REMAINING_CORE_GATES_PENDING"
       },
       "non_wms_diagnostic_core": {
         "status": "LOOPBACK_TLS_AND_DUAL_NATIVE_CI_PASS__CROSS_DEVICE_PROVIDER_FIELD_AND_RELEASE_BLOCKED",

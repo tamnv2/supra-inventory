@@ -1,9 +1,0 @@
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <TargetFramework>net48</TargetFramework>
-    <LangVersion>latest</LangVersion>
-    <Deterministic>true</Deterministic>
-    <AssemblyName>SupraInventory.RemoteDiagnostics</AssemblyName>
-    <RootNamespace>SupraInventoryRemoteDiagnostics</RootNamespace>
-  </PropertyGroup>
-</Project>

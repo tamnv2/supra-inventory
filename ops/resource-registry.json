@@ -3227,24 +3227,5 @@
       "retired_signing_secret_removal": "NOT_VERIFIED",
       "historical_git_audit": "PRESERVED_NOT_IMPLEMENTATION_AUTHORITY"
     }
-  },
-  "d173_e542_wss_diagnostic_contract": {
-    "transport_id": "d173-e542-wss-diagnostic-v1",
-    "scope": "non_wms_diagnostic_only",
-    "wms_access": false,
-    "default_enabled": false,
-    "requires_explicit_endpoint": true,
-    "endpoint": null,
-    "status": "CODE_ONLY_WSS_IMPLEMENTATION_NO_REGISTERED_ENDPOINT_OR_PEER_ROUTE_AUTHORIZATION"
-  },
-  "d173_e542_local_diagnostic_transport": {
-    "transport_id": "d173-e542-local-diagnostic-inproc-v1",
-    "scope": "non_wms_diagnostic_only",
-    "wms_access": false,
-    "default_enabled": false,
-    "kind": "in_process_only",
-    "external_network": false,
-    "endpoint": null,
-    "status": "CODE_ONLY_NO_PROVIDER_OR_CROSS_DEVICE_ACTIVATION"
   }
 }

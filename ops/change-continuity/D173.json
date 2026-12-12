@@ -12341,6 +12341,7 @@
       "topic": "Agent Lite field UI, automatic roster, pending-only retention, tray and E140 unlock",
       "status": "E542_LITE_FIELD_SOURCE_CANDIDATE__EXACT_CI_AND_RELEASE_PENDING",
       "facts": [
+        "2026-12-12 Owner explicitly approves core Lite release first; defer Remote (including non-WMS diagnostics) outside this release. Preserve diagnostic work and exact CI history at b34288fead0e8eb268c27714cbe33130c53cf5d7; no Remote activation, endpoint, dependency, UI or operational Agent/Host modification from that work in the Lite candidate. Required CI/security, mixed-fleet/usage, Office, complete roster, E140/Kick, visual and protected release gates remain. No release/FIELD/OWNER PASS.",
         "Owner reports basic Lite test satisfactory, approves final navy/blue/green WinForms drawing and explicit scoped code/release; no full FIELD or OWNER PASS.",
         "PR1018 first candidate 38d7ca3a Windows candidate run48855598450 PASS, emulator job150232403279 PASS, authority and isolation PASS; scoped source guard and state coupling FAIL due old PR pin/missing checkpoint.",
         "Exact data-free invalidation document within existing registered coordination collection, service-only writes on Picker projection and Lite lifecycle/contact changes; visible five-minute reconciliation of all sources follows existing main-Agent sampling rather than exposing full agent_sync or adding a provider resource. No claim of instant Web/Stable events; no polling while hidden.",
