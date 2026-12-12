@@ -15685,7 +15685,7 @@
       "base_sha": "f6a140d0721da32dacb706f88d04a9a03bbfccb8",
       "owner_code_approved": true,
       "owner_release_approved": true,
-      "source_status": "INTERNET_ONLY_SCOPE_AND_NATIVE_ALIGNMENT_REPAIR__EXACT_CI_AND_FIELD_PENDING",
+      "source_status": "INTERNET_ONLY_SCOPE_NATIVE_VISUAL_AND_APPLICABLE_CI_PASS__AUTHENTICATED_FIELD_AND_PROTECTED_RELEASE_PENDING",
       "official_version": "1.0.0",
       "prior_candidate_sha": "38d7ca3a865af088235d1f1ad4b64c67f5d307fe",
       "prior_native_run": 48855598450,
@@ -15724,9 +15724,7 @@
         ]
       },
       "release_blockers": [
-        "exact final protected candidate CI and historical review reconciliation",
         "Picker-only roster exact source and field verification",
-        "native visual verification",
         "approved direct Internet transport on actual Windows/PDA/Agent196, no Office fallback",
         "authenticated mixed-fleet and usage evidence",
         "protected PR1018 and new-source runtime/distribution receipts"
@@ -15738,38 +15736,38 @@
         "status": "PR_ONLY_EXACT_SOURCE_GUARD_ROUTE__FULL_EMULATOR_AND_DEPLOY_GATE_PRESERVED__RETEST_PENDING"
       },
       "latest_verified_candidate": {
-        "sha": "49132327488602666d19417755fe6a3fe57038fa",
+        "sha": "53d16f08b56d08a9889e5beb338877be7e45c4fc",
         "ci": {
           "success": 35,
           "failure": 5,
           "skipped": 31
         },
-        "native_run": 48959827586,
-        "artifact_id": 16610379635,
-        "exe_sha256": "fa06cc79e24e2c58925f7b09201f716746dbe590274c2a9ae0487385e2325ce3",
-        "exe_bytes": 6723072,
-        "scope_run": 48959827985,
-        "authority_run": 48959827920,
-        "state_run": 48959827984,
-        "d172_run": 48959827618,
+        "native_run": 48961971363,
+        "artifact_id": 16611152777,
+        "exe_sha256": "ae744bb93223cd73da6ab2ee091419b5cd08e112caf5d729f7418d9add159ae4",
+        "exe_bytes": 6724096,
+        "scope_run": 48961971630,
+        "authority_run": 48961971770,
+        "state_run": 48961971448,
+        "d172_run": 48961971507,
         "status": "EXACT_NATIVE_SCOPED_AND_APPLICABLE_REGRESSIONS_PASS__FIVE_LEGACY_FAILURES__FIELD_RELEASE_PENDING"
       },
       "runtime_failure_review": {
-        "source_sha": "49132327488602666d19417755fe6a3fe57038fa",
+        "source_sha": "53d16f08b56d08a9889e5beb338877be7e45c4fc",
         "verified": true,
         "required_checks_excluded": false,
         "nonblocking_run_ids": {
-          "D173 E190 Agent native Web Confirm CODE ONLY": 48959827679,
-          "UI Design Guard": 48959827583,
-          "D173 E086 Worker Hibernation Regression / D172": 48959827597,
-          "D167 predeploy product verify (no deployment)": 48959827917,
-          "D173-E060 VPS Usage Agent Isolation & Regression": 48959827861
+          "D173 E190 Agent native Web Confirm CODE ONLY": 48961971364,
+          "UI Design Guard": 48961971299,
+          "D173 E086 Worker Hibernation Regression / D172": 48961971525,
+          "D167 predeploy product verify (no deployment)": 48961972705,
+          "D173-E060 VPS Usage Agent Isolation & Regression": 48961971334
         },
-        "evidence_run_id": 48959827985,
-        "evidence_job": 150586220582,
-        "evidence_artifact_id": 16610642450,
-        "evidence_artifact_digest": "sha256:a64b6a75730eee97d383562df6bfca0d9e27863287fc47d58731be3e4c4ebfce",
-        "review_scope": "Exact baseline diagnostic job reproduces all five actual historical failures against f6a140d0; required E542 component/source/authority/continuity/isolation runs pass. Failures remain FAIL. No release waiver or claim of live readiness."
+        "evidence_run_id": 48961971630,
+        "evidence_job": 150593033483,
+        "evidence_artifact_id": 16610898283,
+        "evidence_artifact_digest": "sha256:52996189dfde2de46e965bbd30d123395a0d88c8e52fbeb5380fb159d361c47b",
+        "review_scope": "Exact immutable-base diagnostic reproduces all five actual historical failures; applicable E542 CI passes, no required checks excluded or failure marked PASS."
       },
       "neutral_ui_and_kick_candidate": {
         "status": "PRIOR_NATIVE_SCOPED_PASS__NEW_VISUAL_AND_DUAL_EDITION_GATE_RETEST_PENDING",
@@ -15894,6 +15892,20 @@
         "office_support": "EXCLUDED_NOT_VERIFIED",
         "office_fallback_forbidden": true,
         "internet_transport_verified": false
+      },
+      "native_visual_review": {
+        "source_sha": "53d16f08b56d08a9889e5beb338877be7e45c4fc",
+        "run_id": 48961971363,
+        "artifact_id": 16610858631,
+        "archive_sha256": "0b6e386221a1a2805372d1892b31cd48f4b2a11fc605a679fe19aa0a44e364df",
+        "status": "HOSTED_WINDOWS_FIXTURE_ALIGNMENT_AND_VISUAL_PASS",
+        "inspected": [
+          "guest-1044x720",
+          "signed-in-fixture-1044x720",
+          "signed-in-fixture-850x550",
+          "unavailable-fixture-1044x720"
+        ],
+        "field_pass": false
       }
     }
   }
