@@ -334,7 +334,9 @@ namespace SupraAgentLite
             refresh.Click+=async(s,e)=>await Safe(RefreshState);
             recover.Click+=async(s,e)=>await Safe(RecoverAll);
             search.TextChanged+=(s,e)=>RenderRoster();rosterFilter.SelectedIndexChanged+=(s,e)=>RenderRoster();
-            roster.SelectionChanged+=(s,e)=>Buttons();
+            // SelectionChanged may run inside DataGridView.Rows.Add/Clear.
+            // Never mutate the grid collection or layout from that event.
+            roster.SelectionChanged+=(s,e)=>UpdateRosterActionButtons();
             call.Click+=async(s,e)=>await RosterAction("call");chat.Click+=async(s,e)=>await RosterAction("chat");
             end.Click+=async(s,e)=>await RosterAction("end");kick.Click+=async(s,e)=>await RosterAction("kick");
             update.Click+=async(s,e)=>await UpdateApp();
@@ -380,10 +382,14 @@ namespace SupraAgentLite
             submit.Enabled=logged&&ready&&!busyAuth&&!busyUpdate&&historyPath!=""&&active.Count<8;input.Enabled=submit.Enabled;
             refresh.Enabled=logged&&!busyAuth&&!busyUpdate&&!busyRoster;recover.Enabled=logged&&!busyAuth&&!busyUpdate&&active.Count<8&&jobs.Any(IsUnresolved);recover.Visible=logged&&jobs.Any(IsUnresolved);
             identity.Text=logged?api.Session.DisplayName:"Chưa đăng nhập";
-            var p=SelectedPicker;var actions=logged&&!busyAuth&&!busyUpdate&&!busyRoster&&p!=null;
+            UpdateRosterActionButtons();
+            ScheduleRosterRefresh();
+        }
+        private void UpdateRosterActionButtons(){
+            if(layoutEvidenceActive)return;
+            var p=SelectedPicker;var actions=api.Session!=null&&!busyAuth&&!busyUpdate&&!busyRoster&&p!=null;
             call.Enabled=actions&&(!long.TryParse(LocalState.Get(p,"lock_until_ms"),out var until)||until<=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             chat.Enabled=actions;kick.Enabled=actions;end.Enabled=actions&&LocalState.Get(p,"call_active")=="True"&&LocalState.Get(p,"call_owned")=="True";
-            ScheduleRosterRefresh();
         }
         private void Error(string op,Exception e){var code=e is ApiException ae?ae.Message:e.GetType().Name;LocalState.Log(op,code);status.Text="Lỗi: "+code;ready=false;Buttons();}
         private async Task Safe(Func<Task> action){try{await action();}catch(Exception e){Error("REQUEST",e);}finally{Buttons();}}
@@ -581,6 +587,9 @@ namespace SupraAgentLite
             jobs.Add(new Job{Id="synthetic",State="UNKNOWN",SentAt=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()});
             people.Add(new Dictionary<string,object>{{"display_name","synthetic"}});
             roster.Rows.Add("synthetic");
+            // The real SelectionChanged handler must never clear rows while
+            // DataGridView is still constructing them.
+            if(roster.Rows.Count!=1)return false;
             ready=true;rosterSignature="synthetic";Buttons();
             if(roster.Rows.Count!=0||people.Count!=0||rosterSignature!=""||ready||submit.Enabled||call.Enabled||kick.Enabled||unlock.Enabled||jobs.Count!=1)return false;
             var target=new Dictionary<string,object>{{"row_kind","PICKER"},{"can_manage",true},{"user_id","synthetic"},{"generation",4},{"call_id","call-a"},{"call_active",true},{"call_owned",true}};
