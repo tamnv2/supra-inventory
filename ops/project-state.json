@@ -15718,20 +15718,20 @@
         "status": "PR_ONLY_EXACT_SOURCE_GUARD_ROUTE__FULL_EMULATOR_AND_DEPLOY_GATE_PRESERVED__RETEST_PENDING"
       },
       "latest_verified_candidate": {
-        "sha": "8a6c01b08cab794bd07e35e6661d71979881c049",
+        "sha": "81a97692c2d893effedca5520b5a658e943a229f",
         "ci": {
-          "success": 31,
-          "failure": 8,
+          "success": 35,
+          "failure": 4,
           "skipped": 26
         },
-        "native_run": 48909408173,
-        "artifact_id": 16587232060,
-        "exe_sha256": "51a5d73484f0ce8d746085d0fba7382724c534b242c18291cbc6026746b1d20a",
+        "native_run": 48939140493,
+        "artifact_id": 16601488315,
+        "exe_sha256": "179b4da5a51b94f9407e71535899880f7c14e038a94c2fb0ddac42f28037e976",
         "exe_bytes": 6716416,
-        "scope_run": 48909408025,
-        "authority_run": 48909407591,
-        "state_run": 48909408204,
-        "d172_run": 48909407600,
+        "scope_run": 48939140325,
+        "authority_run": 48939140466,
+        "state_run": 48939140501,
+        "d172_run": 48939140494,
         "status": "NATIVE_AND_SCOPED_PASS__OVERALL_CI_FAIL"
       },
       "neutral_ui_and_kick_candidate": {

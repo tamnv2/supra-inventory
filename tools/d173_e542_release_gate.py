@@ -18,6 +18,7 @@ LEGACY = {
     "UI Design Guard",
     "D167 predeploy product verify (no deployment)",
     "D173 E190 Agent native Web Confirm CODE ONLY",
+    "D173 E086 Worker Hibernation Regression / D172",
 }
 EXTRA = {
     "D173 E127 Log Archive Source and D172 Guard": {"code-only"},

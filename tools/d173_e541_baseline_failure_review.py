@@ -107,6 +107,17 @@ def main():
             evidence["results"]["D173 E086 Worker Hibernation Regression / D172"] = {
                 "same_failure_signature": same, "prior_exact_failure": "E055 RECENT_RESULTS_COUNT assertion",
                 "source_hashes": {p: hashlib.sha256((ROOT/p).read_bytes()).hexdigest() for p in paths}}
+            if base_sha != BASE:
+                # E542 changed release workflow paths can re-trigger E086.
+                # Repeat its actual failing command on the current immutable base,
+                # rather than reuse an E541-era source-only classification.
+                command = ["python3", "tools/d173_e055_usage_regression.py"]
+                old, new = signature(command, base), signature(command, ROOT)
+                result = evidence["results"]["D173 E086 Worker Hibernation Regression / D172"]
+                result.update({"baseline": old, "candidate": new,
+                               "same_failure_signature": same and bool(old["status"])
+                               and old == new and not old.get("unclassified")})
+                print("E542_E086_EXACT_BASE_REVIEW", "INHERITED_FAIL" if result["same_failure_signature"] else "REVIEW_REQUIRED")
             # E149 contains an explicit finite historical version allowlist.
             workflow = ".github/workflows/verify-d173-e149-agent170.yml"
             source = (ROOT/workflow).read_text()
