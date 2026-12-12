@@ -25,8 +25,11 @@ if pr["head"]["ref"] == "feat/d173-e541-lite-field-ui":
     allowed.update({"tests/d173-e542-secure-remote-fixture.py", ".github/workflows/d173-e542-secure-remote-fixture.yml"})
     # E542 local diagnostic core: no remote endpoint or operational browser target.
     allowed.update(["remote-diagnostics/RemoteDiagnostics.csproj","remote-diagnostics/EphemeralSessionToken.cs","remote-diagnostics/DiagnosticTransportPolicy.cs","remote-diagnostics/LocalDiagnosticExchange.cs","relay-agent-webview2-host/ImmutableWmsExclusionGuard.cs","tests/e542-remote-core/RemoteCoreTests.csproj","tests/e542-remote-core/Program.cs",".github/workflows/d173-e542-remote-diagnostic-core.yml","ops/resource-registry.json","relay-agent-webview2-host/Program.cs"])
+    allowed.add("remote-diagnostics/NetworkAllowlistGuard.cs")
     registry_before = json.loads(subprocess.check_output(["git","show",base+":ops/resource-registry.json"],text=True))
     registry_now = json.loads(Path("ops/resource-registry.json").read_text(encoding="utf-8"))
+    wss_contract = registry_now.pop("d173_e542_wss_diagnostic_contract", None)
+    require(wss_contract == {"transport_id":"d173-e542-wss-diagnostic-v1","scope":"non_wms_diagnostic_only","wms_access":False,"default_enabled":False,"requires_explicit_endpoint":True,"endpoint":None,"status":"CODE_ONLY_CONTRACT_NO_ADAPTER_OR_NETWORK_ACTIVATION"}, "E542 WSS contract only, no endpoint or activation")
     diagnostic = registry_now.pop("d173_e542_local_diagnostic_transport", None)
     require(diagnostic == {"transport_id":"d173-e542-local-diagnostic-inproc-v1","scope":"non_wms_diagnostic_only","wms_access":False,"default_enabled":False,"kind":"in_process_only","external_network":False,"endpoint":None,"status":"CODE_ONLY_NO_PROVIDER_OR_CROSS_DEVICE_ACTIVATION"} and registry_now == registry_before, "E542 exact local diagnostic registration")
     protected_host = subprocess.check_output(["git","show",base+":relay-agent-webview2-host/Program.cs"],text=True)

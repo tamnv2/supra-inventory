@@ -15775,7 +15775,7 @@
         "verified_sha": "8a6c01b08cab794bd07e35e6661d71979881c049"
       },
       "non_wms_diagnostic_core": {
-        "status": "LOCAL_CORE_SOURCE_CANDIDATE__EXACT_CI_PENDING",
+        "status": "LOCAL_LIFECYCLE_AND_NETWORK_POLICY_SOURCE_CANDIDATE__EXACT_CI_PENDING",
         "transport_id": "d173-e542-local-diagnostic-inproc-v1",
         "default_enabled": false,
         "wms_access": false,
@@ -15783,19 +15783,27 @@
         "implemented": [
           "ephemeral_single_use_token",
           "local_in_process_offer_answer_adapter",
-          "managed_host_startup_exclusion"
+          "managed_host_startup_exclusion",
+          "local_signaling_interface",
+          "bounded_monotonic_idle_timeout_and_kill_switch",
+          "pure_wss_endpoint_hostname_cidr_and_literal_ice_filter",
+          "disabled_wss_contract_only"
         ],
         "remaining": [
-          "approved_cross_device_transport",
-          "network_and_ICE_policy",
-          "dedicated_non_wms_target_and_auth_guard",
+          "approved_cross_device_endpoint_and_actual_WSS_adapter",
+          "real_peer_authentication_and_dedicated_non_wms_target",
           "Agent196_and_Lite_coordination",
           "production_idle_measurement"
         ],
         "code_pass": false,
         "ci_pass": false,
         "activation": false,
-        "release_pass": false
+        "release_pass": false,
+        "prior_local_core_ci": {
+          "sha": "4345aeb8762bf32043df421cf494e90801411b82",
+          "run": 48917091972,
+          "status": "PASS"
+        }
       },
       "remote_wms": {
         "status": "OWNER_PROJECT_APPROVED__SECURITY_RESOURCE_AND_TRANSPORT_REVIEW_BLOCKED__NOT_IMPLEMENTED",

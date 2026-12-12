@@ -44,8 +44,9 @@ internal static class Program
             exchange.SetOffer("v=0\r\ns=local offer\r\n");
             exchange.SetAnswer("v=0\r\ns=local answer\r\n");
             Check(exchange.GetOffer().Contains("local offer") && exchange.GetAnswer().Contains("local answer"), "in-process offer/answer exchange");
-            exchange.Dispose();
-            Check(!exchange.IsActive && !exchange.HasHandshakeTimer &&
+            exchange.KillSwitch();
+            exchange.Close();
+            Check(!exchange.IsActive && !exchange.HasHandshakeTimer && !exchange.HasIdleTimer &&
                 Denied(() => exchange.GetOffer()), "kill-switch closes adapter and drops descriptions");
         }
         using (var expiring = EphemeralSessionToken.Issue(TimeSpan.FromMilliseconds(100), out token))
@@ -53,6 +54,38 @@ internal static class Program
             // Observe the timer directly; do not call Pending (which also expires lazily).
             Check(SpinWait.SpinUntil(() => !expiring.HasExpiryTimer, 5000), "automatic TTL disposal");
             Check(!expiring.TryConsume(token), "expired token denied");
+            Array.Clear(token, 0, token.Length);
+        }
+        var empty = new NetworkAllowlistGuard(null, null, null);
+        Check(!empty.AllowsAddress("192.0.2.1") &&
+            !empty.AllowsWssEndpoint("wss://diagnostic.example.invalid/session", "192.0.2.1") &&
+            !empty.AllowsIceCandidate("candidate:x 1 udp 1 192.0.2.1 5000 typ host"), "empty network policy denies");
+        var allow = new NetworkAllowlistGuard(new[] {"diagnostic.example.invalid"},
+            new[] {"wss://diagnostic.example.invalid/session"}, new[] {"192.0.2.0/24", "2001:db8::/32"});
+        Check(allow.AllowsWssEndpoint("wss://diagnostic.example.invalid/session", "192.0.2.1") &&
+            allow.AllowsAddress("2001:db8::1") &&
+            !allow.AllowsWssEndpoint("wss://diagnostic.example.invalid/session", "198.51.100.1") &&
+            !allow.AllowsWssEndpoint("wss://diagnostic.example.invalid/other", "192.0.2.1") &&
+            !allow.AllowsWssEndpoint("wss://user@diagnostic.example.invalid/session", "192.0.2.1") &&
+            !allow.AllowsAddress("::ffff:192.0.2.1"), "exact WSS host endpoint and peer CIDR");
+        Check(allow.AllowsIceCandidate("candidate:x 1 udp 1 192.0.2.1 5000 typ host") &&
+            !allow.AllowsIceCandidate("candidate:x 1 udp 1 198.51.100.1 5000 typ host") &&
+            !allow.AllowsIceCandidate("candidate:x 1 tcp 1 192.0.2.1 5000 typ host") &&
+            !allow.AllowsIceCandidate("candidate:x 1 udp 1 192.0.2.1 5000 typ relay") &&
+            !allow.AllowsIceCandidate("candidate:x 1 udp 1 192.0.2.1 5000 typ host raddr 198.51.100.1"), "ICE denies unapproved and unsupported candidates");
+        using (var idle = LocalDiagnosticExchange.Open(true, id, true, TimeSpan.FromMilliseconds(150), out token))
+        {
+            ISignalingTransport transport = idle;
+            Check(transport.Accept(token), "local interface handshake");
+            Array.Clear(token, 0, token.Length);
+            Check(SpinWait.SpinUntil(() => !idle.HasIdleTimer, 5000), "idle timeout disposes actual timer");
+            Check(!idle.IsActive && !idle.HasHandshakeTimer && Denied(() => idle.GetOffer()), "idle expiry revokes access");
+        }
+        using (var pending = LocalDiagnosticExchange.Open(true, id, true, out token))
+        {
+            pending.Close();
+            Check(!pending.IsActive && !pending.HasHandshakeTimer && !pending.HasIdleTimer &&
+                !pending.Accept(token), "close during handshake releases timer and proof");
             Array.Clear(token, 0, token.Length);
         }
         Console.WriteLine("E542_LOCAL_CORE_PASS_NO_NETWORK_OR_CAPTURE");

@@ -1,10 +1,24 @@
 using System;
+using System.Diagnostics;
+using System.Threading;
 
 namespace SupraInventoryRemoteDiagnostics
 {
+    public interface ISignalingTransport : IDisposable
+    {
+        bool IsActive { get; }
+        bool Accept(byte[] proof);
+        void SetOffer(string value);
+        string GetOffer();
+        void SetAnswer(string value);
+        string GetAnswer();
+        void Close();
+        void KillSwitch();
+    }
+
     // Local signaling building block only. No peer connection, capture, IPC or socket.
     // The caller must supply a trusted local consent decision. Not a UI consent verifier.
-    public sealed class LocalDiagnosticExchange : IDisposable
+    public sealed class LocalDiagnosticExchange : ISignalingTransport
     {
         private readonly object gate = new object();
         private EphemeralSessionToken handshake;
@@ -13,17 +27,33 @@ namespace SupraInventoryRemoteDiagnostics
         private bool accepted;
         private bool closed;
         private const int MaxDescriptionLength = 65536;
+        private static readonly TimeSpan MaximumIdle = TimeSpan.FromMinutes(2);
+        private readonly TimeSpan idleTimeout;
+        private long idleDeadline;
+        private Timer idleTimer;
 
-        private LocalDiagnosticExchange(EphemeralSessionToken token) { handshake = token; }
+        private LocalDiagnosticExchange(EphemeralSessionToken token, TimeSpan idleTimeout)
+        {
+            handshake = token;
+            this.idleTimeout = idleTimeout;
+        }
 
         public static LocalDiagnosticExchange Open(bool enabled, string transportId,
             bool localConsent, out byte[] proof)
         {
+            return Open(enabled, transportId, localConsent, MaximumIdle, out proof);
+        }
+
+        public static LocalDiagnosticExchange Open(bool enabled, string transportId,
+            bool explicitLocalConsent, TimeSpan idleTimeout, out byte[] proof)
+        {
             proof = null;
-            if (!localConsent || !DiagnosticTransportPolicy.CanOpen(enabled, transportId))
+            if (!explicitLocalConsent || !DiagnosticTransportPolicy.CanOpen(enabled, transportId))
                 throw new InvalidOperationException("Diagnostic transport denied.");
+            if (idleTimeout <= TimeSpan.Zero || idleTimeout > MaximumIdle)
+                throw new ArgumentOutOfRangeException(nameof(idleTimeout));
             var token = EphemeralSessionToken.Issue(TimeSpan.FromSeconds(30), out proof);
-            return new LocalDiagnosticExchange(token);
+            return new LocalDiagnosticExchange(token, idleTimeout);
         }
 
         public bool Accept(byte[] proof)
@@ -35,7 +65,13 @@ namespace SupraInventoryRemoteDiagnostics
                 handshake.Dispose();
                 handshake = null;
                 accepted = true;
-                return true;
+                try
+                {
+                    idleTimer = new Timer(OnIdle, null, Timeout.Infinite, Timeout.Infinite);
+                    TouchLocked();
+                    return true;
+                }
+                catch { CloseLocked(); throw; }
             }
         }
 
@@ -47,6 +83,7 @@ namespace SupraInventoryRemoteDiagnostics
                 if (offer != null) throw new InvalidOperationException("Offer already set.");
                 ValidateDescription(value);
                 offer = value;
+                TouchLocked();
             }
         }
 
@@ -60,6 +97,7 @@ namespace SupraInventoryRemoteDiagnostics
                 if (offer == null || answer != null) throw new InvalidOperationException("Unexpected answer.");
                 ValidateDescription(value);
                 answer = value;
+                TouchLocked();
             }
         }
 
@@ -78,23 +116,56 @@ namespace SupraInventoryRemoteDiagnostics
 
         private void RequireActive()
         {
+            ExpireLocked();
             if (closed || !accepted) throw new InvalidOperationException("Diagnostic handshake required.");
         }
 
-        public bool IsActive { get { lock (gate) return accepted && !closed; } }
-        public bool HasHandshakeTimer { get { lock (gate) return handshake != null && handshake.HasExpiryTimer; } }
+        private void TouchLocked()
+        {
+            idleDeadline = Stopwatch.GetTimestamp() +
+                (long)Math.Ceiling(idleTimeout.TotalSeconds * Stopwatch.Frequency);
+            idleTimer.Change(idleTimeout, Timeout.InfiniteTimeSpan);
+        }
 
-        // Explicit local revocation/kill-switch at the adapter boundary.
-        public void Dispose()
+        private void ExpireLocked()
+        {
+            if (accepted && Stopwatch.GetTimestamp() >= idleDeadline) CloseLocked();
+        }
+
+        private void OnIdle(object ignored)
         {
             lock (gate)
             {
-                closed = true;
-                accepted = false;
-                offer = null;
-                answer = null;
-                if (handshake != null) { handshake.Dispose(); handshake = null; }
+                if (closed || !accepted || idleTimer == null) return;
+                ExpireLocked();
+                // A previously queued callback must not revoke a freshly extended deadline.
+                if (!closed)
+                {
+                    var remaining = Math.Max(1.0, (idleDeadline - Stopwatch.GetTimestamp()) * 1000.0 / Stopwatch.Frequency);
+                    idleTimer.Change(TimeSpan.FromMilliseconds(Math.Ceiling(remaining)), Timeout.InfiniteTimeSpan);
+                }
             }
+        }
+
+        public bool IsActive { get { lock (gate) { ExpireLocked(); return accepted && !closed; } } }
+        public bool HasHandshakeTimer { get { lock (gate) return handshake != null && handshake.HasExpiryTimer; } }
+        public bool HasIdleTimer { get { lock (gate) return idleTimer != null; } }
+
+        // Explicit local revocation/kill-switch at the adapter boundary.
+        public void Close() { lock (gate) CloseLocked(); }
+        public void KillSwitch() { Close(); }
+        public void Dispose() { Close(); }
+
+        private void CloseLocked()
+        {
+            closed = true;
+            accepted = false;
+            offer = null;
+            answer = null;
+            if (handshake != null) { handshake.Dispose(); handshake = null; }
+            var timer = idleTimer;
+            idleTimer = null;
+            if (timer != null) timer.Dispose();
         }
     }
 }
