@@ -62,6 +62,8 @@ if pr["head"]["ref"] == "feat/d173-e541-lite-field-ui":
     entry = next(x for x in journal["entries"] if x["id"] == "D173-E542")
     require(state["checkpoint"] == "D173-E542" and state["pr"] == 1018 and state["working_branch"] == "feat/d173-e541-lite-field-ui" and state["base_sha"] == base, "E542 state")
     require(state.get("picker_only_roster", {}).get("owner_approved") is True, "E542 Picker-only Owner scope")
+    from d173_e542_release_gate import internet_only_scope
+    require(internet_only_scope(state), "E542 explicit Owner Internet-only release scope")
     require(state["owner_code_approved"] is True and state["owner_release_approved"] is True and entry["owner_approval"] is True, "E542 Owner scope")
     require(not state["release_pass"] and not state["field_pass"] and not state["owner_pass"] and not entry["field_pass"] and not entry["owner_pass"], "E542 no false receipts")
     require(journal["accepted_base"] == "D171_LIMITED_OWNER_PASS" and journal["rust_v2"]["status"] == "CANCELLED" and Path("relay-agent/VERSION").read_text().strip() == "196", "E542 baseline")

@@ -15685,7 +15685,7 @@
       "base_sha": "f6a140d0721da32dacb706f88d04a9a03bbfccb8",
       "owner_code_approved": true,
       "owner_release_approved": true,
-      "source_status": "E542_LITE_FIELD_SOURCE_CANDIDATE__EXACT_CI_AND_RELEASE_PENDING",
+      "source_status": "INTERNET_ONLY_SCOPE_AND_NATIVE_ALIGNMENT_REPAIR__EXACT_CI_AND_FIELD_PENDING",
       "official_version": "1.0.0",
       "prior_candidate_sha": "38d7ca3a865af088235d1f1ad4b64c67f5d307fe",
       "prior_native_run": 48855598450,
@@ -15727,7 +15727,7 @@
         "exact final protected candidate CI and historical review reconciliation",
         "Picker-only roster exact source and field verification",
         "native visual verification",
-        "permitted Office transport",
+        "approved direct Internet transport on actual Windows/PDA/Agent196, no Office fallback",
         "authenticated mixed-fleet and usage evidence",
         "protected PR1018 and new-source runtime/distribution receipts"
       ],
@@ -15886,6 +15886,14 @@
         "resource_scope": "EXISTING_REGISTERED_WORKER_FIREBASE_COORDINATION_ONLY__NO_APPROVED_STUN_TURN_OR_INTERACTIVE_MEDIA_TRANSPORT",
         "activation": false,
         "release_pass": false
+      },
+      "network_release_scope": {
+        "owner_approved": true,
+        "date_vn": "2026-12-12",
+        "mode": "APPROVED_DIRECT_INTERNET_ONLY",
+        "office_support": "EXCLUDED_NOT_VERIFIED",
+        "office_fallback_forbidden": true,
+        "internet_transport_verified": false
       }
     }
   }

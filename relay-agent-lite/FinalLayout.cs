@@ -16,6 +16,7 @@ namespace SupraAgentLite {
             Green=Color.FromArgb(36,97,63),Amber=Color.FromArgb(139,88,30),Red=Color.FromArgb(165,44,48),
             Surface=Color.FromArgb(244,245,247),Border=Color.FromArgb(213,218,224),Ink=Color.FromArgb(32,37,43),
             Muted=Color.FromArgb(97,107,119),Selection=Color.FromArgb(231,239,248);
+        private readonly Label picklistLabel=new Label{Text="Picklist:",AutoSize=true,Anchor=AnchorStyles.Left};
         private readonly Label readinessDot=new Label{Text="●",AutoSize=true,Margin=new Padding(0,4,5,0)};
         private readonly Label emptyRoster=new Label{Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter,ForeColor=Muted,BackColor=Color.White,BorderStyle=BorderStyle.FixedSingle};
         private static Label Heading(string text,int size=11) => new Label{Text=text,AutoSize=true,Font=new Font("Segoe UI",size,FontStyle.Bold),ForeColor=Ink,Margin=new Padding(0,2,8,8)};
@@ -60,19 +61,20 @@ namespace SupraAgentLite {
             var headActions=Strip();headActions.FlowDirection=FlowDirection.RightToLeft;headActions.WrapContents=false;headActions.Padding=Padding.Empty;headActions.Anchor=AnchorStyles.Right;Style(exit,Ink,true);Style(logout,Ink,true);
             headActions.Controls.Add(exit);headActions.Controls.Add(logout);var account=Strip();account.Padding=Padding.Empty;identity.ForeColor=Ink;identity.Font=new Font("Segoe UI",9,FontStyle.Bold);identity.MaximumSize=new Size(200,0);identity.Margin=new Padding(4,10,6,0);account.Controls.Add(identity);accountPanel=account;headActions.Controls.Add(accountPanel);header.Controls.Add(headActions,1,0);root.Controls.Add(header,0,0);
             username.Width=150;password.Width=150;input.Width=190;search.Width=136;
-            foreach(var tb in new[]{username,password,input,search}){tb.Font=new Font("Segoe UI",10);tb.BorderStyle=BorderStyle.FixedSingle;tb.AutoSize=false;tb.Height=34;}
+            foreach(var tb in new[]{username,password,input,search}){tb.Font=new Font("Segoe UI",10);tb.BorderStyle=BorderStyle.FixedSingle;tb.AutoSize=true;tb.Anchor=AnchorStyles.None;tb.Margin=new Padding(3,2,3,2);}
             Cue(input,"Nhập hoặc quét mã Picklist");Cue(search,"Tìm Picker");
             var auth=Strip();auth.BackColor=Color.White;auth.Padding=new Padding(12,6,12,6);auth.Margin=new Padding(16,12,16,0);
-            var loginBar=Strip();loginBar.Padding=Padding.Empty;Add(loginBar,new Label{Text="Tài khoản",AutoSize=true,Margin=new Padding(0,8,4,0)},username,new Label{Text="Mật khẩu / OTP",AutoSize=true,Margin=new Padding(6,8,4,0)},password,login,otp);
-            Style(login,Blue);Style(otp,Blue,true);loginPanel=loginBar;auth.Controls.Add(loginPanel);
+            var loginBar=Strip();loginBar.Padding=Padding.Empty;Add(loginBar,new Label{Text="Tài khoản",AutoSize=true,Anchor=AnchorStyles.None,Margin=new Padding(0,2,4,2)},username,new Label{Text="Mật khẩu / OTP",AutoSize=true,Anchor=AnchorStyles.None,Margin=new Padding(6,2,4,2)},password,login,otp);
+            Style(login,Blue);Style(otp,Blue,true);login.Anchor=AnchorStyles.None;otp.Anchor=AnchorStyles.None;loginPanel=loginBar;auth.Controls.Add(loginPanel);
             root.Controls.Add(auth,0,1);
             var top=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Padding=new Padding(7,4,7,0),Margin=Padding.Empty};
             top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,55));top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,45));
             top.Padding=new Padding(11,7,11,0);
             var pick=Card();pick.RowStyles.Add(new RowStyle(SizeType.AutoSize));pick.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-            pick.Controls.Add(Heading("Xử lý Picklist",11),0,0);var entry=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=3,RowCount=1,Margin=Padding.Empty};
+            pick.Controls.Add(Heading("Xử lý Picklist",11),0,0);var entry=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,ColumnCount=3,RowCount=1,Margin=Padding.Empty};
+            entry.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             entry.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));entry.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));entry.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            entry.Controls.Add(new Label{Text="Picklist:",AutoSize=true,Anchor=AnchorStyles.Left},0,0);input.Dock=DockStyle.Fill;input.Margin=new Padding(5,2,5,0);input.Dock=DockStyle.Top;entry.Controls.Add(input,1,0);Style(submit,Blue);submit.Anchor=AnchorStyles.Top|AnchorStyles.Right;entry.Controls.Add(submit,2,0);pick.Controls.Add(entry,0,1);top.Controls.Add(pick,0,0);
+            picklistLabel.Margin=new Padding(3,2,3,2);entry.Controls.Add(picklistLabel,0,0);input.Dock=DockStyle.None;input.Anchor=AnchorStyles.Left|AnchorStyles.Right;input.Margin=new Padding(5,2,5,2);entry.Controls.Add(input,1,0);Style(submit,Blue);submit.Anchor=AnchorStyles.Right;entry.Controls.Add(submit,2,0);pick.Controls.Add(entry,0,1);top.Controls.Add(pick,0,0);
             var state=Card();state.RowStyles.Add(new RowStyle(SizeType.AutoSize));state.RowStyles.Add(new RowStyle(SizeType.Percent,100));
             primaryStatus.Font=new Font("Segoe UI",11,FontStyle.Bold);primaryStatus.Margin=new Padding(0,1,0,4);
             var stateHeading=Strip();stateHeading.Padding=Padding.Empty;stateHeading.WrapContents=false;stateHeading.Controls.Add(readinessDot);stateHeading.Controls.Add(primaryStatus);state.Controls.Add(stateHeading,0,0);
@@ -87,7 +89,7 @@ namespace SupraAgentLite {
             devices.Controls.Add(Heading("Danh sách PDA Picker",11),0,0);
             var filter=Strip();filter.Padding=Padding.Empty;
             Style(refresh,Ink,true);Style(call,Ink,true);Style(chat,Ink,true);Style(end,Ink,true);Style(kick,Red,true);Style(unlock,Ink,true);
-            Add(filter,search,refresh,call,chat,end,kick,unlock);devices.Controls.Add(filter,0,1);
+            Add(filter,search,refresh,call,chat,end,kick,unlock);foreach(Control control in filter.Controls)control.Anchor=AnchorStyles.None;devices.Controls.Add(filter,0,1);
             roster.EnableHeadersVisualStyles=false;roster.BorderStyle=BorderStyle.FixedSingle;roster.GridColor=Border;roster.BackgroundColor=Color.White;
             roster.ColumnHeadersHeight=34;roster.ColumnHeadersHeightSizeMode=DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
             roster.ColumnHeadersDefaultCellStyle.BackColor=Color.FromArgb(238,240,243);roster.ColumnHeadersDefaultCellStyle.ForeColor=Color.FromArgb(63,73,84);
@@ -144,6 +146,8 @@ namespace SupraAgentLite {
                     Size=new Size(width,height);PerformLayout();Application.DoEvents();
                     if(roster.Parent.ClientSize.Width<300||roster.Parent.ClientSize.Height<70)
                         throw new InvalidOperationException("LAYOUT_ROSTER_CLIPPED");
+                    var centers=new Control[]{picklistLabel,input,submit}.Select(c=>c.Top*2+c.Height).ToArray();
+                    if(centers.Max()-centers.Min()>8)throw new InvalidOperationException("LAYOUT_PICKLIST_VERTICAL_ALIGNMENT");
                     using(var bitmap=new Bitmap(Width,Height)){
                         DrawToBitmap(bitmap,new Rectangle(0,0,Width,Height));
                         // Hosted desktop may cap the requested window size. Record actual pixels.

@@ -401,7 +401,7 @@ namespace SupraAgentLite
             call.Enabled=actions&&ContactUntil(p)<=now;
             chat.Enabled=actions;kick.Enabled=actions;end.Enabled=actions&&ContactActive(p,now)&&LocalState.Get(p,"call_owned")=="True";
         }
-        private void Error(string op,Exception e){var code=e is ApiException ae?ae.Message:e.GetType().Name;LocalState.Log(op,code);status.Text="Lỗi: "+code;ready=false;Buttons();}
+        private void Error(string op,Exception e){var code=e is ApiException ae?ae.Message:e.GetType().Name;LocalState.Log(op,code);status.Text=e is HttpRequestException||e is TaskCanceledException?"Không kết nối được · Kiểm tra Internet được phép":"Lỗi: "+code;ready=false;Buttons();}
         private async Task Safe(Func<Task> action){try{await action();}catch(Exception e){Error("REQUEST",e);}finally{Buttons();}}
         private async Task Login(){
             if(busyAuth||api.Session!=null)return;busyAuth=true;Buttons();

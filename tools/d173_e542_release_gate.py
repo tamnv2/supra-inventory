@@ -113,12 +113,22 @@ def verify_review(source, f):
             and all(evidence.get("results", {}).get(n, {}).get("same_failure_signature") is True
                     for n in failures), "E542 current baseline evidence mismatch")
 
+def internet_only_scope(f):
+    scope = f.get("network_release_scope", {})
+    return (scope.get("owner_approved") is True
+            and scope.get("mode") == "APPROVED_DIRECT_INTERNET_ONLY"
+            and scope.get("office_support") == "EXCLUDED_NOT_VERIFIED"
+            and scope.get("office_fallback_forbidden") is True)
+
 def runtime_ready(f, source):
     receipt = f.get("runtime_authorization", {})
     require(f.get("picker_only_roster", {}).get("owner_approved") is True
             and receipt.get("owner_release_approved") is True and receipt.get("source_reviewed") is True
             and receipt.get("picker_roster_ready") is True
-            and receipt.get("office_transport_ready") is True
+            and internet_only_scope(f)
+            and receipt.get("internet_transport_ready") is True
+            and receipt.get("office_excluded") is True
+            and receipt.get("office_fallback_used") is False
             and receipt.get("native_visual_verified") is True
             and receipt.get("remote_excluded") is True, "E542 Core source readiness receipt missing")
     reviewed = receipt.get("source_sha")
@@ -157,10 +167,21 @@ def authorize_distribution(lite, receipt, source, runtime, head):
             "E542 immutable Agent196 and RTDB receipts")
 
 def self_test():
+    scope = {"owner_approved": True, "mode": "APPROVED_DIRECT_INTERNET_ONLY",
+             "office_support": "EXCLUDED_NOT_VERIFIED", "office_fallback_forbidden": True}
+    assert internet_only_scope({"network_release_scope": scope})
+    for key in scope:
+        assert not internet_only_scope({"network_release_scope": {k: v for k, v in scope.items() if k != key}})
+    ready = {"owner_release_approved": True, "source_reviewed": True,
+             "picker_roster_ready": True, "internet_transport_ready": True,
+             "office_excluded": True, "office_fallback_used": False,
+             "native_visual_verified": True, "remote_excluded": True, "source_sha": "invalid"}
+    base = {"picker_only_roster": {"owner_approved": True}, "network_release_scope": scope}
     for f in ({}, {"runtime_authorization": {"owner_release_approved": True}},
-              {"runtime_authorization": {"owner_release_approved": True, "source_reviewed": True,
-                "picker_roster_ready": True, "office_transport_ready": True,
-                "native_visual_verified": True, "remote_excluded": True, "source_sha": "invalid"}}):
+              {**base, "runtime_authorization": ready},
+              {**base, "runtime_authorization": {**ready, "office_fallback_used": True}},
+              {**base, "runtime_authorization": {k: v for k, v in ready.items() if k != "internet_transport_ready"}},
+              {"picker_only_roster": {"owner_approved": True}, "runtime_authorization": ready}):
         try:
             runtime_ready(f, "a" * 40)
         except SystemExit:
