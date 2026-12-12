@@ -15685,7 +15685,21 @@
       "base_sha": "f6a140d0721da32dacb706f88d04a9a03bbfccb8",
       "owner_code_approved": true,
       "owner_release_approved": true,
-      "source_status": "OWNER_FIELD_POST_RELEASE__TECHNICAL_RELEASE_GATE_UPDATE_CI_PENDING",
+      "source_status": "OWNER_FIELD_DEFERRED__EXACT_TECHNICAL_SOURCE_VERIFIED__PROTECTED_RUNTIME_PENDING",
+      "runtime_authorization": {
+        "source_sha": "d53ed42b051d3690ff9f0c6fe45ebbcf07be61bd",
+        "owner_release_approved": true,
+        "source_reviewed": true,
+        "picker_roster_source_verified": true,
+        "direct_policy_ci_verified": true,
+        "internet_transport_ready": false,
+        "office_excluded": true,
+        "office_fallback_used": false,
+        "native_visual_verified": true,
+        "remote_excluded": true,
+        "field_acceptance": "POST_RELEASE_FIELD_ONLY",
+        "field_pass": false
+      },
       "field_acceptance_deferral": {
         "checkpoint": "D173-E542",
         "pr": 1018,
@@ -15722,8 +15736,8 @@
       "picker_only_roster": {
         "owner_approved": true,
         "date_vn": "2026-12-12",
-        "status": "NATIVE_AND_SCOPED_CI_PASS__REAL_FIELD_PENDING",
-        "verified_source": "4b3a39f880ca2a8d284757c4719db8117ff81ba2",
+        "status": "NATIVE_AND_SCOPED_CI_PASS__OWNER_FIELD_DEFERRED",
+        "verified_source": "d53ed42b051d3690ff9f0c6fe45ebbcf07be61bd",
         "excluded": [
           "AGENT_STABLE",
           "AGENT_LITE",
@@ -15740,8 +15754,7 @@
         ]
       },
       "release_blockers": [
-        "Exact source CI and failure review for Owner field-deferral gate",
-        "Protected PR1018 runtime authorization and Worker/Firestore deploy/readback",
+        "Protected PR1018 exact merge and Worker/Firestore deployment/readback",
         "Official distribution receipt, exact artifact and OTA digest readback"
       ],
       "latest_source_repair": {
@@ -15751,38 +15764,39 @@
         "status": "PR_ONLY_EXACT_SOURCE_GUARD_ROUTE__FULL_EMULATOR_AND_DEPLOY_GATE_PRESERVED__RETEST_PENDING"
       },
       "latest_verified_candidate": {
-        "sha": "53d16f08b56d08a9889e5beb338877be7e45c4fc",
+        "sha": "d53ed42b051d3690ff9f0c6fe45ebbcf07be61bd",
         "ci": {
           "success": 35,
           "failure": 5,
           "skipped": 31
         },
-        "native_run": 48961971363,
-        "artifact_id": 16611152777,
-        "exe_sha256": "ae744bb93223cd73da6ab2ee091419b5cd08e112caf5d729f7418d9add159ae4",
-        "exe_bytes": 6724096,
-        "scope_run": 48961971630,
-        "authority_run": 48961971770,
-        "state_run": 48961971448,
-        "d172_run": 48961971507,
-        "status": "EXACT_NATIVE_SCOPED_AND_APPLICABLE_REGRESSIONS_PASS__FIVE_LEGACY_FAILURES__FIELD_RELEASE_PENDING"
+        "native_run": 48981052335,
+        "artifact_id": 16619374352,
+        "artifact_digest": "sha256:932ebf54dd218d04e485431e7cc049dfd0ecb5e215b2d490928461bd218a65e1",
+        "exe_sha256": "bb19a68aaa36b097ef8936770df529f82c5e6da6f48bc2f210d875bcc8c446bf",
+        "exe_bytes": 6726144,
+        "scope_run": 48981052363,
+        "authority_run": 48981052741,
+        "state_run": 48981052593,
+        "d172_run": 48981052374,
+        "status": "EXACT_NATIVE_SCOPED_AND_APPLICABLE_REGRESSIONS_PASS__FIVE_LEGACY_FAILURES__FIELD_DEFERRED_RUNTIME_PENDING"
       },
       "runtime_failure_review": {
-        "source_sha": "53d16f08b56d08a9889e5beb338877be7e45c4fc",
+        "source_sha": "d53ed42b051d3690ff9f0c6fe45ebbcf07be61bd",
         "verified": true,
         "required_checks_excluded": false,
         "nonblocking_run_ids": {
-          "D173 E190 Agent native Web Confirm CODE ONLY": 48961971364,
-          "UI Design Guard": 48961971299,
-          "D173 E086 Worker Hibernation Regression / D172": 48961971525,
-          "D167 predeploy product verify (no deployment)": 48961972705,
-          "D173-E060 VPS Usage Agent Isolation & Regression": 48961971334
+          "D167 predeploy product verify (no deployment)": 48981052327,
+          "D173 E190 Agent native Web Confirm CODE ONLY": 48981052663,
+          "D173-E060 VPS Usage Agent Isolation & Regression": 48981052710,
+          "UI Design Guard": 48981052633,
+          "D173 E086 Worker Hibernation Regression / D172": 48981052666
         },
-        "evidence_run_id": 48961971630,
-        "evidence_job": 150593033483,
-        "evidence_artifact_id": 16610898283,
-        "evidence_artifact_digest": "sha256:52996189dfde2de46e965bbd30d123395a0d88c8e52fbeb5380fb159d361c47b",
-        "review_scope": "Exact immutable-base diagnostic reproduces all five actual historical failures; applicable E542 CI passes, no required checks excluded or failure marked PASS."
+        "evidence_run_id": 48981052363,
+        "evidence_job": 150653760075,
+        "evidence_artifact_id": 16619314590,
+        "evidence_artifact_digest": "sha256:0f97f2065ad10d03c1211111c436bfd51839104cbd6057302ac759fff5288ee4",
+        "review_scope": "Exact immutable-base diagnostic reproduces five actual historical failures; relevant required checks pass. E019/D170 comparison review-required but actual current workflows PASS. No required checks excluded or failures marked PASS."
       },
       "neutral_ui_and_kick_candidate": {
         "status": "PRIOR_NATIVE_SCOPED_PASS__NEW_VISUAL_AND_DUAL_EDITION_GATE_RETEST_PENDING",
@@ -15907,13 +15921,13 @@
         "office_support": "EXCLUDED_NOT_VERIFIED",
         "office_fallback_forbidden": true,
         "internet_transport_verified": false,
-        "proxy_policy_source": "CODED_FAIL_CLOSED_WINDOWS_PROXY_AND_ENVIRONMENT_REFUSAL__NATIVE_CI_PENDING"
+        "proxy_policy_source": "FAIL_CLOSED_WINDOWS_PROXY_AND_ENVIRONMENT_REFUSAL__EXACT_NATIVE_CI_PASS__ACTUAL_TRANSPORT_UNVERIFIED"
       },
       "native_visual_review": {
-        "source_sha": "53d16f08b56d08a9889e5beb338877be7e45c4fc",
-        "run_id": 48961971363,
-        "artifact_id": 16610858631,
-        "archive_sha256": "0b6e386221a1a2805372d1892b31cd48f4b2a11fc605a679fe19aa0a44e364df",
+        "source_sha": "d53ed42b051d3690ff9f0c6fe45ebbcf07be61bd",
+        "run_id": 48981052335,
+        "artifact_id": 16619596795,
+        "archive_sha256": "3baca725be225775e7c7a8a86b07d96ebde833ac4a2fb4ada0dbaafe8edaa865",
         "status": "HOSTED_WINDOWS_FIXTURE_ALIGNMENT_AND_VISUAL_PASS",
         "inspected": [
           "guest-1044x720",
