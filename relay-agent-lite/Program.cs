@@ -320,9 +320,9 @@ namespace SupraAgentLite
             Text="SUPRA Agent Lite v"+LiteApi.ClientVersion;Size=new Size(1150,720);MinimumSize=new Size(850,550);Font=new Font("Segoe UI",10);StartPosition=FormStartPosition.CenterScreen;AutoScaleMode=AutoScaleMode.Dpi;
             appIcon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);if(appIcon!=null){Icon=appIcon;tray.Icon=appIcon;}
             BuildFinalLayout();
-            roster.Columns.Add("Kind","Loại");roster.Columns.Add("Code","Mã NV");roster.Columns.Add("Name","Họ tên / Máy");roster.Columns.Add("Contractor","Nhà thầu");roster.Columns.Add("Version","Phiên bản");roster.Columns.Add("Login","Đăng nhập");roster.Columns.Add("Seen","Hoạt động");roster.Columns.Add("Contact","Liên hệ");
-            float[] weights={15,8,16,10,8,13,13,17};
-            int[] widths={158,84,168,105,84,137,136,178};
+            roster.Columns.Add("Code","Mã NV");roster.Columns.Add("Name","Họ tên");roster.Columns.Add("Contractor","Nhà thầu");roster.Columns.Add("Version","Phiên bản");roster.Columns.Add("Login","Đăng nhập");roster.Columns.Add("Seen","Hoạt động");roster.Columns.Add("Contact","Liên hệ");
+            float[] weights={9,20,11,9,15,15,21};
+            int[] widths={72,145,82,70,112,112,115};
             for(int i=0;i<weights.Length;i++){roster.Columns[i].FillWeight=weights[i];roster.Columns[i].MinimumWidth=widths[i];roster.Columns[i].SortMode=DataGridViewColumnSortMode.NotSortable;}
             exit.Click+=async(s,e)=>await Exit();
             unlock.Click+=async(s,e)=>await Safe(UnlockPicker);
@@ -441,7 +441,7 @@ namespace SupraAgentLite
         private void RenderRoster(){var selected=roster.SelectedRows.Count==1?roster.SelectedRows[0].Tag as Dictionary<string,object>:null;var key=selected==null?"":RowKey(selected);var top=roster.FirstDisplayedScrollingRowIndex;roster.SuspendLayout();try{roster.Rows.Clear();if(api.Session==null)return;var q=search.Text.Trim();foreach(var p in people){
             if(!IsActionablePicker(p))continue;
             string[] row={"employee_code","display_name","contractor_name","app_version","login_at","device_seen_at"};
-            var values=new[]{"PDA Picker"}.Concat(row.Select(k=>LocalState.Get(p,k))).ToArray();
+            var values=row.Select(k=>LocalState.Get(p,k)).ToArray();
             if(q.Length==0||values.Any(x=>x.IndexOf(q,StringComparison.CurrentCultureIgnoreCase)>=0)){
                 var contact=LocalState.Get(p,"call_active")=="True"?(LocalState.Get(p,"call_owned")=="True"?"Đang gọi":"Agent khác đang gọi"):"PDA sẵn sàng";
                 var index=roster.Rows.Add(values.Concat(new[]{contact}).ToArray());roster.Rows[index].Tag=p;
@@ -611,7 +611,7 @@ namespace SupraAgentLite
             InvalidateRosterAndQueueRefresh();
             if(roster.Rows.Count!=0||people.Count!=0||ready||rosterSignature!=""||jobs.Count!=1||submit.Enabled||!rosterDirty||rosterDebounce.Enabled)return false;
             historyPath="synthetic-history";roster.Rows.Add("synthetic");ResetAccountView();
-            return roster.Rows.Count==0&&jobs.Count==0&&people.Count==0&&historyPath==""&&roster.Columns.Count==8&&exit.Text=="Thoát phần mềm"&&!rosterDirty;
+            return roster.Rows.Count==0&&jobs.Count==0&&people.Count==0&&historyPath==""&&roster.Columns.Count==7&&exit.Text=="Thoát phần mềm"&&!rosterDirty;
         }
         private static string VerifierPath(string user)=>Path.Combine(LocalState.Root,"exit-"+LocalState.AccountPath(user)+".dpapi");
         private async Task<bool> AuthorizeExit(string title){
