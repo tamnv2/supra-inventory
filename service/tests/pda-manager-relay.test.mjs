@@ -1,0 +1,81 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { createHash } from "node:crypto";
+import { handlePdaManagerRelay } from "../src/pda-manager-relay.ts";
+
+function fixture(){
+  const db=new DatabaseSync(":memory:");
+  const q={exec(sql,...args){
+    const stmt=db.prepare(sql);
+    if(/^\s*SELECT/i.test(sql))return {toArray:()=>stmt.all(...args)};
+    stmt.run(...args);return {toArray:()=>[]};
+  }};
+  const state={storage:{sql:q,transactionSync(fn){
+    db.exec("BEGIN IMMEDIATE");
+    try{const out=fn();db.exec("COMMIT");return out;}catch(e){db.exec("ROLLBACK");throw e;}
+  }}};
+  db.exec("CREATE TABLE users(employee_code TEXT,display_name TEXT,contractor_name TEXT,status TEXT,role TEXT); CREATE TABLE app_config(key TEXT PRIMARY KEY,value_json TEXT);");
+  db.exec("INSERT INTO users VALUES('NV001','Synthetic A','Test','ACTIVE','PICKER'),('NV002','Synthetic B','Test','DISABLED','PICKER');");
+  const key="a".repeat(64),other="b".repeat(64), token="c".repeat(64),hash=createHash("sha256").update(token).digest("hex");
+  for(const k of [key,other]) db.prepare("INSERT INTO app_config VALUES(?,?)").run("pda_registry:"+k,JSON.stringify({serial_normalized:"SYNTHETIC-"+k[0],model:"TEST"}));
+  const admin1="11111111-1111-4111-8111-111111111111",admin2="22222222-2222-4222-8222-222222222222";
+  async function call(kind,operation,body,headers){
+    const r=await handlePdaManagerRelay(state,new Request("https://inventory-core.internal/pda-manager/v1/"+kind+"/"+operation,{method:"POST",headers:{"content-type":"application/json",...headers},body:JSON.stringify(body)}));
+    return {status:r.status,body:await r.json()};
+  }
+  const a=(operation,body={},client=admin1,actor="operator-a")=>call("admin",operation,{client_id:client,...body},{"x-pdam-actor":actor});
+  const d=(operation,body={},k=key,t=token)=>call("device",operation,body,{"x-pdam-device":k,"x-pdam-token":t});
+  return {db,a,d,key,other,hash,admin1,admin2,call};
+}
+test("exact employee, role boundary and credential",async()=>{
+  const f=fixture();
+  assert.equal((await f.call("admin","employee",{employee_code:"NV001"},{})).status,401);
+  assert.equal((await f.a("employee",{employee_code:"nv001"})).body.employee.employee_code,"NV001");
+  assert.equal((await f.a("employee",{employee_code:"NV002"})).status,404);
+  assert.equal((await f.a("enroll",{device_key:f.key,credential_hash:f.hash})).status,403);
+  assert.equal((await f.a("register")).status,200);
+  assert.equal((await f.a("enroll",{device_key:f.key,credential_hash:f.hash})).status,200);
+  assert.equal((await f.d("sync",{},f.key,"d".repeat(64))).status,401);
+  assert.equal((await f.d("sync",{policy_rev:0})).status,200);
+  f.db.close();
+});
+test("two managers, lending limits, return acknowledgment and queue retention",async()=>{
+  const f=fixture();
+  await f.a("register");await f.a("register",{},f.admin2,"operator-b");
+  assert.equal((await f.a("sync",{state_cursor:0},f.admin2,"operator-a")).status,403);
+  for(const k of [f.key,f.other])assert.equal((await f.a("enroll",{device_key:k,credential_hash:f.hash})).status,200);
+  const l=await f.d("borrow",{employee_code:"NV001",expected_revision:0});assert.equal(l.status,200);
+  assert.equal((await f.d("borrow",{employee_code:"NV001",expected_revision:0},f.other)).body.error,"EMPLOYEE_LIMIT_REACHED");
+  assert.equal((await f.a("limit",{employee_code:"NV001",max_devices:2})).status,200);
+  assert.equal((await f.d("borrow",{employee_code:"NV001",expected_revision:0},f.other)).status,200);
+  const m=await f.a("sync",{state_cursor:0});
+  assert.equal(m.body.events.length,2);assert.equal(m.body.devices.length,2);
+  assert.ok(!JSON.stringify(m.body).includes(f.hash));
+  assert.equal((await f.a("ack",{seq:999})).status,409);
+  assert.equal((await f.a("ack",{seq:2})).status,200);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_events").get().n,2);
+  await f.a("sync",{state_cursor:0},f.admin2,"operator-b");
+  await f.a("ack",{seq:2},f.admin2,"operator-b");
+  assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_events").get().n,0);
+  assert.equal((await f.a("return",{device_key:f.key,session:l.body.session,expected_revision:1})).status,200);
+  assert.equal((await f.d("sync",{policy_rev:0})).body.return_pending,true);
+  assert.equal((await f.d("return-ack",{session:"wrong",expected_revision:1})).status,409);
+  assert.equal((await f.d("return-ack",{session:l.body.session,expected_revision:1})).status,200);
+  const n=await f.a("sync",{state_cursor:0});
+  assert.equal(n.body.events[0].event.revision,2);assert.equal(n.body.events[0].event.returned,true);
+  f.db.close();
+});
+test("policy revision and no unchanged app snapshot write",async()=>{
+  const f=fixture();await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+  const cert="e".repeat(64),snapshot={app_hash:"f".repeat(64),apps:[{package_name:"test.app",cert_hash:cert,label:"Test",version_code:1}]};
+  assert.equal((await f.d("apps",snapshot)).status,200);
+  const rev=f.db.prepare("SELECT state_rev FROM pdam_meta").get().state_rev;
+  await f.d("apps",snapshot);assert.equal(f.db.prepare("SELECT state_rev FROM pdam_meta").get().state_rev,rev);
+  assert.equal((await f.a("policy",{package_name:"test.app",cert_hash:cert,allowed:true,expected_revision:0})).status,200);
+  assert.equal((await f.a("policy",{device_key:f.key,package_name:"test.app",cert_hash:cert,allowed:false,expected_revision:0})).status,409);
+  assert.equal((await f.a("policy",{device_key:f.key,package_name:"test.app",cert_hash:cert,allowed:false,expected_revision:1})).status,200);
+  const sync=await f.d("sync",{policy_rev:0});assert.equal(sync.body.policy.length,2);
+  assert.equal((await f.d("sync",{policy_rev:2})).body.policy,undefined);
+  f.db.close();
+});
