@@ -88,6 +88,22 @@ internal static class Program
                 !pending.Accept(token), "close during handshake releases timer and proof");
             Array.Clear(token, 0, token.Length);
         }
+        Check(DiagnosticSessionController.SelfTest(), "default-off controller, close and irreversible kill switch");
+        var session = Guid.NewGuid();
+        Check(AuthGuard.AuthorizeLocal(session, false, true, true, null, 0, IntPtr.Zero, null, null, false, false, false) == null &&
+            AuthGuard.AuthorizeLocal(session, true, false, true, null, 0, IntPtr.Zero, null, null, false, false, false) == null &&
+            AuthGuard.AuthorizeLocal(session, true, true, true, null, 0, IntPtr.Zero, null, null, null, false, false) == null,
+            "missing consent, fresh local proof or known auth state denied");
+        Check(!AuthGuard.AllowsTarget(false, null, 0, IntPtr.Zero, null, null, false, false, false) &&
+            !AuthGuard.AllowsTarget(true, "SUPRA.Inventory.WebView2Host", 0, IntPtr.Zero, null, null, false, false, false) &&
+            !AuthGuard.AllowsTarget(true, null, 1, IntPtr.Zero, null, null, false, false, false) &&
+            !AuthGuard.AllowsTarget(true, null, 0, new IntPtr(1), null, null, false, false, false) &&
+            !AuthGuard.AllowsTarget(true, null, 0, IntPtr.Zero, "data", null, false, false, false) &&
+            !AuthGuard.AllowsTarget(true, null, 0, IntPtr.Zero, null, "profile", false, false, false) &&
+            !AuthGuard.AllowsTarget(true, null, 0, IntPtr.Zero, null, null, true, false, false) &&
+            !AuthGuard.AllowsTarget(true, null, 0, IntPtr.Zero, null, null, false, true, false) &&
+            !AuthGuard.AllowsTarget(true, null, 0, IntPtr.Zero, null, null, false, false, true),
+            "deny all OS/browser/profile targets, auth and cross-origin/password state");
         Console.WriteLine("E542_LOCAL_CORE_PASS_NO_NETWORK_OR_CAPTURE");
     }
 }

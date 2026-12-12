@@ -14,6 +14,7 @@ on:
       - "firebase/firestore.rules"
       - "firebase/database.rules.json"
       - "relay-agent-webview2-host/**"
+      - "remote-diagnostics/**"
 permissions:
   contents: read
 jobs:
@@ -47,6 +48,9 @@ jobs:
             $p = Start-Process $exe -ArgumentList '--self-test' -PassThru -WorkingDirectory (Split-Path $exe)
             if (!$p.WaitForExit(60000)) { $p.Kill(); throw 'Portable self-test timeout' }
             if ($p.ExitCode -ne 0) { throw "Portable self-test failed: $($p.ExitCode)" }
+            $remote = Start-Process $exe -ArgumentList '--e542-remote-idle-self-test' -PassThru -WorkingDirectory (Split-Path $exe)
+            if (!$remote.WaitForExit(60000)) { $remote.Kill(); throw 'Remote local idle self-test timeout' }
+            if ($remote.ExitCode -ne 0) { throw "Remote local idle self-test failed: $($remote.ExitCode)" }
           }
           $asset = Join-Path $dist 'SUPRA.Agent.Lite.1.0.0.exe'
           Build-Lite '1.0.0' $asset
@@ -167,7 +171,7 @@ jobs:
           $exe = (Resolve-Path 'relay-agent/bin/Release/net48/Agent Auto Confirm Pick Pack.exe').Path
           $info = (Get-Item $exe).VersionInfo
           if ($info.FileMinorPart -ne 196) { throw 'Agent196 file version mismatch' }
-          foreach ($arg in @('--startup-smoke','--d173-sku-base-units-self-test','--d167-sku-schedule-self-test','--d167-sku-cdp-replay-self-test','--e100-roster-self-test','--e103-activity-self-test','--d140-sync-safety-self-test','--e541-lite-transport-self-test','--d134-grpc-native-self-test')) {
+          foreach ($arg in @('--startup-smoke','--d173-sku-base-units-self-test','--d167-sku-schedule-self-test','--d167-sku-cdp-replay-self-test','--e100-roster-self-test','--e103-activity-self-test','--d140-sync-safety-self-test','--e541-lite-transport-self-test','--d134-grpc-native-self-test','--e542-remote-idle-self-test')) {
             $p = Start-Process -FilePath $exe -ArgumentList $arg -PassThru
             if (!$p.WaitForExit(60000)) { $p.Kill(); throw "Agent196 smoke timeout $arg" }
             if ($p.ExitCode -ne 0) { throw "Agent196 smoke failed $arg ($($p.ExitCode))" }

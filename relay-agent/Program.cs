@@ -15,6 +15,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using SupraInventoryRemoteDiagnostics;
 
 namespace SupraInventoryRelayAgent
 {
@@ -65,6 +66,12 @@ namespace SupraInventoryRelayAgent
             {
                 try { Environment.ExitCode = FirestoreConfirmationTransport.SelfTestLiteTransport() ? 0 : 61; }
                 catch { Environment.ExitCode = 62; }
+                return;
+            }
+            if (args != null && Array.Exists(args, item => string.Equals(item, "--e542-remote-idle-self-test", StringComparison.OrdinalIgnoreCase)))
+            {
+                try { Environment.ExitCode = DiagnosticSessionController.SelfTest() ? 0 : 63; }
+                catch { Environment.ExitCode = 64; }
                 return;
             }
             AgentDiagnostics.Initialize();
@@ -718,6 +725,7 @@ namespace SupraInventoryRelayAgent
 
     internal sealed partial class AgentForm : Form
     {
+        private readonly DiagnosticSessionController _remoteDiagnostics = new DiagnosticSessionController();
         private readonly JavaScriptSerializer _json = new JavaScriptSerializer();
         private readonly EventWaitHandle _instanceActivateEvent;
         private readonly TextBox _username = new TextBox();
@@ -1015,6 +1023,10 @@ namespace SupraInventoryRelayAgent
             var menu = new ContextMenuStrip();
             menu.Items.Add("Mở Agent", null, (s, e) => RestoreFromTray());
             menu.Items.Add("Mở log", null, (s, e) => AgentDiagnostics.OpenLog());
+            var remoteStatus = new ToolStripMenuItem("Chẩn đoán Remote: Tắt") { Enabled = false };
+            menu.Items.Add(remoteStatus);
+            menu.Items.Add("Dừng chẩn đoán Remote", null, (s, e) => _remoteDiagnostics.KillSwitch());
+            menu.Opening += (s, e) => remoteStatus.Text = "Chẩn đoán Remote: " + _remoteDiagnostics.Status;
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Tắt Agent...", null, (s, e) => RequestProtectedExit());
             _tray.Text = "Agent Auto Confirm Pick Pack";
@@ -1046,6 +1058,7 @@ namespace SupraInventoryRelayAgent
                         e.CloseReason == CloseReason.WindowsShutDown ? "windows_shutdown" : "planned_exit");
                 }
                 catch { }
+                _remoteDiagnostics.KillSwitch();
                 D173E123WindowAudit.StopOwnedHelperVisibilityGuard();
                 StopListening();
                 StopD134AgentSync();
@@ -4913,6 +4926,7 @@ namespace SupraInventoryRelayAgent
 
         private void SetAgentAuthUi(bool authenticated)
         {
+            if (!authenticated) _remoteDiagnostics.Close();
             string loginName = "";
             string appUser = "";
             string role = "";
@@ -4989,6 +5003,7 @@ namespace SupraInventoryRelayAgent
 
         private void LogoutAgent()
         {
+            _remoteDiagnostics.Close();
             string previousUser = "";
             try
             {

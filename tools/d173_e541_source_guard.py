@@ -25,7 +25,7 @@ if pr["head"]["ref"] == "feat/d173-e541-lite-field-ui":
     allowed.update({"tests/d173-e542-secure-remote-fixture.py", ".github/workflows/d173-e542-secure-remote-fixture.yml"})
     # E542 local diagnostic core: no remote endpoint or operational browser target.
     allowed.update(["remote-diagnostics/RemoteDiagnostics.csproj","remote-diagnostics/EphemeralSessionToken.cs","remote-diagnostics/DiagnosticTransportPolicy.cs","remote-diagnostics/LocalDiagnosticExchange.cs","relay-agent-webview2-host/ImmutableWmsExclusionGuard.cs","tests/e542-remote-core/RemoteCoreTests.csproj","tests/e542-remote-core/Program.cs",".github/workflows/d173-e542-remote-diagnostic-core.yml","ops/resource-registry.json","relay-agent-webview2-host/Program.cs"])
-    allowed.add("remote-diagnostics/NetworkAllowlistGuard.cs")
+    allowed.update(["remote-diagnostics/NetworkAllowlistGuard.cs","remote-diagnostics/AuthGuard.cs","remote-diagnostics/DiagnosticSessionController.cs","relay-agent/Program.cs","relay-agent/SupraInventoryRelayAgent.csproj"])
     registry_before = json.loads(subprocess.check_output(["git","show",base+":ops/resource-registry.json"],text=True))
     registry_now = json.loads(Path("ops/resource-registry.json").read_text(encoding="utf-8"))
     wss_contract = registry_now.pop("d173_e542_wss_diagnostic_contract", None)
@@ -35,6 +35,15 @@ if pr["head"]["ref"] == "feat/d173-e541-lite-field-ui":
     protected_host = subprocess.check_output(["git","show",base+":relay-agent-webview2-host/Program.cs"],text=True)
     protected_anchor = "                var options = HostOptions.Parse(args);"
     require(protected_host.count(protected_anchor)==1 and Path("relay-agent-webview2-host/Program.cs").read_text(encoding="utf-8")==protected_host.replace(protected_anchor,"                ImmutableWmsExclusionGuard.RejectRemoteMode(args);\n"+protected_anchor), "E542 managed host exclusion only")
+    # Exact Agent196 additions only; preserve operational UI, HA and WMS source.
+    agent_before = subprocess.check_output(["git","show",base+":relay-agent/Program.cs"],text=True)
+    for old,new in [["using System.Windows.Forms;\n","using System.Windows.Forms;\nusing SupraInventoryRemoteDiagnostics;\n"],["            AgentDiagnostics.Initialize();\n","            if (args != null && Array.Exists(args, item => string.Equals(item, \"--e542-remote-idle-self-test\", StringComparison.OrdinalIgnoreCase)))\n            {\n                try { Environment.ExitCode = DiagnosticSessionController.SelfTest() ? 0 : 63; }\n                catch { Environment.ExitCode = 64; }\n                return;\n            }\n            AgentDiagnostics.Initialize();\n"],["        private readonly JavaScriptSerializer _json = new JavaScriptSerializer();\n","        private readonly DiagnosticSessionController _remoteDiagnostics = new DiagnosticSessionController();\n        private readonly JavaScriptSerializer _json = new JavaScriptSerializer();\n"],["            menu.Items.Add(\"Mở log\", null, (s, e) => AgentDiagnostics.OpenLog());","            menu.Items.Add(\"Mở log\", null, (s, e) => AgentDiagnostics.OpenLog());\n            var remoteStatus = new ToolStripMenuItem(\"Chẩn đoán Remote: Tắt\") { Enabled = false };\n            menu.Items.Add(remoteStatus);\n            menu.Items.Add(\"Dừng chẩn đoán Remote\", null, (s, e) => _remoteDiagnostics.KillSwitch());\n            menu.Opening += (s, e) => remoteStatus.Text = \"Chẩn đoán Remote: \" + _remoteDiagnostics.Status;"],["                D173E123WindowAudit.StopOwnedHelperVisibilityGuard();","                _remoteDiagnostics.KillSwitch();\n                D173E123WindowAudit.StopOwnedHelperVisibilityGuard();"],["        private void SetAgentAuthUi(bool authenticated)\n        {","        private void SetAgentAuthUi(bool authenticated)\n        {\n            if (!authenticated) _remoteDiagnostics.Close();"],["        private void LogoutAgent()\n        {","        private void LogoutAgent()\n        {\n            _remoteDiagnostics.Close();"]]:
+        require(agent_before.count(old)==1, "E542 exact Agent196 diagnostic anchor")
+        agent_before=agent_before.replace(old,new)
+    require(Path("relay-agent/Program.cs").read_text(encoding="utf-8")==agent_before, "E542 exact default-off Agent196 integration")
+    agent_project = subprocess.check_output(["git","show",base+":relay-agent/SupraInventoryRelayAgent.csproj"],text=True)
+    project_anchor = "  <ItemGroup>\n    <Reference Include=\"System.Web.Extensions\" />"
+    require(agent_project.count(project_anchor)==1 and Path("relay-agent/SupraInventoryRelayAgent.csproj").read_text(encoding="utf-8")==agent_project.replace(project_anchor, "  <ItemGroup>\n    <ProjectReference Include=\"../remote-diagnostics/RemoteDiagnostics.csproj\" />\n    <Reference Include=\"System.Web.Extensions\" />"), "E542 exact Agent196 diagnostic project reference")
     require(git("rev-parse",base+":ops/project-scope.json")==git("rev-parse",head+":ops/project-scope.json"), "E542 immutable project scope")
     changed = set(git("diff","--name-only",base,head).splitlines())
     require(bool(changed) and changed <= allowed, "E542 unexpected paths: "+repr(sorted(changed-allowed)))
@@ -74,7 +83,7 @@ if pr["head"]["ref"] == "feat/d173-e541-lite-field-ui":
     # Owner requires common Agent/Lite changes to exercise both native editions.
     # Retain both existing jobs and their exact self-tests; extend triggers only.
     native = Path(".github/workflows/d173-e541-agent-lite-native.yml").read_text(encoding="utf-8")
-    for required in ('"relay-agent/**"', '"relay-agent-lite/**"', '"service/src/auth.ts"', '"service/src/core.ts"', '"service/src/index.ts"', '"service/src/firestore-projection.ts"', '"service/src/read-model-core.ts"', '"firebase/firestore.rules"', '"firebase/database.rules.json"', '"relay-agent-webview2-host/**"', "  native-lite:", "  native-agent196:", "--e541-lite-transport-self-test", "--self-test", "agent-lite-native-ui-evidence"):
+    for required in ('"relay-agent/**"', '"relay-agent-lite/**"', '"service/src/auth.ts"', '"service/src/core.ts"', '"service/src/index.ts"', '"service/src/firestore-projection.ts"', '"service/src/read-model-core.ts"', '"firebase/firestore.rules"', '"firebase/database.rules.json"', '"relay-agent-webview2-host/**"', '"remote-diagnostics/**"', "--e542-remote-idle-self-test", "  native-lite:", "  native-agent196:", "--e541-lite-transport-self-test", "--self-test", "agent-lite-native-ui-evidence"):
         require(required in native, "E542 common edition/native visual contract: "+required)
     print("E542_SOURCE_SCOPE_PASS (not release authorization)")
     raise SystemExit(0)
