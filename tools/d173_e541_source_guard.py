@@ -24,6 +24,7 @@ if pr["head"]["ref"] == "feat/d173-e541-lite-field-ui":
     # E278 historical release remains denied; only its regression workflow may
     # run for this exact current PR after the current source guard.
     allowed.update({".github/workflows/d173-e278-agent194-confirm.yml", "tools/d173_e097_startup_regression.mjs", "tests/d170-d171-release-parity.test.mjs"})
+    allowed.add("tests/d173-e541-agent-lite-relay.test.mjs")
     allowed.update({"tools/d173_e542_release_gate.py", "tools/d173_e541_lite_release_gate.py", "tools/d173_e541_runtime_release_gate.py", "tools/d173_e541_baseline_failure_review.py", ".github/workflows/deploy-beta.yml", ".github/workflows/deploy-beta-firestore.yml", ".github/workflows/d173-e541-lite-official-release.yml"})
     require(git("rev-parse",base+":web/src/web-version.ts")==git("rev-parse",head+":web/src/web-version.ts"), "E542 existing Web version immutable")
     require(git("rev-parse",base+":tools/d173_e097_release_gate.py")==git("rev-parse",head+":tools/d173_e097_release_gate.py"), "E097 historic release gate immutable")
@@ -50,25 +51,17 @@ if pr["head"]["ref"] == "feat/d173-e541-lite-field-ui":
     kick_new = "            let signalPublished=false;\n            try{\n              // Existing monotonic maximum transform prevents a late signal\n              // from lowering a newer generation fence.\n              await publishPickerShiftCutoffRevocation(env,{user_id:target.user_id,firebase_uid:target.firebase_uid,\n                revoked_generation:generation,kicked_at_ms:Date.now()});\n              signalPublished=true;\n            }catch{/* Core revoke is already committed; still converge other paths. */}\n            await closeUserRealtime(env,target.user_id,\"ANDROID\",\"session-kicked\",target.generation);\n            await deleteLiteNotificationTargetIfUnchanged(env,target.user_id,target.notification_update_time).catch(()=>undefined);\n            await refreshPickerProjectionBestEffort(env,\"AGENT_KICK\",[{user_id:target.user_id,session_generation:generation}]).catch(()=>undefined);\n            if(!signalPublished)return json({error:\"PICKER_SESSION_SIGNAL_FAILED\",authority_revoked:true,revoked_generation:generation},502);\n            return json({status:\"OK\",revoked_generation:generation});"
     require(worker_base.count(kick_old)==1, "E542 exact Lite kick base")
     worker_expected = worker_base.replace(kick_old,kick_new)
-    for old,new in [
-        ("publishAgentRemoteCommand, publishPickerSessionRevocation,", "publishAgentRemoteCommand, publishLiteRosterSignal, publishPickerSessionRevocation,"),
-        ("async function activateInteractiveSession(", "// Data-free invalidation only; never change session authority or retry provider writes.\nfunction signalLiteInteractiveRoster(ctx: ExecutionContext, env: Env, channel: \"WEB\" | \"ANDROID\", baseRole: AppRole): void {\n  if (env.APP_ENV !== \"beta\") return;\n  const eligible = channel === \"WEB\" ? [\"REPORTER\", \"ADMIN\", \"PICKPACK_ADMIN\", \"ROOT\"].includes(baseRole)\n    : channel === \"ANDROID\" && [\"REPORTER\", \"ADMIN\"].includes(baseRole);\n  if (eligible) ctx.waitUntil(publishLiteRosterSignal(env).catch(() => undefined));\n}\n\nasync function activateInteractiveSession("),
-        ("async function login(request: Request, env: Env): Promise<Response> {", "async function login(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {"),
-        ("  const customToken = await createFirebaseCustomToken(env.GOOGLE_RUNTIME_SA_JSON, uid, {\n    app_role: user.role,\n    app_base_role: user.base_role,\n    app_user_id: user.user_id,\n    employee_code: user.employee_code || \"\",\n    app_session_channel: channel,\n    app_session_generation: activated.generation,", "  signalLiteInteractiveRoster(ctx, env, channel, user.base_role);\n  const customToken = await createFirebaseCustomToken(env.GOOGLE_RUNTIME_SA_JSON, uid, {\n    app_role: user.role,\n    app_base_role: user.base_role,\n    app_user_id: user.user_id,\n    employee_code: user.employee_code || \"\",\n    app_session_channel: channel,\n    app_session_generation: activated.generation,"),
-        ("async function logoutInteractiveSession(request: Request, env: Env): Promise<Response> {", "async function logoutInteractiveSession(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {"),
-        ("    await coreStub(env).fetch(\"https://inventory-core.internal/auth/end-session\", {", "    const ended = await coreStub(env).fetch(\"https://inventory-core.internal/auth/end-session\", {"),
-        ("    await closeUserRealtime(env, user.user_id, identity.sessionChannel);\n    if (identity.sessionChannel === \"ANDROID\" && user.base_role === \"PICKER\") {", "    await closeUserRealtime(env, user.user_id, identity.sessionChannel);\n    const currentGeneration = identity.sessionChannel === \"WEB\" ? user.web_session_generation : user.android_session_generation;\n    const currentDevice = identity.sessionChannel === \"WEB\" ? user.web_session_device_id : user.android_session_device_id;\n    if (ended.ok && currentGeneration === identity.sessionGeneration && currentDevice === deviceId)\n      signalLiteInteractiveRoster(ctx, env, identity.sessionChannel, user.base_role);\n    if (identity.sessionChannel === \"ANDROID\" && user.base_role === \"PICKER\") {"),
-        ("return login(request, env);", "return login(request, env, ctx);"),
-        ("return logoutInteractiveSession(request, env);", "return logoutInteractiveSession(request, env, ctx);"),
-        ("        await closeUserRealtime(env, target, \"WEB\", \"session-kicked\", generation);\n        return json({ status: \"web_session_revoked\",", "        await closeUserRealtime(env, target, \"WEB\", \"session-kicked\", generation);\n        if (env.APP_ENV === \"beta\" && payload.status === \"web_session_revoked\")\n          ctx.waitUntil(publishLiteRosterSignal(env).catch(() => undefined));\n        return json({ status: \"web_session_revoked\","),
-    ]:
-        require(worker_expected.count(old)==1, "E542 exact interactive event base")
-        worker_expected=worker_expected.replace(old,new)
-    require(Path("service/src/index.ts").read_text(encoding="utf-8")==worker_expected, "E542 exact Lite kick and interactive session signal changes")
+    # Owner narrowed roster to actionable PDA Picker only; restore all unrelated
+    # interactive Worker paths byte-for-byte and remove the old Lite roster callback.
+    obsolete = "          interactiveRoster: actor => coreStub(env).fetch(\"https://inventory-core.internal/authorized/agent/lite-roster\",{\n            headers:{\"x-supra-auth-uid\":actor.uid,\"x-supra-session-channel\":\"AGENT_LITE\"}\n          }),\n"
+    require(worker_expected.count(obsolete)==1, "E542 exact obsolete callback")
+    worker_expected=worker_expected.replace(obsolete,"")
+    require(Path("service/src/index.ts").read_text(encoding="utf-8")==worker_expected, "E542 exact Lite kick and Picker-only scope")
     state = json.loads(Path("ops/project-state.json").read_text())["d173_agent_lite"]["field_followup"]
     journal = json.loads(Path("ops/change-continuity/D173.json").read_text())
     entry = next(x for x in journal["entries"] if x["id"] == "D173-E542")
     require(state["checkpoint"] == "D173-E542" and state["pr"] == 1018 and state["working_branch"] == "feat/d173-e541-lite-field-ui" and state["base_sha"] == base, "E542 state")
+    require(state.get("picker_only_roster", {}).get("owner_approved") is True, "E542 Picker-only Owner scope")
     require(state["owner_code_approved"] is True and state["owner_release_approved"] is True and entry["owner_approval"] is True, "E542 Owner scope")
     require(not state["release_pass"] and not state["field_pass"] and not state["owner_pass"] and not entry["field_pass"] and not entry["owner_pass"], "E542 no false receipts")
     require(journal["accepted_base"] == "D171_LIMITED_OWNER_PASS" and journal["rust_v2"]["status"] == "CANCELLED" and Path("relay-agent/VERSION").read_text().strip() == "196", "E542 baseline")

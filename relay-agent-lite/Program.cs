@@ -298,7 +298,6 @@ namespace SupraAgentLite
             call=new Button{Text="Liên hệ Picker"},chat=new Button{Text="Nhắn tin"},end=new Button{Text="Kết thúc"},kick=new Button{Text="Kích User"};
         private readonly Label status=new Label{AutoSize=true,Text="Chưa đăng nhập"},identity=new Label{AutoSize=true,Text="SUPRA Agent Lite "+LiteApi.ClientVersion};
         private readonly CheckBox startup=new CheckBox{Text="Khởi động cùng Windows",AutoSize=true};
-        private readonly ComboBox rosterFilter=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=132};
         private readonly DataGridView roster=Grid();
         private readonly Button exit=new Button{Text="Thoát phần mềm"},unlock=new Button{Text="Mở khóa User"};
         private readonly Label primaryStatus=new Label{AutoSize=true,Text="Chưa đăng nhập"};
@@ -333,7 +332,7 @@ namespace SupraAgentLite
             input.KeyDown+=async(s,e)=>{if(e.KeyCode==Keys.Enter){e.SuppressKeyPress=true;await Submit();}};
             refresh.Click+=async(s,e)=>await Safe(RefreshState);
             recover.Click+=async(s,e)=>await Safe(RecoverAll);
-            search.TextChanged+=(s,e)=>RenderRoster();rosterFilter.SelectedIndexChanged+=(s,e)=>RenderRoster();
+            search.TextChanged+=(s,e)=>RenderRoster();
             // SelectionChanged may run inside DataGridView.Rows.Add/Clear.
             // Never mutate the grid collection or layout from that event.
             roster.SelectionChanged+=(s,e)=>UpdateRosterActionButtons();
@@ -358,7 +357,7 @@ namespace SupraAgentLite
         }
         private Dictionary<string,object> SelectedPicker {
             get {var row=roster.SelectedRows.Count==1?roster.SelectedRows[0].Tag as Dictionary<string,object>:null;
-                return LocalState.Get(row,"row_kind")=="PICKER"&&LocalState.Get(row,"can_manage")=="True"?row:null;}
+                return IsActionablePicker(row)?row:null;}
         }
         private void Buttons(){
             if(layoutEvidenceActive)return;
@@ -434,17 +433,17 @@ namespace SupraAgentLite
             if(pending.Count==0)LocalState.Delete(historyPath);else LocalState.Save(historyPath,pending);
         }
         private void RenderHistory(){jobs.RemoveAll(j=>!IsUnresolved(j)&&!active.Contains(j.Id));Buttons();}
+        internal static bool IsActionablePicker(Dictionary<string,object> row)=>
+            LocalState.Get(row,"row_kind")=="PICKER"&&LocalState.Get(row,"channel")=="ANDROID"&&
+            LocalState.Get(row,"role")=="PICKER"&&LocalState.Get(row,"can_manage")=="True"&&
+            LocalState.Get(row,"user_id")!=""&&long.TryParse(LocalState.Get(row,"generation"),out var g)&&g>0;
         private static string RowKey(Dictionary<string,object> p)=>LocalState.Get(p,"row_kind")+"|"+LocalState.Get(p,"user_id")+"|"+LocalState.Get(p,"generation")+"|"+LocalState.Get(p,"employee_code")+"|"+LocalState.Get(p,"display_name")+"|"+LocalState.Get(p,"login_at");
         private void RenderRoster(){var selected=roster.SelectedRows.Count==1?roster.SelectedRows[0].Tag as Dictionary<string,object>:null;var key=selected==null?"":RowKey(selected);var top=roster.FirstDisplayedScrollingRowIndex;roster.SuspendLayout();try{roster.Rows.Clear();if(api.Session==null)return;var q=search.Text.Trim();foreach(var p in people){
-            var kind=LocalState.Get(p,"row_kind");
-            var kinds=new[]{"","PICKER","STABLE","LITE","WEB","ANDROID_OTHER"};
-            var labels=new[]{"","PDA Picker","Agent Stable","Agent Lite","Web","PDA khác"};
-            var ki=Array.IndexOf(kinds,kind);if(ki<1||rosterFilter.SelectedIndex>0&&rosterFilter.SelectedIndex!=ki)continue;
+            if(!IsActionablePicker(p))continue;
             string[] row={"employee_code","display_name","contractor_name","app_version","login_at","device_seen_at"};
-            var values=new[]{labels[ki]+" • "+LocalState.Get(p,"role")}.Concat(row.Select(k=>LocalState.Get(p,k))).ToArray();
+            var values=new[]{"PDA Picker"}.Concat(row.Select(k=>LocalState.Get(p,k))).ToArray();
             if(q.Length==0||values.Any(x=>x.IndexOf(q,StringComparison.CurrentCultureIgnoreCase)>=0)){
-                var contact=kind=="PICKER"?(LocalState.Get(p,"call_active")=="True"?(LocalState.Get(p,"call_owned")=="True"?"Đang gọi":"Agent khác đang gọi"):"PDA sẵn sàng"):
-                    LocalState.Get(p,"connection_status")=="SOCKET_CONNECTED"?"Có WebSocket • chỉ xem":"Phiên ghi nhận • chỉ xem";
+                var contact=LocalState.Get(p,"call_active")=="True"?(LocalState.Get(p,"call_owned")=="True"?"Đang gọi":"Agent khác đang gọi"):"PDA sẵn sàng";
                 var index=roster.Rows.Add(values.Concat(new[]{contact}).ToArray());roster.Rows[index].Tag=p;
             }
         }roster.ClearSelection();if(key!=""){foreach(DataGridViewRow r in roster.Rows){if(r.Tag is Dictionary<string,object> item&&RowKey(item)==key){roster.CurrentCell=r.Cells[0];r.Selected=true;break;}}}if(top>=0&&top<roster.Rows.Count)roster.FirstDisplayedScrollingRowIndex=top;
@@ -459,9 +458,8 @@ namespace SupraAgentLite
                 if(api.Session?.Instance!=instance){InvalidateRoster();return;}
                 if(LocalState.Get(rosterResult,"status")!="OK")throw new ApiException(0,"ROSTER_UNAVAILABLE");
                 ready=rosterResult.TryGetValue("ready",out var v)&&v is bool b&&b;
-                status.Text=(ready?"Kết nối • PRIMARY sẵn sàng":"PRIMARY chưa sẵn sàng")+
-                    (LocalState.Get(rosterResult,"roster_partial")=="True"?" • Roster thiếu nguồn":"");
-                var next=((System.Collections.IEnumerable)rosterResult["rows"]).Cast<object>().Select(LocalState.Map).Where(x=>x!=null).ToList();
+                status.Text=ready?"Kết nối • PRIMARY sẵn sàng":"PRIMARY chưa sẵn sàng";
+                var next=((System.Collections.IEnumerable)rosterResult["rows"]).Cast<object>().Select(LocalState.Map).Where(IsActionablePicker).ToList();
                 var signature=LocalState.Json.Serialize(next);if(signature!=rosterSignature){people=next;rosterSignature=signature;RenderRoster();}
                 lastRosterUtc=DateTime.UtcNow;UpdateRosterStatus();
             }catch{InvalidateRoster();throw;}
@@ -474,7 +472,7 @@ namespace SupraAgentLite
             generation>0&&generation<long.MaxValue&&LocalState.Get(response,"status")=="OK"&&
             long.TryParse(LocalState.Get(response,"revoked_generation"),NumberStyles.None,CultureInfo.InvariantCulture,out var next)&&next==generation+1;
         internal static bool SameRosterTarget(Dictionary<string,object> original,Dictionary<string,object> current,string kind){
-            if(original==null||current==null||LocalState.Get(current,"row_kind")!="PICKER"||LocalState.Get(current,"can_manage")!="True")return false;
+            if(!IsActionablePicker(original)||!IsActionablePicker(current))return false;
             var user=LocalState.Get(original,"user_id");var generation=LocalState.Get(original,"generation");
             if(user==""||generation==""||user!=LocalState.Get(current,"user_id")||generation!=LocalState.Get(current,"generation"))return false;
             if(kind!="end")return true;
@@ -592,13 +590,16 @@ namespace SupraAgentLite
             if(roster.Rows.Count!=1)return false;
             ready=true;rosterSignature="synthetic";Buttons();
             if(roster.Rows.Count!=0||people.Count!=0||rosterSignature!=""||ready||submit.Enabled||call.Enabled||kick.Enabled||unlock.Enabled||jobs.Count!=1)return false;
-            var target=new Dictionary<string,object>{{"row_kind","PICKER"},{"can_manage",true},{"user_id","synthetic"},{"generation",4},{"call_id","call-a"},{"call_active",true},{"call_owned",true}};
+            var target=new Dictionary<string,object>{{"row_kind","PICKER"},{"channel","ANDROID"},{"role","PICKER"},{"can_manage",true},{"user_id","synthetic"},{"generation",4},{"call_id","call-a"},{"call_active",true},{"call_owned",true}};
             var changed=new Dictionary<string,object>(target){{"extra","updated"}};
             if(!SameRosterTarget(target,changed,"kick")||!SameRosterTarget(target,changed,"end")||SameRosterTarget(target,null,"kick"))return false;
             changed["generation"]=5;if(SameRosterTarget(target,changed,"kick"))return false;
             changed["generation"]=4;changed["call_id"]="call-b";if(SameRosterTarget(target,changed,"end"))return false;
             changed["call_id"]="call-a";changed["call_owned"]=false;if(SameRosterTarget(target,changed,"end"))return false;
             changed["can_manage"]=false;if(SameRosterTarget(target,changed,"kick"))return false;
+            changed["can_manage"]=true;changed["row_kind"]="STABLE";if(IsActionablePicker(changed))return false;
+            changed["row_kind"]="PICKER";changed["channel"]="WEB";if(IsActionablePicker(changed))return false;
+            changed["channel"]="ANDROID";changed["generation"]=0;if(IsActionablePicker(changed))return false;
             if(IsUnresolved(new Job{State="ACK"})||!IsUnresolved(new Job{State="UNKNOWN"}))return false;
             if(!RosterPermissionDenied(new ApiException(0,"ROSTER_LISTENER_DENIED"))||
                !RosterPermissionDenied(new RpcException(new Status(StatusCode.PermissionDenied,"synthetic")))||

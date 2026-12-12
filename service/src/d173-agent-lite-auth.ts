@@ -2,7 +2,7 @@ import {
   createFirebaseCustomToken, readBearerToken, signAgentLiteGrant, verifyAgentLiteGrant, verifyFirebaseIdToken,
   type AgentLiteGrant, type AgentLiteRole, type FirebaseIdentity,
 } from "./auth";
-import { agentLiteSessionStore, agentLiteRelayStore, liteMachineLabel, readLiteSessionRoster, publishLiteRosterSignal, type AgentLiteClaim, type AgentLiteRelayActor } from "./firestore-projection";
+import { agentLiteSessionStore, agentLiteRelayStore, liteMachineLabel, publishLiteRosterSignal, type AgentLiteClaim, type AgentLiteRelayActor } from "./firestore-projection";
 
 interface LiteEnv {
   APP_ENV: string;
@@ -27,7 +27,6 @@ interface AuthDeps<T extends AgentLiteUser> {
   verifyProof: (user: T, proof: string) => Promise<boolean>;
   exchange: (customToken: string) => Promise<{ id_token: string; refresh_token: string; expires_in: number }>;
   privileged?: (user:T)=>boolean;
-  interactiveRoster?: (actor:AgentLiteRelayActor)=>Promise<Response>;
   kick?: (actor:AgentLiteRelayActor,target:{user_id:string;firebase_uid:string;generation:number;notification_update_time:string},requestId:string)=>Promise<Response>;
 }
 
@@ -112,32 +111,8 @@ async function handleRelay<T extends AgentLiteUser>(request: Request, env: LiteE
   if (path === "/api/agent-lite/relay/roster" && request.method === "GET") {
     const state=await store.roster(actor);
     if(state.status!=="OK")return reply(state,state.status==="SESSION_REPLACED"?401:503);
-    // Authenticated roster snapshot; event hints never grant management/HA rights.
-    const [lite,interactive]=await Promise.allSettled([
-      readLiteSessionRoster(env),
-      deps.interactiveRoster?deps.interactiveRoster(actor).then(async r=>{
-        if(!r.ok)throw new Error("LITE_INTERACTIVE_ROSTER_UNAVAILABLE");
-        const v=await r.json() as {sessions?:unknown[]};
-        if(!Array.isArray(v.sessions)||v.sessions.length>300)throw new Error("LITE_INTERACTIVE_ROSTER_INVALID");
-        return v.sessions;
-      }):Promise.reject(new Error("LITE_INTERACTIVE_ROSTER_UNAVAILABLE"))
-    ]);
-    const liteRows=lite.status==="fulfilled"?lite.value.map(row=>({
-      row_kind:"LITE",role:"AGENT",channel:"AGENT_LITE",display_name:row.machine,app_version:row.app_version,
-      login_at:row.login_at,connection_status:"UNKNOWN",can_manage:false
-    })):[];
-    const interactiveRows=interactive.status==="fulfilled"?interactive.value.flatMap(raw=>{
-      if(!raw||typeof raw!=="object")return [];
-      const row=raw as Record<string,unknown>,str=(k:string,max:number)=>typeof row[k]==="string"?(row[k] as string).slice(0,max):"";
-      const channel=str("channel",12),role=str("role",24);
-      if(!["WEB","ANDROID"].includes(channel)||!["REPORTER","ADMIN","PICKPACK_ADMIN","ROOT"].includes(role))return [];
-      return [{row_kind:channel==="WEB"?"WEB":"ANDROID_OTHER",role,channel,employee_code:str("employee_code",36),
-        display_name:str("display_name",96),contractor_name:str("contractor_name",96),app_version:str("app_version",24),
-        login_at:str("login_at",40),device_seen_at:str("last_activity_at",40),
-        connection_status:row.connected===true?"SOCKET_CONNECTED":"UNKNOWN",can_manage:false}];
-    }):[];
-    return reply({...state,agent_rows:undefined,rows:[...state.rows,...(state.agent_rows||[]),...liteRows,...interactiveRows],
-      roster_partial:state.fleet_status!=="OK"||lite.status!=="fulfilled"||interactive.status!=="fulfilled"});
+    // Owner E542: only actionable Picker PDA rows; no other fleet queries.
+    return reply(state);
   }
   if (path === "/api/agent-lite/relay/locks" && request.method === "GET") {
     const state=await store.lockedPickers(actor);
@@ -258,7 +233,6 @@ export async function handleAgentLiteAuth<T extends AgentLiteUser>(
       const instance = freshInstance();
       const result = await issue(env, deps, user, instance);
       if (!await store.claim(user.firebase_uid, user.user_id, instance, machine, null)) return deny("LITE_SESSION_CHANGED_REAUTH", 409);
-      await publishLiteRosterSignal(env).catch(()=>undefined);
       return reply(result);
     }
     if (path === "/api/agent-lite/session/takeover") {
@@ -278,7 +252,7 @@ export async function handleAgentLiteAuth<T extends AgentLiteUser>(
       if (!eligible(user) || !grantMatches(g, user)) return deny("LITE_OPERATOR_REQUIRED", 403);
       const current=assertCurrent(await store.read(g.uid), user, g.instance);
       const label=liteMachineLabel(current.machine,stringField(body,"version"));
-      if(label!==current.machine){if(!await store.updateMachineLabel(current,label))return deny("LITE_SESSION_REPLACED",401);await publishLiteRosterSignal(env).catch(()=>undefined);}
+      if(label!==current.machine){if(!await store.updateMachineLabel(current,label))return deny("LITE_SESSION_REPLACED",401);}
       return reply(await issue(env, deps, user, g.instance));
     }
     // Protected logout: prove the live account again and delete only the exact

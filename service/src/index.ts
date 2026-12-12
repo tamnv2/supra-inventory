@@ -40,7 +40,7 @@ import {
 } from "./privileged-auth";
 import { latestAgentAppRelease, latestAgentBrowserBundle, latestLauncherRelease, latestPdaAppRelease, redirectLatestAgentBrowserBundle, redirectLatestAgentBrowserChecksum, redirectLatestAgentChecksum, redirectLatestAgentExe, redirectLatestLauncherApk, redirectLatestLauncherChecksum, redirectLatestPdaApk, redirectPublicPdaApk, redirectLatestPdaChecksum } from "./app-tools";
 import { handleD119Internal } from "./internal-d119";
-import { clearPickerNotificationTargets, deleteLiteNotificationTargetIfUnchanged, mirrorPickerNotificationTarget, publishAgentSupportLogRequest, publishAgentRemoteCommand, publishLiteRosterSignal, publishPickerSessionRevocation, publishPickerShiftCutoffRevocation, readLiteSessionRoster, reconcileRecentAgentKicks, refreshPickerProjectionBestEffort } from "./firestore-projection";
+import { clearPickerNotificationTargets, deleteLiteNotificationTargetIfUnchanged, mirrorPickerNotificationTarget, publishAgentSupportLogRequest, publishAgentRemoteCommand, publishPickerSessionRevocation, publishPickerShiftCutoffRevocation, readLiteSessionRoster, reconcileRecentAgentKicks, refreshPickerProjectionBestEffort } from "./firestore-projection";
 import { maybeRunRelayAuditExport } from "./relay-audit";
 import { handlePdaRegistryApi, reconcilePdaRegistrySheet } from "./pda-registry";
 import { ensureDailyLauncherPassword, handleLauncherPasswordApi, shouldRetryDailyLauncherPassword, PROJECT_ADMIN_EMAIL } from "./launcher-password";
@@ -630,14 +630,6 @@ async function closeUserRealtime(env: Env, userId: string, channel?: "WEB" | "AN
   }
 }
 
-// Data-free invalidation only; never change session authority or retry provider writes.
-function signalLiteInteractiveRoster(ctx: ExecutionContext, env: Env, channel: "WEB" | "ANDROID", baseRole: AppRole): void {
-  if (env.APP_ENV !== "beta") return;
-  const eligible = channel === "WEB" ? ["REPORTER", "ADMIN", "PICKPACK_ADMIN", "ROOT"].includes(baseRole)
-    : channel === "ANDROID" && ["REPORTER", "ADMIN"].includes(baseRole);
-  if (eligible) ctx.waitUntil(publishLiteRosterSignal(env).catch(() => undefined));
-}
-
 async function activateInteractiveSession(
   env: Env,
   userId: string,
@@ -925,7 +917,7 @@ async function refreshSession(request: Request, env: Env): Promise<Response> {
     ...(operatingWindow ? { operating_window: operatingWindow } : {}),
   });
 }
-async function login(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+async function login(request: Request, env: Env): Promise<Response> {
   if (!env.GOOGLE_RUNTIME_SA_JSON || !env.FIREBASE_WEB_API_KEY) return json({ error: "AUTH_RUNTIME_NOT_CONFIGURED" }, 503);
   const body = (await request.json()) as {
     username?: string;
@@ -1017,7 +1009,6 @@ async function login(request: Request, env: Env, ctx: ExecutionContext): Promise
     }, 409);
   }
 
-  signalLiteInteractiveRoster(ctx, env, channel, user.base_role);
   const customToken = await createFirebaseCustomToken(env.GOOGLE_RUNTIME_SA_JSON, uid, {
     app_role: user.role,
     app_base_role: user.base_role,
@@ -1470,7 +1461,7 @@ async function confirmPasswordReset(request: Request, env: Env): Promise<Respons
   return json({ status: "password_reset", message: "Đã đặt lại mật khẩu. Hãy đăng nhập lại." });
 }
 
-async function logoutInteractiveSession(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+async function logoutInteractiveSession(request: Request, env: Env): Promise<Response> {
   const token = readBearerToken(request);
   if (!token) return json({ status: "ended" });
   let identity: Awaited<ReturnType<typeof verifyFirebaseIdToken>>;
@@ -1483,7 +1474,7 @@ async function logoutInteractiveSession(request: Request, env: Env, ctx: Executi
   try { body = (await request.json()) as { device_id?: string }; } catch { body = {}; }
   const deviceId = String(body.device_id || "").trim().slice(0, 160);
   if (deviceId && identity.sessionGeneration > 0) {
-    const ended = await coreStub(env).fetch("https://inventory-core.internal/auth/end-session", {
+    await coreStub(env).fetch("https://inventory-core.internal/auth/end-session", {
       method: "PUT",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -1494,10 +1485,6 @@ async function logoutInteractiveSession(request: Request, env: Env, ctx: Executi
       }),
     });
     await closeUserRealtime(env, user.user_id, identity.sessionChannel);
-    const currentGeneration = identity.sessionChannel === "WEB" ? user.web_session_generation : user.android_session_generation;
-    const currentDevice = identity.sessionChannel === "WEB" ? user.web_session_device_id : user.android_session_device_id;
-    if (ended.ok && currentGeneration === identity.sessionGeneration && currentDevice === deviceId)
-      signalLiteInteractiveRoster(ctx, env, identity.sessionChannel, user.base_role);
     if (identity.sessionChannel === "ANDROID" && user.base_role === "PICKER") {
       await refreshPickerProjectionBestEffort(env, "LOGOUT", [{ user_id: user.user_id, session_generation: identity.sessionGeneration }]);
     }
@@ -1840,9 +1827,6 @@ export default {
           },
           exchange: customToken => exchangeCustomToken(env, customToken),
           privileged: user => isPrivilegedOneTimeUser(user),
-          interactiveRoster: actor => coreStub(env).fetch("https://inventory-core.internal/authorized/agent/lite-roster",{
-            headers:{"x-supra-auth-uid":actor.uid,"x-supra-session-channel":"AGENT_LITE"}
-          }),
           kick: async (actor,target,requestId) => {
             const picker=await getUserByFirebaseUid(env,target.firebase_uid);
             if(!picker||picker.user_id!==target.user_id||picker.role!=="PICKER"||picker.base_role!=="PICKER"||
@@ -1877,10 +1861,10 @@ export default {
       }
       if (request.method === "POST" && url.pathname === "/api/auth/privileged-code") return requestPrivilegedCode(request, env);
       if (request.method === "POST" && url.pathname === "/api/auth/privileged-agent-login") return privilegedAgentLogin(request, env);
-      if (request.method === "POST" && url.pathname === "/api/auth/login") return login(request, env, ctx);
+      if (request.method === "POST" && url.pathname === "/api/auth/login") return login(request, env);
       if (url.pathname.startsWith("/api/obpp1291/")) return handleObppApp(request, env, ctx);
       if (request.method === "POST" && url.pathname === "/api/auth/refresh") return refreshSession(request, env);
-      if (request.method === "POST" && url.pathname === "/api/auth/logout") return logoutInteractiveSession(request, env, ctx);
+      if (request.method === "POST" && url.pathname === "/api/auth/logout") return logoutInteractiveSession(request, env);
       if (request.method === "POST" && url.pathname === "/api/auth/password-reset") return requestPasswordReset(request, env);
       if (request.method === "POST" && url.pathname === "/api/auth/password-reset/confirm") return confirmPasswordReset(request, env);
       if (request.method === "GET" && url.pathname === "/api/auth/me") return json({ user: publicUser(await requireUser(request, env)) });
@@ -2176,8 +2160,6 @@ export default {
         const payload = await result.json() as Record<string, unknown>;
         if (!result.ok) return json(payload, result.status);
         await closeUserRealtime(env, target, "WEB", "session-kicked", generation);
-        if (env.APP_ENV === "beta" && payload.status === "web_session_revoked")
-          ctx.waitUntil(publishLiteRosterSignal(env).catch(() => undefined));
         return json({ status: "web_session_revoked", user_id: target, session_generation: generation });
       }
 

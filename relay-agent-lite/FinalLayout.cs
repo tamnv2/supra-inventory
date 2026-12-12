@@ -59,9 +59,9 @@ namespace SupraAgentLite {
             var liteTitle=Heading("Lite",17);liteTitle.Font=new Font("Segoe UI",17,FontStyle.Regular);liteTitle.ForeColor=Muted;liteTitle.Margin=new Padding(0,9,0,0);brand.Controls.Add(liteTitle);header.Controls.Add(brand,0,0);
             var headActions=Strip();headActions.FlowDirection=FlowDirection.RightToLeft;headActions.WrapContents=false;headActions.Padding=Padding.Empty;headActions.Anchor=AnchorStyles.Right;Style(exit,Ink,true);Style(logout,Ink,true);
             headActions.Controls.Add(exit);headActions.Controls.Add(logout);var account=Strip();account.Padding=Padding.Empty;identity.ForeColor=Ink;identity.Font=new Font("Segoe UI",9,FontStyle.Bold);identity.MaximumSize=new Size(200,0);identity.Margin=new Padding(4,10,6,0);account.Controls.Add(identity);accountPanel=account;headActions.Controls.Add(accountPanel);header.Controls.Add(headActions,1,0);root.Controls.Add(header,0,0);
-            username.Width=150;password.Width=150;input.Width=190;search.Width=180;rosterFilter.Width=120;
+            username.Width=150;password.Width=150;input.Width=190;search.Width=180;
             foreach(var tb in new[]{username,password,input,search}){tb.Font=new Font("Segoe UI",10);tb.BorderStyle=BorderStyle.FixedSingle;tb.AutoSize=false;tb.Height=34;}
-            Cue(input,"Nhập hoặc quét mã Picklist");Cue(search,"Tìm nhân sự / thiết bị");
+            Cue(input,"Nhập hoặc quét mã Picklist");Cue(search,"Tìm Picker");
             var auth=Strip();auth.BackColor=Color.White;auth.Padding=new Padding(12,6,12,6);auth.Margin=new Padding(16,12,16,0);
             var loginBar=Strip();loginBar.Padding=Padding.Empty;Add(loginBar,new Label{Text="Tài khoản",AutoSize=true,Margin=new Padding(0,8,4,0)},username,new Label{Text="Mật khẩu / OTP",AutoSize=true,Margin=new Padding(6,8,4,0)},password,login,otp);
             Style(login,Blue);Style(otp,Blue,true);loginPanel=loginBar;auth.Controls.Add(loginPanel);
@@ -84,10 +84,10 @@ namespace SupraAgentLite {
             stateLine.Controls.Add(syncStatus,0,0);stateLine.SetColumnSpan(syncStatus,2);stateLine.Controls.Add(status,0,1);stateLine.Controls.Add(recover,1,1);state.Controls.Add(stateLine,0,1);top.Controls.Add(state,1,0);root.Controls.Add(top,0,2);
             var devices=Card(3);devices.Margin=new Padding(16,12,16,12);devices.Padding=new Padding(12,10,12,10);
             devices.RowStyles.Add(new RowStyle(SizeType.AutoSize));devices.RowStyles.Add(new RowStyle(SizeType.AutoSize));devices.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-            devices.Controls.Add(Heading("Danh sách thiết bị",11),0,0);
-            var filter=Strip();filter.Padding=Padding.Empty;rosterFilter.Items.AddRange(new object[]{"Tất cả","PDA Picker","Agent Stable","Agent Lite","Web","PDA khác"});rosterFilter.SelectedIndex=0;
+            devices.Controls.Add(Heading("Danh sách PDA Picker",11),0,0);
+            var filter=Strip();filter.Padding=Padding.Empty;
             Style(refresh,Ink,true);Style(call,Ink,true);Style(chat,Ink,true);Style(end,Ink,true);Style(kick,Red,true);Style(unlock,Ink,true);
-            Add(filter,search,rosterFilter,refresh,call,chat,end,kick,unlock);devices.Controls.Add(filter,0,1);
+            Add(filter,search,refresh,call,chat,end,kick,unlock);devices.Controls.Add(filter,0,1);
             roster.EnableHeadersVisualStyles=false;roster.BorderStyle=BorderStyle.FixedSingle;roster.GridColor=Border;roster.BackgroundColor=Color.White;
             roster.ColumnHeadersHeight=34;roster.ColumnHeadersHeightSizeMode=DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
             roster.ColumnHeadersDefaultCellStyle.BackColor=Color.FromArgb(238,240,243);roster.ColumnHeadersDefaultCellStyle.ForeColor=Color.FromArgb(63,73,84);
@@ -113,7 +113,7 @@ namespace SupraAgentLite {
             primaryStatus.ForeColor=Ink;
             bool hasRoster=logged&&rosterSignature!="";
             roster.Visible=hasRoster;
-            emptyRoster.Text=!logged?"Đăng nhập để xem danh sách thiết bị":"Chưa có danh sách thiết bị";
+            emptyRoster.Text=!logged?"Đăng nhập để xem danh sách PDA Picker":"Chưa có danh sách PDA Picker";
             emptyRoster.Visible=!hasRoster;
         }
         internal bool FinalLayoutSelfTest(){
@@ -151,18 +151,14 @@ namespace SupraAgentLite {
                 capture("guest-1150x720",1150,720);
                 loginPanel.Visible=false;loginPanel.Parent.Visible=false;accountPanel.Visible=true;logout.Visible=true;
                 identity.Text="Quản trị viên mẫu";ready=true;primaryStatus.Text="PRIMARY sẵn sàng";
-                syncStatus.Text="Picker/Lite realtime · Web/Agent 5 phút";status.Text="Kết nối · PRIMARY sẵn sàng";
+                syncStatus.Text="Picker realtime · Đối soát 5 phút";status.Text="Kết nối · PRIMARY sẵn sàng";
                 rosterSignature="synthetic-layout-only";UpdateFinalLayoutState(true);
                 foreach(var b in new[]{submit,refresh,call,chat,kick,unlock,logout,recover})b.Enabled=true;
                 input.Enabled=true;recover.Visible=true;startup.Checked=true;
                 roster.Rows.Clear();
-                roster.Rows.Add("PDA Picker · PICKER","NV001","Nhân viên mẫu 01","Đơn vị A","vc129","12/12 02:05:12","12/12 02:38:10","PDA sẵn sàng");
-                roster.Rows.Add("PDA Picker · PICKER","NV002","Nhân viên mẫu 02","Đơn vị A","vc129","12/12 02:07:19","12/12 02:37:08","Đang gọi");
-                roster.Rows.Add("PDA Picker · PICKER","NV003","Nhân viên mẫu 03","Đơn vị B","vc129","12/12 02:12:04","12/12 02:36:52","PDA sẵn sàng");
-                roster.Rows.Add("Agent Stable · ADMIN","—","AGENT-01","—","196","12/12 01:58:20","12/12 02:38:04","Phiên ghi nhận · chỉ xem");
-                roster.Rows.Add("Agent Lite · ADMIN","—","AGENT-LITE-01","—",LiteApi.ClientVersion,"12/12 02:10:31","—","Phiên ghi nhận · chỉ xem");
-                roster.Rows.Add("Web · ADMIN","—","Web mẫu 01","—","3.3.23","12/12 02:00:18","12/12 02:35:20","Có WebSocket · chỉ xem");
-                roster.Rows.Add("PDA khác · REPORTER","NV004","Nhân viên mẫu 04","Đơn vị B","vc129","12/12 02:15:13","12/12 02:34:03","Phiên ghi nhận · chỉ xem");
+                roster.Rows.Add("PDA Picker","NV001","Nhân viên mẫu 01","Đơn vị A","vc129","12/12 02:05:12","12/12 02:38:10","PDA sẵn sàng");
+                roster.Rows.Add("PDA Picker","NV002","Nhân viên mẫu 02","Đơn vị A","vc129","12/12 02:07:19","12/12 02:37:08","Đang gọi");
+                roster.Rows.Add("PDA Picker","NV003","Nhân viên mẫu 03","Đơn vị B","vc129","12/12 02:12:04","12/12 02:36:52","PDA sẵn sàng");
                 roster.ClearSelection();roster.Rows[0].Selected=true;
                 capture("signed-in-fixture-1150x720",1150,720);
                 capture("signed-in-fixture-850x550",850,550);

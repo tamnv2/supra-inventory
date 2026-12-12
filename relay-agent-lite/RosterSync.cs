@@ -51,7 +51,7 @@ namespace SupraAgentLite {
         }
         private void UpdateRosterStatus(){
             if(IsDisposed)return;
-            syncStatus.Text=api.Session==null?"Chưa kết nối":rosterConnected?"Phiên realtime · Agent 5 phút":"Đối soát khi mở · 5 phút";
+            syncStatus.Text=api.Session==null?"Chưa kết nối":rosterConnected?"Picker realtime · Đối soát 5 phút":"Đối soát khi mở · 5 phút";
         }
         private void RosterUi(string instance,CancellationToken ct,Action action,bool allowRevoked=false){
             if(ct.IsCancellationRequested||IsDisposed||!IsHandleCreated)return;

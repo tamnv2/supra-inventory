@@ -812,7 +812,8 @@ export function agentLiteRelayStore(env:ProjectionWriteEnv) {
     return rows.slice(0,2000).flatMap(v=>{
       if(!("mapValue" in v))return [];
       const d={name:"",fields:v.mapValue.fields};
-      if(s(d,"status")!=="PDA_READY"||!safeId(s(d,"user_id"))||!safeId(s(d,"firebase_uid")))return [];
+      if(s(d,"status")!=="PDA_READY"||!safeId(s(d,"user_id"))||!safeId(s(d,"firebase_uid"))||
+         !Number.isSafeInteger(n(d,"session_generation"))||n(d,"session_generation")<=0)return [];
       return [{user_id:s(d,"user_id"),firebase_uid:s(d,"firebase_uid"),generation:n(d,"session_generation"),
         employee_code:s(d,"employee_code"),display_name:s(d,"display_name"),contractor_name:s(d,"contractor_name"),
         app_version:s(d,"app_version"),login_at:s(d,"login_at"),device_seen_at:s(d,"device_seen_at")}];
@@ -898,23 +899,8 @@ export function agentLiteRelayStore(env:ProjectionWriteEnv) {
         const rows=pickerRows(projection),active=locks(sync);
         if(!rows||!active)return {status:"UNAVAILABLE",rows:[]};
         const calls=new Map(active.map(lock=>[lock.target_user_id,lock]));
-        // Same agent_sync read, no additional HA query or candidate registration.
-        const fleet: Array<Record<string,unknown>>=[];
-        let fleetStatus="OK";
-        try{
-          const raw=JSON.parse(s(sync,"fleet_json")||"[]");
-          if(!Array.isArray(raw)||raw.length>10)throw new Error("LITE_FLEET_INVALID");
-          for(const item of raw){
-            if(!item||typeof item.agent_instance_id!=="string"||!safeId(item.agent_instance_id)||
-               item.agent_instance_id.startsWith("lite-")||typeof item.machine!=="string"||
-               typeof item.version!=="string"||!["PRIMARY","STANDBY","DEEP_HIBERNATE"].includes(item.role))continue;
-            const beat=Number(item.heartbeat_at_ms);
-            fleet.push({row_kind:"STABLE",role:item.role,channel:"AGENT",display_name:item.machine.slice(0,160),
-              app_version:item.version.slice(0,32),device_seen_at:Number.isSafeInteger(beat)&&beat>0&&beat<=Date.now()+30000?new Date(beat).toISOString():"",
-              connection_status:"UNKNOWN",can_manage:false});
-          }
-        }catch{fleetStatus="UNAVAILABLE";}
-        return {status:"OK",ready:await ready(roles,tx,headers),fleet_status:fleetStatus,agent_rows:fleet,
+        // agent_sync remains an internal source for contact locks only.
+        return {status:"OK",ready:await ready(roles,tx,headers),
           rows:rows.map(({firebase_uid:_uid,...row})=>{
           const lock=calls.get(row.user_id);
           return {...row,row_kind:"PICKER",role:"PICKER",channel:"ANDROID",connection_status:"PDA_READY",can_manage:true,

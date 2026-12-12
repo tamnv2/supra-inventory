@@ -115,8 +115,9 @@ def verify_review(source, f):
 
 def runtime_ready(f, source):
     receipt = f.get("runtime_authorization", {})
-    require(receipt.get("owner_release_approved") is True and receipt.get("source_reviewed") is True
-            and receipt.get("all_source_roster_ready") is True
+    require(f.get("picker_only_roster", {}).get("owner_approved") is True
+            and receipt.get("owner_release_approved") is True and receipt.get("source_reviewed") is True
+            and receipt.get("picker_roster_ready") is True
             and receipt.get("office_transport_ready") is True
             and receipt.get("native_visual_verified") is True
             and receipt.get("remote_excluded") is True, "E542 Core source readiness receipt missing")
@@ -158,7 +159,7 @@ def authorize_distribution(lite, receipt, source, runtime, head):
 def self_test():
     for f in ({}, {"runtime_authorization": {"owner_release_approved": True}},
               {"runtime_authorization": {"owner_release_approved": True, "source_reviewed": True,
-                "all_source_roster_ready": True, "office_transport_ready": True,
+                "picker_roster_ready": True, "office_transport_ready": True,
                 "native_visual_verified": True, "remote_excluded": True, "source_sha": "invalid"}}):
         try:
             runtime_ready(f, "a" * 40)

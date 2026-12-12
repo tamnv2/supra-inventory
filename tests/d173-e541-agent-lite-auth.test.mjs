@@ -213,29 +213,24 @@ test("actual Lite Worker kick callback: committed revoke still converges old soc
   }
 });
 
-test("E542 interactive session hints are beta-only, roster-role bounded and best-effort", async()=>{
-  const worker=source("service/src/index.ts");
-  const start=worker.indexOf("function signalLiteInteractiveRoster(");
-  assert.ok(start>=0);
-  const end=worker.indexOf("\n}\n",start)+2;
-  const pending=[];const calls=[];
-  let fail=false;
-  const ctx={waitUntil:p=>pending.push(p)};
-  const fn=vm.runInNewContext(ts.transpile("("+worker.slice(start,end)+")",{target:ts.ScriptTarget.ES2022}),{
-    publishLiteRosterSignal:async env=>{calls.push(env.APP_ENV);if(fail)throw Error("fixture unavailable");}
+test("E542 Picker-only roster omits interactive and fleet sources, preserves exact authority and readiness",async()=>{
+  const code=source("service/src/d173-agent-lite-auth.ts");
+  const start=code.indexOf('if (path === "/api/agent-lite/relay/roster"');
+  const end=code.indexOf('  if (path === "/api/agent-lite/relay/locks"',start);
+  assert.ok(start>=0&&end>start);
+  const body=code.slice(start,end);
+  assert.doesNotMatch(code,/interactiveRoster|readLiteSessionRoster/);
+  assert.doesNotMatch(source("service/src/index.ts"),/signalLiteInteractiveRoster|interactiveRoster: actor/);
+  const row={row_kind:"PICKER",role:"PICKER",channel:"ANDROID",can_manage:true,generation:4};
+  let state={status:"OK",ready:true,rows:[row]},reads=0;
+  const run=vm.runInNewContext(ts.transpile("(async function(path,request,store,actor){"+body+"})",{target:ts.ScriptTarget.ES2022}),{
+    reply:(value,status=200)=>({value,status})
   });
-  for(const role of ["REPORTER","ADMIN","PICKPACK_ADMIN","ROOT"])fn(ctx,{APP_ENV:"beta"},"WEB",role);
-  for(const role of ["REPORTER","ADMIN"])fn(ctx,{APP_ENV:"beta"},"ANDROID",role);
-  for(const role of ["PICKER","OBPP_COORDINATOR","UNKNOWN"])for(const ch of ["WEB","ANDROID"])fn(ctx,{APP_ENV:"beta"},ch,role);
-  fn(ctx,{APP_ENV:"beta"},"ANDROID","ROOT");
-  fn(ctx,{APP_ENV:"beta"},"ANDROID","PICKPACK_ADMIN");
-  fn(ctx,{APP_ENV:"stable"},"WEB","ADMIN");
-  fn(ctx,{APP_ENV:"beta"},"OBPP","ADMIN");
-  assert.equal(calls.length,6);assert.equal(pending.length,6);
-  fail=true;fn(ctx,{APP_ENV:"beta"},"WEB","ADMIN");
-  await Promise.all(pending);
-  assert.equal(calls.length,7);
-  assert.match(worker,/signalLiteInteractiveRoster\(ctx, env, channel, user\.base_role\);/);
-  assert.match(worker,/ended\.ok && currentGeneration === identity\.sessionGeneration && currentDevice === deviceId/);
-  assert.match(worker,/env\.APP_ENV === "beta" && payload\.status === "web_session_revoked"/);
+  const store={roster:async()=>{reads++;return state;}};
+  const result=await run("/api/agent-lite/relay/roster",{method:"GET"},store,{});
+  assert.equal(result.value,state);assert.equal(result.status,200);assert.equal(reads,1);
+  state={status:"SESSION_REPLACED",rows:[]};
+  assert.equal((await run("/api/agent-lite/relay/roster",{method:"GET"},store,{})).status,401);
+  state={status:"UNAVAILABLE",rows:[]};
+  assert.equal((await run("/api/agent-lite/relay/roster",{method:"GET"},store,{})).status,503);
 });
