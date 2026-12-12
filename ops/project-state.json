@@ -15775,7 +15775,7 @@
         "verified_sha": "8a6c01b08cab794bd07e35e6661d71979881c049"
       },
       "non_wms_diagnostic_core": {
-        "status": "DATA_FREE_WSS_CODE_AND_LOCAL_DUAL_EDITION_SOURCE_CANDIDATE__EXACT_CI_PENDING",
+        "status": "LOCAL_CORE_AND_DUAL_NATIVE_CI_PASS__WSS_UNACTIVATED__PRODUCTION_REMOTE_INCOMPLETE",
         "transport_id": "d173-e542-local-diagnostic-inproc-v1",
         "default_enabled": false,
         "wms_access": false,
@@ -15808,6 +15808,22 @@
           "sha": "adc86cd5b1e72934013335eff1430cae0cb773f3",
           "run": 48920621826,
           "status": "PASS"
+        },
+        "latest_verified_source": {
+          "sha": "6ad5373fbe1df6dcf85d2621cf355512e85d0cd0",
+          "core_run": 48920926873,
+          "native_run": 48920926869,
+          "scoped_run": 48920927063,
+          "synthetic_run": 48920926749,
+          "authority_run": 48920926880,
+          "state_run": 48920926538,
+          "d172_run": 48920926781,
+          "overall_readback": {
+            "success": 32,
+            "failure": 14,
+            "skipped": 27,
+            "in_progress": 3
+          }
         }
       },
       "remote_wms": {
