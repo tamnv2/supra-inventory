@@ -91,6 +91,8 @@ namespace SupraAgentLite {
             roster.EnableHeadersVisualStyles=false;roster.BorderStyle=BorderStyle.FixedSingle;roster.GridColor=Border;roster.BackgroundColor=Color.White;
             roster.ColumnHeadersHeight=34;roster.ColumnHeadersHeightSizeMode=DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
             roster.ColumnHeadersDefaultCellStyle.BackColor=Color.FromArgb(238,240,243);roster.ColumnHeadersDefaultCellStyle.ForeColor=Color.FromArgb(63,73,84);
+            roster.ColumnHeadersDefaultCellStyle.SelectionBackColor=Color.FromArgb(238,240,243);
+            roster.ColumnHeadersDefaultCellStyle.SelectionForeColor=Color.FromArgb(63,73,84);
             roster.ColumnHeadersDefaultCellStyle.Font=new Font("Segoe UI",9,FontStyle.Bold);
             roster.DefaultCellStyle.ForeColor=Ink;roster.DefaultCellStyle.BackColor=Color.White;roster.DefaultCellStyle.SelectionBackColor=Selection;roster.DefaultCellStyle.SelectionForeColor=Ink;
             roster.DefaultCellStyle.Font=new Font("Segoe UI",9);roster.CellBorderStyle=DataGridViewCellBorderStyle.SingleHorizontal;roster.ScrollBars=ScrollBars.Both;
@@ -124,6 +126,8 @@ namespace SupraAgentLite {
                     kick.BackColor==Color.White&&kick.ForeColor==Red&&kick.FlatAppearance.BorderSize==1&&
                     call.BackColor==Color.White&&logout.BackColor==Color.White&&roster.RowTemplate.Height==34&&
                     roster.ColumnHeadersHeight==34&&roster.Columns.Cast<DataGridViewColumn>().Sum(c=>c.MinimumWidth)>=1050&&
+                    roster.ColumnHeadersDefaultCellStyle.SelectionBackColor==roster.ColumnHeadersDefaultCellStyle.BackColor&&
+                    roster.ColumnHeadersDefaultCellStyle.SelectionForeColor==roster.ColumnHeadersDefaultCellStyle.ForeColor&&
                     roster.DefaultCellStyle.SelectionBackColor==Selection&&MinimumSize.Width==850&&MinimumSize.Height==550;
             }finally{for(int i=0;i<buttons.Length;i++)buttons[i].Enabled=old[i];}
         }

@@ -66,3 +66,8 @@ E278 regression routing: exact PR1018 current source guard first, assert histori
 ### Core release CI recovery – E109/E086
 
 E109/E086 actual startup contract: extend existing E541 old-E097-denial + exact-source guard route to PR1018. All SQLite warm/cold, SQLITE_NOMEM, WebSocket and D172 tests remain unchanged; historical E097 release gate immutable. Exact CI pending.
+
+
+### Exact CI and native rendering correction
+
+Exact 6052b31d CI finished 33 success/6 failure/26 skipped; native, E278, E109, E126, E175, scoped auth, authority/state/D172 PASS. D170/E019 remaining failed assertion expects historical Web 3.3.8, actual immutable PR base Web 3.3.23; add current exact PR guard and byte-equivalent Web base assertion, retain historical checks elsewhere. Actual native UI artifact 16597242751 reviewed: guest/ready/unavailable/minimum usable, default captures 1044x720 despite requested 1150x720 (full requested width/DPI not verified); header selection still bright blue, repair neutral header colors and self-test. No live field or release PASS.
