@@ -19,14 +19,14 @@
   },
   "current_governance_work": {
     "checkpoint_id": "D173-E541",
-    "pr": 1017,
-    "branch": "fix/d173-e541-release-recovery",
-    "status": "COMPATIBILITY_PARTIAL_DEPLOY__WORKER_RTDB_PASS__FIRESTORE_AGENT196_RECOVERY_PENDING",
+    "pr": 1019,
+    "branch": "docs/d173-e541-lite-field-fail-20261212",
+    "status": "FIELD_FAIL_REPAIR_SOURCE_CANDIDATE__CI_AND_LIVE_ACCEPTANCE_PENDING",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
-    "scope": "E541 exact release-only recovery; Worker/RTDB already deployed, Firestore/Agent196 pending, official Lite separately gated"
+    "scope": "E541 field repair source candidate; Agent196 compatibility released, official Lite gated"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",

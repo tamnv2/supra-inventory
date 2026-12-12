@@ -87,7 +87,21 @@ export async function handleD173BackgroundCoreRequest(
       try { sync = row?.value_json ? JSON.parse(row.value_json) as Record<string, unknown> : null; } catch { sync = null; }
       hrSync = { ok: true, sync };
     } catch { hrSync = { ok: false, error: "HR_SYNC_UNAVAILABLE" }; }
-    return json({ runtime_logs: runtimeLogs, hr_sync: hrSync });
+    // Existing five-minute maintenance, bounded indexed lookup. No provider
+    // work when no pending committed Lite kick exists.
+    let liteKicks:Record<string,unknown>;
+    try{
+      const rows=state.storage.sql.exec<{key:string;value_json:string}>(
+        "SELECT key,value_json FROM app_config WHERE key>=? AND key<? ORDER BY key LIMIT 20",
+        "d173_e541_kick_signal:","d173_e541_kick_signal;").toArray();
+      const items:unknown[]=[];
+      for(const row of rows){try{
+        const value=JSON.parse(row.value_json);
+        if(value&&typeof value==="object"&&row.key==="d173_e541_kick_signal:"+value.request_id)items.push(value);
+      }catch{/* fail closed for malformed receipts */}}
+      liteKicks={ok:true,items};
+    }catch{liteKicks={ok:false};}
+    return json({ runtime_logs: runtimeLogs, hr_sync: hrSync, lite_kicks:liteKicks });
   }
   return null;
 }

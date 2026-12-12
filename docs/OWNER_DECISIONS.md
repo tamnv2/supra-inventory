@@ -5589,3 +5589,8 @@ Owner explicitly approves upgrading the existing C# operational Agent from v195 
 ## D173-E541 — Owner renews release priority (2026-12-12)
 
 Owner orders complete code and priority release for direct testing, within the already approved E541 Agent196 and portable Lite 1.0.0 scope. Complete protected compatibility rollout as soon as mandatory gates pass; do not confuse technical publication with physical FIELD or OWNER PASS. No waiver of security, actual operational compatibility, mixed-fleet/usage acceptance or existing release gates is inferred. No APK/Web/Host14/D172/technical Stable, new provider resources or accepted-base promotion.
+
+
+## D173-E541 — Owner prioritizes business acceptance over Usage testing (2026-12-12)
+
+2026-12-12 Owner explicitly directs skipping Usage testing in the current E541 repair round and prioritizing full business acceptance. Resource measurements are DEFERRED_BY_OWNER, not PASS. Prioritize actual Kick, automatic roster, call/chat/end, exact-ID concurrent Picklist results, account/session fencing, reconnection/failover, layout/history and portable lifecycle. Preserve security, mandatory CI/component/release guards, D172 isolation, existing resources and accepted base. Existing protected official release gate is not edited or bypassed; its remaining authenticated-usage receipt requirement is a separate release constraint, not a current development task. No inferred FIELD/OWNER PASS.

@@ -7694,8 +7694,8 @@
     "protocol": "docs/CHANGE_CONTINUITY_PROTOCOL.md",
     "current_change_id": "D173",
     "journal": "ops/change-continuity/D173.json",
-    "working_branch": "fix/d173-e541-release-recovery",
-    "pr": 1017,
+    "working_branch": "docs/d173-e541-lite-field-fail-20261212",
+    "pr": 1019,
     "latest_checkpoint_id": "D173-E541",
     "checkpoint_date_vn": "2026-12-11",
     "capture_policy": "AGGREGATE_ALL_MATERIAL_FACTS_IN_ATOMIC_BATCH__VERIFY_READBACK__NO_DUPLICATE",
@@ -7703,9 +7703,9 @@
     "owner_release_gate": "E541_OWNER_APPROVED_SCOPED_RECOVERY__STABLE_OWNER_GATED",
     "repo_not_available": "REPO_NOT_VERIFIED__NO_INFERRED_STATUS_OR_MUTATION",
     "write_not_available": "CHECKPOINT_NOT_SAVED__DO_NOT_CLAIM_DURABLE",
-    "working_pr": 1017,
-    "active_working_branch": "fix/d173-e541-release-recovery",
-    "working_pr_lifecycle": "COMPATIBILITY_PARTIAL_DEPLOY__WORKER_RTDB_PASS__FIRESTORE_AGENT196_RECOVERY_PENDING",
+    "working_pr": 1019,
+    "active_working_branch": "docs/d173-e541-lite-field-fail-20261212",
+    "working_pr_lifecycle": "FIELD_FAIL_REPAIR_SOURCE_CANDIDATE__CI_AND_LIVE_ACCEPTANCE_PENDING",
     "cleanup_branch": "chore/d173-e540-cancellation-receipt"
   },
   "d167_web_visual_layout_20261012": {
@@ -15444,8 +15444,8 @@
   },
   "d173_agent_lite": {
     "checkpoint": "D173-E541",
-    "status": "COMPATIBILITY_PARTIAL_DEPLOY__WORKER_RTDB_PASS__FIRESTORE_AGENT196_RECOVERY_PENDING",
-    "working_branch": "feat/d173-e541-agent-lite",
+    "status": "FIELD_FAIL_REPAIR_SOURCE_CANDIDATE__CI_AND_LIVE_ACCEPTANCE_PENDING",
+    "working_branch": "docs/d173-e541-lite-field-fail-20261212",
     "base_sha": "d819cf329c9db8b3641f5ce4a8cce9681457ac11",
     "owner_code_approved": true,
     "owner_scoped_rollout_approved": true,
@@ -15455,7 +15455,7 @@
     "field_pass": false,
     "owner_pass": false,
     "release_boundary": "E541_OWNER_APPROVED_SCOPED_IMPLEMENTATION_AND_GATED_ROLLOUT__RUST_CANCELLED__NO_INCOMPLETE_RELEASE__D172_HOLD__STABLE_OWNER_GATED",
-    "pr": 1016,
+    "pr": 1019,
     "auth_source": "PASS_SCOPED_AUTH_CI_122971DA__LIVE_FIREBASE_AND_NATIVE_PENDING",
     "prior_security_ci": {
       "sha": "ba4dfdd82664bf4b9168a3b91730f69eb6173813",
@@ -15613,7 +15613,7 @@
       "scope": "LITE_ONLY_AUTHENTICATED_RESPONSE_REVOKED_VIEW_ACCOUNT_RESET",
       "remaining": "LITE_ROSTER_VISIBILITY__CROSS_PROVIDER_KICK_FENCE__MIXED_FLEET__USAGE__PROTECTED_RELEASE"
     },
-    "reconciled_main_sha": "38c75cba7821271f0526685e893653c4acc0dd19",
+    "reconciled_main_sha": "f6a140d0721da32dacb706f88d04a9a03bbfccb8",
     "portable": {
       "owner_approved": true,
       "artifact": {
@@ -15677,6 +15677,35 @@
       "status": "COMPATIBILITY_PARTIAL_DEPLOY__WORKER_RTDB_PASS__FIRESTORE_AGENT196_RECOVERY_PENDING",
       "provider_mutation_scope": "Existing Firestore Rules and Agent196 OTA only; Worker/RTDB exact prior PASS reused; no new index, resource, PDA, Host14, D172, Stable or accepted base change",
       "pr": 1017
+    },
+    "field_repair": {
+      "date_vn": "2026-12-12",
+      "base_sha": "f6a140d0721da32dacb706f88d04a9a03bbfccb8",
+      "owner_reported_field_fail": true,
+      "owner_priority": {
+        "date_vn": "2026-12-12",
+        "business_acceptance": "HIGHEST_PRIORITY",
+        "usage_testing": "DEFERRED_BY_OWNER_NOT_PASS",
+        "mandatory_release_gate_unchanged": true
+      },
+      "source_candidate": "DURABLE_KICK_SIGNAL_VISIBLE_ROSTER_PARITY_AND_CONTACT_EXPIRY",
+      "tests": "EXACT_CI_PENDING",
+      "live_acceptance": "PENDING",
+      "runtime_compatibility_receipt": "PR1017_FINAL_VERIFIED_AGENT196_FIRESTORE_WORKER_RTDB",
+      "no_new_provider_resource": true,
+      "prior_exact_ci": {
+        "sha": "c0089c3cb668d8368264573418c9ae6a8c10bf96",
+        "success": 28,
+        "failure": 9,
+        "skipped": 28,
+        "scoped": 48955812901,
+        "native": 48955813349,
+        "e175": 48955814135,
+        "e109": 48955812794,
+        "authority": 48955813277,
+        "state": 48955813269,
+        "d172": 48955813336
+      }
     }
   }
 }
