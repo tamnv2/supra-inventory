@@ -22,5 +22,5 @@ jobs:
         run: node --test service/tests/pda-manager-relay.test.mjs
       - name: Typecheck existing Worker
         run: |
-          npm --prefix service ci
+          npm --prefix service install --no-package-lock --ignore-scripts --no-audit --no-fund
           npm --prefix service run typecheck
