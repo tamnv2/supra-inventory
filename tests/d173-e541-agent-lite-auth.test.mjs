@@ -23,7 +23,7 @@ async function fakeId(claims) {
 }
 function harness() {
   let stored=null, seq=0, failCas=false;
-  const writes=[];
+  const writes=[],streams=[];
   const modules={};
   const http=async (url,init={})=>{
     const u=new URL(url);
@@ -61,6 +61,7 @@ function harness() {
     getByUsername:async u=>u==="test"?user:null,
     getByUid:async u=>u===user.firebase_uid?user:null,
     verifyProof:async (_u,p)=>p==="test-proof",
+    rosterStream:async(actor,expiresAtMs)=>{streams.push({instance:actor.instance,expiresAtMs});return Response.json({status:"OK"});},
     exchange:async custom=>{
       const payload=JSON.parse(Buffer.from(custom.split(".")[1],"base64url").toString());
       assert.equal(payload.uid,user.firebase_uid);
@@ -77,7 +78,8 @@ function harness() {
     return {status:res.status,body:await res.json()};
   };
   const login=()=>call("login",{username:"test",password:"test-proof",machine:"Test PC",force:true});
-  return {auth,env,user,call,login,writes,get stored(){return stored},set failCas(v){failCas=v},set exchangeMode(v){exchangeMode=v}};
+  const stream=async(token,upgrade=true)=>api.handleAgentLiteAuth(new Request("https://example.invalid/api/agent-lite/relay/roster-stream",{headers:{...(token?{authorization:"Bearer "+token}:{}),...(upgrade?{Upgrade:"websocket"}:{})}}),env,deps);
+  return {auth,env,user,call,login,writes,stream,streams,get stored(){return stored},set failCas(v){failCas=v},set exchangeMode(v){exchangeMode=v}};
 }
 test("signed renewal grant: correct purpose, expiry, tamper, wrong audience and key",async()=>{
   const h=harness(),now=Math.floor(Date.now()/1000);
@@ -153,4 +155,17 @@ test("signed Lite markers cannot fall back to legacy channel-less Agent access",
   }
   const old=await fakeId({app_role:"ADMIN",app_base_role:"ADMIN"});
   assert.equal((await h.auth.verifyFirebaseIdToken(old,"demo-lite")).sessionChannel,"");
+});
+
+test("roster stream admission requires signed current Lite claim and upgrade",async()=>{
+ const h=harness(),first=await h.login();
+ assert.equal((await h.stream(null)).status,401);
+ assert.equal((await h.stream(first.body.id_token,false)).status,426);
+ assert.equal((await h.stream(first.body.id_token)).status,200);
+ assert.equal(h.streams.length,1);assert.equal(h.streams[0].instance,first.body.agent_instance_id);
+ assert.ok(h.streams[0].expiresAtMs>Date.now());
+ const conflict=await h.login(),next=await h.call("takeover",{takeover_grant:conflict.body.takeover_grant});
+ assert.equal((await h.stream(first.body.id_token)).status,401);
+ assert.equal((await h.stream(next.body.id_token)).status,200);
+ h.user.status="DISABLED";assert.equal((await h.stream(next.body.id_token)).status,403);assert.equal(h.streams.length,2);
 });

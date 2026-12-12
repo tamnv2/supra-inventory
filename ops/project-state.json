@@ -15683,11 +15683,22 @@
       "base_sha": "f6a140d0721da32dacb706f88d04a9a03bbfccb8",
       "owner_reported_field_fail": true,
       "owner_priority": true,
-      "source_candidate": "EVENT_INVALIDATION_KICK_RECEIPT_VERTICAL_ALIGNMENT",
+      "source_candidate": "EVENT_INVALIDATION_KICK_RECEIPT_VERTICAL_ALIGNMENT_READINESS_AND_SAME_ID_RECOVERY",
       "tests": "EXACT_CI_PENDING",
       "live_acceptance": "PENDING",
       "runtime_compatibility_receipt": "PR1017_FINAL_VERIFIED_AGENT196_FIRESTORE_WORKER_RTDB",
-      "no_new_provider_resource": true
+      "no_new_provider_resource": true,
+      "prior_exact_ci": {
+        "sha": "34f2114087e2b693bfa05e5bf2f113c20605500a",
+        "success": 25,
+        "failure": 12,
+        "skipped": 28,
+        "scoped": 48955267788,
+        "native": 48955267883,
+        "authority": 48955268006,
+        "state": 48955267628,
+        "d172": 48955267762
+      }
     }
   }
 }

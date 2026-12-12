@@ -301,7 +301,12 @@ namespace SupraAgentLite
         private readonly List<Job> jobs=new List<Job>();
         private readonly HashSet<string> active=new HashSet<string>(StringComparer.Ordinal);
         private List<Dictionary<string,object>> people=new List<Dictionary<string,object>>();
-        private bool closing,busyAuth,ready,busyRoster,busyUpdate,rosterDirty,rosterRefreshScheduled;
+        private bool closing,busyAuth,ready,busyRoster,busyUpdate,rosterDirty,rosterRefreshScheduled,recoverOnConnect,admittingSubmit;
+        private long rosterEpoch;
+        private int inputRevision;
+        private DateTime readyAt=DateTime.MinValue,lastReadinessAttempt=DateTime.MinValue;
+        private Task<bool> readinessCheck;
+        private readonly Dictionary<string,long> kickedGenerations=new Dictionary<string,long>(StringComparer.Ordinal);
         private CancellationTokenSource rosterWatch;
         private readonly List<FlowLayoutPanel> alignedBars=new List<FlowLayoutPanel>();
         private readonly Button update=new Button{Text="Kiểm tra cập nhật",AutoSize=true};
@@ -338,6 +343,7 @@ namespace SupraAgentLite
             logout.Click+=async(s,e)=>await EndSession();
             submit.Click+=async(s,e)=>await Submit();
             input.KeyDown+=async(s,e)=>{if(e.KeyCode==Keys.Enter){e.SuppressKeyPress=true;await Submit();}};
+            input.TextChanged+=async(s,e)=>await CheckReadinessWhenTyping();
             refresh.Click+=async(s,e)=>await Safe(RefreshState);
             recover.Click+=async(s,e)=>{if(history.CurrentRow?.Tag is Job j)await Safe(()=>Recover(j));};
             search.TextChanged+=(s,e)=>RenderRoster();rosterFilter.SelectedIndexChanged+=(s,e)=>RenderRoster();
@@ -353,7 +359,7 @@ namespace SupraAgentLite
             tray.DoubleClick+=(s,e)=>{Show();WindowState=FormWindowState.Normal;Activate();};
             Resize+=(s,e)=>{if(WindowState==FormWindowState.Minimized)Hide();};
             FormClosing+=(s,e)=>{if(!closing&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;BeginInvoke(new Action(async()=>await Exit()));}};
-            Shown+=async(s,e)=>{await Safe(async()=>{try{await api.Restore();}finally{if(api.Session!=null)LoadAccount();}if(api.Session!=null){StartRosterWatch();await RecoverAll();}});Buttons();};
+            Shown+=async(s,e)=>{await Safe(async()=>{try{await api.Restore();}finally{if(api.Session!=null)LoadAccount();}if(api.Session!=null)StartRosterWatch();});Buttons();};
             Buttons();
         }
         private Dictionary<string,object> SelectedPicker {
@@ -369,13 +375,17 @@ namespace SupraAgentLite
                 rosterRefreshScheduled=true;BeginInvoke(new Action(async()=>{
                     rosterRefreshScheduled=false;
                     if(IsDisposed||closing||api.Session==null||busyAuth||busyRoster||busyUpdate)return;
-                    if(rosterDirty){rosterDirty=false;await Safe(RefreshState);}
+                    if(rosterDirty){
+                        rosterDirty=false;var epoch=rosterEpoch;var instance=api.Session?.Instance;
+                        await Safe(RefreshState);
+                        if(recoverOnConnect&&epoch==rosterEpoch&&api.Session?.Instance==instance&&instance!=null){recoverOnConnect=false;_ = RecoverAll();}
+                    }
                 }));
             }
             roster.Visible=logged;history.Visible=logged;historyDay.Enabled=logged;
             update.Enabled=!busyAuth&&!busyRoster&&!busyUpdate&&active.Count==0;
             login.Enabled=!logged&&!busyAuth&&!busyRoster&&!busyUpdate&&active.Count==0;otp.Enabled=!logged&&!busyAuth&&!busyUpdate;logout.Enabled=logged&&!busyAuth&&!busyUpdate&&!busyRoster&&active.Count==0;
-            submit.Enabled=logged&&ready&&!busyAuth&&!busyUpdate&&historyPath!=""&&active.Count<8;input.Enabled=submit.Enabled;
+            input.Enabled=CanInput();submit.Enabled=CanInput()&&ready&&!admittingSubmit;
             refresh.Enabled=logged&&!busyAuth&&!busyUpdate&&!busyRoster;recover.Enabled=logged&&!busyAuth&&!busyUpdate&&active.Count<8;
             identity.Text=logged?"SUPRA Agent Lite "+LiteApi.ClientVersion+" • "+api.Session.DisplayName:"SUPRA Agent Lite "+LiteApi.ClientVersion;
             var p=SelectedPicker;var actions=logged&&!busyAuth&&!busyUpdate&&!busyRoster&&p!=null;
@@ -393,12 +403,12 @@ namespace SupraAgentLite
                 if(api.Session!=null){
                     if(api.Session.ProofMode=="PASSWORD")ExitAuthorization.SaveVerifier(VerifierPath(api.Session.UserId),api.Session.UserId,proof);
                     else if(File.Exists(VerifierPath(api.Session.UserId)))File.Delete(VerifierPath(api.Session.UserId));
-                    LoadAccount();StartRosterWatch();await RecoverAll();
+                    LoadAccount();StartRosterWatch();
                 }
             }catch(Exception ex){Error("LOGIN",ex);}finally{busyAuth=false;Buttons();}
         }
         private void ResetAccountView(){
-            StopRosterWatch();ready=false;historyPath="";jobs.Clear();people.Clear();
+            StopRosterWatch();ready=false;readyAt=DateTime.MinValue;lastReadinessAttempt=DateTime.MinValue;historyPath="";jobs.Clear();people.Clear();kickedGenerations.Clear();
             history.Rows.Clear();roster.Rows.Clear();
         }
         private void LoadAccount(){
@@ -424,6 +434,8 @@ namespace SupraAgentLite
             var scroll=roster.FirstDisplayedScrollingRowIndex;roster.SuspendLayout();
             try{roster.Rows.Clear();if(api.Session==null)return;var q=search.Text.Trim();foreach(var p in people){
             var kind=LocalState.Get(p,"row_kind");
+            if(kind=="PICKER"&&kickedGenerations.TryGetValue(LocalState.Get(p,"user_id"),out var removed)&&
+                long.TryParse(LocalState.Get(p,"generation"),out var observed)&&observed<=removed)continue;
             var kinds=new[]{"","PICKER","STABLE","LITE","WEB","ANDROID_OTHER"};
             var labels=new[]{"","PDA Picker","Agent Stable","Agent Lite","Web","PDA khác"};
             var ki=Array.IndexOf(kinds,kind);if(ki<1||rosterFilter.SelectedIndex>0&&rosterFilter.SelectedIndex!=ki)continue;
@@ -442,7 +454,7 @@ namespace SupraAgentLite
             if(scroll>=0&&scroll<roster.Rows.Count)roster.FirstDisplayedScrollingRowIndex=scroll;
             }finally{roster.ResumeLayout();Buttons();}
         }
-        private void StopRosterWatch(){var old=rosterWatch;rosterWatch=null;rosterDirty=false;if(old!=null)old.Cancel();}
+        private void StopRosterWatch(){var old=rosterWatch;rosterWatch=null;rosterDirty=false;recoverOnConnect=false;rosterEpoch++;if(old!=null)old.Cancel();}
         private void StartRosterWatch(){
             StopRosterWatch();var instance=api.Session?.Instance;if(instance==null)return;
             var watch=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);rosterWatch=watch;
@@ -453,11 +465,15 @@ namespace SupraAgentLite
             try{
                 while(!ct.IsCancellationRequested&&api.Session?.Instance==instance){
                     try{
-                        await api.RosterEvents(()=>{if(!ct.IsCancellationRequested&&api.Session?.Instance==instance){delay=5;rosterDirty=true;Buttons();}return Task.CompletedTask;},ct);
+                        bool first=true;
+                        await api.RosterEvents(()=>{if(!ct.IsCancellationRequested&&api.Session?.Instance==instance){
+                            if(first){first=false;recoverOnConnect=true;rosterEpoch++;}
+                            delay=5;rosterDirty=true;Buttons();
+                        }return Task.CompletedTask;},ct);
                     }catch(OperationCanceledException){if(ct.IsCancellationRequested)break;}
                     catch(Exception ex){if(ct.IsCancellationRequested)break;LocalState.Log("ROSTER_STREAM",ex.GetType().Name);}
                     if(ct.IsCancellationRequested||IsDisposed||closing||api.Session?.Instance!=instance)break;
-                    ready=false;people.Clear();RenderRoster();status.Text="Mất đồng bộ PDA · đang kết nối lại";
+                    rosterEpoch++;rosterDirty=false;recoverOnConnect=false;ready=false;readyAt=DateTime.MinValue;people.Clear();RenderRoster();status.Text="Mất đồng bộ PDA · đang kết nối lại";
                     // Reconnect the invalidation stream, never poll the roster while idle.
                     await Task.Delay(TimeSpan.FromSeconds(delay),ct);delay=Math.Min(delay*2,60);
                 }
@@ -467,15 +483,16 @@ namespace SupraAgentLite
             var ownsBusy=!busyRoster;
             if(ownsBusy){busyRoster=true;Buttons();}
             try{
-                var instance=api.Session?.Instance;
+                var instance=api.Session?.Instance;var epoch=rosterEpoch;
                 var rosterResult=await api.Relay("roster");
-                if(instance==null||api.Session?.Instance!=instance)return;
+                if(instance==null||api.Session?.Instance!=instance||epoch!=rosterEpoch)return;
                 if(LocalState.Get(rosterResult,"status")!="OK")throw new ApiException(0,"ROSTER_UNAVAILABLE");
-                ready=rosterResult.TryGetValue("ready",out var v)&&v is bool b&&b;
+                ready=rosterResult.TryGetValue("ready",out var v)&&v is bool b&&b;readyAt=DateTime.UtcNow;
                 status.Text=(ready?"Kết nối • PRIMARY sẵn sàng":"PRIMARY chưa sẵn sàng")+
                     (LocalState.Get(rosterResult,"roster_partial")=="True"?" • Roster thiếu nguồn":"");
                 people=((System.Collections.IEnumerable)rosterResult["rows"]).Cast<object>().Select(LocalState.Map).Where(x=>x!=null).ToList();RenderRoster();
-            }finally{if(ownsBusy){busyRoster=false;Buttons();}}
+            }catch{ready=false;readyAt=DateTime.MinValue;people.Clear();RenderRoster();throw;}
+            finally{if(ownsBusy){busyRoster=false;Buttons();}}
         }
         private static string ActionId()=>"lite-act-"+DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+"-"+Guid.NewGuid().ToString("N");
         private async Task RosterAction(string kind){
@@ -504,6 +521,7 @@ namespace SupraAgentLite
                 var outcome=LocalState.Get(response,"status");
                 if(kind=="kick"&&(outcome=="OK"||outcome=="SIGNAL_PENDING")){
                     if(!long.TryParse(LocalState.Get(response,"revoked_generation"),out var revoked)||revoked!=generation+1)throw new ApiException(0,"KICK_RECEIPT_INVALID");
+                    if(!kickedGenerations.TryGetValue(user,out var prior)||generation>prior)kickedGenerations[user]=generation;
                     people.RemoveAll(p=>LocalState.Get(p,"user_id")==user&&LocalState.Get(p,"generation")==generation.ToString(CultureInfo.InvariantCulture));
                     RenderRoster();
                     var notice=outcome=="OK"?"Đã Kích User · PDA được yêu cầu đăng nhập lại":"Phiên đã thu hồi · tín hiệu PDA chưa xác nhận";
@@ -515,16 +533,47 @@ namespace SupraAgentLite
                 await RefreshState();status.Text="Thao tác thành công";
             }catch(Exception e){Error("ROSTER_ACTION",e);}finally{busyRoster=false;Buttons();}
         }
+        private bool CanInput()=>api.Session!=null&&!busyAuth&&!busyUpdate&&historyPath!=""&&active.Count<8;
+        private async Task<bool> ReadinessCore(string instance){
+            lastReadinessAttempt=DateTime.UtcNow;
+            try{
+                var result=await api.Relay("readiness");
+                if(api.Session?.Instance!=instance)return false;
+                ready=LocalState.Get(result,"status")=="OK"&&LocalState.Get(result,"ready")=="True";readyAt=DateTime.UtcNow;
+                status.Text=ready?"PRIMARY sẵn sàng":"PRIMARY chưa sẵn sàng · chưa gửi Picklist";
+                return ready;
+            }catch(Exception ex){Error("READINESS",ex);return false;}finally{readinessCheck=null;Buttons();}
+        }
+        private Task<bool> CheckReadiness(){
+            if(api.Session==null)return Task.FromResult(false);
+            if(ready&&(DateTime.UtcNow-readyAt).TotalSeconds<10)return Task.FromResult(true);
+            return readinessCheck??(readinessCheck=ReadinessCore(api.Session.Instance));
+        }
+        private async Task CheckReadinessWhenTyping(){
+            var revision=++inputRevision;var instance=api.Session?.Instance;
+            if(!CanInput()||ready||!Regex.IsMatch(input.Text.Trim(),@"\A[0-9]{3,20}\z"))return;
+            await Task.Delay(300);
+            if(!IsDisposed&&!closing&&instance!=null&&api.Session?.Instance==instance&&revision==inputRevision&&!admittingSubmit&&
+                (DateTime.UtcNow-lastReadinessAttempt).TotalSeconds>=3)await CheckReadiness();
+        }
         private async Task Submit(){
-            if(!submit.Enabled||api.Session==null)return;var suffix=input.Text.Trim();
+            if(!CanInput()||admittingSubmit)return;var suffix=input.Text.Trim();
             if(!Regex.IsMatch(suffix,@"\A[0-9]{3,20}\z")){status.Text="Picklist phải gồm 3–20 chữ số";return;}
             if(jobs.Any(j=>j.Instance==api.Session.Instance&&j.Suffix==suffix&&(j.State=="PENDING"||j.State=="SENDING"||j.State=="UNKNOWN"))){status.Text="Đã có yêu cầu cùng Picklist chưa xác định; tra cứu yêu cầu cũ.";return;}
+            var instance=api.Session.Instance;
+            admittingSubmit=true;Buttons();
+            try{
+                if(!await CheckReadiness()||!CanInput()||api.Session?.Instance!=instance||input.Text.Trim()!=suffix)return;
+            }finally{admittingSubmit=false;Buttons();}
             var now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             var job=new Job{Id="lite-"+now+"-"+Guid.NewGuid().ToString("N"),Suffix=suffix,Instance=api.Session.Instance,State="SENDING",SentAt=now};
             jobs.Add(job);active.Add(job.Id);input.Clear();Buttons();RenderHistory();
             try{
                 Persist(); // Durable local identity before any network mutation.
                 var map=await api.Relay("submit",new{request_id=job.Id,suffix=job.Suffix});Apply(job,map);
+                if(job.State=="NOT_READY"&&api.Session?.Instance==job.Instance&&input.Text.Length==0){
+                    input.Text=job.Suffix;status.Text="PRIMARY chưa sẵn sàng · chưa gửi Picklist";
+                }
                 if(job.State=="PENDING")await Observe(job);
             }catch(Exception ex){job.State="UNKNOWN";Error("SUBMIT",ex);}finally{active.Remove(job.Id);Persist();RenderHistory();Buttons();}
         }
@@ -544,11 +593,10 @@ namespace SupraAgentLite
                     Apply(j,await api.Relay("result/"+j.Id));
                 }catch(Exception ex){
                     j.State="UNKNOWN";j.Result="Cần tra cứu lại";LocalState.Log("LISTEN",ex.GetType().Name);
-                    // One authoritative read on permission denial, never a resubmit
-                    // or recurring poll. This also fences a remotely replaced session.
-                    if((ex is ApiException ae&&ae.Message=="LISTENER_DENIED")||
-                        (ex is RpcException rpc&&(rpc.StatusCode==StatusCode.PermissionDenied||rpc.StatusCode==StatusCode.Unauthenticated))){
-                        try{Apply(j,await api.Relay("result/"+j.Id));}catch(Exception err){Error("RESULT_AUTH",err);}
+                    // One same-ID read on stream loss/timeout; never a new submit.
+                    // Further automatic recovery only on an authenticated roster reconnect.
+                    if(!closing&&!lifetime.IsCancellationRequested&&api.Session?.Instance==j.Instance){
+                        try{Apply(j,await api.Relay("result/"+j.Id));}catch(Exception err){Error("RESULT_RECOVERY",err);}
                     }
                 }
             }
@@ -570,6 +618,12 @@ namespace SupraAgentLite
             }
         }
         internal bool AlignedControlsSelfTest(){
+            using(var probe=new FlowLayoutPanel{Width=600,Height=80,WrapContents=false}){
+                var label=new Label{Text="Test",AutoSize=true};var text=new TextBox{Width=150};var button=new Button{Text="Test",Height=36};
+                Add(probe,label,text,button);probe.CreateControl();probe.PerformLayout();
+                var centers=probe.Controls.Cast<Control>().Select(c=>c.Top*2+c.Height).ToArray();
+                if(centers.Max()-centers.Min()>2)return false;
+            }
             return alignedBars.Count==4&&alignedBars.All(bar=>bar.Controls.Cast<Control>().All(c=>c.Anchor==AnchorStyles.None&&c.Margin.Top==c.Margin.Bottom))&&
                 roster.DefaultCellStyle.Alignment==DataGridViewContentAlignment.MiddleLeft&&history.DefaultCellStyle.Alignment==DataGridViewContentAlignment.MiddleLeft;
         }

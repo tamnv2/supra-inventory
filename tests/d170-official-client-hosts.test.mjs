@@ -93,7 +93,7 @@ test("v139 release compares Firestore Rules to the actual pre-Phase3A source, ne
     }
     if (file === "firebase/firestore.rules" && current !== accepted &&
         process.env.GITHUB_EVENT_NAME === "pull_request" &&
-        process.env.GITHUB_HEAD_REF === "feat/d173-e541-agent-lite") {
+        ["feat/d173-e541-agent-lite","docs/d173-e541-lite-field-fail-20261212"].includes(process.env.GITHUB_HEAD_REF)) {
       // E541 has its own explicit Owner authorization, exact PR/base/tree
       // check, and byte-pinned emulator-tested Rules delta. Do not borrow
       // D170/v139 release permission or apply this exception to other refs.

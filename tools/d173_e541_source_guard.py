@@ -31,7 +31,12 @@ ops/project-state.json
 ops/authority-manifest.json
 ops/current-context.json
 docs/D173_E541_AGENT_LITE_SCOPE_2026-12-11.md
-service/src/d173-agent-lite-roster-stream.ts""".splitlines())
+service/src/d173-agent-lite-roster-stream.ts
+.github/workflows/d173-e127-source.yml
+.github/workflows/d173-e175-source.yml
+tools/d173_e097_startup_regression.mjs
+tests/d170-official-client-hosts.test.mjs
+tests/d173-e541-agent-lite-auth.test.mjs""".splitlines())
     changed=set(git("diff","--name-only",base,head).splitlines())
     require(bool(changed) and changed<=allowed,"field repair unexpected paths: "+repr(sorted(changed-allowed)))
     state=json.loads(Path("ops/project-state.json").read_text())["d173_agent_lite"]

@@ -67,3 +67,5 @@ Protected PR1016 merged 834a5328234369ea0d60e2e6735c0c4e07dc52a7 from exact 1376
 
 ### 2026-12-12 Owner field failure repair (PR1019)
 Owner reports kick, automatic PDA roster, vertical alignment and overall business NOT PASS. Source candidate uses existing InventoryCore projection acknowledgement to emit data-free scoped WebSocket invalidation, authenticated Worker snapshots, no new Firebase grant or polling. Kick receipt distinguishes committed revocation and pending signal. Source only; exact native/CI, actual PDA logout, independent fleet/readiness and full mixed-fleet/usage acceptance pending. PR1017 Agent196 compatibility receipt preserved. No official Lite release.
+
+Field repair candidate 34f21140 exact scoped 4/4 and native 2/2 PASS; global CI not all PASS. Follow-up candidate includes source-bound historical gate denial, roster epoch and generation fencing, input-triggered readiness and same-ID reconnect recovery. No new runtime authority or release until actual acceptance.
