@@ -53,9 +53,13 @@ namespace SupraAgentLite {
             if(IsDisposed)return;
             syncStatus.Text=api.Session==null?"Chưa kết nối":rosterConnected?"Phiên realtime · Agent 5 phút":"Đối soát khi mở · 5 phút";
         }
-        private void RosterUi(string instance,CancellationToken ct,Action action){
+        private void RosterUi(string instance,CancellationToken ct,Action action,bool allowRevoked=false){
             if(ct.IsCancellationRequested||IsDisposed||!IsHandleCreated)return;
-            try{BeginInvoke(new Action(()=>{if(!ct.IsCancellationRequested&&api.Session?.Instance==instance&&!closing)action();}));}
+            try{BeginInvoke(new Action(()=>{
+                if(ct.IsCancellationRequested||closing||rosterCts==null||rosterCts.Token!=ct)return;
+                var current=api.Session?.Instance;
+                if(current==instance||(allowRevoked&&current==null))action();
+            }));}
             catch(InvalidOperationException){}
         }
         internal static bool RosterPermissionDenied(Exception ex){
@@ -86,6 +90,16 @@ namespace SupraAgentLite {
                     denied=RosterPermissionDenied(ex);
                 }
                 if(ct.IsCancellationRequested)break;
+                if(api.Session==null){
+                    // A renewal denial can clear the session on a background
+                    // continuation. Update the old UI even when hidden, but
+                    // never let a late callback clear a replacement session.
+                    RosterUi(instance,ct,()=>{
+                        status.Text="Phiên Agent Lite đã hết hiệu lực.";
+                        Buttons();
+                    },true);
+                    break;
+                }
                 RosterUi(instance,ct,()=>{
                     // A transient failure before CURRENT is not an authoritative roster change.
                     // Reconcile a lost live stream once; avoid extra reads on every failed reconnect.

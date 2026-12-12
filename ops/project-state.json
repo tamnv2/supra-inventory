@@ -15718,21 +15718,21 @@
         "status": "PR_ONLY_EXACT_SOURCE_GUARD_ROUTE__FULL_EMULATOR_AND_DEPLOY_GATE_PRESERVED__RETEST_PENDING"
       },
       "latest_verified_candidate": {
-        "sha": "81a97692c2d893effedca5520b5a658e943a229f",
+        "sha": "9025adaa56b2a27bf610f41d9e192e4c07a02789",
         "ci": {
           "success": 35,
-          "failure": 4,
-          "skipped": 26
+          "failure": 5,
+          "skipped": 31
         },
-        "native_run": 48939140493,
-        "artifact_id": 16601488315,
-        "exe_sha256": "179b4da5a51b94f9407e71535899880f7c14e038a94c2fb0ddac42f28037e976",
+        "native_run": 48950477466,
+        "artifact_id": 16606777050,
+        "exe_sha256": "176d1bd8abfa57b7bd199a5b9d15891c21209f943c3179d25bf0a1ac0738f68a",
         "exe_bytes": 6716416,
-        "scope_run": 48939140325,
-        "authority_run": 48939140466,
-        "state_run": 48939140501,
-        "d172_run": 48939140494,
-        "status": "NATIVE_AND_SCOPED_PASS__OVERALL_CI_FAIL"
+        "scope_run": 48950477449,
+        "authority_run": 48950477557,
+        "state_run": 48950477248,
+        "d172_run": 48950477418,
+        "status": "NATIVE_AND_SCOPED_PASS__FIVE_HISTORICAL_FAILURES_REMAIN"
       },
       "neutral_ui_and_kick_candidate": {
         "status": "PRIOR_NATIVE_SCOPED_PASS__NEW_VISUAL_AND_DUAL_EDITION_GATE_RETEST_PENDING",

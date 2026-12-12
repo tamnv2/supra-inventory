@@ -198,9 +198,16 @@ namespace SupraAgentLite
             if(LocalState.Get(map,"status")!="verified")throw new ApiException(403,"CURRENT_PASSWORD_INVALID");
         }
         internal async Task Logout(string proof){
+            var instance=Session?.Instance;
             var map=await AuthenticatedCall("/api/agent-lite/session/logout",new {proof});
             if(LocalState.Get(map,"status")!="ended")throw new ApiException(0,"LOGOUT_NOT_CONFIRMED");
-            Forget();
+            // Serialize the local session removal with the existing renewal gate.
+            // A renewal already in flight must not restore a logged-out session.
+            await renewGate.WaitAsync().ConfigureAwait(false);
+            try{
+                if(Session!=null&&Session.Instance!=instance)throw new ApiException(401,"SESSION_REPLACED");
+                Forget();
+            }finally{renewGate.Release();}
         }
         internal void Forget(){Session=null;token="";expires=DateTime.MinValue;LocalState.Delete("session.dpapi");}
         public void Dispose(){http.Dispose();renewGate.Dispose();}
@@ -339,7 +346,11 @@ namespace SupraAgentLite
             tray.DoubleClick+=(s,e)=>{Show();WindowState=FormWindowState.Normal;Activate();};
             Resize+=(s,e)=>{if(WindowState==FormWindowState.Minimized)Hide();};
             FormClosing+=(s,e)=>{if(!closing&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;Hide();}};
-            if(!visualFixture)Shown+=async(s,e)=>{await Safe(async()=>{try{await api.Restore();}finally{if(api.Session!=null)LoadAccount();}if(api.Session!=null){await RefreshState();await RecoverAll();}});Buttons();};
+            if(!visualFixture)Shown+=async(s,e)=>{
+                busyAuth=true;Buttons();
+                try{await Safe(async()=>{try{await api.Restore();}finally{if(api.Session!=null)LoadAccount();}if(api.Session!=null){await RefreshState();await RecoverAll();}});}
+                finally{busyAuth=false;Buttons();}
+            };
             InitializeRosterSync();
             Buttons();
         }
@@ -352,7 +363,13 @@ namespace SupraAgentLite
             var logged=api.Session!=null;
             // Keep pending job objects for durable same-ID recovery, but never
             // expose another account's rows after the active session is revoked.
-            if(!logged){ready=false;StopRosterSync();}
+            if(!logged){
+                ready=false;StopRosterSync();
+                // Keep unresolved job records for exact-ID recovery only.
+                // Clear the actual rows/tags, not just their visible panel.
+                people.Clear();rosterSignature="";
+                if(roster.Rows.Count!=0)roster.Rows.Clear();
+            }
             loginPanel.Visible=!logged;loginPanel.Parent.Visible=!logged;accountPanel.Visible=logged;logout.Visible=logged;
             primaryStatus.Text=!logged?"Chưa đăng nhập":ready?"PRIMARY sẵn sàng":"PRIMARY chưa sẵn sàng";
             UpdateFinalLayoutState(logged);
@@ -450,6 +467,14 @@ namespace SupraAgentLite
         internal static bool KickReceiptValid(Dictionary<string,object> response,long generation)=>
             generation>0&&generation<long.MaxValue&&LocalState.Get(response,"status")=="OK"&&
             long.TryParse(LocalState.Get(response,"revoked_generation"),NumberStyles.None,CultureInfo.InvariantCulture,out var next)&&next==generation+1;
+        internal static bool SameRosterTarget(Dictionary<string,object> original,Dictionary<string,object> current,string kind){
+            if(original==null||current==null||LocalState.Get(current,"row_kind")!="PICKER"||LocalState.Get(current,"can_manage")!="True")return false;
+            var user=LocalState.Get(original,"user_id");var generation=LocalState.Get(original,"generation");
+            if(user==""||generation==""||user!=LocalState.Get(current,"user_id")||generation!=LocalState.Get(current,"generation"))return false;
+            if(kind!="end")return true;
+            var callId=LocalState.Get(original,"call_id");
+            return callId!=""&&callId==LocalState.Get(current,"call_id")&&LocalState.Get(current,"call_active")=="True"&&LocalState.Get(current,"call_owned")=="True";
+        }
         private async Task RosterAction(string kind){
             var target=SelectedPicker;if(target==null||api.Session==null||busyRoster||busyAuth||busyUpdate)return;
             var instance=api.Session.Instance;
@@ -469,6 +494,10 @@ namespace SupraAgentLite
             // A modal dialog pumps the UI message loop. Never send a stale selection
             // under a replacement account or after another roster operation started.
             if(api.Session?.Instance!=instance||busyRoster||busyAuth||busyUpdate)return;
+            if(!SameRosterTarget(target,SelectedPicker,kind)){
+                status.Text="Phiên hoặc liên hệ đã thay đổi; chọn lại thiết bị.";
+                return;
+            }
             busyRoster=true;Buttons();try{
                 var id=ActionId();var user=LocalState.Get(target,"user_id");Dictionary<string,object> response;
                 if(kind=="kick")response=await api.Relay("kick",new{user_id=user,generation,request_id=id});
@@ -536,22 +565,31 @@ namespace SupraAgentLite
         }
         private async Task RecoverAll(){if(api.Session==null)return;var instance=api.Session.Instance;await Task.WhenAll(jobs.Where(x=>x.Instance==instance&&(x.State=="SENDING"||x.State=="PENDING"||x.State=="UNKNOWN")).Take(8).ToArray().Select(j=>Safe(()=>Recover(j))));}
         private async Task EndSession(){
-            if(api.Session==null||active.Count!=0||busyAuth||busyRoster||busyUpdate)return;
-            using(var dialog=new AgentPasswordVerificationDialog(api.Session.Username,"Đăng xuất Agent Lite","Nhập mật khẩu hoặc OTP hiện tại.","Đăng xuất")){
-                if(dialog.ShowDialog(this)!=DialogResult.OK)return;
-                if(api.Session==null||active.Count!=0||busyRoster)return;
-                busyAuth=true;Buttons();
-                try{await Safe(async()=>{await api.Logout(dialog.PasswordValue);ResetAccountView();status.Text="Đã đăng xuất";});}
-                finally{busyAuth=false;Buttons();}
-            }
+            var session=api.Session;
+            if(session==null||active.Count!=0||busyAuth||busyRoster||busyUpdate)return;
+            busyAuth=true;Buttons();
+            try{
+                using(var dialog=new AgentPasswordVerificationDialog(session.Username,"Đăng xuất Agent Lite","Nhập mật khẩu hoặc OTP hiện tại.","Đăng xuất")){
+                    if(dialog.ShowDialog(this)!=DialogResult.OK)return;
+                    if(api.Session?.Instance!=session.Instance||active.Count!=0||busyRoster||busyUpdate)return;
+                    await Safe(async()=>{await api.Logout(dialog.PasswordValue);ResetAccountView();status.Text="Đã đăng xuất";});
+                }
+            }finally{busyAuth=false;Buttons();}
         }
         internal bool RevokedViewSelfTest(){
             if(api.Session!=null)return false;
             jobs.Add(new Job{Id="synthetic",State="UNKNOWN",SentAt=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()});
             people.Add(new Dictionary<string,object>{{"display_name","synthetic"}});
             roster.Rows.Add("synthetic");
-            ready=true;Buttons();RenderRoster();
-            if(roster.Rows.Count!=0||ready||submit.Enabled||call.Enabled||kick.Enabled||unlock.Enabled||jobs.Count!=1)return false;
+            ready=true;rosterSignature="synthetic";Buttons();
+            if(roster.Rows.Count!=0||people.Count!=0||rosterSignature!=""||ready||submit.Enabled||call.Enabled||kick.Enabled||unlock.Enabled||jobs.Count!=1)return false;
+            var target=new Dictionary<string,object>{{"row_kind","PICKER"},{"can_manage",true},{"user_id","synthetic"},{"generation",4},{"call_id","call-a"},{"call_active",true},{"call_owned",true}};
+            var changed=new Dictionary<string,object>(target){{"extra","updated"}};
+            if(!SameRosterTarget(target,changed,"kick")||!SameRosterTarget(target,changed,"end")||SameRosterTarget(target,null,"kick"))return false;
+            changed["generation"]=5;if(SameRosterTarget(target,changed,"kick"))return false;
+            changed["generation"]=4;changed["call_id"]="call-b";if(SameRosterTarget(target,changed,"end"))return false;
+            changed["call_id"]="call-a";changed["call_owned"]=false;if(SameRosterTarget(target,changed,"end"))return false;
+            changed["can_manage"]=false;if(SameRosterTarget(target,changed,"kick"))return false;
             if(IsUnresolved(new Job{State="ACK"})||!IsUnresolved(new Job{State="UNKNOWN"}))return false;
             if(!RosterPermissionDenied(new ApiException(0,"ROSTER_LISTENER_DENIED"))||
                !RosterPermissionDenied(new RpcException(new Status(StatusCode.PermissionDenied,"synthetic")))||
