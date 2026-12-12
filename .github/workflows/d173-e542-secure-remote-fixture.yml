@@ -1,0 +1,28 @@
+name: D173 E542 Secure Remote synthetic fixture
+on:
+  pull_request:
+    paths:
+      - 'tests/d173-e542-secure-remote-fixture.py'
+      - '.github/workflows/d173-e542-secure-remote-fixture.yml'
+permissions:
+  contents: read
+jobs:
+  synthetic-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install test-only browser driver
+        run: python -m pip install playwright==1.57.0
+      - name: Run synthetic policy and same-browser WebRTC checks
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          test -x "$CHROMIUM_PATH"
+          python tests/d173-e542-secure-remote-fixture.py --unit
+          python tests/d173-e542-secure-remote-fixture.py

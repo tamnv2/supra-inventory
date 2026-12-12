@@ -15776,6 +15776,7 @@
       },
       "remote_wms": {
         "status": "OWNER_PROJECT_APPROVED__SECURITY_RESOURCE_AND_TRANSPORT_REVIEW_BLOCKED__NOT_IMPLEMENTED",
+        "synthetic_fixture": "SOURCE_CANDIDATE__EXACT_CI_PENDING__NO_PRODUCTION_TRANSPORT",
         "owner_code_approved": true,
         "owner_external_transmission_approval_reported": true,
         "owner_enterprise_authorization_reported_previously": true,

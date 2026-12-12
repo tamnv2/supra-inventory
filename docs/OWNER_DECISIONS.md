@@ -5615,3 +5615,7 @@ Exact d0922830 review: D173E278ConfirmIncident.cs detects persistent login marke
 ## D173-E542 — Project Owner Remote WMS implementation authorization (2026-12-12)
 
 Project Owner approves external transmission for the proposed emergency browser-only Remote support and directs implementation. This records project authorization, not independently verified enterprise authorization to transmit WMS credentials or register an external provider. Preserve Internet/VPS-only at both endpoints, authoritative incident and HA gate, local consent, fresh proof, exclusive short-lived session and immediate termination on network/authority/recovery change. No clipboard/files/recording/general desktop, no external debug interface or Office bypass. Main project-scope WMS authentication prohibition remains in force until the exact enterprise-authorized data handling and registered transport scope can be reconciled. Do not infer new STUN/TURN/provider approval, runtime activation or release readiness. See PR1018 comment 7640716756 and current E542 journal.
+
+### D173-E542 — Local authentication and synthetic-only test boundary (2026-12-12)
+
+Owner retains the existing WMS credential prohibition and approves mock WebRTC tests. Local WMS authentication only; no production transport or input activation in this batch. The fixture uses invented states, colors and a fixed counter command, no real business data or external provider. Existing security and release gates remain mandatory.
