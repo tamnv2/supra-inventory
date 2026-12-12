@@ -1,0 +1,26 @@
+name: PDA Manager Relay CI
+on:
+  pull_request:
+    paths:
+      - 'service/src/pda-manager-relay.ts'
+      - 'service/src/core.ts'
+      - 'service/src/index.ts'
+      - 'service/tests/pda-manager-relay.test.mjs'
+      - '.github/workflows/pda-manager-relay-ci.yml'
+permissions:
+  contents: read
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Relay SQLite and protocol tests
+        run: node --test service/tests/pda-manager-relay.test.mjs
+      - name: Typecheck existing Worker
+        run: |
+          npm --prefix service ci
+          npm --prefix service run typecheck
