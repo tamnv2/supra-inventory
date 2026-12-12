@@ -15719,21 +15719,21 @@
         "status": "PR_ONLY_EXACT_SOURCE_GUARD_ROUTE__FULL_EMULATOR_AND_DEPLOY_GATE_PRESERVED__RETEST_PENDING"
       },
       "latest_verified_candidate": {
-        "sha": "20b9284f09e086fe66c7445b8235d218475a6214",
+        "sha": "8a6c01b08cab794bd07e35e6661d71979881c049",
         "ci": {
           "success": 31,
           "failure": 8,
           "skipped": 26
         },
-        "native_run": 48870523260,
-        "artifact_id": 16567503149,
-        "exe_sha256": "62cfe7507ae582b129559ff3005863ec0436f85e6e9bc08e76697dde349ce124",
+        "native_run": 48909408173,
+        "artifact_id": 16587232060,
+        "exe_sha256": "51a5d73484f0ce8d746085d0fba7382724c534b242c18291cbc6026746b1d20a",
         "exe_bytes": 6716416,
-        "scope_run": 48870523351,
-        "authority_run": 48870523757,
-        "state_run": 48870523850,
-        "d172_run": 48870523400,
-        "status": "NATIVE_AND_SCOPED_PASS__OVERALL_CI_FAIL__NEW_HEAD_RETEST_REQUIRED"
+        "scope_run": 48909408025,
+        "authority_run": 48909407591,
+        "state_run": 48909408204,
+        "d172_run": 48909407600,
+        "status": "NATIVE_AND_SCOPED_PASS__OVERALL_CI_FAIL"
       },
       "neutral_ui_and_kick_candidate": {
         "status": "PRIOR_NATIVE_SCOPED_PASS__NEW_VISUAL_AND_DUAL_EDITION_GATE_RETEST_PENDING",
@@ -15769,9 +15769,23 @@
         "verified_sha": "20b9284f09e086fe66c7445b8235d218475a6214"
       },
       "interactive_event_repair": {
-        "status": "CODE_AND_REGRESSION_ADDED__EXACT_CI_PENDING",
+        "status": "EXACT_NATIVE_AND_SCOPED_CI_PASS",
         "scope": "BETA_ONLY_WEB_REPORTER_ADMIN_PICKPACK_ADMIN_ROOT_ANDROID_REPORTER_ADMIN_LOGIN_LOGOUT_AND_WEB_REVOKE__ONE_BEST_EFFORT_EXISTING_DATA_FREE_SIGNAL_PER_ELIGIBLE_EVENT",
-        "remaining": "Main Agent fleet/connection event coverage, actual authenticated convergence and usage"
+        "remaining": "Main Agent fleet/connection event coverage, actual authenticated convergence and usage",
+        "verified_sha": "8a6c01b08cab794bd07e35e6661d71979881c049"
+      },
+      "remote_wms": {
+        "status": "OWNER_PROJECT_APPROVED__SECURITY_RESOURCE_AND_TRANSPORT_REVIEW_BLOCKED__NOT_IMPLEMENTED",
+        "owner_code_approved": true,
+        "owner_external_transmission_approval_reported": true,
+        "owner_enterprise_authorization_reported_previously": true,
+        "enterprise_scope_independently_verified": false,
+        "approved_transport": "PROPOSED_WEBRTC_P2P__NOT_VERIFIED_OR_REGISTERED",
+        "scope": "EMERGENCY_ONLY__MANAGED_WMS_BROWSER_ONLY__VERIFIED_PERMITTED_INTERNET_BOTH_ENDPOINTS__LOCAL_CONSENT__NO_RECORDING_CLIPBOARD_FILE_TRANSFER__NO_OFFICE_FALLBACK",
+        "credential_scope": "REPO_OWNER_APPROVES_EXTERNAL_TRANSMISSION_FOR_REMOTE__MAIN_SCOPE_STILL_PROHIBITS_EXTERNAL_WMS_AUTH_MATERIAL__NO_INFERRED_ENTERPRISE_EXCEPTION",
+        "resource_scope": "EXISTING_REGISTERED_WORKER_FIREBASE_COORDINATION_ONLY__NO_APPROVED_STUN_TURN_OR_INTERACTIVE_MEDIA_TRANSPORT",
+        "activation": false,
+        "release_pass": false
       }
     }
   }
