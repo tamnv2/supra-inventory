@@ -41,7 +41,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" = "push" ] && [[ "$(git log -1 --format=%s)" == D173-E541_AGENT196_RUNTIME_RELEASE:* ]]; then
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [[ "$(git log -1 --format=%s)" == D173-E541_AGENT196_RUNTIME_RELEASE:* || "$(git log -1 --format=%s)" == D173-E542_LITE_CORE_RUNTIME_RELEASE:* ]]; then
             # Retain the full emulator below. Only the separate protected E541
             # production workflow may deploy these Rules, never the old D171 job.
             python3 tools/d173_e541_runtime_release_gate.py --component firestore
@@ -62,6 +62,10 @@ jobs:
             else
               python3 tools/d173_e140_release_gate.py --component firestore --preflight
             fi
+          elif [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$GITHUB_HEAD_REF" = "feat/d173-e541-lite-field-ui" ]; then
+            # E542 exact same-repository PR, pinned base and signal-only Rules delta.
+            # Source scope only: keep the mandatory full emulator and original deploy gate.
+            python3 tools/d173_e541_source_guard.py
           elif [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$GITHUB_HEAD_REF" = "feat/d173-e541-agent-lite" ]; then
             # E541 explicitly authorizes a distinct Lite capability and its
             # shared Rules delta. This is a PR-only exact source check, never
@@ -154,7 +158,7 @@ jobs:
           firebase emulators:exec --non-interactive --only firestore --project demo-d169-isolated "node tools/d169-peer-test/test.cjs"
   deploy-scoped-beta-only:
     needs: rules-security-gate
-    if: ((github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.confirmation == 'D171_OWNER_APPROVED_TEMP_TEST_RULES'))) && !startsWith(github.event.head_commit.message, 'D173-E123_OWNER_PRODUCTION_RELEASE:') && !startsWith(github.event.head_commit.message, 'D173-E140_OWNER_PRODUCTION_RELEASE:') && !startsWith(github.event.head_commit.message, 'D173-E175_UNIFIED_PRODUCTION_RELEASE:') && !startsWith(github.event.head_commit.message, 'D173-E541_AGENT196_RUNTIME_RELEASE:')) || (github.event_name == 'pull_request' && github.head_ref == 'deploy/d171-provider-readback-20261019' && github.event.pull_request.head.repo.full_name == 'tamnv2/supra-inventory')
+    if: ((github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.confirmation == 'D171_OWNER_APPROVED_TEMP_TEST_RULES'))) && !startsWith(github.event.head_commit.message, 'D173-E123_OWNER_PRODUCTION_RELEASE:') && !startsWith(github.event.head_commit.message, 'D173-E140_OWNER_PRODUCTION_RELEASE:') && !startsWith(github.event.head_commit.message, 'D173-E175_UNIFIED_PRODUCTION_RELEASE:') && !startsWith(github.event.head_commit.message, 'D173-E541_AGENT196_RUNTIME_RELEASE:') && !startsWith(github.event.head_commit.message, 'D173-E542_LITE_CORE_RUNTIME_RELEASE:')) || (github.event_name == 'pull_request' && github.head_ref == 'deploy/d171-provider-readback-20261019' && github.event.pull_request.head.repo.full_name == 'tamnv2/supra-inventory')
     runs-on: ubuntu-latest
     environment: beta
     timeout-minutes: 20

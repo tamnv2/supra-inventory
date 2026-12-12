@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 const read = p => readFileSync(new URL("../" + p, import.meta.url), "utf8");
 
 test("D170 and D171 next signed fleet shares one official origin and original Firebase identity", () => {
@@ -32,7 +33,14 @@ test("D170 and D171 next signed fleet shares one official origin and original Fi
   const webE210 = e210.owner_code_approved === true &&
     e210.owner_production_release_approved === true && e210.web_target_version === "3.3.8" &&
     e210.d172_pending_hold === true && e210.stable_mutation === false;
-  assert.match(web, webE210 ? /WEB_VERSION = "3\.3\.8"/ :
+  if (process.env.GITHUB_EVENT_NAME === "pull_request" && process.env.GITHUB_HEAD_REF === "feat/d173-e541-lite-field-ui") {
+    // The current approved Lite successor cannot mutate or roll back Web.
+    // Exact PR scope first, then pin the existing source version, not E210's historical release.
+    execFileSync("python3", ["tools/d173_e541_source_guard.py"], {stdio:"pipe"});
+    const existing = execFileSync("git", ["show", "f6a140d0721da32dacb706f88d04a9a03bbfccb8:web/src/web-version.ts"], {encoding:"utf8"});
+    assert.equal(web, existing);
+    assert.match(web, /WEB_VERSION = "3\.3\.23"/);
+  } else assert.match(web, webE210 ? /WEB_VERSION = "3\.3\.8"/ :
     webE209 ? /WEB_VERSION = "3\.3\.7"/ :
     webE185 ? /WEB_VERSION = "3\.3\.6"/ :
     webE175 ? /WEB_VERSION = "3\\.3\\.5"/ :

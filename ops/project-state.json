@@ -7694,18 +7694,18 @@
     "protocol": "docs/CHANGE_CONTINUITY_PROTOCOL.md",
     "current_change_id": "D173",
     "journal": "ops/change-continuity/D173.json",
-    "working_branch": "fix/d173-e541-release-recovery",
-    "pr": 1017,
-    "latest_checkpoint_id": "D173-E541",
-    "checkpoint_date_vn": "2026-12-11",
+    "working_branch": "feat/d173-e541-lite-field-ui",
+    "pr": 1018,
+    "latest_checkpoint_id": "D173-E542",
+    "checkpoint_date_vn": "2026-12-12",
     "capture_policy": "AGGREGATE_ALL_MATERIAL_FACTS_IN_ATOMIC_BATCH__VERIFY_READBACK__NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
-    "owner_release_gate": "E541_OWNER_APPROVED_SCOPED_RECOVERY__STABLE_OWNER_GATED",
+    "owner_release_gate": "E542_OWNER_APPROVED_LITE_SCOPED_ROLLOUT__MANDATORY_GATES_RETAINED",
     "repo_not_available": "REPO_NOT_VERIFIED__NO_INFERRED_STATUS_OR_MUTATION",
     "write_not_available": "CHECKPOINT_NOT_SAVED__DO_NOT_CLAIM_DURABLE",
-    "working_pr": 1017,
-    "active_working_branch": "fix/d173-e541-release-recovery",
-    "working_pr_lifecycle": "COMPATIBILITY_PARTIAL_DEPLOY__WORKER_RTDB_PASS__FIRESTORE_AGENT196_RECOVERY_PENDING",
+    "working_pr": 1018,
+    "active_working_branch": "feat/d173-e541-lite-field-ui",
+    "working_pr_lifecycle": "E542_LITE_FIELD_SOURCE_CANDIDATE__EXACT_CI_AND_RELEASE_PENDING",
     "cleanup_branch": "chore/d173-e540-cancellation-receipt"
   },
   "d167_web_visual_layout_20261012": {
@@ -15677,6 +15677,266 @@
       "status": "COMPATIBILITY_PARTIAL_DEPLOY__WORKER_RTDB_PASS__FIRESTORE_AGENT196_RECOVERY_PENDING",
       "provider_mutation_scope": "Existing Firestore Rules and Agent196 OTA only; Worker/RTDB exact prior PASS reused; no new index, resource, PDA, Host14, D172, Stable or accepted base change",
       "pr": 1017
+    },
+    "field_followup": {
+      "checkpoint": "D173-E542",
+      "pr": 1018,
+      "working_branch": "feat/d173-e541-lite-field-ui",
+      "base_sha": "f6a140d0721da32dacb706f88d04a9a03bbfccb8",
+      "owner_code_approved": true,
+      "owner_release_approved": true,
+      "source_status": "OWNER_FIELD_DEFERRED__EXACT_TECHNICAL_SOURCE_VERIFIED__PROTECTED_RUNTIME_PENDING",
+      "runtime_authorization": {
+        "source_sha": "d53ed42b051d3690ff9f0c6fe45ebbcf07be61bd",
+        "owner_release_approved": true,
+        "source_reviewed": true,
+        "picker_roster_source_verified": true,
+        "direct_policy_ci_verified": true,
+        "internet_transport_ready": false,
+        "office_excluded": true,
+        "office_fallback_used": false,
+        "native_visual_verified": true,
+        "remote_excluded": true,
+        "field_acceptance": "POST_RELEASE_FIELD_ONLY",
+        "field_pass": false
+      },
+      "field_acceptance_deferral": {
+        "checkpoint": "D173-E542",
+        "pr": 1018,
+        "version": "1.0.0",
+        "owner_approved": true,
+        "mode": "POST_RELEASE_FIELD_ONLY",
+        "field_pass": false,
+        "internet_transport_verified": false,
+        "mixed_fleet_verified": false,
+        "usage_verified": false,
+        "automated_ci_retained": true,
+        "security_gates_retained": true,
+        "runtime_readback_required": true,
+        "candidate_publication_forbidden": true,
+        "date_vn": "2026-12-12"
+      },
+      "official_version": "1.0.0",
+      "prior_candidate_sha": "38d7ca3a865af088235d1f1ad4b64c67f5d307fe",
+      "prior_native_run": 48855598450,
+      "prior_emulator_run": 48855598267,
+      "prior_emulator_job": 150232403279,
+      "code_pass": false,
+      "ci_pass": false,
+      "release_pass": false,
+      "field_pass": false,
+      "owner_pass": false,
+      "compatibility_runtime_receipt": {
+        "pr": 1017,
+        "merge": "f6a140d0721da32dacb706f88d04a9a03bbfccb8",
+        "agent196_run": 48850589165,
+        "firestore_run": 48850588910
+      },
+      "realtime_scope": "ACTIONABLE_PICKER_ONLY__EXISTING_SIGNAL_AND_VISIBLE_5M_RECONCILIATION__NO_AGENT_WEB_OTHER_PDA_ROSTER",
+      "picker_only_roster": {
+        "owner_approved": true,
+        "date_vn": "2026-12-12",
+        "status": "NATIVE_AND_SCOPED_CI_PASS__OWNER_FIELD_DEFERRED",
+        "verified_source": "d53ed42b051d3690ff9f0c6fe45ebbcf07be61bd",
+        "excluded": [
+          "AGENT_STABLE",
+          "AGENT_LITE",
+          "WEB",
+          "ANDROID_OTHER"
+        ],
+        "retained": [
+          "PICKER_KICK",
+          "PICKER_CHAT",
+          "PICKER_CALL",
+          "PICKER_END",
+          "E140_UNLOCK",
+          "PICKLIST_PRIMARY_READINESS"
+        ]
+      },
+      "release_blockers": [
+        "Protected PR1018 exact merge and Worker/Firestore deployment/readback",
+        "Official distribution receipt, exact artifact and OTA digest readback"
+      ],
+      "latest_source_repair": {
+        "prior_sha": "f2a8d61d37c5979a2a16d8169451faecc36acc61",
+        "failed_run": 48857636768,
+        "root_cause": "D171_HISTORICAL_PR_GATE_MISSING_E542_EXACT_SCOPE",
+        "status": "PR_ONLY_EXACT_SOURCE_GUARD_ROUTE__FULL_EMULATOR_AND_DEPLOY_GATE_PRESERVED__RETEST_PENDING"
+      },
+      "latest_verified_candidate": {
+        "sha": "d53ed42b051d3690ff9f0c6fe45ebbcf07be61bd",
+        "ci": {
+          "success": 35,
+          "failure": 5,
+          "skipped": 31
+        },
+        "native_run": 48981052335,
+        "artifact_id": 16619374352,
+        "artifact_digest": "sha256:932ebf54dd218d04e485431e7cc049dfd0ecb5e215b2d490928461bd218a65e1",
+        "exe_sha256": "bb19a68aaa36b097ef8936770df529f82c5e6da6f48bc2f210d875bcc8c446bf",
+        "exe_bytes": 6726144,
+        "scope_run": 48981052363,
+        "authority_run": 48981052741,
+        "state_run": 48981052593,
+        "d172_run": 48981052374,
+        "status": "EXACT_NATIVE_SCOPED_AND_APPLICABLE_REGRESSIONS_PASS__FIVE_LEGACY_FAILURES__FIELD_DEFERRED_RUNTIME_PENDING"
+      },
+      "runtime_failure_review": {
+        "source_sha": "d53ed42b051d3690ff9f0c6fe45ebbcf07be61bd",
+        "verified": true,
+        "required_checks_excluded": false,
+        "nonblocking_run_ids": {
+          "D167 predeploy product verify (no deployment)": 48981052327,
+          "D173 E190 Agent native Web Confirm CODE ONLY": 48981052663,
+          "D173-E060 VPS Usage Agent Isolation & Regression": 48981052710,
+          "UI Design Guard": 48981052633,
+          "D173 E086 Worker Hibernation Regression / D172": 48981052666
+        },
+        "evidence_run_id": 48981052363,
+        "evidence_job": 150653760075,
+        "evidence_artifact_id": 16619314590,
+        "evidence_artifact_digest": "sha256:0f97f2065ad10d03c1211111c436bfd51839104cbd6057302ac759fff5288ee4",
+        "review_scope": "Exact immutable-base diagnostic reproduces five actual historical failures; relevant required checks pass. E019/D170 comparison review-required but actual current workflows PASS. No required checks excluded or failures marked PASS."
+      },
+      "neutral_ui_and_kick_candidate": {
+        "status": "PRIOR_NATIVE_SCOPED_PASS__NEW_VISUAL_AND_DUAL_EDITION_GATE_RETEST_PENDING",
+        "prior_sha": "ae75bb22b3dfc5ee5d8af891a0cd3604f3250304",
+        "prior_native_run": 48865073572,
+        "prior_scoped_run": 48865073542,
+        "scope": "LITE_NEUTRAL_LAYOUT_AND_EXACT_KICK_RECEIPT__NO_PROVIDER_OR_HOST_CHANGE",
+        "remaining": [
+          "native screenshot DPI",
+          "real kick PDA logout and mixed fleet",
+          "Office scoped transport",
+          "complete roster events",
+          "approved Remote transport and security scope",
+          "official gates"
+        ],
+        "verified_source_sha": "946378bfe86ca8ae4a793dc2c96c538d587b982f",
+        "verified_native_run": 48866238428,
+        "verified_scoped_run": 48866238532,
+        "artifact_id": 16564963877,
+        "exe_sha256": "6fd0606836f4be7da13a5bb76705ac050c9a3b2f930ac915c3d3e31ed2d00aec",
+        "exe_bytes": 6709760,
+        "ci": {
+          "success": 26,
+          "failure": 7,
+          "skipped": 25
+        },
+        "kick_signal_failure_convergence": "CODED_EXACT_WORKER_CALLBACK__REGRESSION_AND_SHARED_GATES_PENDING"
+      },
+      "roster_reconnect_repair": {
+        "status": "EXACT_NATIVE_AND_SCOPED_CI_PASS",
+        "scope": "LITE_ONLY_GRPC_DENIAL_COOLDOWN__CURRENT_RESET__NO_REPEATED_PRE_CURRENT_ROSTER_READS",
+        "prior_sha": "e90dbea81fc3932ffc0c51e41d625052a200b75e",
+        "verified_sha": "20b9284f09e086fe66c7445b8235d218475a6214"
+      },
+      "interactive_event_repair": {
+        "status": "EXACT_NATIVE_AND_SCOPED_CI_PASS",
+        "scope": "BETA_ONLY_WEB_REPORTER_ADMIN_PICKPACK_ADMIN_ROOT_ANDROID_REPORTER_ADMIN_LOGIN_LOGOUT_AND_WEB_REVOKE__ONE_BEST_EFFORT_EXISTING_DATA_FREE_SIGNAL_PER_ELIGIBLE_EVENT",
+        "remaining": "Main Agent fleet/connection event coverage, actual authenticated convergence and usage",
+        "verified_sha": "8a6c01b08cab794bd07e35e6661d71979881c049"
+      },
+      "owner_core_release_scope_split": {
+        "approved": true,
+        "date_vn": "2026-12-12",
+        "remote_deferred": true,
+        "historical_remote_source": "b34288fead0e8eb268c27714cbe33130c53cf5d7",
+        "status": "CORE_ONLY_SOURCE_SCOPE_SPLIT__EXACT_CI_AND_REMAINING_CORE_GATES_PENDING"
+      },
+      "non_wms_diagnostic_core": {
+        "status": "LOOPBACK_TLS_AND_DUAL_NATIVE_CI_PASS__CROSS_DEVICE_PROVIDER_FIELD_AND_RELEASE_BLOCKED",
+        "transport_id": "d173-e542-local-diagnostic-inproc-v1",
+        "default_enabled": false,
+        "wms_access": false,
+        "external_network": false,
+        "implemented": [
+          "ephemeral_single_use_token",
+          "local_in_process_offer_answer_adapter",
+          "managed_host_startup_exclusion",
+          "local_signaling_interface",
+          "bounded_monotonic_idle_timeout_and_kill_switch",
+          "pure_wss_endpoint_hostname_cidr_and_literal_ice_filter",
+          "disabled_wss_contract_only",
+          "logical_status_target_auth_guard_no_os_browser_or_profile_access",
+          "shared_default_off_local_controller_and_tray_kill_status",
+          "both_native_executable_selftests",
+          "typed_data_free_signaling_interface",
+          "wss_code_only_connection_implementation_and_strict_upgrade_parser",
+          "immutable_empty_wss_allowlist_and_peer_route_activation_denial",
+          "session_bound_typed_local_exchange_no_raw_payload",
+          "local_and_wss_replay_order_and_absolute_deadline",
+          "ci_only_actual_loopback_tls_websocket_test"
+        ],
+        "remaining": [
+          "approved_registered_WSS_endpoint_and_peer_route_authority",
+          "actual_authenticated_cross_device_on_demand_session_and_native_TLS_integration",
+          "production_idle_socket_capture_remote_bytes_measurement"
+        ],
+        "code_pass": false,
+        "ci_pass": false,
+        "activation": false,
+        "release_pass": false,
+        "prior_local_core_ci": {
+          "sha": "adc86cd5b1e72934013335eff1430cae0cb773f3",
+          "run": 48920621826,
+          "status": "PASS"
+        },
+        "latest_verified_source": {
+          "sha": "44cb501620e292a935afb43cd05372920e5586ee",
+          "core_run": 48926457370,
+          "native_run": 48926457464,
+          "scoped_run": 48926457430,
+          "synthetic_run": 48926457445,
+          "d172_run": 48926457449,
+          "authority_run": 48926457559,
+          "state_run": 48926457390,
+          "overall_readback": {
+            "skipped": 27,
+            "success": 33,
+            "failure": 14,
+            "in_progress": 2
+          }
+        },
+        "latest_owner_scope": "2026-12-12_NON_WMS_EXISTING_WORKER_DO_CONDITIONAL__FULL_GATED_RELEASE__NO_NEW_RESOURCE_OR_STABLE"
+      },
+      "remote_wms": {
+        "status": "OWNER_PROJECT_APPROVED__SECURITY_RESOURCE_AND_TRANSPORT_REVIEW_BLOCKED__NOT_IMPLEMENTED",
+        "synthetic_fixture": "SOURCE_CANDIDATE__EXACT_CI_PENDING__NO_PRODUCTION_TRANSPORT",
+        "owner_code_approved": true,
+        "owner_external_transmission_approval_reported": true,
+        "owner_enterprise_authorization_reported_previously": true,
+        "enterprise_scope_independently_verified": false,
+        "approved_transport": "PROPOSED_WEBRTC_P2P__NOT_VERIFIED_OR_REGISTERED",
+        "scope": "EMERGENCY_ONLY__MANAGED_WMS_BROWSER_ONLY__VERIFIED_PERMITTED_INTERNET_BOTH_ENDPOINTS__LOCAL_CONSENT__NO_RECORDING_CLIPBOARD_FILE_TRANSFER__NO_OFFICE_FALLBACK",
+        "credential_scope": "REPO_OWNER_APPROVES_EXTERNAL_TRANSMISSION_FOR_REMOTE__MAIN_SCOPE_STILL_PROHIBITS_EXTERNAL_WMS_AUTH_MATERIAL__NO_INFERRED_ENTERPRISE_EXCEPTION",
+        "resource_scope": "EXISTING_REGISTERED_WORKER_FIREBASE_COORDINATION_ONLY__NO_APPROVED_STUN_TURN_OR_INTERACTIVE_MEDIA_TRANSPORT",
+        "activation": false,
+        "release_pass": false
+      },
+      "network_release_scope": {
+        "owner_approved": true,
+        "date_vn": "2026-12-12",
+        "mode": "APPROVED_DIRECT_INTERNET_ONLY",
+        "office_support": "EXCLUDED_NOT_VERIFIED",
+        "office_fallback_forbidden": true,
+        "internet_transport_verified": false,
+        "proxy_policy_source": "FAIL_CLOSED_WINDOWS_PROXY_AND_ENVIRONMENT_REFUSAL__EXACT_NATIVE_CI_PASS__ACTUAL_TRANSPORT_UNVERIFIED"
+      },
+      "native_visual_review": {
+        "source_sha": "d53ed42b051d3690ff9f0c6fe45ebbcf07be61bd",
+        "run_id": 48981052335,
+        "artifact_id": 16619596795,
+        "archive_sha256": "3baca725be225775e7c7a8a86b07d96ebde833ac4a2fb4ada0dbaafe8edaa865",
+        "status": "HOSTED_WINDOWS_FIXTURE_ALIGNMENT_AND_VISUAL_PASS",
+        "inspected": [
+          "guest-1044x720",
+          "signed-in-fixture-1044x720",
+          "signed-in-fixture-850x550",
+          "unavailable-fixture-1044x720"
+        ],
+        "field_pass": false
+      }
     }
   }
 }

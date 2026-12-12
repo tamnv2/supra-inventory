@@ -153,7 +153,7 @@ jobs:
             }
             python3 tools/d173_e182_agent181_release_gate.py --component agent --preflight
             echo 'E182_AGENT181_AGENT_ONLY__ANDROID125_SIGNING_DENIED__D172_UNCHANGED'
-          elif [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$GITHUB_HEAD_REF" = "feat/d173-e541-agent-lite" ]; then
+          elif [ "$GITHUB_EVENT_NAME" = "pull_request" ] && { [ "$GITHUB_HEAD_REF" = "feat/d173-e541-agent-lite" ] || [ "$GITHUB_HEAD_REF" = "feat/d173-e541-lite-field-ui" ]; }; then
             set +e
             denial="$(python3 tools/d173_e126_release_gate.py --component android --preflight 2>&1)"
             result=$?

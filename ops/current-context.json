@@ -18,15 +18,15 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E541",
-    "pr": 1017,
-    "branch": "fix/d173-e541-release-recovery",
-    "status": "COMPATIBILITY_PARTIAL_DEPLOY__WORKER_RTDB_PASS__FIRESTORE_AGENT196_RECOVERY_PENDING",
+    "checkpoint_id": "D173-E542",
+    "pr": 1018,
+    "branch": "feat/d173-e541-lite-field-ui",
+    "status": "E542_LITE_FIELD_SOURCE_CANDIDATE__EXACT_CI_AND_RELEASE_PENDING",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
-    "scope": "E541 exact release-only recovery; Worker/RTDB already deployed, Firestore/Agent196 pending, official Lite separately gated"
+    "scope": "E542 field UI, scoped roster signal and Picker unlock; exact CI and official release gated"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",
@@ -398,5 +398,15 @@
       "retired_signing_secret_removal": "NOT_VERIFIED",
       "historical_git_audit": "PRESERVED_NOT_IMPLEMENTATION_AUTHORITY"
     }
+  },
+  "agent_lite_field_followup": {
+    "checkpoint": "D173-E542",
+    "pr": 1018,
+    "branch": "feat/d173-e541-lite-field-ui",
+    "status": "E542_LITE_FIELD_SOURCE_CANDIDATE__EXACT_CI_AND_RELEASE_PENDING",
+    "source_base": "f6a140d0721da32dacb706f88d04a9a03bbfccb8",
+    "official_release": false,
+    "field_pass": false,
+    "owner_pass": false
   }
 }

@@ -88,7 +88,7 @@ jobs:
         run: |
           set -euo pipefail
           subject="$(git log -1 --format=%s)"
-          if [[ "$subject" == D173-E541_AGENT196_RUNTIME_RELEASE:* ]]; then
+          if [[ "$subject" == D173-E541_AGENT196_RUNTIME_RELEASE:* || "$subject" == D173-E542_LITE_CORE_RUNTIME_RELEASE:* ]]; then
             GH_TOKEN="${{ github.token }}" python3 tools/d173_e541_runtime_release_gate.py --component worker
           elif [[ "$subject" == D173-E298_PICKFACE_SKU_PRODUCTION_RELEASE:* ]]; then
             python3 tools/d173_e298_pickface_release_gate.py
@@ -224,7 +224,7 @@ jobs:
           # E165/E167 Owner-approved Production changes ONLY the Web log cadence.
           # Validate its precise replacement instead of blocking a correct release
           # with obsolete literal source checks.
-          if [[ "$(git log -1 --format=%s)" == D173-E541_AGENT196_RUNTIME_RELEASE:* || "$(git log -1 --format=%s)" == D173-E298_PICKFACE_SKU_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E278_AGENT194_CONFIRM_INCIDENT_PROD_RELEASE:* || "$(git log -1 --format=%s)" == D173-E294_WEB3323_ROLLBACK_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E291_WEB3325_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E286_WEB3324_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E270_WEB3323_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E268_WEB3322_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E265_WEB3321_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E262_WEB3320_RECOVERY_RELEASE:* || "$(git log -1 --format=%s)" == D173-E261_WEB3320_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E258_WEB3319_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E253_WEB3318_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E249_WEB3317_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E244_WEB3316_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E237_WEB3315_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E233_WEB3314_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E230_WEB3313_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E227_WEB3312_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E223_WEB3311_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E217_WEB3310_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E214_WEB339_FIELD_REPAIR_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E210_WEB338_FIELD_REPAIR_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E209_WEB337_RESULTS_WORKER_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E185_AGENT184_WEB336_WORKER_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E175_UNIFIED_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E165_FULL_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E170_DIAGNOSTICS_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D172-E057_RELEASE:* || "$(git log -1 --format=%s)" == D172-E059_WORKER_ONLY:* || "$(git log -1 --format=%s)" == D172-E060_WORKER_ONLY:* || "$(git log -1 --format=%s)" == D172-E064_WORKER_ONLY:* ]]; then
+          if [[ "$(git log -1 --format=%s)" == D173-E541_AGENT196_RUNTIME_RELEASE:* || "$(git log -1 --format=%s)" == D173-E542_LITE_CORE_RUNTIME_RELEASE:* || "$(git log -1 --format=%s)" == D173-E298_PICKFACE_SKU_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E278_AGENT194_CONFIRM_INCIDENT_PROD_RELEASE:* || "$(git log -1 --format=%s)" == D173-E294_WEB3323_ROLLBACK_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E291_WEB3325_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E286_WEB3324_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E270_WEB3323_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E268_WEB3322_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E265_WEB3321_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E262_WEB3320_RECOVERY_RELEASE:* || "$(git log -1 --format=%s)" == D173-E261_WEB3320_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E258_WEB3319_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E253_WEB3318_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E249_WEB3317_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E244_WEB3316_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E237_WEB3315_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E233_WEB3314_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E230_WEB3313_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E227_WEB3312_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E223_WEB3311_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E217_WEB3310_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E214_WEB339_FIELD_REPAIR_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E210_WEB338_FIELD_REPAIR_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E209_WEB337_RESULTS_WORKER_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E185_AGENT184_WEB336_WORKER_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E175_UNIFIED_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E165_FULL_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D173-E170_DIAGNOSTICS_PRODUCTION_RELEASE:* || "$(git log -1 --format=%s)" == D172-E057_RELEASE:* || "$(git log -1 --format=%s)" == D172-E059_WORKER_ONLY:* || "$(git log -1 --format=%s)" == D172-E060_WORKER_ONLY:* || "$(git log -1 --format=%s)" == D172-E064_WORKER_ONLY:* ]]; then
             grep -Fq 'const minuteOfDay = (Number(parts.hour || 0) % 24) * 60 + Number(parts.minute || 0);' web/src/runtime-logger.ts
             grep -Fq 'const candidates = [0, 360, 480, 600, 720, 840, 960, 1080, 1200, 1320];' web/src/runtime-logger.ts
             grep -Fq 'return `${parts.year}${parts.month}${parts.day}-${slot}`;' web/src/runtime-logger.ts
@@ -323,7 +323,7 @@ jobs:
           # cannot reuse Agent158/159 release authority.
           # E140 shares the EXISTING Worker; no Apps Script Gateway or D172
           # mutation, and Worker must deploy before Agent166/Android126.
-          if [[ "$(git log -1 --format=%s)" == D173-E541_AGENT196_RUNTIME_RELEASE:* ]]; then
+          if [[ "$(git log -1 --format=%s)" == D173-E541_AGENT196_RUNTIME_RELEASE:* || "$(git log -1 --format=%s)" == D173-E542_LITE_CORE_RUNTIME_RELEASE:* ]]; then
             python3 tools/d173_e541_runtime_release_gate.py --component worker
             echo "E541_EXISTING_GATEWAY_AND_PROVIDER_CONFIG_IMMUTABLE"
             exit 0
@@ -869,14 +869,14 @@ jobs:
           exit 1
 
       - name: E541 read back existing D166 secret name without mutation
-        if: startsWith(github.event.head_commit.message, 'D173-E541_AGENT196_RUNTIME_RELEASE:')
+        if: (startsWith(github.event.head_commit.message, 'D173-E541_AGENT196_RUNTIME_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E542_LITE_CORE_RUNTIME_RELEASE:'))
         working-directory: service
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN_INVENTORY_BETA }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID }}
         run: npx --yes wrangler@4 secret list --config wrangler.beta.toml | jq -e 'any(.[]; .name=="D166_CF_READ_TOKEN")' >/dev/null
       - name: D166 install Worker read-only secret after Beta health PASS
-        if: "!startsWith(github.event.head_commit.message, 'D173-E541_AGENT196_RUNTIME_RELEASE:')"
+        if: "!(startsWith(github.event.head_commit.message, 'D173-E541_AGENT196_RUNTIME_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E542_LITE_CORE_RUNTIME_RELEASE:'))"
         working-directory: service
         shell: bash
         env:

@@ -33,7 +33,8 @@ namespace SupraAgentLite {
                 if(uri.Scheme!="https"||!string.IsNullOrEmpty(uri.UserInfo)||!uri.IsDefaultPort||
                   (i==0?uri.Host!="github.com":uri.Host!="release-assets.githubusercontent.com"&&uri.Host!="objects.githubusercontent.com"))
                     throw new InvalidOperationException("OTA_REDIRECT_DENIED");
-                var req=(HttpWebRequest)WebRequest.Create(uri);req.AllowAutoRedirect=false;req.Timeout=15000;req.ReadWriteTimeout=30000;req.UserAgent="SUPRA-Agent-Lite/1.0.0";
+                DirectInternetPolicy.Require(uri);
+                var req=(HttpWebRequest)WebRequest.Create(uri);req.Proxy=new DirectInternetPolicy();req.AllowAutoRedirect=false;req.Timeout=15000;req.ReadWriteTimeout=30000;req.UserAgent="SUPRA-Agent-Lite/1.0.0";
                 var response=(HttpWebResponse)req.GetResponse();
                 var code=(int)response.StatusCode;
                 if(code>=300&&code<400){

@@ -429,7 +429,8 @@ if (process.env.GITHUB_EVENT_NAME === "pull_request" &&
   execFileSync("python3", ["tools/d173_e185_release_gate.py",
     "--component", "worker", "--preflight"], { stdio: "pipe" });
   console.log("D173_E185_SQLITE_TEST_PASS__E097_OLD_RELEASE_DENIED");
-} else if(process.env.GITHUB_EVENT_NAME==="pull_request"&&process.env.GITHUB_HEAD_REF==="feat/d173-e541-agent-lite"){
+} else if(process.env.GITHUB_EVENT_NAME==="pull_request"&&
+          ["feat/d173-e541-agent-lite","feat/d173-e541-lite-field-ui"].includes(process.env.GITHUB_HEAD_REF)){
   // Every original runtime/SQLite assertion above remains mandatory.
   const denied=spawnSync("python3",["tools/d173_e097_release_gate.py","--component","worker","--preflight"],{encoding:"utf8"});
   assert.equal(denied.error,undefined);

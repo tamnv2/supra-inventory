@@ -81,7 +81,7 @@ jobs:
             fi
             python3 tools/d173_e175_release_gate.py --component worker --preflight
             echo "E175_NEW_WORKER_SCOPE__E127_GRANT_DENIED__D172_REGRESSION_PASS"
-          elif [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$GITHUB_HEAD_REF" = "feat/d173-e541-agent-lite" ]; then
+          elif [ "$GITHUB_EVENT_NAME" = "pull_request" ] && { [ "$GITHUB_HEAD_REF" = "feat/d173-e541-agent-lite" ] || [ "$GITHUB_HEAD_REF" = "feat/d173-e541-lite-field-ui" ]; }; then
             # Log archive and D172 runtime tests above remain mandatory.
             set +e
             denial="$(python3 tools/d173_e127_release_gate.py --component worker --preflight 2>&1)"
