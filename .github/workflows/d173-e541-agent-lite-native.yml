@@ -6,6 +6,14 @@ on:
       - ".github/workflows/d173-e541-agent-lite-native.yml"
       - "relay-agent/**"
       - "service/src/d173-agent-lite-auth.ts"
+      - "service/src/auth.ts"
+      - "service/src/core.ts"
+      - "service/src/index.ts"
+      - "service/src/firestore-projection.ts"
+      - "service/src/read-model-core.ts"
+      - "firebase/firestore.rules"
+      - "firebase/database.rules.json"
+      - "relay-agent-webview2-host/**"
 permissions:
   contents: read
 jobs:
@@ -44,7 +52,14 @@ jobs:
           Build-Lite '1.0.0' $asset
           $target = Join-Path $root 'Renamed Lite.exe'
           Copy-Item $asset $target
-          Test-Lite $target
+          # Actual native rendering from the exact candidate, isolated fixture
+          # only; the --self-test form never restores or issues an account.
+          $env:SUPRA_LITE_UI_EVIDENCE_DIR = Join-Path $env:RUNNER_TEMP 'e542-ui-evidence'
+          try {
+            Test-Lite $target
+            $screens = @(Get-ChildItem $env:SUPRA_LITE_UI_EVIDENCE_DIR -Filter '*.png')
+            if ($screens.Count -ne 4 -or @($screens | Where-Object { $_.Length -lt 1000 }).Count -ne 0) { throw 'Native layout evidence missing' }
+          } finally { Remove-Item Env:SUPRA_LITE_UI_EVIDENCE_DIR -ErrorAction SilentlyContinue }
           if (@(Get-ChildItem $root -File).Count -ne 1) { throw 'Portable EXE emitted sidecar files' }
           $stable = Join-Path $env:RUNNER_TEMP 'stable-v195-e541'
           New-Item -ItemType Directory -Force $stable | Out-Null
@@ -125,6 +140,11 @@ jobs:
         with:
           name: agent-lite-windows-candidate
           path: relay-agent-lite/dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-lite-native-ui-evidence
+          path: ${{ runner.temp }}/e542-ui-evidence/*.png
+          if-no-files-found: error
 
   native-agent196:
     runs-on: windows-latest

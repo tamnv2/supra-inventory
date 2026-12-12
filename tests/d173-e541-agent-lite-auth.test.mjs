@@ -29,6 +29,11 @@ function harness() {
     const u=new URL(url);
     if(u.hostname==="www.googleapis.com")return Response.json({keys:[publicJwk]},{headers:{"cache-control":"max-age=3600"}});
     assert.equal(u.hostname,"firestore.googleapis.com");
+    if(u.pathname.endsWith("/relay_poc_coordination/lite_roster_signal")){
+      assert.equal(init.method,"PATCH");const data=JSON.parse(init.body).fields;
+      assert.deepEqual(Object.keys(data).sort(),["changed_at_ms","revision","schema_version"]);
+      return Response.json({});
+    }
     assert.match(u.pathname,/\/relay_poc_agent_sessions\/admin%3Atest$/);
     const method=init.method||"GET";
     if(method==="GET")return stored?Response.json(stored):new Response(null,{status:404});
@@ -153,4 +158,79 @@ test("signed Lite markers cannot fall back to legacy channel-less Agent access",
   }
   const old=await fakeId({app_role:"ADMIN",app_base_role:"ADMIN"});
   assert.equal((await h.auth.verifyFirebaseIdToken(old,"demo-lite")).sessionChannel,"");
+});
+
+test("actual Lite Worker kick callback: committed revoke still converges old socket and roster on Firestore signal failure",async()=>{
+  const worker=source("service/src/index.ts");
+  const marker="          kick: async (actor,target,requestId) => {";
+  const begin=worker.indexOf(marker);
+  const finish=worker.indexOf("\n          },\n        });",begin);
+  assert.ok(begin>=0&&finish>begin);
+  const callback=worker.slice(begin+"          kick: ".length,finish)+"\n          }";
+  const actor={userId:"fixture-agent",instance:"lite-"+"a".repeat(32)};
+  const target={user_id:"fixture-picker",firebase_uid:"fixture-uid",generation:7,notification_update_time:"2026-12-11T00:00:00Z"};
+  const requestId="fixture-kick-0001";
+  for(const failure of [false,true]){
+    const calls=[];
+    let activeGeneration=7;
+    const context={
+      env:{},Date,Number,JSON,Response,
+      json:(body,status=200)=>Response.json(body,{status}),
+      getUserByFirebaseUid:async()=>({user_id:target.user_id,role:"PICKER",base_role:"PICKER",status:"ACTIVE",android_session_generation:activeGeneration,android_session_started_at:"fixture"}),
+      coreStub:()=>({fetch:async(_url,init)=>{
+        const body=JSON.parse(init.body);
+        assert.equal(body.force_current,false);assert.equal(body.strict_generation,true);
+        assert.equal(body.revoked_generation,7);assert.equal(body.request_id,requestId);
+        assert.equal(body.issued_by_user_id,actor.userId);calls.push("core");
+        activeGeneration=8;
+        return Response.json({status:"android_session_revoked",revoked_generation:8});
+      }}),
+      publishPickerShiftCutoffRevocation:async(_env,input)=>{
+        assert.equal(input.revoked_generation,8);calls.push("signal");
+        if(failure)throw new Error("fixture-signal-unavailable");
+      },
+      closeUserRealtime:async(_env,user,channel,reason,generation)=>{
+        assert.equal(user,target.user_id);assert.equal(channel,"ANDROID");assert.equal(reason,"session-kicked");
+        assert.equal(generation,7);calls.push("close-old-generation");
+      },
+      deleteLiteNotificationTargetIfUnchanged:async(_env,user,version)=>{
+        assert.equal(user,target.user_id);assert.equal(version,target.notification_update_time);calls.push("conditional-notification");
+      },
+      refreshPickerProjectionBestEffort:async(_env,reason,removals)=>{
+        assert.equal(reason,"AGENT_KICK");assert.equal(removals[0].user_id,target.user_id);
+        assert.equal(removals[0].session_generation,8);calls.push("projection");
+      }
+    };
+    const invoke=vm.runInNewContext(ts.transpile("("+callback+")",{target:ts.ScriptTarget.ES2022}),context);
+    const response=await invoke(actor,target,requestId),body=await response.json();
+    assert.equal(response.status,failure?502:200);assert.equal(body.revoked_generation,8);
+    if(failure){assert.equal(body.error,"PICKER_SESSION_SIGNAL_FAILED");assert.equal(body.authority_revoked,true);}
+    else assert.equal(body.status,"OK");
+    assert.deepEqual(calls,["core","signal","close-old-generation","conditional-notification","projection"]);
+    calls.length=0;
+    assert.equal((await invoke(actor,target,requestId)).status,409);
+    assert.deepEqual(calls,[],"stale observed generation must not revoke a replacement");
+  }
+});
+
+test("E542 Picker-only roster omits interactive and fleet sources, preserves exact authority and readiness",async()=>{
+  const code=source("service/src/d173-agent-lite-auth.ts");
+  const start=code.indexOf('if (path === "/api/agent-lite/relay/roster"');
+  const end=code.indexOf('  if (path === "/api/agent-lite/relay/locks"',start);
+  assert.ok(start>=0&&end>start);
+  const body=code.slice(start,end);
+  assert.doesNotMatch(code,/interactiveRoster|readLiteSessionRoster/);
+  assert.doesNotMatch(source("service/src/index.ts"),/signalLiteInteractiveRoster|interactiveRoster: actor/);
+  const row={row_kind:"PICKER",role:"PICKER",channel:"ANDROID",can_manage:true,generation:4};
+  let state={status:"OK",ready:true,rows:[row]},reads=0;
+  const run=vm.runInNewContext(ts.transpile("(async function(path,request,store,actor){"+body+"})",{target:ts.ScriptTarget.ES2022}),{
+    reply:(value,status=200)=>({value,status})
+  });
+  const store={roster:async()=>{reads++;return state;}};
+  const result=await run("/api/agent-lite/relay/roster",{method:"GET"},store,{});
+  assert.equal(result.value,state);assert.equal(result.status,200);assert.equal(reads,1);
+  state={status:"SESSION_REPLACED",rows:[]};
+  assert.equal((await run("/api/agent-lite/relay/roster",{method:"GET"},store,{})).status,401);
+  state={status:"UNAVAILABLE",rows:[]};
+  assert.equal((await run("/api/agent-lite/relay/roster",{method:"GET"},store,{})).status,503);
 });

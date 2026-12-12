@@ -145,3 +145,22 @@ test("Lite roster reads real current session claims only; Stable replacement dis
  assert.equal(measured.requests,10);
  console.log("E541_EMULATOR_ROSTER_SUBMIT_USAGE "+JSON.stringify(measured)+" (explicit Firestore requests/document operations only; not billable usage, DO or production)");
 });
+
+test("E140 Lite lock listing and exact-version reset; revoked session and stale lock denied",async()=>{
+  const a=actor("9"),key="9".repeat(32),path="relay_poc_rate_limits/"+key;
+  await seed("relay_poc_agent_sessions/"+a.uid,claim(a));
+  await seed(path,{picker_user_id:s("fixture-picker"),picker_uid:s("fixture-uid"),locked_until_ms:n(Date.now()+60000),lock_level:n(2),strike_count:n(4),last_request_id:s("fixture-request")});
+  const list=await store.lockedPickers(a);assert.equal(list.status,"OK");
+  const row=list.rows.find(x=>x.key===key);assert.ok(row);assert.equal(row.picker_uid,undefined);assert.equal(row.last_request_id,undefined);
+  await seed(path,{...(await doc(path)).fields,lock_level:n(3)});
+  assert.equal((await store.unlockPicker(a,key,row.update_time)).status,"LOCK_CHANGED");
+  const current=(await doc(path)).updateTime;
+  await seed("relay_poc_agent_sessions/"+a.uid,claim({...a,instance:"lite-"+"8".repeat(32)}));
+  assert.equal((await store.unlockPicker(a,key,current)).status,"SESSION_REPLACED");
+  assert.equal((await store.lockedPickers(a)).status,"SESSION_REPLACED");
+  await seed("relay_poc_agent_sessions/"+a.uid,claim(a));
+  assert.equal((await store.unlockPicker(a,key,current)).status,"OK");
+  const saved=await doc(path);assert.equal(saved.fields.locked_until_ms.integerValue,"0");
+  assert.equal(saved.fields.picker_uid.stringValue,"fixture-uid");
+  assert.equal((await store.lockedPickers(a)).rows.some(x=>x.key===key),false);
+});

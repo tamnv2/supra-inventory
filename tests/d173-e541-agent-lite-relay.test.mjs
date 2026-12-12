@@ -109,9 +109,14 @@ test("roster actions bind exact session, target generation, role, idempotent cal
  h.set(name("relay_poc_coordination","agent_sync"),{schema_version:n(4),version:n(1),calls_json:s("[]"),sku_status_json:s("untouched"),
    fleet_json:s(JSON.stringify([{agent_instance_id:"stable-primary",machine:"Fixture PC",version:"195",role:"PRIMARY",heartbeat_at_ms:Date.now()},
    {agent_instance_id:actor.instance,machine:"Lite",version:"1.0.0",role:"PRIMARY"}]))});
- const fleet=(await h.store.roster(actor)).agent_rows;
- assert.equal(fleet.length,1);assert.equal(fleet[0].row_kind,"STABLE");assert.equal(fleet[0].can_manage,false);
- assert.equal(fleet[0].connection_status,"UNKNOWN");
+ const pickerOnly=await h.store.roster(actor);
+ assert.equal(pickerOnly.agent_rows,undefined);assert.equal(pickerOnly.fleet_status,undefined);
+ assert.equal(pickerOnly.rows.length,1);assert.equal(pickerOnly.rows[0].row_kind,"PICKER");
+ assert.equal(pickerOnly.rows[0].channel,"ANDROID");assert.equal(pickerOnly.rows[0].can_manage,true);
+ // Corrupt unrelated fleet metadata cannot break actionable Picker list.
+ const syncPath=name("relay_poc_coordination","agent_sync");
+ h.set(syncPath,{...h.docs.get(syncPath).fields,fleet_json:s("{invalid")});
+ assert.equal((await h.store.roster(actor)).rows.length,1);
  assert.equal((await h.store.contact(actor,"picker-1",3,"call",aid("a"),"","")).status,"TARGET_OR_SESSION_CHANGED");
  assert.equal((await h.store.contact({...actor,role:"PICKER"},"picker-1",4,"call",aid("a"),"","")).status,"INVALID");
  const call=aid("a");

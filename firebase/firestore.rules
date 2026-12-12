@@ -559,9 +559,17 @@ service cloud.firestore {
         );
       allow delete, list: if false;
     }
+    // E542: exact data-free roster invalidation; no Agent sync, HA, or
+    // Picker projection fields are exposed to Lite. Service account writes only.
+    match /relay_poc_coordination/lite_roster_signal {
+      allow get: if currentLiteSession();
+      allow list, create, update, delete: if false;
+    }
+
     match /relay_poc_coordination/{docId} {
       allow get, create, update, delete: if isAgentOperator()
-        && docId != 'vps_ready' && docId != 'vps_reclaim';
+        && docId != 'vps_ready' && docId != 'vps_reclaim'
+        && docId != 'lite_roster_signal';
       allow list: if false;
     }
 

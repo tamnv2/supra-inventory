@@ -14,6 +14,68 @@ if pr["head"]["ref"] == "fix/d173-e541-release-recovery":
     pr_scope()
     raise SystemExit(0)
 repo = "tamnv2/supra-inventory"
+if pr["head"]["ref"] == "feat/d173-e541-lite-field-ui":
+    base = "f6a140d0721da32dacb706f88d04a9a03bbfccb8"
+    head = pr["head"]["sha"]
+    require(pr["number"] == 1018 and pr["base"]["ref"] == "main" and pr["base"]["sha"] == base, "E542 exact PR/base")
+    require(pr["head"]["repo"]["full_name"] == repo and pr["base"]["repo"]["full_name"] == repo, "E542 repository")
+    require(git("merge-base", base, head) == base and git("rev-parse", "HEAD^{tree}") == git("rev-parse", head+"^{tree}"), "E542 exact tree")
+    allowed = set([".github/workflows/d171-deploy-isolated-test-rules.yml",".github/workflows/d173-e541-agent-lite-native.yml","relay-agent-lite/Program.cs","relay-agent-lite/FinalLayout.cs","service/src/firestore-projection.ts","service/src/d173-agent-lite-auth.ts","service/src/index.ts","firebase/firestore.rules","tools/d169-peer-test/test.cjs","tests/d173-e541-agent-lite-auth.test.mjs","ops/project-state.json","ops/change-continuity/D173.json","ops/authority-manifest.json","ops/current-context.json","docs/OWNER_DECISIONS.md","docs/D173_E541_LITE_FIELD_FOLLOWUP_2026-12-12.md","tools/d173_e541_source_guard.py","tests/d170-official-client-hosts.test.mjs",".github/workflows/d173-e175-source.yml",".github/workflows/d173-e126-badge-ci.yml",".github/workflows/d173-e127-source.yml","relay-agent-lite/RosterSync.cs","relay-agent-lite/SupraAgentLite.csproj","relay-agent-lite/GenerateLiteIcon.ps1","tests/d173-e541-agent-lite-firestore-integration.test.mjs"])
+    # E278 historical release remains denied; only its regression workflow may
+    # run for this exact current PR after the current source guard.
+    allowed.update({".github/workflows/d173-e278-agent194-confirm.yml", "tools/d173_e097_startup_regression.mjs", "tests/d170-d171-release-parity.test.mjs"})
+    allowed.add("tests/d173-e541-agent-lite-relay.test.mjs")
+    # Owner-approved direct-Internet-only scope also covers the existing Lite OTA client.
+    allowed.add("relay-agent-lite/LiteUpdater.cs")
+    allowed.update({"tools/d173_e542_release_gate.py", "tools/d173_e541_lite_release_gate.py", "tools/d173_e541_runtime_release_gate.py", "tools/d173_e541_baseline_failure_review.py", ".github/workflows/deploy-beta.yml", ".github/workflows/deploy-beta-firestore.yml", ".github/workflows/d173-e541-lite-official-release.yml"})
+    require(git("rev-parse",base+":web/src/web-version.ts")==git("rev-parse",head+":web/src/web-version.ts"), "E542 existing Web version immutable")
+    require(git("rev-parse",base+":tools/d173_e097_release_gate.py")==git("rev-parse",head+":tools/d173_e097_release_gate.py"), "E097 historic release gate immutable")
+    require(git("rev-parse",base+":tools/d173_e278_release_gate.py")==git("rev-parse",head+":tools/d173_e278_release_gate.py"), "E278 historic release gate immutable")
+    require(git("rev-parse",base+":.github/workflows/d173-e278-agent194-ota.yml")==git("rev-parse",head+":.github/workflows/d173-e278-agent194-ota.yml"), "E278 historic OTA immutable")
+    # Owner-approved release scope split: Remote is deferred, not accepted.
+    # Preserve every operational Agent/Host/resource file at the immutable base.
+    for protected in ("relay-agent/Program.cs", "relay-agent/SupraInventoryRelayAgent.csproj", "relay-agent-webview2-host/Program.cs", "ops/resource-registry.json"):
+        require(git("rev-parse",base+":"+protected)==git("rev-parse",head+":"+protected), "E542 core-only protected file: "+protected)
+    for lite_path in ("relay-agent-lite/Program.cs", "relay-agent-lite/SupraAgentLite.csproj"):
+        lite_source = Path(lite_path).read_text(encoding="utf-8")
+        require("SupraInventoryRemoteDiagnostics" not in lite_source and "remote-diagnostics/" not in lite_source and "remoteDiagnostics" not in lite_source, "E542 Remote excluded: "+lite_path)
+    require(git("rev-parse",base+":ops/project-scope.json")==git("rev-parse",head+":ops/project-scope.json"), "E542 immutable project scope")
+    changed = set(git("diff","--name-only",base,head).splitlines())
+    require(bool(changed) and changed <= allowed, "E542 unexpected paths: "+repr(sorted(changed-allowed)))
+    original = subprocess.check_output(["git","show",base+":firebase/firestore.rules"],text=True)
+    old = "    match /relay_poc_coordination/{docId} {\n      allow get, create, update, delete: if isAgentOperator()\n        && docId != 'vps_ready' && docId != 'vps_reclaim';\n      allow list: if false;\n    }"
+    new = "    // E542: exact data-free roster invalidation; no Agent sync, HA, or\n    // Picker projection fields are exposed to Lite. Service account writes only.\n    match /relay_poc_coordination/lite_roster_signal {\n      allow get: if currentLiteSession();\n      allow list, create, update, delete: if false;\n    }\n\n    match /relay_poc_coordination/{docId} {\n      allow get, create, update, delete: if isAgentOperator()\n        && docId != 'vps_ready' && docId != 'vps_reclaim'\n        && docId != 'lite_roster_signal';\n      allow list: if false;\n    }"
+    require(original.count(old)==1 and Path("firebase/firestore.rules").read_text(encoding="utf-8")==original.replace(old,new), "E542 exact signal-only Rules addition")
+    # Shared Worker change is narrowly pinned to the existing Lite kick callback.
+    # No other route, D172 business, legacy auth or provider behavior may change.
+    worker_base = subprocess.check_output(["git","show",base+":service/src/index.ts"],text=True)
+    kick_old = "            try{\n              // Existing monotonic maximum transform prevents a late signal\n              // from lowering a newer generation fence.\n              await publishPickerShiftCutoffRevocation(env,{user_id:target.user_id,firebase_uid:target.firebase_uid,\n                revoked_generation:generation,kicked_at_ms:Date.now()});\n            }catch{return json({error:\"PICKER_SESSION_SIGNAL_FAILED\",authority_revoked:true},502);}\n            await closeUserRealtime(env,target.user_id,\"ANDROID\",\"session-kicked\",target.generation);\n            await deleteLiteNotificationTargetIfUnchanged(env,target.user_id,target.notification_update_time).catch(()=>undefined);\n            await refreshPickerProjectionBestEffort(env,\"AGENT_KICK\",[{user_id:target.user_id,session_generation:generation}]).catch(()=>undefined);\n            return json({status:\"OK\",revoked_generation:generation});"
+    kick_new = "            let signalPublished=false;\n            try{\n              // Existing monotonic maximum transform prevents a late signal\n              // from lowering a newer generation fence.\n              await publishPickerShiftCutoffRevocation(env,{user_id:target.user_id,firebase_uid:target.firebase_uid,\n                revoked_generation:generation,kicked_at_ms:Date.now()});\n              signalPublished=true;\n            }catch{/* Core revoke is already committed; still converge other paths. */}\n            await closeUserRealtime(env,target.user_id,\"ANDROID\",\"session-kicked\",target.generation);\n            await deleteLiteNotificationTargetIfUnchanged(env,target.user_id,target.notification_update_time).catch(()=>undefined);\n            await refreshPickerProjectionBestEffort(env,\"AGENT_KICK\",[{user_id:target.user_id,session_generation:generation}]).catch(()=>undefined);\n            if(!signalPublished)return json({error:\"PICKER_SESSION_SIGNAL_FAILED\",authority_revoked:true,revoked_generation:generation},502);\n            return json({status:\"OK\",revoked_generation:generation});"
+    require(worker_base.count(kick_old)==1, "E542 exact Lite kick base")
+    worker_expected = worker_base.replace(kick_old,kick_new)
+    # Owner narrowed roster to actionable PDA Picker only; restore all unrelated
+    # interactive Worker paths byte-for-byte and remove the old Lite roster callback.
+    obsolete = "          interactiveRoster: actor => coreStub(env).fetch(\"https://inventory-core.internal/authorized/agent/lite-roster\",{\n            headers:{\"x-supra-auth-uid\":actor.uid,\"x-supra-session-channel\":\"AGENT_LITE\"}\n          }),\n"
+    require(worker_expected.count(obsolete)==1, "E542 exact obsolete callback")
+    worker_expected=worker_expected.replace(obsolete,"")
+    require(Path("service/src/index.ts").read_text(encoding="utf-8")==worker_expected, "E542 exact Lite kick and Picker-only scope")
+    state = json.loads(Path("ops/project-state.json").read_text())["d173_agent_lite"]["field_followup"]
+    journal = json.loads(Path("ops/change-continuity/D173.json").read_text())
+    entry = next(x for x in journal["entries"] if x["id"] == "D173-E542")
+    require(state["checkpoint"] == "D173-E542" and state["pr"] == 1018 and state["working_branch"] == "feat/d173-e541-lite-field-ui" and state["base_sha"] == base, "E542 state")
+    require(state.get("picker_only_roster", {}).get("owner_approved") is True, "E542 Picker-only Owner scope")
+    from d173_e542_release_gate import internet_only_scope
+    require(internet_only_scope(state), "E542 explicit Owner Internet-only release scope")
+    require(state["owner_code_approved"] is True and state["owner_release_approved"] is True and entry["owner_approval"] is True, "E542 Owner scope")
+    require(not state["release_pass"] and not state["field_pass"] and not state["owner_pass"] and not entry["field_pass"] and not entry["owner_pass"], "E542 no false receipts")
+    require(journal["accepted_base"] == "D171_LIMITED_OWNER_PASS" and journal["rust_v2"]["status"] == "CANCELLED" and Path("relay-agent/VERSION").read_text().strip() == "196", "E542 baseline")
+    # Owner requires common Agent/Lite changes to exercise both native editions.
+    # Retain both existing jobs and their exact self-tests; extend triggers only.
+    native = Path(".github/workflows/d173-e541-agent-lite-native.yml").read_text(encoding="utf-8")
+    for required in ('"relay-agent/**"', '"relay-agent-lite/**"', '"service/src/auth.ts"', '"service/src/core.ts"', '"service/src/index.ts"', '"service/src/firestore-projection.ts"', '"service/src/read-model-core.ts"', '"firebase/firestore.rules"', '"firebase/database.rules.json"', '"relay-agent-webview2-host/**"', "  native-lite:", "  native-agent196:", "--e541-lite-transport-self-test", "--self-test", "agent-lite-native-ui-evidence"):
+        require(required in native, "E542 common edition/native visual contract: "+required)
+    print("E542_SOURCE_SCOPE_PASS (not release authorization)")
+    raise SystemExit(0)
 base = "38c75cba7821271f0526685e893653c4acc0dd19"
 branch = "feat/d173-e541-agent-lite"
 require(pr["number"] == 1016 and pr["head"]["ref"] == branch, "PR/branch")

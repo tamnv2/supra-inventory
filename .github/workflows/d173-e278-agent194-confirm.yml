@@ -29,14 +29,28 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
-        with: {fetch-depth: 0}
+        with: {fetch-depth: 0, ref: '${{ github.event.pull_request.head.sha }}'}
       - uses: actions/setup-node@v4
         with: {node-version: "22"}
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
       - name: Owner scope, authority and branch continuity
         run: |
-          python3 tools/d173_e278_release_gate.py --preflight
+          if [ "$GITHUB_HEAD_REF" = "feat/d173-e541-lite-field-ui" ]; then
+            # Exact current PR scope, not permission to reuse the historical v194 release.
+            python3 tools/d173_e541_source_guard.py
+            set +e
+            denial="$(python3 tools/d173_e278_release_gate.py --preflight 2>&1)"
+            code=$?
+            set -e
+            if [ "$code" -eq 0 ] || [ "$denial" != "D173_E278_RELEASE_DENIED:VERSION_194_REQUIRED" ]; then
+              printf '%s\n' "$denial"
+              exit 1
+            fi
+            echo "E278 historic release denied; running current incident/HA and native regressions"
+          else
+            python3 tools/d173_e278_release_gate.py --preflight
+          fi
           python3 tools/authority_guard.py
           python3 tools/project_state_guard.py
           python3 tools/change_continuity_guard.py
@@ -58,6 +72,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+        with: {ref: '${{ github.event.pull_request.head.sha }}'}
       - uses: actions/setup-dotnet@v5
         with: {dotnet-version: "8.0.x"}
       - name: Build Agent194 and unchanged Browser Host14

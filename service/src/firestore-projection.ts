@@ -324,6 +324,10 @@ async function putDocument(
   if (!response.ok) throw new Error(`FIRESTORE_PROJECTION_WRITE_HTTP_${response.status}`);
 }
 
+// Existing registered coordination collection; strictly data-free invalidation.
+export async function publishLiteRosterSignal(env:ProjectionWriteEnv):Promise<void>{
+  await putDocument(env,"relay_poc_coordination","lite_roster_signal",{schema_version:1,revision:crypto.randomUUID(),changed_at_ms:Date.now()});
+}
 async function deleteDocument(env: ProjectionWriteEnv, collection: string, id: string): Promise<void> {
   const token = await accessToken(env);
   const response = await fetch(documentUrl(env, collection, id), {
@@ -472,6 +476,9 @@ async function writePickerPresenceProjection(
     });
   }
 
+  // Best-effort hint only; never change the outcome of an already committed
+  // authoritative Picker projection. The bounded client fallback reconciles loss.
+  if(writeProjection)await publishLiteRosterSignal(env).catch(()=>undefined);
   // D132: one fixed single-slot control event restores event-driven delivery to
   // the current PRIMARY without adding a new poll loop or per-PDA heartbeat.
   // Repeated changes overwrite this same document; Agent ACK is race-safe by updateTime.
@@ -805,7 +812,8 @@ export function agentLiteRelayStore(env:ProjectionWriteEnv) {
     return rows.slice(0,2000).flatMap(v=>{
       if(!("mapValue" in v))return [];
       const d={name:"",fields:v.mapValue.fields};
-      if(s(d,"status")!=="PDA_READY"||!safeId(s(d,"user_id"))||!safeId(s(d,"firebase_uid")))return [];
+      if(s(d,"status")!=="PDA_READY"||!safeId(s(d,"user_id"))||!safeId(s(d,"firebase_uid"))||
+         !Number.isSafeInteger(n(d,"session_generation"))||n(d,"session_generation")<=0)return [];
       return [{user_id:s(d,"user_id"),firebase_uid:s(d,"firebase_uid"),generation:n(d,"session_generation"),
         employee_code:s(d,"employee_code"),display_name:s(d,"display_name"),contractor_name:s(d,"contractor_name"),
         app_version:s(d,"app_version"),login_at:s(d,"login_at"),device_seen_at:s(d,"device_seen_at")}];
@@ -845,6 +853,44 @@ export function agentLiteRelayStore(env:ProjectionWriteEnv) {
     }catch{return {status:"UNKNOWN"};}
   }
   return {
+    // E140 parity: list only active rate-limit locks; Lite never receives
+    // raw documents, UID, strikes, request identifiers or general write rights.
+    async lockedPickers(actor:AgentLiteRelayActor){
+      if(!valid(actor))return {status:"INVALID",rows:[]};
+      return withTransaction(async(tx,headers)=>{
+        const [session]=await read(tx,headers,[name("relay_poc_agent_sessions",actor.uid)]);
+        if(!current(session,actor))return {status:"SESSION_REPLACED",rows:[]};
+        const response=await fetch(endpoint+":runQuery",{method:"POST",headers,body:JSON.stringify({
+          transaction:tx,structuredQuery:{from:[{collectionId:"relay_poc_rate_limits"}],
+          where:{fieldFilter:{field:{fieldPath:"locked_until_ms"},op:"GREATER_THAN",value:{integerValue:String(Date.now())}}},
+          limit:101}})});
+        if(!response.ok)return {status:"UNAVAILABLE",rows:[]};
+        const docs=await response.json() as Array<{document?:LiteRelayDoc}>;
+        if(!Array.isArray(docs))return {status:"UNAVAILABLE",rows:[]};
+        const locks=docs.flatMap(x=>x.document?[x.document]:[]);
+        if(locks.length>100)return {status:"UNAVAILABLE",rows:[]};
+        const rows=locks.flatMap(d=>{
+          const key=d.name.slice((root+"/relay_poc_rate_limits/").length);
+          const until=n(d,"locked_until_ms"),level=n(d,"lock_level"),user=s(d,"picker_user_id");
+          if(!d.name.startsWith(root+"/relay_poc_rate_limits/")||!(/^[0-9a-f]{32}$/).test(key)||!user||
+             !Number.isSafeInteger(until)||until<=Date.now()||!Number.isSafeInteger(level)||!d.updateTime)return [];
+          return [{key,user_id:user,lock_level:level,locked_until_ms:until,update_time:d.updateTime}];
+        });
+        return {status:"OK",rows};
+      });
+    },
+    async unlockPicker(actor:AgentLiteRelayActor,key:string,version:string){
+      if(!valid(actor)||!(/^[0-9a-f]{32}$/).test(key)||!Number.isFinite(Date.parse(version)))return {status:"INVALID"};
+      return withTransaction(async(tx,headers,mark)=>{
+        const path=name("relay_poc_rate_limits",key);
+        const [session,lock]=await read(tx,headers,[name("relay_poc_agent_sessions",actor.uid),path]);
+        if(!current(session,actor))return {status:"SESSION_REPLACED"};
+        if(!lock||lock.updateTime!==version||!s(lock,"picker_user_id")||!s(lock,"picker_uid")||
+           !Number.isSafeInteger(n(lock,"locked_until_ms"))||n(lock,"locked_until_ms")<=Date.now())return {status:"LOCK_CHANGED"};
+        return writeAction(tx,headers,mark,[patch(path,{strike_count:0,strike_window_started_ms:0,lock_level:0,
+          locked_until_ms:0,last_lock_at_ms:0,last_not_found_at_ms:0,last_request_id:"",updated_at_ms:Date.now()},lock)]);
+      });
+    },
     async roster(actor:AgentLiteRelayActor){
       if(!valid(actor))throw new Error("LITE_ACTOR_INVALID");
       return withTransaction(async(tx,headers)=>{
@@ -853,23 +899,8 @@ export function agentLiteRelayStore(env:ProjectionWriteEnv) {
         const rows=pickerRows(projection),active=locks(sync);
         if(!rows||!active)return {status:"UNAVAILABLE",rows:[]};
         const calls=new Map(active.map(lock=>[lock.target_user_id,lock]));
-        // Same agent_sync read, no additional HA query or candidate registration.
-        const fleet: Array<Record<string,unknown>>=[];
-        let fleetStatus="OK";
-        try{
-          const raw=JSON.parse(s(sync,"fleet_json")||"[]");
-          if(!Array.isArray(raw)||raw.length>10)throw new Error("LITE_FLEET_INVALID");
-          for(const item of raw){
-            if(!item||typeof item.agent_instance_id!=="string"||!safeId(item.agent_instance_id)||
-               item.agent_instance_id.startsWith("lite-")||typeof item.machine!=="string"||
-               typeof item.version!=="string"||!["PRIMARY","STANDBY","DEEP_HIBERNATE"].includes(item.role))continue;
-            const beat=Number(item.heartbeat_at_ms);
-            fleet.push({row_kind:"STABLE",role:item.role,channel:"AGENT",display_name:item.machine.slice(0,160),
-              app_version:item.version.slice(0,32),device_seen_at:Number.isSafeInteger(beat)&&beat>0&&beat<=Date.now()+30000?new Date(beat).toISOString():"",
-              connection_status:"UNKNOWN",can_manage:false});
-          }
-        }catch{fleetStatus="UNAVAILABLE";}
-        return {status:"OK",ready:await ready(roles,tx,headers),fleet_status:fleetStatus,agent_rows:fleet,
+        // agent_sync remains an internal source for contact locks only.
+        return {status:"OK",ready:await ready(roles,tx,headers),
           rows:rows.map(({firebase_uid:_uid,...row})=>{
           const lock=calls.get(row.user_id);
           return {...row,row_kind:"PICKER",role:"PICKER",channel:"ANDROID",connection_status:"PDA_READY",can_manage:true,

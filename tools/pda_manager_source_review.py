@@ -9,7 +9,7 @@ import re
 import subprocess
 import tempfile
 
-BASE = "f6a140d0721da32dacb706f88d04a9a03bbfccb8"
+BASE = "ed4233d24f37021034b2c64ade46974b64f3ebe8"
 ROOT = Path.cwd()
 ALLOWED = {
     ".github/workflows/pda-manager-relay-ci.yml",
@@ -88,5 +88,6 @@ def main():
     evidence["legacy_scope_denials_not_waived"]=["E127","E086","E109","E175","E541"]
     Path("pda-manager-source-review.json").write_text(json.dumps(evidence,indent=2)+"\n")
     print("PDAM_REVIEW_EVIDENCE_WRITTEN; no global PASS inference")
+    require(all(v["result"]!="REVIEW_REQUIRED" for v in evidence["historical"].values()),"new or unclassified historical regression")
 if __name__=="__main__":
     main()

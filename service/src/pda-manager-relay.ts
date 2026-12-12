@@ -11,6 +11,7 @@ const employeeRe=/^[A-Za-z0-9_-]{1,64}$/;
 const uuidRe=/^[a-f0-9-]{36}$/i;
 const packageRe=/^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+$/;
 const ready=new WeakSet<DurableObjectState>();
+const MAX_PENDING_EVENTS=10000;
 function ok(body:unknown):Result{return {status:200,body};}
 function fail(status:number,error:string):Result{return {status,body:{error}};}
 function str(v:unknown):string{return typeof v==="string"?v:"";}
@@ -135,6 +136,8 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string):Result
     const pkg=str(b.package_name),cert=str(b.cert_hash);
     if((key!==""&&(!keyRe.test(key)||!device(s,key)))||pkg.length>200||!packageRe.test(pkg)||!keyRe.test(cert)||typeof b.allowed!=="boolean")return fail(400,"INVALID_POLICY");
     if(int(b.expected_revision)!==Number(meta(s).policy_rev))return fail(409,"POLICY_REVISION_CONFLICT");
+    const current=first(s,"SELECT allowed FROM pdam_policy WHERE device_key=? AND package_name=? AND cert_hash=?",key,pkg,cert);
+    if(current&&Number(current.allowed)===(b.allowed?1:0))return ok({policy_rev:Number(meta(s).policy_rev)});
     q.exec("INSERT INTO pdam_policy VALUES(?,?,?,?) ON CONFLICT(device_key,package_name,cert_hash) DO UPDATE SET allowed=excluded.allowed",key,pkg,cert,b.allowed?1:0);
     bump(s,true);
     return ok({policy_rev:Number(meta(s).policy_rev)});
@@ -218,7 +221,11 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
     const limit=Number(first(s,"SELECT max_devices FROM pdam_employee_limit WHERE employee=?",canonical.toLowerCase())?.max_devices||1);
     const count=Number(first(s,"SELECT count(*) AS n FROM pdam_device WHERE lower(employee)=lower(?) AND session<>''",canonical)?.n||0);
     if(count>=limit)return reject(409,"EMPLOYEE_LIMIT_REACHED");
-    if(pendingCount(s)>=10000)return fail(503,"PENDING_QUEUE_FULL");
+    // Reserve one future return event for every outstanding loan. A slow
+    // or offline manager may stop new lending, but must not block returns
+    // for already admitted loans. The transaction serializes all admissions.
+    const active=Number(first(s,"SELECT count(*) AS n FROM pdam_device WHERE session<>''")?.n||0);
+    if(pendingCount(s)+active+2>MAX_PENDING_EVENTS)return fail(503,"PENDING_QUEUE_FULL");
     const now=Date.now(),session=operation==="offline-borrow"?requested:crypto.randomUUID();
     const next={...d,session,employee:canonical,full_name:str(e.display_name),contractor:str(e.contractor_name)};
     const rev=addLoanEvent(s,next,false,now),stateRev=bump(s);
@@ -229,7 +236,7 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
   if(operation==="return-ack"){
     if(!str(d.session)&&str(b.session)&&str(b.session)===str(d.last_returned_session)&&int(b.expected_revision)+1===current)return ok({loan_rev:current,returned:true});
     if(!str(d.session)||!Number(d.return_pending)||str(b.session)!==str(d.session)||int(b.expected_revision)!==current)return fail(409,"RETURN_SESSION_MISMATCH");
-    if(pendingCount(s)>=10000)return fail(503,"PENDING_QUEUE_FULL");
+    if(pendingCount(s)>=MAX_PENDING_EVENTS)return fail(503,"PENDING_QUEUE_INVARIANT_VIOLATION");
     const rev=addLoanEvent(s,d,true,Math.max(Date.now(),Number(d.borrowed_at))),stateRev=bump(s);
     q.exec("UPDATE pdam_device SET last_returned_session=session,session='',employee='',full_name='',contractor='',borrowed_at=0,return_pending=0,loan_rev=?,state_rev=? WHERE device_key=?",rev,stateRev,key);
     return ok({loan_rev:rev,returned:true});

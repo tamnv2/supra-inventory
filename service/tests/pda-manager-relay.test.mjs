@@ -123,3 +123,28 @@ test("offline limit conflict remains locked until manager resolves exact session
   assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_events").get().n,1);
   f.db.close();
 });
+
+test("queue admission reserves enough capacity to return every outstanding loan",async()=>{
+  const f=fixture();
+  await f.a("register");
+  for(const k of [f.key,f.other])await f.a("enroll",{device_key:k,credential_hash:f.hash});
+  await f.a("limit",{employee_code:"NV001",max_devices:2});
+  // Populate a synthetic backlog directly; no production data and no network.
+  f.db.exec("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<9998) INSERT INTO pdam_events(seq,event_id,device_key,loan_rev,payload) SELECT i,'synthetic-'||i,'test-device',i,'{}' FROM n; UPDATE pdam_meta SET event_seq=9998 WHERE id=1;");
+  const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
+  assert.equal(loan.status,200);
+  assert.equal((await f.d("borrow",{employee_code:"NV001",expected_revision:0},f.other)).body.error,"PENDING_QUEUE_FULL");
+  assert.equal((await f.a("return",{device_key:f.key,session:loan.body.session,expected_revision:1})).status,200);
+  assert.equal((await f.d("return-ack",{session:loan.body.session,expected_revision:1})).status,200);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_events").get().n,10000);
+  f.db.close();
+});
+test("unchanged policy does not increment revision or write another policy change",async()=>{
+  const f=fixture();await f.a("register");
+  const p={package_name:"test.app",cert_hash:"e".repeat(64),allowed:true,expected_revision:0};
+  assert.equal((await f.a("policy",p)).body.policy_rev,1);
+  const before=f.db.prepare("SELECT state_rev FROM pdam_meta").get().state_rev;
+  assert.equal((await f.a("policy",{...p,expected_revision:1})).body.policy_rev,1);
+  assert.equal(f.db.prepare("SELECT state_rev FROM pdam_meta").get().state_rev,before);
+  f.db.close();
+});

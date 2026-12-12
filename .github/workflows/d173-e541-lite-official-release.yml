@@ -38,6 +38,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'E541 release not authorized' }
           $state = Get-Content ops/project-state.json -Raw | ConvertFrom-Json
           $r = $state.d173_agent_lite.release_authorization
+          if ($r.source_pr -eq 1018) {
+            $health = Invoke-RestMethod 'https://inventory.supra.cc.cd/health' -TimeoutSec 20
+            if ($health.status -ne 'ok' -or $health.environment -ne 'beta' -or $health.source_commit -ne $r.runtime_main_sha -or !$health.storage.ok) { throw 'E542 exact live Worker health mismatch' }
+          }
           $package = Join-Path $env:RUNNER_TEMP 'e541-official'
           New-Item -ItemType Directory -Path $package | Out-Null
           gh run download "$($r.native_run_id)" --repo $env:GITHUB_REPOSITORY --name agent-lite-windows-candidate --dir $package

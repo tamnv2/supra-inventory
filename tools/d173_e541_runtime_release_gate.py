@@ -57,6 +57,10 @@ def authorize(component):
             "protected main only")
     head = git("rev-parse", "HEAD")
     require(head == os.environ.get("GITHUB_SHA"), "checkout SHA")
+    if git("show", "-s", "--format=%s", head).startswith("D173-E542_LITE_CORE_RUNTIME_RELEASE:"):
+        from d173_e542_release_gate import authorize_runtime
+        authorize_runtime(component)
+        return
     lite = json.loads(Path("ops/project-state.json").read_text(encoding="utf-8")).get("d173_agent_lite", {})
     compat = lite.get("stable_compatibility", {})
     require(lite.get("checkpoint") == "D173-E541" and lite.get("pr") == 1016
