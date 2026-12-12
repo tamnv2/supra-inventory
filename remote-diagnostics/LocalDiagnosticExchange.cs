@@ -1,17 +1,15 @@
 using System;
 using System.Diagnostics;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace SupraInventoryRemoteDiagnostics
 {
     public interface ISignalingTransport : IDisposable
     {
         bool IsActive { get; }
-        bool Accept(byte[] proof);
-        void SetOffer(string value);
-        string GetOffer();
-        void SetAnswer(string value);
-        string GetAnswer();
+        Task PublishAsync(DiagnosticSignalKind kind, Guid sessionId, CancellationToken cancellationToken);
+        Task<Guid> ReadAsync(DiagnosticSignalKind kind, CancellationToken cancellationToken);
         void Close();
         void KillSwitch();
     }
@@ -112,6 +110,28 @@ namespace SupraInventoryRemoteDiagnostics
                 value.IndexOf('\0') >= 0 ||
                 value.IndexOf("a=candidate:", StringComparison.OrdinalIgnoreCase) >= 0)
                 throw new ArgumentException("Invalid local description.");
+        }
+
+        // Fixed, data-free signaling shared with the WSS contract.
+        public Task PublishAsync(DiagnosticSignalKind kind, Guid sessionId, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var description = "v=0\r\ns=" + DiagnosticSignal.Encode(kind, sessionId) + "\r\n";
+            if (kind == DiagnosticSignalKind.Offer) SetOffer(description);
+            else SetAnswer(description);
+            return Task.CompletedTask;
+        }
+
+        public Task<Guid> ReadAsync(DiagnosticSignalKind kind, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var description = kind == DiagnosticSignalKind.Offer ? GetOffer() : GetAnswer();
+            const string prefix = "v=0\r\ns=";
+            if (description == null || !description.StartsWith(prefix, StringComparison.Ordinal) ||
+                !description.EndsWith("\r\n", StringComparison.Ordinal))
+                throw new InvalidOperationException("Diagnostic signal unavailable.");
+            return Task.FromResult(DiagnosticSignal.Decode(kind,
+                description.Substring(prefix.Length, description.Length - prefix.Length - 2)));
         }
 
         private void RequireActive()

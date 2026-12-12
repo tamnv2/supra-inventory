@@ -3235,7 +3235,7 @@
     "default_enabled": false,
     "requires_explicit_endpoint": true,
     "endpoint": null,
-    "status": "CODE_ONLY_CONTRACT_NO_ADAPTER_OR_NETWORK_ACTIVATION"
+    "status": "CODE_ONLY_WSS_IMPLEMENTATION_NO_REGISTERED_ENDPOINT_OR_PEER_ROUTE_AUTHORIZATION"
   },
   "d173_e542_local_diagnostic_transport": {
     "transport_id": "d173-e542-local-diagnostic-inproc-v1",

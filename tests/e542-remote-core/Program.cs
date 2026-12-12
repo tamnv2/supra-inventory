@@ -76,7 +76,7 @@ internal static class Program
         using (var idle = LocalDiagnosticExchange.Open(true, id, true, TimeSpan.FromMilliseconds(150), out token))
         {
             ISignalingTransport transport = idle;
-            Check(transport.Accept(token), "local interface handshake");
+            Check(idle.Accept(token) && transport.IsActive, "local interface handshake");
             Array.Clear(token, 0, token.Length);
             Check(SpinWait.SpinUntil(() => !idle.HasIdleTimer, 5000), "idle timeout disposes actual timer");
             Check(!idle.IsActive && !idle.HasHandshakeTimer && Denied(() => idle.GetOffer()), "idle expiry revokes access");
@@ -104,6 +104,32 @@ internal static class Program
             !AuthGuard.AllowsTarget(true, null, 0, IntPtr.Zero, null, null, false, true, false) &&
             !AuthGuard.AllowsTarget(true, null, 0, IntPtr.Zero, null, null, false, false, true),
             "deny all OS/browser/profile targets, auth and cross-origin/password state");
+        var localAuth = AuthGuard.AuthorizeLocal(session, true, true, true,
+            null, 0, IntPtr.Zero, null, null, false, false, false);
+        Check(Denied(() => WssDiagnosticTransport.OpenAsync(false, session, localAuth,
+            CancellationToken.None).GetAwaiter().GetResult()), "disabled WSS denies");
+        Check(Denied(() => WssDiagnosticTransport.OpenAsync(true, session, localAuth,
+            CancellationToken.None).GetAwaiter().GetResult()), "no approved WSS endpoint or peer proof denies");
+        const string challenge = "dGhlIHNhbXBsZSBub25jZQ==";
+        const string upgrade = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n";
+        Check(WssDiagnosticTransport.ValidateUpgradeResponse(upgrade, challenge) &&
+            !WssDiagnosticTransport.ValidateUpgradeResponse(upgrade.Replace("101", "302"), challenge) &&
+            !WssDiagnosticTransport.ValidateUpgradeResponse(upgrade.Replace("s3pPL", "wrong"), challenge) &&
+            !WssDiagnosticTransport.ValidateUpgradeResponse(upgrade.Replace("Connection: Upgrade", "Connection: Upgrade\r\nSec-WebSocket-Extensions: x"), challenge),
+            "strict RFC6455 upgrade and redirect/extension rejection");
+        using (var typed = LocalDiagnosticExchange.Open(true, id, true, out token))
+        {
+            Check(typed.Accept(token), "typed transport local proof");
+            Array.Clear(token, 0, token.Length);
+            ISignalingTransport common = typed;
+            common.PublishAsync(DiagnosticSignalKind.Offer, session, CancellationToken.None).GetAwaiter().GetResult();
+            common.PublishAsync(DiagnosticSignalKind.Answer, session, CancellationToken.None).GetAwaiter().GetResult();
+            Check(common.ReadAsync(DiagnosticSignalKind.Offer, CancellationToken.None).GetAwaiter().GetResult() == session &&
+                common.ReadAsync(DiagnosticSignalKind.Answer, CancellationToken.None).GetAwaiter().GetResult() == session,
+                "typed data-free signaling interface");
+            Check(Denied(() => DiagnosticSignal.Decode(DiagnosticSignalKind.Offer, "arbitrary payload")),
+                "unstructured remote data denied");
+        }
         Console.WriteLine("E542_LOCAL_CORE_PASS_NO_NETWORK_OR_CAPTURE");
     }
 }
