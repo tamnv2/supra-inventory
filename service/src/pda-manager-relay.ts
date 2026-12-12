@@ -22,7 +22,7 @@ function init(s:DurableObjectState){
   const q=s.storage.sql;
   q.exec("CREATE TABLE IF NOT EXISTS pdam_meta(id INTEGER PRIMARY KEY CHECK(id=1), policy_rev INTEGER NOT NULL, state_rev INTEGER NOT NULL, event_seq INTEGER NOT NULL)");
   q.exec("INSERT OR IGNORE INTO pdam_meta VALUES(1,0,0,0)");
-  q.exec("CREATE TABLE IF NOT EXISTS pdam_device(device_key TEXT PRIMARY KEY, credential_hash TEXT NOT NULL, serial TEXT NOT NULL, model TEXT NOT NULL, state_rev INTEGER NOT NULL, loan_rev INTEGER NOT NULL DEFAULT 0, session TEXT NOT NULL DEFAULT '', employee TEXT NOT NULL DEFAULT '', full_name TEXT NOT NULL DEFAULT '', contractor TEXT NOT NULL DEFAULT '', borrowed_at INTEGER NOT NULL DEFAULT 0, return_pending INTEGER NOT NULL DEFAULT 0, last_returned_session TEXT NOT NULL DEFAULT '', app_hash TEXT NOT NULL DEFAULT '', apps_json TEXT NOT NULL DEFAULT '[]')");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_device(device_key TEXT PRIMARY KEY, credential_hash TEXT NOT NULL, serial TEXT NOT NULL, model TEXT NOT NULL, state_rev INTEGER NOT NULL, loan_rev INTEGER NOT NULL DEFAULT 0, session TEXT NOT NULL DEFAULT '', employee TEXT NOT NULL DEFAULT '', full_name TEXT NOT NULL DEFAULT '', contractor TEXT NOT NULL DEFAULT '', borrowed_at INTEGER NOT NULL DEFAULT 0, return_pending INTEGER NOT NULL DEFAULT 0, last_returned_session TEXT NOT NULL DEFAULT '', conflict_session TEXT NOT NULL DEFAULT '', conflict_employee TEXT NOT NULL DEFAULT '', conflict_reason TEXT NOT NULL DEFAULT '', conflict_discard INTEGER NOT NULL DEFAULT 0, app_hash TEXT NOT NULL DEFAULT '', apps_json TEXT NOT NULL DEFAULT '[]')");
   q.exec("CREATE INDEX IF NOT EXISTS pdam_employee_active ON pdam_device(employee) WHERE session<>''");
   q.exec("CREATE INDEX IF NOT EXISTS pdam_device_delta ON pdam_device(state_rev)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_employee_limit(employee TEXT PRIMARY KEY, max_devices INTEGER NOT NULL)");
@@ -139,6 +139,14 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string):Result
     bump(s,true);
     return ok({policy_rev:Number(meta(s).policy_rev)});
   }
+  if(operation==="resolve-conflict"){
+    const d=device(s,key);
+    if(!d||!str(d.conflict_session)||str(b.session)!==str(d.conflict_session)||int(b.expected_revision)!==Number(d.state_rev))return fail(409,"CONFLICT_RESOLUTION_MISMATCH");
+    if(!Number(d.conflict_discard)){
+      const rev=bump(s);q.exec("UPDATE pdam_device SET conflict_discard=1,state_rev=? WHERE device_key=?",rev,key);
+    }
+    return ok({discard_pending:true,session:b.session});
+  }
   if(operation==="return"){
     const d=device(s,key);
     if(!d)return fail(404,"PDA_NOT_REGISTERED");
@@ -152,13 +160,21 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string):Result
   }
   return fail(404,"NOT_FOUND");
 }
+function conflict(s:DurableObjectState,d:Row,session:string,code:string,status:number,reason:string):Result{
+  if(str(d.conflict_session)&&str(d.conflict_session)!==session)return fail(409,"OTHER_OFFLINE_CONFLICT_PENDING");
+  if(str(d.conflict_session)!==session||str(d.conflict_reason)!==reason){
+    const rev=bump(s);
+    s.storage.sql.exec("UPDATE pdam_device SET conflict_session=?,conflict_employee=?,conflict_reason=?,conflict_discard=0,state_rev=? WHERE device_key=?",session,code,reason,rev,str(d.device_key));
+  }
+  return fail(status,reason);
+}
 function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result{
   const q=s.storage.sql,key=str(d.device_key), current=Number(d.loan_rev);
   if(operation==="sync"){
     const changed=int(b.policy_rev)!==Number(meta(s).policy_rev);
     const policy=changed?q.exec<Row>("SELECT device_key,package_name,cert_hash,allowed FROM pdam_policy WHERE device_key='' OR device_key=? ORDER BY device_key,package_name,cert_hash",key).toArray():undefined;
     return ok({server_now_ms:Date.now(),device_key:key,loan_rev:current,session:str(d.session),employee_code:str(d.employee),
-      return_pending:Number(d.return_pending)===1,policy_rev:Number(meta(s).policy_rev),policy});
+      return_pending:Number(d.return_pending)===1,conflict_session:str(d.conflict_session),conflict_discard:Number(d.conflict_discard)===1,policy_rev:Number(meta(s).policy_rev),policy});
   }
   if(operation==="apps"){
     const hash=str(b.app_hash);
@@ -176,28 +192,36 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
     }
     return ok({app_hash:hash});
   }
+  if(operation==="conflict-ack"){
+    if(!str(d.conflict_session)||str(b.session)!==str(d.conflict_session)||!Number(d.conflict_discard))return fail(409,"CONFLICT_RESOLUTION_MISMATCH");
+    const rev=bump(s);q.exec("UPDATE pdam_device SET conflict_session='',conflict_employee='',conflict_reason='',conflict_discard=0,state_rev=? WHERE device_key=?",rev,key);
+    return ok({discarded:true,session:b.session});
+  }
   if(operation==="borrow"||operation==="offline-borrow"){
     const code=str(b.employee_code).trim(),requested=str(b.session);
     if(!employeeRe.test(code))return fail(400,"INVALID_EMPLOYEE_CODE");
-    if(operation==="offline-borrow"&&!/^offline:[0-9]{16}$/.test(requested))return fail(400,"INVALID_OFFLINE_SESSION");
+    const offline=operation==="offline-borrow";
+    if(offline&&!/^offline:[0-9]{16}$/.test(requested))return fail(400,"INVALID_OFFLINE_SESSION");
+    if(str(d.conflict_session)&&(Number(d.conflict_discard)||!offline||str(d.conflict_session)!==requested))return fail(409,"OFFLINE_CONFLICT_PENDING");
+    const reject=(status:number,reason:string)=>offline?conflict(s,d,requested,code,status,reason):fail(status,reason);
     if(str(d.session)){
       if(operation==="offline-borrow"&&requested===str(d.session)&&code.toLowerCase()===str(d.employee).toLowerCase())
         return ok({session:d.session,loan_rev:current});
-      return fail(409,"PDA_ALREADY_BORROWED");
+      return reject(409,"PDA_ALREADY_BORROWED");
     }
-    if(int(b.expected_revision)!==current)return fail(409,"LOAN_REVISION_CONFLICT");
+    if(int(b.expected_revision)!==current)return reject(409,"LOAN_REVISION_CONFLICT");
     if(operation==="offline-borrow"&&requested===str(d.last_returned_session))return fail(409,"OFFLINE_SESSION_REPLAY");
     const e=employee(s,code);
-    if(!e)return fail(404,"EMPLOYEE_NOT_ACTIVE_OR_AMBIGUOUS");
+    if(!e)return reject(404,"EMPLOYEE_NOT_ACTIVE_OR_AMBIGUOUS");
     const canonical=str(e.employee_code);
     const limit=Number(first(s,"SELECT max_devices FROM pdam_employee_limit WHERE employee=?",canonical.toLowerCase())?.max_devices||1);
     const count=Number(first(s,"SELECT count(*) AS n FROM pdam_device WHERE lower(employee)=lower(?) AND session<>''",canonical)?.n||0);
-    if(count>=limit)return fail(409,"EMPLOYEE_LIMIT_REACHED");
+    if(count>=limit)return reject(409,"EMPLOYEE_LIMIT_REACHED");
     if(pendingCount(s)>=10000)return fail(503,"PENDING_QUEUE_FULL");
     const now=Date.now(),session=operation==="offline-borrow"?requested:crypto.randomUUID();
     const next={...d,session,employee:canonical,full_name:str(e.display_name),contractor:str(e.contractor_name)};
     const rev=addLoanEvent(s,next,false,now),stateRev=bump(s);
-    q.exec("UPDATE pdam_device SET session=?,employee=?,full_name=?,contractor=?,borrowed_at=?,loan_rev=?,return_pending=0,state_rev=? WHERE device_key=?",
+    q.exec("UPDATE pdam_device SET session=?,employee=?,full_name=?,contractor=?,borrowed_at=?,loan_rev=?,return_pending=0,conflict_session='',conflict_employee='',conflict_reason='',conflict_discard=0,state_rev=? WHERE device_key=?",
       session,canonical,str(e.display_name),str(e.contractor_name),now,rev,stateRev,key);
     return ok({session,loan_rev:rev,employee_code:canonical});
   }
