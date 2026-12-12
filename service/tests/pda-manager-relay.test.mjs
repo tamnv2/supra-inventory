@@ -24,7 +24,7 @@ function fixture(){
     const r=await handlePdaManagerRelay(state,new Request("https://inventory-core.internal/pda-manager/v1/"+kind+"/"+operation,{method:"POST",headers:{"content-type":"application/json",...headers},body:JSON.stringify(body)}));
     return {status:r.status,body:await r.json()};
   }
-  const a=(operation,body={},client=admin1,actor="operator-a")=>call("admin",operation,{client_id:client,...body},{"x-pdam-actor":actor});
+  const a=(operation,body={},client=admin1,actor="operator-a")=>call("admin",operation,{client_id:client,...(operation==="register"?{history_cursor:0}:{}),...body},{"x-pdam-actor":actor});
   const d=(operation,body={},k=key,t=token)=>call("device",operation,body,{"x-pdam-device":k,"x-pdam-token":t});
   return {db,a,d,key,other,hash,admin1,admin2,call};
 }
@@ -77,5 +77,26 @@ test("policy revision and no unchanged app snapshot write",async()=>{
   assert.equal((await f.a("policy",{device_key:f.key,package_name:"test.app",cert_hash:cert,allowed:false,expected_revision:1})).status,200);
   const sync=await f.d("sync",{policy_rev:0});assert.equal(sync.body.policy.length,2);
   assert.equal((await f.d("sync",{policy_rev:2})).body.policy,undefined);
+  f.db.close();
+});
+
+test("retry enrollment and return after a lost response; refuse missing history",async()=>{
+  const f=fixture();await f.a("register");
+  const initial=await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+  assert.equal(initial.status,200);
+  assert.deepEqual((await f.a("enroll",{device_key:f.key,credential_hash:f.hash})).body,initial.body);
+  assert.equal((await f.a("enroll",{device_key:f.key,credential_hash:"e".repeat(64)})).status,409);
+  const session="offline:0123456789012345";
+  const body={employee_code:"NV001",expected_revision:0,session};
+  assert.equal((await f.d("offline-borrow",body)).status,200);
+  await f.a("return",{device_key:f.key,session,expected_revision:1});
+  assert.equal((await f.d("offline-borrow",body)).status,200);
+  const ret={session,expected_revision:1};
+  assert.equal((await f.d("return-ack",ret)).status,200);
+  assert.deepEqual((await f.d("return-ack",ret)).body,{loan_rev:2,returned:true});
+  assert.equal((await f.d("offline-borrow",{...body,expected_revision:2})).body.error,"OFFLINE_SESSION_REPLAY");
+  await f.a("sync",{state_cursor:0});await f.a("ack",{seq:2});
+  assert.equal((await f.a("register",{},f.admin2,"operator-b")).body.error,"HISTORY_BOOTSTRAP_REQUIRED");
+  assert.equal((await f.a("register",{history_cursor:2},f.admin2,"operator-b")).status,200);
   f.db.close();
 });
