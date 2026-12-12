@@ -308,6 +308,8 @@ namespace SupraAgentLite
         private Task<bool> readinessCheck;
         private readonly Dictionary<string,long> kickedGenerations=new Dictionary<string,long>(StringComparer.Ordinal);
         private CancellationTokenSource rosterWatch;
+        private readonly System.Windows.Forms.Timer rosterParityTimer=new System.Windows.Forms.Timer{Interval=300000};
+        private DateTime lastRosterSnapshot=DateTime.MinValue;
         private readonly List<FlowLayoutPanel> alignedBars=new List<FlowLayoutPanel>();
         private readonly Button update=new Button{Text="Kiểm tra cập nhật",AutoSize=true};
         private string historyPath="";
@@ -359,6 +361,8 @@ namespace SupraAgentLite
             tray.DoubleClick+=(s,e)=>{Show();WindowState=FormWindowState.Normal;Activate();};
             Resize+=(s,e)=>{if(WindowState==FormWindowState.Minimized)Hide();};
             FormClosing+=(s,e)=>{if(!closing&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;BeginInvoke(new Action(async()=>await Exit()));}};
+            rosterParityTimer.Tick+=(s,e)=>QueueParityRefresh();
+            VisibleChanged+=(s,e)=>{if(Visible)QueueParityRefresh();UpdateParityTimer();};
             Shown+=async(s,e)=>{await Safe(async()=>{try{await api.Restore();}finally{if(api.Session!=null)LoadAccount();}if(api.Session!=null)StartRosterWatch();});Buttons();};
             Buttons();
         }
@@ -366,7 +370,16 @@ namespace SupraAgentLite
             get {var row=roster.CurrentRow?.Tag as Dictionary<string,object>;
                 return LocalState.Get(row,"row_kind")=="PICKER"&&LocalState.Get(row,"can_manage")=="True"?row:null;}
         }
+        private void UpdateParityTimer(){
+            if(closing||IsDisposed||api.Session==null||!Visible||rosterWatch==null)rosterParityTimer.Stop();
+            else if(!rosterParityTimer.Enabled)rosterParityTimer.Start();
+        }
+        private void QueueParityRefresh(){
+            if(api.Session==null||!Visible||closing||rosterWatch==null||!IsHandleCreated)return;
+            if((DateTime.UtcNow-lastRosterSnapshot).TotalMinutes>=5){recoverOnConnect=true;rosterDirty=true;Buttons();}
+        }
         private void Buttons(){
+            UpdateParityTimer();
             var logged=api.Session!=null;
             // Keep pending job objects for durable same-ID recovery, but never
             // expose another account's rows after the active session is revoked.
@@ -454,11 +467,11 @@ namespace SupraAgentLite
             if(scroll>=0&&scroll<roster.Rows.Count)roster.FirstDisplayedScrollingRowIndex=scroll;
             }finally{roster.ResumeLayout();Buttons();}
         }
-        private void StopRosterWatch(){var old=rosterWatch;rosterWatch=null;rosterDirty=false;recoverOnConnect=false;rosterEpoch++;if(old!=null)old.Cancel();}
+        private void StopRosterWatch(){var old=rosterWatch;rosterWatch=null;rosterDirty=false;recoverOnConnect=false;rosterEpoch++;rosterParityTimer.Stop();lastRosterSnapshot=DateTime.MinValue;if(old!=null)old.Cancel();}
         private void StartRosterWatch(){
             StopRosterWatch();var instance=api.Session?.Instance;if(instance==null)return;
             var watch=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);rosterWatch=watch;
-            _=RunRosterWatch(instance,watch);
+            _=RunRosterWatch(instance,watch);UpdateParityTimer();
         }
         private async Task RunRosterWatch(string instance,CancellationTokenSource watch){
             var ct=watch.Token;var delay=5;
@@ -490,7 +503,7 @@ namespace SupraAgentLite
                 ready=rosterResult.TryGetValue("ready",out var v)&&v is bool b&&b;readyAt=DateTime.UtcNow;
                 status.Text=(ready?"Kết nối • PRIMARY sẵn sàng":"PRIMARY chưa sẵn sàng")+
                     (LocalState.Get(rosterResult,"roster_partial")=="True"?" • Roster thiếu nguồn":"");
-                people=((System.Collections.IEnumerable)rosterResult["rows"]).Cast<object>().Select(LocalState.Map).Where(x=>x!=null).ToList();RenderRoster();
+                people=((System.Collections.IEnumerable)rosterResult["rows"]).Cast<object>().Select(LocalState.Map).Where(x=>x!=null).ToList();lastRosterSnapshot=DateTime.UtcNow;RenderRoster();
             }catch{ready=false;readyAt=DateTime.MinValue;people.Clear();RenderRoster();throw;}
             finally{if(ownsBusy){busyRoster=false;Buttons();}}
         }
@@ -587,14 +600,14 @@ namespace SupraAgentLite
         }
         private async Task Observe(Job j){
             using(var ct=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token)){
-                ct.CancelAfter(TimeSpan.FromSeconds(50));
+                ct.CancelAfter(TimeSpan.FromMinutes(5));
                 try{
                     await listener.Watch(j.Id,await api.Token(),ct.Token);
                     Apply(j,await api.Relay("result/"+j.Id));
                 }catch(Exception ex){
                     j.State="UNKNOWN";j.Result="Cần tra cứu lại";LocalState.Log("LISTEN",ex.GetType().Name);
                     // One same-ID read on stream loss/timeout; never a new submit.
-                    // Further automatic recovery only on an authenticated roster reconnect.
+                    // Further automatic recovery on authenticated roster reconnect or the existing stale-roster parity sample.
                     if(!closing&&!lifetime.IsCancellationRequested&&api.Session?.Instance==j.Instance){
                         try{Apply(j,await api.Relay("result/"+j.Id));}catch(Exception err){Error("RESULT_RECOVERY",err);}
                     }
@@ -665,7 +678,7 @@ namespace SupraAgentLite
                 LiteUpdater.Prepare(manifest,portable);closing=true;Close();
             }catch(Exception e){Error("UPDATE",e);}finally{busyUpdate=false;if(!IsDisposed)Buttons();}
         }
-        protected override void OnFormClosed(FormClosedEventArgs e){StopRosterWatch();lifetime.Cancel();tray.Visible=false;tray.Dispose();listener.Dispose();api.Dispose();lifetime.Dispose();base.OnFormClosed(e);}
+        protected override void OnFormClosed(FormClosedEventArgs e){closing=true;StopRosterWatch();rosterParityTimer.Dispose();lifetime.Cancel();tray.Visible=false;tray.Dispose();listener.Dispose();api.Dispose();lifetime.Dispose();base.OnFormClosed(e);}
     }
     internal static class LiteSelfTest
     {

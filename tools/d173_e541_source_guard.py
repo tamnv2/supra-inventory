@@ -36,7 +36,9 @@ service/src/d173-agent-lite-roster-stream.ts
 .github/workflows/d173-e175-source.yml
 tools/d173_e097_startup_regression.mjs
 tests/d170-official-client-hosts.test.mjs
-tests/d173-e541-agent-lite-auth.test.mjs""".splitlines())
+tests/d173-e541-agent-lite-auth.test.mjs
+service/src/d173-background-core.ts
+service/src/d173-background-worker.ts""".splitlines())
     changed=set(git("diff","--name-only",base,head).splitlines())
     require(bool(changed) and changed<=allowed,"field repair unexpected paths: "+repr(sorted(changed-allowed)))
     state=json.loads(Path("ops/project-state.json").read_text())["d173_agent_lite"]

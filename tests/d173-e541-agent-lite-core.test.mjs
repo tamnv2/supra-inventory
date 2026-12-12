@@ -86,3 +86,18 @@ test("Lite roster invalidation is isolated, data-free and expiry fenced",()=>{
  assert.deepEqual(sent,[[1,{type:"roster_changed"}],[4,{type:"roster_changed"}]]);
  assert.deepEqual(closed,[[2,4401],[3,4401]]);
 });
+
+test("Lite kick durable receipt and exact delivery ack preserve newer session",async()=>{
+ const {db,invoke,current}=fixture(),id="lite-"+"a".repeat(32)+"-lite-act-1797040000000-"+"b".repeat(32);
+ try{
+  const kicked=await invoke({request_id:id});assert.equal(kicked.status,200);
+  const key="d173_e541_kick_signal:"+id,read=()=>db.prepare("SELECT value_json FROM app_config WHERE key=?").get(key);
+  assert.equal(JSON.parse(read().value_json).revoked_generation,8);
+  db.exec("UPDATE users SET android_session_generation=9,android_session_started_at='new',android_session_device_id='new' WHERE user_id='picker'");
+  const state={storage:{sql:{exec:(sql,...params)=>({toArray:()=>db.prepare(sql).all(...params)})}}};
+  const ack=g=>new Probe(state).invoke(new Request("https://core.invalid/internal/e541/kick-signal-ack",{method:"PUT",body:JSON.stringify({request_id:id,revoked_generation:g})}));
+  assert.equal((await ack(9)).status,409);assert.ok(read());
+  assert.equal((await ack(8)).status,200);assert.equal(read(),undefined);
+  assert.equal((await ack(8)).status,200);assert.equal(current().android_session_generation,9);
+ }finally{db.close();}
+});

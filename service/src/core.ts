@@ -2153,6 +2153,8 @@ export class InventoryCore {
       if (strictGeneration && (forceCurrent || !requestId || !Number.isSafeInteger(body.revoked_generation) ||
           requestedGeneration >= Number.MAX_SAFE_INTEGER)) return response({ error: "invalid_strict_revoke" }, 400);
       const commandKey = requestId ? `d161_single_picker_revoke:${requestId}` : "";
+      const liteSignalKey = strictGeneration && /^lite-[0-9a-f]{32}-lite-act-[0-9]{13}-[0-9a-f]{32}$/.test(requestId)
+        ? `d173_e541_kick_signal:${requestId}` : "";
       if (commandKey) {
         const existing = this.state.storage.sql.exec<{ value_json: string | null }>(
           "SELECT value_json FROM app_config WHERE key = ? LIMIT 1",
@@ -2261,8 +2263,31 @@ export class InventoryCore {
             issuedByUserId,
           );
         }
+        if(liteSignalKey){
+          this.state.storage.sql.exec(
+            "INSERT INTO app_config (key,value_json,updated_at,updated_by) VALUES (?,?,?,?)",
+            liteSignalKey,JSON.stringify(result),appliedAt,issuedByUserId);
+        }
       });
       return response(result);
+    }
+
+    // Only acknowledges an already committed strict Lite kick. Never revokes again.
+    if(request.method==="PUT"&&url.pathname==="/internal/e541/kick-signal-ack"){
+      const body=await request.json() as {request_id?:unknown;revoked_generation?:unknown};
+      const id=String(body.request_id||"");
+      if(!/^lite-[0-9a-f]{32}-lite-act-[0-9]{13}-[0-9a-f]{32}$/.test(id)||
+        !Number.isSafeInteger(body.revoked_generation)||Number(body.revoked_generation)<=0)
+        return response({error:"INVALID_LITE_SIGNAL_ACK"},400);
+      const key="d173_e541_kick_signal:"+id;
+      const row=this.state.storage.sql.exec<{value_json:string}>("SELECT value_json FROM app_config WHERE key=? LIMIT 1",key).toArray()[0];
+      if(!row)return response({status:"acked"});
+      let receipt:Record<string,unknown>;
+      try{receipt=JSON.parse(row.value_json) as Record<string,unknown>;}catch{return response({error:"INVALID_LITE_SIGNAL_RECEIPT"},500);}
+      if(receipt.request_id!==id||receipt.revoked_generation!==body.revoked_generation)
+        return response({error:"LITE_SIGNAL_RECEIPT_MISMATCH"},409);
+      this.state.storage.sql.exec("DELETE FROM app_config WHERE key=? AND value_json=?",key,row.value_json);
+      return response({status:"acked"});
     }
 
     // E185: short-lived server-stored command authority. Firestore notification

@@ -40,7 +40,7 @@ import {
 } from "./privileged-auth";
 import { latestAgentAppRelease, latestAgentBrowserBundle, latestLauncherRelease, latestPdaAppRelease, redirectLatestAgentBrowserBundle, redirectLatestAgentBrowserChecksum, redirectLatestAgentChecksum, redirectLatestAgentExe, redirectLatestLauncherApk, redirectLatestLauncherChecksum, redirectLatestPdaApk, redirectPublicPdaApk, redirectLatestPdaChecksum } from "./app-tools";
 import { handleD119Internal } from "./internal-d119";
-import { clearPickerNotificationTargets, deleteLiteNotificationTargetIfUnchanged, mirrorPickerNotificationTarget, publishAgentSupportLogRequest, publishAgentRemoteCommand, publishPickerSessionRevocation, publishPickerShiftCutoffRevocation, readLiteSessionRoster, reconcileRecentAgentKicks, refreshPickerProjectionBestEffort } from "./firestore-projection";
+import { clearPickerNotificationTargets, deleteLiteNotificationTargetIfUnchanged, mirrorPickerNotificationTarget, publishAgentSupportLogRequest, publishAgentRemoteCommand, publishPickerSessionRevocation, publishPickerShiftCutoffRevocation, readLiteSessionRoster, reconcileRecentAgentKicks, refreshPickerProjectionBestEffort, syncPickerPresenceProjection } from "./firestore-projection";
 import { maybeRunRelayAuditExport } from "./relay-audit";
 import { handlePdaRegistryApi, reconcilePdaRegistrySheet } from "./pda-registry";
 import { ensureDailyLauncherPassword, handleLauncherPasswordApi, shouldRetryDailyLauncherPassword, PROJECT_ADMIN_EMAIL } from "./launcher-password";
@@ -628,6 +628,27 @@ async function closeUserRealtime(env: Env, userId: string, channel?: "WEB" | "AN
   } catch {
     // HTTP auth generation remains authoritative even if an old socket closes on its next lifecycle edge.
   }
+}
+
+// Retry only the committed generation signal, never the original revoke.
+async function deliverLiteKickSignal(env:Env,raw:unknown):Promise<boolean>{
+  if(!raw||typeof raw!=="object")return false;
+  const r=raw as Record<string,unknown>;
+  const requestId=String(r.request_id||""),userId=String(r.user_id||""),uid=String(r.firebase_uid||"");
+  const generation=r.revoked_generation,previous=r.previous_generation,kickedAt=Date.parse(String(r.applied_at||""));
+  if(r.status!=="android_session_revoked"||!/^lite-[0-9a-f]{32}-lite-act-[0-9]{13}-[0-9a-f]{32}$/.test(requestId)||
+    !userId||!uid||!Number.isSafeInteger(generation)||!Number.isSafeInteger(previous)||
+    Number(generation)!==Number(previous)+1||Number(previous)<=0||!Number.isFinite(kickedAt))return false;
+  try{await publishPickerShiftCutoffRevocation(env,{user_id:userId,firebase_uid:uid,
+    revoked_generation:Number(generation),kicked_at_ms:kickedAt});}
+  catch{return false;}
+  try{
+    await syncPickerPresenceProjection(env,"AGENT_KICK",[{user_id:userId,session_generation:Number(generation)}]);
+    await coreStub(env).fetch("https://inventory-core.internal/internal/e541/kick-signal-ack",{
+      method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify({request_id:requestId,revoked_generation:generation})
+    });
+  }catch{/* leave receipt for next existing maintenance tick */}
+  return true;
 }
 
 async function activateInteractiveSession(
@@ -1846,17 +1867,12 @@ export default {
             if(!response.ok||payload.status!=="android_session_revoked")return json({error:"LITE_TARGET_CHANGED"},409);
             const generation=Number(payload.revoked_generation);
             if(!Number.isSafeInteger(generation)||generation!==target.generation+1)return json({error:"LITE_KICK_UNCERTAIN"},502);
-            let signaled=true;
-            try{
-              // Existing monotonic maximum transform prevents a late signal
-              // from lowering a newer generation fence.
-              await publishPickerShiftCutoffRevocation(env,{user_id:target.user_id,firebase_uid:target.firebase_uid,
-                revoked_generation:generation,kicked_at_ms:Date.now()});
-            }catch{signaled=false;}
-            // Generation already committed; finish scoped cleanup even if the signal failed.
-            await closeUserRealtime(env,target.user_id,"ANDROID","session-kicked",target.generation);
-            await deleteLiteNotificationTargetIfUnchanged(env,target.user_id,target.notification_update_time).catch(()=>undefined);
-            await refreshPickerProjectionBestEffort(env,"AGENT_KICK",[{user_id:target.user_id,session_generation:generation}]).catch(()=>undefined);
+            const [signaled]=await Promise.all([
+              deliverLiteKickSignal(env,payload),
+              closeUserRealtime(env,target.user_id,"ANDROID","session-kicked",target.generation),
+              deleteLiteNotificationTargetIfUnchanged(env,target.user_id,target.notification_update_time).catch(()=>undefined)
+            ]);
+            if(!signaled)await refreshPickerProjectionBestEffort(env,"AGENT_KICK",[{user_id:target.user_id,session_generation:generation}]);
             return json({status:signaled?"OK":"SIGNAL_PENDING",authority_revoked:true,revoked_generation:generation},signaled?200:502);
           },
         });
@@ -3088,7 +3104,9 @@ export default {
       // Existing 5-minute cron; archive pending bundles every 30 minutes.
       // The reporting cutoff at 05:00 does not create extra client uploads.
       ctx.waitUntil(runD173ScheduledMaintenance(env,
-        logDrainTime.getUTCMinutes() % 30 === 0));
+        logDrainTime.getUTCMinutes() % 30 === 0,async(items)=>{
+          for(const item of items.slice(0,20))await deliverLiteKickSignal(env,item);
+        }));
       // E146: only exact VN 14:00/22:00 slot and bounded retry ticks.
       // No new Cron trigger; no scan or Firestore write outside the slot.
       const pickerShiftTick = new Date(controller.scheduledTime);
