@@ -2873,8 +2873,8 @@ export default {
 
       // PDA Manager has its own narrow authenticated boundary. Never reuse
       // Web interactive sessions or forward caller-provided actor headers.
-      const pdamAdmin = /^\/api\/agent\/pda-manager\/v1\/(employee|register|enroll|sync|ack|limit|policy|return)$/.exec(url.pathname);
-      const pdamDevice = /^\/api\/pda\/manager\/v1\/(sync|apps|borrow|offline-borrow|return-ack)$/.exec(url.pathname);
+      const pdamAdmin = /^\/api\/agent\/pda-manager\/v1\/(employee|register|enroll|sync|ack|limit|policy|return|resolve-conflict)$/.exec(url.pathname);
+      const pdamDevice = /^\/api\/pda\/manager\/v1\/(sync|apps|borrow|offline-borrow|return-ack|conflict-ack)$/.exec(url.pathname);
       if (pdamAdmin || pdamDevice) {
         if(request.method!=="POST")return json({error:"METHOD_NOT_ALLOWED"},405);
         const headers=new Headers({"content-type":"application/json"});
