@@ -32,6 +32,7 @@ function init(s:DurableObjectState){
   q.exec("CREATE TABLE IF NOT EXISTS pdam_managers(client_id TEXT PRIMARY KEY, actor TEXT NOT NULL, ack_seq INTEGER NOT NULL, delivered_seq INTEGER NOT NULL)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_auth_session(token_hash TEXT PRIMARY KEY,actor TEXT NOT NULL,expires_at INTEGER NOT NULL)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_fleet_key(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,secret TEXT NOT NULL)");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_setup_ticket(ticket_hash TEXT PRIMARY KEY,serial TEXT NOT NULL,expires_at INTEGER NOT NULL,device_key TEXT NOT NULL DEFAULT '',credential_hash TEXT NOT NULL DEFAULT '')");
   ready.add(s);
 }
 function first(s:DurableObjectState,sql:string,...args:SqlStorageValue[]):Row|undefined{
@@ -94,6 +95,16 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string):Result
     if(!employeeRe.test(code))return fail(400,"INVALID_EMPLOYEE_CODE");
     const e=employee(s,code);
     return e?ok({employee:e}):fail(404,"EMPLOYEE_NOT_ACTIVE_OR_AMBIGUOUS");
+  }
+  // Issued only by a verified dedicated Manager session. ADB delivers the
+  // short-lived ticket; the PDA chooses its own permanent device credential.
+  if(operation==="setup-ticket"){
+    const serial=str(b.serial).trim().normalize("NFKC").toUpperCase().replace(/[^A-Z0-9]/g,"");
+    const ticket_hash=str(b.ticket_hash);
+    if(!serial||serial.length>96||serial==="UNKNOWN"||!keyRe.test(ticket_hash))return fail(400,"INVALID_SETUP_TICKET");
+    q.exec("DELETE FROM pdam_setup_ticket WHERE expires_at<=?",Date.now());
+    q.exec("INSERT INTO pdam_setup_ticket(ticket_hash,serial,expires_at) VALUES(?,?,?)",ticket_hash,serial,Date.now()+10*60_000);
+    return ok({issued:true});
   }
   if(!uuidRe.test(id))return fail(400,"INVALID_MANAGER_ID");
   if(operation==="register"){
@@ -199,7 +210,7 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
     // Match the exact online lookup: ambiguous active codes are excluded.
     let employee_codes:string[]|undefined;
     if(b.employee_directory===true){
-      const rows=q.exec<Row>("SELECT MIN(employee_code) AS employee_code FROM users WHERE status='ACTIVE' AND role NOT IN('ROOT','OBPP_COORDINATOR') GROUP BY lower(employee_code) HAVING count(*)=1 ORDER BY lower(employee_code) LIMIT 10001").toArray();
+      const rows=q.exec<Row>("SELECT MIN(employee_code) AS employee_code FROM users WHERE status='ACTIVE' AND role NOT IN('ROOT','OBPP_COORDINATOR') GROUP BY lower(employee_code) HAVING count(*)=1 AND min(length(trim(COALESCE(display_name,''))))>0 ORDER BY lower(employee_code) LIMIT 10001").toArray();
       if(rows.length>10000)return fail(503,"EMPLOYEE_DIRECTORY_TOO_LARGE");
       employee_codes=rows.map(r=>str(r.employee_code)).filter(code=>employeeRe.test(code));
     }
@@ -210,6 +221,20 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
     const fleet_secret=fleet&&int(b.fleet_version)!==fleet_version?str(fleet.secret):undefined;
     return ok({employee_codes,fleet_version,fleet_secret,server_now_ms:Date.now(),device_key:key,loan_rev:current,session:str(d.session),employee_code:str(d.employee),
       return_pending:Number(d.return_pending)===1,conflict_session:str(d.conflict_session),conflict_discard:Number(d.conflict_discard)===1,policy_rev:Number(meta(s).policy_rev),policy});
+  }
+  if(operation==="local-policy"){
+    // A provisioned PDA may update only its own certificate-bound rule.
+    // Compare the previous per-device value, not unrelated global revisions.
+    const pkg=str(b.package_name),cert=str(b.cert_hash),expected=int(b.expected);
+    if(pkg.length>200||!packageRe.test(pkg)||!keyRe.test(cert)||typeof b.allowed!=="boolean"||![-1,0,1].includes(expected))
+      return fail(400,"INVALID_POLICY");
+    const row=first(s,"SELECT allowed FROM pdam_policy WHERE device_key=? AND package_name=? AND cert_hash=?",key,pkg,cert);
+    const prior=row?Number(row.allowed):-1,desired=b.allowed?1:0;
+    if(prior===desired)return ok({policy_rev:Number(meta(s).policy_rev)});
+    if(prior!==expected)return fail(409,"LOCAL_POLICY_CONFLICT");
+    q.exec("INSERT INTO pdam_policy VALUES(?,?,?,?) ON CONFLICT(device_key,package_name,cert_hash) DO UPDATE SET allowed=excluded.allowed",key,pkg,cert,desired);
+    bump(s,true);
+    return ok({policy_rev:Number(meta(s).policy_rev)});
   }
   if(operation==="apps"){
     const hash=str(b.app_hash);
@@ -284,12 +309,36 @@ function equal(a:string,b:string):boolean{
 }
 export async function handlePdaManagerRelay(s:DurableObjectState,request:Request):Promise<Response|null>{
   const path=new URL(request.url).pathname;
-  const match=/^\/pda-manager\/v1\/(admin|device|auth)\/([a-z-]+)$/.exec(path);
+  const match=/^\/pda-manager\/v1\/(admin|device|auth|setup)\/([a-z-]+)$/.exec(path);
   if(!match)return null;
   if(request.method!=="POST")return reply(fail(405,"METHOD_NOT_ALLOWED"));
   let b:Body;
   try{b=await request.json() as Body;if(!b||typeof b!=="object"||Array.isArray(b))throw Error();}catch{return reply(fail(400,"INVALID_JSON"));}
   const actor=request.headers.get("x-pdam-actor")||"";
+  if(match[1]==="setup"){
+    if(match[2]!=="redeem")return reply(fail(404,"NOT_FOUND"));
+    const ticket=str(b.ticket),key=str(b.device_key),credential=str(b.credential_hash);
+    if(!keyRe.test(ticket)||!keyRe.test(key)||!keyRe.test(credential))return reply(fail(400,"INVALID_SETUP_TICKET"));
+    const hash=await digestHex(ticket);init(s);
+    return reply(s.storage.transactionSync(()=>{
+      const q=s.storage.sql,row=first(s,"SELECT * FROM pdam_setup_ticket WHERE ticket_hash=?",hash);
+      if(!row||Number(row.expires_at)<=Date.now())return fail(401,"SETUP_TICKET_EXPIRED");
+      const record=first(s,"SELECT value_json FROM app_config WHERE key=?","pda_registry:"+key);
+      if(!record)return fail(409,"PDA_REGISTRY_NOT_READY");
+      const info=JSON.parse(str(record.value_json)) as Body;
+      if(str(info.serial_normalized)!==str(row.serial)||!str(info.model))return fail(403,"SETUP_SERIAL_MISMATCH");
+      if(str(row.device_key)&&(str(row.device_key)!==key||!equal(str(row.credential_hash),credential)))return fail(409,"SETUP_TICKET_CONSUMED");
+      const existing=device(s,key);
+      if(existing&&!equal(str(existing.credential_hash),credential))return fail(409,"PDA_ALREADY_ENROLLED");
+      if(existing&&str(existing.session))return fail(409,"PDA_ACTIVE_LOAN");
+      if(!existing){
+        const rev=bump(s);
+        q.exec("INSERT INTO pdam_device(device_key,credential_hash,serial,model,state_rev) VALUES(?,?,?,?,?)",key,credential,str(info.serial_normalized),str(info.model),rev);
+      }
+      q.exec("UPDATE pdam_setup_ticket SET device_key=?,credential_hash=? WHERE ticket_hash=?",key,credential,hash);
+      return ok({device_key:key,enrolled:true});
+    }));
+  }
   if(match[1]==="auth"){
     // This internal route is never forwarded from arbitrary external URLs.
     init(s);const q=s.storage.sql,operation=match[2];

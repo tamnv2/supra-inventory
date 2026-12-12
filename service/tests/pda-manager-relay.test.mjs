@@ -183,3 +183,24 @@ test("PDA Manager independent opaque sessions and fleet key visibility",async()=
   assert.notEqual(rotated.body.secret,k.body.secret);
   f.db.close();
 });
+
+
+test("ADB ticket serial binding, replay and local device policy scope",async()=>{
+  const f=fixture();const ticket="9".repeat(64),hash=createHash("sha256").update(ticket).digest("hex");
+  assert.equal((await f.call("admin","setup-ticket",{serial:"SYNTHETIC-A",ticket_hash:hash},{})).status,401);
+  assert.equal((await f.call("admin","setup-ticket",{serial:"SYNTHETIC-A",ticket_hash:hash},{"x-pdam-actor":"operator-a"})).status,200);
+  // Test fixture registry uses a dash; normalize its stored value as production does.
+  f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(JSON.stringify({serial_normalized:"SYNTHETICA",model:"TEST"}),"pda_registry:"+f.key);
+  const redeem={ticket,device_key:f.key,credential_hash:f.hash};
+  assert.equal((await f.call("setup","redeem",{...redeem,device_key:f.other},{})).status,403);
+  assert.equal((await f.call("setup","redeem",redeem,{})).status,200);
+  assert.equal((await f.call("setup","redeem",redeem,{})).status,200);
+  assert.equal((await f.call("setup","redeem",{...redeem,credential_hash:"e".repeat(64)},{})).status,409);
+  const p={package_name:"test.app",cert_hash:"e".repeat(64),allowed:true,expected:-1};
+  assert.equal((await f.d("local-policy",p)).status,200);
+  assert.equal((await f.d("local-policy",p)).status,200);
+  assert.equal((await f.d("local-policy",{...p,allowed:false})).status,409);
+  assert.equal((await f.d("local-policy",{...p,allowed:false,expected:1})).status,200);
+  assert.equal(f.db.prepare("SELECT device_key FROM pdam_policy").get().device_key,f.key);
+  f.db.close();
+});

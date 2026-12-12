@@ -2903,8 +2903,15 @@ export default {
             method:"POST",headers:{"content-type":"application/json","x-pdam-actor":user.user_id},body:"{}"});
         }catch(error){return privilegedAuthErrorResponse(error);}
       }
-      const pdamAdmin = /^\/api\/agent\/pda-manager\/v1\/(employee|register|enroll|sync|ack|limit|policy|return|resolve-conflict|fleet-key|rotate-fleet-key)$/.exec(url.pathname);
-      const pdamDevice = /^\/api\/pda\/manager\/v1\/(sync|apps|borrow|offline-borrow|return-ack|conflict-ack)$/.exec(url.pathname);
+      if(url.pathname==="/api/pda-manager/setup/redeem"){
+        if(request.method!=="POST")return json({error:"METHOD_NOT_ALLOWED"},405);
+        const raw=await request.text();
+        if(raw.length>4096)return json({error:"PAYLOAD_TOO_LARGE"},413);
+        return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/setup/redeem",
+          {method:"POST",headers:{"content-type":"application/json"},body:raw});
+      }
+      const pdamAdmin = /^\/api\/agent\/pda-manager\/v1\/(employee|register|enroll|sync|ack|limit|policy|return|resolve-conflict|fleet-key|rotate-fleet-key|setup-ticket)$/.exec(url.pathname);
+      const pdamDevice = /^\/api\/pda\/manager\/v1\/(sync|apps|borrow|offline-borrow|return-ack|conflict-ack|local-policy)$/.exec(url.pathname);
       if (pdamAdmin || pdamDevice) {
         if(request.method!=="POST")return json({error:"METHOD_NOT_ALLOWED"},405);
         const headers=new Headers({"content-type":"application/json"});
@@ -2943,6 +2950,17 @@ export default {
         }catch{return json({error:"INVALID_JSON"},400);}
         const kind=pdamAdmin?"admin":"device";
         const operation=(pdamAdmin||pdamDevice)![1];
+        if(pdamAdmin&&operation==="setup-ticket"){
+          let b:{serial?:string};
+          try{b=JSON.parse(raw) as typeof b;}catch{return json({error:"INVALID_JSON"},400);}
+          if(!b||typeof b.serial!=="string")return json({error:"INVALID_SERIAL"},400);
+          const ticket=Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x.toString(16).padStart(2,"0")).join("");
+          const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(ticket))),x=>x.toString(16).padStart(2,"0")).join("");
+          const issued=await coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/admin/setup-ticket",
+            {method:"POST",headers,body:JSON.stringify({serial:b.serial,ticket_hash:digest})});
+          if(!issued.ok)return issued;
+          return json({ticket,expires_in:600},200,{"cache-control":"no-store"});
+        }
         return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/"+kind+"/"+operation,
           {method:"POST",headers,body:raw});
       }
