@@ -61,3 +61,8 @@ Restored Agent196 and Host14 source and resource registry to exact PR base. Excl
 ### Core release CI recovery – E278
 
 E278 regression routing: exact PR1018 current source guard first, assert historical Agent194 preflight still denies VERSION_194_REQUIRED, then run unchanged incident/HA, E140, D172, TypeScript and native smoke tests. Historical release gate and OTA immutable; no waiver and no CI PASS inferred until run completes.
+
+
+### Core release CI recovery – E109/E086
+
+E109/E086 actual startup contract: extend existing E541 old-E097-denial + exact-source guard route to PR1018. All SQLite warm/cold, SQLITE_NOMEM, WebSocket and D172 tests remain unchanged; historical E097 release gate immutable. Exact CI pending.
