@@ -15678,6 +15678,40 @@
       "provider_mutation_scope": "Existing Firestore Rules and Agent196 OTA only; Worker/RTDB exact prior PASS reused; no new index, resource, PDA, Host14, D172, Stable or accepted base change",
       "pr": 1017
     },
+    "release_authorization": {
+      "source_pr": 1018,
+      "version": "1.0.0",
+      "tag": "agent-lite-v1.0.0",
+      "asset_name": "SUPRA.Agent.Lite.1.0.0.exe",
+      "channel": "agent-lite-channel",
+      "owner_release_approved": true,
+      "d172_unchanged": true,
+      "stable_environment_unchanged": true,
+      "new_cloud_resources": false,
+      "source_ci_sha": "d35f21d026217dff9bc8916abf514242125ffd2c",
+      "runtime_main_sha": "ed0eed478fe78aa8ded49280abd2efcacd3a8d6c",
+      "native_run_id": 48981710258,
+      "scoped_run_id": 48981710656,
+      "e175_run_id": 48981709468,
+      "authority_run_id": 48981710130,
+      "state_run_id": 48981710045,
+      "isolation_run_id": 48981710205,
+      "firestore_security_run_id": 48981710807,
+      "rules_scope_run_id": 48981710044,
+      "worker_deploy_run_id": 48983156759,
+      "firestore_deploy_run_id": 48983156591,
+      "rtdb_deploy_run_id": 48848737313,
+      "stable_compat_run_id": 48850589165,
+      "stable_compat_tag": "relay-agent-v196",
+      "stable_compat_sha256": "c41be441c41155d9c85e5154d541e1bfdd15bd173635d3dec30ff1e916627b53",
+      "field_acceptance": "POST_RELEASE_FIELD_ONLY",
+      "field_pass": false,
+      "mixed_fleet_run_id": null,
+      "native_artifact_id": 16619881057,
+      "native_artifact_digest": "sha256:898c2a1eb257d8953a0a45f1ce03a687f5ed1e34264efaaa2814ffb12a5bde1d",
+      "exe_sha256": "599b6d3b1202b6b38116beb800b449a3943bf647f6c417206de60a8af28f41a3",
+      "exe_size": 6726144
+    },
     "field_followup": {
       "checkpoint": "D173-E542",
       "pr": 1018,
@@ -15685,7 +15719,7 @@
       "base_sha": "f6a140d0721da32dacb706f88d04a9a03bbfccb8",
       "owner_code_approved": true,
       "owner_release_approved": true,
-      "source_status": "OWNER_FIELD_DEFERRED__EXACT_TECHNICAL_SOURCE_VERIFIED__PROTECTED_RUNTIME_PENDING",
+      "source_status": "EXACT_PROTECTED_RUNTIME_PASS__OFFICIAL_PUBLICATION_AUTHORIZED_PENDING",
       "runtime_authorization": {
         "source_sha": "d53ed42b051d3690ff9f0c6fe45ebbcf07be61bd",
         "owner_release_approved": true,
@@ -15754,8 +15788,7 @@
         ]
       },
       "release_blockers": [
-        "Protected PR1018 exact merge and Worker/Firestore deployment/readback",
-        "Official distribution receipt, exact artifact and OTA digest readback"
+        "Official protected publication and EXE/OTA digest readback"
       ],
       "latest_source_repair": {
         "prior_sha": "f2a8d61d37c5979a2a16d8169451faecc36acc61",
