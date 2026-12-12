@@ -94,10 +94,29 @@ test("Lite kick durable receipt and exact delivery ack preserve newer session",a
   const key="d173_e541_kick_signal:"+id,read=()=>db.prepare("SELECT value_json FROM app_config WHERE key=?").get(key);
   assert.equal(JSON.parse(read().value_json).revoked_generation,8);
   db.exec("UPDATE users SET android_session_generation=9,android_session_started_at='new',android_session_device_id='new' WHERE user_id='picker'");
-  const state={storage:{sql:{exec:(sql,...params)=>({toArray:()=>db.prepare(sql).all(...params)})}}};
+  const state={storage:{sql:{exec:(sql,...params)=>{const rows=db.prepare(sql).all(...params);return {toArray:()=>rows};}}}};
   const ack=g=>new Probe(state).invoke(new Request("https://core.invalid/internal/e541/kick-signal-ack",{method:"PUT",body:JSON.stringify({request_id:id,revoked_generation:g})}));
   assert.equal((await ack(9)).status,409);assert.ok(read());
   assert.equal((await ack(8)).status,200);assert.equal(read(),undefined);
   assert.equal((await ack(8)).status,200);assert.equal(current().android_session_generation,9);
  }finally{db.close();}
+});
+
+test("kick delivery retries only committed signal, not revoke, and preserves receipt on failure",async()=>{
+ const source=readFileSync(new URL("../service/src/index.ts",import.meta.url),"utf8");
+ const start=source.indexOf("async function deliverLiteKickSignal("),end=source.indexOf("async function activateInteractiveSession(",start);
+ assert.ok(start>=0&&end>start);
+ let failSignal=true,failProjection=false,calls=[];
+ const deliver=vm.runInNewContext(ts.transpile(source.slice(start,end)+"\ndeliverLiteKickSignal;",{target:ts.ScriptTarget.ES2022}),{
+  publishPickerShiftCutoffRevocation:async(_env,p)=>{calls.push(["signal",p.revoked_generation]);if(failSignal)throw Error("provider offline");},
+  syncPickerPresenceProjection:async(_env,_reason,rows)=>{calls.push(["projection",rows[0].session_generation]);if(failProjection)throw Error("projection offline");},
+  coreStub:()=>({fetch:async(url,init)=>{calls.push([new URL(url).pathname,JSON.parse(init.body).revoked_generation]);return Response.json({status:"acked"});}})
+ });
+ const row={status:"android_session_revoked",request_id:"lite-"+"a".repeat(32)+"-lite-act-1797040000000-"+"b".repeat(32),user_id:"picker",firebase_uid:"uid-picker",previous_generation:7,revoked_generation:8,applied_at:"2026-12-12T09:00:00Z"};
+ assert.equal(await deliver({}, {...row,revoked_generation:9}),false);assert.deepEqual(calls,[]);
+ assert.equal(await deliver({},row),false);assert.deepEqual(calls,[["signal",8]]);
+ failSignal=false;failProjection=true;calls=[];
+ assert.equal(await deliver({},row),true);assert.deepEqual(calls,[["signal",8],["projection",8]]);
+ failProjection=false;calls=[];
+ assert.equal(await deliver({},row),true);assert.deepEqual(calls,[["signal",8],["projection",8],["/internal/e541/kick-signal-ack",8]]);
 });
