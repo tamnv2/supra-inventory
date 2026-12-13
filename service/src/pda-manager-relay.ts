@@ -384,11 +384,19 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
         if(report<0||report>received)return fail(409,"TIMED_LOCK_APPLY_NOT_RECEIVED");
         applied=Math.max(applied,report);
       }
-      if(received!==Number(row.received_revision)||applied!==Number(row.applied_revision)){
-        q.exec("UPDATE pdam_timed_lock SET received_revision=?,applied_revision=? WHERE device_key=?",received,applied,key);
+      // A device-authenticated local OTP release can close only the exact
+      // already-received lease; an older release cannot cancel a newer lock.
+      let until=Number(row.until_ms);
+      if(b.lock_local_unlock_revision!==undefined){
+        const report=int(b.lock_local_unlock_revision);
+        if(report<1||report>received||report>Number(row.revision))return fail(409,"TIMED_LOCK_LOCAL_UNLOCK_INVALID");
+        if(report===Number(row.revision))until=0;
+      }
+      if(received!==Number(row.received_revision)||applied!==Number(row.applied_revision)||until!==Number(row.until_ms)){
+        q.exec("UPDATE pdam_timed_lock SET received_revision=?,applied_revision=?,until_ms=? WHERE device_key=?",received,applied,until,key);
         q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
       }
-      timed_lock={revision:Number(row.revision),until_ms:Number(row.until_ms),remaining_ms:Math.max(0,Number(row.until_ms)-now),received_revision:received,applied_revision:applied};
+      timed_lock={revision:Number(row.revision),until_ms:until,remaining_ms:Math.max(0,until-now),received_revision:received,applied_revision:applied};
     }
     if(b.maintenance_v1===true&&physical(s,key,d)){
       const now=Date.now(),owner=b.owner_present===true?1:0;
