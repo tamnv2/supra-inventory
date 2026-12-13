@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   public-readback:
-    if: github.head_ref == 'fix/pda-manager-relay-production-readback'
+    if: github.head_ref == 'fix/pda-manager-042-production-readback'
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
@@ -20,7 +20,7 @@ jobs:
           tmp="$(mktemp)"
           trap 'rm -f "$tmp"' EXIT
           health="$(curl -fsS --connect-timeout 5 --max-time 15 "$origin/health")"
-          jq -e '.status=="ok" and .source_commit=="b5678e66065f07bbd00c2446f3f0843cfc1bfacb" and .storage.ok==true and (.missing_bindings|length)==0' <<<"$health" >/dev/null
+          jq -e '.status=="ok" and .source_commit=="790c67bab685d3a408ff11710449a212f91f55f3" and .storage.ok==true and (.missing_bindings|length)==0' <<<"$health" >/dev/null
           echo 'PDAM_EXACT_LIVE_SOURCE_HEALTH_PASS'
           failed=0
           check() {
@@ -34,5 +34,8 @@ jobs:
           check /api/agent/pda-manager/v1/sync 401 PDA_MANAGER_AUTH_REQUIRED '{}'
           check /api/pda/manager/v1/sync 401 DEVICE_CREDENTIAL_REQUIRED '{}'
           check /api/pda-manager/setup/redeem 400 INVALID_SETUP_TICKET '{}'
+          check /api/pda-manager/setup/request 400 INVALID_ENROLLMENT '{}'
+          check /api/agent/pda-manager/v1/pending-devices 401 PDA_MANAGER_AUTH_REQUIRED '{}'
+          check /api/agent/pda-manager/v1/approve-device 401 PDA_MANAGER_AUTH_REQUIRED '{}'
           test "$failed" = 0
           echo PDAM_PRODUCTION_ROUTE_AND_UNAUTHENTICATED_BOUNDARY_PASS

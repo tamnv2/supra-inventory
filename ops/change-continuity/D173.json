@@ -13888,6 +13888,34 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    "simple_discovery_042_production_receipt": {
+      "status": "WORKER_DEPLOYED__LIVE_PUBLIC_BOUNDARY_PASS__AUTHENTICATED_FIELD_PENDING",
+      "source_pr": 1024,
+      "receipt_pr": 1025,
+      "source_ci_sha": "2bbf18ff3d7448774db3fea5d4f3a98c0c5fd67f",
+      "production_sha": "790c67bab685d3a408ff11710449a212f91f55f3",
+      "worker_version": "47e56955-e898-479e-b19d-c00f2c602341",
+      "production_workflow_run": 49065554151,
+      "production_workflow_conclusion": "failure_initial_public_route_probe",
+      "production_readback_run": 49066473933,
+      "production_readback_job": 150929873097,
+      "readback_date_vn": "2026-12-13 11:25 ICT",
+      "public_boundary_pass": 7,
+      "production_deployed": true,
+      "production_health_pass": true,
+      "authenticated_field_pass": false,
+      "field_pass": false,
+      "owner_pass": false,
+      "global_ci": {
+        "pass": 31,
+        "fail": 7,
+        "skipped": 31
+      },
+      "notes": [
+        "Original deploy passed exact owner grant, previous Worker source fence, Worker deployment, health/storage/source and existing business checks. Final synthetic boundary check failed without individual route diagnostics; cause remains unknown. Do not reclassify original workflow as PASS.",
+        "Independent readback exact source and all seven public boundary responses passed. No redeploy required on this evidence. No actual employee/manager/PDA secrets used; authenticated field test remains pending."
+      ]
     }
   }
 }
