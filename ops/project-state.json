@@ -16033,7 +16033,7 @@
     }
   },
   "pda_manager_040_relay": {
-    "status": "DEDICATED_PRODUCTION_GATE_CANDIDATE__NEW_EXACT_CI_PENDING",
+    "status": "WORKER_DEPLOYED__LIVE_PUBLIC_BOUNDARY_PASS__AUTHENTICATED_FIELD_PENDING",
     "date_vn": "2026-12-13",
     "owner_code_approved": true,
     "owner_release_approved": true,
@@ -16041,13 +16041,13 @@
     "pr": 1020,
     "working_branch": "feat/pda-manager-040-relay",
     "launcher_pr": 41,
-    "source_ci_sha": "3f3a43ef8521bb2ccbe63898ae3c134eb5e00d0c",
-    "relay_ci_run": 49051690546,
-    "d172_ci_run": 49051690351,
-    "authority_run": 49051690823,
+    "source_ci_sha": "9592ca59b7e80272a399cef84961ec71e9c93f00",
+    "relay_ci_run": 49052589457,
+    "d172_ci_run": 49052589606,
+    "authority_run": 49052589502,
     "global_ci_pass": false,
     "field_pass": false,
-    "production_deployed": false,
+    "production_deployed": true,
     "notes": [
       "Independent additive PDA Manager relay; preserve current E541 work and D172 isolation.",
       "Inventory supplies employee lookup; long-term history remains local EXE; relay queue is temporary.",
@@ -16061,7 +16061,10 @@
       "Source repair 3f3a43ef8521bb2ccbe63898ae3c134eb5e00d0c: Relay CI 49051690546, D172 49051690351, E123 49051690563, Authority 49051690823, Project State 49051690585 PASS. Global historical failures remain visible; no global PASS.",
       "Last deployed verified Worker ed0eed478fe78aa8ded49280abd2efcacd3a8d6c run 48983156759; GitHub compare ed0eed...ed4233d2 shows only ops/authority-manifest.json, ops/change-continuity/D173.json, ops/current-context.json, ops/project-state.json. Current live source must pass same exact pre-deploy fence.",
       "New independent production gate and scoped E097/E127/E175/E541 preflight routing preserve old denial plus all existing runtime, security, D172 and source checks. No historical permission reused. Actual protected merge only after latest exact CI; no deployment from PR.",
-      "Existing deploy-beta path uses Relay-specific exact grant, live base fence, no Gateway/hostname/secret mutation, post-deploy public authentication-boundary probes. Authenticated production acceptance and client ACK wiring remain unverified."
+      "Existing deploy-beta path uses Relay-specific exact grant, live base fence, no Gateway/hostname/secret mutation, post-deploy public authentication-boundary probes. Authenticated production acceptance and client ACK wiring remain unverified.",
+      "Independent live readback run 49053255011 job 150887044292 on diagnostic PR1023 head 236e3acaf1c7feda8721870b1e59b77f58fce54c, 2026-12-13 08:51 ICT: exact production source b5678e66065f07bbd00c2446f3f0843cfc1bfacb, health/storage/bindings PASS; four synthetic unauthenticated routes exact expected HTTP/error: login 401 INVALID_CREDENTIALS; Manager sync 401 PDA_MANAGER_AUTH_REQUIRED; device sync 401 DEVICE_CREDENTIAL_REQUIRED; setup redeem 400 INVALID_SETUP_TICKET.",
+      "Original deployment run 49053004612 remains FAIL at initial immediate Relay route probe; failure did not reproduce, original cause unknown because per-route status not logged. Do not reclassify original run as PASS. Existing Worker deployment/version and independent live API boundary verified; no re-deploy needed on this evidence alone.",
+      "Authenticated real Manager login, device enrollment and actual employee/session/app-policy application/OTP offline/clock recovery, plus Launcher PR41 client transport and trusted app-to-app provenance remain unverified. No real secret or personal data logged. Full RELAY PRODUCTION DONE, FIELD PASS and OWNER PASS withheld."
     ],
     "baseline_sha": "ed4233d24f37021034b2c64ade46974b64f3ebe8",
     "previous_candidate_sha": "7a3b95df76b136ac0e959d4fdfb73e749a6cf67f",
@@ -16073,6 +16076,20 @@
     },
     "owner_pass": false,
     "release_authorization": "ops/pda-manager-relay-release-authorization.json",
-    "previous_worker_sha": "ed0eed478fe78aa8ded49280abd2efcacd3a8d6c"
+    "previous_worker_sha": "ed0eed478fe78aa8ded49280abd2efcacd3a8d6c",
+    "global_ci": {
+      "pass": 31,
+      "fail": 8,
+      "skipped": 32
+    },
+    "production_sha": "b5678e66065f07bbd00c2446f3f0843cfc1bfacb",
+    "production_worker_version": "1af23cc8-8d80-4cbb-81c3-5a999cde3d0a",
+    "production_workflow_run": 49053004612,
+    "production_workflow_conclusion": "failure_initial_public_route_probe",
+    "production_readback_run": 49053255011,
+    "production_public_boundary_pass": true,
+    "production_health_pass": true,
+    "authenticated_field_pass": false,
+    "receipt_pr": 1023
   }
 }
