@@ -35,7 +35,7 @@ function init(s:DurableObjectState){
   q.exec("CREATE TABLE IF NOT EXISTS pdam_setup_ticket(ticket_hash TEXT PRIMARY KEY,serial TEXT NOT NULL,expires_at INTEGER NOT NULL,device_key TEXT NOT NULL DEFAULT '',credential_hash TEXT NOT NULL DEFAULT '')");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_pending_device(device_key TEXT NOT NULL, credential_hash TEXT NOT NULL, serial TEXT NOT NULL, model TEXT NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY(device_key,credential_hash))");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_maintenance_cap(device_key TEXT PRIMARY KEY,seen_at INTEGER NOT NULL,owner_present INTEGER NOT NULL)");
-  q.exec("CREATE TABLE IF NOT EXISTS pdam_owner_maintenance(request_id TEXT PRIMARY KEY,device_key TEXT NOT NULL,actor TEXT NOT NULL,auth_hash TEXT NOT NULL,loan_rev INTEGER NOT NULL,expires_at INTEGER NOT NULL,status TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,error_code TEXT NOT NULL DEFAULT '')");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_owner_maintenance(request_id TEXT PRIMARY KEY,device_key TEXT NOT NULL,actor TEXT NOT NULL,auth_hash TEXT NOT NULL,loan_rev INTEGER NOT NULL,expires_at INTEGER NOT NULL,status TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,error_code TEXT NOT NULL DEFAULT '', target_json TEXT NOT NULL)");
   q.exec("CREATE INDEX IF NOT EXISTS pdam_maintenance_device ON pdam_owner_maintenance(device_key,created_at)");
   ready.add(s);
 }
@@ -182,8 +182,8 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     if(!maintenanceActor(s,actor,authHash))return fail(403,"AUTH_DENIED");
     const prior=maintenanceRow(s,key);
     if(operation==="maintenance-status"){
-      if(!prior||str(b.request_id)!==str(prior.request_id))return fail(404,"DEVICE_MISMATCH");
-      return ok({requestId:prior.request_id,status:maintenanceStatus(prior),errorCode:prior.error_code});
+      if(!prior||(str(b.request_id)&&str(b.request_id)!==str(prior.request_id)))return fail(404,"DEVICE_MISMATCH");
+      return ok({requestId:prior.request_id,status:maintenanceStatus(prior),errorCode:prior.error_code,target:JSON.parse(str(prior.target_json))});
     }
     const session=first(s,"SELECT expires_at FROM pdam_auth_session WHERE token_hash=?",authHash)!;
     if(Number(session.expires_at)-Date.now()<12*60*60_000-5*60_000)return fail(401,"AUTH_REQUIRED");
@@ -196,8 +196,10 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     if(Number(capability.seen_at)<Date.now()-180_000)return fail(409,"OFFLINE");
     if(!Number(capability.owner_present))return fail(409,"UNSUPPORTED");
     const requestId=crypto.randomUUID(),now=Date.now(),expires=now+180_000;
-    q.exec("INSERT INTO pdam_owner_maintenance VALUES(?,?,?,?,?,?,?,?,?,?)",requestId,key,actor,authHash,Number(d.loan_rev),expires,"REQUESTED",now,now,"");
-    return ok({requestId,status:"IN_PROGRESS",errorCode:"",expires_at:expires});
+    const registry=JSON.parse(str(first(s,"SELECT value_json FROM app_config WHERE key=?","pda_registry:"+key)!.value_json)) as Body;
+    const target={requestId,device_key:key,serial:str(d.serial),model:str(d.model),fingerprint:str(registry.build_fingerprint),identifier_source:str(registry.identifier_source)};
+    q.exec("INSERT INTO pdam_owner_maintenance VALUES(?,?,?,?,?,?,?,?,?,?,?)",requestId,key,actor,authHash,Number(d.loan_rev),expires,"REQUESTED",now,now,"",JSON.stringify(target));
+    return ok({requestId,status:"IN_PROGRESS",errorCode:"",expires_at:expires,target});
   }
   if(operation==="fleet-key"||operation==="rotate-fleet-key"){
     const row=fleetKey(s,operation==="rotate-fleet-key");

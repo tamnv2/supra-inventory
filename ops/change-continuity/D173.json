@@ -13889,5 +13889,14 @@
       "owner_pass": false,
       "privacy_safe": true
     }
+  },
+  "parallel_pda_owner_maintenance": {
+    "status": "CANDIDATE_ONLY__NO_DEPLOYMENT",
+    "pr": 1027,
+    "launcher_pr": 44,
+    "baseline_sha": "790c67bab685d3a408ff11710449a212f91f55f3",
+    "scope": "Isolated maintenance, owner-only fresh auth, no rollout; requires new exact scoped authorization, field acceptance and full checks.",
+    "field_pass": false,
+    "production_deployed": false
   }
 }
