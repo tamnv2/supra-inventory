@@ -440,3 +440,37 @@ test("local OTP release is idempotent and cannot cancel a newer timed lock",asyn
   assert.equal((await f.d("sync",{timed_lock_v1:true,lock_received_revision:2,lock_local_unlock_revision:3})).status,409);
   f.db.close();
 });
+
+
+test("same operator on two PCs: independent auth, remembered grants and compare-and-set policy",async()=>{
+  const f=fixture(),actor="operator-a";
+  try{
+    const login=()=>f.call("auth","create",{remember:true},{"x-pdam-actor":actor});
+    const [a,b]=await Promise.all([login(),login()]);
+    assert.equal(a.status,200);assert.equal(b.status,200);
+    assert.notEqual(a.body.token,b.body.token);
+    assert.notEqual(a.body.remember_token,b.body.remember_token);
+    const check=token=>f.call("auth","check",{token},{});
+    assert.equal((await check(a.body.token)).status,200);
+    assert.equal((await check(b.body.token)).status,200);
+    assert.equal((await f.a("register",{},f.admin1,actor)).status,200);
+    assert.equal((await f.a("register",{},f.admin2,actor)).status,200);
+    const policy={package_name:"test.app",cert_hash:"e".repeat(64),expected_revision:0};
+    const edits=await Promise.all([
+      f.a("policy",{...policy,allowed:true},f.admin1,actor),
+      f.a("policy",{...policy,allowed:false},f.admin2,actor)
+    ]);
+    assert.deepEqual(edits.map(x=>x.status).sort((x,y)=>x-y),[200,409]);
+    assert.equal((await f.a("sync",{state_cursor:0},f.admin1,actor)).status,200);
+    assert.equal((await f.a("sync",{state_cursor:0},f.admin2,actor)).status,200);
+    const restore=await f.call("auth","restore",{token:a.body.remember_token},{"x-pdam-actor":actor});
+    assert.equal(restore.status,200);
+    assert.equal((await check(a.body.token)).status,401);
+    assert.equal((await check(b.body.token)).status,200);
+    assert.equal((await check(restore.body.token)).status,200);
+    assert.equal((await f.call("auth","revoke",{token:restore.body.token},{})).status,200);
+    assert.equal((await check(restore.body.token)).status,401);
+    assert.equal((await check(b.body.token)).status,200);
+    assert.equal((await f.call("auth","restore-check",{token:b.body.remember_token},{})).status,200);
+  }finally{f.db.close();}
+});
