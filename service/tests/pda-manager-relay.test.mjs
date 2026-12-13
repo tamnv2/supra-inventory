@@ -513,3 +513,42 @@ test("notices are target-bound, offline queued, deduplicated and acknowledged mo
     assert.equal((await f.a("notice-status",{message_id:expired.message_id})).body.targets[0].status,"expired");
   }finally{f.db.close();}
 });
+
+test("remote APK distribution is owner-authorized, immutable, target-scoped and receipt-verified",async()=>{
+  const f=fixture();
+  try{
+    f.db.exec("ALTER TABLE users ADD COLUMN user_id TEXT; ALTER TABLE users ADD COLUMN role_override TEXT; INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
+    const auth=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
+    const hash=createHash("sha256").update(auth.body.token).digest("hex");
+    const a=(op,body={},h=hash)=>f.call("admin",op,{client_id:f.admin1,...body},{"x-pdam-actor":"owner-test","x-pdam-maintenance-auth":h});
+    await a("register");
+    for(const key of [f.key,f.other])await a("enroll",{device_key:key,credential_hash:f.hash});
+    const data=Buffer.from("synthetic apk"),id="12345678-1234-4321-abcd-123456789012",cert="e".repeat(64),job={job_id:id,package_name:"test.business",version_code:2,byte_size:data.length,sha256:createHash("sha256").update(data).digest("hex"),cert_hash:cert,ttl_minutes:10,device_keys:[f.key]};
+    assert.equal((await a("apk-create",job,"")).status,403);
+    assert.equal((await a("apk-create",job)).status,200);
+    assert.equal((await a("apk-create",{...job,version_code:3})).status,409);
+    assert.equal((await a("apk-dispatch",{job_id:id})).body.error,"APK_UPLOAD_INCOMPLETE");
+    const chunk={job_id:id,chunk_index:0,data:data.toString("base64")};
+    assert.equal((await a("apk-upload",{...chunk,chunk_index:1})).status,400);
+    assert.equal((await a("apk-upload",chunk)).status,200);
+    assert.equal((await a("apk-upload",chunk)).body.duplicate,true);
+    assert.equal((await a("apk-upload",{...chunk,data:Buffer.alloc(data.length,1).toString("base64")})).status,409);
+    assert.equal((await a("apk-dispatch",{job_id:id})).status,200);
+    assert.equal((await f.d("sync",{})).body.apk_jobs,undefined);
+    assert.deepEqual((await f.d("sync",{apk_v1:true},f.other)).body.apk_jobs,[]);
+    assert.equal((await f.d("apk-chunk",{job_id:id,chunk_index:0},f.other)).status,404);
+    assert.equal((await f.d("sync",{apk_v1:true})).body.apk_jobs[0].sha256,job.sha256);
+    assert.equal((await f.d("apk-chunk",{job_id:id,chunk_index:0})).body.data,chunk.data);
+    const result=(status,more={})=>f.d("apk-result",{job_id:id,status,...more});
+    assert.equal((await result("installed")).status,409);
+    assert.equal((await result("downloading")).status,200);
+    assert.equal((await result("installing")).status,200);
+    assert.equal((await result("installed",{installed_version:2,installed_cert:"f".repeat(64)})).status,409);
+    assert.equal((await result("awaiting_confirmation")).status,200);
+    assert.equal((await result("installed",{installed_version:2,installed_cert:cert})).status,200);
+    assert.equal((await result("installed",{installed_version:2,installed_cert:cert})).status,200);
+    assert.equal((await result("failed")).status,409);
+    assert.deepEqual((await f.d("sync",{apk_v1:true})).body.apk_jobs,[]);
+    assert.equal((await a("apk-status",{job_id:id})).body.targets[0].status,"installed");
+  }finally{f.db.close();}
+});

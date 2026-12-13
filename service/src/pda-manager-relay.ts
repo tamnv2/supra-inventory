@@ -43,6 +43,10 @@ function init(s:DurableObjectState){
   q.exec("CREATE TABLE IF NOT EXISTS pdam_notice(message_id TEXT PRIMARY KEY, actor TEXT NOT NULL, text TEXT NOT NULL, targets_json TEXT NOT NULL, ttl_minutes INTEGER NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_notice_target(message_id TEXT NOT NULL, device_key TEXT NOT NULL, sent_at INTEGER NOT NULL DEFAULT 0, displayed_at INTEGER NOT NULL DEFAULT 0, dismissed_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(message_id,device_key))");
   q.exec("CREATE INDEX IF NOT EXISTS pdam_notice_device ON pdam_notice_target(device_key,dismissed_at)");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_apk(job_id TEXT PRIMARY KEY,actor TEXT NOT NULL,package_name TEXT NOT NULL,version_code INTEGER NOT NULL,sha256 TEXT NOT NULL,cert_hash TEXT NOT NULL,byte_size INTEGER NOT NULL,expires_at INTEGER NOT NULL,dispatched INTEGER NOT NULL DEFAULT 0,cancelled INTEGER NOT NULL DEFAULT 0,targets_json TEXT NOT NULL)");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_apk_chunk(job_id TEXT NOT NULL,chunk_index INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(job_id,chunk_index))");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_apk_target(job_id TEXT NOT NULL,device_key TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',error_code TEXT NOT NULL DEFAULT '',PRIMARY KEY(job_id,device_key))");
+  q.exec("CREATE INDEX IF NOT EXISTS pdam_apk_device ON pdam_apk_target(device_key,status)");
   ready.add(s);
 }
 function first(s:DurableObjectState,sql:string,...args:SqlStorageValue[]):Row|undefined{
@@ -146,6 +150,88 @@ function maintenanceActor(s:DurableObjectState,actor:string,hash:string):boolean
     !!u&&str(u.status)==="ACTIVE"&&["ROOT","ADMIN","PICKPACK_ADMIN"].includes(str(u.role))&&
     [str(u.employee_code),actor,actor.split(":").pop()||""].map(v=>v.trim().toLowerCase()).find(v=>["root","admin","tamnv2","vps"].includes(v))==="tamnv2";
 }
+const APK_CHUNK_BYTES=96*1024,APK_MAX_BYTES=64*1024*1024;
+const apkIdRe=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+function apkTerminal(status:string){return ["installed","skipped","failed","declined"].includes(status);}
+function apkManifest(row:Row){return {job_id:str(row.job_id),package_name:str(row.package_name),version_code:Number(row.version_code),sha256:str(row.sha256),cert_hash:str(row.cert_hash),byte_size:Number(row.byte_size),chunk_bytes:APK_CHUNK_BYTES,chunk_count:Math.ceil(Number(row.byte_size)/APK_CHUNK_BYTES),expires_at:Number(row.expires_at)};}
+function apkAdmin(s:DurableObjectState,op:string,b:Body,actor:string,authHash:string):Result{
+  if(!maintenanceActor(s,actor,authHash))return fail(403,"AUTH_DENIED");
+  const q=s.storage.sql,id=str(b.job_id),now=Date.now();
+  if(!apkIdRe.test(id))return fail(400,"INVALID_APK_JOB");
+  const row=first(s,"SELECT * FROM pdam_apk WHERE job_id=?",id);
+  if(op==="apk-create"){
+    const pkg=str(b.package_name),version=int(b.version_code),size=int(b.byte_size),hash=str(b.sha256),cert=str(b.cert_hash),keys=b.device_keys,ttl=int(b.ttl_minutes);
+    if(!packageRe.test(pkg)||pkg.length>200||pkg==="vn.supra.pdalauncher"||version<1||size<1||size>APK_MAX_BYTES||!keyRe.test(hash)||!keyRe.test(cert)||ttl<1||ttl>1440||!Array.isArray(keys)||keys.length<1||keys.length>1000||new Set(keys).size!==keys.length||keys.some(k=>typeof k!=="string"||!keyRe.test(k)))return fail(400,"INVALID_APK_MANIFEST");
+    const targets=(keys as string[]).slice().sort(),encoded=JSON.stringify(targets);
+    if(row){
+      if(str(row.actor)!==actor||str(row.package_name)!==pkg||Number(row.version_code)!==version||Number(row.byte_size)!==size||str(row.sha256)!==hash||str(row.cert_hash)!==cert||str(row.targets_json)!==encoded)return fail(409,"APK_JOB_CONFLICT");
+      return ok(apkManifest(row));
+    }
+    for(const key of targets)if(!device(s,key)||activeMaintenance(s,key))return fail(409,"APK_DEVICE_UNAVAILABLE");
+    q.exec("DELETE FROM pdam_apk_chunk WHERE job_id IN (SELECT job_id FROM pdam_apk WHERE expires_at<=? OR cancelled=1)",now);
+    q.exec("DELETE FROM pdam_apk_target WHERE job_id IN (SELECT job_id FROM pdam_apk WHERE expires_at<?)",now-7*86400000);
+    q.exec("DELETE FROM pdam_apk WHERE expires_at<?",now-7*86400000);
+    const used=Number(first(s,"SELECT COALESCE(SUM(byte_size),0) AS n FROM pdam_apk WHERE expires_at>? AND cancelled=0",now)?.n||0);
+    if(used+size>2*APK_MAX_BYTES||Number(first(s,"SELECT COUNT(*) AS n FROM pdam_apk")?.n||0)>=1000)return fail(429,"APK_STORAGE_LIMIT");
+    q.exec("INSERT INTO pdam_apk(job_id,actor,package_name,version_code,sha256,cert_hash,byte_size,expires_at,targets_json) VALUES(?,?,?,?,?,?,?,?,?)",id,actor,pkg,version,hash,cert,size,now+ttl*60000,encoded);
+    for(const key of targets)q.exec("INSERT INTO pdam_apk_target(job_id,device_key) VALUES(?,?)",id,key);
+    return ok(apkManifest(first(s,"SELECT * FROM pdam_apk WHERE job_id=?",id)!));
+  }
+  if(!row||str(row.actor)!==actor)return fail(404,"APK_JOB_NOT_FOUND");
+  const manifest=apkManifest(row);
+  if(op==="apk-status"){
+    const targets=q.exec<Row>("SELECT device_key,status,error_code FROM pdam_apk_target WHERE job_id=? ORDER BY device_key",id).toArray();
+    return ok({...manifest,dispatched:Number(row.dispatched)===1,uploaded_chunks:Number(first(s,"SELECT COUNT(*) AS n FROM pdam_apk_chunk WHERE job_id=?",id)?.n||0),targets:targets.map(t=>({...t,status:apkTerminal(str(t.status))?t.status:Number(row.cancelled)?"cancelled":now>=manifest.expires_at?"expired":t.status}))});
+  }
+  if(op==="apk-cancel"){
+    q.exec("UPDATE pdam_apk SET cancelled=1 WHERE job_id=?",id);
+    q.exec("DELETE FROM pdam_apk_chunk WHERE job_id=?",id);bump(s);return ok({cancelled:true});
+  }
+  if(Number(row.cancelled)||now>=manifest.expires_at)return fail(409,"APK_JOB_INACTIVE");
+  if(op==="apk-upload"){
+    const i=int(b.chunk_index),data=str(b.data);
+    if(i<0||i>=manifest.chunk_count||data.length>Math.ceil(APK_CHUNK_BYTES/3)*4||! /^[A-Za-z0-9+/]+={0,2}$/.test(data))return fail(400,"INVALID_APK_CHUNK");
+    try{const bytes=atob(data);if(bytes.length!==Math.min(APK_CHUNK_BYTES,manifest.byte_size-i*APK_CHUNK_BYTES)||btoa(bytes)!==data)return fail(400,"INVALID_APK_CHUNK");}catch{return fail(400,"INVALID_APK_CHUNK");}
+    const prior=first(s,"SELECT data FROM pdam_apk_chunk WHERE job_id=? AND chunk_index=?",id,i);
+    if(prior)return str(prior.data)===data?ok({chunk_index:i,duplicate:true}):fail(409,"APK_CHUNK_CONFLICT");
+    if(Number(row.dispatched))return fail(409,"APK_ALREADY_DISPATCHED");
+    q.exec("INSERT INTO pdam_apk_chunk VALUES(?,?,?)",id,i,data);return ok({chunk_index:i});
+  }
+  if(op==="apk-dispatch"){
+    if(Number(row.dispatched))return ok({job_id:id,dispatched:true});
+    if(Number(first(s,"SELECT COUNT(*) AS n FROM pdam_apk_chunk WHERE job_id=?",id)?.n||0)!==manifest.chunk_count)return fail(409,"APK_UPLOAD_INCOMPLETE");
+    for(const key of JSON.parse(str(row.targets_json)) as string[]){
+      if(!device(s,key)||activeMaintenance(s,key))return fail(409,"APK_DEVICE_UNAVAILABLE");
+      if(first(s,"SELECT t.job_id FROM pdam_apk_target t JOIN pdam_apk a ON a.job_id=t.job_id WHERE t.device_key=? AND t.job_id<>? AND a.dispatched=1 AND a.cancelled=0 AND a.expires_at>? AND t.status IN ('pending','downloading','awaiting_confirmation','installing')",key,id,now))return fail(409,"APK_DEVICE_BUSY");
+    }
+    q.exec("UPDATE pdam_apk SET dispatched=1 WHERE job_id=?",id);bump(s);return ok({job_id:id,dispatched:true});
+  }
+  return fail(404,"NOT_FOUND");
+}
+function apkDevice(s:DurableObjectState,op:string,b:Body,d:Row):Result{
+  const key=str(d.device_key),id=str(b.job_id),q=s.storage.sql;
+  const row=first(s,"SELECT a.*,t.status,t.error_code FROM pdam_apk a JOIN pdam_apk_target t ON t.job_id=a.job_id WHERE a.job_id=? AND t.device_key=?",id,key);
+  if(!row||!Number(row.dispatched))return fail(404,"APK_JOB_NOT_FOUND");
+  const prior=str(row.status),manifest=apkManifest(row);
+  if(op==="apk-result"){
+    const status=str(b.status),error=str(b.error_code);
+    if(!/^[A-Z0-9_]{0,80}$/.test(error)||!["downloading","awaiting_confirmation","installing","installed","skipped","failed","declined"].includes(status))return fail(400,"INVALID_APK_RESULT");
+    if(apkTerminal(prior))return prior===status&&str(row.error_code)===error?ok({status:prior}):fail(409,"APK_RESULT_FINAL");
+    if(Number(row.cancelled)||Date.now()>=manifest.expires_at)return fail(409,"APK_JOB_INACTIVE");
+    const next:Record<string,string[]>={pending:["downloading","failed","skipped"],downloading:["downloading","awaiting_confirmation","installing","failed","skipped"],awaiting_confirmation:["awaiting_confirmation","installing","installed","failed","declined"],installing:["installing","awaiting_confirmation","installed","failed","declined"]};
+    if(!next[prior]?.includes(status))return fail(409,"APK_RESULT_OUT_OF_ORDER");
+    if(status==="installed"&&(int(b.installed_version)!==manifest.version_code||str(b.installed_cert)!==manifest.cert_hash))return fail(409,"APK_INSTALL_NOT_VERIFIED");
+    if(status==="skipped"&&(int(b.installed_version)<manifest.version_code||str(b.installed_cert)!==manifest.cert_hash))return fail(409,"APK_INSTALL_NOT_VERIFIED");
+    if(prior!==status||str(row.error_code)!==error){q.exec("UPDATE pdam_apk_target SET status=?,error_code=? WHERE job_id=? AND device_key=?",status,error,id,key);bump(s);}
+    return ok({status});
+  }
+  if(op!=="apk-chunk")return fail(404,"NOT_FOUND");
+  if(Number(row.cancelled)||Date.now()>=manifest.expires_at||apkTerminal(prior)||activeMaintenance(s,key)||!idle(d))return fail(409,"APK_JOB_INACTIVE");
+  const i=int(b.chunk_index);
+  if(i<0||i>=manifest.chunk_count)return fail(400,"INVALID_APK_CHUNK");
+  const chunk=first(s,"SELECT data FROM pdam_apk_chunk WHERE job_id=? AND chunk_index=?",id,i);
+  return chunk?ok({chunk_index:i,data:str(chunk.data)}):fail(404,"APK_CHUNK_NOT_FOUND");
+}
 function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHash=""):Result{
   const q=s.storage.sql, id=str(b.client_id), key=str(b.device_key);
   if(operation==="employee"){
@@ -184,6 +270,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
   }
   const m=manager(s,id,actor);
   if(!m)return fail(403,"MANAGER_NOT_REGISTERED");
+  if(operation.startsWith("apk-"))return apkAdmin(s,operation,b,actor,authHash);
   if(operation==="maintenance-status"||operation==="maintenance-request"){
     const d=device(s,key);
     if(!d||!keyRe.test(key))return fail(404,"DEVICE_MISMATCH");
@@ -376,6 +463,7 @@ function conflict(s:DurableObjectState,d:Row,session:string,code:string,status:n
 }
 function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result{
   const q=s.storage.sql,key=str(d.device_key), current=Number(d.loan_rev);
+  if(operation.startsWith("apk-"))return apkDevice(s,operation,b,d);
   if(operation==="maintenance-claim"||operation==="maintenance-result"||operation==="maintenance-device-status"){
     const row=maintenanceRow(s,key),id=str(b.request_id);
     if(!row||id!==str(row.request_id)||!uuidRe.test(id))return fail(409,"DEVICE_MISMATCH");
@@ -495,7 +583,8 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
       if(pending.some(item=>Number(item.sent_at)===0))bump(s);
       notices=pending.map(item=>({message_id:str(item.message_id),text:str(item.text),remaining_ms:Math.max(0,Number(item.expires_at)-now),displayed:Number(item.displayed_at)>0}));
     }
-    return ok({owner_maintenance,timed_lock,notices,employee_codes,fleet_version,fleet_secret,server_now_ms:Date.now(),device_key:key,loan_rev:current,session:str(d.session),employee_code:str(d.employee),full_name:str(d.full_name),contractor:str(d.contractor),
+    const apk_jobs=b.apk_v1===true?(idle(d)&&!activeMaintenance(s,key)?q.exec<Row>("SELECT a.* FROM pdam_apk a JOIN pdam_apk_target t ON a.job_id=t.job_id WHERE t.device_key=? AND a.dispatched=1 AND a.cancelled=0 AND a.expires_at>? AND t.status IN ('pending','downloading','awaiting_confirmation','installing') ORDER BY a.job_id LIMIT 1",key,Date.now()).toArray().map(apkManifest):[]):undefined;
+    return ok({owner_maintenance,timed_lock,notices,apk_jobs,employee_codes,fleet_version,fleet_secret,server_now_ms:Date.now(),device_key:key,loan_rev:current,session:str(d.session),employee_code:str(d.employee),full_name:str(d.full_name),contractor:str(d.contractor),
       return_pending:Number(d.return_pending)===1,conflict_session:str(d.conflict_session),conflict_discard:Number(d.conflict_discard)===1,policy_rev:revision,policy,
       policy_sent_rev:nextSent,policy_received_rev:received,policy_applied_rev:applied});
   }
@@ -748,6 +837,7 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
     const changed=Number(meta(s).state_rev)!==before;
     if(result.status===200){
       if((op==="timed-lock"||op==="notice-send")&&changed){notifyPda(s,"pdam:manager");for(const key of b.device_keys as string[])notifyPda(s,"pdam:device:"+key);}
+      else if((op==="apk-dispatch"||op==="apk-cancel")&&changed){notifyPda(s,"pdam:manager");const row=first(s,"SELECT targets_json FROM pdam_apk WHERE job_id=?",str(b.job_id));if(row)for(const key of JSON.parse(str(row.targets_json)) as string[])notifyPda(s,"pdam:device:"+key);}
       else if(op==="policy"&&changed)notifyCommit(s,before,result,str(b.device_key)?"pdam:device:"+str(b.device_key):"pdam:device");
       else if(op==="rotate-fleet-key"){notifyPda(s,"pdam:manager");notifyPda(s,"pdam:device");}
       else if(op==="maintenance-request")notifyCommit(s,before,result,"pdam:device:"+str(b.device_key),true);

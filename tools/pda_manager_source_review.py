@@ -216,12 +216,15 @@ def verify_unified_lock_scope(head):
     # byte of the Worker (including authentication and limits) must match.
     expected=subprocess.check_output(["git","show",BASE_UNIFIED_LOCK+":service/src/index.ts"],cwd=ROOT).decode()
     for before,after in (
-        ("|maintenance-status|timed-lock)$/.exec(url.pathname);","|maintenance-status|timed-lock|notice-send|notice-status)$/.exec(url.pathname);"),
-        ("|maintenance-result|maintenance-device-status)$/.exec(url.pathname);","|maintenance-result|maintenance-device-status|notice-ack)$/.exec(url.pathname);"),
+        ("|maintenance-status|timed-lock)$/.exec(url.pathname);","|maintenance-status|timed-lock|notice-send|notice-status|apk-create|apk-upload|apk-dispatch|apk-status|apk-cancel)$/.exec(url.pathname);"),
+        ("|maintenance-result|maintenance-device-status)$/.exec(url.pathname);","|maintenance-result|maintenance-device-status|notice-ack|apk-chunk|apk-result)$/.exec(url.pathname);"),
     ):
         require(expected.count(before)==1,"unified notice exact route anchor")
         expected=expected.replace(before,after,1)
-    require(Path("service/src/index.ts").read_text()==expected,"unified notice Worker drift")
+    anchor='if(pdamAdmin[1].startsWith("maintenance-")){'
+    require(expected.count(anchor)==1,"unified APK owner anchor")
+    expected=expected.replace(anchor,'if(pdamAdmin[1].startsWith("maintenance-")||pdamAdmin[1].startsWith("apk-")){',1)
+    require(Path("service/src/index.ts").read_text()==expected,"unified notice/APK Worker drift")
     # Shared Core, auth, Web, Agent, D172 and provider remain protected.
     # No release grants may be inherited.
     for path in ("service/src/core.ts","service/src/privileged-auth.ts","ops/project-scope.json"):
