@@ -152,6 +152,7 @@ function maintenanceActor(s:DurableObjectState,actor:string,hash:string):boolean
 }
 const APK_CHUNK_BYTES=96*1024,APK_MAX_BYTES=64*1024*1024;
 const apkIdRe=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+function apkIdle(s:DurableObjectState,d:Row):boolean{return idle(d)&&!activeMaintenance(s,str(d.device_key))&&Number(timedLock(s,str(d.device_key))?.until_ms||0)<=Date.now();}
 function apkTerminal(status:string){return ["installed","skipped","failed","declined"].includes(status);}
 function apkManifest(row:Row){return {job_id:str(row.job_id),package_name:str(row.package_name),version_code:Number(row.version_code),sha256:str(row.sha256),cert_hash:str(row.cert_hash),byte_size:Number(row.byte_size),chunk_bytes:APK_CHUNK_BYTES,chunk_count:Math.ceil(Number(row.byte_size)/APK_CHUNK_BYTES),expires_at:Number(row.expires_at)};}
 function apkAdmin(s:DurableObjectState,op:string,b:Body,actor:string,authHash:string):Result{
@@ -219,17 +220,18 @@ function apkDevice(s:DurableObjectState,op:string,b:Body,d:Row):Result{
     const status=str(b.status),error=str(b.error_code);
     if(!/^[A-Z0-9_]{0,80}$/.test(error)||!["downloading","awaiting_confirmation","installing","installed","skipped","failed","declined"].includes(status))return fail(400,"INVALID_APK_RESULT");
     if(apkTerminal(prior))return prior===status&&str(row.error_code)===error?ok({status:prior}):fail(409,"APK_RESULT_FINAL");
-    if(Number(row.cancelled)||Date.now()>=manifest.expires_at)return fail(409,"APK_JOB_INACTIVE");
-    const next:Record<string,string[]>={pending:["downloading","failed","skipped"],downloading:["downloading","awaiting_confirmation","installing","failed","skipped"],awaiting_confirmation:["awaiting_confirmation","installing","installed","failed","declined"],installing:["installing","awaiting_confirmation","installed","failed","declined"]};
+    // Expiry prevents new work, not a truthful terminal receipt for an already committed session.
+    if(Number(row.cancelled)||(Date.now()>=manifest.expires_at&&!(["installing","awaiting_confirmation"].includes(prior)&&apkTerminal(status))))return fail(409,"APK_JOB_INACTIVE");
+    const next:Record<string,string[]>={pending:["downloading","failed","skipped"],downloading:["downloading","installing","failed","skipped"],awaiting_confirmation:["awaiting_confirmation","installing","installed","failed","declined"],installing:["installing","awaiting_confirmation","installed","failed","declined"]};
     if(!next[prior]?.includes(status))return fail(409,"APK_RESULT_OUT_OF_ORDER");
-    if(status==="installing"&&prior!=="installing"&&(!idle(d)||activeMaintenance(s,key)))return fail(409,"APK_DEVICE_UNAVAILABLE");
+    if(status==="installing"&&prior!=="installing"&&!apkIdle(s,d))return fail(409,"APK_DEVICE_UNAVAILABLE");
     if(status==="installed"&&(int(b.installed_version)!==manifest.version_code||str(b.installed_cert)!==manifest.cert_hash))return fail(409,"APK_INSTALL_NOT_VERIFIED");
     if(status==="skipped"&&(int(b.installed_version)<manifest.version_code||str(b.installed_cert)!==manifest.cert_hash))return fail(409,"APK_INSTALL_NOT_VERIFIED");
     if(prior!==status||str(row.error_code)!==error){q.exec("UPDATE pdam_apk_target SET status=?,error_code=? WHERE job_id=? AND device_key=?",status,error,id,key);bump(s);}
     return ok({status});
   }
   if(op!=="apk-chunk")return fail(404,"NOT_FOUND");
-  if(Number(row.cancelled)||Date.now()>=manifest.expires_at||apkTerminal(prior)||activeMaintenance(s,key)||!idle(d))return fail(409,"APK_JOB_INACTIVE");
+  if(Number(row.cancelled)||Date.now()>=manifest.expires_at||apkTerminal(prior)||!apkIdle(s,d))return fail(409,"APK_JOB_INACTIVE");
   const i=int(b.chunk_index);
   if(i<0||i>=manifest.chunk_count)return fail(400,"INVALID_APK_CHUNK");
   const chunk=first(s,"SELECT data FROM pdam_apk_chunk WHERE job_id=? AND chunk_index=?",id,i);
@@ -586,7 +588,7 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
       if(pending.some(item=>Number(item.sent_at)===0))bump(s);
       notices=pending.map(item=>({message_id:str(item.message_id),text:str(item.text),remaining_ms:Math.max(0,Number(item.expires_at)-now),displayed:Number(item.displayed_at)>0}));
     }
-    const apk_jobs=b.apk_v1===true?(idle(d)&&!activeMaintenance(s,key)?q.exec<Row>("SELECT a.*,t.status FROM pdam_apk a JOIN pdam_apk_target t ON a.job_id=t.job_id WHERE t.device_key=? AND a.dispatched=1 AND a.cancelled=0 AND a.expires_at>? AND t.status IN ('pending','downloading','awaiting_confirmation','installing') ORDER BY a.job_id LIMIT 1",key,Date.now()).toArray().map(row=>({...apkManifest(row),status:str(row.status),remaining_ms:Math.max(0,Number(row.expires_at)-Date.now())})):[]):undefined;
+    const apk_jobs=b.apk_v1===true?(apkIdle(s,d)?q.exec<Row>("SELECT a.*,t.status FROM pdam_apk a JOIN pdam_apk_target t ON a.job_id=t.job_id WHERE t.device_key=? AND a.dispatched=1 AND a.cancelled=0 AND a.expires_at>? AND t.status IN ('pending','downloading','awaiting_confirmation','installing') ORDER BY a.job_id LIMIT 1",key,Date.now()).toArray().map(row=>({...apkManifest(row),status:str(row.status),remaining_ms:Math.max(0,Number(row.expires_at)-Date.now())})):[]):undefined;
     return ok({owner_maintenance,timed_lock,notices,apk_jobs,employee_codes,fleet_version,fleet_secret,server_now_ms:Date.now(),device_key:key,loan_rev:current,session:str(d.session),employee_code:str(d.employee),full_name:str(d.full_name),contractor:str(d.contractor),
       return_pending:Number(d.return_pending)===1,conflict_session:str(d.conflict_session),conflict_discard:Number(d.conflict_discard)===1,policy_rev:revision,policy,
       policy_sent_rev:nextSent,policy_received_rev:received,policy_applied_rev:applied});
