@@ -158,6 +158,7 @@ BRANCH_044 = "feat/pda-realtime-lock-contract"
 ALLOWED_044 = {
     "service/src/core.ts", "service/src/index.ts", "service/src/pda-manager-relay.ts",
     "service/tests/pda-manager-relay.test.mjs", ".github/workflows/pda-timed-lock-ci.yml",
+    ".github/workflows/deploy-beta.yml", "tools/pda_manager_044_release_gate.py",
     "tools/pda_manager_source_review.py", ".github/workflows/pda-manager-relay-ci.yml",
     ".github/workflows/d173-e127-source.yml", ".github/workflows/d173-e175-source.yml",
     ".github/workflows/d173-e541-agent-lite.yml", "tools/d173_e097_startup_regression.mjs",
