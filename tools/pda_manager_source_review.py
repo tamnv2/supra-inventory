@@ -29,6 +29,8 @@ ALLOWED = {
     "docs/OWNER_DECISIONS.md",
     "ops/pda-manager-relay-release-authorization.json",
     "tools/pda_manager_release_gate.py",
+    "tools/d173_e055_usage_regression.py",
+    ".github/workflows/d173-e126-badge-ci.yml",
 }
 COMMANDS = {
     "E032": ["node","--test","--test-reporter=tap","tests/d173-e032-ui-code-only.test.mjs"],

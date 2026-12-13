@@ -13811,6 +13811,20 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    "production_ci_followup_20261213": {
+      "date_vn": "2026-12-13",
+      "source_sha": "b693c4aa18127604a65e7f053933a5e7f28d8b96",
+      "pr": 1020,
+      "facts": [
+        "E127 49052104278 and E541 49052104289 PASS; E109 code-only and E175 source/D172 jobs PASS, native jobs pending at inspection. Relay 49052104239, E123 49052104109, Authority 49052104032, State 49052104197 and D172 49052104292 PASS.",
+        "E086 49052104039 passes legacy frame/startup/runtime/old E097 denial, then exposes obsolete E055 unconditional no-count assertion. Existing main operational-v2-core.ts unchanged; E209 source/test expressly require conditional filtered count for suffix or expanded picker rows. Update precise static invariant only; preserve all original SQLite parity fixtures and runtime source. No business source change.",
+        "Deploy-beta edit triggered E126 49052104033; historical vc125 grant denies OUT_OF_SCOPE. Exact Relay preflight and explicit old denial; retain badge and D172 tests, require E126 release CI. No Android release authorization. New CI required; no deployment."
+      ],
+      "status": "REPAIR_SOURCE_PENDING_EXACT_CI",
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   }
 }

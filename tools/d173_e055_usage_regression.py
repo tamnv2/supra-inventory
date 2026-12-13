@@ -18,9 +18,20 @@ assert 'WITH page_ids AS MATERIALIZED (' in recent
 page = recent[recent.index('WITH page_ids AS MATERIALIZED ('):recent.index('SELECT b.batch_id, b.sku')]
 assert 'LIMIT ? OFFSET ?' in page and 'ORDER BY COALESCE(b.resolved_at, b.updated_at)' in page
 assert 'FROM page_ids page' in recent and 'JOIN report_batches b ON b.batch_id = page.batch_id' in recent
-assert recent.count('d166MeasuredSqlRows<SqlRow>(state, "RECENT_RESULTS_COUNT"') == 0
+# E209 successor adds an exact filtered count only for suffix / expanded picker rows.
+# Preserve E055's no-extra-count invariant for normal, unfiltered pages.
+assert recent.count('d166MeasuredSqlRows<SqlRow>(state, "RECENT_RESULTS_COUNT"') == 1
+assert 'const filteredTotal = (suffix || pickerRows) ? Number(first(' in recent
+filtered = recent[recent.index("const filteredTotal ="):recent.index("const summaryWhere =")]
+assert ')?.total || 0) : null;' in filtered
+assert 'SELECT COUNT(*) AS total FROM report_batches b WHERE ${clause}' in filtered
+assert "GROUP BY b.batch_id, t.picker_employee_code" in filtered
+assert "t.status = 'WITHDRAWN'" in filtered
+assert 'const includeTotals = !suffix || url.searchParams.get("include_totals") === "1"' in recent
+assert 'const totalsRow = !includeTotals ? {} : first(' in recent
+assert 'const ackTotals = !includeTotals ? {} : first(' in recent
 assert 'd166MeasuredSqlRows<SqlRow>(state, "RECENT_STATUS_TOTALS"' in recent
-assert 'total: status === "HAS_STOCK"' in recent
+assert 'total: filteredTotal !== null ? filteredTotal : status === "HAS_STOCK"' in recent
 # E123 replaces E055's materialized global grouping with bounded indexed
 # per-batch lookups while retaining transaction-maintained summary precedence.
 # The complete E055 historical query remains below as a parity baseline.

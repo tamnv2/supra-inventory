@@ -27,3 +27,9 @@ Device sync may send `received_policy_rev` and `applied_policy_rev` only after r
 - Existing deploy-beta path uses Relay-specific exact grant, live base fence, no Gateway/hostname/secret mutation, post-deploy public authentication-boundary probes. Authenticated production acceptance and client ACK wiring remain unverified.
 
 Release marker `D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE:`; the gate binds to exact protected PR1020 merge parents, equal source tree, current base and complete exact CI. Historical grants must still deny; the actual runtime tests are unchanged. No required check may be waived. New exact CI pending.
+
+## CI follow-up — b693c4aa
+
+- E127 49052104278 and E541 49052104289 PASS; E109 code-only and E175 source/D172 jobs PASS, native jobs pending at inspection. Relay 49052104239, E123 49052104109, Authority 49052104032, State 49052104197 and D172 49052104292 PASS.
+- E086 49052104039 passes legacy frame/startup/runtime/old E097 denial, then exposes obsolete E055 unconditional no-count assertion. Existing main operational-v2-core.ts unchanged; E209 source/test expressly require conditional filtered count for suffix or expanded picker rows. Update precise static invariant only; preserve all original SQLite parity fixtures and runtime source. No business source change.
+- Deploy-beta edit triggered E126 49052104033; historical vc125 grant denies OUT_OF_SCOPE. Exact Relay preflight and explicit old denial; retain badge and D172 tests, require E126 release CI. No Android release authorization. New CI required; no deployment.

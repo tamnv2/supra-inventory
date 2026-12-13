@@ -42,6 +42,7 @@ REQUIRED = {
     "firestore-transaction-integration",
     "historical-failure-evidence"
   ],
+  "D173 E126 Reporter Badge Sequence Fence and D172 Guard": ["badge-contract"],
   "D173 Email Service Sender Guard": []
 }
 LEGACY = {
