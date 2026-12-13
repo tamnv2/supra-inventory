@@ -198,6 +198,25 @@ def realtime_preflight():
     verify_044_scope(pr["head"]["sha"])
     print("PDAM_044_PREFLIGHT_PASS__NO_DEPLOY_PERMISSION")
 
+BASE_UNIFIED_LOCK = "e2d63c59542e8783a6751554d47f0f2496eda949"
+BRANCH_UNIFIED_LOCK = "feature/pdam-unified-lock-receipt"
+ALLOWED_UNIFIED_LOCK = {
+    "service/src/pda-manager-relay.ts", "service/tests/pda-manager-relay.test.mjs",
+    "ops/project-state.json", "tools/pda_manager_source_review.py",
+    ".github/workflows/pda-manager-relay-ci.yml",
+}
+def verify_unified_lock_scope(head):
+    require(git("rev-parse","HEAD^{tree}")==git("rev-parse",head+"^{tree}"),"unified lock checkout tree")
+    require(git("merge-base",BASE_UNIFIED_LOCK,head)==BASE_UNIFIED_LOCK,"unified lock exact base")
+    changed=set(git("diff","--name-only",BASE_UNIFIED_LOCK,head).splitlines())
+    require(bool(changed) and changed<=ALLOWED_UNIFIED_LOCK,"unified lock scope "+repr(sorted(changed-ALLOWED_UNIFIED_LOCK)))
+    require({"service/src/pda-manager-relay.ts","service/tests/pda-manager-relay.test.mjs"}<=changed,"unified lock source and test required")
+    # The public authentication, shared Core, Web, Agent, D172 and provider
+    # source must be byte-identical. No release grants may be inherited.
+    for path in ("service/src/index.ts","service/src/core.ts","service/src/privileged-auth.ts","ops/project-scope.json"):
+        require(git("rev-parse",head+":"+path)==git("rev-parse",BASE_UNIFIED_LOCK+":"+path),"unified lock protected "+path)
+    print("PDAM_UNIFIED_LOCK_EXACT_SOURCE_PASS__NO_DEPLOY_PERMISSION")
+
 def main():
     event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     pr=event["pull_request"]
@@ -206,14 +225,17 @@ def main():
     maintenance=pr["number"]==1027 and pr["head"]["ref"]==BRANCH_043
     realtime=pr["number"]==1028 and pr["head"]["ref"]==BRANCH_044
     repair=pr["number"]==1029 and pr["head"]["ref"]=="fix/pda-044-deploy-yaml-gate"
-    require(repair or realtime or maintenance or successor or (pr["number"]==1020 and pr["head"]["ref"]=="feat/pda-manager-040-relay"),"exact PR")
+    unified_lock=pr["number"]==1030 and pr["head"]["ref"]==BRANCH_UNIFIED_LOCK
+    require(unified_lock or repair or realtime or maintenance or successor or (pr["number"]==1020 and pr["head"]["ref"]=="feat/pda-manager-040-relay"),"exact PR")
     base_sha=BASE_043 if realtime and pr["base"]["ref"]=="main" else (BASE_044 if realtime else (BASE_043 if maintenance else (BASE_042 if successor else BASE)))
+    if unified_lock: base_sha=BASE_UNIFIED_LOCK
     if repair:
         from pda_manager_044_release_gate import ORIGINAL_MERGE, repair_preflight
         base_sha=ORIGINAL_MERGE
     require((pr["base"]["ref"],pr["base"]["sha"]) in (((BRANCH_043,BASE_044),("main",BASE_043)) if realtime else (("main",base_sha),)),"base changed; reconcile first")
     require(pr["head"]["repo"]["full_name"]==pr["base"]["repo"]["full_name"]=="tamnv2/supra-inventory","repository")
-    if repair: repair_preflight()
+    if unified_lock: verify_unified_lock_scope(head)
+    elif repair: repair_preflight()
     elif realtime: verify_044_scope(head)
     elif maintenance: verify_043_scope(head)
     elif successor: verify_042_scope(head)
