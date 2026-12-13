@@ -2911,7 +2911,7 @@ export default {
           {method:"POST",headers:{"content-type":"application/json"},body:raw});
       }
       const pdamAdmin = /^\/api\/agent\/pda-manager\/v1\/(employee|register|enroll|sync|ack|limit|policy|return|resolve-conflict|fleet-key|rotate-fleet-key|setup-ticket|pending-devices|approve-device|maintenance-request|maintenance-status)$/.exec(url.pathname);
-      const pdamDevice = /^\/api\/pda\/manager\/v1\/(sync|apps|borrow|offline-borrow|return-ack|conflict-ack|local-policy|maintenance-claim|maintenance-result)$/.exec(url.pathname);
+      const pdamDevice = /^\/api\/pda\/manager\/v1\/(sync|apps|borrow|offline-borrow|return-ack|conflict-ack|local-policy|maintenance-claim|maintenance-result|maintenance-device-status)$/.exec(url.pathname);
       if (pdamAdmin || pdamDevice) {
         if(request.method!=="POST")return json({error:"METHOD_NOT_ALLOWED"},405);
         const headers=new Headers({"content-type":"application/json"});

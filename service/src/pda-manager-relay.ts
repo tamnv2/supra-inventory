@@ -133,7 +133,7 @@ function activeMaintenance(s:DurableObjectState,key:string):boolean{
 function maintenanceActor(s:DurableObjectState,actor:string,hash:string):boolean{
   if(!keyRe.test(hash))return false;
   const a=first(s,"SELECT actor,expires_at FROM pdam_auth_session WHERE token_hash=?",hash);
-  const u=first(s,"SELECT status,role,employee_code FROM users WHERE user_id=?",actor);
+  const u=first(s,"SELECT status,COALESCE(role_override,role) AS role,employee_code FROM users WHERE user_id=?",actor);
   return !!a&&str(a.actor)===actor&&Number(a.expires_at)>Date.now()&&
     !!u&&str(u.status)==="ACTIVE"&&["ROOT","ADMIN","PICKPACK_ADMIN"].includes(str(u.role))&&
     [str(u.employee_code),actor,actor.split(":").pop()||""].map(v=>v.trim().toLowerCase()).find(v=>["root","admin","tamnv2","vps"].includes(v))==="tamnv2";
@@ -311,13 +311,14 @@ function conflict(s:DurableObjectState,d:Row,session:string,code:string,status:n
 }
 function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result{
   const q=s.storage.sql,key=str(d.device_key), current=Number(d.loan_rev);
-  if(operation==="maintenance-claim"||operation==="maintenance-result"){
+  if(operation==="maintenance-claim"||operation==="maintenance-result"||operation==="maintenance-device-status"){
     const row=maintenanceRow(s,key),id=str(b.request_id);
     if(!row||id!==str(row.request_id)||!uuidRe.test(id))return fail(409,"DEVICE_MISMATCH");
+    if(operation==="maintenance-device-status")return ok({requestId:id,status:maintenanceStatus(row),phase:row.status,errorCode:row.error_code});
     if(operation==="maintenance-result"){
       const status=str(b.status);
       if(!["REVOKE_PASS","REVOKE_PARTIAL"].includes(status))return fail(400,"INVALID_RESULT");
-      if(status==="REVOKE_PASS"&&(b.owner_present!==false||b.admin_present!==false||b.policy_released!==true))return fail(409,"REVOKE_PARTIAL");
+      if(status==="REVOKE_PASS"&&(b.owner_present!==false||b.admin_present!==false||b.policy_released!==true||b.guard_released!==true))return fail(409,"REVOKE_PARTIAL");
       if(str(row.status)===status)return ok({requestId:id,status,errorCode:row.error_code});
       if(str(row.status)!=="CLAIMED")return fail(409,"INVALID_REQUEST_STATE");
       const errorCode=status==="REVOKE_PASS"?"":"LOCAL_VERIFICATION_FAILED";
@@ -417,7 +418,13 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
     return ok({discarded:true,session:b.session});
   }
   if(operation==="borrow"||operation==="offline-borrow"){
-    if(activeMaintenance(s,key))return fail(409,"MAINTENANCE_IN_PROGRESS");
+    if(activeMaintenance(s,key)){
+      const m=maintenanceRow(s,key)!;
+      if(operation!=="offline-borrow"||str(m.status)!=="REQUESTED")return fail(409,"MAINTENANCE_IN_PROGRESS");
+      // A real provisional offline loan takes precedence over an unclaimed
+      // maintenance request; no existing loan is closed by maintenance.
+      q.exec("UPDATE pdam_owner_maintenance SET status='ACTIVE_LOAN',updated_at=?,error_code='ACTIVE_LOAN' WHERE request_id=?",Date.now(),str(m.request_id));
+    }
     const code=str(b.employee_code).trim(),requested=str(b.session);
     if(!employeeRe.test(code))return fail(400,"INVALID_EMPLOYEE_CODE");
     const offline=operation==="offline-borrow";

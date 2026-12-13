@@ -287,7 +287,7 @@ test("discovery preserves Android ID fallback visibly without inventing a hardwa
 
 test("owner maintenance requires fresh owner, physical identity and idle loan; claim and result are bound",async()=>{
   const f=fixture();
-  f.db.exec("ALTER TABLE users ADD COLUMN user_id TEXT; INSERT INTO users(employee_code,display_name,contractor_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','','ACTIVE','ROOT','owner-test')");
+  f.db.exec("ALTER TABLE users ADD COLUMN user_id TEXT; ALTER TABLE users ADD COLUMN role_override TEXT; INSERT INTO users(employee_code,display_name,contractor_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','','ACTIVE','ROOT','owner-test')");
   f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(JSON.stringify({serial_normalized:"SYNTHETIC-a",model:"NLS-MT90",build_fingerprint:"newland/mt90/mt90:11/release"}),"pda_registry:"+f.key);
   const auth=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
   const hash=createHash("sha256").update(auth.body.token).digest("hex");
@@ -313,10 +313,33 @@ test("owner maintenance requires fresh owner, physical identity and idle loan; c
   const claim=await f.d("maintenance-claim",{request_id:id,local_idle:true,owner_present:true});
   assert.equal(claim.status,200);assert.equal(claim.body.device_key,f.key);
   assert.equal((await f.d("maintenance-claim",{request_id:id,local_idle:true,owner_present:true})).status,409);
-  assert.equal((await f.d("maintenance-result",{request_id:id,status:"REVOKE_PASS",owner_present:true,admin_present:false,policy_released:true})).status,409);
-  const result={request_id:id,status:"REVOKE_PASS",owner_present:false,admin_present:false,policy_released:true};
+  assert.equal((await f.d("maintenance-result",{request_id:id,status:"REVOKE_PASS",owner_present:true,admin_present:false,policy_released:true,guard_released:true})).status,409);
+  const result={request_id:id,status:"REVOKE_PASS",owner_present:false,admin_present:false,policy_released:true,guard_released:true};
   assert.equal((await f.d("maintenance-result",result)).status,200);
   assert.equal((await f.d("maintenance-result",result)).status,200);
   assert.equal((await a("maintenance-status",{device_key:f.key,request_id:id})).body.status,"REVOKE_PASS");
+  f.db.close();
+});
+
+test("maintenance claim refuses revoked or stale authorization, and old-device sync remains unchanged",async()=>{
+  const f=fixture();
+  f.db.exec("ALTER TABLE users ADD COLUMN user_id TEXT; ALTER TABLE users ADD COLUMN role_override TEXT; INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
+  f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(JSON.stringify({serial_normalized:"SYNTHETIC-a",model:"NLS-MT90",build_fingerprint:"newland/mt90/mt90:11/release"}),"pda_registry:"+f.key);
+  const auth=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
+  const hash=createHash("sha256").update(auth.body.token).digest("hex");
+  const a=(op,body={})=>f.call("admin",op,{client_id:f.admin1,...body},{"x-pdam-actor":"owner-test","x-pdam-maintenance-auth":hash});
+  await a("register");await a("enroll",{device_key:f.key,credential_hash:f.hash});
+  assert.equal((await f.d("sync",{})).body.owner_maintenance,undefined);
+  await f.d("sync",{maintenance_v1:true,owner_present:true});
+  const b={device_key:f.key,serial:"SYNTHETIC-a",model:"NLS-MT90"};
+  f.db.prepare("UPDATE pdam_auth_session SET expires_at=?").run(Date.now()+3600000);
+  assert.equal((await a("maintenance-request",b)).body.error,"AUTH_REQUIRED");
+  f.db.prepare("UPDATE pdam_auth_session SET expires_at=?").run(Date.now()+12*3600000);
+  const req=await a("maintenance-request",b);assert.equal(req.status,200);
+  await f.call("auth","revoke",{token:auth.body.token},{});
+  assert.equal((await f.d("maintenance-claim",{request_id:req.body.requestId,local_idle:true,owner_present:true})).body.error,"AUTH_DENIED");
+  f.db.prepare("UPDATE pdam_owner_maintenance SET expires_at=?").run(Date.now()-1);
+  assert.equal((await f.d("maintenance-device-status",{request_id:req.body.requestId})).body.status,"EXPIRED");
+  assert.equal((await f.d("borrow",{employee_code:"NV001",expected_revision:0})).status,200);
   f.db.close();
 });
