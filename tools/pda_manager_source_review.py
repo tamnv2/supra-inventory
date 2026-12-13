@@ -105,16 +105,52 @@ def verify_042_scope(head):
     require(Path("service/src/index.ts").read_text()==expected,"042 Worker route drift")
     # Exact historical authorization remains denied for the new PR.
     print("PDAM_042_EXACT_SOURCE_PASS (no production authorization)")
+BASE_043 = "790c67bab685d3a408ff11710449a212f91f55f3"
+BRANCH_043 = "feat/pda-owner-maintenance-contract"
+ALLOWED_043 = {
+    "service/src/index.ts", "service/src/pda-manager-relay.ts",
+    "service/tests/pda-manager-relay.test.mjs",
+    ".github/workflows/pda-owner-maintenance-ci.yml",
+    ".github/workflows/pda-manager-relay-ci.yml",
+    "tools/pda_manager_source_review.py",
+    "docs/PDA_OWNER_MAINTENANCE_CANDIDATE.md",
+    "ops/project-state.json", "ops/change-continuity/D173.json",
+}
+def verify_043_scope(head):
+    require(git("rev-parse","HEAD^{tree}")==git("rev-parse",head+"^{tree}"),"043 checkout tree")
+    require(git("merge-base",BASE_043,head)==BASE_043,"043 exact base")
+    changed=set(git("diff","--name-only",BASE_043,head).splitlines())
+    require(bool(changed) and changed<=ALLOWED_043,"043 scope "+repr(sorted(changed-ALLOWED_043)))
+    expected=subprocess.check_output(["git","show",BASE_043+":service/src/index.ts"],cwd=ROOT).decode()
+    replacements = [
+        ("|pending-devices|approve-device)", "|pending-devices|approve-device|maintenance-request|maintenance-status)"),
+        ("|conflict-ack|local-policy)", "|conflict-ack|local-policy|maintenance-claim|maintenance-result|maintenance-device-status)"),
+        ('          headers.set("x-pdam-actor",operator.user_id);',
+         '          if(pdamAdmin[1].startsWith("maintenance-")){\n'
+         '            if(privilegedLoginName(operator)!=="tamnv2")return json({error:"OWNER_REQUIRED"},403);\n'
+         '            const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(token))),x=>x.toString(16).padStart(2,"0")).join("");\n'
+         '            headers.set("x-pdam-maintenance-auth",hash);\n'
+         '          }\n'
+         '          headers.set("x-pdam-actor",operator.user_id);'),
+    ]
+    for before, after in replacements:
+        require(expected.count(before)==1,"043 exact route anchor")
+        expected=expected.replace(before,after,1)
+    require(Path("service/src/index.ts").read_text()==expected,"043 Worker route drift")
+    print("PDAM_043_EXACT_SOURCE_PASS (no production authorization)")
+
 def main():
     event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     pr=event["pull_request"]
     head=pr["head"]["sha"]
     successor=pr["number"]==1024 and pr["head"]["ref"]=="feat/pda-relay-simple-enrollment-042"
-    require(successor or (pr["number"]==1020 and pr["head"]["ref"]=="feat/pda-manager-040-relay"),"exact PR")
-    base_sha=BASE_042 if successor else BASE
+    maintenance=pr["number"]==1027 and pr["head"]["ref"]==BRANCH_043
+    require(maintenance or successor or (pr["number"]==1020 and pr["head"]["ref"]=="feat/pda-manager-040-relay"),"exact PR")
+    base_sha=BASE_043 if maintenance else (BASE_042 if successor else BASE)
     require(pr["base"]["ref"]=="main" and pr["base"]["sha"]==base_sha,"base changed; reconcile first")
     require(pr["head"]["repo"]["full_name"]==pr["base"]["repo"]["full_name"]=="tamnv2/supra-inventory","repository")
-    if successor: verify_042_scope(head)
+    if maintenance: verify_043_scope(head)
+    elif successor: verify_042_scope(head)
     else: verify_scope(head)
     print("PDAM_EXACT_SOURCE_ISOLATION_PASS (not deployment authorization)")
     evidence={"base":base_sha,"head":head,"unchanged_other_source":True,"historical":{}}

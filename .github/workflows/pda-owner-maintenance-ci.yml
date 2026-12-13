@@ -30,7 +30,7 @@ jobs:
           assert event["base"]["sha"]=="790c67bab685d3a408ff11710449a212f91f55f3"
           assert subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip()==event["head"]["sha"]
           changed=set(subprocess.check_output(["git","diff","--name-only",event["base"]["sha"],event["head"]["sha"]],text=True).splitlines())
-          allowed={"service/src/pda-manager-relay.ts","service/src/index.ts","service/tests/pda-manager-relay.test.mjs",".github/workflows/pda-owner-maintenance-ci.yml","docs/PDA_OWNER_MAINTENANCE_CANDIDATE.md","ops/project-state.json","ops/change-continuity/D173.json"}
+          allowed={"service/src/pda-manager-relay.ts","service/src/index.ts","service/tests/pda-manager-relay.test.mjs",".github/workflows/pda-owner-maintenance-ci.yml","docs/PDA_OWNER_MAINTENANCE_CANDIDATE.md","ops/project-state.json","ops/change-continuity/D173.json","tools/pda_manager_source_review.py",".github/workflows/pda-manager-relay-ci.yml"}
           assert changed <= allowed, changed-allowed
           PY
       - name: Relay protocol tests

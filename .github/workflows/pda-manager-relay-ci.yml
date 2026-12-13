@@ -38,7 +38,18 @@ jobs:
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          if [ "$PR_NUMBER" = 1024 ]; then
+          if [ "$PR_NUMBER" = 1027 ]; then
+            # Source review above verifies the exact maintenance scope.
+            # Neither historical production grant may be reused by PR1027.
+            for gate in tools/pda_manager_release_gate.py tools/pda_manager_042_release_gate.py; do
+              if python3 "$gate" --preflight; then
+                echo '043 must not inherit historical release grants'; exit 1
+              fi
+              if python3 "$gate" --release; then
+                echo '043 PR must never authorize production mutation'; exit 1
+              fi
+            done
+          elif [ "$PR_NUMBER" = 1024 ]; then
             # This successor has its own source scope only. It must not
             # inherit the previous PR's release authorization.
             if python3 tools/pda_manager_release_gate.py --preflight; then
