@@ -252,3 +252,23 @@ test("policy transmission, receipt and actual application are separate monotonic
   assert.equal(f.db.prepare("SELECT state_rev FROM pdam_meta").get().state_rev,before);
   f.db.close();
 });
+
+test("first-launch discovery requires exact authenticated manager approval, never leaks the OTP secret",async()=>{
+  const f=fixture(), token="c".repeat(64), wrong="d".repeat(64);
+  const request=(t)=>f.call("setup","request",{device_key:f.key,device_token:t},{});
+  assert.deepEqual((await request(token)).body,{approved:false});
+  assert.deepEqual((await request(wrong)).body,{approved:false});
+  assert.equal((await f.d("sync")).status,401);
+  assert.equal((await f.call("admin","pending-devices",{},{})).status,401);
+  assert.equal((await f.a("pending-devices")).status,403);
+  await f.a("register");
+  const pending=(await f.a("pending-devices")).body.pending;
+  assert.equal(pending.length,2);assert.ok(!JSON.stringify(pending).includes(token));
+  assert.equal((await f.a("approve-device",{device_key:f.key,credential_hash:"e".repeat(64)})).status,409);
+  assert.equal((await f.a("approve-device",{device_key:f.key,credential_hash:f.hash})).status,200);
+  assert.deepEqual((await request(token)).body,{approved:true});
+  assert.equal((await request(wrong)).status,409);
+  assert.equal((await f.a("pending-devices")).body.pending.length,0);
+  assert.equal((await f.d("sync",{fleet_version:0})).body.fleet_secret.length,64);
+  f.db.close();
+});
