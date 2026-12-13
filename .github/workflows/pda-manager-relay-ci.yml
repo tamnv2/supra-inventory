@@ -35,8 +35,18 @@ jobs:
           path: pda-manager-source-review.json
           if-no-files-found: error
       - name: Verify exact independent Owner release scope (no deployment)
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          python3 tools/pda_manager_release_gate.py --preflight
+          if [ "$PR_NUMBER" = 1024 ]; then
+            # This successor has its own source scope only. It must not
+            # inherit the previous PR's release authorization.
+            if python3 tools/pda_manager_release_gate.py --preflight; then
+              echo '042 must not inherit the historic release grant'; exit 1
+            fi
+          else
+            python3 tools/pda_manager_release_gate.py --preflight
+          fi
           if python3 tools/pda_manager_release_gate.py --release; then
             echo 'PR must never authorize production mutation'; exit 1
           fi

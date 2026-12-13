@@ -76,19 +76,42 @@ def verify_scope(head):
         "    const pdaManagerRelay = await handlePdaManagerRelay(this.state, request);\n    if (pdaManagerRelay) return pdaManagerRelay;\n\n","",1)
     require(core==old("service/src/core.ts"),"shared Core drift")
 
+BASE_042 = "d0d23cd6dd42f2316f8c1ace653741816d4730b8"
+ALLOWED_042 = {
+    "service/src/index.ts","service/src/pda-manager-relay.ts","service/tests/pda-manager-relay.test.mjs",
+    "tools/pda_manager_source_review.py",".github/workflows/pda-manager-relay-ci.yml",
+    "ops/project-state.json","ops/change-continuity/D173.json","docs/PDA_MANAGER_RELAY_040_CHECKPOINT.md",
+}
+def verify_042_scope(head):
+    require(git("rev-parse","HEAD^{tree}")==git("rev-parse",head+"^{tree}"),"checkout tree")
+    require(git("merge-base",BASE_042,head)==BASE_042,"exact 042 base")
+    changed=set(git("diff","--name-only",BASE_042,head).splitlines())
+    require(bool(changed) and changed<=ALLOWED_042,"042 scope "+repr(sorted(changed-ALLOWED_042)))
+    old=subprocess.check_output(["git","show",BASE_042+":service/src/index.ts"],cwd=ROOT).decode()
+    expected=old.replace('if(url.pathname==="/api/pda-manager/setup/redeem"){','if(url.pathname==="/api/pda-manager/setup/redeem"||url.pathname==="/api/pda-manager/setup/request"){',1).replace(
+        'return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/setup/redeem",',
+        'return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/setup/"+(url.pathname.endsWith("/request")?"request":"redeem"),',1).replace(
+        '(employee|register|enroll|sync|ack|limit|policy|return|resolve-conflict|fleet-key|rotate-fleet-key|setup-ticket)',
+        '(employee|register|enroll|sync|ack|limit|policy|return|resolve-conflict|fleet-key|rotate-fleet-key|setup-ticket|pending-devices|approve-device)',1)
+    require(Path("service/src/index.ts").read_text()==expected,"042 Worker route drift")
+    # Exact historical authorization remains denied for the new PR.
+    print("PDAM_042_EXACT_SOURCE_PASS (no production authorization)")
 def main():
     event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     pr=event["pull_request"]
     head=pr["head"]["sha"]
-    require(pr["number"]==1020 and pr["head"]["ref"]=="feat/pda-manager-040-relay","exact PR")
-    require(pr["base"]["ref"]=="main" and pr["base"]["sha"]==BASE,"base changed; reconcile first")
+    successor=pr["number"]==1024 and pr["head"]["ref"]=="feat/pda-relay-simple-enrollment-042"
+    require(successor or (pr["number"]==1020 and pr["head"]["ref"]=="feat/pda-manager-040-relay"),"exact PR")
+    base_sha=BASE_042 if successor else BASE
+    require(pr["base"]["ref"]=="main" and pr["base"]["sha"]==base_sha,"base changed; reconcile first")
     require(pr["head"]["repo"]["full_name"]==pr["base"]["repo"]["full_name"]=="tamnv2/supra-inventory","repository")
-    verify_scope(head)
+    if successor: verify_042_scope(head)
+    else: verify_scope(head)
     print("PDAM_EXACT_SOURCE_ISOLATION_PASS (not deployment authorization)")
-    evidence={"base":BASE,"head":head,"unchanged_other_source":True,"historical":{}}
+    evidence={"base":base_sha,"head":head,"unchanged_other_source":True,"historical":{}}
     with tempfile.TemporaryDirectory() as d:
         base=Path(d)/"base"
-        git("worktree","add","--detach",str(base),BASE)
+        git("worktree","add","--detach",str(base),base_sha)
         try:
             for name,command in COMMANDS.items():
                 old_result=signature(command,base)

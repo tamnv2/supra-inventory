@@ -13873,6 +13873,20 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    "simple_discovery_042": {
+      "date_vn": "2026-12-13",
+      "pr": 1024,
+      "launcher_pr": 42,
+      "source_sha": "205293e21f5e668607d2f8a5e7a39feac40ed7eb",
+      "status": "SOURCE_CANDIDATE__NEW_RELEASE_GATE_REQUIRED",
+      "facts": [
+        "Owner requests install-only discovery, no CMD in release; manager confirms exact credential fingerprint once.",
+        "Old PR1020 release grant cannot authorize PR1024. Only existing Worker and SQLite; no new infrastructure."
+      ],
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   }
 }
