@@ -42,14 +42,18 @@ jobs:
               exit 1
             fi
             echo "E169_OLD_WORKER_RELEASE_GATE_DENIED__SOURCE_TESTS_CONTINUE"
-          elif [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$GITHUB_HEAD_REF" = "feat/pda-manager-040-relay" ]; then
+          elif [ "$GITHUB_EVENT_NAME" = "pull_request" ] && { [ "$GITHUB_HEAD_REF" = "feat/pda-manager-040-relay" ] || [ "$GITHUB_HEAD_REF" = "feat/pda-relay-simple-enrollment-042" ]; }; then
             set +e
             denial="$(python3 tools/d173_e055_worker_release_gate.py --component worker --preflight 2>&1)"
             result=$?
             set -e
             test "$result" -ne 0
             printf '%s\n' "$denial" | grep -Fq 'D173_E055_WORKER_RELEASE_DENIED: protected source changed after CI pin'
-            python3 tools/pda_manager_release_gate.py --preflight
+            if [ "$GITHUB_HEAD_REF" = "feat/pda-relay-simple-enrollment-042" ]; then
+              python3 tools/pda_manager_042_release_gate.py --preflight
+            else
+              python3 tools/pda_manager_release_gate.py --preflight
+            fi
             echo PDAM_OLD_E055_GRANT_DENIED__FULL_SQL_AND_D172_TESTS_CONTINUE
           elif [ "$(jq -r '.status' ops/d173-e055-worker-release-authorization.json)" = "OWNER_EXPLICIT_DEPLOY_APPROVED" ]; then
             python tools/d173_e055_worker_release_gate.py --component worker --preflight

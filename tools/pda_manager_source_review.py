@@ -81,6 +81,15 @@ ALLOWED_042 = {
     "service/src/index.ts","service/src/pda-manager-relay.ts","service/tests/pda-manager-relay.test.mjs",
     "tools/pda_manager_source_review.py",".github/workflows/pda-manager-relay-ci.yml",
     "ops/project-state.json","ops/change-continuity/D173.json","docs/PDA_MANAGER_RELAY_040_CHECKPOINT.md",
+    "tools/d173_e097_startup_regression.mjs",
+    ".github/workflows/d173-e127-source.yml",
+    ".github/workflows/d173-e175-source.yml",
+    ".github/workflows/d173-e541-agent-lite.yml",
+    ".github/workflows/d173-e126-badge-ci.yml",
+    ".github/workflows/d173-e055-usage.yml",
+    ".github/workflows/deploy-beta.yml",
+    "tools/pda_manager_042_release_gate.py",
+    "ops/pda-manager-042-release-authorization.json",
 }
 def verify_042_scope(head):
     require(git("rev-parse","HEAD^{tree}")==git("rev-parse",head+"^{tree}"),"checkout tree")

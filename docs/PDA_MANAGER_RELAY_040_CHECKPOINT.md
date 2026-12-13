@@ -59,3 +59,5 @@ Host `https://inventory.supra.cc.cd`. POST JSON. Manager login `/api/pda-manager
 ## 0.4.2 simple discovery — PR1024 / Launcher PR42
 
 Owner requests simplified deployment without CMD. PDA posts `/api/pda-manager/setup/request` with registry device key and device-local secret over TLS. Pending is not authorization. Manager reads `pending-devices` and confirms the exact screen fingerprint using `approve-device`. No fleet key or employee directory before approval. New PR scope only; old PR1020 release grant must deny. No new provider resources. New protected production authorization and CI required before rollout. Existing production remains b5678e66.
+
+042 release continuation: independent grant `ops/pda-manager-042-release-authorization.json`, exact protected main merge only, old PR1020 release grant remains unchanged. Existing E097/E127/E175/E541/E126/E055 historical grants must deny; all runtime and isolation tests remain mandatory. No FIELD PASS until authenticated real PDA testing.

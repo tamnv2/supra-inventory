@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "change_id": "D173",
+  "scope": "PDA_MANAGER_042_DISCOVERY_EXISTING_WORKER_ONLY",
+  "source_pr": 1024,
+  "source_branch": "feat/pda-relay-simple-enrollment-042",
+  "base_main_sha": "d0d23cd6dd42f2316f8c1ace653741816d4730b8",
+  "previous_verified_worker_sha": "b5678e66065f07bbd00c2446f3f0843cfc1bfacb",
+  "previous_readback_run": 49053255011,
+  "owner_production_release_approved": true,
+  "owner_instruction_date": "2026-12-13",
+  "release_marker": "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 042 ",
+  "approved_components": [
+    "worker"
+  ],
+  "worker": "supra-inventory-beta",
+  "hostname": "inventory.supra.cc.cd",
+  "provider_resource_creation": false,
+  "d172_business_mutation": false,
+  "stable_mutation": false,
+  "firebase_rules_mutation": false,
+  "gateway_mutation": false,
+  "field_pass": false,
+  "owner_pass": false
+}

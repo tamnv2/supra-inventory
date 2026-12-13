@@ -16093,7 +16093,7 @@
     "receipt_pr": 1023
   },
   "pda_manager_042_discovery": {
-    "status": "SOURCE_CANDIDATE__NEW_RELEASE_GATE_REQUIRED",
+    "status": "OWNER_APPROVED_SCOPED_RELEASE_CANDIDATE__CI_PENDING",
     "date_vn": "2026-12-13",
     "pr": 1024,
     "launcher_pr": 42,
@@ -16101,6 +16101,8 @@
     "baseline_sha": "d0d23cd6dd42f2316f8c1ace653741816d4730b8",
     "production_deployed": false,
     "field_pass": false,
-    "owner_pass": false
+    "owner_pass": false,
+    "release_authorization": "ops/pda-manager-042-release-authorization.json",
+    "previous_verified_worker_sha": "b5678e66065f07bbd00c2446f3f0843cfc1bfacb"
   }
 }

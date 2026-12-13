@@ -44,6 +44,10 @@ jobs:
             if python3 tools/pda_manager_release_gate.py --preflight; then
               echo '042 must not inherit the historic release grant'; exit 1
             fi
+            python3 tools/pda_manager_042_release_gate.py --preflight
+            if python3 tools/pda_manager_042_release_gate.py --release; then
+              echo '042 PR must never authorize production mutation'; exit 1
+            fi
           else
             python3 tools/pda_manager_release_gate.py --preflight
           fi
