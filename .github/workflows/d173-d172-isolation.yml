@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   d173-boundary:
-    if: contains(github.head_ref, 'd173')
+    if: contains(github.head_ref, 'd173') || github.head_ref == 'feat/pda-realtime-lock-contract'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
