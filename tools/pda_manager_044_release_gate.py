@@ -18,7 +18,14 @@ ORIGINAL_MERGE="55e72180e753a6f7143861659999d811db2e36e7"
 REPAIR_PR=1029
 REPAIR_BRANCH="fix/pda-044-deploy-yaml-gate"
 DEPLOY=".github/workflows/deploy-beta.yml"
-REPAIR_FILES={DEPLOY,"tools/pda_manager_044_release_gate.py",".github/workflows/pda-044-release-repair-ci.yml"}
+REPAIR_FILES={DEPLOY,"tools/pda_manager_044_release_gate.py",".github/workflows/pda-044-release-repair-ci.yml",
+              "tools/pda_manager_source_review.py",".github/workflows/pda-manager-relay-ci.yml",
+              ".github/workflows/d173-e126-badge-ci.yml","tools/d173_e097_startup_regression.mjs",
+              "ops/project-state.json","ops/change-continuity/D173.json"}
+REPAIR_REQUIRED={"PDA 044 release YAML repair CI":["yaml-and-provenance"],
+                 "PDA Manager Relay CI":["relay"],"Repo Authority Guard":[],
+                 "Project State Guard":[],"D173 E126 Reporter Badge Sequence Fence and D172 Guard":["badge-contract"],
+                 "D173 E086 Worker Hibernation Regression / D172":["hibernation-worker-and-d172"]}
 def require(ok,reason):
     if not ok: raise SystemExit("PDAM_044_PRODUCTION_DENIED: "+reason)
 def actor_gate(env, source, repair=None):
@@ -46,9 +53,14 @@ def verify_repair_tree(repair):
     require(git("rev-parse","HEAD^{tree}")==git("rev-parse",repair+"^{tree}"),"exact repair checkout tree")
     require(git("merge-base",ORIGINAL_MERGE,repair)==ORIGINAL_MERGE,"exact repair base")
     changed=set(git("diff","--name-only",ORIGINAL_MERGE,repair).splitlines())
-    require(changed==REPAIR_FILES,"repair scope: YAML, gate and dedicated CI only")
+    require(changed==REPAIR_FILES,"repair scope: YAML, gate, exact CI routing and checkpoint only")
     original=subprocess.check_output(["git","show",ORIGINAL_MERGE+":"+DEPLOY]).decode()
     require(Path(DEPLOY).read_text()==expected_workflow(original),"deploy expression changed beyond YAML repair and confirmation description")
+    for path in ("ops/project-state.json","ops/change-continuity/D173.json"):
+        old=json.loads(subprocess.check_output(["git","show",ORIGINAL_MERGE+":"+path]))
+        new=json.loads(Path(path).read_text())
+        record=new.pop("parallel_pda_044_yaml_repair",None)
+        require(new==old and isinstance(record,dict) and record.get("pr")==REPAIR_PR and record.get("original_merge")==ORIGINAL_MERGE and record.get("production_deployed") is False and record.get("field_pass") is False and record.get("owner_pass") is False,"append-only non-release checkpoint")
     require(git("rev-list","--parents","-n","1",ORIGINAL_MERGE).split()==[ORIGINAL_MERGE,BASE_043,ORIGINAL_SOURCE],"original exact merge parents")
     # Re-run the unmodified original source-isolation check on its own tree.
     with tempfile.TemporaryDirectory() as directory:
@@ -63,13 +75,14 @@ def verify_repair_tree(repair):
 def verify_repair_pr(p,repair):
     require(p.get("number")==REPAIR_PR and p["head"]["ref"]==REPAIR_BRANCH and p["base"]["ref"]=="main","exact repair PR and branch")
     require(all(p[k]["repo"]["full_name"]==REPO for k in ("head","base")),"repair PR repositories")
-    require(p["head"]["sha"]==repair and p["base"]["sha"]==ORIGINAL_MERGE,"exact repair PR source/base")
+    require(p["head"]["sha"]==repair,"exact repair PR source")
 
 def repair_preflight():
     require(os.environ.get("GITHUB_REPOSITORY")==REPO and os.environ.get("GITHUB_EVENT_NAME")=="pull_request","repair PR preflight only")
     p=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["pull_request"]
     repair=p["head"]["sha"]
     verify_repair_pr(p,repair)
+    require(p["base"]["sha"]==ORIGINAL_MERGE,"exact preflight base")
     verify_repair_tree(repair)
     print("PDAM_044_REPAIR_PREFLIGHT_PASS__NO_DEPLOY_PERMISSION")
 
@@ -77,12 +90,22 @@ def validate_repair_ci(repair):
     data=existing.api("actions/runs?head_sha="+repair+"&event=pull_request&per_page=100")
     runs=data.get("workflow_runs",[])
     require(data.get("total_count")==len(runs) and 0<len(runs)<100,"complete repair PR runs")
-    matches=[r for r in runs if r.get("name")=="PDA 044 release YAML repair CI"]
-    require(len(matches)==1,"one dedicated repair CI")
-    run=matches[0]
-    require(run.get("head_sha")==repair and run.get("event")=="pull_request" and run.get("status")=="completed" and run.get("conclusion")=="success","exact repair CI success")
-    jobs=existing.checked_jobs(run)
-    require(len(jobs)==1 and jobs[0].get("name")=="yaml-and-provenance" and jobs[0].get("conclusion")=="success","exact repair job success")
+    require(all(r.get("status")=="completed" and r.get("head_sha")==repair and r.get("event")=="pull_request" for r in runs),"exact repair runs complete")
+    for name,required in REPAIR_REQUIRED.items():
+        matches=[r for r in runs if r.get("name")==name]
+        require(len(matches)==1 and matches[0].get("conclusion")=="success","required repair workflow "+name)
+        jobs=existing.checked_jobs(matches[0])
+        passing={j["name"] for j in jobs if j.get("conclusion")=="success"}
+        require(bool(passing) and set(required)<=passing,"required repair jobs "+name)
+        require(all(j.get("conclusion") in ("success","skipped","neutral") for j in jobs),"nonpassing repair job "+name)
+    for run in runs:
+        outcome=run.get("conclusion")
+        if outcome in ("success","skipped","neutral"):
+            continue
+        name=run.get("name")
+        require(outcome=="failure" and name in existing.LEGACY,"new/unclassified repair workflow failure "+str(name))
+        failed=[step.get("name") for job in existing.checked_jobs(run) for step in job.get("steps",[]) if step.get("conclusion")=="failure"]
+        require(failed==[existing.LEGACY[name]],"repair historical failure step differs "+name)
     print("PDAM_044_EXACT_REPAIR_CI_PASS",repair)
 
 def release():
