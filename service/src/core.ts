@@ -812,7 +812,7 @@ export class InventoryCore {
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     // PDA sockets are notification-only, never enter the unrelated D173 command transport.
-    if((ws.deserializeAttachment() as {pdam?:boolean}|null)?.pdam){try{ws.close(1008,"notification-only");}catch{}return;}
+    if(typeof ws.deserializeAttachment==="function"&&(ws.deserializeAttachment() as {pdam?:boolean}|null)?.pdam){try{ws.close(1008,"notification-only");}catch{}return;}
     const execute = (request: Request) => this.handleRequest(request);
     await handleD173WebSocketFrame(this.state, ws, message, execute,
       (action, args, raw) => scheduleD173ShortageFcm(

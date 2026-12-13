@@ -38,7 +38,7 @@ jobs:
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          if [ "$PR_NUMBER" = 1027 ]; then
+          if [ "$PR_NUMBER" = 1027 ] || [ "$PR_NUMBER" = 1028 ]; then
             # Source review above verifies the exact maintenance scope.
             # Neither historical production grant may be reused by PR1027.
             for gate in tools/pda_manager_release_gate.py tools/pda_manager_042_release_gate.py; do

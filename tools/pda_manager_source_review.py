@@ -153,17 +153,52 @@ def maintenance_preflight():
     verify_043_scope(p["head"]["sha"])
     print("PDAM_043_PREFLIGHT_PASS__NO_DEPLOY_PERMISSION")
 
+BASE_044 = "d6939bb8f01850f6b85beaf77d07dcecdca99249"
+BRANCH_044 = "feat/pda-realtime-lock-contract"
+ALLOWED_044 = {
+    "service/src/core.ts", "service/src/index.ts", "service/src/pda-manager-relay.ts",
+    "service/tests/pda-manager-relay.test.mjs", ".github/workflows/pda-timed-lock-ci.yml",
+    "tools/pda_manager_source_review.py", ".github/workflows/pda-manager-relay-ci.yml",
+    ".github/workflows/d173-e127-source.yml", ".github/workflows/d173-e175-source.yml",
+    ".github/workflows/d173-e541-agent-lite.yml", "tools/d173_e097_startup_regression.mjs",
+}
+def verify_044_scope(head):
+    require(git("rev-parse","HEAD^{tree}")==git("rev-parse",head+"^{tree}"),"044 checkout tree")
+    require(git("merge-base",BASE_044,head)==BASE_044,"044 exact parent")
+    changed=set(git("diff","--name-only",BASE_044,head).splitlines())
+    require(bool(changed) and changed<=ALLOWED_044,"044 scope "+repr(sorted(changed-ALLOWED_044)))
+    def old(path):
+        return subprocess.check_output(["git","show",BASE_044+":"+path],cwd=ROOT).decode()
+    index=Path("service/src/index.ts").read_text()
+    start=index.index('      if(url.pathname==="/api/pda-manager/events"||url.pathname==="/api/pda/manager/v1/events"){')
+    end=index.index('      if(url.pathname==="/api/pda-manager/setup/redeem"||url.pathname==="/api/pda-manager/setup/request"){',start)
+    require((index[:start]+index[end:]).replace("|maintenance-status|timed-lock)","|maintenance-status)",1)==old("service/src/index.ts"),"044 shared Worker drift")
+    core=Path("service/src/core.ts").read_text()
+    hook='    // PDA sockets are notification-only, never enter the unrelated D173 command transport.\n    if(typeof ws.deserializeAttachment==="function"&&(ws.deserializeAttachment() as {pdam?:boolean}|null)?.pdam){try{ws.close(1008,"notification-only");}catch{}return;}\n'
+    require(core.count(hook)==1 and core.replace(hook,"",1)==old("service/src/core.ts"),"044 shared Core drift")
+    print("PDAM_044_EXACT_STACKED_SOURCE_PASS (no production authorization)")
+def realtime_preflight():
+    require(os.environ.get("GITHUB_REPOSITORY")=="tamnv2/supra-inventory" and os.environ.get("GITHUB_EVENT_NAME")=="pull_request","044 PR preflight only")
+    pr=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["pull_request"]
+    require(pr["number"]==1028 and pr["head"]["ref"]==BRANCH_044,"044 exact PR/branch")
+    require(pr["base"]["ref"]==BRANCH_043 and pr["base"]["sha"]==BASE_044,"044 exact stacked base")
+    require(all(pr[k]["repo"]["full_name"]=="tamnv2/supra-inventory" for k in ("head","base")),"044 repository")
+    verify_044_scope(pr["head"]["sha"])
+    print("PDAM_044_PREFLIGHT_PASS__NO_DEPLOY_PERMISSION")
+
 def main():
     event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     pr=event["pull_request"]
     head=pr["head"]["sha"]
     successor=pr["number"]==1024 and pr["head"]["ref"]=="feat/pda-relay-simple-enrollment-042"
     maintenance=pr["number"]==1027 and pr["head"]["ref"]==BRANCH_043
-    require(maintenance or successor or (pr["number"]==1020 and pr["head"]["ref"]=="feat/pda-manager-040-relay"),"exact PR")
-    base_sha=BASE_043 if maintenance else (BASE_042 if successor else BASE)
-    require(pr["base"]["ref"]=="main" and pr["base"]["sha"]==base_sha,"base changed; reconcile first")
+    realtime=pr["number"]==1028 and pr["head"]["ref"]==BRANCH_044
+    require(realtime or maintenance or successor or (pr["number"]==1020 and pr["head"]["ref"]=="feat/pda-manager-040-relay"),"exact PR")
+    base_sha=BASE_044 if realtime else (BASE_043 if maintenance else (BASE_042 if successor else BASE))
+    require(pr["base"]["ref"]==(BRANCH_043 if realtime else "main") and pr["base"]["sha"]==base_sha,"base changed; reconcile first")
     require(pr["head"]["repo"]["full_name"]==pr["base"]["repo"]["full_name"]=="tamnv2/supra-inventory","repository")
-    if maintenance: verify_043_scope(head)
+    if realtime: verify_044_scope(head)
+    elif maintenance: verify_043_scope(head)
     elif successor: verify_042_scope(head)
     else: verify_scope(head)
     print("PDAM_EXACT_SOURCE_ISOLATION_PASS (not deployment authorization)")
@@ -190,6 +225,8 @@ if __name__=="__main__":
     import sys
     if sys.argv[1:]==["--043-preflight"]:
         maintenance_preflight()
+    elif sys.argv[1:]==["--044-preflight"]:
+        realtime_preflight()
     elif not sys.argv[1:]:
         main()
     else:

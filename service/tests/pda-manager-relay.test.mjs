@@ -26,7 +26,7 @@ function fixture(){
   }
   const a=(operation,body={},client=admin1,actor="operator-a")=>call("admin",operation,{client_id:client,...(operation==="register"?{history_cursor:0}:{}),...body},{"x-pdam-actor":actor});
   const d=(operation,body={},k=key,t=token)=>call("device",operation,body,{"x-pdam-device":k,"x-pdam-token":t});
-  return {db,a,d,key,other,hash,admin1,admin2,call};
+  return {db,a,d,key,other,hash,admin1,admin2,call,state};
 }
 test("exact employee, role boundary and credential",async()=>{
   const f=fixture();
@@ -371,4 +371,19 @@ test("timed lock validates whole selection, preserves loan and acknowledges exac
  assert.equal((await f.call("device","events",{},{})).status,426);
  const bad=await handlePdaManagerRelay({storage:{sql:{exec(){throw Error("must not use SQL on bad upgrade")}}}},new Request("https://inventory-core.internal/pda-manager/v1/device/events"));
  assert.equal(bad.status,426);f.db.close();
+});
+
+
+test("notification hints target only affected devices and skip unchanged revisions",async()=>{
+ const f=fixture(),sent=[];
+ const socket=(tag)=>({deserializeAttachment:()=>({pdam:true,expires:Date.now()+60000}),send:frame=>sent.push([tag,JSON.parse(frame).type]),close(){}});
+ f.state.getWebSockets=tag=>[socket(tag)];
+ await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+ await f.d("sync",{timed_lock_v1:true});sent.length=0;
+ await f.a("timed-lock",{device_keys:[f.key],minutes:1});
+ assert.deepEqual(sent,[["pdam:manager","changed"],["pdam:device:"+f.key,"changed"]]);
+ sent.length=0;await f.d("sync",{timed_lock_v1:true,lock_received_revision:1});assert.deepEqual(sent,[["pdam:manager","changed"]]);
+ sent.length=0;await f.d("sync",{timed_lock_v1:true,lock_received_revision:1});assert.equal(sent.length,0);
+ await f.a("policy",{package_name:"test.app",cert_hash:"e".repeat(64),allowed:true,expected_revision:0});
+ assert.deepEqual(sent,[["pdam:manager","changed"],["pdam:device","changed"]]);f.db.close();
 });
