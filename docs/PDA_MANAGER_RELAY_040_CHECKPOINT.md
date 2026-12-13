@@ -1,0 +1,41 @@
+# PDA Manager 0.4.0 service candidate — 2026-12-12
+
+Owner approved Launcher 0.4.0 ALL OPTIONAL and separate portable PDA Manager 1.0.0, with Inventory as temporary read-only employee source, service as relay and local EXE as long-term history authority. This is an additive source candidate for the existing official production Worker / InventoryCore, not a deployment. No new resources, Web UI, Agent195 release, existing business route, D172 data/code or historical Stable changes. D173-E541 release recovery remains separate.
+
+Implemented: exact active employee lookup through existing users data; narrow authenticated Agent-management endpoints; per-device random credential digest (registry DeviceKey is not authentication); isolated current device/loan/app/policy tables; concurrent manager cursors and acknowledgement queue, per-employee limit, return pending until PDA confirmation, per-package/cert global or device policy revision, delta snapshots, bounded input. No production data used.
+
+Pending: independent full Worker/D172 regression, service security review (enrollment/credential rotation/revocation, manager retirement, queue recovery), authenticated device provisioning, offline session conflict and replay reconciliation, local history bootstrap/backup, full EXE and APK transport wiring, production field verification. No production deploy or release. Do not merge while required gates are missing. The new endpoints accept Agent-channel authenticated administrative users only; existing Web user management and Android sessions are unchanged.
+
+## 21:51 continuation — rebase onto current Inventory main
+Main advanced 52 commits, including E542 official Agent Lite technical receipt. Previous relay 7a3b95df76b136ac0e959d4fdfb73e749a6cf67f passed dedicated CI 48984267792, but global CI 23 PASS / 14 FAIL / 29 SKIPPED. Preserve that evidence; do not change E542, D172, Stable or main accepted authority. Merge the current main ed4233d24f37021034b2c64ade46974b64f3ebe8 into the relay candidate with only its additive route and isolated tables, update baseline isolation review to the exact current main, and fail the dedicated CI on newly unclassified historical failures. Reserve queue capacity for a return on admission of every loan; unchanged policy is a no-op. New exact CI pending. No provider deployment or release authorization receipt.
+
+## 2026-12-13 — Owner production direction and source repair
+
+- Owner 2026-12-13 authorizes production release of PDA Manager Relay only, subject to exact protected CI/release and verified production; no Stable, D172, Gateway, Firebase Rules, WMS or new provider resources.
+- Verified PR1020 exact f16069a0 / main ed4233d2, 24 PASS 13 FAIL 29 SKIPPED; scoped CI 49017486661; D172 49017487226, E123 49017487345, Authority 49017486873, State 49017486800 PASS. All 13 failed job logs read; E086/E109 BUSINESS_OR_D172_DRIFT, E127 EXTRA_SOURCE_PATHS, E175 OUT_OF_SCOPE, E541 PR/branch. Eight historical failures remain visible; exact baseline comparison in scoped CI.
+- New source repairs: bounded non-blocking temporary history with explicit cursor gap, independent policy sent/received/applied revisions, active account check and malformed login JSON rejection. Tests added/updated for new Owner contract; new exact CI required, not yet verified.
+- Last verified historic Worker deploy run 48983156759, source ed0eed478fe78aa8ded49280abd2efcacd3a8d6c, health PASS in its log. Direct current health unavailable in execution environment; current production source and required branch checks unverified. Dedicated release gate, full regression, client receipt wiring and authenticated production checks still required. Do not merge/deploy on this checkpoint alone.
+
+Device sync may send `received_policy_rev` and `applied_policy_rev` only after receipt and successful local application respectively. Manager device rows expose `policy_sent_rev`, `policy_received_rev`, `policy_applied_rev` (-1 means not reported); Manager must display them separately. History retention is at most 10,000 events; `history_floor` / `history_gap` expose unavailable prior history; current device state is authoritative. New Manager may register without old history. Historical loan route names remain for client compatibility; EXE need not operate lending/return. No production receipt or Owner PASS.
+
+## Dedicated production gate candidate
+
+- Owner 2026-12-13 approves exact PR1020 production Relay only; no new infrastructure, no D172/Stable/Gateway/Firebase Rules/WMS changes. Separate release grant, protected exact main merge and verified CI required.
+- Source repair 3f3a43ef8521bb2ccbe63898ae3c134eb5e00d0c: Relay CI 49051690546, D172 49051690351, E123 49051690563, Authority 49051690823, Project State 49051690585 PASS. Global historical failures remain visible; no global PASS.
+- Last deployed verified Worker ed0eed478fe78aa8ded49280abd2efcacd3a8d6c run 48983156759; GitHub compare ed0eed...ed4233d2 shows only ops/authority-manifest.json, ops/change-continuity/D173.json, ops/current-context.json, ops/project-state.json. Current live source must pass same exact pre-deploy fence.
+- New independent production gate and scoped E097/E127/E175/E541 preflight routing preserve old denial plus all existing runtime, security, D172 and source checks. No historical permission reused. Actual protected merge only after latest exact CI; no deployment from PR.
+- Existing deploy-beta path uses Relay-specific exact grant, live base fence, no Gateway/hostname/secret mutation, post-deploy public authentication-boundary probes. Authenticated production acceptance and client ACK wiring remain unverified.
+
+Release marker `D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE:`; the gate binds to exact protected PR1020 merge parents, equal source tree, current base and complete exact CI. Historical grants must still deny; the actual runtime tests are unchanged. No required check may be waived. New exact CI pending.
+
+## CI follow-up — b693c4aa
+
+- E127 49052104278 and E541 49052104289 PASS; E109 code-only and E175 source/D172 jobs PASS, native jobs pending at inspection. Relay 49052104239, E123 49052104109, Authority 49052104032, State 49052104197 and D172 49052104292 PASS.
+- E086 49052104039 passes legacy frame/startup/runtime/old E097 denial, then exposes obsolete E055 unconditional no-count assertion. Existing main operational-v2-core.ts unchanged; E209 source/test expressly require conditional filtered count for suffix or expanded picker rows. Update precise static invariant only; preserve all original SQLite parity fixtures and runtime source. No business source change.
+- Deploy-beta edit triggered E126 49052104033; historical vc125 grant denies OUT_OF_SCOPE. Exact Relay preflight and explicit old denial; retain badge and D172 tests, require E126 release CI. No Android release authorization. New CI required; no deployment.
+
+## Direct E055 workflow follow-up — 9f985642
+
+- 9f985642 exact Relay 49052446853, E086 49052446885, E126 49052447038, E127 49052447134, E541 49052447066, Authority 49052447173 and State 49052447141 PASS.
+- E055 direct workflow 49052447273 newly triggered by successor assertion repair, fails solely at historic E055 protected source pin preflight. Require explicit historic denial and independent Relay preflight; retain all E055 SQLite, E049, E169, D172, TypeScript checks; make direct workflow mandatory. Require every E109 and E175 native/emulator job to succeed.
+- No source business changes, new exact CI pending; no production deployment.

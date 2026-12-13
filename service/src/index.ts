@@ -2871,6 +2871,100 @@ export default {
       const launcherPasswordResponse = await handleLauncherPasswordApi(request, env);
       if (launcherPasswordResponse) return launcherPasswordResponse;
 
+      // PDA Manager has its own narrow authenticated boundary. Never reuse
+      // Web interactive sessions or forward caller-provided actor headers.
+      const pdamAuth = /^\/api\/pda-manager\/auth\/(login|code|logout)$/.exec(url.pathname);
+      const pdamEligible=(user:InternalUser|null|undefined):user is InternalUser=>Boolean(user&&user.status==="ACTIVE"&&
+        isPrivilegedOneTimeUser(user)&&["tamnv2","admin","vps"].includes(privilegedLoginName(user))&&
+        ["ADMIN","PICKPACK_ADMIN","ROOT"].includes(user.role));
+      if(pdamAuth){
+        if(request.method!=="POST")return json({error:"METHOD_NOT_ALLOWED"},405);
+        if(pdamAuth[1]==="logout"){
+          const token=readBearerToken(request)||"";
+          return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/auth/revoke",{
+            method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({token})});
+        }
+        let body:{username?:string;password?:string}={};
+        try{body=await request.json() as typeof body;if(!body||typeof body!=="object"||Array.isArray(body))throw Error();}catch{return json({error:"INVALID_JSON"},400);}
+        const username=String(body.username||"").trim().toLowerCase();
+        if(!["tamnv2","admin","vps"].includes(username))return json({error:"INVALID_CREDENTIALS"},401);
+        const user=await getUserByUsername(env,username);
+        if(!pdamEligible(user))return json({error:"INVALID_CREDENTIALS"},401);
+        try{
+          if(pdamAuth[1]==="code"){
+            const issued=await sendPrivilegedOneTimeCode(env,user,false);
+            return json({status:"code_sent",expires_at:issued.expires_at},202);
+          }
+          const proof=String(body.password||"");
+          if(proof.length>1024||!(await verifyPrivilegedProof(env,user,proof,true)).valid)
+            return json({error:"INVALID_CREDENTIALS"},401);
+          // No Inventory Web, Android, Agent or Firebase session is created.
+          return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/auth/create",{
+            method:"POST",headers:{"content-type":"application/json","x-pdam-actor":user.user_id},body:"{}"});
+        }catch(error){return privilegedAuthErrorResponse(error);}
+      }
+      if(url.pathname==="/api/pda-manager/setup/redeem"){
+        if(request.method!=="POST")return json({error:"METHOD_NOT_ALLOWED"},405);
+        const raw=await request.text();
+        if(raw.length>4096)return json({error:"PAYLOAD_TOO_LARGE"},413);
+        return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/setup/redeem",
+          {method:"POST",headers:{"content-type":"application/json"},body:raw});
+      }
+      const pdamAdmin = /^\/api\/agent\/pda-manager\/v1\/(employee|register|enroll|sync|ack|limit|policy|return|resolve-conflict|fleet-key|rotate-fleet-key|setup-ticket)$/.exec(url.pathname);
+      const pdamDevice = /^\/api\/pda\/manager\/v1\/(sync|apps|borrow|offline-borrow|return-ack|conflict-ack|local-policy)$/.exec(url.pathname);
+      if (pdamAdmin || pdamDevice) {
+        if(request.method!=="POST")return json({error:"METHOD_NOT_ALLOWED"},405);
+        const headers=new Headers({"content-type":"application/json"});
+        if(pdamAdmin){
+          const token=readBearerToken(request)||"";
+          if(!/^[a-f0-9]{64}$/.test(token))return json({error:"PDA_MANAGER_AUTH_REQUIRED"},401);
+          const checked=await coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/auth/check",{
+            method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({token})});
+          if(!checked.ok)return checked;
+          const {actor}=await checked.json() as {actor:string};
+          const operator=await getUserById(env,actor);
+          if(!pdamEligible(operator))return json({error:"PDA_MANAGER_OPERATOR_REQUIRED"},403);
+          if(pdamAdmin[1]==="rotate-fleet-key"&&privilegedLoginName(operator)!=="tamnv2")return json({error:"OWNER_REQUIRED"},403);
+          headers.set("x-pdam-actor",operator.user_id);
+        }else{
+          const key=request.headers.get("x-pda-device-key")||"";
+          const token=request.headers.get("x-pda-device-token")||"";
+          if(!/^[a-f0-9]{64}$/.test(key)||! /^[a-f0-9]{64}$/.test(token))return json({error:"DEVICE_CREDENTIAL_REQUIRED"},401);
+          headers.set("x-pdam-device",key);
+          headers.set("x-pdam-token",token);
+        }
+        const maximum=262144;
+        if(Number(request.headers.get("content-length")||0)>maximum)return json({error:"PAYLOAD_TOO_LARGE"},413);
+        const reader=request.body?.getReader();
+        if(!reader)return json({error:"INVALID_JSON"},400);
+        const decoder=new TextDecoder("utf-8",{fatal:true});
+        let length=0,raw="";
+        try{
+          for(;;){
+            const chunk=await reader.read();if(chunk.done)break;
+            length+=chunk.value.byteLength;
+            if(length>maximum){await reader.cancel();return json({error:"PAYLOAD_TOO_LARGE"},413);}
+            raw+=decoder.decode(chunk.value,{stream:true});
+          }
+          raw+=decoder.decode();
+        }catch{return json({error:"INVALID_JSON"},400);}
+        const kind=pdamAdmin?"admin":"device";
+        const operation=(pdamAdmin||pdamDevice)![1];
+        if(pdamAdmin&&operation==="setup-ticket"){
+          let b:{serial?:string};
+          try{b=JSON.parse(raw) as typeof b;}catch{return json({error:"INVALID_JSON"},400);}
+          if(!b||typeof b.serial!=="string")return json({error:"INVALID_SERIAL"},400);
+          const ticket=Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x.toString(16).padStart(2,"0")).join("");
+          const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(ticket))),x=>x.toString(16).padStart(2,"0")).join("");
+          const issued=await coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/admin/setup-ticket",
+            {method:"POST",headers,body:JSON.stringify({serial:b.serial,ticket_hash:digest})});
+          if(!issued.ok)return issued;
+          return json({ticket,expires_in:600},200,{"cache-control":"no-store"});
+        }
+        return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/"+kind+"/"+operation,
+          {method:"POST",headers,body:raw});
+      }
+
       const pdaRegistryResponse = await handlePdaRegistryApi(request, env);
       if (pdaRegistryResponse) return pdaRegistryResponse;
 

@@ -20,6 +20,7 @@ import { handleSystemResetCoreRequest } from "./system-reset-core";
 import { handleAuthRecoveryCoreRequest } from "./auth-recovery-core";
 import { handleRuntimeLogCoreRequest, initializeRuntimeLogSchema } from "./runtime-logs-core";
 import { handlePdaRegistryCoreRequest } from "./pda-registry-core";
+import { handlePdaManagerRelay } from "./pda-manager-relay";
 import { handleLauncherPasswordCoreRequest } from "./launcher-password-core";
 import { handlePrivilegedAuthCoreRequest } from "./privileged-auth-core";
 import { handleOperationalV2CoreRequest, initializeOperationalV2Schema, operationalV2Readiness } from "./operational-v2-core";
@@ -2678,6 +2679,9 @@ export class InventoryCore {
 
     const obppResponse = await handleObppCoreRequest(this.state, request);
     if (obppResponse) return obppResponse;
+
+    const pdaManagerRelay = await handlePdaManagerRelay(this.state, request);
+    if (pdaManagerRelay) return pdaManagerRelay;
 
     const pdaRegistry = await handlePdaRegistryCoreRequest(this.state, request);
     if (pdaRegistry) return pdaRegistry;

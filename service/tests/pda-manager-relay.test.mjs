@@ -1,0 +1,254 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { createHash } from "node:crypto";
+import { handlePdaManagerRelay } from "../src/pda-manager-relay.ts";
+
+function fixture(){
+  const db=new DatabaseSync(":memory:");
+  const q={exec(sql,...args){
+    const stmt=db.prepare(sql);
+    if(/^\s*SELECT/i.test(sql))return {toArray:()=>stmt.all(...args)};
+    stmt.run(...args);return {toArray:()=>[]};
+  }};
+  const state={storage:{sql:q,transactionSync(fn){
+    db.exec("BEGIN IMMEDIATE");
+    try{const out=fn();db.exec("COMMIT");return out;}catch(e){db.exec("ROLLBACK");throw e;}
+  }}};
+  db.exec("CREATE TABLE users(employee_code TEXT,display_name TEXT,contractor_name TEXT,status TEXT,role TEXT); CREATE TABLE app_config(key TEXT PRIMARY KEY,value_json TEXT);");
+  db.exec("INSERT INTO users VALUES('NV001','Synthetic A','Test','ACTIVE','PICKER'),('NV002','Synthetic B','Test','DISABLED','PICKER');");
+  const key="a".repeat(64),other="b".repeat(64), token="c".repeat(64),hash=createHash("sha256").update(token).digest("hex");
+  for(const k of [key,other]) db.prepare("INSERT INTO app_config VALUES(?,?)").run("pda_registry:"+k,JSON.stringify({serial_normalized:"SYNTHETIC-"+k[0],model:"TEST"}));
+  const admin1="11111111-1111-4111-8111-111111111111",admin2="22222222-2222-4222-8222-222222222222";
+  async function call(kind,operation,body,headers){
+    const r=await handlePdaManagerRelay(state,new Request("https://inventory-core.internal/pda-manager/v1/"+kind+"/"+operation,{method:"POST",headers:{"content-type":"application/json",...headers},body:JSON.stringify(body)}));
+    return {status:r.status,body:await r.json()};
+  }
+  const a=(operation,body={},client=admin1,actor="operator-a")=>call("admin",operation,{client_id:client,...(operation==="register"?{history_cursor:0}:{}),...body},{"x-pdam-actor":actor});
+  const d=(operation,body={},k=key,t=token)=>call("device",operation,body,{"x-pdam-device":k,"x-pdam-token":t});
+  return {db,a,d,key,other,hash,admin1,admin2,call};
+}
+test("exact employee, role boundary and credential",async()=>{
+  const f=fixture();
+  assert.equal((await f.call("admin","employee",{employee_code:"NV001"},{})).status,401);
+  assert.equal((await f.a("employee",{employee_code:"nv001"})).body.employee.employee_code,"NV001");
+  assert.equal((await f.a("employee",{employee_code:"NV002"})).status,404);
+  assert.equal((await f.a("enroll",{device_key:f.key,credential_hash:f.hash})).status,403);
+  assert.equal((await f.a("register")).status,200);
+  assert.equal((await f.a("enroll",{device_key:f.key,credential_hash:f.hash})).status,200);
+  assert.equal((await f.d("sync",{},f.key,"d".repeat(64))).status,401);
+  assert.equal((await f.d("sync",{policy_rev:0})).status,200);
+  f.db.close();
+});
+test("two managers, lending limits, return acknowledgment and queue retention",async()=>{
+  const f=fixture();
+  await f.a("register");await f.a("register",{},f.admin2,"operator-b");
+  assert.equal((await f.a("sync",{state_cursor:0},f.admin2,"operator-a")).status,403);
+  for(const k of [f.key,f.other])assert.equal((await f.a("enroll",{device_key:k,credential_hash:f.hash})).status,200);
+  const l=await f.d("borrow",{employee_code:"NV001",expected_revision:0});assert.equal(l.status,200);
+  assert.equal((await f.d("borrow",{employee_code:"NV001",expected_revision:0},f.other)).body.error,"EMPLOYEE_LIMIT_REACHED");
+  assert.equal((await f.a("limit",{employee_code:"NV001",max_devices:2})).status,200);
+  assert.equal((await f.d("borrow",{employee_code:"NV001",expected_revision:0},f.other)).status,200);
+  const m=await f.a("sync",{state_cursor:0});
+  assert.equal(m.body.events.length,2);assert.equal(m.body.devices.length,2);
+  assert.ok(!JSON.stringify(m.body).includes(f.hash));
+  assert.equal((await f.a("ack",{seq:999})).status,409);
+  assert.equal((await f.a("ack",{seq:2})).status,200);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_events").get().n,2);
+  await f.a("sync",{state_cursor:0},f.admin2,"operator-b");
+  await f.a("ack",{seq:2},f.admin2,"operator-b");
+  assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_events").get().n,0);
+  assert.equal((await f.a("return",{device_key:f.key,session:l.body.session,expected_revision:1})).status,200);
+  assert.equal((await f.d("sync",{policy_rev:0})).body.return_pending,true);
+  assert.equal((await f.d("return-ack",{session:"wrong",expected_revision:1})).status,409);
+  assert.equal((await f.d("return-ack",{session:l.body.session,expected_revision:1})).status,200);
+  const n=await f.a("sync",{state_cursor:0});
+  assert.equal(n.body.events[0].event.revision,2);assert.equal(n.body.events[0].event.returned,true);
+  f.db.close();
+});
+test("policy revision and no unchanged app snapshot write",async()=>{
+  const f=fixture();await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+  const cert="e".repeat(64),snapshot={app_hash:"f".repeat(64),apps:[{package_name:"test.app",cert_hash:cert,label:"Test",version_code:1}]};
+  assert.equal((await f.d("apps",snapshot)).status,200);
+  const rev=f.db.prepare("SELECT state_rev FROM pdam_meta").get().state_rev;
+  await f.d("apps",snapshot);assert.equal(f.db.prepare("SELECT state_rev FROM pdam_meta").get().state_rev,rev);
+  assert.equal((await f.a("policy",{package_name:"test.app",cert_hash:cert,allowed:true,expected_revision:0})).status,200);
+  assert.equal((await f.a("policy",{device_key:f.key,package_name:"test.app",cert_hash:cert,allowed:false,expected_revision:0})).status,409);
+  assert.equal((await f.a("policy",{device_key:f.key,package_name:"test.app",cert_hash:cert,allowed:false,expected_revision:1})).status,200);
+  const sync=await f.d("sync",{policy_rev:0});assert.equal(sync.body.policy.length,2);
+  assert.equal((await f.d("sync",{policy_rev:2})).body.policy,undefined);
+  f.db.close();
+});
+
+test("retry enrollment and return after a lost response; new Manager can bootstrap without history",async()=>{
+  const f=fixture();await f.a("register");
+  const initial=await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+  assert.equal(initial.status,200);
+  assert.deepEqual((await f.a("enroll",{device_key:f.key,credential_hash:f.hash})).body,initial.body);
+  assert.equal((await f.a("enroll",{device_key:f.key,credential_hash:"e".repeat(64)})).status,409);
+  const session="offline:0123456789012345";
+  const body={employee_code:"NV001",expected_revision:0,session};
+  assert.equal((await f.d("offline-borrow",body)).status,200);
+  await f.a("return",{device_key:f.key,session,expected_revision:1});
+  assert.equal((await f.d("offline-borrow",body)).status,200);
+  const ret={session,expected_revision:1};
+  assert.equal((await f.d("return-ack",ret)).status,200);
+  assert.deepEqual((await f.d("return-ack",ret)).body,{loan_rev:2,returned:true});
+  assert.equal((await f.d("offline-borrow",{...body,expected_revision:2})).body.error,"OFFLINE_SESSION_REPLAY");
+  await f.a("sync",{state_cursor:0});await f.a("ack",{seq:2});
+  const newManager=await f.a("register",{},f.admin2,"operator-b");
+  assert.equal(newManager.status,200);assert.equal(newManager.body.ack_seq,2);
+  assert.equal(newManager.body.history_gap,true);
+  assert.equal((await f.a("register",{history_cursor:2},f.admin2,"operator-b")).status,200);
+  f.db.close();
+});
+
+test("offline limit conflict remains locked until manager resolves exact session",async()=>{
+  const f=fixture();await f.a("register");
+  for(const k of [f.key,f.other])await f.a("enroll",{device_key:k,credential_hash:f.hash});
+  await f.d("borrow",{employee_code:"NV001",expected_revision:0});
+  const session="offline:1111222233334444";
+  const body={employee_code:"NV001",expected_revision:0,session};
+  assert.equal((await f.d("offline-borrow",body,f.other)).body.error,"EMPLOYEE_LIMIT_REACHED");
+  const m=await f.a("sync",{state_cursor:0});
+  const d=m.body.devices.find(x=>x.device_key===f.other);
+  assert.equal(d.conflict_session,session);
+  assert.equal((await f.a("resolve-conflict",{device_key:f.other,session,expected_revision:d.state_rev-1})).status,409);
+  assert.equal((await f.d("conflict-ack",{session},f.other)).status,409);
+  assert.equal((await f.a("resolve-conflict",{device_key:f.other,session,expected_revision:d.state_rev})).status,200);
+  assert.equal((await f.d("sync",{policy_rev:0},f.other)).body.conflict_discard,true);
+  assert.equal((await f.d("offline-borrow",body,f.other)).status,409);
+  assert.equal((await f.d("conflict-ack",{session},f.other)).status,200);
+  assert.equal((await f.d("conflict-ack",{session},f.other)).status,200);
+  await f.a("limit",{employee_code:"NV001",max_devices:2});
+  assert.equal((await f.d("offline-borrow",body,f.other)).body.error,"OFFLINE_SESSION_REPLAY");
+  assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_events").get().n,1);
+  f.db.close();
+});
+
+test("bounded history never prevents new sessions or returns; reports gaps",async()=>{
+  const f=fixture();
+  await f.a("register");
+  for(const k of [f.key,f.other])await f.a("enroll",{device_key:k,credential_hash:f.hash});
+  await f.a("limit",{employee_code:"NV001",max_devices:2});
+  // Populate a synthetic backlog directly; no production data and no network.
+  f.db.exec("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<9998) INSERT INTO pdam_events(seq,event_id,device_key,loan_rev,payload) SELECT i,'synthetic-'||i,'test-device',i,'{}' FROM n; UPDATE pdam_meta SET event_seq=9998 WHERE id=1;");
+  const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
+  assert.equal(loan.status,200);
+  assert.equal((await f.d("borrow",{employee_code:"NV001",expected_revision:0},f.other)).status,200);
+  assert.equal((await f.a("return",{device_key:f.key,session:loan.body.session,expected_revision:1})).status,200);
+  assert.equal((await f.d("return-ack",{session:loan.body.session,expected_revision:1})).status,200);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_events").get().n,10000);
+  const m=await f.a("sync",{state_cursor:0});
+  assert.equal(m.body.history_gap,true);assert.equal(m.body.history_floor,1);
+  assert.equal(m.body.events[0].seq,2);
+  assert.equal(m.body.devices.find(x=>x.device_key===f.key).session,"");
+  assert.equal(m.body.devices.find(x=>x.device_key===f.other).employee,"NV001");
+  assert.equal((await f.a("ack",{seq:m.body.events.at(-1).seq})).status,200);
+  assert.equal((await f.a("sync",{state_cursor:m.body.state_cursor})).body.history_gap,false);
+  f.db.close();
+});
+test("unchanged policy does not increment revision or write another policy change",async()=>{
+  const f=fixture();await f.a("register");
+  const p={package_name:"test.app",cert_hash:"e".repeat(64),allowed:true,expected_revision:0};
+  assert.equal((await f.a("policy",p)).body.policy_rev,1);
+  const before=f.db.prepare("SELECT state_rev FROM pdam_meta").get().state_rev;
+  assert.equal((await f.a("policy",{...p,expected_revision:1})).body.policy_rev,1);
+  assert.equal(f.db.prepare("SELECT state_rev FROM pdam_meta").get().state_rev,before);
+  f.db.close();
+});
+
+
+test("authenticated opt-in offline employee directory excludes disabled and ambiguous codes",async()=>{
+  const f=fixture();
+  f.db.exec("INSERT INTO users VALUES('NV003','A','Test','ACTIVE','PICKER'),('nv003','B','Test','ACTIVE','PICKER'),('NV004','Root','Test','ACTIVE','ROOT')");
+  assert.equal((await f.d("sync",{employee_directory:true})).status,401);
+  await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+  assert.equal((await f.d("sync",{})).body.employee_codes,undefined);
+  const dir=await f.d("sync",{employee_directory:true});assert.equal(dir.status,200);
+  assert.deepEqual(dir.body.employee_codes,["NV001"]);
+  assert.equal((await f.d("sync",{employee_directory:true},f.key,"d".repeat(64))).status,401);
+  f.db.close();
+});
+
+
+test("PDA Manager independent opaque sessions and fleet key visibility",async()=>{
+  const f=fixture();
+  const unauthorized=await f.call("auth","create",{},{});assert.equal(unauthorized.status,401);
+  const session=await f.call("auth","create",{},{"x-pdam-actor":"operator-a"});
+  assert.equal(session.status,200);const token=session.body.token;
+  assert.match(token,/^[0-9a-f]{64}$/);
+  const stored=f.db.prepare("SELECT token_hash FROM pdam_auth_session").get().token_hash;
+  assert.equal(stored,createHash("sha256").update(token).digest("hex"));
+  assert.equal((await f.call("auth","check",{token},{})).body.actor,"operator-a");
+  assert.equal((await f.call("auth","check",{token:"f".repeat(64)},{})).status,401);
+  assert.equal((await f.call("auth","revoke",{token},{})).status,200);
+  assert.equal((await f.call("auth","check",{token},{})).status,401);
+  await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+  const k=await f.a("fleet-key");assert.equal(k.status,200);assert.match(k.body.secret,/^[a-f0-9]{64}$/);
+  const p=await f.d("sync",{fleet_version:0});assert.equal(p.body.fleet_secret,k.body.secret);
+  assert.equal((await f.d("sync",{fleet_version:k.body.key_version})).body.fleet_secret,undefined);
+  const rotated=await f.a("rotate-fleet-key");assert.equal(rotated.body.key_version,k.body.key_version+1);
+  assert.notEqual(rotated.body.secret,k.body.secret);
+  f.db.close();
+});
+
+
+test("ADB ticket serial binding, replay and local device policy scope",async()=>{
+  const f=fixture();const ticket="9".repeat(64),hash=createHash("sha256").update(ticket).digest("hex");
+  assert.equal((await f.call("admin","setup-ticket",{serial:"SYNTHETIC-A",ticket_hash:hash},{})).status,401);
+  assert.equal((await f.call("admin","setup-ticket",{serial:"SYNTHETIC-A",ticket_hash:hash},{"x-pdam-actor":"operator-a"})).status,200);
+  // Test fixture registry uses a dash; normalize its stored value as production does.
+  f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(JSON.stringify({serial_normalized:"SYNTHETICA",model:"TEST"}),"pda_registry:"+f.key);
+  const redeem={ticket,device_key:f.key,credential_hash:f.hash};
+  assert.equal((await f.call("setup","redeem",{...redeem,device_key:f.other},{})).status,403);
+  assert.equal((await f.call("setup","redeem",redeem,{})).status,200);
+  assert.equal((await f.call("setup","redeem",redeem,{})).status,200);
+  assert.equal((await f.call("setup","redeem",{...redeem,credential_hash:"e".repeat(64)},{})).status,409);
+  const p={package_name:"test.app",cert_hash:"e".repeat(64),allowed:true,expected:-1};
+  assert.equal((await f.d("local-policy",p)).status,200);
+  assert.equal((await f.d("local-policy",p)).status,200);
+  assert.equal((await f.d("local-policy",{...p,allowed:false})).status,409);
+  assert.equal((await f.d("local-policy",{...p,allowed:false,expected:1})).status,200);
+  assert.equal(f.db.prepare("SELECT device_key FROM pdam_policy").get().device_key,f.key);
+  f.db.close();
+});
+
+test("Manager independently receives changed global and per-device rules without resending device rows",async()=>{
+  const f=fixture();await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+  const cert="e".repeat(64);
+  const first=await f.a("sync",{state_cursor:0,policy_rev:-1});
+  assert.deepEqual(first.body.policy,[]);
+  const cursor=first.body.state_cursor;
+  await f.a("policy",{package_name:"test.app",cert_hash:cert,allowed:true,expected_revision:0});
+  await f.a("policy",{device_key:f.key,package_name:"test.app",cert_hash:cert,allowed:false,expected_revision:1});
+  const changed=await f.a("sync",{state_cursor:cursor,policy_rev:0});
+  assert.equal(changed.body.devices.length,0);
+  assert.equal(changed.body.policy_rev,2);
+  assert.equal(changed.body.policy.length,2);
+  assert.equal(changed.body.policy.find(x=>x.device_key===f.key).allowed,0);
+  const unchanged=await f.a("sync",{state_cursor:changed.body.state_cursor,policy_rev:2});
+  assert.equal(unchanged.body.policy,undefined);
+  const time=await f.a("fleet-key");assert.ok(Math.abs(time.body.server_now_ms-Date.now())<5000);
+  f.db.close();
+});
+
+test("policy transmission, receipt and actual application are separate monotonic reports",async()=>{
+  const f=fixture();await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+  const cert="e".repeat(64);
+  await f.a("policy",{package_name:"test.app",cert_hash:cert,allowed:true,expected_revision:0});
+  assert.equal((await f.d("sync",{policy_rev:1,applied_policy_rev:1})).body.error,"POLICY_APPLY_NOT_RECEIVED");
+  const delivered=await f.d("sync",{policy_rev:0});
+  assert.equal(delivered.body.policy_sent_rev,1);assert.equal(delivered.body.policy_received_rev,-1);assert.equal(delivered.body.policy_applied_rev,-1);
+  assert.equal((await f.d("sync",{policy_rev:1,received_policy_rev:2})).body.error,"POLICY_RECEIPT_NOT_DELIVERED");
+  const received=await f.d("sync",{policy_rev:1,received_policy_rev:1});
+  assert.equal(received.body.policy,undefined);assert.equal(received.body.policy_received_rev,1);assert.equal(received.body.policy_applied_rev,-1);
+  assert.equal((await f.d("sync",{policy_rev:1,applied_policy_rev:2})).body.error,"POLICY_APPLY_NOT_RECEIVED");
+  const applied=await f.d("sync",{policy_rev:1,applied_policy_rev:1});
+  assert.equal(applied.body.policy_applied_rev,1);
+  const m=await f.a("sync",{state_cursor:0});assert.equal(m.body.devices[0].policy_applied_rev,1);
+  const before=f.db.prepare("SELECT state_rev FROM pdam_meta").get().state_rev;
+  await f.d("sync",{policy_rev:1,received_policy_rev:1,applied_policy_rev:1});
+  assert.equal(f.db.prepare("SELECT state_rev FROM pdam_meta").get().state_rev,before);
+  f.db.close();
+});

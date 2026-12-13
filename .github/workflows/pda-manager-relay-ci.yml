@@ -1,0 +1,48 @@
+name: PDA Manager Relay CI
+on:
+  pull_request:
+    paths:
+      - 'service/src/pda-manager-relay.ts'
+      - 'service/src/core.ts'
+      - 'service/src/index.ts'
+      - 'service/tests/pda-manager-relay.test.mjs'
+      - '.github/workflows/pda-manager-relay-ci.yml'
+      - 'tools/pda_manager_source_review.py'
+      - 'tools/pda_manager_release_gate.py'
+      - 'ops/pda-manager-relay-release-authorization.json'
+      - '.github/workflows/deploy-beta.yml'
+permissions:
+  contents: read
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify exact source isolation and historical baseline evidence
+        run: python3 tools/pda_manager_source_review.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pda-manager-source-review
+          path: pda-manager-source-review.json
+          if-no-files-found: error
+      - name: Verify exact independent Owner release scope (no deployment)
+        run: |
+          python3 tools/pda_manager_release_gate.py --preflight
+          if python3 tools/pda_manager_release_gate.py --release; then
+            echo 'PR must never authorize production mutation'; exit 1
+          fi
+      - name: Relay SQLite and protocol tests
+        run: node --test service/tests/pda-manager-relay.test.mjs
+      - name: Typecheck existing Worker
+        run: |
+          npm --prefix service install --no-package-lock --ignore-scripts --no-audit --no-fund
+          npm --prefix service run typecheck
