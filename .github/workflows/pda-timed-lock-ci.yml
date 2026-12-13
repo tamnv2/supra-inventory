@@ -1,7 +1,7 @@
 name: PDA timed lock candidate CI
 on:
   pull_request:
-    branches: [feat/pda-owner-maintenance-contract]
+    branches: [main, feat/pda-owner-maintenance-contract]
     paths:
       - 'service/src/pda-manager-relay.ts'
       - 'service/src/index.ts'

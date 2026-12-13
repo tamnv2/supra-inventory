@@ -165,6 +165,9 @@ ALLOWED_044 = {
 def verify_044_scope(head):
     require(git("rev-parse","HEAD^{tree}")==git("rev-parse",head+"^{tree}"),"044 checkout tree")
     require(git("merge-base",BASE_044,head)==BASE_044,"044 exact parent")
+    require(git("merge-base",BASE_043,BASE_044)==BASE_043,"043 exact original production base")
+    inherited=set(git("diff","--name-only",BASE_043,BASE_044).splitlines())
+    require(inherited<=ALLOWED_043,"044 inherited scope "+repr(sorted(inherited-ALLOWED_043)))
     changed=set(git("diff","--name-only",BASE_044,head).splitlines())
     require(bool(changed) and changed<=ALLOWED_044,"044 scope "+repr(sorted(changed-ALLOWED_044)))
     def old(path):
@@ -181,7 +184,7 @@ def realtime_preflight():
     require(os.environ.get("GITHUB_REPOSITORY")=="tamnv2/supra-inventory" and os.environ.get("GITHUB_EVENT_NAME")=="pull_request","044 PR preflight only")
     pr=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["pull_request"]
     require(pr["number"]==1028 and pr["head"]["ref"]==BRANCH_044,"044 exact PR/branch")
-    require(pr["base"]["ref"]==BRANCH_043 and pr["base"]["sha"]==BASE_044,"044 exact stacked base")
+    require((pr["base"]["ref"],pr["base"]["sha"]) in ((BRANCH_043,BASE_044),("main",BASE_043)),"044 exact stacked or consolidated base")
     require(all(pr[k]["repo"]["full_name"]=="tamnv2/supra-inventory" for k in ("head","base")),"044 repository")
     verify_044_scope(pr["head"]["sha"])
     print("PDAM_044_PREFLIGHT_PASS__NO_DEPLOY_PERMISSION")
@@ -194,8 +197,8 @@ def main():
     maintenance=pr["number"]==1027 and pr["head"]["ref"]==BRANCH_043
     realtime=pr["number"]==1028 and pr["head"]["ref"]==BRANCH_044
     require(realtime or maintenance or successor or (pr["number"]==1020 and pr["head"]["ref"]=="feat/pda-manager-040-relay"),"exact PR")
-    base_sha=BASE_044 if realtime else (BASE_043 if maintenance else (BASE_042 if successor else BASE))
-    require(pr["base"]["ref"]==(BRANCH_043 if realtime else "main") and pr["base"]["sha"]==base_sha,"base changed; reconcile first")
+    base_sha=BASE_043 if realtime and pr["base"]["ref"]=="main" else (BASE_044 if realtime else (BASE_043 if maintenance else (BASE_042 if successor else BASE)))
+    require((pr["base"]["ref"],pr["base"]["sha"]) in (((BRANCH_043,BASE_044),("main",BASE_043)) if realtime else (("main",base_sha),)),"base changed; reconcile first")
     require(pr["head"]["repo"]["full_name"]==pr["base"]["repo"]["full_name"]=="tamnv2/supra-inventory","repository")
     if realtime: verify_044_scope(head)
     elif maintenance: verify_043_scope(head)
