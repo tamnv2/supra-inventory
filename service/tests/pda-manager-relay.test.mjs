@@ -422,3 +422,21 @@ test("notification hints target only affected devices and skip unchanged revisio
  assert.equal((await f.call("auth","restore-check",{token},{})).status,401);
  assert.equal((await f.call("auth","check",{token:restored.body.token},{})).status,401);f.db.close();
 });
+
+test("local OTP release is idempotent and cannot cancel a newer timed lock",async()=>{
+  const f=fixture();await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+  await f.d("sync",{timed_lock_v1:true});
+  const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
+  await f.a("timed-lock",{device_keys:[f.key],minutes:5});
+  assert.equal((await f.d("sync",{timed_lock_v1:true,lock_local_unlock_revision:1})).status,409);
+  const release=await f.d("sync",{timed_lock_v1:true,lock_received_revision:1,lock_local_unlock_revision:1});
+  assert.equal(release.status,200);assert.equal(release.body.timed_lock.remaining_ms,0);
+  assert.equal(release.body.session,loan.body.session);
+  assert.equal((await f.a("sync",{state_cursor:0})).body.devices.find(x=>x.device_key===f.key).lock_until_ms,0);
+  assert.equal((await f.d("sync",{timed_lock_v1:true,lock_received_revision:1,lock_local_unlock_revision:1})).body.timed_lock.remaining_ms,0);
+  await f.a("timed-lock",{device_keys:[f.key],minutes:5});
+  const stale=await f.d("sync",{timed_lock_v1:true,lock_received_revision:1,lock_local_unlock_revision:1});
+  assert.equal(stale.body.timed_lock.revision,2);assert.ok(stale.body.timed_lock.remaining_ms>0);
+  assert.equal((await f.d("sync",{timed_lock_v1:true,lock_received_revision:2,lock_local_unlock_revision:3})).status,409);
+  f.db.close();
+});
