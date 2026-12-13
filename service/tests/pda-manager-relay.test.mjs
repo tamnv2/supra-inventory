@@ -474,3 +474,42 @@ test("same operator on two PCs: independent auth, remembered grants and compare-
     assert.equal((await f.call("auth","restore-check",{token:b.body.remember_token},{})).status,200);
   }finally{f.db.close();}
 });
+
+test("notices are target-bound, offline queued, deduplicated and acknowledged monotonically",async()=>{
+  const f=fixture();
+  try{
+    await f.a("register");
+    for(const key of [f.key,f.other])await f.a("enroll",{device_key:key,credential_hash:f.hash});
+    const notice={message_id:"11111111-aaaa-4bbb-8ccc-222222222222",text:"PDA về khu tập kết",ttl_minutes:15,device_keys:[f.key]};
+    assert.equal((await f.call("admin","notice-send",notice,{})).status,401);
+    assert.equal((await f.a("notice-send",{...notice,device_keys:[f.key,"d".repeat(64)]})).status,409);
+    assert.equal((await f.a("notice-send",notice)).body.duplicate,false);
+    assert.equal((await f.a("notice-send",notice)).body.duplicate,true);
+    assert.equal((await f.a("notice-send",{...notice,text:"different"})).status,409);
+    assert.equal((await f.a("notice-status",{message_id:notice.message_id})).body.targets[0].status,"pending");
+    assert.equal((await f.d("sync",{})).body.notices,undefined);
+    assert.equal((await f.d("sync",{notice_v1:true},f.other)).body.notices.length,0);
+    assert.equal((await f.d("notice-ack",{message_id:notice.message_id,stage:"displayed"},f.other)).status,409);
+    assert.equal((await f.d("notice-ack",{message_id:notice.message_id,stage:"displayed"})).status,409);
+    const remote=await f.d("sync",{notice_v1:true});
+    assert.equal(remote.body.notices[0].message_id,notice.message_id);
+    assert.equal(remote.body.notices[0].text,notice.text);
+    assert.equal((await f.a("notice-status",{message_id:notice.message_id})).body.targets[0].status,"sent");
+    assert.equal((await f.d("notice-ack",{message_id:notice.message_id,stage:"dismissed"})).status,409);
+    const ack=stage=>f.d("notice-ack",{message_id:notice.message_id,stage});
+    assert.equal((await ack("displayed")).status,200);
+    assert.equal((await ack("displayed")).status,200);
+    assert.equal((await f.d("sync",{notice_v1:true})).body.notices[0].displayed,true);
+    assert.equal((await ack("dismissed")).status,200);
+    assert.equal((await ack("displayed")).body.status,"dismissed");
+    assert.equal((await f.d("sync",{notice_v1:true})).body.notices.length,0);
+    assert.equal((await f.a("notice-status",{message_id:notice.message_id})).body.targets[0].status,"dismissed");
+    await f.a("register",{},f.admin2,"operator-b");
+    assert.equal((await f.a("notice-status",{message_id:notice.message_id},f.admin2,"operator-b")).status,404);
+    const expired={...notice,message_id:"33333333-aaaa-4bbb-8ccc-444444444444"};
+    assert.equal((await f.a("notice-send",expired)).status,200);
+    f.db.prepare("UPDATE pdam_notice SET expires_at=? WHERE message_id=?").run(Date.now()-1,expired.message_id);
+    assert.equal((await f.d("sync",{notice_v1:true})).body.notices.length,0);
+    assert.equal((await f.a("notice-status",{message_id:expired.message_id})).body.targets[0].status,"expired");
+  }finally{f.db.close();}
+});

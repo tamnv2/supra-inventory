@@ -40,6 +40,9 @@ function init(s:DurableObjectState){
   q.exec("CREATE TABLE IF NOT EXISTS pdam_owner_maintenance(request_id TEXT PRIMARY KEY,device_key TEXT NOT NULL,actor TEXT NOT NULL,auth_hash TEXT NOT NULL,loan_rev INTEGER NOT NULL,expires_at INTEGER NOT NULL,status TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,error_code TEXT NOT NULL DEFAULT '', target_json TEXT NOT NULL)");
   q.exec("CREATE INDEX IF NOT EXISTS pdam_maintenance_device ON pdam_owner_maintenance(device_key,created_at)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_timed_lock(device_key TEXT PRIMARY KEY,revision INTEGER NOT NULL DEFAULT 0,until_ms INTEGER NOT NULL DEFAULT 0,received_revision INTEGER NOT NULL DEFAULT 0,applied_revision INTEGER NOT NULL DEFAULT 0,seen_at INTEGER NOT NULL DEFAULT 0)");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_notice(message_id TEXT PRIMARY KEY, actor TEXT NOT NULL, text TEXT NOT NULL, targets_json TEXT NOT NULL, ttl_minutes INTEGER NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_notice_target(message_id TEXT NOT NULL, device_key TEXT NOT NULL, sent_at INTEGER NOT NULL DEFAULT 0, displayed_at INTEGER NOT NULL DEFAULT 0, dismissed_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(message_id,device_key))");
+  q.exec("CREATE INDEX IF NOT EXISTS pdam_notice_device ON pdam_notice_target(device_key,dismissed_at)");
   ready.add(s);
 }
 function first(s:DurableObjectState,sql:string,...args:SqlStorageValue[]):Row|undefined{
@@ -280,6 +283,39 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     q.exec("INSERT INTO pdam_employee_limit VALUES(?,?) ON CONFLICT(employee) DO UPDATE SET max_devices=excluded.max_devices",str(e.employee_code).toLowerCase(),limit);
     return ok({max_devices:limit});
   }
+  if(operation==="notice-send"||operation==="notice-status"){
+    const messageId=str(b.message_id);
+    if(!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(messageId))return fail(400,"INVALID_NOTICE_ID");
+    const prior=first(s,"SELECT * FROM pdam_notice WHERE message_id=?",messageId),now=Date.now();
+    if(operation==="notice-status"){
+      if(!prior||str(prior.actor)!==actor)return fail(404,"NOTICE_NOT_FOUND");
+      const targets=q.exec<Row>("SELECT device_key,sent_at,displayed_at,dismissed_at FROM pdam_notice_target WHERE message_id=? ORDER BY device_key",messageId).toArray();
+      return ok({message_id:messageId,expires_at:Number(prior.expires_at),targets:targets.map(t=>({...t,status:Number(t.dismissed_at)>0?"dismissed":now>=Number(prior.expires_at)?"expired":Number(t.displayed_at)>0?"displayed":Number(t.sent_at)>0?"sent":"pending"}))});
+    }
+    const message=str(b.text).trim(),keys=b.device_keys,ttl=int(b.ttl_minutes);
+    if(!message||message.length>500||/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(message)||!Array.isArray(keys)||keys.length<1||keys.length>1000||new Set(keys).size!==keys.length||keys.some(k=>typeof k!=="string"||!keyRe.test(k))||ttl<1||ttl>1440)
+      return fail(400,"INVALID_NOTICE");
+    const targets=(keys as string[]).slice().sort(),encoded=JSON.stringify(targets);
+    if(prior){
+      if(str(prior.actor)!==actor||str(prior.text)!==message||str(prior.targets_json)!==encoded||Number(prior.ttl_minutes)!==ttl)return fail(409,"NOTICE_ID_CONFLICT");
+      return ok({message_id:messageId,accepted:targets.length,expires_at:Number(prior.expires_at),duplicate:true});
+    }
+    // Validate every target and queue limit before mutation; offline enrolled PDA may receive later.
+    for(const target of targets){
+      if(!device(s,target)||activeMaintenance(s,target))return fail(409,"NOTICE_DEVICE_UNAVAILABLE");
+      const count=Number(first(s,"SELECT COUNT(*) AS n FROM pdam_notice_target t JOIN pdam_notice m ON m.message_id=t.message_id WHERE t.device_key=? AND t.dismissed_at=0 AND m.expires_at>?",target,now)?.n||0);
+      if(count>=20)return fail(409,"NOTICE_QUEUE_FULL");
+    }
+    // Keep dedup receipts for seven days after expiry, and cap retained data.
+    q.exec("DELETE FROM pdam_notice_target WHERE message_id IN (SELECT message_id FROM pdam_notice WHERE expires_at<?)",now-7*24*60*60_000);
+    q.exec("DELETE FROM pdam_notice WHERE expires_at<?",now-7*24*60*60_000);
+    if(Number(first(s,"SELECT COUNT(*) AS n FROM pdam_notice_target")?.n||0)+targets.length>10000)return fail(503,"NOTICE_STORAGE_LIMIT");
+    const expires=now+ttl*60_000;
+    q.exec("INSERT INTO pdam_notice VALUES(?,?,?,?,?,?,?)",messageId,actor,message,encoded,ttl,now,expires);
+    for(const target of targets)q.exec("INSERT INTO pdam_notice_target(message_id,device_key) VALUES(?,?)",messageId,target);
+    bump(s);
+    return ok({message_id:messageId,accepted:targets.length,expires_at:expires,duplicate:false});
+  }
   if(operation==="timed-lock"){
     const keys=b.device_keys,minutes=int(b.minutes);
     if(!Array.isArray(keys)||keys.length<1||keys.length>1000||new Set(keys).size!==keys.length||keys.some(k=>typeof k!=="string"||!keyRe.test(k))||minutes<0||minutes>60)
@@ -363,6 +399,18 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
     q.exec("UPDATE pdam_owner_maintenance SET status='CLAIMED',updated_at=?,expires_at=? WHERE request_id=?",Date.now(),expires,id);
     return ok({requestId:id,device_key:key,action:"REVOKE_LAUNCHER_OWNER",ttl_ms:expires-Date.now(),status:"IN_PROGRESS"});
   }
+  if(operation==="notice-ack"){
+    const id=str(b.message_id),stage=str(b.stage),now=Date.now();
+    if(!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(id)||!["displayed","dismissed"].includes(stage))return fail(400,"INVALID_NOTICE_RECEIPT");
+    const target=first(s,"SELECT t.*,m.expires_at FROM pdam_notice_target t JOIN pdam_notice m ON m.message_id=t.message_id WHERE t.message_id=? AND t.device_key=?",id,key);
+    if(!target||Number(target.sent_at)===0)return fail(409,"NOTICE_NOT_DELIVERED");
+    if(Number(target.dismissed_at)>0||(stage==="displayed"&&Number(target.displayed_at)>0))return ok({message_id:id,status:Number(target.dismissed_at)>0?"dismissed":"displayed"});
+    if(Number(target.expires_at)<=now)return fail(409,"NOTICE_EXPIRED");
+    if(stage==="dismissed"&&Number(target.displayed_at)===0)return fail(409,"NOTICE_NOT_DISPLAYED");
+    if(stage==="displayed")q.exec("UPDATE pdam_notice_target SET displayed_at=? WHERE message_id=? AND device_key=?",now,id,key);
+    else q.exec("UPDATE pdam_notice_target SET dismissed_at=? WHERE message_id=? AND device_key=?",now,id,key);
+    bump(s);return ok({message_id:id,status:stage});
+  }
   if(operation==="sync"){
     let owner_maintenance:unknown=undefined;
     let timed_lock:unknown=undefined;
@@ -439,7 +487,15 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
       const rev=bump(s);
       q.exec("UPDATE pdam_device SET policy_sent_rev=?,policy_received_rev=?,policy_applied_rev=?,state_rev=? WHERE device_key=?",nextSent,received,applied,rev,key);
     }
-    return ok({owner_maintenance,timed_lock,employee_codes,fleet_version,fleet_secret,server_now_ms:Date.now(),device_key:key,loan_rev:current,session:str(d.session),employee_code:str(d.employee),full_name:str(d.full_name),contractor:str(d.contractor),
+    let notices:unknown=undefined;
+    if(b.notice_v1===true){
+      const now=Date.now();
+      const pending=q.exec<Row>("SELECT m.message_id,m.text,m.expires_at,t.sent_at,t.displayed_at FROM pdam_notice_target t JOIN pdam_notice m ON m.message_id=t.message_id WHERE t.device_key=? AND t.dismissed_at=0 AND m.expires_at>? ORDER BY m.created_at,m.message_id LIMIT 20",key,now).toArray();
+      for(const item of pending)if(Number(item.sent_at)===0)q.exec("UPDATE pdam_notice_target SET sent_at=? WHERE message_id=? AND device_key=?",now,str(item.message_id),key);
+      if(pending.some(item=>Number(item.sent_at)===0))bump(s);
+      notices=pending.map(item=>({message_id:str(item.message_id),text:str(item.text),remaining_ms:Math.max(0,Number(item.expires_at)-now),displayed:Number(item.displayed_at)>0}));
+    }
+    return ok({owner_maintenance,timed_lock,notices,employee_codes,fleet_version,fleet_secret,server_now_ms:Date.now(),device_key:key,loan_rev:current,session:str(d.session),employee_code:str(d.employee),full_name:str(d.full_name),contractor:str(d.contractor),
       return_pending:Number(d.return_pending)===1,conflict_session:str(d.conflict_session),conflict_discard:Number(d.conflict_discard)===1,policy_rev:revision,policy,
       policy_sent_rev:nextSent,policy_received_rev:received,policy_applied_rev:applied});
   }
@@ -691,7 +747,7 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
     const result=s.storage.transactionSync(()=>admin(s,op,b,actor,request.headers.get("x-pdam-maintenance-auth")||""));
     const changed=Number(meta(s).state_rev)!==before;
     if(result.status===200){
-      if(op==="timed-lock"&&changed){notifyPda(s,"pdam:manager");for(const key of b.device_keys as string[])notifyPda(s,"pdam:device:"+key);}
+      if((op==="timed-lock"||op==="notice-send")&&changed){notifyPda(s,"pdam:manager");for(const key of b.device_keys as string[])notifyPda(s,"pdam:device:"+key);}
       else if(op==="policy"&&changed)notifyCommit(s,before,result,str(b.device_key)?"pdam:device:"+str(b.device_key):"pdam:device");
       else if(op==="rotate-fleet-key"){notifyPda(s,"pdam:manager");notifyPda(s,"pdam:device");}
       else if(op==="maintenance-request")notifyCommit(s,before,result,"pdam:device:"+str(b.device_key),true);
