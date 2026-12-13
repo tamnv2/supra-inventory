@@ -16104,5 +16104,14 @@
     "owner_pass": false,
     "release_authorization": "ops/pda-manager-042-release-authorization.json",
     "previous_verified_worker_sha": "b5678e66065f07bbd00c2446f3f0843cfc1bfacb"
+  },
+  "parallel_pda_owner_maintenance": {
+    "status": "CANDIDATE_ONLY__NO_DEPLOYMENT",
+    "pr": 1027,
+    "launcher_pr": 44,
+    "baseline_sha": "790c67bab685d3a408ff11710449a212f91f55f3",
+    "scope": "Isolated maintenance, owner-only fresh auth, no rollout; requires new exact scoped authorization, field acceptance and full checks.",
+    "field_pass": false,
+    "production_deployed": false
   }
 }

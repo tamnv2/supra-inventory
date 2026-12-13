@@ -47,14 +47,18 @@ jobs:
         run: node --test tests/d173-e541-agent-lite-auth.test.mjs tests/d173-e541-agent-lite-relay.test.mjs tests/d173-e541-agent-lite-core.test.mjs
       - name: Exact E541 source scope only (no release authorization)
         run: |
-          if { [ "$GITHUB_HEAD_REF" = "feat/pda-manager-040-relay" ] || [ "$GITHUB_HEAD_REF" = "feat/pda-relay-simple-enrollment-042" ]; }; then
+          if { [ "$GITHUB_HEAD_REF" = "feat/pda-manager-040-relay" ] || [ "$GITHUB_HEAD_REF" = "feat/pda-relay-simple-enrollment-042" ] || [ "$GITHUB_HEAD_REF" = "feat/pda-owner-maintenance-contract" ] || [ "$GITHUB_HEAD_REF" = "feat/pda-realtime-lock-contract" ]; }; then
             set +e
             denial="$(python3 tools/d173_e541_source_guard.py 2>&1)"
             result=$?
             set -e
             test "$result" -ne 0
             printf '%s\n' "$denial" | grep -q 'E541_SOURCE_DENIED: PR/branch'
-            if [ "$GITHUB_HEAD_REF" = "feat/pda-relay-simple-enrollment-042" ]; then
+            if [ "$GITHUB_HEAD_REF" = "feat/pda-realtime-lock-contract" ]; then
+              python3 tools/pda_manager_source_review.py --044-preflight
+            elif [ "$GITHUB_HEAD_REF" = "feat/pda-owner-maintenance-contract" ]; then
+              python3 tools/pda_manager_source_review.py --043-preflight
+            elif [ "$GITHUB_HEAD_REF" = "feat/pda-relay-simple-enrollment-042" ]; then
               python3 tools/pda_manager_042_release_gate.py --preflight
             else
               python3 tools/pda_manager_release_gate.py --preflight

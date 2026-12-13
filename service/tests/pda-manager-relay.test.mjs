@@ -26,7 +26,7 @@ function fixture(){
   }
   const a=(operation,body={},client=admin1,actor="operator-a")=>call("admin",operation,{client_id:client,...(operation==="register"?{history_cursor:0}:{}),...body},{"x-pdam-actor":actor});
   const d=(operation,body={},k=key,t=token)=>call("device",operation,body,{"x-pdam-device":k,"x-pdam-token":t});
-  return {db,a,d,key,other,hash,admin1,admin2,call};
+  return {db,a,d,key,other,hash,admin1,admin2,call,state};
 }
 test("exact employee, role boundary and credential",async()=>{
   const f=fixture();
@@ -267,8 +267,11 @@ test("first-launch discovery requires exact authenticated manager approval, neve
   assert.equal((await f.a("approve-device",{device_key:f.key,credential_hash:"e".repeat(64)})).status,409);
   assert.equal((await f.a("approve-device",{device_key:f.key,credential_hash:f.hash})).status,200);
   assert.deepEqual((await request(token)).body,{approved:true});
-  assert.equal((await request(wrong)).status,409);
-  assert.equal((await f.a("pending-devices")).body.pending.length,0);
+  assert.deepEqual((await request(wrong)).body,{approved:false});
+  const recovery=(await f.a("pending-devices")).body.pending;
+  assert.equal(recovery.length,1);assert.equal(recovery[0].recovery,1);
+  assert.equal((await f.a("approve-device",{device_key:f.key,credential_hash:recovery[0].credential_hash})).status,409);
+  assert.equal((await f.d("sync")).status,200);
   assert.equal((await f.d("sync",{fleet_version:0})).body.fleet_secret.length,64);
   f.db.close();
 });
@@ -283,4 +286,139 @@ test("discovery preserves Android ID fallback visibly without inventing a hardwa
   assert.equal((await f.a("approve-device",{device_key:f.key,credential_hash:f.hash})).status,200);
   assert.equal((await f.a("sync",{state_cursor:0})).body.devices[0].serial,p.serial);
   f.db.close();
+});
+
+test("owner maintenance requires fresh owner, physical identity and idle loan; claim and result are bound",async()=>{
+  const f=fixture();
+  f.db.exec("ALTER TABLE users ADD COLUMN user_id TEXT; ALTER TABLE users ADD COLUMN role_override TEXT; INSERT INTO users(employee_code,display_name,contractor_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','','ACTIVE','ROOT','owner-test')");
+  f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(JSON.stringify({serial_normalized:"SYNTHETIC-a",model:"NLS-MT90",build_fingerprint:"newland/mt90/mt90:11/release"}),"pda_registry:"+f.key);
+  const auth=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
+  const hash=createHash("sha256").update(auth.body.token).digest("hex");
+  const a=(op,body={},h=hash)=>f.call("admin",op,{client_id:f.admin1,...body},{"x-pdam-actor":"owner-test","x-pdam-maintenance-auth":h});
+  await a("register");
+  await a("enroll",{device_key:f.key,credential_hash:f.hash});
+  const b={device_key:f.key,serial:"SYNTHETIC-a",model:"NLS-MT90"};
+  assert.equal((await a("maintenance-request",b,"")).body.error,"AUTH_DENIED");
+  assert.equal((await a("maintenance-request",b)).body.error,"UNSUPPORTED");
+  await f.d("sync",{maintenance_v1:true,owner_present:true,policy_rev:0});
+  assert.equal((await a("maintenance-request",{...b,serial:"wrong"})).body.error,"DEVICE_MISMATCH");
+  const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
+  assert.equal((await a("maintenance-request",b)).body.error,"ACTIVE_LOAN");
+  await a("return",{device_key:f.key,session:loan.body.session,expected_revision:1});
+  await f.d("return-ack",{session:loan.body.session,expected_revision:1});
+  const req=await a("maintenance-request",b);assert.equal(req.status,200);
+  const id=req.body.requestId;
+  assert.equal((await a("maintenance-request",b)).body.error,"MAINTENANCE_ALREADY_PENDING");
+  assert.equal((await f.d("borrow",{employee_code:"NV001",expected_revision:2})).body.error,"MAINTENANCE_IN_PROGRESS");
+  assert.equal((await f.d("maintenance-claim",{request_id:id,local_idle:false,owner_present:true})).status,409);
+  assert.equal((await f.d("maintenance-claim",{request_id:id,local_idle:true,owner_present:true},f.other)).status,401);
+  assert.equal((await f.d("sync",{maintenance_v1:true,owner_present:true})).body.owner_maintenance.requestId,id);
+  const claim=await f.d("maintenance-claim",{request_id:id,local_idle:true,owner_present:true});
+  assert.equal(claim.status,200);assert.equal(claim.body.device_key,f.key);
+  assert.equal((await f.d("maintenance-claim",{request_id:id,local_idle:true,owner_present:true})).status,409);
+  assert.equal((await f.d("maintenance-result",{request_id:id,status:"REVOKE_PASS",owner_present:true,admin_present:false,policy_released:true,guard_released:true})).status,409);
+  const result={request_id:id,status:"REVOKE_PASS",owner_present:false,admin_present:false,policy_released:true,guard_released:true};
+  assert.equal((await f.d("maintenance-result",result)).status,200);
+  assert.equal((await f.d("maintenance-result",result)).status,200);
+  assert.equal((await a("maintenance-status",{device_key:f.key,request_id:id})).body.status,"REVOKE_PASS");
+  f.db.close();
+});
+
+test("maintenance claim refuses revoked or stale authorization, and old-device sync remains unchanged",async()=>{
+  const f=fixture();
+  f.db.exec("ALTER TABLE users ADD COLUMN user_id TEXT; ALTER TABLE users ADD COLUMN role_override TEXT; INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
+  f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(JSON.stringify({serial_normalized:"SYNTHETIC-a",model:"NLS-MT90",build_fingerprint:"newland/mt90/mt90:11/release"}),"pda_registry:"+f.key);
+  const auth=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
+  const hash=createHash("sha256").update(auth.body.token).digest("hex");
+  const a=(op,body={})=>f.call("admin",op,{client_id:f.admin1,...body},{"x-pdam-actor":"owner-test","x-pdam-maintenance-auth":hash});
+  await a("register");await a("enroll",{device_key:f.key,credential_hash:f.hash});
+  assert.equal((await f.d("sync",{})).body.owner_maintenance,undefined);
+  await f.d("sync",{maintenance_v1:true,owner_present:true});
+  const b={device_key:f.key,serial:"SYNTHETIC-a",model:"NLS-MT90"};
+  f.db.prepare("UPDATE pdam_auth_session SET expires_at=?").run(Date.now()+3600000);
+  assert.equal((await a("maintenance-request",b)).body.error,"AUTH_REQUIRED");
+  f.db.prepare("UPDATE pdam_auth_session SET expires_at=?").run(Date.now()+12*3600000);
+  const req=await a("maintenance-request",b);assert.equal(req.status,200);
+  await f.call("auth","revoke",{token:auth.body.token},{});
+  assert.equal((await f.d("maintenance-claim",{request_id:req.body.requestId,local_idle:true,owner_present:true})).body.error,"AUTH_DENIED");
+  f.db.prepare("UPDATE pdam_owner_maintenance SET expires_at=?").run(Date.now()-1);
+  assert.equal((await f.d("maintenance-device-status",{request_id:req.body.requestId})).body.status,"EXPIRED");
+  assert.equal((await f.d("borrow",{employee_code:"NV001",expected_revision:0})).status,200);
+  f.db.close();
+});
+
+
+test("timed lock validates whole selection, preserves loan and acknowledges exact revision",async()=>{
+  const f=fixture();await f.a("register");
+  for(const k of [f.key,f.other])await f.a("enroll",{device_key:k,credential_hash:f.hash});
+  const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
+  assert.equal(loan.body.full_name,"Synthetic A");assert.equal(loan.body.contractor,"Test");
+  await f.d("sync",{timed_lock_v1:true});
+  assert.equal((await f.a("timed-lock",{device_keys:[f.key,f.other],minutes:5})).status,409);
+  assert.equal((await f.d("sync",{timed_lock_v1:true})).body.timed_lock.revision,0);
+  assert.equal((await f.a("timed-lock",{device_keys:[f.key],minutes:61})).status,400);
+  const locked=await f.a("timed-lock",{device_keys:[f.key],minutes:5});assert.equal(locked.status,200);
+  const remote=await f.d("sync",{timed_lock_v1:true});assert.equal(remote.body.session,loan.body.session);
+  assert.equal(remote.body.full_name,"Synthetic A");assert.equal(remote.body.timed_lock.revision,1);
+  assert.ok(remote.body.timed_lock.remaining_ms>0&&remote.body.timed_lock.remaining_ms<=300000);
+  assert.equal((await f.d("sync",{timed_lock_v1:true,lock_received_revision:2})).status,409);
+  assert.equal((await f.d("sync",{timed_lock_v1:true,lock_applied_revision:1})).status,409);
+  assert.equal((await f.d("sync",{timed_lock_v1:true,lock_received_revision:1})).status,200);
+  assert.equal((await f.a("sync",{state_cursor:0})).body.devices.find(x=>x.device_key===f.key).lock_received_revision,1);
+  assert.equal((await f.d("sync",{timed_lock_v1:true,lock_received_revision:1,lock_applied_revision:1})).status,200);
+  assert.equal((await f.a("sync",{state_cursor:0})).body.devices.find(x=>x.device_key===f.key).lock_applied_revision,1);
+  assert.equal((await f.a("timed-lock",{device_keys:[f.key],minutes:0})).status,200);
+  const unlocked=await f.d("sync",{timed_lock_v1:true});assert.equal(unlocked.body.timed_lock.revision,2);assert.equal(unlocked.body.timed_lock.remaining_ms,0);assert.equal(unlocked.body.session,loan.body.session);
+  f.db.close();
+});
+
+ test("event endpoint denies non-upgrade and wrong credentials",async()=>{
+ const f=fixture();
+ assert.equal((await f.call("device","events",{},{})).status,426);
+ const bad=await handlePdaManagerRelay({storage:{sql:{exec(){throw Error("must not use SQL on bad upgrade")}}}},new Request("https://inventory-core.internal/pda-manager/v1/device/events"));
+ assert.equal(bad.status,426);f.db.close();
+});
+
+
+test("notification hints target only affected devices and skip unchanged revisions",async()=>{
+ const f=fixture(),sent=[];
+ const socket=(tag)=>({deserializeAttachment:()=>({pdam:true,expires:Date.now()+60000}),send:frame=>sent.push([tag,JSON.parse(frame).type]),close(){}});
+ f.state.getWebSockets=tag=>[socket(tag)];
+ await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+ await f.d("sync",{timed_lock_v1:true});sent.length=0;
+ await f.a("timed-lock",{device_keys:[f.key],minutes:1});
+ assert.deepEqual(sent,[["pdam:manager","changed"],["pdam:device:"+f.key,"changed"]]);
+ sent.length=0;await f.d("sync",{timed_lock_v1:true,lock_received_revision:1});assert.deepEqual(sent,[["pdam:manager","changed"]]);
+ sent.length=0;await f.d("sync",{timed_lock_v1:true,lock_received_revision:1});assert.equal(sent.length,0);
+ await f.a("policy",{package_name:"test.app",cert_hash:"e".repeat(64),allowed:true,expected_revision:0});
+ assert.deepEqual(sent,[["pdam:manager","changed"],["pdam:device","changed"]]);f.db.close();
+});
+
+ test("reinstall with lost key requires explicit recovery; old key revoked, same loan and policy retained",async()=>{
+ const f=fixture();await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+ const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
+ const token="e".repeat(64),digest=createHash("sha256").update(token).digest("hex");
+ const req=await f.call("setup","request",{device_key:f.key,device_token:token},{});
+ assert.equal(req.status,200);assert.equal(req.body.approved,false);
+ assert.equal((await f.a("approve-device",{device_key:f.key,credential_hash:digest})).status,409);
+ assert.equal((await f.a("approve-device",{device_key:f.key,credential_hash:digest,recover:true})).status,200);
+ assert.equal((await f.d("sync",{})).status,401);
+ const restored=await f.call("device","sync",{},{"x-pdam-device":f.key,"x-pdam-token":token});
+ assert.equal(restored.status,200);assert.equal(restored.body.session,loan.body.session);assert.equal(restored.body.loan_rev,loan.body.loan_rev);
+ f.db.close();
+});
+
+ test("remembered session is revocable, actor bound, separate from fresh authentication",async()=>{
+ const f=fixture(),a=await f.call("auth","create",{remember:true},{"x-pdam-actor":"operator-a"});
+ assert.equal(a.status,200);assert.equal(a.body.remember_token.length,64);
+ const token=a.body.remember_token;
+ assert.equal((await f.call("auth","restore-check",{token},{})).body.actor,"operator-a");
+ assert.equal((await f.call("auth","restore",{token},{"x-pdam-actor":"operator-b"})).status,403);
+ const restored=await f.call("auth","restore",{token},{"x-pdam-actor":"operator-a"});assert.equal(restored.status,200);
+ assert.notEqual(restored.body.token,a.body.token);assert.equal((await f.call("auth","check",{token:a.body.token},{})).status,401);
+ assert.equal((await f.call("auth","check",{token:restored.body.token},{})).status,200);
+ assert.equal(f.db.prepare("SELECT restored FROM pdam_remember_access").get().restored,1);
+ assert.equal((await f.call("auth","forget",{token},{})).status,200);
+ assert.equal((await f.call("auth","restore-check",{token},{})).status,401);
+ assert.equal((await f.call("auth","check",{token:restored.body.token},{})).status,401);f.db.close();
 });

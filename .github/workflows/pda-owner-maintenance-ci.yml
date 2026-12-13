@@ -1,0 +1,41 @@
+name: PDA Owner Maintenance candidate CI
+on:
+  pull_request:
+    paths:
+      - 'service/src/pda-manager-relay.ts'
+      - 'service/src/index.ts'
+      - 'service/tests/pda-manager-relay.test.mjs'
+      - '.github/workflows/pda-owner-maintenance-ci.yml'
+permissions:
+  contents: read
+jobs:
+  candidate:
+    if: github.event.pull_request.number == 1027 && github.head_ref == 'feat/pda-owner-maintenance-contract'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Exact source scope (no deployment authorization)
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+          event=json.load(open(os.environ["GITHUB_EVENT_PATH"]))["pull_request"]
+          assert event["base"]["sha"]=="790c67bab685d3a408ff11710449a212f91f55f3"
+          assert subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip()==event["head"]["sha"]
+          changed=set(subprocess.check_output(["git","diff","--name-only",event["base"]["sha"],event["head"]["sha"]],text=True).splitlines())
+          allowed={"service/src/pda-manager-relay.ts","service/src/index.ts","service/tests/pda-manager-relay.test.mjs",".github/workflows/pda-owner-maintenance-ci.yml","docs/PDA_OWNER_MAINTENANCE_CANDIDATE.md","ops/project-state.json","ops/change-continuity/D173.json","tools/pda_manager_source_review.py",".github/workflows/pda-manager-relay-ci.yml",".github/workflows/d173-e127-source.yml",".github/workflows/d173-e175-source.yml",".github/workflows/d173-e541-agent-lite.yml","tools/d173_e097_startup_regression.mjs"}
+          assert changed <= allowed, changed-allowed
+          PY
+      - name: Relay protocol tests
+        run: node --test service/tests/pda-manager-relay.test.mjs
+      - name: Existing Worker typecheck
+        run: |
+          npm --prefix service install --no-package-lock --ignore-scripts --no-audit --no-fund
+          npm --prefix service run typecheck
