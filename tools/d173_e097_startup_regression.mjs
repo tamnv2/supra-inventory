@@ -438,14 +438,18 @@ if (process.env.GITHUB_EVENT_NAME === "pull_request" &&
   assert.match(denied.stderr,/D173_E097_WORKER_RELEASE_DENIED:/);
   execFileSync("python3",["tools/d173_e541_source_guard.py"],{stdio:"pipe"});
   console.log("E541_SQLITE_STARTUP_RUNTIME_PASS__OLD_WORKER_GRANT_DENIED");
-} else if(process.env.GITHUB_EVENT_NAME==="pull_request"&&["feat/pda-manager-040-relay","feat/pda-relay-simple-enrollment-042"].includes(process.env.GITHUB_HEAD_REF)){
+} else if(process.env.GITHUB_EVENT_NAME==="pull_request"&&["feat/pda-manager-040-relay","feat/pda-relay-simple-enrollment-042","feat/pda-owner-maintenance-contract"].includes(process.env.GITHUB_HEAD_REF)){
   // All runtime assertions above remain mandatory. The old grant must deny
   // this additive Worker scope; the Relay's own exact scope must pass.
   const denied=spawnSync("python3",["tools/d173_e097_release_gate.py","--component","worker","--preflight"],{encoding:"utf8"});
   assert.equal(denied.error,undefined);
   assert.notEqual(denied.status,0,"Relay cannot inherit historical Worker authority");
   assert.match(denied.stderr,/D173_E097_WORKER_RELEASE_DENIED:\s*BUSINESS_OR_D172_DRIFT/);
-  execFileSync("python3",[process.env.GITHUB_HEAD_REF==="feat/pda-relay-simple-enrollment-042"?"tools/pda_manager_042_release_gate.py":"tools/pda_manager_release_gate.py","--preflight"],{stdio:"pipe"});
+  if(process.env.GITHUB_HEAD_REF==="feat/pda-owner-maintenance-contract"){
+    execFileSync("python3",["tools/pda_manager_source_review.py","--043-preflight"],{stdio:"pipe"});
+  }else{
+    execFileSync("python3",[process.env.GITHUB_HEAD_REF==="feat/pda-relay-simple-enrollment-042"?"tools/pda_manager_042_release_gate.py":"tools/pda_manager_release_gate.py","--preflight"],{stdio:"pipe"});
+  }
   console.log("PDAM_STARTUP_RUNTIME_PASS__HISTORIC_E097_RELEASE_DENIED");
 } else {
   execFileSync("python3", ["tools/d173_e097_release_gate.py", "--component", "worker", "--preflight"], { stdio: "pipe" });

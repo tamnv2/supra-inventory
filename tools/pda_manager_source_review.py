@@ -113,6 +113,10 @@ ALLOWED_043 = {
     ".github/workflows/pda-owner-maintenance-ci.yml",
     ".github/workflows/pda-manager-relay-ci.yml",
     "tools/pda_manager_source_review.py",
+    ".github/workflows/d173-e127-source.yml",
+    ".github/workflows/d173-e175-source.yml",
+    ".github/workflows/d173-e541-agent-lite.yml",
+    "tools/d173_e097_startup_regression.mjs",
     "docs/PDA_OWNER_MAINTENANCE_CANDIDATE.md",
     "ops/project-state.json", "ops/change-continuity/D173.json",
 }
@@ -138,6 +142,16 @@ def verify_043_scope(head):
         expected=expected.replace(before,after,1)
     require(Path("service/src/index.ts").read_text()==expected,"043 Worker route drift")
     print("PDAM_043_EXACT_SOURCE_PASS (no production authorization)")
+
+def maintenance_preflight():
+    require(os.environ.get("GITHUB_REPOSITORY")=="tamnv2/supra-inventory" and
+            os.environ.get("GITHUB_EVENT_NAME")=="pull_request","043 PR preflight only")
+    p=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["pull_request"]
+    require(p["number"]==1027 and p["head"]["ref"]==BRANCH_043,"043 exact PR/branch")
+    require(p["base"]["ref"]=="main" and p["base"]["sha"]==BASE_043,"043 exact PR base")
+    require(all(p[k]["repo"]["full_name"]=="tamnv2/supra-inventory" for k in ("head","base")),"043 repository")
+    verify_043_scope(p["head"]["sha"])
+    print("PDAM_043_PREFLIGHT_PASS__NO_DEPLOY_PERMISSION")
 
 def main():
     event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
@@ -173,4 +187,10 @@ def main():
     print("PDAM_REVIEW_EVIDENCE_WRITTEN; no global PASS inference")
     require(all(v["result"]!="REVIEW_REQUIRED" for v in evidence["historical"].values()),"new or unclassified historical regression")
 if __name__=="__main__":
-    main()
+    import sys
+    if sys.argv[1:]==["--043-preflight"]:
+        maintenance_preflight()
+    elif not sys.argv[1:]:
+        main()
+    else:
+        raise SystemExit("unsupported source-review option")
