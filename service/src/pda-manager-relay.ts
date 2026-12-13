@@ -31,6 +31,8 @@ function init(s:DurableObjectState){
   q.exec("CREATE TABLE IF NOT EXISTS pdam_events(seq INTEGER PRIMARY KEY,event_id TEXT NOT NULL UNIQUE,device_key TEXT NOT NULL,loan_rev INTEGER NOT NULL,payload TEXT NOT NULL,UNIQUE(device_key,loan_rev))");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_managers(client_id TEXT PRIMARY KEY, actor TEXT NOT NULL, ack_seq INTEGER NOT NULL, delivered_seq INTEGER NOT NULL)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_auth_session(token_hash TEXT PRIMARY KEY,actor TEXT NOT NULL,expires_at INTEGER NOT NULL)");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_remember(token_hash TEXT PRIMARY KEY,actor TEXT NOT NULL,expires_at INTEGER NOT NULL)");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_remember_access(session_hash TEXT PRIMARY KEY,remember_hash TEXT NOT NULL,restored INTEGER NOT NULL)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_fleet_key(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,secret TEXT NOT NULL)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_setup_ticket(ticket_hash TEXT PRIMARY KEY,serial TEXT NOT NULL,expires_at INTEGER NOT NULL,device_key TEXT NOT NULL DEFAULT '',credential_hash TEXT NOT NULL DEFAULT '')");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_pending_device(device_key TEXT NOT NULL, credential_hash TEXT NOT NULL, serial TEXT NOT NULL, model TEXT NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY(device_key,credential_hash))");
@@ -134,7 +136,7 @@ function activeMaintenance(s:DurableObjectState,key:string):boolean{
   return !!row&&["IN_PROGRESS","REVOKE_PARTIAL","REVOKE_PASS"].includes(maintenanceStatus(row));
 }
 function maintenanceActor(s:DurableObjectState,actor:string,hash:string):boolean{
-  if(!keyRe.test(hash))return false;
+  if(!keyRe.test(hash)||first(s,"SELECT session_hash FROM pdam_remember_access WHERE session_hash=? AND restored=1",hash))return false;
   const a=first(s,"SELECT actor,expires_at FROM pdam_auth_session WHERE token_hash=?",hash);
   const u=first(s,"SELECT status,COALESCE(role_override,role) AS role,employee_code FROM users WHERE user_id=?",actor);
   return !!a&&str(a.actor)===actor&&Number(a.expires_at)>Date.now()&&
@@ -626,19 +628,50 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
     if(operation==="create"){
       if(!actor)return reply(fail(401,"ADMIN_REQUIRED"));
       const token=randomKey(),hash=await digestHex(token),expires=Date.now()+12*60*60_000;
+      const remembered=b.remember===true?randomKey():"",rememberHash=remembered?await digestHex(remembered):"",rememberExpiry=Date.now()+30*24*60*60_000;
       return reply(s.storage.transactionSync(()=>{
         q.exec("DELETE FROM pdam_auth_session WHERE expires_at<=?",Date.now());
+        q.exec("DELETE FROM pdam_remember WHERE expires_at<=?",Date.now());
+        q.exec("DELETE FROM pdam_remember_access WHERE session_hash NOT IN (SELECT token_hash FROM pdam_auth_session)");
         q.exec("INSERT INTO pdam_auth_session VALUES(?,?,?)",hash,actor,expires);
-        return ok({token,expires_at:expires});
+        if(remembered){
+          q.exec("INSERT INTO pdam_remember VALUES(?,?,?)",rememberHash,actor,rememberExpiry);
+          q.exec("INSERT INTO pdam_remember_access VALUES(?,?,0)",hash,rememberHash);
+        }
+        return ok({token,expires_at:expires,...(remembered?{remember_token:remembered,remember_expires_at:rememberExpiry}:{})});
       }));
     }
     const token=str(b.token);
     if(!keyRe.test(token))return reply(fail(401,"PDA_MANAGER_AUTH_REQUIRED"));
     const hash=await digestHex(token);
+    if(operation==="restore-check"||operation==="restore"||operation==="forget"){
+      const next=operation==="restore"?randomKey():"",nextHash=next?await digestHex(next):"";
+      return reply(s.storage.transactionSync(()=>{
+        const grant=first(s,"SELECT actor,expires_at FROM pdam_remember WHERE token_hash=?",hash);
+        if(!grant||Number(grant.expires_at)<=Date.now())return fail(401,"PDA_MANAGER_SESSION_EXPIRED");
+        if(operation==="forget"){
+          q.exec("DELETE FROM pdam_auth_session WHERE token_hash IN (SELECT session_hash FROM pdam_remember_access WHERE remember_hash=?)",hash);
+          q.exec("DELETE FROM pdam_remember_access WHERE remember_hash=?",hash);
+          q.exec("DELETE FROM pdam_remember WHERE token_hash=?",hash);return ok({revoked:true});
+        }
+        if(operation==="restore-check")return ok({actor:str(grant.actor)});
+        if(!actor||actor!==str(grant.actor))return fail(403,"PDA_MANAGER_OPERATOR_REQUIRED");
+        const expires=Math.min(Date.now()+12*60*60_000,Number(grant.expires_at));
+        q.exec("DELETE FROM pdam_auth_session WHERE token_hash IN (SELECT session_hash FROM pdam_remember_access WHERE remember_hash=?)",hash);
+        q.exec("DELETE FROM pdam_remember_access WHERE remember_hash=?",hash);
+        q.exec("INSERT INTO pdam_auth_session VALUES(?,?,?)",nextHash,actor,expires);
+        q.exec("INSERT INTO pdam_remember_access VALUES(?,?,1)",nextHash,hash);
+        return ok({token:next,expires_at:expires,remember_token:token,remember_expires_at:Number(grant.expires_at)});
+      }));
+    }
     return reply(s.storage.transactionSync(()=>{
       const row=first(s,"SELECT actor,expires_at FROM pdam_auth_session WHERE token_hash=?",hash);
       if(!row||Number(row.expires_at)<=Date.now())return fail(401,"PDA_MANAGER_SESSION_EXPIRED");
-      if(operation==="revoke"){q.exec("DELETE FROM pdam_auth_session WHERE token_hash=?",hash);return ok({revoked:true});}
+      if(operation==="revoke"){
+        const link=first(s,"SELECT remember_hash FROM pdam_remember_access WHERE session_hash=?",hash);
+        if(link){q.exec("DELETE FROM pdam_remember WHERE token_hash=?",str(link.remember_hash));q.exec("DELETE FROM pdam_remember_access WHERE remember_hash=?",str(link.remember_hash));}
+        q.exec("DELETE FROM pdam_auth_session WHERE token_hash=?",hash);return ok({revoked:true});
+      }
       if(operation==="check")return ok({actor:str(row.actor),expires_at:Number(row.expires_at)});
       return fail(404,"NOT_FOUND");
     }));

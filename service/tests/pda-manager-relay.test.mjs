@@ -407,3 +407,18 @@ test("notification hints target only affected devices and skip unchanged revisio
  assert.equal(restored.status,200);assert.equal(restored.body.session,loan.body.session);assert.equal(restored.body.loan_rev,loan.body.loan_rev);
  f.db.close();
 });
+
+ test("remembered session is revocable, actor bound, separate from fresh authentication",async()=>{
+ const f=fixture(),a=await f.call("auth","create",{remember:true},{"x-pdam-actor":"operator-a"});
+ assert.equal(a.status,200);assert.equal(a.body.remember_token.length,64);
+ const token=a.body.remember_token;
+ assert.equal((await f.call("auth","restore-check",{token},{})).body.actor,"operator-a");
+ assert.equal((await f.call("auth","restore",{token},{"x-pdam-actor":"operator-b"})).status,403);
+ const restored=await f.call("auth","restore",{token},{"x-pdam-actor":"operator-a"});assert.equal(restored.status,200);
+ assert.notEqual(restored.body.token,a.body.token);assert.equal((await f.call("auth","check",{token:a.body.token},{})).status,401);
+ assert.equal((await f.call("auth","check",{token:restored.body.token},{})).status,200);
+ assert.equal(f.db.prepare("SELECT restored FROM pdam_remember_access").get().restored,1);
+ assert.equal((await f.call("auth","forget",{token},{})).status,200);
+ assert.equal((await f.call("auth","restore-check",{token},{})).status,401);
+ assert.equal((await f.call("auth","check",{token:restored.body.token},{})).status,401);f.db.close();
+});

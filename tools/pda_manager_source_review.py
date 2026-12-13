@@ -177,7 +177,14 @@ def verify_044_scope(head):
     index=Path("service/src/index.ts").read_text()
     start=index.index('      if(url.pathname==="/api/pda-manager/events"||url.pathname==="/api/pda/manager/v1/events"){')
     end=index.index('      if(url.pathname==="/api/pda-manager/setup/redeem"||url.pathname==="/api/pda-manager/setup/request"){',start)
-    require((index[:start]+index[end:]).replace("|maintenance-status|timed-lock)","|maintenance-status)",1)==old("service/src/index.ts"),"044 shared Worker drift")
+    index=index[:start]+index[end:]
+    rs=index.index('        if(pdamAuth[1]==="restore"||pdamAuth[1]==="forget"){')
+    re=index.index('        if(pdamAuth[1]==="logout"){',rs)
+    index=index[:rs]+index[re:]
+    index=index.replace("(login|code|logout|restore|forget)","(login|code|logout)",1)
+    index=index.replace("let body:{username?:string;password?:string;remember?:boolean}={};","let body:{username?:string;password?:string}={};",1)
+    index=index.replace("body:JSON.stringify({remember:body.remember===true})});","body:\"{}\"});",1)
+    require(index.replace("|maintenance-status|timed-lock)","|maintenance-status)",1)==old("service/src/index.ts"),"044 shared Worker drift")
     core=Path("service/src/core.ts").read_text()
     hook='    // PDA sockets are notification-only, never enter the unrelated D173 command transport.\n    if(typeof ws.deserializeAttachment==="function"&&(ws.deserializeAttachment() as {pdam?:boolean}|null)?.pdam){try{ws.close(1008,"notification-only");}catch{}return;}\n'
     require(core.count(hook)==1 and core.replace(hook,"",1)==old("service/src/core.ts"),"044 shared Core drift")

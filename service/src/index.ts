@@ -2873,18 +2873,28 @@ export default {
 
       // PDA Manager has its own narrow authenticated boundary. Never reuse
       // Web interactive sessions or forward caller-provided actor headers.
-      const pdamAuth = /^\/api\/pda-manager\/auth\/(login|code|logout)$/.exec(url.pathname);
+      const pdamAuth = /^\/api\/pda-manager\/auth\/(login|code|logout|restore|forget)$/.exec(url.pathname);
       const pdamEligible=(user:InternalUser|null|undefined):user is InternalUser=>Boolean(user&&user.status==="ACTIVE"&&
         isPrivilegedOneTimeUser(user)&&["tamnv2","admin","vps"].includes(privilegedLoginName(user))&&
         ["ADMIN","PICKPACK_ADMIN","ROOT"].includes(user.role));
       if(pdamAuth){
         if(request.method!=="POST")return json({error:"METHOD_NOT_ALLOWED"},405);
+        if(pdamAuth[1]==="restore"||pdamAuth[1]==="forget"){
+          const token=readBearerToken(request)||"";
+          if(!/^[a-f0-9]{64}$/.test(token))return json({error:"PDA_MANAGER_AUTH_REQUIRED"},401);
+          const internal=(op:string,actor="")=>coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/auth/"+op,{method:"POST",headers:{"content-type":"application/json","x-pdam-actor":actor},body:JSON.stringify({token})});
+          if(pdamAuth[1]==="forget")return internal("forget");
+          const checked=await internal("restore-check");if(!checked.ok)return checked;
+          const {actor}=await checked.json() as {actor:string};
+          const user=await getUserById(env,actor);if(!pdamEligible(user))return json({error:"PDA_MANAGER_OPERATOR_REQUIRED"},403);
+          return internal("restore",user.user_id);
+        }
         if(pdamAuth[1]==="logout"){
           const token=readBearerToken(request)||"";
           return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/auth/revoke",{
             method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({token})});
         }
-        let body:{username?:string;password?:string}={};
+        let body:{username?:string;password?:string;remember?:boolean}={};
         try{body=await request.json() as typeof body;if(!body||typeof body!=="object"||Array.isArray(body))throw Error();}catch{return json({error:"INVALID_JSON"},400);}
         const username=String(body.username||"").trim().toLowerCase();
         if(!["tamnv2","admin","vps"].includes(username))return json({error:"INVALID_CREDENTIALS"},401);
@@ -2900,7 +2910,7 @@ export default {
             return json({error:"INVALID_CREDENTIALS"},401);
           // No Inventory Web, Android, Agent or Firebase session is created.
           return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/auth/create",{
-            method:"POST",headers:{"content-type":"application/json","x-pdam-actor":user.user_id},body:"{}"});
+            method:"POST",headers:{"content-type":"application/json","x-pdam-actor":user.user_id},body:JSON.stringify({remember:body.remember===true})});
         }catch(error){return privilegedAuthErrorResponse(error);}
       }
       if(url.pathname==="/api/pda-manager/events"||url.pathname==="/api/pda/manager/v1/events"){
