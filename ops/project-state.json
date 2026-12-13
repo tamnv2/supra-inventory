@@ -16128,4 +16128,20 @@
     "owner_pass": false,
     "production_deployed": false
   }
+,
+  "parallel_pda_unified_lock_receipt": {
+    "date_vn": "2026-12-13",
+    "status": "SOURCE_CANDIDATE_CI_PENDING",
+    "pr": 1030,
+    "launcher_pr": 46,
+    "baseline_sha": "e2d63c59542e8783a6751554d47f0f2496eda949",
+    "scope": "PDA Manager relay only; revision-bound receipt of local OTP unlock through existing authenticated sync. No Web, Agent, D172, Stable, auth or provider changes.",
+    "owner_code_approved": true,
+    "owner_release_after_all_gates": true,
+    "source_code_sha": "f9950af1a66be653809bf8cb44bf6f6dc6706748",
+    "ci": "PENDING; continuity coupling failure 49115542193 addressed by this scoped state entry",
+    "field_pass": false,
+    "owner_pass": false,
+    "production_deployed": false
+  }
 }
