@@ -1,0 +1,26 @@
+name: PDA timed lock candidate CI
+on:
+  pull_request:
+    branches: [feat/pda-owner-maintenance-contract]
+    paths:
+      - 'service/src/pda-manager-relay.ts'
+      - 'service/src/index.ts'
+      - 'service/tests/pda-manager-relay.test.mjs'
+      - '.github/workflows/pda-timed-lock-ci.yml'
+permissions:
+  contents: read
+jobs:
+  isolated-candidate:
+    if: github.head_ref == 'feat/pda-realtime-lock-contract'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --test service/tests/pda-manager-relay.test.mjs
+      - run: npm --prefix service install --no-package-lock --ignore-scripts --no-audit --no-fund && npm --prefix service run typecheck

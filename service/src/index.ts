@@ -2910,7 +2910,7 @@ export default {
         return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/setup/"+(url.pathname.endsWith("/request")?"request":"redeem"),
           {method:"POST",headers:{"content-type":"application/json"},body:raw});
       }
-      const pdamAdmin = /^\/api\/agent\/pda-manager\/v1\/(employee|register|enroll|sync|ack|limit|policy|return|resolve-conflict|fleet-key|rotate-fleet-key|setup-ticket|pending-devices|approve-device|maintenance-request|maintenance-status)$/.exec(url.pathname);
+      const pdamAdmin = /^\/api\/agent\/pda-manager\/v1\/(employee|register|enroll|sync|ack|limit|policy|return|resolve-conflict|fleet-key|rotate-fleet-key|setup-ticket|pending-devices|approve-device|maintenance-request|maintenance-status|timed-lock)$/.exec(url.pathname);
       const pdamDevice = /^\/api\/pda\/manager\/v1\/(sync|apps|borrow|offline-borrow|return-ack|conflict-ack|local-policy|maintenance-claim|maintenance-result|maintenance-device-status)$/.exec(url.pathname);
       if (pdamAdmin || pdamDevice) {
         if(request.method!=="POST")return json({error:"METHOD_NOT_ALLOWED"},405);

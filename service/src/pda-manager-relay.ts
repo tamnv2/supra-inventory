@@ -37,6 +37,7 @@ function init(s:DurableObjectState){
   q.exec("CREATE TABLE IF NOT EXISTS pdam_maintenance_cap(device_key TEXT PRIMARY KEY,seen_at INTEGER NOT NULL,owner_present INTEGER NOT NULL)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_owner_maintenance(request_id TEXT PRIMARY KEY,device_key TEXT NOT NULL,actor TEXT NOT NULL,auth_hash TEXT NOT NULL,loan_rev INTEGER NOT NULL,expires_at INTEGER NOT NULL,status TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,error_code TEXT NOT NULL DEFAULT '', target_json TEXT NOT NULL)");
   q.exec("CREATE INDEX IF NOT EXISTS pdam_maintenance_device ON pdam_owner_maintenance(device_key,created_at)");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_timed_lock(device_key TEXT PRIMARY KEY,revision INTEGER NOT NULL DEFAULT 0,until_ms INTEGER NOT NULL DEFAULT 0,received_revision INTEGER NOT NULL DEFAULT 0,seen_at INTEGER NOT NULL DEFAULT 0)");
   ready.add(s);
 }
 function first(s:DurableObjectState,sql:string,...args:SqlStorageValue[]):Row|undefined{
@@ -60,9 +61,11 @@ function discoveryIdentity(info:Body):string{
   return str(info.identifier_source)==="ANDROID_ID"&&/^[A-F0-9]{4,32}$/.test(id)?"ID:"+id:"";
 }
 function device(s:DurableObjectState,key:string){return first(s,"SELECT * FROM pdam_device WHERE device_key=?",key);}
-function safeDevice(r:Row){
+function timedLock(s:DurableObjectState,key:string){return first(s,"SELECT * FROM pdam_timed_lock WHERE device_key=?",key);}
+function safeDevice(s:DurableObjectState,r:Row){
   const {credential_hash:_secret,apps_json,last_returned_session:_returned,last_discarded_session:_discarded,...safe}=r;
-  return {...safe,apps:JSON.parse(str(apps_json)||"[]")};
+  const lock=timedLock(s,str(r.device_key));
+  return {...safe,apps:JSON.parse(str(apps_json)||"[]"),timed_lock_supported:!!lock,lock_revision:Number(lock?.revision||0),lock_until_ms:Number(lock?.until_ms||0),lock_received_revision:Number(lock?.received_revision||0)};
 }
 function maxSeq(s:DurableObjectState):number{
   return Number(meta(s).event_seq);
@@ -257,7 +260,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       ?q.exec<Row>("SELECT device_key,package_name,cert_hash,allowed FROM pdam_policy ORDER BY device_key,package_name,cert_hash LIMIT 10001").toArray():undefined;
     if(policy&&policy.length>10000)return fail(503,"MANAGER_POLICY_TOO_LARGE");
     return ok({events:events.map(e=>({seq:Number(e.seq),event:JSON.parse(str(e.payload))})),
-      devices:devices.map(safeDevice),state_cursor:devices.length?Number(devices[devices.length-1].state_rev):Number(meta(s).state_rev),
+      devices:devices.map(d=>safeDevice(s,d)),state_cursor:devices.length?Number(devices[devices.length-1].state_rev):Number(meta(s).state_rev),
       policy_rev,policy,history_floor:floor,history_gap:ack<floor,more:events.length===100||devices.length===100});
   }
   if(operation==="ack"){
@@ -271,6 +274,25 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     if(!employeeRe.test(code)||!e||limit<1||limit>100)return fail(400,"INVALID_EMPLOYEE_LIMIT");
     q.exec("INSERT INTO pdam_employee_limit VALUES(?,?) ON CONFLICT(employee) DO UPDATE SET max_devices=excluded.max_devices",str(e.employee_code).toLowerCase(),limit);
     return ok({max_devices:limit});
+  }
+  if(operation==="timed-lock"){
+    const keys=b.device_keys,minutes=int(b.minutes);
+    if(!Array.isArray(keys)||keys.length<1||keys.length>1000||new Set(keys).size!==keys.length||keys.some(k=>typeof k!=="string"||!keyRe.test(k))||minutes<0||minutes>60)
+      return fail(400,"INVALID_TIMED_LOCK");
+    const now=Date.now(),targets=keys as string[];
+    // All-or-none validation before any write. Never promise a lock for old APKs.
+    for(const target of targets){
+      const row=timedLock(s,target);
+      if(!device(s,target)||!row||(minutes>0&&now-Number(row.seen_at)>120_000)||activeMaintenance(s,target))
+        return fail(409,"TIMED_LOCK_UNSUPPORTED_OR_STALE");
+    }
+    const until=minutes===0?0:now+minutes*60_000;
+    for(const target of targets){
+      const rev=bump(s);
+      q.exec("UPDATE pdam_timed_lock SET revision=revision+1,until_ms=? WHERE device_key=?",until,target);
+      q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",rev,target);
+    }
+    return ok({accepted:targets.length,until_ms:until,server_now_ms:now});
   }
   if(operation==="policy"){
     const pkg=str(b.package_name),cert=str(b.cert_hash);
@@ -338,6 +360,24 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
   }
   if(operation==="sync"){
     let owner_maintenance:unknown=undefined;
+    let timed_lock:unknown=undefined;
+    if(b.timed_lock_v1===true){
+      const now=Date.now();let row=timedLock(s,key);
+      if(!row){
+        q.exec("INSERT INTO pdam_timed_lock(device_key,seen_at) VALUES(?,?)",key,now);
+        q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
+        row=timedLock(s,key)!;
+      }else if(now-Number(row.seen_at)>30_000)q.exec("UPDATE pdam_timed_lock SET seen_at=? WHERE device_key=?",now,key);
+      if(b.lock_received_revision!==undefined){
+        const received=int(b.lock_received_revision);
+        if(received<0||received>Number(row.revision))return fail(409,"TIMED_LOCK_RECEIPT_INVALID");
+        if(received>Number(row.received_revision)){
+          q.exec("UPDATE pdam_timed_lock SET received_revision=? WHERE device_key=?",received,key);
+          q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
+        }
+      }
+      timed_lock={revision:Number(row.revision),until_ms:Number(row.until_ms),remaining_ms:Math.max(0,Number(row.until_ms)-now)};
+    }
     if(b.maintenance_v1===true&&physical(s,key,d)){
       const now=Date.now(),owner=b.owner_present===true?1:0;
       const prior=first(s,"SELECT seen_at,owner_present FROM pdam_maintenance_cap WHERE device_key=?",key);
@@ -379,7 +419,7 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
       const rev=bump(s);
       q.exec("UPDATE pdam_device SET policy_sent_rev=?,policy_received_rev=?,policy_applied_rev=?,state_rev=? WHERE device_key=?",nextSent,received,applied,rev,key);
     }
-    return ok({owner_maintenance,employee_codes,fleet_version,fleet_secret,server_now_ms:Date.now(),device_key:key,loan_rev:current,session:str(d.session),employee_code:str(d.employee),
+    return ok({owner_maintenance,timed_lock,employee_codes,fleet_version,fleet_secret,server_now_ms:Date.now(),device_key:key,loan_rev:current,session:str(d.session),employee_code:str(d.employee),full_name:str(d.full_name),contractor:str(d.contractor),
       return_pending:Number(d.return_pending)===1,conflict_session:str(d.conflict_session),conflict_discard:Number(d.conflict_discard)===1,policy_rev:revision,policy,
       policy_sent_rev:nextSent,policy_received_rev:received,policy_applied_rev:applied});
   }
@@ -451,7 +491,7 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
     const rev=addLoanEvent(s,next,false,now),stateRev=bump(s);
     q.exec("UPDATE pdam_device SET session=?,employee=?,full_name=?,contractor=?,borrowed_at=?,loan_rev=?,return_pending=0,conflict_session='',conflict_employee='',conflict_reason='',conflict_discard=0,state_rev=? WHERE device_key=?",
       session,canonical,str(e.display_name),str(e.contractor_name),now,rev,stateRev,key);
-    return ok({session,loan_rev:rev,employee_code:canonical});
+    return ok({session,loan_rev:rev,employee_code:canonical,full_name:str(e.display_name),contractor:str(e.contractor_name)});
   }
   if(operation==="return-ack"){
     if(!str(d.session)&&str(b.session)&&str(b.session)===str(d.last_returned_session)&&int(b.expected_revision)+1===current)return ok({loan_rev:current,returned:true});
