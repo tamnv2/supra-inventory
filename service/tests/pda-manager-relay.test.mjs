@@ -390,3 +390,17 @@ test("notification hints target only affected devices and skip unchanged revisio
  await f.a("policy",{package_name:"test.app",cert_hash:"e".repeat(64),allowed:true,expected_revision:0});
  assert.deepEqual(sent,[["pdam:manager","changed"],["pdam:device","changed"]]);f.db.close();
 });
+
+ test("reinstall with lost key requires explicit recovery; old key revoked, same loan and policy retained",async()=>{
+ const f=fixture();await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+ const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
+ const token="e".repeat(64),digest=createHash("sha256").update(token).digest("hex");
+ const req=await f.call("setup","request",{device_key:f.key,device_token:token},{});
+ assert.equal(req.status,200);assert.equal(req.body.approved,false);
+ assert.equal((await f.a("approve-device",{device_key:f.key,credential_hash:digest})).status,409);
+ assert.equal((await f.a("approve-device",{device_key:f.key,credential_hash:digest,recover:true})).status,200);
+ assert.equal((await f.d("sync",{})).status,401);
+ const restored=await f.call("device","sync",{},{"x-pdam-device":f.key,"x-pdam-token":token});
+ assert.equal(restored.status,200);assert.equal(restored.body.session,loan.body.session);assert.equal(restored.body.loan_rev,loan.body.loan_rev);
+ f.db.close();
+});

@@ -222,7 +222,10 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     const info=JSON.parse(str(record.value_json)) as Body;
     if(discoveryIdentity(info)!==str(pending.serial)||str(info.model)!==str(pending.model))return fail(409,"PDA_IDENTITY_CHANGED");
     const existing=device(s,key);
-    if(existing&&!equal(digest,str(existing.credential_hash)))return fail(409,"PDA_ALREADY_ENROLLED");
+    if(existing&&!equal(digest,str(existing.credential_hash))){
+      if(b.recover!==true||activeMaintenance(s,key)||str(existing.serial)!==str(pending.serial)||str(existing.model)!==str(pending.model))return fail(409,"PDA_RECOVERY_CONFIRMATION_REQUIRED");
+      q.exec("UPDATE pdam_device SET credential_hash=?,state_rev=? WHERE device_key=?",digest,bump(s),key);
+    }
     if(!existing){
       const rev=bump(s);
       fleetKey(s);
@@ -571,12 +574,15 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
       const credential=await digestHex(token);init(s);let inserted=false;
       const result=s.storage.transactionSync(()=>{
         const q=s.storage.sql,existing=device(s,key);
-        if(existing)return equal(credential,str(existing.credential_hash))?ok({approved:true}):fail(409,"PDA_ALREADY_ENROLLED");
+        if(existing&&equal(credential,str(existing.credential_hash)))return ok({approved:true});
+        if(existing&&activeMaintenance(s,key))return fail(409,"PDA_MAINTENANCE_ACTIVE");
         const record=first(s,"SELECT value_json FROM app_config WHERE key=?","pda_registry:"+key);
         if(!record)return fail(409,"PDA_REGISTRY_NOT_READY");
         const info=JSON.parse(str(record.value_json)) as Body;
         const serial=discoveryIdentity(info),model=str(info.model);
         if(!serial||!model)return fail(409,"PDA_IDENTITY_INCOMPLETE");
+        if(existing&&(str(existing.serial)!==serial||str(existing.model)!==model))return fail(409,"PDA_IDENTITY_CHANGED");
+        if(first(s,"SELECT device_key FROM pdam_device WHERE serial=? AND device_key<>?",serial,key))return fail(409,"PDA_SERIAL_CONFLICT");
         // Pending discovery is not authorization. No employee data, keys or
         // device access are returned until an authenticated Manager approves
         // this exact credential fingerprint shown on the physical screen.
