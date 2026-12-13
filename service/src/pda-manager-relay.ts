@@ -135,7 +135,8 @@ function maintenanceActor(s:DurableObjectState,actor:string,hash:string):boolean
   const a=first(s,"SELECT actor,expires_at FROM pdam_auth_session WHERE token_hash=?",hash);
   const u=first(s,"SELECT status,role,employee_code FROM users WHERE user_id=?",actor);
   return !!a&&str(a.actor)===actor&&Number(a.expires_at)>Date.now()&&
-    !!u&&str(u.status)==="ACTIVE"&&["ROOT","ADMIN","PICKPACK_ADMIN"].includes(str(u.role))&&str(u.employee_code).toLowerCase()==="tamnv2";
+    !!u&&str(u.status)==="ACTIVE"&&["ROOT","ADMIN","PICKPACK_ADMIN"].includes(str(u.role))&&
+    [str(u.employee_code),actor,actor.split(":").pop()||""].map(v=>v.trim().toLowerCase()).find(v=>["root","admin","tamnv2","vps"].includes(v))==="tamnv2";
 }
 function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHash=""):Result{
   const q=s.storage.sql, id=str(b.client_id), key=str(b.device_key);
