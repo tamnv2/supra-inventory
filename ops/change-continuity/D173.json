@@ -13825,6 +13825,20 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    "production_direct_e055_20261213": {
+      "date_vn": "2026-12-13",
+      "source_sha": "9f985642f29e0db00e6acb39c63e4156c0b5d1bf",
+      "pr": 1020,
+      "facts": [
+        "9f985642 exact Relay 49052446853, E086 49052446885, E126 49052447038, E127 49052447134, E541 49052447066, Authority 49052447173 and State 49052447141 PASS.",
+        "E055 direct workflow 49052447273 newly triggered by successor assertion repair, fails solely at historic E055 protected source pin preflight. Require explicit historic denial and independent Relay preflight; retain all E055 SQLite, E049, E169, D172, TypeScript checks; make direct workflow mandatory. Require every E109 and E175 native/emulator job to succeed.",
+        "No source business changes, new exact CI pending; no production deployment."
+      ],
+      "status": "REPAIR_SOURCE_PENDING_EXACT_CI",
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   }
 }

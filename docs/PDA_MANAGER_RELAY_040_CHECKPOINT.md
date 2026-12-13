@@ -33,3 +33,9 @@ Release marker `D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE:`; the gate binds to e
 - E127 49052104278 and E541 49052104289 PASS; E109 code-only and E175 source/D172 jobs PASS, native jobs pending at inspection. Relay 49052104239, E123 49052104109, Authority 49052104032, State 49052104197 and D172 49052104292 PASS.
 - E086 49052104039 passes legacy frame/startup/runtime/old E097 denial, then exposes obsolete E055 unconditional no-count assertion. Existing main operational-v2-core.ts unchanged; E209 source/test expressly require conditional filtered count for suffix or expanded picker rows. Update precise static invariant only; preserve all original SQLite parity fixtures and runtime source. No business source change.
 - Deploy-beta edit triggered E126 49052104033; historical vc125 grant denies OUT_OF_SCOPE. Exact Relay preflight and explicit old denial; retain badge and D172 tests, require E126 release CI. No Android release authorization. New CI required; no deployment.
+
+## Direct E055 workflow follow-up — 9f985642
+
+- 9f985642 exact Relay 49052446853, E086 49052446885, E126 49052447038, E127 49052447134, E541 49052447066, Authority 49052447173 and State 49052447141 PASS.
+- E055 direct workflow 49052447273 newly triggered by successor assertion repair, fails solely at historic E055 protected source pin preflight. Require explicit historic denial and independent Relay preflight; retain all E055 SQLite, E049, E169, D172, TypeScript checks; make direct workflow mandatory. Require every E109 and E175 native/emulator job to succeed.
+- No source business changes, new exact CI pending; no production deployment.

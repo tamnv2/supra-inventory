@@ -31,6 +31,7 @@ ALLOWED = {
     "tools/pda_manager_release_gate.py",
     "tools/d173_e055_usage_regression.py",
     ".github/workflows/d173-e126-badge-ci.yml",
+    ".github/workflows/d173-e055-usage.yml",
 }
 COMMANDS = {
     "E032": ["node","--test","--test-reporter=tap","tests/d173-e032-ui-code-only.test.mjs"],

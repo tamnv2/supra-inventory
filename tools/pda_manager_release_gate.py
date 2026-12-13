@@ -28,13 +28,13 @@ REQUIRED = {
     "hibernation-worker-and-d172"
   ],
   "D173 E109 DO optimization code only": [
-    "code-only-contracts"
+    "code-only-contracts", "android-debug-contracts"
   ],
   "D173 E127 Log Archive Source and D172 Guard": [
     "code-only"
   ],
   "D173 E175 Unified Network, Logs and Agent Overview": [
-    "source-and-d172"
+    "source-and-d172", "firestore-rules-emulator", "agent-native", "android-native"
   ],
   "D173 E541 Agent Lite scoped authentication": [
     "scoped-auth",
@@ -43,6 +43,7 @@ REQUIRED = {
     "historical-failure-evidence"
   ],
   "D173 E126 Reporter Badge Sequence Fence and D172 Guard": ["badge-contract"],
+  "D173-E055 Usage SQL Equivalence and D172 Isolation": ["usage-sql-and-d172"],
   "D173 Email Service Sender Guard": []
 }
 LEGACY = {
