@@ -33,6 +33,7 @@ function init(s:DurableObjectState){
   q.exec("CREATE TABLE IF NOT EXISTS pdam_auth_session(token_hash TEXT PRIMARY KEY,actor TEXT NOT NULL,expires_at INTEGER NOT NULL)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_fleet_key(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,secret TEXT NOT NULL)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_setup_ticket(ticket_hash TEXT PRIMARY KEY,serial TEXT NOT NULL,expires_at INTEGER NOT NULL,device_key TEXT NOT NULL DEFAULT '',credential_hash TEXT NOT NULL DEFAULT '')");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_pending_device(device_key TEXT NOT NULL, credential_hash TEXT NOT NULL, serial TEXT NOT NULL, model TEXT NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY(device_key,credential_hash))");
   ready.add(s);
 }
 function first(s:DurableObjectState,sql:string,...args:SqlStorageValue[]):Row|undefined{
@@ -46,6 +47,14 @@ function bump(s:DurableObjectState,policy=false):number{
 function employee(s:DurableObjectState,code:string):Row|undefined{
   const rows=s.storage.sql.exec<Row>("SELECT employee_code,display_name,COALESCE(contractor_name,'') AS contractor_name FROM users WHERE lower(employee_code)=lower(?) AND status='ACTIVE' AND role NOT IN('ROOT','OBPP_COORDINATOR') LIMIT 2",code).toArray();
   return rows.length===1&&str(rows[0].display_name).trim()?rows[0]:undefined;
+}
+// Android 10+ may deny physical serial access to ordinary apps. Keep the
+// registry key unchanged; visibly distinguish the fallback from real serial.
+function discoveryIdentity(info:Body):string{
+  const serial=str(info.serial_normalized);
+  if(serial)return serial;
+  const id=str(info.primary_identifier).trim().toUpperCase();
+  return str(info.identifier_source)==="ANDROID_ID"&&/^[A-F0-9]{4,32}$/.test(id)?"ID:"+id:"";
 }
 function device(s:DurableObjectState,key:string){return first(s,"SELECT * FROM pdam_device WHERE device_key=?",key);}
 function safeDevice(r:Row){
@@ -134,6 +143,29 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string):Result
   if(operation==="fleet-key"||operation==="rotate-fleet-key"){
     const row=fleetKey(s,operation==="rotate-fleet-key");
     return ok({key_version:Number(row.version),secret:str(row.secret),server_now_ms:Date.now()});
+  }
+  if(operation==="pending-devices"){
+    q.exec("DELETE FROM pdam_pending_device WHERE expires_at<=?",Date.now());
+    return ok({pending:q.exec<Row>("SELECT p.device_key,p.credential_hash,p.serial,p.model FROM pdam_pending_device p WHERE NOT EXISTS(SELECT 1 FROM pdam_device d WHERE d.device_key=p.device_key) ORDER BY p.serial,p.credential_hash LIMIT 500").toArray()});
+  }
+  if(operation==="approve-device"){
+    const digest=str(b.credential_hash);
+    if(!keyRe.test(key)||!keyRe.test(digest))return fail(400,"INVALID_ENROLLMENT");
+    const pending=first(s,"SELECT * FROM pdam_pending_device WHERE device_key=? AND credential_hash=? AND expires_at>?",key,digest,Date.now());
+    if(!pending)return fail(409,"PDA_REQUEST_EXPIRED");
+    const record=first(s,"SELECT value_json FROM app_config WHERE key=?","pda_registry:"+key);
+    if(!record)return fail(404,"PDA_NOT_REGISTERED");
+    const info=JSON.parse(str(record.value_json)) as Body;
+    if(discoveryIdentity(info)!==str(pending.serial)||str(info.model)!==str(pending.model))return fail(409,"PDA_IDENTITY_CHANGED");
+    const existing=device(s,key);
+    if(existing&&!equal(digest,str(existing.credential_hash)))return fail(409,"PDA_ALREADY_ENROLLED");
+    if(!existing){
+      const rev=bump(s);
+      fleetKey(s);
+      q.exec("INSERT INTO pdam_device(device_key,credential_hash,serial,model,state_rev) VALUES(?,?,?,?,?)",key,digest,str(pending.serial),str(pending.model),rev);
+    }
+    q.exec("DELETE FROM pdam_pending_device WHERE device_key=?",key);
+    return ok({approved:true,device_key:key});
   }
   if(operation==="enroll"){
     const digest=str(b.credential_hash);
@@ -345,6 +377,32 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
   try{b=await request.json() as Body;if(!b||typeof b!=="object"||Array.isArray(b))throw Error();}catch{return reply(fail(400,"INVALID_JSON"));}
   const actor=request.headers.get("x-pdam-actor")||"";
   if(match[1]==="setup"){
+    if(match[2]==="request"){
+      const key=str(b.device_key),token=str(b.device_token);
+      if(!keyRe.test(key)||!keyRe.test(token))return reply(fail(400,"INVALID_ENROLLMENT"));
+      const credential=await digestHex(token);init(s);
+      return reply(s.storage.transactionSync(()=>{
+        const q=s.storage.sql,existing=device(s,key);
+        if(existing)return equal(credential,str(existing.credential_hash))?ok({approved:true}):fail(409,"PDA_ALREADY_ENROLLED");
+        const record=first(s,"SELECT value_json FROM app_config WHERE key=?","pda_registry:"+key);
+        if(!record)return fail(409,"PDA_REGISTRY_NOT_READY");
+        const info=JSON.parse(str(record.value_json)) as Body;
+        const serial=discoveryIdentity(info),model=str(info.model);
+        if(!serial||!model)return fail(409,"PDA_IDENTITY_INCOMPLETE");
+        // Pending discovery is not authorization. No employee data, keys or
+        // device access are returned until an authenticated Manager approves
+        // this exact credential fingerprint shown on the physical screen.
+        q.exec("DELETE FROM pdam_pending_device WHERE expires_at<=?",Date.now());
+        const prior=first(s,"SELECT expires_at FROM pdam_pending_device WHERE device_key=? AND credential_hash=?",key,credential);
+        if(!prior){
+          const total=Number(first(s,"SELECT count(*) AS n FROM pdam_pending_device")?.n||0);
+          const count=Number(first(s,"SELECT count(*) AS n FROM pdam_pending_device WHERE device_key=?",key)?.n||0);
+          if(total>=500||count>=5)return fail(429,"PDA_PENDING_LIMIT");
+          q.exec("INSERT INTO pdam_pending_device VALUES(?,?,?,?,?)",key,credential,serial,model,Date.now()+10*60_000);
+        }
+        return ok({approved:false});
+      }));
+    }
     if(match[2]!=="redeem")return reply(fail(404,"NOT_FOUND"));
     const ticket=str(b.ticket),key=str(b.device_key),credential=str(b.credential_hash);
     if(!keyRe.test(ticket)||!keyRe.test(key)||!keyRe.test(credential))return reply(fail(400,"INVALID_SETUP_TICKET"));

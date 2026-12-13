@@ -2903,14 +2903,14 @@ export default {
             method:"POST",headers:{"content-type":"application/json","x-pdam-actor":user.user_id},body:"{}"});
         }catch(error){return privilegedAuthErrorResponse(error);}
       }
-      if(url.pathname==="/api/pda-manager/setup/redeem"){
+      if(url.pathname==="/api/pda-manager/setup/redeem"||url.pathname==="/api/pda-manager/setup/request"){
         if(request.method!=="POST")return json({error:"METHOD_NOT_ALLOWED"},405);
         const raw=await request.text();
         if(raw.length>4096)return json({error:"PAYLOAD_TOO_LARGE"},413);
-        return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/setup/redeem",
+        return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/setup/"+(url.pathname.endsWith("/request")?"request":"redeem"),
           {method:"POST",headers:{"content-type":"application/json"},body:raw});
       }
-      const pdamAdmin = /^\/api\/agent\/pda-manager\/v1\/(employee|register|enroll|sync|ack|limit|policy|return|resolve-conflict|fleet-key|rotate-fleet-key|setup-ticket)$/.exec(url.pathname);
+      const pdamAdmin = /^\/api\/agent\/pda-manager\/v1\/(employee|register|enroll|sync|ack|limit|policy|return|resolve-conflict|fleet-key|rotate-fleet-key|setup-ticket|pending-devices|approve-device)$/.exec(url.pathname);
       const pdamDevice = /^\/api\/pda\/manager\/v1\/(sync|apps|borrow|offline-borrow|return-ack|conflict-ack|local-policy)$/.exec(url.pathname);
       if (pdamAdmin || pdamDevice) {
         if(request.method!=="POST")return json({error:"METHOD_NOT_ALLOWED"},405);

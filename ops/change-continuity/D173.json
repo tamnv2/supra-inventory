@@ -13873,6 +13873,21 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    "simple_discovery_042": {
+      "date_vn": "2026-12-13",
+      "pr": 1024,
+      "launcher_pr": 42,
+      "source_sha": "205293e21f5e668607d2f8a5e7a39feac40ed7eb",
+      "status": "OWNER_APPROVED_SCOPED_RELEASE_CANDIDATE__CI_PENDING",
+      "facts": [
+        "Owner requests install-only discovery, no CMD in release; manager confirms exact credential fingerprint once.",
+        "Old PR1020 release grant cannot authorize PR1024. Only existing Worker and SQLite; no new infrastructure.",
+        "Owner directs implementation through completion; independent 042 release grant only for existing production Worker. Exact previous Worker, protected PR merge, all required native/runtime tests, inherited failure evidence, production health and new public route probes required."
+      ],
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   }
 }

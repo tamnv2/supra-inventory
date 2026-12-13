@@ -88,7 +88,9 @@ jobs:
         run: |
           set -euo pipefail
           subject="$(git log -1 --format=%s)"
-          if [[ "$subject" == D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE:* ]]; then
+          if [[ "$subject" == "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 042 "* ]]; then
+            GH_TOKEN="${{ github.token }}" python3 tools/pda_manager_042_release_gate.py --release
+          elif [[ "$subject" == D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE:* ]]; then
             GH_TOKEN="${{ github.token }}" python3 tools/pda_manager_release_gate.py --release
           elif [[ "$subject" == D173-E541_AGENT196_RUNTIME_RELEASE:* || "$subject" == D173-E542_LITE_CORE_RUNTIME_RELEASE:* ]]; then
             GH_TOKEN="${{ github.token }}" python3 tools/d173_e541_runtime_release_gate.py --component worker
@@ -790,7 +792,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          expected="$(jq -er '.previous_verified_worker_sha' ops/pda-manager-relay-release-authorization.json)"
+          grant=ops/pda-manager-relay-release-authorization.json
+          if [[ "$(git log -1 --format=%s)" == "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 042 "* ]]; then
+            grant=ops/pda-manager-042-release-authorization.json
+          fi
+          expected="$(jq -er '.previous_verified_worker_sha' "$grant")"
           health="$(curl -fsS --connect-timeout 10 --max-time 25 https://inventory.supra.cc.cd/health)"
           jq -e --arg expected "$expected" '.status=="ok" and .environment=="beta" and .source_commit==$expected and .storage.ok==true and (.missing_bindings|length)==0' <<<"$health" >/dev/null
           echo 'PDAM_EXISTING_PRODUCTION_BASE_READBACK_PASS'
@@ -1226,5 +1232,10 @@ jobs:
           check /api/agent/pda-manager/v1/sync 401 PDA_MANAGER_AUTH_REQUIRED '{}'
           check /api/pda/manager/v1/sync 401 DEVICE_CREDENTIAL_REQUIRED '{}'
           check /api/pda-manager/setup/redeem 400 INVALID_SETUP_TICKET '{}'
+          if [[ "$(git log -1 --format=%s)" == "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 042 "* ]]; then
+            check /api/pda-manager/setup/request 400 INVALID_ENROLLMENT '{}'
+            check /api/agent/pda-manager/v1/pending-devices 401 PDA_MANAGER_AUTH_REQUIRED '{}'
+            check /api/agent/pda-manager/v1/approve-device 401 PDA_MANAGER_AUTH_REQUIRED '{}'
+          fi
           echo 'PDAM_PRODUCTION_ROUTE_AND_UNAUTHENTICATED_BOUNDARY_PASS'
           echo 'Authenticated enrollment, employee lookup, policy application and OTP readback still require real authorized clients; not FIELD or OWNER PASS.'
