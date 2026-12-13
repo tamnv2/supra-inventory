@@ -80,7 +80,7 @@ test("policy revision and no unchanged app snapshot write",async()=>{
   f.db.close();
 });
 
-test("retry enrollment and return after a lost response; refuse missing history",async()=>{
+test("retry enrollment and return after a lost response; new Manager can bootstrap without history",async()=>{
   const f=fixture();await f.a("register");
   const initial=await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
   assert.equal(initial.status,200);
@@ -96,7 +96,9 @@ test("retry enrollment and return after a lost response; refuse missing history"
   assert.deepEqual((await f.d("return-ack",ret)).body,{loan_rev:2,returned:true});
   assert.equal((await f.d("offline-borrow",{...body,expected_revision:2})).body.error,"OFFLINE_SESSION_REPLAY");
   await f.a("sync",{state_cursor:0});await f.a("ack",{seq:2});
-  assert.equal((await f.a("register",{},f.admin2,"operator-b")).body.error,"HISTORY_BOOTSTRAP_REQUIRED");
+  const newManager=await f.a("register",{},f.admin2,"operator-b");
+  assert.equal(newManager.status,200);assert.equal(newManager.body.ack_seq,2);
+  assert.equal(newManager.body.history_gap,true);
   assert.equal((await f.a("register",{history_cursor:2},f.admin2,"operator-b")).status,200);
   f.db.close();
 });
@@ -124,7 +126,7 @@ test("offline limit conflict remains locked until manager resolves exact session
   f.db.close();
 });
 
-test("queue admission reserves enough capacity to return every outstanding loan",async()=>{
+test("bounded history never prevents new sessions or returns; reports gaps",async()=>{
   const f=fixture();
   await f.a("register");
   for(const k of [f.key,f.other])await f.a("enroll",{device_key:k,credential_hash:f.hash});
@@ -133,10 +135,17 @@ test("queue admission reserves enough capacity to return every outstanding loan"
   f.db.exec("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<9998) INSERT INTO pdam_events(seq,event_id,device_key,loan_rev,payload) SELECT i,'synthetic-'||i,'test-device',i,'{}' FROM n; UPDATE pdam_meta SET event_seq=9998 WHERE id=1;");
   const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
   assert.equal(loan.status,200);
-  assert.equal((await f.d("borrow",{employee_code:"NV001",expected_revision:0},f.other)).body.error,"PENDING_QUEUE_FULL");
+  assert.equal((await f.d("borrow",{employee_code:"NV001",expected_revision:0},f.other)).status,200);
   assert.equal((await f.a("return",{device_key:f.key,session:loan.body.session,expected_revision:1})).status,200);
   assert.equal((await f.d("return-ack",{session:loan.body.session,expected_revision:1})).status,200);
   assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_events").get().n,10000);
+  const m=await f.a("sync",{state_cursor:0});
+  assert.equal(m.body.history_gap,true);assert.equal(m.body.history_floor,1);
+  assert.equal(m.body.events[0].seq,2);
+  assert.equal(m.body.devices.find(x=>x.device_key===f.key).session,"");
+  assert.equal(m.body.devices.find(x=>x.device_key===f.other).employee,"NV001");
+  assert.equal((await f.a("ack",{seq:m.body.events.at(-1).seq})).status,200);
+  assert.equal((await f.a("sync",{state_cursor:m.body.state_cursor})).body.history_gap,false);
   f.db.close();
 });
 test("unchanged policy does not increment revision or write another policy change",async()=>{
@@ -221,5 +230,25 @@ test("Manager independently receives changed global and per-device rules without
   const unchanged=await f.a("sync",{state_cursor:changed.body.state_cursor,policy_rev:2});
   assert.equal(unchanged.body.policy,undefined);
   const time=await f.a("fleet-key");assert.ok(Math.abs(time.body.server_now_ms-Date.now())<5000);
+  f.db.close();
+});
+
+test("policy transmission, receipt and actual application are separate monotonic reports",async()=>{
+  const f=fixture();await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+  const cert="e".repeat(64);
+  await f.a("policy",{package_name:"test.app",cert_hash:cert,allowed:true,expected_revision:0});
+  assert.equal((await f.d("sync",{policy_rev:1,applied_policy_rev:1})).body.error,"POLICY_APPLY_NOT_RECEIVED");
+  const delivered=await f.d("sync",{policy_rev:0});
+  assert.equal(delivered.body.policy_sent_rev,1);assert.equal(delivered.body.policy_received_rev,-1);assert.equal(delivered.body.policy_applied_rev,-1);
+  assert.equal((await f.d("sync",{policy_rev:1,received_policy_rev:2})).body.error,"POLICY_RECEIPT_NOT_DELIVERED");
+  const received=await f.d("sync",{policy_rev:1,received_policy_rev:1});
+  assert.equal(received.body.policy,undefined);assert.equal(received.body.policy_received_rev,1);assert.equal(received.body.policy_applied_rev,-1);
+  assert.equal((await f.d("sync",{policy_rev:1,applied_policy_rev:2})).body.error,"POLICY_APPLY_NOT_RECEIVED");
+  const applied=await f.d("sync",{policy_rev:1,applied_policy_rev:1});
+  assert.equal(applied.body.policy_applied_rev,1);
+  const m=await f.a("sync",{state_cursor:0});assert.equal(m.body.devices[0].policy_applied_rev,1);
+  const before=f.db.prepare("SELECT state_rev FROM pdam_meta").get().state_rev;
+  await f.d("sync",{policy_rev:1,received_policy_rev:1,applied_policy_rev:1});
+  assert.equal(f.db.prepare("SELECT state_rev FROM pdam_meta").get().state_rev,before);
   f.db.close();
 });

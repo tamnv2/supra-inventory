@@ -16033,18 +16033,18 @@
     }
   },
   "pda_manager_040_relay": {
-    "status": "CURRENT_MAIN_RECONCILED__NEW_EXACT_CI_PENDING",
-    "date_vn": "2026-12-12",
+    "status": "OWNER_PRODUCTION_SCOPE__SOURCE_REPAIR_CANDIDATE__EXACT_CI_PENDING",
+    "date_vn": "2026-12-13",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "launcher_scope": "ALL_OPTIONAL",
     "pr": 1020,
     "working_branch": "feat/pda-manager-040-relay",
-    "launcher_pr": 39,
-    "source_ci_sha": "dbb37248f57f2e3d9ea423f48caffd21e49819cf",
-    "relay_ci_run": 48980167252,
-    "d172_ci_run": 48980167261,
-    "authority_run": 48980167222,
+    "launcher_pr": 41,
+    "source_ci_sha": "f16069a0cb8aac94bd39b145aa73df4a448a6184",
+    "relay_ci_run": 49017486661,
+    "d172_ci_run": 49017487226,
+    "authority_run": 49017486873,
     "global_ci_pass": false,
     "field_pass": false,
     "production_deployed": false,
@@ -16052,15 +16052,20 @@
       "Independent additive PDA Manager relay; preserve current E541 work and D172 isolation.",
       "Inventory supplies employee lookup; long-term history remains local EXE; relay queue is temporary.",
       "Client integration, enrollment, Windows GUI, protected release and live acceptance pending.",
-      "Main advanced 52 commits; preserve E542 exact official receipt and authority. Queue return reservation and idempotent policy change included. No global or field PASS inferred."
+      "Main advanced 52 commits; preserve E542 exact official receipt and authority. Queue return reservation and idempotent policy change included. No global or field PASS inferred.",
+      "Owner 2026-12-13 authorizes production release of PDA Manager Relay only, subject to exact protected CI/release and verified production; no Stable, D172, Gateway, Firebase Rules, WMS or new provider resources.",
+      "Verified PR1020 exact f16069a0 / main ed4233d2, 24 PASS 13 FAIL 29 SKIPPED; scoped CI 49017486661; D172 49017487226, E123 49017487345, Authority 49017486873, State 49017486800 PASS. All 13 failed job logs read; E086/E109 BUSINESS_OR_D172_DRIFT, E127 EXTRA_SOURCE_PATHS, E175 OUT_OF_SCOPE, E541 PR/branch. Eight historical failures remain visible; exact baseline comparison in scoped CI.",
+      "New source repairs: bounded non-blocking temporary history with explicit cursor gap, independent policy sent/received/applied revisions, active account check and malformed login JSON rejection. Tests added/updated for new Owner contract; new exact CI required, not yet verified.",
+      "Last verified historic Worker deploy run 48983156759, source ed0eed478fe78aa8ded49280abd2efcacd3a8d6c, health PASS in its log. Direct current health unavailable in execution environment; current production source and required branch checks unverified. Dedicated release gate, full regression, client receipt wiring and authenticated production checks still required. Do not merge/deploy on this checkpoint alone."
     ],
     "baseline_sha": "ed4233d24f37021034b2c64ade46974b64f3ebe8",
     "previous_candidate_sha": "7a3b95df76b136ac0e959d4fdfb73e749a6cf67f",
     "previous_relay_ci": 48984267792,
     "previous_global_ci": {
-      "pass": 23,
-      "fail": 14,
+      "pass": 24,
+      "fail": 13,
       "skipped": 29
-    }
+    },
+    "owner_pass": false
   }
 }

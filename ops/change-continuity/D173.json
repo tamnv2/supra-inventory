@@ -13774,6 +13774,25 @@
         "Re-run exact independent source comparison against current main; no legacy gates disabled.",
         "No production deployment, hardware acceptance or official Launcher release."
       ]
+    },
+    "production_direction_20261213": {
+      "id": "PDAM-040-PRODUCTION",
+      "date_vn": "2026-12-13",
+      "owner_code_approved": true,
+      "owner_release_approved": true,
+      "pr": 1020,
+      "source_review_sha": "f16069a0cb8aac94bd39b145aa73df4a448a6184",
+      "baseline_sha": "ed4233d24f37021034b2c64ade46974b64f3ebe8",
+      "facts": [
+        "Owner 2026-12-13 authorizes production release of PDA Manager Relay only, subject to exact protected CI/release and verified production; no Stable, D172, Gateway, Firebase Rules, WMS or new provider resources.",
+        "Verified PR1020 exact f16069a0 / main ed4233d2, 24 PASS 13 FAIL 29 SKIPPED; scoped CI 49017486661; D172 49017487226, E123 49017487345, Authority 49017486873, State 49017486800 PASS. All 13 failed job logs read; E086/E109 BUSINESS_OR_D172_DRIFT, E127 EXTRA_SOURCE_PATHS, E175 OUT_OF_SCOPE, E541 PR/branch. Eight historical failures remain visible; exact baseline comparison in scoped CI.",
+        "New source repairs: bounded non-blocking temporary history with explicit cursor gap, independent policy sent/received/applied revisions, active account check and malformed login JSON rejection. Tests added/updated for new Owner contract; new exact CI required, not yet verified.",
+        "Last verified historic Worker deploy run 48983156759, source ed0eed478fe78aa8ded49280abd2efcacd3a8d6c, health PASS in its log. Direct current health unavailable in execution environment; current production source and required branch checks unverified. Dedicated release gate, full regression, client receipt wiring and authenticated production checks still required. Do not merge/deploy on this checkpoint alone."
+      ],
+      "status": "SOURCE_REPAIR_CANDIDATE__CI_RELEASE_PENDING",
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   }
 }

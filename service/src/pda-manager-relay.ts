@@ -23,7 +23,7 @@ function init(s:DurableObjectState){
   const q=s.storage.sql;
   q.exec("CREATE TABLE IF NOT EXISTS pdam_meta(id INTEGER PRIMARY KEY CHECK(id=1), policy_rev INTEGER NOT NULL, state_rev INTEGER NOT NULL, event_seq INTEGER NOT NULL)");
   q.exec("INSERT OR IGNORE INTO pdam_meta VALUES(1,0,0,0)");
-  q.exec("CREATE TABLE IF NOT EXISTS pdam_device(device_key TEXT PRIMARY KEY, credential_hash TEXT NOT NULL, serial TEXT NOT NULL, model TEXT NOT NULL, state_rev INTEGER NOT NULL, loan_rev INTEGER NOT NULL DEFAULT 0, session TEXT NOT NULL DEFAULT '', employee TEXT NOT NULL DEFAULT '', full_name TEXT NOT NULL DEFAULT '', contractor TEXT NOT NULL DEFAULT '', borrowed_at INTEGER NOT NULL DEFAULT 0, return_pending INTEGER NOT NULL DEFAULT 0, last_returned_session TEXT NOT NULL DEFAULT '', conflict_session TEXT NOT NULL DEFAULT '', conflict_employee TEXT NOT NULL DEFAULT '', conflict_reason TEXT NOT NULL DEFAULT '', conflict_discard INTEGER NOT NULL DEFAULT 0, last_discarded_session TEXT NOT NULL DEFAULT '', app_hash TEXT NOT NULL DEFAULT '', apps_json TEXT NOT NULL DEFAULT '[]')");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_device(device_key TEXT PRIMARY KEY, credential_hash TEXT NOT NULL, serial TEXT NOT NULL, model TEXT NOT NULL, state_rev INTEGER NOT NULL, loan_rev INTEGER NOT NULL DEFAULT 0, session TEXT NOT NULL DEFAULT '', employee TEXT NOT NULL DEFAULT '', full_name TEXT NOT NULL DEFAULT '', contractor TEXT NOT NULL DEFAULT '', borrowed_at INTEGER NOT NULL DEFAULT 0, return_pending INTEGER NOT NULL DEFAULT 0, last_returned_session TEXT NOT NULL DEFAULT '', conflict_session TEXT NOT NULL DEFAULT '', conflict_employee TEXT NOT NULL DEFAULT '', conflict_reason TEXT NOT NULL DEFAULT '', conflict_discard INTEGER NOT NULL DEFAULT 0, last_discarded_session TEXT NOT NULL DEFAULT '', app_hash TEXT NOT NULL DEFAULT '', apps_json TEXT NOT NULL DEFAULT '[]', policy_sent_rev INTEGER NOT NULL DEFAULT -1, policy_received_rev INTEGER NOT NULL DEFAULT -1, policy_applied_rev INTEGER NOT NULL DEFAULT -1)");
   q.exec("CREATE INDEX IF NOT EXISTS pdam_employee_active ON pdam_device(employee) WHERE session<>''");
   q.exec("CREATE INDEX IF NOT EXISTS pdam_device_delta ON pdam_device(state_rev)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_employee_limit(employee TEXT PRIMARY KEY, max_devices INTEGER NOT NULL)");
@@ -63,10 +63,15 @@ function addLoanEvent(s:DurableObjectState,d:Row,returned:boolean,at:number){
   s.storage.sql.exec("UPDATE pdam_meta SET event_seq=event_seq+1 WHERE id=1");
   s.storage.sql.exec("INSERT INTO pdam_events(seq,event_id,device_key,loan_rev,payload) VALUES(?,?,?,?,?)",
     maxSeq(s),event_id,str(d.device_key),revision,JSON.stringify(payload));
+  // The current device/session row is authoritative; history is a bounded
+  // convenience for Managers and cannot block an operational session.
+  const cutoff=maxSeq(s)-MAX_PENDING_EVENTS;
+  if(cutoff>0)s.storage.sql.exec("DELETE FROM pdam_events WHERE seq<=?",cutoff);
   return revision;
 }
-function pendingCount(s:DurableObjectState):number{
-  return Number(first(s,"SELECT count(*) AS n FROM pdam_events")?.n||0);
+function historyFloor(s:DurableObjectState):number{
+  const oldest=first(s,"SELECT min(seq) AS n FROM pdam_events")?.n;
+  return typeof oldest==="number"?oldest-1:maxSeq(s);
 }
 function manager(s:DurableObjectState,id:string,actor:string){
   return first(s,"SELECT * FROM pdam_managers WHERE client_id=? AND actor=?",id,actor);
@@ -112,14 +117,17 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string):Result
     const existing=first(s,"SELECT actor FROM pdam_managers WHERE client_id=?",id);
     if(existing&&existing.actor!==actor)return fail(409,"MANAGER_ID_CONFLICT");
     if(!existing){
-      const cursor=int(b.history_cursor);
-      const oldest=first(s,"SELECT min(seq) AS n FROM pdam_events")?.n;
-      const floor=typeof oldest==="number"?oldest-1:maxSeq(s);
-      if(cursor<floor||cursor>maxSeq(s))return fail(409,"HISTORY_BOOTSTRAP_REQUIRED");
-      q.exec("INSERT INTO pdam_managers VALUES(?,?,?,?)",id,actor,cursor,cursor);
+      const cursor=b.history_cursor===undefined?0:int(b.history_cursor);
+      const floor=historyFloor(s);
+      if(cursor<0||cursor>maxSeq(s))return fail(409,"INVALID_HISTORY_CURSOR");
+      // A new Manager may start from current state without a historical backup.
+      const start=Math.max(cursor,floor);
+      q.exec("INSERT INTO pdam_managers VALUES(?,?,?,?)",id,actor,start,start);
     }
     const m=manager(s,id,actor)!;
-    return ok({ack_seq:Number(m.ack_seq),state_rev:Number(meta(s).state_rev),history_bootstrap:"LOCAL_BACKUP_REQUIRED"});
+    const floor=historyFloor(s);
+    return ok({ack_seq:Number(m.ack_seq),state_rev:Number(meta(s).state_rev),history_floor:floor,
+      history_gap:(b.history_cursor===undefined?0:int(b.history_cursor))<floor});
   }
   const m=manager(s,id,actor);
   if(!m)return fail(403,"MANAGER_NOT_REGISTERED");
@@ -143,9 +151,10 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string):Result
   if(operation==="sync"){
     const stateCursor=int(b.state_cursor);
     if(stateCursor<0||stateCursor>Number(meta(s).state_rev))return fail(400,"INVALID_STATE_CURSOR");
-    const events=q.exec<Row>("SELECT seq,payload FROM pdam_events WHERE seq>? ORDER BY seq LIMIT 100",Number(m.ack_seq)).toArray();
+    const floor=historyFloor(s),ack=Number(m.ack_seq),after=Math.max(ack,floor);
+    const events=q.exec<Row>("SELECT seq,payload FROM pdam_events WHERE seq>? ORDER BY seq LIMIT 100",after).toArray();
     const devices=q.exec<Row>("SELECT * FROM pdam_device WHERE state_rev>? ORDER BY state_rev LIMIT 100",stateCursor).toArray();
-    const delivered=events.length?Number(events[events.length-1].seq):Number(m.ack_seq);
+    const delivered=events.length?Number(events[events.length-1].seq):after;
     if(delivered>Number(m.delivered_seq))q.exec("UPDATE pdam_managers SET delivered_seq=? WHERE client_id=?",delivered,id);
     const policy_rev=Number(meta(s).policy_rev);
     // Independent policy cursor: a rule change must be visible even if the
@@ -156,7 +165,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string):Result
     if(policy&&policy.length>10000)return fail(503,"MANAGER_POLICY_TOO_LARGE");
     return ok({events:events.map(e=>({seq:Number(e.seq),event:JSON.parse(str(e.payload))})),
       devices:devices.map(safeDevice),state_cursor:devices.length?Number(devices[devices.length-1].state_rev):Number(meta(s).state_rev),
-      policy_rev,policy,more:events.length===100||devices.length===100});
+      policy_rev,policy,history_floor:floor,history_gap:ack<floor,more:events.length===100||devices.length===100});
   }
   if(operation==="ack"){
     const seq=int(b.seq);
@@ -212,7 +221,19 @@ function conflict(s:DurableObjectState,d:Row,session:string,code:string,status:n
 function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result{
   const q=s.storage.sql,key=str(d.device_key), current=Number(d.loan_rev);
   if(operation==="sync"){
-    const changed=int(b.policy_rev)!==Number(meta(s).policy_rev);
+    const revision=Number(meta(s).policy_rev),sent=Number(d.policy_sent_rev);
+    let received=Number(d.policy_received_rev),applied=Number(d.policy_applied_rev);
+    if(b.received_policy_rev!==undefined){
+      const report=int(b.received_policy_rev);
+      if(report<0||report>sent)return fail(409,"POLICY_RECEIPT_NOT_DELIVERED");
+      received=Math.max(received,report);
+    }
+    if(b.applied_policy_rev!==undefined){
+      const report=int(b.applied_policy_rev);
+      if(report<0||report>received)return fail(409,"POLICY_APPLY_NOT_RECEIVED");
+      applied=Math.max(applied,report);
+    }
+    const changed=int(b.policy_rev)!==revision||sent<revision;
     const policy=changed?q.exec<Row>("SELECT device_key,package_name,cert_hash,allowed FROM pdam_policy WHERE device_key='' OR device_key=? ORDER BY device_key,package_name,cert_hash",key).toArray():undefined;
     // Opt-in refresh only: authenticated, enrolled PDA; minimum data (employee code).
     // Match the exact online lookup: ambiguous active codes are excluded.
@@ -227,8 +248,14 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
     const fleet=first(s,"SELECT version,secret FROM pdam_fleet_key WHERE id=1");
     const fleet_version=Number(fleet?.version||0);
     const fleet_secret=fleet&&int(b.fleet_version)!==fleet_version?str(fleet.secret):undefined;
+    const nextSent=changed?revision:sent;
+    if(nextSent!==sent||received!==Number(d.policy_received_rev)||applied!==Number(d.policy_applied_rev)){
+      const rev=bump(s);
+      q.exec("UPDATE pdam_device SET policy_sent_rev=?,policy_received_rev=?,policy_applied_rev=?,state_rev=? WHERE device_key=?",nextSent,received,applied,rev,key);
+    }
     return ok({employee_codes,fleet_version,fleet_secret,server_now_ms:Date.now(),device_key:key,loan_rev:current,session:str(d.session),employee_code:str(d.employee),
-      return_pending:Number(d.return_pending)===1,conflict_session:str(d.conflict_session),conflict_discard:Number(d.conflict_discard)===1,policy_rev:Number(meta(s).policy_rev),policy});
+      return_pending:Number(d.return_pending)===1,conflict_session:str(d.conflict_session),conflict_discard:Number(d.conflict_discard)===1,policy_rev:revision,policy,
+      policy_sent_rev:nextSent,policy_received_rev:received,policy_applied_rev:applied});
   }
   if(operation==="local-policy"){
     // A provisioned PDA may update only its own certificate-bound rule.
@@ -286,11 +313,6 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
     const limit=Number(first(s,"SELECT max_devices FROM pdam_employee_limit WHERE employee=?",canonical.toLowerCase())?.max_devices||1);
     const count=Number(first(s,"SELECT count(*) AS n FROM pdam_device WHERE lower(employee)=lower(?) AND session<>''",canonical)?.n||0);
     if(count>=limit)return reject(409,"EMPLOYEE_LIMIT_REACHED");
-    // Reserve one future return event for every outstanding loan. A slow
-    // or offline manager may stop new lending, but must not block returns
-    // for already admitted loans. The transaction serializes all admissions.
-    const active=Number(first(s,"SELECT count(*) AS n FROM pdam_device WHERE session<>''")?.n||0);
-    if(pendingCount(s)+active+2>MAX_PENDING_EVENTS)return fail(503,"PENDING_QUEUE_FULL");
     const now=Date.now(),session=operation==="offline-borrow"?requested:crypto.randomUUID();
     const next={...d,session,employee:canonical,full_name:str(e.display_name),contractor:str(e.contractor_name)};
     const rev=addLoanEvent(s,next,false,now),stateRev=bump(s);
@@ -301,7 +323,6 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
   if(operation==="return-ack"){
     if(!str(d.session)&&str(b.session)&&str(b.session)===str(d.last_returned_session)&&int(b.expected_revision)+1===current)return ok({loan_rev:current,returned:true});
     if(!str(d.session)||!Number(d.return_pending)||str(b.session)!==str(d.session)||int(b.expected_revision)!==current)return fail(409,"RETURN_SESSION_MISMATCH");
-    if(pendingCount(s)>=MAX_PENDING_EVENTS)return fail(503,"PENDING_QUEUE_INVARIANT_VIOLATION");
     const rev=addLoanEvent(s,d,true,Math.max(Date.now(),Number(d.borrowed_at))),stateRev=bump(s);
     q.exec("UPDATE pdam_device SET last_returned_session=session,session='',employee='',full_name='',contractor='',borrowed_at=0,return_pending=0,loan_rev=?,state_rev=? WHERE device_key=?",rev,stateRev,key);
     return ok({loan_rev:rev,returned:true});

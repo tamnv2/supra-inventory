@@ -2874,7 +2874,7 @@ export default {
       // PDA Manager has its own narrow authenticated boundary. Never reuse
       // Web interactive sessions or forward caller-provided actor headers.
       const pdamAuth = /^\/api\/pda-manager\/auth\/(login|code|logout)$/.exec(url.pathname);
-      const pdamEligible=(user:InternalUser|null|undefined):user is InternalUser=>Boolean(user&&
+      const pdamEligible=(user:InternalUser|null|undefined):user is InternalUser=>Boolean(user&&user.status==="ACTIVE"&&
         isPrivilegedOneTimeUser(user)&&["tamnv2","admin","vps"].includes(privilegedLoginName(user))&&
         ["ADMIN","PICKPACK_ADMIN","ROOT"].includes(user.role));
       if(pdamAuth){
@@ -2885,7 +2885,7 @@ export default {
             method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({token})});
         }
         let body:{username?:string;password?:string}={};
-        try{body=await request.json() as typeof body;}catch{return json({error:"INVALID_JSON"},400);}
+        try{body=await request.json() as typeof body;if(!body||typeof body!=="object"||Array.isArray(body))throw Error();}catch{return json({error:"INVALID_JSON"},400);}
         const username=String(body.username||"").trim().toLowerCase();
         if(!["tamnv2","admin","vps"].includes(username))return json({error:"INVALID_CREDENTIALS"},401);
         const user=await getUserByUsername(env,username);
