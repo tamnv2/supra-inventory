@@ -359,8 +359,11 @@ test("timed lock validates whole selection, preserves loan and acknowledges exac
   assert.equal(remote.body.full_name,"Synthetic A");assert.equal(remote.body.timed_lock.revision,1);
   assert.ok(remote.body.timed_lock.remaining_ms>0&&remote.body.timed_lock.remaining_ms<=300000);
   assert.equal((await f.d("sync",{timed_lock_v1:true,lock_received_revision:2})).status,409);
+  assert.equal((await f.d("sync",{timed_lock_v1:true,lock_applied_revision:1})).status,409);
   assert.equal((await f.d("sync",{timed_lock_v1:true,lock_received_revision:1})).status,200);
   assert.equal((await f.a("sync",{state_cursor:0})).body.devices.find(x=>x.device_key===f.key).lock_received_revision,1);
+  assert.equal((await f.d("sync",{timed_lock_v1:true,lock_received_revision:1,lock_applied_revision:1})).status,200);
+  assert.equal((await f.a("sync",{state_cursor:0})).body.devices.find(x=>x.device_key===f.key).lock_applied_revision,1);
   assert.equal((await f.a("timed-lock",{device_keys:[f.key],minutes:0})).status,200);
   const unlocked=await f.d("sync",{timed_lock_v1:true});assert.equal(unlocked.body.timed_lock.revision,2);assert.equal(unlocked.body.timed_lock.remaining_ms,0);assert.equal(unlocked.body.session,loan.body.session);
   f.db.close();

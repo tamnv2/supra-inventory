@@ -37,7 +37,7 @@ function init(s:DurableObjectState){
   q.exec("CREATE TABLE IF NOT EXISTS pdam_maintenance_cap(device_key TEXT PRIMARY KEY,seen_at INTEGER NOT NULL,owner_present INTEGER NOT NULL)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_owner_maintenance(request_id TEXT PRIMARY KEY,device_key TEXT NOT NULL,actor TEXT NOT NULL,auth_hash TEXT NOT NULL,loan_rev INTEGER NOT NULL,expires_at INTEGER NOT NULL,status TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,error_code TEXT NOT NULL DEFAULT '', target_json TEXT NOT NULL)");
   q.exec("CREATE INDEX IF NOT EXISTS pdam_maintenance_device ON pdam_owner_maintenance(device_key,created_at)");
-  q.exec("CREATE TABLE IF NOT EXISTS pdam_timed_lock(device_key TEXT PRIMARY KEY,revision INTEGER NOT NULL DEFAULT 0,until_ms INTEGER NOT NULL DEFAULT 0,received_revision INTEGER NOT NULL DEFAULT 0,seen_at INTEGER NOT NULL DEFAULT 0)");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_timed_lock(device_key TEXT PRIMARY KEY,revision INTEGER NOT NULL DEFAULT 0,until_ms INTEGER NOT NULL DEFAULT 0,received_revision INTEGER NOT NULL DEFAULT 0,applied_revision INTEGER NOT NULL DEFAULT 0,seen_at INTEGER NOT NULL DEFAULT 0)");
   ready.add(s);
 }
 function first(s:DurableObjectState,sql:string,...args:SqlStorageValue[]):Row|undefined{
@@ -65,7 +65,7 @@ function timedLock(s:DurableObjectState,key:string){return first(s,"SELECT * FRO
 function safeDevice(s:DurableObjectState,r:Row){
   const {credential_hash:_secret,apps_json,last_returned_session:_returned,last_discarded_session:_discarded,...safe}=r;
   const lock=timedLock(s,str(r.device_key));
-  return {...safe,apps:JSON.parse(str(apps_json)||"[]"),timed_lock_supported:!!lock,lock_revision:Number(lock?.revision||0),lock_until_ms:Number(lock?.until_ms||0),lock_received_revision:Number(lock?.received_revision||0)};
+  return {...safe,apps:JSON.parse(str(apps_json)||"[]"),timed_lock_supported:!!lock,lock_revision:Number(lock?.revision||0),lock_until_ms:Number(lock?.until_ms||0),lock_received_revision:Number(lock?.received_revision||0),lock_applied_revision:Number(lock?.applied_revision||0)};
 }
 function maxSeq(s:DurableObjectState):number{
   return Number(meta(s).event_seq);
@@ -368,15 +368,22 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
         q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
         row=timedLock(s,key)!;
       }else if(now-Number(row.seen_at)>30_000)q.exec("UPDATE pdam_timed_lock SET seen_at=? WHERE device_key=?",now,key);
+      let received=Number(row.received_revision),applied=Number(row.applied_revision);
       if(b.lock_received_revision!==undefined){
-        const received=int(b.lock_received_revision);
-        if(received<0||received>Number(row.revision))return fail(409,"TIMED_LOCK_RECEIPT_INVALID");
-        if(received>Number(row.received_revision)){
-          q.exec("UPDATE pdam_timed_lock SET received_revision=? WHERE device_key=?",received,key);
-          q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
-        }
+        const report=int(b.lock_received_revision);
+        if(report<0||report>Number(row.revision))return fail(409,"TIMED_LOCK_RECEIPT_INVALID");
+        received=Math.max(received,report);
       }
-      timed_lock={revision:Number(row.revision),until_ms:Number(row.until_ms),remaining_ms:Math.max(0,Number(row.until_ms)-now)};
+      if(b.lock_applied_revision!==undefined){
+        const report=int(b.lock_applied_revision);
+        if(report<0||report>received)return fail(409,"TIMED_LOCK_APPLY_NOT_RECEIVED");
+        applied=Math.max(applied,report);
+      }
+      if(received!==Number(row.received_revision)||applied!==Number(row.applied_revision)){
+        q.exec("UPDATE pdam_timed_lock SET received_revision=?,applied_revision=? WHERE device_key=?",received,applied,key);
+        q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
+      }
+      timed_lock={revision:Number(row.revision),until_ms:Number(row.until_ms),remaining_ms:Math.max(0,Number(row.until_ms)-now),received_revision:received,applied_revision:applied};
     }
     if(b.maintenance_v1===true&&physical(s,key,d)){
       const now=Date.now(),owner=b.owner_present===true?1:0;
