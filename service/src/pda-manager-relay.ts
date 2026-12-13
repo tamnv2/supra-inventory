@@ -210,7 +210,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
   }
   if(operation==="pending-devices"){
     q.exec("DELETE FROM pdam_pending_device WHERE expires_at<=?",Date.now());
-    return ok({pending:q.exec<Row>("SELECT p.device_key,p.credential_hash,p.serial,p.model FROM pdam_pending_device p WHERE NOT EXISTS(SELECT 1 FROM pdam_device d WHERE d.device_key=p.device_key) ORDER BY p.serial,p.credential_hash LIMIT 500").toArray()});
+    return ok({pending:q.exec<Row>("SELECT p.device_key,p.credential_hash,p.serial,p.model,CASE WHEN d.device_key IS NULL THEN 0 ELSE 1 END AS recovery FROM pdam_pending_device p LEFT JOIN pdam_device d ON d.device_key=p.device_key WHERE d.device_key IS NULL OR d.credential_hash<>p.credential_hash ORDER BY p.serial,p.credential_hash LIMIT 500").toArray()});
   }
   if(operation==="approve-device"){
     const digest=str(b.credential_hash);
@@ -547,8 +547,7 @@ async function pdaSocket(s:DurableObjectState,request:Request,kind:string):Promi
     const key=request.headers.get("x-pdam-device")||"",token=request.headers.get("x-pdam-token")||"";
     if(!keyRe.test(key)||!keyRe.test(token))return reply(fail(401,"DEVICE_CREDENTIAL_REQUIRED"));
     const hash=await digestHex(token),d=device(s,key);
-    if(d){if(!equal(hash,str(d.credential_hash)))return reply(fail(401,"DEVICE_AUTH_FAILED"));}
-    else if(!first(s,"SELECT expires_at FROM pdam_pending_device WHERE device_key=? AND credential_hash=? AND expires_at>?",key,hash,Date.now()))return reply(fail(401,"DEVICE_AUTH_FAILED"));
+    if(!d||!equal(hash,str(d.credential_hash)))if(!first(s,"SELECT expires_at FROM pdam_pending_device WHERE device_key=? AND credential_hash=? AND expires_at>?",key,hash,Date.now()))return reply(fail(401,"DEVICE_AUTH_FAILED"));
     tags=["pdam:device","pdam:device:"+key];
   }
   const pair=new WebSocketPair(),client=pair[0],server=pair[1];
