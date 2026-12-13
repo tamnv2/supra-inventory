@@ -509,10 +509,50 @@ async function digestHex(value:string):Promise<string>{
 function equal(a:string,b:string):boolean{
   let d=a.length^b.length;for(let i=0;i<Math.min(a.length,b.length);i++)d|=a.charCodeAt(i)^b.charCodeAt(i);return d===0;
 }
+// Hibernating sockets carry only an invalidation hint. The authenticated HTTPS
+// sync/receipt protocol remains authoritative; no command or identity payload here.
+function notifyPda(s:DurableObjectState,tag:string){
+  if(typeof s.getWebSockets!=="function")return;
+  for(const socket of s.getWebSockets(tag)){
+    try{const a=socket.deserializeAttachment() as {pdam?:boolean;expires?:number}|null;
+      if(!a?.pdam||Number(a.expires)<=Date.now()){socket.close(1008,"reconnect");continue;}
+      socket.send('{"type":"changed"}');
+    }catch{/* HTTP reconciliation repairs missed hints. */}
+  }
+}
+function notifyCommit(s:DurableObjectState,before:number,result:Result,tag?:string,force=false){
+  if(result.status!==200)return;
+  if(force||Number(meta(s).state_rev)!==before){notifyPda(s,"pdam:manager");if(tag)notifyPda(s,tag);}
+}
+async function pdaSocket(s:DurableObjectState,request:Request,kind:string):Promise<Response>{
+  if(request.method!=="GET"||request.headers.get("Upgrade")?.toLowerCase()!=="websocket")return reply(fail(426,"WEBSOCKET_REQUIRED"));
+  init(s);
+  let tags:string[],expires=Date.now()+10*60_000;
+  if(kind==="admin"){
+    const hash=request.headers.get("x-pdam-socket-auth")||"",actor=request.headers.get("x-pdam-actor")||"";
+    const session=keyRe.test(hash)?first(s,"SELECT actor,expires_at FROM pdam_auth_session WHERE token_hash=?",hash):undefined;
+    if(!session||str(session.actor)!==actor||Number(session.expires_at)<=Date.now())return reply(fail(401,"PDA_MANAGER_AUTH_REQUIRED"));
+    tags=["pdam:manager"];expires=Math.min(expires,Number(session.expires_at));
+  }else{
+    const key=request.headers.get("x-pdam-device")||"",token=request.headers.get("x-pdam-token")||"";
+    if(!keyRe.test(key)||!keyRe.test(token))return reply(fail(401,"DEVICE_CREDENTIAL_REQUIRED"));
+    const hash=await digestHex(token),d=device(s,key);
+    if(d){if(!equal(hash,str(d.credential_hash)))return reply(fail(401,"DEVICE_AUTH_FAILED"));}
+    else if(!first(s,"SELECT expires_at FROM pdam_pending_device WHERE device_key=? AND credential_hash=? AND expires_at>?",key,hash,Date.now()))return reply(fail(401,"DEVICE_AUTH_FAILED"));
+    tags=["pdam:device","pdam:device:"+key];
+  }
+  const pair=new WebSocketPair(),client=pair[0],server=pair[1];
+  server.serializeAttachment({pdam:true,expires});
+  s.acceptWebSocket(server,tags);
+  s.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping","pong"));
+  try{server.send('{"type":"connected"}');}catch{/* peer may close */}
+  return new Response(null,{status:101,webSocket:client});
+}
 export async function handlePdaManagerRelay(s:DurableObjectState,request:Request):Promise<Response|null>{
   const path=new URL(request.url).pathname;
   const match=/^\/pda-manager\/v1\/(admin|device|auth|setup)\/([a-z-]+)$/.exec(path);
   if(!match)return null;
+  if(match[2]==="events"&&(match[1]==="admin"||match[1]==="device"))return pdaSocket(s,request,match[1]);
   if(request.method!=="POST")return reply(fail(405,"METHOD_NOT_ALLOWED"));
   let b:Body;
   try{b=await request.json() as Body;if(!b||typeof b!=="object"||Array.isArray(b))throw Error();}catch{return reply(fail(400,"INVALID_JSON"));}
@@ -521,8 +561,8 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
     if(match[2]==="request"){
       const key=str(b.device_key),token=str(b.device_token);
       if(!keyRe.test(key)||!keyRe.test(token))return reply(fail(400,"INVALID_ENROLLMENT"));
-      const credential=await digestHex(token);init(s);
-      return reply(s.storage.transactionSync(()=>{
+      const credential=await digestHex(token);init(s);let inserted=false;
+      const result=s.storage.transactionSync(()=>{
         const q=s.storage.sql,existing=device(s,key);
         if(existing)return equal(credential,str(existing.credential_hash))?ok({approved:true}):fail(409,"PDA_ALREADY_ENROLLED");
         const record=first(s,"SELECT value_json FROM app_config WHERE key=?","pda_registry:"+key);
@@ -539,16 +579,17 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
           const total=Number(first(s,"SELECT count(*) AS n FROM pdam_pending_device")?.n||0);
           const count=Number(first(s,"SELECT count(*) AS n FROM pdam_pending_device WHERE device_key=?",key)?.n||0);
           if(total>=500||count>=5)return fail(429,"PDA_PENDING_LIMIT");
-          q.exec("INSERT INTO pdam_pending_device VALUES(?,?,?,?,?)",key,credential,serial,model,Date.now()+10*60_000);
+          q.exec("INSERT INTO pdam_pending_device VALUES(?,?,?,?,?)",key,credential,serial,model,Date.now()+10*60_000);inserted=true;
         }
         return ok({approved:false});
-      }));
+      });
+      if(inserted&&result.status===200)notifyPda(s,"pdam:manager");return reply(result);
     }
     if(match[2]!=="redeem")return reply(fail(404,"NOT_FOUND"));
     const ticket=str(b.ticket),key=str(b.device_key),credential=str(b.credential_hash);
     if(!keyRe.test(ticket)||!keyRe.test(key)||!keyRe.test(credential))return reply(fail(400,"INVALID_SETUP_TICKET"));
-    const hash=await digestHex(ticket);init(s);
-    return reply(s.storage.transactionSync(()=>{
+    const hash=await digestHex(ticket);init(s);const before=Number(meta(s).state_rev);
+    const result=s.storage.transactionSync(()=>{
       const q=s.storage.sql,row=first(s,"SELECT * FROM pdam_setup_ticket WHERE ticket_hash=?",hash);
       if(!row||Number(row.expires_at)<=Date.now())return fail(401,"SETUP_TICKET_EXPIRED");
       const record=first(s,"SELECT value_json FROM app_config WHERE key=?","pda_registry:"+key);
@@ -565,7 +606,7 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
       }
       q.exec("UPDATE pdam_setup_ticket SET device_key=?,credential_hash=? WHERE ticket_hash=?",key,credential,hash);
       return ok({device_key:key,enrolled:true});
-    }));
+    });notifyCommit(s,before,result,"pdam:device:"+key);return reply(result);
   }
   if(match[1]==="auth"){
     // This internal route is never forwarded from arbitrary external URLs.
@@ -593,15 +634,26 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
   if(match[1]==="admin"){
     if(!actor)return reply(fail(401,"ADMIN_REQUIRED"));
     init(s);
-    return reply(s.storage.transactionSync(()=>admin(s,match[2],b,actor,request.headers.get("x-pdam-maintenance-auth")||"")));
+    const before=Number(meta(s).state_rev),op=match[2];
+    const result=s.storage.transactionSync(()=>admin(s,op,b,actor,request.headers.get("x-pdam-maintenance-auth")||""));
+    const changed=Number(meta(s).state_rev)!==before;
+    if(result.status===200){
+      if(op==="timed-lock"&&changed){notifyPda(s,"pdam:manager");for(const key of b.device_keys as string[])notifyPda(s,"pdam:device:"+key);}
+      else if(op==="policy"&&changed)notifyCommit(s,before,result,str(b.device_key)?"pdam:device:"+str(b.device_key):"pdam:device");
+      else if(op==="rotate-fleet-key"){notifyPda(s,"pdam:manager");notifyPda(s,"pdam:device");}
+      else if(op==="maintenance-request")notifyCommit(s,before,result,"pdam:device:"+str(b.device_key),true);
+      else notifyCommit(s,before,result,str(b.device_key)?"pdam:device:"+str(b.device_key):undefined);
+    }
+    return reply(result);
   }
   const key=request.headers.get("x-pdam-device")||"",token=request.headers.get("x-pdam-token")||"";
   if(!keyRe.test(key)||!keyRe.test(token))return reply(fail(401,"DEVICE_CREDENTIAL_REQUIRED"));
   const hash=await digestHex(token);
   init(s);
-  return reply(s.storage.transactionSync(()=>{
+  const before=Number(meta(s).state_rev);
+  const result=s.storage.transactionSync(()=>{
     const d=device(s,key);
     if(!d||!equal(hash,str(d.credential_hash)))return fail(401,"DEVICE_AUTH_FAILED");
     return deviceAction(s,match[2],b,d);
-  }));
+  });notifyCommit(s,before,result,undefined,match[2]==="maintenance-result");return reply(result);
 }

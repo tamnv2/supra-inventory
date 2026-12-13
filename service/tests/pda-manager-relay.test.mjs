@@ -365,3 +365,10 @@ test("timed lock validates whole selection, preserves loan and acknowledges exac
   const unlocked=await f.d("sync",{timed_lock_v1:true});assert.equal(unlocked.body.timed_lock.revision,2);assert.equal(unlocked.body.timed_lock.remaining_ms,0);assert.equal(unlocked.body.session,loan.body.session);
   f.db.close();
 });
+
+ test("event endpoint denies non-upgrade and wrong credentials",async()=>{
+ const f=fixture();
+ assert.equal((await f.call("device","events",{},{})).status,426);
+ const bad=await handlePdaManagerRelay({storage:{sql:{exec(){throw Error("must not use SQL on bad upgrade")}}}},new Request("https://inventory-core.internal/pda-manager/v1/device/events"));
+ assert.equal(bad.status,426);f.db.close();
+});

@@ -2903,6 +2903,25 @@ export default {
             method:"POST",headers:{"content-type":"application/json","x-pdam-actor":user.user_id},body:"{}"});
         }catch(error){return privilegedAuthErrorResponse(error);}
       }
+      if(url.pathname==="/api/pda-manager/events"||url.pathname==="/api/pda/manager/v1/events"){
+        if(request.method!=="GET"||request.headers.get("Upgrade")?.toLowerCase()!=="websocket")return json({error:"WEBSOCKET_REQUIRED"},426);
+        const manager=url.pathname==="/api/pda-manager/events",headers=new Headers({"Upgrade":"websocket"});
+        if(manager){
+          const token=readBearerToken(request)||"";
+          if(!/^[a-f0-9]{64}$/.test(token))return json({error:"PDA_MANAGER_AUTH_REQUIRED"},401);
+          const checked=await coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/auth/check",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({token})});
+          if(!checked.ok)return checked;
+          const {actor}=await checked.json() as {actor:string};
+          const user=await getUserById(env,actor);if(!pdamEligible(user))return json({error:"PDA_MANAGER_OPERATOR_REQUIRED"},403);
+          const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(token))),x=>x.toString(16).padStart(2,"0")).join("");
+          headers.set("x-pdam-actor",user.user_id);headers.set("x-pdam-socket-auth",hash);
+        }else{
+          const key=request.headers.get("x-pda-device-key")||"",token=request.headers.get("x-pda-device-token")||"";
+          if(!/^[a-f0-9]{64}$/.test(key)||! /^[a-f0-9]{64}$/.test(token))return json({error:"DEVICE_CREDENTIAL_REQUIRED"},401);
+          headers.set("x-pdam-device",key);headers.set("x-pdam-token",token);
+        }
+        return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/"+(manager?"admin":"device")+"/events",{method:"GET",headers});
+      }
       if(url.pathname==="/api/pda-manager/setup/redeem"||url.pathname==="/api/pda-manager/setup/request"){
         if(request.method!=="POST")return json({error:"METHOD_NOT_ALLOWED"},405);
         const raw=await request.text();
