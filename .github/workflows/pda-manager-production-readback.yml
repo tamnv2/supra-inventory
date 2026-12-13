@@ -1,0 +1,38 @@
+name: PDA Manager production readback (no deploy)
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/pda-manager-production-readback.yml"
+permissions:
+  contents: read
+jobs:
+  public-readback:
+    if: github.head_ref == 'fix/pda-manager-relay-production-readback'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Exact live Worker and synthetic unauthenticated routes
+        shell: bash
+        run: |
+          set -euo pipefail
+          origin=https://inventory.supra.cc.cd
+          tmp="$(mktemp)"
+          trap 'rm -f "$tmp"' EXIT
+          health="$(curl -fsS --connect-timeout 5 --max-time 15 "$origin/health")"
+          jq -e '.status=="ok" and .source_commit=="b5678e66065f07bbd00c2446f3f0843cfc1bfacb" and .storage.ok==true and (.missing_bindings|length)==0' <<<"$health" >/dev/null
+          echo 'PDAM_EXACT_LIVE_SOURCE_HEALTH_PASS'
+          failed=0
+          check() {
+            local route="$1" expected="$2" expected_error="$3" payload="$4" code error
+            code="$(curl -sS --connect-timeout 5 --max-time 15 -o "$tmp" -w '%{http_code}' -H 'content-type: application/json' --data "$payload" "$origin$route")" || { echo "$route transport error"; failed=1; return; }
+            error="$(jq -r 'if type=="object" and (.error|type)=="string" and (.error|test("^[A-Z0-9_]{1,80}$")) then .error else "NON_CONTRACT_RESPONSE" end' "$tmp" 2>/dev/null || echo NON_JSON)"
+            printf '%s http=%s error=%s expected=%s/%s\n' "$route" "$code" "$error" "$expected" "$expected_error"
+            if [[ "$code" != "$expected" || "$error" != "$expected_error" ]]; then failed=1; fi
+          }
+          check /api/pda-manager/auth/login 401 INVALID_CREDENTIALS '{"username":"__synthetic_probe__","password":"invalid"}'
+          check /api/agent/pda-manager/v1/sync 401 PDA_MANAGER_AUTH_REQUIRED '{}'
+          check /api/pda/manager/v1/sync 401 DEVICE_CREDENTIAL_REQUIRED '{}'
+          check /api/pda-manager/setup/redeem 400 INVALID_SETUP_TICKET '{}'
+          test "$failed" = 0
+          echo PDAM_PRODUCTION_ROUTE_AND_UNAUTHENTICATED_BOUNDARY_PASS

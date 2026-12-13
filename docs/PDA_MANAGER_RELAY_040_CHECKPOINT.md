@@ -39,3 +39,9 @@ Release marker `D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE:`; the gate binds to e
 - 9f985642 exact Relay 49052446853, E086 49052446885, E126 49052447038, E127 49052447134, E541 49052447066, Authority 49052447173 and State 49052447141 PASS.
 - E055 direct workflow 49052447273 newly triggered by successor assertion repair, fails solely at historic E055 protected source pin preflight. Require explicit historic denial and independent Relay preflight; retain all E055 SQLite, E049, E169, D172, TypeScript checks; make direct workflow mandatory. Require every E109 and E175 native/emulator job to succeed.
 - No source business changes, new exact CI pending; no production deployment.
+
+## Production readback incident — 2026-12-13
+
+- PR1020 protected merge b5678e66065f07bbd00c2446f3f0843cfc1bfacb, tested head 9592ca59b7e80272a399cef84961ec71e9c93f00: 31 PASS / 8 exact baseline FAIL / 32 SKIPPED; all 13 Relay-required workflows PASS. Main ruleset requires authority and continuity, no bypass.
+- Worker deployment 49053004612: exact source gate, prior live base fence, wrangler deploy version 1af23cc8-8d80-4cbb-81c3-5a999cde3d0a, official and legacy health, storage/schema and existing auth/business/registry/Web checks PASS. Post-deploy PDA Manager negative route check FAIL; no individual status diagnostic. Production updated but Relay release not PASS.
+- Firestore 49053004697 and D172 signed APK 49053004708 explicitly denied before provider mutation. No Gateway or secret mutation. Direct execution DNS unavailable. Add read-only synthetic HTTPS verification workflow without provider credentials or data changes to isolate actual status/error. No release rights or Owner PASS.
