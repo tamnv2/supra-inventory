@@ -21,6 +21,14 @@ ALLOWED = {
     "service/src/pda-manager-relay.ts",
     "service/tests/pda-manager-relay.test.mjs",
     "tools/pda_manager_source_review.py",
+    "tools/d173_e097_startup_regression.mjs",
+    ".github/workflows/d173-e127-source.yml",
+    ".github/workflows/d173-e175-source.yml",
+    ".github/workflows/d173-e541-agent-lite.yml",
+    ".github/workflows/deploy-beta.yml",
+    "docs/OWNER_DECISIONS.md",
+    "ops/pda-manager-relay-release-authorization.json",
+    "tools/pda_manager_release_gate.py",
 }
 COMMANDS = {
     "E032": ["node","--test","--test-reporter=tap","tests/d173-e032-ui-code-only.test.mjs"],
@@ -50,14 +58,9 @@ def signature(command,cwd):
         "assertions":re.findall(r"^\s*at (?:.*?\()?((?:file://)?<TREE>/tests/[^\s)]+)",raw,re.M),
         "errors":re.findall(r"^(?:AssertionError|[A-Za-z]+Error)(?::[^\n]*)?$",raw,re.M),
     }
-def main():
-    event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-    pr=event["pull_request"]
-    head=pr["head"]["sha"]
-    require(pr["number"]==1020 and pr["head"]["ref"]=="feat/pda-manager-040-relay","exact PR")
-    require(pr["base"]["ref"]=="main" and pr["base"]["sha"]==BASE,"base changed; reconcile first")
-    require(pr["head"]["repo"]["full_name"]==pr["base"]["repo"]["full_name"]=="tamnv2/supra-inventory","repository")
+def verify_scope(head):
     require(git("rev-parse","HEAD^{tree}")==git("rev-parse",head+"^{tree}"),"checkout tree")
+    require(git("merge-base",BASE,head)==BASE,"candidate does not contain exact base")
     changed=set(git("diff","--name-only",BASE,head).splitlines())
     require(bool(changed) and changed<=ALLOWED,"unexpected source paths "+repr(sorted(changed-ALLOWED)))
     def old(path):
@@ -69,6 +72,15 @@ def main():
     core=Path("service/src/core.ts").read_text().replace('import { handlePdaManagerRelay } from "./pda-manager-relay";\n','',1).replace(
         "    const pdaManagerRelay = await handlePdaManagerRelay(this.state, request);\n    if (pdaManagerRelay) return pdaManagerRelay;\n\n","",1)
     require(core==old("service/src/core.ts"),"shared Core drift")
+
+def main():
+    event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+    pr=event["pull_request"]
+    head=pr["head"]["sha"]
+    require(pr["number"]==1020 and pr["head"]["ref"]=="feat/pda-manager-040-relay","exact PR")
+    require(pr["base"]["ref"]=="main" and pr["base"]["sha"]==BASE,"base changed; reconcile first")
+    require(pr["head"]["repo"]["full_name"]==pr["base"]["repo"]["full_name"]=="tamnv2/supra-inventory","repository")
+    verify_scope(head)
     print("PDAM_EXACT_SOURCE_ISOLATION_PASS (not deployment authorization)")
     evidence={"base":BASE,"head":head,"unchanged_other_source":True,"historical":{}}
     with tempfile.TemporaryDirectory() as d:

@@ -17,3 +17,13 @@ Main advanced 52 commits, including E542 official Agent Lite technical receipt. 
 - Last verified historic Worker deploy run 48983156759, source ed0eed478fe78aa8ded49280abd2efcacd3a8d6c, health PASS in its log. Direct current health unavailable in execution environment; current production source and required branch checks unverified. Dedicated release gate, full regression, client receipt wiring and authenticated production checks still required. Do not merge/deploy on this checkpoint alone.
 
 Device sync may send `received_policy_rev` and `applied_policy_rev` only after receipt and successful local application respectively. Manager device rows expose `policy_sent_rev`, `policy_received_rev`, `policy_applied_rev` (-1 means not reported); Manager must display them separately. History retention is at most 10,000 events; `history_floor` / `history_gap` expose unavailable prior history; current device state is authoritative. New Manager may register without old history. Historical loan route names remain for client compatibility; EXE need not operate lending/return. No production receipt or Owner PASS.
+
+## Dedicated production gate candidate
+
+- Owner 2026-12-13 approves exact PR1020 production Relay only; no new infrastructure, no D172/Stable/Gateway/Firebase Rules/WMS changes. Separate release grant, protected exact main merge and verified CI required.
+- Source repair 3f3a43ef8521bb2ccbe63898ae3c134eb5e00d0c: Relay CI 49051690546, D172 49051690351, E123 49051690563, Authority 49051690823, Project State 49051690585 PASS. Global historical failures remain visible; no global PASS.
+- Last deployed verified Worker ed0eed478fe78aa8ded49280abd2efcacd3a8d6c run 48983156759; GitHub compare ed0eed...ed4233d2 shows only ops/authority-manifest.json, ops/change-continuity/D173.json, ops/current-context.json, ops/project-state.json. Current live source must pass same exact pre-deploy fence.
+- New independent production gate and scoped E097/E127/E175/E541 preflight routing preserve old denial plus all existing runtime, security, D172 and source checks. No historical permission reused. Actual protected merge only after latest exact CI; no deployment from PR.
+- Existing deploy-beta path uses Relay-specific exact grant, live base fence, no Gateway/hostname/secret mutation, post-deploy public authentication-boundary probes. Authenticated production acceptance and client ACK wiring remain unverified.
+
+Release marker `D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE:`; the gate binds to exact protected PR1020 merge parents, equal source tree, current base and complete exact CI. Historical grants must still deny; the actual runtime tests are unchanged. No required check may be waived. New exact CI pending.

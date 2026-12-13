@@ -8,6 +8,9 @@ on:
       - 'service/tests/pda-manager-relay.test.mjs'
       - '.github/workflows/pda-manager-relay-ci.yml'
       - 'tools/pda_manager_source_review.py'
+      - 'tools/pda_manager_release_gate.py'
+      - 'ops/pda-manager-relay-release-authorization.json'
+      - '.github/workflows/deploy-beta.yml'
 permissions:
   contents: read
 jobs:
@@ -31,6 +34,12 @@ jobs:
           name: pda-manager-source-review
           path: pda-manager-source-review.json
           if-no-files-found: error
+      - name: Verify exact independent Owner release scope (no deployment)
+        run: |
+          python3 tools/pda_manager_release_gate.py --preflight
+          if python3 tools/pda_manager_release_gate.py --release; then
+            echo 'PR must never authorize production mutation'; exit 1
+          fi
       - name: Relay SQLite and protocol tests
         run: node --test service/tests/pda-manager-relay.test.mjs
       - name: Typecheck existing Worker
