@@ -13839,6 +13839,40 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    "production_readback_20261213": {
+      "date_vn": "2026-12-13",
+      "source_sha": "b5678e66065f07bbd00c2446f3f0843cfc1bfacb",
+      "source_pr": 1020,
+      "worker_run": 49053004612,
+      "worker_version": "1af23cc8-8d80-4cbb-81c3-5a999cde3d0a",
+      "facts": [
+        "PR1020 protected merge b5678e66065f07bbd00c2446f3f0843cfc1bfacb, tested head 9592ca59b7e80272a399cef84961ec71e9c93f00: 31 PASS / 8 exact baseline FAIL / 32 SKIPPED; all 13 Relay-required workflows PASS. Main ruleset requires authority and continuity, no bypass.",
+        "Worker deployment 49053004612: exact source gate, prior live base fence, wrangler deploy version 1af23cc8-8d80-4cbb-81c3-5a999cde3d0a, official and legacy health, storage/schema and existing auth/business/registry/Web checks PASS. Post-deploy PDA Manager negative route check FAIL; no individual status diagnostic. Production updated but Relay release not PASS.",
+        "Firestore 49053004697 and D172 signed APK 49053004708 explicitly denied before provider mutation. No Gateway or secret mutation. Direct execution DNS unavailable. Add read-only synthetic HTTPS verification workflow without provider credentials or data changes to isolate actual status/error. No release rights or Owner PASS."
+      ],
+      "status": "WORKER_DEPLOYED__RELAY_ROUTE_READBACK_FAIL",
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
+    },
+    "production_readback_result_20261213": {
+      "date_vn": "2026-12-13",
+      "source_pr": 1020,
+      "receipt_pr": 1023,
+      "source_sha": "b5678e66065f07bbd00c2446f3f0843cfc1bfacb",
+      "exact_ci_sha": "9592ca59b7e80272a399cef84961ec71e9c93f00",
+      "worker_run": 49053004612,
+      "readback_run": 49053255011,
+      "facts": [
+        "Independent live readback run 49053255011 job 150887044292 on diagnostic PR1023 head 236e3acaf1c7feda8721870b1e59b77f58fce54c, 2026-12-13 08:51 ICT: exact production source b5678e66065f07bbd00c2446f3f0843cfc1bfacb, health/storage/bindings PASS; four synthetic unauthenticated routes exact expected HTTP/error: login 401 INVALID_CREDENTIALS; Manager sync 401 PDA_MANAGER_AUTH_REQUIRED; device sync 401 DEVICE_CREDENTIAL_REQUIRED; setup redeem 400 INVALID_SETUP_TICKET.",
+        "Original deployment run 49053004612 remains FAIL at initial immediate Relay route probe; failure did not reproduce, original cause unknown because per-route status not logged. Do not reclassify original run as PASS. Existing Worker deployment/version and independent live API boundary verified; no re-deploy needed on this evidence alone.",
+        "Authenticated real Manager login, device enrollment and actual employee/session/app-policy application/OTP offline/clock recovery, plus Launcher PR41 client transport and trusted app-to-app provenance remain unverified. No real secret or personal data logged. Full RELAY PRODUCTION DONE, FIELD PASS and OWNER PASS withheld."
+      ],
+      "status": "WORKER_DEPLOYED__LIVE_PUBLIC_BOUNDARY_PASS__AUTHENTICATED_FIELD_PENDING",
+      "field_pass": false,
+      "owner_pass": false,
+      "privacy_safe": true
     }
   }
 }
