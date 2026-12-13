@@ -267,8 +267,11 @@ test("first-launch discovery requires exact authenticated manager approval, neve
   assert.equal((await f.a("approve-device",{device_key:f.key,credential_hash:"e".repeat(64)})).status,409);
   assert.equal((await f.a("approve-device",{device_key:f.key,credential_hash:f.hash})).status,200);
   assert.deepEqual((await request(token)).body,{approved:true});
-  assert.equal((await request(wrong)).status,409);
-  assert.equal((await f.a("pending-devices")).body.pending.length,0);
+  assert.deepEqual((await request(wrong)).body,{approved:false});
+  const recovery=(await f.a("pending-devices")).body.pending;
+  assert.equal(recovery.length,1);assert.equal(recovery[0].recovery,1);
+  assert.equal((await f.a("approve-device",{device_key:f.key,credential_hash:recovery[0].credential_hash})).status,409);
+  assert.equal((await f.d("sync")).status,200);
   assert.equal((await f.d("sync",{fleet_version:0})).body.fleet_secret.length,64);
   f.db.close();
 });
