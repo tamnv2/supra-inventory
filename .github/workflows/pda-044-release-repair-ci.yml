@@ -1,0 +1,25 @@
+name: PDA 044 release YAML repair CI
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  yaml-and-provenance:
+    if: github.event.pull_request.number == 1029 && github.event.pull_request.head.ref == 'fix/pda-044-deploy-yaml-gate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - name: Parse repaired workflow YAML
+        run: ruby -e 'require "yaml"; YAML.parse_file(ARGV.fetch(0)); puts "PDA_DEPLOY_YAML_PARSE_PASS"' .github/workflows/deploy-beta.yml
+      - name: Verify exact repair diff and original scope
+        run: python3 tools/pda_manager_044_release_gate.py --repair-preflight
+      - name: Test manual Owner and exact repair confirmation negative cases
+        run: python3 tools/pda_manager_044_release_gate.py --self-test

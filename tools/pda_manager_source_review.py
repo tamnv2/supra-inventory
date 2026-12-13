@@ -205,11 +205,16 @@ def main():
     successor=pr["number"]==1024 and pr["head"]["ref"]=="feat/pda-relay-simple-enrollment-042"
     maintenance=pr["number"]==1027 and pr["head"]["ref"]==BRANCH_043
     realtime=pr["number"]==1028 and pr["head"]["ref"]==BRANCH_044
-    require(realtime or maintenance or successor or (pr["number"]==1020 and pr["head"]["ref"]=="feat/pda-manager-040-relay"),"exact PR")
+    repair=pr["number"]==1029 and pr["head"]["ref"]=="fix/pda-044-deploy-yaml-gate"
+    require(repair or realtime or maintenance or successor or (pr["number"]==1020 and pr["head"]["ref"]=="feat/pda-manager-040-relay"),"exact PR")
     base_sha=BASE_043 if realtime and pr["base"]["ref"]=="main" else (BASE_044 if realtime else (BASE_043 if maintenance else (BASE_042 if successor else BASE)))
+    if repair:
+        from pda_manager_044_release_gate import ORIGINAL_MERGE, repair_preflight
+        base_sha=ORIGINAL_MERGE
     require((pr["base"]["ref"],pr["base"]["sha"]) in (((BRANCH_043,BASE_044),("main",BASE_043)) if realtime else (("main",base_sha),)),"base changed; reconcile first")
     require(pr["head"]["repo"]["full_name"]==pr["base"]["repo"]["full_name"]=="tamnv2/supra-inventory","repository")
-    if realtime: verify_044_scope(head)
+    if repair: repair_preflight()
+    elif realtime: verify_044_scope(head)
     elif maintenance: verify_043_scope(head)
     elif successor: verify_042_scope(head)
     else: verify_scope(head)

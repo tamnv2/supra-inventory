@@ -13898,5 +13898,19 @@
     "scope": "Isolated maintenance, owner-only fresh auth, no rollout; requires new exact scoped authorization, field acceptance and full checks.",
     "field_pass": false,
     "production_deployed": false
+  },
+  "parallel_pda_044_yaml_repair": {
+    "date_vn": "2026-12-13",
+    "status": "YAML_REPAIR_CANDIDATE__CI_PENDING__NO_DEPLOYMENT",
+    "pr": 1029,
+    "original_pr": 1028,
+    "original_source": "c6598acab33498fff63210bda418d94d9e3c91be",
+    "original_merge": "55e72180e753a6f7143861659999d811db2e36e7",
+    "launcher_merge": "7dcd1d090b3e97f4ebba6d4917421d5d5cdd3812",
+    "failed_dispatch_workflow": 49101465364,
+    "scope": "Syntax-only deploy expression repair, exact protected source provenance, existing CI checks and canonical checkpoint. No runtime, D172, Agent, credentials, signing, deployment or rollout changes.",
+    "field_pass": false,
+    "owner_pass": false,
+    "production_deployed": false
   }
 }
