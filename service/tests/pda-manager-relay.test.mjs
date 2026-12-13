@@ -317,6 +317,9 @@ test("owner maintenance requires fresh owner, physical identity and idle loan; c
   assert.equal(claim.status,200);assert.equal(claim.body.device_key,f.key);
   assert.equal((await f.d("maintenance-claim",{request_id:id,local_idle:true,owner_present:true})).status,409);
   assert.equal((await f.d("maintenance-result",{request_id:id,status:"REVOKE_PASS",owner_present:true,admin_present:false,policy_released:true,guard_released:true})).status,409);
+  const partial={request_id:id,status:"REVOKE_PARTIAL",owner_present:false,admin_present:true,policy_released:true,guard_released:false};
+  assert.equal((await f.d("maintenance-result",partial)).status,200);
+  assert.equal((await a("maintenance-status",{device_key:f.key,request_id:id})).body.status,"REVOKE_PARTIAL");
   const result={request_id:id,status:"REVOKE_PASS",owner_present:false,admin_present:false,policy_released:true,guard_released:true};
   assert.equal((await f.d("maintenance-result",result)).status,200);
   assert.equal((await f.d("maintenance-result",result)).status,200);
@@ -543,6 +546,7 @@ test("remote APK distribution is owner-authorized, immutable, target-scoped and 
     assert.equal((await result("installed")).status,409);
     assert.equal((await result("downloading")).status,200);
     assert.equal((await result("installing")).status,200);
+    assert.equal((await a("apk-cancel",{job_id:id})).body.error,"APK_INSTALL_IN_PROGRESS");
     assert.equal((await result("installed",{installed_version:2,installed_cert:"f".repeat(64)})).status,409);
     assert.equal((await result("awaiting_confirmation")).status,200);
     assert.equal((await result("installed",{installed_version:2,installed_cert:cert})).status,200);
@@ -550,5 +554,30 @@ test("remote APK distribution is owner-authorized, immutable, target-scoped and 
     assert.equal((await result("failed")).status,409);
     assert.deepEqual((await f.d("sync",{apk_v1:true})).body.apk_jobs,[]);
     assert.equal((await a("apk-status",{job_id:id})).body.targets[0].status,"installed");
+  }finally{f.db.close();}
+});
+
+test("serial recovery rejects duplicate key, changed model and preserves existing lock/policy/loan",async()=>{
+  const f=fixture();
+  try{
+    await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+    await f.d("sync",{timed_lock_v1:true});
+    const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
+    await f.a("timed-lock",{device_keys:[f.key],minutes:5});
+    await f.a("policy",{device_key:f.key,package_name:"test.app",cert_hash:"d".repeat(64),allowed:true,expected_revision:0});
+    const token="e".repeat(64),digest=createHash("sha256").update(token).digest("hex");
+    const record={serial_normalized:"SYNTHETIC-a",model:"TEST"};
+    f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(JSON.stringify(record),"pda_registry:"+f.other);
+    assert.equal((await f.call("setup","request",{device_key:f.other,device_token:token},{})).body.error,"PDA_SERIAL_CONFLICT");
+    assert.equal((await f.call("setup","request",{device_key:f.key,device_token:token},{})).body.approved,false);
+    f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(JSON.stringify({...record,model:"OTHER"}),"pda_registry:"+f.key);
+    assert.equal((await f.a("approve-device",{device_key:f.key,credential_hash:digest,recover:true})).body.error,"PDA_IDENTITY_CHANGED");
+    f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(JSON.stringify(record),"pda_registry:"+f.key);
+    assert.equal((await f.a("approve-device",{device_key:f.key,credential_hash:digest,recover:true})).status,200);
+    assert.equal((await f.d("sync",{})).status,401);
+    const restored=await f.d("sync",{policy_rev:-1,timed_lock_v1:true},f.key,token);
+    assert.equal(restored.status,200);assert.equal(restored.body.session,loan.body.session);
+    assert.equal(restored.body.timed_lock.revision,1);assert.equal(restored.body.policy[0].package_name,"test.app");
+    assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_device").get().n,1);
   }finally{f.db.close();}
 });

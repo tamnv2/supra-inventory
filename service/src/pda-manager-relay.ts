@@ -184,6 +184,8 @@ function apkAdmin(s:DurableObjectState,op:string,b:Body,actor:string,authHash:st
     return ok({...manifest,dispatched:Number(row.dispatched)===1,uploaded_chunks:Number(first(s,"SELECT COUNT(*) AS n FROM pdam_apk_chunk WHERE job_id=?",id)?.n||0),targets:targets.map(t=>({...t,status:apkTerminal(str(t.status))?t.status:Number(row.cancelled)?"cancelled":now>=manifest.expires_at?"expired":t.status}))});
   }
   if(op==="apk-cancel"){
+    if(Number(row.cancelled))return ok({cancelled:true});
+    if(first(s,"SELECT device_key FROM pdam_apk_target WHERE job_id=? AND status IN (\'installing\',\'awaiting_confirmation\')",id))return fail(409,"APK_INSTALL_IN_PROGRESS");
     q.exec("UPDATE pdam_apk SET cancelled=1 WHERE job_id=?",id);
     q.exec("DELETE FROM pdam_apk_chunk WHERE job_id=?",id);bump(s);return ok({cancelled:true});
   }
@@ -220,6 +222,7 @@ function apkDevice(s:DurableObjectState,op:string,b:Body,d:Row):Result{
     if(Number(row.cancelled)||Date.now()>=manifest.expires_at)return fail(409,"APK_JOB_INACTIVE");
     const next:Record<string,string[]>={pending:["downloading","failed","skipped"],downloading:["downloading","awaiting_confirmation","installing","failed","skipped"],awaiting_confirmation:["awaiting_confirmation","installing","installed","failed","declined"],installing:["installing","awaiting_confirmation","installed","failed","declined"]};
     if(!next[prior]?.includes(status))return fail(409,"APK_RESULT_OUT_OF_ORDER");
+    if(status==="installing"&&prior!=="installing"&&(!idle(d)||activeMaintenance(s,key)))return fail(409,"APK_DEVICE_UNAVAILABLE");
     if(status==="installed"&&(int(b.installed_version)!==manifest.version_code||str(b.installed_cert)!==manifest.cert_hash))return fail(409,"APK_INSTALL_NOT_VERIFIED");
     if(status==="skipped"&&(int(b.installed_version)<manifest.version_code||str(b.installed_cert)!==manifest.cert_hash))return fail(409,"APK_INSTALL_NOT_VERIFIED");
     if(prior!==status||str(row.error_code)!==error){q.exec("UPDATE pdam_apk_target SET status=?,error_code=? WHERE job_id=? AND device_key=?",status,error,id,key);bump(s);}
@@ -473,7 +476,7 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
       if(!["REVOKE_PASS","REVOKE_PARTIAL"].includes(status))return fail(400,"INVALID_RESULT");
       if(status==="REVOKE_PASS"&&(b.owner_present!==false||b.admin_present!==false||b.policy_released!==true||b.guard_released!==true))return fail(409,"REVOKE_PARTIAL");
       if(str(row.status)===status)return ok({requestId:id,status,errorCode:row.error_code});
-      if(str(row.status)!=="CLAIMED")return fail(409,"INVALID_REQUEST_STATE");
+      if(str(row.status)!=="CLAIMED"&&!(str(row.status)==="REVOKE_PARTIAL"&&status==="REVOKE_PASS"))return fail(409,"INVALID_REQUEST_STATE");
       const errorCode=status==="REVOKE_PASS"?"":"LOCAL_VERIFICATION_FAILED";
       q.exec("UPDATE pdam_owner_maintenance SET status=?,updated_at=?,error_code=? WHERE request_id=?",status,Date.now(),errorCode,id);
       return ok({requestId:id,status,errorCode});
@@ -583,7 +586,7 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
       if(pending.some(item=>Number(item.sent_at)===0))bump(s);
       notices=pending.map(item=>({message_id:str(item.message_id),text:str(item.text),remaining_ms:Math.max(0,Number(item.expires_at)-now),displayed:Number(item.displayed_at)>0}));
     }
-    const apk_jobs=b.apk_v1===true?(idle(d)&&!activeMaintenance(s,key)?q.exec<Row>("SELECT a.* FROM pdam_apk a JOIN pdam_apk_target t ON a.job_id=t.job_id WHERE t.device_key=? AND a.dispatched=1 AND a.cancelled=0 AND a.expires_at>? AND t.status IN ('pending','downloading','awaiting_confirmation','installing') ORDER BY a.job_id LIMIT 1",key,Date.now()).toArray().map(apkManifest):[]):undefined;
+    const apk_jobs=b.apk_v1===true?(idle(d)&&!activeMaintenance(s,key)?q.exec<Row>("SELECT a.*,t.status FROM pdam_apk a JOIN pdam_apk_target t ON a.job_id=t.job_id WHERE t.device_key=? AND a.dispatched=1 AND a.cancelled=0 AND a.expires_at>? AND t.status IN ('pending','downloading','awaiting_confirmation','installing') ORDER BY a.job_id LIMIT 1",key,Date.now()).toArray().map(row=>({...apkManifest(row),status:str(row.status),remaining_ms:Math.max(0,Number(row.expires_at)-Date.now())})):[]):undefined;
     return ok({owner_maintenance,timed_lock,notices,apk_jobs,employee_codes,fleet_version,fleet_secret,server_now_ms:Date.now(),device_key:key,loan_rev:current,session:str(d.session),employee_code:str(d.employee),full_name:str(d.full_name),contractor:str(d.contractor),
       return_pending:Number(d.return_pending)===1,conflict_session:str(d.conflict_session),conflict_discard:Number(d.conflict_discard)===1,policy_rev:revision,policy,
       policy_sent_rev:nextSent,policy_received_rev:received,policy_applied_rev:applied});
