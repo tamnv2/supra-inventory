@@ -48,6 +48,14 @@ function employee(s:DurableObjectState,code:string):Row|undefined{
   const rows=s.storage.sql.exec<Row>("SELECT employee_code,display_name,COALESCE(contractor_name,'') AS contractor_name FROM users WHERE lower(employee_code)=lower(?) AND status='ACTIVE' AND role NOT IN('ROOT','OBPP_COORDINATOR') LIMIT 2",code).toArray();
   return rows.length===1&&str(rows[0].display_name).trim()?rows[0]:undefined;
 }
+// Android 10+ may deny physical serial access to ordinary apps. Keep the
+// registry key unchanged; visibly distinguish the fallback from real serial.
+function discoveryIdentity(info:Body):string{
+  const serial=str(info.serial_normalized);
+  if(serial)return serial;
+  const id=str(info.primary_identifier).trim().toUpperCase();
+  return str(info.identifier_source)==="ANDROID_ID"&&/^[A-F0-9]{4,32}$/.test(id)?"ID:"+id:"";
+}
 function device(s:DurableObjectState,key:string){return first(s,"SELECT * FROM pdam_device WHERE device_key=?",key);}
 function safeDevice(r:Row){
   const {credential_hash:_secret,apps_json,last_returned_session:_returned,last_discarded_session:_discarded,...safe}=r;
@@ -148,7 +156,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string):Result
     const record=first(s,"SELECT value_json FROM app_config WHERE key=?","pda_registry:"+key);
     if(!record)return fail(404,"PDA_NOT_REGISTERED");
     const info=JSON.parse(str(record.value_json)) as Body;
-    if(str(info.serial_normalized)!==str(pending.serial)||str(info.model)!==str(pending.model))return fail(409,"PDA_IDENTITY_CHANGED");
+    if(discoveryIdentity(info)!==str(pending.serial)||str(info.model)!==str(pending.model))return fail(409,"PDA_IDENTITY_CHANGED");
     const existing=device(s,key);
     if(existing&&!equal(digest,str(existing.credential_hash)))return fail(409,"PDA_ALREADY_ENROLLED");
     if(!existing){
@@ -379,7 +387,7 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
         const record=first(s,"SELECT value_json FROM app_config WHERE key=?","pda_registry:"+key);
         if(!record)return fail(409,"PDA_REGISTRY_NOT_READY");
         const info=JSON.parse(str(record.value_json)) as Body;
-        const serial=str(info.serial_normalized),model=str(info.model);
+        const serial=discoveryIdentity(info),model=str(info.model);
         if(!serial||!model)return fail(409,"PDA_IDENTITY_INCOMPLETE");
         // Pending discovery is not authorization. No employee data, keys or
         // device access are returned until an authenticated Manager approves

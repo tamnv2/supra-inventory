@@ -272,3 +272,15 @@ test("first-launch discovery requires exact authenticated manager approval, neve
   assert.equal((await f.d("sync",{fleet_version:0})).body.fleet_secret.length,64);
   f.db.close();
 });
+
+test("discovery preserves Android ID fallback visibly without inventing a hardware serial",async()=>{
+  const f=fixture(),token="c".repeat(64);
+  f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(JSON.stringify({serial_normalized:"",identifier_source:"ANDROID_ID",primary_identifier:"1234567890abcdef",model:"TEST PHONE"}),"pda_registry:"+f.key);
+  assert.equal((await f.call("setup","request",{device_key:f.key,device_token:token},{})).status,200);
+  await f.a("register");
+  const p=(await f.a("pending-devices")).body.pending[0];
+  assert.equal(p.serial,"ID:1234567890ABCDEF");
+  assert.equal((await f.a("approve-device",{device_key:f.key,credential_hash:f.hash})).status,200);
+  assert.equal((await f.a("sync",{state_cursor:0})).body.devices[0].serial,p.serial);
+  f.db.close();
+});
