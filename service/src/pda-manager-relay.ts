@@ -34,6 +34,9 @@ function init(s:DurableObjectState){
   q.exec("CREATE TABLE IF NOT EXISTS pdam_fleet_key(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,secret TEXT NOT NULL)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_setup_ticket(ticket_hash TEXT PRIMARY KEY,serial TEXT NOT NULL,expires_at INTEGER NOT NULL,device_key TEXT NOT NULL DEFAULT '',credential_hash TEXT NOT NULL DEFAULT '')");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_pending_device(device_key TEXT NOT NULL, credential_hash TEXT NOT NULL, serial TEXT NOT NULL, model TEXT NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY(device_key,credential_hash))");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_maintenance_cap(device_key TEXT PRIMARY KEY,seen_at INTEGER NOT NULL,owner_present INTEGER NOT NULL)");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_owner_maintenance(request_id TEXT PRIMARY KEY,device_key TEXT NOT NULL,actor TEXT NOT NULL,auth_hash TEXT NOT NULL,loan_rev INTEGER NOT NULL,expires_at INTEGER NOT NULL,status TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,error_code TEXT NOT NULL DEFAULT '')");
+  q.exec("CREATE INDEX IF NOT EXISTS pdam_maintenance_device ON pdam_owner_maintenance(device_key,created_at)");
   ready.add(s);
 }
 function first(s:DurableObjectState,sql:string,...args:SqlStorageValue[]):Row|undefined{
@@ -102,7 +105,39 @@ function fleetKey(s:DurableObjectState,rotate=false):Row{
   }
   return row;
 }
-function admin(s:DurableObjectState,operation:string,b:Body,actor:string):Result{
+function maintenanceRow(s:DurableObjectState,key:string){
+  return first(s,"SELECT * FROM pdam_owner_maintenance WHERE device_key=? ORDER BY created_at DESC,request_id DESC LIMIT 1",key);
+}
+function idle(d:Row):boolean{return !str(d.session)&&!Number(d.return_pending)&&!str(d.conflict_session);}
+function physical(s:DurableObjectState,key:string,d:Row):boolean{
+  const raw=first(s,"SELECT value_json FROM app_config WHERE key=?","pda_registry:"+key);
+  if(!raw)return false;
+  try{
+    const i=JSON.parse(str(raw.value_json)) as Body;
+    const model=str(i.model),fp=str(i.build_fingerprint);
+    return /^(?:NLS[- ]?MT90|MT90|DT50)$/i.test(model)&&model===str(d.model)&&
+      !!str(i.serial_normalized)&&str(i.serial_normalized)===str(d.serial)&&!!fp&&
+      !/generic|emulator|sdk_gphone|goldfish|ranchu|test-keys/i.test(fp);
+  }catch{return false;}
+}
+function maintenanceStatus(row:Row):string{
+  if(str(row.status)==="REQUESTED"&&Number(row.expires_at)<=Date.now())return "EXPIRED";
+  if(str(row.status)==="CLAIMED"&&Number(row.expires_at)<=Date.now())return "REVOKE_PARTIAL";
+  if(["REQUESTED","CLAIMED"].includes(str(row.status)))return "IN_PROGRESS";
+  return str(row.status);
+}
+function activeMaintenance(s:DurableObjectState,key:string):boolean{
+  const row=maintenanceRow(s,key);
+  return !!row&&["IN_PROGRESS","REVOKE_PARTIAL","REVOKE_PASS"].includes(maintenanceStatus(row));
+}
+function maintenanceActor(s:DurableObjectState,actor:string,hash:string):boolean{
+  if(!keyRe.test(hash))return false;
+  const a=first(s,"SELECT actor,expires_at FROM pdam_auth_session WHERE token_hash=?",hash);
+  const u=first(s,"SELECT status,role,employee_code FROM users WHERE user_id=?",actor);
+  return !!a&&str(a.actor)===actor&&Number(a.expires_at)>Date.now()&&
+    !!u&&str(u.status)==="ACTIVE"&&["ROOT","ADMIN","PICKPACK_ADMIN"].includes(str(u.role))&&str(u.employee_code).toLowerCase()==="tamnv2";
+}
+function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHash=""):Result{
   const q=s.storage.sql, id=str(b.client_id), key=str(b.device_key);
   if(operation==="employee"){
     const code=str(b.employee_code).trim();
@@ -140,6 +175,29 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string):Result
   }
   const m=manager(s,id,actor);
   if(!m)return fail(403,"MANAGER_NOT_REGISTERED");
+  if(operation==="maintenance-status"||operation==="maintenance-request"){
+    const d=device(s,key);
+    if(!d||!keyRe.test(key))return fail(404,"DEVICE_MISMATCH");
+    if(!maintenanceActor(s,actor,authHash))return fail(403,"AUTH_DENIED");
+    const prior=maintenanceRow(s,key);
+    if(operation==="maintenance-status"){
+      if(!prior||str(b.request_id)!==str(prior.request_id))return fail(404,"DEVICE_MISMATCH");
+      return ok({requestId:prior.request_id,status:maintenanceStatus(prior),errorCode:prior.error_code});
+    }
+    const session=first(s,"SELECT expires_at FROM pdam_auth_session WHERE token_hash=?",authHash)!;
+    if(Number(session.expires_at)-Date.now()<12*60*60_000-5*60_000)return fail(401,"AUTH_REQUIRED");
+    if(!idle(d))return fail(409,"ACTIVE_LOAN");
+    if(!physical(s,key,d))return fail(409,"DEVICE_MISMATCH");
+    if(str(b.serial)!==str(d.serial)||str(b.model)!==str(d.model))return fail(409,"DEVICE_MISMATCH");
+    if(prior&&activeMaintenance(s,key))return fail(409,"MAINTENANCE_ALREADY_PENDING");
+    const capability=first(s,"SELECT * FROM pdam_maintenance_cap WHERE device_key=?",key);
+    if(!capability)return fail(409,"UNSUPPORTED");
+    if(Number(capability.seen_at)<Date.now()-180_000)return fail(409,"OFFLINE");
+    if(!Number(capability.owner_present))return fail(409,"UNSUPPORTED");
+    const requestId=crypto.randomUUID(),now=Date.now(),expires=now+180_000;
+    q.exec("INSERT INTO pdam_owner_maintenance VALUES(?,?,?,?,?,?,?,?,?,?)",requestId,key,actor,authHash,Number(d.loan_rev),expires,"REQUESTED",now,now,"");
+    return ok({requestId,status:"IN_PROGRESS",errorCode:"",expires_at:expires});
+  }
   if(operation==="fleet-key"||operation==="rotate-fleet-key"){
     const row=fleetKey(s,operation==="rotate-fleet-key");
     return ok({key_version:Number(row.version),secret:str(row.secret),server_now_ms:Date.now()});
@@ -252,7 +310,39 @@ function conflict(s:DurableObjectState,d:Row,session:string,code:string,status:n
 }
 function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result{
   const q=s.storage.sql,key=str(d.device_key), current=Number(d.loan_rev);
+  if(operation==="maintenance-claim"||operation==="maintenance-result"){
+    const row=maintenanceRow(s,key),id=str(b.request_id);
+    if(!row||id!==str(row.request_id)||!uuidRe.test(id))return fail(409,"DEVICE_MISMATCH");
+    if(operation==="maintenance-result"){
+      const status=str(b.status);
+      if(!["REVOKE_PASS","REVOKE_PARTIAL"].includes(status))return fail(400,"INVALID_RESULT");
+      if(status==="REVOKE_PASS"&&(b.owner_present!==false||b.admin_present!==false||b.policy_released!==true))return fail(409,"REVOKE_PARTIAL");
+      if(str(row.status)===status)return ok({requestId:id,status,errorCode:row.error_code});
+      if(str(row.status)!=="CLAIMED")return fail(409,"INVALID_REQUEST_STATE");
+      const errorCode=status==="REVOKE_PASS"?"":"LOCAL_VERIFICATION_FAILED";
+      q.exec("UPDATE pdam_owner_maintenance SET status=?,updated_at=?,error_code=? WHERE request_id=?",status,Date.now(),errorCode,id);
+      return ok({requestId:id,status,errorCode});
+    }
+    if(str(row.status)!=="REQUESTED")return fail(409,"INVALID_REQUEST_STATE");
+    if(Number(row.expires_at)<=Date.now())return fail(409,"EXPIRED");
+    if(!maintenanceActor(s,str(row.actor),str(row.auth_hash)))return fail(403,"AUTH_DENIED");
+    if(!idle(d)||Number(d.loan_rev)!==Number(row.loan_rev))return fail(409,"ACTIVE_LOAN");
+    if(!physical(s,key,d)||b.local_idle!==true||b.owner_present!==true)return fail(409,"DEVICE_MISMATCH");
+    const expires=Math.min(Date.now()+30_000,Number(row.expires_at));
+    q.exec("UPDATE pdam_owner_maintenance SET status='CLAIMED',updated_at=?,expires_at=? WHERE request_id=?",Date.now(),expires,id);
+    return ok({requestId:id,device_key:key,action:"REVOKE_LAUNCHER_OWNER",ttl_ms:expires-Date.now(),status:"IN_PROGRESS"});
+  }
   if(operation==="sync"){
+    let owner_maintenance:unknown=undefined;
+    if(b.maintenance_v1===true&&physical(s,key,d)){
+      const now=Date.now(),owner=b.owner_present===true?1:0;
+      const prior=first(s,"SELECT seen_at,owner_present FROM pdam_maintenance_cap WHERE device_key=?",key);
+      if(!prior||Number(prior.owner_present)!==owner||now-Number(prior.seen_at)>30_000)
+        q.exec("INSERT INTO pdam_maintenance_cap VALUES(?,?,?) ON CONFLICT(device_key) DO UPDATE SET seen_at=excluded.seen_at,owner_present=excluded.owner_present",key,now,owner);
+      const row=maintenanceRow(s,key);
+      if(row&&str(row.status)==="REQUESTED"&&maintenanceStatus(row)==="IN_PROGRESS")
+        owner_maintenance={requestId:row.request_id,action:"REVOKE_LAUNCHER_OWNER",device_key:key};
+    }
     const revision=Number(meta(s).policy_rev),sent=Number(d.policy_sent_rev);
     let received=Number(d.policy_received_rev),applied=Number(d.policy_applied_rev);
     if(b.received_policy_rev!==undefined){
@@ -285,7 +375,7 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
       const rev=bump(s);
       q.exec("UPDATE pdam_device SET policy_sent_rev=?,policy_received_rev=?,policy_applied_rev=?,state_rev=? WHERE device_key=?",nextSent,received,applied,rev,key);
     }
-    return ok({employee_codes,fleet_version,fleet_secret,server_now_ms:Date.now(),device_key:key,loan_rev:current,session:str(d.session),employee_code:str(d.employee),
+    return ok({owner_maintenance,employee_codes,fleet_version,fleet_secret,server_now_ms:Date.now(),device_key:key,loan_rev:current,session:str(d.session),employee_code:str(d.employee),
       return_pending:Number(d.return_pending)===1,conflict_session:str(d.conflict_session),conflict_discard:Number(d.conflict_discard)===1,policy_rev:revision,policy,
       policy_sent_rev:nextSent,policy_received_rev:received,policy_applied_rev:applied});
   }
@@ -326,6 +416,7 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
     return ok({discarded:true,session:b.session});
   }
   if(operation==="borrow"||operation==="offline-borrow"){
+    if(activeMaintenance(s,key))return fail(409,"MAINTENANCE_IN_PROGRESS");
     const code=str(b.employee_code).trim(),requested=str(b.session);
     if(!employeeRe.test(code))return fail(400,"INVALID_EMPLOYEE_CODE");
     const offline=operation==="offline-borrow";
@@ -452,7 +543,7 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
   if(match[1]==="admin"){
     if(!actor)return reply(fail(401,"ADMIN_REQUIRED"));
     init(s);
-    return reply(s.storage.transactionSync(()=>admin(s,match[2],b,actor)));
+    return reply(s.storage.transactionSync(()=>admin(s,match[2],b,actor,request.headers.get("x-pdam-maintenance-auth")||"")));
   }
   const key=request.headers.get("x-pdam-device")||"",token=request.headers.get("x-pdam-token")||"";
   if(!keyRe.test(key)||!keyRe.test(token))return reply(fail(401,"DEVICE_CREDENTIAL_REQUIRED"));

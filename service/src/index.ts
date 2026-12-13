@@ -2910,8 +2910,8 @@ export default {
         return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/setup/"+(url.pathname.endsWith("/request")?"request":"redeem"),
           {method:"POST",headers:{"content-type":"application/json"},body:raw});
       }
-      const pdamAdmin = /^\/api\/agent\/pda-manager\/v1\/(employee|register|enroll|sync|ack|limit|policy|return|resolve-conflict|fleet-key|rotate-fleet-key|setup-ticket|pending-devices|approve-device)$/.exec(url.pathname);
-      const pdamDevice = /^\/api\/pda\/manager\/v1\/(sync|apps|borrow|offline-borrow|return-ack|conflict-ack|local-policy)$/.exec(url.pathname);
+      const pdamAdmin = /^\/api\/agent\/pda-manager\/v1\/(employee|register|enroll|sync|ack|limit|policy|return|resolve-conflict|fleet-key|rotate-fleet-key|setup-ticket|pending-devices|approve-device|maintenance-request|maintenance-status)$/.exec(url.pathname);
+      const pdamDevice = /^\/api\/pda\/manager\/v1\/(sync|apps|borrow|offline-borrow|return-ack|conflict-ack|local-policy|maintenance-claim|maintenance-result)$/.exec(url.pathname);
       if (pdamAdmin || pdamDevice) {
         if(request.method!=="POST")return json({error:"METHOD_NOT_ALLOWED"},405);
         const headers=new Headers({"content-type":"application/json"});
@@ -2925,6 +2925,11 @@ export default {
           const operator=await getUserById(env,actor);
           if(!pdamEligible(operator))return json({error:"PDA_MANAGER_OPERATOR_REQUIRED"},403);
           if(pdamAdmin[1]==="rotate-fleet-key"&&privilegedLoginName(operator)!=="tamnv2")return json({error:"OWNER_REQUIRED"},403);
+          if(pdamAdmin[1].startsWith("maintenance-")){
+            if(privilegedLoginName(operator)!=="tamnv2")return json({error:"OWNER_REQUIRED"},403);
+            const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(token))),x=>x.toString(16).padStart(2,"0")).join("");
+            headers.set("x-pdam-maintenance-auth",hash);
+          }
           headers.set("x-pdam-actor",operator.user_id);
         }else{
           const key=request.headers.get("x-pda-device-key")||"";
