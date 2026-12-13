@@ -45,7 +45,7 @@ on:
         required: false
         type: string
       pda_044_confirmation:
-        description: 'DUYET PDA 044 WORKER ONLY <exact source SHA>'
+        description: 'DUYET PDA 044 WORKER ONLY <source SHA> REPAIR <repair SHA> for the YAML repair'
         required: false
         type: string
 
