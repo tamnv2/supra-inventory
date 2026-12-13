@@ -201,7 +201,7 @@ def realtime_preflight():
 BASE_UNIFIED_LOCK = "e2d63c59542e8783a6751554d47f0f2496eda949"
 BRANCH_UNIFIED_LOCK = "feature/pdam-unified-lock-receipt"
 ALLOWED_UNIFIED_LOCK = {
-    "service/src/pda-manager-relay.ts", "service/tests/pda-manager-relay.test.mjs",
+    "service/src/index.ts", "service/src/pda-manager-relay.ts", "service/tests/pda-manager-relay.test.mjs",
     "ops/project-state.json", "tools/pda_manager_source_review.py",
     ".github/workflows/pda-manager-relay-ci.yml",
 }
@@ -211,9 +211,20 @@ def verify_unified_lock_scope(head):
     changed=set(git("diff","--name-only",BASE_UNIFIED_LOCK,head).splitlines())
     require(bool(changed) and changed<=ALLOWED_UNIFIED_LOCK,"unified lock scope "+repr(sorted(changed-ALLOWED_UNIFIED_LOCK)))
     require({"service/src/pda-manager-relay.ts","service/tests/pda-manager-relay.test.mjs"}<=changed,"unified lock source and test required")
-    # The public authentication, shared Core, Web, Agent, D172 and provider
-    # source must be byte-identical. No release grants may be inherited.
-    for path in ("service/src/index.ts","service/src/core.ts","service/src/privileged-auth.ts","ops/project-scope.json"):
+    # Owner-approved notice routes reuse the exact existing authenticated PDA
+    # boundary. Permit only these three literal route additions; every other
+    # byte of the Worker (including authentication and limits) must match.
+    expected=subprocess.check_output(["git","show",BASE_UNIFIED_LOCK+":service/src/index.ts"],cwd=ROOT).decode()
+    for before,after in (
+        ("|maintenance-status|timed-lock)$/.exec(url.pathname);","|maintenance-status|timed-lock|notice-send|notice-status)$/.exec(url.pathname);"),
+        ("|maintenance-result|maintenance-device-status)$/.exec(url.pathname);","|maintenance-result|maintenance-device-status|notice-ack)$/.exec(url.pathname);"),
+    ):
+        require(expected.count(before)==1,"unified notice exact route anchor")
+        expected=expected.replace(before,after,1)
+    require(Path("service/src/index.ts").read_text()==expected,"unified notice Worker drift")
+    # Shared Core, auth, Web, Agent, D172 and provider remain protected.
+    # No release grants may be inherited.
+    for path in ("service/src/core.ts","service/src/privileged-auth.ts","ops/project-scope.json"):
         require(git("rev-parse",head+":"+path)==git("rev-parse",BASE_UNIFIED_LOCK+":"+path),"unified lock protected "+path)
     print("PDAM_UNIFIED_LOCK_EXACT_SOURCE_PASS__NO_DEPLOY_PERMISSION")
 
