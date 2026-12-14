@@ -54,6 +54,9 @@ function init(s:DurableObjectState){
   q.exec("CREATE INDEX IF NOT EXISTS pdam_apk_device ON pdam_apk_target(device_key,status)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_reapproval(device_key TEXT PRIMARY KEY, revision INTEGER NOT NULL, actor TEXT NOT NULL, requested_at INTEGER NOT NULL, ack_at INTEGER NOT NULL DEFAULT 0)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_reapproval_cap(device_key TEXT PRIMARY KEY)");
+  // Minimal deletion marker only; no employee, device credential, or policy content.
+  // Creation is reserved for the later authenticated, offline-safe deletion transaction.
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_device_deleted(device_key TEXT PRIMARY KEY,state_rev INTEGER NOT NULL UNIQUE)");
   ready.add(s);
 }
 function first(s:DurableObjectState,sql:string,...args:SqlStorageValue[]):Row|undefined{
@@ -386,7 +389,12 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     if(stateCursor<0||stateCursor>Number(meta(s).state_rev))return fail(400,"INVALID_STATE_CURSOR");
     const floor=historyFloor(s),ack=Number(m.ack_seq),after=Math.max(ack,floor);
     const events=q.exec<Row>("SELECT seq,payload FROM pdam_events WHERE seq>? ORDER BY seq LIMIT 100",after).toArray();
-    const devices=q.exec<Row>("SELECT * FROM pdam_device WHERE state_rev>? ORDER BY state_rev LIMIT 100",stateCursor).toArray();
+    const live=q.exec<Row>("SELECT * FROM pdam_device WHERE state_rev>? ORDER BY state_rev LIMIT 100",stateCursor).toArray();
+    const deleted=q.exec<Row>("SELECT device_key,state_rev FROM pdam_device_deleted WHERE state_rev>? ORDER BY state_rev LIMIT 100",stateCursor).toArray();
+    // A legacy Manager cannot apply removal from its SQLite snapshot.
+    // Never silently advance its cursor beyond an unapplied deletion.
+    if(deleted.length&&b.delete_v1!==true)return fail(409,"PDA_MANAGER_UPGRADE_REQUIRED");
+    const devices=[...live.map(d=>safeDevice(s,d)),...deleted.map(d=>({device_key:d.device_key,state_rev:d.state_rev,deleted:true}))].sort((a,b)=>Number(a.state_rev)-Number(b.state_rev)).slice(0,100);
     const delivered=events.length?Number(events[events.length-1].seq):after;
     if(delivered>Number(m.delivered_seq))q.exec("UPDATE pdam_managers SET delivered_seq=? WHERE client_id=?",delivered,id);
     const policy_rev=Number(meta(s).policy_rev);
@@ -397,7 +405,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       ?q.exec<Row>("SELECT device_key,package_name,cert_hash,allowed FROM pdam_policy ORDER BY device_key,package_name,cert_hash LIMIT 10001").toArray():undefined;
     if(policy&&policy.length>10000)return fail(503,"MANAGER_POLICY_TOO_LARGE");
     return ok({events:events.map(e=>({seq:Number(e.seq),event:JSON.parse(str(e.payload))})),
-      devices:devices.map(d=>safeDevice(s,d)),state_cursor:devices.length?Number(devices[devices.length-1].state_rev):Number(meta(s).state_rev),
+      devices,state_cursor:devices.length?Number(devices[devices.length-1].state_rev):Number(meta(s).state_rev),
       policy_rev,policy,history_floor:after,history_gap:ack<floor,more:events.length===100||devices.length===100});
   }
   if(operation==="ack"){
