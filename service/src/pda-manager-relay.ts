@@ -163,7 +163,7 @@ function activeMaintenance(s:DurableObjectState,key:string):boolean{
 }
 function deletionBusy(s:DurableObjectState,key:string,d:Row):boolean{
   return !idle(d)||activeMaintenance(s,key)||Number(timedLock(s,key)?.until_ms||0)>Date.now()||
-    !!first(s,"SELECT t.job_id FROM pdam_apk_target t JOIN pdam_apk a ON a.job_id=t.job_id WHERE t.device_key=? AND a.dispatched=1 AND a.cancelled=0 AND a.expires_at>? AND t.status IN ('pending','downloading','awaiting_confirmation','installing')",key,Date.now());
+    !!first(s,"SELECT t.job_id FROM pdam_apk_target t JOIN pdam_apk a ON a.job_id=t.job_id WHERE t.device_key=? AND a.dispatched=1 AND a.cancelled=0 AND (t.status IN ('awaiting_confirmation','installing') OR (a.expires_at>? AND t.status IN ('pending','downloading')))",key,Date.now());
 }
 function finishDeletion(s:DurableObjectState,key:string,d:Row,revision:number):Result{
   if(deletionBusy(s,key,d))return fail(409,"PDA_NOT_IDLE");
@@ -241,7 +241,7 @@ function apkAdmin(s:DurableObjectState,op:string,b:Body,actor:string,authHash:st
     if(Number(row.dispatched))return ok({job_id:id,dispatched:true});
     if(Number(first(s,"SELECT COUNT(*) AS n FROM pdam_apk_chunk WHERE job_id=?",id)?.n||0)!==manifest.chunk_count)return fail(409,"APK_UPLOAD_INCOMPLETE");
     for(const key of JSON.parse(str(row.targets_json)) as string[]){
-      if(!device(s,key)||activeMaintenance(s,key))return fail(409,"APK_DEVICE_UNAVAILABLE");
+      if(!device(s,key)||activeMaintenance(s,key)||reapproval(s,key)||deleteRequest(s,key))return fail(409,"APK_DEVICE_UNAVAILABLE");
       if(first(s,"SELECT t.job_id FROM pdam_apk_target t JOIN pdam_apk a ON a.job_id=t.job_id WHERE t.device_key=? AND t.job_id<>? AND a.dispatched=1 AND a.cancelled=0 AND a.expires_at>? AND t.status IN ('pending','downloading','awaiting_confirmation','installing')",key,id,now))return fail(409,"APK_DEVICE_BUSY");
     }
     q.exec("UPDATE pdam_apk SET dispatched=1 WHERE job_id=?",id);bump(s);return ok({job_id:id,dispatched:true});

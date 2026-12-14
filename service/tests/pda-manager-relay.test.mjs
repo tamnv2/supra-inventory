@@ -703,6 +703,12 @@ test("owner deletion requires durable idle ACK, revokes old credential and prese
   assert.equal((await a("delete-device",request())).body.error,"PDA_NOT_IDLE");
   await a("return",{device_key:f.key,session:borrowed.body.session,expected_revision:1});
   await f.d("return-ack",{session:borrowed.body.session,expected_revision:1});
+  // An expired committed install still needs its terminal device receipt.
+  const apkId="12345678-abcd-4321-abcd-123456789012";
+  f.db.prepare("INSERT INTO pdam_apk(job_id,actor,package_name,version_code,sha256,cert_hash,byte_size,expires_at,dispatched,targets_json) VALUES(?,?,?,?,?,?,?,?,?,?)").run(apkId,"owner-test","vn.supra.fixture",1,"a".repeat(64),"b".repeat(64),1,Date.now()-1,1,JSON.stringify([f.key]));
+  f.db.prepare("INSERT INTO pdam_apk_target(job_id,device_key,status) VALUES(?,?,?)").run(apkId,f.key,"installing");
+  assert.equal((await a("delete-device",request())).body.error,"PDA_NOT_IDLE");
+  assert.equal((await f.d("apk-result",{job_id:apkId,status:"failed",error_code:"INSTALL_FAILED"})).status,200);
   assert.equal((await a("delete-device",request(),"")).status,403);
   assert.equal((await a("delete-device",{...request(),expected_revision:0})).body.error,"PDA_STATE_CHANGED");
   let deletion=await a("delete-device",request());assert.equal(deletion.status,200);
@@ -711,6 +717,12 @@ test("owner deletion requires durable idle ACK, revokes old credential and prese
   deletion=await a("delete-device",request());assert.equal(deletion.status,200);
   let rev=deletion.body.revision;
   assert.equal((await a("approve-device",{device_key:f.key,credential_hash:f.hash,reapproval_revision:rev})).body.error,"PDA_DELETE_PENDING");
+  // An uploaded but undispatched APK must not race the deletion handshake.
+  const queued="22345678-abcd-4321-abcd-123456789012";
+  f.db.prepare("INSERT INTO pdam_apk(job_id,actor,package_name,version_code,sha256,cert_hash,byte_size,expires_at,targets_json) VALUES(?,?,?,?,?,?,?,?,?)").run(queued,"owner-test","vn.supra.fixture",1,"a".repeat(64),"b".repeat(64),1,Date.now()+60000,JSON.stringify([f.key]));
+  f.db.prepare("INSERT INTO pdam_apk_target(job_id,device_key) VALUES(?,?)").run(queued,f.key);
+  f.db.prepare("INSERT INTO pdam_apk_chunk VALUES(?,?,?)").run(queued,0,"AA==");
+  assert.equal((await a("apk-dispatch",{job_id:queued})).body.error,"APK_DEVICE_UNAVAILABLE");
   const poll=await f.d("sync",{reapproval_v1:true,delete_v1:true,reapproval_local_idle:true});
   assert.equal(poll.body.delete_pending,true);
   const incomplete=await f.d("sync",{reapproval_v1:true,delete_v1:true,reapproval_local_idle:true,reapproval_ack:rev});
