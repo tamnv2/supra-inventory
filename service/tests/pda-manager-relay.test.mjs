@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
-import { handlePdaManagerRelay } from "../src/pda-manager-relay.ts";
+import { handlePdaManagerRelay,pdaManagerRoleAllowed } from "../src/pda-manager-relay.ts";
 
 function fixture(){
   const db=new DatabaseSync(":memory:");
@@ -652,4 +652,19 @@ test("restored Manager database behind its acknowledged cursor may sync current 
   assert.equal(state.body.events.length,0);
   assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_events").get().n,1);
   f.db.close();
+});
+
+test("Manager role eligibility is username independent and denies demoted/disabled accounts",()=>{
+  for(const username of ["tamnv2","admin","vps","dienhx","future.admin"]){
+    for(const role of ["ADMIN","PICKPACK_ADMIN","ROOT"]){
+      assert.equal(pdaManagerRoleAllowed({username,status:"ACTIVE",role,base_role:role}),true);
+      assert.equal(pdaManagerRoleAllowed({username,status:"DISABLED",role,base_role:role}),false);
+    }
+    for(const role of ["PICKER","REPORTER","OBPP_COORDINATOR"]){
+      assert.equal(pdaManagerRoleAllowed({username,status:"ACTIVE",role,base_role:role}),false);
+      assert.equal(pdaManagerRoleAllowed({username,status:"ACTIVE",role,base_role:"ADMIN"}),false);
+      assert.equal(pdaManagerRoleAllowed({username,status:"ACTIVE",role:"ADMIN",base_role:role}),false);
+    }
+  }
+  assert.equal(pdaManagerRoleAllowed(null),false);
 });
