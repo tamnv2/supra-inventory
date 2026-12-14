@@ -2875,8 +2875,8 @@ export default {
       // Web interactive sessions or forward caller-provided actor headers.
       const pdamAuth = /^\/api\/pda-manager\/auth\/(login|code|logout|restore|forget)$/.exec(url.pathname);
       const pdamEligible=(user:InternalUser|null|undefined):user is InternalUser=>Boolean(user&&user.status==="ACTIVE"&&
-        isPrivilegedOneTimeUser(user)&&["tamnv2","admin","vps"].includes(privilegedLoginName(user))&&
-        ["ADMIN","PICKPACK_ADMIN","ROOT"].includes(user.role));
+        ["ADMIN","PICKPACK_ADMIN","ROOT"].includes(user.role)&&
+        ["ADMIN","PICKPACK_ADMIN","ROOT"].includes(user.base_role));
       if(pdamAuth){
         if(request.method!=="POST")return json({error:"METHOD_NOT_ALLOWED"},405);
         if(pdamAuth[1]==="restore"||pdamAuth[1]==="forget"){
@@ -2897,18 +2897,40 @@ export default {
         let body:{username?:string;password?:string;remember?:boolean}={};
         try{body=await request.json() as typeof body;if(!body||typeof body!=="object"||Array.isArray(body))throw Error();}catch{return json({error:"INVALID_JSON"},400);}
         const username=String(body.username||"").trim().toLowerCase();
-        if(!["tamnv2","admin","vps"].includes(username))return json({error:"INVALID_CREDENTIALS"},401);
-        const user=await getUserByUsername(env,username);
+        if(!/^[a-z0-9._-]{1,64}$/.test(username))return json({error:"INVALID_CREDENTIALS"},401);
+        let user=await getUserByUsername(env,username);
         if(!pdamEligible(user))return json({error:"INVALID_CREDENTIALS"},401);
         try{
           if(pdamAuth[1]==="code"){
+            if(!isPrivilegedOneTimeUser(user))return json({error:"PDA_MANAGER_PASSWORD_REQUIRED"},409);
             const issued=await sendPrivilegedOneTimeCode(env,user,false);
             return json({status:"code_sent",expires_at:issued.expires_at},202);
           }
           const proof=String(body.password||"");
-          if(proof.length>1024||!(await verifyPrivilegedProof(env,user,proof,true)).valid)
-            return json({error:"INVALID_CREDENTIALS"},401);
-          // No Inventory Web, Android, Agent or Firebase session is created.
+          if(!proof||proof.length>1024)return json({error:"INVALID_CREDENTIALS"},401);
+          if(isPrivilegedOneTimeUser(user)){
+            if(!(await verifyPrivilegedProof(env,user,proof,true)).valid)return json({error:"INVALID_CREDENTIALS"},401);
+          }else{
+            // Match existing Inventory password authority, without consuming an
+            // interactive Web/Android/Agent session or issuing a Firebase token.
+            user=await ensureFirebasePasswordReady(env,user);
+            if(!pdamEligible(user))return json({error:"INVALID_CREDENTIALS"},401);
+            const uid=String(user.firebase_uid||"");
+            if(!uid)return json({error:"FIREBASE_IDENTITY_NOT_READY"},503);
+            const email=effectiveAuthEmail(firebaseUserSpec(user,uid));
+            try{
+              let credential;
+              try{credential=await signInWithFirebasePassword(env.FIREBASE_WEB_API_KEY!,email,proof);}
+              catch{
+                const legacyValid=Boolean(user.password_hash&&user.password_salt&&await verifyPassword(proof,user.password_salt,user.password_hash));
+                if(!legacyValid)return json({error:"INVALID_CREDENTIALS"},401);
+                await updateFirebaseIdentity(env.GOOGLE_RUNTIME_SA_JSON!,env.FIREBASE_PROJECT_ID,firebaseUserSpec(user,uid),{password:proof});
+                credential=await signInWithFirebasePassword(env.FIREBASE_WEB_API_KEY!,email,proof);
+              }
+              if(credential.localId!==uid)return json({error:"INVALID_CREDENTIALS"},401);
+            }catch{return json({error:"INVALID_CREDENTIALS"},401);}
+          }
+          // Only an independent Manager session is issued; no interactive session is activated.
           return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/auth/create",{
             method:"POST",headers:{"content-type":"application/json","x-pdam-actor":user.user_id},body:JSON.stringify({remember:body.remember===true})});
         }catch(error){return privilegedAuthErrorResponse(error);}
