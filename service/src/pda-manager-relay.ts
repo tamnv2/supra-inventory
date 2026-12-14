@@ -47,6 +47,8 @@ function init(s:DurableObjectState){
   q.exec("CREATE TABLE IF NOT EXISTS pdam_apk_chunk(job_id TEXT NOT NULL,chunk_index INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(job_id,chunk_index))");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_apk_target(job_id TEXT NOT NULL,device_key TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',error_code TEXT NOT NULL DEFAULT '',PRIMARY KEY(job_id,device_key))");
   q.exec("CREATE INDEX IF NOT EXISTS pdam_apk_device ON pdam_apk_target(device_key,status)");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_reapproval(device_key TEXT PRIMARY KEY, revision INTEGER NOT NULL, actor TEXT NOT NULL, requested_at INTEGER NOT NULL, ack_at INTEGER NOT NULL DEFAULT 0)");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_reapproval_cap(device_key TEXT PRIMARY KEY)");
   ready.add(s);
 }
 function first(s:DurableObjectState,sql:string,...args:SqlStorageValue[]):Row|undefined{
@@ -70,11 +72,12 @@ function discoveryIdentity(info:Body):string{
   return str(info.identifier_source)==="ANDROID_ID"&&/^[A-F0-9]{4,32}$/.test(id)?"ID:"+id:"";
 }
 function device(s:DurableObjectState,key:string){return first(s,"SELECT * FROM pdam_device WHERE device_key=?",key);}
+function reapproval(s:DurableObjectState,key:string){return first(s,"SELECT * FROM pdam_reapproval WHERE device_key=?",key);}
 function timedLock(s:DurableObjectState,key:string){return first(s,"SELECT * FROM pdam_timed_lock WHERE device_key=?",key);}
 function safeDevice(s:DurableObjectState,r:Row){
   const {credential_hash:_secret,apps_json,last_returned_session:_returned,last_discarded_session:_discarded,...safe}=r;
   const lock=timedLock(s,str(r.device_key));
-  return {...safe,apps:JSON.parse(str(apps_json)||"[]"),timed_lock_supported:!!lock,lock_revision:Number(lock?.revision||0),lock_until_ms:Number(lock?.until_ms||0),lock_received_revision:Number(lock?.received_revision||0),lock_applied_revision:Number(lock?.applied_revision||0)};
+  return {...safe,reapproval_pending:!!reapproval(s,str(r.device_key)),reapproval_supported:!!first(s,"SELECT device_key FROM pdam_reapproval_cap WHERE device_key=?",str(r.device_key)),apps:JSON.parse(str(apps_json)||"[]"),timed_lock_supported:!!lock,lock_revision:Number(lock?.revision||0),lock_until_ms:Number(lock?.until_ms||0),lock_received_revision:Number(lock?.received_revision||0),lock_applied_revision:Number(lock?.applied_revision||0)};
 }
 function maxSeq(s:DurableObjectState):number{
   return Number(meta(s).event_seq);
@@ -275,6 +278,8 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
   }
   const m=manager(s,id,actor);
   if(!m)return fail(403,"MANAGER_NOT_REGISTERED");
+  if(key&&reapproval(s,key)&&!["approve-device","reset-device-approval"].includes(operation))return fail(409,"PDA_REAPPROVAL_PENDING");
+  if(Array.isArray(b.device_keys)&&b.device_keys.some(k=>typeof k==="string"&&reapproval(s,k)))return fail(409,"PDA_REAPPROVAL_PENDING");
   if(operation.startsWith("apk-"))return apkAdmin(s,operation,b,actor,authHash);
   if(operation==="maintenance-status"||operation==="maintenance-request"){
     const d=device(s,key);
@@ -305,13 +310,36 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     const row=fleetKey(s,operation==="rotate-fleet-key");
     return ok({key_version:Number(row.version),secret:str(row.secret),server_now_ms:Date.now()});
   }
+  if(operation==="reset-device-approval"){
+    const d=device(s,key);
+    if(!d||!keyRe.test(key))return fail(404,"PDA_NOT_REGISTERED");
+    if(reapproval(s,key))return ok({pending:true});
+    if(int(b.expected_revision)!==Number(d.state_rev))return fail(409,"PDA_STATE_CHANGED");
+    if(!idle(d)||activeMaintenance(s,key)||Number(timedLock(s,key)?.until_ms||0)>Date.now())return fail(409,"PDA_NOT_IDLE");
+    if(!first(s,"SELECT device_key FROM pdam_reapproval_cap WHERE device_key=?",key))return fail(409,"PDA_REAPPROVAL_UNSUPPORTED");
+    if(first(s,"SELECT t.job_id FROM pdam_apk_target t JOIN pdam_apk a ON a.job_id=t.job_id WHERE t.device_key=? AND a.dispatched=1 AND a.cancelled=0 AND a.expires_at>? AND t.status IN ('pending','downloading','awaiting_confirmation','installing')",key,Date.now()))return fail(409,"APK_DEVICE_BUSY");
+    const revision=bump(s);
+    q.exec("INSERT INTO pdam_reapproval(device_key,revision,actor,requested_at) VALUES(?,?,?,?)",key,revision,actor,Date.now());
+    q.exec("DELETE FROM pdam_pending_device WHERE device_key=?",key);
+    q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",revision,key);
+    return ok({pending:true,revision});
+  }
   if(operation==="pending-devices"){
     q.exec("DELETE FROM pdam_pending_device WHERE expires_at<=?",Date.now());
-    return ok({pending:q.exec<Row>("SELECT p.device_key,p.credential_hash,p.serial,p.model,CASE WHEN d.device_key IS NULL THEN 0 ELSE 1 END AS recovery FROM pdam_pending_device p LEFT JOIN pdam_device d ON d.device_key=p.device_key WHERE d.device_key IS NULL OR d.credential_hash<>p.credential_hash ORDER BY p.serial,p.credential_hash LIMIT 500").toArray()});
+    return ok({pending:q.exec<Row>("SELECT p.device_key,p.credential_hash,p.serial,p.model,CASE WHEN d.device_key IS NULL THEN 0 ELSE 1 END AS recovery,0 AS reapproval,0 AS reapproval_ack,0 AS reapproval_revision FROM pdam_pending_device p LEFT JOIN pdam_device d ON d.device_key=p.device_key LEFT JOIN pdam_reapproval a ON a.device_key=p.device_key WHERE a.device_key IS NULL AND (d.device_key IS NULL OR d.credential_hash<>p.credential_hash) UNION ALL SELECT d.device_key,d.credential_hash,d.serial,d.model,0 AS recovery,1 AS reapproval,CASE WHEN a.ack_at>0 THEN 1 ELSE 0 END AS reapproval_ack,a.revision AS reapproval_revision FROM pdam_reapproval a JOIN pdam_device d ON d.device_key=a.device_key ORDER BY serial,credential_hash LIMIT 500").toArray()});
   }
   if(operation==="approve-device"){
     const digest=str(b.credential_hash);
     if(!keyRe.test(key)||!keyRe.test(digest))return fail(400,"INVALID_ENROLLMENT");
+    const reset=reapproval(s,key);
+    if(reset){
+      const d=device(s,key)!;
+      if(!equal(digest,str(d.credential_hash))||!Number(reset.ack_at)||!idle(d)||activeMaintenance(s,key))return fail(409,"PDA_REAPPROVAL_NOT_READY");
+      if(b.recover===true||int(b.reapproval_revision)!==Number(reset.revision))return fail(409,"PDA_REAPPROVAL_STALE");
+      q.exec("DELETE FROM pdam_reapproval WHERE device_key=?",key);
+      q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
+      return ok({approved:true,device_key:key});
+    }
     const pending=first(s,"SELECT * FROM pdam_pending_device WHERE device_key=? AND credential_hash=? AND expires_at>?",key,digest,Date.now());
     if(!pending)return fail(409,"PDA_REQUEST_EXPIRED");
     const record=first(s,"SELECT value_json FROM app_config WHERE key=?","pda_registry:"+key);
@@ -338,6 +366,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     if(!record)return fail(404,"PDA_NOT_REGISTERED");
     const info=JSON.parse(str(record.value_json)) as Body;
     const existing=device(s,key);
+    if(reapproval(s,key))return fail(409,"PDA_REAPPROVAL_PENDING");
     if(existing)return equal(digest,str(existing.credential_hash))?ok({device_key:key,state_rev:Number(existing.state_rev)}):fail(409,"PDA_ALREADY_ENROLLED");
     if(!str(info.serial_normalized)||!str(info.model))return fail(409,"PDA_IDENTITY_INCOMPLETE");
     const rev=bump(s);
@@ -733,6 +762,7 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
       const credential=await digestHex(token);init(s);let inserted=false;
       const result=s.storage.transactionSync(()=>{
         const q=s.storage.sql,existing=device(s,key);
+        if(existing&&reapproval(s,key))return ok({approved:false});
         if(existing&&equal(credential,str(existing.credential_hash)))return ok({approved:true});
         if(existing&&activeMaintenance(s,key))return fail(409,"PDA_MAINTENANCE_ACTIVE");
         const record=first(s,"SELECT value_json FROM app_config WHERE key=?","pda_registry:"+key);
@@ -770,6 +800,7 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
       if(str(info.serial_normalized)!==str(row.serial)||!str(info.model))return fail(403,"SETUP_SERIAL_MISMATCH");
       if(str(row.device_key)&&(str(row.device_key)!==key||!equal(str(row.credential_hash),credential)))return fail(409,"SETUP_TICKET_CONSUMED");
       const existing=device(s,key);
+      if(reapproval(s,key))return fail(409,"PDA_REAPPROVAL_PENDING");
       if(existing&&!equal(str(existing.credential_hash),credential))return fail(409,"PDA_ALREADY_ENROLLED");
       if(existing&&str(existing.session))return fail(409,"PDA_ACTIVE_LOAN");
       if(!existing){
@@ -858,6 +889,26 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
   const result=s.storage.transactionSync(()=>{
     const d=device(s,key);
     if(!d||!equal(hash,str(d.credential_hash)))return fail(401,"DEVICE_AUTH_FAILED");
+    const reset=reapproval(s,key);
+    if(reset){
+      if(match[2]!=="sync"||b.reapproval_v1!==true)return fail(409,"PDA_REAPPROVAL_PENDING");
+      // A local offline loan or unsent journal wins over a not-yet-acknowledged reset.
+      // Preserve it and cancel the request so normal reconciliation can finish.
+      if(!Number(reset.ack_at)&&b.reapproval_local_idle===false){
+        s.storage.sql.exec("DELETE FROM pdam_reapproval WHERE device_key=?",key);
+        s.storage.sql.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
+        return deviceAction(s,match[2],b,d);
+      }
+      if(!Number(reset.ack_at)&&int(b.reapproval_ack)===Number(reset.revision)&&b.reapproval_local_idle===true){
+        s.storage.sql.exec("UPDATE pdam_reapproval SET ack_at=? WHERE device_key=?",Date.now(),key);
+        s.storage.sql.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
+      }
+      return ok({device_key:key,reapproval_pending:true,reapproval_revision:Number(reset.revision)});
+    }
+    if(match[2]==="sync"&&b.reapproval_v1===true&&!first(s,"SELECT device_key FROM pdam_reapproval_cap WHERE device_key=?",key)){
+      s.storage.sql.exec("INSERT INTO pdam_reapproval_cap VALUES(?)",key);
+      s.storage.sql.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
+    }
     return deviceAction(s,match[2],b,d);
   });notifyCommit(s,before,result,undefined,match[2]==="maintenance-result");return reply(result);
 }
