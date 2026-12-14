@@ -381,9 +381,17 @@ def verify_1032_scope(head):
     require(git("rev-parse","HEAD^{tree}")==git("rev-parse",head+"^{tree}"),"1032 exact checkout tree")
     require(git("merge-base",BASE_1032,head)==BASE_1032,"1032 exact base")
     changed=set(git("diff","--name-only",BASE_1032,head).splitlines())
-    required={"service/src/pda-manager-relay.ts","service/tests/pda-manager-relay.test.mjs","tools/pda_manager_source_review.py",".github/workflows/pda-manager-relay-ci.yml"}
+    required={"service/src/pda-manager-relay.ts","service/src/index.ts","service/tests/pda-manager-relay.test.mjs","tools/pda_manager_source_review.py",".github/workflows/pda-manager-relay-ci.yml"}
     require(changed==required,"1032 exact test-only candidate paths "+repr(sorted(changed)))
-    # No release workflow, authorization, shared Worker route or historical gate changes.
+    # Exact two changes to the authenticated PDA route. No other shared Worker changes.
+    old=subprocess.check_output(["git","show",BASE_1032+":service/src/index.ts"],cwd=ROOT).decode()
+    before="approve-device|reset-device-approval|maintenance-request"
+    after="approve-device|reset-device-approval|delete-device|maintenance-request"
+    auth='if(pdamAdmin[1].startsWith("maintenance-")||pdamAdmin[1].startsWith("apk-"))'
+    new_auth='if(pdamAdmin[1]==="delete-device"||pdamAdmin[1].startsWith("maintenance-")||pdamAdmin[1].startsWith("apk-"))'
+    require(old.count(before)==1 and old.count(auth)==1,"1032 exact PDA route anchors")
+    require(Path("service/src/index.ts").read_text()==old.replace(before,after,1).replace(auth,new_auth,1),"1032 shared Worker drift")
+    # No release workflow, authorization or historical gate changes.
     print("PDAM_1032_EXACT_SOURCE_PASS (test only; no production authorization)")
 
 def main():
