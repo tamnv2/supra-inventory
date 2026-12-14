@@ -668,3 +668,24 @@ test("Manager role eligibility is username independent and denies demoted/disabl
   }
   assert.equal(pdaManagerRoleAllowed(null),false);
 });
+
+test("deletion markers are revision ordered, minimal and require a compatible Manager",async()=>{
+  const f=fixture();await f.a("register");await f.a("register",{},f.admin2,"operator-b");
+  await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+  await f.a("enroll",{device_key:f.other,credential_hash:f.hash});
+  // Fixture-only simulated committed deletion; no deletion endpoint is enabled.
+  f.db.prepare("DELETE FROM pdam_device WHERE device_key=?").run(f.key);
+  f.db.prepare("UPDATE pdam_meta SET state_rev=3").run();
+  f.db.prepare("INSERT INTO pdam_device_deleted VALUES(?,?)").run(f.key,3);
+  const legacy=await f.a("sync",{state_cursor:0});
+  assert.equal(legacy.body.error,"PDA_MANAGER_UPGRADE_REQUIRED");
+  for(const [id,actor] of [[f.admin1,"operator-a"],[f.admin2,"operator-b"]]){
+    const page=await f.a("sync",{state_cursor:0,delete_v1:true},id,actor);
+    assert.equal(page.status,200);assert.equal(page.body.state_cursor,3);
+    assert.equal(page.body.devices.length,2);
+    assert.equal(page.body.devices[0].device_key,f.other);
+    assert.deepEqual(page.body.devices[1],{device_key:f.key,state_rev:3,deleted:true});
+    assert.equal((await f.a("sync",{state_cursor:3,delete_v1:true},id,actor)).body.devices.length,0);
+  }
+  f.db.close();
+});
