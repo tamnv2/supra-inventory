@@ -394,7 +394,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     // A legacy Manager cannot apply removal from its SQLite snapshot.
     // Never silently advance its cursor beyond an unapplied deletion.
     if(deleted.length&&b.delete_v1!==true)return fail(409,"PDA_MANAGER_UPGRADE_REQUIRED");
-    const devices=[...live.map(d=>safeDevice(s,d)),...deleted.map(d=>({device_key:d.device_key,state_rev:d.state_rev,deleted:true}))].sort((a,b)=>Number(a.state_rev)-Number(b.state_rev)).slice(0,100);
+    const devices=[...live.map(d=>({...safeDevice(s,d),state_rev:Number(d.state_rev)})),...deleted.map(d=>({device_key:d.device_key,state_rev:d.state_rev,deleted:true}))].sort((a,b)=>Number(a.state_rev)-Number(b.state_rev)).slice(0,100);
     const delivered=events.length?Number(events[events.length-1].seq):after;
     if(delivered>Number(m.delivered_seq))q.exec("UPDATE pdam_managers SET delivered_seq=? WHERE client_id=?",delivered,id);
     const policy_rev=Number(meta(s).policy_rev);
