@@ -377,11 +377,41 @@ def field_feedback_preflight():
 
 BASE_1032="e10176ef1b7ac7cef74a0964cd26cf8703343051"
 BRANCH_1032="feature/pda-manager-deletion-protocol"
+CI_1032_ROUTED = {
+    ".github/workflows/d173-e127-source.yml", ".github/workflows/d173-e175-source.yml",
+    ".github/workflows/d173-e541-agent-lite.yml", ".github/workflows/d173-e055-usage.yml",
+    "tools/d173_e097_startup_regression.mjs", ".github/workflows/d173-d172-isolation.yml",
+    ".github/workflows/pda-timed-lock-ci.yml",
+}
+def expected_1032_routing(path, old):
+    prior=BRANCH_1031
+    branch=BRANCH_1032
+    if path=="tools/d173_e097_startup_regression.mjs":
+        return old.replace('"'+prior+'"].includes(process.env.GITHUB_HEAD_REF)', '"'+prior+'","'+branch+'"].includes(process.env.GITHUB_HEAD_REF)',1).replace(
+            '  if(process.env.GITHUB_HEAD_REF==="'+prior+'"){',
+            '  if(process.env.GITHUB_HEAD_REF==="'+branch+'"){\n    execFileSync("python3",["tools/pda_manager_source_review.py","--1032-preflight"],{stdio:"pipe"});\n  }else if(process.env.GITHUB_HEAD_REF==="'+prior+'"){',1)
+    if path in (".github/workflows/d173-d172-isolation.yml",".github/workflows/pda-timed-lock-ci.yml"):
+        new=old.replace("|| github.head_ref == '"+prior+"'\n","|| github.head_ref == '"+prior+"' || github.head_ref == '"+branch+"'\n",1)
+        if path.endswith("pda-timed-lock-ci.yml"):
+            new=new.replace("      - run: python3 tools/pda_manager_044_release_gate.py --self-test",
+                "      - name: Verify 1032 source scope (no release permission)\n        if: github.head_ref == '"+branch+"'\n        run: python3 tools/pda_manager_source_review.py --1032-preflight\n      - run: python3 tools/pda_manager_044_release_gate.py --self-test",1)
+        return new
+    return old.replace('[ "$GITHUB_HEAD_REF" = "'+prior+'" ]; }; then','[ "$GITHUB_HEAD_REF" = "'+prior+'" ] || [ "$GITHUB_HEAD_REF" = "'+branch+'" ]; }; then',1).replace(
+        '            if [ "$GITHUB_HEAD_REF" = "'+prior+'" ]; then',
+        '            if [ "$GITHUB_HEAD_REF" = "'+branch+'" ]; then\n              python3 tools/pda_manager_source_review.py --1032-preflight\n            elif [ "$GITHUB_HEAD_REF" = "'+prior+'" ]; then',1)
+
+def deletion_protocol_preflight():
+    require(os.environ.get("GITHUB_REPOSITORY")=="tamnv2/supra-inventory" and os.environ.get("GITHUB_EVENT_NAME")=="pull_request","1032 PR source only")
+    p=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["pull_request"]
+    require(p["number"]==1032 and p["head"]["ref"]==BRANCH_1032 and p["base"]["ref"]=="main" and p["base"]["sha"]==BASE_1032,"1032 exact PR")
+    require(all(p[k]["repo"]["full_name"]=="tamnv2/supra-inventory" for k in ("head","base")),"1032 repo")
+    verify_1032_scope(p["head"]["sha"])
+
 def verify_1032_scope(head):
     require(git("rev-parse","HEAD^{tree}")==git("rev-parse",head+"^{tree}"),"1032 exact checkout tree")
     require(git("merge-base",BASE_1032,head)==BASE_1032,"1032 exact base")
     changed=set(git("diff","--name-only",BASE_1032,head).splitlines())
-    required={"service/src/pda-manager-relay.ts","service/src/index.ts","service/tests/pda-manager-relay.test.mjs","tools/pda_manager_source_review.py",".github/workflows/pda-manager-relay-ci.yml"}
+    required={"service/src/pda-manager-relay.ts","service/src/index.ts","service/tests/pda-manager-relay.test.mjs","tools/pda_manager_source_review.py",".github/workflows/pda-manager-relay-ci.yml","ops/project-state.json"} | CI_1032_ROUTED
     require(changed==required,"1032 exact test-only candidate paths "+repr(sorted(changed)))
     # Exact two changes to the authenticated PDA route. No other shared Worker changes.
     old=subprocess.check_output(["git","show",BASE_1032+":service/src/index.ts"],cwd=ROOT).decode()
@@ -391,6 +421,14 @@ def verify_1032_scope(head):
     new_auth='if(pdamAdmin[1]==="delete-device"||pdamAdmin[1].startsWith("maintenance-")||pdamAdmin[1].startsWith("apk-"))'
     require(old.count(before)==1 and old.count(auth)==1,"1032 exact PDA route anchors")
     require(Path("service/src/index.ts").read_text()==old.replace(before,after,1).replace(auth,new_auth,1),"1032 shared Worker drift")
+    for path in CI_1032_ROUTED:
+        previous=subprocess.check_output(["git","show",BASE_1032+":"+path],cwd=ROOT).decode()
+        expected=expected_1032_routing(path,previous)
+        require(previous!=expected and Path(path).read_text()==expected,"1032 CI exact routing "+path)
+    old_state=json.loads(subprocess.check_output(["git","show",BASE_1032+":ops/project-state.json"],cwd=ROOT))
+    state=json.loads(Path("ops/project-state.json").read_text())
+    entry=state.pop("parallel_pda_1032_deletion",{})
+    require(state==old_state and entry.get("pr")==1032 and entry.get("branch")==BRANCH_1032 and entry.get("production_deployed") is False and entry.get("release")=="BLOCKED__NO_PRODUCTION_GRANT","1032 exact state addition")
     # No release workflow, authorization or historical gate changes.
     print("PDAM_1032_EXACT_SOURCE_PASS (test only; no production authorization)")
 
@@ -453,6 +491,8 @@ if __name__=="__main__":
         unified_lock_preflight()
     elif sys.argv[1:]==["--1031-preflight"]:
         field_feedback_preflight()
+    elif sys.argv[1:]==["--1032-preflight"]:
+        deletion_protocol_preflight()
     elif not sys.argv[1:]:
         main()
     else:
