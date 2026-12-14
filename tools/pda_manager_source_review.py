@@ -208,6 +208,10 @@ ALLOWED_UNIFIED_LOCK = {
     ".github/workflows/d173-e175-source.yml",
     ".github/workflows/d173-e541-agent-lite.yml",
     "tools/d173_e097_startup_regression.mjs",
+    ".github/workflows/d173-e055-usage.yml",
+    ".github/workflows/d173-e086-worker.yml",
+    ".github/workflows/d173-d172-isolation.yml",
+    ".github/workflows/pda-timed-lock-ci.yml",
 }
 def verify_unified_lock_scope(head):
     require(git("rev-parse","HEAD^{tree}")==git("rev-parse",head+"^{tree}"),"unified lock checkout tree")
@@ -262,6 +266,26 @@ def verify_unified_lock_scope(head):
          '    execFileSync("python3",["tools/pda_manager_source_review.py","--unified-lock-preflight"],{stdio:"pipe"});\n'
          '  }else if(process.env.GITHUB_HEAD_REF==="fix/pda-044-deploy-yaml-gate"){\n'
          '    execFileSync("python3",["tools/pda_manager_044_release_gate.py","--repair-preflight"],{stdio:"pipe"});'),
+    ))
+    # Restore only exact test routing for the four mandatory CI workflows.
+    # Their existing regression bodies and historical denial checks are unchanged.
+    exact_caller(".github/workflows/d173-e055-usage.yml",(
+        ("      - \"service/src/operational-v2-core.ts\"","      - \"service/src/operational-v2-core.ts\"\n      - \"service/src/pda-manager-relay.ts\""),
+        ("[ \"$GITHUB_HEAD_REF\" = \"feat/pda-realtime-lock-contract\" ]; }; then","[ \"$GITHUB_HEAD_REF\" = \"feat/pda-realtime-lock-contract\" ] || [ \"$GITHUB_HEAD_REF\" = \"feature/pdam-unified-lock-receipt\" ]; }; then"),
+        ("            if [ \"$GITHUB_HEAD_REF\" = \"feat/pda-realtime-lock-contract\" ]; then\n              python3 tools/pda_manager_source_review.py --044-preflight","            if [ \"$GITHUB_HEAD_REF\" = \"feature/pdam-unified-lock-receipt\" ]; then\n              python3 tools/pda_manager_source_review.py --unified-lock-preflight\n            elif [ \"$GITHUB_HEAD_REF\" = \"feat/pda-realtime-lock-contract\" ]; then\n              python3 tools/pda_manager_source_review.py --044-preflight"),
+    ))
+    exact_caller(".github/workflows/d173-e086-worker.yml",(
+        ("      - \"service/src/core.ts\"","      - \"service/src/core.ts\"\n      - \"service/src/pda-manager-relay.ts\""),
+        ("          fetch-depth: 0\n      - uses: actions/setup-node@v4","          fetch-depth: 0\n          ref: ${{ github.head_ref == 'feature/pdam-unified-lock-receipt' && github.event.pull_request.head.sha || github.sha }}\n      - uses: actions/setup-node@v4"),
+        ("      - name: Install existing Worker dependencies only","      - name: Verify unified PDA source scope (no release permission)\n        if: github.head_ref == 'feature/pdam-unified-lock-receipt'\n        run: python3 tools/pda_manager_source_review.py --unified-lock-preflight\n      - name: Install existing Worker dependencies only"),
+    ))
+    exact_caller(".github/workflows/d173-d172-isolation.yml",(
+        ("if: contains(github.head_ref, 'd173') || github.head_ref == 'feat/pda-realtime-lock-contract'","if: contains(github.head_ref, 'd173') || github.head_ref == 'feat/pda-realtime-lock-contract' || github.head_ref == 'feature/pdam-unified-lock-receipt'"),
+    ))
+    exact_caller(".github/workflows/pda-timed-lock-ci.yml",(
+        ("if: github.head_ref == 'feat/pda-realtime-lock-contract'","if: github.head_ref == 'feat/pda-realtime-lock-contract' || github.head_ref == 'feature/pdam-unified-lock-receipt'"),
+        ("          ref: ${{ github.event.pull_request.head.sha }}","          ref: ${{ github.event.pull_request.head.sha }}\n          fetch-depth: 0"),
+        ("      - run: python3 tools/pda_manager_044_release_gate.py --self-test","      - name: Verify unified PDA source scope (no release permission)\n        if: github.head_ref == 'feature/pdam-unified-lock-receipt'\n        run: python3 tools/pda_manager_source_review.py --unified-lock-preflight\n      - run: python3 tools/pda_manager_044_release_gate.py --self-test"),
     ))
     print("PDAM_UNIFIED_LOCK_EXACT_SOURCE_PASS__NO_DEPLOY_PERMISSION")
 

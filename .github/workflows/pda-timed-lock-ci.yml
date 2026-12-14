@@ -11,17 +11,21 @@ permissions:
   contents: read
 jobs:
   isolated-candidate:
-    if: github.head_ref == 'feat/pda-realtime-lock-contract'
+    if: github.head_ref == 'feat/pda-realtime-lock-contract' || github.head_ref == 'feature/pdam-unified-lock-receipt'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Verify unified PDA source scope (no release permission)
+        if: github.head_ref == 'feature/pdam-unified-lock-receipt'
+        run: python3 tools/pda_manager_source_review.py --unified-lock-preflight
       - run: python3 tools/pda_manager_044_release_gate.py --self-test
       - run: node --test service/tests/pda-manager-relay.test.mjs
       - run: npm --prefix service install --no-package-lock --ignore-scripts --no-audit --no-fund && npm --prefix service run typecheck
