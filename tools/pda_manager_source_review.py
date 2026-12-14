@@ -198,6 +198,131 @@ def realtime_preflight():
     verify_044_scope(pr["head"]["sha"])
     print("PDAM_044_PREFLIGHT_PASS__NO_DEPLOY_PERMISSION")
 
+BASE_UNIFIED_LOCK = "e2d63c59542e8783a6751554d47f0f2496eda949"
+BRANCH_UNIFIED_LOCK = "feature/pdam-unified-lock-receipt"
+ALLOWED_UNIFIED_LOCK = {
+    "service/src/index.ts", "service/src/pda-manager-relay.ts", "service/tests/pda-manager-relay.test.mjs",
+    "ops/project-state.json", "tools/pda_manager_source_review.py",
+    ".github/workflows/pda-manager-relay-ci.yml",
+    ".github/workflows/d173-e127-source.yml",
+    ".github/workflows/d173-e175-source.yml",
+    ".github/workflows/d173-e541-agent-lite.yml",
+    "tools/d173_e097_startup_regression.mjs",
+    ".github/workflows/d173-e055-usage.yml",
+    ".github/workflows/d173-e086-worker.yml",
+    ".github/workflows/d173-d172-isolation.yml",
+    ".github/workflows/pda-timed-lock-ci.yml",
+    ".github/workflows/deploy-beta.yml",
+    "tools/pda_manager_1030_release_gate.py",
+    ".github/workflows/d173-e126-badge-ci.yml",
+}
+def verify_unified_lock_scope(head):
+    require(git("rev-parse","HEAD^{tree}")==git("rev-parse",head+"^{tree}"),"unified lock checkout tree")
+    require(git("merge-base",BASE_UNIFIED_LOCK,head)==BASE_UNIFIED_LOCK,"unified lock exact base")
+    changed=set(git("diff","--name-only",BASE_UNIFIED_LOCK,head).splitlines())
+    require(bool(changed) and changed<=ALLOWED_UNIFIED_LOCK,"unified lock scope "+repr(sorted(changed-ALLOWED_UNIFIED_LOCK)))
+    require({"service/src/pda-manager-relay.ts","service/tests/pda-manager-relay.test.mjs"}<=changed,"unified lock source and test required")
+    # Owner-approved notice routes reuse the exact existing authenticated PDA
+    # boundary. Permit only these three literal route additions; every other
+    # byte of the Worker (including authentication and limits) must match.
+    expected=subprocess.check_output(["git","show",BASE_UNIFIED_LOCK+":service/src/index.ts"],cwd=ROOT).decode()
+    for before,after in (
+        ("|maintenance-status|timed-lock)$/.exec(url.pathname);","|maintenance-status|timed-lock|notice-send|notice-status|apk-create|apk-upload|apk-dispatch|apk-status|apk-cancel)$/.exec(url.pathname);"),
+        ("|maintenance-result|maintenance-device-status)$/.exec(url.pathname);","|maintenance-result|maintenance-device-status|notice-ack|apk-chunk|apk-result)$/.exec(url.pathname);"),
+    ):
+        require(expected.count(before)==1,"unified notice exact route anchor")
+        expected=expected.replace(before,after,1)
+    anchor='if(pdamAdmin[1].startsWith("maintenance-")){'
+    require(expected.count(anchor)==1,"unified APK owner anchor")
+    expected=expected.replace(anchor,'if(pdamAdmin[1].startsWith("maintenance-")||pdamAdmin[1].startsWith("apk-")){',1)
+    require(Path("service/src/index.ts").read_text()==expected,"unified notice/APK Worker drift")
+    # Shared Core, auth, Web, Agent, D172 and provider remain protected.
+    # No release grants may be inherited.
+    for path in ("service/src/core.ts","service/src/privileged-auth.ts","ops/project-scope.json"):
+        require(git("rev-parse",head+":"+path)==git("rev-parse",BASE_UNIFIED_LOCK+":"+path),"unified lock protected "+path)
+    # Only exact branch routing is permitted for the four historical CI
+    # callers. Their denial assertions, runtime tests and release gates must
+    # remain byte-identical to main outside these literal substitutions.
+    legacy_condition = '[ "$GITHUB_HEAD_REF" = "feat/pda-realtime-lock-contract" ]; }; then'
+    unified_condition = '[ "$GITHUB_HEAD_REF" = "feat/pda-realtime-lock-contract" ] || [ "$GITHUB_HEAD_REF" = "' + BRANCH_UNIFIED_LOCK + '" ]; }; then'
+    legacy_dispatch = '            if [ "$GITHUB_HEAD_REF" = "feat/pda-realtime-lock-contract" ]; then\n              python3 tools/pda_manager_source_review.py --044-preflight'
+    unified_dispatch = ('            if [ "$GITHUB_HEAD_REF" = "' + BRANCH_UNIFIED_LOCK + '" ]; then\n'
+                        '              python3 tools/pda_manager_source_review.py --unified-lock-preflight\n'
+                        '            elif [ "$GITHUB_HEAD_REF" = "feat/pda-realtime-lock-contract" ]; then\n'
+                        '              python3 tools/pda_manager_source_review.py --044-preflight')
+    def exact_caller(path, substitutions):
+        expected = subprocess.check_output(["git","show",BASE_UNIFIED_LOCK+":"+path],cwd=ROOT).decode()
+        for before, after in substitutions:
+            require(expected.count(before)==1,"unified legacy caller anchor "+path)
+            expected=expected.replace(before,after,1)
+        require(Path(path).read_text()==expected,"unified legacy caller drift "+path)
+    for path in (".github/workflows/d173-e127-source.yml",
+                 ".github/workflows/d173-e175-source.yml",
+                 ".github/workflows/d173-e541-agent-lite.yml"):
+        exact_caller(path,((legacy_condition,unified_condition),(legacy_dispatch,unified_dispatch)))
+    exact_caller("tools/d173_e097_startup_regression.mjs",(
+        ('"fix/pda-044-deploy-yaml-gate"].includes(process.env.GITHUB_HEAD_REF)',
+         '"fix/pda-044-deploy-yaml-gate","'+BRANCH_UNIFIED_LOCK+'"].includes(process.env.GITHUB_HEAD_REF)'),
+        ('  if(process.env.GITHUB_HEAD_REF==="fix/pda-044-deploy-yaml-gate"){\n'
+         '    execFileSync("python3",["tools/pda_manager_044_release_gate.py","--repair-preflight"],{stdio:"pipe"});',
+         '  if(process.env.GITHUB_HEAD_REF==="'+BRANCH_UNIFIED_LOCK+'"){\n'
+         '    execFileSync("python3",["tools/pda_manager_source_review.py","--unified-lock-preflight"],{stdio:"pipe"});\n'
+         '  }else if(process.env.GITHUB_HEAD_REF==="fix/pda-044-deploy-yaml-gate"){\n'
+         '    execFileSync("python3",["tools/pda_manager_044_release_gate.py","--repair-preflight"],{stdio:"pipe"});'),
+    ))
+    # Restore only exact test routing for the four mandatory CI workflows.
+    # Their existing regression bodies and historical denial checks are unchanged.
+    exact_caller(".github/workflows/d173-e055-usage.yml",(
+        ("      - \"service/src/operational-v2-core.ts\"","      - \"service/src/operational-v2-core.ts\"\n      - \"service/src/pda-manager-relay.ts\""),
+        ("[ \"$GITHUB_HEAD_REF\" = \"feat/pda-realtime-lock-contract\" ]; }; then","[ \"$GITHUB_HEAD_REF\" = \"feat/pda-realtime-lock-contract\" ] || [ \"$GITHUB_HEAD_REF\" = \"feature/pdam-unified-lock-receipt\" ]; }; then"),
+        ("            if [ \"$GITHUB_HEAD_REF\" = \"feat/pda-realtime-lock-contract\" ]; then\n              python3 tools/pda_manager_source_review.py --044-preflight","            if [ \"$GITHUB_HEAD_REF\" = \"feature/pdam-unified-lock-receipt\" ]; then\n              python3 tools/pda_manager_source_review.py --unified-lock-preflight\n            elif [ \"$GITHUB_HEAD_REF\" = \"feat/pda-realtime-lock-contract\" ]; then\n              python3 tools/pda_manager_source_review.py --044-preflight"),
+    ))
+    exact_caller(".github/workflows/d173-e086-worker.yml",(
+        ("      - \"service/src/core.ts\"","      - \"service/src/core.ts\"\n      - \"service/src/pda-manager-relay.ts\""),
+        ("          fetch-depth: 0\n      - uses: actions/setup-node@v4","          fetch-depth: 0\n          ref: ${{ github.head_ref == 'feature/pdam-unified-lock-receipt' && github.event.pull_request.head.sha || github.sha }}\n      - uses: actions/setup-node@v4"),
+        ("      - name: Install existing Worker dependencies only","      - name: Verify unified PDA source scope (no release permission)\n        if: github.head_ref == 'feature/pdam-unified-lock-receipt'\n        run: python3 tools/pda_manager_source_review.py --unified-lock-preflight\n      - name: Install existing Worker dependencies only"),
+    ))
+    exact_caller(".github/workflows/d173-d172-isolation.yml",(
+        ("if: contains(github.head_ref, 'd173') || github.head_ref == 'feat/pda-realtime-lock-contract'","if: contains(github.head_ref, 'd173') || github.head_ref == 'feat/pda-realtime-lock-contract' || github.head_ref == 'feature/pdam-unified-lock-receipt'"),
+    ))
+    exact_caller(".github/workflows/pda-timed-lock-ci.yml",(
+        ("if: github.head_ref == 'feat/pda-realtime-lock-contract'","if: github.head_ref == 'feat/pda-realtime-lock-contract' || github.head_ref == 'feature/pdam-unified-lock-receipt'"),
+        ("          ref: ${{ github.event.pull_request.head.sha }}","          ref: ${{ github.event.pull_request.head.sha }}\n          fetch-depth: 0"),
+        ("      - run: python3 tools/pda_manager_044_release_gate.py --self-test","      - name: Verify unified PDA source scope (no release permission)\n        if: github.head_ref == 'feature/pdam-unified-lock-receipt'\n        run: python3 tools/pda_manager_source_review.py --unified-lock-preflight\n      - run: python3 tools/pda_manager_044_release_gate.py --self-test"),
+    ))
+    # The new production route is manual/Owner-only and must not alter the
+    # existing provider steps, prior grants or old release branches.
+    deploy_path = ".github/workflows/deploy-beta.yml"
+    expected_deploy = subprocess.check_output(["git","show",BASE_UNIFIED_LOCK+":"+deploy_path],cwd=ROOT).decode()
+    for before, after, count in (
+        ("      pda_044_source:","      pda_1030_source:\n        description: 'Exact merged PR #1030 source SHA (leave empty for other workflows)'\n        required: false\n        type: string\n      pda_1030_confirmation:\n        description: 'DUYET PDA 1030 WORKER ONLY <exact source SHA>'\n        required: false\n        type: string\n      pda_044_source:",1),
+        ("&& !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 044 ')) }}","&& !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 044 ')) && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1030 ')) }}",1),
+        ("          PDAM_044_SOURCE: ${{ inputs.pda_044_source }}","          PDAM_1030_SOURCE: ${{ inputs.pda_1030_source }}\n          PDAM_1030_CONFIRMATION: ${{ inputs.pda_1030_confirmation }}\n          PDAM_044_SOURCE: ${{ inputs.pda_044_source }}",1),
+        ("          if [[ \"$subject\" == \"D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 044 \"* ]]; then","          if [[ -n \"${PDAM_1030_SOURCE:-}${PDAM_1030_CONFIRMATION:-}\" && \"$subject\" != \"D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1030 \"* ]]; then\n            echo 'PDAM_1030_PRODUCTION_DENIED: wrong release marker'; exit 1\n          fi\n          if [[ \"$subject\" == \"D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1030 \"* ]]; then\n            GH_TOKEN=\"${{ github.token }}\" python3 tools/pda_manager_1030_release_gate.py --release\n          elif [[ \"$subject\" == \"D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 044 \"* ]]; then",1),
+        ("github.event_name == 'workflow_dispatch' && inputs.pda_044_confirmation != ''","github.event_name == 'workflow_dispatch' && (inputs.pda_044_confirmation != '' || inputs.pda_1030_confirmation != '')",5),
+        ("          if [[ \"$(git log -1 --format=%s)\" == \"D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 044 \"* ]]; then\n            expected=\"790c67bab685d3a408ff11710449a212f91f55f3\"","          if [[ \"$(git log -1 --format=%s)\" == \"D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1030 \"* ]]; then\n            expected=\"e2d63c59542e8783a6751554d47f0f2496eda949\"\n          elif [[ \"$(git log -1 --format=%s)\" == \"D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 044 \"* ]]; then\n            expected=\"790c67bab685d3a408ff11710449a212f91f55f3\"",1),
+        ("          if [[ \"$(git log -1 --format=%s)\" == \"D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 044 \"* ]]; then\n            check /api/agent/pda-manager/v1/timed-lock","          if [[ \"$(git log -1 --format=%s)\" == \"D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 044 \"* || \"$(git log -1 --format=%s)\" == \"D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1030 \"* ]]; then\n            check /api/agent/pda-manager/v1/timed-lock",1),
+        ("          echo 'PDAM_PRODUCTION_ROUTE_AND_UNAUTHENTICATED_BOUNDARY_PASS'","          if [[ \"$(git log -1 --format=%s)\" == \"D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1030 \"* ]]; then\n            check /api/agent/pda-manager/v1/notice-send 401 PDA_MANAGER_AUTH_REQUIRED '{}'\n            check /api/pda/manager/v1/notice-ack 401 DEVICE_CREDENTIAL_REQUIRED '{}'\n          fi\n          echo 'PDAM_PRODUCTION_ROUTE_AND_UNAUTHENTICATED_BOUNDARY_PASS'",1),
+    ):
+        require(expected_deploy.count(before)==count,"unified release workflow anchor")
+        expected_deploy=expected_deploy.replace(before,after)
+    require(Path(deploy_path).read_text()==expected_deploy,"unified release workflow changed beyond exact manual route")
+    exact_caller(".github/workflows/d173-e126-badge-ci.yml",(
+        ("[ \"$GITHUB_HEAD_REF\" = \"fix/pda-044-deploy-yaml-gate\" ]; }; then","[ \"$GITHUB_HEAD_REF\" = \"fix/pda-044-deploy-yaml-gate\" ] || [ \"$GITHUB_HEAD_REF\" = \"feature/pdam-unified-lock-receipt\" ]; }; then"),
+        ("            if [ \"$GITHUB_HEAD_REF\" = \"fix/pda-044-deploy-yaml-gate\" ]; then\n              python3 tools/pda_manager_044_release_gate.py --repair-preflight","            if [ \"$GITHUB_HEAD_REF\" = \"feature/pdam-unified-lock-receipt\" ]; then\n              python3 tools/pda_manager_source_review.py --unified-lock-preflight\n            elif [ \"$GITHUB_HEAD_REF\" = \"fix/pda-044-deploy-yaml-gate\" ]; then\n              python3 tools/pda_manager_044_release_gate.py --repair-preflight"),
+    ))
+    print("PDAM_UNIFIED_LOCK_EXACT_SOURCE_PASS__NO_DEPLOY_PERMISSION")
+
+def unified_lock_preflight():
+    require(os.environ.get("GITHUB_REPOSITORY")=="tamnv2/supra-inventory" and
+            os.environ.get("GITHUB_EVENT_NAME")=="pull_request","unified lock PR preflight only")
+    pr=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["pull_request"]
+    require(pr["number"]==1030 and pr["head"]["ref"]==BRANCH_UNIFIED_LOCK,"unified lock exact PR/branch")
+    require(pr["base"]["ref"]=="main" and pr["base"]["sha"]==BASE_UNIFIED_LOCK,"unified lock exact PR base")
+    require(all(pr[k]["repo"]["full_name"]=="tamnv2/supra-inventory" for k in ("head","base")),"unified lock repository")
+    verify_unified_lock_scope(pr["head"]["sha"])
+    print("PDAM_UNIFIED_LOCK_PREFLIGHT_PASS__NO_DEPLOY_PERMISSION")
+
 def main():
     event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     pr=event["pull_request"]
@@ -206,14 +331,17 @@ def main():
     maintenance=pr["number"]==1027 and pr["head"]["ref"]==BRANCH_043
     realtime=pr["number"]==1028 and pr["head"]["ref"]==BRANCH_044
     repair=pr["number"]==1029 and pr["head"]["ref"]=="fix/pda-044-deploy-yaml-gate"
-    require(repair or realtime or maintenance or successor or (pr["number"]==1020 and pr["head"]["ref"]=="feat/pda-manager-040-relay"),"exact PR")
+    unified_lock=pr["number"]==1030 and pr["head"]["ref"]==BRANCH_UNIFIED_LOCK
+    require(unified_lock or repair or realtime or maintenance or successor or (pr["number"]==1020 and pr["head"]["ref"]=="feat/pda-manager-040-relay"),"exact PR")
     base_sha=BASE_043 if realtime and pr["base"]["ref"]=="main" else (BASE_044 if realtime else (BASE_043 if maintenance else (BASE_042 if successor else BASE)))
+    if unified_lock: base_sha=BASE_UNIFIED_LOCK
     if repair:
         from pda_manager_044_release_gate import ORIGINAL_MERGE, repair_preflight
         base_sha=ORIGINAL_MERGE
     require((pr["base"]["ref"],pr["base"]["sha"]) in (((BRANCH_043,BASE_044),("main",BASE_043)) if realtime else (("main",base_sha),)),"base changed; reconcile first")
     require(pr["head"]["repo"]["full_name"]==pr["base"]["repo"]["full_name"]=="tamnv2/supra-inventory","repository")
-    if repair: repair_preflight()
+    if unified_lock: verify_unified_lock_scope(head)
+    elif repair: repair_preflight()
     elif realtime: verify_044_scope(head)
     elif maintenance: verify_043_scope(head)
     elif successor: verify_042_scope(head)
@@ -244,6 +372,8 @@ if __name__=="__main__":
         maintenance_preflight()
     elif sys.argv[1:]==["--044-preflight"]:
         realtime_preflight()
+    elif sys.argv[1:]==["--unified-lock-preflight"]:
+        unified_lock_preflight()
     elif not sys.argv[1:]:
         main()
     else:

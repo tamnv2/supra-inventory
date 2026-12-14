@@ -317,6 +317,9 @@ test("owner maintenance requires fresh owner, physical identity and idle loan; c
   assert.equal(claim.status,200);assert.equal(claim.body.device_key,f.key);
   assert.equal((await f.d("maintenance-claim",{request_id:id,local_idle:true,owner_present:true})).status,409);
   assert.equal((await f.d("maintenance-result",{request_id:id,status:"REVOKE_PASS",owner_present:true,admin_present:false,policy_released:true,guard_released:true})).status,409);
+  const partial={request_id:id,status:"REVOKE_PARTIAL",owner_present:false,admin_present:true,policy_released:true,guard_released:false};
+  assert.equal((await f.d("maintenance-result",partial)).status,200);
+  assert.equal((await a("maintenance-status",{device_key:f.key,request_id:id})).body.status,"REVOKE_PARTIAL");
   const result={request_id:id,status:"REVOKE_PASS",owner_present:false,admin_present:false,policy_released:true,guard_released:true};
   assert.equal((await f.d("maintenance-result",result)).status,200);
   assert.equal((await f.d("maintenance-result",result)).status,200);
@@ -421,4 +424,169 @@ test("notification hints target only affected devices and skip unchanged revisio
  assert.equal((await f.call("auth","forget",{token},{})).status,200);
  assert.equal((await f.call("auth","restore-check",{token},{})).status,401);
  assert.equal((await f.call("auth","check",{token:restored.body.token},{})).status,401);f.db.close();
+});
+
+test("local OTP release is idempotent and cannot cancel a newer timed lock",async()=>{
+  const f=fixture();await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+  await f.d("sync",{timed_lock_v1:true});
+  const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
+  await f.a("timed-lock",{device_keys:[f.key],minutes:5});
+  assert.equal((await f.d("sync",{timed_lock_v1:true,lock_local_unlock_revision:1})).status,409);
+  const release=await f.d("sync",{timed_lock_v1:true,lock_received_revision:1,lock_local_unlock_revision:1});
+  assert.equal(release.status,200);assert.equal(release.body.timed_lock.remaining_ms,0);
+  assert.equal(release.body.session,loan.body.session);
+  assert.equal((await f.a("sync",{state_cursor:0})).body.devices.find(x=>x.device_key===f.key).lock_until_ms,0);
+  assert.equal((await f.d("sync",{timed_lock_v1:true,lock_received_revision:1,lock_local_unlock_revision:1})).body.timed_lock.remaining_ms,0);
+  await f.a("timed-lock",{device_keys:[f.key],minutes:5});
+  const stale=await f.d("sync",{timed_lock_v1:true,lock_received_revision:1,lock_local_unlock_revision:1});
+  assert.equal(stale.body.timed_lock.revision,2);assert.ok(stale.body.timed_lock.remaining_ms>0);
+  assert.equal((await f.d("sync",{timed_lock_v1:true,lock_received_revision:2,lock_local_unlock_revision:3})).status,409);
+  f.db.close();
+});
+
+
+test("same operator on two PCs: independent auth, remembered grants and compare-and-set policy",async()=>{
+  const f=fixture(),actor="operator-a";
+  try{
+    const login=()=>f.call("auth","create",{remember:true},{"x-pdam-actor":actor});
+    const [a,b]=await Promise.all([login(),login()]);
+    assert.equal(a.status,200);assert.equal(b.status,200);
+    assert.notEqual(a.body.token,b.body.token);
+    assert.notEqual(a.body.remember_token,b.body.remember_token);
+    const check=token=>f.call("auth","check",{token},{});
+    assert.equal((await check(a.body.token)).status,200);
+    assert.equal((await check(b.body.token)).status,200);
+    assert.equal((await f.a("register",{},f.admin1,actor)).status,200);
+    assert.equal((await f.a("register",{},f.admin2,actor)).status,200);
+    const policy={package_name:"test.app",cert_hash:"e".repeat(64),expected_revision:0};
+    const edits=await Promise.all([
+      f.a("policy",{...policy,allowed:true},f.admin1,actor),
+      f.a("policy",{...policy,allowed:false},f.admin2,actor)
+    ]);
+    assert.deepEqual(edits.map(x=>x.status).sort((x,y)=>x-y),[200,409]);
+    assert.equal((await f.a("sync",{state_cursor:0},f.admin1,actor)).status,200);
+    assert.equal((await f.a("sync",{state_cursor:0},f.admin2,actor)).status,200);
+    const restore=await f.call("auth","restore",{token:a.body.remember_token},{"x-pdam-actor":actor});
+    assert.equal(restore.status,200);
+    assert.equal((await check(a.body.token)).status,401);
+    assert.equal((await check(b.body.token)).status,200);
+    assert.equal((await check(restore.body.token)).status,200);
+    assert.equal((await f.call("auth","revoke",{token:restore.body.token},{})).status,200);
+    assert.equal((await check(restore.body.token)).status,401);
+    assert.equal((await check(b.body.token)).status,200);
+    assert.equal((await f.call("auth","restore-check",{token:b.body.remember_token},{})).status,200);
+  }finally{f.db.close();}
+});
+
+test("notices are target-bound, offline queued, deduplicated and acknowledged monotonically",async()=>{
+  const f=fixture();
+  try{
+    await f.a("register");
+    for(const key of [f.key,f.other])await f.a("enroll",{device_key:key,credential_hash:f.hash});
+    const notice={message_id:"11111111-aaaa-4bbb-8ccc-222222222222",text:"PDA về khu tập kết",ttl_minutes:15,device_keys:[f.key]};
+    assert.equal((await f.call("admin","notice-send",notice,{})).status,401);
+    assert.equal((await f.a("notice-send",{...notice,device_keys:[f.key,"d".repeat(64)]})).status,409);
+    assert.equal((await f.a("notice-send",notice)).body.duplicate,false);
+    assert.equal((await f.a("notice-send",notice)).body.duplicate,true);
+    assert.equal((await f.a("notice-send",{...notice,text:"different"})).status,409);
+    assert.equal((await f.a("notice-status",{message_id:notice.message_id})).body.targets[0].status,"pending");
+    assert.equal((await f.d("sync",{})).body.notices,undefined);
+    assert.equal((await f.d("sync",{notice_v1:true},f.other)).body.notices.length,0);
+    assert.equal((await f.d("notice-ack",{message_id:notice.message_id,stage:"displayed"},f.other)).status,409);
+    assert.equal((await f.d("notice-ack",{message_id:notice.message_id,stage:"displayed"})).status,409);
+    const remote=await f.d("sync",{notice_v1:true});
+    assert.equal(remote.body.notices[0].message_id,notice.message_id);
+    assert.equal(remote.body.notices[0].text,notice.text);
+    assert.equal((await f.a("notice-status",{message_id:notice.message_id})).body.targets[0].status,"sent");
+    assert.equal((await f.d("notice-ack",{message_id:notice.message_id,stage:"dismissed"})).status,409);
+    const ack=stage=>f.d("notice-ack",{message_id:notice.message_id,stage});
+    assert.equal((await ack("displayed")).status,200);
+    assert.equal((await ack("displayed")).status,200);
+    assert.equal((await f.d("sync",{notice_v1:true})).body.notices[0].displayed,true);
+    assert.equal((await ack("dismissed")).status,200);
+    assert.equal((await ack("displayed")).body.status,"dismissed");
+    assert.equal((await f.d("sync",{notice_v1:true})).body.notices.length,0);
+    assert.equal((await f.a("notice-status",{message_id:notice.message_id})).body.targets[0].status,"dismissed");
+    await f.a("register",{},f.admin2,"operator-b");
+    assert.equal((await f.a("notice-status",{message_id:notice.message_id},f.admin2,"operator-b")).status,404);
+    const expired={...notice,message_id:"33333333-aaaa-4bbb-8ccc-444444444444"};
+    assert.equal((await f.a("notice-send",expired)).status,200);
+    f.db.prepare("UPDATE pdam_notice SET expires_at=? WHERE message_id=?").run(Date.now()-1,expired.message_id);
+    assert.equal((await f.d("sync",{notice_v1:true})).body.notices.length,0);
+    assert.equal((await f.a("notice-status",{message_id:expired.message_id})).body.targets[0].status,"expired");
+  }finally{f.db.close();}
+});
+
+test("remote APK distribution is owner-authorized, immutable, target-scoped and receipt-verified",async()=>{
+  const f=fixture();
+  try{
+    f.db.exec("ALTER TABLE users ADD COLUMN user_id TEXT; ALTER TABLE users ADD COLUMN role_override TEXT; INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
+    const auth=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
+    const hash=createHash("sha256").update(auth.body.token).digest("hex");
+    const a=(op,body={},h=hash)=>f.call("admin",op,{client_id:f.admin1,...body},{"x-pdam-actor":"owner-test","x-pdam-maintenance-auth":h});
+    await a("register");
+    for(const key of [f.key,f.other])await a("enroll",{device_key:key,credential_hash:f.hash});
+    const data=Buffer.from("synthetic apk"),id="12345678-1234-4321-abcd-123456789012",cert="e".repeat(64),job={job_id:id,package_name:"test.business",version_code:2,byte_size:data.length,sha256:createHash("sha256").update(data).digest("hex"),cert_hash:cert,ttl_minutes:10,device_keys:[f.key]};
+    assert.equal((await a("apk-create",job,"")).status,403);
+    assert.equal((await a("apk-create",job)).status,200);
+    assert.equal((await a("apk-create",{...job,version_code:3})).status,409);
+    assert.equal((await a("apk-dispatch",{job_id:id})).body.error,"APK_UPLOAD_INCOMPLETE");
+    const chunk={job_id:id,chunk_index:0,data:data.toString("base64")};
+    assert.equal((await a("apk-upload",{...chunk,chunk_index:1})).status,400);
+    assert.equal((await a("apk-upload",chunk)).status,200);
+    assert.equal((await a("apk-upload",chunk)).body.duplicate,true);
+    assert.equal((await a("apk-upload",{...chunk,data:Buffer.alloc(data.length,1).toString("base64")})).status,409);
+    assert.equal((await a("apk-dispatch",{job_id:id})).status,200);
+    assert.equal((await f.d("sync",{})).body.apk_jobs,undefined);
+    assert.deepEqual((await f.d("sync",{apk_v1:true},f.other)).body.apk_jobs,[]);
+    assert.equal((await f.d("apk-chunk",{job_id:id,chunk_index:0},f.other)).status,404);
+    assert.equal((await f.d("sync",{apk_v1:true})).body.apk_jobs[0].sha256,job.sha256);
+    assert.equal((await f.d("apk-chunk",{job_id:id,chunk_index:0})).body.data,chunk.data);
+    const result=(status,more={})=>f.d("apk-result",{job_id:id,status,...more});
+    assert.equal((await result("installed")).status,409);
+    assert.equal((await result("downloading")).status,200);
+    assert.equal((await result("awaiting_confirmation")).status,409);
+    await f.d("sync",{timed_lock_v1:true});
+    assert.equal((await a("timed-lock",{device_keys:[f.key],minutes:5})).status,200);
+    assert.equal((await f.d("apk-chunk",{job_id:id,chunk_index:0})).status,409);
+    assert.equal((await result("installing")).body.error,"APK_DEVICE_UNAVAILABLE");
+    assert.deepEqual((await f.d("sync",{apk_v1:true})).body.apk_jobs,[]);
+    f.db.prepare("UPDATE pdam_timed_lock SET until_ms=0 WHERE device_key=?").run(f.key);
+    assert.equal((await result("installing")).status,200);
+    assert.equal((await a("apk-cancel",{job_id:id})).body.error,"APK_INSTALL_IN_PROGRESS");
+    assert.equal((await result("installed",{installed_version:2,installed_cert:"f".repeat(64)})).status,409);
+    assert.equal((await result("awaiting_confirmation")).status,200);
+    f.db.prepare("UPDATE pdam_apk SET expires_at=? WHERE job_id=?").run(Date.now()-1,id);
+    assert.equal((await result("installing")).status,409);
+    assert.equal((await result("installed",{installed_version:2,installed_cert:cert})).status,200);
+    assert.equal((await result("installed",{installed_version:2,installed_cert:cert})).status,200);
+    assert.equal((await result("failed")).status,409);
+    assert.deepEqual((await f.d("sync",{apk_v1:true})).body.apk_jobs,[]);
+    assert.equal((await a("apk-status",{job_id:id})).body.targets[0].status,"installed");
+  }finally{f.db.close();}
+});
+
+test("serial recovery rejects duplicate key, changed model and preserves existing lock/policy/loan",async()=>{
+  const f=fixture();
+  try{
+    await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+    await f.d("sync",{timed_lock_v1:true});
+    const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
+    await f.a("timed-lock",{device_keys:[f.key],minutes:5});
+    await f.a("policy",{device_key:f.key,package_name:"test.app",cert_hash:"d".repeat(64),allowed:true,expected_revision:0});
+    const token="e".repeat(64),digest=createHash("sha256").update(token).digest("hex");
+    const record={serial_normalized:"SYNTHETIC-a",model:"TEST"};
+    f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(JSON.stringify(record),"pda_registry:"+f.other);
+    assert.equal((await f.call("setup","request",{device_key:f.other,device_token:token},{})).body.error,"PDA_SERIAL_CONFLICT");
+    assert.equal((await f.call("setup","request",{device_key:f.key,device_token:token},{})).body.approved,false);
+    f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(JSON.stringify({...record,model:"OTHER"}),"pda_registry:"+f.key);
+    assert.equal((await f.a("approve-device",{device_key:f.key,credential_hash:digest,recover:true})).body.error,"PDA_IDENTITY_CHANGED");
+    f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(JSON.stringify(record),"pda_registry:"+f.key);
+    assert.equal((await f.a("approve-device",{device_key:f.key,credential_hash:digest,recover:true})).status,200);
+    assert.equal((await f.d("sync",{})).status,401);
+    const restored=await f.d("sync",{policy_rev:-1,timed_lock_v1:true},f.key,token);
+    assert.equal(restored.status,200);assert.equal(restored.body.session,loan.body.session);
+    assert.equal(restored.body.timed_lock.revision,1);assert.equal(restored.body.policy[0].package_name,"test.app");
+    assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_device").get().n,1);
+  }finally{f.db.close();}
 });
