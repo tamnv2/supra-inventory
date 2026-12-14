@@ -212,6 +212,8 @@ ALLOWED_UNIFIED_LOCK = {
     ".github/workflows/d173-e086-worker.yml",
     ".github/workflows/d173-d172-isolation.yml",
     ".github/workflows/pda-timed-lock-ci.yml",
+    ".github/workflows/deploy-beta.yml",
+    "tools/pda_manager_1030_release_gate.py",
 }
 def verify_unified_lock_scope(head):
     require(git("rev-parse","HEAD^{tree}")==git("rev-parse",head+"^{tree}"),"unified lock checkout tree")
@@ -287,6 +289,23 @@ def verify_unified_lock_scope(head):
         ("          ref: ${{ github.event.pull_request.head.sha }}","          ref: ${{ github.event.pull_request.head.sha }}\n          fetch-depth: 0"),
         ("      - run: python3 tools/pda_manager_044_release_gate.py --self-test","      - name: Verify unified PDA source scope (no release permission)\n        if: github.head_ref == 'feature/pdam-unified-lock-receipt'\n        run: python3 tools/pda_manager_source_review.py --unified-lock-preflight\n      - run: python3 tools/pda_manager_044_release_gate.py --self-test"),
     ))
+    # The new production route is manual/Owner-only and must not alter the
+    # existing provider steps, prior grants or old release branches.
+    deploy_path = ".github/workflows/deploy-beta.yml"
+    expected_deploy = subprocess.check_output(["git","show",BASE_UNIFIED_LOCK+":"+deploy_path],cwd=ROOT).decode()
+    for before, after, count in (
+        ("      pda_044_source:","      pda_1030_source:\n        description: 'Exact merged PR #1030 source SHA (leave empty for other workflows)'\n        required: false\n        type: string\n      pda_1030_confirmation:\n        description: 'DUYET PDA 1030 WORKER ONLY <exact source SHA>'\n        required: false\n        type: string\n      pda_044_source:",1),
+        ("&& !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 044 ')) }}","&& !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 044 ')) && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1030 ')) }}",1),
+        ("          PDAM_044_SOURCE: ${{ inputs.pda_044_source }}","          PDAM_1030_SOURCE: ${{ inputs.pda_1030_source }}\n          PDAM_1030_CONFIRMATION: ${{ inputs.pda_1030_confirmation }}\n          PDAM_044_SOURCE: ${{ inputs.pda_044_source }}",1),
+        ("          if [[ \"$subject\" == \"D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 044 \"* ]]; then","          if [[ -n \"${PDAM_1030_SOURCE:-}${PDAM_1030_CONFIRMATION:-}\" && \"$subject\" != \"D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1030 \"* ]]; then\n            echo 'PDAM_1030_PRODUCTION_DENIED: wrong release marker'; exit 1\n          fi\n          if [[ \"$subject\" == \"D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1030 \"* ]]; then\n            GH_TOKEN=\"${{ github.token }}\" python3 tools/pda_manager_1030_release_gate.py --release\n          elif [[ \"$subject\" == \"D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 044 \"* ]]; then",1),
+        ("github.event_name == 'workflow_dispatch' && inputs.pda_044_confirmation != ''","github.event_name == 'workflow_dispatch' && (inputs.pda_044_confirmation != '' || inputs.pda_1030_confirmation != '')",5),
+        ("          if [[ \"$(git log -1 --format=%s)\" == \"D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 044 \"* ]]; then\n            expected=\"790c67bab685d3a408ff11710449a212f91f55f3\"","          if [[ \"$(git log -1 --format=%s)\" == \"D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1030 \"* ]]; then\n            expected=\"e2d63c59542e8783a6751554d47f0f2496eda949\"\n          elif [[ \"$(git log -1 --format=%s)\" == \"D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 044 \"* ]]; then\n            expected=\"790c67bab685d3a408ff11710449a212f91f55f3\"",1),
+        ("          if [[ \"$(git log -1 --format=%s)\" == \"D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 044 \"* ]]; then\n            check /api/agent/pda-manager/v1/timed-lock","          if [[ \"$(git log -1 --format=%s)\" == \"D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 044 \"* || \"$(git log -1 --format=%s)\" == \"D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1030 \"* ]]; then\n            check /api/agent/pda-manager/v1/timed-lock",1),
+        ("          echo 'PDAM_PRODUCTION_ROUTE_AND_UNAUTHENTICATED_BOUNDARY_PASS'","          if [[ \"$(git log -1 --format=%s)\" == \"D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1030 \"* ]]; then\n            check /api/agent/pda-manager/v1/notice-send 401 PDA_MANAGER_AUTH_REQUIRED '{}'\n            check /api/pda/manager/v1/notice-ack 401 DEVICE_CREDENTIAL_REQUIRED '{}'\n          fi\n          echo 'PDAM_PRODUCTION_ROUTE_AND_UNAUTHENTICATED_BOUNDARY_PASS'",1),
+    ):
+        require(expected_deploy.count(before)==count,"unified release workflow anchor")
+        expected_deploy=expected_deploy.replace(before,after)
+    require(Path(deploy_path).read_text()==expected_deploy,"unified release workflow changed beyond exact manual route")
     print("PDAM_UNIFIED_LOCK_EXACT_SOURCE_PASS__NO_DEPLOY_PERMISSION")
 
 def unified_lock_preflight():
