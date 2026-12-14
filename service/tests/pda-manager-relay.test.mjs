@@ -689,3 +689,47 @@ test("deletion markers are revision ordered, minimal and require a compatible Ma
   }
   f.db.close();
 });
+
+test("owner deletion requires durable idle ACK, revokes old credential and preserves loan sequence",async()=>{
+  const f=fixture();
+  f.db.exec("ALTER TABLE users ADD COLUMN user_id TEXT; ALTER TABLE users ADD COLUMN role_override TEXT; INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
+  const session=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
+  const hash=createHash("sha256").update(session.body.token).digest("hex");
+  const a=(op,body={},h=hash)=>f.call("admin",op,{client_id:f.admin1,...body},{"x-pdam-actor":"owner-test","x-pdam-maintenance-auth":h});
+  await a("register");await a("enroll",{device_key:f.key,credential_hash:f.hash});
+  await f.d("sync",{reapproval_v1:true,delete_v1:true});
+  const borrowed=await f.d("borrow",{employee_code:"NV001",expected_revision:0});assert.equal(borrowed.status,200);
+  const request=()=>({device_key:f.key,serial:"SYNTHETIC-a",expected_revision:f.db.prepare("SELECT state_rev FROM pdam_device WHERE device_key=?").get(f.key).state_rev});
+  assert.equal((await a("delete-device",request())).body.error,"PDA_NOT_IDLE");
+  await a("return",{device_key:f.key,session:borrowed.body.session,expected_revision:1});
+  await f.d("return-ack",{session:borrowed.body.session,expected_revision:1});
+  assert.equal((await a("delete-device",request(),"")).status,403);
+  assert.equal((await a("delete-device",{...request(),expected_revision:0})).body.error,"PDA_STATE_CHANGED");
+  let deletion=await a("delete-device",request());assert.equal(deletion.status,200);
+  assert.equal((await f.d("sync",{reapproval_v1:true,delete_v1:true,reapproval_local_idle:false})).status,200);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_delete_request").get().n,0);
+  deletion=await a("delete-device",request());assert.equal(deletion.status,200);
+  let rev=deletion.body.revision;
+  assert.equal((await a("approve-device",{device_key:f.key,credential_hash:f.hash,reapproval_revision:rev})).body.error,"PDA_DELETE_PENDING");
+  const poll=await f.d("sync",{reapproval_v1:true,delete_v1:true,reapproval_local_idle:true});
+  assert.equal(poll.body.delete_pending,true);
+  const incomplete=await f.d("sync",{reapproval_v1:true,delete_v1:true,reapproval_local_idle:true,reapproval_ack:rev});
+  assert.equal(incomplete.body.deleted,undefined);
+  const deleted=await f.d("sync",{reapproval_v1:true,delete_v1:true,reapproval_local_idle:true,reapproval_ack:rev,delete_local_idle:true});
+  assert.deepEqual(deleted.body,{device_key:f.key,deleted:true,delete_revision:rev});
+  assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_device WHERE device_key=?").get(f.key).n,0);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_events WHERE device_key=?").get(f.key).n,2);
+  assert.equal((await f.d("borrow",{employee_code:"NV001",expected_revision:2})).status,401);
+  assert.deepEqual((await f.d("sync",{delete_v1:true})).body,deleted.body);
+  const marker=(await a("sync",{state_cursor:0,delete_v1:true})).body.devices.find(v=>v.device_key===f.key);
+  assert.equal(marker.deleted,true);
+  f.db.prepare("INSERT INTO app_config VALUES(?,?)").run("pda_registry:"+f.key,JSON.stringify({serial_normalized:"SYNTHETIC-a",model:"TEST"}));
+  assert.equal((await f.call("setup","request",{device_key:f.key,device_token:"c".repeat(64)},{})).body.error,"PDA_CREDENTIAL_REVOKED");
+  const nextToken="d".repeat(64),nextHash=createHash("sha256").update(nextToken).digest("hex");
+  assert.equal((await f.call("setup","request",{device_key:f.key,device_token:nextToken},{})).body.approved,false);
+  assert.equal((await a("approve-device",{device_key:f.key,credential_hash:nextHash})).status,200);
+  assert.equal((await f.d("sync",{},f.key,nextToken)).body.loan_rev,2);
+  assert.equal((await f.d("borrow",{employee_code:"NV001",expected_revision:2},f.key,nextToken)).status,200);
+  assert.equal(f.db.prepare("SELECT max(loan_rev) n FROM pdam_events WHERE device_key=?").get(f.key).n,3);
+  f.db.close();
+});
