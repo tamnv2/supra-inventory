@@ -350,7 +350,7 @@ def verify_1031_scope(head):
     require(git("rev-parse","HEAD^{tree}")==git("rev-parse",head+"^{tree}"),"1031 exact checkout tree")
     require(git("merge-base",BASE_1031,head)==BASE_1031,"1031 exact base")
     changed=set(git("diff","--name-only",BASE_1031,head).splitlines())
-    allowed={"service/src/index.ts","service/src/pda-manager-relay.ts","service/tests/pda-manager-relay.test.mjs","ops/project-state.json","tools/pda_manager_source_review.py",".github/workflows/pda-manager-relay-ci.yml"} | CI_1031_ROUTED
+    allowed={"service/src/index.ts","service/src/pda-manager-relay.ts","service/tests/pda-manager-relay.test.mjs","ops/project-state.json","tools/pda_manager_source_review.py",".github/workflows/pda-manager-relay-ci.yml",".github/workflows/deploy-beta.yml","tools/pda_manager_1031_release_gate.py"} | CI_1031_ROUTED
     require({"service/src/index.ts","service/src/pda-manager-relay.ts","service/tests/pda-manager-relay.test.mjs","ops/project-state.json"}<=changed<=allowed,"1031 exact candidate paths "+repr(sorted(changed-allowed)))
     old=subprocess.check_output(["git","show",BASE_1031+":service/src/index.ts"],cwd=ROOT).decode()
     new=Path("service/src/index.ts").read_text().replace('import { pdaManagerRoleAllowed } from "./pda-manager-relay";\n','',1)
@@ -360,6 +360,8 @@ def verify_1031_scope(head):
         return s[:a]+s[b:]
     require(outside(new)==outside(old),"1031 shared Worker drift")
     require('if(privilegedLoginName(operator)!=="tamnv2")return json({error:"OWNER_REQUIRED"},403);' in new,"1031 Owner maintenance gate")
+    require(git("rev-parse",head+":.github/workflows/deploy-beta.yml")=="9425ae9bec9f9c669c46402429e6a85d0b5ff68b","1031 exact manual deploy workflow")
+    require(git("rev-parse",head+":tools/pda_manager_1031_release_gate.py")=="dccb855a85753fad33b505ba1ebbb623f0851f45","1031 exact independent gate")
     for path in CI_1031_ROUTED:
         previous=subprocess.check_output(["git","show",BASE_1031+":"+path],cwd=ROOT).decode()
         expected=expected_1031_routing(path,previous)
