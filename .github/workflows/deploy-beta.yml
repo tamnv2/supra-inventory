@@ -40,6 +40,14 @@ on:
       - "tools/d173_e170_release_gate.py"
   workflow_dispatch:
     inputs:
+      pda_1031_source:
+        description: 'Exact merged PR #1031 source SHA (leave empty for other workflows)'
+        required: false
+        type: string
+      pda_1031_confirmation:
+        description: 'DUYET PDA 1031 WORKER ONLY <exact source SHA>'
+        required: false
+        type: string
       pda_1030_source:
         description: 'Exact merged PR #1030 source SHA (leave empty for other workflows)'
         required: false
@@ -71,7 +79,7 @@ jobs:
     # The Android release job enforces an E060 baseline source diff and live health.
     # E074: Android-only signed OTA, no Worker/Web redeployment; preserve D172 separate provider guard.
     if: >-
-      ${{ !(github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'D169-E061_ANDROID_ONLY:') || startsWith(github.event.head_commit.message, 'D171-E074_ANDROID_ONLY:') || startsWith(github.event.head_commit.message, 'D173-E069_AGENT_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E076_AGENT_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E079_AGENT_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E090_AGENT155_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E095_AGENT157_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E096_AGENT159_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E100_AGENT160_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E104_AGENT162_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E125_AGENT165_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E143_AGENT168_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E150_AGENT170_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E141_AGENT167_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E126_ANDROID125_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E174_AGENT176_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E182_AGENT181_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E182_AGENT182_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E183_AGENT183_ONLY_RELEASE:'))) && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 044 ')) && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1030 ')) }}
+      ${{ !(github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'D169-E061_ANDROID_ONLY:') || startsWith(github.event.head_commit.message, 'D171-E074_ANDROID_ONLY:') || startsWith(github.event.head_commit.message, 'D173-E069_AGENT_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E076_AGENT_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E079_AGENT_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E090_AGENT155_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E095_AGENT157_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E096_AGENT159_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E100_AGENT160_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E104_AGENT162_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E125_AGENT165_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E143_AGENT168_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E150_AGENT170_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E141_AGENT167_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E126_ANDROID125_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E174_AGENT176_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E182_AGENT181_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E182_AGENT182_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E183_AGENT183_ONLY_RELEASE:'))) && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 044 ')) && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1030 ')) && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1031 ')) }}
     runs-on: ubuntu-latest
     environment: beta
     steps:
@@ -104,6 +112,8 @@ jobs:
         if: github.event_name != 'pull_request'
         shell: bash
         env:
+          PDAM_1031_SOURCE: ${{ inputs.pda_1031_source }}
+          PDAM_1031_CONFIRMATION: ${{ inputs.pda_1031_confirmation }}
           PDAM_1030_SOURCE: ${{ inputs.pda_1030_source }}
           PDAM_1030_CONFIRMATION: ${{ inputs.pda_1030_confirmation }}
           PDAM_044_SOURCE: ${{ inputs.pda_044_source }}
@@ -111,10 +121,15 @@ jobs:
         run: |
           set -euo pipefail
           subject="$(git log -1 --format=%s)"
+          if [[ -n "${PDAM_1031_SOURCE:-}${PDAM_1031_CONFIRMATION:-}" && "$subject" != "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1031 "* ]]; then
+            echo 'PDAM_1031_PRODUCTION_DENIED: wrong release marker'; exit 1
+          fi
           if [[ -n "${PDAM_1030_SOURCE:-}${PDAM_1030_CONFIRMATION:-}" && "$subject" != "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1030 "* ]]; then
             echo 'PDAM_1030_PRODUCTION_DENIED: wrong release marker'; exit 1
           fi
-          if [[ "$subject" == "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1030 "* ]]; then
+          if [[ "$subject" == "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1031 "* ]]; then
+            GH_TOKEN="${{ github.token }}" python3 tools/pda_manager_1031_release_gate.py --release
+          elif [[ "$subject" == "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1030 "* ]]; then
             GH_TOKEN="${{ github.token }}" python3 tools/pda_manager_1030_release_gate.py --release
           elif [[ "$subject" == "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 044 "* ]]; then
             GH_TOKEN="${{ github.token }}" python3 tools/pda_manager_044_release_gate.py --release
@@ -334,7 +349,7 @@ jobs:
       # D171: no Worker/Web/DO mutation before the existing Agent Gateway
       # has actually been deployed and verified from this exact main commit.
       - name: D171 existing Gateway verified before Worker and Web
-        if: (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (inputs.pda_044_confirmation != '' || inputs.pda_1030_confirmation != ''))) && github.ref == 'refs/heads/main'
+        if: (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (inputs.pda_044_confirmation != '' || inputs.pda_1030_confirmation != '' || inputs.pda_1031_confirmation != ''))) && github.ref == 'refs/heads/main'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -818,7 +833,7 @@ jobs:
           echo 'D173_E298_PRIVATE_CREDENTIAL_CONFIGURED'
 
       - name: PDA Manager live production source fence before mutation
-        if: startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE:') || (github.event_name == 'workflow_dispatch' && (inputs.pda_044_confirmation != '' || inputs.pda_1030_confirmation != ''))
+        if: startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE:') || (github.event_name == 'workflow_dispatch' && (inputs.pda_044_confirmation != '' || inputs.pda_1030_confirmation != '' || inputs.pda_1031_confirmation != ''))
         shell: bash
         run: |
           set -euo pipefail
@@ -826,7 +841,9 @@ jobs:
           if [[ "$(git log -1 --format=%s)" == "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 042 "* ]]; then
             grant=ops/pda-manager-042-release-authorization.json
           fi
-          if [[ "$(git log -1 --format=%s)" == "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1030 "* ]]; then
+          if [[ "$(git log -1 --format=%s)" == "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1031 "* ]]; then
+            expected="41007a021709955cb900acb6e0f061df94ecdd85"
+          elif [[ "$(git log -1 --format=%s)" == "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1030 "* ]]; then
             expected="e2d63c59542e8783a6751554d47f0f2496eda949"
           elif [[ "$(git log -1 --format=%s)" == "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 044 "* ]]; then
             expected="790c67bab685d3a408ff11710449a212f91f55f3"
@@ -928,14 +945,14 @@ jobs:
           exit 1
 
       - name: E541 read back existing D166 secret name without mutation
-        if: (startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E541_AGENT196_RUNTIME_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E542_LITE_CORE_RUNTIME_RELEASE:') || (github.event_name == 'workflow_dispatch' && (inputs.pda_044_confirmation != '' || inputs.pda_1030_confirmation != '')))
+        if: (startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E541_AGENT196_RUNTIME_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E542_LITE_CORE_RUNTIME_RELEASE:') || (github.event_name == 'workflow_dispatch' && (inputs.pda_044_confirmation != '' || inputs.pda_1030_confirmation != '' || inputs.pda_1031_confirmation != '')))
         working-directory: service
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN_INVENTORY_BETA }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID }}
         run: npx --yes wrangler@4 secret list --config wrangler.beta.toml | jq -e 'any(.[]; .name=="D166_CF_READ_TOKEN")' >/dev/null
       - name: D166 install Worker read-only secret after Beta health PASS
-        if: "!(startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E541_AGENT196_RUNTIME_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E542_LITE_CORE_RUNTIME_RELEASE:') || (github.event_name == 'workflow_dispatch' && (inputs.pda_044_confirmation != '' || inputs.pda_1030_confirmation != '')))"
+        if: "!(startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E541_AGENT196_RUNTIME_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E542_LITE_CORE_RUNTIME_RELEASE:') || (github.event_name == 'workflow_dispatch' && (inputs.pda_044_confirmation != '' || inputs.pda_1030_confirmation != '' || inputs.pda_1031_confirmation != '')))"
         working-directory: service
         shell: bash
         env:
@@ -1251,7 +1268,7 @@ jobs:
         run: node tools/d173_e298_pickface_smoke.mjs --transport-only
 
       - name: PDA Manager production public route and unauthenticated boundary readback
-        if: startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE:') || (github.event_name == 'workflow_dispatch' && (inputs.pda_044_confirmation != '' || inputs.pda_1030_confirmation != ''))
+        if: startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE:') || (github.event_name == 'workflow_dispatch' && (inputs.pda_044_confirmation != '' || inputs.pda_1030_confirmation != '' || inputs.pda_1031_confirmation != ''))
         shell: bash
         run: |
           set -euo pipefail
@@ -1273,7 +1290,7 @@ jobs:
             check /api/agent/pda-manager/v1/pending-devices 401 PDA_MANAGER_AUTH_REQUIRED '{}'
             check /api/agent/pda-manager/v1/approve-device 401 PDA_MANAGER_AUTH_REQUIRED '{}'
           fi
-          if [[ "$(git log -1 --format=%s)" == "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 044 "* || "$(git log -1 --format=%s)" == "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1030 "* ]]; then
+          if [[ "$(git log -1 --format=%s)" == "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 044 "* || "$(git log -1 --format=%s)" == "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1030 "* || "$(git log -1 --format=%s)" == "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1031 "* ]]; then
             check /api/agent/pda-manager/v1/timed-lock 401 PDA_MANAGER_AUTH_REQUIRED '{}'
             check /api/pda-manager/events 426 WEBSOCKET_REQUIRED '{}'
             check /api/pda/manager/v1/events 426 WEBSOCKET_REQUIRED '{}'
@@ -1281,6 +1298,11 @@ jobs:
             jq -e --arg sha "$GITHUB_SHA" '.status=="ok" and .source_commit==$sha and .storage.ok==true' <<<"$health" >/dev/null
           fi
           if [[ "$(git log -1 --format=%s)" == "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1030 "* ]]; then
+            check /api/agent/pda-manager/v1/notice-send 401 PDA_MANAGER_AUTH_REQUIRED '{}'
+            check /api/pda/manager/v1/notice-ack 401 DEVICE_CREDENTIAL_REQUIRED '{}'
+          fi
+          if [[ "$(git log -1 --format=%s)" == "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1031 "* ]]; then
+            check /api/agent/pda-manager/v1/reset-device-approval 401 PDA_MANAGER_AUTH_REQUIRED '{}'
             check /api/agent/pda-manager/v1/notice-send 401 PDA_MANAGER_AUTH_REQUIRED '{}'
             check /api/pda/manager/v1/notice-ack 401 DEVICE_CREDENTIAL_REQUIRED '{}'
           fi
