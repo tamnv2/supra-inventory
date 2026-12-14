@@ -1,3 +1,4 @@
+import { pdaManagerRoleAllowed } from "./pda-manager-relay";
 import { handlePickfaceSkuApi } from "./d173-pickface-sku";
 import { handleAgentLiteAuth } from "./d173-agent-lite-auth";
 import { verifyD173SqlAuditSignature, D173_SQL_AUDIT_PATH } from "./d173-sql-audit-auth";
@@ -2874,9 +2875,7 @@ export default {
       // PDA Manager has its own narrow authenticated boundary. Never reuse
       // Web interactive sessions or forward caller-provided actor headers.
       const pdamAuth = /^\/api\/pda-manager\/auth\/(login|code|logout|restore|forget)$/.exec(url.pathname);
-      const pdamEligible=(user:InternalUser|null|undefined):user is InternalUser=>Boolean(user&&user.status==="ACTIVE"&&
-        ["ADMIN","PICKPACK_ADMIN","ROOT"].includes(user.role)&&
-        ["ADMIN","PICKPACK_ADMIN","ROOT"].includes(user.base_role));
+      const pdamEligible=(user:InternalUser|null|undefined):user is InternalUser=>pdaManagerRoleAllowed(user);
       if(pdamAuth){
         if(request.method!=="POST")return json({error:"METHOD_NOT_ALLOWED"},405);
         if(pdamAuth[1]==="restore"||pdamAuth[1]==="forget"){
