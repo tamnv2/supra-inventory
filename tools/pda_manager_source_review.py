@@ -214,6 +214,7 @@ ALLOWED_UNIFIED_LOCK = {
     ".github/workflows/pda-timed-lock-ci.yml",
     ".github/workflows/deploy-beta.yml",
     "tools/pda_manager_1030_release_gate.py",
+    ".github/workflows/d173-e126-badge-ci.yml",
 }
 def verify_unified_lock_scope(head):
     require(git("rev-parse","HEAD^{tree}")==git("rev-parse",head+"^{tree}"),"unified lock checkout tree")
@@ -306,6 +307,10 @@ def verify_unified_lock_scope(head):
         require(expected_deploy.count(before)==count,"unified release workflow anchor")
         expected_deploy=expected_deploy.replace(before,after)
     require(Path(deploy_path).read_text()==expected_deploy,"unified release workflow changed beyond exact manual route")
+    exact_caller(".github/workflows/d173-e126-badge-ci.yml",(
+        ("[ \"$GITHUB_HEAD_REF\" = \"fix/pda-044-deploy-yaml-gate\" ]; }; then","[ \"$GITHUB_HEAD_REF\" = \"fix/pda-044-deploy-yaml-gate\" ] || [ \"$GITHUB_HEAD_REF\" = \"feature/pdam-unified-lock-receipt\" ]; }; then"),
+        ("            if [ \"$GITHUB_HEAD_REF\" = \"fix/pda-044-deploy-yaml-gate\" ]; then\n              python3 tools/pda_manager_044_release_gate.py --repair-preflight","            if [ \"$GITHUB_HEAD_REF\" = \"feature/pdam-unified-lock-receipt\" ]; then\n              python3 tools/pda_manager_source_review.py --unified-lock-preflight\n            elif [ \"$GITHUB_HEAD_REF\" = \"fix/pda-044-deploy-yaml-gate\" ]; then\n              python3 tools/pda_manager_044_release_gate.py --repair-preflight"),
+    ))
     print("PDAM_UNIFIED_LOCK_EXACT_SOURCE_PASS__NO_DEPLOY_PERMISSION")
 
 def unified_lock_preflight():
