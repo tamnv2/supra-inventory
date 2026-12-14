@@ -273,8 +273,11 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     }
     const m=manager(s,id,actor)!;
     const floor=historyFloor(s);
-    return ok({ack_seq:Number(m.ack_seq),state_rev:Number(meta(s).state_rev),history_floor:floor,
-      history_gap:(b.history_cursor===undefined?0:int(b.history_cursor))<floor});
+    // A restored local database can lag this operator's acknowledged cursor.
+    // Advertise the inaccessible prefix explicitly, without pretending it was recovered.
+    const effectiveFloor=Math.max(floor,Number(m.ack_seq));
+    return ok({ack_seq:Number(m.ack_seq),state_rev:Number(meta(s).state_rev),history_floor:effectiveFloor,
+      history_gap:(b.history_cursor===undefined?0:int(b.history_cursor))<effectiveFloor});
   }
   const m=manager(s,id,actor);
   if(!m)return fail(403,"MANAGER_NOT_REGISTERED");
@@ -390,7 +393,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     if(policy&&policy.length>10000)return fail(503,"MANAGER_POLICY_TOO_LARGE");
     return ok({events:events.map(e=>({seq:Number(e.seq),event:JSON.parse(str(e.payload))})),
       devices:devices.map(d=>safeDevice(s,d)),state_cursor:devices.length?Number(devices[devices.length-1].state_rev):Number(meta(s).state_rev),
-      policy_rev,policy,history_floor:floor,history_gap:ack<floor,more:events.length===100||devices.length===100});
+      policy_rev,policy,history_floor:after,history_gap:ack<floor,more:events.length===100||devices.length===100});
   }
   if(operation==="ack"){
     const seq=int(b.seq);
