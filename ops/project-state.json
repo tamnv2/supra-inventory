@@ -1,5 +1,21 @@
 {
   "schema_version": 1,
+  "parallel_pda_1031_field_feedback": {
+    "date_vn": "2026-12-14",
+    "pr": 1031,
+    "launcher_pr": 47,
+    "branch": "fix/pda-reapproval-2026-12-14",
+    "base_main_sha": "41007a021709955cb900acb6e0f061df94ecdd85",
+    "scope": "PDA_MANAGER_ROLE_AUTH_REAPPROVAL_HISTORY_ONLY",
+    "code": "CANDIDATE",
+    "ci": "PENDING",
+    "release": "HOLD_NO_NEW_OWNER_RELEASE_APPROVAL",
+    "field_pass": false,
+    "owner_pass": false,
+    "production_deployed": false,
+    "d172": "INDEPENDENT_HOLD",
+    "stable": "OWNER_GATED"
+  },
   "d173_e270_web3322_field_smart_lazy_review": {
     "id": "D173-E270",
     "change_id": "D173",
