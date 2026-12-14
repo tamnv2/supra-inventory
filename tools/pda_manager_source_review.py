@@ -375,6 +375,17 @@ def field_feedback_preflight():
     require(all(p[k]["repo"]["full_name"]=="tamnv2/supra-inventory" for k in ("head","base")),"1031 repo")
     verify_1031_scope(p["head"]["sha"])
 
+BASE_1032="e10176ef1b7ac7cef74a0964cd26cf8703343051"
+BRANCH_1032="feature/pda-manager-deletion-protocol"
+def verify_1032_scope(head):
+    require(git("rev-parse","HEAD^{tree}")==git("rev-parse",head+"^{tree}"),"1032 exact checkout tree")
+    require(git("merge-base",BASE_1032,head)==BASE_1032,"1032 exact base")
+    changed=set(git("diff","--name-only",BASE_1032,head).splitlines())
+    required={"service/src/pda-manager-relay.ts","service/tests/pda-manager-relay.test.mjs","tools/pda_manager_source_review.py",".github/workflows/pda-manager-relay-ci.yml"}
+    require(changed==required,"1032 exact test-only candidate paths "+repr(sorted(changed)))
+    # No release workflow, authorization, shared Worker route or historical gate changes.
+    print("PDAM_1032_EXACT_SOURCE_PASS (test only; no production authorization)")
+
 def main():
     event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     pr=event["pull_request"]
@@ -385,16 +396,19 @@ def main():
     repair=pr["number"]==1029 and pr["head"]["ref"]=="fix/pda-044-deploy-yaml-gate"
     unified_lock=pr["number"]==1030 and pr["head"]["ref"]==BRANCH_UNIFIED_LOCK
     field_feedback=pr["number"]==1031 and pr["head"]["ref"]==BRANCH_1031
-    require(field_feedback or unified_lock or repair or realtime or maintenance or successor or (pr["number"]==1020 and pr["head"]["ref"]=="feat/pda-manager-040-relay"),"exact PR")
+    deletion_protocol=pr["number"]==1032 and pr["head"]["ref"]==BRANCH_1032
+    require(deletion_protocol or field_feedback or unified_lock or repair or realtime or maintenance or successor or (pr["number"]==1020 and pr["head"]["ref"]=="feat/pda-manager-040-relay"),"exact PR")
     base_sha=BASE_043 if realtime and pr["base"]["ref"]=="main" else (BASE_044 if realtime else (BASE_043 if maintenance else (BASE_042 if successor else BASE)))
     if unified_lock: base_sha=BASE_UNIFIED_LOCK
     if field_feedback: base_sha=BASE_1031
+    if deletion_protocol: base_sha=BASE_1032
     if repair:
         from pda_manager_044_release_gate import ORIGINAL_MERGE, repair_preflight
         base_sha=ORIGINAL_MERGE
     require((pr["base"]["ref"],pr["base"]["sha"]) in (((BRANCH_043,BASE_044),("main",BASE_043)) if realtime else (("main",base_sha),)),"base changed; reconcile first")
     require(pr["head"]["repo"]["full_name"]==pr["base"]["repo"]["full_name"]=="tamnv2/supra-inventory","repository")
-    if field_feedback: verify_1031_scope(head)
+    if deletion_protocol: verify_1032_scope(head)
+    elif field_feedback: verify_1031_scope(head)
     elif unified_lock: verify_unified_lock_scope(head)
     elif repair: repair_preflight()
     elif realtime: verify_044_scope(head)
