@@ -631,3 +631,25 @@ test("unacknowledged reset yields to pending local loan",async()=>{
   assert.equal((await f.d("offline-borrow",{employee_code:"NV001",expected_revision:0,session:"offline:0123456789012345"})).status,200);
   f.db.close();
 });
+
+test("restored Manager database behind its acknowledged cursor may sync current PDA state",async()=>{
+  const f=fixture();
+  await f.a("register");await f.a("register",{},f.admin2,"operator-b");
+  await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+  await f.d("borrow",{employee_code:"NV001",expected_revision:0});
+  await f.a("sync",{state_cursor:0});
+  await f.a("ack",{seq:1});
+  const restored=await f.a("register",{history_cursor:0});
+  assert.equal(restored.status,200);
+  assert.equal(restored.body.ack_seq,1);
+  assert.equal(restored.body.history_floor,1);
+  assert.equal(restored.body.history_gap,true);
+  const state=await f.a("sync",{state_cursor:0});
+  assert.equal(state.status,200);
+  assert.equal(state.body.history_floor,1);
+  assert.equal(state.body.devices.length,1);
+  assert.equal(state.body.devices[0].employee,"NV001");
+  assert.equal(state.body.events.length,0);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_events").get().n,1);
+  f.db.close();
+});
