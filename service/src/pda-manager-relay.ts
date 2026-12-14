@@ -12,6 +12,11 @@ const uuidRe=/^[a-f0-9-]{36}$/i;
 const packageRe=/^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+$/;
 const ready=new WeakSet<DurableObjectState>();
 const MAX_PENDING_EVENTS=10000;
+// Role-based access only; account names never grant a Manager session.
+export function pdaManagerRoleAllowed(user:{status:string;role:string;base_role:string}|null|undefined):boolean{
+  const allowed=["ADMIN","PICKPACK_ADMIN","ROOT"];
+  return !!user&&user.status==="ACTIVE"&&allowed.includes(user.role)&&allowed.includes(user.base_role);
+}
 function ok(body:unknown):Result{return {status:200,body};}
 function fail(status:number,error:string):Result{return {status,body:{error}};}
 function str(v:unknown):string{return typeof v==="string"?v:"";}
