@@ -590,3 +590,44 @@ test("serial recovery rejects duplicate key, changed model and preserves existin
     assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_device").get().n,1);
   }finally{f.db.close();}
 });
+
+test("PDA reset waits for authenticated local acknowledgement and exact revision; preserves history",async()=>{
+  const f=fixture();
+  await f.a("register");await f.a("register",{},f.admin2,"operator-b");
+  await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+  const rev=()=>f.db.prepare("SELECT state_rev FROM pdam_device WHERE device_key=?").get(f.key).state_rev;
+  const reset=()=>f.a("reset-device-approval",{device_key:f.key,expected_revision:rev()});
+  assert.equal((await reset()).body.error,"PDA_REAPPROVAL_UNSUPPORTED");
+  await f.d("sync",{policy_rev:0,reapproval_v1:true,reapproval_local_idle:true});
+  const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
+  assert.equal((await reset()).body.error,"PDA_NOT_IDLE");
+  await f.a("return",{device_key:f.key,session:loan.body.session,expected_revision:1});
+  await f.d("return-ack",{session:loan.body.session,expected_revision:1});
+  const r=await reset();assert.equal(r.status,200);
+  const pending=(await f.a("pending-devices",{},f.admin2,"operator-b")).body.pending;
+  assert.equal(pending.length,1);assert.equal(pending[0].reapproval,1);assert.equal(pending[0].reapproval_ack,0);
+  const approve=(revision)=>f.a("approve-device",{device_key:f.key,credential_hash:f.hash,reapproval_revision:revision});
+  assert.equal((await approve(r.body.revision)).status,409);
+  assert.equal((await f.d("borrow",{employee_code:"NV001",expected_revision:2})).status,409);
+  assert.equal((await f.d("sync",{policy_rev:0})).status,409);
+  assert.equal((await f.d("sync",{reapproval_v1:true,reapproval_local_idle:true})).body.reapproval_pending,true);
+  await f.d("sync",{reapproval_v1:true,reapproval_local_idle:true,reapproval_ack:r.body.revision});
+  assert.equal((await approve(r.body.revision-1)).status,409);
+  assert.equal((await approve(r.body.revision)).status,200);
+  assert.equal((await f.a("pending-devices")).body.pending.length,0);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_device").get().n,1);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_events").get().n,2);
+  assert.equal((await f.d("borrow",{employee_code:"NV001",expected_revision:2})).status,200);
+  f.db.close();
+});
+test("unacknowledged reset yields to pending local loan",async()=>{
+  const f=fixture();await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+  await f.d("sync",{policy_rev:0,reapproval_v1:true,reapproval_local_idle:true});
+  const rev=f.db.prepare("SELECT state_rev FROM pdam_device").get().state_rev;
+  assert.equal((await f.a("reset-device-approval",{device_key:f.key,expected_revision:rev})).status,200);
+  const r=await f.d("sync",{policy_rev:0,reapproval_v1:true,reapproval_local_idle:false});
+  assert.equal(r.status,200);assert.equal(r.body.reapproval_pending,undefined);
+  assert.equal((await f.a("pending-devices")).body.pending.length,0);
+  assert.equal((await f.d("offline-borrow",{employee_code:"NV001",expected_revision:0,session:"offline:0123456789012345"})).status,200);
+  f.db.close();
+});
