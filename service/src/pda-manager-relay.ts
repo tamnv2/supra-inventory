@@ -818,6 +818,9 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
     return ok({discarded:true,session:b.session});
   }
   if(operation==="borrow"||operation==="offline-borrow"){
+    // Once irreversible removal is authorized, do not admit another borrower
+    // until its truthful terminal receipt. An expired pending job is not a fence.
+    if(first(s,"SELECT t.job_id FROM pdam_apk_target t JOIN pdam_apk a ON a.job_id=t.job_id JOIN pdam_apk_remove_target x ON x.job_id=t.job_id AND x.device_key=t.device_key WHERE t.device_key=? AND x.credential_hash=? AND a.dispatched=1 AND a.cancelled=0 AND a.byte_size=0 AND t.status IN ('installing','awaiting_confirmation')",key,str(d.credential_hash)))return fail(409,"APK_REMOVE_IN_PROGRESS");
     if(activeMaintenance(s,key)){
       const m=maintenanceRow(s,key)!;
       if(operation!=="offline-borrow"||str(m.status)!=="REQUESTED")return fail(409,"MAINTENANCE_IN_PROGRESS");
