@@ -897,7 +897,7 @@ test("QA Session Link grants are scoped, single-use, generation-bound and revoke
   try{
     f.db.exec("ALTER TABLE users ADD COLUMN user_id TEXT; ALTER TABLE users ADD COLUMN role_override TEXT; ALTER TABLE users ADD COLUMN firebase_uid TEXT; ALTER TABLE users ADD COLUMN android_session_generation INTEGER DEFAULT 0; ALTER TABLE users ADD COLUMN android_session_device_id TEXT; ALTER TABLE users ADD COLUMN android_session_started_at TEXT; ALTER TABLE users ADD COLUMN updated_at TEXT; UPDATE users SET user_id='qa-picker',firebase_uid='qa-firebase' WHERE employee_code='NV001'");
     await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
-    const cert="e".repeat(64),app="vn.supra.sessionlinktest",scope=JSON.stringify({device_key:f.key,employee_code:"NV001",cert_hash:cert});
+    const cert="e".repeat(64),app="vn.supra.sessionlinktest",scope=JSON.stringify({device_key:f.key,employee_codes:["NV001","NV003"],cert_hash:cert});
     const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
     assert.equal(loan.status,200);
     const base={loan_id:loan.body.session,loan_rev:loan.body.loan_rev,package_name:app,cert_hash:cert};
@@ -938,5 +938,15 @@ test("QA Session Link grants are scoped, single-use, generation-bound and revoke
     assert.equal((await call("status",n)).body.state,"SUPPRESSED");
     assert.equal(user().gen,4);assert.equal(user().dev,"manual-other");
     assert.equal((await call("prepare",n)).body.error,"SSO_ALREADY_CONSUMED_OR_SUPPRESSED");
+    assert.equal((await f.a("return",{device_key:f.key,session:n.loan_id,expected_revision:n.loan_rev})).status,200);
+    assert.equal((await f.d("return-ack",{session:n.loan_id,expected_revision:n.loan_rev})).status,200);
+    f.db.exec("INSERT INTO users(employee_code,display_name,contractor_name,status,role,user_id,firebase_uid) VALUES('NV003','Synthetic QA B','Test','ACTIVE','PICKER','qa-picker-b','qa-firebase-b')");
+    const third=await f.d("borrow",{employee_code:"NV003",expected_revision:n.loan_rev+1});
+    assert.equal(third.status,200);
+    const nextUser={loan_id:third.body.session,loan_rev:third.body.loan_rev};
+    assert.equal((await call("prepare",nextUser,JSON.stringify({device_key:f.key,employee_codes:["NV001"],cert_hash:cert}))).body.error,"SSO_QA_IDENTITY_DENIED");
+    const p3=await call("prepare",nextUser);assert.equal(p3.status,200);
+    const c3=await call("consume",{...nextUser,grant_id:p3.body.grant_id});assert.equal(c3.body.firebase_uid,"qa-firebase-b");assert.equal(c3.body.generation,1);
+    assert.equal(user().gen,4);assert.equal(user().dev,"manual-other");
   }finally{f.db.close();}
 });
