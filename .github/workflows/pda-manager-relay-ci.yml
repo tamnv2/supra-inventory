@@ -10,6 +10,7 @@ on:
       - 'tools/pda_manager_source_review.py'
       - 'tools/pda_manager_release_gate.py'
       - 'tools/pda_manager_1031_release_gate.py'
+      - 'tools/pda_manager_1032_release_gate.py'
       - 'ops/pda-manager-relay-release-authorization.json'
       - '.github/workflows/deploy-beta.yml'
 permissions:
@@ -39,7 +40,22 @@ jobs:
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          if [ "$PR_NUMBER" = 1031 ]; then
+          if [ "$PR_NUMBER" = 1032 ]; then
+            # Exact candidate testing only. All existing production grants must deny.
+            for gate in tools/pda_manager_release_gate.py tools/pda_manager_042_release_gate.py tools/pda_manager_044_release_gate.py tools/pda_manager_1030_release_gate.py tools/pda_manager_1031_release_gate.py; do
+              if python3 "$gate" --preflight; then
+                echo "1032 must not inherit historical release grants"; exit 1
+              fi
+              if python3 "$gate" --release; then
+                echo "1032 PR must never authorize production mutation"; exit 1
+              fi
+            done
+            python3 tools/pda_manager_1032_release_gate.py --self-test
+            python3 tools/pda_manager_1032_release_gate.py --preflight
+            if python3 tools/pda_manager_1032_release_gate.py --release; then
+              echo "1032 PR must never authorize production mutation"; exit 1
+            fi
+          elif [ "$PR_NUMBER" = 1031 ]; then
             # A new candidate has no inherited deployment grant. Exact source
             # isolation was verified above. Require every existing gate to deny.
             for gate in tools/pda_manager_release_gate.py tools/pda_manager_042_release_gate.py tools/pda_manager_044_release_gate.py tools/pda_manager_1030_release_gate.py; do

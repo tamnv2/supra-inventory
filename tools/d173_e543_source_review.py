@@ -12,7 +12,7 @@ import tempfile
 from d173_e541_baseline_failure_review import COMMANDS, signature
 
 REPO = "tamnv2/supra-inventory"
-BASE = "e10176ef1b7ac7cef74a0964cd26cf8703343051"
+BASE = "e7a91c7d4f00fedbfcadb3e020a0b3936e681263"
 BRANCH = "docs/d173-e543-agent195-search-stall-field-intake"
 ALLOWED = {
     ".github/workflows/d173-e543-agent197-ota.yml",

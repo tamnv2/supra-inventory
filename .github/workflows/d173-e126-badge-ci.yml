@@ -164,14 +164,16 @@ jobs:
             git diff --quiet 38c75cba7821271f0526685e893653c4acc0dd19 HEAD -- android/ web/ obpp1291/ pda-management/ functions/ ops/apps-script/ relay-agent-webview2-host/
             python3 tools/d173_e541_source_guard.py
             echo E541_OLD_ANDROID_GRANT_DENIED__PDA_AND_D172_SOURCE_IMMUTABLE
-          elif [ "$GITHUB_EVENT_NAME" = "pull_request" ] && { [ "$GITHUB_HEAD_REF" = "feat/pda-manager-040-relay" ] || [ "$GITHUB_HEAD_REF" = "feat/pda-relay-simple-enrollment-042" ] || [ "$GITHUB_HEAD_REF" = "feat/pda-realtime-lock-contract" ] || [ "$GITHUB_HEAD_REF" = "fix/pda-044-deploy-yaml-gate" ] || [ "$GITHUB_HEAD_REF" = "feature/pdam-unified-lock-receipt" ] || [ "$GITHUB_HEAD_REF" = "fix/pda-reapproval-2026-12-14" ]; }; then
+          elif [ "$GITHUB_EVENT_NAME" = "pull_request" ] && { [ "$GITHUB_HEAD_REF" = "feat/pda-manager-040-relay" ] || [ "$GITHUB_HEAD_REF" = "feat/pda-relay-simple-enrollment-042" ] || [ "$GITHUB_HEAD_REF" = "feat/pda-realtime-lock-contract" ] || [ "$GITHUB_HEAD_REF" = "fix/pda-044-deploy-yaml-gate" ] || [ "$GITHUB_HEAD_REF" = "feature/pdam-unified-lock-receipt" ] || [ "$GITHUB_HEAD_REF" = "fix/pda-reapproval-2026-12-14" ] || [ "$GITHUB_HEAD_REF" = "feature/pda-manager-deletion-protocol" ]; }; then
             set +e
             denial="$(python3 tools/d173_e126_release_gate.py --component android --preflight 2>&1)"
             result=$?
             set -e
             test "$result" -ne 0
             printf '%s\n' "$denial" | grep -q 'D173_E126_ANDROID_RELEASE_DENIED:OUT_OF_SCOPE:'
-            if [ "$GITHUB_HEAD_REF" = "fix/pda-reapproval-2026-12-14" ]; then
+            if [ "$GITHUB_HEAD_REF" = "feature/pda-manager-deletion-protocol" ]; then
+              python3 tools/pda_manager_source_review.py --1032-preflight
+            elif [ "$GITHUB_HEAD_REF" = "fix/pda-reapproval-2026-12-14" ]; then
               python3 tools/pda_manager_source_review.py --1031-preflight
             elif [ "$GITHUB_HEAD_REF" = "feature/pdam-unified-lock-receipt" ]; then
               python3 tools/pda_manager_source_review.py --unified-lock-preflight

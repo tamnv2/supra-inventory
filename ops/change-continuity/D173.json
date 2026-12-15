@@ -7,9 +7,9 @@
   "pr": 1033,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E545",
+    "id": "D173-E546",
     "date_vn": "2026-12-15",
-    "summary": "Agent197 prior scoped CI PASS; protected release and version regression candidate pending",
+    "summary": "Agent197 candidate reconciled with PR1032 main; fresh exact CI required",
     "status": "OWNER_AGENT197_RELEASE_APPROVED__SOURCE_REPAIR_CI_PENDING__FIELD_OWNER_PENDING",
     "branch": "docs/d173-e543-agent195-search-stall-field-intake",
     "pr": 1033,
@@ -12470,6 +12470,21 @@
       ],
       "next_action": "Verify exact new CI and actual failure signatures; complete immutable review receipt if every remaining failure is proven unrelated and not mandatory, then protected PR merge with exact marker and verified release/OTA readback.",
       "evidence": "https://github.com/tamnv2/supra-inventory/actions/runs/49509821432; https://github.com/tamnv2/supra-inventory/actions/runs/49509821332; https://github.com/tamnv2/supra-inventory/actions/runs/49509821471; https://github.com/tamnv2/supra-inventory/actions/runs/49509821371; https://github.com/tamnv2/supra-inventory/actions/runs/49509821451"
+    },
+    {
+      "id": "D173-E546",
+      "date_vn": "2026-12-15",
+      "kind": "TECHNICAL_FINDING",
+      "topic": "Reconcile Agent197 PR with newly merged PDA main",
+      "status": "BASE_ADVANCED__MERGE_CONFLICT_RECONCILED__EXACT_CI_REQUIRED",
+      "owner_approval": true,
+      "facts": [
+        "PR1032 independently merged main e7a91c7d4f00fedbfcadb3e020a0b3936e681263 after Agent197 candidate b0ef3be769c2769404667897e75e697a3fdea5c3. GitHub PR1033 mergeable_state dirty; no pull_request runs on b0ef3be, only two failed push workflows. Old exact PR CI does not authorize release against changed main.",
+        "Merge current main into existing Agent branch without force push; preserve independent PR1032 source, workflow and state changes, combine only overlapping E175/E541 workflows and project-state, pin new immutable base for E543 scope/release/diagnostic checks. Add full git history to native E541 candidate checkout for exact source validation. Accepted D171 base unchanged; no PDA or Worker deployment by E543.",
+        "Previous code/release authorization remains Agent-only. Require fresh exact CI including required gates and actual historical failure review, retain v196/Host14 rollback and all existing scope checks."
+      ],
+      "next_action": "Verify merge tree diff versus new main and exact new CI; resolve remaining blockers before protected PR merge and OTA.",
+      "evidence": "https://github.com/tamnv2/supra-inventory/pull/1032; https://github.com/tamnv2/supra-inventory/pull/1033; https://github.com/tamnv2/supra-inventory/actions/runs/49510868260; https://github.com/tamnv2/supra-inventory/actions/runs/49510866091"
     }
   ],
   "resume": {

@@ -3,9 +3,17 @@
     "checkpoint": "D173-E543",
     "pr": 1033,
     "branch": "docs/d173-e543-agent195-search-stall-field-intake",
-    "base_sha": "e10176ef1b7ac7cef74a0964cd26cf8703343051",
+    "base_sha": "e7a91c7d4f00fedbfcadb3e020a0b3936e681263",
     "target_version": 197,
-    "prior_scoped_ci": {"source_sha": "e6df9b91d6451f850c7444fe938eaeb7282e3569", "run_id": 49478358843, "native_and_incident_regression_pass": true, "total_workflow_success": 22, "total_workflow_failure": 16, "total_workflow_skipped": 27, "new_exact_ci_required": true},
+    "prior_scoped_ci": {
+      "source_sha": "e6df9b91d6451f850c7444fe938eaeb7282e3569",
+      "run_id": 49478358843,
+      "native_and_incident_regression_pass": true,
+      "total_workflow_success": 22,
+      "total_workflow_failure": 16,
+      "total_workflow_skipped": 27,
+      "new_exact_ci_required": true
+    },
     "owner_code_approved": true,
     "owner_release_approved": true,
     "status": "OWNER_AGENT197_RELEASE_APPROVED__SOURCE_REPAIR_CI_PENDING__FIELD_OWNER_PENDING",
@@ -7745,7 +7753,7 @@
     "journal": "ops/change-continuity/D173.json",
     "working_branch": "docs/d173-e543-agent195-search-stall-field-intake",
     "pr": 1033,
-    "latest_checkpoint_id": "D173-E545",
+    "latest_checkpoint_id": "D173-E546",
     "checkpoint_date_vn": "2026-12-15",
     "capture_policy": "AGGREGATE_ALL_MATERIAL_FACTS_IN_ATOMIC_BATCH__VERIFY_READBACK__NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
@@ -16176,8 +16184,7 @@
     "field_pass": false,
     "owner_pass": false,
     "production_deployed": false
-  }
-,
+  },
   "parallel_pda_unified_lock_receipt": {
     "date_vn": "2026-12-13",
     "status": "SOURCE_CANDIDATE_CI_PENDING",
@@ -16192,5 +16199,23 @@
     "field_pass": false,
     "owner_pass": false,
     "production_deployed": false
+  },
+  "parallel_pda_1032_deletion": {
+    "date_vn": "2026-12-14",
+    "pr": 1032,
+    "launcher_pr": 48,
+    "branch": "feature/pda-manager-deletion-protocol",
+    "base_main_sha": "e10176ef1b7ac7cef74a0964cd26cf8703343051",
+    "scope": "PDA_DEVICE_DELETION_PROTOCOL_AND_MANAGER_SYNCHRONIZATION_ONLY",
+    "code": "CANDIDATE",
+    "ci": "RELAY_AND_LAUNCHER_PRIOR_HEAD_PASS__FULL_SCOPE_RECHECK_PENDING",
+    "release": "BLOCKED__NO_PRODUCTION_GRANT",
+    "rollout_scope": "ALL",
+    "required": false,
+    "field_pass": false,
+    "owner_pass": false,
+    "production_deployed": false,
+    "d172": "INDEPENDENT_HOLD",
+    "stable": "OWNER_GATED"
   }
 }

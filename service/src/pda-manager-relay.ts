@@ -54,6 +54,14 @@ function init(s:DurableObjectState){
   q.exec("CREATE INDEX IF NOT EXISTS pdam_apk_device ON pdam_apk_target(device_key,status)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_reapproval(device_key TEXT PRIMARY KEY, revision INTEGER NOT NULL, actor TEXT NOT NULL, requested_at INTEGER NOT NULL, ack_at INTEGER NOT NULL DEFAULT 0)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_reapproval_cap(device_key TEXT PRIMARY KEY)");
+  // Minimal deletion marker only; no employee, device credential, or policy content.
+  // Creation is reserved for the later authenticated, offline-safe deletion transaction.
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_device_deleted(device_key TEXT PRIMARY KEY,state_rev INTEGER NOT NULL UNIQUE)");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_delete_cap(device_key TEXT PRIMARY KEY)");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_delete_request(device_key TEXT PRIMARY KEY,revision INTEGER NOT NULL)");
+  // Restricted receipt: revoked credential can read only its own deletion result.
+  // Retain loan revision independently of registration so a fresh enrollment cannot reuse old event IDs.
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_delete_receipt(device_key TEXT NOT NULL,credential_hash TEXT NOT NULL,revision INTEGER NOT NULL,loan_rev INTEGER NOT NULL,PRIMARY KEY(device_key,credential_hash))");
   ready.add(s);
 }
 function first(s:DurableObjectState,sql:string,...args:SqlStorageValue[]):Row|undefined{
@@ -78,11 +86,14 @@ function discoveryIdentity(info:Body):string{
 }
 function device(s:DurableObjectState,key:string){return first(s,"SELECT * FROM pdam_device WHERE device_key=?",key);}
 function reapproval(s:DurableObjectState,key:string){return first(s,"SELECT * FROM pdam_reapproval WHERE device_key=?",key);}
+function deleteRequest(s:DurableObjectState,key:string){return first(s,"SELECT revision FROM pdam_delete_request WHERE device_key=?",key);}
+function deletedCredential(s:DurableObjectState,key:string,hash:string){return first(s,"SELECT revision FROM pdam_delete_receipt WHERE device_key=? AND credential_hash=?",key,hash);}
+function previousLoanRevision(s:DurableObjectState,key:string):number{return Number(first(s,"SELECT max(loan_rev) AS n FROM pdam_delete_receipt WHERE device_key=?",key)?.n||0);}
 function timedLock(s:DurableObjectState,key:string){return first(s,"SELECT * FROM pdam_timed_lock WHERE device_key=?",key);}
 function safeDevice(s:DurableObjectState,r:Row){
   const {credential_hash:_secret,apps_json,last_returned_session:_returned,last_discarded_session:_discarded,...safe}=r;
   const lock=timedLock(s,str(r.device_key));
-  return {...safe,reapproval_pending:!!reapproval(s,str(r.device_key)),reapproval_supported:!!first(s,"SELECT device_key FROM pdam_reapproval_cap WHERE device_key=?",str(r.device_key)),apps:JSON.parse(str(apps_json)||"[]"),timed_lock_supported:!!lock,lock_revision:Number(lock?.revision||0),lock_until_ms:Number(lock?.until_ms||0),lock_received_revision:Number(lock?.received_revision||0),lock_applied_revision:Number(lock?.applied_revision||0)};
+  return {...safe,delete_supported:!!first(s,"SELECT device_key FROM pdam_delete_cap WHERE device_key=?",str(r.device_key)),delete_pending:!!deleteRequest(s,str(r.device_key)),reapproval_pending:!!reapproval(s,str(r.device_key)),reapproval_supported:!!first(s,"SELECT device_key FROM pdam_reapproval_cap WHERE device_key=?",str(r.device_key)),apps:JSON.parse(str(apps_json)||"[]"),timed_lock_supported:!!lock,lock_revision:Number(lock?.revision||0),lock_until_ms:Number(lock?.until_ms||0),lock_received_revision:Number(lock?.received_revision||0),lock_applied_revision:Number(lock?.applied_revision||0)};
 }
 function maxSeq(s:DurableObjectState):number{
   return Number(meta(s).event_seq);
@@ -150,6 +161,24 @@ function activeMaintenance(s:DurableObjectState,key:string):boolean{
   const row=maintenanceRow(s,key);
   return !!row&&["IN_PROGRESS","REVOKE_PARTIAL","REVOKE_PASS"].includes(maintenanceStatus(row));
 }
+function deletionBusy(s:DurableObjectState,key:string,d:Row):boolean{
+  return !idle(d)||activeMaintenance(s,key)||Number(timedLock(s,key)?.until_ms||0)>Date.now()||
+    !!first(s,"SELECT t.job_id FROM pdam_apk_target t JOIN pdam_apk a ON a.job_id=t.job_id WHERE t.device_key=? AND a.dispatched=1 AND a.cancelled=0 AND (t.status IN ('awaiting_confirmation','installing') OR (a.expires_at>? AND t.status IN ('pending','downloading')))",key,Date.now());
+}
+function finishDeletion(s:DurableObjectState,key:string,d:Row,revision:number):Result{
+  if(deletionBusy(s,key,d))return fail(409,"PDA_NOT_IDLE");
+  const q=s.storage.sql;
+  q.exec("INSERT INTO pdam_delete_receipt VALUES(?,?,?,?)",key,str(d.credential_hash),revision,Number(d.loan_rev));
+  // Remove live registration, individual rules and command targets; never delete immutable completed loan events.
+  for(const table of ["pdam_policy","pdam_pending_device","pdam_maintenance_cap","pdam_owner_maintenance","pdam_timed_lock","pdam_notice_target","pdam_apk_target","pdam_reapproval","pdam_reapproval_cap","pdam_delete_request","pdam_delete_cap"]){
+    q.exec("DELETE FROM "+table+" WHERE device_key=?",key);
+  }
+  q.exec("DELETE FROM pdam_setup_ticket WHERE device_key=? OR serial=?",key,str(d.serial));
+  q.exec("DELETE FROM app_config WHERE key=?","pda_registry:"+key);
+  q.exec("DELETE FROM pdam_device WHERE device_key=?",key);
+  q.exec("INSERT INTO pdam_device_deleted VALUES(?,?) ON CONFLICT(device_key) DO UPDATE SET state_rev=excluded.state_rev",key,bump(s,true));
+  return ok({device_key:key,deleted:true,delete_revision:revision});
+}
 function maintenanceActor(s:DurableObjectState,actor:string,hash:string):boolean{
   if(!keyRe.test(hash)||first(s,"SELECT session_hash FROM pdam_remember_access WHERE session_hash=? AND restored=1",hash))return false;
   const a=first(s,"SELECT actor,expires_at FROM pdam_auth_session WHERE token_hash=?",hash);
@@ -212,7 +241,7 @@ function apkAdmin(s:DurableObjectState,op:string,b:Body,actor:string,authHash:st
     if(Number(row.dispatched))return ok({job_id:id,dispatched:true});
     if(Number(first(s,"SELECT COUNT(*) AS n FROM pdam_apk_chunk WHERE job_id=?",id)?.n||0)!==manifest.chunk_count)return fail(409,"APK_UPLOAD_INCOMPLETE");
     for(const key of JSON.parse(str(row.targets_json)) as string[]){
-      if(!device(s,key)||activeMaintenance(s,key))return fail(409,"APK_DEVICE_UNAVAILABLE");
+      if(!device(s,key)||activeMaintenance(s,key)||reapproval(s,key)||deleteRequest(s,key))return fail(409,"APK_DEVICE_UNAVAILABLE");
       if(first(s,"SELECT t.job_id FROM pdam_apk_target t JOIN pdam_apk a ON a.job_id=t.job_id WHERE t.device_key=? AND t.job_id<>? AND a.dispatched=1 AND a.cancelled=0 AND a.expires_at>? AND t.status IN ('pending','downloading','awaiting_confirmation','installing')",key,id,now))return fail(409,"APK_DEVICE_BUSY");
     }
     q.exec("UPDATE pdam_apk SET dispatched=1 WHERE job_id=?",id);bump(s);return ok({job_id:id,dispatched:true});
@@ -286,7 +315,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
   }
   const m=manager(s,id,actor);
   if(!m)return fail(403,"MANAGER_NOT_REGISTERED");
-  if(key&&reapproval(s,key)&&!["approve-device","reset-device-approval"].includes(operation))return fail(409,"PDA_REAPPROVAL_PENDING");
+  if(key&&reapproval(s,key)&&!["approve-device","reset-device-approval","delete-device"].includes(operation))return fail(409,"PDA_REAPPROVAL_PENDING");
   if(Array.isArray(b.device_keys)&&b.device_keys.some(k=>typeof k==="string"&&reapproval(s,k)))return fail(409,"PDA_REAPPROVAL_PENDING");
   if(operation.startsWith("apk-"))return apkAdmin(s,operation,b,actor,authHash);
   if(operation==="maintenance-status"||operation==="maintenance-request"){
@@ -318,9 +347,28 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     const row=fleetKey(s,operation==="rotate-fleet-key");
     return ok({key_version:Number(row.version),secret:str(row.secret),server_now_ms:Date.now()});
   }
+  if(operation==="delete-device"){
+    if(!maintenanceActor(s,actor,authHash))return fail(403,"AUTH_DENIED");
+    const session=first(s,"SELECT expires_at FROM pdam_auth_session WHERE token_hash=?",authHash)!;
+    if(Number(session.expires_at)-Date.now()<12*60*60_000-5*60_000)return fail(401,"AUTH_REQUIRED");
+    const d=device(s,key);
+    if(!d||!keyRe.test(key))return fail(404,"PDA_NOT_REGISTERED");
+    if(deleteRequest(s,key))return ok({pending:true,revision:Number(deleteRequest(s,key)!.revision)});
+    if(reapproval(s,key))return fail(409,"PDA_REAPPROVAL_PENDING");
+    if(int(b.expected_revision)!==Number(d.state_rev)||str(b.serial)!==str(d.serial))return fail(409,"PDA_STATE_CHANGED");
+    if(deletionBusy(s,key,d))return fail(409,"PDA_NOT_IDLE");
+    if(!first(s,"SELECT device_key FROM pdam_delete_cap WHERE device_key=?",key))return fail(409,"PDA_DELETE_UNSUPPORTED");
+    const revision=bump(s);
+    q.exec("INSERT INTO pdam_reapproval(device_key,revision,actor,requested_at) VALUES(?,?,?,?)",key,revision,actor,Date.now());
+    q.exec("INSERT INTO pdam_delete_request VALUES(?,?)",key,revision);
+    q.exec("DELETE FROM pdam_pending_device WHERE device_key=?",key);
+    q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",revision,key);
+    return ok({pending:true,revision});
+  }
   if(operation==="reset-device-approval"){
     const d=device(s,key);
     if(!d||!keyRe.test(key))return fail(404,"PDA_NOT_REGISTERED");
+    if(deleteRequest(s,key))return fail(409,"PDA_DELETE_PENDING");
     if(reapproval(s,key))return ok({pending:true});
     if(int(b.expected_revision)!==Number(d.state_rev))return fail(409,"PDA_STATE_CHANGED");
     if(!idle(d)||activeMaintenance(s,key)||Number(timedLock(s,key)?.until_ms||0)>Date.now())return fail(409,"PDA_NOT_IDLE");
@@ -334,11 +382,13 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
   }
   if(operation==="pending-devices"){
     q.exec("DELETE FROM pdam_pending_device WHERE expires_at<=?",Date.now());
-    return ok({pending:q.exec<Row>("SELECT p.device_key,p.credential_hash,p.serial,p.model,CASE WHEN d.device_key IS NULL THEN 0 ELSE 1 END AS recovery,0 AS reapproval,0 AS reapproval_ack,0 AS reapproval_revision FROM pdam_pending_device p LEFT JOIN pdam_device d ON d.device_key=p.device_key LEFT JOIN pdam_reapproval a ON a.device_key=p.device_key WHERE a.device_key IS NULL AND (d.device_key IS NULL OR d.credential_hash<>p.credential_hash) UNION ALL SELECT d.device_key,d.credential_hash,d.serial,d.model,0 AS recovery,1 AS reapproval,CASE WHEN a.ack_at>0 THEN 1 ELSE 0 END AS reapproval_ack,a.revision AS reapproval_revision FROM pdam_reapproval a JOIN pdam_device d ON d.device_key=a.device_key ORDER BY serial,credential_hash LIMIT 500").toArray()});
+    return ok({pending:q.exec<Row>("SELECT p.device_key,p.credential_hash,p.serial,p.model,CASE WHEN d.device_key IS NULL THEN 0 ELSE 1 END AS recovery,0 AS reapproval,0 AS reapproval_ack,0 AS reapproval_revision,0 AS delete_pending FROM pdam_pending_device p LEFT JOIN pdam_device d ON d.device_key=p.device_key LEFT JOIN pdam_reapproval a ON a.device_key=p.device_key WHERE a.device_key IS NULL AND (d.device_key IS NULL OR d.credential_hash<>p.credential_hash) UNION ALL SELECT d.device_key,d.credential_hash,d.serial,d.model,0 AS recovery,1 AS reapproval,CASE WHEN a.ack_at>0 THEN 1 ELSE 0 END AS reapproval_ack,a.revision AS reapproval_revision,CASE WHEN x.device_key IS NULL THEN 0 ELSE 1 END AS delete_pending FROM pdam_reapproval a JOIN pdam_device d ON d.device_key=a.device_key LEFT JOIN pdam_delete_request x ON x.device_key=a.device_key ORDER BY serial,credential_hash LIMIT 500").toArray()});
   }
   if(operation==="approve-device"){
     const digest=str(b.credential_hash);
     if(!keyRe.test(key)||!keyRe.test(digest))return fail(400,"INVALID_ENROLLMENT");
+    if(deletedCredential(s,key,digest))return fail(409,"PDA_CREDENTIAL_REVOKED");
+    if(deleteRequest(s,key))return fail(409,"PDA_DELETE_PENDING");
     const reset=reapproval(s,key);
     if(reset){
       const d=device(s,key)!;
@@ -362,7 +412,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     if(!existing){
       const rev=bump(s);
       fleetKey(s);
-      q.exec("INSERT INTO pdam_device(device_key,credential_hash,serial,model,state_rev) VALUES(?,?,?,?,?)",key,digest,str(pending.serial),str(pending.model),rev);
+      q.exec("INSERT INTO pdam_device(device_key,credential_hash,serial,model,state_rev,loan_rev) VALUES(?,?,?,?,?,?)",key,digest,str(pending.serial),str(pending.model),rev,previousLoanRevision(s,key));
     }
     q.exec("DELETE FROM pdam_pending_device WHERE device_key=?",key);
     return ok({approved:true,device_key:key});
@@ -370,6 +420,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
   if(operation==="enroll"){
     const digest=str(b.credential_hash);
     if(!keyRe.test(key)||!keyRe.test(digest))return fail(400,"INVALID_ENROLLMENT");
+    if(first(s,"SELECT device_key FROM pdam_device_deleted WHERE device_key=?",key))return fail(409,"PDA_NEW_APPROVAL_REQUIRED");
     const record=first(s,"SELECT value_json FROM app_config WHERE key=?","pda_registry:"+key);
     if(!record)return fail(404,"PDA_NOT_REGISTERED");
     const info=JSON.parse(str(record.value_json)) as Body;
@@ -386,7 +437,12 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     if(stateCursor<0||stateCursor>Number(meta(s).state_rev))return fail(400,"INVALID_STATE_CURSOR");
     const floor=historyFloor(s),ack=Number(m.ack_seq),after=Math.max(ack,floor);
     const events=q.exec<Row>("SELECT seq,payload FROM pdam_events WHERE seq>? ORDER BY seq LIMIT 100",after).toArray();
-    const devices=q.exec<Row>("SELECT * FROM pdam_device WHERE state_rev>? ORDER BY state_rev LIMIT 100",stateCursor).toArray();
+    const live=q.exec<Row>("SELECT * FROM pdam_device WHERE state_rev>? ORDER BY state_rev LIMIT 100",stateCursor).toArray();
+    const deleted=q.exec<Row>("SELECT device_key,state_rev FROM pdam_device_deleted WHERE state_rev>? ORDER BY state_rev LIMIT 100",stateCursor).toArray();
+    // A legacy Manager cannot apply removal from its SQLite snapshot.
+    // Never silently advance its cursor beyond an unapplied deletion.
+    if(deleted.length&&b.delete_v1!==true)return fail(409,"PDA_MANAGER_UPGRADE_REQUIRED");
+    const devices=[...live.map(d=>({...safeDevice(s,d),state_rev:Number(d.state_rev)})),...deleted.map(d=>({device_key:d.device_key,state_rev:d.state_rev,deleted:true}))].sort((a,b)=>Number(a.state_rev)-Number(b.state_rev)).slice(0,100);
     const delivered=events.length?Number(events[events.length-1].seq):after;
     if(delivered>Number(m.delivered_seq))q.exec("UPDATE pdam_managers SET delivered_seq=? WHERE client_id=?",delivered,id);
     const policy_rev=Number(meta(s).policy_rev);
@@ -397,7 +453,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       ?q.exec<Row>("SELECT device_key,package_name,cert_hash,allowed FROM pdam_policy ORDER BY device_key,package_name,cert_hash LIMIT 10001").toArray():undefined;
     if(policy&&policy.length>10000)return fail(503,"MANAGER_POLICY_TOO_LARGE");
     return ok({events:events.map(e=>({seq:Number(e.seq),event:JSON.parse(str(e.payload))})),
-      devices:devices.map(d=>safeDevice(s,d)),state_cursor:devices.length?Number(devices[devices.length-1].state_rev):Number(meta(s).state_rev),
+      devices,state_cursor:devices.length?Number(devices[devices.length-1].state_rev):Number(meta(s).state_rev),
       policy_rev,policy,history_floor:after,history_gap:ack<floor,more:events.length===100||devices.length===100});
   }
   if(operation==="ack"){
@@ -770,6 +826,7 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
       const credential=await digestHex(token);init(s);let inserted=false;
       const result=s.storage.transactionSync(()=>{
         const q=s.storage.sql,existing=device(s,key);
+        if(deletedCredential(s,key,credential))return fail(409,"PDA_CREDENTIAL_REVOKED");
         if(existing&&reapproval(s,key))return ok({approved:false});
         if(existing&&equal(credential,str(existing.credential_hash)))return ok({approved:true});
         if(existing&&activeMaintenance(s,key))return fail(409,"PDA_MAINTENANCE_ACTIVE");
@@ -809,6 +866,7 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
       if(str(row.device_key)&&(str(row.device_key)!==key||!equal(str(row.credential_hash),credential)))return fail(409,"SETUP_TICKET_CONSUMED");
       const existing=device(s,key);
       if(reapproval(s,key))return fail(409,"PDA_REAPPROVAL_PENDING");
+      if(first(s,"SELECT device_key FROM pdam_device_deleted WHERE device_key=?",key))return fail(409,"PDA_NEW_APPROVAL_REQUIRED");
       if(existing&&!equal(str(existing.credential_hash),credential))return fail(409,"PDA_ALREADY_ENROLLED");
       if(existing&&str(existing.session))return fail(409,"PDA_ACTIVE_LOAN");
       if(!existing){
@@ -896,7 +954,10 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
   const before=Number(meta(s).state_rev);
   const result=s.storage.transactionSync(()=>{
     const d=device(s,key);
-    if(!d||!equal(hash,str(d.credential_hash)))return fail(401,"DEVICE_AUTH_FAILED");
+    if(!d||!equal(hash,str(d.credential_hash))){
+      const receipt=match[2]==="sync"&&b.delete_v1===true?deletedCredential(s,key,hash):undefined;
+      return receipt?ok({device_key:key,deleted:true,delete_revision:Number(receipt.revision)}):fail(401,"DEVICE_AUTH_FAILED");
+    }
     const reset=reapproval(s,key);
     if(reset){
       if(match[2]!=="sync"||b.reapproval_v1!==true)return fail(409,"PDA_REAPPROVAL_PENDING");
@@ -904,8 +965,15 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
       // Preserve it and cancel the request so normal reconciliation can finish.
       if(!Number(reset.ack_at)&&b.reapproval_local_idle===false){
         s.storage.sql.exec("DELETE FROM pdam_reapproval WHERE device_key=?",key);
+        s.storage.sql.exec("DELETE FROM pdam_delete_request WHERE device_key=?",key);
         s.storage.sql.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
         return deviceAction(s,match[2],b,d);
+      }
+      const deletion=deleteRequest(s,key);
+      if(deletion){
+        if(b.delete_v1!==true)return fail(409,"PDA_DELETE_UNSUPPORTED");
+        if(int(b.reapproval_ack)===Number(reset.revision)&&b.reapproval_local_idle===true&&b.delete_local_idle===true)return finishDeletion(s,key,d,Number(reset.revision));
+        return ok({device_key:key,reapproval_pending:true,reapproval_revision:Number(reset.revision),delete_pending:true});
       }
       if(!Number(reset.ack_at)&&int(b.reapproval_ack)===Number(reset.revision)&&b.reapproval_local_idle===true){
         s.storage.sql.exec("UPDATE pdam_reapproval SET ack_at=? WHERE device_key=?",Date.now(),key);
@@ -915,6 +983,10 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
     }
     if(match[2]==="sync"&&b.reapproval_v1===true&&!first(s,"SELECT device_key FROM pdam_reapproval_cap WHERE device_key=?",key)){
       s.storage.sql.exec("INSERT INTO pdam_reapproval_cap VALUES(?)",key);
+      s.storage.sql.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
+    }
+    if(match[2]==="sync"&&b.delete_v1===true&&!first(s,"SELECT device_key FROM pdam_delete_cap WHERE device_key=?",key)){
+      s.storage.sql.exec("INSERT INTO pdam_delete_cap VALUES(?)",key);
       s.storage.sql.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
     }
     return deviceAction(s,match[2],b,d);

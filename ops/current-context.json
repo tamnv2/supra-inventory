@@ -3,7 +3,7 @@
     "checkpoint": "D173-E543",
     "pr": 1033,
     "branch": "docs/d173-e543-agent195-search-stall-field-intake",
-    "base_sha": "e10176ef1b7ac7cef74a0964cd26cf8703343051",
+    "base_sha": "e7a91c7d4f00fedbfcadb3e020a0b3936e681263",
     "target_version": 197,
     "owner_code_approved": true,
     "owner_release_approved": true,
@@ -43,7 +43,7 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E545",
+    "checkpoint_id": "D173-E546",
     "pr": 1033,
     "branch": "docs/d173-e543-agent195-search-stall-field-intake",
     "status": "OWNER_AGENT197_RELEASE_APPROVED__SOURCE_REPAIR_CI_PENDING__FIELD_OWNER_PENDING",
