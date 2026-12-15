@@ -449,6 +449,8 @@ ALLOWED_1036 = {
     "qa/session-link/app/build.gradle",
     "qa/session-link/app/src/main/AndroidManifest.xml",
     "qa/session-link/app/src/main/java/vn/supra/sessionlinktest/MainActivity.java",
+    "qa/session-link/app/src/main/java/vn/supra/sessionlinktest/QaLink.java",
+    "qa/session-link/app/src/main/java/vn/supra/sessionlinktest/SessionLinkProvider.java",
     ".github/workflows/pda-session-link-qa.yml",
     "ops/project-state.json",
     "service/src/pda-manager-relay.ts",
