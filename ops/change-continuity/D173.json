@@ -7,10 +7,10 @@
   "pr": 1033,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E548",
+    "id": "D173-E549",
     "date_vn": "2026-12-15",
-    "summary": "Agent197 exact mandatory CI PASS; all 13 historical failures reviewed; final metadata CI and protected release pending",
-    "status": "E543_SCOPED_CI_PASS__BASELINE_FAILURE_REVIEW_COMPLETE__EXACT_FINAL_CI_RELEASE_PENDING",
+    "summary": "Agent197 beta OTA release verified; FIELD/OWNER pending",
+    "status": "E543_AGENT197_BETA_OTA_TECH_RELEASE_PASS__FIELD_OWNER_PENDING",
     "branch": "docs/d173-e543-agent195-search-stall-field-intake",
     "pr": 1033,
     "field_pass": false,
@@ -12516,6 +12516,21 @@
       ],
       "next_action": "Verify this metadata-only commit and new exact CI; if all mandatory gates and historical failure signatures match, protected exact PR merge with E543 release marker and verify v197 tag, EXE and OTA rollback/readback. FIELD/OWNER pending.",
       "evidence": "https://github.com/tamnv2/supra-inventory/pull/1033; https://github.com/tamnv2/supra-inventory/actions/runs/49514641279; https://github.com/tamnv2/supra-inventory/actions/runs/49514639747; https://github.com/tamnv2/supra-inventory/actions/runs/49514640342; https://github.com/tamnv2/supra-inventory/actions/runs/49514641415; https://github.com/tamnv2/supra-inventory/actions/runs/49514639667; https://github.com/tamnv2/supra-inventory/actions/runs/49514639821"
+    },
+    {
+      "id": "D173-E549",
+      "date_vn": "2026-12-15",
+      "kind": "TEST",
+      "topic": "Agent197 protected release and OTA readback",
+      "status": "E543_AGENT197_BETA_OTA_TECH_RELEASE_PASS__FIELD_OWNER_PENDING",
+      "owner_approval": true,
+      "facts": [
+        "Exact final PR1033 source 70350db0: 25 success, 13 inherited failures matching reviewed job and step identities, 27 skipped. All seven mandatory workflows PASS. Protected two-parent merge 64757d4c09650bb0f568a8bb6d25fe82ae01aec3 verified, exact source tree preserved.",
+        "Release run 49520058590 job 152456884246 all steps PASS, v197 published 17:36 ICT on Beta; tag points to exact merge. Tag EXE and inventory-channel EXE SHA-256 both 2bab273df4176f9df32ea13cd98a1373078d9cbe155f9cf0e92d827e47d1f10f, 8945152 bytes; workflow verified manifest, checksum, source and unchanged Host14 manifest. Workflow log success label incorrectly says Agent196; actual tag, version and channel verified v197.",
+        "Worker and Firestore push workflows failed at authorization gates before provider mutation, not approved by Agent-only release. Legacy UI/D170 and two old workflow failures remain visible; not global CI PASS. No Stable promotion, no D172 scope change, no inferred FIELD/OWNER PASS."
+      ],
+      "next_action": "Owner field validation of v197 Search recovery and incident behavior; no further release or runtime changes authorized by receipt alone.",
+      "evidence": "https://github.com/tamnv2/supra-inventory/pull/1033; https://github.com/tamnv2/supra-inventory/actions/runs/49520058590; https://github.com/tamnv2/supra-inventory/releases/tag/relay-agent-v197; https://github.com/tamnv2/supra-inventory/releases/tag/inventory-channel"
     }
   ],
   "resume": {
