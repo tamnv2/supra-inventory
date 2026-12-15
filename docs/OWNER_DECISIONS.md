@@ -1,3 +1,7 @@
+## D173-E543 — Owner approved Agent-only C# v197 recovery and release (2026-12-15)
+
+Owner requests root-cause repair and release after the reported Web Confirm Search stall which manual F5 resolves. Scope: one bounded, safe pre-mutation real reload before functional incident mail, existing PRIMARY/HA/ACK/dedup and session expiry retained, no scheduled polling. Live prior C# v196 tag/channel digest verified and main Agent/Host14 source matches; historical v195 selection remains recorded. v197 may be released only after exact protected PR CI and component gate; no Worker, Host14, Lite, D172 or Stable mutation; no FIELD/OWNER PASS inferred. PR #1033, D173-E543 journal and `ops/project-state.json#d173_e543_agent197`.
+
 ## D173-E539 — Owner cancellation of Agent Rust; C# Agent v195 FINAL (2026-12-11)
 
 All Agent Rust 2.x work is CANCELLED, including prior code/release approvals, UI/Host/business logic, tests, release/OTA and automations. Do not resume or reuse any Rust Agent implementation. C# `relay-agent-v195` and its existing Host14 are the sole current final Agent baseline. Exact tag and `inventory-channel` EXE digest match: `a89da5c1550054d472c530ee47beb7eb611a473c46157b9f1ed7e2c40ec52c16`. This is baseline selection, not blanket D173 FIELD/OWNER PASS or new release permission. D172 remains independent PENDING/HOLD, Stable OWNER-GATED, accepted project base unchanged. PR1012/1013 closed unmerged; protected administrative distribution withdrawal is required. Historical records are audit evidence only, never authority to restart the cancelled work.

@@ -1,4 +1,29 @@
 {
+  "d173_e543_agent197": {
+    "checkpoint": "D173-E543",
+    "pr": 1033,
+    "branch": "docs/d173-e543-agent195-search-stall-field-intake",
+    "base_sha": "e10176ef1b7ac7cef74a0964cd26cf8703343051",
+    "target_version": 197,
+    "owner_code_approved": true,
+    "owner_release_approved": true,
+    "status": "OWNER_AGENT197_RELEASE_APPROVED__SOURCE_REPAIR_CI_PENDING__FIELD_OWNER_PENDING",
+    "live_prior_release": {
+      "tag": "relay-agent-v196",
+      "source_sha": "f6a140d0721da32dacb706f88d04a9a03bbfccb8",
+      "exe_sha256": "c41be441c41155d9c85e5154d541e1bfdd15bd173635d3dec30ff1e916627b53",
+      "tag_channel_asset_match": true,
+      "host_build": 14,
+      "field_pass": false,
+      "owner_pass": false
+    },
+    "code_pass": false,
+    "ci_pass": false,
+    "release_pass": false,
+    "field_pass": false,
+    "owner_pass": false,
+    "release_scope": "C# Agent only; D172 HOLD; Stable OWNER_GATED; no Worker/Host/Lite change"
+  },
   "schema_version": 1,
   "parallel_pda_1031_field_feedback": {
     "date_vn": "2026-12-14",
@@ -921,7 +946,7 @@
     "canonical_manifest": "ops/authority-manifest.json",
     "verified_date": "2026-09-18"
   },
-  "last_updated": "2026-12-12",
+  "last_updated": "2026-12-15",
   "owner_ui_review": {
     "status": "D115_TECHNICAL_RUNTIME_RELEASE_PASS__OA035_FIELD_READY",
     "phase": "D115_OWNER_FIELD_REVIEW",
@@ -7717,18 +7742,18 @@
     "protocol": "docs/CHANGE_CONTINUITY_PROTOCOL.md",
     "current_change_id": "D173",
     "journal": "ops/change-continuity/D173.json",
-    "working_branch": "release/d173-e542-agent-lite-100",
-    "pr": 1021,
-    "latest_checkpoint_id": "D173-E542",
-    "checkpoint_date_vn": "2026-12-12",
+    "working_branch": "docs/d173-e543-agent195-search-stall-field-intake",
+    "pr": 1033,
+    "latest_checkpoint_id": "D173-E543",
+    "checkpoint_date_vn": "2026-12-15",
     "capture_policy": "AGGREGATE_ALL_MATERIAL_FACTS_IN_ATOMIC_BATCH__VERIFY_READBACK__NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
-    "owner_release_gate": "E542_OWNER_APPROVED_LITE_SCOPED_ROLLOUT__MANDATORY_GATES_RETAINED",
+    "owner_release_gate": "E543_OWNER_EXPLICIT_AGENT_ONLY_RELEASE_APPROVED__MANDATORY_GATES_RETAINED",
     "repo_not_available": "REPO_NOT_VERIFIED__NO_INFERRED_STATUS_OR_MUTATION",
     "write_not_available": "CHECKPOINT_NOT_SAVED__DO_NOT_CLAIM_DURABLE",
-    "working_pr": 1021,
-    "active_working_branch": "release/d173-e542-agent-lite-100",
-    "working_pr_lifecycle": "E542_LITE_100_OFFICIAL_RELEASE_PASS__FIELD_USAGE_OWNER_PENDING",
+    "working_pr": 1033,
+    "active_working_branch": "docs/d173-e543-agent195-search-stall-field-intake",
+    "working_pr_lifecycle": "OWNER_AGENT197_RELEASE_APPROVED__SOURCE_REPAIR_CI_PENDING__FIELD_OWNER_PENDING",
     "cleanup_branch": "chore/d173-e540-cancellation-receipt"
   },
   "d167_web_visual_layout_20261012": {

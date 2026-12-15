@@ -57,8 +57,7 @@ namespace SupraInventoryRelayAgent
             }
             // A verified technical Search fault that survived F5 can alert immediately.
             // For an ordinary empty table, preserve the historical populated-view evidence.
-            if (search.IncidentReloadAttempted && search.IncidentReloadFailed &&
-                (!search.SearchClicked || E278HasRecentPopulatedView()))
+            if (search.IncidentReloadAttempted && search.IncidentReloadFailed)
             {
                 var newlyDegraded = false;
                 lock (_e278IncidentGate)
@@ -132,7 +131,7 @@ namespace SupraInventoryRelayAgent
         private void E278ObserveWebHealth(SupraBrowserState state)
         {
             if (state == null) return;
-            if (state.Ready && state.PicklistCodeCount > 0)
+            if (state.Ready && state.PicklistCodeCount > 0 && state.SearchActionableCount == 1)
             {
                 Interlocked.Exchange(ref _e278LastNonEmptyMs, E278NowMs());
                 E278RestoreDataView();

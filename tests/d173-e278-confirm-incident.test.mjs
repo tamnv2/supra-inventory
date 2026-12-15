@@ -148,3 +148,16 @@ test("E543 uses one bounded F5 before functional incident notification, never af
   assert.match(pipeline, /D160HasRecoveryBudget\(eligible\)/);
   assert.match(pipeline, /VerifyPrimaryBeforeMutation\(session\)/);
 });
+
+test("E543 keeps empty queue and Search interaction fault distinct; stale disabled UI cannot restore health", () => {
+  const browser = read("relay-agent/SupraConfirmBrowser.cs");
+  const agent = read("relay-agent/D173E278ConfirmIncident.cs");
+  assert.match(browser, /if \(initialFailure != null \|\| retryFailed\)/);
+  assert.match(browser, /retryFailed = retryStarted;/);
+  assert.match(browser, /SearchClicked = false, \/\/ technical fault/);
+  assert.match(browser, /initial\.RecoveryReloaded = initial\.RecoveryReloaded \|\| attemptedThisSearch/);
+  assert.match(browser, /if \(attemptedThisSearch && E543HasLoginMarkerNoLock\(\)\)\s*initial\.SearchClicked = false/);
+  assert.match(browser, /searchActionableCount: search\.filter\(e => !e\.disabled && e\.getAttribute\('aria-disabled'\) !== 'true'\)\.length/);
+  assert.match(agent, /state\.Ready && state\.PicklistCodeCount > 0 && state\.SearchActionableCount == 1/);
+  assert.match(agent, /_e278EmptySearchStrikes >= 2 && !_e278ConfirmDegraded && search\.IncidentReloadAttempted/);
+});

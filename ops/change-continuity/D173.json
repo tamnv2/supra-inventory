@@ -3,16 +3,16 @@
   "project_key": "supra-inventory",
   "source_repo": "tamnv2/supra-inventory",
   "change_id": "D173",
-  "working_branch": "release/d173-e542-agent-lite-100",
-  "pr": 1021,
+  "working_branch": "docs/d173-e543-agent195-search-stall-field-intake",
+  "pr": 1033,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E542",
-    "date_vn": "2026-12-12",
-    "summary": "Official Agent Lite 1.0.0 EXE and independent OTA verified; field/Usage/Owner pending",
-    "status": "E542_LITE_100_OFFICIAL_RELEASE_PASS__FIELD_USAGE_OWNER_PENDING",
-    "branch": "release/d173-e542-agent-lite-100",
-    "pr": 1021,
+    "id": "D173-E543",
+    "date_vn": "2026-12-15",
+    "summary": "Agent v197 approved, source recovery repair and exact CI pending",
+    "status": "OWNER_AGENT197_RELEASE_APPROVED__SOURCE_REPAIR_CI_PENDING__FIELD_OWNER_PENDING",
+    "branch": "docs/d173-e543-agent195-search-stall-field-intake",
+    "pr": 1033,
     "field_pass": false,
     "owner_pass": false
   },
@@ -12407,31 +12407,36 @@
     {
       "id": "D173-E543",
       "date_vn": "2026-12-15",
-      "kind": "FIELD_REPORT_ANALYSIS_ONLY",
-      "topic": "Agent195 Web Confirm Search unresponsive; manual F5 restores data",
-      "status": "OWNER_CODE_APPROVED__SOURCE_CANDIDATE__CI_FIELD_RELEASE_PENDING",
+      "kind": "OWNER_COMMAND",
+      "topic": "Agent Web Confirm Search stall: bounded F5 before incident email, C# v197 upgrade and protected release",
+      "status": "OWNER_AGENT197_RELEASE_APPROVED__SOURCE_REPAIR_CI_PENDING__FIELD_OWNER_PENDING",
       "owner_approval": true,
       "branch": "docs/d173-e543-agent195-search-stall-field-intake",
-      "baseline": "relay-agent-v195 + Host14; accepted project base D171 limited unchanged",
+      "baseline": "Official C# v196 tag f6a140d0721da32dacb706f88d04a9a03bbfccb8; Agent and Host14 tree identical to main e10176ef1b7ac7cef74a0964cd26cf8703343051. D171 limited accepted project base unchanged.",
       "facts": [
         "Owner reports that after unlocking the Agent browser, the Web Confirm Search control could not be operated; manual F5 restored normal data.",
         "Exact v195 D160ConfirmPipeline.cs catches a SearchMany exception as BROWSER_DOM_ERROR and returns before E278ObserveSearch; E278 requires a recorded Search click for its repeated zero-table detector. SupraConfirmBrowser.cs calls ClickExactButtonNoLock before marking SearchClicked and before existing bounded empty-table self-heal.",
-        "This is a potential detection/recovery gap, not proof of the actual runtime exception or WMS root cause. No live log or email delivery evidence examined."
+        "This is a potential detection/recovery gap, not proof of the actual runtime exception or WMS root cause. No live log or email delivery evidence examined.",
+        "Prior E543 source/native jobs PASS on 11af4d34; actual browser incident and live mail delivery still unverified.",
+        "Live v196 tag and OTA asset digest match; previous v195 index is historical and cannot establish installed versions. Exact main Agent/Host trees equal v196.",
+        "Prior candidate continuity failed unsupported kind and stale checkpoint date; corrected with valid Owner command entry and synchronized current pointers. Prior legacy E278 version gate denies v194 grant reuse; no old release permission reused."
       ],
       "proposal": [
         "Reuse existing bounded Page.reload before any Confirm mutation for verified Search interaction failure/unresponsive state, then retry Search once within existing request budget; distinguish normal empty/missing results from technical failures.",
         "If recovery fails, feed proven pre-click functional outage into existing E278 PRIMARY incident/HA/dedup policy. No new polling, no new provider resources; do not replay uncertain final Confirm."
       ],
-      "next_action": "Exact-head source/native CI, field reproduction and real email verification; protected release only under separate Owner authorization. Existing E542 Lite release, D172 HOLD, Stable and accepted base unchanged.",
+      "next_action": "Verify corrected exact-head authority, continuity, E543 Windows/regression and D172 gates; review failed historic checks without waiving required checks; protected Agent-only release with rollback/tag/channel digest verification. FIELD and Owner acceptance remain pending.",
       "prior_status": "FIELD_REPORTED__ROOT_CAUSE_UNVERIFIED__PROPOSAL_ONLY",
       "owner_code_approved": true,
-      "owner_release_approved": false,
-      "implementation_scope": "C# Agent only: event-driven pre-mutation F5 and existing E278 incident gating; no Worker/Host/OTA change",
+      "owner_release_approved": true,
+      "implementation_scope": "Agent C# only: bounded pre-mutation F5, existing incident/HA gating, version 197 and mandatory protected release after exact CI; no Worker, Host14, Lite, D172, Firebase, Stable or new resources.",
       "implementation": [
-        "Route real PDA fast-search through one bounded recovery wrapper; no nested empty-table reload, no retry of final Confirm; preserve request age and exact PRIMARY mutation gates.",
-        "Only report a verified functional failure after a recovery attempt; retain two independent zero-table observations and recent populated-view proof; suppress on data recovery and retain existing login-expiry path.",
-        "No new polling, cloud binding, or email path. Main source version already 196 from prior integration; deployed v195 remains unchanged; do not release or imply parity."
-      ]
+        "Separate a Search interaction exception from an empty queue; keep two independent empty Search observations and recent populated-view evidence.",
+        "Reuse one bounded Page.reload per episode before notification, retain login expiry and generation/ACK fences, no polling or final Confirm replay.",
+        "Existing local readiness sample counts actionable Search controls; stale rows with disabled Search no longer count as recovered.",
+        "Correct continuity schema/date and bind v197 source to exact official v196-compatible base."
+      ],
+      "evidence": "Owner field report and 2026-12-15 explicit code/release command; PR1033 head 11af4d345af4a0e2a685860a69ac2fdaa9358dd9; E543 run 49475786897 both jobs PASS; continuity job 152306895585 failed unsupported journal kind. D172 isolation run 49475787016 and authority 49475786839 PASS. Live v196 tag/channel EXE SHA256 c41be441c41155d9c85e5154d541e1bfdd15bd173635d3dec30ff1e916627b53. v197 tag absent at preflight."
     }
   ],
   "resume": {

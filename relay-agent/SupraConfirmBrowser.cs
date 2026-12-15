@@ -22,6 +22,7 @@ namespace SupraInventoryRelayAgent
         internal string Url = "";
         internal string Browser = "";
         internal int SearchCount;
+        internal int SearchActionableCount;
         internal int SearchExactCount;
         internal int SearchDecoratedCount;
         internal int ConfirmCount;
@@ -570,6 +571,7 @@ namespace SupraInventoryRelayAgent
                     Url = String(map, "url"),
                     Browser = _browserName,
                     SearchCount = Int(map, "searchCount"),
+                    SearchActionableCount = Int(map, "searchActionableCount"),
                     SearchExactCount = Int(map, "searchExactCount"),
                     SearchDecoratedCount = Int(map, "searchDecoratedCount"),
                     ConfirmCount = Int(map, "confirmCount"),
@@ -1041,6 +1043,8 @@ namespace SupraInventoryRelayAgent
                 // Never reload an uncertain final Confirm or an unverified/non-Confirm page.
                 // No additional scheduled checks; only existing real PDA work can enter here.
                 var attemptedThisSearch = false;
+                var retryStarted = false;
+                var retryFailed = false;
                 if (!_e543IncidentReloadUsed && hasRecoveryBudget != null && hasRecoveryBudget() &&
                     E543CanReloadConfirmNoLock() && hasRecoveryBudget())
                 {
@@ -1052,6 +1056,7 @@ namespace SupraInventoryRelayAgent
                         IssueConfirmReloadNowNoLock("e543_search_fault");
                         if (WaitForForcedConfirmReloadNoLock(TimeSpan.FromMilliseconds(4000)))
                         {
+                            retryStarted = true;
                             var recovered = SearchMany(terms, true, false, false, 4000);
                             recovered.RecoveryReloaded = true;
                             recovered.IncidentReloadAttempted = true;
@@ -1066,12 +1071,15 @@ namespace SupraInventoryRelayAgent
                     }
                     catch (Exception ex)
                     {
+                        retryFailed = retryStarted;
                         _log("D173_E543 SEARCH_RECOVERY retry_error=" + ex.GetType().Name);
                     }
                     _log("D173_E543 SEARCH_RECOVERY state=FAILED");
                 }
 
-                if (initialFailure != null || attemptedThisSearch)
+                // A genuinely empty result is not by itself a Search interaction fault.
+                // Preserve E278's independent-observation threshold for empty queues.
+                if (initialFailure != null || retryFailed)
                 {
                     if (!_e543IncidentReloadUsed)
                     {
@@ -1084,7 +1092,7 @@ namespace SupraInventoryRelayAgent
                     return new SupraBrowserSearchResult
                     {
                         Result = "LOOKUP_ERROR",
-                        SearchClicked = !loginRequired && initial != null && initial.SearchClicked,
+                        SearchClicked = false, // technical fault, not a synthetic empty Search
                         RecoveryReloaded = attemptedThisSearch,
                         IncidentReloadAttempted = true,
                         IncidentReloadFailed = !loginRequired,
@@ -1093,6 +1101,10 @@ namespace SupraInventoryRelayAgent
                 }
 
                 initial.IncidentReloadAttempted = _e543IncidentReloadUsed;
+                initial.RecoveryReloaded = initial.RecoveryReloaded || attemptedThisSearch;
+                initial.ElapsedMs = started.ElapsedMilliseconds;
+                if (attemptedThisSearch && E543HasLoginMarkerNoLock())
+                    initial.SearchClicked = false;
                 if (!_e543IncidentReloadUsed)
                     _log("D173_E543 SEARCH_RECOVERY state=DEFERRED");
                 return initial;
@@ -2803,6 +2815,7 @@ namespace SupraInventoryRelayAgent
                 navigationType,
                 url: location.origin + location.pathname + location.hash,
                 searchCount: search.length,
+                searchActionableCount: search.filter(e => !e.disabled && e.getAttribute('aria-disabled') !== 'true').length,
                 searchExactCount: searchExact.length,
                 searchDecoratedCount: searchDecorated.length,
                 confirmCount: confirm.length,
