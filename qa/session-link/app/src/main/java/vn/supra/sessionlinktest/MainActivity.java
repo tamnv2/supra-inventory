@@ -19,14 +19,14 @@ import java.util.concurrent.*;
 
 public final class MainActivity extends Activity {
     private static final String ORIGIN="https://inventory.supra.cc.cd";
-    private final ExecutorService io=Executors.newSingleThreadExecutor();
+    private final ExecutorService io=QaLink.IO;
     private TextView status;
     private EditText employee,password;
     private Button login,logout;
     private boolean busy;
     private FirebaseAuth auth;
     private String deviceId;
-    private static boolean allowed(String value){
+    static boolean allowed(String value){
         if(!value.matches("[a-z0-9._-]{1,64}"))return false;
         for(String code:BuildConfig.QA_EMPLOYEES.split(","))if(value.equals(code.trim().toLowerCase(Locale.ROOT)))return true;
         return false;
@@ -48,26 +48,16 @@ public final class MainActivity extends Activity {
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);
         int pad=(int)(20*getResources().getDisplayMetrics().density);root.setPadding(pad,pad,pad,pad);
         TextView title=new TextView(this);title.setText("SUPRA Session Link Test");title.setTextSize(24);root.addView(title);
-        TextView note=new TextView(this);note.setText("Kiểm thử xác thực thật • Không có nghiệp vụ Báo hàng/Picklist\nActive SSO chưa tích hợp trong bản nền này.");root.addView(note);
+        TextView note=new TextView(this);note.setText("Kiểm thử xác thực thật • Không có nghiệp vụ Báo hàng/Picklist\nActive SSO • Chỉ dành cho tài khoản và thiết bị QA.");root.addView(note);
         employee=new EditText(this);employee.setHint("MNV kiểm thử");employee.setSingleLine(true);root.addView(employee);
         password=new EditText(this);password.setHint("Mật khẩu tài khoản kiểm thử");password.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);root.addView(password);
         login=new Button(this);login.setText("Đăng nhập độc lập");root.addView(login);login.setOnClickListener(v->manualLogin());
         logout=new Button(this);logout.setText("Đăng xuất");root.addView(logout);logout.setOnClickListener(v->manualLogout());
         status=new TextView(this);status.setTextIsSelectable(true);root.addView(status);setContentView(root);
-        if(configured()&&!deviceId.isEmpty()){
-            try{
-                FirebaseApp app;
-                try{app=FirebaseApp.getInstance("session_link_qa");}
-                catch(IllegalStateException absent){
-                    app=FirebaseApp.initializeApp(this,new FirebaseOptions.Builder().setApiKey(BuildConfig.FIREBASE_API_KEY)
-                        .setProjectId("supra-inventory-beta").setApplicationId("1:572322098890:android:3e483937876cbcc0400e33").build(),"session_link_qa");
-                }
-                auth=FirebaseAuth.getInstance(app);
-            }catch(Exception e){auth=null;}
-        }
+        if(configured()&&!deviceId.isEmpty())auth=QaLink.auth(this);
         controls();
     }
-    @Override public void onResume(){super.onResume();if(auth!=null&&auth.getCurrentUser()!=null&&!busy)verify();else controls();}
+    @Override public void onResume(){super.onResume();if(auth!=null&&(launcherPresent()||auth.getCurrentUser()!=null)&&!busy)verify();else controls();}
     private void controls(){
         if(login==null)return;
         boolean installed=launcherPresent(),signed=auth!=null&&auth.getCurrentUser()!=null;
@@ -75,7 +65,7 @@ public final class MainActivity extends Activity {
         logout.setEnabled(!busy&&signed);
         if(!busy&&!signed){
             if(auth==null)status.setText("Chưa cấu hình Firebase hoặc danh sách MNV QA.");
-            else if(installed)status.setText("Đã phát hiện SUPRA Launcher. Chờ tích hợp SSO xác thực; không tự đăng nhập độc lập.");
+            else if(installed&&status.getText().length()==0)status.setText("Đã phát hiện SUPRA Launcher. Chờ phiên liên kết được xác nhận.");
         }
     }
     private interface Work{String run()throws Exception;}
@@ -131,10 +121,10 @@ public final class MainActivity extends Activity {
         return "Inventory + Firebase xác thực thành công\nMNV: "+code+"\nPhiên Android: "+((Number)gen).longValue()+"\nNguồn: login độc lập";
     }
     private void verify(){task(()->{
-        if(launcherPresent())return endSession();
+        if(launcherPresent())return QaLink.verify(this);
         try{return check(null,0);}catch(Exception failure){auth.signOut();throw failure;}
     });}
-    private void manualLogout(){if(auth!=null&&!busy)task(this::endSession);}
+    private void manualLogout(){if(auth!=null&&!busy)task(()->launcherPresent()?QaLink.manualEnd(this):endSession());}
     private String endSession()throws Exception{
         boolean confirmed=false;
         try{
@@ -147,7 +137,7 @@ public final class MainActivity extends Activity {
         return confirmed?"Đã đăng xuất local và Inventory xác nhận.":"Đã đăng xuất local; chưa có xác nhận Inventory.";
     }
     private static final class SafeError extends Exception{SafeError(String m){super(m);}}
-    private static JSONObject request(String method,String path,JSONObject data,String bearer)throws Exception{
+    static JSONObject request(String method,String path,JSONObject data,String bearer)throws Exception{
         if(!Arrays.asList("/api/auth/login","/api/auth/logout","/api/auth/me").contains(path))throw new SafeError("Endpoint ngoài phạm vi QA.");
         HttpURLConnection c=(HttpURLConnection)new URL(ORIGIN+path).openConnection();
         c.setInstanceFollowRedirects(false);c.setConnectTimeout(8000);c.setReadTimeout(10000);c.setRequestMethod(method);
@@ -163,5 +153,5 @@ public final class MainActivity extends Activity {
             }
         }finally{c.disconnect();}
     }
-    @Override public void onDestroy(){super.onDestroy();io.shutdown();}
+    @Override public void onDestroy(){super.onDestroy();}
 }
