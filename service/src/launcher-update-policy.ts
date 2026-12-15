@@ -8,6 +8,7 @@ export interface LauncherUpdateRule {
   targets: string[];
   version: string;
   version_code: number;
+  release_tag?: string; // legacy official rules omit this; field-test must be explicit
   sha256: string;
   required: boolean;
   enabled: boolean;
@@ -53,8 +54,11 @@ export function validateLauncherRules(raw: unknown): LauncherUpdateRule[] {
     if (parts[0]*10000 + parts[1]*100 + parts[2] !== versionCode) throw new Error("UPDATE_VERSION_CODE_MISMATCH");
     if (!SHA_RE.test(sha256)) throw new Error("INVALID_UPDATE_SHA256");
     if (typeof item.required !== "boolean" || typeof item.enabled !== "boolean") throw new Error("INVALID_UPDATE_FLAGS");
+    const releaseTag = item.release_tag === undefined ? `v${version}` : String(item.release_tag);
+    if (releaseTag !== `v${version}` && releaseTag !== `v${version}-field-test`) throw new Error("INVALID_UPDATE_RELEASE_TAG");
+    if (releaseTag.endsWith("-field-test") && item.required) throw new Error("FIELD_TEST_OPTIONAL_ONLY");
     return { id, scope: scope as LauncherUpdateRule["scope"], targets: [...new Set(targets)], version,
-      version_code: versionCode, sha256, required: item.required, enabled: item.enabled };
+      version_code: versionCode, ...(item.release_tag === undefined ? {} : {release_tag:releaseTag}), sha256, required: item.required, enabled: item.enabled };
   });
 }
 
@@ -73,8 +77,11 @@ export async function verifyLauncherOwnerApproval(
   const receiptByVersion = new Map<string, Record<string, unknown>>();
   for (const rule of rules) {
     if (!rule.enabled) continue; // Draft/paused policies may be edited offline.
-    if (!receiptByVersion.has(rule.version)) {
-      const url = `https://github.com/tamnv2/supra-pda-launcher/releases/download/v${rule.version}/launcher-rollout-receipt.json`;
+    const tag = rule.release_tag ?? `v${rule.version}`;
+    const fieldTest = tag === `v${rule.version}-field-test`;
+    if ((tag !== `v${rule.version}` && !fieldTest) || (fieldTest && rule.required)) throw new Error("FIELD_TEST_OPTIONAL_ONLY");
+    if (!receiptByVersion.has(tag)) {
+      const url = `https://github.com/tamnv2/supra-pda-launcher/releases/download/${tag}/launcher-rollout-receipt.json`;
       let response: Response;
       try {
         response = await fetch(url, { headers: { accept: "application/json" }, redirect: "follow" });
@@ -92,9 +99,10 @@ export async function verifyLauncherOwnerApproval(
       } catch {
         throw new Error("OWNER_APPROVAL_RECEIPT_INVALID");
       }
-      receiptByVersion.set(rule.version, receipt);
+      receiptByVersion.set(tag, receipt);
     }
-    const receipt = receiptByVersion.get(rule.version)!;
+    const receipt = receiptByVersion.get(tag)!;
+    if (fieldTest ? (receipt.release_tag !== tag || receipt.field_status !== "MANUAL_FIELD_TEST") : ((receipt.release_tag !== undefined && receipt.release_tag !== tag) || receipt.field_status === "MANUAL_FIELD_TEST")) throw new Error("OWNER_APPROVAL_RELEASE_TAG_MISMATCH");
     const canonicalTargets = rule.scope === "MODEL"
       ? rule.targets.map(t => t.toUpperCase()) : rule.scope === "DEVICE"
         ? rule.targets.map(t => t.toLowerCase()) : rule.targets;
@@ -164,6 +172,8 @@ export async function resolveLauncherManifest(
   const model = String(registry.record.model || "").trim().toUpperCase();
   const candidates = config.rules.filter(r => {
     if (!r.enabled) return false;
+    const tag = r.release_tag ?? `v${r.version}`;
+    if (tag !== `v${r.version}` && (tag !== `v${r.version}-field-test` || r.required)) return false;
     if (r.scope === "ALL") return true;
     if (r.scope === "MODEL") return r.targets.some(t => t.toUpperCase() === model);
     return r.targets.includes(deviceKey);
@@ -174,11 +184,11 @@ export async function resolveLauncherManifest(
   if (!chosen || chosen.version_code <= release.version_code) return { ...foundation, policy_revision: config.revision };
   return {
     channel: "launcher",
-    tag: `v${chosen.version}`,
+    tag: chosen.release_tag ?? `v${chosen.version}`,
     version: chosen.version,
     version_code: chosen.version_code,
     sha256: chosen.sha256,
-    apk_path: `/downloads/launcher/releases/${chosen.version}`,
+    apk_path: `/downloads/launcher/releases/${chosen.version}${chosen.release_tag === `v${chosen.version}-field-test` ? "-field-test" : ""}`,
     required: chosen.required,
     policy_revision: config.revision,
     policy_id: chosen.id,
