@@ -1,0 +1,50 @@
+name: PDA Session Link QA build
+on:
+  pull_request:
+    paths:
+      - 'qa/session-link/**'
+      - '.github/workflows/pda-session-link-qa.yml'
+permissions:
+  contents: read
+jobs:
+  auth-foundation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      SESSION_LINK_FIREBASE_API_KEY: ${{ vars.D173_POC_FIREBASE_API_KEY || vars.FIREBASE_WEB_API_KEY_BETA }}
+      SESSION_LINK_QA_EMPLOYEES: ${{ vars.SESSION_LINK_QA_EMPLOYEES || vars.D173_POC_TEST_USERNAME }}
+      SESSION_LINK_LAUNCHER_CERT: ${{ vars.SESSION_LINK_LAUNCHER_CERT }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build isolated QA auth foundation (no live login)
+        working-directory: qa/session-link
+        run: gradle :app:assembleDebug --no-daemon --stacktrace
+      - name: Verify package and APK signature
+        run: |
+          set -euo pipefail
+          tools_dir="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          apk=qa/session-link/app/build/outputs/apk/debug/app-debug.apk
+          "$tools_dir/aapt" dump badging "$apk" | grep -F "package: name='vn.supra.sessionlinktest'"
+          "$tools_dir/apksigner" verify "$apk"
+          if [ -z "$SESSION_LINK_FIREBASE_API_KEY" ] || [ -z "$SESSION_LINK_QA_EMPLOYEES" ]; then
+            echo "QA configuration not provided; runtime must refuse login. Build only."
+          fi
+          sha256sum "$apk" > qa/session-link/qa-auth-foundation.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: session-link-active-sso-QA-CANDIDATE-NOT-FIELD-ACCEPTANCE
+          path: |
+            qa/session-link/app/build/outputs/apk/debug/app-debug.apk
+            qa/session-link/qa-auth-foundation.sha256
+          if-no-files-found: error
+          retention-days: 7

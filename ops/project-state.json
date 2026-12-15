@@ -16324,5 +16324,32 @@
     "production_deployed": false,
     "d172": "INDEPENDENT_HOLD",
     "stable": "OWNER_GATED"
+  },
+  "parallel_pda_1036_session_link": {
+    "date_vn": "2026-12-15",
+    "pr": 1036,
+    "launcher_pr": 52,
+    "branch": "feat/pda-management-session-link-20261215",
+    "base_main_sha": "64757d4c09650bb0f568a8bb6d25fe82ae01aec3",
+    "scope": "PDA_MANAGEMENT_ADAPTIVE_SYNC_REPAIR_ACTIVE_SSO_ISOLATED_QA",
+    "code": "CANDIDATE__SCOPED_RELEASE_GATE_ROUTED",
+    "ci": "PRIOR_RELAY_PASS__FRESH_EXACT_SHARED_CI_REQUIRED",
+    "release": "OWNER_APPROVED_WORKER_ONLY__EXACT_GATE_PENDING",
+    "production_deployed": false,
+    "field_pass": false,
+    "owner_pass": false,
+    "production_bao_hang_unchanged": true,
+    "required": false,
+    "rollout_scope": "ALL",
+    "d172": "INDEPENDENT_HOLD",
+    "stable": "OWNER_GATED",
+    "reference_tests_pass": 38,
+    "owner_release_approved": true,
+    "target_launcher": "0.4.8",
+    "target_manager": "1.0.9",
+    "previous_verified_worker_sha": "e7a91c7d4f00fedbfcadb3e020a0b3936e681263",
+    "previous_worker_run_id": 49510370195,
+    "previous_worker_job_id": 152423251680,
+    "qa_live": "PENDING_DEDICATED_SCOPE_AND_FIELD__NO_BAO_HANG_PRODUCTION_RELEASE"
   }
 }

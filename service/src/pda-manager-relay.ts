@@ -42,8 +42,12 @@ function init(s:DurableObjectState){
   q.exec("CREATE TABLE IF NOT EXISTS pdam_setup_ticket(ticket_hash TEXT PRIMARY KEY,serial TEXT NOT NULL,expires_at INTEGER NOT NULL,device_key TEXT NOT NULL DEFAULT '',credential_hash TEXT NOT NULL DEFAULT '')");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_pending_device(device_key TEXT NOT NULL, credential_hash TEXT NOT NULL, serial TEXT NOT NULL, model TEXT NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY(device_key,credential_hash))");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_maintenance_cap(device_key TEXT PRIMARY KEY,seen_at INTEGER NOT NULL,owner_present INTEGER NOT NULL)");
+  // Opt-in telemetry only, no operational Inventory tables or periodic server work.
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_telemetry_v1(device_key TEXT PRIMARY KEY, credential_hash TEXT NOT NULL, battery_pct INTEGER NOT NULL, charging INTEGER NOT NULL, battery_at INTEGER NOT NULL, contact_at INTEGER NOT NULL)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_owner_maintenance(request_id TEXT PRIMARY KEY,device_key TEXT NOT NULL,actor TEXT NOT NULL,auth_hash TEXT NOT NULL,loan_rev INTEGER NOT NULL,expires_at INTEGER NOT NULL,status TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,error_code TEXT NOT NULL DEFAULT '', target_json TEXT NOT NULL)");
   q.exec("CREATE INDEX IF NOT EXISTS pdam_maintenance_device ON pdam_owner_maintenance(device_key,created_at)");
+  // Repair v2 is an opt-in, durable intent, not a long-lived execution grant.
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_repair_intent(request_id TEXT PRIMARY KEY,device_key TEXT NOT NULL,credential_hash TEXT NOT NULL)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_timed_lock(device_key TEXT PRIMARY KEY,revision INTEGER NOT NULL DEFAULT 0,until_ms INTEGER NOT NULL DEFAULT 0,received_revision INTEGER NOT NULL DEFAULT 0,applied_revision INTEGER NOT NULL DEFAULT 0,seen_at INTEGER NOT NULL DEFAULT 0)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_notice(message_id TEXT PRIMARY KEY, actor TEXT NOT NULL, text TEXT NOT NULL, targets_json TEXT NOT NULL, ttl_minutes INTEGER NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_notice_target(message_id TEXT NOT NULL, device_key TEXT NOT NULL, sent_at INTEGER NOT NULL DEFAULT 0, displayed_at INTEGER NOT NULL DEFAULT 0, dismissed_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(message_id,device_key))");
@@ -52,6 +56,7 @@ function init(s:DurableObjectState){
   q.exec("CREATE TABLE IF NOT EXISTS pdam_apk_chunk(job_id TEXT NOT NULL,chunk_index INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(job_id,chunk_index))");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_apk_target(job_id TEXT NOT NULL,device_key TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',error_code TEXT NOT NULL DEFAULT '',PRIMARY KEY(job_id,device_key))");
   q.exec("CREATE INDEX IF NOT EXISTS pdam_apk_device ON pdam_apk_target(device_key,status)");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_apk_remove_target(job_id TEXT NOT NULL,device_key TEXT NOT NULL,credential_hash TEXT NOT NULL,PRIMARY KEY(job_id,device_key))");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_reapproval(device_key TEXT PRIMARY KEY, revision INTEGER NOT NULL, actor TEXT NOT NULL, requested_at INTEGER NOT NULL, ack_at INTEGER NOT NULL DEFAULT 0)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_reapproval_cap(device_key TEXT PRIMARY KEY)");
   // Minimal deletion marker only; no employee, device credential, or policy content.
@@ -62,6 +67,8 @@ function init(s:DurableObjectState){
   // Restricted receipt: revoked credential can read only its own deletion result.
   // Retain loan revision independently of registration so a fresh enrollment cannot reuse old event IDs.
   q.exec("CREATE TABLE IF NOT EXISTS pdam_delete_receipt(device_key TEXT NOT NULL,credential_hash TEXT NOT NULL,revision INTEGER NOT NULL,loan_rev INTEGER NOT NULL,PRIMARY KEY(device_key,credential_hash))");
+  // QA-only Session Link. No ordinary Inventory account is enrolled implicitly.
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_session_link_qa(device_key TEXT PRIMARY KEY,credential_hash TEXT NOT NULL,loan_id TEXT NOT NULL,loan_rev INTEGER NOT NULL,cert_hash TEXT NOT NULL,grant_id TEXT NOT NULL,expires_at INTEGER NOT NULL,user_id TEXT NOT NULL,firebase_uid TEXT NOT NULL,session_device TEXT NOT NULL,generation INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL)");
   ready.add(s);
 }
 function first(s:DurableObjectState,sql:string,...args:SqlStorageValue[]):Row|undefined{
@@ -93,7 +100,26 @@ function timedLock(s:DurableObjectState,key:string){return first(s,"SELECT * FRO
 function safeDevice(s:DurableObjectState,r:Row){
   const {credential_hash:_secret,apps_json,last_returned_session:_returned,last_discarded_session:_discarded,...safe}=r;
   const lock=timedLock(s,str(r.device_key));
-  return {...safe,delete_supported:!!first(s,"SELECT device_key FROM pdam_delete_cap WHERE device_key=?",str(r.device_key)),delete_pending:!!deleteRequest(s,str(r.device_key)),reapproval_pending:!!reapproval(s,str(r.device_key)),reapproval_supported:!!first(s,"SELECT device_key FROM pdam_reapproval_cap WHERE device_key=?",str(r.device_key)),apps:JSON.parse(str(apps_json)||"[]"),timed_lock_supported:!!lock,lock_revision:Number(lock?.revision||0),lock_until_ms:Number(lock?.until_ms||0),lock_received_revision:Number(lock?.received_revision||0),lock_applied_revision:Number(lock?.applied_revision||0)};
+  const telemetry=first(s,"SELECT battery_pct,charging,battery_at,contact_at FROM pdam_telemetry_v1 WHERE device_key=? AND credential_hash=?",str(r.device_key),str(r.credential_hash));
+  const repair=maintenanceRow(s,str(r.device_key));
+  const repairView=repair&&repairIntent(s,repair)?{request_id:str(repair.request_id),status:maintenanceStatus(repair),phase:str(repair.status)}:undefined;
+  return {...safe,...(repairView?{repair_v2:repairView}:{}),...(telemetry?{telemetry_v1:{battery_pct:Number(telemetry.battery_pct),charging:Number(telemetry.charging)===1,battery_at:Number(telemetry.battery_at),contact_at:Number(telemetry.contact_at)}}:{}),delete_supported:!!first(s,"SELECT device_key FROM pdam_delete_cap WHERE device_key=?",str(r.device_key)),delete_pending:!!deleteRequest(s,str(r.device_key)),reapproval_pending:!!reapproval(s,str(r.device_key)),reapproval_supported:!!first(s,"SELECT device_key FROM pdam_reapproval_cap WHERE device_key=?",str(r.device_key)),apps:JSON.parse(str(apps_json)||"[]"),timed_lock_supported:!!lock,lock_revision:Number(lock?.revision||0),lock_until_ms:Number(lock?.until_ms||0),lock_received_revision:Number(lock?.received_revision||0),lock_applied_revision:Number(lock?.applied_revision||0)};
+}
+// All reports are device-authenticated by the existing relay. Use server observation time.
+function updateTelemetry(s:DurableObjectState,d:Row,b:Body,now:number){
+  const report=b.telemetry_v1;
+  if(!report||typeof report!=="object"||Array.isArray(report))return;
+  const t=report as Body,pct=int(t.battery_pct),charging=t.charging;
+  if(pct<0||pct>100||typeof charging!=="boolean")return;
+  const key=str(d.device_key),hash=str(d.credential_hash);
+  const prior=first(s,"SELECT * FROM pdam_telemetry_v1 WHERE device_key=? AND credential_hash=?",key,hash);
+  const old=Number(prior?.battery_pct??-1);
+  const changed=!prior||Math.abs(old-pct)>=2||(old<=20)!==(pct<=20)||(old<=10)!==(pct<=10)||Number(prior.charging)!==(charging?1:0);
+  // Coarse presence only; do not bump revision for every existing sync.
+  if(!changed&&prior&&now-Number(prior.contact_at)<180_000)return;
+  const batteryAt=changed?now:Number(prior!.battery_at);
+  s.storage.sql.exec("INSERT INTO pdam_telemetry_v1 VALUES(?,?,?,?,?,?) ON CONFLICT(device_key) DO UPDATE SET credential_hash=excluded.credential_hash,battery_pct=excluded.battery_pct,charging=excluded.charging,battery_at=excluded.battery_at,contact_at=excluded.contact_at",key,hash,changed?pct:old,charging?1:0,batteryAt,now);
+  s.storage.sql.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
 }
 function maxSeq(s:DurableObjectState):number{
   return Number(meta(s).event_seq);
@@ -151,8 +177,16 @@ function physical(s:DurableObjectState,key:string,d:Row):boolean{
       !/generic|emulator|sdk_gphone|goldfish|ranchu|test-keys/i.test(fp);
   }catch{return false;}
 }
+function repairIntent(s:DurableObjectState,row:Row):Row|undefined{return first(s,"SELECT * FROM pdam_repair_intent WHERE request_id=? AND device_key=?",str(row.request_id),str(row.device_key));}
+function retiredRepairCredential(s:DurableObjectState,key:string,hash:string):boolean{
+  return !!first(s,"SELECT i.request_id FROM pdam_repair_intent i JOIN pdam_owner_maintenance m ON m.request_id=i.request_id WHERE i.device_key=? AND i.credential_hash=? AND m.status IN ('REVOKE_PASS','REENROLLED')",key,hash);
+}
+function retiredRepair(s:DurableObjectState,key:string):Row|undefined{
+  const row=maintenanceRow(s,key);
+  return row&&str(row.status)==="REVOKE_PASS"&&repairIntent(s,row)?row:undefined;
+}
 function maintenanceStatus(row:Row):string{
-  if(str(row.status)==="REQUESTED"&&Number(row.expires_at)<=Date.now())return "EXPIRED";
+  if(str(row.status)==="REQUESTED"&&Number(row.expires_at)!==0&&Number(row.expires_at)<=Date.now())return "EXPIRED";
   if(str(row.status)==="CLAIMED"&&Number(row.expires_at)<=Date.now())return "REVOKE_PARTIAL";
   if(["REQUESTED","CLAIMED"].includes(str(row.status)))return "IN_PROGRESS";
   return str(row.status);
@@ -170,7 +204,7 @@ function finishDeletion(s:DurableObjectState,key:string,d:Row,revision:number):R
   const q=s.storage.sql;
   q.exec("INSERT INTO pdam_delete_receipt VALUES(?,?,?,?)",key,str(d.credential_hash),revision,Number(d.loan_rev));
   // Remove live registration, individual rules and command targets; never delete immutable completed loan events.
-  for(const table of ["pdam_policy","pdam_pending_device","pdam_maintenance_cap","pdam_owner_maintenance","pdam_timed_lock","pdam_notice_target","pdam_apk_target","pdam_reapproval","pdam_reapproval_cap","pdam_delete_request","pdam_delete_cap"]){
+  for(const table of ["pdam_policy","pdam_pending_device","pdam_maintenance_cap","pdam_telemetry_v1","pdam_repair_intent","pdam_owner_maintenance","pdam_timed_lock","pdam_notice_target","pdam_apk_target","pdam_apk_remove_target","pdam_reapproval","pdam_reapproval_cap","pdam_delete_request","pdam_delete_cap"]){
     q.exec("DELETE FROM "+table+" WHERE device_key=?",key);
   }
   q.exec("DELETE FROM pdam_setup_ticket WHERE device_key=? OR serial=?",key,str(d.serial));
@@ -182,37 +216,57 @@ function finishDeletion(s:DurableObjectState,key:string,d:Row,revision:number):R
 function maintenanceActor(s:DurableObjectState,actor:string,hash:string):boolean{
   if(!keyRe.test(hash)||first(s,"SELECT session_hash FROM pdam_remember_access WHERE session_hash=? AND restored=1",hash))return false;
   const a=first(s,"SELECT actor,expires_at FROM pdam_auth_session WHERE token_hash=?",hash);
+  return !!a&&str(a.actor)===actor&&Number(a.expires_at)>Date.now()&&currentMaintenanceOwner(s,actor);
+}
+function currentMaintenanceOwner(s:DurableObjectState,actor:string):boolean{
   const u=first(s,"SELECT status,COALESCE(role_override,role) AS role,employee_code FROM users WHERE user_id=?",actor);
-  return !!a&&str(a.actor)===actor&&Number(a.expires_at)>Date.now()&&
-    !!u&&str(u.status)==="ACTIVE"&&["ROOT","ADMIN","PICKPACK_ADMIN"].includes(str(u.role))&&
+  return !!u&&str(u.status)==="ACTIVE"&&["ROOT","ADMIN","PICKPACK_ADMIN"].includes(str(u.role))&&
     [str(u.employee_code),actor,actor.split(":").pop()||""].map(v=>v.trim().toLowerCase()).find(v=>["root","admin","tamnv2","vps"].includes(v))==="tamnv2";
 }
 const APK_CHUNK_BYTES=96*1024,APK_MAX_BYTES=64*1024*1024;
 const apkIdRe=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 function apkIdle(s:DurableObjectState,d:Row):boolean{return idle(d)&&!activeMaintenance(s,str(d.device_key))&&Number(timedLock(s,str(d.device_key))?.until_ms||0)<=Date.now();}
-function apkTerminal(status:string){return ["installed","skipped","failed","declined"].includes(status);}
-function apkManifest(row:Row){return {job_id:str(row.job_id),package_name:str(row.package_name),version_code:Number(row.version_code),sha256:str(row.sha256),cert_hash:str(row.cert_hash),byte_size:Number(row.byte_size),chunk_bytes:APK_CHUNK_BYTES,chunk_count:Math.ceil(Number(row.byte_size)/APK_CHUNK_BYTES),expires_at:Number(row.expires_at)};}
+function apkTerminal(status:string){return ["installed","skipped","failed","declined","removed"].includes(status);}
+function apkRemove(row:Row):boolean{return Number(row.byte_size)===0;}
+function removeTarget(s:DurableObjectState,id:string,key:string,d:Row):boolean{
+  const row=first(s,"SELECT credential_hash FROM pdam_apk_remove_target WHERE job_id=? AND device_key=?",id,key);
+  return !!row&&equal(str(row.credential_hash),str(d.credential_hash));
+}
+function removeIdentity(d:Row,pkg:string,version:number,cert:string):boolean{
+  // Snapshot is a preliminary identity check; the PDA independently verifies fresh package state.
+  try{return (JSON.parse(str(d.apps_json)) as Body[]).some(a=>a.package_name===pkg&&a.version_code===version&&a.cert_hash===cert);}catch{return false;}
+}
+
+function apkManifest(row:Row){return {job_id:str(row.job_id),package_name:str(row.package_name),version_code:Number(row.version_code),sha256:str(row.sha256),cert_hash:str(row.cert_hash),byte_size:Number(row.byte_size),chunk_bytes:APK_CHUNK_BYTES,chunk_count:Math.ceil(Number(row.byte_size)/APK_CHUNK_BYTES),expires_at:Number(row.expires_at),...(apkRemove(row)?{action:"REMOVE"}:{})};}
 function apkAdmin(s:DurableObjectState,op:string,b:Body,actor:string,authHash:string):Result{
   if(!maintenanceActor(s,actor,authHash))return fail(403,"AUTH_DENIED");
   const q=s.storage.sql,id=str(b.job_id),now=Date.now();
   if(!apkIdRe.test(id))return fail(400,"INVALID_APK_JOB");
   const row=first(s,"SELECT * FROM pdam_apk WHERE job_id=?",id);
   if(op==="apk-create"){
+    const remove=b.action==="REMOVE";
+    if(b.action!==undefined&&b.action!=="INSTALL"&&!remove)return fail(400,"INVALID_APK_ACTION");
     const pkg=str(b.package_name),version=int(b.version_code),size=int(b.byte_size),hash=str(b.sha256),cert=str(b.cert_hash),keys=b.device_keys,ttl=int(b.ttl_minutes);
-    if(!packageRe.test(pkg)||pkg.length>200||pkg==="vn.supra.pdalauncher"||version<1||size<1||size>APK_MAX_BYTES||!keyRe.test(hash)||!keyRe.test(cert)||ttl<1||ttl>1440||!Array.isArray(keys)||keys.length<1||keys.length>1000||new Set(keys).size!==keys.length||keys.some(k=>typeof k!=="string"||!keyRe.test(k)))return fail(400,"INVALID_APK_MANIFEST");
+    if(!packageRe.test(pkg)||pkg.length>200||pkg==="vn.supra.pdalauncher"||version<1||(remove?(size!==0||hash!=="0".repeat(64)):size<1||size>APK_MAX_BYTES)||!keyRe.test(hash)||!keyRe.test(cert)||ttl<1||ttl>1440||!Array.isArray(keys)||keys.length<1||keys.length>1000||new Set(keys).size!==keys.length||keys.some(k=>typeof k!=="string"||!keyRe.test(k)))return fail(400,"INVALID_APK_MANIFEST");
     const targets=(keys as string[]).slice().sort(),encoded=JSON.stringify(targets);
     if(row){
       if(str(row.actor)!==actor||str(row.package_name)!==pkg||Number(row.version_code)!==version||Number(row.byte_size)!==size||str(row.sha256)!==hash||str(row.cert_hash)!==cert||str(row.targets_json)!==encoded)return fail(409,"APK_JOB_CONFLICT");
       return ok(apkManifest(row));
     }
-    for(const key of targets)if(!device(s,key)||activeMaintenance(s,key))return fail(409,"APK_DEVICE_UNAVAILABLE");
+    for(const key of targets){
+      const d=device(s,key);if(!d||activeMaintenance(s,key))return fail(409,"APK_DEVICE_UNAVAILABLE");
+      if(remove&&(!physical(s,key,d)||!removeIdentity(d,pkg,version,cert)))return fail(409,"APK_REMOVE_IDENTITY_UNVERIFIED");
+    }
     q.exec("DELETE FROM pdam_apk_chunk WHERE job_id IN (SELECT job_id FROM pdam_apk WHERE expires_at<=? OR cancelled=1)",now);
+    q.exec("DELETE FROM pdam_apk_remove_target WHERE job_id IN (SELECT job_id FROM pdam_apk WHERE expires_at<?)",now-7*86400000);
     q.exec("DELETE FROM pdam_apk_target WHERE job_id IN (SELECT job_id FROM pdam_apk WHERE expires_at<?)",now-7*86400000);
     q.exec("DELETE FROM pdam_apk WHERE expires_at<?",now-7*86400000);
     const used=Number(first(s,"SELECT COALESCE(SUM(byte_size),0) AS n FROM pdam_apk WHERE expires_at>? AND cancelled=0",now)?.n||0);
     if(used+size>2*APK_MAX_BYTES||Number(first(s,"SELECT COUNT(*) AS n FROM pdam_apk")?.n||0)>=1000)return fail(429,"APK_STORAGE_LIMIT");
     q.exec("INSERT INTO pdam_apk(job_id,actor,package_name,version_code,sha256,cert_hash,byte_size,expires_at,targets_json) VALUES(?,?,?,?,?,?,?,?,?)",id,actor,pkg,version,hash,cert,size,now+ttl*60000,encoded);
-    for(const key of targets)q.exec("INSERT INTO pdam_apk_target(job_id,device_key) VALUES(?,?)",id,key);
+    for(const key of targets){q.exec("INSERT INTO pdam_apk_target(job_id,device_key) VALUES(?,?)",id,key);
+      if(remove)q.exec("INSERT INTO pdam_apk_remove_target VALUES(?,?,?)",id,key,str(device(s,key)!.credential_hash));
+    }
     return ok(apkManifest(first(s,"SELECT * FROM pdam_apk WHERE job_id=?",id)!));
   }
   if(!row||str(row.actor)!==actor)return fail(404,"APK_JOB_NOT_FOUND");
@@ -229,6 +283,7 @@ function apkAdmin(s:DurableObjectState,op:string,b:Body,actor:string,authHash:st
   }
   if(Number(row.cancelled)||now>=manifest.expires_at)return fail(409,"APK_JOB_INACTIVE");
   if(op==="apk-upload"){
+    if(apkRemove(row))return fail(409,"APK_REMOVE_NO_UPLOAD");
     const i=int(b.chunk_index),data=str(b.data);
     if(i<0||i>=manifest.chunk_count||data.length>Math.ceil(APK_CHUNK_BYTES/3)*4||! /^[A-Za-z0-9+/]+={0,2}$/.test(data))return fail(400,"INVALID_APK_CHUNK");
     try{const bytes=atob(data);if(bytes.length!==Math.min(APK_CHUNK_BYTES,manifest.byte_size-i*APK_CHUNK_BYTES)||btoa(bytes)!==data)return fail(400,"INVALID_APK_CHUNK");}catch{return fail(400,"INVALID_APK_CHUNK");}
@@ -241,7 +296,9 @@ function apkAdmin(s:DurableObjectState,op:string,b:Body,actor:string,authHash:st
     if(Number(row.dispatched))return ok({job_id:id,dispatched:true});
     if(Number(first(s,"SELECT COUNT(*) AS n FROM pdam_apk_chunk WHERE job_id=?",id)?.n||0)!==manifest.chunk_count)return fail(409,"APK_UPLOAD_INCOMPLETE");
     for(const key of JSON.parse(str(row.targets_json)) as string[]){
-      if(!device(s,key)||activeMaintenance(s,key)||reapproval(s,key)||deleteRequest(s,key))return fail(409,"APK_DEVICE_UNAVAILABLE");
+      const d=device(s,key);
+      if(!d||activeMaintenance(s,key)||reapproval(s,key)||deleteRequest(s,key))return fail(409,"APK_DEVICE_UNAVAILABLE");
+      if(apkRemove(row)&&(!removeTarget(s,id,key,d)||!physical(s,key,d)||!removeIdentity(d,manifest.package_name,manifest.version_code,manifest.cert_hash)))return fail(409,"APK_REMOVE_IDENTITY_UNVERIFIED");
       if(first(s,"SELECT t.job_id FROM pdam_apk_target t JOIN pdam_apk a ON a.job_id=t.job_id WHERE t.device_key=? AND t.job_id<>? AND a.dispatched=1 AND a.cancelled=0 AND a.expires_at>? AND t.status IN ('pending','downloading','awaiting_confirmation','installing')",key,id,now))return fail(409,"APK_DEVICE_BUSY");
     }
     q.exec("UPDATE pdam_apk SET dispatched=1 WHERE job_id=?",id);bump(s);return ok({job_id:id,dispatched:true});
@@ -252,14 +309,20 @@ function apkDevice(s:DurableObjectState,op:string,b:Body,d:Row):Result{
   const key=str(d.device_key),id=str(b.job_id),q=s.storage.sql;
   const row=first(s,"SELECT a.*,t.status,t.error_code FROM pdam_apk a JOIN pdam_apk_target t ON t.job_id=a.job_id WHERE a.job_id=? AND t.device_key=?",id,key);
   if(!row||!Number(row.dispatched))return fail(404,"APK_JOB_NOT_FOUND");
-  const prior=str(row.status),manifest=apkManifest(row);
+  const prior=str(row.status),manifest=apkManifest(row),remove=apkRemove(row);
+  if(remove&&!removeTarget(s,id,key,d))return fail(409,"APK_REMOVE_IDENTITY_UNVERIFIED");
   if(op==="apk-result"){
     const status=str(b.status),error=str(b.error_code);
-    if(!/^[A-Z0-9_]{0,80}$/.test(error)||!["downloading","awaiting_confirmation","installing","installed","skipped","failed","declined"].includes(status))return fail(400,"INVALID_APK_RESULT");
+    const statuses=remove?["awaiting_confirmation","installing","removed","failed","declined"]:["downloading","awaiting_confirmation","installing","installed","skipped","failed","declined"];
+    if(!/^[A-Z0-9_]{0,80}$/.test(error)||!statuses.includes(status))return fail(400,"INVALID_APK_RESULT");
     if(apkTerminal(prior))return prior===status&&str(row.error_code)===error?ok({status:prior}):fail(409,"APK_RESULT_FINAL");
     // Expiry prevents new work, not a truthful terminal receipt for an already committed session.
     if(Number(row.cancelled)||(Date.now()>=manifest.expires_at&&!(["installing","awaiting_confirmation"].includes(prior)&&apkTerminal(status))))return fail(409,"APK_JOB_INACTIVE");
     const next:Record<string,string[]>={pending:["downloading","failed","skipped"],downloading:["downloading","installing","failed","skipped"],awaiting_confirmation:["awaiting_confirmation","installing","installed","failed","declined"],installing:["installing","awaiting_confirmation","installed","failed","declined"]};
+    if(remove){
+      next.pending=["installing","removed","failed"];next.installing=["installing","awaiting_confirmation","removed","failed","declined"];next.awaiting_confirmation=["awaiting_confirmation","removed","failed","declined"];
+      if(status==="removed"&&b.absent_verified!==true)return fail(409,"APK_REMOVE_NOT_VERIFIED");
+    }
     if(!next[prior]?.includes(status))return fail(409,"APK_RESULT_OUT_OF_ORDER");
     if(status==="installing"&&prior!=="installing"&&!apkIdle(s,d))return fail(409,"APK_DEVICE_UNAVAILABLE");
     if(status==="installed"&&(int(b.installed_version)!==manifest.version_code||str(b.installed_cert)!==manifest.cert_hash))return fail(409,"APK_INSTALL_NOT_VERIFIED");
@@ -268,6 +331,7 @@ function apkDevice(s:DurableObjectState,op:string,b:Body,d:Row):Result{
     return ok({status});
   }
   if(op!=="apk-chunk")return fail(404,"NOT_FOUND");
+  if(remove)return fail(409,"APK_REMOVE_NO_DOWNLOAD");
   if(Number(row.cancelled)||Date.now()>=manifest.expires_at||apkTerminal(prior)||!apkIdle(s,d))return fail(409,"APK_JOB_INACTIVE");
   const i=int(b.chunk_index);
   if(i<0||i>=manifest.chunk_count)return fail(400,"INVALID_APK_CHUNK");
@@ -329,18 +393,32 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     }
     const session=first(s,"SELECT expires_at FROM pdam_auth_session WHERE token_hash=?",authHash)!;
     if(Number(session.expires_at)-Date.now()<12*60*60_000-5*60_000)return fail(401,"AUTH_REQUIRED");
+    const repair=b.repair_v2===true;
+    if(b.cancel_repair===true){
+      if(!prior||!repairIntent(s,prior)||str(b.request_id)!==str(prior.request_id))return fail(409,"DEVICE_MISMATCH");
+      if(str(prior.status)==="CANCELLED")return ok({requestId:prior.request_id,status:"CANCELLED",errorCode:"",target:JSON.parse(str(prior.target_json))});
+      if(str(prior.status)!=="REQUESTED")return fail(409,"INVALID_REQUEST_STATE");
+      q.exec("UPDATE pdam_owner_maintenance SET status='CANCELLED',updated_at=? WHERE request_id=?",Date.now(),str(prior.request_id));
+      q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
+      return ok({requestId:prior.request_id,status:"CANCELLED",errorCode:"",target:JSON.parse(str(prior.target_json))});
+    }
     if(!idle(d))return fail(409,"ACTIVE_LOAN");
     if(!physical(s,key,d))return fail(409,"DEVICE_MISMATCH");
     if(str(b.serial)!==str(d.serial)||str(b.model)!==str(d.model))return fail(409,"DEVICE_MISMATCH");
     if(prior&&activeMaintenance(s,key))return fail(409,"MAINTENANCE_ALREADY_PENDING");
     const capability=first(s,"SELECT * FROM pdam_maintenance_cap WHERE device_key=?",key);
     if(!capability)return fail(409,"UNSUPPORTED");
-    if(Number(capability.seen_at)<Date.now()-180_000)return fail(409,"OFFLINE");
+    if(!repair&&Number(capability.seen_at)<Date.now()-180_000)return fail(409,"OFFLINE");
     if(!Number(capability.owner_present))return fail(409,"UNSUPPORTED");
-    const requestId=crypto.randomUUID(),now=Date.now(),expires=now+180_000;
+    if(repair&&deletionBusy(s,key,d))return fail(409,"PDA_NOT_IDLE");
+    const requestId=crypto.randomUUID(),now=Date.now(),expires=repair?0:now+180_000;
     const registry=JSON.parse(str(first(s,"SELECT value_json FROM app_config WHERE key=?","pda_registry:"+key)!.value_json)) as Body;
     const target={requestId,device_key:key,serial:str(d.serial),model:str(d.model),fingerprint:str(registry.build_fingerprint),identifier_source:str(registry.identifier_source)};
     q.exec("INSERT INTO pdam_owner_maintenance VALUES(?,?,?,?,?,?,?,?,?,?,?)",requestId,key,actor,authHash,Number(d.loan_rev),expires,"REQUESTED",now,now,"",JSON.stringify(target));
+    if(repair){
+      q.exec("INSERT INTO pdam_repair_intent VALUES(?,?,?)",requestId,key,str(d.credential_hash));
+      q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
+    }
     return ok({requestId,status:"IN_PROGRESS",errorCode:"",expires_at:expires,target});
   }
   if(operation==="fleet-key"||operation==="rotate-fleet-key"){
@@ -387,7 +465,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
   if(operation==="approve-device"){
     const digest=str(b.credential_hash);
     if(!keyRe.test(key)||!keyRe.test(digest))return fail(400,"INVALID_ENROLLMENT");
-    if(deletedCredential(s,key,digest))return fail(409,"PDA_CREDENTIAL_REVOKED");
+    if(deletedCredential(s,key,digest)||retiredRepairCredential(s,key,digest))return fail(409,"PDA_CREDENTIAL_REVOKED");
     if(deleteRequest(s,key))return fail(409,"PDA_DELETE_PENDING");
     const reset=reapproval(s,key);
     if(reset){
@@ -559,31 +637,142 @@ function conflict(s:DurableObjectState,d:Row,session:string,code:string,status:n
   }
   return fail(status,reason);
 }
+// The public Worker must independently inject this internal scope from a
+// reviewed server-side QA allowlist. NEVER forward a client-supplied scope.
+// This internal protocol does not itself issue Firebase tokens.
+function qaScope(raw:string,key:string):{cert_hash:string;employees:string[]}|undefined{
+  try{
+    const v=JSON.parse(raw) as Body;
+    if(!v||v.device_key!==key||!keyRe.test(str(v.cert_hash)))return undefined;
+    const codes=Array.isArray(v.employee_codes)?v.employee_codes:[v.employee_code];
+    if(codes.length<1||codes.length>20||codes.some(c=>typeof c!=="string"||!employeeRe.test(c)))return undefined;
+    const employees=(codes as string[]).map(c=>c.toLowerCase());
+    if(new Set(employees).size!==employees.length)return undefined;
+    return {cert_hash:str(v.cert_hash),employees};
+  }catch{return undefined;}
+}
+function qaLink(s:DurableObjectState,key:string){return first(s,"SELECT * FROM pdam_session_link_qa WHERE device_key=?",key);}
+function qaLoanMatches(d:Row|undefined,l:Row):boolean{
+  return !!d&&equal(str(d.credential_hash),str(l.credential_hash))&&str(d.session)===str(l.loan_id)&&Number(d.loan_rev)===Number(l.loan_rev)&&!Number(d.return_pending)&&!str(d.conflict_session);
+}
+function qaEndExact(s:DurableObjectState,l:Row,state:string){
+  const q=s.storage.sql,gen=Number(l.generation);
+  // Revocation must invalidate the old token, not merely blank its device ID.
+  // This CAS cannot revoke a new login, a different device, Web or Agent.
+  if(gen>0)q.exec("UPDATE users SET android_session_generation=android_session_generation+1,android_session_device_id=NULL,android_session_started_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE user_id=? AND android_session_generation=? AND android_session_device_id=?",str(l.user_id),gen,str(l.session_device));
+  q.exec("UPDATE pdam_session_link_qa SET state=? WHERE device_key=? AND grant_id=?",state,str(l.device_key),str(l.grant_id));
+}
+function qaReconcile(s:DurableObjectState,key:string):Row|undefined{
+  const l=qaLink(s,key);
+  if(!l||!["PREPARED","CLAIMED","LINKED"].includes(str(l.state)))return l;
+  const d=device(s,key);
+  if(!qaLoanMatches(d,l)||activeMaintenance(s,key)||reapproval(s,key)||deleteRequest(s,key)){
+    qaEndExact(s,l,"ENDED");return qaLink(s,key);
+  }
+  if(Number(l.generation)>0){
+    const u=first(s,"SELECT status,role,role_override,firebase_uid,android_session_generation,android_session_device_id,android_session_started_at FROM users WHERE user_id=?",str(l.user_id));
+    if(!u||str(u.status)!=="ACTIVE"||str(u.role)!=="PICKER"||(str(u.role_override)&&str(u.role_override)!=="PICKER")||str(u.firebase_uid)!==str(l.firebase_uid)){
+      qaEndExact(s,l,"SUPPRESSED");return qaLink(s,key);
+    }
+    if(Number(u.android_session_generation)!==Number(l.generation)||str(u.android_session_device_id)!==str(l.session_device)||!str(u.android_session_started_at)){
+      // Inventory kick/manual logout or a replacement already happened.
+      // Never touch the replacement generation.
+      qaEndExact(s,l,"SUPPRESSED");return qaLink(s,key);
+    }
+  }
+  return l;
+}
+function qaView(l:Row|undefined){return l?{state:str(l.state),grant_id:str(l.grant_id),loan_id:str(l.loan_id),loan_rev:Number(l.loan_rev),generation:Number(l.generation)}:{state:"NONE"};}
+function qaSessionLink(s:DurableObjectState,op:string,b:Body,d:Row,scopeHeader:string):Result{
+  const key=str(d.device_key),scope=qaScope(scopeHeader,key),q=s.storage.sql;
+  if(!scope)return fail(403,"SSO_QA_SCOPE_REQUIRED");
+  let l=qaReconcile(s,key);
+  if(op==="session-link-status")return ok(qaView(l));
+  if(op==="session-link-stop"){
+    if(!l||str(b.grant_id)!==str(l.grant_id)||str(b.loan_id)!==str(l.loan_id)||int(b.generation)!==Number(l.generation))return fail(409,"SSO_STALE_LINK");
+    if(["CLAIMED","LINKED","PREPARED"].includes(str(l.state)))qaEndExact(s,l,"SUPPRESSED");
+    return ok(qaView(qaLink(s,key)));
+  }
+  if(!str(d.session)||Number(d.return_pending)||str(d.conflict_session)||activeMaintenance(s,key)||reapproval(s,key)||deleteRequest(s,key)||str(b.loan_id)!==str(d.session)||int(b.loan_rev)!==Number(d.loan_rev))return fail(409,"SSO_LOAN_MISMATCH");
+  if(!scope.employees.includes(str(d.employee).toLowerCase())||str(b.cert_hash)!==str(scope.cert_hash)||b.package_name!=="vn.supra.sessionlinktest")return fail(403,"SSO_QA_IDENTITY_DENIED");
+  try{
+    if(!(JSON.parse(str(d.apps_json)) as Body[]).some(a=>a.package_name==="vn.supra.sessionlinktest"&&a.cert_hash===scope.cert_hash))return fail(409,"SSO_APP_NOT_REPORTED");
+  }catch{return fail(409,"SSO_APP_NOT_REPORTED");}
+  const same=!!l&&qaLoanMatches(d,l);
+  if(op==="session-link-ack"){
+    if(!same||!l||str(l.state)!=="CLAIMED"&&str(l.state)!=="LINKED"||str(b.grant_id)!==str(l.grant_id)||int(b.generation)!==Number(l.generation))return fail(409,"SSO_STALE_LINK");
+    q.exec("UPDATE pdam_session_link_qa SET state='LINKED' WHERE device_key=? AND grant_id=?",key,str(l.grant_id));
+    return ok(qaView(qaLink(s,key)));
+  }
+  if(op!=="session-link-prepare"&&op!=="session-link-consume")return fail(404,"NOT_FOUND");
+  const users=q.exec<Row>("SELECT user_id,firebase_uid,status,role,role_override,android_session_generation,android_session_device_id FROM users WHERE lower(employee_code)=lower(?) AND status='ACTIVE' LIMIT 2",str(d.employee)).toArray();
+  const u=users[0];
+  if(users.length!==1||!u||str(u.role)!=="PICKER"||(str(u.role_override)&&str(u.role_override)!=="PICKER")||!str(u.firebase_uid)||!str(u.user_id))return fail(403,"SSO_PICKER_QA_REQUIRED");
+  if(same&&l&&["CLAIMED","LINKED","SUPPRESSED","ENDED"].includes(str(l.state)))return fail(409,"SSO_ALREADY_CONSUMED_OR_SUPPRESSED");
+  if(str(u.android_session_device_id))return fail(409,"SESSION_ACTIVE_OTHER_DEVICE");
+  const now=Date.now();
+  if(op==="session-link-prepare"){
+    if(same&&l&&str(l.state)==="PREPARED"&&Number(l.expires_at)>now){
+      if(str(l.user_id)!==str(u.user_id)||str(l.firebase_uid)!==str(u.firebase_uid)||str(l.cert_hash)!==str(scope.cert_hash))return fail(409,"SSO_IDENTITY_CHANGED");
+      return ok({...qaView(l),expires_at:Number(l.expires_at)});
+    }
+    const grant=crypto.randomUUID(),expires=now+60_000;
+    q.exec("INSERT INTO pdam_session_link_qa VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(device_key) DO UPDATE SET credential_hash=excluded.credential_hash,loan_id=excluded.loan_id,loan_rev=excluded.loan_rev,cert_hash=excluded.cert_hash,grant_id=excluded.grant_id,expires_at=excluded.expires_at,user_id=excluded.user_id,firebase_uid=excluded.firebase_uid,session_device=excluded.session_device,generation=0,state='PREPARED'",key,str(d.credential_hash),str(d.session),Number(d.loan_rev),str(scope.cert_hash),grant,expires,str(u.user_id),str(u.firebase_uid),"android:pda-session-link-qa:"+key,0,"PREPARED");
+    return ok({...qaView(qaLink(s,key)),expires_at:expires});
+  }
+  if(!same||!l||str(l.state)!=="PREPARED"||str(b.grant_id)!==str(l.grant_id)||Number(l.expires_at)<=now||str(l.user_id)!==str(u.user_id)||str(l.firebase_uid)!==str(u.firebase_uid)||str(l.cert_hash)!==str(scope.cert_hash))return fail(409,"SSO_GRANT_INVALID");
+  const old=Number(u.android_session_generation??0);
+  if(!Number.isSafeInteger(old)||old<0||old>=Number.MAX_SAFE_INTEGER)return fail(409,"SSO_GENERATION_INVALID");
+  const gen=old+1;
+  // This is a separate, opt-in QA activation only. No force, no credential
+  // migration, no shared password, no mutation of other auth channels.
+  q.exec("UPDATE users SET android_session_generation=?,android_session_device_id=?,android_session_started_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE user_id=? AND COALESCE(android_session_generation,0)=? AND COALESCE(android_session_device_id,'')=''",gen,str(l.session_device),str(l.user_id),old);
+  const activated=first(s,"SELECT android_session_generation,android_session_device_id,android_session_started_at FROM users WHERE user_id=?",str(l.user_id));
+  if(!activated||Number(activated.android_session_generation)!==gen||str(activated.android_session_device_id)!==str(l.session_device))throw Error("QA activation CAS mismatch");
+  q.exec("UPDATE pdam_session_link_qa SET generation=?,state='CLAIMED' WHERE device_key=? AND grant_id=?",gen,key,str(l.grant_id));
+  // INTERNAL ONLY: the Worker must sign a Firebase custom token and preserve
+  // the existing shift and projection rules. Never return this grant as login PASS.
+  return ok({...qaView(qaLink(s,key)),user_id:str(l.user_id),firebase_uid:str(l.firebase_uid),employee_code:str(d.employee),device_id:str(l.session_device),started_at:str(activated.android_session_started_at)});
+}
 function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result{
   const q=s.storage.sql,key=str(d.device_key), current=Number(d.loan_rev);
   if(operation.startsWith("apk-"))return apkDevice(s,operation,b,d);
   if(operation==="maintenance-claim"||operation==="maintenance-result"||operation==="maintenance-device-status"){
     const row=maintenanceRow(s,key),id=str(b.request_id);
     if(!row||id!==str(row.request_id)||!uuidRe.test(id))return fail(409,"DEVICE_MISMATCH");
+    const repair=repairIntent(s,row);
+    if(repair&&!equal(str(repair.credential_hash),str(d.credential_hash)))return fail(409,"DEVICE_MISMATCH");
     if(operation==="maintenance-device-status")return ok({requestId:id,status:maintenanceStatus(row),phase:row.status,errorCode:row.error_code});
     if(operation==="maintenance-result"){
       const status=str(b.status);
       if(!["REVOKE_PASS","REVOKE_PARTIAL"].includes(status))return fail(400,"INVALID_RESULT");
-      if(status==="REVOKE_PASS"&&(b.owner_present!==false||b.admin_present!==false||b.policy_released!==true||b.guard_released!==true))return fail(409,"REVOKE_PARTIAL");
+      if(status==="REVOKE_PASS"&&(b.owner_present!==false||b.admin_present!==false||b.policy_released!==true||b.guard_released!==true||(repair&&b.system_home_verified!==true)))return fail(409,"REVOKE_PARTIAL");
       if(str(row.status)===status)return ok({requestId:id,status,errorCode:row.error_code});
       if(str(row.status)!=="CLAIMED"&&!(str(row.status)==="REVOKE_PARTIAL"&&status==="REVOKE_PASS"))return fail(409,"INVALID_REQUEST_STATE");
       const errorCode=status==="REVOKE_PASS"?"":"LOCAL_VERIFICATION_FAILED";
       q.exec("UPDATE pdam_owner_maintenance SET status=?,updated_at=?,error_code=? WHERE request_id=?",status,Date.now(),errorCode,id);
+      if(repair)q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
       return ok({requestId:id,status,errorCode});
     }
     if(str(row.status)!=="REQUESTED")return fail(409,"INVALID_REQUEST_STATE");
-    if(Number(row.expires_at)<=Date.now())return fail(409,"EXPIRED");
-    if(!maintenanceActor(s,str(row.actor),str(row.auth_hash)))return fail(403,"AUTH_DENIED");
+    if(repair){
+      if(b.repair_v2!==true||!currentMaintenanceOwner(s,str(row.actor)))return fail(403,"AUTH_DENIED");
+    }else{
+      if(Number(row.expires_at)<=Date.now())return fail(409,"EXPIRED");
+      if(!maintenanceActor(s,str(row.actor),str(row.auth_hash)))return fail(403,"AUTH_DENIED");
+    }
     if(!idle(d)||Number(d.loan_rev)!==Number(row.loan_rev))return fail(409,"ACTIVE_LOAN");
     if(!physical(s,key,d)||b.local_idle!==true||b.owner_present!==true)return fail(409,"DEVICE_MISMATCH");
-    const expires=Math.min(Date.now()+30_000,Number(row.expires_at));
+    if(repair){
+      const target=JSON.parse(str(row.target_json)) as Body;
+      const registry=JSON.parse(str(first(s,"SELECT value_json FROM app_config WHERE key=?","pda_registry:"+key)!.value_json)) as Body;
+      if(str(target.fingerprint)!==str(registry.build_fingerprint)||str(target.serial)!==str(d.serial)||str(target.model)!==str(d.model))return fail(409,"DEVICE_MISMATCH");
+      if(Number(timedLock(s,key)?.until_ms||0)>Date.now()||reapproval(s,key)||deleteRequest(s,key)||first(s,"SELECT t.job_id FROM pdam_apk_target t JOIN pdam_apk a ON a.job_id=t.job_id WHERE t.device_key=? AND a.dispatched=1 AND a.cancelled=0 AND t.status IN ('awaiting_confirmation','installing')",key))return fail(409,"PDA_NOT_IDLE");
+    }
+    const expires=repair?Date.now()+30_000:Math.min(Date.now()+30_000,Number(row.expires_at));
     q.exec("UPDATE pdam_owner_maintenance SET status='CLAIMED',updated_at=?,expires_at=? WHERE request_id=?",Date.now(),expires,id);
-    return ok({requestId:id,device_key:key,action:"REVOKE_LAUNCHER_OWNER",ttl_ms:expires-Date.now(),status:"IN_PROGRESS"});
+    if(repair)q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
+    return ok({requestId:id,device_key:key,action:"REVOKE_LAUNCHER_OWNER",ttl_ms:expires-Date.now(),status:"IN_PROGRESS",...(repair?{repair_v2:true}:{})});
   }
   if(operation==="notice-ack"){
     const id=str(b.message_id),stage=str(b.stage),now=Date.now();
@@ -638,8 +827,12 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
       if(!prior||Number(prior.owner_present)!==owner||now-Number(prior.seen_at)>30_000)
         q.exec("INSERT INTO pdam_maintenance_cap VALUES(?,?,?) ON CONFLICT(device_key) DO UPDATE SET seen_at=excluded.seen_at,owner_present=excluded.owner_present",key,now,owner);
       const row=maintenanceRow(s,key);
-      if(row&&str(row.status)==="REQUESTED"&&maintenanceStatus(row)==="IN_PROGRESS")
-        owner_maintenance={requestId:row.request_id,action:"REVOKE_LAUNCHER_OWNER",device_key:key};
+      if(row&&str(row.status)==="REQUESTED"&&maintenanceStatus(row)==="IN_PROGRESS"){
+        const repair=repairIntent(s,row);
+        if(!repair)owner_maintenance={requestId:row.request_id,action:"REVOKE_LAUNCHER_OWNER",device_key:key};
+        else if(b.repair_v2===true&&owner===1&&idle(d)&&equal(str(repair.credential_hash),str(d.credential_hash))&&currentMaintenanceOwner(s,str(row.actor)))
+          owner_maintenance={requestId:row.request_id,action:"REVOKE_LAUNCHER_OWNER",device_key:key,repair_v2:true};
+      }
     }
     const revision=Number(meta(s).policy_rev),sent=Number(d.policy_sent_rev);
     let received=Number(d.policy_received_rev),applied=Number(d.policy_applied_rev);
@@ -681,8 +874,10 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
       if(pending.some(item=>Number(item.sent_at)===0))bump(s);
       notices=pending.map(item=>({message_id:str(item.message_id),text:str(item.text),remaining_ms:Math.max(0,Number(item.expires_at)-now),displayed:Number(item.displayed_at)>0}));
     }
-    const apk_jobs=b.apk_v1===true?(apkIdle(s,d)?q.exec<Row>("SELECT a.*,t.status FROM pdam_apk a JOIN pdam_apk_target t ON a.job_id=t.job_id WHERE t.device_key=? AND a.dispatched=1 AND a.cancelled=0 AND a.expires_at>? AND t.status IN ('pending','downloading','awaiting_confirmation','installing') ORDER BY a.job_id LIMIT 1",key,Date.now()).toArray().map(row=>({...apkManifest(row),status:str(row.status),remaining_ms:Math.max(0,Number(row.expires_at)-Date.now())})):[]):undefined;
-    return ok({owner_maintenance,timed_lock,notices,apk_jobs,employee_codes,fleet_version,fleet_secret,server_now_ms:Date.now(),device_key:key,loan_rev:current,session:str(d.session),employee_code:str(d.employee),full_name:str(d.full_name),contractor:str(d.contractor),
+    const apk_jobs=b.apk_v1===true?(apkIdle(s,d)?q.exec<Row>("SELECT a.*,t.status FROM pdam_apk a JOIN pdam_apk_target t ON a.job_id=t.job_id WHERE t.device_key=? AND a.dispatched=1 AND a.cancelled=0 AND (a.expires_at>? OR (a.byte_size=0 AND t.status IN ('installing','awaiting_confirmation'))) AND (a.byte_size>0 OR (?=1 AND EXISTS(SELECT 1 FROM pdam_apk_remove_target x WHERE x.job_id=a.job_id AND x.device_key=t.device_key AND x.credential_hash=?))) AND t.status IN ('pending','downloading','awaiting_confirmation','installing') ORDER BY a.job_id LIMIT 1",key,Date.now(),b.apk_remove_v1===true?1:0,str(d.credential_hash)).toArray().map(row=>({...apkManifest(row),status:str(row.status),remaining_ms:Math.max(apkRemove(row)?1:0,Number(row.expires_at)-Date.now()),...(apkRemove(row)&&Number(row.expires_at)<=Date.now()?{receipt_only:true}:{})})):[]):undefined;
+    updateTelemetry(s,d,b,Date.now());
+    const session_link_qa=b.session_link_qa_v1===true?qaView(qaReconcile(s,key)):undefined;
+    return ok({session_link_qa,owner_maintenance,timed_lock,notices,apk_jobs,employee_codes,fleet_version,fleet_secret,server_now_ms:Date.now(),device_key:key,loan_rev:current,session:str(d.session),employee_code:str(d.employee),full_name:str(d.full_name),contractor:str(d.contractor),
       return_pending:Number(d.return_pending)===1,conflict_session:str(d.conflict_session),conflict_discard:Number(d.conflict_discard)===1,policy_rev:revision,policy,
       policy_sent_rev:nextSent,policy_received_rev:received,policy_applied_rev:applied});
   }
@@ -723,12 +918,15 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
     return ok({discarded:true,session:b.session});
   }
   if(operation==="borrow"||operation==="offline-borrow"){
+    // Once irreversible removal is authorized, do not admit another borrower
+    // until its truthful terminal receipt. An expired pending job is not a fence.
+    if(first(s,"SELECT t.job_id FROM pdam_apk_target t JOIN pdam_apk a ON a.job_id=t.job_id JOIN pdam_apk_remove_target x ON x.job_id=t.job_id AND x.device_key=t.device_key WHERE t.device_key=? AND x.credential_hash=? AND a.dispatched=1 AND a.cancelled=0 AND a.byte_size=0 AND t.status IN ('installing','awaiting_confirmation')",key,str(d.credential_hash)))return fail(409,"APK_REMOVE_IN_PROGRESS");
     if(activeMaintenance(s,key)){
       const m=maintenanceRow(s,key)!;
       if(operation!=="offline-borrow"||str(m.status)!=="REQUESTED")return fail(409,"MAINTENANCE_IN_PROGRESS");
       // A real provisional offline loan takes precedence over an unclaimed
       // maintenance request; no existing loan is closed by maintenance.
-      q.exec("UPDATE pdam_owner_maintenance SET status='ACTIVE_LOAN',updated_at=?,error_code='ACTIVE_LOAN' WHERE request_id=?",Date.now(),str(m.request_id));
+      if(!repairIntent(s,m))q.exec("UPDATE pdam_owner_maintenance SET status='ACTIVE_LOAN',updated_at=?,error_code='ACTIVE_LOAN' WHERE request_id=?",Date.now(),str(m.request_id));
     }
     const code=str(b.employee_code).trim(),requested=str(b.session);
     if(!employeeRe.test(code))return fail(400,"INVALID_EMPLOYEE_CODE");
@@ -761,6 +959,8 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
     if(!str(d.session)||!Number(d.return_pending)||str(b.session)!==str(d.session)||int(b.expected_revision)!==current)return fail(409,"RETURN_SESSION_MISMATCH");
     const rev=addLoanEvent(s,d,true,Math.max(Date.now(),Number(d.borrowed_at))),stateRev=bump(s);
     q.exec("UPDATE pdam_device SET last_returned_session=session,session='',employee='',full_name='',contractor='',borrowed_at=0,return_pending=0,loan_rev=?,state_rev=? WHERE device_key=?",rev,stateRev,key);
+    const repair=maintenanceRow(s,key);
+    if(repair&&repairIntent(s,repair)&&str(repair.status)==="REQUESTED")q.exec("UPDATE pdam_owner_maintenance SET loan_rev=?,updated_at=? WHERE request_id=?",rev,Date.now(),str(repair.request_id));
     return ok({loan_rev:rev,returned:true});
   }
   return fail(404,"NOT_FOUND");
@@ -801,6 +1001,7 @@ async function pdaSocket(s:DurableObjectState,request:Request,kind:string):Promi
     if(!keyRe.test(key)||!keyRe.test(token))return reply(fail(401,"DEVICE_CREDENTIAL_REQUIRED"));
     const hash=await digestHex(token),d=device(s,key);
     if(!d||!equal(hash,str(d.credential_hash)))if(!first(s,"SELECT expires_at FROM pdam_pending_device WHERE device_key=? AND credential_hash=? AND expires_at>?",key,hash,Date.now()))return reply(fail(401,"DEVICE_AUTH_FAILED"));
+    if(retiredRepair(s,key))return reply(fail(401,"PDA_CREDENTIAL_REVOKED"));
     tags=["pdam:device","pdam:device:"+key];
   }
   const pair=new WebSocketPair(),client=pair[0],server=pair[1];
@@ -826,7 +1027,7 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
       const credential=await digestHex(token);init(s);let inserted=false;
       const result=s.storage.transactionSync(()=>{
         const q=s.storage.sql,existing=device(s,key);
-        if(deletedCredential(s,key,credential))return fail(409,"PDA_CREDENTIAL_REVOKED");
+        if(deletedCredential(s,key,credential)||retiredRepairCredential(s,key,credential)||retiredRepair(s,key))return fail(409,"PDA_CREDENTIAL_REVOKED");
         if(existing&&reapproval(s,key))return ok({approved:false});
         if(existing&&equal(credential,str(existing.credential_hash)))return ok({approved:true});
         if(existing&&activeMaintenance(s,key))return fail(409,"PDA_MAINTENANCE_ACTIVE");
@@ -865,6 +1066,18 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
       if(str(info.serial_normalized)!==str(row.serial)||!str(info.model))return fail(403,"SETUP_SERIAL_MISMATCH");
       if(str(row.device_key)&&(str(row.device_key)!==key||!equal(str(row.credential_hash),credential)))return fail(409,"SETUP_TICKET_CONSUMED");
       const existing=device(s,key);
+      const retired=retiredRepair(s,key);
+      if(retiredRepairCredential(s,key,credential))return fail(409,"PDA_CREDENTIAL_REVOKED");
+      if(retired){
+        // A newly issued physical setup ticket is the only path back into
+        // management after repair. Keep original serial, loan revision and history.
+        if(b.repair_reenroll!==true||!existing||!idle(existing)||!physical(s,key,existing)||Number(row.expires_at)-600_000<Number(retired.updated_at)||equal(str(existing.credential_hash),credential))return fail(409,"PDA_REPAIR_SETUP_REQUIRED");
+        q.exec("UPDATE pdam_device SET credential_hash=?,policy_sent_rev=0,policy_received_rev=0,policy_applied_rev=0,state_rev=? WHERE device_key=?",credential,bump(s),key);
+        q.exec("UPDATE pdam_owner_maintenance SET status='REENROLLED',updated_at=? WHERE request_id=?",Date.now(),str(retired.request_id));
+        q.exec("DELETE FROM pdam_maintenance_cap WHERE device_key=?",key);
+        q.exec("UPDATE pdam_setup_ticket SET device_key=?,credential_hash=? WHERE ticket_hash=?",key,credential,hash);
+        return ok({device_key:key,enrolled:true,repair_reenrolled:true});
+      }
       if(reapproval(s,key))return fail(409,"PDA_REAPPROVAL_PENDING");
       if(first(s,"SELECT device_key FROM pdam_device_deleted WHERE device_key=?",key))return fail(409,"PDA_NEW_APPROVAL_REQUIRED");
       if(existing&&!equal(str(existing.credential_hash),credential))return fail(409,"PDA_ALREADY_ENROLLED");
@@ -935,7 +1148,11 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
     if(!actor)return reply(fail(401,"ADMIN_REQUIRED"));
     init(s);
     const before=Number(meta(s).state_rev),op=match[2];
-    const result=s.storage.transactionSync(()=>admin(s,op,b,actor,request.headers.get("x-pdam-maintenance-auth")||""));
+    const result=s.storage.transactionSync(()=>{
+      const result=admin(s,op,b,actor,request.headers.get("x-pdam-maintenance-auth")||"");
+      if(result.status===200&&["return","delete-device","reset-device-approval","maintenance-request"].includes(op)&&keyRe.test(str(b.device_key)))qaReconcile(s,str(b.device_key));
+      return result;
+    });
     const changed=Number(meta(s).state_rev)!==before;
     if(result.status===200){
       if((op==="timed-lock"||op==="notice-send")&&changed){notifyPda(s,"pdam:manager");for(const key of b.device_keys as string[])notifyPda(s,"pdam:device:"+key);}
@@ -957,6 +1174,15 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
     if(!d||!equal(hash,str(d.credential_hash))){
       const receipt=match[2]==="sync"&&b.delete_v1===true?deletedCredential(s,key,hash):undefined;
       return receipt?ok({device_key:key,deleted:true,delete_revision:Number(receipt.revision)}):fail(401,"DEVICE_AUTH_FAILED");
+    }
+    const retired=retiredRepair(s,key);
+    if(retired){
+      // Keep a narrow receipt-recovery channel after owner withdrawal. Never
+      // issue employee directory, policy, OTP secrets or new work to this credential.
+      const op=match[2],id=str(retired.request_id);
+      if(op==="sync"&&str(b.repair_receipt_id)===id)return ok({device_key:key,repair_retired:true,request_id:id});
+      if(["maintenance-result","maintenance-device-status"].includes(op)&&str(b.request_id)===id)return deviceAction(s,op,b,d);
+      return fail(401,"PDA_CREDENTIAL_REVOKED");
     }
     const reset=reapproval(s,key);
     if(reset){
@@ -989,6 +1215,9 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
       s.storage.sql.exec("INSERT INTO pdam_delete_cap VALUES(?)",key);
       s.storage.sql.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
     }
-    return deviceAction(s,match[2],b,d);
+    if(match[2].startsWith("session-link-"))return qaSessionLink(s,match[2],b,d,request.headers.get("x-pdam-session-link-qa")||"");
+    const result=deviceAction(s,match[2],b,d);
+    if(match[2]==="return-ack"||match[2]==="offline-borrow"||match[2]==="borrow"||match[2]==="maintenance-result")qaReconcile(s,key);
+    return result;
   });notifyCommit(s,before,result,undefined,match[2]==="maintenance-result");return reply(result);
 }
