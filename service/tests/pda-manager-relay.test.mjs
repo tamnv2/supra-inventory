@@ -818,7 +818,14 @@ test("repair v2 stays pending offline, requires exact new-client claim, and supp
   const claim=await f.d("maintenance-claim",claimBody);assert.equal(claim.status,200);assert.ok(claim.body.ttl_ms>0&&claim.body.ttl_ms<=30000);
   const proof={request_id:next,status:"REVOKE_PASS",owner_present:false,admin_present:false,policy_released:true,guard_released:true};
   assert.equal((await f.d("maintenance-result",proof)).status,409);
-  assert.equal((await f.d("maintenance-result",{...proof,system_home_verified:true})).status,200);
+  const result={...proof,system_home_verified:true};
+  assert.equal((await f.d("maintenance-result",result)).status,200);
+  assert.equal((await f.d("maintenance-result",result)).status,200);
+  assert.equal((await f.d("sync",{policy_rev:0})).status,401);
+  assert.equal((await f.d("sync",{repair_receipt_id:id})).status,401);
+  assert.deepEqual((await f.d("sync",{repair_receipt_id:next})).body,{device_key:f.key,repair_retired:true,request_id:next});
+  assert.equal((await f.d("borrow",{employee_code:"NV001",expected_revision:0})).status,401);
+  assert.equal((await f.call("setup","request",{device_key:f.key,device_token:"c".repeat(64)},{})).body.error,"PDA_CREDENTIAL_REVOKED");
   const view=await a("sync",{state_cursor:0});
   assert.equal(view.body.devices[0].repair_v2.status,"REVOKE_PASS");
   assert.ok(!JSON.stringify(view.body).includes(f.hash));
