@@ -8,10 +8,11 @@ android {
         applicationId 'vn.supra.sessionlinktest'
         minSdk 29
         targetSdk 35
-        versionCode 1
-        versionName '0.1-auth-foundation-test'
+        versionCode 2
+        versionName '0.2-active-sso-test'
         buildConfigField 'String', 'FIREBASE_API_KEY', quote(cfg('SESSION_LINK_FIREBASE_API_KEY'))
         buildConfigField 'String', 'QA_EMPLOYEES', quote(cfg('SESSION_LINK_QA_EMPLOYEES'))
+        buildConfigField 'String', 'LAUNCHER_CERT', quote(cfg('SESSION_LINK_LAUNCHER_CERT').toLowerCase(java.util.Locale.ROOT))
     }
     buildFeatures { buildConfig true }
     compileOptions {
