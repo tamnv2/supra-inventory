@@ -878,6 +878,7 @@ test("remote removal is exact signer/version/credential bound; old clients canno
     await f.d("return-ack",{session:loan.body.session,expected_revision:1});
     assert.equal((await result("installing")).status,200);
     assert.equal((await a("apk-cancel",{job_id:id})).body.error,"APK_INSTALL_IN_PROGRESS");
+    assert.equal((await f.d("borrow",{employee_code:"NV001",expected_revision:2})).body.error,"APK_REMOVE_IN_PROGRESS");
     assert.equal((await result("removed",{absent_verified:true})).status,200);
     assert.equal((await result("removed",{absent_verified:true})).status,200);
     assert.equal((await a("apk-status",{job_id:id})).body.targets[0].status,"removed");
