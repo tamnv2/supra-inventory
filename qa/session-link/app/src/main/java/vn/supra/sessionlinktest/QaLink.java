@@ -148,6 +148,21 @@ final class QaLink {
         IO.execute(()->{Bundle latest=state(c);if(exact(latest,current)&&!"PENDING".equals(latest.getString("state"))){FirebaseAuth a=auth(c);if(a!=null)a.signOut();}});
         return result("ENDED");
     }
+    // If Launcher was removed, do not reinterpret a previously linked
+    // Firebase session as standalone. End only its exact old device session.
+    static void clearFormerLink(Context c){
+        Bundle link=state(c);if(link.getString("grant_id","").isEmpty())return;
+        FirebaseAuth a=auth(c);
+        try{
+            if(a!=null&&a.getCurrentUser()!=null){
+                com.google.firebase.auth.GetTokenResult tok=Tasks.await(a.getCurrentUser().getIdToken(false),10,TimeUnit.SECONDS);
+                Object gen=tok.getClaims().get("app_session_generation");
+                if(Boolean.TRUE.equals(tok.getClaims().get("pda_session_link_qa"))&&gen instanceof Number&&((Number)gen).longValue()==link.getLong("generation"))
+                    MainActivity.request("POST","/api/auth/logout",new JSONObject().put("device_id",link.getString("device_id")),tok.getToken());
+            }
+        }catch(Exception ignored){/* No network: local sign-out is still mandatory. */}
+        finally{if(a!=null)a.signOut();synchronized(QaLink.class){if(exact(state(c),link))prefs(c).edit().clear().commit();}}
+    }
     static String manualEnd(Context c){
         Bundle current=state(c);transition(c,current,"SUPPRESSED");
         FirebaseAuth a=auth(c);if(a!=null)a.signOut();changed(c);
