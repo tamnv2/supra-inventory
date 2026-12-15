@@ -640,10 +640,15 @@ function conflict(s:DurableObjectState,d:Row,session:string,code:string,status:n
 // The public Worker must independently inject this internal scope from a
 // reviewed server-side QA allowlist. NEVER forward a client-supplied scope.
 // This internal protocol does not itself issue Firebase tokens.
-function qaScope(raw:string,key:string):Body|undefined{
+function qaScope(raw:string,key:string):{cert_hash:string;employees:string[]}|undefined{
   try{
     const v=JSON.parse(raw) as Body;
-    return v&&v.device_key===key&&keyRe.test(str(v.cert_hash))&&employeeRe.test(str(v.employee_code))?v:undefined;
+    if(!v||v.device_key!==key||!keyRe.test(str(v.cert_hash)))return undefined;
+    const codes=Array.isArray(v.employee_codes)?v.employee_codes:[v.employee_code];
+    if(codes.length<1||codes.length>20||codes.some(c=>typeof c!=="string"||!employeeRe.test(c)))return undefined;
+    const employees=(codes as string[]).map(c=>c.toLowerCase());
+    if(new Set(employees).size!==employees.length)return undefined;
+    return {cert_hash:str(v.cert_hash),employees};
   }catch{return undefined;}
 }
 function qaLink(s:DurableObjectState,key:string){return first(s,"SELECT * FROM pdam_session_link_qa WHERE device_key=?",key);}
@@ -689,7 +694,7 @@ function qaSessionLink(s:DurableObjectState,op:string,b:Body,d:Row,scopeHeader:s
     return ok(qaView(qaLink(s,key)));
   }
   if(!str(d.session)||Number(d.return_pending)||str(d.conflict_session)||activeMaintenance(s,key)||reapproval(s,key)||deleteRequest(s,key)||str(b.loan_id)!==str(d.session)||int(b.loan_rev)!==Number(d.loan_rev))return fail(409,"SSO_LOAN_MISMATCH");
-  if(str(d.employee).toLowerCase()!==str(scope.employee_code).toLowerCase()||str(b.cert_hash)!==str(scope.cert_hash)||b.package_name!=="vn.supra.sessionlinktest")return fail(403,"SSO_QA_IDENTITY_DENIED");
+  if(!scope.employees.includes(str(d.employee).toLowerCase())||str(b.cert_hash)!==str(scope.cert_hash)||b.package_name!=="vn.supra.sessionlinktest")return fail(403,"SSO_QA_IDENTITY_DENIED");
   try{
     if(!(JSON.parse(str(d.apps_json)) as Body[]).some(a=>a.package_name==="vn.supra.sessionlinktest"&&a.cert_hash===scope.cert_hash))return fail(409,"SSO_APP_NOT_REPORTED");
   }catch{return fail(409,"SSO_APP_NOT_REPORTED");}
