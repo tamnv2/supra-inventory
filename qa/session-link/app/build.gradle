@@ -1,0 +1,25 @@
+plugins { id 'com.android.application' }
+def cfg = { key -> (System.getenv(key) ?: '').toString().trim() }
+def quote = { value -> '"' + value.replace('\\','\\\\').replace('"','\\"') + '"' }
+android {
+    namespace 'vn.supra.sessionlinktest'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'vn.supra.sessionlinktest'
+        minSdk 29
+        targetSdk 35
+        versionCode 1
+        versionName '0.1-auth-foundation-test'
+        buildConfigField 'String', 'FIREBASE_API_KEY', quote(cfg('SESSION_LINK_FIREBASE_API_KEY'))
+        buildConfigField 'String', 'QA_EMPLOYEES', quote(cfg('SESSION_LINK_QA_EMPLOYEES'))
+    }
+    buildFeatures { buildConfig true }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+dependencies {
+    implementation platform('com.google.firebase:firebase-bom:34.19.0')
+    implementation 'com.google.firebase:firebase-auth'
+}
