@@ -13,6 +13,7 @@ jobs:
     env:
       SESSION_LINK_FIREBASE_API_KEY: ${{ vars.D173_POC_FIREBASE_API_KEY || vars.FIREBASE_WEB_API_KEY_BETA }}
       SESSION_LINK_QA_EMPLOYEES: ${{ vars.SESSION_LINK_QA_EMPLOYEES || vars.D173_POC_TEST_USERNAME }}
+      SESSION_LINK_LAUNCHER_CERT: ${{ vars.SESSION_LINK_LAUNCHER_CERT }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,7 +42,7 @@ jobs:
           sha256sum "$apk" > qa/session-link/qa-auth-foundation.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: session-link-auth-foundation-NOT-SSO-ACCEPTANCE
+          name: session-link-active-sso-QA-CANDIDATE-NOT-FIELD-ACCEPTANCE
           path: |
             qa/session-link/app/build/outputs/apk/debug/app-debug.apk
             qa/session-link/qa-auth-foundation.sha256
