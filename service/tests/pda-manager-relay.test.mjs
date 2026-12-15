@@ -842,3 +842,48 @@ test("repair v2 stays pending offline, requires exact new-client claim, and supp
   assert.equal((await f.d("borrow",{employee_code:"NV001",expected_revision:0},f.key,newToken)).status,200);
   f.db.close();
 });
+
+test("remote removal is exact signer/version/credential bound; old clients cannot receive remove jobs",async()=>{
+  const f=fixture();
+  try{
+    f.db.exec("ALTER TABLE users ADD COLUMN user_id TEXT; ALTER TABLE users ADD COLUMN role_override TEXT; INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
+    f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(JSON.stringify({serial_normalized:"SYNTHETIC-A",model:"NLS-MT90",build_fingerprint:"newland/mt90/mt90:11/release"}),"pda_registry:"+f.key);
+    const auth=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
+    const hash=createHash("sha256").update(auth.body.token).digest("hex");
+    const a=(op,body={},h=hash)=>f.call("admin",op,{client_id:f.admin1,...body},{"x-pdam-actor":"owner-test","x-pdam-maintenance-auth":h});
+    await a("register");
+    await a("enroll",{device_key:f.key,credential_hash:f.hash});
+    await a("enroll",{device_key:f.other,credential_hash:f.hash});
+    const cert="e".repeat(64),pkg="test.business",id="87654321-4321-4321-abcd-123456789012";
+    const job={action:"REMOVE",job_id:id,device_keys:[f.key],ttl_minutes:60,package_name:pkg,version_code:2,cert_hash:cert,byte_size:0,sha256:"0".repeat(64)};
+    const apps=[{package_name:pkg,version_code:2,cert_hash:cert,label:"Synthetic"}];
+    assert.equal((await a("apk-create",job)).body.error,"APK_REMOVE_IDENTITY_UNVERIFIED");
+    f.db.prepare("UPDATE pdam_device SET apps_json=? WHERE device_key=?").run(JSON.stringify(apps),f.key);
+    assert.equal((await a("apk-create",job,"")).status,403);
+    assert.equal((await a("apk-create",{...job,version_code:3})).body.error,"APK_REMOVE_IDENTITY_UNVERIFIED");
+    assert.equal((await a("apk-create",{...job,action:"INSTALL"})).status,400);
+    assert.equal((await a("apk-create",job)).body.action,"REMOVE");
+    assert.equal((await a("apk-upload",{job_id:id,chunk_index:0,data:"YQ=="})).body.error,"APK_REMOVE_NO_UPLOAD");
+    assert.equal((await a("apk-dispatch",{job_id:id})).status,200);
+    assert.deepEqual((await f.d("sync",{apk_v1:true})).body.apk_jobs,[]);
+    assert.deepEqual((await f.d("sync",{apk_v1:true,apk_remove_v1:true},f.other)).body.apk_jobs,[]);
+    assert.equal((await f.d("sync",{apk_v1:true,apk_remove_v1:true})).body.apk_jobs[0].action,"REMOVE");
+    const result=(status,more={})=>f.d("apk-result",{job_id:id,status,...more});
+    assert.equal((await result("installed")).status,400);
+    assert.equal((await result("removed")).body.error,"APK_REMOVE_NOT_VERIFIED");
+    assert.equal((await f.d("apk-chunk",{job_id:id,chunk_index:0})).body.error,"APK_REMOVE_NO_DOWNLOAD");
+    const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});assert.equal(loan.status,200);
+    assert.equal((await result("installing")).body.error,"APK_DEVICE_UNAVAILABLE");
+    await a("return",{device_key:f.key,session:loan.body.session,expected_revision:1});
+    await f.d("return-ack",{session:loan.body.session,expected_revision:1});
+    assert.equal((await result("installing")).status,200);
+    assert.equal((await a("apk-cancel",{job_id:id})).body.error,"APK_INSTALL_IN_PROGRESS");
+    assert.equal((await result("removed",{absent_verified:true})).status,200);
+    assert.equal((await result("removed",{absent_verified:true})).status,200);
+    assert.equal((await a("apk-status",{job_id:id})).body.targets[0].status,"removed");
+    const next={...job,job_id:"87654321-4321-4321-abcd-123456789013"};
+    assert.equal((await a("apk-create",next)).status,200);
+    f.db.prepare("UPDATE pdam_device SET credential_hash=? WHERE device_key=?").run("9".repeat(64),f.key);
+    assert.equal((await a("apk-dispatch",{job_id:next.job_id})).body.error,"APK_REMOVE_IDENTITY_UNVERIFIED");
+  }finally{f.db.close();}
+});
