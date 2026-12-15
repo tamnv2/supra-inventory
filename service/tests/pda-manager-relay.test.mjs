@@ -787,14 +787,14 @@ test("authenticated telemetry: coarse contact, battery delta, thresholds, creden
 test("repair v2 stays pending offline, requires exact new-client claim, and supports cancellation",async()=>{
   const f=fixture();
   f.db.exec("ALTER TABLE users ADD COLUMN user_id TEXT; ALTER TABLE users ADD COLUMN role_override TEXT; INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
-  f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(JSON.stringify({serial_normalized:"SYNTHETIC-a",model:"NLS-MT90",build_fingerprint:"newland/mt90/mt90:11/release"}),"pda_registry:"+f.key);
+  f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(JSON.stringify({serial_normalized:"SYNTHETICA",model:"NLS-MT90",build_fingerprint:"newland/mt90/mt90:11/release"}),"pda_registry:"+f.key);
   const auth=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
   const hash=createHash("sha256").update(auth.body.token).digest("hex");
   const a=(op,body={})=>f.call("admin",op,{client_id:f.admin1,...body},{"x-pdam-actor":"owner-test","x-pdam-maintenance-auth":hash});
   await a("register");await a("enroll",{device_key:f.key,credential_hash:f.hash});
   await f.d("sync",{maintenance_v1:true,owner_present:true});
   f.db.prepare("UPDATE pdam_maintenance_cap SET seen_at=?").run(Date.now()-86400000);
-  const b={device_key:f.key,serial:"SYNTHETIC-a",model:"NLS-MT90",repair_v2:true};
+  const b={device_key:f.key,serial:"SYNTHETICA",model:"NLS-MT90",repair_v2:true};
   assert.equal((await a("maintenance-request",{...b,repair_v2:false})).body.error,"OFFLINE");
   const first=await a("maintenance-request",b);assert.equal(first.status,200);assert.equal(first.body.expires_at,0);
   const id=first.body.requestId;
@@ -829,5 +829,16 @@ test("repair v2 stays pending offline, requires exact new-client claim, and supp
   const view=await a("sync",{state_cursor:0});
   assert.equal(view.body.devices[0].repair_v2.status,"REVOKE_PASS");
   assert.ok(!JSON.stringify(view.body).includes(f.hash));
+  const ticket="8".repeat(64),ticket_hash=createHash("sha256").update(ticket).digest("hex"),newToken="7".repeat(64),newHash=createHash("sha256").update(newToken).digest("hex");
+  assert.equal((await a("setup-ticket",{serial:"SYNTHETICA",ticket_hash})).status,200);
+  const setup=(credential_hash,repair_reenroll)=>f.call("setup","redeem",{ticket,device_key:f.key,credential_hash,repair_reenroll},{});
+  assert.equal((await setup(f.hash,true)).body.error,"PDA_CREDENTIAL_REVOKED");
+  assert.equal((await setup(newHash,false)).body.error,"PDA_REPAIR_SETUP_REQUIRED");
+  assert.equal((await setup(newHash,true)).body.repair_reenrolled,true);
+  assert.equal((await f.d("sync",{})).status,401);
+  assert.equal((await f.call("setup","request",{device_key:f.key,device_token:"c".repeat(64)},{})).body.error,"PDA_CREDENTIAL_REVOKED");
+  const recovered=await f.d("sync",{policy_rev:-1},f.key,newToken);
+  assert.equal(recovered.status,200);assert.equal(recovered.body.loan_rev,0);
+  assert.equal((await f.d("borrow",{employee_code:"NV001",expected_revision:0},f.key,newToken)).status,200);
   f.db.close();
 });
