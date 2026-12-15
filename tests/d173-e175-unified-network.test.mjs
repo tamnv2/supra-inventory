@@ -32,7 +32,14 @@ test("overview remains balanced with network status and refresh on Agent card", 
   const compat196 = version === "196" && final?.owner_final_version === true && final?.version === 195 && final?.tag === "relay-agent-v195" && lite?.checkpoint === "D173-E541" && lite?.owner_code_approved === true && lite?.owner_scoped_rollout_approved === true && lite?.stable_compatibility?.target_version === 196;
   if (version === "195") assert.ok(owner195, "v195 must match the explicit final Owner baseline, not a new release grant");
   if (version === "196") assert.ok(compat196, "v196 is E541 compatibility source only");
-  if (owner195 || compat196) {
+  const candidate197 = JSON.parse(read("ops/project-state.json")).d173_e543_agent197;
+  const scoped197 = version === "197" && candidate197?.checkpoint === "D173-E543" &&
+    candidate197?.pr === 1033 && candidate197?.target_version === 197 &&
+    candidate197?.owner_code_approved === true && candidate197?.owner_release_approved === true &&
+    candidate197?.live_prior_release?.tag === "relay-agent-v196" &&
+    candidate197?.live_prior_release?.host_build === 14;
+  if (version === "197") assert.ok(scoped197, "v197 requires separate E543 Owner source scope");
+  if (owner195 || compat196 || scoped197) {
     const top = read("relay-agent/D173E179OverviewNoScroll.cs");
     assert.ok(agent.includes("InstallD173E179NoScrollTop("));
     assert.ok(agent.includes("RowStyle(SizeType.Percent, 40F)") && agent.includes("RowStyle(SizeType.Percent, 60F)"));

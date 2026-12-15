@@ -260,9 +260,9 @@
       "otherwise main canonical journal"
     ],
     "active_working_change_id": "D173",
-    "active_working_pr": 1021,
-    "ref_rule": "E542_LITE_100_OFFICIAL_RELEASE_PASS__FIELD_USAGE_OWNER_PENDING__D172_HOLD__STABLE_OWNER_GATED",
-    "freshness": "2026_12_12_D173_E542",
+    "active_working_pr": 1033,
+    "ref_rule": "E543_AGENT197_OWNER_APPROVED__EXACT_RELEASE_GATES_PENDING",
+    "freshness": "2026_12_15_D173_E543",
     "conflict_rule": "E126_OWNER_DOCS_BACKLOG_ONLY__NO_CODE_OR_RELEASE__E125_AGENT165_TECH_PASS_UNCHANGED__D172_HOLD__STABLE_OWNER_GATED",
     "d172_isolated_exception": {
       "approved": "2026-10-22",
@@ -392,7 +392,7 @@
       "state": "E063_WORKER_AND_SIGNED_AGENT149_OTA_RELEASE_PASS__FIELD_OWNER_PENDING__D172_HOLD",
       "release_receipt": "docs/D173_E063_AGENT149_VPS_USAGE_PRODUCTION_RELEASE_2026-10-27.md"
     },
-    "active_working_branch": "release/d173-e542-agent-lite-100",
+    "active_working_branch": "docs/d173-e543-agent195-search-stall-field-intake",
     "parallel_d173_e162": {
       "branch": "feat/d173-e162-daily-usage-2200-20261107",
       "pr": 866,
@@ -471,7 +471,7 @@
       "stable": "OWNER_GATED",
       "owner_command": "2026-11-10_YEU_CAU_PHAT_HANH"
     },
-    "working_pr_lifecycle": "E542_LITE_100_OFFICIAL_RELEASE_PASS__FIELD_USAGE_OWNER_PENDING",
+    "working_pr_lifecycle": "OWNER_AGENT197_RELEASE_APPROVED__SOURCE_REPAIR_CI_PENDING__FIELD_OWNER_PENDING",
     "cleanup_branch": "chore/d173-e540-cancellation-receipt",
     "agent_lite": {
       "branch": "feat/d173-e541-agent-lite",

@@ -75,7 +75,7 @@ test("Web still logged in but empty after real failed searches enters bounded HA
   assert.match(agent, /if \(!search\.SearchClicked\) return false;/);
   assert.match(agent, /_e278LastNonEmptyMs <= 0/);
   assert.match(agent, /_e278LastEmptySearchMs > 60000/);
-  assert.match(pipeline, /SearchMany\(eligible\.Select\(work => work\.Suffix\), true, false, true, 4000\)/);
+  assert.match(pipeline, /SearchManyWithIncidentRecovery\(eligible\.Select\(work => work\.Suffix\),\s*\(\) => D160HasRecoveryBudget\(eligible\)\)/);
   assert.match(pipeline, /var e278Degraded = E278ObserveSearch\(search, eligible\.Count > 0\)/);
   assert.match(pipeline, /search.PicklistCodeCount == 0 && search.SearchClicked &&/);
   assert.match(pipeline, /E278HasRecentPopulatedView\(\)/);
@@ -126,4 +126,38 @@ test("transient incident transport failure retries without additional scheduled 
   const repeat = decideIncident(claimed.state, "FAILED", id1, now + 61000);
   assert.equal(repeat.shouldSend, false);
   assert.equal(repeat.status, "SUPPRESSED_ACTIVE_INCIDENT");
+});
+
+test("E543 uses one bounded F5 before functional incident notification, never after a final Confirm", () => {
+  const browser = read("relay-agent/SupraConfirmBrowser.cs");
+  const pipeline = read("relay-agent/D160ConfirmPipeline.cs");
+  const agent = read("relay-agent/D173E278ConfirmIncident.cs");
+  const recovery = browser.slice(browser.indexOf("internal SupraBrowserSearchResult SearchManyWithIncidentRecovery("), browser.indexOf("internal SupraBrowserSearchResult SearchMany(IEnumerable"));
+  assert.match(recovery, /SearchMany\(terms, true, false, false, 4000\)/);
+  assert.equal((recovery.match(/IssueConfirmReloadNowNoLock\(/g) || []).length, 1);
+  assert.match(recovery, /!_e543IncidentReloadUsed && hasRecoveryBudget != null && hasRecoveryBudget\(\)/);
+  assert.match(recovery, /E543CanReloadConfirmNoLock\(\) && hasRecoveryBudget\(\)/);
+  assert.match(recovery, /WaitForForcedConfirmReloadNoLock\(TimeSpan.FromMilliseconds\(4000\)\)/);
+  assert.ok(recovery.indexOf("IssueConfirmReloadNowNoLock(") < recovery.indexOf("var recovered = SearchMany("));
+  assert.match(recovery, /if \(recovered.PicklistCodeCount > 0\)\s*_e543IncidentReloadUsed = false/);
+  assert.match(recovery, /D160DiagnosticTelemetry.DirtyAfterConfirm/);
+  assert.match(recovery, /IncidentReloadFailed = !loginRequired/);
+  assert.doesNotMatch(recovery, /ConfirmManyExact\(|ConfirmExact\(/);
+  assert.match(agent, /search.IncidentReloadAttempted && search.IncidentReloadFailed/);
+  assert.match(agent, /_e278EmptySearchStrikes >= 2 && !_e278ConfirmDegraded && search.IncidentReloadAttempted/);
+  assert.match(pipeline, /D160HasRecoveryBudget\(eligible\)/);
+  assert.match(pipeline, /VerifyPrimaryBeforeMutation\(session\)/);
+});
+
+test("E543 keeps empty queue and Search interaction fault distinct; stale disabled UI cannot restore health", () => {
+  const browser = read("relay-agent/SupraConfirmBrowser.cs");
+  const agent = read("relay-agent/D173E278ConfirmIncident.cs");
+  assert.match(browser, /if \(initialFailure != null \|\| retryFailed\)/);
+  assert.match(browser, /retryFailed = retryStarted;/);
+  assert.match(browser, /SearchClicked = false, \/\/ technical fault/);
+  assert.match(browser, /initial\.RecoveryReloaded = initial\.RecoveryReloaded \|\| attemptedThisSearch/);
+  assert.match(browser, /if \(attemptedThisSearch && E543HasLoginMarkerNoLock\(\)\)\s*initial\.SearchClicked = false/);
+  assert.match(browser, /searchActionableCount: search\.filter\(e => !e\.disabled && e\.getAttribute\('aria-disabled'\) !== 'true'\)\.length/);
+  assert.match(agent, /state\.Ready && state\.PicklistCodeCount > 0 && state\.SearchActionableCount == 1/);
+  assert.match(agent, /_e278EmptySearchStrikes >= 2 && !_e278ConfirmDegraded && search\.IncidentReloadAttempted/);
 });

@@ -1,23 +1,146 @@
 {
-  "schema_version": 1,
-  "parallel_pda_1032_deletion": {
-    "date_vn": "2026-12-14",
-    "pr": 1032,
-    "launcher_pr": 48,
-    "branch": "feature/pda-manager-deletion-protocol",
-    "base_main_sha": "e10176ef1b7ac7cef74a0964cd26cf8703343051",
-    "scope": "PDA_DEVICE_DELETION_PROTOCOL_AND_MANAGER_SYNCHRONIZATION_ONLY",
-    "code": "CANDIDATE",
-    "ci": "RELAY_AND_LAUNCHER_PRIOR_HEAD_PASS__FULL_SCOPE_RECHECK_PENDING",
-    "release": "BLOCKED__NO_PRODUCTION_GRANT",
-    "rollout_scope": "ALL",
-    "required": false,
+  "d173_e543_agent197": {
+    "checkpoint": "D173-E543",
+    "pr": 1033,
+    "branch": "docs/d173-e543-agent195-search-stall-field-intake",
+    "base_sha": "e7a91c7d4f00fedbfcadb3e020a0b3936e681263",
+    "target_version": 197,
+    "prior_scoped_ci": {
+      "source_sha": "e6df9b91d6451f850c7444fe938eaeb7282e3569",
+      "run_id": 49478358843,
+      "native_and_incident_regression_pass": true,
+      "total_workflow_success": 22,
+      "total_workflow_failure": 16,
+      "total_workflow_skipped": 27,
+      "new_exact_ci_required": true
+    },
+    "owner_code_approved": true,
+    "owner_release_approved": true,
+    "status": "E543_SCOPED_CI_PASS__BASELINE_FAILURE_REVIEW_COMPLETE__EXACT_FINAL_CI_RELEASE_PENDING",
+    "live_prior_release": {
+      "tag": "relay-agent-v196",
+      "source_sha": "f6a140d0721da32dacb706f88d04a9a03bbfccb8",
+      "exe_sha256": "c41be441c41155d9c85e5154d541e1bfdd15bd173635d3dec30ff1e916627b53",
+      "tag_channel_asset_match": true,
+      "host_build": 14,
+      "field_pass": false,
+      "owner_pass": false
+    },
+    "code_pass": true,
+    "ci_pass": true,
+    "release_pass": false,
     "field_pass": false,
     "owner_pass": false,
-    "production_deployed": false,
-    "d172": "INDEPENDENT_HOLD",
-    "stable": "OWNER_GATED"
+    "release_scope": "C# Agent only; D172 HOLD; Stable OWNER_GATED; no Worker/Host/Lite change",
+    "ci_scope": "REQUIRED_COMPONENT_WORKFLOWS_PASS_ON_REVIEWED_HEAD__NOT_GLOBAL_PASS__FINAL_METADATA_HEAD_RECHECK_REQUIRED",
+    "release_failure_review": {
+      "source_sha": "78baaf4c2050492f1aed63c5cebc977bca741fe6",
+      "base_sha": "e7a91c7d4f00fedbfcadb3e020a0b3936e681263",
+      "verified": true,
+      "required_checks_excluded": false,
+      "nonblocking_run_ids": {
+        "D173 E190 Agent native Web Confirm CODE ONLY": 49514639641,
+        "UI Design Guard": 49514641208,
+        "D173 E278 Agent194 Confirm HA Owner Alert": 49514639616,
+        "D173 E084 Agent153 Usage/Sidebar safety": 49514639697,
+        "D167 predeploy product verify (no deployment)": 49514639617,
+        "D173 E149 Agent170 CODE ONLY Activity Web Tab D172 Guard": 49514640115,
+        "D170 Official Client Host Compatibility": 49514641448,
+        "D173-E060 VPS Usage Agent Isolation & Regression": 49514640257,
+        "D173 E192 Agent187 protected release": 49514641392,
+        "D169 Agent Web Tab Canary Guard": 49514639654,
+        "D173-E052 Zero-New-Usage and Agent Layout Guard": 49514639909,
+        "D173 E032 UI Code Only Guard": 49514641517,
+        "D173 E019 official-only source and D172 regression": 49514641247
+      },
+      "failed_jobs": {
+        "D173 E190 Agent native Web Confirm CODE ONLY": {
+          "source": [
+            "E190 browser, auth and scope regression"
+          ]
+        },
+        "UI Design Guard": {
+          "legacy-operational-v2": [
+            "Validate Legacy Operational UI V2 source invariants"
+          ]
+        },
+        "D173 E278 Agent194 Confirm HA Owner Alert": {
+          "source": [
+            "Owner scope, authority and branch continuity"
+          ]
+        },
+        "D173 E084 Agent153 Usage/Sidebar safety": {
+          "usage-agent153-regression": [
+            "Source and secrecy guards"
+          ]
+        },
+        "D167 predeploy product verify (no deployment)": {
+          "web-service": [
+            "D167 Web Owner-NOT-PASS cross-screen UX consistency"
+          ]
+        },
+        "D173 E149 Agent170 CODE ONLY Activity Web Tab D172 Guard": {
+          "source": [
+            "Historical E150 receipt or E152 code-only authority; never authorize v171 release"
+          ]
+        },
+        "D170 Official Client Host Compatibility": {
+          "compatibility": [
+            "Validate official API, trusted OTA and retained legacy bridge"
+          ]
+        },
+        "D173-E060 VPS Usage Agent Isolation & Regression": {
+          "vps-usage-scope": [
+            "Provider read-only security, VPS auth and existing Agent theme contract"
+          ]
+        },
+        "D173 E192 Agent187 protected release": {
+          "source": [
+            "Owner source scope, native tab and deterministic roster tests"
+          ]
+        },
+        "D169 Agent Web Tab Canary Guard": {
+          "tab-contract": [
+            "No second WMS session or channel release"
+          ]
+        },
+        "D173-E052 Zero-New-Usage and Agent Layout Guard": {
+          "no_new_usage_layout": [
+            "Source contract - zero additional runtime network calls"
+          ]
+        },
+        "D173 E032 UI Code Only Guard": {
+          "ui-source": [
+            "Verify owner-approved scope without deploying"
+          ]
+        },
+        "D173 E019 official-only source and D172 regression": {
+          "source": [
+            "Shell and exact source domain tests (no provider mutation)"
+          ]
+        }
+      },
+      "baseline_review_run_id": 49514641279,
+      "baseline_review_job_id": 152437997982,
+      "classification": "13 actual failed workflow jobs/steps reviewed; immutable base signature matches; none is a required component workflow or main ruleset status. Historical failures remain FAIL.",
+      "ruleset_id": 23574276,
+      "required_runs": {
+        "E543": 49514641279,
+        "Authority": 49514639747,
+        "Continuity": 49514640342,
+        "D172": 49514640108,
+        "E175": 49514641415,
+        "E541 native": 49514639667,
+        "E541 security": 49514639821
+      },
+      "workflow_counts": {
+        "success": 25,
+        "failure": 13,
+        "skipped": 27
+      }
+    }
   },
+  "schema_version": 1,
   "parallel_pda_1031_field_feedback": {
     "date_vn": "2026-12-14",
     "pr": 1031,
@@ -939,7 +1062,7 @@
     "canonical_manifest": "ops/authority-manifest.json",
     "verified_date": "2026-09-18"
   },
-  "last_updated": "2026-12-12",
+  "last_updated": "2026-12-15",
   "owner_ui_review": {
     "status": "D115_TECHNICAL_RUNTIME_RELEASE_PASS__OA035_FIELD_READY",
     "phase": "D115_OWNER_FIELD_REVIEW",
@@ -7735,18 +7858,18 @@
     "protocol": "docs/CHANGE_CONTINUITY_PROTOCOL.md",
     "current_change_id": "D173",
     "journal": "ops/change-continuity/D173.json",
-    "working_branch": "release/d173-e542-agent-lite-100",
-    "pr": 1021,
-    "latest_checkpoint_id": "D173-E542",
-    "checkpoint_date_vn": "2026-12-12",
+    "working_branch": "docs/d173-e543-agent195-search-stall-field-intake",
+    "pr": 1033,
+    "latest_checkpoint_id": "D173-E548",
+    "checkpoint_date_vn": "2026-12-15",
     "capture_policy": "AGGREGATE_ALL_MATERIAL_FACTS_IN_ATOMIC_BATCH__VERIFY_READBACK__NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
-    "owner_release_gate": "E542_OWNER_APPROVED_LITE_SCOPED_ROLLOUT__MANDATORY_GATES_RETAINED",
+    "owner_release_gate": "E543_OWNER_EXPLICIT_AGENT_ONLY_RELEASE_APPROVED__MANDATORY_GATES_RETAINED",
     "repo_not_available": "REPO_NOT_VERIFIED__NO_INFERRED_STATUS_OR_MUTATION",
     "write_not_available": "CHECKPOINT_NOT_SAVED__DO_NOT_CLAIM_DURABLE",
-    "working_pr": 1021,
-    "active_working_branch": "release/d173-e542-agent-lite-100",
-    "working_pr_lifecycle": "E542_LITE_100_OFFICIAL_RELEASE_PASS__FIELD_USAGE_OWNER_PENDING",
+    "working_pr": 1033,
+    "active_working_branch": "docs/d173-e543-agent195-search-stall-field-intake",
+    "working_pr_lifecycle": "E543_SCOPED_CI_PASS__BASELINE_FAILURE_REVIEW_COMPLETE__EXACT_FINAL_CI_RELEASE_PENDING",
     "cleanup_branch": "chore/d173-e540-cancellation-receipt"
   },
   "d167_web_visual_layout_20261012": {
@@ -16168,8 +16291,7 @@
     "field_pass": false,
     "owner_pass": false,
     "production_deployed": false
-  }
-,
+  },
   "parallel_pda_unified_lock_receipt": {
     "date_vn": "2026-12-13",
     "status": "SOURCE_CANDIDATE_CI_PENDING",
@@ -16184,5 +16306,23 @@
     "field_pass": false,
     "owner_pass": false,
     "production_deployed": false
+  },
+  "parallel_pda_1032_deletion": {
+    "date_vn": "2026-12-14",
+    "pr": 1032,
+    "launcher_pr": 48,
+    "branch": "feature/pda-manager-deletion-protocol",
+    "base_main_sha": "e10176ef1b7ac7cef74a0964cd26cf8703343051",
+    "scope": "PDA_DEVICE_DELETION_PROTOCOL_AND_MANAGER_SYNCHRONIZATION_ONLY",
+    "code": "CANDIDATE",
+    "ci": "RELAY_AND_LAUNCHER_PRIOR_HEAD_PASS__FULL_SCOPE_RECHECK_PENDING",
+    "release": "BLOCKED__NO_PRODUCTION_GRANT",
+    "rollout_scope": "ALL",
+    "required": false,
+    "field_pass": false,
+    "owner_pass": false,
+    "production_deployed": false,
+    "d172": "INDEPENDENT_HOLD",
+    "stable": "OWNER_GATED"
   }
 }

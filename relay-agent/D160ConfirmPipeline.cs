@@ -110,7 +110,8 @@ namespace SupraInventoryRelayAgent
             {
                 search = eligible.Count == 0
                     ? new SupraBrowserSearchResult { Result = "NOT_FOUND" }
-                    : _supraBrowser.SearchMany(eligible.Select(work => work.Suffix), true, false, true, 4000);
+                    : _supraBrowser.SearchManyWithIncidentRecovery(eligible.Select(work => work.Suffix),
+                        () => D160HasRecoveryBudget(eligible));
                 if (eligible.Count > 0 && search.PicklistCodeCount > 0) MarkD157WmsProof();
             }
             catch (Exception ex)

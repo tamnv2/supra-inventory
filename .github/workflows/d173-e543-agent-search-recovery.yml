@@ -1,0 +1,86 @@
+name: D173 E543 Agent Search Recovery Source CI
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "relay-agent/**"
+      - "tests/d173-e278-confirm-incident.test.mjs"
+      - "tools/d173_e543_source_review.py"
+      - ".github/workflows/d173-e543-agent-search-recovery.yml"
+permissions:
+  contents: read
+jobs:
+  incident-regression:
+    if: github.head_ref == 'docs/d173-e543-agent195-search-stall-field-intake'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm install --prefix service --ignore-scripts --no-audit --no-fund --no-package-lock
+      - name: Exact E543 scope and preserved incident/HA regressions
+        run: |
+          python3 tools/d173_e543_source_review.py
+          python3 -m py_compile tools/d173_e543_release_gate.py
+          npm run typecheck --prefix service
+          node --test tests/d173-e278-confirm-incident.test.mjs
+          node --test --test-name-pattern="E140 explicit WMS login failure and Web-ready fenced failover" tests/d173-e140-picker-unlock-and-wms.test.mjs
+          node --test tests/d172-*.test.mjs
+          python3 tools/public_repo_secret_guard.py
+      - name: Read-only authority and continuity checks
+        run: |
+          python3 tools/authority_guard.py
+          python3 tools/project_state_guard.py
+          python3 tools/change_continuity_guard.py
+  native:
+    if: github.head_ref == 'docs/d173-e543-agent195-search-stall-field-intake'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "8.0.x"
+      - name: Build C# Agent and unchanged Host
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet build relay-agent-webview2-host/SupraInventoryWebView2Host.csproj -c Release -p:PlatformTarget=x64
+          if ($LASTEXITCODE -ne 0) { throw 'Host native build failed' }
+          dotnet build relay-agent/SupraInventoryRelayAgent.csproj -c Release -p:PlatformTarget=x64
+          if ($LASTEXITCODE -ne 0) { throw 'Agent native build failed' }
+          $exe = (Resolve-Path 'relay-agent/bin/Release/net48/Agent Auto Confirm Pick Pack.exe').Path
+          if ((Get-Item $exe).VersionInfo.FileMinorPart -ne 197) { throw 'Agent197 file version mismatch' }
+          foreach ($arg in @('--startup-smoke','--d173-sku-base-units-self-test','--d167-sku-schedule-self-test','--d167-sku-cdp-replay-self-test','--e100-roster-self-test','--e103-activity-self-test','--d140-sync-safety-self-test','--e541-lite-transport-self-test','--d134-grpc-native-self-test')) {
+            $p = Start-Process -FilePath $exe -ArgumentList $arg -PassThru
+            if (-not $p.WaitForExit(20000)) {
+              try { $p.Kill() } catch {}
+              throw "Agent smoke timeout $arg"
+            }
+            if ($p.ExitCode -ne 0) { throw "Agent smoke fail $arg" }
+          }
+  baseline-review:
+    if: github.head_ref == 'docs/d173-e543-agent195-search-stall-field-intake'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm install --prefix service --ignore-scripts --no-audit --no-fund --no-package-lock
+      - name: Compare existing failing source checks with immutable main base
+        run: python3 tools/d173_e543_source_review.py --baseline-review
+      - uses: actions/upload-artifact@v4
+        with:
+          name: e543-baseline-review
+          path: e543-baseline-review.json
+          if-no-files-found: error
+          retention-days: 7

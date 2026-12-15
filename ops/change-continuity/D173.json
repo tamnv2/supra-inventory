@@ -3,16 +3,16 @@
   "project_key": "supra-inventory",
   "source_repo": "tamnv2/supra-inventory",
   "change_id": "D173",
-  "working_branch": "release/d173-e542-agent-lite-100",
-  "pr": 1021,
+  "working_branch": "docs/d173-e543-agent195-search-stall-field-intake",
+  "pr": 1033,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E542",
-    "date_vn": "2026-12-12",
-    "summary": "Official Agent Lite 1.0.0 EXE and independent OTA verified; field/Usage/Owner pending",
-    "status": "E542_LITE_100_OFFICIAL_RELEASE_PASS__FIELD_USAGE_OWNER_PENDING",
-    "branch": "release/d173-e542-agent-lite-100",
-    "pr": 1021,
+    "id": "D173-E548",
+    "date_vn": "2026-12-15",
+    "summary": "Agent197 exact mandatory CI PASS; all 13 historical failures reviewed; final metadata CI and protected release pending",
+    "status": "E543_SCOPED_CI_PASS__BASELINE_FAILURE_REVIEW_COMPLETE__EXACT_FINAL_CI_RELEASE_PENDING",
+    "branch": "docs/d173-e543-agent195-search-stall-field-intake",
+    "pr": 1033,
     "field_pass": false,
     "owner_pass": false
   },
@@ -12403,6 +12403,119 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E543",
+      "date_vn": "2026-12-15",
+      "kind": "OWNER_COMMAND",
+      "topic": "Agent Web Confirm Search stall: bounded F5 before incident email, C# v197 upgrade and protected release",
+      "status": "OWNER_AGENT197_RELEASE_APPROVED__SOURCE_REPAIR_CI_PENDING__FIELD_OWNER_PENDING",
+      "owner_approval": true,
+      "branch": "docs/d173-e543-agent195-search-stall-field-intake",
+      "baseline": "Official C# v196 tag f6a140d0721da32dacb706f88d04a9a03bbfccb8; Agent and Host14 tree identical to main e10176ef1b7ac7cef74a0964cd26cf8703343051. D171 limited accepted project base unchanged.",
+      "facts": [
+        "Owner reports that after unlocking the Agent browser, the Web Confirm Search control could not be operated; manual F5 restored normal data.",
+        "Exact v195 D160ConfirmPipeline.cs catches a SearchMany exception as BROWSER_DOM_ERROR and returns before E278ObserveSearch; E278 requires a recorded Search click for its repeated zero-table detector. SupraConfirmBrowser.cs calls ClickExactButtonNoLock before marking SearchClicked and before existing bounded empty-table self-heal.",
+        "This is a potential detection/recovery gap, not proof of the actual runtime exception or WMS root cause. No live log or email delivery evidence examined.",
+        "Prior E543 source/native jobs PASS on 11af4d34; actual browser incident and live mail delivery still unverified.",
+        "Live v196 tag and OTA asset digest match; previous v195 index is historical and cannot establish installed versions. Exact main Agent/Host trees equal v196.",
+        "Prior candidate continuity failed unsupported kind and stale checkpoint date; corrected with valid Owner command entry and synchronized current pointers. Prior legacy E278 version gate denies v194 grant reuse; no old release permission reused."
+      ],
+      "proposal": [
+        "Reuse existing bounded Page.reload before any Confirm mutation for verified Search interaction failure/unresponsive state, then retry Search once within existing request budget; distinguish normal empty/missing results from technical failures.",
+        "If recovery fails, feed proven pre-click functional outage into existing E278 PRIMARY incident/HA/dedup policy. No new polling, no new provider resources; do not replay uncertain final Confirm."
+      ],
+      "next_action": "Verify corrected exact-head authority, continuity, E543 Windows/regression and D172 gates; review failed historic checks without waiving required checks; protected Agent-only release with rollback/tag/channel digest verification. FIELD and Owner acceptance remain pending.",
+      "prior_status": "FIELD_REPORTED__ROOT_CAUSE_UNVERIFIED__PROPOSAL_ONLY",
+      "owner_code_approved": true,
+      "owner_release_approved": true,
+      "implementation_scope": "Agent C# only: bounded pre-mutation F5, existing incident/HA gating, version 197 and mandatory protected release after exact CI; no Worker, Host14, Lite, D172, Firebase, Stable or new resources.",
+      "implementation": [
+        "Separate a Search interaction exception from an empty queue; keep two independent empty Search observations and recent populated-view evidence.",
+        "Reuse one bounded Page.reload per episode before notification, retain login expiry and generation/ACK fences, no polling or final Confirm replay.",
+        "Existing local readiness sample counts actionable Search controls; stale rows with disabled Search no longer count as recovered.",
+        "Correct continuity schema/date and bind v197 source to exact official v196-compatible base."
+      ],
+      "evidence": "Owner field report and 2026-12-15 explicit code/release command; PR1033 head 11af4d345af4a0e2a685860a69ac2fdaa9358dd9; E543 run 49475786897 both jobs PASS; continuity job 152306895585 failed unsupported journal kind. D172 isolation run 49475787016 and authority 49475786839 PASS. Live v196 tag/channel EXE SHA256 c41be441c41155d9c85e5154d541e1bfdd15bd173635d3dec30ff1e916627b53. v197 tag absent at preflight."
+    },
+    {
+      "id": "D173-E544",
+      "date_vn": "2026-12-15",
+      "kind": "TEST",
+      "topic": "Agent197 exact source CI and protected release gap",
+      "status": "NATIVE_AND_REGRESSIONS_PASS__CONTINUITY_METADATA_REPAIR__RELEASE_BLOCKED",
+      "owner_approval": true,
+      "facts": [
+        "Owner renews completion of Agent197. Live PR1033 exact e6df9b91d6451f850c7444fe938eaeb7282e3569: E543 run49478358843 both jobs PASS; Authority49478359431, State/continuity49478359490, D172 isolation49478358635 PASS. Total 65 terminal workflows: 22 success, 16 failure, 27 skipped. No global CI PASS.",
+        "Ruleset23574276 active strict main requires authority and continuity; classic branch-protection API 403. E278 old v194 gate denies; E192 old v187 gate denies; E541 scoped guard denies unrelated branch; E541 native Agent build succeeds but historical FileMinorPart=196 pin fails; E175 existing contract assertion fails, exact base comparison required. Do not waive or edit historical guards.",
+        "Live v197 release absent (404); v196 tag and inventory-channel EXE same SHA256 c41be441c41155d9c85e5154d541e1bfdd15bd173635d3dec30ff1e916627b53; Host14 manifest digest ab75e07f48cd076ded0de314167262288783bde3416ea021f107aa932341d1d1. No release mutation.",
+        "This batch adds independent immutable-base source diagnostic reusing existing baseline signature helper, exact PR and allowed-file scope guard, retained E278/E140 and D172 tests, Worker typecheck, public secret guard, native version check and three existing SKU smokes. No new runtime behavior or provider resource; historical workflow failures remain visible; evidence only, not a waiver.",
+        "Exact a9f20c5 CI completed: 19 success, 19 failure, 27 skipped; E543 native and baseline-review jobs PASS, incident regression 10/10, E140 1/1, D172 83/83, secret and authority checks PASS. E543 incident job, Project State continuity and E022 fail because the previous checkpoint used invalid entry ID syntax; prior checkpoint also used an array for evidence where guard requires string. Correct journal schema and synchronized pointers without altering any guard or runtime code.",
+        "E543 baseline diagnostic reports 11 matching inherited source failures, E084 first guard BOTH_PASS and E175 REVIEW_REQUIRED. These signatures alone do not waive full workflow failures; E084 remaining guards, E175, E541 and other unresolved applicable checks need review. v197 tag absent and v196 channel digest unchanged at readback."
+      ],
+      "next_action": "Verify corrected journal CI, reconcile remaining exact workflow failures and complete E543 protected release gate before merge/publication. No field or Owner PASS.",
+      "evidence": "https://github.com/tamnv2/supra-inventory/pull/1033; https://github.com/tamnv2/supra-inventory/actions/runs/49478358843; https://github.com/tamnv2/supra-inventory/actions/runs/49478359490; https://github.com/tamnv2/supra-inventory/actions/runs/49478358635; https://github.com/tamnv2/supra-inventory/actions/runs/49487685167; https://github.com/tamnv2/supra-inventory/actions/runs/49487684650; https://github.com/tamnv2/supra-inventory/actions/runs/49487685372"
+    },
+    {
+      "id": "D173-E545",
+      "date_vn": "2026-12-15",
+      "kind": "TEST",
+      "topic": "Agent197 protected release gate and current-version regression scope",
+      "status": "EXACT_PRIOR_SOURCE_CI_PASS__CURRENT_GATE_CANDIDATE_PENDING",
+      "owner_approval": true,
+      "facts": [
+        "Owner renewed Agent197 implementation and release on 2026-12-15. Exact c8b5a117debcbc5f5276f4ceaf5b5212e242c769 CI 22 success, 16 failure, 27 skipped; E543 49509821432, authority 49509821408, continuity 49509821332, D172 isolation 49509821410 all PASS.",
+        "E175 contract test #2 takes obsolete UI fallback for v197; current branch retains same v196 40/60 and 70/30 assertions, explicit E543 source authority and historical E175 denial for all components. E541 auth tests and native build succeeded before scope/version mismatch; E543 exact source scope now selects v197 and rejects historical E541 grants, preserving all existing tests. E084 actual first failing command is E060 VPS scope guard, not E084 source guard; baseline diagnostic corrected and E149 version evidence added.",
+        "Add independent Agent-only protected v197 workflow and release gate using prior v196 release path, config injection and smokes, exact two-parent main merge/source SHA, current mandatory CI, prior v196 and Host14 rollback checks, tag/channel digest and source readback. No Worker/Host/Lite/D172/Stable deployment, no resource changes; no historical grant reuse. Any unreviewed failure remains blocking. This is source candidate only; no release or Owner/field PASS."
+      ],
+      "next_action": "Verify exact new CI and actual failure signatures; complete immutable review receipt if every remaining failure is proven unrelated and not mandatory, then protected PR merge with exact marker and verified release/OTA readback.",
+      "evidence": "https://github.com/tamnv2/supra-inventory/actions/runs/49509821432; https://github.com/tamnv2/supra-inventory/actions/runs/49509821332; https://github.com/tamnv2/supra-inventory/actions/runs/49509821471; https://github.com/tamnv2/supra-inventory/actions/runs/49509821371; https://github.com/tamnv2/supra-inventory/actions/runs/49509821451"
+    },
+    {
+      "id": "D173-E546",
+      "date_vn": "2026-12-15",
+      "kind": "TECHNICAL_FINDING",
+      "topic": "Reconcile Agent197 PR with newly merged PDA main",
+      "status": "BASE_ADVANCED__MERGE_CONFLICT_RECONCILED__EXACT_CI_REQUIRED",
+      "owner_approval": true,
+      "facts": [
+        "PR1032 independently merged main e7a91c7d4f00fedbfcadb3e020a0b3936e681263 after Agent197 candidate b0ef3be769c2769404667897e75e697a3fdea5c3. GitHub PR1033 mergeable_state dirty; no pull_request runs on b0ef3be, only two failed push workflows. Old exact PR CI does not authorize release against changed main.",
+        "Merge current main into existing Agent branch without force push; preserve independent PR1032 source, workflow and state changes, combine only overlapping E175/E541 workflows and project-state, pin new immutable base for E543 scope/release/diagnostic checks. Add full git history to native E541 candidate checkout for exact source validation. Accepted D171 base unchanged; no PDA or Worker deployment by E543.",
+        "Previous code/release authorization remains Agent-only. Require fresh exact CI including required gates and actual historical failure review, retain v196/Host14 rollback and all existing scope checks."
+      ],
+      "next_action": "Verify merge tree diff versus new main and exact new CI; resolve remaining blockers before protected PR merge and OTA.",
+      "evidence": "https://github.com/tamnv2/supra-inventory/pull/1032; https://github.com/tamnv2/supra-inventory/pull/1033; https://github.com/tamnv2/supra-inventory/actions/runs/49510868260; https://github.com/tamnv2/supra-inventory/actions/runs/49510866091"
+    },
+    {
+      "id": "D173-E547",
+      "date_vn": "2026-12-15",
+      "kind": "TEST",
+      "topic": "Agent197 exact CI on current main and Windows UTF-8 guard repair",
+      "status": "SCOPED_CI_PROGRESS__WINDOWS_GUARD_ENCODING_REPAIR__RELEASE_BLOCKED",
+      "owner_approval": true,
+      "facts": [
+        "Owner renews completion and release of v197. Exact 6836df754e2c4bb560971832fc80e95674fdb19d PR1033 on base e7a91c7d4f00fedbfcadb3e020a0b3936e681263: 24 success, 14 failure, 27 skipped. E543 all three jobs, E175 all four jobs, E541 scoped auth all four jobs, Authority, Continuity and D172 Isolation PASS.",
+        "E541 native-lite PASS; native-agent196 job 152427847019 compiled v197 but source guard failed reading UTF-8 using Windows default cp1252 at line 68. Correct explicit UTF-8 in both E543 source and protected release guards; no test assertions removed, no runtime source changes, no old release grant reuse.",
+        "On exact new base, baseline-review job 152427849099 reports 12 matching inherited failing command signatures; E175 BOTH_PASS. E149 actual historical version denial is unchanged and separately compared; add explicit log for its comparison. All 13 remaining failed workflow jobs/steps were read. E084/E060 historical version guard, E052 old layout, E192/E278 historical version denial, E149 old allowlist; D169 old HWND assertion and E190 obsolete renderer/layout; E032 Web version, D170/E019 old domain/fleet, D167 Web UX and UI Design old layout. These are diagnostic failures, not global PASS or blanket waiver. Current mandatory checks and exact-head review receipt remain required before merge.",
+        "Live inventory-channel EXE v196 digest c41be441c41155d9c85e5154d541e1bfdd15bd173635d3dec30ff1e916627b53 and Host14 manifest digest ab75e07f48cd076ded0de314167262288783bde3416ea021f107aa932341d1d1 unchanged. D172 HOLD, Stable OWNER_GATED, accepted D171 unchanged; no provider mutation."
+      ],
+      "next_action": "Verify fresh CI for UTF-8 correction, including E541 native Windows and protected component gates. Reconcile exact source baseline artifact and remaining failed job/step evidence into reviewed release receipt only if unrelated to current safety/required gates, then protected merge and release/OTA readback.",
+      "evidence": "https://github.com/tamnv2/supra-inventory/actions/runs/49511701364; https://github.com/tamnv2/supra-inventory/actions/runs/49511700687/job/152427847019; https://github.com/tamnv2/supra-inventory/actions/runs/49511701518; https://github.com/tamnv2/supra-inventory/actions/runs/49511700561; https://github.com/tamnv2/supra-inventory/actions/runs/49511701521; https://github.com/tamnv2/supra-inventory/actions/runs/49511701694; https://github.com/tamnv2/supra-inventory/actions/runs/49511701523"
+    },
+    {
+      "id": "D173-E548",
+      "date_vn": "2026-12-15",
+      "kind": "TEST",
+      "topic": "Agent197 exact scoped CI and immutable baseline failure receipt",
+      "status": "E543_SCOPED_CI_PASS__BASELINE_FAILURE_REVIEW_COMPLETE__EXACT_FINAL_CI_RELEASE_PENDING",
+      "owner_approval": true,
+      "facts": [
+        "Owner renews v197 completion. PR1033 exact 78baaf4c2050492f1aed63c5cebc977bca741fe6 against e7a91c7d4f00fedbfcadb3e020a0b3936e681263 has 25 success / 13 failure / 27 skipped, all terminal. Required E543 incident/native/baseline review, Authority, Continuity, D172, E175 four jobs, E541 two native and four authentication/security jobs PASS.",
+        "Actual failed job logs for all 13 workflows inspected; baseline-review job 152437997982 matches 12 inherited command failures plus E149 unchanged historical version allowlist; E175 BOTH_PASS. Legacy E278/E192/E149 version denials, E084/E060 scope guard, E052 layout, D169 HWND, E190 obsolete renderer, E032 old Web version, D167/UI old layout, D170/E019 fleet assertions remain FAIL, not waived. Main ruleset 23574276 requires authority and continuity; neither failed. Current E543 incident/HA, native, D172, security and component required gates preserved.",
+        "Persist exact run and failed job/step identities in project-state release_failure_review. Only these three metadata files change. Final protected gate must independently compare all exact final HEAD workflow and failure identities with this receipt, no new exclusions, no release until fresh required CI passes. No runtime edits, no deployment, accepted D171 and D172 HOLD/Stable OWNER_GATED unchanged."
+      ],
+      "next_action": "Verify this metadata-only commit and new exact CI; if all mandatory gates and historical failure signatures match, protected exact PR merge with E543 release marker and verify v197 tag, EXE and OTA rollback/readback. FIELD/OWNER pending.",
+      "evidence": "https://github.com/tamnv2/supra-inventory/pull/1033; https://github.com/tamnv2/supra-inventory/actions/runs/49514641279; https://github.com/tamnv2/supra-inventory/actions/runs/49514639747; https://github.com/tamnv2/supra-inventory/actions/runs/49514640342; https://github.com/tamnv2/supra-inventory/actions/runs/49514641415; https://github.com/tamnv2/supra-inventory/actions/runs/49514639667; https://github.com/tamnv2/supra-inventory/actions/runs/49514639821"
     }
   ],
   "resume": {

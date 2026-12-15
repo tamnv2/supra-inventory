@@ -1,9 +1,37 @@
 {
+  "agent197_candidate": {
+    "checkpoint": "D173-E543",
+    "pr": 1033,
+    "branch": "docs/d173-e543-agent195-search-stall-field-intake",
+    "base_sha": "e7a91c7d4f00fedbfcadb3e020a0b3936e681263",
+    "target_version": 197,
+    "owner_code_approved": true,
+    "owner_release_approved": true,
+    "status": "E543_SCOPED_CI_PASS__BASELINE_FAILURE_REVIEW_COMPLETE__EXACT_FINAL_CI_RELEASE_PENDING",
+    "live_prior_release": {
+      "tag": "relay-agent-v196",
+      "source_sha": "f6a140d0721da32dacb706f88d04a9a03bbfccb8",
+      "exe_sha256": "c41be441c41155d9c85e5154d541e1bfdd15bd173635d3dec30ff1e916627b53",
+      "tag_channel_asset_match": true,
+      "host_build": 14,
+      "field_pass": false,
+      "owner_pass": false
+    },
+    "code_pass": true,
+    "ci_pass": true,
+    "release_pass": false,
+    "field_pass": false,
+    "owner_pass": false,
+    "release_scope": "C# Agent only; D172 HOLD; Stable OWNER_GATED; no Worker/Host/Lite change",
+    "ci_scope": "REVIEWED_HEAD_ONLY__FINAL_CI_PENDING",
+    "reviewed_source_sha": "78baaf4c2050492f1aed63c5cebc977bca741fe6",
+    "baseline_review_run_id": 49514641279
+  },
   "schema_version": 1,
   "project_key": "supra-inventory",
   "repository": "tamnv2/supra-inventory",
   "snapshot_kind": "DERIVED_READ_OPTIMIZED_INDEX__VERIFY_AGAINST_LIVE_GITHUB",
-  "as_of_vn": "2026-12-12",
+  "as_of_vn": "2026-12-15",
   "accepted_base_change_id": "D171",
   "active_change_id": "D173",
   "pending_web_rollback": {
@@ -18,15 +46,15 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E542",
-    "pr": 1021,
-    "branch": "release/d173-e542-agent-lite-100",
-    "status": "E542_LITE_100_OFFICIAL_RELEASE_PASS__FIELD_USAGE_OWNER_PENDING",
+    "checkpoint_id": "D173-E548",
+    "pr": 1033,
+    "branch": "docs/d173-e543-agent195-search-stall-field-intake",
+    "status": "E543_SCOPED_CI_PASS__BASELINE_FAILURE_REVIEW_COMPLETE__EXACT_FINAL_CI_RELEASE_PENDING",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,
     "owner_pass": false,
-    "scope": "Core Agent Lite 1.0.0 official portable EXE and independent OTA verified; field and Usage pending"
+    "scope": "Agent v197 recovery candidate; prior live v196 verified separately; v195 historical baseline pointer not promoted"
   },
   "web3311_release_candidate": {
     "change_id": "D173-E223",

@@ -47,7 +47,16 @@ jobs:
         run: node --test tests/d173-e541-agent-lite-auth.test.mjs tests/d173-e541-agent-lite-relay.test.mjs tests/d173-e541-agent-lite-core.test.mjs
       - name: Exact E541 source scope only (no release authorization)
         run: |
-          if { [ "$GITHUB_HEAD_REF" = "feat/pda-manager-040-relay" ] || [ "$GITHUB_HEAD_REF" = "feat/pda-relay-simple-enrollment-042" ] || [ "$GITHUB_HEAD_REF" = "feat/pda-owner-maintenance-contract" ] || [ "$GITHUB_HEAD_REF" = "feat/pda-realtime-lock-contract" ] || [ "$GITHUB_HEAD_REF" = "feature/pdam-unified-lock-receipt" ] || [ "$GITHUB_HEAD_REF" = "fix/pda-reapproval-2026-12-14" ] || [ "$GITHUB_HEAD_REF" = "feature/pda-manager-deletion-protocol" ]; }; then
+          if [ "$GITHUB_HEAD_REF" = "docs/d173-e543-agent195-search-stall-field-intake" ]; then
+            python3 tools/d173_e543_source_review.py
+            set +e
+            denial="$(python3 tools/d173_e541_source_guard.py 2>&1)"
+            result=$?
+            set -e
+            test "$result" -ne 0
+            printf '%s\n' "$denial" | grep -q 'E541_SOURCE_DENIED: PR/branch'
+            echo 'E543_AGENT_ONLY_SOURCE_PASS__E541_AUTH_REGRESSION_RETAINED__NO_LITE_RELEASE'
+          elif { [ "$GITHUB_HEAD_REF" = "feat/pda-manager-040-relay" ] || [ "$GITHUB_HEAD_REF" = "feat/pda-relay-simple-enrollment-042" ] || [ "$GITHUB_HEAD_REF" = "feat/pda-owner-maintenance-contract" ] || [ "$GITHUB_HEAD_REF" = "feat/pda-realtime-lock-contract" ] || [ "$GITHUB_HEAD_REF" = "feature/pdam-unified-lock-receipt" ] || [ "$GITHUB_HEAD_REF" = "fix/pda-reapproval-2026-12-14" ] || [ "$GITHUB_HEAD_REF" = "feature/pda-manager-deletion-protocol" ]; }; then
             set +e
             denial="$(python3 tools/d173_e541_source_guard.py 2>&1)"
             result=$?
