@@ -5,7 +5,7 @@ Package `vn.supra.sessionlinktest`, Android 10+. Separate from production Báo h
 ## Exact QA configuration (fail closed if missing)
 - Build the QA APK with SESSION_LINK_FIREBASE_API_KEY, SESSION_LINK_QA_EMPLOYEES (dedicated existing Picker QA accounts), SESSION_LINK_LAUNCHER_CERT (SHA-256 signer of the exact Launcher APK).
 - Build the paired Launcher with SESSION_LINK_QA_CERT (SHA-256 signer of the exact QA APK). Debug signing can change between independent CI builds; never reuse a stale pin. Do not change production signing or share passwords.
-- Server binding PDA_SESSION_LINK_QA_SCOPE_JSON is a JSON array, max 20 unique device keys, one exact `{device_key, employee_code, cert_hash}` per designated QA PDA; use actual approved QA identities and exact QA APK signer. Missing/invalid scope denies all QA exchange routes. No operational account is implicitly included. Do not configure or deploy the binding before the exact release gate and Owner QA scope are confirmed.
+- Server binding PDA_SESSION_LINK_QA_SCOPE_JSON is a JSON array, max 20 unique device keys, one exact `{device_key, employee_codes, cert_hash}` per designated QA PDA (1–20 dedicated QA MNVs for employee-switch tests); use actual approved QA identities and exact QA APK signer. Missing/invalid scope denies all QA exchange routes. No operational account is implicitly included. Do not configure or deploy the binding before the exact release gate and Owner QA scope are confirmed.
 - Existing Worker paths are unchanged byte-for-byte except the isolated default-denied QA region. Core and existing privileged auth source are protected by CI.
 
 ## Protocol
