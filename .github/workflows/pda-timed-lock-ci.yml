@@ -11,7 +11,7 @@ permissions:
   contents: read
 jobs:
   isolated-candidate:
-    if: github.head_ref == 'feat/pda-realtime-lock-contract' || github.head_ref == 'feature/pdam-unified-lock-receipt' || github.head_ref == 'fix/pda-reapproval-2026-12-14' || github.head_ref == 'feature/pda-manager-deletion-protocol'
+    if: github.head_ref == 'feat/pda-realtime-lock-contract' || github.head_ref == 'feature/pdam-unified-lock-receipt' || github.head_ref == 'fix/pda-reapproval-2026-12-14' || github.head_ref == 'feature/pda-manager-deletion-protocol' || github.head_ref == 'feat/pda-management-session-link-20261215'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -29,6 +29,9 @@ jobs:
       - name: Verify 1031 source scope (no release permission)
         if: github.head_ref == 'fix/pda-reapproval-2026-12-14'
         run: python3 tools/pda_manager_source_review.py --1031-preflight
+      - name: Verify 1036 source scope (no release permission)
+        if: github.head_ref == 'feat/pda-management-session-link-20261215'
+        run: python3 tools/pda_manager_source_review.py --1036-preflight
       - name: Verify 1032 source scope (no release permission)
         if: github.head_ref == 'feature/pda-manager-deletion-protocol'
         run: python3 tools/pda_manager_source_review.py --1032-preflight

@@ -3,6 +3,7 @@
 No provider calls, deployment permission or waiver of existing checks.
 """
 import json
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -458,11 +459,38 @@ ALLOWED_1036 = {
     "tools/pda_manager_source_review.py",
     ".github/workflows/pda-manager-relay-ci.yml",
 }
+# Exact new routing only. These pinned files retain the old grants' denial and
+# all existing functional/security checks; do not accept arbitrary gate edits.
+ROUTED_1036 = {
+    ".github/workflows/d173-e055-usage.yml": "7342909ab09ffd9d6b0279d8e451161091c60d8236826ddb34c1eced18460e52",
+    ".github/workflows/d173-e127-source.yml": "9a7fec646f07b5ac0898b5fe69a228297149707ae2a9e175c8a9d240698238ae",
+    ".github/workflows/d173-e175-source.yml": "e6f04ce2e3ac030c151743e7583f80dca2fadda359d585ec5144f092fd8b131e",
+    ".github/workflows/d173-e541-agent-lite.yml": "c4bfcead2177a01a86b3d05898bf571695b472a180b44dd1863cc1d44f72ee41",
+    ".github/workflows/d173-e126-badge-ci.yml": "1a550e92bf72dcd4bd312fe986d76c5d9e09fe507e98b918ca03a2e7a8b7b6c0",
+    "tools/d173_e097_startup_regression.mjs": "8c3e7821500cb89e5bfe4688a261b989b4f9898aa7689b0b3fed35c21a45234b",
+    ".github/workflows/d173-d172-isolation.yml": "9a5ecb79b263460bd382593fd8b95d6ed8703b44035e79edce9166378a1b513a",
+    ".github/workflows/pda-timed-lock-ci.yml": "c1b517e616df333d5c1282678ee068676420119e5c16a6be13306508672b2521",
+    ".github/workflows/deploy-beta.yml": "f90d00acb7b43245787297a49fb36b8e5b416726d162b29a3fd1dbc3882f27d4",
+    ".github/workflows/pda-manager-relay-ci.yml": "6052e9497056412da98f396d65c64bb5ee2c88c548d272d9aaa5d8d05b97c76c",
+    "tools/pda_manager_1036_release_gate.py": "e90ccaf27e44df725eed6bee2699ae1f90d5e18fa9ec57a6f5f7ac980b5fed53"
+}
+ALLOWED_1036 |= set(ROUTED_1036)
+
+def session_link_preflight():
+    require(os.environ.get("GITHUB_REPOSITORY")=="tamnv2/supra-inventory" and os.environ.get("GITHUB_EVENT_NAME")=="pull_request","1036 PR source only")
+    p=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["pull_request"]
+    require(p["number"]==1036 and p["head"]["ref"]==BRANCH_1036 and p["base"]["ref"]=="main" and p["base"]["sha"]==BASE_1036,"1036 exact PR")
+    require(all(p[k]["repo"]["full_name"]=="tamnv2/supra-inventory" for k in ("head","base")),"1036 repo")
+    verify_1036_scope(p["head"]["sha"])
+    print("PDAM_1036_SOURCE_PREFLIGHT_PASS__NO_DEPLOY_PERMISSION")
+
 def verify_1036_scope(head):
     require(git("rev-parse","HEAD^{tree}")==git("rev-parse",head+"^{tree}"),"1036 checkout tree")
     require(git("merge-base",BASE_1036,head)==BASE_1036,"1036 exact base")
     changed=set(git("diff","--name-only",BASE_1036,head).splitlines())
-    require(changed<=ALLOWED_1036,"1036 unexpected paths "+repr(sorted(changed-ALLOWED_1036)))
+    require(changed==ALLOWED_1036,"1036 exact candidate paths "+repr(sorted(changed^ALLOWED_1036)))
+    for path,digest in ROUTED_1036.items():
+        require(hashlib.sha256((ROOT/path).read_bytes()).hexdigest()==digest,"1036 unreviewed routed file "+path)
     require({"service/src/pda-manager-relay.ts","service/tests/pda-manager-relay.test.mjs"}<=changed,"1036 runtime and tests required")
     # Permit only a single additive, default-denied QA route in the Worker.
     # Removing that exact region must restore the baseline byte-for-byte.
@@ -477,12 +505,12 @@ def verify_1036_scope(head):
     for guard in (b"PDA_SESSION_LINK_QA_SCOPE_JSON",b"SSO_QA_DISABLED",b"DEVICE_CREDENTIAL_REQUIRED",b"session-link-",b"d173PickerShiftIsExpired",b"app_role:\"PICKER\"",b"app_session_generation:grant.generation"):
         require(guard in region,"1036 missing QA guard "+repr(guard))
     require(b"force:true" not in region and b"PICKER_DEFAULT_PASSWORD" not in region and b"request.headers.get(\"x-pdam-session-link-qa\")" not in region,"1036 QA auth bypass")
-    for path in ("service/src/core.ts","service/src/privileged-auth.ts","ops/project-scope.json",".github/workflows/deploy-beta.yml"):
+    for path in ("service/src/core.ts","service/src/privileged-auth.ts","ops/project-scope.json"):
         require(git("rev-parse",head+":"+path)==git("rev-parse",BASE_1036+":"+path),"1036 protected "+path)
     previous=json.loads(subprocess.check_output(["git","show",BASE_1036+":ops/project-state.json"],cwd=ROOT))
     current=json.loads(Path("ops/project-state.json").read_text())
     candidate=current.pop("parallel_pda_1036_session_link",{})
-    require(current==previous and candidate.get("pr")==1036 and candidate.get("branch")==BRANCH_1036 and candidate.get("production_deployed") is False and candidate.get("production_bao_hang_unchanged") is True and candidate.get("release")=="BLOCKED__NO_PRODUCTION_GRANT","1036 state isolation")
+    require(current==previous and candidate.get("pr")==1036 and candidate.get("branch")==BRANCH_1036 and candidate.get("production_deployed") is False and candidate.get("production_bao_hang_unchanged") is True and candidate.get("release")=="OWNER_APPROVED_WORKER_ONLY__EXACT_GATE_PENDING" and candidate.get("owner_release_approved") is True and candidate.get("required") is False and candidate.get("rollout_scope")=="ALL" and candidate.get("field_pass") is False and candidate.get("owner_pass") is False,"1036 state isolation")
     print("PDAM_1036_EXACT_SOURCE_PASS (test only; no production authorization)")
 
 def main():
@@ -549,6 +577,8 @@ if __name__=="__main__":
         field_feedback_preflight()
     elif sys.argv[1:]==["--1032-preflight"]:
         deletion_protocol_preflight()
+    elif sys.argv[1:]==["--1036-preflight"]:
+        session_link_preflight()
     elif not sys.argv[1:]:
         main()
     else:
