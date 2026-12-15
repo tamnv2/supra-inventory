@@ -40,7 +40,17 @@ jobs:
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          if [ "$PR_NUMBER" = 1032 ]; then
+          if [ "$PR_NUMBER" = 1036 ]; then
+            # This candidate has exact source isolation but no production grant.
+            for gate in tools/pda_manager_release_gate.py tools/pda_manager_042_release_gate.py tools/pda_manager_044_release_gate.py tools/pda_manager_1030_release_gate.py tools/pda_manager_1031_release_gate.py tools/pda_manager_1032_release_gate.py; do
+              if python3 "$gate" --preflight; then
+                echo "1036 must not inherit historical release grants"; exit 1
+              fi
+              if python3 "$gate" --release; then
+                echo "1036 PR must never authorize production mutation"; exit 1
+              fi
+            done
+          elif [ "$PR_NUMBER" = 1032 ]; then
             # Exact candidate testing only. All existing production grants must deny.
             for gate in tools/pda_manager_release_gate.py tools/pda_manager_042_release_gate.py tools/pda_manager_044_release_gate.py tools/pda_manager_1030_release_gate.py tools/pda_manager_1031_release_gate.py; do
               if python3 "$gate" --preflight; then
@@ -122,6 +132,9 @@ jobs:
           fi
       - name: Relay SQLite and protocol tests
         run: node --test service/tests/pda-manager-relay.test.mjs
+      - name: Session Link reference contract (not integrated auth acceptance)
+        if: github.event.pull_request.number == 1036
+        run: node service/tests/pda-session-link-reference.mjs
       - name: Typecheck existing Worker
         run: |
           npm --prefix service install --no-package-lock --ignore-scripts --no-audit --no-fund
