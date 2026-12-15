@@ -1,5 +1,23 @@
 {
   "schema_version": 1,
+  "parallel_pda_1032_deletion": {
+    "date_vn": "2026-12-14",
+    "pr": 1032,
+    "launcher_pr": 48,
+    "branch": "feature/pda-manager-deletion-protocol",
+    "base_main_sha": "e10176ef1b7ac7cef74a0964cd26cf8703343051",
+    "scope": "PDA_DEVICE_DELETION_PROTOCOL_AND_MANAGER_SYNCHRONIZATION_ONLY",
+    "code": "CANDIDATE",
+    "ci": "RELAY_AND_LAUNCHER_PRIOR_HEAD_PASS__FULL_SCOPE_RECHECK_PENDING",
+    "release": "BLOCKED__NO_PRODUCTION_GRANT",
+    "rollout_scope": "ALL",
+    "required": false,
+    "field_pass": false,
+    "owner_pass": false,
+    "production_deployed": false,
+    "d172": "INDEPENDENT_HOLD",
+    "stable": "OWNER_GATED"
+  },
   "parallel_pda_1031_field_feedback": {
     "date_vn": "2026-12-14",
     "pr": 1031,

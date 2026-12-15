@@ -668,3 +668,80 @@ test("Manager role eligibility is username independent and denies demoted/disabl
   }
   assert.equal(pdaManagerRoleAllowed(null),false);
 });
+
+test("deletion markers are revision ordered, minimal and require a compatible Manager",async()=>{
+  const f=fixture();await f.a("register");await f.a("register",{},f.admin2,"operator-b");
+  await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+  await f.a("enroll",{device_key:f.other,credential_hash:f.hash});
+  // Fixture-only simulated committed deletion; no deletion endpoint is enabled.
+  f.db.prepare("DELETE FROM pdam_device WHERE device_key=?").run(f.key);
+  f.db.prepare("UPDATE pdam_meta SET state_rev=3").run();
+  f.db.prepare("INSERT INTO pdam_device_deleted VALUES(?,?)").run(f.key,3);
+  const legacy=await f.a("sync",{state_cursor:0});
+  assert.equal(legacy.body.error,"PDA_MANAGER_UPGRADE_REQUIRED");
+  for(const [id,actor] of [[f.admin1,"operator-a"],[f.admin2,"operator-b"]]){
+    const page=await f.a("sync",{state_cursor:0,delete_v1:true},id,actor);
+    assert.equal(page.status,200);assert.equal(page.body.state_cursor,3);
+    assert.equal(page.body.devices.length,2);
+    assert.equal(page.body.devices[0].device_key,f.other);
+    assert.deepEqual(page.body.devices[1],{device_key:f.key,state_rev:3,deleted:true});
+    assert.equal((await f.a("sync",{state_cursor:3,delete_v1:true},id,actor)).body.devices.length,0);
+  }
+  f.db.close();
+});
+
+test("owner deletion requires durable idle ACK, revokes old credential and preserves loan sequence",async()=>{
+  const f=fixture();
+  f.db.exec("ALTER TABLE users ADD COLUMN user_id TEXT; ALTER TABLE users ADD COLUMN role_override TEXT; INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
+  const session=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
+  const hash=createHash("sha256").update(session.body.token).digest("hex");
+  const a=(op,body={},h=hash)=>f.call("admin",op,{client_id:f.admin1,...body},{"x-pdam-actor":"owner-test","x-pdam-maintenance-auth":h});
+  await a("register");await a("enroll",{device_key:f.key,credential_hash:f.hash});
+  await f.d("sync",{reapproval_v1:true,delete_v1:true});
+  const borrowed=await f.d("borrow",{employee_code:"NV001",expected_revision:0});assert.equal(borrowed.status,200);
+  const request=()=>({device_key:f.key,serial:"SYNTHETIC-a",expected_revision:f.db.prepare("SELECT state_rev FROM pdam_device WHERE device_key=?").get(f.key).state_rev});
+  assert.equal((await a("delete-device",request())).body.error,"PDA_NOT_IDLE");
+  await a("return",{device_key:f.key,session:borrowed.body.session,expected_revision:1});
+  await f.d("return-ack",{session:borrowed.body.session,expected_revision:1});
+  // An expired committed install still needs its terminal device receipt.
+  const apkId="12345678-abcd-4321-abcd-123456789012";
+  f.db.prepare("INSERT INTO pdam_apk(job_id,actor,package_name,version_code,sha256,cert_hash,byte_size,expires_at,dispatched,targets_json) VALUES(?,?,?,?,?,?,?,?,?,?)").run(apkId,"owner-test","vn.supra.fixture",1,"a".repeat(64),"b".repeat(64),1,Date.now()-1,1,JSON.stringify([f.key]));
+  f.db.prepare("INSERT INTO pdam_apk_target(job_id,device_key,status) VALUES(?,?,?)").run(apkId,f.key,"installing");
+  assert.equal((await a("delete-device",request())).body.error,"PDA_NOT_IDLE");
+  assert.equal((await f.d("apk-result",{job_id:apkId,status:"failed",error_code:"INSTALL_FAILED"})).status,200);
+  assert.equal((await a("delete-device",request(),"")).status,403);
+  assert.equal((await a("delete-device",{...request(),expected_revision:0})).body.error,"PDA_STATE_CHANGED");
+  let deletion=await a("delete-device",request());assert.equal(deletion.status,200);
+  assert.equal((await f.d("sync",{reapproval_v1:true,delete_v1:true,reapproval_local_idle:false})).status,200);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_delete_request").get().n,0);
+  deletion=await a("delete-device",request());assert.equal(deletion.status,200);
+  let rev=deletion.body.revision;
+  assert.equal((await a("approve-device",{device_key:f.key,credential_hash:f.hash,reapproval_revision:rev})).body.error,"PDA_DELETE_PENDING");
+  // An uploaded but undispatched APK must not race the deletion handshake.
+  const queued="22345678-abcd-4321-abcd-123456789012";
+  f.db.prepare("INSERT INTO pdam_apk(job_id,actor,package_name,version_code,sha256,cert_hash,byte_size,expires_at,targets_json) VALUES(?,?,?,?,?,?,?,?,?)").run(queued,"owner-test","vn.supra.fixture",1,"a".repeat(64),"b".repeat(64),1,Date.now()+60000,JSON.stringify([f.key]));
+  f.db.prepare("INSERT INTO pdam_apk_target(job_id,device_key) VALUES(?,?)").run(queued,f.key);
+  f.db.prepare("INSERT INTO pdam_apk_chunk VALUES(?,?,?)").run(queued,0,"AA==");
+  assert.equal((await a("apk-dispatch",{job_id:queued})).body.error,"APK_DEVICE_UNAVAILABLE");
+  const poll=await f.d("sync",{reapproval_v1:true,delete_v1:true,reapproval_local_idle:true});
+  assert.equal(poll.body.delete_pending,true);
+  const incomplete=await f.d("sync",{reapproval_v1:true,delete_v1:true,reapproval_local_idle:true,reapproval_ack:rev});
+  assert.equal(incomplete.body.deleted,undefined);
+  const deleted=await f.d("sync",{reapproval_v1:true,delete_v1:true,reapproval_local_idle:true,reapproval_ack:rev,delete_local_idle:true});
+  assert.deepEqual(deleted.body,{device_key:f.key,deleted:true,delete_revision:rev});
+  assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_device WHERE device_key=?").get(f.key).n,0);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_events WHERE device_key=?").get(f.key).n,2);
+  assert.equal((await f.d("borrow",{employee_code:"NV001",expected_revision:2})).status,401);
+  assert.deepEqual((await f.d("sync",{delete_v1:true})).body,deleted.body);
+  const marker=(await a("sync",{state_cursor:0,delete_v1:true})).body.devices.find(v=>v.device_key===f.key);
+  assert.equal(marker.deleted,true);
+  f.db.prepare("INSERT INTO app_config VALUES(?,?)").run("pda_registry:"+f.key,JSON.stringify({serial_normalized:"SYNTHETIC-a",model:"TEST"}));
+  assert.equal((await f.call("setup","request",{device_key:f.key,device_token:"c".repeat(64)},{})).body.error,"PDA_CREDENTIAL_REVOKED");
+  const nextToken="d".repeat(64),nextHash=createHash("sha256").update(nextToken).digest("hex");
+  assert.equal((await f.call("setup","request",{device_key:f.key,device_token:nextToken},{})).body.approved,false);
+  assert.equal((await a("approve-device",{device_key:f.key,credential_hash:nextHash})).status,200);
+  assert.equal((await f.d("sync",{},f.key,nextToken)).body.loan_rev,2);
+  assert.equal((await f.d("borrow",{employee_code:"NV001",expected_revision:2},f.key,nextToken)).status,200);
+  assert.equal(f.db.prepare("SELECT max(loan_rev) n FROM pdam_events WHERE device_key=?").get(f.key).n,3);
+  f.db.close();
+});
