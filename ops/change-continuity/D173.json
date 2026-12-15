@@ -12409,8 +12409,8 @@
       "date_vn": "2026-12-15",
       "kind": "FIELD_REPORT_ANALYSIS_ONLY",
       "topic": "Agent195 Web Confirm Search unresponsive; manual F5 restores data",
-      "status": "FIELD_REPORTED__ROOT_CAUSE_UNVERIFIED__PROPOSAL_ONLY",
-      "owner_approval": null,
+      "status": "OWNER_CODE_APPROVED__SOURCE_CANDIDATE__CI_FIELD_RELEASE_PENDING",
+      "owner_approval": true,
       "branch": "docs/d173-e543-agent195-search-stall-field-intake",
       "baseline": "relay-agent-v195 + Host14; accepted project base D171 limited unchanged",
       "facts": [
@@ -12422,7 +12422,16 @@
         "Reuse existing bounded Page.reload before any Confirm mutation for verified Search interaction failure/unresponsive state, then retry Search once within existing request budget; distinguish normal empty/missing results from technical failures.",
         "If recovery fails, feed proven pre-click functional outage into existing E278 PRIMARY incident/HA/dedup policy. No new polling, no new provider resources; do not replay uncertain final Confirm."
       ],
-      "next_action": "Owner review; obtain sanitized Agent logs and reproduce before any code or release. No runtime mutation authorized. Existing E542 Lite release/field status, D172 HOLD and Stable OWNER-GATED unchanged."
+      "next_action": "Exact-head source/native CI, field reproduction and real email verification; protected release only under separate Owner authorization. Existing E542 Lite release, D172 HOLD, Stable and accepted base unchanged.",
+      "prior_status": "FIELD_REPORTED__ROOT_CAUSE_UNVERIFIED__PROPOSAL_ONLY",
+      "owner_code_approved": true,
+      "owner_release_approved": false,
+      "implementation_scope": "C# Agent only: event-driven pre-mutation F5 and existing E278 incident gating; no Worker/Host/OTA change",
+      "implementation": [
+        "Route real PDA fast-search through one bounded recovery wrapper; no nested empty-table reload, no retry of final Confirm; preserve request age and exact PRIMARY mutation gates.",
+        "Only report a verified functional failure after a recovery attempt; retain two independent zero-table observations and recent populated-view proof; suppress on data recovery and retain existing login-expiry path.",
+        "No new polling, cloud binding, or email path. Main source version already 196 from prior integration; deployed v195 remains unchanged; do not release or imply parity."
+      ]
     }
   ],
   "resume": {

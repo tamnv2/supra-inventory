@@ -60,6 +60,8 @@ namespace SupraInventoryRelayAgent
         internal long ElapsedMs;
         internal bool SearchClicked;
         internal bool RecoveryReloaded;
+        internal bool IncidentReloadAttempted;
+        internal bool IncidentReloadFailed;
         internal string DomFingerprint = "";
         internal int PicklistCodeCount;
     }
@@ -133,6 +135,7 @@ namespace SupraInventoryRelayAgent
         private DateTime _confirmArrivalObservedAtUtc = DateTime.MinValue;
         private string _confirmArrivalUrl = "";
         private bool _emptyDataRecoveryUsed;
+        private bool _e543IncidentReloadUsed;
         private bool _readinessHydrationRecoveryUsed;
         private bool _disposed;
         private TimeSpan _resourceCpuTotal = TimeSpan.Zero;
@@ -1005,6 +1008,125 @@ namespace SupraInventoryRelayAgent
             return output;
         }
 
+        // E543: one event-driven F5 before an incident can be reported.
+        // This wrapper only searches; the caller still owns all mutation fences.
+        internal SupraBrowserSearchResult SearchManyWithIncidentRecovery(
+            IEnumerable<string> fragments, Func<bool> hasRecoveryBudget)
+        {
+            var terms = NormalizeFragments(fragments);
+            var started = Stopwatch.StartNew();
+            lock (_gate)
+            {
+                SupraBrowserSearchResult initial = null;
+                Exception initialFailure = null;
+                try
+                {
+                    // Use one common reload budget instead of nesting the old empty-table heal.
+                    initial = SearchMany(terms, true, false, false, 4000);
+                }
+                catch (Exception ex)
+                {
+                    initialFailure = ex;
+                    _log("D173_E543 SEARCH_RECOVERY initial_error=" + ex.GetType().Name);
+                }
+
+                if (initial != null && initial.PicklistCodeCount > 0)
+                {
+                    _e543IncidentReloadUsed = false;
+                    return initial;
+                }
+                if (initialFailure == null && (initial == null || !initial.SearchClicked))
+                    return initial;
+
+                // Never reload an uncertain final Confirm or an unverified/non-Confirm page.
+                // No additional scheduled checks; only existing real PDA work can enter here.
+                var attemptedThisSearch = false;
+                if (!_e543IncidentReloadUsed && hasRecoveryBudget != null && hasRecoveryBudget() &&
+                    E543CanReloadConfirmNoLock() && hasRecoveryBudget())
+                {
+                    _e543IncidentReloadUsed = true;
+                    attemptedThisSearch = true;
+                    _log("D173_E543 SEARCH_RECOVERY state=START method=Page.reload");
+                    try
+                    {
+                        IssueConfirmReloadNowNoLock("e543_search_fault");
+                        if (WaitForForcedConfirmReloadNoLock(TimeSpan.FromMilliseconds(4000)))
+                        {
+                            var recovered = SearchMany(terms, true, false, false, 4000);
+                            recovered.RecoveryReloaded = true;
+                            recovered.IncidentReloadAttempted = true;
+                            recovered.SearchClicked = recovered.SearchClicked || (initial != null && initial.SearchClicked);
+                            recovered.ElapsedMs = started.ElapsedMilliseconds;
+                            if (recovered.PicklistCodeCount > 0)
+                                _e543IncidentReloadUsed = false;
+                            _log("D173_E543 SEARCH_RECOVERY state=" +
+                                 (recovered.PicklistCodeCount > 0 ? "DATA_RESTORED" : "EMPTY_AFTER_RELOAD"));
+                            return recovered;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        _log("D173_E543 SEARCH_RECOVERY retry_error=" + ex.GetType().Name);
+                    }
+                    _log("D173_E543 SEARCH_RECOVERY state=FAILED");
+                }
+
+                if (initialFailure != null || attemptedThisSearch)
+                {
+                    if (!_e543IncidentReloadUsed)
+                    {
+                        _log("D173_E543 SEARCH_RECOVERY state=DEFERRED");
+                        throw new InvalidOperationException("Web Confirm Search chưa được phục hồi an toàn.", initialFailure);
+                    }
+
+                    // A known login marker belongs to the existing session-expiry alert, not this one.
+                    var loginRequired = E543HasLoginMarkerNoLock();
+                    return new SupraBrowserSearchResult
+                    {
+                        Result = "LOOKUP_ERROR",
+                        SearchClicked = !loginRequired && initial != null && initial.SearchClicked,
+                        RecoveryReloaded = attemptedThisSearch,
+                        IncidentReloadAttempted = true,
+                        IncidentReloadFailed = !loginRequired,
+                        ElapsedMs = started.ElapsedMilliseconds
+                    };
+                }
+
+                initial.IncidentReloadAttempted = _e543IncidentReloadUsed;
+                if (!_e543IncidentReloadUsed)
+                    _log("D173_E543 SEARCH_RECOVERY state=DEFERRED");
+                return initial;
+            }
+        }
+
+        private bool E543CanReloadConfirmNoLock()
+        {
+            if (!IsConnectedNoLock() || !_confirmReloadVerified || _confirmReloadRequired ||
+                D160DiagnosticTelemetry.DirtyAfterConfirm)
+                return false;
+            try
+            {
+                var map = _json.DeserializeObject(EvaluateJsonNoLock(BuildReadinessScript())) as Dictionary<string, object>;
+                Uri uri;
+                return map != null && !Bool(map, "loginMarker") &&
+                    Uri.TryCreate(String(map, "url"), UriKind.Absolute, out uri) &&
+                    uri.Scheme == Uri.UriSchemeHttps &&
+                    string.Equals(uri.Host, "wms-supra.winmart.vn", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(uri.AbsolutePath.TrimEnd('/'), ConfirmPath, StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+        }
+
+        private bool E543HasLoginMarkerNoLock()
+        {
+            try
+            {
+                var map = _json.DeserializeObject(EvaluateJsonNoLock(BuildReadinessScript())) as Dictionary<string, object>;
+                return map != null && Bool(map, "loginMarker");
+            }
+            catch { return false; }
+        }
+
         internal SupraBrowserSearchResult SearchMany(IEnumerable<string> fragments, bool allowOneSearchClick, bool recoverUnselectable = true, bool recoverEmptyTable = true, int emptyRecoveryMs = 10000)
         {
             var started = Stopwatch.StartNew();
@@ -1372,6 +1494,7 @@ namespace SupraInventoryRelayAgent
             _confirmArrivalObservedAtUtc = DateTime.MinValue;
             _confirmArrivalUrl = "";
             _emptyDataRecoveryUsed = false;
+            _e543IncidentReloadUsed = false;
             _readinessHydrationRecoveryUsed = false;
         }
 

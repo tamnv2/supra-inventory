@@ -55,6 +55,31 @@ namespace SupraInventoryRelayAgent
                 E278RestoreDataView();
                 return false;
             }
+            // A verified technical Search fault that survived F5 can alert immediately.
+            // For an ordinary empty table, preserve the historical populated-view evidence.
+            if (search.IncidentReloadAttempted && search.IncidentReloadFailed &&
+                (!search.SearchClicked || E278HasRecentPopulatedView()))
+            {
+                var newlyDegraded = false;
+                lock (_e278IncidentGate)
+                {
+                    _e278FirstConfirmedHealthyMs = 0;
+                    _e278RearmReported = false;
+                    if (!_e278ConfirmDegraded)
+                    {
+                        _e278ConfirmDegraded = true;
+                        newlyDegraded = true;
+                    }
+                }
+                if (newlyDegraded)
+                {
+                    Log("D173_E543 CONFIRM_HEALTH state=DEGRADED reason=SEARCH_FAULT_AFTER_RELOAD");
+                    E278AlertPrimary("WEB_CONFIRM_UNAVAILABLE");
+                    var coordinator = _leaderCoordinator;
+                    if (coordinator != null) coordinator.RequestRoleRefreshBeforeBusiness();
+                }
+                return _e278ConfirmDegraded;
+            }
             // No-PickList screen alone is NOT an outage. Require a real failed
             // PDA Search UI click, then another independent failure within 60s.
             if (!search.SearchClicked) return false;
@@ -70,7 +95,7 @@ namespace SupraInventoryRelayAgent
                 _e278EmptySearchStrikes++;
                 _e278FirstConfirmedHealthyMs = 0;
                 _e278RearmReported = false;
-                if (_e278EmptySearchStrikes >= 2 && !_e278ConfirmDegraded)
+                if (_e278EmptySearchStrikes >= 2 && !_e278ConfirmDegraded && search.IncidentReloadAttempted)
                 {
                     _e278ConfirmDegraded = true;
                     activated = true;
