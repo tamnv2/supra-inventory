@@ -7,7 +7,7 @@
     "target_version": 197,
     "owner_code_approved": true,
     "owner_release_approved": true,
-    "status": "OWNER_AGENT197_RELEASE_APPROVED__SOURCE_REPAIR_CI_PENDING__FIELD_OWNER_PENDING",
+    "status": "E543_SCOPED_CI_PASS__BASELINE_FAILURE_REVIEW_COMPLETE__EXACT_FINAL_CI_RELEASE_PENDING",
     "live_prior_release": {
       "tag": "relay-agent-v196",
       "source_sha": "f6a140d0721da32dacb706f88d04a9a03bbfccb8",
@@ -17,12 +17,15 @@
       "field_pass": false,
       "owner_pass": false
     },
-    "code_pass": false,
-    "ci_pass": false,
+    "code_pass": true,
+    "ci_pass": true,
     "release_pass": false,
     "field_pass": false,
     "owner_pass": false,
-    "release_scope": "C# Agent only; D172 HOLD; Stable OWNER_GATED; no Worker/Host/Lite change"
+    "release_scope": "C# Agent only; D172 HOLD; Stable OWNER_GATED; no Worker/Host/Lite change",
+    "ci_scope": "REVIEWED_HEAD_ONLY__FINAL_CI_PENDING",
+    "reviewed_source_sha": "78baaf4c2050492f1aed63c5cebc977bca741fe6",
+    "baseline_review_run_id": 49514641279
   },
   "schema_version": 1,
   "project_key": "supra-inventory",
@@ -43,10 +46,10 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E547",
+    "checkpoint_id": "D173-E548",
     "pr": 1033,
     "branch": "docs/d173-e543-agent195-search-stall-field-intake",
-    "status": "OWNER_AGENT197_RELEASE_APPROVED__SOURCE_REPAIR_CI_PENDING__FIELD_OWNER_PENDING",
+    "status": "E543_SCOPED_CI_PASS__BASELINE_FAILURE_REVIEW_COMPLETE__EXACT_FINAL_CI_RELEASE_PENDING",
     "owner_code_approved": true,
     "owner_release_approved": true,
     "field_pass": false,

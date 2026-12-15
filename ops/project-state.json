@@ -16,7 +16,7 @@
     },
     "owner_code_approved": true,
     "owner_release_approved": true,
-    "status": "OWNER_AGENT197_RELEASE_APPROVED__SOURCE_REPAIR_CI_PENDING__FIELD_OWNER_PENDING",
+    "status": "E543_SCOPED_CI_PASS__BASELINE_FAILURE_REVIEW_COMPLETE__EXACT_FINAL_CI_RELEASE_PENDING",
     "live_prior_release": {
       "tag": "relay-agent-v196",
       "source_sha": "f6a140d0721da32dacb706f88d04a9a03bbfccb8",
@@ -26,12 +26,119 @@
       "field_pass": false,
       "owner_pass": false
     },
-    "code_pass": false,
-    "ci_pass": false,
+    "code_pass": true,
+    "ci_pass": true,
     "release_pass": false,
     "field_pass": false,
     "owner_pass": false,
-    "release_scope": "C# Agent only; D172 HOLD; Stable OWNER_GATED; no Worker/Host/Lite change"
+    "release_scope": "C# Agent only; D172 HOLD; Stable OWNER_GATED; no Worker/Host/Lite change",
+    "ci_scope": "REQUIRED_COMPONENT_WORKFLOWS_PASS_ON_REVIEWED_HEAD__NOT_GLOBAL_PASS__FINAL_METADATA_HEAD_RECHECK_REQUIRED",
+    "release_failure_review": {
+      "source_sha": "78baaf4c2050492f1aed63c5cebc977bca741fe6",
+      "base_sha": "e7a91c7d4f00fedbfcadb3e020a0b3936e681263",
+      "verified": true,
+      "required_checks_excluded": false,
+      "nonblocking_run_ids": {
+        "D173 E190 Agent native Web Confirm CODE ONLY": 49514639641,
+        "UI Design Guard": 49514641208,
+        "D173 E278 Agent194 Confirm HA Owner Alert": 49514639616,
+        "D173 E084 Agent153 Usage/Sidebar safety": 49514639697,
+        "D167 predeploy product verify (no deployment)": 49514639617,
+        "D173 E149 Agent170 CODE ONLY Activity Web Tab D172 Guard": 49514640115,
+        "D170 Official Client Host Compatibility": 49514641448,
+        "D173-E060 VPS Usage Agent Isolation & Regression": 49514640257,
+        "D173 E192 Agent187 protected release": 49514641392,
+        "D169 Agent Web Tab Canary Guard": 49514639654,
+        "D173-E052 Zero-New-Usage and Agent Layout Guard": 49514639909,
+        "D173 E032 UI Code Only Guard": 49514641517,
+        "D173 E019 official-only source and D172 regression": 49514641247
+      },
+      "failed_jobs": {
+        "D173 E190 Agent native Web Confirm CODE ONLY": {
+          "source": [
+            "E190 browser, auth and scope regression"
+          ]
+        },
+        "UI Design Guard": {
+          "legacy-operational-v2": [
+            "Validate Legacy Operational UI V2 source invariants"
+          ]
+        },
+        "D173 E278 Agent194 Confirm HA Owner Alert": {
+          "source": [
+            "Owner scope, authority and branch continuity"
+          ]
+        },
+        "D173 E084 Agent153 Usage/Sidebar safety": {
+          "usage-agent153-regression": [
+            "Source and secrecy guards"
+          ]
+        },
+        "D167 predeploy product verify (no deployment)": {
+          "web-service": [
+            "D167 Web Owner-NOT-PASS cross-screen UX consistency"
+          ]
+        },
+        "D173 E149 Agent170 CODE ONLY Activity Web Tab D172 Guard": {
+          "source": [
+            "Historical E150 receipt or E152 code-only authority; never authorize v171 release"
+          ]
+        },
+        "D170 Official Client Host Compatibility": {
+          "compatibility": [
+            "Validate official API, trusted OTA and retained legacy bridge"
+          ]
+        },
+        "D173-E060 VPS Usage Agent Isolation & Regression": {
+          "vps-usage-scope": [
+            "Provider read-only security, VPS auth and existing Agent theme contract"
+          ]
+        },
+        "D173 E192 Agent187 protected release": {
+          "source": [
+            "Owner source scope, native tab and deterministic roster tests"
+          ]
+        },
+        "D169 Agent Web Tab Canary Guard": {
+          "tab-contract": [
+            "No second WMS session or channel release"
+          ]
+        },
+        "D173-E052 Zero-New-Usage and Agent Layout Guard": {
+          "no_new_usage_layout": [
+            "Source contract - zero additional runtime network calls"
+          ]
+        },
+        "D173 E032 UI Code Only Guard": {
+          "ui-source": [
+            "Verify owner-approved scope without deploying"
+          ]
+        },
+        "D173 E019 official-only source and D172 regression": {
+          "source": [
+            "Shell and exact source domain tests (no provider mutation)"
+          ]
+        }
+      },
+      "baseline_review_run_id": 49514641279,
+      "baseline_review_job_id": 152437997982,
+      "classification": "13 actual failed workflow jobs/steps reviewed; immutable base signature matches; none is a required component workflow or main ruleset status. Historical failures remain FAIL.",
+      "ruleset_id": 23574276,
+      "required_runs": {
+        "E543": 49514641279,
+        "Authority": 49514639747,
+        "Continuity": 49514640342,
+        "D172": 49514640108,
+        "E175": 49514641415,
+        "E541 native": 49514639667,
+        "E541 security": 49514639821
+      },
+      "workflow_counts": {
+        "success": 25,
+        "failure": 13,
+        "skipped": 27
+      }
+    }
   },
   "schema_version": 1,
   "parallel_pda_1031_field_feedback": {
@@ -7753,7 +7860,7 @@
     "journal": "ops/change-continuity/D173.json",
     "working_branch": "docs/d173-e543-agent195-search-stall-field-intake",
     "pr": 1033,
-    "latest_checkpoint_id": "D173-E547",
+    "latest_checkpoint_id": "D173-E548",
     "checkpoint_date_vn": "2026-12-15",
     "capture_policy": "AGGREGATE_ALL_MATERIAL_FACTS_IN_ATOMIC_BATCH__VERIFY_READBACK__NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
@@ -7762,7 +7869,7 @@
     "write_not_available": "CHECKPOINT_NOT_SAVED__DO_NOT_CLAIM_DURABLE",
     "working_pr": 1033,
     "active_working_branch": "docs/d173-e543-agent195-search-stall-field-intake",
-    "working_pr_lifecycle": "OWNER_AGENT197_RELEASE_APPROVED__SOURCE_REPAIR_CI_PENDING__FIELD_OWNER_PENDING",
+    "working_pr_lifecycle": "E543_SCOPED_CI_PASS__BASELINE_FAILURE_REVIEW_COMPLETE__EXACT_FINAL_CI_RELEASE_PENDING",
     "cleanup_branch": "chore/d173-e540-cancellation-receipt"
   },
   "d167_web_visual_layout_20261012": {

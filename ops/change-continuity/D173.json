@@ -7,10 +7,10 @@
   "pr": 1033,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E547",
+    "id": "D173-E548",
     "date_vn": "2026-12-15",
-    "summary": "Agent197 scoped CI progress; Windows UTF-8 guard repair; release pending",
-    "status": "OWNER_AGENT197_RELEASE_APPROVED__SOURCE_REPAIR_CI_PENDING__FIELD_OWNER_PENDING",
+    "summary": "Agent197 exact mandatory CI PASS; all 13 historical failures reviewed; final metadata CI and protected release pending",
+    "status": "E543_SCOPED_CI_PASS__BASELINE_FAILURE_REVIEW_COMPLETE__EXACT_FINAL_CI_RELEASE_PENDING",
     "branch": "docs/d173-e543-agent195-search-stall-field-intake",
     "pr": 1033,
     "field_pass": false,
@@ -12501,6 +12501,21 @@
       ],
       "next_action": "Verify fresh CI for UTF-8 correction, including E541 native Windows and protected component gates. Reconcile exact source baseline artifact and remaining failed job/step evidence into reviewed release receipt only if unrelated to current safety/required gates, then protected merge and release/OTA readback.",
       "evidence": "https://github.com/tamnv2/supra-inventory/actions/runs/49511701364; https://github.com/tamnv2/supra-inventory/actions/runs/49511700687/job/152427847019; https://github.com/tamnv2/supra-inventory/actions/runs/49511701518; https://github.com/tamnv2/supra-inventory/actions/runs/49511700561; https://github.com/tamnv2/supra-inventory/actions/runs/49511701521; https://github.com/tamnv2/supra-inventory/actions/runs/49511701694; https://github.com/tamnv2/supra-inventory/actions/runs/49511701523"
+    },
+    {
+      "id": "D173-E548",
+      "date_vn": "2026-12-15",
+      "kind": "TEST",
+      "topic": "Agent197 exact scoped CI and immutable baseline failure receipt",
+      "status": "E543_SCOPED_CI_PASS__BASELINE_FAILURE_REVIEW_COMPLETE__EXACT_FINAL_CI_RELEASE_PENDING",
+      "owner_approval": true,
+      "facts": [
+        "Owner renews v197 completion. PR1033 exact 78baaf4c2050492f1aed63c5cebc977bca741fe6 against e7a91c7d4f00fedbfcadb3e020a0b3936e681263 has 25 success / 13 failure / 27 skipped, all terminal. Required E543 incident/native/baseline review, Authority, Continuity, D172, E175 four jobs, E541 two native and four authentication/security jobs PASS.",
+        "Actual failed job logs for all 13 workflows inspected; baseline-review job 152437997982 matches 12 inherited command failures plus E149 unchanged historical version allowlist; E175 BOTH_PASS. Legacy E278/E192/E149 version denials, E084/E060 scope guard, E052 layout, D169 HWND, E190 obsolete renderer, E032 old Web version, D167/UI old layout, D170/E019 fleet assertions remain FAIL, not waived. Main ruleset 23574276 requires authority and continuity; neither failed. Current E543 incident/HA, native, D172, security and component required gates preserved.",
+        "Persist exact run and failed job/step identities in project-state release_failure_review. Only these three metadata files change. Final protected gate must independently compare all exact final HEAD workflow and failure identities with this receipt, no new exclusions, no release until fresh required CI passes. No runtime edits, no deployment, accepted D171 and D172 HOLD/Stable OWNER_GATED unchanged."
+      ],
+      "next_action": "Verify this metadata-only commit and new exact CI; if all mandatory gates and historical failure signatures match, protected exact PR merge with E543 release marker and verify v197 tag, EXE and OTA rollback/readback. FIELD/OWNER pending.",
+      "evidence": "https://github.com/tamnv2/supra-inventory/pull/1033; https://github.com/tamnv2/supra-inventory/actions/runs/49514641279; https://github.com/tamnv2/supra-inventory/actions/runs/49514639747; https://github.com/tamnv2/supra-inventory/actions/runs/49514640342; https://github.com/tamnv2/supra-inventory/actions/runs/49514641415; https://github.com/tamnv2/supra-inventory/actions/runs/49514639667; https://github.com/tamnv2/supra-inventory/actions/runs/49514639821"
     }
   ],
   "resume": {
