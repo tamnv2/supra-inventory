@@ -175,6 +175,9 @@ function physical(s:DurableObjectState,key:string,d:Row):boolean{
   }catch{return false;}
 }
 function repairIntent(s:DurableObjectState,row:Row):Row|undefined{return first(s,"SELECT * FROM pdam_repair_intent WHERE request_id=? AND device_key=?",str(row.request_id),str(row.device_key));}
+function retiredRepairCredential(s:DurableObjectState,key:string,hash:string):boolean{
+  return !!first(s,"SELECT i.request_id FROM pdam_repair_intent i JOIN pdam_owner_maintenance m ON m.request_id=i.request_id WHERE i.device_key=? AND i.credential_hash=? AND m.status IN ('REVOKE_PASS','REENROLLED')",key,hash);
+}
 function retiredRepair(s:DurableObjectState,key:string):Row|undefined{
   const row=maintenanceRow(s,key);
   return row&&str(row.status)==="REVOKE_PASS"&&repairIntent(s,row)?row:undefined;
@@ -431,7 +434,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
   if(operation==="approve-device"){
     const digest=str(b.credential_hash);
     if(!keyRe.test(key)||!keyRe.test(digest))return fail(400,"INVALID_ENROLLMENT");
-    if(deletedCredential(s,key,digest))return fail(409,"PDA_CREDENTIAL_REVOKED");
+    if(deletedCredential(s,key,digest)||retiredRepairCredential(s,key,digest))return fail(409,"PDA_CREDENTIAL_REVOKED");
     if(deleteRequest(s,key))return fail(409,"PDA_DELETE_PENDING");
     const reset=reapproval(s,key);
     if(reset){
@@ -892,7 +895,7 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
       const credential=await digestHex(token);init(s);let inserted=false;
       const result=s.storage.transactionSync(()=>{
         const q=s.storage.sql,existing=device(s,key);
-        if(deletedCredential(s,key,credential)||retiredRepair(s,key))return fail(409,"PDA_CREDENTIAL_REVOKED");
+        if(deletedCredential(s,key,credential)||retiredRepairCredential(s,key,credential)||retiredRepair(s,key))return fail(409,"PDA_CREDENTIAL_REVOKED");
         if(existing&&reapproval(s,key))return ok({approved:false});
         if(existing&&equal(credential,str(existing.credential_hash)))return ok({approved:true});
         if(existing&&activeMaintenance(s,key))return fail(409,"PDA_MAINTENANCE_ACTIVE");
@@ -931,7 +934,18 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
       if(str(info.serial_normalized)!==str(row.serial)||!str(info.model))return fail(403,"SETUP_SERIAL_MISMATCH");
       if(str(row.device_key)&&(str(row.device_key)!==key||!equal(str(row.credential_hash),credential)))return fail(409,"SETUP_TICKET_CONSUMED");
       const existing=device(s,key);
-      if(retiredRepair(s,key))return fail(409,"PDA_CREDENTIAL_REVOKED");
+      const retired=retiredRepair(s,key);
+      if(retiredRepairCredential(s,key,credential))return fail(409,"PDA_CREDENTIAL_REVOKED");
+      if(retired){
+        // A newly issued physical setup ticket is the only path back into
+        // management after repair. Keep original serial, loan revision and history.
+        if(b.repair_reenroll!==true||!existing||!idle(existing)||!physical(s,key,existing)||Number(row.expires_at)-600_000<Number(retired.updated_at)||equal(str(existing.credential_hash),credential))return fail(409,"PDA_REPAIR_SETUP_REQUIRED");
+        q.exec("UPDATE pdam_device SET credential_hash=?,policy_sent_rev=0,policy_received_rev=0,policy_applied_rev=0,state_rev=? WHERE device_key=?",credential,bump(s),key);
+        q.exec("UPDATE pdam_owner_maintenance SET status='REENROLLED',updated_at=? WHERE request_id=?",Date.now(),str(retired.request_id));
+        q.exec("DELETE FROM pdam_maintenance_cap WHERE device_key=?",key);
+        q.exec("UPDATE pdam_setup_ticket SET device_key=?,credential_hash=? WHERE ticket_hash=?",key,credential,hash);
+        return ok({device_key:key,enrolled:true,repair_reenrolled:true});
+      }
       if(reapproval(s,key))return fail(409,"PDA_REAPPROVAL_PENDING");
       if(first(s,"SELECT device_key FROM pdam_device_deleted WHERE device_key=?",key))return fail(409,"PDA_NEW_APPROVAL_REQUIRED");
       if(existing&&!equal(str(existing.credential_hash),credential))return fail(409,"PDA_ALREADY_ENROLLED");
