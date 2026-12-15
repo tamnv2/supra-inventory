@@ -891,3 +891,52 @@ test("remote removal is exact signer/version/credential bound; old clients canno
     assert.equal((await a("apk-dispatch",{job_id:next.job_id})).body.error,"APK_REMOVE_IDENTITY_UNVERIFIED");
   }finally{f.db.close();}
 });
+
+test("QA Session Link grants are scoped, single-use, generation-bound and revoked on return",async()=>{
+  const f=fixture();
+  try{
+    f.db.exec("ALTER TABLE users ADD COLUMN user_id TEXT; ALTER TABLE users ADD COLUMN role_override TEXT; ALTER TABLE users ADD COLUMN firebase_uid TEXT; ALTER TABLE users ADD COLUMN android_session_generation INTEGER DEFAULT 0; ALTER TABLE users ADD COLUMN android_session_device_id TEXT; ALTER TABLE users ADD COLUMN android_session_started_at TEXT; ALTER TABLE users ADD COLUMN updated_at TEXT; UPDATE users SET user_id='qa-picker',firebase_uid='qa-firebase' WHERE employee_code='NV001'");
+    await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+    const cert="e".repeat(64),app="vn.supra.sessionlinktest",scope=JSON.stringify({device_key:f.key,employee_code:"NV001",cert_hash:cert});
+    const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
+    assert.equal(loan.status,200);
+    const base={loan_id:loan.body.session,loan_rev:loan.body.loan_rev,package_name:app,cert_hash:cert};
+    const call=(op,body={},header=scope,token="c".repeat(64))=>f.call("device","session-link-"+op,{...base,...body},{"x-pdam-device":f.key,"x-pdam-token":token,"x-pdam-session-link-qa":header});
+    const user=()=>f.db.prepare("SELECT android_session_generation AS gen,android_session_device_id AS dev FROM users WHERE user_id='qa-picker'").get();
+    assert.equal((await call("prepare",{},"")).body.error,"SSO_QA_SCOPE_REQUIRED");
+    assert.equal((await call("prepare",{},scope,"d".repeat(64))).status,401);
+    assert.equal((await call("prepare",{loan_rev:0})).body.error,"SSO_LOAN_MISMATCH");
+    assert.equal((await call("prepare",{cert_hash:"f".repeat(64)})).body.error,"SSO_QA_IDENTITY_DENIED");
+    assert.equal((await call("prepare")).body.error,"SSO_APP_NOT_REPORTED");
+    f.db.prepare("UPDATE pdam_device SET apps_json=? WHERE device_key=?").run(JSON.stringify([{package_name:app,cert_hash:cert,version_code:1}]),f.key);
+    f.db.prepare("UPDATE users SET role_override='ADMIN' WHERE user_id='qa-picker'").run();
+    assert.equal((await call("prepare")).body.error,"SSO_PICKER_QA_REQUIRED");
+    f.db.prepare("UPDATE users SET role_override=NULL,android_session_device_id='another-pda' WHERE user_id='qa-picker'").run();
+    assert.equal((await call("prepare")).body.error,"SESSION_ACTIVE_OTHER_DEVICE");
+    f.db.prepare("UPDATE users SET android_session_device_id=NULL WHERE user_id='qa-picker'").run();
+    const p=await call("prepare");assert.equal(p.status,200);assert.equal(p.body.state,"PREPARED");
+    assert.equal(user().gen,0);assert.equal(user().dev,null);
+    assert.equal((await call("prepare")).body.grant_id,p.body.grant_id);
+    assert.equal((await call("consume",{grant_id:"bogus"})).body.error,"SSO_GRANT_INVALID");
+    const c=await call("consume",{grant_id:p.body.grant_id});
+    assert.equal(c.status,200);assert.equal(c.body.state,"CLAIMED");assert.equal(c.body.generation,1);assert.equal(c.body.firebase_uid,"qa-firebase");assert.equal(user().gen,1);
+    assert.equal((await call("consume",{grant_id:p.body.grant_id})).body.error,"SSO_ALREADY_CONSUMED_OR_SUPPRESSED");
+    assert.equal((await call("ack",{grant_id:p.body.grant_id,generation:2})).body.error,"SSO_STALE_LINK");
+    assert.equal((await call("ack",{grant_id:p.body.grant_id,generation:1})).body.state,"LINKED");
+    assert.equal((await call("status")).body.state,"LINKED");
+    assert.equal((await f.a("return",{device_key:f.key,session:loan.body.session,expected_revision:1})).status,200);
+    assert.equal(user().gen,2);assert.equal(user().dev,null);
+    assert.equal((await call("status")).body.state,"ENDED");
+    assert.equal((await f.d("return-ack",{session:loan.body.session,expected_revision:1})).status,200);
+    const next=await f.d("borrow",{employee_code:"NV001",expected_revision:2});
+    const n={loan_id:next.body.session,loan_rev:next.body.loan_rev};
+    const p2=await call("prepare",n);assert.equal(p2.status,200);
+    const c2=await call("consume",{...n,grant_id:p2.body.grant_id});assert.equal(c2.body.generation,3);
+    // Old grant cannot terminate new user/session.
+    assert.equal((await call("stop",{grant_id:p.body.grant_id,generation:1})).body.error,"SSO_STALE_LINK");assert.equal(user().gen,3);
+    f.db.prepare("UPDATE users SET android_session_generation=4,android_session_device_id='manual-other',android_session_started_at=CURRENT_TIMESTAMP WHERE user_id='qa-picker'").run();
+    assert.equal((await call("status",n)).body.state,"SUPPRESSED");
+    assert.equal(user().gen,4);assert.equal(user().dev,"manual-other");
+    assert.equal((await call("prepare",n)).body.error,"SSO_ALREADY_CONSUMED_OR_SUPPRESSED");
+  }finally{f.db.close();}
+});
