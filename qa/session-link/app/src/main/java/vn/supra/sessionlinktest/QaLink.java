@@ -22,6 +22,7 @@ final class QaLink {
     private static final Uri URI=Uri.parse("content://"+AUTHORITY);
     static final ExecutorService IO=Executors.newSingleThreadExecutor();
     private static FirebaseAuth firebase;
+    private static String runningGrant="";
     private QaLink(){}
     static synchronized FirebaseAuth auth(Context context){
         if(firebase!=null)return firebase;
@@ -65,7 +66,13 @@ final class QaLink {
         b.putString("state",p.getString("state","NONE"));b.putString("grant_id",p.getString("grant_id",""));
         b.putString("loan_id",p.getString("loan_id",""));b.putLong("loan_rev",p.getLong("loan_rev",-1));
         b.putLong("generation",p.getLong("generation",0));b.putString("employee_code",p.getString("employee_code",""));
-        b.putString("device_id",p.getString("device_id",""));return b;
+        b.putString("device_id",p.getString("device_id",""));
+        // A process death after accepting a one-time token cannot silently
+        // recreate it. Report uncertainty/failure, then revoke the exact claim.
+        if("PENDING".equals(b.getString("state"))&&!b.getString("grant_id","").equals(runningGrant)){
+            if(p.edit().putString("state","FAILED").commit())b.putString("state","FAILED");
+        }
+        return b;
     }
     private static boolean exact(Bundle a,Bundle b){
         return a!=null&&b!=null&&a.getString("grant_id","").equals(b.getString("grant_id",""))&&
@@ -99,6 +106,7 @@ final class QaLink {
         Bundle link=new Bundle(grant);link.remove("firebase_custom_token");
         if(!prefs(c).edit().putString("state","PENDING").putString("grant_id",id).putString("loan_id",loan).putLong("loan_rev",rev)
             .putLong("generation",gen).putString("employee_code",employee).putString("device_id",link.getString("device_id")).commit())return result("FAILED");
+        runningGrant=id;
         IO.execute(()->signIn(c,link,token));return result("PENDING");
     }
     private static boolean pending(Context c,Bundle link){Bundle now=state(c);return exact(now,link)&&"PENDING".equals(now.getString("state"));}
@@ -115,7 +123,7 @@ final class QaLink {
             // newer Firebase login that is already running on that executor.
             if(auth!=null)auth.signOut();
             transitionFrom(c,link,"PENDING","FAILED");
-        }finally{changed(c);}
+        }finally{synchronized(QaLink.class){if(link.getString("grant_id","").equals(runningGrant))runningGrant="";}changed(c);}
     }
     private static void validate(Context c,FirebaseAuth auth,Bundle link)throws Exception{
         if(auth==null||auth.getCurrentUser()==null)throw new IllegalStateException("NO_FIREBASE_SESSION");
