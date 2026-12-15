@@ -7,9 +7,9 @@
   "pr": 1033,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E544",
+    "id": "D173-E545",
     "date_vn": "2026-12-15",
-    "summary": "Agent197 native/regressions PASS; continuity metadata corrected; release gates pending",
+    "summary": "Agent197 prior scoped CI PASS; protected release and version regression candidate pending",
     "status": "OWNER_AGENT197_RELEASE_APPROVED__SOURCE_REPAIR_CI_PENDING__FIELD_OWNER_PENDING",
     "branch": "docs/d173-e543-agent195-search-stall-field-intake",
     "pr": 1033,
@@ -12455,6 +12455,21 @@
       ],
       "next_action": "Verify corrected journal CI, reconcile remaining exact workflow failures and complete E543 protected release gate before merge/publication. No field or Owner PASS.",
       "evidence": "https://github.com/tamnv2/supra-inventory/pull/1033; https://github.com/tamnv2/supra-inventory/actions/runs/49478358843; https://github.com/tamnv2/supra-inventory/actions/runs/49478359490; https://github.com/tamnv2/supra-inventory/actions/runs/49478358635; https://github.com/tamnv2/supra-inventory/actions/runs/49487685167; https://github.com/tamnv2/supra-inventory/actions/runs/49487684650; https://github.com/tamnv2/supra-inventory/actions/runs/49487685372"
+    },
+    {
+      "id": "D173-E545",
+      "date_vn": "2026-12-15",
+      "kind": "TEST",
+      "topic": "Agent197 protected release gate and current-version regression scope",
+      "status": "EXACT_PRIOR_SOURCE_CI_PASS__CURRENT_GATE_CANDIDATE_PENDING",
+      "owner_approval": true,
+      "facts": [
+        "Owner renewed Agent197 implementation and release on 2026-12-15. Exact c8b5a117debcbc5f5276f4ceaf5b5212e242c769 CI 22 success, 16 failure, 27 skipped; E543 49509821432, authority 49509821408, continuity 49509821332, D172 isolation 49509821410 all PASS.",
+        "E175 contract test #2 takes obsolete UI fallback for v197; current branch retains same v196 40/60 and 70/30 assertions, explicit E543 source authority and historical E175 denial for all components. E541 auth tests and native build succeeded before scope/version mismatch; E543 exact source scope now selects v197 and rejects historical E541 grants, preserving all existing tests. E084 actual first failing command is E060 VPS scope guard, not E084 source guard; baseline diagnostic corrected and E149 version evidence added.",
+        "Add independent Agent-only protected v197 workflow and release gate using prior v196 release path, config injection and smokes, exact two-parent main merge/source SHA, current mandatory CI, prior v196 and Host14 rollback checks, tag/channel digest and source readback. No Worker/Host/Lite/D172/Stable deployment, no resource changes; no historical grant reuse. Any unreviewed failure remains blocking. This is source candidate only; no release or Owner/field PASS."
+      ],
+      "next_action": "Verify exact new CI and actual failure signatures; complete immutable review receipt if every remaining failure is proven unrelated and not mandatory, then protected PR merge with exact marker and verified release/OTA readback.",
+      "evidence": "https://github.com/tamnv2/supra-inventory/actions/runs/49509821432; https://github.com/tamnv2/supra-inventory/actions/runs/49509821332; https://github.com/tamnv2/supra-inventory/actions/runs/49509821471; https://github.com/tamnv2/supra-inventory/actions/runs/49509821371; https://github.com/tamnv2/supra-inventory/actions/runs/49509821451"
     }
   ],
   "resume": {

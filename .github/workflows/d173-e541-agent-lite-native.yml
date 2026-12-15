@@ -166,10 +166,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Agent196 build failed' }
           $exe = (Resolve-Path 'relay-agent/bin/Release/net48/Agent Auto Confirm Pick Pack.exe').Path
           $info = (Get-Item $exe).VersionInfo
-          if ($info.FileMinorPart -ne 196) { throw 'Agent196 file version mismatch' }
+          $expected = 196
+          if ($env:GITHUB_HEAD_REF -eq 'docs/d173-e543-agent195-search-stall-field-intake') {
+            python tools/d173_e543_source_review.py
+            if ($LASTEXITCODE -ne 0) { throw 'E543 exact source scope denied' }
+            $expected = 197
+          }
+          if ($info.FileMinorPart -ne $expected) { throw 'Agent file version mismatch' }
           foreach ($arg in @('--startup-smoke','--d173-sku-base-units-self-test','--d167-sku-schedule-self-test','--d167-sku-cdp-replay-self-test','--e100-roster-self-test','--e103-activity-self-test','--d140-sync-safety-self-test','--e541-lite-transport-self-test','--d134-grpc-native-self-test')) {
             $p = Start-Process -FilePath $exe -ArgumentList $arg -PassThru
             if (!$p.WaitForExit(60000)) { $p.Kill(); throw "Agent196 smoke timeout $arg" }
             if ($p.ExitCode -ne 0) { throw "Agent196 smoke failed $arg ($($p.ExitCode))" }
           }
-          Write-Host 'E541_AGENT196_NATIVE_COMPATIBILITY_PASS_NO_LIVE_SESSION'
+          Write-Host "E541_AGENT_NATIVE_COMPATIBILITY_PASS_NO_LIVE_SESSION version=$expected"

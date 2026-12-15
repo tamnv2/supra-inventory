@@ -15,6 +15,12 @@ REPO = "tamnv2/supra-inventory"
 BASE = "e10176ef1b7ac7cef74a0964cd26cf8703343051"
 BRANCH = "docs/d173-e543-agent195-search-stall-field-intake"
 ALLOWED = {
+    ".github/workflows/d173-e543-agent197-ota.yml",
+    "tools/d173_e543_release_gate.py",
+    "tests/d173-e175-unified-network.test.mjs",
+    ".github/workflows/d173-e175-source.yml",
+    ".github/workflows/d173-e541-agent-lite.yml",
+    ".github/workflows/d173-e541-agent-lite-native.yml",
     ".github/workflows/d173-e543-agent-search-recovery.yml",
     "tools/d173_e543_source_review.py",
     "docs/OWNER_DECISIONS.md",
@@ -68,7 +74,7 @@ def review():
     head = scope()
     commands = dict(COMMANDS)
     # Match actual first failing checks from E543 PR CI; E084 has its own guard.
-    commands["D173 E084 Agent153 Usage/Sidebar safety"] = ["python3", "tools/d173_e084_agent153_source_test.py"]
+    commands["D173 E084 Agent153 Usage/Sidebar safety"] = ["python3", "tools/d173_e060_vps_usage_guard.py"]
     commands["D173 E175 Unified Network, Logs and Agent Overview"] = [
         "node", "--test", "--test-reporter=tap", "tests/d173-e175-unified-network.test.mjs"]
     evidence = {"source_sha": head, "base_sha": BASE, "results": {},
@@ -89,6 +95,16 @@ def review():
                       ("BOTH_PASS" if old["status"] == new["status"] == 0 else "REVIEW_REQUIRED"))
         finally:
             git("worktree", "remove", "--force", str(old_tree))
+    # E149 rejects both v196 and v197 by its unchanged explicit version allowlist.
+    import re
+    workflow = ".github/workflows/verify-d173-e149-agent170.yml"
+    versions = set(re.findall(r'\[ "\$version" = "(\d+)" \]', (ROOT/workflow).read_text()))
+    unchanged = git("rev-parse", BASE+":"+workflow) == git("rev-parse", head+":"+workflow)
+    evidence["results"]["D173 E149 Agent170 CODE ONLY Activity Web Tab D172 Guard"] = {
+        "same_failure_signature": bool(unchanged and versions and
+            "Unapproved version for E149/E152" in (ROOT/workflow).read_text() and
+            "196" not in versions and "197" not in versions),
+        "historical_version_allowlist": sorted(versions)}
     Path("e543-baseline-review.json").write_text(json.dumps(evidence, indent=2)+"\n")
     print("E543_DIAGNOSTIC_EVIDENCE_WRITTEN; NOT A RELEASE PASS")
 
