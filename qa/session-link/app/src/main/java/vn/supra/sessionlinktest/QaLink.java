@@ -80,6 +80,10 @@ final class QaLink {
         if(!exact(state(c),link))return false;
         return prefs(c).edit().putString("state",status).commit();
     }
+    private static synchronized boolean transitionFrom(Context c,Bundle link,String expected,String next){
+        Bundle actual=state(c);if(!exact(actual,link)||!expected.equals(actual.getString("state")))return false;
+        return prefs(c).edit().putString("state",next).commit();
+    }
     private static void changed(Context c){launcher(c,"changed");}
     private static Bundle result(String state){Bundle b=new Bundle();b.putString("state",state);return b;}
     static synchronized Bundle start(Context context,Bundle grant){
@@ -105,12 +109,12 @@ final class QaLink {
             auth.signOut();
             Tasks.await(auth.signInWithCustomToken(token),20,TimeUnit.SECONDS);
             validate(c,auth,link);
-            if(!pending(c,link)||!validLoan(link,launcher(c,"loan"))||!transition(c,link,"LINKED"))throw new IllegalStateException("STALE_LOAN");
+            if(!pending(c,link)||!validLoan(link,launcher(c,"loan"))||!transitionFrom(c,link,"PENDING","LINKED"))throw new IllegalStateException("STALE_LOAN");
         }catch(Exception e){
             // Auth mutations are serialized by IO, so this cannot sign out a
             // newer Firebase login that is already running on that executor.
             if(auth!=null)auth.signOut();
-            if(pending(c,link))transition(c,link,"FAILED");
+            transitionFrom(c,link,"PENDING","FAILED");
         }finally{changed(c);}
     }
     private static void validate(Context c,FirebaseAuth auth,Bundle link)throws Exception{
@@ -145,12 +149,12 @@ final class QaLink {
         Bundle link=state(c);String status=link.getString("state","NONE");FirebaseAuth a=auth(c);
         Bundle local=launcher(c,"loan");
         if(!validLoan(link,local)){
-            if(!"NONE".equals(status))transition(c,link,"ENDED");
+            if(!"NONE".equals(status)&&!"SUPPRESSED".equals(status))transitionFrom(c,link,status,"ENDED");
             if(a!=null)a.signOut();return "Không có phiên Launcher hợp lệ. Đã dọn phiên local.";
         }
         if("LINKED".equals(status)){
             try{validate(c,a,link);if(!validLoan(link,launcher(c,"loan"))||!exact(state(c),link)||!"LINKED".equals(state(c).getString("state")))throw new IllegalStateException("STALE_LOAN");}
-            catch(Exception e){transition(c,link,"FAILED");if(a!=null)a.signOut();changed(c);throw e;}
+            catch(Exception e){transitionFrom(c,link,"LINKED","FAILED");if(a!=null)a.signOut();changed(c);throw e;}
             return "Inventory + Firebase xác thực thành công\nMNV: "+link.getString("employee_code")+"\nPhiên Android: "+link.getLong("generation")+"\nNguồn: Active SSO";
         }
         if(a!=null)a.signOut();
