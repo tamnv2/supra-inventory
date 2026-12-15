@@ -2960,6 +2960,66 @@ export default {
         return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/setup/"+(url.pathname.endsWith("/request")?"request":"redeem"),
           {method:"POST",headers:{"content-type":"application/json"},body:raw});
       }
+      // BEGIN PDA_SESSION_LINK_QA_ONLY
+      // Opt-in isolated test route. No ordinary login, refresh, logout, roles,
+      // password, or business API is changed. Missing scope fails closed.
+      const pdamQa = /^\/api\/pda\/manager\/v1\/session-link-(prepare|consume|ack|stop|status)$/.exec(url.pathname);
+      if(pdamQa){
+        if(request.method!=="POST")return json({error:"METHOD_NOT_ALLOWED"},405);
+        const key=request.headers.get("x-pda-device-key")||"",token=request.headers.get("x-pda-device-token")||"";
+        if(!/^[a-f0-9]{64}$/.test(key)||! /^[a-f0-9]{64}$/.test(token))return json({error:"DEVICE_CREDENTIAL_REQUIRED"},401);
+        const rawScope=(env as Env & {PDA_SESSION_LINK_QA_SCOPE_JSON?:string}).PDA_SESSION_LINK_QA_SCOPE_JSON;
+        type QaEntry={device_key:string;employee_code:string;cert_hash:string};
+        let scope:QaEntry|undefined;
+        try{
+          const entries=JSON.parse(rawScope||"[]") as QaEntry[];
+          if(!Array.isArray(entries)||entries.length<1||entries.length>20||
+            entries.some(e=>!e||typeof e.device_key!=="string"||! /^[a-f0-9]{64}$/.test(e.device_key)||
+              typeof e.cert_hash!=="string"||! /^[a-f0-9]{64}$/.test(e.cert_hash)||
+              typeof e.employee_code!=="string"||! /^[A-Za-z0-9_-]{1,64}$/.test(e.employee_code))||
+            new Set(entries.map(e=>e.device_key)).size!==entries.length)return json({error:"SSO_QA_DISABLED"},403);
+          scope=entries.find(e=>e.device_key===key);
+        }catch{return json({error:"SSO_QA_DISABLED"},403);}
+        if(!scope)return json({error:"SSO_QA_DISABLED"},403);
+        if(!env.GOOGLE_RUNTIME_SA_JSON||!env.FIREBASE_PROJECT_ID)return json({error:"AUTH_RUNTIME_NOT_CONFIGURED"},503);
+        const reader=request.body?.getReader();
+        if(!reader||Number(request.headers.get("content-length")||0)>4096)return json({error:"INVALID_JSON"},400);
+        const decoder=new TextDecoder("utf-8",{fatal:true});
+        let raw="",length=0;
+        try{
+          for(;;){const part=await reader.read();if(part.done)break;length+=part.value.byteLength;if(length>4096){await reader.cancel();return json({error:"PAYLOAD_TOO_LARGE"},413);}raw+=decoder.decode(part.value,{stream:true});}
+          raw+=decoder.decode();
+        }catch{return json({error:"INVALID_JSON"},400);}
+        const headers={"content-type":"application/json","x-pdam-device":key,"x-pdam-token":token,"x-pdam-session-link-qa":JSON.stringify(scope)};
+        const callQa=(op:string,body:string)=>coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/device/session-link-"+op,{method:"POST",headers,body});
+        const result=await callQa(pdamQa[1],raw);
+        if(!result.ok||pdamQa[1]!=="consume")return result;
+        const grant=await result.json() as {state:string;grant_id:string;loan_id:string;loan_rev:number;generation:number;user_id:string;firebase_uid:string;employee_code:string;device_id:string;started_at:string};
+        const abort=async()=>{try{await callQa("stop",JSON.stringify({grant_id:grant.grant_id,loan_id:grant.loan_id,generation:grant.generation}));}catch{/* durable loan return still revokes the exact generation */}};
+        try{
+          if(grant.state!=="CLAIMED"||!Number.isSafeInteger(grant.generation)||grant.generation<=0||!grant.firebase_uid||!grant.user_id)throw Error("SSO_INVALID_GRANT");
+          const user=await getUserById(env,grant.user_id);
+          if(!user||user.status!=="ACTIVE"||user.role!=="PICKER"||user.base_role!=="PICKER"||
+            user.firebase_uid!==grant.firebase_uid||String(user.employee_code||"").toLowerCase()!==scope.employee_code.toLowerCase()||
+            user.android_session_generation!==grant.generation||user.android_session_device_id!==grant.device_id||
+            d173PickerShiftIsExpired(user.android_session_started_at,Date.now()))throw Error("SSO_SESSION_CHANGED");
+          const custom=await createFirebaseCustomToken(env.GOOGLE_RUNTIME_SA_JSON,grant.firebase_uid,{
+            app_role:"PICKER",app_base_role:"PICKER",app_user_id:grant.user_id,employee_code:grant.employee_code,
+            app_session_channel:"ANDROID",app_session_generation:grant.generation,
+            picker_shift_logout_at_ms:d173PickerShiftLogoutAtMs(user.android_session_started_at)??0,
+            pda_session_link_qa:true,
+          });
+          const current=await callQa("status","{}");
+          const view=await current.json() as {state?:string;grant_id?:string;generation?:number};
+          if(!current.ok||view.state!=="CLAIMED"||view.grant_id!==grant.grant_id||view.generation!==grant.generation)throw Error("SSO_SESSION_CHANGED");
+          // The APK must exchange this token with Firebase and verify /api/auth/me
+          // before sending its exact ACK. Do not label token creation as login PASS.
+          return json({state:"CLAIMED",grant_id:grant.grant_id,loan_id:grant.loan_id,loan_rev:grant.loan_rev,
+            generation:grant.generation,employee_code:grant.employee_code,device_id:grant.device_id,
+            firebase_custom_token:custom},200,{"cache-control":"no-store"});
+        }catch{await abort();return json({error:"SSO_EXCHANGE_NOT_CONFIRMED"},409,{"cache-control":"no-store"});}
+      }
+      // END PDA_SESSION_LINK_QA_ONLY
       const pdamAdmin = /^\/api\/agent\/pda-manager\/v1\/(employee|register|enroll|sync|ack|limit|policy|return|resolve-conflict|fleet-key|rotate-fleet-key|setup-ticket|pending-devices|approve-device|reset-device-approval|delete-device|maintenance-request|maintenance-status|timed-lock|notice-send|notice-status|apk-create|apk-upload|apk-dispatch|apk-status|apk-cancel)$/.exec(url.pathname);
       const pdamDevice = /^\/api\/pda\/manager\/v1\/(sync|apps|borrow|offline-borrow|return-ack|conflict-ack|local-policy|maintenance-claim|maintenance-result|maintenance-device-status|notice-ack|apk-chunk|apk-result)$/.exec(url.pathname);
       if (pdamAdmin || pdamDevice) {
