@@ -62,10 +62,10 @@ def scope():
             state["base_sha"] == BASE and state["target_version"] == 197 and
             state["owner_code_approved"] is True and state["owner_release_approved"] is True,
             "Owner scope")
-    require(Path("relay-agent/VERSION").read_text().strip() == "197" and
-            "AgentBuild = 197;" in Path("relay-agent/AgentConfig.cs").read_text() and
-            "0.197.0.0" in Path("relay-agent/SupraInventoryRelayAgent.csproj").read_text() and
-            "RequiredHostBuild = 14;" in Path("relay-agent/AgentBrowserBundle.cs").read_text(),
+    require(Path("relay-agent/VERSION").read_text(encoding="utf-8").strip() == "197" and
+            "AgentBuild = 197;" in Path("relay-agent/AgentConfig.cs").read_text(encoding="utf-8") and
+            "0.197.0.0" in Path("relay-agent/SupraInventoryRelayAgent.csproj").read_text(encoding="utf-8") and
+            "RequiredHostBuild = 14;" in Path("relay-agent/AgentBrowserBundle.cs").read_text(encoding="utf-8"),
             "Agent197/Host14 version pins")
     print("E543_EXACT_AGENT_ONLY_SOURCE_PASS", head)
     return head
@@ -73,7 +73,7 @@ def scope():
 def review():
     head = scope()
     commands = dict(COMMANDS)
-    # Match actual first failing checks from E543 PR CI; E084 has its own guard.
+    # Match the actual failing commands: E084 fails at its E060 version guard.
     commands["D173 E084 Agent153 Usage/Sidebar safety"] = ["python3", "tools/d173_e060_vps_usage_guard.py"]
     commands["D173 E175 Unified Network, Logs and Agent Overview"] = [
         "node", "--test", "--test-reporter=tap", "tests/d173-e175-unified-network.test.mjs"]
@@ -98,14 +98,16 @@ def review():
     # E149 rejects both v196 and v197 by its unchanged explicit version allowlist.
     import re
     workflow = ".github/workflows/verify-d173-e149-agent170.yml"
-    versions = set(re.findall(r'\[ "\$version" = "(\d+)" \]', (ROOT/workflow).read_text()))
+    versions = set(re.findall(r'\[ "\$version" = "(\d+)" \]', (ROOT/workflow).read_text(encoding="utf-8")))
     unchanged = git("rev-parse", BASE+":"+workflow) == git("rev-parse", head+":"+workflow)
     evidence["results"]["D173 E149 Agent170 CODE ONLY Activity Web Tab D172 Guard"] = {
         "same_failure_signature": bool(unchanged and versions and
-            "Unapproved version for E149/E152" in (ROOT/workflow).read_text() and
+            "Unapproved version for E149/E152" in (ROOT/workflow).read_text(encoding="utf-8") and
             "196" not in versions and "197" not in versions),
         "historical_version_allowlist": sorted(versions)}
-    Path("e543-baseline-review.json").write_text(json.dumps(evidence, indent=2)+"\n")
+    print("E543_LEGACY_REVIEW D173 E149 Agent170 CODE ONLY Activity Web Tab D172 Guard",
+          "INHERITED_FAIL" if evidence["results"]["D173 E149 Agent170 CODE ONLY Activity Web Tab D172 Guard"]["same_failure_signature"] else "REVIEW_REQUIRED")
+    Path("e543-baseline-review.json").write_text(json.dumps(evidence, indent=2)+"\n", encoding="utf-8")
     print("E543_DIAGNOSTIC_EVIDENCE_WRITTEN; NOT A RELEASE PASS")
 
 if __name__ == "__main__":

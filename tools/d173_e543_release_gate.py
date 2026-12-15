@@ -34,10 +34,10 @@ def authorize():
     require(git("rev-list", "--parents", "-n", "1", head).split() == [head, BASE, source] and
             git("rev-parse", source+"^{tree}") == git("rev-parse", head+"^{tree}"), "two-parent exact source tree")
     require(set(git("diff", "--name-only", BASE, head).splitlines()) <= ALLOWED and
-            Path("relay-agent/VERSION").read_text().strip() == "197" and
-            "AgentBuild = 197;" in Path("relay-agent/AgentConfig.cs").read_text() and
-            "0.197.0.0" in Path("relay-agent/SupraInventoryRelayAgent.csproj").read_text() and
-            "RequiredHostBuild = 14;" in Path("relay-agent/AgentBrowserBundle.cs").read_text(), "scope/version pin")
+            Path("relay-agent/VERSION").read_text(encoding="utf-8").strip() == "197" and
+            "AgentBuild = 197;" in Path("relay-agent/AgentConfig.cs").read_text(encoding="utf-8") and
+            "0.197.0.0" in Path("relay-agent/SupraInventoryRelayAgent.csproj").read_text(encoding="utf-8") and
+            "RequiredHostBuild = 14;" in Path("relay-agent/AgentBrowserBundle.cs").read_text(encoding="utf-8"), "scope/version pin")
     data = api("actions/runs?head_sha="+source+"&event=pull_request&per_page=100")
     runs = data.get("workflow_runs", [])
     require(0 < len(runs) < 100 and data.get("total_count") == len(runs) and

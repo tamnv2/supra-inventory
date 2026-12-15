@@ -7,9 +7,9 @@
   "pr": 1033,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E546",
+    "id": "D173-E547",
     "date_vn": "2026-12-15",
-    "summary": "Agent197 candidate reconciled with PR1032 main; fresh exact CI required",
+    "summary": "Agent197 scoped CI progress; Windows UTF-8 guard repair; release pending",
     "status": "OWNER_AGENT197_RELEASE_APPROVED__SOURCE_REPAIR_CI_PENDING__FIELD_OWNER_PENDING",
     "branch": "docs/d173-e543-agent195-search-stall-field-intake",
     "pr": 1033,
@@ -12485,6 +12485,22 @@
       ],
       "next_action": "Verify merge tree diff versus new main and exact new CI; resolve remaining blockers before protected PR merge and OTA.",
       "evidence": "https://github.com/tamnv2/supra-inventory/pull/1032; https://github.com/tamnv2/supra-inventory/pull/1033; https://github.com/tamnv2/supra-inventory/actions/runs/49510868260; https://github.com/tamnv2/supra-inventory/actions/runs/49510866091"
+    },
+    {
+      "id": "D173-E547",
+      "date_vn": "2026-12-15",
+      "kind": "TEST",
+      "topic": "Agent197 exact CI on current main and Windows UTF-8 guard repair",
+      "status": "SCOPED_CI_PROGRESS__WINDOWS_GUARD_ENCODING_REPAIR__RELEASE_BLOCKED",
+      "owner_approval": true,
+      "facts": [
+        "Owner renews completion and release of v197. Exact 6836df754e2c4bb560971832fc80e95674fdb19d PR1033 on base e7a91c7d4f00fedbfcadb3e020a0b3936e681263: 24 success, 14 failure, 27 skipped. E543 all three jobs, E175 all four jobs, E541 scoped auth all four jobs, Authority, Continuity and D172 Isolation PASS.",
+        "E541 native-lite PASS; native-agent196 job 152427847019 compiled v197 but source guard failed reading UTF-8 using Windows default cp1252 at line 68. Correct explicit UTF-8 in both E543 source and protected release guards; no test assertions removed, no runtime source changes, no old release grant reuse.",
+        "On exact new base, baseline-review job 152427849099 reports 12 matching inherited failing command signatures; E175 BOTH_PASS. E149 actual historical version denial is unchanged and separately compared; add explicit log for its comparison. All 13 remaining failed workflow jobs/steps were read. E084/E060 historical version guard, E052 old layout, E192/E278 historical version denial, E149 old allowlist; D169 old HWND assertion and E190 obsolete renderer/layout; E032 Web version, D170/E019 old domain/fleet, D167 Web UX and UI Design old layout. These are diagnostic failures, not global PASS or blanket waiver. Current mandatory checks and exact-head review receipt remain required before merge.",
+        "Live inventory-channel EXE v196 digest c41be441c41155d9c85e5154d541e1bfdd15bd173635d3dec30ff1e916627b53 and Host14 manifest digest ab75e07f48cd076ded0de314167262288783bde3416ea021f107aa932341d1d1 unchanged. D172 HOLD, Stable OWNER_GATED, accepted D171 unchanged; no provider mutation."
+      ],
+      "next_action": "Verify fresh CI for UTF-8 correction, including E541 native Windows and protected component gates. Reconcile exact source baseline artifact and remaining failed job/step evidence into reviewed release receipt only if unrelated to current safety/required gates, then protected merge and release/OTA readback.",
+      "evidence": "https://github.com/tamnv2/supra-inventory/actions/runs/49511701364; https://github.com/tamnv2/supra-inventory/actions/runs/49511700687/job/152427847019; https://github.com/tamnv2/supra-inventory/actions/runs/49511701518; https://github.com/tamnv2/supra-inventory/actions/runs/49511700561; https://github.com/tamnv2/supra-inventory/actions/runs/49511701521; https://github.com/tamnv2/supra-inventory/actions/runs/49511701694; https://github.com/tamnv2/supra-inventory/actions/runs/49511701523"
     }
   ],
   "resume": {

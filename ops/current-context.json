@@ -43,7 +43,7 @@
     "release_run_id": 44900247227
   },
   "current_governance_work": {
-    "checkpoint_id": "D173-E546",
+    "checkpoint_id": "D173-E547",
     "pr": 1033,
     "branch": "docs/d173-e543-agent195-search-stall-field-intake",
     "status": "OWNER_AGENT197_RELEASE_APPROVED__SOURCE_REPAIR_CI_PENDING__FIELD_OWNER_PENDING",
