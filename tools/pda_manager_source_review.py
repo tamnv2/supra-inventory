@@ -381,7 +381,7 @@ CI_1032_ROUTED = {
     ".github/workflows/d173-e127-source.yml", ".github/workflows/d173-e175-source.yml",
     ".github/workflows/d173-e541-agent-lite.yml", ".github/workflows/d173-e055-usage.yml",
     "tools/d173_e097_startup_regression.mjs", ".github/workflows/d173-d172-isolation.yml",
-    ".github/workflows/pda-timed-lock-ci.yml",
+    ".github/workflows/pda-timed-lock-ci.yml", ".github/workflows/d173-e126-badge-ci.yml",
 }
 def expected_1032_routing(path, old):
     prior=BRANCH_1031
@@ -411,7 +411,7 @@ def verify_1032_scope(head):
     require(git("rev-parse","HEAD^{tree}")==git("rev-parse",head+"^{tree}"),"1032 exact checkout tree")
     require(git("merge-base",BASE_1032,head)==BASE_1032,"1032 exact base")
     changed=set(git("diff","--name-only",BASE_1032,head).splitlines())
-    required={"service/src/pda-manager-relay.ts","service/src/index.ts","service/tests/pda-manager-relay.test.mjs","tools/pda_manager_source_review.py",".github/workflows/pda-manager-relay-ci.yml","ops/project-state.json"} | CI_1032_ROUTED
+    required={"service/src/pda-manager-relay.ts","service/src/index.ts","service/tests/pda-manager-relay.test.mjs","tools/pda_manager_source_review.py",".github/workflows/pda-manager-relay-ci.yml","ops/project-state.json",".github/workflows/deploy-beta.yml","tools/pda_manager_1032_release_gate.py"} | CI_1032_ROUTED
     require(changed==required,"1032 exact test-only candidate paths "+repr(sorted(changed)))
     # Exact two changes to the authenticated PDA route. No other shared Worker changes.
     old=subprocess.check_output(["git","show",BASE_1032+":service/src/index.ts"],cwd=ROOT).decode()
@@ -429,7 +429,10 @@ def verify_1032_scope(head):
     state=json.loads(Path("ops/project-state.json").read_text())
     entry=state.pop("parallel_pda_1032_deletion",{})
     require(state==old_state and entry.get("pr")==1032 and entry.get("branch")==BRANCH_1032 and entry.get("production_deployed") is False and entry.get("release")=="BLOCKED__NO_PRODUCTION_GRANT","1032 exact state addition")
-    # No release workflow, authorization or historical gate changes.
+    require(git("rev-parse",head+":.github/workflows/deploy-beta.yml")=="da54b045d8c52dfcf3c8ad60f954eb3d38cb1380","1032 exact .github/workflows/deploy-beta.yml")
+    require(git("rev-parse",head+":tools/pda_manager_1032_release_gate.py")=="a52615d1d86ebc459e7413e05912b1d5cce37300","1032 exact tools/pda_manager_1032_release_gate.py")
+    require(git("rev-parse",head+":.github/workflows/pda-manager-relay-ci.yml")=="843eb64989278adb9338b99b3d82cad9c12b0aaf","1032 exact .github/workflows/pda-manager-relay-ci.yml")
+    # Historical grants unchanged. Production still requires exact manual Owner dispatch.
     print("PDAM_1032_EXACT_SOURCE_PASS (test only; no production authorization)")
 
 def main():
