@@ -42,6 +42,8 @@ function init(s:DurableObjectState){
   q.exec("CREATE TABLE IF NOT EXISTS pdam_setup_ticket(ticket_hash TEXT PRIMARY KEY,serial TEXT NOT NULL,expires_at INTEGER NOT NULL,device_key TEXT NOT NULL DEFAULT '',credential_hash TEXT NOT NULL DEFAULT '')");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_pending_device(device_key TEXT NOT NULL, credential_hash TEXT NOT NULL, serial TEXT NOT NULL, model TEXT NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY(device_key,credential_hash))");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_maintenance_cap(device_key TEXT PRIMARY KEY,seen_at INTEGER NOT NULL,owner_present INTEGER NOT NULL)");
+  // Opt-in telemetry only, no operational Inventory tables or periodic server work.
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_telemetry_v1(device_key TEXT PRIMARY KEY, credential_hash TEXT NOT NULL, battery_pct INTEGER NOT NULL, charging INTEGER NOT NULL, battery_at INTEGER NOT NULL, contact_at INTEGER NOT NULL)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_owner_maintenance(request_id TEXT PRIMARY KEY,device_key TEXT NOT NULL,actor TEXT NOT NULL,auth_hash TEXT NOT NULL,loan_rev INTEGER NOT NULL,expires_at INTEGER NOT NULL,status TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,error_code TEXT NOT NULL DEFAULT '', target_json TEXT NOT NULL)");
   q.exec("CREATE INDEX IF NOT EXISTS pdam_maintenance_device ON pdam_owner_maintenance(device_key,created_at)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_timed_lock(device_key TEXT PRIMARY KEY,revision INTEGER NOT NULL DEFAULT 0,until_ms INTEGER NOT NULL DEFAULT 0,received_revision INTEGER NOT NULL DEFAULT 0,applied_revision INTEGER NOT NULL DEFAULT 0,seen_at INTEGER NOT NULL DEFAULT 0)");
@@ -93,7 +95,24 @@ function timedLock(s:DurableObjectState,key:string){return first(s,"SELECT * FRO
 function safeDevice(s:DurableObjectState,r:Row){
   const {credential_hash:_secret,apps_json,last_returned_session:_returned,last_discarded_session:_discarded,...safe}=r;
   const lock=timedLock(s,str(r.device_key));
-  return {...safe,delete_supported:!!first(s,"SELECT device_key FROM pdam_delete_cap WHERE device_key=?",str(r.device_key)),delete_pending:!!deleteRequest(s,str(r.device_key)),reapproval_pending:!!reapproval(s,str(r.device_key)),reapproval_supported:!!first(s,"SELECT device_key FROM pdam_reapproval_cap WHERE device_key=?",str(r.device_key)),apps:JSON.parse(str(apps_json)||"[]"),timed_lock_supported:!!lock,lock_revision:Number(lock?.revision||0),lock_until_ms:Number(lock?.until_ms||0),lock_received_revision:Number(lock?.received_revision||0),lock_applied_revision:Number(lock?.applied_revision||0)};
+  const telemetry=first(s,"SELECT battery_pct,charging,battery_at,contact_at FROM pdam_telemetry_v1 WHERE device_key=? AND credential_hash=?",str(r.device_key),str(r.credential_hash));
+  return {...safe,...(telemetry?{telemetry_v1:{battery_pct:Number(telemetry.battery_pct),charging:Number(telemetry.charging)===1,battery_at:Number(telemetry.battery_at),contact_at:Number(telemetry.contact_at)}}:{}),delete_supported:!!first(s,"SELECT device_key FROM pdam_delete_cap WHERE device_key=?",str(r.device_key)),delete_pending:!!deleteRequest(s,str(r.device_key)),reapproval_pending:!!reapproval(s,str(r.device_key)),reapproval_supported:!!first(s,"SELECT device_key FROM pdam_reapproval_cap WHERE device_key=?",str(r.device_key)),apps:JSON.parse(str(apps_json)||"[]"),timed_lock_supported:!!lock,lock_revision:Number(lock?.revision||0),lock_until_ms:Number(lock?.until_ms||0),lock_received_revision:Number(lock?.received_revision||0),lock_applied_revision:Number(lock?.applied_revision||0)};
+}
+// All reports are device-authenticated by the existing relay. Use server observation time.
+function updateTelemetry(s:DurableObjectState,d:Row,b:Body,now:number){
+  const report=b.telemetry_v1;
+  if(!report||typeof report!=="object"||Array.isArray(report))return;
+  const t=report as Body,pct=int(t.battery_pct),charging=t.charging;
+  if(pct<0||pct>100||typeof charging!=="boolean")return;
+  const key=str(d.device_key),hash=str(d.credential_hash);
+  const prior=first(s,"SELECT * FROM pdam_telemetry_v1 WHERE device_key=? AND credential_hash=?",key,hash);
+  const old=Number(prior?.battery_pct??-1);
+  const changed=!prior||Math.abs(old-pct)>=2||(old<=20)!==(pct<=20)||(old<=10)!==(pct<=10)||Number(prior.charging)!==(charging?1:0);
+  // Coarse presence only; do not bump revision for every existing sync.
+  if(!changed&&prior&&now-Number(prior.contact_at)<180_000)return;
+  const batteryAt=changed?now:Number(prior!.battery_at);
+  s.storage.sql.exec("INSERT INTO pdam_telemetry_v1 VALUES(?,?,?,?,?,?) ON CONFLICT(device_key) DO UPDATE SET credential_hash=excluded.credential_hash,battery_pct=excluded.battery_pct,charging=excluded.charging,battery_at=excluded.battery_at,contact_at=excluded.contact_at",key,hash,changed?pct:old,charging?1:0,batteryAt,now);
+  s.storage.sql.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
 }
 function maxSeq(s:DurableObjectState):number{
   return Number(meta(s).event_seq);
@@ -170,7 +189,7 @@ function finishDeletion(s:DurableObjectState,key:string,d:Row,revision:number):R
   const q=s.storage.sql;
   q.exec("INSERT INTO pdam_delete_receipt VALUES(?,?,?,?)",key,str(d.credential_hash),revision,Number(d.loan_rev));
   // Remove live registration, individual rules and command targets; never delete immutable completed loan events.
-  for(const table of ["pdam_policy","pdam_pending_device","pdam_maintenance_cap","pdam_owner_maintenance","pdam_timed_lock","pdam_notice_target","pdam_apk_target","pdam_reapproval","pdam_reapproval_cap","pdam_delete_request","pdam_delete_cap"]){
+  for(const table of ["pdam_policy","pdam_pending_device","pdam_maintenance_cap","pdam_telemetry_v1","pdam_owner_maintenance","pdam_timed_lock","pdam_notice_target","pdam_apk_target","pdam_reapproval","pdam_reapproval_cap","pdam_delete_request","pdam_delete_cap"]){
     q.exec("DELETE FROM "+table+" WHERE device_key=?",key);
   }
   q.exec("DELETE FROM pdam_setup_ticket WHERE device_key=? OR serial=?",key,str(d.serial));
@@ -682,6 +701,7 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
       notices=pending.map(item=>({message_id:str(item.message_id),text:str(item.text),remaining_ms:Math.max(0,Number(item.expires_at)-now),displayed:Number(item.displayed_at)>0}));
     }
     const apk_jobs=b.apk_v1===true?(apkIdle(s,d)?q.exec<Row>("SELECT a.*,t.status FROM pdam_apk a JOIN pdam_apk_target t ON a.job_id=t.job_id WHERE t.device_key=? AND a.dispatched=1 AND a.cancelled=0 AND a.expires_at>? AND t.status IN ('pending','downloading','awaiting_confirmation','installing') ORDER BY a.job_id LIMIT 1",key,Date.now()).toArray().map(row=>({...apkManifest(row),status:str(row.status),remaining_ms:Math.max(0,Number(row.expires_at)-Date.now())})):[]):undefined;
+    updateTelemetry(s,d,b,Date.now());
     return ok({owner_maintenance,timed_lock,notices,apk_jobs,employee_codes,fleet_version,fleet_secret,server_now_ms:Date.now(),device_key:key,loan_rev:current,session:str(d.session),employee_code:str(d.employee),full_name:str(d.full_name),contractor:str(d.contractor),
       return_pending:Number(d.return_pending)===1,conflict_session:str(d.conflict_session),conflict_discard:Number(d.conflict_discard)===1,policy_rev:revision,policy,
       policy_sent_rev:nextSent,policy_received_rev:received,policy_applied_rev:applied});
