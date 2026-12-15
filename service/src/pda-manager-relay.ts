@@ -67,6 +67,8 @@ function init(s:DurableObjectState){
   // Restricted receipt: revoked credential can read only its own deletion result.
   // Retain loan revision independently of registration so a fresh enrollment cannot reuse old event IDs.
   q.exec("CREATE TABLE IF NOT EXISTS pdam_delete_receipt(device_key TEXT NOT NULL,credential_hash TEXT NOT NULL,revision INTEGER NOT NULL,loan_rev INTEGER NOT NULL,PRIMARY KEY(device_key,credential_hash))");
+  // QA-only Session Link. No ordinary Inventory account is enrolled implicitly.
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_session_link_qa(device_key TEXT PRIMARY KEY,credential_hash TEXT NOT NULL,loan_id TEXT NOT NULL,loan_rev INTEGER NOT NULL,cert_hash TEXT NOT NULL,grant_id TEXT NOT NULL,expires_at INTEGER NOT NULL,user_id TEXT NOT NULL,firebase_uid TEXT NOT NULL,session_device TEXT NOT NULL,generation INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL)");
   ready.add(s);
 }
 function first(s:DurableObjectState,sql:string,...args:SqlStorageValue[]):Row|undefined{
@@ -635,6 +637,98 @@ function conflict(s:DurableObjectState,d:Row,session:string,code:string,status:n
   }
   return fail(status,reason);
 }
+// The public Worker must independently inject this internal scope from a
+// reviewed server-side QA allowlist. NEVER forward a client-supplied scope.
+// This internal protocol does not itself issue Firebase tokens.
+function qaScope(raw:string,key:string):Body|undefined{
+  try{
+    const v=JSON.parse(raw) as Body;
+    return v&&v.device_key===key&&keyRe.test(str(v.cert_hash))&&employeeRe.test(str(v.employee_code))?v:undefined;
+  }catch{return undefined;}
+}
+function qaLink(s:DurableObjectState,key:string){return first(s,"SELECT * FROM pdam_session_link_qa WHERE device_key=?",key);}
+function qaLoanMatches(d:Row|undefined,l:Row):boolean{
+  return !!d&&equal(str(d.credential_hash),str(l.credential_hash))&&str(d.session)===str(l.loan_id)&&Number(d.loan_rev)===Number(l.loan_rev)&&!Number(d.return_pending)&&!str(d.conflict_session);
+}
+function qaEndExact(s:DurableObjectState,l:Row,state:string){
+  const q=s.storage.sql,gen=Number(l.generation);
+  // Revocation must invalidate the old token, not merely blank its device ID.
+  // This CAS cannot revoke a new login, a different device, Web or Agent.
+  if(gen>0)q.exec("UPDATE users SET android_session_generation=android_session_generation+1,android_session_device_id=NULL,android_session_started_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE user_id=? AND android_session_generation=? AND android_session_device_id=?",str(l.user_id),gen,str(l.session_device));
+  q.exec("UPDATE pdam_session_link_qa SET state=? WHERE device_key=? AND grant_id=?",state,str(l.device_key),str(l.grant_id));
+}
+function qaReconcile(s:DurableObjectState,key:string):Row|undefined{
+  const l=qaLink(s,key);
+  if(!l||!["PREPARED","CLAIMED","LINKED"].includes(str(l.state)))return l;
+  const d=device(s,key);
+  if(!qaLoanMatches(d,l)||activeMaintenance(s,key)||reapproval(s,key)||deleteRequest(s,key)){
+    qaEndExact(s,l,"ENDED");return qaLink(s,key);
+  }
+  if(Number(l.generation)>0){
+    const u=first(s,"SELECT status,role,role_override,firebase_uid,android_session_generation,android_session_device_id,android_session_started_at FROM users WHERE user_id=?",str(l.user_id));
+    if(!u||str(u.status)!=="ACTIVE"||str(u.role)!=="PICKER"||(str(u.role_override)&&str(u.role_override)!=="PICKER")||str(u.firebase_uid)!==str(l.firebase_uid)){
+      qaEndExact(s,l,"SUPPRESSED");return qaLink(s,key);
+    }
+    if(Number(u.android_session_generation)!==Number(l.generation)||str(u.android_session_device_id)!==str(l.session_device)||!str(u.android_session_started_at)){
+      // Inventory kick/manual logout or a replacement already happened.
+      // Never touch the replacement generation.
+      qaEndExact(s,l,"SUPPRESSED");return qaLink(s,key);
+    }
+  }
+  return l;
+}
+function qaView(l:Row|undefined){return l?{state:str(l.state),grant_id:str(l.grant_id),loan_id:str(l.loan_id),loan_rev:Number(l.loan_rev),generation:Number(l.generation)}:{state:"NONE"};}
+function qaSessionLink(s:DurableObjectState,op:string,b:Body,d:Row,scopeHeader:string):Result{
+  const key=str(d.device_key),scope=qaScope(scopeHeader,key),q=s.storage.sql;
+  if(!scope)return fail(403,"SSO_QA_SCOPE_REQUIRED");
+  let l=qaReconcile(s,key);
+  if(op==="session-link-status")return ok(qaView(l));
+  if(op==="session-link-stop"){
+    if(!l||str(b.grant_id)!==str(l.grant_id)||str(b.loan_id)!==str(l.loan_id)||int(b.generation)!==Number(l.generation))return fail(409,"SSO_STALE_LINK");
+    if(["CLAIMED","LINKED","PREPARED"].includes(str(l.state)))qaEndExact(s,l,"SUPPRESSED");
+    return ok(qaView(qaLink(s,key)));
+  }
+  if(!str(d.session)||Number(d.return_pending)||str(d.conflict_session)||activeMaintenance(s,key)||reapproval(s,key)||deleteRequest(s,key)||str(b.loan_id)!==str(d.session)||int(b.loan_rev)!==Number(d.loan_rev))return fail(409,"SSO_LOAN_MISMATCH");
+  if(str(d.employee).toLowerCase()!==str(scope.employee_code).toLowerCase()||str(b.cert_hash)!==str(scope.cert_hash)||b.package_name!=="vn.supra.sessionlinktest")return fail(403,"SSO_QA_IDENTITY_DENIED");
+  try{
+    if(!(JSON.parse(str(d.apps_json)) as Body[]).some(a=>a.package_name==="vn.supra.sessionlinktest"&&a.cert_hash===scope.cert_hash))return fail(409,"SSO_APP_NOT_REPORTED");
+  }catch{return fail(409,"SSO_APP_NOT_REPORTED");}
+  const same=!!l&&qaLoanMatches(d,l);
+  if(op==="session-link-ack"){
+    if(!same||!l||str(l.state)!=="CLAIMED"&&str(l.state)!=="LINKED"||str(b.grant_id)!==str(l.grant_id)||int(b.generation)!==Number(l.generation))return fail(409,"SSO_STALE_LINK");
+    q.exec("UPDATE pdam_session_link_qa SET state='LINKED' WHERE device_key=? AND grant_id=?",key,str(l.grant_id));
+    return ok(qaView(qaLink(s,key)));
+  }
+  if(op!=="session-link-prepare"&&op!=="session-link-consume")return fail(404,"NOT_FOUND");
+  const users=q.exec<Row>("SELECT user_id,firebase_uid,status,role,role_override,android_session_generation,android_session_device_id FROM users WHERE lower(employee_code)=lower(?) AND status='ACTIVE' LIMIT 2",str(d.employee)).toArray();
+  const u=users[0];
+  if(users.length!==1||!u||str(u.role)!=="PICKER"||(str(u.role_override)&&str(u.role_override)!=="PICKER")||!str(u.firebase_uid)||!str(u.user_id))return fail(403,"SSO_PICKER_QA_REQUIRED");
+  if(same&&l&&["CLAIMED","LINKED","SUPPRESSED","ENDED"].includes(str(l.state)))return fail(409,"SSO_ALREADY_CONSUMED_OR_SUPPRESSED");
+  if(str(u.android_session_device_id))return fail(409,"SESSION_ACTIVE_OTHER_DEVICE");
+  const now=Date.now();
+  if(op==="session-link-prepare"){
+    if(same&&l&&str(l.state)==="PREPARED"&&Number(l.expires_at)>now){
+      if(str(l.user_id)!==str(u.user_id)||str(l.firebase_uid)!==str(u.firebase_uid)||str(l.cert_hash)!==str(scope.cert_hash))return fail(409,"SSO_IDENTITY_CHANGED");
+      return ok({...qaView(l),expires_at:Number(l.expires_at)});
+    }
+    const grant=crypto.randomUUID(),expires=now+60_000;
+    q.exec("INSERT INTO pdam_session_link_qa VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(device_key) DO UPDATE SET credential_hash=excluded.credential_hash,loan_id=excluded.loan_id,loan_rev=excluded.loan_rev,cert_hash=excluded.cert_hash,grant_id=excluded.grant_id,expires_at=excluded.expires_at,user_id=excluded.user_id,firebase_uid=excluded.firebase_uid,session_device=excluded.session_device,generation=0,state='PREPARED'",key,str(d.credential_hash),str(d.session),Number(d.loan_rev),str(scope.cert_hash),grant,expires,str(u.user_id),str(u.firebase_uid),"android:pda-session-link-qa:"+key,0,"PREPARED");
+    return ok({...qaView(qaLink(s,key)),expires_at:expires});
+  }
+  if(!same||!l||str(l.state)!=="PREPARED"||str(b.grant_id)!==str(l.grant_id)||Number(l.expires_at)<=now||str(l.user_id)!==str(u.user_id)||str(l.firebase_uid)!==str(u.firebase_uid)||str(l.cert_hash)!==str(scope.cert_hash))return fail(409,"SSO_GRANT_INVALID");
+  const old=Number(u.android_session_generation??0);
+  if(!Number.isSafeInteger(old)||old<0||old>=Number.MAX_SAFE_INTEGER)return fail(409,"SSO_GENERATION_INVALID");
+  const gen=old+1;
+  // This is a separate, opt-in QA activation only. No force, no credential
+  // migration, no shared password, no mutation of other auth channels.
+  q.exec("UPDATE users SET android_session_generation=?,android_session_device_id=?,android_session_started_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE user_id=? AND COALESCE(android_session_generation,0)=? AND COALESCE(android_session_device_id,'')=''",gen,str(l.session_device),str(l.user_id),old);
+  const activated=first(s,"SELECT android_session_generation,android_session_device_id,android_session_started_at FROM users WHERE user_id=?",str(l.user_id));
+  if(!activated||Number(activated.android_session_generation)!==gen||str(activated.android_session_device_id)!==str(l.session_device))throw Error("QA activation CAS mismatch");
+  q.exec("UPDATE pdam_session_link_qa SET generation=?,state='CLAIMED' WHERE device_key=? AND grant_id=?",gen,key,str(l.grant_id));
+  // INTERNAL ONLY: the Worker must sign a Firebase custom token and preserve
+  // the existing shift and projection rules. Never return this grant as login PASS.
+  return ok({...qaView(qaLink(s,key)),user_id:str(l.user_id),firebase_uid:str(l.firebase_uid),employee_code:str(d.employee),device_id:str(l.session_device),started_at:str(activated.android_session_started_at)});
+}
 function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result{
   const q=s.storage.sql,key=str(d.device_key), current=Number(d.loan_rev);
   if(operation.startsWith("apk-"))return apkDevice(s,operation,b,d);
@@ -1048,7 +1142,11 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
     if(!actor)return reply(fail(401,"ADMIN_REQUIRED"));
     init(s);
     const before=Number(meta(s).state_rev),op=match[2];
-    const result=s.storage.transactionSync(()=>admin(s,op,b,actor,request.headers.get("x-pdam-maintenance-auth")||""));
+    const result=s.storage.transactionSync(()=>{
+      const result=admin(s,op,b,actor,request.headers.get("x-pdam-maintenance-auth")||"");
+      if(result.status===200&&["return","delete-device","reset-device-approval","maintenance-request"].includes(op)&&keyRe.test(str(b.device_key)))qaReconcile(s,str(b.device_key));
+      return result;
+    });
     const changed=Number(meta(s).state_rev)!==before;
     if(result.status===200){
       if((op==="timed-lock"||op==="notice-send")&&changed){notifyPda(s,"pdam:manager");for(const key of b.device_keys as string[])notifyPda(s,"pdam:device:"+key);}
@@ -1111,6 +1209,9 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
       s.storage.sql.exec("INSERT INTO pdam_delete_cap VALUES(?)",key);
       s.storage.sql.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
     }
-    return deviceAction(s,match[2],b,d);
+    if(match[2].startsWith("session-link-"))return qaSessionLink(s,match[2],b,d,request.headers.get("x-pdam-session-link-qa")||"");
+    const result=deviceAction(s,match[2],b,d);
+    if(match[2]==="return-ack"||match[2]==="offline-borrow"||match[2]==="borrow"||match[2]==="maintenance-result")qaReconcile(s,key);
+    return result;
   });notifyCommit(s,before,result,undefined,match[2]==="maintenance-result");return reply(result);
 }
