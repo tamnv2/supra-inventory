@@ -86,6 +86,7 @@ public final class MainActivity extends Activity {
         if(!allowed(code)||secret.isEmpty()){status.setText("Chỉ tài khoản QA đã cấu hình được phép thử.");return;}
         task(()->{
             if(launcherPresent())throw new SafeError("Launcher đang có mặt; không dùng login độc lập.");
+            QaLink.clearFormerLink(this);
             JSONObject response=request("POST","/api/auth/login",new JSONObject().put("username",code).put("password",secret)
                 .put("client_type","ANDROID").put("device_id",deviceId).put("force",false),"");
             String workerToken=response.optString("id_token");
@@ -122,6 +123,7 @@ public final class MainActivity extends Activity {
     }
     private void verify(){task(()->{
         if(launcherPresent())return QaLink.verify(this);
+        if(!QaLink.state(this).getString("grant_id","").isEmpty()){QaLink.clearFormerLink(this);return "Launcher không còn trên PDA. Đã kết thúc phiên liên kết; có thể login thủ công." ;}
         try{return check(null,0);}catch(Exception failure){auth.signOut();throw failure;}
     });}
     private void manualLogout(){if(auth!=null&&!busy)task(()->launcherPresent()?QaLink.manualEnd(this):endSession());}
