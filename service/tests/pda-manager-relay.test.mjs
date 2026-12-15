@@ -745,3 +745,41 @@ test("owner deletion requires durable idle ACK, revokes old credential and prese
   assert.equal(f.db.prepare("SELECT max(loan_rev) n FROM pdam_events WHERE device_key=?").get(f.key).n,3);
   f.db.close();
 });
+
+test("authenticated telemetry: coarse contact, battery delta, thresholds, credential isolation",async()=>{
+  const f=fixture();await f.a("register");
+  for(const k of [f.key,f.other])assert.equal((await f.a("enroll",{device_key:k,credential_hash:f.hash})).status,200);
+  const sample=(battery_pct,charging=false)=>({policy_rev:0,telemetry_v1:{battery_pct,charging}});
+  const rev=()=>f.db.prepare("SELECT state_rev FROM pdam_meta").get().state_rev;
+  const row=()=>f.db.prepare("SELECT * FROM pdam_telemetry_v1 WHERE device_key=?").get(f.key);
+  assert.equal((await f.d("sync",sample(86),f.key,"d".repeat(64))).status,401);
+  assert.equal(row(),undefined);
+  assert.equal((await f.d("sync",{policy_rev:0})).status,200);
+  assert.equal(row(),undefined);
+  for(const bad of [-1,101,1.5,"86",null]) {
+    assert.equal((await f.d("sync",sample(bad))).status,200);assert.equal(row(),undefined);
+  }
+  assert.equal((await f.d("sync",sample(86))).status,200);
+  assert.equal(row().battery_pct,86);assert.ok(row().contact_at>0);
+  const firstRev=rev(),firstTime=row().battery_at;
+  await f.d("sync",sample(85));assert.equal(rev(),firstRev);assert.equal(row().battery_pct,86);
+  await f.d("sync",sample(84));assert.ok(rev()>firstRev);assert.equal(row().battery_pct,84);
+  await f.d("sync",sample(21));const beforeThreshold=rev();
+  await f.d("sync",sample(20));assert.ok(rev()>beforeThreshold);
+  await f.d("sync",sample(11));const beforeCritical=rev();
+  await f.d("sync",sample(10));assert.ok(rev()>beforeCritical);
+  await f.d("sync",sample(10,true));assert.equal(row().charging,1);
+  const batteryAt=row().battery_at,prior=rev();
+  f.db.prepare("UPDATE pdam_telemetry_v1 SET contact_at=? WHERE device_key=?").run(Date.now()-181000,f.key);
+  await f.d("sync",sample(10,true));assert.ok(rev()>prior);assert.equal(row().battery_at,batteryAt);
+  const m=await f.a("sync",{state_cursor:0});
+  const current=m.body.devices.find(x=>x.device_key===f.key),other=m.body.devices.find(x=>x.device_key===f.other);
+  assert.equal(current.telemetry_v1.battery_pct,10);assert.equal(current.telemetry_v1.charging,true);
+  assert.equal(other.telemetry_v1,undefined);
+  assert.ok(!JSON.stringify(m.body).includes(f.hash));assert.ok(batteryAt>=firstTime);
+  // A changed enrollment credential must never inherit the old sample.
+  f.db.prepare("UPDATE pdam_device SET credential_hash=? WHERE device_key=?").run("9".repeat(64),f.key);
+  const next=await f.a("sync",{state_cursor:0});
+  assert.equal(next.body.devices.find(x=>x.device_key===f.key).telemetry_v1,undefined);
+  f.db.close();
+});
