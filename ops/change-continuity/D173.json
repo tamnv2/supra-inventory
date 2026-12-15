@@ -7,9 +7,9 @@
   "pr": 1033,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E543-CI-REVIEW-20261215",
+    "id": "D173-E544",
     "date_vn": "2026-12-15",
-    "summary": "Prior exact E543 CI pass; expanded current baseline and release readiness review pending",
+    "summary": "Agent197 native/regressions PASS; continuity metadata corrected; release gates pending",
     "status": "OWNER_AGENT197_RELEASE_APPROVED__SOURCE_REPAIR_CI_PENDING__FIELD_OWNER_PENDING",
     "branch": "docs/d173-e543-agent195-search-stall-field-intake",
     "pr": 1033,
@@ -12439,25 +12439,22 @@
       "evidence": "Owner field report and 2026-12-15 explicit code/release command; PR1033 head 11af4d345af4a0e2a685860a69ac2fdaa9358dd9; E543 run 49475786897 both jobs PASS; continuity job 152306895585 failed unsupported journal kind. D172 isolation run 49475787016 and authority 49475786839 PASS. Live v196 tag/channel EXE SHA256 c41be441c41155d9c85e5154d541e1bfdd15bd173635d3dec30ff1e916627b53. v197 tag absent at preflight."
     },
     {
-      "id": "D173-E543-CI-REVIEW-20261215",
+      "id": "D173-E544",
       "date_vn": "2026-12-15",
       "kind": "TEST",
       "topic": "Agent197 exact source CI and protected release gap",
-      "status": "SCOPED_CI_PASS_PRIOR_SHA__NEW_REVIEW_CI_PENDING__RELEASE_BLOCKED",
+      "status": "NATIVE_AND_REGRESSIONS_PASS__CONTINUITY_METADATA_REPAIR__RELEASE_BLOCKED",
       "owner_approval": true,
       "facts": [
         "Owner renews completion of Agent197. Live PR1033 exact e6df9b91d6451f850c7444fe938eaeb7282e3569: E543 run49478358843 both jobs PASS; Authority49478359431, State/continuity49478359490, D172 isolation49478358635 PASS. Total 65 terminal workflows: 22 success, 16 failure, 27 skipped. No global CI PASS.",
         "Ruleset23574276 active strict main requires authority and continuity; classic branch-protection API 403. E278 old v194 gate denies; E192 old v187 gate denies; E541 scoped guard denies unrelated branch; E541 native Agent build succeeds but historical FileMinorPart=196 pin fails; E175 existing contract assertion fails, exact base comparison required. Do not waive or edit historical guards.",
         "Live v197 release absent (404); v196 tag and inventory-channel EXE same SHA256 c41be441c41155d9c85e5154d541e1bfdd15bd173635d3dec30ff1e916627b53; Host14 manifest digest ab75e07f48cd076ded0de314167262288783bde3416ea021f107aa932341d1d1. No release mutation.",
-        "This batch adds independent immutable-base source diagnostic reusing existing baseline signature helper, exact PR and allowed-file scope guard, retained E278/E140 and D172 tests, Worker typecheck, public secret guard, native version check and three existing SKU smokes. No new runtime behavior or provider resource; historical workflow failures remain visible; evidence only, not a waiver."
+        "This batch adds independent immutable-base source diagnostic reusing existing baseline signature helper, exact PR and allowed-file scope guard, retained E278/E140 and D172 tests, Worker typecheck, public secret guard, native version check and three existing SKU smokes. No new runtime behavior or provider resource; historical workflow failures remain visible; evidence only, not a waiver.",
+        "Exact a9f20c5 CI completed: 19 success, 19 failure, 27 skipped; E543 native and baseline-review jobs PASS, incident regression 10/10, E140 1/1, D172 83/83, secret and authority checks PASS. E543 incident job, Project State continuity and E022 fail because the previous checkpoint used invalid entry ID syntax; prior checkpoint also used an array for evidence where guard requires string. Correct journal schema and synchronized pointers without altering any guard or runtime code.",
+        "E543 baseline diagnostic reports 11 matching inherited source failures, E084 first guard BOTH_PASS and E175 REVIEW_REQUIRED. These signatures alone do not waive full workflow failures; E084 remaining guards, E175, E541 and other unresolved applicable checks need review. v197 tag absent and v196 channel digest unchanged at readback."
       ],
-      "next_action": "Review new exact-head CI and baseline artifacts, reconcile all failed jobs and applicable gates. Prepare distinct E543 protected v197 OTA using existing config injection, immutable v196/Host14 rollback and exact readback. Do not merge/release until review and required gates verified. Physical Search recovery/email and Owner acceptance remain pending.",
-      "evidence": [
-        "https://github.com/tamnv2/supra-inventory/pull/1033",
-        "https://github.com/tamnv2/supra-inventory/actions/runs/49478358843",
-        "https://github.com/tamnv2/supra-inventory/actions/runs/49478359490",
-        "https://github.com/tamnv2/supra-inventory/actions/runs/49478358635"
-      ]
+      "next_action": "Verify corrected journal CI, reconcile remaining exact workflow failures and complete E543 protected release gate before merge/publication. No field or Owner PASS.",
+      "evidence": "https://github.com/tamnv2/supra-inventory/pull/1033; https://github.com/tamnv2/supra-inventory/actions/runs/49478358843; https://github.com/tamnv2/supra-inventory/actions/runs/49478359490; https://github.com/tamnv2/supra-inventory/actions/runs/49478358635; https://github.com/tamnv2/supra-inventory/actions/runs/49487685167; https://github.com/tamnv2/supra-inventory/actions/runs/49487684650; https://github.com/tamnv2/supra-inventory/actions/runs/49487685372"
     }
   ],
   "resume": {
