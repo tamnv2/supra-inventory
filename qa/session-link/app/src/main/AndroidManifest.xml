@@ -2,6 +2,7 @@
     <uses-permission android:name="android.permission.INTERNET"/>
     <queries><package android:name="vn.supra.pdalauncher"/></queries>
     <application android:label="SUPRA Session Link Test" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:usesCleartextTraffic="false">
+        <provider android:name=".SessionLinkProvider" android:authorities="vn.supra.sessionlinktest.sessionlink.qa" android:exported="true" android:grantUriPermissions="false"/>
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
         </activity>
