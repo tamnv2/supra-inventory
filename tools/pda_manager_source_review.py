@@ -441,6 +441,7 @@ BRANCH_1036 = "feat/pda-management-session-link-20261215"
 ALLOWED_1036 = {
     "docs/PDA_SESSION_LINK_OWNER_SCOPE_2026-12-15.md",
     "service/tests/pda-session-link-reference.mjs",
+    "service/src/index.ts",
     "qa/session-link/settings.gradle",
     "qa/session-link/build.gradle",
     "qa/session-link/gradle.properties",
@@ -461,7 +462,20 @@ def verify_1036_scope(head):
     changed=set(git("diff","--name-only",BASE_1036,head).splitlines())
     require(changed<=ALLOWED_1036,"1036 unexpected paths "+repr(sorted(changed-ALLOWED_1036)))
     require({"service/src/pda-manager-relay.ts","service/tests/pda-manager-relay.test.mjs"}<=changed,"1036 runtime and tests required")
-    for path in ("service/src/index.ts","service/src/core.ts","service/src/privileged-auth.ts","ops/project-scope.json",".github/workflows/deploy-beta.yml"):
+    # Permit only a single additive, default-denied QA route in the Worker.
+    # Removing that exact region must restore the baseline byte-for-byte.
+    old_worker=subprocess.check_output(["git","show",BASE_1036+":service/src/index.ts"],cwd=ROOT)
+    worker=(ROOT/"service/src/index.ts").read_bytes()
+    begin=b"      // BEGIN PDA_SESSION_LINK_QA_ONLY\n"
+    end=b"      // END PDA_SESSION_LINK_QA_ONLY\n"
+    require(worker.count(begin)==worker.count(end)==1,"1036 QA Worker region")
+    left,tail=worker.split(begin)
+    region,right=tail.split(end)
+    require(left+right==old_worker,"1036 existing Worker routes changed")
+    for guard in (b"PDA_SESSION_LINK_QA_SCOPE_JSON",b"SSO_QA_DISABLED",b"DEVICE_CREDENTIAL_REQUIRED",b"session-link-",b"d173PickerShiftIsExpired",b"app_role:\"PICKER\"",b"app_session_generation:grant.generation"):
+        require(guard in region,"1036 missing QA guard "+repr(guard))
+    require(b"force:true" not in region and b"PICKER_DEFAULT_PASSWORD" not in region and b"request.headers.get(\"x-pdam-session-link-qa\")" not in region,"1036 QA auth bypass")
+    for path in ("service/src/core.ts","service/src/privileged-auth.ts","ops/project-scope.json",".github/workflows/deploy-beta.yml"):
         require(git("rev-parse",head+":"+path)==git("rev-parse",BASE_1036+":"+path),"1036 protected "+path)
     previous=json.loads(subprocess.check_output(["git","show",BASE_1036+":ops/project-state.json"],cwd=ROOT))
     current=json.loads(Path("ops/project-state.json").read_text())
