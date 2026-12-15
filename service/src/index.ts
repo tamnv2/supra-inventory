@@ -2969,14 +2969,16 @@ export default {
         const key=request.headers.get("x-pda-device-key")||"",token=request.headers.get("x-pda-device-token")||"";
         if(!/^[a-f0-9]{64}$/.test(key)||! /^[a-f0-9]{64}$/.test(token))return json({error:"DEVICE_CREDENTIAL_REQUIRED"},401);
         const rawScope=(env as Env & {PDA_SESSION_LINK_QA_SCOPE_JSON?:string}).PDA_SESSION_LINK_QA_SCOPE_JSON;
-        type QaEntry={device_key:string;employee_code:string;cert_hash:string};
+        type QaEntry={device_key:string;employee_codes:string[];cert_hash:string};
         let scope:QaEntry|undefined;
         try{
           const entries=JSON.parse(rawScope||"[]") as QaEntry[];
           if(!Array.isArray(entries)||entries.length<1||entries.length>20||
             entries.some(e=>!e||typeof e.device_key!=="string"||! /^[a-f0-9]{64}$/.test(e.device_key)||
               typeof e.cert_hash!=="string"||! /^[a-f0-9]{64}$/.test(e.cert_hash)||
-              typeof e.employee_code!=="string"||! /^[A-Za-z0-9_-]{1,64}$/.test(e.employee_code))||
+              !Array.isArray(e.employee_codes)||e.employee_codes.length<1||e.employee_codes.length>20||
+              e.employee_codes.some(c=>typeof c!=="string"||! /^[A-Za-z0-9_-]{1,64}$/.test(c))||
+              new Set(e.employee_codes.map(c=>c.toLowerCase())).size!==e.employee_codes.length)||
             new Set(entries.map(e=>e.device_key)).size!==entries.length)return json({error:"SSO_QA_DISABLED"},403);
           scope=entries.find(e=>e.device_key===key);
         }catch{return json({error:"SSO_QA_DISABLED"},403);}
@@ -3000,7 +3002,7 @@ export default {
           if(grant.state!=="CLAIMED"||!Number.isSafeInteger(grant.generation)||grant.generation<=0||!grant.firebase_uid||!grant.user_id)throw Error("SSO_INVALID_GRANT");
           const user=await getUserById(env,grant.user_id);
           if(!user||user.status!=="ACTIVE"||user.role!=="PICKER"||user.base_role!=="PICKER"||
-            user.firebase_uid!==grant.firebase_uid||String(user.employee_code||"").toLowerCase()!==scope.employee_code.toLowerCase()||
+            user.firebase_uid!==grant.firebase_uid||!scope.employee_codes.some(c=>c.toLowerCase()===String(user.employee_code||"").toLowerCase())||
             user.android_session_generation!==grant.generation||user.android_session_device_id!==grant.device_id||
             d173PickerShiftIsExpired(user.android_session_started_at,Date.now()))throw Error("SSO_SESSION_CHANGED");
           const custom=await createFirebaseCustomToken(env.GOOGLE_RUNTIME_SA_JSON,grant.firebase_uid,{
