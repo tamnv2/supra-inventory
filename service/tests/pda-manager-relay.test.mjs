@@ -879,6 +879,9 @@ test("remote removal is exact signer/version/credential bound; old clients canno
     assert.equal((await result("installing")).status,200);
     assert.equal((await a("apk-cancel",{job_id:id})).body.error,"APK_INSTALL_IN_PROGRESS");
     assert.equal((await f.d("borrow",{employee_code:"NV001",expected_revision:2})).body.error,"APK_REMOVE_IN_PROGRESS");
+    f.db.prepare("UPDATE pdam_apk SET expires_at=? WHERE job_id=?").run(Date.now()-1,id);
+    const recovery=(await f.d("sync",{apk_v1:true,apk_remove_v1:true})).body.apk_jobs[0];
+    assert.equal(recovery.receipt_only,true);assert.equal(recovery.status,"installing");
     assert.equal((await result("removed",{absent_verified:true})).status,200);
     assert.equal((await result("removed",{absent_verified:true})).status,200);
     assert.equal((await a("apk-status",{job_id:id})).body.targets[0].status,"removed");
