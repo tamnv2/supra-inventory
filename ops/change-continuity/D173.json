@@ -12403,6 +12403,26 @@
       "field_pass": false,
       "owner_pass": false,
       "privacy_safe": true
+    },
+    {
+      "id": "D173-E543",
+      "date_vn": "2026-12-15",
+      "kind": "FIELD_REPORT_ANALYSIS_ONLY",
+      "topic": "Agent195 Web Confirm Search unresponsive; manual F5 restores data",
+      "status": "FIELD_REPORTED__ROOT_CAUSE_UNVERIFIED__PROPOSAL_ONLY",
+      "owner_approval": null,
+      "branch": "docs/d173-e543-agent195-search-stall-field-intake",
+      "baseline": "relay-agent-v195 + Host14; accepted project base D171 limited unchanged",
+      "facts": [
+        "Owner reports that after unlocking the Agent browser, the Web Confirm Search control could not be operated; manual F5 restored normal data.",
+        "Exact v195 D160ConfirmPipeline.cs catches a SearchMany exception as BROWSER_DOM_ERROR and returns before E278ObserveSearch; E278 requires a recorded Search click for its repeated zero-table detector. SupraConfirmBrowser.cs calls ClickExactButtonNoLock before marking SearchClicked and before existing bounded empty-table self-heal.",
+        "This is a potential detection/recovery gap, not proof of the actual runtime exception or WMS root cause. No live log or email delivery evidence examined."
+      ],
+      "proposal": [
+        "Reuse existing bounded Page.reload before any Confirm mutation for verified Search interaction failure/unresponsive state, then retry Search once within existing request budget; distinguish normal empty/missing results from technical failures.",
+        "If recovery fails, feed proven pre-click functional outage into existing E278 PRIMARY incident/HA/dedup policy. No new polling, no new provider resources; do not replay uncertain final Confirm."
+      ],
+      "next_action": "Owner review; obtain sanitized Agent logs and reproduce before any code or release. No runtime mutation authorized. Existing E542 Lite release/field status, D172 HOLD and Stable OWNER-GATED unchanged."
     }
   ],
   "resume": {
