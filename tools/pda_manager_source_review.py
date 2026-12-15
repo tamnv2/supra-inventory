@@ -441,6 +441,7 @@ BRANCH_1036 = "feat/pda-management-session-link-20261215"
 ALLOWED_1036 = {
     "docs/PDA_SESSION_LINK_OWNER_SCOPE_2026-12-15.md",
     "service/tests/pda-session-link-reference.mjs",
+    "ops/project-state.json",
     "service/src/pda-manager-relay.ts",
     "service/tests/pda-manager-relay.test.mjs",
     "tools/pda_manager_source_review.py",
@@ -454,6 +455,10 @@ def verify_1036_scope(head):
     require({"service/src/pda-manager-relay.ts","service/tests/pda-manager-relay.test.mjs"}<=changed,"1036 runtime and tests required")
     for path in ("service/src/index.ts","service/src/core.ts","service/src/privileged-auth.ts","ops/project-scope.json",".github/workflows/deploy-beta.yml"):
         require(git("rev-parse",head+":"+path)==git("rev-parse",BASE_1036+":"+path),"1036 protected "+path)
+    previous=json.loads(subprocess.check_output(["git","show",BASE_1036+":ops/project-state.json"],cwd=ROOT))
+    current=json.loads(Path("ops/project-state.json").read_text())
+    candidate=current.pop("parallel_pda_1036_session_link",{})
+    require(current==previous and candidate.get("pr")==1036 and candidate.get("branch")==BRANCH_1036 and candidate.get("production_deployed") is False and candidate.get("production_bao_hang_unchanged") is True and candidate.get("release")=="BLOCKED__NO_PRODUCTION_GRANT","1036 state isolation")
     print("PDAM_1036_EXACT_SOURCE_PASS (test only; no production authorization)")
 
 def main():
