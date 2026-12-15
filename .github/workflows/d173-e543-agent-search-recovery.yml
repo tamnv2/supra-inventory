@@ -5,6 +5,7 @@ on:
     paths:
       - "relay-agent/**"
       - "tests/d173-e278-confirm-incident.test.mjs"
+      - "tools/d173_e543_source_review.py"
       - ".github/workflows/d173-e543-agent-search-recovery.yml"
 permissions:
   contents: read
@@ -16,11 +17,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
       - run: npm install --prefix service --ignore-scripts --no-audit --no-fund --no-package-lock
-      - run: node --test tests/d173-e278-confirm-incident.test.mjs
+      - name: Exact E543 scope and preserved incident/HA regressions
+        run: |
+          python3 tools/d173_e543_source_review.py
+          npm run typecheck --prefix service
+          node --test tests/d173-e278-confirm-incident.test.mjs
+          node --test --test-name-pattern="E140 explicit WMS login failure and Web-ready fenced failover" tests/d173-e140-picker-unlock-and-wms.test.mjs
+          node --test tests/d172-*.test.mjs
+          python3 tools/public_repo_secret_guard.py
       - name: Read-only authority and continuity checks
         run: |
           python3 tools/authority_guard.py
@@ -45,7 +54,8 @@ jobs:
           dotnet build relay-agent/SupraInventoryRelayAgent.csproj -c Release -p:PlatformTarget=x64
           if ($LASTEXITCODE -ne 0) { throw 'Agent native build failed' }
           $exe = (Resolve-Path 'relay-agent/bin/Release/net48/Agent Auto Confirm Pick Pack.exe').Path
-          foreach ($arg in @('--startup-smoke','--e100-roster-self-test','--e103-activity-self-test','--d140-sync-safety-self-test','--e541-lite-transport-self-test','--d134-grpc-native-self-test')) {
+          if ((Get-Item $exe).VersionInfo.FileMinorPart -ne 197) { throw 'Agent197 file version mismatch' }
+          foreach ($arg in @('--startup-smoke','--d173-sku-base-units-self-test','--d167-sku-schedule-self-test','--d167-sku-cdp-replay-self-test','--e100-roster-self-test','--e103-activity-self-test','--d140-sync-safety-self-test','--e541-lite-transport-self-test','--d134-grpc-native-self-test')) {
             $p = Start-Process -FilePath $exe -ArgumentList $arg -PassThru
             if (-not $p.WaitForExit(20000)) {
               try { $p.Kill() } catch {}
@@ -53,3 +63,23 @@ jobs:
             }
             if ($p.ExitCode -ne 0) { throw "Agent smoke fail $arg" }
           }
+  baseline-review:
+    if: github.head_ref == 'docs/d173-e543-agent195-search-stall-field-intake'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm install --prefix service --ignore-scripts --no-audit --no-fund --no-package-lock
+      - name: Compare existing failing source checks with immutable main base
+        run: python3 tools/d173_e543_source_review.py --baseline-review
+      - uses: actions/upload-artifact@v4
+        with:
+          name: e543-baseline-review
+          path: e543-baseline-review.json
+          if-no-files-found: error
+          retention-days: 7
