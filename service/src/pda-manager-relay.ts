@@ -175,6 +175,10 @@ function physical(s:DurableObjectState,key:string,d:Row):boolean{
   }catch{return false;}
 }
 function repairIntent(s:DurableObjectState,row:Row):Row|undefined{return first(s,"SELECT * FROM pdam_repair_intent WHERE request_id=? AND device_key=?",str(row.request_id),str(row.device_key));}
+function retiredRepair(s:DurableObjectState,key:string):Row|undefined{
+  const row=maintenanceRow(s,key);
+  return row&&str(row.status)==="REVOKE_PASS"&&repairIntent(s,row)?row:undefined;
+}
 function maintenanceStatus(row:Row):string{
   if(str(row.status)==="REQUESTED"&&Number(row.expires_at)!==0&&Number(row.expires_at)<=Date.now())return "EXPIRED";
   if(str(row.status)==="CLAIMED"&&Number(row.expires_at)<=Date.now())return "REVOKE_PARTIAL";
@@ -862,6 +866,7 @@ async function pdaSocket(s:DurableObjectState,request:Request,kind:string):Promi
     if(!keyRe.test(key)||!keyRe.test(token))return reply(fail(401,"DEVICE_CREDENTIAL_REQUIRED"));
     const hash=await digestHex(token),d=device(s,key);
     if(!d||!equal(hash,str(d.credential_hash)))if(!first(s,"SELECT expires_at FROM pdam_pending_device WHERE device_key=? AND credential_hash=? AND expires_at>?",key,hash,Date.now()))return reply(fail(401,"DEVICE_AUTH_FAILED"));
+    if(retiredRepair(s,key))return reply(fail(401,"PDA_CREDENTIAL_REVOKED"));
     tags=["pdam:device","pdam:device:"+key];
   }
   const pair=new WebSocketPair(),client=pair[0],server=pair[1];
@@ -887,7 +892,7 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
       const credential=await digestHex(token);init(s);let inserted=false;
       const result=s.storage.transactionSync(()=>{
         const q=s.storage.sql,existing=device(s,key);
-        if(deletedCredential(s,key,credential))return fail(409,"PDA_CREDENTIAL_REVOKED");
+        if(deletedCredential(s,key,credential)||retiredRepair(s,key))return fail(409,"PDA_CREDENTIAL_REVOKED");
         if(existing&&reapproval(s,key))return ok({approved:false});
         if(existing&&equal(credential,str(existing.credential_hash)))return ok({approved:true});
         if(existing&&activeMaintenance(s,key))return fail(409,"PDA_MAINTENANCE_ACTIVE");
@@ -926,6 +931,7 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
       if(str(info.serial_normalized)!==str(row.serial)||!str(info.model))return fail(403,"SETUP_SERIAL_MISMATCH");
       if(str(row.device_key)&&(str(row.device_key)!==key||!equal(str(row.credential_hash),credential)))return fail(409,"SETUP_TICKET_CONSUMED");
       const existing=device(s,key);
+      if(retiredRepair(s,key))return fail(409,"PDA_CREDENTIAL_REVOKED");
       if(reapproval(s,key))return fail(409,"PDA_REAPPROVAL_PENDING");
       if(first(s,"SELECT device_key FROM pdam_device_deleted WHERE device_key=?",key))return fail(409,"PDA_NEW_APPROVAL_REQUIRED");
       if(existing&&!equal(str(existing.credential_hash),credential))return fail(409,"PDA_ALREADY_ENROLLED");
@@ -1018,6 +1024,15 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
     if(!d||!equal(hash,str(d.credential_hash))){
       const receipt=match[2]==="sync"&&b.delete_v1===true?deletedCredential(s,key,hash):undefined;
       return receipt?ok({device_key:key,deleted:true,delete_revision:Number(receipt.revision)}):fail(401,"DEVICE_AUTH_FAILED");
+    }
+    const retired=retiredRepair(s,key);
+    if(retired){
+      // Keep a narrow receipt-recovery channel after owner withdrawal. Never
+      // issue employee directory, policy, OTP secrets or new work to this credential.
+      const op=match[2],id=str(retired.request_id);
+      if(op==="sync"&&str(b.repair_receipt_id)===id)return ok({device_key:key,repair_retired:true,request_id:id});
+      if(["maintenance-result","maintenance-device-status"].includes(op)&&str(b.request_id)===id)return deviceAction(s,op,b,d);
+      return fail(401,"PDA_CREDENTIAL_REVOKED");
     }
     const reset=reapproval(s,key);
     if(reset){
