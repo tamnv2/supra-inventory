@@ -31,7 +31,7 @@ jobs:
           node-version: '24'
       - name: Verify exact source isolation and historical baseline evidence
         run: |
-          if [ "$GITHUB_HEAD_REF" = "chore/pda-1040-release-auth" ] || [ "$GITHUB_HEAD_REF" = "chore/pda-1040-release-repair" ]; then
+          if [ "$GITHUB_HEAD_REF" = "chore/pda-1040-release-auth" ] || [ "$GITHUB_HEAD_REF" = "chore/pda-1040-release-repair" ] || [ "$GITHUB_HEAD_REF" = "chore/pda-1040-expression-repair" ]; then
             python3 tools/pda_manager_1040_release_gate.py --review
           elif [ "$GITHUB_HEAD_REF" = "chore/pda-1037-release-auth" ]; then
             python3 tools/pda_manager_1037_release_gate.py --review
@@ -48,7 +48,7 @@ jobs:
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          if [ "$GITHUB_HEAD_REF" = "chore/pda-1040-release-auth" ] || [ "$GITHUB_HEAD_REF" = "chore/pda-1040-release-repair" ]; then
+          if [ "$GITHUB_HEAD_REF" = "chore/pda-1040-release-auth" ] || [ "$GITHUB_HEAD_REF" = "chore/pda-1040-release-repair" ] || [ "$GITHUB_HEAD_REF" = "chore/pda-1040-expression-repair" ]; then
             python3 tools/pda_manager_1040_release_gate.py --preflight
             for gate in tools/pda_manager_release_gate.py tools/pda_manager_042_release_gate.py tools/pda_manager_044_release_gate.py tools/pda_manager_1030_release_gate.py tools/pda_manager_1031_release_gate.py tools/pda_manager_1032_release_gate.py tools/pda_manager_1036_release_gate.py tools/pda_manager_1037_release_gate.py; do
               if python3 "$gate" --preflight; then exit 1; fi
