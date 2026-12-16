@@ -981,3 +981,46 @@ test("personal Google TOTP enrollment is session bound, per account and replay f
   assert.equal((await auth("business-proof",{code:shared,token})).status,401);
   f.db.close();
 });
+
+test("1013 durable archive survives ACK pruning, restores new manager, condition default and OTP isolation",async()=>{
+  const f=fixture();
+  try{
+    await f.a("register");
+    assert.equal((await f.a("enroll",{device_key:f.key,credential_hash:f.hash})).status,200);
+    assert.equal((await f.d("employee-preview",{employee_code:"NV001"})).body.employee.employee_code,"NV001");
+    assert.equal((await f.d("employee-preview",{employee_code:"NV002"})).status,404);
+    const initial=(await f.a("sync",{state_cursor:0,archive_cursor:0})).body;
+    assert.equal(initial.devices[0].broken,false);
+    const auth=(op,body,actor="operator-a")=>f.call("auth",op,body,{"x-pdam-actor":actor});
+    const {body:{token}}=await auth("create",{});
+    const secret="ab".repeat(32);
+    f.db.prepare("INSERT INTO pdam_totp VALUES(?,?,?)").run("operator-a",secret,-1);
+    const counter=Buffer.alloc(8);counter.writeBigUInt64BE(BigInt(Math.floor(Date.now()/30000)));
+    const mac=createHmac("sha1",Buffer.from(secret,"hex")).update(counter).digest(),off=mac.at(-1)&15;
+    const code=String((mac.readUInt32BE(off)&0x7fffffff)%1000000).padStart(6,"0");
+    const change={token,code,device_key:f.key,serial:initial.devices[0].serial,broken:true,expected_revision:initial.devices[0].state_rev};
+    assert.equal((await auth("condition-update",{...change,token:"x"})).status,401);
+    assert.equal((await auth("condition-update",{...change,serial:"wrong"})).status,409);
+    assert.equal((await auth("condition-update",change)).status,200);
+    assert.equal((await auth("condition-update",change)).status,401);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_condition_audit").get().n,1);
+    const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
+    assert.equal(loan.status,200);
+    const page=(await f.a("sync",{state_cursor:0,archive_cursor:0})).body;
+    assert.equal(page.archive[0].session,loan.body.session);
+    assert.equal(page.archive[0].broken,1);
+    assert.equal(page.archive[0].returned_at,null);
+    assert.equal((await f.a("return",{device_key:f.key,session:loan.body.session,expected_revision:1})).status,200);
+    assert.equal((await f.d("return-ack",{session:loan.body.session,expected_revision:1})).status,200);
+    const end=(await f.a("sync",{state_cursor:0,archive_cursor:page.archive[0].revision,archive_after_session:loan.body.session})).body;
+    assert.equal(end.archive[0].session,loan.body.session);
+    assert.ok(end.archive[0].returned_at>=end.archive[0].borrowed_at);
+    assert.equal((await f.a("ack",{seq:end.events.at(-1).seq})).status,200);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_events").get().n,0);
+    await f.a("register",{},f.admin2,"operator-b");
+    const restored=(await f.a("sync",{state_cursor:0,archive_cursor:0},f.admin2,"operator-b")).body;
+    assert.equal(restored.archive.length,1);
+    assert.equal(restored.archive[0].session,loan.body.session);
+    assert.equal(restored.devices[0].broken,true);
+  }finally{f.db.close();}
+});
