@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { handlePdaManagerRelay,pdaManagerRoleAllowed } from "../src/pda-manager-relay.ts";
 
 function fixture(){
@@ -949,4 +949,35 @@ test("QA Session Link grants are scoped, single-use, generation-bound and revoke
     const c3=await call("consume",{...nextUser,grant_id:p3.body.grant_id});assert.equal(c3.body.firebase_uid,"qa-firebase-b");assert.equal(c3.body.generation,1);
     assert.equal(user().gen,4);assert.equal(user().dev,"manual-other");
   }finally{f.db.close();}
+});
+
+test("personal Google TOTP enrollment is session bound, per account and replay fenced",async()=>{
+  const f=fixture(),auth=(op,body,actor="operator-a")=>f.call("auth",op,body,{"x-pdam-actor":actor});
+  const a=await auth("create",{}),b=await auth("create",{},"operator-b");
+  const token=a.body.token;
+  assert.equal((await auth("totp-begin",{token:b.body.token})).status,401);
+  const begin=await auth("totp-begin",{token});assert.equal(begin.status,200);
+  const code=(secret,step,algorithm="sha1")=>{
+    const counter=Buffer.alloc(8);counter.writeBigUInt64BE(BigInt(step));
+    const mac=createHmac(algorithm,secret).update(counter).digest(),off=mac.at(-1)&15;
+    return String((mac.readUInt32BE(off)&0x7fffffff)%1000000).padStart(6,"0");
+  };
+  const seed=Buffer.from(begin.body.secret,"hex"),step=Math.floor(Date.now()/30000);
+  assert.equal((await auth("totp-confirm",{token:b.body.token,code:code(seed,step)})).status,401);
+  assert.equal((await auth("totp-confirm",{token,code:code(seed,step)})).status,200);
+  assert.equal((await auth("totp-login",{code:code(seed,step)})).status,401);
+  assert.equal((await auth("totp-login",{code:code(seed,step+1)},"operator-b")).status,401);
+  const signed=await auth("totp-login",{code:code(seed,step+1),remember:true});
+  assert.equal(signed.status,200);assert.ok(signed.body.remember_token);
+  assert.equal((await auth("totp-login",{code:code(seed,step+1)})).status,401);
+  await f.a("register");
+  const fleet=await f.a("fleet-key");
+  const derived=createHmac("sha256",Buffer.from(fleet.body.secret,"hex")).update("SUPRA-PDA-AUTHENTICATOR-FLEET-V1").digest();
+  const shared=code(derived,Math.floor(Date.now()/30000));
+  assert.equal((await auth("business-proof",{code:shared})).status,401);
+  const proof=await auth("business-proof",{code:shared,token});
+  assert.equal(proof.status,200);
+  assert.equal((await auth("check",{token:proof.body.token})).body.actor,"operator-a");
+  assert.equal((await auth("business-proof",{code:shared,token})).status,401);
+  f.db.close();
 });

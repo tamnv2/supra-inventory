@@ -35,6 +35,10 @@ function init(s:DurableObjectState){
   q.exec("CREATE TABLE IF NOT EXISTS pdam_policy(device_key TEXT NOT NULL, package_name TEXT NOT NULL, cert_hash TEXT NOT NULL, allowed INTEGER NOT NULL CHECK(allowed IN(0,1)), PRIMARY KEY(device_key,package_name,cert_hash))");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_events(seq INTEGER PRIMARY KEY,event_id TEXT NOT NULL UNIQUE,device_key TEXT NOT NULL,loan_rev INTEGER NOT NULL,payload TEXT NOT NULL,UNIQUE(device_key,loan_rev))");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_managers(client_id TEXT PRIMARY KEY, actor TEXT NOT NULL, ack_seq INTEGER NOT NULL, delivered_seq INTEGER NOT NULL)");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_totp(actor TEXT PRIMARY KEY,secret TEXT NOT NULL,last_step INTEGER NOT NULL)");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_totp_pending(actor TEXT PRIMARY KEY,secret TEXT NOT NULL,session_hash TEXT NOT NULL,expires_at INTEGER NOT NULL)");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_totp_attempt(actor TEXT NOT NULL,purpose TEXT NOT NULL,window_at INTEGER NOT NULL,attempts INTEGER NOT NULL,PRIMARY KEY(actor,purpose))");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_business_step(actor TEXT PRIMARY KEY,version INTEGER NOT NULL,last_step INTEGER NOT NULL)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_auth_session(token_hash TEXT PRIMARY KEY,actor TEXT NOT NULL,expires_at INTEGER NOT NULL)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_remember(token_hash TEXT PRIMARY KEY,actor TEXT NOT NULL,expires_at INTEGER NOT NULL)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_remember_access(session_hash TEXT PRIMARY KEY,remember_hash TEXT NOT NULL,restored INTEGER NOT NULL)");
@@ -969,6 +973,32 @@ async function digestHex(value:string):Promise<string>{
   const a=new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value)));
   return Array.from(a,b=>b.toString(16).padStart(2,"0")).join("");
 }
+function hexBytes(v:string):Uint8Array<ArrayBuffer>{
+  return Uint8Array.from(v.match(/../g)||[],x=>parseInt(x,16));
+}
+async function otpMac(secret:Uint8Array<ArrayBuffer>,algorithm:"SHA-1"|"SHA-256",message:Uint8Array<ArrayBuffer>):Promise<Uint8Array<ArrayBuffer>>{
+  const key=await crypto.subtle.importKey("raw",secret,{name:"HMAC",hash:algorithm},false,["sign"]);
+  return new Uint8Array(await crypto.subtle.sign("HMAC",key,message));
+}
+async function otpStep(secret:Uint8Array<ArrayBuffer>,code:string,algorithm:"SHA-1"|"SHA-256"):Promise<number>{
+  if(!/^\d{6}$/.test(code))return -1;
+  const step=Math.floor(Date.now()/30000);
+  for(const candidate of [step,step-1,step+1]){
+    const counter=new Uint8Array(8);new DataView(counter.buffer).setBigUint64(0,BigInt(candidate));
+    const mac=await otpMac(secret,algorithm,counter),offset=mac[mac.length-1]&15;
+    const n=((mac[offset]&127)*16777216+mac[offset+1]*65536+mac[offset+2]*256+mac[offset+3])%1000000;
+    if(equal(String(n).padStart(6,"0"),code))return candidate;
+  }
+  return -1;
+}
+function otpAttempt(s:DurableObjectState,actor:string,purpose:string):boolean{
+  const q=s.storage.sql,now=Date.now();
+  const row=first(s,"SELECT window_at,attempts FROM pdam_totp_attempt WHERE actor=? AND purpose=?",actor,purpose);
+  const active=row&&now-Number(row.window_at)<300000;
+  if(active&&Number(row.attempts)>=5)return false;
+  q.exec("INSERT INTO pdam_totp_attempt VALUES(?,?,?,?) ON CONFLICT(actor,purpose) DO UPDATE SET window_at=excluded.window_at,attempts=excluded.attempts",actor,purpose,active?Number(row.window_at):now,active?Number(row.attempts)+1:1);
+  return true;
+}
 function equal(a:string,b:string):boolean{
   let d=a.length^b.length;for(let i=0;i<Math.min(a.length,b.length);i++)d|=a.charCodeAt(i)^b.charCodeAt(i);return d===0;
 }
@@ -1093,6 +1123,60 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
   if(match[1]==="auth"){
     // This internal route is never forwarded from arbitrary external URLs.
     init(s);const q=s.storage.sql,operation=match[2];
+    if(["totp-login","totp-begin","totp-confirm","business-proof"].includes(operation)){
+      if(!actor)return reply(fail(401,"ADMIN_REQUIRED"));
+      const token=str(b.token),hash=keyRe.test(token)?await digestHex(token):"";
+      const hasSession=()=>{const row=first(s,"SELECT actor,expires_at FROM pdam_auth_session WHERE token_hash=?",hash);return row&&str(row.actor)===actor&&Number(row.expires_at)>Date.now();};
+      if(operation!=="totp-login"&&!hasSession())return reply(fail(401,"PDA_MANAGER_AUTH_REQUIRED"));
+      if(operation==="totp-begin"){
+        const secret=randomKey();
+        q.exec("INSERT INTO pdam_totp_pending VALUES(?,?,?,?) ON CONFLICT(actor) DO UPDATE SET secret=excluded.secret,session_hash=excluded.session_hash,expires_at=excluded.expires_at",actor,secret,hash,Date.now()+180000);
+        return reply(ok({secret}));
+      }
+      if(!s.storage.transactionSync(()=>otpAttempt(s,actor,operation)))return reply({status:429,body:{error:"PRIVILEGED_AUTH_RATE_LIMITED",retry_after_seconds:300}});
+      const proof=str(b.code);
+      const pending=operation==="totp-confirm"?first(s,"SELECT * FROM pdam_totp_pending WHERE actor=?",actor):undefined;
+      const personal=operation==="totp-login"?first(s,"SELECT * FROM pdam_totp WHERE actor=?",actor):undefined;
+      const fleet=operation==="business-proof"?first(s,"SELECT version,secret FROM pdam_fleet_key WHERE id=1"):undefined;
+      if(pending&&(str(pending.session_hash)!==hash||Number(pending.expires_at)<=Date.now()))return reply(fail(401,"INVALID_CREDENTIALS"));
+      const row=pending||personal||fleet;
+      if(!row)return reply(fail(401,"INVALID_CREDENTIALS"));
+      const secret=str(row.secret),base=hexBytes(secret);
+      const key=fleet?await otpMac(base,"SHA-256",new TextEncoder().encode("SUPRA-PDA-AUTHENTICATOR-FLEET-V1")):base;
+      let step=await otpStep(key,proof,"SHA-1");
+      if(step<0&&fleet)step=await otpStep(base,proof,"SHA-256");
+      if(step<0)return reply(fail(401,"INVALID_CREDENTIALS"));
+      const next=randomKey(),nextHash=await digestHex(next),remember=operation==="totp-login"&&b.remember===true?randomKey():"",rememberHash=remember?await digestHex(remember):"";
+      return reply(s.storage.transactionSync(()=>{
+        if(operation!=="totp-login"&&!hasSession())return fail(401,"PDA_MANAGER_AUTH_REQUIRED");
+        if(pending){
+          const current=first(s,"SELECT * FROM pdam_totp_pending WHERE actor=?",actor);
+          if(!current||str(current.secret)!==secret||str(current.session_hash)!==hash||Number(current.expires_at)<=Date.now())return fail(401,"INVALID_CREDENTIALS");
+          q.exec("INSERT INTO pdam_totp VALUES(?,?,?) ON CONFLICT(actor) DO UPDATE SET secret=excluded.secret,last_step=excluded.last_step",actor,secret,step);
+          q.exec("DELETE FROM pdam_totp_pending WHERE actor=?",actor);
+          q.exec("DELETE FROM pdam_totp_attempt WHERE actor=? AND purpose=?",actor,operation);
+          return ok({enrolled:true});
+        }
+        if(personal){
+          const current=first(s,"SELECT * FROM pdam_totp WHERE actor=?",actor);
+          if(!current||str(current.secret)!==secret||Number(current.last_step)>=step)return fail(401,"INVALID_CREDENTIALS");
+          q.exec("UPDATE pdam_totp SET last_step=? WHERE actor=?",step,actor);
+        }else if(fleet){
+          const current=first(s,"SELECT version,secret FROM pdam_fleet_key WHERE id=1"),used=first(s,"SELECT version,last_step FROM pdam_business_step WHERE actor=?",actor);
+          if(!current||str(current.secret)!==secret||Number(current.version)!==Number(fleet.version)||(used&&Number(used.version)===Number(fleet.version)&&Number(used.last_step)>=step))return fail(401,"INVALID_CREDENTIALS");
+          q.exec("INSERT INTO pdam_business_step VALUES(?,?,?) ON CONFLICT(actor) DO UPDATE SET version=excluded.version,last_step=excluded.last_step",actor,Number(fleet.version),step);
+        }else return fail(401,"INVALID_CREDENTIALS");
+        q.exec("DELETE FROM pdam_totp_attempt WHERE actor=? AND purpose=?",actor,operation);
+        const expires=Date.now()+12*60*60_000,rememberExpiry=Date.now()+30*24*60*60_000;
+        q.exec("DELETE FROM pdam_auth_session WHERE expires_at<=?",Date.now());
+        q.exec("INSERT INTO pdam_auth_session VALUES(?,?,?)",nextHash,actor,expires);
+        if(remember){
+          q.exec("INSERT INTO pdam_remember VALUES(?,?,?)",rememberHash,actor,rememberExpiry);
+          q.exec("INSERT INTO pdam_remember_access VALUES(?,?,0)",nextHash,rememberHash);
+        }
+        return ok({token:next,expires_at:expires,...(remember?{remember_token:remember,remember_expires_at:rememberExpiry}:{})});
+      }));
+    }
     if(operation==="create"){
       if(!actor)return reply(fail(401,"ADMIN_REQUIRED"));
       const token=randomKey(),hash=await digestHex(token),expires=Date.now()+12*60*60_000;
