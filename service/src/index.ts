@@ -2874,7 +2874,7 @@ export default {
 
       // PDA Manager has its own narrow authenticated boundary. Never reuse
       // Web interactive sessions or forward caller-provided actor headers.
-      const pdamAuth = /^\/api\/pda-manager\/auth\/(login|code|logout|restore|forget)$/.exec(url.pathname);
+      const pdamAuth = /^\/api\/pda-manager\/auth\/(login|code|logout|restore|forget|totp-begin|totp-confirm|totp-login|business-proof)$/.exec(url.pathname);
       const pdamEligible=(user:InternalUser|null|undefined):user is InternalUser=>pdaManagerRoleAllowed(user);
       if(pdamAuth){
         if(request.method!=="POST")return json({error:"METHOD_NOT_ALLOWED"},405);
@@ -2893,6 +2893,19 @@ export default {
           return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/auth/revoke",{
             method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({token})});
         }
+        if(pdamAuth[1]==="totp-confirm"||pdamAuth[1]==="business-proof"){
+          const token=readBearerToken(request)||"";
+          if(!/^[a-f0-9]{64}$/.test(token))return json({error:"PDA_MANAGER_AUTH_REQUIRED"},401);
+          const checked=await coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/auth/check",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({token})});
+          if(!checked.ok)return checked;
+          const {actor}=await checked.json() as {actor:string};
+          const operator=await getUserById(env,actor);
+          if(!pdamEligible(operator))return json({error:"PDA_MANAGER_OPERATOR_REQUIRED"},403);
+          if(pdamAuth[1]==="business-proof"&&privilegedLoginName(operator)!=="tamnv2")return json({error:"OWNER_REQUIRED"},403);
+          const data=await request.json().catch(()=>null) as {code?:unknown}|null;
+          if(!data||typeof data.code!=="string"||!/^\d{6}$/.test(data.code))return json({error:"INVALID_CREDENTIALS"},401);
+          return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/auth/"+pdamAuth[1],{method:"POST",headers:{"content-type":"application/json","x-pdam-actor":operator.user_id},body:JSON.stringify({token,code:data.code})});
+        }
         let body:{username?:string;password?:string;remember?:boolean}={};
         try{body=await request.json() as typeof body;if(!body||typeof body!=="object"||Array.isArray(body))throw Error();}catch{return json({error:"INVALID_JSON"},400);}
         const username=String(body.username||"").trim().toLowerCase();
@@ -2900,6 +2913,11 @@ export default {
         let user=await getUserByUsername(env,username);
         if(!pdamEligible(user))return json({error:"INVALID_CREDENTIALS"},401);
         try{
+          if(pdamAuth[1]==="totp-login"){
+            const code=String(body.password||"");
+            if(!/^\d{6}$/.test(code))return json({error:"INVALID_CREDENTIALS"},401);
+            return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/auth/totp-login",{method:"POST",headers:{"content-type":"application/json","x-pdam-actor":user.user_id},body:JSON.stringify({code,remember:body.remember===true})});
+          }
           if(pdamAuth[1]==="code"){
             if(!isPrivilegedOneTimeUser(user))return json({error:"PDA_MANAGER_PASSWORD_REQUIRED"},409);
             const issued=await sendPrivilegedOneTimeCode(env,user,false);
@@ -2928,6 +2946,10 @@ export default {
               }
               if(credential.localId!==uid)return json({error:"INVALID_CREDENTIALS"},401);
             }catch{return json({error:"INVALID_CREDENTIALS"},401);}
+          }
+          if(pdamAuth[1]==="totp-begin"){
+            const token=readBearerToken(request)||"";
+            return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/auth/totp-begin",{method:"POST",headers:{"content-type":"application/json","x-pdam-actor":user.user_id},body:JSON.stringify({token})});
           }
           // Only an independent Manager session is issued; no interactive session is activated.
           return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/auth/create",{
