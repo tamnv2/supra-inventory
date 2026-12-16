@@ -1,4 +1,22 @@
 {
+  "parallel_pda_1038_release_authorization": {
+    "date_vn": "2026-12-16",
+    "pr": 1038,
+    "branch": "chore/pda-1037-release-auth",
+    "approved_merge": "9d9fe3faa349098006bc3caed59b21ae7de24b3c",
+    "reviewed_pr": 1037,
+    "owner_release_approved": true,
+    "scope": "EXISTING_WORKER_ONLY_PDA_AUTHENTICATOR",
+    "release": "OWNER_AUTHORIZED__PROTECTED_PR_CI_AND_MANUAL_DISPATCH_PENDING",
+    "production_deployed": false,
+    "field_pass": false,
+    "owner_pass": false,
+    "d172": "INDEPENDENT_HOLD",
+    "stable": "OWNER_GATED",
+    "prior_failed_candidate": "89401e9e1412318300ce2a642a933bdf0cbf7eaa",
+    "ci_repair": "STATE_COUPLING__EXACT_AUTHORIZATION_PR_TEST_ROUTING__NO_RUNTIME_DELTA",
+    "legacy_failures": "EXACT_ORIGINAL_1037_BASELINE_EVIDENCE_RETAINED"
+  },
   "parallel_pda_1037_authenticator": {
     "date_vn": "2026-12-16",
     "pr": 1037,
