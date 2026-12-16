@@ -1,4 +1,5 @@
 {
+  "parallel_pda_1040_release_authorization": {"date_vn":"2026-12-16","reviewed_pr":1040,"branch":"chore/pda-1040-release-auth","approved_merge":"a95a51b090e04693d61774a4393bbc6318ad01d7","owner_release_approved":true,"scope":"EXISTING_WORKER_ONLY_PDA_CONDITION_JOURNAL","release":"OWNER_AUTHORIZED__PROTECTED_PR_CI_AND_MANUAL_DISPATCH_PENDING","production_deployed":false,"field_pass":false,"owner_pass":false,"d172":"INDEPENDENT_HOLD","stable":"OWNER_GATED","ota":"OPTIONAL"},
   "parallel_pda_1040_condition_journal": {
     "date_vn": "2026-12-16",
     "pr": 1040,

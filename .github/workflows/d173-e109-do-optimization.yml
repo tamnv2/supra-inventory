@@ -8,6 +8,7 @@ on:
       - 'tools/d173_e108*'
       - 'tools/d173_e109*'
       - 'tools/d173_e086*'
+      - 'tools/pda_manager_1040_release_gate.py'
       - 'tests/d173-e108*'
       - 'ops/d173-e109-code-authorization.json'
       - '.github/workflows/d173-e109-do-optimization.yml'
