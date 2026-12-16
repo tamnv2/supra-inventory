@@ -1,4 +1,32 @@
 {
+  "parallel_pda_1037_authenticator": {
+    "date_vn": "2026-12-16",
+    "pr": 1037,
+    "launcher_pr": 56,
+    "branch": "feature/pda-manager-authenticator-20261216",
+    "base_main_sha": "840c02b7ff7870e9a90dd3ff7a342b099093ce34",
+    "reviewed_runtime_commit": "105796389be3bb3268e468ad688525c1d0ce39e2",
+    "scope": "PDA_MANAGER_AUTHENTICATOR_LOGIN_AND_FLEET_BUSINESS_PROOF__CI_REPAIR_ONLY",
+    "owner_code_approved": true,
+    "owner_ci_scope_approved": true,
+    "code": "CANDIDATE_RUNTIME_UNCHANGED__EXACT_SOURCE_CI_ROUTING",
+    "ci": "PENDING__PR_1037_EXACT_SCOPE_AND_HISTORICAL_BASELINE_REVIEW",
+    "release": "BLOCKED__NO_PRODUCTION_GRANT",
+    "owner_release_approved": false,
+    "production_deployed": false,
+    "production_bao_hang_unchanged": true,
+    "field_pass": false,
+    "owner_pass": false,
+    "d172": "INDEPENDENT_HOLD",
+    "stable": "OWNER_GATED",
+    "prior_ci": {
+      "relay_run_id": 49783720987,
+      "relay_denial": "PDAM_SOURCE_DENIED: exact PR",
+      "project_state_run_id": 49783720582,
+      "project_state_denial": "MISSING_STATE_COUPLING"
+    },
+    "notes": "PDA-only scope. No other product code or release gates changed. CI, runtime and live QA are not accepted by this checkpoint."
+  },
   "d173_e543_agent197": {
     "checkpoint": "D173-E543",
     "pr": 1033,

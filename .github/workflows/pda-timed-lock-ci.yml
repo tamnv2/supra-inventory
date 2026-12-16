@@ -11,7 +11,7 @@ permissions:
   contents: read
 jobs:
   isolated-candidate:
-    if: github.head_ref == 'feat/pda-realtime-lock-contract' || github.head_ref == 'feature/pdam-unified-lock-receipt' || github.head_ref == 'fix/pda-reapproval-2026-12-14' || github.head_ref == 'feature/pda-manager-deletion-protocol' || github.head_ref == 'feat/pda-management-session-link-20261215'
+    if: github.head_ref == 'feat/pda-realtime-lock-contract' || github.head_ref == 'feature/pdam-unified-lock-receipt' || github.head_ref == 'fix/pda-reapproval-2026-12-14' || github.head_ref == 'feature/pda-manager-deletion-protocol' || github.head_ref == 'feat/pda-management-session-link-20261215' || github.head_ref == 'feature/pda-manager-authenticator-20261216'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -35,6 +35,9 @@ jobs:
       - name: Verify 1032 source scope (no release permission)
         if: github.head_ref == 'feature/pda-manager-deletion-protocol'
         run: python3 tools/pda_manager_source_review.py --1032-preflight
+      - name: Verify 1037 Authenticator source scope (no release permission)
+        if: github.head_ref == 'feature/pda-manager-authenticator-20261216'
+        run: python3 tools/pda_manager_source_review.py --1037-preflight
       - run: python3 tools/pda_manager_044_release_gate.py --self-test
       - run: node --test service/tests/pda-manager-relay.test.mjs
       - run: npm --prefix service install --no-package-lock --ignore-scripts --no-audit --no-fund && npm --prefix service run typecheck

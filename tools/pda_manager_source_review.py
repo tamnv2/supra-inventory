@@ -513,6 +513,64 @@ def verify_1036_scope(head):
     require(current==previous and candidate.get("pr")==1036 and candidate.get("branch")==BRANCH_1036 and candidate.get("production_deployed") is False and candidate.get("production_bao_hang_unchanged") is True and candidate.get("release")=="OWNER_APPROVED_WORKER_ONLY__EXACT_GATE_PENDING" and candidate.get("owner_release_approved") is True and candidate.get("required") is False and candidate.get("rollout_scope")=="ALL" and candidate.get("field_pass") is False and candidate.get("owner_pass") is False,"1036 state isolation")
     print("PDAM_1036_EXACT_SOURCE_PASS (test only; no production authorization)")
 
+# PR 1037 is a new, PDA-only CI candidate. Pin its original runtime
+# and every routed CI file; historical release grants remain unchanged/denied.
+BASE_1037 = "840c02b7ff7870e9a90dd3ff7a342b099093ce34"
+SOURCE_1037 = "105796389be3bb3268e468ad688525c1d0ce39e2"
+BRANCH_1037 = "feature/pda-manager-authenticator-20261216"
+RUNTIME_1037 = {
+    "service/src/index.ts",
+    "service/src/pda-manager-relay.ts",
+    "service/tests/pda-manager-relay.test.mjs",
+}
+PINNED_1037 = {
+    ".github/workflows/d173-e055-usage.yml": "9da222d3d3e97972e31da10f1489a349e87eaec9",
+    ".github/workflows/d173-e127-source.yml": "04ab432cb808842ef7034ab4ffc80d553c7426f1",
+    ".github/workflows/d173-e175-source.yml": "4ac3909c11c9a0d171cdceb64c7271c5b0c3f0ac",
+    ".github/workflows/d173-e126-badge-ci.yml": "cc89e6cc77feeb3e194c3a5194607cfe8cb99ecb",
+    ".github/workflows/d173-e541-agent-lite.yml": "bc28df009c4a7a05f3f5a9dc6a62f90d6cc6aa7b",
+    ".github/workflows/pda-timed-lock-ci.yml": "8b3324ac7bf088793c820e386f794332b52f8a46",
+    ".github/workflows/d173-d172-isolation.yml": "21d7535ac3ea269cb0b4c5814901330c3b91399f",
+    ".github/workflows/pda-manager-relay-ci.yml": "92129dd9099339d82a90ff2f655cc8139b8821f7",
+    "tools/d173_e097_startup_regression.mjs": "dcd0abb200b7c5337eeb528fc2386bdf3f2504a3",
+    "ops/project-state.json": "fea45de9e124b588611a110f0ba1cd92e73a19f9",
+}
+
+def authenticator_preflight():
+    require(os.environ.get("GITHUB_REPOSITORY")=="tamnv2/supra-inventory" and os.environ.get("GITHUB_EVENT_NAME")=="pull_request","1037 PR source only")
+    pr=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["pull_request"]
+    require(pr["number"]==1037 and pr["head"]["ref"]==BRANCH_1037 and pr["base"]["ref"]=="main" and pr["base"]["sha"]==BASE_1037,"1037 exact PR/base")
+    require(all(pr[k]["repo"]["full_name"]=="tamnv2/supra-inventory" for k in ("head","base")),"1037 exact repo")
+    verify_1037_scope(pr["head"]["sha"])
+    print("PDAM_1037_SOURCE_PREFLIGHT_PASS__NO_DEPLOY_PERMISSION")
+
+def verify_1037_scope(head):
+    require(git("rev-parse","HEAD^{tree}")==git("rev-parse",head+"^{tree}"),"1037 exact checkout tree")
+    require(git("merge-base",BASE_1037,head)==BASE_1037,"1037 exact base")
+    require(git("merge-base",SOURCE_1037,head)==SOURCE_1037,"1037 original source ancestor")
+    changed=set(git("diff","--name-only",BASE_1037,head).splitlines())
+    expected=RUNTIME_1037 | set(PINNED_1037) | {"tools/pda_manager_source_review.py"}
+    require(changed==expected,"1037 exact candidate paths "+repr(sorted(changed^expected)))
+    for path in RUNTIME_1037:
+        require(git("rev-parse",head+":"+path)==git("rev-parse",SOURCE_1037+":"+path),"1037 runtime changed after owner CI-only approval "+path)
+    for path,digest in PINNED_1037.items():
+        require(git("rev-parse",head+":"+path)==digest,"1037 unreviewed CI/state drift "+path)
+    # Only the PDA auth block can differ in the existing shared Worker.
+    old_worker=subprocess.check_output(["git","show",BASE_1037+":service/src/index.ts"],cwd=ROOT)
+    worker=(ROOT/"service/src/index.ts").read_bytes()
+    start=b"      const pdamAuth = "
+    end=b'      if(url.pathname==="/api/pda-manager/events"'
+    for source in (old_worker,worker):
+        require(source.count(start)==source.count(end)==1 and source.index(start)<source.index(end),"1037 exact auth boundaries")
+    require(worker.split(start)[0]==old_worker.split(start)[0] and worker.split(end)[1]==old_worker.split(end)[1],"1037 shared Worker outside PDA auth drift")
+    for path in ("service/src/core.ts","service/src/privileged-auth.ts","ops/project-scope.json",".github/workflows/deploy-beta.yml","tools/pda_manager_1036_release_gate.py"):
+        require(git("rev-parse",head+":"+path)==git("rev-parse",BASE_1037+":"+path),"1037 protected "+path)
+    previous=json.loads(subprocess.check_output(["git","show",BASE_1037+":ops/project-state.json"],cwd=ROOT))
+    current=json.loads((ROOT/"ops/project-state.json").read_text())
+    candidate=current.pop("parallel_pda_1037_authenticator",{})
+    require(current==previous and candidate.get("pr")==1037 and candidate.get("branch")==BRANCH_1037 and candidate.get("reviewed_runtime_commit")==SOURCE_1037 and candidate.get("production_deployed") is False and candidate.get("owner_release_approved") is False and candidate.get("release")=="BLOCKED__NO_PRODUCTION_GRANT" and candidate.get("field_pass") is False and candidate.get("owner_pass") is False,"1037 exact state isolation")
+    print("PDAM_1037_EXACT_SOURCE_PASS (test only; no production authorization)")
+
 def main():
     event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     pr=event["pull_request"]
@@ -525,18 +583,21 @@ def main():
     field_feedback=pr["number"]==1031 and pr["head"]["ref"]==BRANCH_1031
     deletion_protocol=pr["number"]==1032 and pr["head"]["ref"]==BRANCH_1032
     session_link=pr["number"]==1036 and pr["head"]["ref"]==BRANCH_1036
-    require(session_link or deletion_protocol or field_feedback or unified_lock or repair or realtime or maintenance or successor or (pr["number"]==1020 and pr["head"]["ref"]=="feat/pda-manager-040-relay"),"exact PR")
+    authenticator=pr["number"]==1037 and pr["head"]["ref"]==BRANCH_1037
+    require(authenticator or session_link or deletion_protocol or field_feedback or unified_lock or repair or realtime or maintenance or successor or (pr["number"]==1020 and pr["head"]["ref"]=="feat/pda-manager-040-relay"),"exact PR")
     base_sha=BASE_043 if realtime and pr["base"]["ref"]=="main" else (BASE_044 if realtime else (BASE_043 if maintenance else (BASE_042 if successor else BASE)))
     if unified_lock: base_sha=BASE_UNIFIED_LOCK
     if field_feedback: base_sha=BASE_1031
     if deletion_protocol: base_sha=BASE_1032
     if session_link: base_sha=BASE_1036
+    if authenticator: base_sha=BASE_1037
     if repair:
         from pda_manager_044_release_gate import ORIGINAL_MERGE, repair_preflight
         base_sha=ORIGINAL_MERGE
     require((pr["base"]["ref"],pr["base"]["sha"]) in (((BRANCH_043,BASE_044),("main",BASE_043)) if realtime else (("main",base_sha),)),"base changed; reconcile first")
     require(pr["head"]["repo"]["full_name"]==pr["base"]["repo"]["full_name"]=="tamnv2/supra-inventory","repository")
-    if session_link: verify_1036_scope(head)
+    if authenticator: authenticator_preflight()
+    elif session_link: verify_1036_scope(head)
     elif deletion_protocol: verify_1032_scope(head)
     elif field_feedback: verify_1031_scope(head)
     elif unified_lock: verify_unified_lock_scope(head)
@@ -579,6 +640,8 @@ if __name__=="__main__":
         deletion_protocol_preflight()
     elif sys.argv[1:]==["--1036-preflight"]:
         session_link_preflight()
+    elif sys.argv[1:]==["--1037-preflight"]:
+        authenticator_preflight()
     elif not sys.argv[1:]:
         main()
     else:

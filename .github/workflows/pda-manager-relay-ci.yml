@@ -41,7 +41,18 @@ jobs:
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          if [ "$PR_NUMBER" = 1036 ]; then
+          if [ "$PR_NUMBER" = 1037 ]; then
+            # New exact PDA source candidate only; every old grant must deny.
+            python3 tools/pda_manager_source_review.py --1037-preflight
+            for gate in tools/pda_manager_release_gate.py tools/pda_manager_042_release_gate.py tools/pda_manager_044_release_gate.py tools/pda_manager_1030_release_gate.py tools/pda_manager_1031_release_gate.py tools/pda_manager_1032_release_gate.py tools/pda_manager_1036_release_gate.py; do
+              if python3 "$gate" --preflight; then
+                echo '1037 must not inherit historical release grants'; exit 1
+              fi
+              if python3 "$gate" --release; then
+                echo '1037 PR must never authorize production mutation'; exit 1
+              fi
+            done
+          elif [ "$PR_NUMBER" = 1036 ]; then
             # Prior grants deny; the new exact source preflight is not a deploy grant.
             for gate in tools/pda_manager_release_gate.py tools/pda_manager_042_release_gate.py tools/pda_manager_044_release_gate.py tools/pda_manager_1030_release_gate.py tools/pda_manager_1031_release_gate.py tools/pda_manager_1032_release_gate.py; do
               if python3 "$gate" --preflight; then
