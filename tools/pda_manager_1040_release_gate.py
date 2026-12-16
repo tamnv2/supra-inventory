@@ -22,6 +22,11 @@ AUTH_MERGE = "7a471f684e625429e17c87ceeeb3929551faf579"
 AUTH_SOURCE = "4f9b58d1d3d7d529a0146aeb14a524ccbea08076"
 REPAIR_BRANCH = "chore/pda-1040-release-repair"
 REPAIR_MARKER = MARKER + " ROUTING REPAIR"
+EXPR_BASE = "d1180b8b8b06c7f3374bf5b434f59e12c6852e45"
+EXPR_PREVIOUS_SOURCE = "8368f0f0896e91438528bca320e1abfd7026e0be"
+EXPR_BRANCH = "chore/pda-1040-expression-repair"
+EXPR_MARKER = MARKER + " WORKFLOW EXPRESSION REPAIR"
+EXPR_STATE = json.loads("{\"date_vn\":\"2026-12-17\",\"reviewed_pr\":1040,\"routing_repair_pr\":1042,\"routing_merge\":\"d1180b8b8b06c7f3374bf5b434f59e12c6852e45\",\"branch\":\"chore/pda-1040-expression-repair\",\"scope\":\"PDA_WORKER_WORKFLOW_EXPRESSION_ONLY\",\"release\":\"PROTECTED_PR_CI_AND_MANUAL_OWNER_DISPATCH_PENDING\",\"production_deployed\":false,\"field_pass\":false,\"owner_pass\":false,\"d172\":\"INDEPENDENT_HOLD\",\"stable\":\"OWNER_GATED\",\"ota\":\"OPTIONAL\"}")
 REPAIR_STATE = json.loads("{\"date_vn\":\"2026-12-17\",\"repair_pr\":1042,\"authorization_pr\":1041,\"reviewed_pr\":1040,\"authorization_merge\":\"7a471f684e625429e17c87ceeeb3929551faf579\",\"scope\":\"PDA_WORKER_RELEASE_ROUTING_ONLY\",\"release\":\"PROTECTED_PR_CI_AND_MANUAL_OWNER_DISPATCH_PENDING\",\"production_deployed\":false,\"field_pass\":false,\"owner_pass\":false,\"d172\":\"INDEPENDENT_HOLD\",\"stable\":\"OWNER_GATED\",\"ota\":\"OPTIONAL\"}")
 REPAIR_FILES = set(["ops/project-state.json",".github/workflows/d173-e055-usage.yml",".github/workflows/d173-e127-source.yml",".github/workflows/d173-e175-source.yml",".github/workflows/d173-e541-agent-lite.yml",".github/workflows/d173-e126-badge-ci.yml",".github/workflows/d173-d172-isolation.yml","tools/d173_e097_startup_regression.mjs",".github/workflows/pda-manager-relay-ci.yml",".github/workflows/deploy-beta.yml","tools/pda_manager_1040_release_gate.py"])
 AUTH_STATE = json.loads("{\"date_vn\":\"2026-12-16\",\"reviewed_pr\":1040,\"branch\":\"chore/pda-1040-release-auth\",\"approved_merge\":\"a95a51b090e04693d61774a4393bbc6318ad01d7\",\"owner_release_approved\":true,\"scope\":\"EXISTING_WORKER_ONLY_PDA_CONDITION_JOURNAL\",\"release\":\"OWNER_AUTHORIZED__PROTECTED_PR_CI_AND_MANUAL_DISPATCH_PENDING\",\"production_deployed\":false,\"field_pass\":false,\"owner_pass\":false,\"d172\":\"INDEPENDENT_HOLD\",\"stable\":\"OWNER_GATED\",\"ota\":\"OPTIONAL\"}")
@@ -39,6 +44,8 @@ def verify_authorization_scope(head):
     current = json.loads(Path("ops/project-state.json").read_text(encoding="utf-8"))
     if git("merge-base", AUTH_MERGE, head) == AUTH_MERGE:
         require(current.pop("parallel_pda_1040_release_routing_repair", None) == REPAIR_STATE, "exact PDA routing repair state")
+    if git("merge-base", EXPR_BASE, head) == EXPR_BASE:
+        require(current.pop("parallel_pda_1040_release_expression_repair", None) == EXPR_STATE, "exact PDA expression repair state")
     require(current.pop("parallel_pda_1040_release_authorization", None) == AUTH_STATE and current == baseline, "exact independent release state; original state unchanged")
 
 def verify_original_source():
@@ -56,20 +63,48 @@ def verify_repair_scope(head):
     require(git("merge-base", AUTH_MERGE, head) == AUTH_MERGE, "pinned authorization ancestor")
     require(set(git("diff", "--name-only", AUTH_MERGE, head).splitlines()) == REPAIR_FILES, "exact PDA routing repair delta")
 
+def verify_expression_scope(head):
+    require(git("merge-base", EXPR_BASE, head) == EXPR_BASE, "pinned routing repair ancestor")
+    require(set(git("diff", "--name-only", EXPR_BASE, head).splitlines()) == REPAIR_FILES, "exact workflow expression repair delta")
+    verify_workflow_expression_bounds()
+
+def verify_workflow_expression_bounds():
+    # Actions turns a run block with interpolation into an expression. Keep
+    # the long existing D171 shell block literal; never put inputs in it.
+    lines = Path(".github/workflows/deploy-beta.yml").read_text(encoding="utf-8").splitlines()
+    require(sum("PDAM_1040_ROUTE: ${{ inputs.pda_1040_confirmation != '' }}" in line for line in lines) == 1, "one boolean route environment mapping")
+    require(not any('"${{ inputs.pda_1040_confirmation' in line for line in lines), "no inline PDA route expressions")
+    for i, line in enumerate(lines):
+        if line.strip() != "run: |":
+            continue
+        indent = len(line) - len(line.lstrip())
+        body = []
+        for child in lines[i+1:]:
+            if child.strip() and len(child) - len(child.lstrip()) <= indent:
+                break
+            body.append(child)
+        script = "\n".join(body)
+        require("${{" not in script or len(script) < 18000, "interpolated run block exceeds safe expression budget")
+
 def preflight(review=False):
     env = os.environ
     require(env.get("GITHUB_REPOSITORY") == REPO and env.get("GITHUB_EVENT_NAME") == "pull_request", "PR-only test context")
     pr = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text())["pull_request"]
+    expression = pr["head"]["ref"] == EXPR_BRANCH
     repair = pr["head"]["ref"] == REPAIR_BRANCH
-    base = AUTH_MERGE if repair else MERGE
-    require(pr["number"] > (1041 if repair else 1040) and pr["head"]["ref"] in (AUTH_BRANCH, REPAIR_BRANCH) and pr["base"]["ref"] == "main" and pr["base"]["sha"] == base, "exact authorization PR")
+    base = EXPR_BASE if expression else (AUTH_MERGE if repair else MERGE)
+    require(pr["number"] > (1042 if expression else (1041 if repair else 1040)) and pr["head"]["ref"] in (AUTH_BRANCH, REPAIR_BRANCH, EXPR_BRANCH) and pr["base"]["ref"] == "main" and pr["base"]["sha"] == base, "exact authorization PR")
+    if expression:
+        require(pr["title"] == EXPR_MARKER, "exact expression repair PR/title")
     if repair:
         require(pr["number"] == 1042 and pr["title"] == REPAIR_MARKER, "exact routing repair PR/title")
     require(all(pr[k]["repo"]["full_name"] == REPO for k in ("head", "base")), "exact repository")
     head = pr["head"]["sha"]
     require(git("rev-list", "--parents", "-n", "1", head).split()==[head, base], "one exact authorization commit")
-    if repair:
+    if repair or expression:
         verify_repair_scope(head)
+    if expression:
+        verify_expression_scope(head)
     verify_authorization_scope(head)
     verify_original_source()
     if review:
@@ -192,6 +227,25 @@ def verify_repair_ci(head):
     verify_repair_scope(head)
     verify_ci_source(source)
 
+def verify_expression_ci(head):
+    # Preserve both historical exact CI grants and the actual merged routing source.
+    verify_repair_ci(EXPR_BASE)
+    require(git("rev-list", "--parents", "-n", "1", EXPR_BASE).split() == [EXPR_BASE, AUTH_MERGE, EXPR_PREVIOUS_SOURCE], "pinned routing merge parents")
+    require(git("rev-parse", EXPR_BASE+"^{tree}") == git("rev-parse", EXPR_PREVIOUS_SOURCE+"^{tree}"), "pinned routing merge tree")
+    matches = [p for p in existing.api("commits/"+head+"/pulls") if p.get("head",{}).get("ref")==EXPR_BRANCH and p.get("base",{}).get("ref")=="main"]
+    require(len(matches)==1, "exact expression repair PR association")
+    pr=existing.api("pulls/"+str(matches[0]["number"]))
+    require(pr["number"]>1042 and pr.get("merged") is True and pr.get("draft") is False and pr.get("merge_commit_sha")==head and pr["title"]==EXPR_MARKER, "exact merged expression repair PR")
+    require(all(pr[k]["repo"]["full_name"]==REPO for k in ("head","base")) and pr["head"]["ref"]==EXPR_BRANCH and pr["base"]["ref"]=="main", "expression repair PR identity")
+    source=pr["head"]["sha"]
+    require(git("rev-list","--parents","-n","1",source).split()==[source,EXPR_BASE], "single expression repair source commit")
+    require(existing.api("git/commits/"+source)["tree"]["sha"]==git("rev-parse",head+"^{tree}"), "expression repair tree identical to CI source")
+    require(git("show","-s","--format=%s",head) in (EXPR_MARKER,EXPR_MARKER+" (#"+str(pr["number"])+")","Merge pull request #"+str(pr["number"])+" from tamnv2/"+EXPR_BRANCH), "exact expression repair marker")
+    require(git("rev-list","--parents","-n","1",head).split() in ([head,EXPR_BASE],[head,EXPR_BASE,source]), "exact expression repair history")
+    verify_repair_scope(head)
+    verify_expression_scope(head)
+    verify_ci_source(source)
+
 def release():
     env=os.environ
     require(env.get("GITHUB_REPOSITORY")==REPO and env.get("GITHUB_REF")=="refs/heads/main", "protected repository/ref")
@@ -209,7 +263,9 @@ def release():
     verify_authorization_scope(head)
     verify_original_source()
     verify_original_ci()
-    if git("merge-base", AUTH_MERGE, head) == AUTH_MERGE:
+    if git("merge-base", EXPR_BASE, head) == EXPR_BASE:
+        verify_expression_ci(head)
+    elif git("merge-base", AUTH_MERGE, head) == AUTH_MERGE:
         verify_repair_ci(head)
     else:
         verify_authorization_ci(head)
