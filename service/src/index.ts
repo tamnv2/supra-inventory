@@ -2874,7 +2874,7 @@ export default {
 
       // PDA Manager has its own narrow authenticated boundary. Never reuse
       // Web interactive sessions or forward caller-provided actor headers.
-      const pdamAuth = /^\/api\/pda-manager\/auth\/(login|code|logout|restore|forget|totp-begin|totp-confirm|totp-login|business-proof)$/.exec(url.pathname);
+      const pdamAuth = /^\/api\/pda-manager\/auth\/(login|code|logout|restore|forget|totp-begin|totp-confirm|totp-login|business-proof|condition-update)$/.exec(url.pathname);
       const pdamEligible=(user:InternalUser|null|undefined):user is InternalUser=>pdaManagerRoleAllowed(user);
       if(pdamAuth){
         if(request.method!=="POST")return json({error:"METHOD_NOT_ALLOWED"},405);
@@ -2893,7 +2893,7 @@ export default {
           return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/auth/revoke",{
             method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({token})});
         }
-        if(pdamAuth[1]==="totp-confirm"||pdamAuth[1]==="business-proof"){
+        if(pdamAuth[1]==="totp-confirm"||pdamAuth[1]==="business-proof"||pdamAuth[1]==="condition-update"){
           const token=readBearerToken(request)||"";
           if(!/^[a-f0-9]{64}$/.test(token))return json({error:"PDA_MANAGER_AUTH_REQUIRED"},401);
           const checked=await coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/auth/check",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({token})});
@@ -2902,9 +2902,9 @@ export default {
           const operator=await getUserById(env,actor);
           if(!pdamEligible(operator))return json({error:"PDA_MANAGER_OPERATOR_REQUIRED"},403);
           if(pdamAuth[1]==="business-proof"&&privilegedLoginName(operator)!=="tamnv2")return json({error:"OWNER_REQUIRED"},403);
-          const data=await request.json().catch(()=>null) as {code?:unknown}|null;
+          const data=await request.json().catch(()=>null) as {code?:unknown;device_key?:unknown;serial?:unknown;broken?:unknown;expected_revision?:unknown}|null;
           if(!data||typeof data.code!=="string"||!/^\d{6}$/.test(data.code))return json({error:"INVALID_CREDENTIALS"},401);
-          return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/auth/"+pdamAuth[1],{method:"POST",headers:{"content-type":"application/json","x-pdam-actor":operator.user_id},body:JSON.stringify({token,code:data.code})});
+          return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/auth/"+pdamAuth[1],{method:"POST",headers:{"content-type":"application/json","x-pdam-actor":operator.user_id},body:JSON.stringify({token,code:data.code,...(pdamAuth[1]==="condition-update"?{device_key:data.device_key,serial:data.serial,broken:data.broken,expected_revision:data.expected_revision}:{})})});
         }
         let body:{username?:string;password?:string;remember?:boolean}={};
         try{body=await request.json() as typeof body;if(!body||typeof body!=="object"||Array.isArray(body))throw Error();}catch{return json({error:"INVALID_JSON"},400);}
@@ -3045,7 +3045,7 @@ export default {
       }
       // END PDA_SESSION_LINK_QA_ONLY
       const pdamAdmin = /^\/api\/agent\/pda-manager\/v1\/(employee|register|enroll|sync|ack|limit|policy|return|resolve-conflict|fleet-key|rotate-fleet-key|setup-ticket|pending-devices|approve-device|reset-device-approval|delete-device|maintenance-request|maintenance-status|timed-lock|notice-send|notice-status|apk-create|apk-upload|apk-dispatch|apk-status|apk-cancel)$/.exec(url.pathname);
-      const pdamDevice = /^\/api\/pda\/manager\/v1\/(sync|apps|borrow|offline-borrow|return-ack|conflict-ack|local-policy|maintenance-claim|maintenance-result|maintenance-device-status|notice-ack|apk-chunk|apk-result)$/.exec(url.pathname);
+      const pdamDevice = /^\/api\/pda\/manager\/v1\/(employee-preview|sync|apps|borrow|offline-borrow|return-ack|conflict-ack|local-policy|maintenance-claim|maintenance-result|maintenance-device-status|notice-ack|apk-chunk|apk-result)$/.exec(url.pathname);
       if (pdamAdmin || pdamDevice) {
         if(request.method!=="POST")return json({error:"METHOD_NOT_ALLOWED"},405);
         const headers=new Headers({"content-type":"application/json"});

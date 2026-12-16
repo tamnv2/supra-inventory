@@ -1,4 +1,27 @@
 {
+  "parallel_pda_1040_condition_journal": {
+    "date_vn": "2026-12-16",
+    "pr": 1040,
+    "launcher_pr": 58,
+    "branch": "feat/pda-1013-condition-journal",
+    "base_main_sha": "228f8c8df65e0da378c4eb263bdb7b51554f0d78",
+    "scope": "PDA_MANAGER_1013_CONDITION_AND_DURABLE_JOURNAL",
+    "reviewed_runtime_commit": "5cc149d4d940a2377daa774aff312aeea625289f",
+    "owner_code_approved": true,
+    "ci": "PENDING__EXACT_PDA_SOURCE_AND_REGRESSION",
+    "release": "BLOCKED__EXACT_RELEASE_GATE_PENDING",
+    "production_deployed": false,
+    "field_pass": false,
+    "owner_pass": false,
+    "d172": "INDEPENDENT_HOLD",
+    "stable": "OWNER_GATED",
+    "ota": "OPTIONAL",
+    "prior_ci": {
+      "relay": "PDAM_SOURCE_DENIED: exact PR",
+      "continuity": "MISSING_STATE_COUPLING"
+    },
+    "notes": "PDA-only candidate. Existing release authorizations and non-PDA project state unchanged."
+  },
   "parallel_pda_1038_release_authorization": {
     "date_vn": "2026-12-16",
     "pr": 1038,

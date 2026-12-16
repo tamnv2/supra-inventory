@@ -571,6 +571,45 @@ def verify_1037_scope(head):
     require(current==previous and candidate.get("pr")==1037 and candidate.get("branch")==BRANCH_1037 and candidate.get("reviewed_runtime_commit")==SOURCE_1037 and candidate.get("production_deployed") is False and candidate.get("owner_release_approved") is False and candidate.get("release")=="BLOCKED__NO_PRODUCTION_GRANT" and candidate.get("field_pass") is False and candidate.get("owner_pass") is False,"1037 exact state isolation")
     print("PDAM_1037_EXACT_SOURCE_PASS (test only; no production authorization)")
 
+
+# PR 1040: exact PDA-only condition and journal candidate; source review is not deployment authorization.
+BASE_1040 = "228f8c8df65e0da378c4eb263bdb7b51554f0d78"
+SOURCE_1040 = "5cc149d4d940a2377daa774aff312aeea625289f"
+BRANCH_1040 = "feat/pda-1013-condition-journal"
+ALLOWED_1040 = {
+    "service/src/index.ts", "service/src/pda-manager-relay.ts",
+    "service/tests/pda-manager-relay.test.mjs", "ops/project-state.json",
+    "tools/pda_manager_source_review.py", ".github/workflows/pda-manager-relay-ci.yml",
+}
+
+def verify_1040_scope(head):
+    require(git("rev-parse","HEAD^{tree}")==git("rev-parse",head+"^{tree}"),"1040 exact checkout tree")
+    require(git("merge-base",BASE_1040,head)==BASE_1040,"1040 exact base")
+    require(git("merge-base",SOURCE_1040,head)==SOURCE_1040,"1040 original candidate ancestry")
+    changed=set(git("diff","--name-only",BASE_1040,head).splitlines())
+    require(changed==ALLOWED_1040,"1040 scope drift "+repr(sorted(changed^ALLOWED_1040)))
+    for path in ("service/src/index.ts","service/src/pda-manager-relay.ts"):
+        require(git("rev-parse",head+":"+path)==git("rev-parse",SOURCE_1040+":"+path),"1040 runtime drift "+path)
+    old=subprocess.check_output(["git","show",BASE_1040+":service/src/index.ts"],cwd=ROOT)
+    worker=(ROOT/"service/src/index.ts").read_bytes()
+    start=b"      // PDA Manager has its own narrow authenticated boundary."
+    end=b"      const pdaRegistryResponse = await handlePdaRegistryApi"
+    for source in (old,worker):
+        require(source.count(start)==source.count(end)==1 and source.index(start)<source.index(end),"1040 PDA boundaries")
+    require(worker.split(start)[0]==old.split(start)[0] and worker.split(end)[1]==old.split(end)[1],"1040 non-PDA Worker drift")
+    previous=json.loads(subprocess.check_output(["git","show",BASE_1040+":ops/project-state.json"],cwd=ROOT))
+    current=json.loads((ROOT/"ops/project-state.json").read_text())
+    candidate=current.pop("parallel_pda_1040_condition_journal",{})
+    require(previous==current and candidate.get("pr")==1040 and candidate.get("branch")==BRANCH_1040 and candidate.get("reviewed_runtime_commit")==SOURCE_1040 and candidate.get("production_deployed") is False and candidate.get("field_pass") is False and candidate.get("owner_pass") is False and candidate.get("ota")=="OPTIONAL" and candidate.get("release")=="BLOCKED__EXACT_RELEASE_GATE_PENDING","1040 isolated candidate state")
+    print("PDAM_1040_EXACT_SOURCE_PASS__NO_DEPLOY_PERMISSION")
+
+def condition_journal_preflight():
+    require(os.environ.get("GITHUB_REPOSITORY")=="tamnv2/supra-inventory" and os.environ.get("GITHUB_EVENT_NAME")=="pull_request","1040 PR source only")
+    pr=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["pull_request"]
+    require(pr["number"]==1040 and pr["head"]["ref"]==BRANCH_1040 and pr["base"]["ref"]=="main" and pr["base"]["sha"]==BASE_1040,"1040 exact PR/base")
+    require(all(pr[k]["repo"]["full_name"]=="tamnv2/supra-inventory" for k in ("head","base")),"1040 exact repo")
+    verify_1040_scope(pr["head"]["sha"])
+
 def main():
     event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     pr=event["pull_request"]
@@ -584,19 +623,22 @@ def main():
     deletion_protocol=pr["number"]==1032 and pr["head"]["ref"]==BRANCH_1032
     session_link=pr["number"]==1036 and pr["head"]["ref"]==BRANCH_1036
     authenticator=pr["number"]==1037 and pr["head"]["ref"]==BRANCH_1037
-    require(authenticator or session_link or deletion_protocol or field_feedback or unified_lock or repair or realtime or maintenance or successor or (pr["number"]==1020 and pr["head"]["ref"]=="feat/pda-manager-040-relay"),"exact PR")
+    condition_journal=pr["number"]==1040 and pr["head"]["ref"]==BRANCH_1040
+    require(condition_journal or authenticator or session_link or deletion_protocol or field_feedback or unified_lock or repair or realtime or maintenance or successor or (pr["number"]==1020 and pr["head"]["ref"]=="feat/pda-manager-040-relay"),"exact PR")
     base_sha=BASE_043 if realtime and pr["base"]["ref"]=="main" else (BASE_044 if realtime else (BASE_043 if maintenance else (BASE_042 if successor else BASE)))
     if unified_lock: base_sha=BASE_UNIFIED_LOCK
     if field_feedback: base_sha=BASE_1031
     if deletion_protocol: base_sha=BASE_1032
     if session_link: base_sha=BASE_1036
     if authenticator: base_sha=BASE_1037
+    if condition_journal: base_sha=BASE_1040
     if repair:
         from pda_manager_044_release_gate import ORIGINAL_MERGE, repair_preflight
         base_sha=ORIGINAL_MERGE
     require((pr["base"]["ref"],pr["base"]["sha"]) in (((BRANCH_043,BASE_044),("main",BASE_043)) if realtime else (("main",base_sha),)),"base changed; reconcile first")
     require(pr["head"]["repo"]["full_name"]==pr["base"]["repo"]["full_name"]=="tamnv2/supra-inventory","repository")
-    if authenticator: authenticator_preflight()
+    if condition_journal: condition_journal_preflight()
+    elif authenticator: authenticator_preflight()
     elif session_link: verify_1036_scope(head)
     elif deletion_protocol: verify_1032_scope(head)
     elif field_feedback: verify_1031_scope(head)
@@ -628,7 +670,9 @@ def main():
     require(all(v["result"]!="REVIEW_REQUIRED" for v in evidence["historical"].values()),"new or unclassified historical regression")
 if __name__=="__main__":
     import sys
-    if sys.argv[1:]==["--043-preflight"]:
+    if sys.argv[1:]==["--1040-preflight"]:
+        condition_journal_preflight()
+    elif sys.argv[1:]==["--043-preflight"]:
         maintenance_preflight()
     elif sys.argv[1:]==["--044-preflight"]:
         realtime_preflight()
