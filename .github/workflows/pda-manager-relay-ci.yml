@@ -30,7 +30,12 @@ jobs:
         with:
           node-version: '24'
       - name: Verify exact source isolation and historical baseline evidence
-        run: python3 tools/pda_manager_source_review.py
+        run: |
+          if [ "$GITHUB_HEAD_REF" = "chore/pda-1037-release-auth" ]; then
+            python3 tools/pda_manager_1037_release_gate.py --review
+          else
+            python3 tools/pda_manager_source_review.py
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -41,7 +46,16 @@ jobs:
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          if [ "$PR_NUMBER" = 1037 ]; then
+          if [ "$PR_NUMBER" = 1038 ]; then
+            python3 tools/pda_manager_1037_release_gate.py --preflight
+            for gate in tools/pda_manager_release_gate.py tools/pda_manager_042_release_gate.py tools/pda_manager_044_release_gate.py tools/pda_manager_1030_release_gate.py tools/pda_manager_1031_release_gate.py tools/pda_manager_1032_release_gate.py tools/pda_manager_1036_release_gate.py; do
+              if python3 "$gate" --preflight; then exit 1; fi
+              if python3 "$gate" --release; then exit 1; fi
+            done
+            if python3 tools/pda_manager_1037_release_gate.py; then
+              echo "Authorization PR cannot deploy"; exit 1
+            fi
+          elif [ "$PR_NUMBER" = 1037 ]; then
             # New exact PDA source candidate only; every old grant must deny.
             python3 tools/pda_manager_source_review.py --1037-preflight
             for gate in tools/pda_manager_release_gate.py tools/pda_manager_042_release_gate.py tools/pda_manager_044_release_gate.py tools/pda_manager_1030_release_gate.py tools/pda_manager_1031_release_gate.py tools/pda_manager_1032_release_gate.py tools/pda_manager_1036_release_gate.py; do
