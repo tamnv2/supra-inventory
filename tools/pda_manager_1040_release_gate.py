@@ -18,6 +18,12 @@ MARKER = "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1040 a95a51b090e04693d61774
 CONFIRMATION = "DUYET PDA 1040 WORKER ONLY " + MERGE
 AUTH_FILES = set([".github/workflows/d173-e055-usage.yml",".github/workflows/d173-e127-source.yml",".github/workflows/d173-e175-source.yml",".github/workflows/d173-e541-agent-lite.yml",".github/workflows/d173-e126-badge-ci.yml",".github/workflows/d173-e109-do-optimization.yml",".github/workflows/d173-d172-isolation.yml","tools/d173_e097_startup_regression.mjs",".github/workflows/pda-manager-relay-ci.yml",".github/workflows/deploy-beta.yml","ops/project-state.json","tools/pda_manager_1040_release_gate.py"])
 AUTH_BRANCH = "chore/pda-1040-release-auth"
+AUTH_MERGE = "7a471f684e625429e17c87ceeeb3929551faf579"
+AUTH_SOURCE = "4f9b58d1d3d7d529a0146aeb14a524ccbea08076"
+REPAIR_BRANCH = "chore/pda-1040-release-repair"
+REPAIR_MARKER = MARKER + " ROUTING REPAIR"
+REPAIR_STATE = json.loads("{\"date_vn\":\"2026-12-17\",\"repair_pr\":1042,\"authorization_pr\":1041,\"reviewed_pr\":1040,\"authorization_merge\":\"7a471f684e625429e17c87ceeeb3929551faf579\",\"scope\":\"PDA_WORKER_RELEASE_ROUTING_ONLY\",\"release\":\"PROTECTED_PR_CI_AND_MANUAL_OWNER_DISPATCH_PENDING\",\"production_deployed\":false,\"field_pass\":false,\"owner_pass\":false,\"d172\":\"INDEPENDENT_HOLD\",\"stable\":\"OWNER_GATED\",\"ota\":\"OPTIONAL\"}")
+REPAIR_FILES = set(["ops/project-state.json",".github/workflows/d173-e055-usage.yml",".github/workflows/d173-e127-source.yml",".github/workflows/d173-e175-source.yml",".github/workflows/d173-e541-agent-lite.yml",".github/workflows/d173-e126-badge-ci.yml",".github/workflows/d173-d172-isolation.yml","tools/d173_e097_startup_regression.mjs",".github/workflows/pda-manager-relay-ci.yml",".github/workflows/deploy-beta.yml","tools/pda_manager_1040_release_gate.py"])
 AUTH_STATE = json.loads("{\"date_vn\":\"2026-12-16\",\"reviewed_pr\":1040,\"branch\":\"chore/pda-1040-release-auth\",\"approved_merge\":\"a95a51b090e04693d61774a4393bbc6318ad01d7\",\"owner_release_approved\":true,\"scope\":\"EXISTING_WORKER_ONLY_PDA_CONDITION_JOURNAL\",\"release\":\"OWNER_AUTHORIZED__PROTECTED_PR_CI_AND_MANUAL_DISPATCH_PENDING\",\"production_deployed\":false,\"field_pass\":false,\"owner_pass\":false,\"d172\":\"INDEPENDENT_HOLD\",\"stable\":\"OWNER_GATED\",\"ota\":\"OPTIONAL\"}")
 ORIGINAL_FAILURES = json.loads("[{\"name\":\"D173-E055 Usage SQL Equivalence and D172 Isolation\",\"id\":49836257612,\"job\":\"usage-sql-and-d172\",\"step\":\"Fail-closed Owner Worker release preflight\"},{\"name\":\"D170 Official Client Host Compatibility\",\"id\":49836258704,\"job\":\"compatibility\",\"step\":\"Validate official API, trusted OTA and retained legacy bridge\"},{\"name\":\"D173 E541 Agent Lite Windows candidate\",\"id\":49836258779,\"job\":\"native-agent196\",\"step\":\"Build v196 native and run preserved v195 plus Lite transport smoke\"},{\"name\":\"D173 E086 Worker Hibernation Regression / D172\",\"id\":49836257526,\"job\":\"hibernation-worker-and-d172\",\"step\":\"Exercise WebSocket handler text/binary/closing (not only static grep)\"},{\"name\":\"D173-E060 VPS Usage Agent Isolation & Regression\",\"id\":49836258449,\"job\":\"vps-usage-scope\",\"step\":\"Provider read-only security, VPS auth and existing Agent theme contract\"},{\"name\":\"D173 E019 official-only source and D172 regression\",\"id\":49836258737,\"job\":\"source\",\"step\":\"Shell and exact source domain tests (no provider mutation)\"},{\"name\":\"D173 E127 Log Archive Source and D172 Guard\",\"id\":49836258744,\"job\":\"code-only\",\"step\":\"Source exact scope and release fail closed until CI receipt\"},{\"name\":\"D173 E109 DO optimization code only\",\"id\":49836258327,\"job\":\"code-only-contracts\",\"step\":\"Actual SQLite, WebSocket and background contracts (no provider)\"},{\"name\":\"D173 E541 Agent Lite scoped authentication\",\"id\":49836258134,\"job\":\"scoped-auth\",\"step\":\"Exact E541 source scope only (no release authorization)\"},{\"name\":\"UI Design Guard\",\"id\":49836258594,\"job\":\"legacy-operational-v2\",\"step\":\"Validate Legacy Operational UI V2 source invariants\"},{\"name\":\"D167 predeploy product verify (no deployment)\",\"id\":49836258538,\"job\":\"web-service\",\"step\":\"D167 Web Owner-NOT-PASS cross-screen UX consistency\"},{\"name\":\"D173 E278 Agent194 Confirm HA Owner Alert\",\"id\":49836257391,\"job\":\"source\",\"step\":\"Owner scope, authority and branch continuity\"},{\"name\":\"D173 E175 Unified Network, Logs and Agent Overview\",\"id\":49836257313,\"job\":\"source-and-d172\",\"step\":\"E175 Owner scope preflight for each shipping component\"}]")
 
@@ -31,6 +37,8 @@ def verify_authorization_scope(head):
     require(set(git("diff", "--name-only", MERGE, head).splitlines()) == AUTH_FILES, "authorization-only delta")
     baseline = json.loads(git("show", MERGE+":ops/project-state.json"))
     current = json.loads(Path("ops/project-state.json").read_text(encoding="utf-8"))
+    if git("merge-base", AUTH_MERGE, head) == AUTH_MERGE:
+        require(current.pop("parallel_pda_1040_release_routing_repair", None) == REPAIR_STATE, "exact PDA routing repair state")
     require(current.pop("parallel_pda_1040_release_authorization", None) == AUTH_STATE and current == baseline, "exact independent release state; original state unchanged")
 
 def verify_original_source():
@@ -44,14 +52,24 @@ def verify_original_source():
         finally:
             subprocess.run(["git", "worktree", "remove", "--force", checkout], check=True)
 
+def verify_repair_scope(head):
+    require(git("merge-base", AUTH_MERGE, head) == AUTH_MERGE, "pinned authorization ancestor")
+    require(set(git("diff", "--name-only", AUTH_MERGE, head).splitlines()) == REPAIR_FILES, "exact PDA routing repair delta")
+
 def preflight(review=False):
     env = os.environ
     require(env.get("GITHUB_REPOSITORY") == REPO and env.get("GITHUB_EVENT_NAME") == "pull_request", "PR-only test context")
     pr = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text())["pull_request"]
-    require(pr["number"] > 1040 and pr["head"]["ref"] == AUTH_BRANCH and pr["base"]["ref"] == "main" and pr["base"]["sha"] == MERGE, "exact authorization PR")
+    repair = pr["head"]["ref"] == REPAIR_BRANCH
+    base = AUTH_MERGE if repair else MERGE
+    require(pr["number"] > (1041 if repair else 1040) and pr["head"]["ref"] in (AUTH_BRANCH, REPAIR_BRANCH) and pr["base"]["ref"] == "main" and pr["base"]["sha"] == base, "exact authorization PR")
+    if repair:
+        require(pr["number"] == 1042 and pr["title"] == REPAIR_MARKER, "exact routing repair PR/title")
     require(all(pr[k]["repo"]["full_name"] == REPO for k in ("head", "base")), "exact repository")
     head = pr["head"]["sha"]
-    require(git("rev-list", "--parents", "-n", "1", head).split()==[head, MERGE], "one exact authorization commit")
+    require(git("rev-list", "--parents", "-n", "1", head).split()==[head, base], "one exact authorization commit")
+    if repair:
+        verify_repair_scope(head)
     verify_authorization_scope(head)
     verify_original_source()
     if review:
@@ -138,6 +156,9 @@ def verify_authorization_ci(head):
     require(existing.api("git/commits/"+source)["tree"]["sha"]==git("rev-parse",head+"^{tree}"), "authorization tree identical to CI source")
     require(git("show","-s","--format=%s",head) in (MARKER,MARKER+" (#"+str(pr["number"])+")"), "exact authorization marker")
     require(git("rev-list","--parents","-n","1",head).split() in ([head,MERGE],[head,MERGE,source]), "exact authorization history")
+    verify_ci_source(source)
+
+def verify_ci_source(source):
     runs=runs_at(source)
     for name,jobs in RERUN.items():
         require_pass(runs,name,jobs)
@@ -149,6 +170,27 @@ def verify_authorization_ci(head):
         original=next(f for f in ORIGINAL_FAILURES if f["name"]==name)
         require(failure_steps(run)==[(original["job"],HISTORICAL[name])], "historical authorization failure step drift "+name)
     print("PDAM_1040_EXACT_AUTHORIZATION_CI_PASS",source)
+
+def verify_repair_ci(head):
+    original = existing.api("pulls/1041")
+    require(original.get("merged") is True and original.get("draft") is False and original.get("merge_commit_sha") == AUTH_MERGE, "pinned authorization PR 1041")
+    require(original["head"]["sha"] == AUTH_SOURCE and original["head"]["ref"] == AUTH_BRANCH and original["base"]["ref"] == "main" and all(original[k]["repo"]["full_name"] == REPO for k in ("head","base")), "pinned authorization PR identity")
+    require(git("rev-list", "--parents", "-n", "1", AUTH_MERGE).split() == [AUTH_MERGE, MERGE, AUTH_SOURCE], "pinned authorization merge parents")
+    require(git("rev-parse", AUTH_MERGE+"^{tree}") == git("rev-parse", AUTH_SOURCE+"^{tree}"), "pinned authorization tree")
+    require(git("show", "-s", "--format=%s", AUTH_MERGE) == "Merge pull request #1041 from tamnv2/"+AUTH_BRANCH and git("show", "-s", "--format=%b", AUTH_MERGE).strip() == MARKER, "pinned authorization merge marker")
+    verify_ci_source(AUTH_SOURCE)
+    matches = [p for p in existing.api("commits/"+head+"/pulls") if p.get("head",{}).get("ref")==REPAIR_BRANCH and p.get("base",{}).get("ref")=="main"]
+    require(len(matches)==1, "exact repair PR association")
+    pr=existing.api("pulls/"+str(matches[0]["number"]))
+    require(pr["number"]==1042 and pr.get("merged") is True and pr.get("draft") is False and pr.get("merge_commit_sha")==head and pr["title"]==REPAIR_MARKER, "exact merged repair PR")
+    require(all(pr[k]["repo"]["full_name"]==REPO for k in ("head","base")) and pr["head"]["ref"]==REPAIR_BRANCH and pr["base"]["ref"]=="main", "repair PR identity")
+    source=pr["head"]["sha"]
+    require(git("rev-list","--parents","-n","1",source).split()==[source,AUTH_MERGE], "single repair source commit")
+    require(existing.api("git/commits/"+source)["tree"]["sha"]==git("rev-parse",head+"^{tree}"), "repair tree identical to CI source")
+    require(git("show","-s","--format=%s",head) in (REPAIR_MARKER,REPAIR_MARKER+" (#"+str(pr["number"])+")","Merge pull request #"+str(pr["number"])+" from tamnv2/"+REPAIR_BRANCH), "exact repair marker")
+    require(git("rev-list","--parents","-n","1",head).split() in ([head,AUTH_MERGE],[head,AUTH_MERGE,source]), "exact repair history")
+    verify_repair_scope(head)
+    verify_ci_source(source)
 
 def release():
     env=os.environ
@@ -167,7 +209,10 @@ def release():
     verify_authorization_scope(head)
     verify_original_source()
     verify_original_ci()
-    verify_authorization_ci(head)
+    if git("merge-base", AUTH_MERGE, head) == AUTH_MERGE:
+        verify_repair_ci(head)
+    else:
+        verify_authorization_ci(head)
     run=existing.api("actions/runs/49791629172")
     require(run.get("head_sha")==LIVE_BASE and run.get("event")=="workflow_dispatch" and run.get("status")=="completed" and run.get("conclusion")=="success", "previous protected production run")
     previous=[j for j in existing.checked_jobs(run) if j.get("id")==153400464254 and j.get("name")=="deploy-beta" and j.get("conclusion")=="success"]
