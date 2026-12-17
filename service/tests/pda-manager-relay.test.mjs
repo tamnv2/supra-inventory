@@ -1024,3 +1024,49 @@ test("1013 durable archive survives ACK pruning, restores new manager, condition
     assert.equal(restored.devices[0].broken,true);
   }finally{f.db.close();}
 });
+
+test("external APK delivery is metadata-only, opt-in and credential-bound",async()=>{
+  const f=fixture();
+  try{
+    f.db.exec("ALTER TABLE users ADD COLUMN user_id TEXT; ALTER TABLE users ADD COLUMN role_override TEXT; INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
+    const auth=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
+    const hash=createHash("sha256").update(auth.body.token).digest("hex");
+    const a=(op,body={},h=hash)=>f.call("admin",op,{client_id:f.admin1,...body},{"x-pdam-actor":"owner-test","x-pdam-maintenance-auth":h});
+    await a("register");
+    for(const key of [f.key,f.other])await a("enroll",{device_key:key,credential_hash:f.hash});
+    const id="12345678-1234-4321-abcd-123456789099",token="9".repeat(64);
+    const job={job_id:id,package_name:"test.business",version_code:2,byte_size:100*1024*1024,sha256:"a".repeat(64),cert_hash:"e".repeat(64),ttl_minutes:10,device_keys:[f.key],delivery_kind:"LAN",delivery_url:"http://192.168.1.25:8080/apk/"+id,delivery_tokens:{[f.key]:token}};
+    assert.equal((await a("apk-create",job,"")).status,403);
+    assert.equal((await a("apk-create",{...job,delivery_url:"http://127.0.0.1/apk/"+id})).status,400);
+    assert.equal((await a("apk-create",{...job,ttl_minutes:16})).status,400);
+    assert.equal((await a("apk-create",{...job,delivery_url:"http://10.example.test.org/apk/"+id})).status,400);
+    assert.equal((await a("apk-create",{...job,delivery_tokens:{}})).status,400);
+    const created=await a("apk-create",job);
+    assert.equal(created.status,200);assert.equal(created.body.chunk_count,0);
+    assert.ok(!JSON.stringify(created.body).includes(token));
+    assert.equal((await a("apk-create",job)).status,200);
+    assert.equal((await a("apk-create",{...job,delivery_url:"http://192.168.1.26:8080/apk/"+id})).status,409);
+    assert.equal((await a("apk-upload",{job_id:id,chunk_index:0,data:"YQ=="})).body.error,"APK_EXTERNAL_NO_UPLOAD");
+    assert.equal((await a("apk-dispatch",{job_id:id})).status,200);
+    assert.deepEqual((await f.d("sync",{apk_v1:true})).body.apk_jobs,[]);
+    assert.deepEqual((await f.d("sync",{apk_v1:true,apk_delivery_v2:true},f.other)).body.apk_jobs,[]);
+    const jobs=(await f.d("sync",{apk_v1:true,apk_delivery_v2:true})).body.apk_jobs;
+    assert.equal(jobs.length,1);assert.equal(jobs[0].delivery_token,token);assert.equal(jobs[0].delivery_url,job.delivery_url);
+    assert.equal((await f.d("apk-chunk",{job_id:id,chunk_index:0})).body.error,"APK_EXTERNAL_NO_DOWNLOAD");
+    assert.ok(!JSON.stringify((await a("apk-status",{job_id:id})).body).includes(token));
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_apk_chunk").get().n,0);
+    const newToken="8".repeat(64);
+    f.db.prepare("UPDATE pdam_device SET credential_hash=? WHERE device_key=?").run(createHash("sha256").update(newToken).digest("hex"),f.key);
+    assert.deepEqual((await f.d("sync",{apk_v1:true,apk_delivery_v2:true},f.key,newToken)).body.apk_jobs,[]);
+    assert.equal((await f.d("apk-result",{job_id:id,status:"downloading"},f.key,newToken)).body.error,"APK_DELIVERY_IDENTITY_UNVERIFIED");
+    assert.equal((await f.d("sync",{apk_v1:true,apk_delivery_v2:true})).status,401);
+    assert.equal((await a("apk-cancel",{job_id:id})).status,200);
+    const releaseId="12345678-1234-4321-abcd-123456789098";
+    const release={...job,job_id:releaseId,delivery_kind:"RELEASE",delivery_url:"https://github.com/example/public-app/releases/download/v2/app.apk",delivery_tokens:undefined};
+    assert.equal((await a("apk-create",{...release,delivery_url:"https://example.com/app.apk"})).status,400);
+    assert.equal((await a("apk-create",release)).status,200);
+    assert.equal((await a("apk-dispatch",{job_id:releaseId})).status,200);
+    const r=(await f.d("sync",{apk_v1:true,apk_delivery_v2:true},f.key,newToken)).body.apk_jobs[0];
+    assert.equal(r.delivery_kind,"RELEASE");assert.equal(r.delivery_token,undefined);
+  }finally{f.db.close();}
+});

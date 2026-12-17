@@ -123,12 +123,24 @@ def require_source_markers() -> None:
     ):
         if marker not in operational:
             fail(f"D166 expensive Inventory SQL lacks cursor instrumentation: {marker}")
-    # E055: old COUNT scan removed; status totals remains authoritative for
-    # filtered recent pagination, including empty and off-page results.
-    if 'd166MeasuredSqlRows<SqlRow>(state, "RECENT_RESULTS_COUNT"' in operational:
-        fail("E055 redundant RECENT_RESULTS_COUNT remains on hot path")
-    if 'total: status === "HAS_STOCK"' not in operational:
-        fail("E055 recent pagination must reuse per-status aggregate")
+    # E209 permits one exact count for suffix search / expanded Picker rows.
+    # E055 still forbids an extra count on ordinary unfiltered pages.
+    count_marker = 'd166MeasuredSqlRows<SqlRow>(state, "RECENT_RESULTS_COUNT"'
+    start_marker = 'const filteredTotal = (suffix || pickerRows) ? Number(first('
+    if operational.count(count_marker) != 1 or start_marker not in operational:
+        fail("E055/E209 count must be conditional and unique")
+    filtered = operational.split(start_marker, 1)[1].split("const summaryWhere =", 1)[0]
+    for marker in (
+        count_marker,
+        'SELECT COUNT(*) AS total FROM report_batches b WHERE ${clause}',
+        "GROUP BY b.batch_id, t.picker_employee_code",
+        "t.status = 'WITHDRAWN'",
+        ')?.total || 0) : null;',
+    ):
+        if marker not in filtered:
+            fail(f"E055/E209 filtered count contract missing: {marker}")
+    if 'total: filteredTotal !== null ? filteredTotal : status === "HAS_STOCK"' not in operational:
+        fail("E055 unfiltered pagination must reuse per-status aggregate")
     if 'd166_sql_diagnostics: d166SqlUsageSnapshot(state)' not in system_metrics:
         fail("D166 SQL diagnostics missing from existing on-demand metrics endpoint")
 
