@@ -47,7 +47,9 @@ def main() -> None:
     require(sla_auto, "processOperationalDeadlines", "D070 authoritative deadline processor")
     require(web_api, "server_now?: string", "Web queue server clock type")
     require(web, "queueServerOffsetMs", "Web calibrated queue clock")
-    require(web, "window.setInterval(updateQueueClockDom, 15_000)", "Web local SLA ticker")
+    # The current UI shares the existing local 15s timer with dashboard clocks.
+    # Keep the exact callback/interval contract; no new network poll.
+    require(web, "window.setInterval(() => {\n  updateQueueClockDom();\n  updateDashboardWaitingClocks();\n}, 15_000);", "Web local SLA ticker")
     require(android_api, "val serverNow: String? = null", "Android queue server clock")
     require(android_reporter, "queueServerOffsetMs", "Android calibrated queue clock")
     require(android_reporter, "private val minuteTicker", "D110 Android local SLA minute ticker")

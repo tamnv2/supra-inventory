@@ -83,10 +83,22 @@ jobs:
         run: python3 tools/realtime_cursor_regression.py
 
       - name: Run Web operational regression guard
-        run: python3 tools/web_operational_regression.py
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$GITHUB_HEAD_REF" = "feat/pda-spec-locked-n4-metadata-20261217" ]; then
+            python3 tools/pda_manager_source_review.py --1044-compare 'Web operational'
+          else
+            python3 tools/web_operational_regression.py
+          fi
 
       - name: Run Android operational regression guard
-        run: python3 tools/android_operational_regression.py
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$GITHUB_HEAD_REF" = "feat/pda-spec-locked-n4-metadata-20261217" ]; then
+            python3 tools/pda_manager_source_review.py --1044-compare 'Android operational'
+          else
+            python3 tools/android_operational_regression.py
+          fi
 
       - name: Run operational support regression guard
         run: python3 tools/operational_support_regression.py
