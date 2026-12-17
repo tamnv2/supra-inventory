@@ -2934,19 +2934,22 @@ export default {
           return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/auth/"+pdamAuth[1],{method:"POST",headers:{"content-type":"application/json","x-pdam-actor":operator.user_id},body:JSON.stringify({token,code:data.code,...(pdamAuth[1]==="condition-update"?{device_key:data.device_key,serial:data.serial,broken:data.broken,damaged:data.damaged,expected_revision:data.expected_revision}:{})})});
         }
         if(pdamAuth[1]==="code"){
-          // One-time email codes are an additional proof for an existing
-          // Manager session. Never allow an unauthenticated username probe to
-          // trigger a code send or to distinguish registered operators.
-          const token=readBearerToken(request)||"";
-          if(!/^[a-f0-9]{64}$/.test(token))return json({error:"PDA_MANAGER_AUTH_REQUIRED"},401);
-          const checked=await coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/auth/check",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({token})});
-          if(!checked.ok)return checked;
-          const {actor}=await checked.json() as {actor:string};
-          const user=await getUserById(env,actor);
-          if(!pdamEligible(user))return json({error:"PDA_MANAGER_OPERATOR_REQUIRED"},403);
+          // Launcher Manager v1.0.14 asks for the one-time email code before
+          // it has a bearer token. Resolve the same Manager login and only
+          // disclose generic failures; OTP delivery is itself email-bound.
+          let body:{username?:string}={};
+          try{body=await request.json() as typeof body;if(!body||typeof body!=="object"||Array.isArray(body))throw Error();}catch{return json({error:"INVALID_JSON"},400);}
+          const username=String(body.username||"").trim().toLowerCase();
+          if(!/^[a-z0-9._-]{1,64}$/.test(username))return json({error:"INVALID_CREDENTIALS"},401);
+          const user=await getUserByManagerLogin(env,username);
+          if(!pdamEligible(user))return json({error:"INVALID_CREDENTIALS"},401);
           if(!isPrivilegedOneTimeUser(user))return json({error:"PDA_MANAGER_PASSWORD_REQUIRED"},409);
-          const issued=await sendPrivilegedOneTimeCode(env,user,false);
-          return json({status:"code_sent",expires_at:issued.expires_at},202);
+          try{
+            const issued=await sendPrivilegedOneTimeCode(env,user,false);
+            return json({status:"code_sent",expires_at:issued.expires_at},202);
+          }catch(error){
+            return privilegedAuthErrorResponse(error);
+          }
         }
         let body:{username?:string;password?:string;remember?:boolean}={};
         try{body=await request.json() as typeof body;if(!body||typeof body!=="object"||Array.isArray(body))throw Error();}catch{return json({error:"INVALID_JSON"},400);}

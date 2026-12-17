@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createHash, createHmac } from "node:crypto";
 import { handlePdaManagerRelay,pdaManagerRoleAllowed,resolveManagerLogin } from "../src/pda-manager-relay.ts";
 import { validateLauncherRules, verifyLauncherOwnerApproval, resolveLauncherManifest } from "../src/launcher-update-policy.ts";
+import { handlePrivilegedAuthCoreRequest } from "../src/privileged-auth-core.ts";
 
 function fixture(){
   const db=new DatabaseSync(":memory:");
@@ -29,6 +30,205 @@ function fixture(){
   const d=(operation,body={},k=key,t=token)=>call("device",operation,body,{"x-pdam-device":k,"x-pdam-token":t});
   return {db,a,d,key,other,hash,admin1,admin2,call,state};
 }
+let workerModulePromise;
+async function loadWorkerModule(){
+  if(!workerModulePromise){
+    workerModulePromise=(async()=>{
+      const {registerHooks,stripTypeScriptTypes}=await import("node:module");
+      const {existsSync,readFileSync}=await import("node:fs");
+      const {fileURLToPath}=await import("node:url");
+      registerHooks({
+        resolve(specifier,context,nextResolve){
+          if(specifier.startsWith(".")&&!/\.[a-z0-9]+$/i.test(specifier)){
+            for(const candidate of [specifier+".ts",specifier+"/index.ts"]){
+              try{
+                const url=new URL(candidate,context.parentURL);
+                if(existsSync(fileURLToPath(url)))return {url:url.href,shortCircuit:true};
+              }catch{}
+            }
+          }
+          return nextResolve(specifier,context);
+        },
+        load(url,context,nextLoad){
+          if(url.startsWith("file:")&&url.endsWith(".ts")){
+            const source=readFileSync(fileURLToPath(url),"utf8");
+            return {format:"module",source:stripTypeScriptTypes(source,{mode:"transform"}),shortCircuit:true};
+          }
+          return nextLoad(url,context);
+        },
+      });
+      return (await import("../src/index.ts")).default;
+    })();
+  }
+  return workerModulePromise;
+}
+
+function workerJson(payload,status=200){
+  return new Response(JSON.stringify(payload),{status,headers:{"content-type":"application/json"}});
+}
+
+async function workerFixture(){
+  const worker=await loadWorkerModule();
+  const db=new DatabaseSync(":memory:");
+  const q={exec(sql,...args){
+    const stmt=db.prepare(sql);
+    if(/^\s*SELECT/i.test(sql))return {toArray:()=>stmt.all(...args)};
+    stmt.run(...args);return {toArray:()=>[]};
+  }};
+  const state={storage:{sql:q,transactionSync(fn){
+    db.exec("BEGIN IMMEDIATE");
+    try{const out=fn();db.exec("COMMIT");return out;}catch(error){db.exec("ROLLBACK");throw error;}
+  }}};
+  db.exec("CREATE TABLE app_config(key TEXT PRIMARY KEY,value_json TEXT,updated_at TEXT,updated_by TEXT)");
+  const emails=[],managers=new Map(),firebaseUsers=new Map();
+  let policies={revision:2,rules:[]},lastPolicyWrite=null;
+  const coreFetch=async(input,init={})=>{
+    const raw=typeof input==="string"?input:input.url;
+    const url=new URL(raw);
+    const method=String(init.method||(typeof input==="object"&&input.method)||"GET").toUpperCase();
+    if(url.pathname==="/auth/user-by-manager-login")return workerJson({user:managers.get(url.searchParams.get("username")||"")||null});
+    if(url.pathname==="/auth/user-by-firebase-uid")return workerJson({user:firebaseUsers.get(url.searchParams.get("uid")||"")||null});
+    if(url.pathname==="/privileged-auth/issue"||url.pathname==="/privileged-auth/cancel"){
+      const response=await handlePrivilegedAuthCoreRequest(state,new Request("https://inventory-core.internal"+url.pathname,{method:"POST",headers:{"content-type":"application/json"},body:String(init.body||"{}")}));
+      return response||workerJson({error:"not_found"},404);
+    }
+    if(url.pathname==="/launcher-update/policies"){
+      if(method==="GET")return workerJson(policies);
+      if(method==="PUT"){
+        const body=JSON.parse(String(init.body||"{}"));
+        lastPolicyWrite=body;
+        policies={revision:Number(body.expected_revision||0)+1,rules:body.rules};
+        return workerJson({...policies,updated_by:body.updated_by,emergency_downgrade:body.emergency_downgrade===true});
+      }
+    }
+    return workerJson({error:"not_found"},404);
+  };
+  const env={
+    APP_ENV:"beta",FIREBASE_PROJECT_ID:"test-project",
+    PROJECT_MAIL_SENDER:"no-reply@supra.cc.cd",
+    EMAIL:{send:async message=>{emails.push(message);return {messageId:"test"};}},
+    INVENTORY_CORE:{idFromName:name=>name,get:()=>({fetch:coreFetch})},
+  };
+  async function call(path,{method="POST",body,headers={}}={}){
+    const response=await worker.fetch(new Request("https://inventory.supra.cc.cd"+path,{
+      method,headers:{...(body!==undefined?{"content-type":"application/json"}:{}),...headers},
+      ...(body!==undefined?{body:JSON.stringify(body)}:{}),
+    }),env,{waitUntil(){},passThroughOnException(){}});
+    const text=await response.text();
+    let parsed=null;try{parsed=text?JSON.parse(text):null;}catch{parsed=text;}
+    return {status:response.status,body:parsed};
+  }
+  return {db,emails,managers,firebaseUsers,env,call,
+    get policies(){return policies;},set policies(value){policies=value;},
+    get lastPolicyWrite(){return lastPolicyWrite;},close(){db.close();}};
+}
+
+let firebaseTestKey;
+async function getFirebaseTestKey(){
+  firebaseTestKey??=await crypto.subtle.generateKey({name:"RSASSA-PKCS1-v1_5",modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:"SHA-256"},true,["sign","verify"]);
+  return firebaseTestKey;
+}
+async function firebaseTestToken(uid,channel="WEB",generation=1){
+  const key=await getFirebaseTestKey();
+  const now=Math.floor(Date.now()/1000);
+  const encode=value=>Buffer.from(JSON.stringify(value)).toString("base64url");
+  const unsigned=encode({alg:"RS256",kid:"test-kid",typ:"JWT"})+"."+encode({sub:uid,aud:"test-project",iss:"https://securetoken.google.com/test-project",iat:now,exp:now+3600,app_session_channel:channel,app_session_generation:generation});
+  const signature=await crypto.subtle.sign({name:"RSASSA-PKCS1-v1_5"},key.privateKey,new TextEncoder().encode(unsigned));
+  return unsigned+"."+Buffer.from(signature).toString("base64url");
+}
+async function withFirebaseJwks(run){
+  const key=await getFirebaseTestKey();
+  const jwk=await crypto.subtle.exportKey("jwk",key.publicKey);
+  const oldFetch=globalThis.fetch;
+  globalThis.fetch=async input=>{
+    const url=typeof input==="string"?input:input.url;
+    if(url==="https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com"){
+      return new Response(JSON.stringify({keys:[{...jwk,kid:"test-kid",alg:"RS256",use:"sig"}]}),{status:200,headers:{"content-type":"application/json"}});
+    }
+    throw new Error("UNEXPECTED_FETCH:"+url);
+  };
+  try{return await run();}finally{globalThis.fetch=oldFetch;}
+}
+
+test("PDA Manager pre-login code request works for Launcher v1.0.14 without leaking accounts or OTP",async()=>{
+  const f=await workerFixture();
+  try{
+    f.managers.set("tamnv2",{user_id:"root:tamnv2",employee_code:"tamnv2",role:"ROOT",base_role:"ROOT",status:"ACTIVE"});
+    f.managers.set("mgr01",{user_id:"admin:mgr01",employee_code:"mgr01",role:"ADMIN",base_role:"ADMIN",status:"ACTIVE"});
+    f.managers.set("root",{user_id:"root:disabled",employee_code:"root",role:"ROOT",base_role:"ROOT",status:"DISABLED"});
+    f.managers.set("vps",{user_id:"admin:vps",employee_code:"vps",role:"ADMIN",base_role:"ADMIN",status:"ACTIVE"});
+    const codePath="/api/pda-manager/auth/code";
+    const unknown=await f.call(codePath,{body:{username:"__synthetic_probe__"}});
+    assert.equal(unknown.status,401);assert.equal(unknown.body.error,"INVALID_CREDENTIALS");
+    const nonpriv=await f.call(codePath,{body:{username:"mgr01"}});
+    assert.equal(nonpriv.status,409);assert.equal(nonpriv.body.error,"PDA_MANAGER_PASSWORD_REQUIRED");
+    const disabled=await f.call(codePath,{body:{username:"root"}});
+    assert.equal(disabled.status,401);assert.equal(disabled.body.error,"INVALID_CREDENTIALS");
+    assert.equal(f.emails.length,0);
+    const sent=await f.call(codePath,{body:{username:"tamnv2"}});
+    assert.equal(sent.status,202);assert.equal(sent.body.status,"code_sent");assert.equal(typeof sent.body.expires_at,"string");
+    assert.equal(f.emails.length,1);assert.equal(f.emails[0].to,"tam95.supra@gmail.com");
+    const code=f.emails[0].text.match(/Mật khẩu một lần: ([0-9]{4})/);
+    assert.ok(code);assert.equal(JSON.stringify(sent.body).includes(code[1]),false);
+    const pending=await f.call(codePath,{body:{username:"tamnv2"}});
+    assert.equal(pending.status,409);assert.equal(pending.body.error,"CODE_PENDING_UNTIL_CONSUMED");
+    assert.equal(f.emails.length,1);
+    f.db.prepare("INSERT INTO app_config(key,value_json,updated_at,updated_by) VALUES(?,?,?,?)").run("privileged_auth:otp:admin:vps",JSON.stringify({revision:1,code_hash:"a".repeat(64),issued_at:new Date().toISOString(),expires_at:new Date(Date.now()+60000).toISOString(),failures:0,blocked_until:""}),new Date().toISOString(),"test");
+    const cooldown=await f.call(codePath,{body:{username:"vps"}});
+    assert.equal(cooldown.status,429);assert.equal(cooldown.body.error,"ISSUE_COOLDOWN");
+    assert.ok(Number(cooldown.body.retry_after_seconds)>0);
+    assert.equal(f.emails.length,1);
+  }finally{f.close();}
+});
+
+test("launcher emergency downgrade requires ADMIN or ROOT and honors revision and disable_all",async()=>{
+  const f=await workerFixture();
+  try{
+    f.policies={revision:2,rules:[
+      {id:"owner-v0-4-11-all",scope:"ALL",targets:[],version:"0.4.11",version_code:411,sha256:"a".repeat(64),required:true,enabled:true},
+      {id:"owner-v0-4-10-model",scope:"MODEL",targets:["MODEL-A"],version:"0.4.10",version_code:410,sha256:"b".repeat(64),required:true,enabled:true},
+    ]};
+    f.firebaseUsers.set("uid-root",{user_id:"root:owner",employee_code:"tamnv2",role:"ROOT",base_role:"ROOT",status:"ACTIVE",web_session_generation:1});
+    f.firebaseUsers.set("uid-admin",{user_id:"admin:manager",employee_code:"mgr01",role:"ADMIN",base_role:"ADMIN",status:"ACTIVE",web_session_generation:1});
+    f.firebaseUsers.set("uid-picker",{user_id:"picker:one",employee_code:"NV001",role:"PICKER",base_role:"PICKER",status:"ACTIVE",web_session_generation:1});
+    await withFirebaseJwks(async()=>{
+      const root=await firebaseTestToken("uid-root");
+      const admin=await firebaseTestToken("uid-admin");
+      const picker=await firebaseTestToken("uid-picker");
+      const path="/api/admin/launcher/update-policies/emergency-downgrade";
+      const missing=await f.call(path,{body:{expected_revision:2}});
+      assert.equal(missing.status,401);assert.equal(missing.body.error,"AUTH_REQUIRED");
+      const denied=await f.call(path,{body:{expected_revision:2},headers:{authorization:"Bearer "+picker}});
+      assert.equal(denied.status,403);assert.equal(denied.body.error,"FORBIDDEN");
+      const adminUpdate=await f.call(path,{body:{expected_revision:2},headers:{authorization:"Bearer "+admin}});
+      assert.equal(adminUpdate.status,200);
+      assert.equal(f.policies.rules.length,2);
+      assert.equal(f.policies.rules.every(rule=>rule.required===false&&rule.enabled===true),true);
+      assert.equal(f.lastPolicyWrite.emergency_downgrade,true);
+      assert.equal(f.lastPolicyWrite.updated_by,"admin:manager");
+      const rootUpdate=await f.call(path,{body:{expected_revision:3,disable_all:true},headers:{authorization:"Bearer "+root}});
+      assert.equal(rootUpdate.status,200);
+      assert.equal(f.policies.rules.every(rule=>rule.required===false&&rule.enabled===false),true);
+      assert.equal(f.lastPolicyWrite.updated_by,"root:owner");
+      const conflict=await f.call(path,{body:{expected_revision:2},headers:{authorization:"Bearer "+admin}});
+      assert.equal(conflict.status,409);assert.equal(conflict.body.error,"UPDATE_REVISION_CONFLICT");
+      assert.equal(f.policies.revision,4);
+    });
+  }finally{f.close();}
+});
+
+test("PDA Manager manager and device routes keep separate credential boundaries",async()=>{
+  const f=await workerFixture();
+  try{
+    const device=await f.call("/api/pda/manager/v1/employee-preview",{body:{}});
+    assert.equal(device.status,401);assert.equal(device.body.error,"DEVICE_CREDENTIAL_REQUIRED");
+    const malformed=await f.call("/api/pda/manager/v1/employee-preview",{body:{},headers:{"x-pda-device-key":"a".repeat(63),"x-pda-device-token":"b".repeat(64)}});
+    assert.equal(malformed.status,401);assert.equal(malformed.body.error,"DEVICE_CREDENTIAL_REQUIRED");
+    const manager=await f.call("/api/agent/pda-manager/v1/sync",{body:{}});
+    assert.equal(manager.status,401);assert.equal(manager.body.error,"PDA_MANAGER_AUTH_REQUIRED");
+  }finally{f.close();}
+});
+
 test("exact employee, role boundary and credential",async()=>{
   const f=fixture();
   assert.equal((await f.call("admin","employee",{employee_code:"NV001"},{})).status,401);
@@ -722,6 +922,7 @@ test("owner deletion is immediate, closes an active loan with recovery reason an
   assert.equal((await f.call("setup","request",{device_key:f.key,device_token:"c".repeat(64)},{})).body.error,"PDA_CREDENTIAL_REVOKED");
   const nextToken="d".repeat(64),nextHash=createHash("sha256").update(nextToken).digest("hex");
   assert.equal((await f.call("setup","request",{device_key:f.key,device_token:nextToken},{})).body.approved,false);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_pending_device WHERE device_key=? AND credential_hash=?").get(f.key,nextHash).n,1);
   assert.equal((await a("approve-device",{device_key:f.key,credential_hash:nextHash})).status,200);
   assert.equal((await f.d("sync",{},f.key,nextToken)).body.loan_rev,2);
   assert.equal((await f.d("borrow",{employee_code:"NV001",expected_revision:2},f.key,nextToken)).status,200);
@@ -1123,6 +1324,10 @@ test("damaged is independent from broken, refuses active-loan damage and is not 
     const first=await cond({broken:false,damaged:true});
     assert.equal(first.status,200);assert.equal(first.body.damaged,true);assert.equal(first.body.broken,false);
     assert.equal((await f.d("sync",{})).body.damaged,true);
+    // Older launchers only send broken; the unrelated damaged flag must survive.
+    f.db.prepare("UPDATE pdam_totp SET last_step=-1 WHERE actor='operator-a'").run();
+    const oldClient=await cond({broken:true});
+    assert.equal(oldClient.status,200);assert.equal(oldClient.body.broken,true);assert.equal(oldClient.body.damaged,true);
     const stats=(await f.a("sync",{state_cursor:0})).body.stats;
     assert.equal(stats.damaged,1);assert.equal(stats.available,0);
     assert.equal((await f.d("borrow",{employee_code:"NV001",expected_revision:0})).body.error,"PDA_DAMAGED");
