@@ -40,12 +40,27 @@ test("D170 and D171 next signed fleet shares one official origin and original Fi
     const existing = execFileSync("git", ["show", "f6a140d0721da32dacb706f88d04a9a03bbfccb8:web/src/web-version.ts"], {encoding:"utf8"});
     assert.equal(web, existing);
     assert.match(web, /WEB_VERSION = "3\.3\.23"/);
-  } else assert.match(web, webE210 ? /WEB_VERSION = "3\.3\.8"/ :
+  } else {
+    const state = JSON.parse(read("ops/project-state.json"));
+    const baseline = state.ci_essential_v01_baseline;
+    if (baseline) {
+      // Current Owner-attested source baseline (not a release authorization).
+      // This v0.1 fence protects unchanged Web while PDA/CI work proceeds.
+      const expected = baseline.web.version;
+      assert.match(expected, /^\d+\.\d+\.\d+$/);
+      assert.match(baseline.source_sha, /^[0-9a-f]{40}$/);
+      const receipt = state.d173_e294_web3323_rollback;
+      assert.equal(expected, receipt.production_version);
+      const pinned = execFileSync("git", ["show", baseline.source_sha + ":web/src/web-version.ts"], {encoding:"utf8"});
+      assert.equal(web, pinned, "unchanged Web baseline; new Web release requires separately approved baseline reconciliation");
+      assert.equal(/WEB_VERSION = "([^"]+)"/.exec(web)?.[1], expected);
+    } else assert.match(web, webE210 ? /WEB_VERSION = "3\.3\.8"/ :
     webE209 ? /WEB_VERSION = "3\.3\.7"/ :
     webE185 ? /WEB_VERSION = "3\.3\.6"/ :
     webE175 ? /WEB_VERSION = "3\\.3\\.5"/ :
     e167.log_protocol_approved && e167.web_mutation ?
       /WEB_VERSION = "3\\.3\\.4"/ : /WEB_VERSION = "3\\.3\\.3"/);
+  }
   assert.match(workflow, /beta-vc/);
   // D170 OAuth Worker config ships through predecessor PR657, never from D171 code-only.
   assert.match(worker, /pattern = "inventory\.supra\.cc\.cd"/);

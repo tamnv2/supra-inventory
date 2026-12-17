@@ -620,6 +620,8 @@ RUNTIME_1044 = {
     "ops/project-state.json",
 }
 ROUTED_1044 = {
+    "tools/d156_schedule_convergence_guard.py": "e87c7f83ad9397b14c6dbe3e2ba52f8c2be42189008919bb0c2c574c1ddfe8e7",
+    "tests/d170-d171-release-parity.test.mjs": "7667101b22741e46003113a21f7106c16f2236c072558d9c083eb5480a05708d",
     "tools/d173_e097_startup_regression.mjs": "8403c2676eb7f00cb084a1dce3da703d30947431cbbfea809f329f7899536897",
     ".github/workflows/ui-design-guard.yml": "e15307476229bf36ae93d979a0d6b79782348c4c7e998768833c38ecd087c99e",
     ".github/workflows/d170-official-client-guards.yml": "297ffe9e3e4f212823fbc65b8666368c3e784bc8e65ce561a70f94ba3eb92dd4",
@@ -641,13 +643,16 @@ def verify_1044_scope(head):
         require(git("rev-parse",head+":"+path)==git("rev-parse",SOURCE_1044+":"+path),"1044 original runtime drift "+path)
     original_state=subprocess.check_output(["git","show",SOURCE_1044+":ops/project-state.json"],cwd=ROOT).decode()
     old_ci='"ci":"NOT_CHECKED_OWNER_MONITORS"'
-    new_ci='"ci":"ORIGINAL_9_FAILED__SOURCE_CI_REPAIR_PENDING_OWNER_MONITOR"'
-    require(original_state.count(old_ci)==1 and (ROOT/"ops/project-state.json").read_text()==original_state.replace(old_ci,new_ci,1),"1044 exact CI status-only state change")
+    new_ci='"ci":"V01_TWO_REMAINING_CHECKS_REPAIR_PENDING_OWNER_MONITOR"'
+    baseline_line='  "ci_essential_v01_baseline": {"date_vn":"2026-12-17","scope":"CI_ESSENTIAL_V0_1__NO_RUNTIME_OR_RELEASE_GRANT","source_sha":"055dd826c0d4654099b40e8b39bce0239e63d4b6","web":{"version":"3.3.23","source_receipt":"d173_e294_web3323_rollback","owner_attested_stable":true},"android":{"version_code":128,"release_tag":"beta-vc128","release_id":439814592,"owner_attested_stable":true},"agent":{"version":197,"release_tag":"relay-agent-v197","release_id":483049949,"github_prerelease":true,"owner_attested_stable":true},"verification":"SOURCE_WEB_AGENT_AND_PUBLISHED_TAG_METADATA_CHECKED__NO_NEW_LIVE_OR_FIELD_TEST","ci":"V01_CODE_CANDIDATE_PENDING_CI","d172":"INDEPENDENT_HOLD","stable":"OWNER_GATED","release_authorization":false,"ota":"UNCHANGED","full_ci_v1":"DEFERRED_TO_USAGE_RENEWAL"},\n'
+    expected_state=original_state.replace(old_ci,new_ci,1).replace("{\n","{\n"+baseline_line,1)
+    require(original_state.count(old_ci)==1 and (ROOT/"ops/project-state.json").read_text()==expected_state,"1044 exact CI status and stable baseline evidence only")
     for path,digest in ROUTED_1044.items():
         require(hashlib.sha256((ROOT/path).read_bytes()).hexdigest()==digest,"1044 unexpected CI routing drift "+path)
     previous=json.loads(subprocess.check_output(["git","show",BASE_1044+":ops/project-state.json"],cwd=ROOT))
     current=json.loads((ROOT/"ops/project-state.json").read_text())
     candidate=current.pop("parallel_pda_spec_locked_n4_metadata",{})
+    current.pop("ci_essential_v01_baseline")
     require(current==previous and candidate.get("branch")==BRANCH_1044 and candidate.get("base_main_sha")==BASE_1044
             and candidate.get("production_deployed") is False and candidate.get("field_pass") is False
             and candidate.get("owner_pass") is False and candidate.get("d172")=="INDEPENDENT_HOLD"
@@ -696,6 +701,9 @@ def compare_1044(name):
     print("PDAM_1044_CANDIDATE_OUTPUT",name,new[0], "\n"+new[3])
     if old[0]==new[0]==0:
         print("PDAM_1044_BOTH_PASS",name)
+        return
+    if name=="D170" and old[0]==1 and new[0]==0 and old[1]==INHERITED_1044[name]:
+        print("PDAM_1044_STALE_VERSION_ASSERTION_REPAIRED",name)
         return
     require(old[0]==new[0]==1 and old[1]==new[1]==INHERITED_1044[name] and old[2]==new[2],
             "1044 new, changed or unclassified historical failure "+name)
@@ -754,6 +762,8 @@ def main():
                 classified=bool(old_result["tests"] or old_result["denials"] or old_result["errors"])
                 match=old_result==new_result and old_result["exit"]!=0 and classified
                 result="INHERITED_FAIL" if match else ("BOTH_PASS" if old_result["exit"]==new_result["exit"]==0 else "REVIEW_REQUIRED")
+                if metadata and name in ("D170","E019") and old_result["exit"]==1 and old_result["tests"]==INHERITED_1044["D170"] and new_result["exit"]==0:
+                    result="STALE_VERSION_ASSERTION_REPAIRED"
                 evidence["historical"][name]={"result":result,"baseline":old_result,"candidate":new_result}
                 print("PDAM_HISTORICAL_REVIEW",name,result)
         finally:

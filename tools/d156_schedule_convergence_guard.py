@@ -43,7 +43,19 @@ require(core, '"D156_EXACT_RECOVERY"', "recovery realtime source marker")
 require(projection, "readOperatingScheduleProjectionExact", "exact Firestore schedule read")
 require(projection, 'documentUrl(env, "relay_poc_coordination", "operating_schedule")', "exact schedule document path")
 require(projection, "cachedDatastoreToken", "bounded datastore token reuse")
-forbid(projection, "runQuery", "schedule collection query")
+# D156 protects schedule reads, not the two already-released, bounded Lite queries.
+# Pin the exact caller, collection, filters, and limit; any new or modified
+# runQuery remains denied until separately reviewed. No runtime source changes.
+allowed_lite_queries = (
+    "export async function readLiteSessionRoster(env:ProjectionWriteEnv) {\n  const token=await accessToken(env);\n  const endpoint=\"https://firestore.googleapis.com/v1/projects/\"+encodeURIComponent(env.FIREBASE_PROJECT_ID)+\"/databases/(default)/documents:runQuery\";\n  const path=\"agent_instance_id\";\n  const result=await fetch(endpoint,{method:\"POST\",headers:{authorization:\"Bearer \"+token,\"content-type\":\"application/json\",accept:\"application/json\"},\n    body:JSON.stringify({structuredQuery:{\n      from:[{collectionId:\"relay_poc_agent_sessions\"}],\n      select:{fields:[\"agent_instance_id\",\"agent_admin_user_id\",\"machine\",\"claimed_at_ms\"].map(fieldPath=>({fieldPath}))},\n      where:{compositeFilter:{op:\"AND\",filters:[\n        {fieldFilter:{field:{fieldPath:path},op:\"GREATER_THAN_OR_EQUAL\",value:{stringValue:\"lite-\"}}},\n        {fieldFilter:{field:{fieldPath:path},op:\"LESS_THAN\",value:{stringValue:\"lite.\"}}}\n      ]}},limit:101\n    }})});",
+    "    async lockedPickers(actor:AgentLiteRelayActor){\n      if(!valid(actor))return {status:\"INVALID\",rows:[]};\n      return withTransaction(async(tx,headers)=>{\n        const [session]=await read(tx,headers,[name(\"relay_poc_agent_sessions\",actor.uid)]);\n        if(!current(session,actor))return {status:\"SESSION_REPLACED\",rows:[]};\n        const response=await fetch(endpoint+\":runQuery\",{method:\"POST\",headers,body:JSON.stringify({\n          transaction:tx,structuredQuery:{from:[{collectionId:\"relay_poc_rate_limits\"}],\n          where:{fieldFilter:{field:{fieldPath:\"locked_until_ms\"},op:\"GREATER_THAN\",value:{integerValue:String(Date.now())}}},\n          limit:101}})});",
+)
+remaining_projection = projection
+for query in allowed_lite_queries:
+    if remaining_projection.count(query) > 1:
+        raise SystemExit("D156 guard: duplicate approved non-schedule query")
+    remaining_projection = remaining_projection.replace(query, "", 1)
+forbid(remaining_projection, "runQuery", "schedule or unreviewed collection query")
 forbid(projection, "OperatingScheduleListener", "new schedule listener")
 
 if 'corePost(env, "/notifications/prepare"' in business:
