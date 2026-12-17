@@ -1,0 +1,24 @@
+name: PDA field-test optional OTA CI
+on:
+  pull_request:
+    paths:
+      - 'service/src/launcher-update-policy.ts'
+      - 'service/src/index.ts'
+      - 'service/tests/launcher-field-test-ota.test.mjs'
+      - '.github/workflows/pda-field-test-ota-ci.yml'
+permissions:
+  contents: read
+jobs:
+  optional-ota:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --test service/tests/launcher-field-test-ota.test.mjs
+      - run: |
+          npm --prefix service install --no-package-lock --ignore-scripts --no-audit --no-fund
+          npm --prefix service run typecheck
