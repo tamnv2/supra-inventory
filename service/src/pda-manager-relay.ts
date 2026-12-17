@@ -4,6 +4,7 @@
  * All public calls enter through the authenticated Worker route.
  */
 type Row = Record<string, SqlStorageValue>;
+type EmployeeRow = Record<string, SqlStorageValue | boolean> & {session_link_allowed: boolean};
 type Body = Record<string, unknown>;
 type Result = {status:number; body:unknown};
 const keyRe=/^[a-f0-9]{64}$/;
@@ -26,7 +27,7 @@ export function pdaManagerRoleAllowed(user:{status:string;role:string;base_role:
 // admin:dienhx) must not be hidden by an unrelated Picker with the same
 // employee code. Deterministic priority and the LIMIT 2 read prevent an
 // ambiguous same-priority match from selecting an arbitrary operator.
-export function resolveManagerLogin<T extends Record<string,unknown>>(sql:SqlStorage,username:string):T|null{
+export function resolveManagerLogin<T extends Record<string,SqlStorageValue>>(sql:SqlStorage,username:string):T|null{
   const rows=sql.exec<T&{match_priority:number}>(
     `SELECT user_id, firebase_uid, employee_code, display_name, contractor_name, shortage_reporting_enabled, shortage_reporting_revision,
             CASE
@@ -159,7 +160,7 @@ function bump(s:DurableObjectState,policy=false):number{
   s.storage.sql.exec(policy?"UPDATE pdam_meta SET state_rev=state_rev+1,policy_rev=policy_rev+1 WHERE id=1":"UPDATE pdam_meta SET state_rev=state_rev+1 WHERE id=1");
   return Number(meta(s).state_rev);
 }
-function employee(s:DurableObjectState,code:string):Row|undefined{
+function employee(s:DurableObjectState,code:string):EmployeeRow|undefined{
   // Borrowing is an operational loan, not an Inventory login. Resolve any
   // ACTIVE user by MNV/employee_code, full user_id, or canonical username
   // segment; never create a user session or generation for the lookup.
