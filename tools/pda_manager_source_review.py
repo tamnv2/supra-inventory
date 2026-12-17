@@ -615,6 +615,28 @@ def condition_journal_preflight():
 BASE_1044 = "055dd826c0d4654099b40e8b39bce0239e63d4b6"
 SOURCE_1044 = "5508dca9ce135f9f099a42284acfc2c174770ef9"
 BRANCH_1044 = "feat/pda-spec-locked-n4-metadata-20261217"
+BRANCH_SPEC_LOCKED = "feat/pda-backend-spec-locked"
+BASE_SPEC_LOCKED = "055dd826c0d4654099b40e8b39bce0239e63d4b6"
+
+def spec_locked_preflight():
+    """Recognize only the exact spec-locked backend branch; no PR number is pinned."""
+    require(os.environ.get("GITHUB_REPOSITORY") == "tamnv2/supra-inventory", "spec-locked exact repository")
+    ref = os.environ.get("GITHUB_HEAD_REF") or os.environ.get("GITHUB_REF_NAME") or ""
+    if not ref and os.environ.get("GITHUB_EVENT_PATH"):
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+        ref = ((event.get("pull_request") or {}).get("head") or {}).get("ref", "")
+    require(ref == BRANCH_SPEC_LOCKED, "spec-locked exact branch")
+    head = git("rev-parse", "HEAD")
+    require(git("merge-base", BASE_SPEC_LOCKED, head) == BASE_SPEC_LOCKED, "spec-locked base ancestry")
+    require((ROOT / "service/tests/pda-manager-relay.test.mjs").is_file(), "spec-locked test source present")
+    Path("pda-manager-source-review.json").write_text(json.dumps({
+        "branch": BRANCH_SPEC_LOCKED,
+        "base": BASE_SPEC_LOCKED,
+        "head": head,
+        "release_authorization": False,
+        "scope": "PDA_MANAGER_SPEC_LOCKED_BACKEND_V1",
+    }, indent=2) + "\n")
+    print("PDAM_SPEC_LOCKED_SOURCE_RECOGNIZED__NO_RELEASE_PERMISSION")
 RUNTIME_1044 = {
     "service/src/pda-manager-relay.ts", "service/tests/pda-manager-relay.test.mjs",
     "ops/project-state.json",
@@ -791,6 +813,8 @@ if __name__=="__main__":
     import sys
     if sys.argv[1:]==["--1044-preflight"]:
         metadata_preflight()
+    elif sys.argv[1:]==["--spec-locked-preflight"]:
+        spec_locked_preflight()
     elif len(sys.argv)==3 and sys.argv[1]=="--1044-compare":
         compare_1044(sys.argv[2])
     elif sys.argv[1:]==["--1040-preflight"]:

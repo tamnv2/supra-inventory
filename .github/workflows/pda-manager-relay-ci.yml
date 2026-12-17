@@ -5,6 +5,7 @@ on:
       - 'service/src/pda-manager-relay.ts'
       - 'service/src/core.ts'
       - 'service/src/index.ts'
+      - 'service/src/launcher-update-policy.ts'
       - 'service/tests/pda-manager-relay.test.mjs'
       - '.github/workflows/pda-manager-relay-ci.yml'
       - 'tools/pda_manager_source_review.py'
@@ -12,6 +13,8 @@ on:
       - 'tools/pda_manager_1031_release_gate.py'
       - 'tools/pda_manager_1032_release_gate.py'
       - 'tools/pda_manager_1036_release_gate.py'
+      - 'tools/pda_manager_spec_locked_release_gate.py'
+      - 'ops/pda-manager-spec-locked-release-authorization.json'
       - 'ops/pda-manager-relay-release-authorization.json'
       - '.github/workflows/deploy-beta.yml'
 permissions:
@@ -35,6 +38,8 @@ jobs:
             python3 tools/pda_manager_1040_release_gate.py --review
           elif [ "$GITHUB_HEAD_REF" = "chore/pda-1037-release-auth" ]; then
             python3 tools/pda_manager_1037_release_gate.py --review
+          elif [ "$GITHUB_HEAD_REF" = "feat/pda-backend-spec-locked" ]; then
+            python3 tools/pda_manager_source_review.py --spec-locked-preflight
           else
             python3 tools/pda_manager_source_review.py
           fi
@@ -48,7 +53,18 @@ jobs:
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          if [ "$GITHUB_HEAD_REF" = "chore/pda-1040-release-auth" ] || [ "$GITHUB_HEAD_REF" = "chore/pda-1040-release-repair" ] || [ "$GITHUB_HEAD_REF" = "chore/pda-1040-expression-repair" ]; then
+          if [ "$GITHUB_HEAD_REF" = "feat/pda-backend-spec-locked" ]; then
+            python3 tools/pda_manager_source_review.py --spec-locked-preflight
+            for gate in tools/pda_manager_release_gate.py tools/pda_manager_042_release_gate.py tools/pda_manager_044_release_gate.py tools/pda_manager_1030_release_gate.py tools/pda_manager_1031_release_gate.py tools/pda_manager_1032_release_gate.py tools/pda_manager_1036_release_gate.py tools/pda_manager_1037_release_gate.py tools/pda_manager_1040_release_gate.py tools/pda_manager_spec_locked_release_gate.py; do
+              if python3 "$gate" --preflight; then exit 1; fi
+              if [ "$gate" = "tools/pda_manager_1040_release_gate.py" ] || [ "$gate" = "tools/pda_manager_spec_locked_release_gate.py" ]; then
+                if python3 "$gate"; then exit 1; fi
+              else
+                if python3 "$gate" --release; then exit 1; fi
+              fi
+              if [ "$gate" = "tools/pda_manager_spec_locked_release_gate.py" ] && python3 "$gate" --release; then exit 1; fi
+            done
+          elif [ "$GITHUB_HEAD_REF" = "chore/pda-1040-release-auth" ] || [ "$GITHUB_HEAD_REF" = "chore/pda-1040-release-repair" ] || [ "$GITHUB_HEAD_REF" = "chore/pda-1040-expression-repair" ]; then
             python3 tools/pda_manager_1040_release_gate.py --preflight
             for gate in tools/pda_manager_release_gate.py tools/pda_manager_042_release_gate.py tools/pda_manager_044_release_gate.py tools/pda_manager_1030_release_gate.py tools/pda_manager_1031_release_gate.py tools/pda_manager_1032_release_gate.py tools/pda_manager_1036_release_gate.py tools/pda_manager_1037_release_gate.py; do
               if python3 "$gate" --preflight; then exit 1; fi

@@ -2,7 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { createHash, createHmac } from "node:crypto";
-import { handlePdaManagerRelay,pdaManagerRoleAllowed } from "../src/pda-manager-relay.ts";
+import { handlePdaManagerRelay,pdaManagerRoleAllowed,resolveManagerLogin } from "../src/pda-manager-relay.ts";
+import { validateLauncherRules, verifyLauncherOwnerApproval, resolveLauncherManifest } from "../src/launcher-update-policy.ts";
+import { handlePrivilegedAuthCoreRequest } from "../src/privileged-auth-core.ts";
 
 function fixture(){
   const db=new DatabaseSync(":memory:");
@@ -15,8 +17,8 @@ function fixture(){
     db.exec("BEGIN IMMEDIATE");
     try{const out=fn();db.exec("COMMIT");return out;}catch(e){db.exec("ROLLBACK");throw e;}
   }}};
-  db.exec("CREATE TABLE users(employee_code TEXT,display_name TEXT,contractor_name TEXT,status TEXT,role TEXT); CREATE TABLE app_config(key TEXT PRIMARY KEY,value_json TEXT);");
-  db.exec("INSERT INTO users VALUES('NV001','Synthetic A','Test','ACTIVE','PICKER'),('NV002','Synthetic B','Test','DISABLED','PICKER');");
+  db.exec("CREATE TABLE users(employee_code TEXT,display_name TEXT,contractor_name TEXT,status TEXT,role TEXT,user_id TEXT,role_override TEXT,firebase_uid TEXT); CREATE TABLE app_config(key TEXT PRIMARY KEY,value_json TEXT);");
+  db.exec("INSERT INTO users(employee_code,display_name,contractor_name,status,role) VALUES('NV001','Synthetic A','Test','ACTIVE','PICKER'),('NV002','Synthetic B','Test','DISABLED','PICKER');");
   const key="a".repeat(64),other="b".repeat(64), token="c".repeat(64),hash=createHash("sha256").update(token).digest("hex");
   for(const k of [key,other]) db.prepare("INSERT INTO app_config VALUES(?,?)").run("pda_registry:"+k,JSON.stringify({serial_normalized:"SYNTHETIC-"+k[0],model:"TEST"}));
   const admin1="11111111-1111-4111-8111-111111111111",admin2="22222222-2222-4222-8222-222222222222";
@@ -28,6 +30,205 @@ function fixture(){
   const d=(operation,body={},k=key,t=token)=>call("device",operation,body,{"x-pdam-device":k,"x-pdam-token":t});
   return {db,a,d,key,other,hash,admin1,admin2,call,state};
 }
+let workerModulePromise;
+async function loadWorkerModule(){
+  if(!workerModulePromise){
+    workerModulePromise=(async()=>{
+      const {registerHooks,stripTypeScriptTypes}=await import("node:module");
+      const {existsSync,readFileSync}=await import("node:fs");
+      const {fileURLToPath}=await import("node:url");
+      registerHooks({
+        resolve(specifier,context,nextResolve){
+          if(specifier.startsWith(".")&&!/\.[a-z0-9]+$/i.test(specifier)){
+            for(const candidate of [specifier+".ts",specifier+"/index.ts"]){
+              try{
+                const url=new URL(candidate,context.parentURL);
+                if(existsSync(fileURLToPath(url)))return {url:url.href,shortCircuit:true};
+              }catch{}
+            }
+          }
+          return nextResolve(specifier,context);
+        },
+        load(url,context,nextLoad){
+          if(url.startsWith("file:")&&url.endsWith(".ts")){
+            const source=readFileSync(fileURLToPath(url),"utf8");
+            return {format:"module",source:stripTypeScriptTypes(source,{mode:"transform"}),shortCircuit:true};
+          }
+          return nextLoad(url,context);
+        },
+      });
+      return (await import("../src/index.ts")).default;
+    })();
+  }
+  return workerModulePromise;
+}
+
+function workerJson(payload,status=200){
+  return new Response(JSON.stringify(payload),{status,headers:{"content-type":"application/json"}});
+}
+
+async function workerFixture(){
+  const worker=await loadWorkerModule();
+  const db=new DatabaseSync(":memory:");
+  const q={exec(sql,...args){
+    const stmt=db.prepare(sql);
+    if(/^\s*SELECT/i.test(sql))return {toArray:()=>stmt.all(...args)};
+    stmt.run(...args);return {toArray:()=>[]};
+  }};
+  const state={storage:{sql:q,transactionSync(fn){
+    db.exec("BEGIN IMMEDIATE");
+    try{const out=fn();db.exec("COMMIT");return out;}catch(error){db.exec("ROLLBACK");throw error;}
+  }}};
+  db.exec("CREATE TABLE app_config(key TEXT PRIMARY KEY,value_json TEXT,updated_at TEXT,updated_by TEXT)");
+  const emails=[],managers=new Map(),firebaseUsers=new Map();
+  let policies={revision:2,rules:[]},lastPolicyWrite=null;
+  const coreFetch=async(input,init={})=>{
+    const raw=typeof input==="string"?input:input.url;
+    const url=new URL(raw);
+    const method=String(init.method||(typeof input==="object"&&input.method)||"GET").toUpperCase();
+    if(url.pathname==="/auth/user-by-manager-login")return workerJson({user:managers.get(url.searchParams.get("username")||"")||null});
+    if(url.pathname==="/auth/user-by-firebase-uid")return workerJson({user:firebaseUsers.get(url.searchParams.get("uid")||"")||null});
+    if(url.pathname==="/privileged-auth/issue"||url.pathname==="/privileged-auth/cancel"){
+      const response=await handlePrivilegedAuthCoreRequest(state,new Request("https://inventory-core.internal"+url.pathname,{method:"POST",headers:{"content-type":"application/json"},body:String(init.body||"{}")}));
+      return response||workerJson({error:"not_found"},404);
+    }
+    if(url.pathname==="/launcher-update/policies"){
+      if(method==="GET")return workerJson(policies);
+      if(method==="PUT"){
+        const body=JSON.parse(String(init.body||"{}"));
+        lastPolicyWrite=body;
+        policies={revision:Number(body.expected_revision||0)+1,rules:body.rules};
+        return workerJson({...policies,updated_by:body.updated_by,emergency_downgrade:body.emergency_downgrade===true});
+      }
+    }
+    return workerJson({error:"not_found"},404);
+  };
+  const env={
+    APP_ENV:"beta",FIREBASE_PROJECT_ID:"test-project",
+    PROJECT_MAIL_SENDER:"no-reply@supra.cc.cd",
+    EMAIL:{send:async message=>{emails.push(message);return {messageId:"test"};}},
+    INVENTORY_CORE:{idFromName:name=>name,get:()=>({fetch:coreFetch})},
+  };
+  async function call(path,{method="POST",body,headers={}}={}){
+    const response=await worker.fetch(new Request("https://inventory.supra.cc.cd"+path,{
+      method,headers:{...(body!==undefined?{"content-type":"application/json"}:{}),...headers},
+      ...(body!==undefined?{body:JSON.stringify(body)}:{}),
+    }),env,{waitUntil(){},passThroughOnException(){}});
+    const text=await response.text();
+    let parsed=null;try{parsed=text?JSON.parse(text):null;}catch{parsed=text;}
+    return {status:response.status,body:parsed};
+  }
+  return {db,emails,managers,firebaseUsers,env,call,
+    get policies(){return policies;},set policies(value){policies=value;},
+    get lastPolicyWrite(){return lastPolicyWrite;},close(){db.close();}};
+}
+
+let firebaseTestKey;
+async function getFirebaseTestKey(){
+  firebaseTestKey??=await crypto.subtle.generateKey({name:"RSASSA-PKCS1-v1_5",modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:"SHA-256"},true,["sign","verify"]);
+  return firebaseTestKey;
+}
+async function firebaseTestToken(uid,channel="WEB",generation=1){
+  const key=await getFirebaseTestKey();
+  const now=Math.floor(Date.now()/1000);
+  const encode=value=>Buffer.from(JSON.stringify(value)).toString("base64url");
+  const unsigned=encode({alg:"RS256",kid:"test-kid",typ:"JWT"})+"."+encode({sub:uid,aud:"test-project",iss:"https://securetoken.google.com/test-project",iat:now,exp:now+3600,app_session_channel:channel,app_session_generation:generation});
+  const signature=await crypto.subtle.sign({name:"RSASSA-PKCS1-v1_5"},key.privateKey,new TextEncoder().encode(unsigned));
+  return unsigned+"."+Buffer.from(signature).toString("base64url");
+}
+async function withFirebaseJwks(run){
+  const key=await getFirebaseTestKey();
+  const jwk=await crypto.subtle.exportKey("jwk",key.publicKey);
+  const oldFetch=globalThis.fetch;
+  globalThis.fetch=async input=>{
+    const url=typeof input==="string"?input:input.url;
+    if(url==="https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com"){
+      return new Response(JSON.stringify({keys:[{...jwk,kid:"test-kid",alg:"RS256",use:"sig"}]}),{status:200,headers:{"content-type":"application/json"}});
+    }
+    throw new Error("UNEXPECTED_FETCH:"+url);
+  };
+  try{return await run();}finally{globalThis.fetch=oldFetch;}
+}
+
+test("PDA Manager pre-login code request works for Launcher v1.0.14 without leaking accounts or OTP",async()=>{
+  const f=await workerFixture();
+  try{
+    f.managers.set("tamnv2",{user_id:"root:tamnv2",employee_code:"tamnv2",role:"ROOT",base_role:"ROOT",status:"ACTIVE"});
+    f.managers.set("mgr01",{user_id:"admin:mgr01",employee_code:"mgr01",role:"ADMIN",base_role:"ADMIN",status:"ACTIVE"});
+    f.managers.set("root",{user_id:"root:disabled",employee_code:"root",role:"ROOT",base_role:"ROOT",status:"DISABLED"});
+    f.managers.set("vps",{user_id:"admin:vps",employee_code:"vps",role:"ADMIN",base_role:"ADMIN",status:"ACTIVE"});
+    const codePath="/api/pda-manager/auth/code";
+    const unknown=await f.call(codePath,{body:{username:"__synthetic_probe__"}});
+    assert.equal(unknown.status,401);assert.equal(unknown.body.error,"INVALID_CREDENTIALS");
+    const nonpriv=await f.call(codePath,{body:{username:"mgr01"}});
+    assert.equal(nonpriv.status,409);assert.equal(nonpriv.body.error,"PDA_MANAGER_PASSWORD_REQUIRED");
+    const disabled=await f.call(codePath,{body:{username:"root"}});
+    assert.equal(disabled.status,401);assert.equal(disabled.body.error,"INVALID_CREDENTIALS");
+    assert.equal(f.emails.length,0);
+    const sent=await f.call(codePath,{body:{username:"tamnv2"}});
+    assert.equal(sent.status,202);assert.equal(sent.body.status,"code_sent");assert.equal(typeof sent.body.expires_at,"string");
+    assert.equal(f.emails.length,1);assert.equal(f.emails[0].to,"tam95.supra@gmail.com");
+    const code=f.emails[0].text.match(/Mật khẩu một lần: ([0-9]{4})/);
+    assert.ok(code);assert.equal(JSON.stringify(sent.body).includes(code[1]),false);
+    const pending=await f.call(codePath,{body:{username:"tamnv2"}});
+    assert.equal(pending.status,409);assert.equal(pending.body.error,"CODE_PENDING_UNTIL_CONSUMED");
+    assert.equal(f.emails.length,1);
+    f.db.prepare("INSERT INTO app_config(key,value_json,updated_at,updated_by) VALUES(?,?,?,?)").run("privileged_auth:otp:admin:vps",JSON.stringify({revision:1,code_hash:"a".repeat(64),issued_at:new Date().toISOString(),expires_at:new Date(Date.now()+60000).toISOString(),failures:0,blocked_until:""}),new Date().toISOString(),"test");
+    const cooldown=await f.call(codePath,{body:{username:"vps"}});
+    assert.equal(cooldown.status,429);assert.equal(cooldown.body.error,"ISSUE_COOLDOWN");
+    assert.ok(Number(cooldown.body.retry_after_seconds)>0);
+    assert.equal(f.emails.length,1);
+  }finally{f.close();}
+});
+
+test("launcher emergency downgrade requires ADMIN or ROOT and honors revision and disable_all",async()=>{
+  const f=await workerFixture();
+  try{
+    f.policies={revision:2,rules:[
+      {id:"owner-v0-4-11-all",scope:"ALL",targets:[],version:"0.4.11",version_code:411,sha256:"a".repeat(64),required:true,enabled:true},
+      {id:"owner-v0-4-10-model",scope:"MODEL",targets:["MODEL-A"],version:"0.4.10",version_code:410,sha256:"b".repeat(64),required:true,enabled:true},
+    ]};
+    f.firebaseUsers.set("uid-root",{user_id:"root:owner",employee_code:"tamnv2",role:"ROOT",base_role:"ROOT",status:"ACTIVE",web_session_generation:1});
+    f.firebaseUsers.set("uid-admin",{user_id:"admin:manager",employee_code:"mgr01",role:"ADMIN",base_role:"ADMIN",status:"ACTIVE",web_session_generation:1});
+    f.firebaseUsers.set("uid-picker",{user_id:"picker:one",employee_code:"NV001",role:"PICKER",base_role:"PICKER",status:"ACTIVE",web_session_generation:1});
+    await withFirebaseJwks(async()=>{
+      const root=await firebaseTestToken("uid-root");
+      const admin=await firebaseTestToken("uid-admin");
+      const picker=await firebaseTestToken("uid-picker");
+      const path="/api/admin/launcher/update-policies/emergency-downgrade";
+      const missing=await f.call(path,{body:{expected_revision:2}});
+      assert.equal(missing.status,401);assert.equal(missing.body.error,"AUTH_REQUIRED");
+      const denied=await f.call(path,{body:{expected_revision:2},headers:{authorization:"Bearer "+picker}});
+      assert.equal(denied.status,403);assert.equal(denied.body.error,"FORBIDDEN");
+      const adminUpdate=await f.call(path,{body:{expected_revision:2},headers:{authorization:"Bearer "+admin}});
+      assert.equal(adminUpdate.status,200);
+      assert.equal(f.policies.rules.length,2);
+      assert.equal(f.policies.rules.every(rule=>rule.required===false&&rule.enabled===true),true);
+      assert.equal(f.lastPolicyWrite.emergency_downgrade,true);
+      assert.equal(f.lastPolicyWrite.updated_by,"admin:manager");
+      const rootUpdate=await f.call(path,{body:{expected_revision:3,disable_all:true},headers:{authorization:"Bearer "+root}});
+      assert.equal(rootUpdate.status,200);
+      assert.equal(f.policies.rules.every(rule=>rule.required===false&&rule.enabled===false),true);
+      assert.equal(f.lastPolicyWrite.updated_by,"root:owner");
+      const conflict=await f.call(path,{body:{expected_revision:2},headers:{authorization:"Bearer "+admin}});
+      assert.equal(conflict.status,409);assert.equal(conflict.body.error,"UPDATE_REVISION_CONFLICT");
+      assert.equal(f.policies.revision,4);
+    });
+  }finally{f.close();}
+});
+
+test("PDA Manager manager and device routes keep separate credential boundaries",async()=>{
+  const f=await workerFixture();
+  try{
+    const device=await f.call("/api/pda/manager/v1/employee-preview",{body:{}});
+    assert.equal(device.status,401);assert.equal(device.body.error,"DEVICE_CREDENTIAL_REQUIRED");
+    const malformed=await f.call("/api/pda/manager/v1/employee-preview",{body:{},headers:{"x-pda-device-key":"a".repeat(63),"x-pda-device-token":"b".repeat(64)}});
+    assert.equal(malformed.status,401);assert.equal(malformed.body.error,"DEVICE_CREDENTIAL_REQUIRED");
+    const manager=await f.call("/api/agent/pda-manager/v1/sync",{body:{}});
+    assert.equal(manager.status,401);assert.equal(manager.body.error,"PDA_MANAGER_AUTH_REQUIRED");
+  }finally{f.close();}
+});
+
 test("exact employee, role boundary and credential",async()=>{
   const f=fixture();
   assert.equal((await f.call("admin","employee",{employee_code:"NV001"},{})).status,401);
@@ -161,12 +362,12 @@ test("unchanged policy does not increment revision or write another policy chang
 
 test("authenticated opt-in offline employee directory excludes disabled and ambiguous codes",async()=>{
   const f=fixture();
-  f.db.exec("INSERT INTO users VALUES('NV003','A','Test','ACTIVE','PICKER'),('nv003','B','Test','ACTIVE','PICKER'),('NV004','Root','Test','ACTIVE','ROOT')");
+  f.db.exec("INSERT INTO users(employee_code,display_name,contractor_name,status,role) VALUES('NV003','A','Test','ACTIVE','PICKER'),('nv003','B','Test','ACTIVE','PICKER'),('NV004','Root','Test','ACTIVE','ROOT')");
   assert.equal((await f.d("sync",{employee_directory:true})).status,401);
   await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
   assert.equal((await f.d("sync",{})).body.employee_codes,undefined);
   const dir=await f.d("sync",{employee_directory:true});assert.equal(dir.status,200);
-  assert.deepEqual(dir.body.employee_codes,["NV001"]);
+  assert.deepEqual(dir.body.employee_codes,["NV001","NV004"]);
   assert.equal((await f.d("sync",{employee_directory:true},f.key,"d".repeat(64))).status,401);
   f.db.close();
 });
@@ -290,7 +491,7 @@ test("discovery preserves Android ID fallback visibly without inventing a hardwa
 
 test("owner maintenance requires fresh owner, physical identity and idle loan; claim and result are bound",async()=>{
   const f=fixture();
-  f.db.exec("ALTER TABLE users ADD COLUMN user_id TEXT; ALTER TABLE users ADD COLUMN role_override TEXT; INSERT INTO users(employee_code,display_name,contractor_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','','ACTIVE','ROOT','owner-test')");
+  f.db.exec("INSERT INTO users(employee_code,display_name,contractor_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','','ACTIVE','ROOT','owner-test')");
   f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(JSON.stringify({serial_normalized:"SYNTHETIC-a",model:"NLS-MT90",build_fingerprint:"newland/mt90/mt90:11/release"}),"pda_registry:"+f.key);
   const auth=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
   const hash=createHash("sha256").update(auth.body.token).digest("hex");
@@ -329,7 +530,7 @@ test("owner maintenance requires fresh owner, physical identity and idle loan; c
 
 test("maintenance claim refuses revoked or stale authorization, and old-device sync remains unchanged",async()=>{
   const f=fixture();
-  f.db.exec("ALTER TABLE users ADD COLUMN user_id TEXT; ALTER TABLE users ADD COLUMN role_override TEXT; INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
+  f.db.exec("INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
   f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(JSON.stringify({serial_normalized:"SYNTHETIC-a",model:"NLS-MT90",build_fingerprint:"newland/mt90/mt90:11/release"}),"pda_registry:"+f.key);
   const auth=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
   const hash=createHash("sha256").update(auth.body.token).digest("hex");
@@ -520,7 +721,7 @@ test("notices are target-bound, offline queued, deduplicated and acknowledged mo
 test("remote APK distribution is owner-authorized, immutable, target-scoped and receipt-verified",async()=>{
   const f=fixture();
   try{
-    f.db.exec("ALTER TABLE users ADD COLUMN user_id TEXT; ALTER TABLE users ADD COLUMN role_override TEXT; INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
+    f.db.exec("INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
     const auth=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
     const hash=createHash("sha256").update(auth.body.token).digest("hex");
     const a=(op,body={},h=hash)=>f.call("admin",op,{client_id:f.admin1,...body},{"x-pdam-actor":"owner-test","x-pdam-maintenance-auth":h});
@@ -690,55 +891,38 @@ test("deletion markers are revision ordered, minimal and require a compatible Ma
   f.db.close();
 });
 
-test("owner deletion requires durable idle ACK, revokes old credential and preserves loan sequence",async()=>{
+test("owner deletion is immediate, closes an active loan with recovery reason and revokes only the old credential",async()=>{
   const f=fixture();
-  f.db.exec("ALTER TABLE users ADD COLUMN user_id TEXT; ALTER TABLE users ADD COLUMN role_override TEXT; INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
+  f.db.exec("INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
   const session=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
   const hash=createHash("sha256").update(session.body.token).digest("hex");
   const a=(op,body={},h=hash)=>f.call("admin",op,{client_id:f.admin1,...body},{"x-pdam-actor":"owner-test","x-pdam-maintenance-auth":h});
   await a("register");await a("enroll",{device_key:f.key,credential_hash:f.hash});
-  await f.d("sync",{reapproval_v1:true,delete_v1:true});
+  await f.d("sync",{delete_v1:true});
   const borrowed=await f.d("borrow",{employee_code:"NV001",expected_revision:0});assert.equal(borrowed.status,200);
   const request=()=>({device_key:f.key,serial:"SYNTHETIC-a",expected_revision:f.db.prepare("SELECT state_rev FROM pdam_device WHERE device_key=?").get(f.key).state_rev});
-  assert.equal((await a("delete-device",request())).body.error,"PDA_NOT_IDLE");
-  await a("return",{device_key:f.key,session:borrowed.body.session,expected_revision:1});
-  await f.d("return-ack",{session:borrowed.body.session,expected_revision:1});
-  // An expired committed install still needs its terminal device receipt.
   const apkId="12345678-abcd-4321-abcd-123456789012";
   f.db.prepare("INSERT INTO pdam_apk(job_id,actor,package_name,version_code,sha256,cert_hash,byte_size,expires_at,dispatched,targets_json) VALUES(?,?,?,?,?,?,?,?,?,?)").run(apkId,"owner-test","vn.supra.fixture",1,"a".repeat(64),"b".repeat(64),1,Date.now()-1,1,JSON.stringify([f.key]));
   f.db.prepare("INSERT INTO pdam_apk_target(job_id,device_key,status) VALUES(?,?,?)").run(apkId,f.key,"installing");
-  assert.equal((await a("delete-device",request())).body.error,"PDA_NOT_IDLE");
-  assert.equal((await f.d("apk-result",{job_id:apkId,status:"failed",error_code:"INSTALL_FAILED"})).status,200);
-  assert.equal((await a("delete-device",request(),"")).status,403);
   assert.equal((await a("delete-device",{...request(),expected_revision:0})).body.error,"PDA_STATE_CHANGED");
-  let deletion=await a("delete-device",request());assert.equal(deletion.status,200);
-  assert.equal((await f.d("sync",{reapproval_v1:true,delete_v1:true,reapproval_local_idle:false})).status,200);
+  assert.equal((await a("delete-device",request(),"")).status,403);
+  const deletion=await a("delete-device",request());assert.equal(deletion.status,200);
+  assert.equal(deletion.body.deleted,true);assert.equal(deletion.body.reason,"admin device recovery");
   assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_delete_request").get().n,0);
-  deletion=await a("delete-device",request());assert.equal(deletion.status,200);
-  let rev=deletion.body.revision;
-  assert.equal((await a("approve-device",{device_key:f.key,credential_hash:f.hash,reapproval_revision:rev})).body.error,"PDA_DELETE_PENDING");
-  // An uploaded but undispatched APK must not race the deletion handshake.
-  const queued="22345678-abcd-4321-abcd-123456789012";
-  f.db.prepare("INSERT INTO pdam_apk(job_id,actor,package_name,version_code,sha256,cert_hash,byte_size,expires_at,targets_json) VALUES(?,?,?,?,?,?,?,?,?)").run(queued,"owner-test","vn.supra.fixture",1,"a".repeat(64),"b".repeat(64),1,Date.now()+60000,JSON.stringify([f.key]));
-  f.db.prepare("INSERT INTO pdam_apk_target(job_id,device_key) VALUES(?,?)").run(queued,f.key);
-  f.db.prepare("INSERT INTO pdam_apk_chunk VALUES(?,?,?)").run(queued,0,"AA==");
-  assert.equal((await a("apk-dispatch",{job_id:queued})).body.error,"APK_DEVICE_UNAVAILABLE");
-  const poll=await f.d("sync",{reapproval_v1:true,delete_v1:true,reapproval_local_idle:true});
-  assert.equal(poll.body.delete_pending,true);
-  const incomplete=await f.d("sync",{reapproval_v1:true,delete_v1:true,reapproval_local_idle:true,reapproval_ack:rev});
-  assert.equal(incomplete.body.deleted,undefined);
-  const deleted=await f.d("sync",{reapproval_v1:true,delete_v1:true,reapproval_local_idle:true,reapproval_ack:rev,delete_local_idle:true});
-  assert.deepEqual(deleted.body,{device_key:f.key,deleted:true,delete_revision:rev});
+  assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_reapproval").get().n,0);
   assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_device WHERE device_key=?").get(f.key).n,0);
-  assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_events WHERE device_key=?").get(f.key).n,2);
+  const events=f.db.prepare("SELECT payload FROM pdam_events WHERE device_key=? ORDER BY seq").all(f.key).map(r=>JSON.parse(r.payload));
+  assert.equal(events.length,2);assert.equal(events[1].returned,true);assert.equal(events[1].reason,"admin device recovery");
+  assert.equal((await a("sync",{state_cursor:0,delete_v1:true})).body.stats.total,0);
   assert.equal((await f.d("borrow",{employee_code:"NV001",expected_revision:2})).status,401);
-  assert.deepEqual((await f.d("sync",{delete_v1:true})).body,deleted.body);
+  assert.equal((await f.d("sync",{delete_v1:true})).body.error,"PDA_CREDENTIAL_REVOKED");
   const marker=(await a("sync",{state_cursor:0,delete_v1:true})).body.devices.find(v=>v.device_key===f.key);
   assert.equal(marker.deleted,true);
   f.db.prepare("INSERT INTO app_config VALUES(?,?)").run("pda_registry:"+f.key,JSON.stringify({serial_normalized:"SYNTHETIC-a",model:"TEST"}));
   assert.equal((await f.call("setup","request",{device_key:f.key,device_token:"c".repeat(64)},{})).body.error,"PDA_CREDENTIAL_REVOKED");
   const nextToken="d".repeat(64),nextHash=createHash("sha256").update(nextToken).digest("hex");
   assert.equal((await f.call("setup","request",{device_key:f.key,device_token:nextToken},{})).body.approved,false);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_pending_device WHERE device_key=? AND credential_hash=?").get(f.key,nextHash).n,1);
   assert.equal((await a("approve-device",{device_key:f.key,credential_hash:nextHash})).status,200);
   assert.equal((await f.d("sync",{},f.key,nextToken)).body.loan_rev,2);
   assert.equal((await f.d("borrow",{employee_code:"NV001",expected_revision:2},f.key,nextToken)).status,200);
@@ -786,7 +970,7 @@ test("authenticated telemetry: coarse contact, battery delta, thresholds, creden
 
 test("repair v2 stays pending offline, requires exact new-client claim, and supports cancellation",async()=>{
   const f=fixture();
-  f.db.exec("ALTER TABLE users ADD COLUMN user_id TEXT; ALTER TABLE users ADD COLUMN role_override TEXT; INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
+  f.db.exec("INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
   f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(JSON.stringify({serial_normalized:"SYNTHETICA",model:"NLS-MT90",build_fingerprint:"newland/mt90/mt90:11/release"}),"pda_registry:"+f.key);
   const auth=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
   const hash=createHash("sha256").update(auth.body.token).digest("hex");
@@ -846,7 +1030,7 @@ test("repair v2 stays pending offline, requires exact new-client claim, and supp
 test("remote removal is exact signer/version/credential bound; old clients cannot receive remove jobs",async()=>{
   const f=fixture();
   try{
-    f.db.exec("ALTER TABLE users ADD COLUMN user_id TEXT; ALTER TABLE users ADD COLUMN role_override TEXT; INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
+    f.db.exec("INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
     f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(JSON.stringify({serial_normalized:"SYNTHETIC-A",model:"NLS-MT90",build_fingerprint:"newland/mt90/mt90:11/release"}),"pda_registry:"+f.key);
     const auth=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
     const hash=createHash("sha256").update(auth.body.token).digest("hex");
@@ -895,7 +1079,7 @@ test("remote removal is exact signer/version/credential bound; old clients canno
 test("QA Session Link grants are scoped, single-use, generation-bound and revoked on return",async()=>{
   const f=fixture();
   try{
-    f.db.exec("ALTER TABLE users ADD COLUMN user_id TEXT; ALTER TABLE users ADD COLUMN role_override TEXT; ALTER TABLE users ADD COLUMN firebase_uid TEXT; ALTER TABLE users ADD COLUMN android_session_generation INTEGER DEFAULT 0; ALTER TABLE users ADD COLUMN android_session_device_id TEXT; ALTER TABLE users ADD COLUMN android_session_started_at TEXT; ALTER TABLE users ADD COLUMN updated_at TEXT; UPDATE users SET user_id='qa-picker',firebase_uid='qa-firebase' WHERE employee_code='NV001'");
+    f.db.exec("ALTER TABLE users ADD COLUMN android_session_generation INTEGER DEFAULT 0; ALTER TABLE users ADD COLUMN android_session_device_id TEXT; ALTER TABLE users ADD COLUMN android_session_started_at TEXT; ALTER TABLE users ADD COLUMN updated_at TEXT; UPDATE users SET user_id='qa-picker',firebase_uid='qa-firebase' WHERE employee_code='NV001'");
     await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
     const cert="e".repeat(64),app="vn.supra.sessionlinktest",scope=JSON.stringify({device_key:f.key,employee_codes:["NV001","NV003"],cert_hash:cert});
     const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
@@ -1028,7 +1212,7 @@ test("1013 durable archive survives ACK pruning, restores new manager, condition
 test("external APK delivery is metadata-only, opt-in and credential-bound",async()=>{
   const f=fixture();
   try{
-    f.db.exec("ALTER TABLE users ADD COLUMN user_id TEXT; ALTER TABLE users ADD COLUMN role_override TEXT; INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
+    f.db.exec("INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
     const auth=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
     const hash=createHash("sha256").update(auth.body.token).digest("hex");
     const a=(op,body={},h=hash)=>f.call("admin",op,{client_id:f.admin1,...body},{"x-pdam-actor":"owner-test","x-pdam-maintenance-auth":h});
@@ -1069,4 +1253,137 @@ test("external APK delivery is metadata-only, opt-in and credential-bound",async
     const r=(await f.d("sync",{apk_v1:true,apk_delivery_v2:true},f.key,newToken)).body.apk_jobs[0];
     assert.equal(r.delivery_kind,"RELEASE");assert.equal(r.delivery_token,undefined);
   }finally{f.db.close();}
+});
+
+test("PDA Manager login resolves active role-prefixed accounts deterministically",()=>{
+  const db=new DatabaseSync(":memory:");
+  const q={exec(sql,...args){
+    const stmt=db.prepare(sql);
+    if(/^\s*SELECT/i.test(sql))return {toArray:()=>stmt.all(...args)};
+    stmt.run(...args);return {toArray:()=>[]};
+  }};
+  db.exec(`CREATE TABLE users(
+    user_id TEXT,firebase_uid TEXT,employee_code TEXT,display_name TEXT,contractor_name TEXT,
+    shortage_reporting_enabled INTEGER,shortage_reporting_revision INTEGER,role TEXT,role_override TEXT,status TEXT,
+    password_salt TEXT,password_hash TEXT,password_changed_at TEXT,auth_email TEXT,firebase_password_ready INTEGER,firebase_agent_ready INTEGER,
+    session_generation INTEGER,session_started_at TEXT,web_session_generation INTEGER,web_session_device_id TEXT,web_session_started_at TEXT,
+    android_session_generation INTEGER,android_session_device_id TEXT,android_session_started_at TEXT)`);
+  const add=(user_id,employee_code,role,status="ACTIVE")=>db.prepare("INSERT INTO users(user_id,employee_code,display_name,role,status) VALUES(?,?,?,?,?)").run(user_id,employee_code,employee_code,role,status);
+  add("admin:dienhx","DIENHX-CODE","ADMIN");
+  add("picker:dienhx","dienhx","PICKER");
+  add("admin:disabled","DIENHX-DISABLED","ADMIN","DISABLED");
+  add("admin:shared","SHARED-A","ADMIN");
+  add("pickpack_admin:shared","SHARED-B","PICKPACK_ADMIN");
+  assert.equal(resolveManagerLogin(q,"dienhx")?.user_id,"admin:dienhx");
+  assert.equal(resolveManagerLogin(q,"admin:dienhx")?.user_id,"admin:dienhx");
+  assert.equal(resolveManagerLogin(q,"DIENHX-CODE")?.user_id,"admin:dienhx");
+  assert.equal(resolveManagerLogin(q,"disabled"),null);
+  assert.equal(resolveManagerLogin(q,"shared"),null);
+  db.close();
+});
+
+test("borrow accepts active non-Picker users, writes no user session, and Session Link stays Picker-only",async()=>{
+  const f=fixture();
+  try{
+    f.db.exec("ALTER TABLE users ADD COLUMN android_session_generation INTEGER DEFAULT 0; ALTER TABLE users ADD COLUMN android_session_device_id TEXT; ALTER TABLE users ADD COLUMN android_session_started_at TEXT;");
+    f.db.exec("INSERT INTO users(employee_code,display_name,contractor_name,status,role,user_id,firebase_uid) VALUES('MGR001','Synthetic Manager','Test','ACTIVE','ADMIN','admin:manager1','mgr-firebase'),('ROOT001','Synthetic Root','Test','ACTIVE','ROOT','root:borrower','root-firebase')");
+    await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});await f.a("enroll",{device_key:f.other,credential_hash:f.hash});
+    const preview=await f.d("employee-preview",{employee_code:"manager1"});
+    assert.equal(preview.status,200);assert.equal(preview.body.employee.employee_code,"MGR001");
+    assert.equal(preview.body.employee.session_link_allowed,false);
+    const loan=await f.d("borrow",{employee_code:"manager1",expected_revision:0});
+    assert.equal(loan.status,200);assert.equal(loan.body.session_link_allowed,false);
+    const gen=()=>f.db.prepare("SELECT COALESCE(android_session_generation,0) AS n,COALESCE(android_session_device_id,'') AS d FROM users WHERE employee_code='MGR001'").get();
+    assert.equal(gen().n,0);assert.equal(gen().d,"");
+    const scope=JSON.stringify({device_key:f.key,employee_codes:["MGR001"],cert_hash:"e".repeat(64)});
+    const link=await f.call("device","session-link-prepare",{loan_id:loan.body.session,loan_rev:loan.body.loan_rev,package_name:"vn.supra.sessionlinktest",cert_hash:"e".repeat(64)},{"x-pdam-device":f.key,"x-pdam-token":"c".repeat(64),"x-pdam-session-link-qa":scope});
+    assert.equal(link.body.error,"SSO_PICKER_QA_REQUIRED");assert.equal(gen().n,0);assert.equal(gen().d,"");
+    assert.equal((await f.a("return",{device_key:f.key,session:loan.body.session,expected_revision:1})).status,200);
+    assert.equal((await f.d("return-ack",{session:loan.body.session,expected_revision:1})).status,200);
+    assert.equal(gen().n,0);assert.equal(gen().d,"");
+    const rootLoan=await f.d("borrow",{employee_code:"root:borrower",expected_revision:0},f.other);
+    assert.equal(rootLoan.status,200);assert.equal(rootLoan.body.session_link_allowed,false);
+    const pickerLoan=await f.d("borrow",{employee_code:"NV001",expected_revision:2},f.key);
+    assert.equal(pickerLoan.status,200);assert.equal(pickerLoan.body.session_link_allowed,true);
+  }finally{f.db.close();}
+});
+
+test("damaged is independent from broken, refuses active-loan damage and is not available",async()=>{
+  const f=fixture();
+  try{
+    await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+    const auth=(op,body,actor="operator-a")=>f.call("auth",op,body,{"x-pdam-actor":actor});
+    const {body:{token}}=await auth("create",{});
+    const secret="ab".repeat(32);
+    f.db.prepare("INSERT INTO pdam_totp VALUES(?,?,?)").run("operator-a",secret,-1);
+    const counter=Buffer.alloc(8);counter.writeBigUInt64BE(BigInt(Math.floor(Date.now()/30000)));
+    const mac=createHmac("sha1",Buffer.from(secret,"hex")).update(counter).digest(),off=mac.at(-1)&15;
+    const code=String((mac.readUInt32BE(off)&0x7fffffff)%1000000).padStart(6,"0");
+    const rev=()=>f.db.prepare("SELECT state_rev FROM pdam_device WHERE device_key=?").get(f.key).state_rev;
+    const cond=(body)=>auth("condition-update",{token,code,device_key:f.key,serial:"SYNTHETIC-a",expected_revision:rev(),...body});
+    const first=await cond({broken:false,damaged:true});
+    assert.equal(first.status,200);assert.equal(first.body.damaged,true);assert.equal(first.body.broken,false);
+    assert.equal((await f.d("sync",{})).body.damaged,true);
+    // Older launchers only send broken; the unrelated damaged flag must survive.
+    f.db.prepare("UPDATE pdam_totp SET last_step=-1 WHERE actor='operator-a'").run();
+    const oldClient=await cond({broken:true});
+    assert.equal(oldClient.status,200);assert.equal(oldClient.body.broken,true);assert.equal(oldClient.body.damaged,true);
+    const stats=(await f.a("sync",{state_cursor:0})).body.stats;
+    assert.equal(stats.damaged,1);assert.equal(stats.available,0);
+    assert.equal((await f.d("borrow",{employee_code:"NV001",expected_revision:0})).body.error,"PDA_DAMAGED");
+    f.db.prepare("UPDATE pdam_totp SET last_step=-1 WHERE actor='operator-a'").run();
+    assert.equal((await cond({damaged:false})).status,200);
+    const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
+    assert.equal(loan.status,200);
+    f.db.prepare("UPDATE pdam_totp SET last_step=-1 WHERE actor='operator-a'").run();
+    assert.equal((await cond({damaged:true})).body.error,"PDA_ACTIVE_LOAN_CANNOT_DAMAGE");
+    const repairId="33333333-3333-4333-8333-333333333333";
+    f.db.prepare("INSERT INTO pdam_owner_maintenance VALUES(?,?,?,?,?,?,?,?,?,?,?)").run(repairId,f.key,"operator-a","x",loan.body.loan_rev,Date.now()+600000,"REQUESTED",Date.now(),Date.now(),"","{}");
+    f.db.prepare("INSERT INTO pdam_repair_intent VALUES(?,?,?)").run(repairId,f.key,f.hash);
+    const withRepair=(await f.a("sync",{state_cursor:0})).body.stats;
+    assert.equal(withRepair.damaged,0);assert.equal(withRepair.pending_repair,1);
+  }finally{f.db.close();}
+});
+
+test("stuck legacy delete-pending record is finalized at relay initialization",async()=>{
+  const f=fixture();
+  try{
+    await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+    f.db.prepare("UPDATE pdam_device SET serial=? WHERE device_key=?").run("ID:C4BA041AFEE35544",f.key);
+    f.db.prepare("INSERT INTO pdam_delete_request VALUES(?,?)").run(f.key,Number(f.db.prepare("SELECT state_rev FROM pdam_device WHERE device_key=?").get(f.key).state_rev));
+    const page=await f.a("sync",{state_cursor:0,delete_v1:true});
+    assert.equal(page.status,200);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_delete_request").get().n,0);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_device WHERE device_key=?").get(f.key).n,0);
+    assert.equal((await f.d("sync",{delete_v1:true})).body.error,"PDA_CREDENTIAL_REVOKED");
+  }finally{f.db.close();}
+});
+
+test("launcher required defaults false, 0.4.9/0.4.10 stay optional and receipts still gate required",async()=>{
+  const rule=(version,version_code,required)=>({id:`owner-v${version.replaceAll(".","-")}-all`,scope:"ALL",targets:[],version,version_code,sha256:"a".repeat(64),...(required===undefined?{}:{required}),enabled:true});
+  assert.equal(validateLauncherRules([rule("0.4.11",411,undefined)])[0].required,false);
+  assert.equal(validateLauncherRules([rule("0.4.9",409,true)])[0].required,false);
+  assert.equal(validateLauncherRules([rule("0.4.10",410,true)])[0].required,false);
+  assert.equal(validateLauncherRules([rule("0.4.11",411,true)])[0].required,true);
+  const launch=await resolveLauncherManifest({},null,{tag:"v0.3.25",version:"0.3.25",version_code:325,published_at:"",source:"",size_bytes:0,sha256:"b".repeat(64),stable_download_path:"/x"});
+  assert.equal(launch.required,false);
+  const oldFetch=globalThis.fetch;
+  try{
+    const approved={id:"owner-v0-4-9-all",scope:"ALL",targets:[],version:"0.4.9",version_code:409,sha256:"a".repeat(64),required:true,enabled:true};
+    const canonical=JSON.stringify({scope:"ALL",targets:[],version:"0.4.9"});
+    const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(canonical));
+    const scopeSha=Array.from(new Uint8Array(digest)).map(n=>n.toString(16).padStart(2,"0")).join("");
+    const receipt={schema:"supra.launcher.owner_receipt.v1",approved_by:"tamnv2",approval_run:"https://github.com/tamnv2/supra-pda-launcher/actions/runs/1",version:"0.4.9",version_code:409,scope:"ALL",scope_sha256:scopeSha,sha256:"a".repeat(64),target_count:0,required:true,rollout_enabled:false,policy_id:"owner-v0-4-9-all"};
+    globalThis.fetch=async()=>new Response(JSON.stringify(receipt),{status:200});
+    await verifyLauncherOwnerApproval(validateLauncherRules([approved]));
+    const canonical411=JSON.stringify({scope:"ALL",targets:[],version:"0.4.11"});
+    const digest411=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(canonical411));
+    const scope411=Array.from(new Uint8Array(digest411)).map(n=>n.toString(16).padStart(2,"0")).join("");
+    const receipt411={...receipt,version:"0.4.11",version_code:411,scope_sha256:scope411,policy_id:"owner-v0-4-11-all",required:false};
+    globalThis.fetch=async()=>new Response(JSON.stringify(receipt411),{status:200});
+    await assert.rejects(
+      ()=>verifyLauncherOwnerApproval(validateLauncherRules([{...approved,id:"owner-v0-4-11-all",version:"0.4.11",version_code:411,required:true}])),
+      /OWNER_APPROVAL_SCOPE_OR_SIGNATURE_MISMATCH/,
+    );
+  }finally{globalThis.fetch=oldFetch;}
 });

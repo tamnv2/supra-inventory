@@ -1,0 +1,13 @@
+{
+  "date_vn": "2026-12-18",
+  "scope": "PDA_MANAGER_SPEC_LOCKED_BACKEND_V1",
+  "branch": "feat/pda-backend-spec-locked",
+  "approved_merge": null,
+  "owner_release_approved": false,
+  "live_worker_fence": "055dd826c0d4654099b40e8b39bce0239e63d4b6",
+  "reuse_existing_grants": false,
+  "release": "NOT_APPROVED",
+  "production_deployed": false,
+  "field_pass": false,
+  "owner_pass": false
+}

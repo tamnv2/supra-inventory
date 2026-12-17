@@ -4,10 +4,14 @@
  * All public calls enter through the authenticated Worker route.
  */
 type Row = Record<string, SqlStorageValue>;
+type EmployeeRow = Record<string, SqlStorageValue | boolean> & {session_link_allowed: boolean};
 type Body = Record<string, unknown>;
 type Result = {status:number; body:unknown};
 const keyRe=/^[a-f0-9]{64}$/;
 const employeeRe=/^[A-Za-z0-9_-]{1,64}$/;
+// Operational loan lookup accepts an Inventory user_id with its role prefix
+// (for example root:borrower) as well as an MNV/employee code.
+const employeeLookupRe=/^(?:[A-Za-z0-9_-]{1,64}:)?[A-Za-z0-9_-]{1,64}$/;
 const uuidRe=/^[a-f0-9-]{36}$/i;
 const packageRe=/^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+$/;
 const ready=new WeakSet<DurableObjectState>();
@@ -16,6 +20,53 @@ const MAX_PENDING_EVENTS=10000;
 export function pdaManagerRoleAllowed(user:{status:string;role:string;base_role:string}|null|undefined):boolean{
   const allowed=["ADMIN","PICKPACK_ADMIN","ROOT"];
   return !!user&&user.status==="ACTIVE"&&allowed.includes(user.role)&&allowed.includes(user.base_role);
+}
+// PDA Manager operators are resolved from the same employee_code/user_id
+// identity, but only manager-eligible ACTIVE rows participate. A row whose
+// canonical login name is the role-prefixed user_id segment (for example
+// admin:dienhx) must not be hidden by an unrelated Picker with the same
+// employee code. Deterministic priority and the LIMIT 2 read prevent an
+// ambiguous same-priority match from selecting an arbitrary operator.
+export function resolveManagerLogin<T extends Record<string,SqlStorageValue>>(sql:SqlStorage,username:string):T|null{
+  const rows=sql.exec<T&{match_priority:number}>(
+    `SELECT user_id, firebase_uid, employee_code, display_name, contractor_name, shortage_reporting_enabled, shortage_reporting_revision,
+            CASE
+              WHEN role = 'ROOT' AND role_override IN ('PICKER','REPORTER','ADMIN','PICKPACK_ADMIN') THEN role_override
+              ELSE role
+            END AS role,
+            role AS base_role,
+            role_override,
+            status,
+            password_salt, password_hash, password_changed_at,
+            auth_email, firebase_password_ready, firebase_agent_ready,
+            session_generation, session_started_at,
+            web_session_generation, web_session_device_id, web_session_started_at,
+            android_session_generation, android_session_device_id, android_session_started_at,
+            CASE
+              WHEN lower(user_id) = lower(?) THEN 0
+              WHEN lower(employee_code) = lower(?) THEN 1
+              ELSE 2
+            END AS match_priority
+       FROM users
+      WHERE (lower(user_id) = lower(?)
+         OR lower(employee_code) = lower(?)
+         OR lower(substr(user_id, instr(user_id, ':') + 1)) = lower(?))
+        AND status = 'ACTIVE'
+        AND role IN ('ADMIN','PICKPACK_ADMIN','ROOT')
+        AND CASE
+              WHEN role = 'ROOT' AND role_override IN ('PICKER','REPORTER','ADMIN','PICKPACK_ADMIN') THEN role_override
+              ELSE role
+            END IN ('ADMIN','PICKPACK_ADMIN','ROOT')
+      ORDER BY match_priority ASC, lower(user_id) ASC
+      LIMIT 2`,
+    username,
+    username,
+    username,
+    username,
+    username,
+  ).toArray();
+  if(rows.length>1&&rows[0].match_priority===rows[1].match_priority)return null;
+  return rows[0]??null;
 }
 function ok(body:unknown):Result{return {status:200,body};}
 function fail(status:number,error:string):Result{return {status,body:{error}};}
@@ -78,6 +129,8 @@ function init(s:DurableObjectState){
   q.exec("CREATE TABLE IF NOT EXISTS pdam_session_link_qa(device_key TEXT PRIMARY KEY,credential_hash TEXT NOT NULL,loan_id TEXT NOT NULL,loan_rev INTEGER NOT NULL,cert_hash TEXT NOT NULL,grant_id TEXT NOT NULL,expires_at INTEGER NOT NULL,user_id TEXT NOT NULL,firebase_uid TEXT NOT NULL,session_device TEXT NOT NULL,generation INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_condition(device_key TEXT PRIMARY KEY,broken INTEGER NOT NULL CHECK(broken IN(0,1)))");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_condition_audit(revision INTEGER PRIMARY KEY,device_key TEXT NOT NULL,serial TEXT NOT NULL,actor TEXT NOT NULL,previous INTEGER NOT NULL,broken INTEGER NOT NULL,at INTEGER NOT NULL)");
+  if(!hasColumn(s,"pdam_condition","damaged"))q.exec("ALTER TABLE pdam_condition ADD COLUMN damaged INTEGER NOT NULL DEFAULT 0 CHECK(damaged IN(0,1))");
+  if(!hasColumn(s,"pdam_condition_audit","damaged"))q.exec("ALTER TABLE pdam_condition_audit ADD COLUMN damaged INTEGER NOT NULL DEFAULT 0 CHECK(damaged IN(0,1))");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_history_archive(session TEXT PRIMARY KEY,device_key TEXT NOT NULL,serial TEXT NOT NULL,employee TEXT NOT NULL,name TEXT NOT NULL,contractor TEXT NOT NULL,borrowed_at INTEGER NOT NULL,returned_at INTEGER,broken INTEGER NOT NULL CHECK(broken IN(0,1)),revision INTEGER NOT NULL)");
   q.exec("CREATE INDEX IF NOT EXISTS pdam_history_archive_revision ON pdam_history_archive(revision,session)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_history_migration(id INTEGER PRIMARY KEY CHECK(id=1))");
@@ -91,19 +144,42 @@ function init(s:DurableObjectState){
       q.exec("INSERT INTO pdam_history_migration VALUES(1)");
     }
   });
+  // Legacy delete_pending rows predate immediate deletion. Finalize them now so
+  // a credential cannot remain permanently pending without a device handshake.
+  s.storage.transactionSync(()=>finalizeLegacyDeletes(s));
   ready.add(s);
 }
 function first(s:DurableObjectState,sql:string,...args:SqlStorageValue[]):Row|undefined{
   return s.storage.sql.exec<Row>(sql,...args).toArray()[0];
+}
+function hasColumn(s:DurableObjectState,table:string,column:string):boolean{
+  try{return s.storage.sql.exec(`PRAGMA table_info(${table})`).toArray().some(r=>str(r.name)===column);}catch{return false;}
 }
 function meta(s:DurableObjectState){return first(s,"SELECT policy_rev,state_rev,event_seq FROM pdam_meta WHERE id=1")!;}
 function bump(s:DurableObjectState,policy=false):number{
   s.storage.sql.exec(policy?"UPDATE pdam_meta SET state_rev=state_rev+1,policy_rev=policy_rev+1 WHERE id=1":"UPDATE pdam_meta SET state_rev=state_rev+1 WHERE id=1");
   return Number(meta(s).state_rev);
 }
-function employee(s:DurableObjectState,code:string):Row|undefined{
-  const rows=s.storage.sql.exec<Row>("SELECT employee_code,display_name,COALESCE(contractor_name,'') AS contractor_name FROM users WHERE lower(employee_code)=lower(?) AND status='ACTIVE' AND role NOT IN('ROOT','OBPP_COORDINATOR') LIMIT 2",code).toArray();
-  return rows.length===1&&str(rows[0].display_name).trim()?rows[0]:undefined;
+function employee(s:DurableObjectState,code:string):EmployeeRow|undefined{
+  // Borrowing is an operational loan, not an Inventory login. Resolve any
+  // ACTIVE user by MNV/employee_code, full user_id, or canonical username
+  // segment; never create a user session or generation for the lookup.
+  const rows=s.storage.sql.exec<Row>(
+    `SELECT user_id,employee_code AS raw_employee_code,display_name AS raw_display_name,
+            COALESCE(contractor_name,'') AS contractor_name,role,role_override,
+            CASE WHEN lower(employee_code)=lower(?) THEN 0 WHEN lower(user_id)=lower(?) THEN 1 ELSE 2 END AS match_priority
+       FROM users
+      WHERE status='ACTIVE' AND (lower(employee_code)=lower(?) OR lower(user_id)=lower(?) OR lower(substr(user_id,instr(user_id,':')+1))=lower(?))
+      ORDER BY match_priority ASC,lower(user_id) ASC LIMIT 2`,
+    code,code,code,code,code,
+  ).toArray();
+  if(rows.length!==1)return undefined;
+  const row=rows[0],role=str(row.role);
+  const userId=str(row.user_id),codeValue=str(row.raw_employee_code).trim()||userId.split(':').pop()||userId;
+  const displayName=str(row.raw_display_name).trim()||codeValue||userId;
+  if(!displayName)return undefined;
+  const {raw_employee_code:_rawCode,raw_display_name:_rawName,...rest}=row;
+  return {...rest,employee_code:codeValue,display_name:displayName,role,session_link_allowed:role==="PICKER"&&(!str(row.role_override)||str(row.role_override)==="PICKER")};
 }
 // Android 10+ may deny physical serial access to ordinary apps. Keep the
 // registry key unchanged; visibly distinguish the fallback from real serial.
@@ -116,17 +192,24 @@ function discoveryIdentity(info:Body):string{
 function device(s:DurableObjectState,key:string){return first(s,"SELECT * FROM pdam_device WHERE device_key=?",key);}
 function reapproval(s:DurableObjectState,key:string){return first(s,"SELECT * FROM pdam_reapproval WHERE device_key=?",key);}
 function deleteRequest(s:DurableObjectState,key:string){return first(s,"SELECT revision FROM pdam_delete_request WHERE device_key=?",key);}
-function deletedCredential(s:DurableObjectState,key:string,hash:string){return first(s,"SELECT revision FROM pdam_delete_receipt WHERE device_key=? AND credential_hash=?",key,hash);}
+function revokedCredential(s:DurableObjectState,hash:string){return first(s,"SELECT revision FROM pdam_delete_receipt WHERE credential_hash=? LIMIT 1",hash);}
 function previousLoanRevision(s:DurableObjectState,key:string):number{return Number(first(s,"SELECT max(loan_rev) AS n FROM pdam_delete_receipt WHERE device_key=?",key)?.n||0);}
 function timedLock(s:DurableObjectState,key:string){return first(s,"SELECT * FROM pdam_timed_lock WHERE device_key=?",key);}
-function broken(s:DurableObjectState,key:string):boolean{
-  return Number(first(s,"SELECT broken FROM pdam_condition WHERE device_key=?",key)?.broken||0)===1;
+function condition(s:DurableObjectState,key:string):{broken:boolean;damaged:boolean}{
+  const row=first(s,"SELECT broken,damaged FROM pdam_condition WHERE device_key=?",key);
+  return {broken:Number(row?.broken||0)===1,damaged:Number(row?.damaged||0)===1};
 }
-function setCondition(s:DurableObjectState,d:Row,actor:string,value:boolean){
-  const key=str(d.device_key),old=broken(s,key),rev=bump(s);
-  s.storage.sql.exec("INSERT INTO pdam_condition VALUES(?,?) ON CONFLICT(device_key) DO UPDATE SET broken=excluded.broken",key,value?1:0);
-  s.storage.sql.exec("INSERT INTO pdam_condition_audit VALUES(?,?,?,?,?,?,?)",rev,key,str(d.serial),actor,old?1:0,value?1:0,Date.now());
+function broken(s:DurableObjectState,key:string):boolean{return condition(s,key).broken;}
+function damaged(s:DurableObjectState,key:string):boolean{return condition(s,key).damaged;}
+function setCondition(s:DurableObjectState,d:Row,actor:string,value:{broken?:boolean;damaged?:boolean}):Result{
+  const key=str(d.device_key),old=condition(s,key);
+  const next={broken:value.broken===undefined?old.broken:value.broken,damaged:value.damaged===undefined?old.damaged:value.damaged};
+  if(next.damaged&&str(d.session))return fail(409,"PDA_ACTIVE_LOAN_CANNOT_DAMAGE");
+  const rev=bump(s);
+  s.storage.sql.exec("INSERT INTO pdam_condition(device_key,broken,damaged) VALUES(?,?,?) ON CONFLICT(device_key) DO UPDATE SET broken=excluded.broken,damaged=excluded.damaged",key,next.broken?1:0,next.damaged?1:0);
+  s.storage.sql.exec("INSERT INTO pdam_condition_audit(revision,device_key,serial,actor,previous,broken,damaged,at) VALUES(?,?,?,?,?,?,?,?)",rev,key,str(d.serial),actor,old.broken?1:0,next.broken?1:0,next.damaged?1:0,Date.now());
   s.storage.sql.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",rev,key);
+  return ok({updated:true,broken:next.broken,damaged:next.damaged,state_rev:rev});
 }
 function safeDevice(s:DurableObjectState,r:Row){
   const {credential_hash:_secret,apps_json,last_returned_session:_returned,last_discarded_session:_discarded,...safe}=r;
@@ -137,7 +220,28 @@ function safeDevice(s:DurableObjectState,r:Row){
   const registry=first(s,"SELECT value_json FROM app_config WHERE key=?","pda_registry:"+str(r.device_key));
   const info=registry?JSON.parse(str(registry.value_json)) as Body:{};
   const owner=first(s,"SELECT owner_present FROM pdam_maintenance_cap WHERE device_key=?",str(r.device_key));
-  return {...safe,device_info:{android_version:str(info.android_version),launcher_version:str(info.launcher_version),owner:owner?(Number(owner.owner_present)===1?"Có":"Không"):""},broken:broken(s,str(r.device_key)),...(repairView?{repair_v2:repairView}:{}),...(telemetry?{telemetry_v1:{battery_pct:Number(telemetry.battery_pct),charging:Number(telemetry.charging)===1,battery_at:Number(telemetry.battery_at),contact_at:Number(telemetry.contact_at)}}:{}),delete_supported:!!first(s,"SELECT device_key FROM pdam_delete_cap WHERE device_key=?",str(r.device_key)),delete_pending:!!deleteRequest(s,str(r.device_key)),reapproval_pending:!!reapproval(s,str(r.device_key)),reapproval_supported:!!first(s,"SELECT device_key FROM pdam_reapproval_cap WHERE device_key=?",str(r.device_key)),apps:JSON.parse(str(apps_json)||"[]"),timed_lock_supported:!!lock,lock_revision:Number(lock?.revision||0),lock_until_ms:Number(lock?.until_ms||0),lock_received_revision:Number(lock?.received_revision||0),lock_applied_revision:Number(lock?.applied_revision||0)};
+  return {...safe,device_info:{android_version:str(info.android_version),launcher_version:str(info.launcher_version),owner:owner?(Number(owner.owner_present)===1?"Có":"Không"):""},broken:broken(s,str(r.device_key)),damaged:damaged(s,str(r.device_key)),...(repairView?{repair_v2:repairView}:{}),...(telemetry?{telemetry_v1:{battery_pct:Number(telemetry.battery_pct),charging:Number(telemetry.charging)===1,battery_at:Number(telemetry.battery_at),contact_at:Number(telemetry.contact_at)}}:{}),delete_supported:!!first(s,"SELECT device_key FROM pdam_delete_cap WHERE device_key=?",str(r.device_key)),delete_pending:!!deleteRequest(s,str(r.device_key)),reapproval_pending:!!reapproval(s,str(r.device_key)),reapproval_supported:!!first(s,"SELECT device_key FROM pdam_reapproval_cap WHERE device_key=?",str(r.device_key)),apps:JSON.parse(str(apps_json)||"[]"),timed_lock_supported:!!lock,lock_revision:Number(lock?.revision||0),lock_until_ms:Number(lock?.until_ms||0),lock_received_revision:Number(lock?.received_revision||0),lock_applied_revision:Number(lock?.applied_revision||0)};
+}
+function fleetStats(s:DurableObjectState){
+  const now=Date.now();
+  const stats={total:0,available:0,damaged:0,pending_repair:0,broken:0,borrowed:0,pending_approval:0,locked:0};
+  const rows=s.storage.sql.exec<Row>("SELECT d.*,COALESCE(c.broken,0) AS broken,COALESCE(c.damaged,0) AS damaged FROM pdam_device d LEFT JOIN pdam_condition c ON c.device_key=d.device_key").toArray();
+  for(const row of rows){
+    const key=str(row.device_key),pending=!!reapproval(s,key)||!!deleteRequest(s,key);
+    const repair=maintenanceRow(s,key),intent=repair?repairIntent(s,repair):undefined;
+    const pendingRepair=!!intent&&!!repair&&!["CANCELLED","EXPIRED","REENROLLED"].includes(str(repair.status));
+    const locked=Number(timedLock(s,key)?.until_ms||0)>now;
+    const borrowed=!!str(row.session)||Number(row.return_pending)===1;
+    stats.total++;
+    if(pending)stats.pending_approval++;
+    if(Number(row.damaged)===1)stats.damaged++;
+    if(Number(row.broken)===1)stats.broken++;
+    if(pendingRepair)stats.pending_repair++;
+    if(borrowed)stats.borrowed++;
+    if(locked)stats.locked++;
+    if(!pending&&!borrowed&&!str(row.conflict_session)&&Number(row.broken)!==1&&Number(row.damaged)!==1&&!pendingRepair&&!locked)stats.available++;
+  }
+  return stats;
 }
 // All reports are device-authenticated by the existing relay. Use server observation time.
 function updateTelemetry(s:DurableObjectState,d:Row,b:Body,now:number){
@@ -158,11 +262,11 @@ function updateTelemetry(s:DurableObjectState,d:Row,b:Body,now:number){
 function maxSeq(s:DurableObjectState):number{
   return Number(meta(s).event_seq);
 }
-function addLoanEvent(s:DurableObjectState,d:Row,returned:boolean,at:number){
+function addLoanEvent(s:DurableObjectState,d:Row,returned:boolean,at:number,reason=""){
   const revision=Number(d.loan_rev)+1;
   const event_id=crypto.randomUUID();
   const payload={id:event_id,device:str(d.device_key),revision,session:str(d.session),
-    employee:str(d.employee),name:str(d.full_name),contractor:str(d.contractor),at,returned};
+    employee:str(d.employee),name:str(d.full_name),contractor:str(d.contractor),at,returned,...(reason?{reason}:{})};
   s.storage.sql.exec("UPDATE pdam_meta SET event_seq=event_seq+1 WHERE id=1");
   s.storage.sql.exec("INSERT INTO pdam_events(seq,event_id,device_key,loan_rev,payload) VALUES(?,?,?,?,?)",
     maxSeq(s),event_id,str(d.device_key),revision,JSON.stringify(payload));
@@ -238,19 +342,42 @@ function deletionBusy(s:DurableObjectState,key:string,d:Row):boolean{
   return !idle(d)||activeMaintenance(s,key)||Number(timedLock(s,key)?.until_ms||0)>Date.now()||
     !!first(s,"SELECT t.job_id FROM pdam_apk_target t JOIN pdam_apk a ON a.job_id=t.job_id WHERE t.device_key=? AND a.dispatched=1 AND a.cancelled=0 AND (t.status IN ('awaiting_confirmation','installing') OR (a.expires_at>? AND t.status IN ('pending','downloading')))",key,Date.now());
 }
-function finishDeletion(s:DurableObjectState,key:string,d:Row,revision:number):Result{
-  if(deletionBusy(s,key,d))return fail(409,"PDA_NOT_IDLE");
+function finalizeDeletion(s:DurableObjectState,key:string,input:Row,actor:string,reason="admin device recovery"):Result{
   const q=s.storage.sql;
-  q.exec("INSERT INTO pdam_delete_receipt VALUES(?,?,?,?)",key,str(d.credential_hash),revision,Number(d.loan_rev));
+  let d=input,loanRev=Number(d.loan_rev);
+  if(str(d.session)){
+    loanRev=addLoanEvent(s,d,true,Date.now(),reason);
+    d={...d,session:"",employee:"",full_name:"",contractor:"",borrowed_at:0,return_pending:0,loan_rev:loanRev};
+    q.exec("UPDATE pdam_device SET session='',employee='',full_name='',contractor='',borrowed_at=0,return_pending=0,loan_rev=? WHERE device_key=?",loanRev,key);
+  }
+  const deleteRevision=bump(s,true);
+  q.exec("INSERT INTO pdam_delete_receipt(device_key,credential_hash,revision,loan_rev) VALUES(?,?,?,?) ON CONFLICT(device_key,credential_hash) DO UPDATE SET revision=excluded.revision,loan_rev=excluded.loan_rev",key,str(d.credential_hash),deleteRevision,loanRev);
   // Remove live registration, individual rules and command targets; never delete immutable completed loan events.
-  for(const table of ["pdam_policy","pdam_pending_device","pdam_maintenance_cap","pdam_telemetry_v1","pdam_repair_intent","pdam_owner_maintenance","pdam_timed_lock","pdam_notice_target","pdam_apk_target","pdam_apk_remove_target","pdam_reapproval","pdam_reapproval_cap","pdam_delete_request","pdam_delete_cap"]){
+  for(const table of ["pdam_policy","pdam_pending_device","pdam_maintenance_cap","pdam_telemetry_v1","pdam_repair_intent","pdam_owner_maintenance","pdam_timed_lock","pdam_notice_target","pdam_apk_target","pdam_apk_remove_target","pdam_reapproval","pdam_reapproval_cap","pdam_delete_request","pdam_delete_cap","pdam_condition"]){
     q.exec("DELETE FROM "+table+" WHERE device_key=?",key);
   }
   q.exec("DELETE FROM pdam_setup_ticket WHERE device_key=? OR serial=?",key,str(d.serial));
   q.exec("DELETE FROM app_config WHERE key=?","pda_registry:"+key);
   q.exec("DELETE FROM pdam_device WHERE device_key=?",key);
-  q.exec("INSERT INTO pdam_device_deleted VALUES(?,?) ON CONFLICT(device_key) DO UPDATE SET state_rev=excluded.state_rev",key,bump(s,true));
-  return ok({device_key:key,deleted:true,delete_revision:revision});
+  q.exec("INSERT INTO pdam_device_deleted VALUES(?,?) ON CONFLICT(device_key) DO UPDATE SET state_rev=excluded.state_rev",key,deleteRevision);
+  return ok({device_key:key,deleted:true,delete_revision:deleteRevision,reason});
+}
+function finishDeletion(s:DurableObjectState,key:string,d:Row,_revision:number):Result{
+  return finalizeDeletion(s,key,d,"admin device recovery");
+}
+function finalizeLegacyDeletes(s:DurableObjectState){
+  const rows=s.storage.sql.exec<Row>("SELECT device_key FROM pdam_delete_request").toArray();
+  for(const row of rows){
+    const key=str(row.device_key),d=device(s,key);
+    if(d){finalizeDeletion(s,key,d,"admin device recovery");continue;}
+    const pending=first(s,"SELECT credential_hash FROM pdam_pending_device WHERE device_key=?",key);
+    if(pending&&keyRe.test(str(pending.credential_hash))){
+      const revision=bump(s,true);
+      s.storage.sql.exec("INSERT INTO pdam_delete_receipt(device_key,credential_hash,revision,loan_rev) VALUES(?,?,?,?) ON CONFLICT(device_key,credential_hash) DO UPDATE SET revision=excluded.revision",key,str(pending.credential_hash),revision,previousLoanRevision(s,key));
+    }
+    s.storage.sql.exec("DELETE FROM pdam_reapproval WHERE device_key=?",key);
+    s.storage.sql.exec("DELETE FROM pdam_delete_request WHERE device_key=?",key);
+  }
 }
 function maintenanceActor(s:DurableObjectState,actor:string,hash:string):boolean{
   if(!keyRe.test(hash)||first(s,"SELECT session_hash FROM pdam_remember_access WHERE session_hash=? AND restored=1",hash))return false;
@@ -415,7 +542,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
   const q=s.storage.sql, id=str(b.client_id), key=str(b.device_key);
   if(operation==="employee"){
     const code=str(b.employee_code).trim();
-    if(!employeeRe.test(code))return fail(400,"INVALID_EMPLOYEE_CODE");
+    if(!employeeLookupRe.test(code))return fail(400,"INVALID_EMPLOYEE_CODE");
     const e=employee(s,code);
     return e?ok({employee:e}):fail(404,"EMPLOYEE_NOT_ACTIVE_OR_AMBIGUOUS");
   }
@@ -500,21 +627,15 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
   }
   if(operation==="delete-device"){
     if(!maintenanceActor(s,actor,authHash))return fail(403,"AUTH_DENIED");
-    const session=first(s,"SELECT expires_at FROM pdam_auth_session WHERE token_hash=?",authHash)!;
-    if(Number(session.expires_at)-Date.now()<12*60*60_000-5*60_000)return fail(401,"AUTH_REQUIRED");
     const d=device(s,key);
     if(!d||!keyRe.test(key))return fail(404,"PDA_NOT_REGISTERED");
-    if(deleteRequest(s,key))return ok({pending:true,revision:Number(deleteRequest(s,key)!.revision)});
     if(reapproval(s,key))return fail(409,"PDA_REAPPROVAL_PENDING");
     if(int(b.expected_revision)!==Number(d.state_rev)||str(b.serial)!==str(d.serial))return fail(409,"PDA_STATE_CHANGED");
-    if(deletionBusy(s,key,d))return fail(409,"PDA_NOT_IDLE");
-    if(!first(s,"SELECT device_key FROM pdam_delete_cap WHERE device_key=?",key))return fail(409,"PDA_DELETE_UNSUPPORTED");
-    const revision=bump(s);
-    q.exec("INSERT INTO pdam_reapproval(device_key,revision,actor,requested_at) VALUES(?,?,?,?)",key,revision,actor,Date.now());
-    q.exec("INSERT INTO pdam_delete_request VALUES(?,?)",key,revision);
-    q.exec("DELETE FROM pdam_pending_device WHERE device_key=?",key);
-    q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",revision,key);
-    return ok({pending:true,revision});
+    // Deletion is a terminal, immediate operation. It is not a second
+    // reapproval handshake, and it is not blocked by a busy APK/maintenance
+    // state: the Owner's recovery action closes the loan and revokes the
+    // credential in one transaction.
+    return finalizeDeletion(s,key,d,actor);
   }
   if(operation==="reset-device-approval"){
     const d=device(s,key);
@@ -533,14 +654,13 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
   }
   if(operation==="pending-devices"){
     q.exec("DELETE FROM pdam_pending_device WHERE expires_at<=?",Date.now());
-    return ok({pending:q.exec<Row>("SELECT p.device_key,p.credential_hash,p.serial,p.model,CASE WHEN d.device_key IS NULL THEN 0 ELSE 1 END AS recovery,0 AS reapproval,0 AS reapproval_ack,0 AS reapproval_revision,0 AS delete_pending FROM pdam_pending_device p LEFT JOIN pdam_device d ON d.device_key=p.device_key LEFT JOIN pdam_reapproval a ON a.device_key=p.device_key WHERE a.device_key IS NULL AND (d.device_key IS NULL OR d.credential_hash<>p.credential_hash) UNION ALL SELECT d.device_key,d.credential_hash,d.serial,d.model,0 AS recovery,1 AS reapproval,CASE WHEN a.ack_at>0 THEN 1 ELSE 0 END AS reapproval_ack,a.revision AS reapproval_revision,CASE WHEN x.device_key IS NULL THEN 0 ELSE 1 END AS delete_pending FROM pdam_reapproval a JOIN pdam_device d ON d.device_key=a.device_key LEFT JOIN pdam_delete_request x ON x.device_key=a.device_key ORDER BY serial,credential_hash LIMIT 500").toArray().map(r=>({...r,broken:broken(s,str(r.device_key))}))});
+    return ok({pending:q.exec<Row>("SELECT p.device_key,p.credential_hash,p.serial,p.model,CASE WHEN d.device_key IS NULL THEN 0 ELSE 1 END AS recovery,0 AS reapproval,0 AS reapproval_ack,0 AS reapproval_revision,0 AS delete_pending FROM pdam_pending_device p LEFT JOIN pdam_device d ON d.device_key=p.device_key LEFT JOIN pdam_reapproval a ON a.device_key=p.device_key WHERE a.device_key IS NULL AND (d.device_key IS NULL OR d.credential_hash<>p.credential_hash) UNION ALL SELECT d.device_key,d.credential_hash,d.serial,d.model,0 AS recovery,1 AS reapproval,CASE WHEN a.ack_at>0 THEN 1 ELSE 0 END AS reapproval_ack,a.revision AS reapproval_revision,CASE WHEN x.device_key IS NULL THEN 0 ELSE 1 END AS delete_pending FROM pdam_reapproval a JOIN pdam_device d ON d.device_key=a.device_key LEFT JOIN pdam_delete_request x ON x.device_key=a.device_key ORDER BY serial,credential_hash LIMIT 500").toArray().map(r=>({...r,broken:broken(s,str(r.device_key)),damaged:damaged(s,str(r.device_key))}))});
   }
   if(operation==="approve-device"){
-    if(b.broken!==undefined&&typeof b.broken!=="boolean")return fail(400,"INVALID_CONDITION");
+    if(b.broken!==undefined&&typeof b.broken!=="boolean"||b.damaged!==undefined&&typeof b.damaged!=="boolean")return fail(400,"INVALID_CONDITION");
     const digest=str(b.credential_hash);
     if(!keyRe.test(key)||!keyRe.test(digest))return fail(400,"INVALID_ENROLLMENT");
-    if(deletedCredential(s,key,digest)||retiredRepairCredential(s,key,digest))return fail(409,"PDA_CREDENTIAL_REVOKED");
-    if(deleteRequest(s,key))return fail(409,"PDA_DELETE_PENDING");
+    if(revokedCredential(s,digest)||retiredRepairCredential(s,key,digest))return fail(409,"PDA_CREDENTIAL_REVOKED");
     const reset=reapproval(s,key);
     if(reset){
       const d=device(s,key)!;
@@ -548,7 +668,10 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       if(b.recover===true||int(b.reapproval_revision)!==Number(reset.revision))return fail(409,"PDA_REAPPROVAL_STALE");
       q.exec("DELETE FROM pdam_reapproval WHERE device_key=?",key);
       q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
-      if(typeof b.broken==="boolean")setCondition(s,d,actor,b.broken);
+      if(typeof b.broken==="boolean"||typeof b.damaged==="boolean"){
+        const condition=setCondition(s,d,actor,{broken:typeof b.broken==="boolean"?b.broken:undefined,damaged:typeof b.damaged==="boolean"?b.damaged:undefined});
+        if(condition.status!==200)return condition;
+      }
       return ok({approved:true,device_key:key});
     }
     const pending=first(s,"SELECT * FROM pdam_pending_device WHERE device_key=? AND credential_hash=? AND expires_at>?",key,digest,Date.now());
@@ -558,6 +681,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     const info=JSON.parse(str(record.value_json)) as Body;
     if(discoveryIdentity(info)!==str(pending.serial)||str(info.model)!==str(pending.model))return fail(409,"PDA_IDENTITY_CHANGED");
     const existing=device(s,key);
+    if(b.damaged===true&&existing&&str(existing.session))return fail(409,"PDA_ACTIVE_LOAN_CANNOT_DAMAGE");
     if(existing&&!equal(digest,str(existing.credential_hash))){
       if(b.recover!==true||activeMaintenance(s,key)||str(existing.serial)!==str(pending.serial)||str(existing.model)!==str(pending.model))return fail(409,"PDA_RECOVERY_CONFIRMATION_REQUIRED");
       q.exec("UPDATE pdam_device SET credential_hash=?,state_rev=? WHERE device_key=?",digest,bump(s),key);
@@ -568,13 +692,16 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       q.exec("INSERT INTO pdam_device(device_key,credential_hash,serial,model,state_rev,loan_rev) VALUES(?,?,?,?,?,?)",key,digest,str(pending.serial),str(pending.model),rev,previousLoanRevision(s,key));
     }
     q.exec("DELETE FROM pdam_pending_device WHERE device_key=?",key);
-    if(typeof b.broken==="boolean")setCondition(s,device(s,key)!,actor,b.broken);
+    if(typeof b.broken==="boolean"||typeof b.damaged==="boolean"){
+      const condition=setCondition(s,device(s,key)!,actor,{broken:typeof b.broken==="boolean"?b.broken:undefined,damaged:typeof b.damaged==="boolean"?b.damaged:undefined});
+      if(condition.status!==200)return condition;
+    }
     return ok({approved:true,device_key:key});
   }
   if(operation==="enroll"){
     const digest=str(b.credential_hash);
     if(!keyRe.test(key)||!keyRe.test(digest))return fail(400,"INVALID_ENROLLMENT");
-    if(first(s,"SELECT device_key FROM pdam_device_deleted WHERE device_key=?",key))return fail(409,"PDA_NEW_APPROVAL_REQUIRED");
+    if(revokedCredential(s,digest))return fail(409,"PDA_CREDENTIAL_REVOKED");
     const record=first(s,"SELECT value_json FROM app_config WHERE key=?","pda_registry:"+key);
     if(!record)return fail(404,"PDA_NOT_REGISTERED");
     const info=JSON.parse(str(record.value_json)) as Body;
@@ -583,7 +710,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     if(existing)return equal(digest,str(existing.credential_hash))?ok({device_key:key,state_rev:Number(existing.state_rev)}):fail(409,"PDA_ALREADY_ENROLLED");
     if(!str(info.serial_normalized)||!str(info.model))return fail(409,"PDA_IDENTITY_INCOMPLETE");
     const rev=bump(s);
-    q.exec("INSERT INTO pdam_device(device_key,credential_hash,serial,model,state_rev) VALUES(?,?,?,?,?)",key,digest,str(info.serial_normalized),str(info.model),rev);
+    q.exec("INSERT INTO pdam_device(device_key,credential_hash,serial,model,state_rev,loan_rev) VALUES(?,?,?,?,?,?)",key,digest,str(info.serial_normalized),str(info.model),rev,previousLoanRevision(s,key));
     return ok({device_key:key,state_rev:rev});
   }
   if(operation==="sync"){
@@ -610,7 +737,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     const archive=archiveCursor>=0&&archiveSession.length<=128?q.exec<Row>("SELECT * FROM pdam_history_archive WHERE revision>? OR (revision=? AND session>?) ORDER BY revision,session LIMIT 100",archiveCursor,archiveCursor,archiveSession).toArray():undefined;
     return ok({archive,events:events.map(e=>({seq:Number(e.seq),event:JSON.parse(str(e.payload))})),
       devices,state_cursor:devices.length?Number(devices[devices.length-1].state_rev):Number(meta(s).state_rev),
-      policy_rev,policy,history_floor:after,history_gap:ack<floor,more:events.length===100||devices.length===100||archive?.length===100});
+      policy_rev,policy,history_floor:after,history_gap:ack<floor,more:events.length===100||devices.length===100||archive?.length===100,stats:fleetStats(s)});
   }
   if(operation==="ack"){
     const seq=int(b.seq);
@@ -620,7 +747,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
   }
   if(operation==="limit"){
     const code=str(b.employee_code), limit=int(b.max_devices),e=employee(s,code);
-    if(!employeeRe.test(code)||!e||limit<1||limit>100)return fail(400,"INVALID_EMPLOYEE_LIMIT");
+    if(!employeeLookupRe.test(code)||!e||limit<1||limit>100)return fail(400,"INVALID_EMPLOYEE_LIMIT");
     q.exec("INSERT INTO pdam_employee_limit VALUES(?,?) ON CONFLICT(employee) DO UPDATE SET max_devices=excluded.max_devices",str(e.employee_code).toLowerCase(),limit);
     return ok({max_devices:limit});
   }
@@ -730,6 +857,15 @@ function qaScope(raw:string,key:string):{cert_hash:string;employees:string[]}|un
   }catch{return undefined;}
 }
 function qaLink(s:DurableObjectState,key:string){return first(s,"SELECT * FROM pdam_session_link_qa WHERE device_key=?",key);}
+function qaPickerUser(s:DurableObjectState,code:string):Row|undefined{
+  const rows=s.storage.sql.exec<Row>("SELECT user_id,firebase_uid,status,role,role_override FROM users WHERE lower(employee_code)=lower(?) AND status='ACTIVE' LIMIT 2",code).toArray();
+  const u=rows[0];
+  return rows.length===1&&u&&str(u.role)==="PICKER"&&(!str(u.role_override)||str(u.role_override)==="PICKER")&&str(u.firebase_uid)&&str(u.user_id)?u:undefined;
+}
+function qaPickerById(s:DurableObjectState,userId:string):Row|undefined{
+  const u=first(s,"SELECT user_id,firebase_uid,status,role,role_override FROM users WHERE user_id=? LIMIT 1",userId);
+  return u&&str(u.status)==="ACTIVE"&&str(u.role)==="PICKER"&&(!str(u.role_override)||str(u.role_override)==="PICKER")&&str(u.firebase_uid)&&str(u.user_id)?u:undefined;
+}
 function qaLoanMatches(d:Row|undefined,l:Row):boolean{
   return !!d&&equal(str(d.credential_hash),str(l.credential_hash))&&str(d.session)===str(l.loan_id)&&Number(d.loan_rev)===Number(l.loan_rev)&&!Number(d.return_pending)&&!str(d.conflict_session);
 }
@@ -764,6 +900,15 @@ function qaView(l:Row|undefined){return l?{state:str(l.state),grant_id:str(l.gra
 function qaSessionLink(s:DurableObjectState,op:string,b:Body,d:Row,scopeHeader:string):Result{
   const key=str(d.device_key),scope=qaScope(scopeHeader,key),q=s.storage.sql;
   if(!scope)return fail(403,"SSO_QA_SCOPE_REQUIRED");
+  // Session Link is a Picker-only capability. A non-Picker account that was
+  // allowed to borrow (ADMIN/ROOT/OBPP_COORDINATOR/etc.) must never be able to
+  // prepare, consume, report, acknowledge or stop a session link.
+  const priorLink=qaLink(s,key);
+  if(priorLink){
+    if(!qaPickerById(s,str(priorLink.user_id)))return fail(403,"SSO_PICKER_QA_REQUIRED");
+  }else if(str(d.employee)&&!qaPickerUser(s,str(d.employee))){
+    return fail(403,"SSO_PICKER_QA_REQUIRED");
+  }
   let l=qaReconcile(s,key);
   if(op==="session-link-status")return ok(qaView(l));
   if(op==="session-link-stop"){
@@ -816,7 +961,7 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
   const q=s.storage.sql,key=str(d.device_key), current=Number(d.loan_rev);
   if(operation==="employee-preview"){
     const code=str(b.employee_code);
-    if(!employeeRe.test(code))return fail(400,"INVALID_EMPLOYEE_CODE");
+    if(!employeeLookupRe.test(code))return fail(400,"INVALID_EMPLOYEE_CODE");
     const e=employee(s,code);
     return e?ok({employee:e}):fail(404,"EMPLOYEE_NOT_ACTIVE_OR_AMBIGUOUS");
   }
@@ -936,7 +1081,7 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
     // Match the exact online lookup: ambiguous active codes are excluded.
     let employee_codes:string[]|undefined;
     if(b.employee_directory===true){
-      const rows=q.exec<Row>("SELECT MIN(employee_code) AS employee_code FROM users WHERE status='ACTIVE' AND role NOT IN('ROOT','OBPP_COORDINATOR') GROUP BY lower(employee_code) HAVING count(*)=1 AND min(length(trim(COALESCE(display_name,''))))>0 ORDER BY lower(employee_code) LIMIT 10001").toArray();
+      const rows=q.exec<Row>("SELECT MIN(COALESCE(NULLIF(trim(employee_code),''),NULLIF(substr(user_id,instr(user_id,':')+1),''),user_id)) AS employee_code FROM users WHERE status='ACTIVE' GROUP BY lower(COALESCE(NULLIF(trim(employee_code),''),NULLIF(substr(user_id,instr(user_id,':')+1),''),user_id)) HAVING count(*)=1 AND min(length(trim(COALESCE(display_name,''))))>0 ORDER BY lower(employee_code) LIMIT 10001").toArray();
       if(rows.length>10000)return fail(503,"EMPLOYEE_DIRECTORY_TOO_LARGE");
       employee_codes=rows.map(r=>str(r.employee_code)).filter(code=>employeeRe.test(code));
     }
@@ -963,6 +1108,7 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
     const session_link_qa=b.session_link_qa_v1===true?qaView(qaReconcile(s,key)):undefined;
     return ok({session_link_qa,owner_maintenance,timed_lock,notices,apk_jobs,employee_codes,fleet_version,fleet_secret,server_now_ms:Date.now(),device_key:key,loan_rev:current,session:str(d.session),employee_code:str(d.employee),full_name:str(d.full_name),contractor:str(d.contractor),
       return_pending:Number(d.return_pending)===1,conflict_session:str(d.conflict_session),conflict_discard:Number(d.conflict_discard)===1,policy_rev:revision,policy,
+      broken:broken(s,key),damaged:damaged(s,key),session_link_allowed:!!qaPickerUser(s,str(d.employee)),
       policy_sent_rev:nextSent,policy_received_rev:received,policy_applied_rev:applied});
   }
   if(operation==="local-policy"){
@@ -1013,20 +1159,21 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
       if(!repairIntent(s,m))q.exec("UPDATE pdam_owner_maintenance SET status='ACTIVE_LOAN',updated_at=?,error_code='ACTIVE_LOAN' WHERE request_id=?",Date.now(),str(m.request_id));
     }
     const code=str(b.employee_code).trim(),requested=str(b.session);
-    if(!employeeRe.test(code))return fail(400,"INVALID_EMPLOYEE_CODE");
+    if(!employeeLookupRe.test(code))return fail(400,"INVALID_EMPLOYEE_CODE");
     const offline=operation==="offline-borrow";
     if(offline&&!/^offline:[0-9]{16}$/.test(requested))return fail(400,"INVALID_OFFLINE_SESSION");
     if(str(d.conflict_session)&&(Number(d.conflict_discard)||!offline||str(d.conflict_session)!==requested))return fail(409,"OFFLINE_CONFLICT_PENDING");
     const reject=(status:number,reason:string)=>offline?conflict(s,d,requested,code,status,reason):fail(status,reason);
     if(str(d.session)){
-      if(operation==="offline-borrow"&&requested===str(d.session)&&code.toLowerCase()===str(d.employee).toLowerCase())
-        return ok({session:d.session,loan_rev:current});
+    if(operation==="offline-borrow"&&requested===str(d.session)&&code.toLowerCase()===str(d.employee).toLowerCase())
+        return ok({session:d.session,loan_rev:current,employee_code:str(d.employee),full_name:str(d.full_name),contractor:str(d.contractor),session_link_allowed:employee(s,code)?.session_link_allowed===true});
       return reject(409,"PDA_ALREADY_BORROWED");
     }
     if(int(b.expected_revision)!==current)return reject(409,"LOAN_REVISION_CONFLICT");
     if(offline&&(requested===str(d.last_returned_session)||requested===str(d.last_discarded_session)))return reject(409,"OFFLINE_SESSION_REPLAY");
     const e=employee(s,code);
     if(!e)return reject(404,"EMPLOYEE_NOT_ACTIVE_OR_AMBIGUOUS");
+    if(damaged(s,key))return reject(409,"PDA_DAMAGED");
     const canonical=str(e.employee_code);
     const limit=Number(first(s,"SELECT max_devices FROM pdam_employee_limit WHERE employee=?",canonical.toLowerCase())?.max_devices||1);
     const count=Number(first(s,"SELECT count(*) AS n FROM pdam_device WHERE lower(employee)=lower(?) AND session<>''",canonical)?.n||0);
@@ -1036,7 +1183,7 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
     const rev=addLoanEvent(s,next,false,now),stateRev=bump(s);
     q.exec("UPDATE pdam_device SET session=?,employee=?,full_name=?,contractor=?,borrowed_at=?,loan_rev=?,return_pending=0,conflict_session='',conflict_employee='',conflict_reason='',conflict_discard=0,state_rev=? WHERE device_key=?",
       session,canonical,str(e.display_name),str(e.contractor_name),now,rev,stateRev,key);
-    return ok({session,loan_rev:rev,employee_code:canonical,full_name:str(e.display_name),contractor:str(e.contractor_name)});
+    return ok({session,loan_rev:rev,employee_code:canonical,full_name:str(e.display_name),contractor:str(e.contractor_name),session_link_allowed:e.session_link_allowed===true});
   }
   if(operation==="return-ack"){
     if(!str(d.session)&&str(b.session)&&str(b.session)===str(d.last_returned_session)&&int(b.expected_revision)+1===current)return ok({loan_rev:current,returned:true});
@@ -1110,6 +1257,7 @@ async function pdaSocket(s:DurableObjectState,request:Request,kind:string):Promi
     const key=request.headers.get("x-pdam-device")||"",token=request.headers.get("x-pdam-token")||"";
     if(!keyRe.test(key)||!keyRe.test(token))return reply(fail(401,"DEVICE_CREDENTIAL_REQUIRED"));
     const hash=await digestHex(token),d=device(s,key);
+    if(revokedCredential(s,hash))return reply(fail(401,"PDA_CREDENTIAL_REVOKED"));
     if(!d||!equal(hash,str(d.credential_hash)))if(!first(s,"SELECT expires_at FROM pdam_pending_device WHERE device_key=? AND credential_hash=? AND expires_at>?",key,hash,Date.now()))return reply(fail(401,"DEVICE_AUTH_FAILED"));
     if(retiredRepair(s,key))return reply(fail(401,"PDA_CREDENTIAL_REVOKED"));
     tags=["pdam:device","pdam:device:"+key];
@@ -1137,7 +1285,7 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
       const credential=await digestHex(token);init(s);let inserted=false;
       const result=s.storage.transactionSync(()=>{
         const q=s.storage.sql,existing=device(s,key);
-        if(deletedCredential(s,key,credential)||retiredRepairCredential(s,key,credential)||retiredRepair(s,key))return fail(409,"PDA_CREDENTIAL_REVOKED");
+        if(revokedCredential(s,credential)||retiredRepairCredential(s,key,credential)||retiredRepair(s,key))return fail(409,"PDA_CREDENTIAL_REVOKED");
         if(existing&&reapproval(s,key))return ok({approved:false});
         if(existing&&equal(credential,str(existing.credential_hash)))return ok({approved:true});
         if(existing&&activeMaintenance(s,key))return fail(409,"PDA_MAINTENANCE_ACTIVE");
@@ -1177,7 +1325,7 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
       if(str(row.device_key)&&(str(row.device_key)!==key||!equal(str(row.credential_hash),credential)))return fail(409,"SETUP_TICKET_CONSUMED");
       const existing=device(s,key);
       const retired=retiredRepair(s,key);
-      if(retiredRepairCredential(s,key,credential))return fail(409,"PDA_CREDENTIAL_REVOKED");
+      if(revokedCredential(s,credential)||retiredRepairCredential(s,key,credential))return fail(409,"PDA_CREDENTIAL_REVOKED");
       if(retired){
         // A newly issued physical setup ticket is the only path back into
         // management after repair. Keep original serial, loan revision and history.
@@ -1189,12 +1337,11 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
         return ok({device_key:key,enrolled:true,repair_reenrolled:true});
       }
       if(reapproval(s,key))return fail(409,"PDA_REAPPROVAL_PENDING");
-      if(first(s,"SELECT device_key FROM pdam_device_deleted WHERE device_key=?",key))return fail(409,"PDA_NEW_APPROVAL_REQUIRED");
       if(existing&&!equal(str(existing.credential_hash),credential))return fail(409,"PDA_ALREADY_ENROLLED");
       if(existing&&str(existing.session))return fail(409,"PDA_ACTIVE_LOAN");
       if(!existing){
         const rev=bump(s);
-        q.exec("INSERT INTO pdam_device(device_key,credential_hash,serial,model,state_rev) VALUES(?,?,?,?,?)",key,credential,str(info.serial_normalized),str(info.model),rev);
+        q.exec("INSERT INTO pdam_device(device_key,credential_hash,serial,model,state_rev,loan_rev) VALUES(?,?,?,?,?,?)",key,credential,str(info.serial_normalized),str(info.model),rev,previousLoanRevision(s,key));
       }
       q.exec("UPDATE pdam_setup_ticket SET device_key=?,credential_hash=? WHERE ticket_hash=?",key,credential,hash);
       return ok({device_key:key,enrolled:true});
@@ -1242,12 +1389,14 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
           if(!current||str(current.secret)!==secret||Number(current.last_step)>=step)return fail(401,"INVALID_CREDENTIALS");
           if(operation==="condition-update"){
             const key=str(b.device_key),d=device(s,key);
-            if(!d||!keyRe.test(key)||reapproval(s,key)||deleteRequest(s,key)||typeof b.broken!=="boolean")return fail(409,"INVALID_CONDITION_TARGET");
+            if(!d||!keyRe.test(key)||reapproval(s,key)||deleteRequest(s,key)||(typeof b.broken!=="boolean"&&typeof b.damaged!=="boolean"))return fail(409,"INVALID_CONDITION_TARGET");
             if(int(b.expected_revision)!==Number(d.state_rev)||str(b.serial)!==str(d.serial))return fail(409,"PDA_STATE_CHANGED");
+            const nextDamaged=typeof b.damaged==="boolean"?b.damaged:damaged(s,key);
+            if(nextDamaged&&str(d.session))return fail(409,"PDA_ACTIVE_LOAN_CANNOT_DAMAGE");
             q.exec("UPDATE pdam_totp SET last_step=? WHERE actor=?",step,actor);
-            setCondition(s,d,actor,b.broken);
+            setCondition(s,d,actor,{broken:typeof b.broken==="boolean"?b.broken:undefined,damaged:typeof b.damaged==="boolean"?b.damaged:undefined});
             notifyPda(s,"pdam:manager");
-            return ok({updated:true});
+            return ok({updated:true,broken:broken(s,key),damaged:damaged(s,key)});
           }
           q.exec("UPDATE pdam_totp SET last_step=? WHERE actor=?",step,actor);
         }else if(fleet){
@@ -1322,6 +1471,7 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
     init(s);
     const before=Number(meta(s).state_rev),op=match[2];
     const result=s.storage.transactionSync(()=>{
+      finalizeLegacyDeletes(s);
       const result=admin(s,op,b,actor,request.headers.get("x-pdam-maintenance-auth")||"");
       if(result.status===200&&["return","delete-device","reset-device-approval","maintenance-request"].includes(op)&&keyRe.test(str(b.device_key)))qaReconcile(s,str(b.device_key));
       return result;
@@ -1345,8 +1495,8 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
   const result=s.storage.transactionSync(()=>{
     const d=device(s,key);
     if(!d||!equal(hash,str(d.credential_hash))){
-      const receipt=match[2]==="sync"&&b.delete_v1===true?deletedCredential(s,key,hash):undefined;
-      return receipt?ok({device_key:key,deleted:true,delete_revision:Number(receipt.revision)}):fail(401,"DEVICE_AUTH_FAILED");
+      if(revokedCredential(s,hash))return fail(401,"PDA_CREDENTIAL_REVOKED");
+      return fail(401,"DEVICE_AUTH_FAILED");
     }
     const retired=retiredRepair(s,key);
     if(retired){
