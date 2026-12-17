@@ -52,9 +52,13 @@ export function validateLauncherRules(raw: unknown): LauncherUpdateRule[] {
     const parts = version.split(".").map(Number);
     if (parts[0]*10000 + parts[1]*100 + parts[2] !== versionCode) throw new Error("UPDATE_VERSION_CODE_MISMATCH");
     if (!SHA_RE.test(sha256)) throw new Error("INVALID_UPDATE_SHA256");
-    if (typeof item.required !== "boolean" || typeof item.enabled !== "boolean") throw new Error("INVALID_UPDATE_FLAGS");
+    if (typeof item.enabled !== "boolean") throw new Error("INVALID_UPDATE_FLAGS");
+    if (item.required !== undefined && typeof item.required !== "boolean") throw new Error("INVALID_UPDATE_FLAGS");
+    // Q7=C/Q21=A: optional by default. Launcher 0.4.9 and 0.4.10 are hard
+    // optional even if an older rule or receipt still says required=true.
+    const required = [409, 410].includes(versionCode) ? false : item.required === true;
     return { id, scope: scope as LauncherUpdateRule["scope"], targets: [...new Set(targets)], version,
-      version_code: versionCode, sha256, required: item.required, enabled: item.enabled };
+      version_code: versionCode, sha256, required, enabled: item.enabled };
   });
 }
 
@@ -114,7 +118,7 @@ export async function verifyLauncherOwnerApproval(
       || receipt.scope_sha256 !== scopeSha
       || receipt.sha256 !== rule.sha256
       || receipt.target_count !== rule.targets.length
-      || receipt.required !== rule.required
+      || ([409, 410].includes(rule.version_code) ? typeof receipt.required !== "boolean" : receipt.required !== rule.required)
       || receipt.rollout_enabled !== false
       || receipt.policy_id !== expectedId
       || rule.id !== expectedId) {
@@ -141,7 +145,7 @@ function normalizeVersion(release: LauncherRelease) {
     sha256: release.sha256,
     apk_path: release.stable_download_path,
     checksum_path: "/downloads/launcher/latest.sha256",
-    required: true,
+    required: false,
     policy_revision: 0,
     policy_id: "foundation",
   };
@@ -179,7 +183,7 @@ export async function resolveLauncherManifest(
     version_code: chosen.version_code,
     sha256: chosen.sha256,
     apk_path: `/downloads/launcher/releases/${chosen.version}`,
-    required: chosen.required,
+    required: [409, 410].includes(chosen.version_code) ? false : chosen.required,
     policy_revision: config.revision,
     policy_id: chosen.id,
   };

@@ -20,7 +20,7 @@ import { handleSystemResetCoreRequest } from "./system-reset-core";
 import { handleAuthRecoveryCoreRequest } from "./auth-recovery-core";
 import { handleRuntimeLogCoreRequest, initializeRuntimeLogSchema } from "./runtime-logs-core";
 import { handlePdaRegistryCoreRequest } from "./pda-registry-core";
-import { handlePdaManagerRelay } from "./pda-manager-relay";
+import { handlePdaManagerRelay, resolveManagerLogin } from "./pda-manager-relay";
 import { handleLauncherPasswordCoreRequest } from "./launcher-password-core";
 import { handlePrivilegedAuthCoreRequest } from "./privileged-auth-core";
 import { handleOperationalV2CoreRequest, initializeOperationalV2Schema, operationalV2Readiness } from "./operational-v2-core";
@@ -861,6 +861,10 @@ export class InventoryCore {
     return rows[0] ?? null;
   }
 
+  private getUserByManagerLogin(username: string): InternalUser | null {
+    return resolveManagerLogin<InternalUser>(this.state.storage.sql, username);
+  }
+
   private getUserById(userId: string): InternalUser | null {
     const rows = this.state.storage.sql.exec<InternalUser>(
       `SELECT user_id, firebase_uid, employee_code, display_name, contractor_name, shortage_reporting_enabled, shortage_reporting_revision,
@@ -1678,6 +1682,11 @@ export class InventoryCore {
     if (request.method === "GET" && url.pathname === "/auth/user-by-username") {
       const username = (url.searchParams.get("username") || "").trim();
       return response({ user: username ? this.getUserByUsername(username) : null });
+    }
+
+    if (request.method === "GET" && url.pathname === "/auth/user-by-manager-login") {
+      const username = (url.searchParams.get("username") || "").trim();
+      return response({ user: username ? this.getUserByManagerLogin(username) : null });
     }
 
     if (request.method === "GET" && url.pathname === "/auth/user-by-id") {
