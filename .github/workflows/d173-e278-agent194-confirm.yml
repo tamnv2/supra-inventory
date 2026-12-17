@@ -36,7 +36,18 @@ jobs:
         with: {python-version: "3.12"}
       - name: Owner scope, authority and branch continuity
         run: |
-          if [ "$GITHUB_HEAD_REF" = "feat/d173-e541-lite-field-ui" ]; then
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$GITHUB_HEAD_REF" = "feat/pda-spec-locked-n4-metadata-20261217" ]; then
+            python3 tools/pda_manager_source_review.py --1044-preflight
+            set +e
+            denial="$(python3 tools/d173_e278_release_gate.py --preflight 2>&1)"
+            code=$?
+            set -e
+            if [ "$code" -eq 0 ] || [ "$denial" != "D173_E278_RELEASE_DENIED:VERSION_194_REQUIRED" ]; then
+              printf '%s\n' "$denial"
+              exit 1
+            fi
+            echo "E278 historic release denied; all incident/HA and native regressions continue"
+          elif [ "$GITHUB_HEAD_REF" = "feat/d173-e541-lite-field-ui" ]; then
             # Exact current PR scope, not permission to reuse the historical v194 release.
             python3 tools/d173_e541_source_guard.py
             set +e

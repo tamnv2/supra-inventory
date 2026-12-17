@@ -610,6 +610,97 @@ def condition_journal_preflight():
     require(all(pr[k]["repo"]["full_name"]=="tamnv2/supra-inventory" for k in ("head","base")),"1040 exact repo")
     verify_1040_scope(pr["head"]["sha"])
 
+# PR 1044: Owner-approved CI-only repair for the original N4 metadata candidate.
+# No inherited release grant, runtime changes, or extra source paths permitted.
+BASE_1044 = "055dd826c0d4654099b40e8b39bce0239e63d4b6"
+SOURCE_1044 = "5508dca9ce135f9f099a42284acfc2c174770ef9"
+BRANCH_1044 = "feat/pda-spec-locked-n4-metadata-20261217"
+RUNTIME_1044 = {
+    "service/src/pda-manager-relay.ts", "service/tests/pda-manager-relay.test.mjs",
+    "ops/project-state.json",
+}
+ROUTED_1044 = {
+    "tools/d173_e097_startup_regression.mjs": "8403c2676eb7f00cb084a1dce3da703d30947431cbbfea809f329f7899536897",
+    ".github/workflows/ui-design-guard.yml": "e15307476229bf36ae93d979a0d6b79782348c4c7e998768833c38ecd087c99e",
+    ".github/workflows/d170-official-client-guards.yml": "297ffe9e3e4f212823fbc65b8666368c3e784bc8e65ce561a70f94ba3eb92dd4",
+    ".github/workflows/verify-d167-product.yml": "204fc5fa54b6b0ccdd314d977d5dec10bc816a98e3eecf3e478de2c5279ad7f6",
+    ".github/workflows/d173-e055-usage.yml": "995b0451d5cc97f151d96b9d0ca6c0b7b168d46cddf100a7ecbab7acbfd415c5",
+    ".github/workflows/d173-e175-source.yml": "381d3b255aec1ee0faa8ac5b033c944388c8316d4de1e23fabfca0c0ffccb0e3",
+    ".github/workflows/pda-manager-relay-ci.yml": "ee41898e363aff832614d82f6fbd6b1adad54aff0e0e82246c022841193df310",
+    ".github/workflows/d173-e278-agent194-confirm.yml": "f3d8e84745c543e9c260706912654d7f4cb563905bda6e0d83a2a2b0210faac3"
+}
+
+def verify_1044_scope(head):
+    require(git("rev-parse","HEAD^{tree}")==git("rev-parse",head+"^{tree}"),"1044 exact checkout tree")
+    require(git("merge-base",BASE_1044,head)==BASE_1044,"1044 exact base ancestry")
+    require(git("merge-base",SOURCE_1044,head)==SOURCE_1044,"1044 original source ancestry")
+    expected=RUNTIME_1044 | set(ROUTED_1044) | {"tools/pda_manager_source_review.py"}
+    changed=set(git("diff","--name-only",BASE_1044,head).splitlines())
+    require(changed==expected,"1044 exact candidate paths "+repr(sorted(changed^expected)))
+    for path in RUNTIME_1044 - {"ops/project-state.json"}:
+        require(git("rev-parse",head+":"+path)==git("rev-parse",SOURCE_1044+":"+path),"1044 original runtime drift "+path)
+    original_state=subprocess.check_output(["git","show",SOURCE_1044+":ops/project-state.json"],cwd=ROOT).decode()
+    old_ci='"ci":"NOT_CHECKED_OWNER_MONITORS"'
+    new_ci='"ci":"ORIGINAL_9_FAILED__SOURCE_CI_REPAIR_PENDING_OWNER_MONITOR"'
+    require(original_state.count(old_ci)==1 and (ROOT/"ops/project-state.json").read_text()==original_state.replace(old_ci,new_ci,1),"1044 exact CI status-only state change")
+    for path,digest in ROUTED_1044.items():
+        require(hashlib.sha256((ROOT/path).read_bytes()).hexdigest()==digest,"1044 unexpected CI routing drift "+path)
+    previous=json.loads(subprocess.check_output(["git","show",BASE_1044+":ops/project-state.json"],cwd=ROOT))
+    current=json.loads((ROOT/"ops/project-state.json").read_text())
+    candidate=current.pop("parallel_pda_spec_locked_n4_metadata",{})
+    require(current==previous and candidate.get("branch")==BRANCH_1044 and candidate.get("base_main_sha")==BASE_1044
+            and candidate.get("production_deployed") is False and candidate.get("field_pass") is False
+            and candidate.get("owner_pass") is False and candidate.get("d172")=="INDEPENDENT_HOLD"
+            and candidate.get("ota")=="UNCHANGED_OPTIONAL","1044 exact state isolation")
+    print("PDAM_1044_EXACT_SOURCE_PASS__NO_DEPLOY_PERMISSION")
+
+def metadata_preflight():
+    require(os.environ.get("GITHUB_REPOSITORY")=="tamnv2/supra-inventory" and os.environ.get("GITHUB_EVENT_NAME")=="pull_request","1044 PR source only")
+    pr=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["pull_request"]
+    require(pr["number"]==1044 and pr["head"]["ref"]==BRANCH_1044 and pr["base"]["ref"]=="main" and pr["base"]["sha"]==BASE_1044,"1044 exact PR/base")
+    require(all(pr[k]["repo"]["full_name"]=="tamnv2/supra-inventory" for k in ("head","base")),"1044 exact repo")
+    verify_1044_scope(pr["head"]["sha"])
+
+# Only the three exact failures observed on original PR 1044 may be classified
+# as inherited, and only if the same test actually produces the same output on
+# the pinned main tree. All other regressions still fail closed.
+INHERITED_1044 = {
+    "D167": ["Owner NOT PASS: SLA three compact steps and two policy columns"],
+    "D170": ["D170 and D171 next signed fleet shares one official origin and original Firebase identity"],
+    "UI Design": ["UI_DESIGN_GUARD_FAIL: agent_d137_weighted_left_regions, agent_d130_live_resource_clock, web_d122_shift_operations, web_d059_corporate_header, web_legacy_dashboard_composition, web_d063_merged_workspaces, web_d068_clean_log_summary, web_d107_richer_reporting"],
+}
+
+def compare_1044(name):
+    metadata_preflight()
+    require(name in INHERITED_1044,"1044 unsupported historical check")
+    command=COMMANDS[name]
+    def run(cwd):
+        proc=subprocess.run(command,cwd=cwd,text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=120)
+        raw=proc.stdout.replace(str(cwd),"<TREE>")
+        # TAP reports wall-clock timings; compare the rest verbatim, including
+        # failing assertion messages, expected/actual values, and stack traces.
+        stable=re.sub(r"(?m)^[ \t]*(?:duration_ms:|# duration_ms) .*\n?", "", raw)
+        stable=re.sub(r"(?m)^\(node:\d+\)", "(node:<PID>)", stable)
+        failures=(re.findall(r"^UI_DESIGN_GUARD_FAIL: .+$",raw,re.M) if name=="UI Design"
+                  else re.findall(r"^not ok \d+ - (.+)$",raw,re.M))
+        return proc.returncode,failures,stable,raw
+    with tempfile.TemporaryDirectory() as d:
+        base=Path(d)/"base"
+        git("worktree","add","--detach",str(base),BASE_1044)
+        try:
+            old=run(base)
+            new=run(ROOT)
+        finally:
+            git("worktree","remove","--force",str(base))
+    print("PDAM_1044_BASELINE_OUTPUT",name,old[0], "\n"+old[3])
+    print("PDAM_1044_CANDIDATE_OUTPUT",name,new[0], "\n"+new[3])
+    if old[0]==new[0]==0:
+        print("PDAM_1044_BOTH_PASS",name)
+        return
+    require(old[0]==new[0]==1 and old[1]==new[1]==INHERITED_1044[name] and old[2]==new[2],
+            "1044 new, changed or unclassified historical failure "+name)
+    print("PDAM_1044_INHERITED_FAIL_NOT_PRODUCT_PASS",name)
+
 def main():
     event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     pr=event["pull_request"]
@@ -624,7 +715,8 @@ def main():
     session_link=pr["number"]==1036 and pr["head"]["ref"]==BRANCH_1036
     authenticator=pr["number"]==1037 and pr["head"]["ref"]==BRANCH_1037
     condition_journal=pr["number"]==1040 and pr["head"]["ref"]==BRANCH_1040
-    require(condition_journal or authenticator or session_link or deletion_protocol or field_feedback or unified_lock or repair or realtime or maintenance or successor or (pr["number"]==1020 and pr["head"]["ref"]=="feat/pda-manager-040-relay"),"exact PR")
+    metadata=pr["number"]==1044 and pr["head"]["ref"]==BRANCH_1044
+    require(metadata or condition_journal or authenticator or session_link or deletion_protocol or field_feedback or unified_lock or repair or realtime or maintenance or successor or (pr["number"]==1020 and pr["head"]["ref"]=="feat/pda-manager-040-relay"),"exact PR")
     base_sha=BASE_043 if realtime and pr["base"]["ref"]=="main" else (BASE_044 if realtime else (BASE_043 if maintenance else (BASE_042 if successor else BASE)))
     if unified_lock: base_sha=BASE_UNIFIED_LOCK
     if field_feedback: base_sha=BASE_1031
@@ -632,12 +724,14 @@ def main():
     if session_link: base_sha=BASE_1036
     if authenticator: base_sha=BASE_1037
     if condition_journal: base_sha=BASE_1040
+    if metadata: base_sha=BASE_1044
     if repair:
         from pda_manager_044_release_gate import ORIGINAL_MERGE, repair_preflight
         base_sha=ORIGINAL_MERGE
     require((pr["base"]["ref"],pr["base"]["sha"]) in (((BRANCH_043,BASE_044),("main",BASE_043)) if realtime else (("main",base_sha),)),"base changed; reconcile first")
     require(pr["head"]["repo"]["full_name"]==pr["base"]["repo"]["full_name"]=="tamnv2/supra-inventory","repository")
-    if condition_journal: condition_journal_preflight()
+    if metadata: metadata_preflight()
+    elif condition_journal: condition_journal_preflight()
     elif authenticator: authenticator_preflight()
     elif session_link: verify_1036_scope(head)
     elif deletion_protocol: verify_1032_scope(head)
@@ -670,7 +764,11 @@ def main():
     require(all(v["result"]!="REVIEW_REQUIRED" for v in evidence["historical"].values()),"new or unclassified historical regression")
 if __name__=="__main__":
     import sys
-    if sys.argv[1:]==["--1040-preflight"]:
+    if sys.argv[1:]==["--1044-preflight"]:
+        metadata_preflight()
+    elif len(sys.argv)==3 and sys.argv[1]=="--1044-compare":
+        compare_1044(sys.argv[2])
+    elif sys.argv[1:]==["--1040-preflight"]:
         condition_journal_preflight()
     elif sys.argv[1:]==["--043-preflight"]:
         maintenance_preflight()

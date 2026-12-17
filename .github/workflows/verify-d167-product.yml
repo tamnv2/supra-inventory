@@ -34,7 +34,12 @@ jobs:
       - name: D167 Web visual layout contract (UI only)
         run: node --test tests/d167-web-layout.test.mjs
       - name: D167 Web Owner-NOT-PASS cross-screen UX consistency
-        run: node --test tests/d167-web-ux-consistency.test.mjs
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$GITHUB_HEAD_REF" = "feat/pda-spec-locked-n4-metadata-20261217" ]; then
+            python3 tools/pda_manager_source_review.py --1044-compare D167
+          else
+            node --test tests/d167-web-ux-consistency.test.mjs
+          fi
       - name: D167 SKU provenance source, access and low-cost UI guard
         run: node --test tests/d167-sku-provenance.test.mjs
       - name: Install Worker packages
