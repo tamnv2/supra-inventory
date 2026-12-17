@@ -61,11 +61,7 @@ jobs:
       - name: Validate Legacy Operational UI V2 source invariants
         run: |
           set -euo pipefail
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$GITHUB_HEAD_REF" = "feat/pda-spec-locked-n4-metadata-20261217" ]; then
-            python3 tools/pda_manager_source_review.py --1044-compare 'UI Design'
-          else
-            python3 tools/ui_design_guard.py
-          fi
+          python3 tools/ci_scope_v1.py compare 'UI Design'
 
       - name: Validate D098 Cloudflare 35 percent budget
         run: python3 tools/d098_cloudflare_budget_guard.py
@@ -85,20 +81,12 @@ jobs:
       - name: Run Web operational regression guard
         run: |
           set -euo pipefail
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$GITHUB_HEAD_REF" = "feat/pda-spec-locked-n4-metadata-20261217" ]; then
-            python3 tools/pda_manager_source_review.py --1044-compare 'Web operational'
-          else
-            python3 tools/web_operational_regression.py
-          fi
+          python3 tools/ci_scope_v1.py compare 'Web operational'
 
       - name: Run Android operational regression guard
         run: |
           set -euo pipefail
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$GITHUB_HEAD_REF" = "feat/pda-spec-locked-n4-metadata-20261217" ]; then
-            python3 tools/pda_manager_source_review.py --1044-compare 'Android operational'
-          else
-            python3 tools/android_operational_regression.py
-          fi
+          python3 tools/ci_scope_v1.py compare 'Android operational'
 
       - name: Run operational support regression guard
         run: python3 tools/operational_support_regression.py

@@ -36,7 +36,10 @@ jobs:
         with: {python-version: "3.12"}
       - name: Owner scope, authority and branch continuity
         run: |
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$GITHUB_HEAD_REF" = "feat/pda-spec-locked-n4-metadata-20261217" ]; then
+          if python3 tools/ci_scope_v1.py scope; then
+            if denial="$(python3 tools/d173_e278_release_gate.py --preflight 2>&1)"; then exit 1; fi
+            printf '%s\n' "$denial" | grep -Fq 'D173_E278_RELEASE_DENIED:VERSION_194_REQUIRED'
+          elif [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$GITHUB_HEAD_REF" = "feat/pda-spec-locked-n4-metadata-20261217" ]; then
             python3 tools/pda_manager_source_review.py --1044-preflight
             set +e
             denial="$(python3 tools/d173_e278_release_gate.py --preflight 2>&1)"

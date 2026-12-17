@@ -28,7 +28,10 @@ jobs:
           node-version: "22"
       - name: E126 historical signed-APK receipt or exact E140 successor scope
         run: |
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$GITHUB_HEAD_REF" = "docs/d173-e140-picklist-confirm-guard-forensics-20261105" ]; then
+          if python3 tools/ci_scope_v1.py scope; then
+            if denial="$(python3 tools/d173_e126_release_gate.py --component android --preflight 2>&1)"; then exit 1; fi
+            printf '%s\n' "$denial" | grep -Fq 'D173_E126_ANDROID_RELEASE_DENIED:OUT_OF_SCOPE:'
+          elif [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$GITHUB_HEAD_REF" = "docs/d173-e140-picklist-confirm-guard-forensics-20261105" ]; then
             # vc125-only E126 grant must stay DENIED for the new vc126 source.
             if python3 tools/d173_e126_release_gate.py --component android --preflight; then
               echo "::error::E126 previous Android-only release grant accidentally reused"

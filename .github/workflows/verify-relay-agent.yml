@@ -119,10 +119,30 @@ permissions:
   actions: read
 
 jobs:
+  source-scope:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      code_only: ${{ steps.route.outputs.code_only }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Prove non-release push (never grants signing permission)
+        id: route
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            python3 tools/ci_scope_v1.py push-route
+          else
+            echo 'code_only=false' >> "$GITHUB_OUTPUT"
+          fi
   relay-agent:
+    needs: source-scope
     # E061: Android-only signed release reuses identical, already-verified Beta runtime.
     # The Android release job enforces an E060 baseline source diff and live health.
-    if: ${{ !(github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'D171-E074_ANDROID_ONLY:') || startsWith(github.event.head_commit.message, 'D169-E061_ANDROID_ONLY:') || startsWith(github.event.head_commit.message, 'D170_PHASE1_EXISTING_WORKER_ANDROID:') || startsWith(github.event.head_commit.message, 'D170_PHASE2_OFFICIAL_SAME_WORKER_DOMAIN:') || startsWith(github.event.head_commit.message, 'D170_PHASE3B_OAUTH_WORKER_ONLY:') || startsWith(github.event.head_commit.message, 'D173-E110_DO_OPTIMIZATION_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E278_AGENT194_CONFIRM_INCIDENT_PROD_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E298_PICKFACE_SKU_PRODUCTION_RELEASE:') || startsWith(github.event.head_commit.message, 'docs(') || startsWith(github.event.head_commit.message, 'ci('))) }}
+    if: ${{ needs.source-scope.outputs.code_only != 'true' && !(github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'D171-E074_ANDROID_ONLY:') || startsWith(github.event.head_commit.message, 'D169-E061_ANDROID_ONLY:') || startsWith(github.event.head_commit.message, 'D170_PHASE1_EXISTING_WORKER_ANDROID:') || startsWith(github.event.head_commit.message, 'D170_PHASE2_OFFICIAL_SAME_WORKER_DOMAIN:') || startsWith(github.event.head_commit.message, 'D170_PHASE3B_OAUTH_WORKER_ONLY:') || startsWith(github.event.head_commit.message, 'D173-E110_DO_OPTIMIZATION_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E278_AGENT194_CONFIRM_INCIDENT_PROD_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E298_PICKFACE_SKU_PRODUCTION_RELEASE:') || startsWith(github.event.head_commit.message, 'docs(') || startsWith(github.event.head_commit.message, 'ci('))) }}
     runs-on: windows-latest
     environment: beta
     env:
@@ -3683,14 +3703,14 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'E188 Host14 reuse owner gate denied' }
             $probe = Join-Path $env:RUNNER_TEMP 'e188-host14-existing'
             New-Item -ItemType Directory -Force -Path $probe | Out-Null
-            gh release download inventory-channel --repo "${{ github.repository }}" --pattern agent-browser-latest.json --dir $probe
+            gh release download inventory-channel --repo "$env:GITHUB_REPOSITORY" --pattern agent-browser-latest.json --dir $probe
             if ($LASTEXITCODE -ne 0) { throw 'E188 existing Host14 manifest unavailable' }
             $manifest = Get-Content (Join-Path $probe 'agent-browser-latest.json') -Raw | ConvertFrom-Json
             if ([int]$manifest.host_build -ne 14 -or [string]$manifest.host_arch -ne 'x64' -or
                 ([string]$manifest.sha256).ToLowerInvariant() -ne 'f7f758131e025eb367b4e97bda59d4bf7f5506fcc703bf862d000daf25d45af2') {
               throw 'E188 existing Host14 manifest SHA/architecture drift'
             }
-            $asset = gh release view inventory-channel --repo "${{ github.repository }}" --json assets --jq '.assets[] | select(.name=="Agent.WebView2.FixedRuntime.x64.zip") | .name'
+            $asset = gh release view inventory-channel --repo "$env:GITHUB_REPOSITORY" --json assets --jq '.assets[] | select(.name=="Agent.WebView2.FixedRuntime.x64.zip") | .name'
             if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace(($asset -join ''))) {
               throw 'E188 Host14 ZIP asset unavailable'
             }
@@ -3758,14 +3778,14 @@ jobs:
             }
             $probe = Join-Path $env:RUNNER_TEMP 'e153-host13-existing'
             New-Item -ItemType Directory -Force -Path $probe | Out-Null
-            gh release download inventory-channel --repo "${{ github.repository }}" --pattern agent-browser-latest.json --dir $probe
+            gh release download inventory-channel --repo "$env:GITHUB_REPOSITORY" --pattern agent-browser-latest.json --dir $probe
             if ($LASTEXITCODE -ne 0) { throw 'E153 Host13 manifest not available' }
             $manifest = Get-Content (Join-Path $probe 'agent-browser-latest.json') -Raw | ConvertFrom-Json
             if ([int]$manifest.host_build -ne 13 -or [string]$manifest.host_arch -ne 'x64' -or
                 ([string]$manifest.sha256).ToLowerInvariant() -ne '36ba2f8184f8f6dc59b572147b08ca5c43fe5ebe3ff84a181d75b5fbd729c694') {
               throw 'E153 existing Host13 manifest SHA/architecture mismatch; no Agent171 release'
             }
-            $asset = gh release view inventory-channel --repo "${{ github.repository }}" --json assets --jq '.assets[] | select(.name=="Agent.WebView2.FixedRuntime.x64.zip") | .name'
+            $asset = gh release view inventory-channel --repo "$env:GITHUB_REPOSITORY" --json assets --jq '.assets[] | select(.name=="Agent.WebView2.FixedRuntime.x64.zip") | .name'
             if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace(($asset -join ''))) {
               throw 'E153 existing Host13 ZIP missing from channel'
             }
@@ -3789,7 +3809,7 @@ jobs:
             # do not rebuild/publish the large fixed browser runtime.
             $readback = Join-Path $env:RUNNER_TEMP 'e148-host12-existing'
             New-Item -ItemType Directory -Force -Path $readback | Out-Null
-            gh release download inventory-channel --repo "${{ github.repository }}" --pattern agent-browser-latest.json --dir $readback
+            gh release download inventory-channel --repo "$env:GITHUB_REPOSITORY" --pattern agent-browser-latest.json --dir $readback
             if ($LASTEXITCODE -ne 0) { throw 'E148 existing Host12 manifest unavailable' }
             $manifest = Get-Content (Join-Path $readback 'agent-browser-latest.json') -Raw | ConvertFrom-Json
             $expected = 'b98298d2c22e1fc963e62dbccf55ca9e06716ca3b3dc0672f66bcde5cb6b6b6a'
@@ -3797,7 +3817,7 @@ jobs:
                 ([string]$manifest.sha256).ToLowerInvariant() -ne $expected) {
               throw 'E148 Host12 digest/architecture mismatch; no Agent169 OTA'
             }
-            $asset = gh release view inventory-channel --repo "${{ github.repository }}" --json assets --jq '.assets[] | select(.name=="Agent.WebView2.FixedRuntime.x64.zip") | .name'
+            $asset = gh release view inventory-channel --repo "$env:GITHUB_REPOSITORY" --json assets --jq '.assets[] | select(.name=="Agent.WebView2.FixedRuntime.x64.zip") | .name'
             if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace(($asset -join ''))) {
               throw 'E148 existing Host12 ZIP unavailable'
             }
@@ -3809,7 +3829,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'E143 Owner/CI gate denied at Host12 readback' }
             $readback = Join-Path $env:RUNNER_TEMP 'e143-host12-existing'
             New-Item -ItemType Directory -Force -Path $readback | Out-Null
-            gh release download inventory-channel --repo "${{ github.repository }}" --pattern agent-browser-latest.json --dir $readback
+            gh release download inventory-channel --repo "$env:GITHUB_REPOSITORY" --pattern agent-browser-latest.json --dir $readback
             if ($LASTEXITCODE -ne 0) { throw 'Existing Host12 manifest unavailable' }
             $manifest = Get-Content (Join-Path $readback 'agent-browser-latest.json') -Raw | ConvertFrom-Json
             $expected = 'b98298d2c22e1fc963e62dbccf55ca9e06716ca3b3dc0672f66bcde5cb6b6b6a'
@@ -3817,7 +3837,7 @@ jobs:
                 ([string]$manifest.sha256).ToLowerInvariant() -ne $expected) {
               throw 'E143 Host12 digest or architecture changed; fail closed'
             }
-            $asset = gh release view inventory-channel --repo "${{ github.repository }}" --json assets --jq '.assets[] | select(.name=="Agent.WebView2.FixedRuntime.x64.zip") | .name'
+            $asset = gh release view inventory-channel --repo "$env:GITHUB_REPOSITORY" --json assets --jq '.assets[] | select(.name=="Agent.WebView2.FixedRuntime.x64.zip") | .name'
             if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace(($asset -join ''))) {
               throw 'E143 existing Host12 ZIP missing from channel'
             }
@@ -3841,15 +3861,15 @@ jobs:
           $probeDir = Join-Path $env:RUNNER_TEMP "wv2-channel-probe"
           Remove-Item $probeDir -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force -Path $probeDir | Out-Null
-          gh release download $channel --repo "${{ github.repository }}" --pattern $manifestName --dir $probeDir 2>$null
+          gh release download $channel --repo "$env:GITHUB_REPOSITORY" --pattern $manifestName --dir $probeDir 2>$null
           if ($LASTEXITCODE -eq 0) {
             try {
               $existing = Get-Content (Join-Path $probeDir $manifestName) -Raw | ConvertFrom-Json
               if ($existing.version -eq $runtimeVersion -and
                   [int]$existing.host_build -eq $hostBuild -and
                   $existing.sha256 -match '^[0-9a-f]{64}$') {
-                gh release download $channel --repo "${{ github.repository }}" --pattern $asset --dir $probeDir 2>$null
-                gh release download $channel --repo "${{ github.repository }}" --pattern $assetSha --dir $probeDir 2>$null
+                gh release download $channel --repo "$env:GITHUB_REPOSITORY" --pattern $asset --dir $probeDir 2>$null
+                gh release download $channel --repo "$env:GITHUB_REPOSITORY" --pattern $assetSha --dir $probeDir 2>$null
                 if ($LASTEXITCODE -eq 0) {
                   $actual = (Get-FileHash (Join-Path $probeDir $asset) -Algorithm SHA256).Hash.ToLowerInvariant()
                   $expected = (Get-Content (Join-Path $probeDir $assetSha) -Raw).Trim().Split(' ')[0].ToLowerInvariant()
@@ -3937,7 +3957,7 @@ jobs:
           } | ConvertTo-Json -Compress
           $manifest | Set-Content (Join-Path $work $manifestName) -Encoding utf8
 
-          gh release upload $channel $zip (Join-Path $work $assetSha) (Join-Path $work $manifestName) --repo "${{ github.repository }}" --clobber
+          gh release upload $channel $zip (Join-Path $work $assetSha) (Join-Path $work $manifestName) --repo "$env:GITHUB_REPOSITORY" --clobber
           if ($LASTEXITCODE -ne 0) { throw "Unable to publish Agent-owned browser bundle." }
           if ($hostBuild -lt 1) { throw "Resolved host build is invalid." }
           Write-Host "Published Agent-owned Fixed WebView2 $runtimeVersion host_build=$hostBuild host_arch=x64 bundle size=$size sha256=$sha256"
@@ -3969,7 +3989,7 @@ jobs:
               if ($LASTEXITCODE -ne 0) { throw 'E188 Agent186 exact Owner/code/CI gate denied' }
               $hostProbe = Join-Path $env:RUNNER_TEMP 'e188-host14-release-readback'
               New-Item -ItemType Directory -Force -Path $hostProbe | Out-Null
-              gh release download inventory-channel --repo "${{ github.repository }}" --pattern agent-browser-latest.json --dir $hostProbe
+              gh release download inventory-channel --repo "$env:GITHUB_REPOSITORY" --pattern agent-browser-latest.json --dir $hostProbe
               if ($LASTEXITCODE -ne 0) { throw 'E188 existing Host14 manifest not available' }
               $hostManifest = Get-Content (Join-Path $hostProbe 'agent-browser-latest.json') -Raw | ConvertFrom-Json
               if ([int]$hostManifest.host_build -ne 14 -or [string]$hostManifest.host_arch -ne 'x64' -or
@@ -3982,7 +4002,7 @@ jobs:
               if ($LASTEXITCODE -ne 0) { throw 'E187 Agent185 exact Owner/code/CI gate denied' }
               $hostProbe = Join-Path $env:RUNNER_TEMP 'e187-host14-release-readback'
               New-Item -ItemType Directory -Force -Path $hostProbe | Out-Null
-              gh release download inventory-channel --repo "${{ github.repository }}" --pattern agent-browser-latest.json --dir $hostProbe
+              gh release download inventory-channel --repo "$env:GITHUB_REPOSITORY" --pattern agent-browser-latest.json --dir $hostProbe
               if ($LASTEXITCODE -ne 0) { throw 'E187 Host14 bundle manifest missing after publish' }
               $hostManifest = Get-Content (Join-Path $hostProbe 'agent-browser-latest.json') -Raw | ConvertFrom-Json
               if ([int]$hostManifest.host_build -ne 14 -or [string]$hostManifest.host_arch -ne 'x64' -or
@@ -4039,7 +4059,7 @@ jobs:
                 (git log -1 --format=%s) -notlike 'D173-E188_AGENT186_ONLY_RELEASE:*') {
               $hostReadback = Join-Path $env:RUNNER_TEMP 'e153-host13-release-readback'
               New-Item -ItemType Directory -Force -Path $hostReadback | Out-Null
-              gh release download inventory-channel --repo "${{ github.repository }}" --pattern agent-browser-latest.json --dir $hostReadback
+              gh release download inventory-channel --repo "$env:GITHUB_REPOSITORY" --pattern agent-browser-latest.json --dir $hostReadback
               if ($LASTEXITCODE -ne 0) { throw 'E153 Host13 manifest absent before Agent171 OTA' }
               $hostManifest = Get-Content (Join-Path $hostReadback 'agent-browser-latest.json') -Raw | ConvertFrom-Json
               if ([int]$hostManifest.host_build -ne 13 -or [string]$hostManifest.host_arch -ne 'x64' -or
@@ -4054,7 +4074,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'E150 Agent170 exact Owner/CI gate denied' }
             $hostReadback = Join-Path $env:RUNNER_TEMP 'e150-host13-readback'
             New-Item -ItemType Directory -Force -Path $hostReadback | Out-Null
-            gh release download inventory-channel --repo "${{ github.repository }}" --pattern agent-browser-latest.json --dir $hostReadback
+            gh release download inventory-channel --repo "$env:GITHUB_REPOSITORY" --pattern agent-browser-latest.json --dir $hostReadback
             if ($LASTEXITCODE -ne 0) { throw 'E150 Host13 published manifest absent' }
             $hostManifest = Get-Content (Join-Path $hostReadback 'agent-browser-latest.json') -Raw | ConvertFrom-Json
             if ([int]$hostManifest.host_build -ne 13 -or [string]$hostManifest.host_arch -ne 'x64') {
@@ -4070,17 +4090,17 @@ jobs:
           $channelSourceExe = $primary
           $channelSourceSha = $primarySha
 
-          gh release view $tag --repo "${{ github.repository }}" *> $null
+          gh release view $tag --repo "$env:GITHUB_REPOSITORY" *> $null
           if ($LASTEXITCODE -eq 0) {
-            $releaseSource = (gh api "repos/${{ github.repository }}/git/ref/tags/$tag" --jq '.object.sha').Trim()
+            $releaseSource = (gh api "repos/$env:GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '.object.sha').Trim()
             if ([string]::IsNullOrWhiteSpace($releaseSource)) {
               throw "Agent release $tag exists but its tag source cannot be resolved."
             }
 
-            $releaseCommitTree = (gh api "repos/${{ github.repository }}/git/commits/$releaseSource" --jq '.tree.sha').Trim()
-            $currentCommitTree = (gh api "repos/${{ github.repository }}/git/commits/$env:GITHUB_SHA" --jq '.tree.sha').Trim()
-            $releaseAgentTree = (gh api "repos/${{ github.repository }}/git/trees/$releaseCommitTree" --jq '.tree[] | select(.path=="relay-agent") | .sha').Trim()
-            $currentAgentTree = (gh api "repos/${{ github.repository }}/git/trees/$currentCommitTree" --jq '.tree[] | select(.path=="relay-agent") | .sha').Trim()
+            $releaseCommitTree = (gh api "repos/$env:GITHUB_REPOSITORY/git/commits/$releaseSource" --jq '.tree.sha').Trim()
+            $currentCommitTree = (gh api "repos/$env:GITHUB_REPOSITORY/git/commits/$env:GITHUB_SHA" --jq '.tree.sha').Trim()
+            $releaseAgentTree = (gh api "repos/$env:GITHUB_REPOSITORY/git/trees/$releaseCommitTree" --jq '.tree[] | select(.path=="relay-agent") | .sha').Trim()
+            $currentAgentTree = (gh api "repos/$env:GITHUB_REPOSITORY/git/trees/$currentCommitTree" --jq '.tree[] | select(.path=="relay-agent") | .sha').Trim()
             if ([string]::IsNullOrWhiteSpace($releaseAgentTree) -or [string]::IsNullOrWhiteSpace($currentAgentTree)) {
               throw "Unable to resolve relay-agent tree for existing release verification."
             }
@@ -4091,16 +4111,16 @@ jobs:
             $verifyDir = Join-Path $env:RUNNER_TEMP "agent-release-$version"
             Remove-Item $verifyDir -Recurse -Force -ErrorAction SilentlyContinue
             New-Item -ItemType Directory -Force -Path $verifyDir | Out-Null
-            gh release download $tag --repo "${{ github.repository }}" --pattern "Agent.Auto.Confirm.Pick.Pack.exe" --dir $verifyDir
+            gh release download $tag --repo "$env:GITHUB_REPOSITORY" --pattern "Agent.Auto.Confirm.Pick.Pack.exe" --dir $verifyDir
             if ($LASTEXITCODE -ne 0) {
-              gh release download $tag --repo "${{ github.repository }}" --pattern "Agent Auto Confirm Pick Pack.exe" --dir $verifyDir
+              gh release download $tag --repo "$env:GITHUB_REPOSITORY" --pattern "Agent Auto Confirm Pick Pack.exe" --dir $verifyDir
             }
             if ($LASTEXITCODE -ne 0) {
               throw "Agent release $tag exists but the canonical EXE cannot be downloaded."
             }
-            gh release download $tag --repo "${{ github.repository }}" --pattern "Agent.Auto.Confirm.Pick.Pack.exe.sha256" --dir $verifyDir
+            gh release download $tag --repo "$env:GITHUB_REPOSITORY" --pattern "Agent.Auto.Confirm.Pick.Pack.exe.sha256" --dir $verifyDir
             if ($LASTEXITCODE -ne 0) {
-              gh release download $tag --repo "${{ github.repository }}" --pattern "Agent Auto Confirm Pick Pack.exe.sha256" --dir $verifyDir
+              gh release download $tag --repo "$env:GITHUB_REPOSITORY" --pattern "Agent Auto Confirm Pick Pack.exe.sha256" --dir $verifyDir
             }
             if ($LASTEXITCODE -ne 0) {
               throw "Agent release $tag exists but the checksum asset cannot be downloaded."
@@ -4164,7 +4184,7 @@ jobs:
               "relay-agent/dist/SUPRA-Inventory-Relay-Test.exe#SUPRA-Inventory-Relay-Test.exe" `
               "relay-agent/dist/SUPRA-Inventory-Relay-Test.exe.sha256#SUPRA-Inventory-Relay-Test.exe.sha256" `
               "relay-agent/dist/README.md#README.md" `
-              --repo "${{ github.repository }}" `
+              --repo "$env:GITHUB_REPOSITORY" `
               --title "Agent Auto Confirm Pick Pack v$version" `
               --notes $agentNotes `
               --prerelease
@@ -4172,11 +4192,11 @@ jobs:
           }
 
           $channel = "inventory-channel"
-          gh release view $channel --repo "${{ github.repository }}" *> $null
+          gh release view $channel --repo "$env:GITHUB_REPOSITORY" *> $null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $channel --repo "${{ github.repository }}" --target "$env:GITHUB_SHA" --title "SUPRA Inventory runtime channel" --notes "Machine-readable Beta distribution channel. Do not install directly from this release page." --prerelease
+            gh release create $channel --repo "$env:GITHUB_REPOSITORY" --target "$env:GITHUB_SHA" --title "SUPRA Inventory runtime channel" --notes "Machine-readable Beta distribution channel. Do not install directly from this release page." --prerelease
             if ($LASTEXITCODE -ne 0) {
-              gh release view $channel --repo "${{ github.repository }}" *> $null
+              gh release view $channel --repo "$env:GITHUB_REPOSITORY" *> $null
               if ($LASTEXITCODE -ne 0) { throw "Unable to create or read runtime channel release." }
             }
           }
@@ -4267,7 +4287,7 @@ jobs:
             release_notes = $agentChangeNotes
           } | ConvertTo-Json -Compress
           $manifest | Set-Content "relay-agent/dist/agent-latest.json" -Encoding utf8
-          gh release upload $channel $aliasExe $aliasSha "relay-agent/dist/agent-latest.json" --repo "${{ github.repository }}" --clobber
+          gh release upload $channel $aliasExe $aliasSha "relay-agent/dist/agent-latest.json" --repo "$env:GITHUB_REPOSITORY" --clobber
           if ($LASTEXITCODE -ne 0) { throw "Unable to update stable Agent runtime channel." }
           Write-Host "Updated stable Agent runtime channel $channel -> $tag"
 

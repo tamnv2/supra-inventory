@@ -98,12 +98,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  source-scope:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      code_only: ${{ steps.route.outputs.code_only }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Prove code-only push or preserve original release path
+        id: route
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            python3 tools/ci_scope_v1.py push-route
+          else
+            echo 'code_only=false' >> "$GITHUB_OUTPUT"
+          fi
   deploy-beta:
+    needs: source-scope
     # E061: Android-only signed release reuses identical, already-verified Beta runtime.
     # The Android release job enforces an E060 baseline source diff and live health.
     # E074: Android-only signed OTA, no Worker/Web redeployment; preserve D172 separate provider guard.
     if: >-
-      ${{ !(github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'D169-E061_ANDROID_ONLY:') || startsWith(github.event.head_commit.message, 'D171-E074_ANDROID_ONLY:') || startsWith(github.event.head_commit.message, 'D173-E069_AGENT_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E076_AGENT_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E079_AGENT_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E090_AGENT155_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E095_AGENT157_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E096_AGENT159_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E100_AGENT160_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E104_AGENT162_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E125_AGENT165_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E143_AGENT168_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E150_AGENT170_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E141_AGENT167_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E126_ANDROID125_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E174_AGENT176_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E182_AGENT181_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E182_AGENT182_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E183_AGENT183_ONLY_RELEASE:'))) && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 044 ')) && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1030 ')) && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1031 ')) && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1032 ')) && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1036 ')) && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1037 ')) && !(github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1040 ') || contains(github.event.head_commit.message, ' from tamnv2/chore/pda-1040-release-repair') || contains(github.event.head_commit.message, ' from tamnv2/chore/pda-1040-expression-repair') || contains(github.event.head_commit.message, ' from tamnv2/chore/pda-1040-release-auth'))) }}
+      ${{ needs.source-scope.outputs.code_only != 'true' && !(github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'D169-E061_ANDROID_ONLY:') || startsWith(github.event.head_commit.message, 'D171-E074_ANDROID_ONLY:') || startsWith(github.event.head_commit.message, 'D173-E069_AGENT_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E076_AGENT_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E079_AGENT_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E090_AGENT155_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E095_AGENT157_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E096_AGENT159_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E100_AGENT160_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E104_AGENT162_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E125_AGENT165_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E143_AGENT168_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E150_AGENT170_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E141_AGENT167_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E126_ANDROID125_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E174_AGENT176_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E182_AGENT181_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E182_AGENT182_ONLY_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E183_AGENT183_ONLY_RELEASE:'))) && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 044 ')) && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1030 ')) && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1031 ')) && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1032 ')) && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1036 ')) && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1037 ')) && !(github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1040 ') || contains(github.event.head_commit.message, ' from tamnv2/chore/pda-1040-release-repair') || contains(github.event.head_commit.message, ' from tamnv2/chore/pda-1040-expression-repair') || contains(github.event.head_commit.message, ' from tamnv2/chore/pda-1040-release-auth'))) }}
     runs-on: ubuntu-latest
     environment: beta
     env:

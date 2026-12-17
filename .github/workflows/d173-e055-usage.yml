@@ -26,7 +26,10 @@ jobs:
         run: python -m py_compile tools/d173_e055_worker_release_gate.py tools/d167_release_gate.py
       - name: Fail-closed Owner Worker release preflight
         run: |
-          if [ "${{ github.head_ref }}" = "feat/d173-e123-owner-approved-prod-bundle-20261103" ]; then
+          if python3 tools/ci_scope_v1.py scope; then
+            if denial="$(python3 tools/d173_e055_worker_release_gate.py --component worker --preflight 2>&1)"; then exit 1; fi
+            printf '%s\n' "$denial" | grep -Fq 'D173_E055_WORKER_RELEASE_DENIED: protected source changed after CI pin'
+          elif [ "${{ github.head_ref }}" = "feat/d173-e123-owner-approved-prod-bundle-20261103" ]; then
             # Retain E055 SQL parity/D172 checks below. Use the NEW approved
             # multi-component source boundary; old E055 Worker-only SHA must deny.
             python3 tools/d173_e123_release_gate.py --component worker --preflight

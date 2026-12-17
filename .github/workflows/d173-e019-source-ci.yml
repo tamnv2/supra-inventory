@@ -38,7 +38,7 @@ jobs:
         run: |
           bash -n tools/d173_e019_detach_custom_domain.sh
           python3 -m py_compile tools/d173_e019_release_gate.py
-          node --test tests/d173-e019-host-sunset.test.mjs tests/d170-domain-cutover.test.mjs tests/d170-oauth-single-production.test.mjs tests/d170-official-client-hosts.test.mjs tests/d170-d171-release-parity.test.mjs
+          python3 tools/ci_scope_v1.py compare E019
       - name: Typecheck shared Worker source
         working-directory: service
         run: |

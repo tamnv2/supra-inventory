@@ -1,0 +1,35 @@
+name: CI scope V1 isolation
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  scope-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: CI classifier unit tests
+        run: python3 -m unittest discover -s tests -p test_ci_scope_v1.py
+      - name: Check Actions expression length
+        run: |
+          python3 -m pip install PyYAML
+          python3 - <<'PY'
+          import yaml
+          from pathlib import Path
+          def scan(value, path):
+              if isinstance(value, dict):
+                  for k, v in value.items():
+                      scan(v, path)
+              elif isinstance(value, list):
+                  for v in value:
+                      scan(v, path)
+              elif isinstance(value, str) and '${{' in value and len(value) >= 21000:
+                  raise SystemExit(f"oversized expression-bearing scalar: {path}: {len(value)}")
+          for path in Path(".github/workflows").glob("*.yml"):
+              scan(yaml.safe_load(path.read_text()), path)
+          PY
