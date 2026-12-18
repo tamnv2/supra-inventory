@@ -617,7 +617,8 @@ SOURCE_1044 = "5508dca9ce135f9f099a42284acfc2c174770ef9"
 BRANCH_1044 = "feat/pda-spec-locked-n4-metadata-20261217"
 BRANCH_SPEC_LOCKED = "feat/pda-backend-spec-locked"
 BRANCH_SPEC_LOCKED_GATE_FIX = "fix/pda-backend-v1-release-gate"
-BASE_SPEC_LOCKED = "055dd826c0d4654099b40e8b39bce0239e63d4b6"
+BRANCH_SPEC_LOCKED_READBACK_DIAG = "fix/pda-backend-v1-readback-diag"
+BASE_SPEC_LOCKED = "eb1bce108ae48e761d23f2f6a62405be3d82f459"
 
 def spec_locked_preflight():
     """Recognize only the exact spec-locked backend branch; no PR number is pinned."""
@@ -626,7 +627,7 @@ def spec_locked_preflight():
     if not ref and os.environ.get("GITHUB_EVENT_PATH"):
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
         ref = ((event.get("pull_request") or {}).get("head") or {}).get("ref", "")
-    require(ref in (BRANCH_SPEC_LOCKED, BRANCH_SPEC_LOCKED_GATE_FIX), "spec-locked exact branch")
+    require(ref in (BRANCH_SPEC_LOCKED, BRANCH_SPEC_LOCKED_GATE_FIX, BRANCH_SPEC_LOCKED_READBACK_DIAG), "spec-locked exact branch")
     head = git("rev-parse", "HEAD")
     require(git("merge-base", BASE_SPEC_LOCKED, head) == BASE_SPEC_LOCKED, "spec-locked base ancestry")
     require((ROOT / "service/tests/pda-manager-relay.test.mjs").is_file(), "spec-locked test source present")
