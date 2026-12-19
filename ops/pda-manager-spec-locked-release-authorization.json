@@ -4,7 +4,7 @@
   "branch": "feat/pda-backend-spec-locked",
   "approved_merge": "c28ca1a79268cef255dbe9b6adc570a154cb3040",
   "owner_release_approved": true,
-  "live_worker_fence": "eb1bce108ae48e761d23f2f6a62405be3d82f459",
+  "live_worker_fence": "c69da71a674bb354b4a45c19415bc9e1d768203c",
   "reuse_existing_grants": false,
   "release": "NOT_APPROVED",
   "production_deployed": false,

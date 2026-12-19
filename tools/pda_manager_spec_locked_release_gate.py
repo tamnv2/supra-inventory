@@ -18,7 +18,7 @@ BRANCH = "feat/pda-backend-spec-locked"
 AUTH = Path(__file__).resolve().parents[1] / "ops/pda-manager-spec-locked-release-authorization.json"
 MARKER = "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: PDA_BACKEND_V1 "
 CONFIRMATION = "DUYET PDA BACKEND V1 WORKER ONLY "
-FENCE = "eb1bce108ae48e761d23f2f6a62405be3d82f459"
+FENCE = "c69da71a674bb354b4a45c19415bc9e1d768203c"
 ALLOWED_RELEASE_DIFF = {
     "ops/pda-manager-spec-locked-release-authorization.json",
     "tools/pda_manager_spec_locked_release_gate.py",
