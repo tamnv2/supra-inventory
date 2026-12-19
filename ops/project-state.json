@@ -93,7 +93,7 @@
     },
     "owner_code_approved": true,
     "owner_release_approved": true,
-    "status": "E543_SCOPED_CI_PASS__BASELINE_FAILURE_REVIEW_COMPLETE__EXACT_FINAL_CI_RELEASE_PENDING",
+    "status": "E543_AGENT197_BETA_OTA_TECH_RELEASE_PASS__FIELD_OWNER_PENDING",
     "live_prior_release": {
       "tag": "relay-agent-v196",
       "source_sha": "f6a140d0721da32dacb706f88d04a9a03bbfccb8",
@@ -105,11 +105,11 @@
     },
     "code_pass": true,
     "ci_pass": true,
-    "release_pass": false,
+    "release_pass": true,
     "field_pass": false,
     "owner_pass": false,
     "release_scope": "C# Agent only; D172 HOLD; Stable OWNER_GATED; no Worker/Host/Lite change",
-    "ci_scope": "REQUIRED_COMPONENT_WORKFLOWS_PASS_ON_REVIEWED_HEAD__NOT_GLOBAL_PASS__FINAL_METADATA_HEAD_RECHECK_REQUIRED",
+    "ci_scope": "EXACT_FINAL_SOURCE_REQUIRED_CI_PASS__13_INHERITED_FAILURES_REMAIN",
     "release_failure_review": {
       "source_sha": "78baaf4c2050492f1aed63c5cebc977bca741fe6",
       "base_sha": "e7a91c7d4f00fedbfcadb3e020a0b3936e681263",
@@ -215,6 +215,24 @@
         "failure": 13,
         "skipped": 27
       }
+    },
+    "release_receipt": {
+      "tag": "relay-agent-v197",
+      "source_sha": "64757d4c09650bb0f568a8bb6d25fe82ae01aec3",
+      "source_pr": 1033,
+      "source_ci_sha": "70350db08df636cdf628d82e100f242ba38ebd12",
+      "release_run_id": 49520058590,
+      "release_job_id": 152456884246,
+      "published_at": "2026-12-15T10:36:35Z",
+      "channel": "beta",
+      "prerelease": true,
+      "exe_sha256": "2bab273df4176f9df32ea13cd98a1373078d9cbe155f9cf0e92d827e47d1f10f",
+      "size_bytes": 8945152,
+      "tag_channel_digest_match": true,
+      "host_build": 14,
+      "host_manifest_sha256": "ab75e07f48cd076ded0de314167262288783bde3416ea021f107aa932341d1d1",
+      "field_pass": false,
+      "owner_pass": false
     }
   },
   "schema_version": 1,
@@ -7937,7 +7955,7 @@
     "journal": "ops/change-continuity/D173.json",
     "working_branch": "docs/d173-e543-agent195-search-stall-field-intake",
     "pr": 1033,
-    "latest_checkpoint_id": "D173-E548",
+    "latest_checkpoint_id": "D173-E549",
     "checkpoint_date_vn": "2026-12-15",
     "capture_policy": "AGGREGATE_ALL_MATERIAL_FACTS_IN_ATOMIC_BATCH__VERIFY_READBACK__NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
@@ -7946,7 +7964,7 @@
     "write_not_available": "CHECKPOINT_NOT_SAVED__DO_NOT_CLAIM_DURABLE",
     "working_pr": 1033,
     "active_working_branch": "docs/d173-e543-agent195-search-stall-field-intake",
-    "working_pr_lifecycle": "E543_SCOPED_CI_PASS__BASELINE_FAILURE_REVIEW_COMPLETE__EXACT_FINAL_CI_RELEASE_PENDING",
+    "working_pr_lifecycle": "E543_AGENT197_BETA_OTA_TECH_RELEASE_PASS__FIELD_OWNER_PENDING",
     "cleanup_branch": "chore/d173-e540-cancellation-receipt"
   },
   "d167_web_visual_layout_20261012": {
