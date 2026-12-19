@@ -84,12 +84,21 @@ function mimeSubject(value: string): string {
   return `=?UTF-8?B?${btoa(binary)}?=`;
 }
 
+export type ProjectEmailDelivery = {
+  channel: "cloudflare_email" | "gmail";
+  status: "sent";
+  provider_message_id: string;
+};
+
+export type ProjectEmailReceipt = { delivery?: ProjectEmailDelivery };
+
 export async function sendProjectEmail(
   env: GoogleMailEnv,
   to: string,
   subject: string,
   textBody: string,
-): Promise<{channel:"cloudflare_email"|"gmail";status:"sent";provider_message_id:string}> {
+  receipt?: ProjectEmailReceipt,
+): Promise<void> {
   const email = String(to || "").trim();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error("MAIL_RECIPIENT_INVALID");
   // Preserve recipient, UTF-8 subject and plaintext body passed by every existing OTP/recovery caller.
@@ -100,7 +109,7 @@ export async function sendProjectEmail(
     if (!env.EMAIL) throw new Error("PROJECT_MAIL_SERVICE_NOT_READY");
     try {
       const delivered = await env.EMAIL.send({ from: sender, to: email, subject, text: textBody });
-      return {channel:"cloudflare_email",status:"sent",provider_message_id:String(delivered?.messageId||"")};
+      if (receipt) receipt.delivery = {channel:"cloudflare_email",status:"sent",provider_message_id:String(delivered?.messageId||"")};
     } catch (error) {
       const code = error && typeof error === "object" && "code" in error
         ? String((error as { code?: string }).code || "") : "PROVIDER_ERROR";
@@ -108,6 +117,7 @@ export async function sendProjectEmail(
       // A failed Cloudflare delivery must never silently create a second Gmail OTP email.
       throw new Error("PROJECT_MAIL_SEND_FAILED_" + (safe || "PROVIDER_ERROR"));
     }
+    return;
   }
   const token = await refreshGoogleAccessToken(env);
   const raw = [
@@ -130,5 +140,5 @@ export async function sendProjectEmail(
   }
   let providerMessageId="";
   try{const payload=await response.json() as {id?:string};providerMessageId=String(payload?.id||"");}catch{/* provider accepted but returned no id */}
-  return {channel:"gmail",status:"sent",provider_message_id:providerMessageId};
+  if (receipt) receipt.delivery = {channel:"gmail",status:"sent",provider_message_id:providerMessageId};
 }

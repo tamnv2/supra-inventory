@@ -1,5 +1,5 @@
 import { verifyPassword } from "./auth";
-import { sendProjectEmail, type GoogleMailEnv } from "./google-mail";
+import { sendProjectEmail, type GoogleMailEnv, type ProjectEmailReceipt } from "./google-mail";
 import { PROJECT_ADMIN_EMAIL } from "./launcher-password";
 
 export interface PrivilegedAuthUser {
@@ -151,7 +151,8 @@ export async function sendPrivilegedOneTimeCode(
   const stored = await issueCodeState(env, user, code, bypassCooldown);
   let delivery:{channel:string;status:string;provider_message_id:string};
   try {
-    const sent=await sendProjectEmail(
+    const receipt: ProjectEmailReceipt = {};
+    await sendProjectEmail(
       env,
       PROJECT_ADMIN_EMAIL,
       `MẬT KHẨU BÁO HÀNG ${username} - ${code}`,
@@ -164,8 +165,10 @@ export async function sendPrivilegedOneTimeCode(
         "",
         "Không chuyển tiếp email này cho người không có quyền.",
       ].join("\r\n"),
+      receipt,
     );
-    delivery={channel:sent.channel,status:sent.status,provider_message_id:sent.provider_message_id};
+    if(!receipt.delivery) throw new Error("PROJECT_MAIL_RECEIPT_MISSING");
+    delivery={channel:receipt.delivery.channel,status:receipt.delivery.status,provider_message_id:receipt.delivery.provider_message_id};
   } catch (error) {
     await cancelIssuedCode(env, user, stored.revision);
     throw new PrivilegedAuthError(
