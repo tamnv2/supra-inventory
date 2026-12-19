@@ -99,7 +99,7 @@ def main():
         project = (ROOT / "relay-agent/SupraInventoryRelayAgent.csproj").read_text(encoding="utf-8")
         host = (ROOT / "relay-agent/AgentBrowserBundle.cs").read_text(encoding="utf-8")
         build = re.search(r"AgentBuild\s*=\s*(\d+);", agent)
-        if not version.isdigit() or int(version) < 194 or not build or build.group(1) != version:
+        if not version.isdigit() or int(version) < 197 or not build or build.group(1) != version:
             deny("AGENT_VERSION_CONSISTENCY")
         if f"0.{version}.0.0" not in project or "RequiredHostBuild = 14;" not in host:
             deny("AGENT_HOST14_CONSISTENCY")

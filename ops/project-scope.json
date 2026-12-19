@@ -881,7 +881,7 @@
     "d172_isolation_required": true,
     "stable_mutation": false,
     "other_project_mutation": false,
-    "agent_release": 195,
+    "agent_release": 197,
     "additional_wms_requests": false,
     "consumer_read_only": true
   },

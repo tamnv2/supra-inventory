@@ -105,7 +105,26 @@
     },
     "code_pass": true,
     "ci_pass": true,
-    "release_pass": false,
+    "release_pass": true,
+    "release_evidence": {
+      "tag": "relay-agent-v197",
+      "exe_sha256": "2bab273df4176f9df32ea13cd98a1373078d9cbe155f9cf0e92d827e47d1f10f",
+      "host_build": 14,
+      "release_id": 483049949,
+      "source_sha": "64757d4c09650bb0f568a8bb6d25fe82ae01aec3",
+      "verified_main_baseline_sha": "39219fe577ff27fbcba4eef26a0979e3ad740d53",
+      "tag_channel_asset_match": true,
+      "field_pass": false,
+      "owner_pass": false,
+      "release_url": "https://github.com/tamnv2/supra-inventory/releases/tag/relay-agent-v197",
+      "asset_name": "Agent.Auto.Confirm.Pick.Pack.exe",
+      "asset_size_bytes": 8945152,
+      "prerelease": true,
+      "published_at_utc": "2026-12-15T10:36:35Z",
+      "source_is_ancestor_of_verified_baseline": true,
+      "recorded_on_vn": "2026-12-19"
+    },
+    "clean_baseline_release_status": "OWNER_CLEAN_BASELINE__LIVE_TAG_AND_CHANNEL_DIGEST_MATCH__FIELD_UNVERIFIED",
     "field_pass": false,
     "owner_pass": false,
     "release_scope": "C# Agent only; D172 HOLD; Stable OWNER_GATED; no Worker/Host/Lite change",
@@ -444,7 +463,7 @@
     "governance": "D170_D171_OWNER_LIMITED_CLOSE__D173_INTAKE_NEXT__D172_HOLD__STABLE_OWNER_GATED",
     "owner_acceptance": "D168_OWNER_LIMITED_CODE_AS_DEPLOYED_PASS__FULL_FIELD_USAGE_UNPROVEN__E050_OPEN",
     "diagnostic": "D151_OWNER_FIELD_ACCEPTED_PASS__SIGNED_BETA_VC89__OA079_CLOSED",
-    "agent": "D173_E539_AGENT195_CSHARP_OWNER_FINAL_BASELINE__TAG_CHANNEL_DIGEST_MATCH__FIELD_UNVERIFIED",
+    "agent": "D173_E543_AGENT197_OWNER_CLEAN_BASELINE__TAG_CHANNEL_DIGEST_MATCH__FIELD_UNVERIFIED",
     "d165_proposal": "D165_OWNER_ACCEPTED_PASS_AS_DEPLOYED__V120_AND_VC102__D166_ANALYSIS_PENDING_END_SHIFT_LOGS"
   },
   "hard_guards": [
@@ -1139,7 +1158,7 @@
     "canonical_manifest": "ops/authority-manifest.json",
     "verified_date": "2026-09-18"
   },
-  "last_updated": "2026-12-15",
+  "last_updated": "2026-12-19",
   "owner_ui_review": {
     "status": "D115_TECHNICAL_RUNTIME_RELEASE_PASS__OA035_FIELD_READY",
     "phase": "D115_OWNER_FIELD_REVIEW",
@@ -7935,18 +7954,18 @@
     "protocol": "docs/CHANGE_CONTINUITY_PROTOCOL.md",
     "current_change_id": "D173",
     "journal": "ops/change-continuity/D173.json",
-    "working_branch": "docs/d173-e543-agent195-search-stall-field-intake",
-    "pr": 1033,
-    "latest_checkpoint_id": "D173-E548",
-    "checkpoint_date_vn": "2026-12-15",
+    "working_branch": "chore/reset-clean-baseline-v3-3-23",
+    "pr": 1053,
+    "latest_checkpoint_id": "D173-E549",
+    "checkpoint_date_vn": "2026-12-19",
     "capture_policy": "AGGREGATE_ALL_MATERIAL_FACTS_IN_ATOMIC_BATCH__VERIFY_READBACK__NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
     "owner_release_gate": "E543_OWNER_EXPLICIT_AGENT_ONLY_RELEASE_APPROVED__MANDATORY_GATES_RETAINED",
     "repo_not_available": "REPO_NOT_VERIFIED__NO_INFERRED_STATUS_OR_MUTATION",
     "write_not_available": "CHECKPOINT_NOT_SAVED__DO_NOT_CLAIM_DURABLE",
-    "working_pr": 1033,
-    "active_working_branch": "docs/d173-e543-agent195-search-stall-field-intake",
-    "working_pr_lifecycle": "E543_SCOPED_CI_PASS__BASELINE_FAILURE_REVIEW_COMPLETE__EXACT_FINAL_CI_RELEASE_PENDING",
+    "working_pr": 1053,
+    "active_working_branch": "chore/reset-clean-baseline-v3-3-23",
+    "working_pr_lifecycle": "CLEAN_BASELINE_PR1053_OPEN__CONTROL_PLANE_ONLY__EXACT_HEAD_RESULTS_IN_PR_CHECKS__NO_AUTO_MERGE__NO_LIVE_DEPLOY__D172_HOLD__STABLE_OWNER_GATED",
     "cleanup_branch": "chore/d173-e540-cancellation-receipt"
   },
   "d167_web_visual_layout_20261012": {
@@ -16428,5 +16447,58 @@
     "previous_worker_run_id": 49510370195,
     "previous_worker_job_id": 152423251680,
     "qa_live": "PENDING_DEDICATED_SCOPE_AND_FIELD__NO_BAO_HANG_PRODUCTION_RELEASE"
+  },
+  "clean_baseline_2026_12_19": {
+    "date_vn": "2026-12-19",
+    "scope": "OWNER_AUTHORIZED_CLEAN_BASELINE_RESET__CONTROL_PLANE_ONLY__NO_APPLICATION_CODE_CHANGE",
+    "status": "CLEAN_BASELINE_PR1053_OPEN__CONTROL_PLANE_ONLY__EXACT_HEAD_RESULTS_IN_PR_CHECKS__NO_AUTO_MERGE__NO_LIVE_DEPLOY__D172_HOLD__STABLE_OWNER_GATED",
+    "main_sha": "39219fe577ff27fbcba4eef26a0979e3ad740d53",
+    "accepted_base": "D171_LIMITED_OWNER_PASS",
+    "live_baseline": {
+      "web": "3.3.23",
+      "android": "beta-vc128",
+      "agent": "relay-agent-v197",
+      "worker": "LIVE",
+      "health_readback": {
+        "url": "https://inventory.supra.cc.cd/health",
+        "http_status": 200,
+        "status": "ok",
+        "environment": "beta",
+        "source_commit": "39219fe577ff27fbcba4eef26a0979e3ad740d53",
+        "storage_ok": true,
+        "schema": "17/17",
+        "operational_v2": "7/7",
+        "missing_bindings": [],
+        "observed_at_utc": "2026-12-19T12:13:14.012Z"
+      },
+      "agent197": {
+        "release_id": 483049949,
+        "tag": "relay-agent-v197",
+        "source_sha": "64757d4c09650bb0f568a8bb6d25fe82ae01aec3",
+        "exe_sha256": "2bab273df4176f9df32ea13cd98a1373078d9cbe155f9cf0e92d827e47d1f10f",
+        "asset_name": "Agent.Auto.Confirm.Pick.Pack.exe",
+        "asset_size_bytes": 8945152,
+        "tag_channel_asset_match": true,
+        "prerelease": true,
+        "host_build": 14,
+        "published_at_utc": "2026-12-15T10:36:35Z",
+        "field_pass": false,
+        "owner_pass": false
+      }
+    },
+    "pr": 1053,
+    "pr_url": "https://github.com/tamnv2/supra-inventory/pull/1053",
+    "branch": "chore/reset-clean-baseline-v3-3-23",
+    "d172_old_prs_closed": [880, 884, 998, 1000, 1009],
+    "d172_close_comment": "Baseline chốt tại main 39219fe5 (Web 3.3.23 / APK vc128 / Agent v197). Đóng PR D172 cũ; phát sinh sau này mở nhánh mới từ main.",
+    "governance": {
+      "d172": "PENDING_HOLD__OWNER_CLOSE_REQUIRED",
+      "stable": "OWNER_GATED",
+      "auto_merge": false,
+      "live_deploy_triggered": false,
+      "application_code_modified": false
+    },
+    "receipt": "ops/reset-clean-baseline-v3-3-23-2026-12-19.json",
+    "ci_evidence": "EXACT_HEAD_RESULTS_IN_PR_CHECKS"
   }
 }

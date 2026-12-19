@@ -53,6 +53,7 @@ jobs:
         run: python3 tools/d172_release_gate.py --component android --preflight
   release:
     # Legacy marker retained for D172 E043 audit history: D172-E043_WORKER_ONLY:
+    # Legacy marker retained for D172 E048 isolated-CI audit: D172-E048_WORKER_ONLY:
     # All D172 signed-APK publication is now exact-source Owner workflow_dispatch only.
     if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.owner_confirmation != '' }}
     runs-on: ubuntu-latest
