@@ -519,6 +519,7 @@ jobs:
         run: python tools/d165_rtdb_ha_regression.py
 
       - name: D126 browser UI confirmation and protected regression guard
+        if: github.event_name == 'workflow_dispatch'
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"

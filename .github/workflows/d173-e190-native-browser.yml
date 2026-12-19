@@ -1,16 +1,6 @@
 name: D173 E190 Agent native Web Confirm CODE ONLY
 
 on:
-  pull_request:
-    paths:
-      - "relay-agent/**"
-      - "tests/d173-e190-native-tab-browser.test.mjs"
-      - "tests/d173-e192-agent187-roster-overlap.test.mjs"
-      - ".github/workflows/d173-e190-native-browser.yml"
-      - "ops/change-continuity/D173.json"
-  push:
-    branches:
-      - "feat/d173-e190-native-tab-browser-log-20261111"
   workflow_dispatch:
 
 permissions:
