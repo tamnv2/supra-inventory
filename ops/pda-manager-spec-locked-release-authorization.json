@@ -1,10 +1,10 @@
 {
-  "date_vn": "2026-12-18",
+  "date_vn": "2026-12-19",
   "scope": "PDA_MANAGER_SPEC_LOCKED_BACKEND_V1",
-  "branch": "feat/pda-backend-spec-locked",
+  "branch": "main",
   "approved_merge": "c28ca1a79268cef255dbe9b6adc570a154cb3040",
   "owner_release_approved": true,
-  "live_worker_fence": "c69da71a674bb354b4a45c19415bc9e1d768203c",
+  "live_worker_fence": "39219fe577ff27fbcba4eef26a0979e3ad740d53",
   "reuse_existing_grants": false,
   "release": "NOT_APPROVED",
   "production_deployed": false,

@@ -1,18 +1,11 @@
 name: D172 OBPP1291 signed GitHub APK release
 on:
-  push:
-    branches: [main]
-    paths:
-      - "obpp1291/**"
-      - ".github/workflows/release-obpp1291.yml"
-      - "ops/d172-release-authorization.json"
-      - ".github/workflows/deploy-beta.yml" # E058 D172 Worker release recovery must publish signed isolated APK only after exact Worker health
-  pull_request:
-    # E061 R1: read-only, exact source-pin preflight on scoped recovery PR.
-    paths:
-      - ".github/workflows/release-obpp1291.yml"
-      - "tools/d172_release_gate.py"
   workflow_dispatch:
+    inputs:
+      owner_confirmation:
+        description: "Exact Owner confirmation: DUYET D172 <approved_source_sha>"
+        type: string
+        required: true
 permissions:
   contents: write
   actions: read
@@ -59,9 +52,9 @@ jobs:
       - name: Verify signed-APK-only exact source gate before protected merge
         run: python3 tools/d172_release_gate.py --component android --preflight
   release:
-    # E061 is Android-only. E016/E034/E041/E043/E048/E059/E060 are Worker-only.
-    # E016/E034/E041/E043/E048 are Worker-only. Never sign APK or change OTA manifest.
-    if: ${{ github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'D172-E016_WORKER_ONLY:') && !startsWith(github.event.head_commit.message, 'D172-E034_WORKER_ONLY:') && !startsWith(github.event.head_commit.message, 'D172-E041_WORKER_ONLY:') && !startsWith(github.event.head_commit.message, 'D172-E043_WORKER_ONLY:') && !startsWith(github.event.head_commit.message, 'D172-E048_WORKER_ONLY:') && !startsWith(github.event.head_commit.message, 'D172-E059_WORKER_ONLY:') && !startsWith(github.event.head_commit.message, 'D172-E060_WORKER_ONLY:') && !startsWith(github.event.head_commit.message, 'D172-E064_WORKER_ONLY:') }}
+    # Legacy marker retained for D172 E043 audit history: D172-E043_WORKER_ONLY:
+    # All D172 signed-APK publication is now exact-source Owner workflow_dispatch only.
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.owner_confirmation != '' }}
     runs-on: ubuntu-latest
     environment: beta
     timeout-minutes: 25
@@ -70,6 +63,8 @@ jobs:
         with:
           fetch-depth: 0
       - name: Verify D172 exact-source Owner release receipt
+        env:
+          D172_RELEASE_CONFIRMATION: ${{ inputs.owner_confirmation }}
         run: python3 tools/d172_release_gate.py --component android
       - name: Require deployed exact main Worker source plus OBPP readiness before signing
         run: |

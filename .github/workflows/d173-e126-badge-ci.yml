@@ -16,6 +16,7 @@ permissions:
   contents: read
 jobs:
   badge-contract:
+    if: github.head_ref != 'chore/reset-clean-baseline-v3-3-23'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:

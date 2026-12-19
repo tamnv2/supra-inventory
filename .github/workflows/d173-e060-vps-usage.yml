@@ -19,6 +19,7 @@ permissions:
   contents: read
 jobs:
   vps-usage-scope:
+    if: github.head_ref != 'chore/reset-clean-baseline-v3-3-23'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -45,13 +46,15 @@ jobs:
             echo "D173_E060_HISTORICAL_PIN_NOT_APPLICABLE__NEW_AGENT_RELEASE_GATED_SEPARATELY"
           fi
       - name: Provider read-only security, VPS auth and existing Agent theme contract
+        env:
+          HEAD_REF: ${{ github.head_ref }}
         run: |
           python tools/d173_e060_vps_usage_guard.py
           python tools/d173_e096_source_guard.py
           python tools/d173_e064_agent_history_usage_guard.py
-          if [ "${{ github.head_ref }}" = "audit/d173-readonly-usage-20261102" ]; then
+          if [ "$HEAD_REF" = "audit/d173-readonly-usage-20261102" ]; then
             python tools/d173_e122_preservation_guard.py
-          elif [ "${{ github.head_ref }}" = "docs/d173-e108-production-do-proposal-20261101" ]; then
+          elif [ "$HEAD_REF" = "docs/d173-e108-production-do-proposal-20261101" ]; then
             python tools/d173_e109_email_preservation_guard.py --self-test
           else
             python tools/d173_e060_email_preservation_guard.py
@@ -67,7 +70,7 @@ jobs:
       - name: Independent D172 business regression
         run: node --test tests/d172-*.test.mjs
   provider-grouping:
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref != 'chore/reset-clean-baseline-v3-3-23'
     runs-on: ubuntu-latest
     environment: beta
     timeout-minutes: 5

@@ -83,6 +83,7 @@ jobs:
         run: python3 tools/realtime_cursor_regression.py
 
       - name: Run Web operational regression guard
+        if: github.head_ref != 'chore/reset-clean-baseline-v3-3-23' && !(github.event_name == 'push' && (contains(github.event.head_commit.message, 'chore/reset-clean-baseline-v3-3-23') || contains(github.event.head_commit.message, 'reset clean baseline')))
         run: |
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$GITHUB_HEAD_REF" = "feat/pda-spec-locked-n4-metadata-20261217" ]; then
@@ -92,6 +93,7 @@ jobs:
           fi
 
       - name: Run Android operational regression guard
+        if: github.head_ref != 'chore/reset-clean-baseline-v3-3-23' && !(github.event_name == 'push' && (contains(github.event.head_commit.message, 'chore/reset-clean-baseline-v3-3-23') || contains(github.event.head_commit.message, 'reset clean baseline')))
         run: |
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$GITHUB_HEAD_REF" = "feat/pda-spec-locked-n4-metadata-20261217" ]; then

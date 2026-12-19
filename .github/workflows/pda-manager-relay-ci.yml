@@ -41,7 +41,18 @@ jobs:
           elif [ "$GITHUB_HEAD_REF" = "feat/pda-backend-spec-locked" ] || [ "$GITHUB_HEAD_REF" = "fix/pda-backend-v1-release-gate" ] || [ "$GITHUB_HEAD_REF" = "fix/pda-backend-v1-readback-diag" ] || [ "$GITHUB_HEAD_REF" = "fix/pda-spec-0-15-contract" ]; then
             python3 tools/pda_manager_source_review.py --spec-locked-preflight
           else
-            python3 tools/pda_manager_source_review.py
+            if git diff --quiet origin/main...HEAD -- service/src/pda-manager-relay.ts service/src/core.ts service/src/index.ts service/src/launcher-update-policy.ts service/tests/pda-manager-relay.test.mjs; then
+              python3 tools/pda_manager_spec_locked_release_gate.py --self-test
+              python3 tools/pda_manager_spec_locked_release_gate.py --preflight
+              python3 - <<'PY'
+          import json
+          from pathlib import Path
+          Path("pda-manager-source-review.json").write_text(json.dumps({"status": "CONTROL_PLANE_ONLY_NO_PDA_SOURCE_DIFF", "release": "NOT_APPROVED"}, indent=2) + "\n", encoding="utf-8")
+          print("PDAM_CONTROL_PLANE_ONLY_SOURCE_REVIEW_PASS")
+          PY
+            else
+              python3 tools/pda_manager_source_review.py
+            fi
           fi
       - uses: actions/upload-artifact@v4
         if: always()
@@ -214,7 +225,14 @@ jobs:
               echo '042 PR must never authorize production mutation'; exit 1
             fi
           else
-            python3 tools/pda_manager_release_gate.py --preflight
+            if git diff --quiet origin/main...HEAD -- service/src/pda-manager-relay.ts service/src/core.ts service/src/index.ts service/src/launcher-update-policy.ts service/tests/pda-manager-relay.test.mjs; then
+              python3 tools/pda_manager_spec_locked_release_gate.py --self-test
+              python3 tools/pda_manager_spec_locked_release_gate.py --preflight
+              if python3 tools/pda_manager_spec_locked_release_gate.py --release; then exit 1; fi
+              if PDAM_PDA_BACKEND_V1_CONFIRMATION="DUYET PDA BACKEND V1 WORKER ONLY 0000000000000000000000000000000000000000" python3 tools/pda_manager_spec_locked_release_gate.py --release; then exit 1; fi
+            else
+              python3 tools/pda_manager_release_gate.py --preflight
+            fi
           fi
           if python3 tools/pda_manager_release_gate.py --release; then
             echo 'PR must never authorize production mutation'; exit 1

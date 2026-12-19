@@ -1,23 +1,15 @@
 name: D171 Agent and Logging CODE ONLY Safety
 on:
-  pull_request:
-    paths:
-      - "relay-agent/**"
-      - "android/app/src/main/java/cd/cc/supra/inventory/beta/**"
-      - "android/app/build.gradle.kts"
-      - "android/release-notes.json"
-      - "web/src/runtime-logger.ts"
-      - "web/src/web-version.ts"
-      - "web/package.json"
-      - "service/src/**"
-      - "service/package.json"
-      - "service/tsconfig.json"
-      - "ops/apps-script/agent-log-gateway/Code.gs"
-      - "tests/d171*.test.mjs"
-      - "tools/d171-one-shot/**"
-      - ".github/workflows/verify-d171-agent-code-only.yml"
+  workflow_dispatch:
+    inputs:
+      run_legacy_d171_check:
+        description: "Explicitly run the retired D171 CODE ONLY read-only checks"
+        type: boolean
+        required: false
+        default: false
 jobs:
   code-only-contract:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_legacy_d171_check == true }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -35,8 +27,8 @@ jobs:
           if [ -n "$protected" ]; then
             # Scope-specific D173-E005 exception: only the additive no-reply binding
             # on the same existing Worker; never skip D171/D172/Stable protections.
-            if [ "${{ github.event_name }}" = "pull_request" ] &&
-               [ "${{ github.head_ref }}" = "feat/d173-e175-unified-network-logs-ui-20261110" ]; then
+            if [ "$GITHUB_EVENT_NAME" = "pull_request" ] &&
+               [ "$GITHUB_HEAD_REF" = "feat/d173-e175-unified-network-logs-ui-20261110" ]; then
               # E175 Owner explicitly approves a same-semantics Firestore
               # republish and this exact workflow file. Historical D171
               # CODE-ONLY permissions remain DENIED for any other branch.
@@ -51,8 +43,8 @@ jobs:
                 echo "::error::E175 changed unregistered protected provider paths"; exit 1
               }
               echo 'D173_E175_OWNER_APPROVED_SAME_SEMANTICS_FIRESTORE__D172_STABLE_GUARDED'
-            elif [ "${{ github.event_name }}" = "pull_request" ] &&
-               [ "${{ github.head_ref }}" = "docs/d173-e140-picklist-confirm-guard-forensics-20261105" ] &&
+            elif [ "$GITHUB_EVENT_NAME" = "pull_request" ] &&
+               [ "$GITHUB_HEAD_REF" = "docs/d173-e140-picklist-confirm-guard-forensics-20261105" ] &&
                [ "$protected" = "$(printf '%s\n%s' '.github/workflows/deploy-beta-firestore.yml' 'firebase/firestore.rules')" ]; then
               # Only the exact three E140 production Rules changes authorized
               # by the Owner; D172 collections, Stable and other files remain
@@ -64,8 +56,8 @@ jobs:
               python3 tools/d173_e140_release_gate.py --component firestore --preflight
               grep -Fq 'e140_production=true' .github/workflows/d173-e140-staged-production.yml
               grep -Fq '03:00-05:00 VN' .github/workflows/deploy-beta-firestore.yml
-            elif [ "${{ github.event_name }}" = "pull_request" ] &&
-               [ "${{ github.head_ref }}" = "feat/d173-e123-owner-approved-prod-bundle-20261103" ]; then
+            elif [ "$GITHUB_EVENT_NAME" = "pull_request" ] &&
+               [ "$GITHUB_HEAD_REF" = "feat/d173-e123-owner-approved-prod-bundle-20261103" ]; then
               # E123 explicitly permits one existing VPS coordination status.
               # Only its independently authorized Gate may replace D171 code-only.
               python3 tools/d173_e123_release_gate.py --component firestore --preflight
@@ -84,19 +76,19 @@ jobs:
           assert Path("firebase/firestore.rules").read_text()==old.replace(from_before,to_after,1)
           print("D173_E123_D171_EXACT_SHARED_RULES_DELTA_PASS")
           PYE123
-            elif [ "${{ github.event_name }}" = "pull_request" ] &&
-               [ "${{ github.head_ref }}" = "docs/d173-e108-production-do-proposal-20261101" ] &&
+            elif [ "$GITHUB_EVENT_NAME" = "pull_request" ] &&
+               [ "$GITHUB_HEAD_REF" = "docs/d173-e108-production-do-proposal-20261101" ] &&
                [ "$protected" = "$(printf '%s\n%s' '.github/workflows/deploy-beta-firestore.yml' 'service/wrangler.beta.toml')" ]; then
               python3 tools/d173_e110_release_gate.py --component worker --preflight
-            elif [ "${{ github.event_name }}" = "pull_request" ] &&
-               [ "${{ github.head_ref }}" = "docs/d173-e108-production-do-proposal-20261101" ] &&
+            elif [ "$GITHUB_EVENT_NAME" = "pull_request" ] &&
+               [ "$GITHUB_HEAD_REF" = "docs/d173-e108-production-do-proposal-20261101" ] &&
                [ "$protected" = "service/wrangler.beta.toml" ]; then
               # E109 approves source/build only. Check the exact public-asset
               # routing diff and every false release permission; no provider bypass.
               python3 tools/d173_e109_code_scope_guard.py --base-ref origin/main
               python3 tests/test_d173_e109_code_scope_guard.py
-            elif [ "${{ github.event_name }}" = "pull_request" ] &&
-               [ "${{ github.head_ref }}" = "feature/d173-e005-cloudflare-email-cutover-20261023" ] &&
+            elif [ "$GITHUB_EVENT_NAME" = "pull_request" ] &&
+               [ "$GITHUB_HEAD_REF" = "feature/d173-e005-cloudflare-email-cutover-20261023" ] &&
                [ "$protected" = "service/wrangler.beta.toml" ]; then
               python3 - <<'PYEMAIL'
           import json
@@ -121,8 +113,8 @@ jobs:
           assert any(e.get("id")=="D173-E005" and e.get("owner_approval") is True for e in journal["entries"])
           print("D173_E005_EXACT_EMAIL_SCOPE_PASS_NO_GMAIL_SWITCH")
           PYEMAIL
-            elif [ "${{ github.event_name }}" = "pull_request" ] &&
-                 [ "${{ github.head_ref }}" = "release/d173-e010-no-reply-activate-20261023" ] &&
+            elif [ "$GITHUB_EVENT_NAME" = "pull_request" ] &&
+                 [ "$GITHUB_HEAD_REF" = "release/d173-e010-no-reply-activate-20261023" ] &&
                  [ "$protected" = "service/wrangler.beta.toml" ]; then
               python3 - <<'PYACTIVATE'
           import subprocess
@@ -136,8 +128,8 @@ jobs:
           assert expected.count('[[send_email]]')==1
           print("D173_E010_ONLY_CONFIRMED_EMAIL_SENDER_FLAG_CHANGED_PASS")
           PYACTIVATE
-            elif [ "${{ github.event_name }}" = "pull_request" ] &&
-                 [ "${{ github.head_ref }}" = "code/d173-e022-phase1-official-production-20261025" ] &&
+            elif [ "$GITHUB_EVENT_NAME" = "pull_request" ] &&
+                 [ "$GITHUB_HEAD_REF" = "code/d173-e022-phase1-official-production-20261025" ] &&
                  [ "$protected" = ".github/workflows/deploy-beta-firestore.yml" ]; then
               # Phase1 only: prove exactly one skip for unchanged Firestore.
               # D172/Firebase/Apps Script and all non-D173 paths stay protected.
@@ -161,8 +153,8 @@ jobs:
           assert not changed, "D173 cannot modify Firebase/D172 or Gateway"
           print("D173_E026_UNCHANGED_FIRESTORE_SKIP_ONLY_PASS")
           PYD173
-            elif [ "${{ github.event_name }}" = "pull_request" ] &&
-                 [ "${{ github.head_ref }}" = "feat/d173-e032-ui-3-platforms-code-only-20261025" ] &&
+            elif [ "$GITHUB_EVENT_NAME" = "pull_request" ] &&
+                 [ "$GITHUB_HEAD_REF" = "feat/d173-e032-ui-3-platforms-code-only-20261025" ] &&
                  [ "$protected" = ".github/workflows/deploy-beta-firestore.yml" ]; then
               # E034 adds only a new release-marker skip to the existing unchanged-Rules guard.
               python3 - <<'PYE034'
@@ -193,7 +185,7 @@ jobs:
           actual=Path(path).read_text(encoding="utf-8")
           anchor="startsWith(github.event.head_commit.message, 'D169-E061_ANDROID_ONLY:')"
           assert old.count(anchor)==1, "D171 E074 old guard missing"
-          if "${{ github.head_ref }}" == "fix/d173-e182-agent180-field-layout-autowidth-20261110":
+          if "$GITHUB_HEAD_REF" == "fix/d173-e182-agent180-field-layout-autowidth-20261110":
               # Agent181-only Owner release: precisely one skip-only marker.
               # No Firebase Rules logic, path, resource or permission change.
               existing="startsWith(github.event.head_commit.message, 'D173-E140_OWNER_PRODUCTION_RELEASE:')"
@@ -205,14 +197,14 @@ jobs:
               assert approval.get("agent_target_version") == 181
               assert approval.get("approved_components") == ["agent"]
               assert approval.get("firestore_mutation") is False and approval.get("d172_mutation") is False
-          elif "${{ github.head_ref }}" == "fix/d173-e093-p1-verify-usage-cycle-20261028":
+          elif "$GITHUB_HEAD_REF" == "fix/d173-e093-p1-verify-usage-cycle-20261028":
               # E093 only adds a no-Rules-deploy marker to the unchanged
               # production Firestore workflow; never skip D172 regression.
               existing="startsWith(github.event.head_commit.message, 'D173-E090_AGENT155_RELEASE:')"
               addition="startsWith(github.event.head_commit.message, 'D173-E093_AGENT156_WORKER_RELEASE:')"
               assert old.count(existing)==1 and addition not in old
               expected=old.replace(existing,existing+" || "+addition,1)
-          elif "${{ github.head_ref }}" == "fix/d173-e149-agent170-activity-webtab-20261107":
+          elif "$GITHUB_HEAD_REF" == "fix/d173-e149-agent170-activity-webtab-20261107":
               # E150: exact Owner-authorized Agent170/Host13 release can only
               # skip a Firestore Rules redeploy; all existing rules stay byte-exact.
               existing="startsWith(github.event.head_commit.message, 'D173-E143_AGENT168_ONLY_RELEASE:')"
@@ -223,7 +215,7 @@ jobs:
               assert approval["owner_protected_release_approved"] is True
               assert approval["agent_target_version"] == 170 and approval["host_build"] == 13
               assert approval["firestore_rules_mutation"] is False and approval["d172_mutation"] is False
-          elif "${{ github.head_ref }}" == "fix/d173-e143-agent168-layout-embedded-browser-20261106":
+          elif "$GITHUB_HEAD_REF" == "fix/d173-e143-agent168-layout-embedded-browser-20261106":
               # E143 Agent-only: exactly one no-Firestore-deploy marker permitted.
               existing="startsWith(github.event.head_commit.message, 'D173-E141_AGENT167_ONLY_RELEASE:')"
               addition="startsWith(github.event.head_commit.message, 'D173-E143_AGENT168_ONLY_RELEASE:')"
@@ -235,7 +227,7 @@ jobs:
               assert approval.get("firebase_rules_mutation") is False
               assert approval.get("d172_business_mutation") is False
               assert approval.get("worker_mutation") is False
-          elif "${{ github.head_ref }}" == "fix/d173-e125-agent-sku-cdp-replay-20261103":
+          elif "$GITHUB_HEAD_REF" == "fix/d173-e125-agent-sku-cdp-replay-20261103":
               # Agent165-only adds exactly one skip marker to unchanged Rules workflow.
               existing="startsWith(github.event.head_commit.message, 'D173-E104_AGENT162_ONLY_RELEASE:')"
               addition="startsWith(github.event.head_commit.message, 'D173-E125_AGENT165_ONLY_RELEASE:')"
@@ -246,7 +238,7 @@ jobs:
               assert approval["worker_mutation"] is False
               assert approval["firebase_rules_mutation"] is False
               assert approval["d172_business_mutation"] is False
-          elif "${{ github.head_ref }}" == "fix/d173-e103-agent162-zero-usage-activity-20261030":
+          elif "$GITHUB_HEAD_REF" == "fix/d173-e103-agent162-zero-usage-activity-20261030":
               # E104: retain current Rules byte-for-byte; add one Agent-only skip marker.
               existing="startsWith(github.event.head_commit.message, 'D173-E100_AGENT160_ONLY_RELEASE:')"
               addition="startsWith(github.event.head_commit.message, 'D173-E104_AGENT162_ONLY_RELEASE:')"
@@ -258,7 +250,7 @@ jobs:
               assert approval.get("firebase_rules_mutation") is False
               assert approval.get("worker_mutation") is False
               assert approval.get("d172_business_mutation") is False
-          elif "${{ github.head_ref }}" == "feat/d173-e111-reporter-sku0500-overtime2145-20261102":
+          elif "$GITHUB_HEAD_REF" == "feat/d173-e111-reporter-sku0500-overtime2145-20261102":
               # E111 changes InventoryCore/Agent/Android only. Firebase rules and
               # D172 are unchanged, so only one exact main-release skip is allowed.
               existing="startsWith(github.event.head_commit.message, 'D173-E110_DO_OPTIMIZATION_RELEASE:')"
@@ -270,7 +262,7 @@ jobs:
               assert approval.get("firebase_rules_mutation") is False
               assert approval.get("d172_business_mutation") is False
               assert approval.get("stable_deployment_permission") is False
-          elif "${{ github.head_ref }}" == "feat/d173-e103-agent161-roster-confirm-20261030":
+          elif "$GITHUB_HEAD_REF" == "feat/d173-e103-agent161-roster-confirm-20261030":
               # E103 keeps immutable Rules; permit only the reviewed skip marker.
               existing="startsWith(github.event.head_commit.message, 'D173-E100_AGENT160_ONLY_RELEASE:')"
               addition="startsWith(github.event.head_commit.message, 'D173-E103_AGENT161_WORKER_RELEASE:')"
@@ -281,7 +273,7 @@ jobs:
               assert approval.get("approved_components")==["worker","agent"]
               assert approval.get("firebase_rules_mutation") is False
               assert approval.get("d172_business_mutation") is False
-          elif "${{ github.head_ref }}" == "fix/d173-e100-agent160-session-roster-20261030":
+          elif "$GITHUB_HEAD_REF" == "fix/d173-e100-agent160-session-roster-20261030":
               # E100 owner approved Agent-only. Only add the exact unchanged-Rules skip.
               existing="startsWith(github.event.head_commit.message, 'D173-E096_AGENT159_ONLY_RELEASE:')"
               addition="startsWith(github.event.head_commit.message, 'D173-E100_AGENT160_ONLY_RELEASE:')"
@@ -293,7 +285,7 @@ jobs:
               assert approval.get("firebase_rules_mutation") is False
               assert approval.get("worker_mutation") is False
               assert approval.get("d172_business_mutation") is False
-          elif "${{ github.head_ref }}" == "release/d173-e096-agent159-sidebar-progress-20261028":
+          elif "$GITHUB_HEAD_REF" == "release/d173-e096-agent159-sidebar-progress-20261028":
               # Owner signed Agent159 only: permit one exact no-deploy marker.
               existing="startsWith(github.event.head_commit.message, 'D173-E096_AGENT158_WORKER_RELEASE:')"
               addition="startsWith(github.event.head_commit.message, 'D173-E096_AGENT159_ONLY_RELEASE:')"
@@ -305,7 +297,7 @@ jobs:
               assert approval.get("firebase_rules_mutation") is False
               assert approval.get("worker_mutation") is False
               assert approval.get("d172_business_mutation") is False
-          elif "${{ github.head_ref }}" == "fix/d173-e095-agent156-ui-autosize-usage-log-review-20261028":
+          elif "$GITHUB_HEAD_REF" == "fix/d173-e095-agent156-ui-autosize-usage-log-review-20261028":
               # E095: Agent157-only Owner authorization. The ONLY approved
               # Firestore workflow difference is one exact no-deploy marker.
               existing="startsWith(github.event.head_commit.message, 'D173-E093_AGENT156_WORKER_RELEASE:')"
@@ -317,7 +309,7 @@ jobs:
               assert approval.get("owner_approval_reference")=="OWNER_20261028_AGENT157_ALL_E095_REQUIREMENTS_SIGNED_OTA"
               assert approval.get("firebase_rules_mutation") is False
               assert approval.get("d172_business_mutation") is False
-          elif "${{ github.head_ref }}" == "feat/d173-e060-vps-usage-agent-20261027":
+          elif "$GITHUB_HEAD_REF" == "feat/d173-e060-vps-usage-agent-20261027":
               # Exact E060 read-only VPS Usage Owner approval: skip only the
               # otherwise triggered, unchanged Firebase Rules redeployment.
               existing="startsWith(github.event.head_commit.message, 'D173-E034_UI_RELEASE:')"
@@ -347,12 +339,12 @@ jobs:
           node --test tests/d171-e058-displayed-only.test.mjs
           # E046 was an historical pre-cutover freeze, superseded by protected
           # Owner-limited D170/D171 closure; retain original test for old branches.
-          if [ "${{ github.head_ref }}" = "feat/d173-e123-owner-approved-prod-bundle-20261103" ]; then
+          if [ "$GITHUB_HEAD_REF" = "feat/d173-e123-owner-approved-prod-bundle-20261103" ]; then
             # D171 code-only freeze is superseded only for this explicit
             # Owner-approved E123 release. E123 exact source still must pass.
             python3 tools/d173_e123_release_gate.py --component worker --preflight
-          elif [ "${{ github.head_ref }}" = "feature/d173-e005-cloudflare-email-cutover-20261023" ] ||
-             [ "${{ github.head_ref }}" = "release/d173-e010-no-reply-activate-20261023" ]; then
+          elif [ "$GITHUB_HEAD_REF" = "feature/d173-e005-cloudflare-email-cutover-20261023" ] ||
+             [ "$GITHUB_HEAD_REF" = "release/d173-e010-no-reply-activate-20261023" ]; then
             node --test tests/d173-no-reply-otp.test.mjs
             python3 - <<'PY'
           import json

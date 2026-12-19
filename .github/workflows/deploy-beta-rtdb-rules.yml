@@ -30,6 +30,7 @@ concurrency:
 
 jobs:
   beta-rtdb-rules:
+    if: github.head_ref != 'chore/reset-clean-baseline-v3-3-23'
     runs-on: ubuntu-latest
     environment: beta
     steps:

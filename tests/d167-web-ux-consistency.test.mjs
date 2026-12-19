@@ -75,7 +75,10 @@ test("Owner NOT PASS: SLA three compact steps and two policy columns", () => {
   const e258 = JSON.parse(readFileSync(new URL("../ops/d173-e258-web3319-release-authorization.json",import.meta.url),"utf8"));
   const authorizedE258 = e258.owner_code_approved && e258.owner_production_release_approved &&
     e258.web_target_version === "3.3.19" && e258.d172_pending_hold && e258.stable_mutation === false;
-  assert.ok(version.includes('WEB_VERSION = "' + (authorizedE258 ? "3.3.19" : authorizedE253 ? "3.3.18" : webVersion) + '"'));
+  const e270 = JSON.parse(readFileSync(new URL("../ops/d173-e270-web3323-release-authorization.json",import.meta.url),"utf8"));
+  const authorizedE270 = e270.owner_code_approved && e270.owner_production_release_approved &&
+    e270.web_target_version === "3.3.23" && e270.d172_pending_hold && e270.stable_mutation === false;
+  assert.ok(version.includes('WEB_VERSION = "' + (authorizedE270 ? "3.3.23" : authorizedE258 ? "3.3.19" : authorizedE253 ? "3.3.18" : webVersion) + '"'));
 });
 
 test("All Web screens: no Owner-facing narrative or long non-actionable paragraphs", () => {

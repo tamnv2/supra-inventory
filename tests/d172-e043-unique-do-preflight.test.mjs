@@ -34,8 +34,12 @@ test("E053 new OBPP APK handles the existing 409 with explicit confirmation",()=
  assert.ok(!app.includes("records/do-check"));
 });
 
-test("E043 Worker-only rollout explicitly skips signed Android release",()=>{
+test("E043 legacy Worker-only marker is retired in favour of exact-source Owner dispatch",()=>{
  assert.ok(workflow.includes("D172-E043_WORKER_ONLY:"));
- assert.ok(gate.includes("D172_E043_OWNER_PINNED_DO_UNIQUE_WORKER_ONLY_PASS"));
- assert.ok(gate.includes("component!="+'"worker"'));
+ assert.ok(!gate.includes("D172_E043_OWNER_PINNED_DO_UNIQUE_WORKER_ONLY_PASS"));
+ assert.ok(!gate.includes("8f3b691abd1c3c1ea96d84d3c819e0b152f48c5e"));
+ assert.match(gate, /D172_RELEASE_DENIED/);
+ assert.match(gate, /D172_RELEASE_CONFIRMATION/);
+ assert.match(gate, /workflow_dispatch/);
+ assert.match(gate, /approved_source_sha/);
 });
