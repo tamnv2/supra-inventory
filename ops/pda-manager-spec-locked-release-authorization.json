@@ -2,7 +2,7 @@
   "date_vn": "2026-12-18",
   "scope": "PDA_MANAGER_SPEC_LOCKED_BACKEND_V1",
   "branch": "feat/pda-backend-spec-locked",
-  "approved_merge": "bf52a3e1d57e28e99ef48eca0ce8c9adb278197a",
+  "approved_merge": "c28ca1a79268cef255dbe9b6adc570a154cb3040",
   "owner_release_approved": true,
   "live_worker_fence": "eb1bce108ae48e761d23f2f6a62405be3d82f459",
   "reuse_existing_grants": false,
