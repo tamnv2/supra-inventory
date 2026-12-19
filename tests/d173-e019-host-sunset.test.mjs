@@ -31,9 +31,9 @@ test("Google OAuth continues same-origin only on official host with no code exch
 });
 
 test("Current deployment, Android, Agent and D161 checks no longer depend on old hostname", () => {
+  // The obsolete D161 campaign workflows were pruned; current deployment paths
+  // below must still be official-host only.
   for (const path of [
-    ".github/workflows/d161-runtime-readiness.yml",
-    ".github/workflows/d161-phase0a-continuation.yml",
     ".github/workflows/verify-relay-agent.yml",
     ".github/workflows/deploy-beta.yml",
     ".github/workflows/verify-apps.yml",

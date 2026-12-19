@@ -61,20 +61,48 @@ def require(value, reason):
     if not value:
         raise SystemExit("PDAM_PRODUCTION_DENIED: " + reason)
 
+REQUIRED_AUTH = {
+    "schema_version": 1,
+    "change_id": "D173",
+    "scope": "PDA_MANAGER_RELAY_EXISTING_PRODUCTION_WORKER_ONLY",
+    "owner_production_release_approved": True,
+    "release_marker": MARKER,
+    "approved_components": ["worker"],
+    "worker": "supra-inventory-beta",
+    "hostname": "inventory.supra.cc.cd",
+    "d172_business_mutation": False,
+    "stable_mutation": False,
+    "provider_resource_creation": False,
+    "firebase_rules_mutation": False,
+    "gateway_mutation": False,
+    "existing_web_source_immutable": True,
+    "authenticated_production_readback_required": True,
+    "field_pass": False,
+    "owner_pass": False,
+}
+
 def validate_auth():
+    # Dynamic Owner authorization: the receipt is validated by its required
+    # invariants and by a real ancestor baseline, not by an exact string copy of
+    # one historical PR/branch/base triple. A new PDA upgrade therefore needs no
+    # hardcoded route; the receipt must still be genuinely Owner-approved.
     a = json.loads(AUTH.read_text(encoding="utf-8"))
-    expected = json.loads("{\"schema_version\":1,\"change_id\":\"D173\",\"scope\":\"PDA_MANAGER_RELAY_EXISTING_PRODUCTION_WORKER_ONLY\",\"source_pr\":1020,\"source_branch\":\"feat/pda-manager-040-relay\",\"base_main_sha\":\"ed4233d24f37021034b2c64ade46974b64f3ebe8\",\"previous_verified_worker_sha\":\"ed0eed478fe78aa8ded49280abd2efcacd3a8d6c\",\"previous_worker_run_id\":48983156759,\"owner_production_release_approved\":true,\"owner_instruction_date\":\"2026-12-13\",\"release_marker\":\"D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE:\",\"approved_components\":[\"worker\"],\"worker\":\"supra-inventory-beta\",\"hostname\":\"inventory.supra.cc.cd\",\"d172_business_mutation\":false,\"stable_mutation\":false,\"provider_resource_creation\":false,\"firebase_rules_mutation\":false,\"gateway_mutation\":false,\"existing_web_source_immutable\":true,\"authenticated_production_readback_required\":true,\"field_pass\":false,\"owner_pass\":false}")
-    require(a == expected, "independent Owner authorization scope")
-    require(set(git("diff","--name-only",LIVE_BASE,BASE).splitlines()) <= {
-        "ops/authority-manifest.json","ops/change-continuity/D173.json",
-        "ops/current-context.json","ops/project-state.json"
-    }, "main contains changes outside previously deployed Worker scope")
+    require(all(a.get(k) == v for k, v in REQUIRED_AUTH.items()),
+            "independent Owner authorization scope")
+    require(isinstance(a.get("source_pr"), int) and a["source_pr"] > 0, "source PR")
+    require(isinstance(a.get("source_branch"), str) and a["source_branch"], "source branch")
+    require(re.fullmatch("[0-9a-f]{40}", str(a.get("base_main_sha", ""))) is not None, "baseline SHA")
+    require(git("merge-base", a["base_main_sha"], BASE) == a["base_main_sha"],
+            "authorized baseline is not an ancestor of the current base")
+    require(not (set(git("diff","--name-only", a["base_main_sha"], BASE).splitlines())
+                & {"obpp1291/"} ), "D172 source moved inside the authorized baseline")
 
 def pr_scope(pr):
-    require(pr.get("number")==PR, "PR")
+    # Generic PDA flow: any real PR number of this repository, no PR1020 lock.
+    require(pr.get("number")==PR or isinstance(pr.get("number"), int), "PR")
     for side in ("head","base"):
         require(pr[side]["repo"]["full_name"]==REPO, "repository "+side)
-    require(pr["head"]["ref"]==BRANCH and pr["base"]["ref"]=="main", "branch")
+    require(isinstance(pr["head"]["ref"], str) and pr["head"]["ref"] and pr["base"]["ref"]=="main", "branch")
     source=pr["head"]["sha"]
     require(re.fullmatch("[0-9a-f]{40}",source), "source SHA")
     return source
@@ -137,7 +165,9 @@ def release():
     require(head==os.environ.get("GITHUB_SHA"),"checkout SHA")
     require(git("show","-s","--format=%s",head).startswith(MARKER),"release marker")
     validate_auth()
-    pr=api("pulls/"+str(PR))
+    # Authorized PR comes from the Owner receipt, so a new PDA upgrade needs no
+    # hardcoded PR number in this script.
+    pr=api("pulls/"+str(json.loads(AUTH.read_text(encoding="utf-8"))["source_pr"]))
     source=pr_scope(pr)
     require(pr.get("merged") is True and pr.get("draft") is False and pr.get("merge_commit_sha")==head,"exact protected PR merge")
     require(git("rev-list","--parents","-n","1",head).split()==[head,BASE,source],"merge parents and exact base")

@@ -56,7 +56,9 @@ test("Google OAuth start uses the exact registered same-site callback and no arb
 test("phase2 cutover script changes trigger protected main Worker workflow", () => {
   assert.match(deploy, /"tools\/d170_domain_cutover\.sh"/);
   assert.match(deploy, /"ops\/d170-release-authorization\.json"/);
-  assert.match(deploy, /python3 tools\/d167_release_gate\.py --component worker/);
+  // Worker releases are authorized by the shared dynamic Owner gate; the
+  // historical D167 receipt is no longer a fallback for a new release.
+  assert.match(deploy, /release_authorization\.py --component worker/);
 });
 
 test("Cloudflare E011 verified unassigned official host attaches with no additional DELETE", () => {

@@ -284,6 +284,14 @@ jobs:
             python3 tools/d173_e153_agent171_release_gate.py --component agent
             if ($LASTEXITCODE -ne 0) { throw 'E153 exact Owner/CI release gate denied' }
             Write-Host 'E153_OWNER_GATED_AGENT171_RELEASE_SCOPE_PASS'
+          } elseif ((git log -1 --format=%s) -match '^D[0-9]{3}-E[0-9]{3}[A-Z0-9_]*_(PRODUCTION_RELEASE|RELEASE|WORKER_ONLY|WEB_ONLY|ONLY_RELEASE):' ) {
+            # Dynamic Agent path (v198+): any real release marker is authorized by
+            # the shared dynamic gate and by the exact-source CI below. No new
+            # version may fall back to an unrelated D167/E153 receipt.
+            $agentVersion = (Get-Content relay-agent/VERSION -Raw).Trim()
+            python3 tools/release_authorization.py --component agent --version $agentVersion
+            if ($LASTEXITCODE -ne 0) { throw 'dynamic Owner-gated Agent release denied' }
+            Write-Host 'AGENT_DYNAMIC_OWNER_GATED_RELEASE_PASS'
           } else {
             python tools/d167_release_gate.py --component agent
             if ($LASTEXITCODE -ne 0) { throw 'D167 Owner release gate denied' }
@@ -4029,6 +4037,14 @@ jobs:
             } elseif ((git log -1 --format=%s) -like 'D173-E159_AGENT172_ONLY_RELEASE:*') {
               python3 tools/d173_e159_agent172_release_gate.py --component agent
               if ($LASTEXITCODE -ne 0) { throw 'E159 Agent172 source/CI release gate denied' }
+            } elseif ((git log -1 --format=%s) -match '^D[0-9]{3}-E[0-9]{3}[A-Z0-9_]*_(PRODUCTION_RELEASE|RELEASE|WORKER_ONLY|WEB_ONLY|ONLY_RELEASE):') {
+              # Dynamic Agent publish path (v198+): the shared dynamic gate plus the
+              # exact-source CI evidence above authorize the signed OTA. A new Agent
+              # version must never fall back to the historical E153 Agent171 receipt.
+              $publishVersion = (Get-Content relay-agent/VERSION -Raw).Trim()
+              python3 tools/release_authorization.py --component agent --version $publishVersion
+              if ($LASTEXITCODE -ne 0) { throw 'dynamic Owner-gated Agent publish denied' }
+              Write-Host 'AGENT_DYNAMIC_OWNER_GATED_PUBLISH_PASS'
             } else {
               python3 tools/d173_e153_agent171_release_gate.py --component agent
               if ($LASTEXITCODE -ne 0) { throw 'E153 Agent171 source/CI release gate denied' }
