@@ -22,6 +22,8 @@ export class PrivilegedAuthError extends Error {
     public readonly status: number,
     message: string,
     public readonly retryAfterSeconds = 0,
+    public readonly correlationId = "",
+    public readonly cooldownSeconds = 0,
   ) {
     super(message);
   }
@@ -88,7 +90,7 @@ async function issueCodeState(
   user: PrivilegedAuthUser,
   code: string,
   bypassCooldown: boolean,
-): Promise<{ revision: number; expires_at: string }> {
+): Promise<{ revision: number; expires_at: string; correlation_id: string }> {
   const codeHash = await sha256(`${user.user_id}:${code}`);
   const response = await core(env).fetch("https://inventory-core.internal/privileged-auth/issue", {
     method: "POST",
@@ -102,6 +104,8 @@ async function issueCodeState(
   const payload = (await response.json()) as {
     revision?: number;
     expires_at?: string;
+    correlation_id?: string;
+    cooldown_seconds?: number;
     error?: string;
     retry_after_seconds?: number;
   };
@@ -111,11 +115,14 @@ async function issueCodeState(
       response.status,
       response.status === 429 ? "Mã vừa được gửi. Vui lòng dùng mã mới nhất trong email." : "Không tạo được mã một lần.",
       Number(payload.retry_after_seconds || 0),
+      String(payload.correlation_id || ""),
+      Number(payload.cooldown_seconds || 0),
     );
   }
   return {
     revision: Number(payload.revision || 0),
     expires_at: String(payload.expires_at || ""),
+    correlation_id: String(payload.correlation_id || ""),
   };
 }
 
@@ -135,15 +142,16 @@ export async function sendPrivilegedOneTimeCode(
   env: PrivilegedAuthEnv,
   user: PrivilegedAuthUser,
   bypassCooldown = false,
-): Promise<{ expires_at: string }> {
+): Promise<{ expires_at: string; correlation_id: string; delivery: { channel: string; status: string; provider_message_id: string } }> {
   if (!isPrivilegedOneTimeUser(user)) {
     throw new PrivilegedAuthError("NOT_PRIVILEGED_ONE_TIME_ACCOUNT", 403, "Tài khoản không dùng mã một lần.");
   }
   const username = privilegedLoginName(user);
   const code = randomFourDigits();
   const stored = await issueCodeState(env, user, code, bypassCooldown);
+  let delivery:{channel:string;status:string;provider_message_id:string};
   try {
-    await sendProjectEmail(
+    const sent=await sendProjectEmail(
       env,
       PROJECT_ADMIN_EMAIL,
       `MẬT KHẨU BÁO HÀNG ${username} - ${code}`,
@@ -157,15 +165,18 @@ export async function sendPrivilegedOneTimeCode(
         "Không chuyển tiếp email này cho người không có quyền.",
       ].join("\r\n"),
     );
+    delivery={channel:sent.channel,status:sent.status,provider_message_id:sent.provider_message_id};
   } catch (error) {
     await cancelIssuedCode(env, user, stored.revision);
     throw new PrivilegedAuthError(
       "PRIVILEGED_CODE_EMAIL_FAILED",
       503,
       error instanceof Error ? error.message : "Không gửi được email mã một lần.",
+      0,
+      stored.correlation_id,
     );
   }
-  return { expires_at: stored.expires_at };
+  return { expires_at: stored.expires_at, correlation_id: stored.correlation_id, delivery };
 }
 
 export async function verifyPrivilegedProof(

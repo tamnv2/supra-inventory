@@ -89,7 +89,7 @@ export async function sendProjectEmail(
   to: string,
   subject: string,
   textBody: string,
-): Promise<void> {
+): Promise<{channel:"cloudflare_email"|"gmail";status:"sent";provider_message_id:string}> {
   const email = String(to || "").trim();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error("MAIL_RECIPIENT_INVALID");
   // Preserve recipient, UTF-8 subject and plaintext body passed by every existing OTP/recovery caller.
@@ -99,7 +99,8 @@ export async function sendProjectEmail(
     if (sender !== "no-reply@supra.cc.cd") throw new Error("PROJECT_MAIL_SENDER_NOT_AUTHORIZED");
     if (!env.EMAIL) throw new Error("PROJECT_MAIL_SERVICE_NOT_READY");
     try {
-      await env.EMAIL.send({ from: sender, to: email, subject, text: textBody });
+      const delivered = await env.EMAIL.send({ from: sender, to: email, subject, text: textBody });
+      return {channel:"cloudflare_email",status:"sent",provider_message_id:String(delivered?.messageId||"")};
     } catch (error) {
       const code = error && typeof error === "object" && "code" in error
         ? String((error as { code?: string }).code || "") : "PROVIDER_ERROR";
@@ -107,7 +108,6 @@ export async function sendProjectEmail(
       // A failed Cloudflare delivery must never silently create a second Gmail OTP email.
       throw new Error("PROJECT_MAIL_SEND_FAILED_" + (safe || "PROVIDER_ERROR"));
     }
-    return;
   }
   const token = await refreshGoogleAccessToken(env);
   const raw = [
@@ -128,4 +128,7 @@ export async function sendProjectEmail(
     try { payload = await response.json(); } catch { payload = null; }
     throw new Error(gmailFailureCode(response.status, payload));
   }
+  let providerMessageId="";
+  try{const payload=await response.json() as {id?:string};providerMessageId=String(payload?.id||"");}catch{/* provider accepted but returned no id */}
+  return {channel:"gmail",status:"sent",provider_message_id:providerMessageId};
 }

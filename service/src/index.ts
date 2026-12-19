@@ -355,6 +355,9 @@ function privilegedAuthErrorResponse(error: unknown): Response {
       error: error.code,
       message: error.message,
       ...(error.retryAfterSeconds > 0 ? { retry_after_seconds: error.retryAfterSeconds } : {}),
+      ...(error.correlationId ? { correlation_id: error.correlationId } : {}),
+      ...(error.cooldownSeconds > 0 ? { cooldown_seconds: error.cooldownSeconds } : {}),
+      ...(error.code === "PRIVILEGED_CODE_EMAIL_FAILED" ? { delivery_status: "failed" } : {}),
     }, error.status);
   }
   return json({ error: "PRIVILEGED_AUTH_UNAVAILABLE", message: "Không xử lý được xác thực một lần." }, 503);
@@ -373,6 +376,10 @@ async function requestPrivilegedCode(request: Request, env: Env): Promise<Respon
     return json({
       status: "code_sent",
       expires_at: issued.expires_at,
+      correlation_id: issued.correlation_id,
+      delivery: { channel: issued.delivery.channel, status: issued.delivery.status },
+      delivery_status: issued.delivery.status,
+      cooldown_seconds: 60,
       message: "Đã gửi mật khẩu một lần tới email quản trị.",
     }, 202);
   } catch (error) {
@@ -2901,7 +2908,7 @@ export default {
 
       // PDA Manager has its own narrow authenticated boundary. Never reuse
       // Web interactive sessions or forward caller-provided actor headers.
-      const pdamAuth = /^\/api\/pda-manager\/auth\/(login|code|logout|restore|forget|totp-begin|totp-confirm|totp-login|business-proof|condition-update)$/.exec(url.pathname);
+      const pdamAuth = /^\/api\/pda-manager\/auth\/(login|code|resend|logout|restore|forget|totp-begin|totp-confirm|totp-login|business-proof|condition-update)$/.exec(url.pathname);
       const pdamEligible=(user:InternalUser|null|undefined):user is InternalUser=>pdaManagerRoleAllowed(user);
       if(pdamAuth){
         if(request.method!=="POST")return json({error:"METHOD_NOT_ALLOWED"},405);
@@ -2929,11 +2936,11 @@ export default {
           const operator=await getUserById(env,actor);
           if(!pdamEligible(operator))return json({error:"PDA_MANAGER_OPERATOR_REQUIRED"},403);
           if(pdamAuth[1]==="business-proof"&&privilegedLoginName(operator)!=="tamnv2")return json({error:"OWNER_REQUIRED"},403);
-          const data=await request.json().catch(()=>null) as {code?:unknown;device_key?:unknown;serial?:unknown;broken?:unknown;damaged?:unknown;expected_revision?:unknown}|null;
+          const data=await request.json().catch(()=>null) as {code?:unknown;device_key?:unknown;serial?:unknown;broken?:unknown;damaged?:unknown;condition?:unknown;condition_state?:unknown;expected_revision?:unknown}|null;
           if(!data||typeof data.code!=="string"||!/^\d{6}$/.test(data.code))return json({error:"INVALID_CREDENTIALS"},401);
-          return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/auth/"+pdamAuth[1],{method:"POST",headers:{"content-type":"application/json","x-pdam-actor":operator.user_id},body:JSON.stringify({token,code:data.code,...(pdamAuth[1]==="condition-update"?{device_key:data.device_key,serial:data.serial,broken:data.broken,damaged:data.damaged,expected_revision:data.expected_revision}:{})})});
+          return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/auth/"+pdamAuth[1],{method:"POST",headers:{"content-type":"application/json","x-pdam-actor":operator.user_id},body:JSON.stringify({token,code:data.code,...(pdamAuth[1]==="condition-update"?{device_key:data.device_key,serial:data.serial,broken:data.broken,damaged:data.damaged,condition:data.condition,condition_state:data.condition_state,expected_revision:data.expected_revision}:{})})});
         }
-        if(pdamAuth[1]==="code"){
+        if(pdamAuth[1]==="code"||pdamAuth[1]==="resend"){
           // Launcher Manager v1.0.14 asks for the one-time email code before
           // it has a bearer token. Resolve the same Manager login and only
           // disclose generic failures; OTP delivery is itself email-bound.
@@ -2946,7 +2953,7 @@ export default {
           if(!isPrivilegedOneTimeUser(user))return json({error:"PDA_MANAGER_PASSWORD_REQUIRED"},409);
           try{
             const issued=await sendPrivilegedOneTimeCode(env,user,false);
-            return json({status:"code_sent",expires_at:issued.expires_at},202);
+            return json({status:"code_sent",expires_at:issued.expires_at,correlation_id:issued.correlation_id,delivery:{channel:issued.delivery.channel,status:issued.delivery.status},delivery_status:issued.delivery.status,cooldown_seconds:60,resend:pdamAuth[1]==="resend"},202);
           }catch(error){
             return privilegedAuthErrorResponse(error);
           }
@@ -3084,8 +3091,8 @@ export default {
         }catch{await abort();return json({error:"SSO_EXCHANGE_NOT_CONFIRMED"},409,{"cache-control":"no-store"});}
       }
       // END PDA_SESSION_LINK_QA_ONLY
-      const pdamAdmin = /^\/api\/agent\/pda-manager\/v1\/(employee|register|enroll|sync|ack|limit|policy|return|resolve-conflict|fleet-key|rotate-fleet-key|setup-ticket|pending-devices|approve-device|reset-device-approval|delete-device|maintenance-request|maintenance-status|timed-lock|notice-send|notice-status|apk-create|apk-upload|apk-dispatch|apk-status|apk-cancel)$/.exec(url.pathname);
-      const pdamDevice = /^\/api\/pda\/manager\/v1\/(employee-preview|sync|apps|borrow|offline-borrow|return-ack|conflict-ack|local-policy|maintenance-claim|maintenance-result|maintenance-device-status|notice-ack|apk-chunk|apk-result)$/.exec(url.pathname);
+      const pdamAdmin = /^\/api\/agent\/pda-manager\/v1\/(employee|register|enroll|sync|ack|limit|policy|policy-preview|return|resolve-conflict|fleet-key|rotate-fleet-key|setup-ticket|pending-devices|approve-device|reset-device-approval|delete-device|soft-delete|force-return|force-recall|condition-review|manual-assets|add-asset|launcher-handover|launcher-revoke|audit-list|maintenance-request|maintenance-status|timed-lock|notice-send|notice-status|apk-create|apk-upload|apk-dispatch|apk-status|apk-cancel)$/.exec(url.pathname);
+      const pdamDevice = /^\/api\/pda\/manager\/v1\/(employee-preview|sync|apps|charge-event|borrow|offline-borrow|return-ack|conflict-ack|local-policy|maintenance-claim|maintenance-result|maintenance-device-status|notice-ack|apk-chunk|apk-result)$/.exec(url.pathname);
       if (pdamAdmin || pdamDevice) {
         if(request.method!=="POST")return json({error:"METHOD_NOT_ALLOWED"},405);
         const headers=new Headers({"content-type":"application/json"});
@@ -3099,7 +3106,7 @@ export default {
           const operator=await getUserById(env,actor);
           if(!pdamEligible(operator))return json({error:"PDA_MANAGER_OPERATOR_REQUIRED"},403);
           if(pdamAdmin[1]==="rotate-fleet-key"&&privilegedLoginName(operator)!=="tamnv2")return json({error:"OWNER_REQUIRED"},403);
-          if(pdamAdmin[1]==="delete-device"||pdamAdmin[1].startsWith("maintenance-")||pdamAdmin[1].startsWith("apk-")){
+          if(pdamAdmin[1]==="delete-device"||pdamAdmin[1]==="soft-delete"||pdamAdmin[1].startsWith("launcher-")||pdamAdmin[1].startsWith("maintenance-")||pdamAdmin[1].startsWith("apk-")){
             if(privilegedLoginName(operator)!=="tamnv2")return json({error:"OWNER_REQUIRED"},403);
             const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(token))),x=>x.toString(16).padStart(2,"0")).join("");
             headers.set("x-pdam-maintenance-auth",hash);
