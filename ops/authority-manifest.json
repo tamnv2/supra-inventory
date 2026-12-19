@@ -260,7 +260,7 @@
    "otherwise main canonical journal"
   ],
   "active_working_change_id": "D173",
-  "active_working_pr": 1053,
+  "active_working_pr": 1054,
   "ref_rule": "CLEAN_BASELINE_PR1053_CONTROL_PLANE_ONLY__NO_AUTO_MERGE__NO_LIVE_DEPLOY__D172_HOLD__STABLE_OWNER_GATED",
   "freshness": "2026_12_19_CLEAN_BASELINE",
   "conflict_rule": "E126_OWNER_DOCS_BACKLOG_ONLY__NO_CODE_OR_RELEASE__E125_AGENT165_TECH_PASS_UNCHANGED__D172_HOLD__STABLE_OWNER_GATED",

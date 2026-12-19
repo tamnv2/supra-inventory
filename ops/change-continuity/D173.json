@@ -4,7 +4,7 @@
  "source_repo": "tamnv2/supra-inventory",
  "change_id": "D173",
  "working_branch": "chore/unblock-future-upgrades-and-prune-workflows",
- "pr": 1053,
+ "pr": 1054,
  "accepted_base": "D171_LIMITED_OWNER_PASS",
  "last_checkpoint": {
   "id": "D173-E550",
@@ -12,7 +12,7 @@
   "summary": "Pruned 18 obsolete workflows and replaced the four per-release hardcoded upgrade traps with Owner-gated dynamic routes; control-plane only, no live deploy.",
   "status": "CONTROL_PLANE_ONLY_PR_OPEN__OWNER_GATED_DYNAMIC_ROUTES__NO_AUTO_MERGE__NO_LIVE_DEPLOY__D172_HOLD__STABLE_OWNER_GATED",
   "branch": "chore/unblock-future-upgrades-and-prune-workflows",
-  "pr": 1053,
+  "pr": 1054,
   "field_pass": false,
   "owner_pass": false
  },

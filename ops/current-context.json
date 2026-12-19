@@ -47,7 +47,7 @@
  },
  "current_governance_work": {
   "checkpoint_id": "D173-E550",
-  "pr": 1053,
+  "pr": 1054,
   "branch": "chore/unblock-future-upgrades-and-prune-workflows",
   "status": "PR_OPEN__CONTROL_PLANE_ONLY__OWNER_GATED_DYNAMIC_RELEASE_ROUTES__NO_AUTO_MERGE__NO_LIVE_DEPLOY__D172_HOLD__STABLE_OWNER_GATED",
   "owner_code_approved": true,
