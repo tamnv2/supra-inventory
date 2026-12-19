@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -92,6 +93,18 @@ def main():
     }
     for k, v in expected.items():
         if auth.get(k) != v: deny("AUTH_" + k)
+    if args.preflight:
+        version = (ROOT / "relay-agent/VERSION").read_text().strip()
+        agent = (ROOT / "relay-agent/AgentConfig.cs").read_text(encoding="utf-8")
+        project = (ROOT / "relay-agent/SupraInventoryRelayAgent.csproj").read_text(encoding="utf-8")
+        host = (ROOT / "relay-agent/AgentBrowserBundle.cs").read_text(encoding="utf-8")
+        build = re.search(r"AgentBuild\s*=\s*(\d+);", agent)
+        if not version.isdigit() or int(version) < 197 or not build or build.group(1) != version:
+            deny("AGENT_VERSION_CONSISTENCY")
+        if f"0.{version}.0.0" not in project or "RequiredHostBuild = 14;" not in host:
+            deny("AGENT_HOST14_CONSISTENCY")
+        print("D173_E278_SCOPED_PREFLIGHT_PASS")
+        return
     if (ROOT / "relay-agent/VERSION").read_text().strip() != "194":
         deny("VERSION_194_REQUIRED")
     agent = (ROOT / "relay-agent/AgentConfig.cs").read_text(encoding="utf-8")

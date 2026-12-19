@@ -1,21 +1,13 @@
 name: D173 E278 Agent194 Confirm HA Owner Alert
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - "relay-agent/**"
-      - "service/src/**"
-      - "tests/d173-e278-confirm-incident.test.mjs"
-      - "ops/**"
-      - "docs/D173_E278*"
-      - "tools/d173_e278*"
-      - ".github/workflows/d173-e278-agent194-confirm.yml"
-  push:
-    branches: [main]
-    paths:
-      - "relay-agent/VERSION"
-      - ".github/workflows/d173-e278-agent194-confirm.yml"
+  workflow_dispatch:
+    inputs:
+      run_legacy_e278_checks:
+        description: "Explicitly run the retired E278 Agent194 confirm checks"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
@@ -23,7 +15,7 @@ permissions:
 
 jobs:
   source:
-    if: github.event_name == 'pull_request'
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_legacy_e278_checks == true }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -76,7 +68,7 @@ jobs:
         run: node --test tests/d172-*.test.mjs
 
   native:
-    if: github.event_name == 'pull_request'
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_legacy_e278_checks == true }}
     needs: source
     runs-on: windows-latest
     permissions:

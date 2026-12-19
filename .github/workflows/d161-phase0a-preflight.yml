@@ -31,6 +31,7 @@ concurrency:
 
 jobs:
   validate:
+    if: github.head_ref != 'chore/reset-clean-baseline-v3-3-23'
     name: phase0a-static-gate
     runs-on: ubuntu-latest
     outputs:

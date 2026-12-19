@@ -161,6 +161,18 @@ def main() -> None:
                 or proof.get("rust_all_cancelled") is not True
                 or proof.get("field_pass") is not False or proof.get("owner_pass") is not False):
             fail("D173-E539 final Agent195 release proof mismatch")
+    elif agent == "relay-agent-v197":
+        proof = state.get("d173_e543_agent197", {}).get("release_evidence", {})
+        if (state.get("d173_e543_agent197", {}).get("release_pass") is not True
+                or proof.get("tag") != agent
+                or proof.get("exe_sha256") != production.get("agent", {}).get("sha256")
+                or proof.get("exe_sha256") != "2bab273df4176f9df32ea13cd98a1373078d9cbe155f9cf0e92d827e47d1f10f"
+                or proof.get("host_build") != 14 or proof.get("release_id") != 483049949
+                or proof.get("source_sha") != "64757d4c09650bb0f568a8bb6d25fe82ae01aec3"
+                or proof.get("verified_main_baseline_sha") != "39219fe577ff27fbcba4eef26a0979e3ad740d53"
+                or proof.get("tag_channel_asset_match") is not True
+                or proof.get("field_pass") is not False or proof.get("owner_pass") is not False):
+            fail("D173-E543 Agent197 clean baseline release proof mismatch")
     elif state.get("d173_e185", {}).get("agent_release_tag") != agent:
         fail("latest verified D173-E185 historical Agent release proof mismatch")
     if not web_version or f"WEB_{web_version.replace('.', '_')}" not in cs.get("web", ""):

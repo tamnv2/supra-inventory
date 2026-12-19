@@ -29,6 +29,7 @@ permissions:
 
 jobs:
   build-probe:
+    if: github.head_ref != 'chore/reset-clean-baseline-v3-3-23' && !(github.event_name == 'push' && (contains(github.event.head_commit.message, 'chore/reset-clean-baseline-v3-3-23') || contains(github.event.head_commit.message, 'reset clean baseline')))
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

@@ -3,16 +3,16 @@
   "project_key": "supra-inventory",
   "source_repo": "tamnv2/supra-inventory",
   "change_id": "D173",
-  "working_branch": "docs/d173-e543-agent195-search-stall-field-intake",
-  "pr": 1033,
+  "working_branch": "chore/reset-clean-baseline-v3-3-23",
+  "pr": 1053,
   "accepted_base": "D171_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D173-E548",
-    "date_vn": "2026-12-15",
-    "summary": "Agent197 exact mandatory CI PASS; all 13 historical failures reviewed; final metadata CI and protected release pending",
-    "status": "E543_SCOPED_CI_PASS__BASELINE_FAILURE_REVIEW_COMPLETE__EXACT_FINAL_CI_RELEASE_PENDING",
-    "branch": "docs/d173-e543-agent195-search-stall-field-intake",
-    "pr": 1033,
+    "id": "D173-E549",
+    "date_vn": "2026-12-19",
+    "summary": "Owner clean baseline main 39219fe5 (Web 3.3.23 / APK beta-vc128 / Agent v197); old D172 PRs closed; baseline PR1053 control-plane only with exact-head checks authoritative in PR, no auto-merge or live deploy.",
+    "status": "CLEAN_BASELINE_PR1053_OPEN__CONTROL_PLANE_ONLY__EXACT_HEAD_RESULTS_IN_PR_CHECKS__NO_AUTO_MERGE__NO_LIVE_DEPLOY__D172_HOLD__STABLE_OWNER_GATED",
+    "branch": "chore/reset-clean-baseline-v3-3-23",
+    "pr": 1053,
     "field_pass": false,
     "owner_pass": false
   },
@@ -12516,6 +12516,21 @@
       ],
       "next_action": "Verify this metadata-only commit and new exact CI; if all mandatory gates and historical failure signatures match, protected exact PR merge with E543 release marker and verify v197 tag, EXE and OTA rollback/readback. FIELD/OWNER pending.",
       "evidence": "https://github.com/tamnv2/supra-inventory/pull/1033; https://github.com/tamnv2/supra-inventory/actions/runs/49514641279; https://github.com/tamnv2/supra-inventory/actions/runs/49514639747; https://github.com/tamnv2/supra-inventory/actions/runs/49514640342; https://github.com/tamnv2/supra-inventory/actions/runs/49514641415; https://github.com/tamnv2/supra-inventory/actions/runs/49514639667; https://github.com/tamnv2/supra-inventory/actions/runs/49514639821"
+    },
+    {
+      "id": "D173-E549",
+      "date_vn": "2026-12-19",
+      "kind": "STATUS",
+      "topic": "Owner clean baseline main 39219fe5 (Web 3.3.23 / APK beta-vc128 / Agent v197); old D172 PRs closed",
+      "status": "CLEAN_BASELINE_PR1053_CONTROL_PLANE_ONLY__EXACT_HEAD_RESULTS_IN_PR_CHECKS__NO_AUTO_MERGE__NO_LIVE_DEPLOY__D172_HOLD__STABLE_OWNER_GATED",
+      "owner_approval": true,
+      "facts": [
+        "Owner clean baseline main 39219fe577ff27fbcba4eef26a0979e3ad740d53: Web 3.3.23, signed APK beta-vc128, Agent relay-agent-v197, Worker 39219fe5; D172 independent PENDING/HOLD; Stable OWNER-GATED.",
+        "Old D172 PRs #880 #884 #998 #1000 #1009 are CLOSED without merge; no PR is merged by this baseline work and no live deploy is triggered.",
+        "PR1053 is control-plane only: D172/D173-E278/PDA gates, deploy-beta, legacy CI guards and canonical ops state. No application code changed under service/**, Web 3.3.23, APK vc128, Agent v197 or obpp1291/**."
+      ],
+      "next_action": "Verify exact-head CI on PR1053 and merge only after Owner review; never auto-merge or deploy live.",
+      "evidence": "https://github.com/tamnv2/supra-inventory/pull/1053; main 39219fe577ff27fbcba4eef26a0979e3ad740d53"
     }
   ],
   "resume": {

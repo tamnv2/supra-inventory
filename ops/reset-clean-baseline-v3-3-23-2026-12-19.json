@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "project_key": "supra-inventory",
+  "change_id": "D173",
+  "date_vn": "2026-12-19",
+  "baseline": {
+    "main_sha": "39219fe577ff27fbcba4eef26a0979e3ad740d53",
+    "web_version": "3.3.23",
+    "android_tag": "beta-vc128",
+    "agent_tag": "relay-agent-v197",
+    "worker_commit": "39219fe577ff27fbcba4eef26a0979e3ad740d53",
+    "d172": "PENDING_HOLD",
+    "stable": "OWNER_GATED"
+  },
+  "pr": 1053,
+  "branch": "chore/reset-clean-baseline-v3-3-23",
+  "scope": "CONTROL_PLANE_ONLY_NO_APPLICATION_CODE_NO_LIVE_DEPLOY",
+  "d172_old_prs_closed": [
+    880,
+    884,
+    998,
+    1000,
+    1009
+  ],
+  "auto_merge": false,
+  "live_deploy_triggered": false,
+  "merge_triggers_wrangler_deploy": false,
+  "release_gates": {
+    "d172_release": "OWNER_WORKFLOW_DISPATCH_ONLY",
+    "d173_e278": "AGENT197_COMPATIBLE_OR_WORKFLOW_DISPATCH_ONLY",
+    "pda_spec_locked_release": "BASELINE_39219FE5_SHA_LOCK_UNCHANGED",
+    "deploy_beta": "PUSH_TO_MAIN_DOES_NOT_DEPLOY_WORKER"
+  },
+  "field_pass": false,
+  "owner_pass": false
+}

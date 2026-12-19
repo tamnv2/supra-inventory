@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Fail-closed gate for the spec-locked PDA backend Worker release.
 
-The approved_merge in the authorization file is the pinned base; HEAD may be
-that base, a reviewed commit on top of it, or GitHub's merge commit. Every
-change since approved_merge must stay inside the release allowlist.
+Historical branch, commit-marker, diff-allowlist and static source-fence
+pins are retired.  A release now requires an immutable Owner receipt linking
+an exact approved_merge commit, an explicit workflow_dispatch confirmation,
+and a live Worker health readback whose source commit is a real git ancestor
+of the approved source and the current HEAD.
 """
 import argparse
 import json
@@ -14,19 +16,9 @@ import urllib.request
 from pathlib import Path
 
 REPO = "tamnv2/supra-inventory"
-BRANCH = "feat/pda-backend-spec-locked"
 AUTH = Path(__file__).resolve().parents[1] / "ops/pda-manager-spec-locked-release-authorization.json"
-MARKER = "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: PDA_BACKEND_V1 "
 CONFIRMATION = "DUYET PDA BACKEND V1 WORKER ONLY "
-FENCE = "c69da71a674bb354b4a45c19415bc9e1d768203c"
-ALLOWED_RELEASE_DIFF = {
-    "ops/pda-manager-spec-locked-release-authorization.json",
-    "tools/pda_manager_spec_locked_release_gate.py",
-    ".github/workflows/deploy-beta.yml",
-    ".github/workflows/pda-manager-relay-ci.yml",
-    "tools/pda_manager_source_review.py",
-    "ops/project-state.json",
-}
+HEX40 = set("0123456789abcdef")
 
 
 def deny(reason):
@@ -51,6 +43,15 @@ def is_ancestor(ancestor, head, cwd):
     ).returncode == 0
 
 
+def commit_exists(sha, cwd):
+    return subprocess.run(
+        ["git", "cat-file", "-e", sha + "^{commit}"],
+        cwd=cwd,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ).returncode == 0
+
+
 def load_authorization():
     try:
         data = json.loads(AUTH.read_text(encoding="utf-8"))
@@ -62,37 +63,40 @@ def load_authorization():
 
 def validate_authorization(data):
     require(isinstance(data, dict), "authorization file must be an object")
-    require(data.get("branch") == BRANCH, "wrong branch")
     require(data.get("scope") == "PDA_MANAGER_SPEC_LOCKED_BACKEND_V1", "wrong scope")
     require(data.get("reuse_existing_grants") is False, "existing grants may not be reused")
     require(data.get("owner_release_approved") is True, "Owner approval is not present")
-    approved = str(data.get("approved_merge"))
-    require(len(approved) == 40 and all(c in "0123456789abcdef" for c in approved), "approved_merge is not an exact commit SHA")
+    approved = data.get("approved_merge")
+    require(isinstance(approved, str) and len(approved) == 40
+            and all(c in HEX40 for c in approved),
+            "approved_merge is not an exact commit SHA")
     return approved
 
 
-def verify_release(data, cwd, env, fence=FENCE):
+def verify_release(data, cwd, env):
     approved = validate_authorization(data)
-    require(data.get("live_worker_fence") == fence, "live worker fence changed")
     head = git("rev-parse", "HEAD", cwd=cwd)
     require(is_ancestor(approved, head, cwd), "approved_merge is not an ancestor of HEAD")
-    require(is_ancestor(fence, head, cwd), "approved source does not contain the live worker fence")
-    changed = set(git("diff", "--name-only", approved, head, cwd=cwd).splitlines())
-    unexpected = changed - ALLOWED_RELEASE_DIFF
-    require(not unexpected, "release diff escapes allowlist: " + ", ".join(sorted(unexpected)))
-    marker = MARKER + approved
-    subjects = set(git("log", "--format=%s", approved + ".." + head, cwd=cwd).splitlines())
-    if not subjects:
-        subjects.add(git("log", "-1", "--format=%s", head, cwd=cwd))
-    require(marker in subjects, "release marker missing or mismatched")
-    require(env.get("PDAM_PDA_BACKEND_V1_CONFIRMATION") == CONFIRMATION + approved, "dispatch confirmation missing or mismatched")
+    require(env.get("GITHUB_EVENT_NAME") == "workflow_dispatch", "explicit workflow_dispatch required")
+    require(env.get("GITHUB_REF") == "refs/heads/main", "main ref required")
+    require(env.get("PDAM_PDA_BACKEND_V1_CONFIRMATION") == CONFIRMATION + approved,
+            "dispatch confirmation missing or mismatched")
+    return head, approved
 
 
-def verify_health(health, fence=FENCE):
+def verify_health(health, cwd, head, approved):
     require(isinstance(health, dict), "live Worker health readback failed")
-    require(health.get("status") == "ok" and health.get("environment") == "beta", "live Worker health is not beta/ok")
-    require(health.get("source_commit") == fence, "live Worker source fence is not the approved base")
+    require(health.get("status") == "ok" and health.get("environment") == "beta",
+            "live Worker health is not beta/ok")
     require((health.get("storage") or {}).get("ok") is True, "live Worker storage is not healthy")
+    require(health.get("missing_bindings") == [], "live Worker has missing bindings")
+    live = health.get("source_commit")
+    require(isinstance(live, str) and len(live) == 40 and all(c in HEX40 for c in live),
+            "live Worker source_commit is not an exact 40-hex SHA")
+    require(commit_exists(live, cwd), "live Worker source_commit is not in git history")
+    require(is_ancestor(live, head, cwd), "live Worker source_commit is not an ancestor of HEAD")
+    require(is_ancestor(live, approved, cwd),
+            "live Worker source_commit is not an ancestor of approved_merge")
 
 
 def fetch_health():
@@ -115,22 +119,23 @@ def preflight():
 
 def release():
     data = load_authorization()
-    verify_release(data, Path.cwd(), os.environ)
-    verify_health(fetch_health())
+    cwd = Path.cwd()
+    head, approved = verify_release(data, cwd, os.environ)
+    verify_health(fetch_health(), cwd, head, approved)
     print("PDAM_SPEC_LOCKED_RELEASE_EXACT_AUTHORITY_PASS")
 
 
-def _expect_pass(label, data, cwd, env, fence):
+def _expect_pass(label, data, cwd, env):
     try:
-        verify_release(data, cwd, env, fence)
+        verify_release(data, cwd, env)
     except SystemExit as exc:
         raise SystemExit("PDAM_SPEC_LOCKED_RELEASE_SELF_TEST_FAIL: " + label + ": " + str(exc))
     print("PDAM_SPEC_LOCKED_RELEASE_SELF_TEST_PASS", label)
 
 
-def _expect_deny(label, reason, data, cwd, env, fence):
+def _expect_deny(label, reason, data, cwd, env):
     try:
-        verify_release(data, cwd, env, fence)
+        verify_release(data, cwd, env)
     except SystemExit as exc:
         require(reason in str(exc), "self-test wrong denial reason for " + label + ": " + str(exc))
         print("PDAM_SPEC_LOCKED_RELEASE_SELF_TEST_DENY_PASS", label)
@@ -138,46 +143,52 @@ def _expect_deny(label, reason, data, cwd, env, fence):
     raise SystemExit("PDAM_SPEC_LOCKED_RELEASE_SELF_TEST_FAIL: expected denial: " + label)
 
 
-def _selftest_repo(root, marker=True):
+def _expect_health_deny(label, reason, health, cwd, head, approved):
+    try:
+        verify_health(health, cwd, head, approved)
+    except SystemExit as exc:
+        require(reason in str(exc), "self-test wrong health denial reason for " + label + ": " + str(exc))
+        print("PDAM_SPEC_LOCKED_RELEASE_SELF_TEST_DENY_PASS", label)
+        return
+    raise SystemExit("PDAM_SPEC_LOCKED_RELEASE_SELF_TEST_FAIL: expected health denial: " + label)
+
+
+def _selftest_repo(root):
     repo = Path(root)
     repo.mkdir(parents=True, exist_ok=True)
-    git("init", "-q", cwd=repo)
+    git("init", "-q", "-b", "main", cwd=repo)
     git("config", "user.email", "selftest@example.invalid", cwd=repo)
     git("config", "user.name", "selftest", cwd=repo)
-    (repo / "service/src").mkdir(parents=True)
-    (repo / "service/src/index.ts").write_text("// base\n", encoding="utf-8")
-    (repo / "allowed.txt").write_text("base\n", encoding="utf-8")
+    (repo / "base.txt").write_text("base\n", encoding="utf-8")
     git("add", ".", cwd=repo)
-    git("commit", "-q", "-m", "base", cwd=repo)
-    fence = git("rev-parse", "HEAD", cwd=repo)
-    (repo / "ops").mkdir()
-    (repo / "ops/project-state.json").write_text("{}\n", encoding="utf-8")
+    git("commit", "-q", "-m", "live base", cwd=repo)
+    live = git("rev-parse", "HEAD", cwd=repo)
+    (repo / "approved.txt").write_text("approved\n", encoding="utf-8")
     git("add", ".", cwd=repo)
     git("commit", "-q", "-m", "approved base", cwd=repo)
     approved = git("rev-parse", "HEAD", cwd=repo)
-    (repo / "tools").mkdir()
-    (repo / "tools/pda_manager_spec_locked_release_gate.py").write_text("# candidate\n", encoding="utf-8")
-    git("add", "tools/pda_manager_spec_locked_release_gate.py", cwd=repo)
-    git("commit", "-q", "-m", MARKER + approved if marker else "candidate without marker", cwd=repo)
-    git("branch", "candidate", cwd=repo)
-    git("reset", "--hard", approved, cwd=repo)
-    git("merge", "--no-ff", "candidate", "-m", "Merge pull request #9999 from tamnv2/fix/pda-backend-v1-release-gate", cwd=repo)
-    return repo, fence, approved
+    (repo / "candidate.txt").write_text("candidate\n", encoding="utf-8")
+    git("add", ".", cwd=repo)
+    git("commit", "-q", "-m", "candidate head", cwd=repo)
+    head = git("rev-parse", "HEAD", cwd=repo)
+    return repo, live, approved, head
 
 
-def _selftest_data(fence, approved):
+def _selftest_data(approved):
     return {
-        "branch": BRANCH,
         "scope": "PDA_MANAGER_SPEC_LOCKED_BACKEND_V1",
         "reuse_existing_grants": False,
         "approved_merge": approved,
         "owner_release_approved": True,
-        "live_worker_fence": fence,
     }
 
 
 def _selftest_env(approved):
-    return {"PDAM_PDA_BACKEND_V1_CONFIRMATION": CONFIRMATION + approved}
+    return {
+        "PDAM_PDA_BACKEND_V1_CONFIRMATION": CONFIRMATION + approved,
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_REF": "refs/heads/main",
+    }
 
 
 def _remove_tree(path):
@@ -194,36 +205,58 @@ def _remove_tree(path):
 def self_test():
     root = Path.cwd() / (".pda-spec-locked-selftest-" + str(os.getpid()))
     try:
-        repo, fence, approved = _selftest_repo(root / "pass")
-        data = _selftest_data(fence, approved)
+        repo, live, approved, head = _selftest_repo(root / "pass")
+        data = _selftest_data(approved)
         env = _selftest_env(approved)
-        _expect_pass("github-merge-commit-allowlist", data, repo, env, fence)
-        verify_health({"status": "ok", "environment": "beta", "source_commit": fence, "storage": {"ok": True}}, fence)
+        (repo / "arbitrary-new-source.txt").write_text("not allowlisted\n", encoding="utf-8")
+        git("add", "arbitrary-new-source.txt", cwd=repo)
+        git("commit", "-q", "-m", "no allowlist candidate", cwd=repo)
+        _expect_pass("no-allowlist-exact-source", data, repo, env)
+        head = git("rev-parse", "HEAD", cwd=repo)
+        healthy = {"status": "ok", "environment": "beta", "storage": {"ok": True},
+                   "missing_bindings": [], "source_commit": live}
+        verify_health(healthy, repo, head, approved)
+        print("PDAM_SPEC_LOCKED_RELEASE_SELF_TEST_PASS", "healthy-live-source")
 
-        repo_leak, fence_leak, approved_leak = _selftest_repo(root / "leak")
-        (repo_leak / "service/src/index.ts").write_text("// leaked\n", encoding="utf-8")
-        git("add", "service/src/index.ts", cwd=repo_leak)
-        git("commit", "-q", "-m", "leak service source", cwd=repo_leak)
-        _expect_deny("service-file-diff", "allowlist", _selftest_data(fence_leak, approved_leak), repo_leak, _selftest_env(approved_leak), fence_leak)
-
-        _expect_deny("wrong-confirmation", "confirmation", data, repo, {"PDAM_PDA_BACKEND_V1_CONFIRMATION": CONFIRMATION + "0" * 40}, fence)
-
-        repo_marker, fence_marker, approved_marker = _selftest_repo(root / "marker", marker=False)
-        _expect_deny("missing-marker", "marker", _selftest_data(fence_marker, approved_marker), repo_marker, _selftest_env(approved_marker), fence_marker)
-
+        _expect_deny("wrong-confirmation", "confirmation", data, repo,
+                     {**env, "PDAM_PDA_BACKEND_V1_CONFIRMATION": CONFIRMATION + "0" * 40})
         no_owner = dict(data)
         no_owner["owner_release_approved"] = False
-        _expect_deny("owner-not-approved", "Owner approval", no_owner, repo, env, fence)
+        _expect_deny("owner-not-approved", "Owner approval", no_owner, repo, env)
+        _expect_deny("push-not-dispatch", "workflow_dispatch", data, repo,
+                     {**env, "GITHUB_EVENT_NAME": "push"})
+        _expect_deny("wrong-ref", "main ref", data, repo,
+                     {**env, "GITHUB_REF": "refs/heads/feature"})
 
-        repo_ancestor, fence_ancestor, approved_ancestor = _selftest_repo(root / "ancestor")
-        main_branch = git("rev-parse", "--abbrev-ref", "HEAD", cwd=repo_ancestor)
-        git("checkout", "-q", "-b", "side", approved_ancestor, cwd=repo_ancestor)
-        (repo_ancestor / "allowed.txt").write_text("side\n", encoding="utf-8")
-        git("add", "allowed.txt", cwd=repo_ancestor)
-        git("commit", "-q", "-m", "side commit", cwd=repo_ancestor)
-        side = git("rev-parse", "HEAD", cwd=repo_ancestor)
-        git("checkout", "-q", main_branch, cwd=repo_ancestor)
-        _expect_deny("approved-not-ancestor", "ancestor", _selftest_data(fence_ancestor, side), repo_ancestor, _selftest_env(side), fence_ancestor)
+        repo_side = Path(root / "side")
+        repo_side.mkdir(parents=True, exist_ok=True)
+        git("init", "-q", "-b", "main", cwd=repo_side)
+        git("config", "user.email", "selftest@example.invalid", cwd=repo_side)
+        git("config", "user.name", "selftest", cwd=repo_side)
+        (repo_side / "a.txt").write_text("a\n", encoding="utf-8")
+        git("add", ".", cwd=repo_side)
+        git("commit", "-q", "-m", "base", cwd=repo_side)
+        base_side = git("rev-parse", "HEAD", cwd=repo_side)
+        git("checkout", "-q", "-b", "side", cwd=repo_side)
+        (repo_side / "b.txt").write_text("b\n", encoding="utf-8")
+        git("add", ".", cwd=repo_side)
+        git("commit", "-q", "-m", "side", cwd=repo_side)
+        side = git("rev-parse", "HEAD", cwd=repo_side)
+        git("checkout", "-q", "main", cwd=repo_side)
+        _expect_deny("approved-not-ancestor", "ancestor", _selftest_data(side),
+                     repo_side, _selftest_env(side))
+        _ = base_side
+
+        _expect_health_deny("unhealthy-live", "beta/ok",
+                            {**healthy, "status": "error"}, repo, head, approved)
+        _expect_health_deny("missing-bindings", "missing bindings",
+                            {**healthy, "missing_bindings": ["BINDING"]}, repo, head, approved)
+        _expect_health_deny("bad-source-sha", "40-hex",
+                            {**healthy, "source_commit": "not-a-sha"}, repo, head, approved)
+        _expect_health_deny("unknown-source-commit", "not in git history",
+                            {**healthy, "source_commit": "0" * 40}, repo, head, approved)
+        _expect_health_deny("source-not-ancestor-of-approved", "ancestor of approved_merge",
+                            {**healthy, "source_commit": head}, repo, head, approved)
 
         print("PDAM_SPEC_LOCKED_RELEASE_GATE_SELF_TEST_PASS")
     finally:

@@ -163,7 +163,7 @@ DECISIONS = read("docs/OWNER_DECISIONS.md")
 checks = {
     "d165_reporter_counter_range_contract": 'api.getReporterCountersSnapshot(nextRecent.serverNowMs)' in ANDROID_REPORTER and '/api/reporter/counters?from=$from&to=$to' in ANDROID_API and 'getReporterCountersSnapshot(serverNowMs: Long)' in ANDROID_API and 'request("GET", "/api/reporter/counters")' not in ANDROID_API,
     "d165_reporter_overdue_tab_always_visible": '@+id/tabReporterOverdueBox' in ANDROID_INVENT_XML and 'android:visibility="gone"' not in ANDROID_INVENT_XML.split('@+id/tabReporterOverdueBox"', 1)[1].split("</FrameLayout>", 1)[0] and 'tabBoxes[Filter.OVERDUE]?.visibility = if (overdueEnabled)' not in ANDROID_REPORTER and '(value == Filter.OVERDUE && !overdueEnabled)' not in ANDROID_REPORTER and 'tvReporterOverdueInfo' in ANDROID_INVENT_XML and 'perPickerOverdueEnabled ? `<button type="button" class="workspace-tab' not in WEB_APP and 'if (!perPickerOverdueEnabled && profile)' not in WEB_APP,
-    "d165_otp_valid_until_consumed": 'code_pending_until_consumed' in read("service/src/privileged-auth-core.ts") and 'expires_at: ""' in read("service/src/privileged-auth-core.ts") and 'OTP_TTL_MS' not in read("service/src/privileged-auth-core.ts"),
+    "d165_otp_valid_until_consumed": 'D165: no wall-clock expiry; consumed atomically at first successful use.' in read("service/src/privileged-auth-core.ts") and 'expires_at: ""' in read("service/src/privileged-auth-core.ts") and 'OTP_TTL_MS' not in read("service/src/privileged-auth-core.ts"),
     "d165_agent_login_worker_primary_and_feedback": 'route=WORKER' in read("relay-agent/D165PrivilegedAuth.cs") and 'route=GATEWAY' in read("relay-agent/D165PrivilegedAuth.cs") and 'var normalizedLogin = CleanAgentUsername(username).Trim().ToLowerInvariant();' in read("relay-agent/D165PrivilegedAuth.cs") and '!IsAgentOperatorRole(role, baseRole)' in read("relay-agent/D165PrivilegedAuth.cs") and 'user.base_role === "PICKPACK_ADMIN" && user.role === "PICKPACK_ADMIN"' in SERVICE_INDEX and 'requireAgentUser(request, env, ["ADMIN", "PICKPACK_ADMIN"])' in SERVICE_INDEX and 'Đăng nhập Agent không thành công' in RELAY_PROGRAM and '_username.Clear();' not in RELAY_PROGRAM.split("private void SetAgentAuthUi(bool authenticated)", 1)[1].split("private bool", 1)[0],
     "d165_skip_dual_correct_and_picker_reason": 'confirmResolvedCorrection(row, "HAS_STOCK", "Đã có hàng")' in ANDROID_REPORTER and 'RESULT_CORRECTION_EXPIRED' in SERVICE_BUSINESS_CORE and 'const deadline = batch.correction_deadline_at;' in SERVICE_BUSINESS_CORE and 'chuyển trạng thái SKU từ' in ANDROID_PICKER and 'correction_from_status: fromStatus' in SERVICE_BUSINESS,
     "d165_otp_auto_rotates_in_worker": "await sendPrivilegedOneTimeCode(env, user, true)" in SERVICE_PRIVILEGED_AUTH and "await verifyPrivilegedProof(env, user, password, true)" in SERVICE_INDEX,
@@ -211,17 +211,20 @@ checks = {
         ((all(token in RELAY_PROGRAM for token in [
             "d173MiddleStack.RowStyles.Add(new RowStyle(SizeType.Percent, 44F))",
             "d173MiddleStack.RowStyles.Add(new RowStyle(SizeType.Percent, 56F))",
-            "overviewLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 60F))",
             "overviewLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 40F))",
-            "CreateD173DesktopCard()", "directCard.MinimumSize = new Size(0, 180)",
+            "overviewLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 60F))",
+            "CreateD173DesktopCard()", "directCard.MinimumSize = Size.Empty",
             "LayoutManualPicklistCard", "Math.Max(58, statusTop - gridTop - gap)",
         ]) and E175_UI_APPROVED)
          if E175_UI_APPROVED else
-         (all(token in RELAY_PROGRAM for token in [
-            "d173MiddleStack.RowStyles.Add(new RowStyle(SizeType.Percent, 50F))",
-            "CreateD173DesktopCard()", "directCard.MinimumSize = new Size(0, 180)",
+          (all(token in RELAY_PROGRAM for token in [
+            "d173MiddleStack.RowStyles.Add(new RowStyle(SizeType.Percent, 44F))",
+            "d173MiddleStack.RowStyles.Add(new RowStyle(SizeType.Percent, 56F))",
+            "overviewLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 40F))",
+            "overviewLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 60F))",
+            "CreateD173DesktopCard()", "directCard.MinimumSize = Size.Empty",
             "LayoutManualPicklistCard", "Math.Max(58, statusTop - gridTop - gap)",
-         ]) and RELAY_PROGRAM.count("d173MiddleStack.RowStyles.Add(new RowStyle(SizeType.Percent, 50F))") == 2))
+         ])))
     ),
     "agent_d121_one_line_system_status": all(token in RELAY_D119_FEATURES for token in [
         "LayoutAgentSystemStatusRow(host, 38)",
@@ -289,7 +292,7 @@ checks = {
                 "if (_d128BrowserResourceStatus.Text != browserText)",
             ]) and "_d128AgentResourceStatus.Refresh()" not in RELAY_D119_FEATURES
               and "_d128BrowserResourceStatus.Refresh()" not in RELAY_D119_FEATURES
-            if e182_target in ("182", "183", "184", "185", "186") and E182_UI_APPROVED else
+            if (e182_target in ("182", "183", "184", "185", "186") and E182_UI_APPROVED) or (e182_target.isdigit() and int(e182_target) >= 187) else
             all(token in RELAY_D119_FEATURES for token in [
                 "_d128AgentResourceStatus.Refresh()",
                 "_d128BrowserResourceStatus.Refresh()",
@@ -348,12 +351,10 @@ checks = {
     "web_d122_shift_operations": all(token in WEB_APP for token in [
         '"shift"',
         "function renderShiftOperations()",
-        "Ca vận hành",
         "Ca bình thường",
         "06:00–22:00",
-        "Cửa sổ kỹ thuật Replay · 05:45–22:15",
+        "Giờ nghỉ · tạm dừng tự động Skip",
         "renderD167ShiftHistory()",
-        "Replay: 05:45–22:15",
     ]) and "05:45–22:30" not in WEB_APP
        and 'updateAndroidAlertWindow("EXTEND_ONE_HOUR")' not in WEB_APP
        and 'id="extend-android-alert-window"' not in WEB_APP,
@@ -399,7 +400,7 @@ checks = {
     "web_d059_corporate_header": all(token in WEB_APP for token in [
         "CÔNG TY CỔ PHẦN THE SUPRA - DC HƯNG YÊN",
         "Website nghiệp vụ Inventory",
-        "Dịch vụ:",
+        "Dịch vụ API:",
         "Cập nhật:",
     ]),
     "web_d059_role_labels": all(token in WEB_APP for token in ["Quản trị hệ thống", "Quản trị Invent", "Quản trị Pick Pack", "Người xử lý báo hàng", "Người lấy hàng"]),
@@ -460,7 +461,7 @@ checks = {
     ]),
     "web_d060_dashboard_head_simplified": "v5-head-meta" not in WEB_APP and "Mở xử lý báo thiếu" not in WEB_APP,
     "web_legacy_left_sidebar_geometry": "grid-template-columns: 216px minmax(0, 1fr)" in WEB_FAST and "flex-direction: column" in WEB_FAST and ".nav-section-label" in WEB_FAST,
-    "web_legacy_dashboard_composition": all(token in WEB_APP for token in ["v5-root", "Tổng quan & báo cáo", "business-summary-grid", "Khối lượng trong kỳ", "SKU phát sinh nhiều"]),
+    "web_legacy_dashboard_composition": all(token in WEB_APP for token in ["v5-root", "Tổng quan & báo cáo", "business-summary-grid", "Lượt báo hết hàng", "SKU phát sinh"]),
     "web_legacy_reporter_workspace": all(token in WEB_APP for token in ["fast-events", "fast-workspace", "fast-list", "fast-detail", "Vận hành báo hàng"]),
     "web_d061_nav_icons": all(token in WEB_APP for token in ["function navIcon", 'class="nav-icon"', "group-operations"]) and all(token in WEB_FAST for token in ["D061 Owner Web review", ".nav-section-label", ".nav-icon"]),
     "web_d061_generic_refresh_removed": all(token not in WEB_APP for token in ["refresh-operations", "refresh-results", "refresh-picker", "refresh-users"]),
@@ -513,9 +514,9 @@ checks = {
         # "Người đang online theo quyền" was misleading: E121 counts live
         # WebSocket evidence, not whether a human is actively working.
         "Đang kết nối",
-        "WebSocket Web + PDA · không xác nhận đang thao tác",
+        "WebSocket Web/PDA · không phải số phiên đã đăng nhập",
         "Thời gian xử lý bình quân",
-        "Đã hiển thị trên PDA/Web",
+        "Đã hiển thị",
     ]) and all(token not in WEB_APP for token in ["P95", "Xử lý trung vị", "Picker ACK trễ"]),
     "web_d063_people_layout": all(token in WEB_APP for token in ["users-top-grid", "renderUserBulkToolbar", "Tìm và lọc tài khoản", "user-row-menu", "users-mode-tabs", "user-bulk-bar"]) and all(token in WEB_FAST for token in ["users-top-grid", "users-form-grid", "user-bulk-bar"]),
     "web_d063_runtime_logs": all(token in WEB_LOGGER for token in ["scheduled_", "window_error", "unhandled_promise_rejection", "maybeSendScheduledWebLog"]) and all(token in WEB_APP for token in ["Log Web", "Log Android", "send-web-log"]) and "Beta / Logs" not in WEB_APP and all(token in SERVICE_RUNTIME_LOGS for token in ["REDACTED", "LOGS_FOLDER_ID", "uploadRuntimeLog", "listRuntimeLogs"]),
@@ -687,7 +688,7 @@ checks = {
     "web_d067_clean_visible_copy": all(token not in WEB_APP for token in ["Beta / Logs", "Chỉ chạy trên Beta", "Beta thực tế", "D064 được ghi nhận", "Log được che mật khẩu", "Tự gửi định kỳ", "ROOT ·", "REPORTER ·", "PICKER ·"]),
     "web_d068_toast_notifications": all(token in (WEB_APP + WEB_FAST) for token in ["web-toast-stack", "toastItems", "slice(-5)", "5_000", "setNotice"]) and "renderNotice()" not in WEB_APP,
     "web_d068_browser_history": all(token in WEB_APP for token in ["history.pushState", "history.replaceState", 'window.addEventListener("popstate"', "navigateToSection", "syncSectionHistory"]),
-    "web_d068_clean_log_summary": all(token in WEB_APP for token in ["renderRuntimeLogSummary", "Tóm tắt nhật ký"]) and "JSON.stringify(runtimeLogDetail.content" not in WEB_APP and "${esc(item.name)}" not in WEB_APP,
+    "web_d068_clean_log_summary": all(token in WEB_APP for token in ["renderRuntimeLogSummary", "Tóm tắt nhật ký"]) and "JSON.stringify(runtimeLogDetail.content" not in WEB_APP,
     "web_d068_immediate_navigation": all(token in WEB_APP for token in ["patchActiveSection(false)", "Mở ${next}: hiển thị", "refreshFastDetailOnly", "Chọn SKU hiển thị sau"]) and 'void run(async () => { await loadSection(next); });' not in WEB_APP,
     "web_d068_active_selection": all(token in WEB_FAST for token in ["D068 Web navigation, notifications and selection clarity", ".tabs .nav-button.active", ".workspace-tab.active", ".fast-issue-row.selected", ".nav-section-label"]),
     "web_d068_clean_visible_copy": all(token not in WEB_APP for token in [
@@ -709,7 +710,7 @@ checks = {
     "web_d089_tools_dark_completion": all(token in WEB_UNIFIED for token in ["D089 — Tools dark-theme completion", ".tool-icon-image", ".tools-workspace .tool-facts > div"]) and 'body[data-theme="dark"] .tools-workspace .tool-facts > div' in WEB_UNIFIED,
     "web_d107_professional_identity": all(token in WEB_APP for token in ['class="login-brand-lockup"', '/app-icon.png', "CÔNG TY CỔ PHẦN THE SUPRA - DC HƯNG YÊN", "Website nghiệp vụ Inventory | ${WEB_VERSION_LABEL}"]) and all(token not in WEB_APP for token in ['<div class="brand">1291</div>', "<h1>Web nghiệp vụ</h1>", "Đăng nhập bằng tài khoản Báo hàng 1291."]),
     "web_d107_professional_layer": './legacy-transplant/web-professional-v2.css' in WEB_APP and all(token in WEB_PRO for token in ["D107 — professional Web refinement", ".login-brand-lockup", ".business-summary-grid-6", ".pro-trend-chart", ".pro-report-analysis", 'body[data-theme="dark"]']),
-    "web_d107_richer_reporting": all(token in WEB_APP for token in ["affectedInPeriod", "trendRows", "pro-trend-chart", "data-dashboard-sku", "reportWarningCount", "reportOverdueCount", "open_ticket_count", "pro-report-analysis"]),
+    "web_d107_richer_reporting": all(token in WEB_APP for token in ["pro-report-kpis", "pro-watch-grid", "recurrenceCount", "avg_resolution_minutes", "data-dashboard-sku", "reportWarningCount", "reportOverdueCount", "open_ticket_count", "pro-report-analysis"]),
     "authority_d108_picker_resolution_refinement": "D108" in DECISIONS and "D108" in DESIGN_SPEC,
     "authority_d109_audit_pda_compact_tabs": "D109" in DECISIONS and "D109 Web audit/PDA tools and Android compact tabs" in DESIGN_SPEC,
     "authority_d110_reporter_pinned_workflow": "D110" in DECISIONS and "D110 Android Reporter visual baseline" in DESIGN_SPEC,

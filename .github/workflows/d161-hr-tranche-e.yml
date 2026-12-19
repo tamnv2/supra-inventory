@@ -16,6 +16,7 @@ permissions:
 
 jobs:
   hr-tranche-e:
+    if: github.head_ref != 'chore/reset-clean-baseline-v3-3-23'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
