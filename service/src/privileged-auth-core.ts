@@ -10,10 +10,11 @@ interface PrivilegedOtpState {
   expires_at: string;
   failures: number;
   blocked_until: string;
+  correlation_id: string;
 }
 
 const KEY_PREFIX = "privileged_auth:otp:";
-const ISSUE_COOLDOWN_MS = 30 * 1000;
+const ISSUE_COOLDOWN_MS = 60 * 1000;
 const MAX_FAILURES = 5;
 const ATTEMPT_BLOCK_MS = 5 * 60 * 1000;
 const HASH_RE = /^[a-f0-9]{64}$/;
@@ -92,20 +93,17 @@ export async function handlePrivilegedAuthCoreRequest(
     }
 
     const previous = readState(state, userId);
-    if (previous && !previous.expires_at) {
-      // Issued durable OTP remains the ONLY valid code until consumed.
-      // Public pre-login issuance and automatic send paths must not replace it,
-      // even with bypass_cooldown. This also prevents reset/mail spam.
-      return response({ error: "code_pending_until_consumed" }, 409);
-    }
     const previousIssuedMs = Date.parse(previous?.issued_at || "") || 0;
     if (!body.bypass_cooldown && previousIssuedMs && nowMs - previousIssuedMs < ISSUE_COOLDOWN_MS) {
       return response({
         error: "issue_cooldown",
+        correlation_id: String(previous?.correlation_id || ""),
+        cooldown_seconds: ISSUE_COOLDOWN_MS / 1000,
         retry_after_seconds: Math.max(1, Math.ceil((ISSUE_COOLDOWN_MS - (nowMs - previousIssuedMs)) / 1000)),
       }, 429);
     }
 
+    const correlationId = crypto.randomUUID();
     const next: PrivilegedOtpState = {
       revision: Math.max(0, Number(previous?.revision || 0)) + 1,
       code_hash: codeHash,
@@ -113,9 +111,10 @@ export async function handlePrivilegedAuthCoreRequest(
       expires_at: "", // D165: no wall-clock expiry; consumed atomically at first successful use.
       failures: 0,
       blocked_until: "",
+      correlation_id: correlationId,
     };
     writeState(state, userId, next);
-    return response({ status: "issued", revision: next.revision, issued_at: next.issued_at, expires_at: next.expires_at });
+    return response({ status: "issued", revision: next.revision, issued_at: next.issued_at, expires_at: next.expires_at, correlation_id: correlationId, replaced: Boolean(previous), cooldown_seconds: ISSUE_COOLDOWN_MS / 1000 });
   }
 
   if (request.method === "POST" && url.pathname === "/privileged-auth/cancel") {
