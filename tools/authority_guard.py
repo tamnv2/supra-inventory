@@ -2,9 +2,18 @@
 from __future__ import annotations
 import json
 from pathlib import Path
+import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+from release_authorization import agent_version_ok, agent_version_number  # noqa: E402
+
+# Dynamic Agent release series: the release-proof chain is append-only, so a
+# reviewed Agent at or above the last appendix entry is verified by its own
+# structured proof instead of an exact per-version elif branch (v198+ no longer
+# falls through to the historical E185 receipt and FAILs).
+AGENT_DYNAMIC_FLOOR = 197
 
 def fail(msg: str) -> None:
     print(f"AUTHORITY_GUARD_FAIL: {msg}", file=sys.stderr)
@@ -173,6 +182,16 @@ def main() -> None:
                 or proof.get("tag_channel_asset_match") is not True
                 or proof.get("field_pass") is not False or proof.get("owner_pass") is not False):
             fail("D173-E543 Agent197 clean baseline release proof mismatch")
+    elif agent_version_number(agent) is not None and agent_version_number(agent) >= AGENT_DYNAMIC_FLOOR:
+        # Dynamic Agent series (v197+): accept any version at or above the floor
+        # once its own release proof validates, so a new Agent no longer has to
+        # be registered here by hand or fall back to a historical receipt.
+        evidence = (state.get("d173_e543_agent197", {}).get("release_evidence")
+                    or state.get("agent_release_proof") or {})
+        ok, reason = agent_release_proof_ok(
+            evidence, agent, production.get("agent", {}).get("sha256"))
+        if not ok:
+            fail("dynamic Agent release proof mismatch: " + reason)
     elif state.get("d173_e185", {}).get("agent_release_tag") != agent:
         fail("latest verified D173-E185 historical Agent release proof mismatch")
     if not web_version or f"WEB_{web_version.replace('.', '_')}" not in cs.get("web", ""):

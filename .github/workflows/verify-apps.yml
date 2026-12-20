@@ -22,6 +22,11 @@ on:
       # Worker and Agent workflows already monitor this workflow file as well.
       - "ops/d173-e165-agent174-release-authorization.json"
   workflow_dispatch:
+    inputs:
+      android_release_confirmation:
+        description: 'CONFIRM OWNER <exact main SHA> for the signed APK vc129+ release'
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -60,6 +65,9 @@ jobs:
         run: |
           set -euo pipefail
           required=false
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            required=true
+          fi
           if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
             # PR592 carried Android source changes, but subsequent P0 workflow-only
             # merges did not: compare with the last PUBLISHED APK, not the last push.
@@ -83,18 +91,41 @@ jobs:
           echo "Android signed release required=$required"
       # D169-E059: an unchanged APK on an Agent/Rules-only push must not
       # request a new Android release grant. Changed Android remains gated.
-      - name: D167 Owner release authorization for changed Android only
+      - name: Owner release authorization for changed Android only
+        id: android_owner_release_gate
         if: github.event_name != 'pull_request' && env.ANDROID_RELEASE_REQUIRED == 'true'
         shell: bash
+        env:
+          OWNER_CONFIRMATION: ${{ inputs.android_release_confirmation }}
+          RELEASE_SUBJECT: ${{ github.event.head_commit.message }}
         run: |
           set -euo pipefail
-          if [[ "$(git log -1 --format=%s)" == D173-E165_FULL_PRODUCTION_RELEASE:* ]]; then
+          subject="$(git log -1 --format=%s)"
+          # Dynamic vc129+ clean path: workflow_dispatch ONLY, with the Owner's
+          # exact 40-char SHA confirmation. Push commit markers are forbidden
+          # for the generic route; only the exact historical D173 replay
+          # markers keep their own dedicated gates before publish.
+          if [[ "$subject" == D173-E165_FULL_PRODUCTION_RELEASE:* ]]; then
             python3 tools/d173_e165_agent174_release_gate.py --component android
-          else
-            python3 tools/d167_release_gate.py --component android
+            exit 0
           fi
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            python3 tools/release_authorization.py --component android --version "$APP_VERSION_CODE"
+            echo "owner_sha_confirmed=true" >> "$GITHUB_OUTPUT"
+            echo "ANDROID_DYNAMIC_OWNER_GATED_RELEASE_PASS vc$APP_VERSION_CODE"
+            exit 0
+          fi
+          case "$subject" in
+            D173-E026_PHASE1_RELEASE:*|D173-E034_UI_RELEASE:*|D173-E036_UI_RELEASE:*|D173-E052_UI_LOG_RELEASE:*|D173-E110_DO_OPTIMIZATION_RELEASE:*|D173-E111_REPORTER_SKU_OVERTIME_RELEASE:*|D173-E123_OWNER_PRODUCTION_RELEASE:*|D173-E126_ANDROID125_ONLY_RELEASE:*|D173-E140_OWNER_PRODUCTION_RELEASE:*|D173-E175_UNIFIED_PRODUCTION_RELEASE:*)
+              echo "ANDROID_HISTORICAL_EXACT_RELEASE_MARKER: dedicated exact gate required before publish"
+              ;;
+            *)
+              echo "::error::Android generic release requires workflow_dispatch with exact 40-char Owner SHA confirmation; push marker is forbidden"
+              exit 1
+              ;;
+          esac
       - name: Validate per-release Android notes and prevent reused changelog
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && env.ANDROID_RELEASE_REQUIRED == 'true'
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && env.ANDROID_RELEASE_REQUIRED == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -292,7 +323,7 @@ jobs:
           echo "D171 E058 Android local-close and displayed receipt / D134 relay guards PASS"
 
       - name: Verify D143 Android default-password injection
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && env.ANDROID_RELEASE_REQUIRED == 'true'
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && env.ANDROID_RELEASE_REQUIRED == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -831,7 +862,7 @@ jobs:
 
       # E165 is a distinct Owner grant: Worker/Web must already be live at
       # this exact source and signed Agent174 must be published before vc127.
-      - name: E175 verify signed Agent177, Worker and Firestore before Android vc128
+      - name: E175 verify signed Agent177, Worker and Firestore before the signed APK
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && env.SIGNING_READY == 'true' && env.ANDROID_RELEASE_REQUIRED == 'true' && startsWith(github.event.head_commit.message, 'D173-E175_UNIFIED_PRODUCTION_RELEASE:')
         env:
           GH_TOKEN: ${{ github.token }}
@@ -839,8 +870,14 @@ jobs:
         run: |
           set -euo pipefail
           python3 tools/d173_e175_release_gate.py --component android
-          [ "$APP_VERSION_CODE" = "128" ] || { echo "::error::E175 expected Android vc128"; exit 1; }
-          [ "$(jq -r '.release_notes | all(startswith("vc128:"))' android/release-notes.json)" = true ] || exit 1
+          # E175 pinned vc128; later APKs (vc129+) are covered dynamically by the
+          # shared release authorization above, so this replay only guards its
+          # own exact baseline instead of rejecting every newer build.
+          if [ "$APP_VERSION_CODE" = "128" ]; then
+            [ "$(jq -r '.release_notes | all(startswith("vc128:"))' android/release-notes.json)" = true ] || exit 1
+          else
+            python3 tools/release_authorization.py --component android --version "$APP_VERSION_CODE"
+          fi
           healthy=false
           for attempt in $(seq 1 90); do
             worker="$(curl -fsS --max-time 8 https://inventory.supra.cc.cd/health 2>/dev/null || true)"
@@ -896,7 +933,7 @@ jobs:
           echo "D173_E165_WORKER_AGENT174_BEFORE_SIGNED_ANDROID127_PASS"
 
       - name: Publish signed Beta auto-update release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && env.SIGNING_READY == 'true' && env.ANDROID_RELEASE_REQUIRED == 'true'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && steps.android_owner_release_gate.outputs.owner_sha_confirmed == 'true' && env.SIGNING_READY == 'true' && env.ANDROID_RELEASE_REQUIRED == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

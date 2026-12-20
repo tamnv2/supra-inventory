@@ -44,6 +44,18 @@ on:
         description: 'DUYET PDA BACKEND V1 WORKER ONLY <exact merge SHA>'
         required: false
         type: string
+      pda_generic_confirmation:
+        description: 'CONFIRM OWNER <exact 40-char merge SHA> for PDA MANAGER WORKER ONLY (workflow_dispatch only)'
+        required: false
+        type: string
+      release_marker:
+        description: 'DUYET <explicit Owner release marker prefix, e.g. D174-E001_WORKER_PRODUCTION_RELEASE:>'
+        required: false
+        type: string
+      owner_confirmation:
+        description: 'CONFIRM OWNER <exact main merge SHA> for the dynamic release marker'
+        required: false
+        type: string
       pda_1040_confirmation:
         description: 'DUYET PDA 1040 WORKER ONLY a95a51b090e04693d61774a4393bbc6318ad01d7'
         required: false
@@ -143,6 +155,9 @@ jobs:
         if: github.event_name != 'pull_request'
         shell: bash
         env:
+          PDAM_GENERIC_CONFIRMATION: ${{ inputs.pda_generic_confirmation }}
+          RELEASE_MARKER: ${{ inputs.release_marker }}
+          OWNER_CONFIRMATION: ${{ inputs.owner_confirmation }}
           PDAM_PDA_BACKEND_V1_CONFIRMATION: ${{ inputs.pda_backend_v1_confirmation }}
           PDAM_1040_CONFIRMATION: ${{ inputs.pda_1040_confirmation }}
           PDAM_1037_CONFIRMATION: ${{ inputs.pda_1037_confirmation }}
@@ -159,6 +174,15 @@ jobs:
         run: |
           set -euo pipefail
           subject="$(git log -1 --format=%s)"
+          # Hard lock for generic D174+ Web/Worker releases: a push commit
+          # marker can never authorize them. Only workflow_dispatch with an
+          # exact Owner confirmation of this run's SHA is accepted below.
+          if [[ "${GITHUB_EVENT_NAME:-}" != "workflow_dispatch" && "$subject" =~ ^D([0-9]{3})-E[0-9]{3}[A-Z0-9_]*_(PRODUCTION_RELEASE|RELEASE|WORKER_ONLY|WEB_ONLY|ONLY_RELEASE): ]]; then
+            if (( 10#${BASH_REMATCH[1]} >= 174 )); then
+              echo 'RELEASE_AUTHORIZATION_DENIED: push marker is forbidden for D174+ generic Web/Worker release; use workflow_dispatch with exact Owner SHA confirmation'
+              exit 1
+            fi
+          fi
           if [[ -n "${PDAM_1037_CONFIRMATION:-}" && "$subject" != "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1037 "* ]]; then
             echo 'PDAM_1037_PRODUCTION_DENIED: wrong release marker'; exit 1
           fi
@@ -174,7 +198,17 @@ jobs:
           if [[ -n "${PDAM_1030_SOURCE:-}${PDAM_1030_CONFIRMATION:-}" && "$subject" != "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1030 "* ]]; then
             echo 'PDAM_1030_PRODUCTION_DENIED: wrong release marker'; exit 1
           fi
-          if [[ -n "${PDAM_PDA_BACKEND_V1_CONFIRMATION:-}" || "$subject" == "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: PDA_BACKEND_V1 "* ]]; then
+          if [[ -n "${PDAM_GENERIC_CONFIRMATION:-}" ]]; then
+            # Dynamic PDA route: workflow_dispatch ONLY with the Owner's exact
+            # 40-char SHA confirmation. Push commit markers are forbidden.
+            if [[ "${GITHUB_EVENT_NAME:-}" != "workflow_dispatch" ]]; then
+              echo 'PDAM_GENERIC_PRODUCTION_DENIED: workflow_dispatch required; push marker is forbidden'; exit 1
+            fi
+            if [[ "${PDAM_GENERIC_CONFIRMATION}" != "CONFIRM OWNER ${{ github.sha }}" && "${PDAM_GENERIC_CONFIRMATION}" != "CONFIRM OWNER ${{ github.sha }} "* ]]; then
+              echo 'PDAM_GENERIC_PRODUCTION_DENIED: exact Owner SHA confirmation required'; exit 1
+            fi
+            GH_TOKEN="${{ github.token }}" python3 tools/pda_manager_generic_release_gate.py --release
+          elif [[ -n "${PDAM_PDA_BACKEND_V1_CONFIRMATION:-}" || "$subject" == "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: PDA_BACKEND_V1 "* ]]; then
             GH_TOKEN="${{ github.token }}" python3 tools/pda_manager_spec_locked_release_gate.py --release
           elif [[ -n "${PDAM_1040_CONFIRMATION:-}" || "$subject" == "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1040 "* || "$subject" == "Merge pull request #"*" from tamnv2/chore/pda-1040-release-repair" || "$subject" == "Merge pull request #"*" from tamnv2/chore/pda-1040-expression-repair" || "$subject" == "Merge pull request #"*" from tamnv2/chore/pda-1040-release-auth" ]]; then
             GH_TOKEN="${{ github.token }}" python3 tools/pda_manager_1040_release_gate.py
@@ -192,6 +226,10 @@ jobs:
             GH_TOKEN="${{ github.token }}" python3 tools/pda_manager_044_release_gate.py --release
           elif [[ "$subject" == "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 042 "* ]]; then
             GH_TOKEN="${{ github.token }}" python3 tools/pda_manager_042_release_gate.py --release
+          elif [[ "$subject" == "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: PDA_GENERIC "* ]]; then
+            # Generic PDA releases are workflow_dispatch + exact Owner SHA only;
+            # a protected main push marker must never authorize a release.
+            echo 'PDAM_GENERIC_PRODUCTION_DENIED: push marker is forbidden; use workflow_dispatch with exact Owner SHA confirmation'; exit 1
           elif [[ "$subject" == D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE:* ]]; then
             GH_TOKEN="${{ github.token }}" python3 tools/pda_manager_release_gate.py --release
           elif [[ "$subject" == D173-E541_AGENT196_RUNTIME_RELEASE:* || "$subject" == D173-E542_LITE_CORE_RUNTIME_RELEASE:* ]]; then
@@ -277,8 +315,22 @@ jobs:
           elif [[ "$subject" == D172-E057_RELEASE:* || "$subject" == D172-E059_WORKER_ONLY:* || "$subject" == D172-E060_WORKER_ONLY:* || "$subject" == D172-E063_RELEASE:* || "$subject" == D172-E064_WORKER_ONLY:* ]]; then
             # Keep the independent, exact Owner-gated D172 Worker authority.
             python3 tools/d172_release_gate.py --component worker
+          elif [[ "${GITHUB_EVENT_NAME:-}" == "workflow_dispatch" && -n "${RELEASE_MARKER:-}" ]]; then
+            # Dynamic Owner-gated route: workflow_dispatch ONLY, with the Owner
+            # naming a real release marker and confirming this exact 40-char SHA.
+            # No push commit marker can enter this branch.
+            if [[ "${OWNER_CONFIRMATION:-}" != "CONFIRM OWNER ${{ github.sha }}" && "${OWNER_CONFIRMATION:-}" != "CONFIRM OWNER ${{ github.sha }} "* ]]; then
+              echo 'RELEASE_AUTHORIZATION_DENIED: workflow_dispatch requires exact Owner SHA confirmation'; exit 1
+            fi
+            RELEASE_SUBJECT="$subject" RELEASE_MARKER="$RELEASE_MARKER" OWNER_CONFIRMATION="$OWNER_CONFIRMATION" python3 tools/release_authorization.py --component worker --receipt release-authorization.json
+          elif [[ "$subject" =~ ^D[0-9]{3}-E[0-9]{3}[A-Z0-9_]*_(PRODUCTION_RELEASE|RELEASE|WORKER_ONLY|WEB_ONLY|ONLY_RELEASE): ]]; then
+            # Any unmatched push commit marker is denied; the shared Python
+            # gate also rejects push/pull_request outright. Never inherit D167.
+            echo 'RELEASE_AUTHORIZATION_DENIED: generic Web/Worker release requires workflow_dispatch with exact Owner SHA confirmation; push marker is forbidden'
+            exit 1
           else
-            python3 tools/d167_release_gate.py --component worker
+            echo "::error::Worker/Web release requires an explicit Owner release marker or an exact Owner dispatch confirmation; no D167 fallback"
+            exit 1
           fi
 
       - name: Verify Firebase Web config
@@ -337,9 +389,12 @@ jobs:
             grep -Fq 'result.archive_status === "CORE_STAGED"' web/src/runtime-logger.ts
             echo "D173_E165_WEB_LOG_10_SLOTS_DURABLE_SERVICE_CONTRACT_PASS"
           else
-            grep -Fq 'const minuteOfDay = Number(parts.hour || 0) * 60 + Number(parts.minute || 0);' web/src/runtime-logger.ts
-            grep -Fq 'if (minuteOfDay < 13 * 60 + 15) return null;' web/src/runtime-logger.ts
-            grep -Fq 'const slot = minuteOfDay >= 21 * 60 + 15 ? "2115" : "1315";' web/src/runtime-logger.ts
+            # The historical 13:15/21:15 literals no longer exist in
+            # web/src/runtime-logger.ts (Owner-approved 10-slot 00:00 + 06:00..22:00
+            # model). Every other path verifies that current contract instead of
+            # failing a correct new release on an obsolete literal.
+            python3 -c 'import pathlib, sys; sys.path.insert(0, "tools"); from release_authorization import slot_contract_ok; sys.exit(0 if slot_contract_ok(pathlib.Path("web/src/runtime-logger.ts").read_text(encoding="utf-8")) else 1)'
+            echo "D173_E165_WEB_LOG_10_SLOTS_DURABLE_SERVICE_CONTRACT_PASS"
           fi
           grep -Fq 'if (localStorage.getItem(key + ":synced") === "1") return false;' web/src/runtime-logger.ts
           grep -Fq 'runtimeLogEvent(reason, "ERROR", detail);' web/src/runtime-logger.ts

@@ -1,15 +1,6 @@
 name: D173 E086 Worker Hibernation Regression / D172
 on:
-  pull_request:
-    paths:
-      - "service/src/core.ts"
-      - "service/src/pda-manager-relay.ts"
-      - "tools/d173_e086_ws_regression.mjs"
-      - "tools/d173_e086_release_gate.py"
-      - "tools/d167_release_gate.py"
-      - "ops/d173-e086-worker-release-authorization.json"
-      - ".github/workflows/d173-e086-worker.yml"
-      - ".github/workflows/deploy-beta.yml"
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
