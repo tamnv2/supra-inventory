@@ -50,7 +50,10 @@ test("Android vc129+ is dynamic (>=128) and no longer pinned to vc128", () => {
   assert.ok(apps.includes("ANDROID_DYNAMIC_OWNER_GATED_RELEASE_PASS"));
   assert.match(apps, /OWNER_CONFIRMATION: \$\{\{ inputs\.android_release_confirmation \}\}/);
   assert.match(apps, /Android generic release requires workflow_dispatch with exact 40-char Owner SHA confirmation; push marker is forbidden/);
-  assert.match(apps, /\(github\.event_name == 'push' \|\| github\.event_name == 'workflow_dispatch'\)/);
+  const appsPublishIf = apps.slice(apps.lastIndexOf("- name: Publish signed Beta auto-update release")).split("\n").find((l) => l.trim().startsWith("if:"));
+  assert.ok(appsPublishIf.includes("github.event_name == 'workflow_dispatch'"));
+  assert.ok(appsPublishIf.includes("steps.android_owner_release_gate.outputs.owner_sha_confirmed == 'true'"));
+  assert.ok(!appsPublishIf.includes("'push'"));
 });
 
 test("Agent v198+ publish path is dynamic and never falls back to E153/D167", () => {
@@ -63,7 +66,14 @@ test("Agent v198+ publish path is dynamic and never falls back to E153/D167", ()
   assert.match(agent, /agent_release_confirmation:/);
   assert.match(agent, /OWNER_CONFIRMATION: \$\{\{ inputs\.agent_release_confirmation \}\}/);
   assert.match(agent, /push commit marker cannot authorize generic Agent release/);
-  assert.match(agent, /\(github\.event_name == 'push' \|\| github\.event_name == 'workflow_dispatch'\)/);
+  const agentPublishIf = agent.slice(agent.lastIndexOf("- name: Publish dedicated Agent prerelease")).split("\n").find((l) => l.trim().startsWith("if:"));
+  assert.ok(agentPublishIf.includes("github.event_name == 'workflow_dispatch'"));
+  assert.ok(agentPublishIf.includes("steps.agent_owner_release_gate.outputs.owner_sha_confirmed == 'true'"));
+  assert.ok(!agentPublishIf.includes("'push'"));
+  const agentBundleIf = agent.slice(agent.lastIndexOf("- name: Publish Agent-owned Fixed WebView2 browser bundle")).split("\n").find((l) => l.trim().startsWith("if:"));
+  assert.ok(agentBundleIf.includes("github.event_name == 'workflow_dispatch'"));
+  assert.ok(agentBundleIf.includes("steps.agent_owner_release_gate.outputs.owner_sha_confirmed == 'true'"));
+  assert.ok(!agentBundleIf.includes("'push'"));
 });
 
 test("mandatory simulation: push markers DENY, exact Owner dispatch ALLOW, wrong/empty SHA DENY", () => {

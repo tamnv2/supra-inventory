@@ -107,7 +107,12 @@ def main():
         owner_confirmation="CONFIRM OWNER " + "f" * 40)[0])
     check("apps_dispatch_enables_release", 'if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then' in apps)
     check("apps_push_generic_marker_denied", "push marker is forbidden" in apps)
-    check("apps_publish_dispatch_wired", "(github.event_name == 'push' || github.event_name == 'workflow_dispatch')" in apps)
+    apps_publish = apps.rsplit("      - name: Publish signed Beta auto-update release", 1)[1]
+    apps_publish_if = apps_publish.split("if: ", 1)[1].splitlines()[0].strip()
+    check("apps_publish_dispatch_wired",
+          apps_publish_if.startswith("github.event_name == 'workflow_dispatch'")
+          and "'push'" not in apps_publish_if
+          and "steps.android_owner_release_gate.outputs.owner_sha_confirmed == 'true'" in apps_publish_if)
 
     # Trap 4 - Agent v198+ dynamic floor.
     check("agent_floor_is_197", AGENT_MIN_VERSION == 197)
@@ -151,7 +156,18 @@ def main():
     check("agent_has_owner_dispatch_input", "agent_release_confirmation:" in agent_flow)
     check("agent_has_owner_confirmation_env", "OWNER_CONFIRMATION: ${{ inputs.agent_release_confirmation }}" in agent_flow)
     check("agent_push_generic_marker_denied", "push commit marker cannot authorize generic Agent release" in agent_flow)
-    check("agent_publish_dispatch_wired", "(github.event_name == 'push' || github.event_name == 'workflow_dispatch')" in agent_flow)
+    agent_publish = agent_flow.rsplit("      - name: Publish dedicated Agent prerelease", 1)[1]
+    agent_publish_if = agent_publish.split("if: ", 1)[1].splitlines()[0].strip()
+    check("agent_publish_dispatch_wired",
+          agent_publish_if.startswith("github.event_name == 'workflow_dispatch'")
+          and "'push'" not in agent_publish_if
+          and "steps.agent_owner_release_gate.outputs.owner_sha_confirmed == 'true'" in agent_publish_if)
+    agent_bundle = agent_flow.rsplit("      - name: Publish Agent-owned Fixed WebView2 browser bundle", 1)[1]
+    agent_bundle_if = agent_bundle.split("if: ", 1)[1].splitlines()[0].strip()
+    check("agent_bundle_publish_dispatch_only",
+          agent_bundle_if.startswith("github.event_name == 'workflow_dispatch'")
+          and "'push'" not in agent_bundle_if
+          and "steps.agent_owner_release_gate.outputs.owner_sha_confirmed == 'true'" in agent_bundle_if)
 
     # Guard rails that must never regress.
     check("forbidden_paths_detects_d172",

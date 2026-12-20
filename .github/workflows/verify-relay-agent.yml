@@ -233,6 +233,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Agent182 source tests failed' }
 
       - name: D167 historical or E153 exact Agent171 Owner release authorization
+        id: agent_owner_release_gate
         if: github.event_name != 'pull_request'
         shell: pwsh
         env:
@@ -298,6 +299,7 @@ jobs:
             $agentVersion = (Get-Content relay-agent/VERSION -Raw).Trim()
             python3 tools/release_authorization.py --component agent --version $agentVersion
             if ($LASTEXITCODE -ne 0) { throw 'dynamic Owner-gated Agent release denied' }
+            Add-Content -Path $env:GITHUB_OUTPUT -Value 'owner_sha_confirmed=true'
             Write-Host 'AGENT_DYNAMIC_OWNER_GATED_RELEASE_PASS'
           } elseif ((git log -1 --format=%s) -match '^D[0-9]{3}-E[0-9]{3}[A-Z0-9_]*_(PRODUCTION_RELEASE|RELEASE|WORKER_ONLY|WEB_ONLY|ONLY_RELEASE):') {
             Write-Host 'AGENT_DYNAMIC_RELEASE_DENIED: push commit marker is forbidden; use workflow_dispatch with exact Owner SHA confirmation'
@@ -3690,7 +3692,7 @@ jobs:
           Write-Host 'D173_E140_WORKER_RELEASE_BEFORE_SIGNED_AGENT166_PASS'
 
       - name: Publish Agent-owned Fixed WebView2 browser bundle
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && steps.agent_owner_release_gate.outputs.owner_sha_confirmed == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -3962,7 +3964,7 @@ jobs:
           Write-Host "Published Agent-owned Fixed WebView2 $runtimeVersion host_build=$hostBuild host_arch=x64 bundle size=$size sha256=$sha256"
 
       - name: Publish dedicated Agent prerelease
-        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && steps.agent_owner_release_gate.outputs.owner_sha_confirmed == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
