@@ -8,8 +8,9 @@ a read-only preflight that every caller still composes with its own CI, live
 health and readback evidence.
 
 Fail-closed rules kept intact:
-  * an Owner confirmation must be exact and match the checked-out SHA;
-  * a push marker must be a real release marker for the change it names;
+  * generic Web/Worker (D174+), Android (vc129+) and Agent (v198+) releases
+    require workflow_dispatch; push and pull_request are always rejected;
+  * an Owner confirmation must contain the exact 40-char SHA of this run;
   * no Stable, D172 or provider-resource mutation is ever granted here.
 """
 import argparse
@@ -62,30 +63,27 @@ def allowed_clean_route(component, *, event_name, subject, sha,
                         marker="", owner_confirmation=""):
     """Return (allowed, route, reason) for a clean Owner-gated release path.
 
-    A release is allowed when either:
-      * workflow_dispatch carries an exact Owner confirmation of this SHA, or
-      * a main push carries a release marker for a change at/above the
-        component floor (Web/Worker D174+, Android and Agent share the same
-        marker form and are version-checked separately).
+    A generic release is allowed only when workflow_dispatch carries an exact
+    Owner confirmation of this run's 40-char HEAD SHA. Push commit markers and
+    pull_request events are always rejected.
     """
     if component not in ("worker", "web", "android", "agent"):
         return False, None, "unknown component " + str(component)
-    dispatched = event_name == "workflow_dispatch"
-    pushed = event_name == "push"
-    if not (dispatched or pushed):
-        return False, None, "not a release event"
-    if dispatched:
-        if not owner_confirmed(owner_confirmation, sha):
-            return False, None, "workflow_dispatch requires exact Owner confirmation of the release SHA"
-        if marker and marker_change_number(marker) is None:
+    if event_name != "workflow_dispatch":
+        return (False, None,
+                "release requires workflow_dispatch with exact Owner confirmation of the release SHA; "
+                + str(event_name or "missing event") + " is rejected")
+    if not re.fullmatch(r"[0-9a-f]{40}", sha or ""):
+        return False, None, "release SHA must be an exact 40-char lowercase hex HEAD SHA"
+    if not owner_confirmed(owner_confirmation, sha):
+        return False, None, "workflow_dispatch requires exact Owner confirmation of the release SHA"
+    if marker:
+        change = marker_change_number(marker)
+        if change is None:
             return False, None, "release marker is not a release marker"
-        return True, "workflow_dispatch_owner_confirmed", "Owner-confirmed dispatch"
-    change = marker_change_number(subject)
-    if change is None:
-        return False, None, "push commit is not a release marker"
-    if component in ("worker", "web") and change < WEB_WORKER_MIN_CHANGE:
-        return False, None, "marker D%d has no dynamic route; use its exact gate" % change
-    return True, "dynamic_release_marker", "release marker D%d" % change
+        if component in ("worker", "web") and change < WEB_WORKER_MIN_CHANGE:
+            return False, None, "marker D%d has no dynamic route; use its exact gate" % change
+    return True, "workflow_dispatch_owner_confirmed", "Owner-confirmed dispatch"
 
 
 def android_version_ok(app_version_code, minimum=ANDROID_MIN_VERSION_CODE):

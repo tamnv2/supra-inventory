@@ -15,6 +15,7 @@ from release_authorization import (  # noqa: E402
     agent_release_proof_ok, agent_version_number, agent_version_ok,
     allowed_clean_route, android_version_ok, forbidden_paths,
     marker_change_number, owner_confirmed, slot_contract_ok)
+from pda_manager_generic_release_gate import owner_dispatch_confirmed  # noqa: E402
 
 SHA = "0" * 39 + "1"
 FAILURES = []
@@ -28,17 +29,21 @@ def check(name, condition):
 
 def main():
     # Trap 1 - Web/Worker 3.3.24+ clean path.
-    check("web324_dynamic_marker_allowed", allowed_clean_route(
+    check("web324_push_marker_denied", not allowed_clean_route(
         "web", event_name="push",
         subject="D174-E001_WEB3324_PRODUCTION_RELEASE: 3.3.24 " + SHA,
         sha=SHA)[0])
-    check("worker324_dynamic_marker_allowed", allowed_clean_route(
+    check("worker324_push_marker_denied", not allowed_clean_route(
         "worker", event_name="push",
         subject="D174-E002_WORKER_PRODUCTION_RELEASE: 3.3.24 " + SHA,
         sha=SHA)[0])
     check("web324_owner_dispatch_allowed", allowed_clean_route(
         "web", event_name="workflow_dispatch", subject="Merge pull request #2000",
         sha=SHA, marker="D174-E003_WEB_PRODUCTION_RELEASE:",
+        owner_confirmation="CONFIRM OWNER " + SHA)[0])
+    check("worker324_owner_dispatch_allowed", allowed_clean_route(
+        "worker", event_name="workflow_dispatch", subject="Merge pull request #2000",
+        sha=SHA, marker="D174-E004_WORKER_PRODUCTION_RELEASE:",
         owner_confirmation="CONFIRM OWNER " + SHA)[0])
     check("web_dispatch_without_owner_denied", not allowed_clean_route(
         "web", event_name="workflow_dispatch", subject="Merge pull request #2000",
@@ -65,6 +70,14 @@ def main():
     check("pda_gate_dynamic_baseline_ancestry", "is not an ancestor of the current base" in gate)
     check("pda_generic_gate_owner_confirmed", "CONFIRM OWNER" in generic and "PDA_GENERIC" in generic)
     check("pda_generic_gate_dynamic_ci", "validate_ci" in generic)
+    check("pda_generic_push_marker_denied", not owner_dispatch_confirmed(
+        "push", "CONFIRM OWNER " + SHA, SHA))
+    check("pda_generic_dispatch_allowed", owner_dispatch_confirmed(
+        "workflow_dispatch", "CONFIRM OWNER " + SHA, SHA))
+    check("pda_generic_dispatch_wrong_sha_denied", not owner_dispatch_confirmed(
+        "workflow_dispatch", "CONFIRM OWNER " + "f" * 40, SHA))
+    check("pda_generic_dispatch_empty_denied", not owner_dispatch_confirmed(
+        "workflow_dispatch", "", SHA))
     check("pda_dynamic_wired_in_deploy", "pda_manager_generic_release_gate.py --release" in deploy)
     check("pda_d172_source_forbidden", "service/src/obpp1291-" in generic)
 
@@ -78,6 +91,23 @@ def main():
     apps = (ROOT / ".github/workflows/verify-apps.yml").read_text(encoding="utf-8")
     check("apps_has_owner_dispatch_input", "android_release_confirmation:" in apps)
     check("apps_vc128_pin_removed", "E175 expected Android vc128" not in apps)
+    check("android_vc129_push_marker_denied", not allowed_clean_route(
+        "android", event_name="push", subject="D174-E010_ANDROID_ONLY_RELEASE: vc129",
+        sha=SHA, marker="D174-E010_ANDROID_ONLY_RELEASE:")[0])
+    check("android_vc129_dispatch_allowed", allowed_clean_route(
+        "android", event_name="workflow_dispatch", subject="Merge pull request #2001",
+        sha=SHA, marker="D174-E010_ANDROID_ONLY_RELEASE:",
+        owner_confirmation="CONFIRM OWNER " + SHA)[0] and android_version_ok("129"))
+    check("android_vc129_dispatch_missing_owner_denied", not allowed_clean_route(
+        "android", event_name="workflow_dispatch", subject="Merge pull request #2001",
+        sha=SHA, marker="D174-E010_ANDROID_ONLY_RELEASE:")[0])
+    check("android_vc129_dispatch_wrong_sha_denied", not allowed_clean_route(
+        "android", event_name="workflow_dispatch", subject="Merge pull request #2001",
+        sha=SHA, marker="D174-E010_ANDROID_ONLY_RELEASE:",
+        owner_confirmation="CONFIRM OWNER " + "f" * 40)[0])
+    check("apps_dispatch_enables_release", 'if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then' in apps)
+    check("apps_push_generic_marker_denied", "push marker is forbidden" in apps)
+    check("apps_publish_dispatch_wired", "(github.event_name == 'push' || github.event_name == 'workflow_dispatch')" in apps)
 
     # Trap 4 - Agent v198+ dynamic floor.
     check("agent_floor_is_197", AGENT_MIN_VERSION == 197)
@@ -104,6 +134,24 @@ def main():
     guard = (ROOT / "tools/authority_guard.py").read_text(encoding="utf-8")
     check("agent_dynamic_publish_wired", "AGENT_DYNAMIC_OWNER_GATED_PUBLISH_PASS" in agent_flow)
     check("authority_guard_dynamic_floor", "AGENT_DYNAMIC_FLOOR = 197" in guard)
+    check("agent_v198_push_marker_denied", not allowed_clean_route(
+        "agent", event_name="push", subject="D174-E011_AGENT_ONLY_RELEASE: v198",
+        sha=SHA, marker="D174-E011_AGENT_ONLY_RELEASE:")[0])
+    check("agent_v198_dispatch_allowed", allowed_clean_route(
+        "agent", event_name="workflow_dispatch", subject="Merge pull request #2002",
+        sha=SHA, marker="D174-E011_AGENT_ONLY_RELEASE:",
+        owner_confirmation="CONFIRM OWNER " + SHA)[0] and agent_version_ok("198"))
+    check("agent_v198_dispatch_missing_owner_denied", not allowed_clean_route(
+        "agent", event_name="workflow_dispatch", subject="Merge pull request #2002",
+        sha=SHA, marker="D174-E011_AGENT_ONLY_RELEASE:")[0])
+    check("agent_v198_dispatch_wrong_sha_denied", not allowed_clean_route(
+        "agent", event_name="workflow_dispatch", subject="Merge pull request #2002",
+        sha=SHA, marker="D174-E011_AGENT_ONLY_RELEASE:",
+        owner_confirmation="CONFIRM OWNER " + "f" * 40)[0])
+    check("agent_has_owner_dispatch_input", "agent_release_confirmation:" in agent_flow)
+    check("agent_has_owner_confirmation_env", "OWNER_CONFIRMATION: ${{ inputs.agent_release_confirmation }}" in agent_flow)
+    check("agent_push_generic_marker_denied", "push commit marker cannot authorize generic Agent release" in agent_flow)
+    check("agent_publish_dispatch_wired", "(github.event_name == 'push' || github.event_name == 'workflow_dispatch')" in agent_flow)
 
     # Guard rails that must never regress.
     check("forbidden_paths_detects_d172",

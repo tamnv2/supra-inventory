@@ -3,10 +3,11 @@
 
 The historical PDA route pinned PR #1020, one branch and one base commit, so
 every new PDA upgrade needed a hand-written workflow edit. This gate authorizes
-a generic PDA Worker release from Owner evidence only:
+a generic PDA Worker release from Owner dispatch evidence only:
 
-  * workflow_dispatch: PDAM_GENERIC_CONFIRMATION == "CONFIRM OWNER <merge SHA>"
-  * protected main push: marker D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: PDA_GENERIC <pr>
+  * workflow_dispatch: PDAM_GENERIC_CONFIRMATION == "CONFIRM OWNER <exact 40-char merge SHA>"
+  * push commit markers (D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: PDA_GENERIC)
+    are always rejected, even on protected main.
 
 and it still fails closed on the real invariants: exact repository, merge into
 main, valid baseline ancestry, exact PR CI success, no D172/Stable/provider
@@ -65,35 +66,33 @@ def api(path):
         return json.load(response)
 
 
+def owner_dispatch_confirmed(event_name, confirmation, head):
+    """True only for workflow_dispatch with the exact Owner-confirmed 40-char SHA."""
+    if event_name != "workflow_dispatch":
+        return False
+    if not re.fullmatch(r"[0-9a-f]{40}", head or ""):
+        return False
+    match = OWNER_CONFIRM_RE.match((confirmation or "").strip())
+    return bool(match) and match.group("sha") == head
+
+
 def release_context():
     """Resolve (source_pr, source_sha, baseline_sha, head) from Owner evidence."""
     head = git("rev-parse", "HEAD")
     if head != os.environ.get("GITHUB_SHA"):
         fail("checkout SHA")
     event = os.environ.get("GITHUB_EVENT_NAME", "")
-    subject = git("show", "-s", "--format=%s", head)
-    pr_number = None
-    if event == "workflow_dispatch":
-        match = OWNER_CONFIRM_RE.match(os.environ.get("PDAM_GENERIC_CONFIRMATION", "").strip())
-        if not match or match.group("sha") != head:
-            fail("workflow_dispatch requires an exact Owner confirmation of this SHA")
-        resolved = api("commits/" + head + "/pulls")
-        merged = [p for p in resolved if p.get("merged_at")]
-        if not merged:
-            fail("Owner-confirmed SHA is not a merged main commit")
-        pr_number = merged[0]["number"]
-    elif event == "push" and os.environ.get("GITHUB_REF") == "refs/heads/main":
-        if not subject.startswith(MARKER):
-            fail("release marker")
-        rest = subject[len(MARKER):].strip()
-        if not rest.startswith(GENERIC_KIND):
-            fail("not a generic PDA release marker")
-        found = re.search(r"#?([0-9]{2,})", rest[len(GENERIC_KIND):])
-        if not found:
-            fail("generic PDA marker requires the source PR number")
-        pr_number = int(found.group(1))
-    else:
-        fail("release runs only from workflow_dispatch or protected main push")
+    confirmation = os.environ.get("PDAM_GENERIC_CONFIRMATION", "")
+    if event != "workflow_dispatch":
+        fail("PDA_GENERIC release requires workflow_dispatch with exact Owner SHA confirmation; "
+             "push commit markers are forbidden")
+    if not owner_dispatch_confirmed(event, confirmation, head):
+        fail("workflow_dispatch requires an exact Owner confirmation of this 40-char SHA")
+    resolved = api("commits/" + head + "/pulls")
+    merged = [p for p in resolved if p.get("merged_at")]
+    if not merged:
+        fail("Owner-confirmed SHA is not a merged main commit")
+    pr_number = merged[0]["number"]
     pr = api("pulls/" + str(pr_number))
     for side in ("head", "base"):
         if pr[side]["repo"]["full_name"] != REPO:

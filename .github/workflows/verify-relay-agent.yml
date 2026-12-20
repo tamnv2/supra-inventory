@@ -113,6 +113,11 @@ on:
       - "tools/d173_e188_agent186_release_gate.py"
       - "ops/d173-e188-agent186-release-authorization.json"
   workflow_dispatch:
+    inputs:
+      agent_release_confirmation:
+        description: 'CONFIRM OWNER <exact 40-char main SHA> for the signed Agent v198+ release (workflow_dispatch only)'
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -230,6 +235,8 @@ jobs:
       - name: D167 historical or E153 exact Agent171 Owner release authorization
         if: github.event_name != 'pull_request'
         shell: pwsh
+        env:
+          OWNER_CONFIRMATION: ${{ inputs.agent_release_confirmation }}
         run: |
           # E153 is an Owner-approved Agent171 release, not a D167 component.
           # Never weaken or change the immutable D167 Owner release gate.
@@ -284,14 +291,17 @@ jobs:
             python3 tools/d173_e153_agent171_release_gate.py --component agent
             if ($LASTEXITCODE -ne 0) { throw 'E153 exact Owner/CI release gate denied' }
             Write-Host 'E153_OWNER_GATED_AGENT171_RELEASE_SCOPE_PASS'
-          } elseif ((git log -1 --format=%s) -match '^D[0-9]{3}-E[0-9]{3}[A-Z0-9_]*_(PRODUCTION_RELEASE|RELEASE|WORKER_ONLY|WEB_ONLY|ONLY_RELEASE):' ) {
-            # Dynamic Agent path (v198+): any real release marker is authorized by
-            # the shared dynamic gate and by the exact-source CI below. No new
-            # version may fall back to an unrelated D167/E153 receipt.
+          } elseif ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            # Dynamic Agent path (v198+): workflow_dispatch ONLY with the Owner's
+            # exact 40-char SHA confirmation. Push commit markers are forbidden
+            # and never fall back to an unrelated D167/E153 receipt.
             $agentVersion = (Get-Content relay-agent/VERSION -Raw).Trim()
             python3 tools/release_authorization.py --component agent --version $agentVersion
             if ($LASTEXITCODE -ne 0) { throw 'dynamic Owner-gated Agent release denied' }
             Write-Host 'AGENT_DYNAMIC_OWNER_GATED_RELEASE_PASS'
+          } elseif ((git log -1 --format=%s) -match '^D[0-9]{3}-E[0-9]{3}[A-Z0-9_]*_(PRODUCTION_RELEASE|RELEASE|WORKER_ONLY|WEB_ONLY|ONLY_RELEASE):') {
+            Write-Host 'AGENT_DYNAMIC_RELEASE_DENIED: push commit marker is forbidden; use workflow_dispatch with exact Owner SHA confirmation'
+            throw 'push commit marker cannot authorize generic Agent release'
           } else {
             python tools/d167_release_gate.py --component agent
             if ($LASTEXITCODE -ne 0) { throw 'D167 Owner release gate denied' }
@@ -3952,10 +3962,11 @@ jobs:
           Write-Host "Published Agent-owned Fixed WebView2 $runtimeVersion host_build=$hostBuild host_arch=x64 bundle size=$size sha256=$sha256"
 
       - name: Publish dedicated Agent prerelease
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          OWNER_CONFIRMATION: ${{ inputs.agent_release_confirmation }}
         run: |
           if ((git log -1 --format=%s) -like 'D173-E153_AGENT171_ONLY_RELEASE:*' -or
               (git log -1 --format=%s) -like 'D173-E159_AGENT172_ONLY_RELEASE:*' -or
@@ -4038,10 +4049,10 @@ jobs:
             } elseif ((git log -1 --format=%s) -like 'D173-E159_AGENT172_ONLY_RELEASE:*') {
               python3 tools/d173_e159_agent172_release_gate.py --component agent
               if ($LASTEXITCODE -ne 0) { throw 'E159 Agent172 source/CI release gate denied' }
-            } elseif ((git log -1 --format=%s) -match '^D[0-9]{3}-E[0-9]{3}[A-Z0-9_]*_(PRODUCTION_RELEASE|RELEASE|WORKER_ONLY|WEB_ONLY|ONLY_RELEASE):') {
-              # Dynamic Agent publish path (v198+): the shared dynamic gate plus the
-              # exact-source CI evidence above authorize the signed OTA. A new Agent
-              # version must never fall back to the historical E153 Agent171 receipt.
+            } elseif ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+              # Dynamic Agent publish path (v198+): workflow_dispatch with the
+              # Owner's exact 40-char SHA confirmation only; push markers are
+              # forbidden. The exact-source CI evidence above authorizes the OTA.
               $publishVersion = (Get-Content relay-agent/VERSION -Raw).Trim()
               python3 tools/release_authorization.py --component agent --version $publishVersion
               if ($LASTEXITCODE -ne 0) { throw 'dynamic Owner-gated Agent publish denied' }
@@ -4078,6 +4089,16 @@ jobs:
               throw 'E150 Host13 readback mismatch; refuse Agent170 OTA'
             }
             Write-Host 'E150_PUBLISHED_HOST13_VERIFIED_BEFORE_AGENT170'
+          }
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            # Generic Agent publish route: dispatch-only, exact Owner SHA checked
+            # again outside the historical push-only gates. This deliberately
+            # skips host13/E150 historical readbacks that do not apply to a new
+            # Agent v198+ release.
+            $publishVersion = (Get-Content relay-agent/VERSION -Raw).Trim()
+            python3 tools/release_authorization.py --component agent --version $publishVersion
+            if ($LASTEXITCODE -ne 0) { throw 'dynamic Owner-gated Agent publish denied' }
+            Write-Host 'AGENT_DYNAMIC_OWNER_GATED_PUBLISH_PASS'
           }
           $version = (Get-Content relay-agent/VERSION -Raw).Trim()
           $tag = "relay-agent-v$version"

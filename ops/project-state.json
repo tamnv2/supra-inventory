@@ -16665,11 +16665,18 @@
    ".github/workflows/d171-deploy-isolated-test-rules.yml"
   ],
   "traps_removed": {
-   "web_worker_d167_fallback": "D174+ release marker or exact Owner dispatch confirmation now authorizes tools/release_authorization.py; D167 receipt is no longer a fallback.",
+   "web_worker_d167_fallback": "D174+ generic Web/Worker release requires workflow_dispatch plus the exact 40-char Owner SHA confirmation; push release markers are denied and the D167 receipt is no longer a fallback.",
    "web_log_slot_literal": "Obsolete 13:15/21:15 runtime-logger greps replaced by the current ten-slot contract check.",
-   "pda_pr1020_lock": "Dynamic PDA route with Owner confirmation/PDA_GENERIC marker; exact authorization object replaced by invariants plus baseline ancestry.",
-   "android_vc128_pin": "vc129+ gated by numeric version floor 128 while the historical vc128 replay keeps its own exact check.",
-   "agent_e185_fallback": "Agent v197+ uses its own validated release proof; v198 no longer falls through to the historical E185 branch."
+   "pda_pr1020_lock": "Dynamic PDA route requires workflow_dispatch with PDAM_GENERIC_CONFIRMATION and the exact 40-char Owner SHA; push PDA_GENERIC markers are denied. The exact authorization object is replaced by invariants plus baseline ancestry.",
+   "android_vc128_pin": "vc129+ requires workflow_dispatch plus exact Owner SHA confirmation while the historical vc128 replay keeps its own exact check; generic push markers are denied.",
+   "agent_e185_fallback": "Agent v198+ requires workflow_dispatch plus exact Owner SHA confirmation; generic push release markers are denied and never fall through to the historical E185/E153 receipt."
+  },
+  "dispatch_only_exact_sha_lock": {
+   "worker_web_d174_plus": "workflow_dispatch + CONFIRM OWNER <40-char main SHA> only",
+   "pda_generic": "workflow_dispatch + specific PDAM_GENERIC_CONFIRMATION + exact Owner SHA only",
+   "android_vc129_plus": "workflow_dispatch + CONFIRM OWNER <40-char main SHA> only",
+   "agent_v198_plus": "workflow_dispatch + CONFIRM OWNER <40-char main SHA> only",
+   "push_markers": "DENIED for all four generic routes; exact historical D173 replay markers keep dedicated gates"
   },
   "simulated_pass": [
    "web_worker_3_3_24",
