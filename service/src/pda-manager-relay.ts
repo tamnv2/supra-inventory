@@ -722,7 +722,7 @@ function offlineJournalDevice(s:DurableObjectState,d:Row,b:Body):Result{
     if(result.returned){lastReturned=str(result.session||lastReturned);session="";employeeCode="";}
     else{session=str(result.session||"");employeeCode=str(result.employee_code||"").toLowerCase();}
   }
-  return ok({device_key:key,entries:results,applied_count:results.filter(r=>r.status==="APPLIED"&&!r.already_returned).length,pending_count:results.filter(r=>r.pending_reconciliation===true).length});
+  return ok({device_key:key,entries:results,applied_count:results.filter(r=>r.status==="APPLIED"&&r.duplicate!==true&&r.already_returned!==true).length,pending_count:results.filter(r=>r.pending_reconciliation===true).length});
 }
 function offlineJournalList(s:DurableObjectState,key:string,pendingOnly=false){return s.storage.sql.exec<Row>("SELECT * FROM pdam_offline_journal WHERE (?='' OR device_key=?) AND (?=0 OR pending_reconciliation=1) ORDER BY received_at,sequence,entry_id LIMIT 500",key,key,pendingOnly?1:0).toArray().map(r=>({device_key:str(r.device_key),entry_id:str(r.entry_id),sequence:Number(r.sequence),entry_type:str(r.entry_type),at:Number(r.at),session:str(r.session),employee_code:str(r.employee_code),next_employee_code:str(r.next_employee_code),next_session:str(r.next_session),status:str(r.status),pending_reconciliation:Number(r.pending_reconciliation)===1,result:JSON.parse(str(r.result_json)||"{}"),received_at:Number(r.received_at),applied_at:Number(r.applied_at),resolved_at:Number(r.resolved_at),resolved_by:str(r.resolved_by)}));}
 function resolvePendingJournal(s:DurableObjectState,d:Row,actor:string,onlyEntry=""):Result{

@@ -1802,6 +1802,7 @@ test("V2 OfflineSessionJournal priorities, pending reconciliation, handover chai
     const eventCount=f.db.prepare("SELECT count(*) n FROM pdam_events").get().n;
     const replay=await f.d("offline-journal",{entries});
     assert.equal(replay.status,200);assert.equal(replay.body.entries.every(e=>e.duplicate===true&&e.status==="APPLIED"),true);assert.equal(replay.body.pending_count,0);
+    assert.equal(replay.body.applied_count,0);
     assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_events").get().n,eventCount);
     const conflict=await f.d("offline-journal",{entries:[{...entries[0],session:"offline:9999999999999999"}]});
     assert.equal(conflict.status,409);assert.equal(conflict.body.error,"JOURNAL_ENTRY_CONFLICT");
