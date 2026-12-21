@@ -3091,7 +3091,7 @@ export default {
         }catch{await abort();return json({error:"SSO_EXCHANGE_NOT_CONFIRMED"},409,{"cache-control":"no-store"});}
       }
       // END PDA_SESSION_LINK_QA_ONLY
-      const pdamAdmin = /^\/api\/agent\/pda-manager\/v1\/(employee|register|enroll|sync|ack|limit|policy|policy-preview|return|resolve-conflict|fleet-key|rotate-fleet-key|setup-ticket|pending-devices|approve-device|reset-device-approval|delete-device|soft-delete|force-return|force-recall|condition-review|manual-assets|add-asset|launcher-handover|launcher-revoke|audit-list|maintenance-request|maintenance-status|timed-lock|notice-send|notice-status|apk-create|apk-upload|apk-dispatch|apk-status|apk-cancel)$/.exec(url.pathname);
+      const pdamAdmin = /^\/api\/agent\/pda-manager\/v1\/(employee|register|enroll|sync|ack|limit|policy|policy-preview|return|resolve-conflict|fleet-key|rotate-fleet-key|setup-ticket|pending-devices|approve-device|reset-device-approval|delete-device|soft-delete|force-return|force-recall|condition-review|manual-assets|add-asset|publish-manual-assets|launcher-handover|launcher-revoke|audit-list|maintenance-request|maintenance-status|timed-lock|notice-send|notice-status|apk-create|apk-upload|apk-dispatch|apk-status|apk-cancel)$/.exec(url.pathname);
       const pdamDevice = /^\/api\/pda\/manager\/v1\/(employee-preview|sync|apps|charge-event|borrow|offline-borrow|return-ack|conflict-ack|local-policy|maintenance-claim|maintenance-result|maintenance-device-status|notice-ack|apk-chunk|apk-result)$/.exec(url.pathname);
       if (pdamAdmin || pdamDevice) {
         if(request.method!=="POST")return json({error:"METHOD_NOT_ALLOWED"},405);
@@ -3105,7 +3105,7 @@ export default {
           const {actor}=await checked.json() as {actor:string};
           const operator=await getUserById(env,actor);
           if(!pdamEligible(operator))return json({error:"PDA_MANAGER_OPERATOR_REQUIRED"},403);
-          if(pdamAdmin[1]==="rotate-fleet-key"&&privilegedLoginName(operator)!=="tamnv2")return json({error:"OWNER_REQUIRED"},403);
+          if((pdamAdmin[1]==="rotate-fleet-key"||pdamAdmin[1]==="publish-manual-assets")&&privilegedLoginName(operator)!=="tamnv2")return json({error:"OWNER_REQUIRED"},403);
           if(pdamAdmin[1]==="delete-device"||pdamAdmin[1]==="soft-delete"||pdamAdmin[1].startsWith("launcher-")||pdamAdmin[1].startsWith("maintenance-")||pdamAdmin[1].startsWith("apk-")){
             if(privilegedLoginName(operator)!=="tamnv2")return json({error:"OWNER_REQUIRED"},403);
             const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(token))),x=>x.toString(16).padStart(2,"0")).join("");
