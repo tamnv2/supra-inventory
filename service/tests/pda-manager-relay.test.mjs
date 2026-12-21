@@ -11,7 +11,7 @@ function fixture(){
   const db=new DatabaseSync(":memory:");
   const q={exec(sql,...args){
     const stmt=db.prepare(sql);
-    if(/^\s*SELECT/i.test(sql))return {toArray:()=>stmt.all(...args)};
+    if(/^\s*(SELECT|PRAGMA)\b/i.test(sql))return {toArray:()=>stmt.all(...args)};
     stmt.run(...args);return {toArray:()=>[]};
   }};
   const state={storage:{sql:q,transactionSync(fn){
@@ -1356,6 +1356,7 @@ test("damaged is independent from broken, refuses active-loan damage and is not 
     const first=await cond({broken:false,damaged:true});
     assert.equal(first.status,200);assert.equal(first.body.damaged,true);assert.equal(first.body.broken,false);
     assert.equal((await f.d("sync",{})).body.damaged,true);
+    assert.equal((await f.d("sync",{})).body.lifecycle,"PENDING_REPAIR");
     // Older launchers only send broken; the unrelated damaged flag must survive.
     f.db.prepare("UPDATE pdam_totp SET last_step=-1 WHERE actor='operator-a'").run();
     const oldClient=await cond({broken:true});
@@ -1459,7 +1460,7 @@ test("condition lifecycle, connectivity, charge event idempotency and manual ass
     const merged=f.db.prepare("SELECT merged_at,device_key FROM pdam_manual_asset WHERE serial=?").get("MANUAL001");
     assert.ok(merged.merged_at>0);assert.equal(merged.device_key,manualKey);
     const enrolled=await f.d("sync",{},manualKey,manualToken);
-    assert.equal(enrolled.body.condition_state,"DAMAGED");assert.equal(enrolled.body.review_required,false);assert.equal(enrolled.body.lifecycle,"AVAILABLE");
+    assert.equal(enrolled.body.condition_state,"DAMAGED");assert.equal(enrolled.body.review_required,false);assert.equal(enrolled.body.lifecycle,"PENDING_REPAIR");
     const review=await f.a("condition-review",{device_key:manualKey,condition_state:"INTACT",expected_revision:enrolled.body.state_rev,reason:"Physical review completed"});
     assert.equal(review.status,200);assert.equal(review.body.condition_state,"INTACT");assert.equal(review.body.review_required,false);
     assert.equal((await f.a("add-asset",{serial:"MANUAL-001",condition_state:"INTACT"})).body.error,"SERIAL_ALREADY_ENROLLED");
@@ -1604,4 +1605,33 @@ test("Owner-published manual assets sync as read-only Manager snapshots and merg
   assert.equal(after.body.stats.total,2);
   assert.equal((await f.a("pending-devices")).body.pending.length,0);
   assert.equal((await f.a("publish-manual-assets",{assets})).body.error,"SERIAL_ALREADY_ENROLLED");
+});
+
+test("idle damaged enrolled PDA projects repair status and refreshes a legacy Manager cache exactly once",async()=>{
+  const f=fixture();
+  try{
+    await f.a("register");
+    await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+    const first=await f.a("sync",{state_cursor:0,delete_v1:true});
+    const initial=first.body.devices.find(d=>d.device_key===f.key);
+    const changed=await f.a("condition-review",{device_key:f.key,condition_state:"DAMAGED",expected_revision:initial.state_rev,reason:"Physical condition correction"});
+    assert.equal(changed.status,200);
+    const after=await f.a("sync",{state_cursor:first.body.state_cursor,delete_v1:true});
+    const damaged=after.body.devices.find(d=>d.device_key===f.key);
+    assert.equal(damaged.lifecycle,"PENDING_REPAIR");assert.equal(damaged.damaged,true);
+    assert.equal(after.body.stats.available,0);assert.equal(after.body.stats.damaged,1);
+    assert.equal(f.db.prepare("SELECT COUNT(*) n FROM pdam_repair_intent").get().n,0);
+    // Simulate a legacy Worker cache and a new DO activation.
+    f.db.exec("DELETE FROM pdam_damaged_lifecycle_migration");
+    const wake=async()=>{const newState={storage:f.state.storage};const out=await handlePdaManagerRelay(newState,new Request("https://inventory-core.internal/pda-manager/v1/admin/sync",{method:"POST",headers:{"content-type":"application/json","x-pdam-actor":"operator-a"},body:JSON.stringify({client_id:f.admin1,state_cursor:after.body.state_cursor,delete_v1:true})}));return out.json();};
+    const refreshed=await wake();
+    assert.equal(refreshed.devices.length,1);assert.equal(refreshed.devices[0].device_key,f.key);
+    assert.equal(refreshed.devices[0].lifecycle,"PENDING_REPAIR");assert.ok(refreshed.devices[0].state_rev>damaged.state_rev);
+    const repeated=await wake();assert.equal(repeated.devices[0].state_rev,refreshed.devices[0].state_rev);
+    const recovered=await f.a("condition-review",{device_key:f.key,condition_state:"INTACT",expected_revision:refreshed.devices[0].state_rev,reason:"Physical repair completed"});
+    assert.equal(recovered.status,200);
+    const final=await f.a("sync",{state_cursor:refreshed.state_cursor,delete_v1:true});
+    assert.equal(final.body.devices.find(d=>d.device_key===f.key).lifecycle,"AVAILABLE");
+    assert.equal(final.body.stats.available,1);
+  }finally{f.db.close();}
 });
