@@ -14108,5 +14108,22 @@
   "production_deployed": false,
   "field_pass": false,
   "owner_pass": false
+ },
+ "parallel_pda_damaged_lifecycle": {
+  "date_vn": "2026-12-21",
+  "scope": "PDA_ENROLLED_DAMAGED_LIFECYCLE__WORKER_ONLY",
+  "baseline": "8506f0624b9b9f9ac1e1bcf6f22b93b45270fc0f",
+  "branch": "fix/pda-damaged-lifecycle",
+  "reason": "Owner reports enrolled DAMAGED asset remains AVAILABLE in published Manager 1.0.15",
+  "runtime": "Idle DAMAGED projects PENDING_REPAIR; preserve actual maintenance/credential/loan and unique revision; one-time cache refresh",
+  "local_sqlite_contract": "PASS",
+  "release": "Not deployed; exact CI and Owner SHA confirmation required",
+  "d172": "INDEPENDENT_PENDING_HOLD",
+  "production_deployed": false,
+  "field_pass": false,
+  "owner_pass": false,
+  "ci_control_pr": 1059,
+  "ci_control_merge": "202815da2032ca9a8a331fd3e0c677f6dc4925a1",
+  "ci_control_result": "38/38 completed, no failures"
  }
 }

@@ -183,6 +183,19 @@ function init(s:DurableObjectState){
   // Legacy delete_pending rows predate immediate deletion. Finalize them now so
   // a credential cannot remain permanently pending without a device handshake.
   s.storage.transactionSync(()=>finalizeLegacyDeletes(s));
+  // Existing Manager caches may have stored AVAILABLE for an idle damaged
+  // device. Refresh each affected snapshot once, without changing its condition,
+  // credential, loan or maintenance records. Never reuse a state revision.
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_damaged_lifecycle_migration(id INTEGER PRIMARY KEY CHECK(id=1))");
+  s.storage.transactionSync(()=>{
+    if(!first(s,"SELECT id FROM pdam_damaged_lifecycle_migration WHERE id=1")){
+      const rows=q.exec<Row>("SELECT d.* FROM pdam_device d JOIN pdam_condition c ON c.device_key=d.device_key WHERE c.damaged=1 AND d.session='' AND d.return_pending=0").toArray();
+      for(const row of rows){
+        if(deviceLifecycle(s,row)==="PENDING_REPAIR")q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),str(row.device_key));
+      }
+      q.exec("INSERT INTO pdam_damaged_lifecycle_migration VALUES(1)");
+    }
+  });
   ready.add(s);
 }
 function first(s:DurableObjectState,sql:string,...args:SqlStorageValue[]):Row|undefined{
@@ -257,6 +270,9 @@ function deviceLifecycle(s:DurableObjectState,d:Row):"AVAILABLE"|"BORROWED"|"PEN
   if(Number(timedLock(s,key)?.until_ms||0)>Date.now())return "LOCKED";
   if(Number(d.return_pending)===1)return "PENDING_RETURN";
   if(str(d.session))return "BORROWED";
+  // A damaged idle device cannot be offered for borrowing. This is only a
+  // lifecycle projection: no repair command, owner change or enrollment.
+  if(damaged(s,key))return "PENDING_REPAIR";
   return "AVAILABLE";
 }
 const CONNECTIVITY_OFFLINE_MS=30*60*1000;
