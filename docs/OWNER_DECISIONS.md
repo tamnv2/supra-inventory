@@ -5654,3 +5654,7 @@ Owner explicitly orders completion and official Agent Lite 1.0.0 release after t
 ### D173 — PDA Manager Relay production scope (2026-12-13)
 
 Owner explicitly approves completing, testing, protected merging and deploying only the PDA Manager Relay (PR1020) on the existing official Inventory Worker/Core. Existing administrative authentication; employee codes from Inventory; local offline verification and conflict-safe reconciliation; device-specific and global APK policy with separate sent/received/applied revisions; shared 6-digit 30-second TOTP generated locally after authenticated key/time sync; temporary bounded history must not prevent current device operation. EXE is not required to operate lending/return. No new provider resource, Gateway, Firebase Rules, D172 business, WMS, Stable or unrelated product release. Require exact current source CI, protected merge, live base and deployed source readback, API/authorization verification and real authenticated client acceptance; no inferred FIELD/OWNER PASS. No historical release grant reuse. See `ops/pda-manager-relay-release-authorization.json`.
+
+## 2026-12-21 — PDA manual asset compatibility: CI source routing only
+
+Owner authorizes independent control-plane correction for #1056. Preserve full regression tests, exact scope review, historical release denial, D172 hold and Owner-gated release. No deployment, runtime, version, device data, secrets, release gate, or V2 #1055 changes. Merge only against passing exact-head evidence.
