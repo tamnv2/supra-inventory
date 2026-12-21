@@ -44,7 +44,7 @@ jobs:
               exit 1
             fi
             echo "E169_OLD_WORKER_RELEASE_GATE_DENIED__SOURCE_TESTS_CONTINUE"
-          elif { [ "$GITHUB_HEAD_REF" = "fix/pda-manual-asset-manager-compat" ] || [ "$GITHUB_HEAD_REF" = "chore/pda-manual-asset-ci-scope" ]; }; then
+          elif { [ "$GITHUB_HEAD_REF" = "fix/pda-manual-asset-manager-compat" ] || [ "$GITHUB_HEAD_REF" = "chore/pda-manual-asset-ci-scope" ] || [ "$GITHUB_HEAD_REF" = "fix/pda-damaged-lifecycle" ] || [ "$GITHUB_HEAD_REF" = "chore/pda-damaged-lifecycle-ci-scope" ]; }; then
             set +e
             denial="$(python3 tools/d173_e055_worker_release_gate.py --component worker --preflight 2>&1)"
             result=$?

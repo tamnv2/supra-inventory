@@ -5666,6 +5666,10 @@ Owner requests nine previously unregistered PDA assets recorded with available s
 
 Control-plane PR #1057 merged at 0fac6e4e21cc82554747758745974cd4478cfd4c after exact-head CI; runtime candidate must recheck independently.
 
+## 2026-12-21 — Source review routing for damaged PDA lifecycle
+
+Separate exact CI source routing for #1058, same repository and protected main ancestry, exact allowlist. Preserve full regression and historical grant denial. No runtime, release gate, credentials, D172, Stable, OTA or V2 scope changes.
+
 ## 2026-12-21 — Enrolled PDA damaged lifecycle display correction
 
 Owner reports an existing enrolled PDA changed to damaged but Manager 1.0.15 still shows Available. Correct only Backend lifecycle projection for idle damaged devices and replay affected snapshots once. No fabricated repair intent, credential, condition, loan, or device record. Keep Manager/Launcher versions and D172 unchanged. Existing release gate and exact CI remain required.

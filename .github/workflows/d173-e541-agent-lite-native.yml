@@ -168,7 +168,7 @@ jobs:
           $exe = (Resolve-Path 'relay-agent/bin/Release/net48/Agent Auto Confirm Pick Pack.exe').Path
           $info = (Get-Item $exe).VersionInfo
           $expected = 196
-          if ($env:GITHUB_HEAD_REF -in @('fix/pda-manual-asset-manager-compat','chore/pda-manual-asset-ci-scope')) {
+          if ($env:GITHUB_HEAD_REF -in @('fix/pda-manual-asset-manager-compat','chore/pda-manual-asset-ci-scope','fix/pda-damaged-lifecycle','chore/pda-damaged-lifecycle-ci-scope')) {
             python tools/pda_manager_manual_asset_ci_scope.py --preflight
             if ($LASTEXITCODE -ne 0) { throw 'PDA manual asset exact source scope denied' }
             $expected = 197
