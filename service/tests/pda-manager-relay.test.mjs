@@ -1635,6 +1635,8 @@ test("V2 command states, lock levels and security-lock reconnect priority",async
     assert.equal(sent.body.command.state,"QUEUED");assert.equal(sent.body.command.lock_mode,"CONDITIONAL");assert.equal(sent.body.command.revision,0);
     const replay=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"lock for review",idempotency_key:"cmd-lock-0001"});
     assert.equal(replay.body.command.command_id,lockId);assert.equal(replay.body.duplicate,true);
+    const conflict=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"different request",idempotency_key:"cmd-lock-0001"});
+    assert.equal(conflict.status,409);assert.equal(conflict.body.error,"IDEMPOTENCY_CONFLICT");
     const cmds=await f.d("commands",{});
     assert.equal(cmds.body.commands.length,1);assert.equal(cmds.body.commands[0].state,"SENT");
     const mismatch=await f.d("command-ack",{command_id:lockId,stage:"ACK",observed_loan_session_id:"wrong-session",observed_revision:0});
@@ -1668,9 +1670,9 @@ test("V2 command states, lock levels and security-lock reconnect priority",async
     const superseded=await f.a("command-status",{command_id:pendingLock.body.command.command_id});
     assert.equal(superseded.body.command.state,"SUPERSEDED");assert.equal(superseded.body.command.superseded_by,nextLock.body.command.command_id);
     f.db.prepare("UPDATE pdam_command SET expires_at=? WHERE command_id=?").run(Date.now()-1,nextLock.body.command.command_id);
+    assert.equal((await f.a("command-status",{command_id:nextLock.body.command.command_id})).body.command.state,"EXPIRED");
     const expired=await f.d("commands",{});
     assert.equal(expired.body.commands.find(c=>c.command_id===nextLock.body.command.command_id),undefined);
-    assert.equal((await f.a("command-status",{command_id:nextLock.body.command.command_id})).body.command.state,"EXPIRED");
     const statuses=await f.a("command-status",{device_key:f.key});
     assert.ok(statuses.body.commands.length>=4);
   }finally{f.db.close();}

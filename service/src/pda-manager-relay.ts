@@ -520,6 +520,12 @@ function ensureRecallCommand(s:DurableObjectState,d:Row,actor:string,reason:stri
   if(existing)return commandView(existing);
   return createCommand(s,{device_key:key,command_type:"RECALL_LOAN",actor,reason,expected_loan_session_id:session,expected_revision:rev,lock_mode:"NONE",payload:{trigger:"condition_or_repair"},supersede:true}).command;
 }
+function commandIdemConflicts(s:DurableObjectState,key:string,idem:string,input:{command_type:string;reason?:string;expected_loan_session_id?:string;expected_revision?:number;lock_mode?:string}):boolean{
+  if(!idem)return false;
+  const prior=first(s,"SELECT * FROM pdam_command WHERE device_key=? AND idempotency_key=? ORDER BY created_at DESC LIMIT 1",key,idem);
+  if(!prior)return false;
+  return str(prior.command_type)!==input.command_type||str(prior.reason)!==str(input.reason).slice(0,500)||str(prior.expected_loan_session_id)!==str(input.expected_loan_session_id)||Number(prior.expected_revision)!==Number(input.expected_revision??-1)||str(prior.lock_mode)!==str(input.lock_mode);
+}
 function deviceCommands(s:DurableObjectState,key:string,now=Date.now(),deferNonSecurity=false){
   settleExpiredCommands(s,now);
   const security=s.storage.sql.exec<Row>("SELECT * FROM pdam_command WHERE device_key=? AND command_type='SECURITY_LOCK' AND state IN ('QUEUED','SENT','ACKED') ORDER BY created_at,command_id LIMIT 20",key).toArray();
@@ -1224,6 +1230,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     return ok({audit:rows.slice(0,200).map(r=>({audit_id:str(r.audit_id),at:Number(r.at),actor:str(r.actor),action:str(r.action),device_key:str(r.device_key),serial:str(r.serial),reason:str(r.reason),expected_revision:Number(r.expected_revision),result_revision:Number(r.result_revision),idempotency_key:str(r.idempotency_key),detail:JSON.parse(str(r.detail_json)||"{}")})),truncated:rows.length>200});
   }
   if(operation==="command-send"){
+    settleExpiredCommands(s,Date.now());
     const d=device(s,key);
     if(!d||!keyRe.test(key))return fail(404,"PDA_NOT_REGISTERED");
     let type=str(b.command_type).toUpperCase();
@@ -1238,11 +1245,14 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     if(type==="RECALL_LOAN"&&!expectedSession)return fail(409,"NO_ACTIVE_LOAN");
     const idem=str(b.idempotency_key);if(idem&&!/^[A-Za-z0-9._:-]{8,128}$/.test(idem))return fail(400,"INVALID_IDEMPOTENCY_KEY");
     const ttl=int(b.ttl_minutes),expiresAt=int(b.expires_at);
-    const created=createCommand(s,{device_key:key,command_type:type,actor,reason,expected_loan_session_id:expectedSession,expected_revision:expectedRevision,lock_mode:security?"SECURITY_LOCK":type==="RECALL_LOAN"?"NONE":"CONDITIONAL",expires_at:expiresAt>0?expiresAt:undefined,expires_in_ms:ttl>0?Math.min(ttl*60_000,7*86400_000):undefined,supersede:true,idempotency_key:idem,payload:{source:"admin-command-send"}});
+    const lockMode=security?"SECURITY_LOCK":type==="RECALL_LOAN"?"NONE":"CONDITIONAL";
+    if(commandIdemConflicts(s,key,idem,{command_type:type,reason,expected_loan_session_id:expectedSession,expected_revision:expectedRevision,lock_mode:lockMode}))return fail(409,"IDEMPOTENCY_CONFLICT");
+    const created=createCommand(s,{device_key:key,command_type:type,actor,reason,expected_loan_session_id:expectedSession,expected_revision:expectedRevision,lock_mode:lockMode,expires_at:expiresAt>0?expiresAt:undefined,expires_in_ms:ttl>0?Math.min(ttl*60_000,7*86400_000):undefined,supersede:true,idempotency_key:idem,payload:{source:"admin-command-send"}});
     auditAdmin(s,actor,"command-send",key,str(d.serial),reason,expectedRevision,Number(d.state_rev),idem,{command_id:created.command.command_id,command_type:type,duplicate:!created.created});
     return ok({command:created.command,duplicate:!created.created});
   }
   if(operation==="command-status"){
+    settleExpiredCommands(s,Date.now());
     const commandId=str(b.command_id);
     if(commandId){
       const row=first(s,"SELECT * FROM pdam_command WHERE command_id=?",commandId);
@@ -1288,7 +1298,9 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       const d=device(s,target);
       if(!d){results.push({device_key:target,ok:false,status:404,error:"PDA_NOT_REGISTERED"});continue;}
       const type=security?"SECURITY_LOCK":"LOCK_DEVICE";
-      const created=createCommand(s,{device_key:target,command_type:type,actor,reason,expected_loan_session_id:security?"":str(d.session),expected_revision:security?-1:Number(d.loan_rev),lock_mode:security?"SECURITY_LOCK":"CONDITIONAL",expires_at:expiresAt>0?expiresAt:undefined,expires_in_ms:ttl>0?Math.min(ttl*60_000,7*86400_000):undefined,supersede:true,idempotency_key:(base+":"+target.slice(0,16)).slice(0,128),payload:{source:"admin-batch-lock"}});
+      const expectedSession=security?"":str(d.session),expectedRevision=security?-1:Number(d.loan_rev),lockMode=security?"SECURITY_LOCK":"CONDITIONAL",idem=(base+":"+target.slice(0,16)).slice(0,128);
+      if(commandIdemConflicts(s,target,idem,{command_type:type,reason,expected_loan_session_id:expectedSession,expected_revision:expectedRevision,lock_mode:lockMode})){results.push({device_key:target,ok:false,status:409,error:"IDEMPOTENCY_CONFLICT"});continue;}
+      const created=createCommand(s,{device_key:target,command_type:type,actor,reason,expected_loan_session_id:expectedSession,expected_revision:expectedRevision,lock_mode:lockMode,expires_at:expiresAt>0?expiresAt:undefined,expires_in_ms:ttl>0?Math.min(ttl*60_000,7*86400_000):undefined,supersede:true,idempotency_key:idem,payload:{source:"admin-batch-lock"}});
       results.push({device_key:target,ok:true,status:200,command:created.command,duplicate:!created.created});
     }
     auditAdmin(s,actor,"batch-lock","","",reason,0,0,base,{device_keys:targets,security_lock:security,results:results.map(r=>({device_key:r.device_key,ok:r.ok,command_id:(r.command as Body|undefined)?.command_id}))});
