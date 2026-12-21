@@ -168,6 +168,11 @@ jobs:
           $exe = (Resolve-Path 'relay-agent/bin/Release/net48/Agent Auto Confirm Pick Pack.exe').Path
           $info = (Get-Item $exe).VersionInfo
           $expected = 196
+          if ($env:GITHUB_HEAD_REF -in @('fix/pda-manual-asset-manager-compat','chore/pda-manual-asset-ci-scope')) {
+            python tools/pda_manager_manual_asset_ci_scope.py --preflight
+            if ($LASTEXITCODE -ne 0) { throw 'PDA manual asset exact source scope denied' }
+            $expected = 197
+          }
           if ($env:GITHUB_HEAD_REF -eq 'docs/d173-e543-agent195-search-stall-field-intake') {
             python tools/d173_e543_source_review.py
             if ($LASTEXITCODE -ne 0) { throw 'E543 exact source scope denied' }
