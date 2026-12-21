@@ -34,7 +34,10 @@ jobs:
           node-version: '24'
       - name: Verify exact source isolation and historical baseline evidence
         run: |
-          if [ "$GITHUB_HEAD_REF" = "chore/pda-1040-release-auth" ] || [ "$GITHUB_HEAD_REF" = "chore/pda-1040-release-repair" ] || [ "$GITHUB_HEAD_REF" = "chore/pda-1040-expression-repair" ]; then
+          if { [ "$GITHUB_HEAD_REF" = "fix/pda-manual-asset-manager-compat" ] || [ "$GITHUB_HEAD_REF" = "chore/pda-manual-asset-ci-scope" ] || [ "$GITHUB_HEAD_REF" = "fix/pda-damaged-lifecycle" ] || [ "$GITHUB_HEAD_REF" = "chore/pda-damaged-lifecycle-ci-scope" ]; }; then
+            python3 tools/pda_manager_manual_asset_ci_scope.py --self-test
+            python3 tools/pda_manager_manual_asset_ci_scope.py --preflight
+          elif [ "$GITHUB_HEAD_REF" = "chore/pda-1040-release-auth" ] || [ "$GITHUB_HEAD_REF" = "chore/pda-1040-release-repair" ] || [ "$GITHUB_HEAD_REF" = "chore/pda-1040-expression-repair" ]; then
             python3 tools/pda_manager_1040_release_gate.py --review
           elif [ "$GITHUB_HEAD_REF" = "chore/pda-1037-release-auth" ]; then
             python3 tools/pda_manager_1037_release_gate.py --review
@@ -64,7 +67,14 @@ jobs:
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          if [ "$GITHUB_HEAD_REF" = "fix/pda-backend-v1-release-gate" ] || [ "$GITHUB_HEAD_REF" = "fix/pda-backend-v1-readback-diag" ] || [ "$GITHUB_HEAD_REF" = "fix/pda-spec-0-15-contract" ]; then
+          if { [ "$GITHUB_HEAD_REF" = "fix/pda-manual-asset-manager-compat" ] || [ "$GITHUB_HEAD_REF" = "chore/pda-manual-asset-ci-scope" ] || [ "$GITHUB_HEAD_REF" = "fix/pda-damaged-lifecycle" ] || [ "$GITHUB_HEAD_REF" = "chore/pda-damaged-lifecycle-ci-scope" ]; }; then
+            python3 tools/pda_manager_manual_asset_ci_scope.py --preflight
+            python3 tools/pda_manager_spec_locked_release_gate.py --self-test
+            python3 tools/pda_manager_spec_locked_release_gate.py --preflight
+            for gate in tools/pda_manager_release_gate.py tools/pda_manager_042_release_gate.py tools/pda_manager_044_release_gate.py tools/pda_manager_1030_release_gate.py tools/pda_manager_1031_release_gate.py tools/pda_manager_1032_release_gate.py tools/pda_manager_1036_release_gate.py tools/pda_manager_1037_release_gate.py tools/pda_manager_1040_release_gate.py tools/pda_manager_spec_locked_release_gate.py tools/pda_manager_generic_release_gate.py; do
+              if python3 "$gate" --release; then echo 'PR must not inherit release rights'; exit 1; fi
+            done
+          elif [ "$GITHUB_HEAD_REF" = "fix/pda-backend-v1-release-gate" ] || [ "$GITHUB_HEAD_REF" = "fix/pda-backend-v1-readback-diag" ] || [ "$GITHUB_HEAD_REF" = "fix/pda-spec-0-15-contract" ]; then
             python3 tools/pda_manager_source_review.py --spec-locked-preflight
             python3 tools/pda_manager_spec_locked_release_gate.py --self-test
             python3 tools/pda_manager_spec_locked_release_gate.py --preflight

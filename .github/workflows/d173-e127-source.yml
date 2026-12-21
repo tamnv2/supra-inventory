@@ -91,6 +91,14 @@ jobs:
             printf '%s\n' "$denial" | grep -q 'D173_E127_WORKER_RELEASE_DENIED:'
             python3 tools/d173_e541_source_guard.py
             echo "E541_E127_HISTORICAL_GRANT_DENIED__EXACT_SOURCE_SCOPE"
+          elif { [ "$GITHUB_HEAD_REF" = "fix/pda-manual-asset-manager-compat" ] || [ "$GITHUB_HEAD_REF" = "chore/pda-manual-asset-ci-scope" ] || [ "$GITHUB_HEAD_REF" = "fix/pda-damaged-lifecycle" ] || [ "$GITHUB_HEAD_REF" = "chore/pda-damaged-lifecycle-ci-scope" ]; }; then
+            set +e
+            denial="$(python3 tools/d173_e127_release_gate.py --component worker --preflight 2>&1)"
+            result=$?
+            set -e
+            test "$result" -ne 0
+            printf '%s\n' "$denial" | grep -q 'D173_E127_WORKER_RELEASE_DENIED:'
+            python3 tools/pda_manager_manual_asset_ci_scope.py --preflight
           elif [ "$GITHUB_EVENT_NAME" = "pull_request" ] && { [ "$GITHUB_HEAD_REF" = "feat/pda-manager-040-relay" ] || [ "$GITHUB_HEAD_REF" = "feat/pda-relay-simple-enrollment-042" ] || [ "$GITHUB_HEAD_REF" = "feat/pda-owner-maintenance-contract" ] || [ "$GITHUB_HEAD_REF" = "feat/pda-realtime-lock-contract" ] || [ "$GITHUB_HEAD_REF" = "feature/pdam-unified-lock-receipt" ] || [ "$GITHUB_HEAD_REF" = "fix/pda-reapproval-2026-12-14" ] || [ "$GITHUB_HEAD_REF" = "feature/pda-manager-deletion-protocol" ] || [ "$GITHUB_HEAD_REF" = "feat/pda-management-session-link-20261215" ] || [ "$GITHUB_HEAD_REF" = "feature/pda-manager-authenticator-20261216" ] || [ "$GITHUB_HEAD_REF" = "chore/pda-1040-release-auth" ] || [ "$GITHUB_HEAD_REF" = "chore/pda-1040-release-repair" ] || [ "$GITHUB_HEAD_REF" = "chore/pda-1040-expression-repair" ]; }; then
             # E127 runtime/SQL/D172 tests above are unchanged.
             set +e

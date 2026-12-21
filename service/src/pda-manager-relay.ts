@@ -167,6 +167,9 @@ function init(s:DurableObjectState){
   // They cannot be borrowed or handed over until an enrolled device merges them.
   q.exec("CREATE TABLE IF NOT EXISTS pdam_manual_asset(serial TEXT PRIMARY KEY,model TEXT NOT NULL DEFAULT '',condition_state TEXT NOT NULL,broken INTEGER NOT NULL CHECK(broken IN(0,1)),damaged INTEGER NOT NULL CHECK(damaged IN(0,1)),review_required INTEGER NOT NULL DEFAULT 0,note TEXT NOT NULL DEFAULT '',device_key TEXT NOT NULL DEFAULT '',merged_at INTEGER NOT NULL DEFAULT 0,created_by TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL)");
   q.exec("CREATE INDEX IF NOT EXISTS pdam_manual_asset_device ON pdam_manual_asset(device_key)");
+  // A snapshot key is for Manager cache identity only, never a device credential.
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_manual_projection(serial TEXT PRIMARY KEY, snapshot_key TEXT NOT NULL UNIQUE, state_rev INTEGER NOT NULL UNIQUE, retired INTEGER NOT NULL DEFAULT 0 CHECK(retired IN(0,1)))");
+  q.exec("CREATE INDEX IF NOT EXISTS pdam_manual_projection_revision ON pdam_manual_projection(state_rev)");
   // Device-authenticated charge events are append-only and idempotent by both
   // event id and (device,time,state). No OTP or employee data is stored here.
   q.exec("CREATE TABLE IF NOT EXISTS pdam_charge_event(event_id TEXT PRIMARY KEY,device_key TEXT NOT NULL,event_time INTEGER NOT NULL,charging INTEGER NOT NULL,source TEXT NOT NULL DEFAULT '',received_at INTEGER NOT NULL,UNIQUE(device_key,event_time,charging))");
@@ -207,6 +210,19 @@ function init(s:DurableObjectState){
   // Legacy delete_pending rows predate immediate deletion. Finalize them now so
   // a credential cannot remain permanently pending without a device handshake.
   s.storage.transactionSync(()=>finalizeLegacyDeletes(s));
+  // Existing Manager caches may have stored AVAILABLE for an idle damaged
+  // device. Refresh each affected snapshot once, without changing its condition,
+  // credential, loan or maintenance records. Never reuse a state revision.
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_damaged_lifecycle_migration(id INTEGER PRIMARY KEY CHECK(id=1))");
+  s.storage.transactionSync(()=>{
+    if(!first(s,"SELECT id FROM pdam_damaged_lifecycle_migration WHERE id=1")){
+      const rows=q.exec<Row>("SELECT d.* FROM pdam_device d JOIN pdam_condition c ON c.device_key=d.device_key WHERE c.damaged=1 AND d.session='' AND d.return_pending=0").toArray();
+      for(const row of rows){
+        if(deviceLifecycle(s,row)==="PENDING_REPAIR")q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),str(row.device_key));
+      }
+      q.exec("INSERT INTO pdam_damaged_lifecycle_migration VALUES(1)");
+    }
+  });
   ready.add(s);
 }
 function first(s:DurableObjectState,sql:string,...args:SqlStorageValue[]):Row|undefined{
@@ -281,6 +297,9 @@ function deviceLifecycle(s:DurableObjectState,d:Row):"AVAILABLE"|"BORROWED"|"PEN
   if(Number(timedLock(s,key)?.until_ms||0)>Date.now())return "LOCKED";
   if(Number(d.return_pending)===1)return "PENDING_RETURN";
   if(str(d.session))return "BORROWED";
+  // A damaged idle device cannot be offered for borrowing. This is only a
+  // lifecycle projection: no repair command, owner change or enrollment.
+  if(damaged(s,key))return "PENDING_REPAIR";
   return "AVAILABLE";
 }
 // V2 display status is mutually exclusive and independent of the legacy
@@ -375,6 +394,8 @@ function fleetStats(s:DurableObjectState){
     if(locked)stats.locked++;
     if(!pending&&!borrowed&&!str(row.conflict_session)&&Number(row.broken)!==1&&Number(row.damaged)!==1&&!pendingRepair&&!locked)stats.available++;
   }
+  const manual=s.storage.sql.exec<Row>("SELECT a.broken,a.damaged FROM pdam_manual_asset a JOIN pdam_manual_projection p ON p.serial=a.serial WHERE p.retired=0 AND a.merged_at=0").toArray();
+  for(const row of manual){stats.total++;if(Number(row.broken)===1)stats.broken++;if(Number(row.damaged)===1)stats.damaged++;if(Number(row.broken)!==1&&Number(row.damaged)!==1)stats.available++;}
   return stats;
 }
 // Contract V2 KPI: mutually exclusive status buckets. PENDING_APPROVAL,
@@ -421,6 +442,24 @@ function touchLastSync(s:DurableObjectState,key:string,now=Date.now()):number{
   return now;
 }
 function manualAsset(s:DurableObjectState,serial:string){return first(s,"SELECT * FROM pdam_manual_asset WHERE serial=?",serial);}
+function projectionKey(s:DurableObjectState,key:string){return first(s,"SELECT serial FROM pdam_manual_projection WHERE snapshot_key=?",key);}
+function publishManualAsset(s:DurableObjectState,serial:string):void{
+  const q=s.storage.sql,existing=first(s,"SELECT * FROM pdam_manual_projection WHERE serial=?",serial);
+  if(existing){q.exec("UPDATE pdam_manual_projection SET state_rev=? WHERE serial=? AND retired=0",bump(s),serial);return;}
+  let key=randomKey();
+  while(projectionKey(s,key)||device(s,key)||first(s,"SELECT key FROM app_config WHERE key=?","pda_registry:"+key)||first(s,"SELECT device_key FROM pdam_device_deleted WHERE device_key=?",key))key=randomKey();
+  q.exec("INSERT INTO pdam_manual_projection(serial,snapshot_key,state_rev) VALUES(?,?,?)",serial,key,bump(s));
+}
+function manualProjectionView(row:Row){
+  const key=str(row.snapshot_key),rev=Number(row.state_rev);
+  if(Number(row.retired)===1)return {device_key:key,state_rev:rev,deleted:true};
+  // This shape is accepted by Manager 1.0.15. The 0% value is a requested
+  // display placeholder, with no device, battery or contact observation time.
+  return {device_key:key,state_rev:rev,serial:str(row.serial),model:"",employee:"",full_name:"",contractor:"",session:"",
+    lifecycle:Number(row.damaged)===1?"PENDING_REPAIR":"AVAILABLE",condition_state:str(row.condition_state),broken:Number(row.broken)===1,damaged:Number(row.damaged)===1,
+    online:false,connectivity:"OFFLINE",last_sync_at:0,telemetry_v1:{battery_pct:0,charging:false,battery_at:0,contact_at:0},
+    timed_lock_supported:false,delete_supported:false,reapproval_supported:false,apps:[],manual_asset_only:true};
+}
 function manualAssetView(row:Row){
   const state=normalizeConditionState(row.condition_state)||deriveConditionState(Number(row.broken)===1,Number(row.damaged)===1);
   const merged=Number(row.merged_at)>0;
@@ -441,6 +480,7 @@ function mergeManualAsset(s:DurableObjectState,serialInput:unknown,deviceKey:str
   if(changed.status!==200)return changed;
   const now=Date.now();
   s.storage.sql.exec("UPDATE pdam_manual_asset SET device_key=?,merged_at=?,updated_at=? WHERE serial=?",deviceKey,now,now,serial);
+  if(first(s,"SELECT serial FROM pdam_manual_projection WHERE serial=? AND retired=0",serial))s.storage.sql.exec("UPDATE pdam_manual_projection SET retired=1,state_rev=? WHERE serial=?",bump(s),serial);
   auditAdmin(s,actor,"manual-asset-merge",deviceKey,serial,"merged from manual asset",-1,Number(first(s,"SELECT state_rev FROM pdam_device WHERE device_key=?",deviceKey)?.state_rev||0),"",{condition_state:state});
   return undefined;
 }
@@ -1141,6 +1181,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
   }
   const m=manager(s,id,actor);
   if(!m)return fail(403,"MANAGER_NOT_REGISTERED");
+  if((key&&projectionKey(s,key))||(Array.isArray(b.device_keys)&&b.device_keys.some(k=>typeof k==="string"&&projectionKey(s,k))))return fail(409,"MANUAL_ASSET_NOT_ENROLLED");
     if(key&&reapproval(s,key)&&!["approve-device","reset-device-approval","delete-device","soft-delete"].includes(operation))return fail(409,"PDA_REAPPROVAL_PENDING");
   if(operation!=="batch"&&Array.isArray(b.device_keys)&&b.device_keys.some(k=>typeof k==="string"&&reapproval(s,k)))return fail(409,"PDA_REAPPROVAL_PENDING");
   if(operation.startsWith("apk-"))return apkAdmin(s,operation,b,actor,authHash);
@@ -1194,6 +1235,30 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     const rows=q.exec<Row>("SELECT * FROM pdam_manual_asset ORDER BY created_at,serial LIMIT 1001").toArray();
     return ok({assets:rows.slice(0,1000).map(manualAssetView),truncated:rows.length>1000,unmerged:rows.slice(0,1000).filter(r=>Number(r.merged_at)===0).length});
   }
+  if(operation==="publish-manual-assets"){
+    // Worker accepts this operation only from the authenticated Owner.
+    // Validate the entire batch before modifying any asset.
+    if(!Array.isArray(b.assets)||!b.assets.length||b.assets.length>100)return fail(400,"INVALID_ASSET_BATCH");
+    const assets:{serial:string;state:ConditionState}[]=[],seen=new Set<string>();
+    const enrolled=new Set(q.exec<Row>("SELECT serial FROM pdam_device").toArray().map(r=>serialKey(r.serial)));
+    for(const item of b.assets){
+      if(!item||typeof item!=="object"||Array.isArray(item))return fail(400,"INVALID_ASSET_BATCH");
+      const data=item as Body,serial=serialKey(data.serial),state=normalizeConditionState(data.condition_state);
+      if(!serial||serial.length>96||serial==="UNKNOWN"||seen.has(serial))return fail(400,"INVALID_SERIAL");
+      if(state!=="INTACT"&&state!=="SCREEN_BROKEN")return fail(400,"INVALID_CONDITION");
+      if(enrolled.has(serial)||Number(manualAsset(s,serial)?.merged_at||0)>0)return fail(409,"SERIAL_ALREADY_ENROLLED");
+      seen.add(serial);assets.push({serial,state});
+    }
+    for(const {serial,state} of assets){
+      const old=manualAsset(s,serial),broken=state==="SCREEN_BROKEN"?1:0,now=Date.now();
+      if(old&&str(old.condition_state)===state&&Number(old.broken)===broken&&Number(old.damaged)===0&&first(s,"SELECT serial FROM pdam_manual_projection WHERE serial=? AND retired=0",serial))continue;
+      if(old){q.exec("UPDATE pdam_manual_asset SET condition_state=?,broken=?,damaged=0,updated_at=? WHERE serial=?",state,broken,now,serial);}
+      else q.exec("INSERT INTO pdam_manual_asset(serial,model,condition_state,broken,damaged,review_required,note,device_key,merged_at,created_by,created_at,updated_at) VALUES(?,'',?,?,0,0,'','',0,?,?,?)",serial,state,broken,actor,now,now);
+      publishManualAsset(s,serial);
+      auditAdmin(s,actor,"manual-asset-publish","",serial,"asset inventory entry",-1,Number(meta(s).state_rev),"",{condition_state:state});
+    }
+    return ok({published:assets.length,assets:assets.map(({serial})=>manualAssetView(manualAsset(s,serial)!))});
+  }
   if(operation==="add-asset"){
     const serial=serialKey(b.serial);
     if(!serial||serial.length>96||serial==="UNKNOWN")return fail(400,"INVALID_SERIAL");
@@ -1208,6 +1273,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     if(existing){
       if(Number(existing.merged_at)>0)return fail(409,"SERIAL_ALREADY_ENROLLED");
       q.exec("UPDATE pdam_manual_asset SET model=?,condition_state=?,broken=?,damaged=?,review_required=?,note=?,updated_at=? WHERE serial=?",model||str(existing.model),state,broken?1:0,damaged?1:0,review,note||str(existing.note),now,serial);
+      if(first(s,"SELECT serial FROM pdam_manual_projection WHERE serial=? AND retired=0",serial))publishManualAsset(s,serial);
       return ok({asset:manualAssetView(manualAsset(s,serial)!),created:false,device_key:""});
     }
     q.exec("INSERT INTO pdam_manual_asset(serial,model,condition_state,broken,damaged,review_required,note,device_key,merged_at,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'',0,?,?,?)",serial,model,state,broken?1:0,damaged?1:0,review,note,actor,now,now);
@@ -1392,8 +1458,9 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     return ok({operation:"lock",results,success_count:results.filter(r=>r.ok===true).length,failure_count:results.filter(r=>r.ok!==true).length});
   }
   if(operation==="reassign"){
-    const pre=forcedPrelude(s,actor,operation,b);if("status" in pre)return pre;
     const oldKey=str(b.from_device_key??b.old_device_key),newKey=str(b.to_device_key??b.new_device_key);
+    if((keyRe.test(oldKey)&&projectionKey(s,oldKey))||(keyRe.test(newKey)&&projectionKey(s,newKey)))return fail(409,"MANUAL_ASSET_NOT_ENROLLED");
+    const pre=forcedPrelude(s,actor,operation,b);if("status" in pre)return pre;
     if(!keyRe.test(oldKey)||!keyRe.test(newKey)||oldKey===newKey)return fail(400,"INVALID_REASSIGN_TARGET");
     const old=device(s,oldKey),target=device(s,newKey);
     if(!old||!target)return fail(404,"PDA_NOT_REGISTERED");
@@ -1551,8 +1618,9 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     const deleted=q.exec<Row>("SELECT device_key,state_rev FROM pdam_device_deleted WHERE state_rev>? ORDER BY state_rev LIMIT 100",stateCursor).toArray();
     // A legacy Manager cannot apply removal from its SQLite snapshot.
     // Never silently advance its cursor beyond an unapplied deletion.
-    if(deleted.length&&b.delete_v1!==true)return fail(409,"PDA_MANAGER_UPGRADE_REQUIRED");
-    const devices=[...live.map(d=>({...safeDevice(s,d),state_rev:Number(d.state_rev)})),...deleted.map(d=>({device_key:d.device_key,state_rev:d.state_rev,deleted:true}))].sort((a,b)=>Number(a.state_rev)-Number(b.state_rev)).slice(0,100);
+    const manual=q.exec<Row>("SELECT p.*,a.condition_state,a.broken,a.damaged FROM pdam_manual_projection p JOIN pdam_manual_asset a ON a.serial=p.serial WHERE p.state_rev>? ORDER BY p.state_rev LIMIT 100",stateCursor).toArray();
+    if((deleted.length||manual.some(r=>Number(r.retired)===1))&&b.delete_v1!==true)return fail(409,"PDA_MANAGER_UPGRADE_REQUIRED");
+    const devices=[...live.map(d=>({...safeDevice(s,d),state_rev:Number(d.state_rev)})),...deleted.map(d=>({device_key:d.device_key,state_rev:d.state_rev,deleted:true})),...manual.map(manualProjectionView)].sort((a,b)=>Number(a.state_rev)-Number(b.state_rev)).slice(0,100);
     const delivered=events.length?Number(events[events.length-1].seq):after;
     if(delivered>Number(m.delivered_seq))q.exec("UPDATE pdam_managers SET delivered_seq=? WHERE client_id=?",delivered,id);
     const policy_rev=Number(meta(s).policy_rev);
@@ -2338,6 +2406,7 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
       const credential=await digestHex(token);init(s);let inserted=false;
       const result=s.storage.transactionSync(()=>{
         const q=s.storage.sql,existing=device(s,key);
+        if(projectionKey(s,key))return fail(409,"MANUAL_ASSET_NOT_ENROLLED");
         if(revokedCredential(s,credential)||retiredRepairCredential(s,key,credential)||retiredRepair(s,key))return fail(409,"PDA_CREDENTIAL_REVOKED");
         if(existing&&reapproval(s,key))return ok({approved:false});
         if(existing&&equal(credential,str(existing.credential_hash)))return ok({approved:true});
@@ -2370,6 +2439,7 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
     const hash=await digestHex(ticket);init(s);const before=Number(meta(s).state_rev);
     const result=s.storage.transactionSync(()=>{
       const q=s.storage.sql,row=first(s,"SELECT * FROM pdam_setup_ticket WHERE ticket_hash=?",hash);
+      if(projectionKey(s,key))return fail(409,"MANUAL_ASSET_NOT_ENROLLED");
       if(!row||Number(row.expires_at)<=Date.now())return fail(401,"SETUP_TICKET_EXPIRED");
       const record=first(s,"SELECT value_json FROM app_config WHERE key=?","pda_registry:"+key);
       if(!record)return fail(409,"PDA_REGISTRY_NOT_READY");
@@ -2392,6 +2462,7 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
       if(reapproval(s,key))return fail(409,"PDA_REAPPROVAL_PENDING");
       if(existing&&!equal(str(existing.credential_hash),credential))return fail(409,"PDA_ALREADY_ENROLLED");
       if(existing&&str(existing.session))return fail(409,"PDA_ACTIVE_LOAN");
+      if(q.exec<Row>("SELECT device_key,serial FROM pdam_device").toArray().some(d=>str(d.device_key)!==key&&serialKey(d.serial)===serialKey(info.serial_normalized)))return fail(409,"PDA_SERIAL_CONFLICT");
       if(!existing){
         const rev=bump(s);
         q.exec("INSERT INTO pdam_device(device_key,credential_hash,serial,model,state_rev,loan_rev) VALUES(?,?,?,?,?,?)",key,credential,str(info.serial_normalized),str(info.model),rev,previousLoanRevision(s,key));

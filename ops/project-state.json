@@ -16697,5 +16697,81 @@
   "field_pass": false,
   "owner_pass": false,
   "pr": 1054
+ },
+ "parallel_pda_manual_asset_ci_routing": {
+  "date_vn": "2026-12-21",
+  "scope": "PDA_MANUAL_ASSET_CI_ROUTING__SOURCE_ONLY",
+  "owner_authorization": "Owner approved separate CI routing repair; no release authorization",
+  "runtime_pr": 1056,
+  "branch": "chore/pda-manual-asset-ci-scope",
+  "baseline": "620f454456f3c1e2bbfe6dde2783c7a50d1ab4dd",
+  "checks": "Exact source scope, existing regression suites retained, historical release grants denied; no deploy or client change",
+  "d172": "INDEPENDENT_PENDING_HOLD",
+  "stable": "OWNER_GATED",
+  "merge_triggers_live_deploy": false,
+  "auto_merge": false,
+  "field_pass": false,
+  "owner_pass": false,
+  "production_deployed": false
+ },
+ "parallel_pda_manual_asset_compat": {
+  "date_vn": "2026-12-21",
+  "pr": 1056,
+  "branch": "fix/pda-manual-asset-manager-compat",
+  "scope": "PDA_MANAGER_WORKER_ONLY__MANUAL_ASSET_COMPATIBILITY",
+  "baseline_live_worker": "39219fe577ff27fbcba4eef26a0979e3ad740d53",
+  "candidate_runtime_commit": "7e650be832937d11f7162d76b9cf052c6d871582",
+  "client_versions_unchanged": {
+   "manager": "1.0.15",
+   "launcher": "0.4.12"
+  },
+  "manual_assets": {
+   "requested": 9,
+   "screen_broken": 8,
+   "intact": 1,
+   "display_lifecycle": "AVAILABLE",
+   "battery_display_pct": 0,
+   "serials": "PRIVATE_RUNTIME_IMPORT_ONLY"
+  },
+  "code": "IMPLEMENTED__LOCAL_SQLITE_CONTRACT_PASS",
+  "ci": "RECHECK_REQUIRED__CONTROL_PLANE_MERGED",
+  "release": "BLOCKED__EXACT_CI_AND_OWNER_SHA_GATE_REQUIRED",
+  "production_deployed": false,
+  "production_data_mutated": false,
+  "field_pass": false,
+  "owner_pass": false,
+  "ci_control_pr": 1057,
+  "ci_control_merge": "0fac6e4e21cc82554747758745974cd4478cfd4c",
+  "ci_control_result": "38 completed: 13 success, 25 skipped; no failures"
+ },
+ "parallel_pda_damaged_lifecycle_ci_routing": {
+  "date_vn": "2026-12-21",
+  "scope": "PDA_DAMAGED_LIFECYCLE_CI_ROUTING__SOURCE_ONLY",
+  "runtime_pr": 1058,
+  "branch": "chore/pda-damaged-lifecycle-ci-scope",
+  "baseline": "8506f0624b9b9f9ac1e1bcf6f22b93b45270fc0f",
+  "checks": "Exact independent source routing through preserved regression checks; no release authority",
+  "d172": "INDEPENDENT_PENDING_HOLD",
+  "stable": "OWNER_GATED",
+  "production_deployed": false,
+  "field_pass": false,
+  "owner_pass": false
+ },
+ "parallel_pda_damaged_lifecycle": {
+  "date_vn": "2026-12-21",
+  "scope": "PDA_ENROLLED_DAMAGED_LIFECYCLE__WORKER_ONLY",
+  "baseline": "8506f0624b9b9f9ac1e1bcf6f22b93b45270fc0f",
+  "branch": "fix/pda-damaged-lifecycle",
+  "reason": "Owner reports enrolled DAMAGED asset remains AVAILABLE in published Manager 1.0.15",
+  "runtime": "Idle DAMAGED projects PENDING_REPAIR; preserve actual maintenance/credential/loan and unique revision; one-time cache refresh",
+  "local_sqlite_contract": "PASS",
+  "release": "Not deployed; exact CI and Owner SHA confirmation required",
+  "d172": "INDEPENDENT_PENDING_HOLD",
+  "production_deployed": false,
+  "field_pass": false,
+  "owner_pass": false,
+  "ci_control_pr": 1059,
+  "ci_control_merge": "202815da2032ca9a8a331fd3e0c677f6dc4925a1",
+  "ci_control_result": "38/38 completed, no failures"
  }
 }

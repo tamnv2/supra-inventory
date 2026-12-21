@@ -5654,3 +5654,22 @@ Owner explicitly orders completion and official Agent Lite 1.0.0 release after t
 ### D173 — PDA Manager Relay production scope (2026-12-13)
 
 Owner explicitly approves completing, testing, protected merging and deploying only the PDA Manager Relay (PR1020) on the existing official Inventory Worker/Core. Existing administrative authentication; employee codes from Inventory; local offline verification and conflict-safe reconciliation; device-specific and global APK policy with separate sent/received/applied revisions; shared 6-digit 30-second TOTP generated locally after authenticated key/time sync; temporary bounded history must not prevent current device operation. EXE is not required to operate lending/return. No new provider resource, Gateway, Firebase Rules, D172 business, WMS, Stable or unrelated product release. Require exact current source CI, protected merge, live base and deployed source readback, API/authorization verification and real authenticated client acceptance; no inferred FIELD/OWNER PASS. No historical release grant reuse. See `ops/pda-manager-relay-release-authorization.json`.
+
+## 2026-12-21 — PDA manual asset compatibility: CI source routing only
+
+Owner authorizes independent control-plane correction for #1056. Preserve full regression tests, exact scope review, historical release denial, D172 hold and Owner-gated release. No deployment, runtime, version, device data, secrets, release gate, or V2 #1055 changes. Merge only against passing exact-head evidence.
+
+
+### D173 — PDA manual asset Manager compatibility (2026-12-21)
+
+Owner requests nine previously unregistered PDA assets recorded with available status, eight screen-broken and one intact, blank unknown metadata and 0% display placeholder for battery; exclude the already enrolled asset. Maintain published Manager 1.0.15 and Launcher 0.4.12. Use authenticated Backend-only import after exact required CI and release gate. Merge matching physical serial via existing authenticated setup ticket, with real metadata and no duplicate new approval; no serial-only credential issuance, synthetic enrollment, or remote operations on placeholders. Device serials are private runtime data, not public repository content. See `docs/PDA_MANAGER_MANUAL_ASSET_COMPAT.md`. No D172/Stable/provider creation/OTA changes or inferred field acceptance.
+
+Control-plane PR #1057 merged at 0fac6e4e21cc82554747758745974cd4478cfd4c after exact-head CI; runtime candidate must recheck independently.
+
+## 2026-12-21 — Source review routing for damaged PDA lifecycle
+
+Separate exact CI source routing for #1058, same repository and protected main ancestry, exact allowlist. Preserve full regression and historical grant denial. No runtime, release gate, credentials, D172, Stable, OTA or V2 scope changes.
+
+## 2026-12-21 — Enrolled PDA damaged lifecycle display correction
+
+Owner reports an existing enrolled PDA changed to damaged but Manager 1.0.15 still shows Available. Correct only Backend lifecycle projection for idle damaged devices and replay affected snapshots once. No fabricated repair intent, credential, condition, loan, or device record. Keep Manager/Launcher versions and D172 unchanged. Existing release gate and exact CI remain required.
