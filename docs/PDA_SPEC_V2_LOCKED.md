@@ -29,7 +29,7 @@
 ## Tiến độ
 - [ ] B0: Nạp Spec & Xác minh
 - [ ] B1: Setup ADB + Contract v2 + Ẩn UI APK từ xa
-- [ ] B2: Backend Realtime, WS Hibernation, ACK, Chuyển máy nguyên tử
+- [x] B2: Backend Realtime, WS Hibernation, ACK, Chuyển máy nguyên tử — CODE CANDIDATE (branch `feat/pda-v2-b2-backend-realtime`): `service/src/pda-manager-relay.ts`, `service/src/core.ts` (WS hook), `service/src/index.ts` (PDA routes), `service/tests/pda-manager-relay.test.mjs` (57/57), typecheck exit 0; contract updated in `docs/pda-spec-0-15-contract.md`. Not deployed; not Owner PASS.
 - [ ] B3: Launcher Android
 - [ ] B4: Manager EXE
 - [ ] B5: Phát hành Worker -> OTA EXE -> OTA tùy chọn Launcher -> Dọn APK từ xa
