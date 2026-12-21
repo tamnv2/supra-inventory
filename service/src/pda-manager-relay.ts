@@ -320,6 +320,7 @@ function deviceWsOnline(s:DurableObjectState,key:string,now=Date.now()):boolean{
   for(const ws of allPdaSockets(s)){
     const a=socketAttachment(ws);
     if(!a||a.pdam!==true||str(a.role)!=="device"||str(a.device_key)!==key)continue;
+    if(!socketCredentialValid(s,a)||!socketGenerationLatest(s,a))continue;
     let auto=0;
     try{
       const ts=typeof s.getWebSocketAutoResponseTimestamp==="function"?s.getWebSocketAutoResponseTimestamp(ws):null;
@@ -663,10 +664,8 @@ function commandAckAction(s:DurableObjectState,d:Row,b:Body):Result{
     const expectedSession=str(row.expected_loan_session_id),expectedRevision=Number(row.expected_revision);
     const observedSession=str(b.observed_loan_session_id??b.current_loan_session_id);
     const observedRev=int(b.observed_revision??b.current_revision);
-    const missing=observedRev<0||(!observedSession&&expectedSession);
-    if(missing){
-      if(expectedSession||expectedRevision!==0)return fail(400,"COMMAND_CONDITION_REQUIRED");
-    }else if(observedSession!==expectedSession||observedRev!==expectedRevision){
+    if(observedRev<0||(!observedSession&&expectedSession))return fail(400,"COMMAND_CONDITION_REQUIRED");
+    if(observedSession!==expectedSession||observedRev!==expectedRevision){
       s.storage.sql.exec("UPDATE pdam_command SET state='FAILED',error_code='CONDITION_MISMATCH',executed_at=?,result_lock_level='FAILED',result_json=? WHERE command_id=?",now,JSON.stringify({observed_loan_session_id:observedSession,observed_revision:observedRev,lock_level:"FAILED"}),id);
       s.storage.sql.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
       return ok({...refresh(),condition_matched:false});
@@ -1805,26 +1804,6 @@ function qaEndExact(s:DurableObjectState,l:Row,state:string){
   if(gen>0)q.exec("UPDATE users SET android_session_generation=android_session_generation+1,android_session_device_id=NULL,android_session_started_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE user_id=? AND android_session_generation=? AND android_session_device_id=?",str(l.user_id),gen,str(l.session_device));
   q.exec("UPDATE pdam_session_link_qa SET state=? WHERE device_key=? AND grant_id=?",state,str(l.device_key),str(l.grant_id));
 }
-function qaReconcile(s:DurableObjectState,key:string):Row|undefined{
-  const l=qaLink(s,key);
-  if(!l||!["PREPARED","CLAIMED","LINKED"].includes(str(l.state)))return l;
-  const d=device(s,key);
-  if(!qaLoanMatches(d,l)||activeMaintenance(s,key)||reapproval(s,key)||deleteRequest(s,key)){
-    qaEndExact(s,l,"ENDED");return qaLink(s,key);
-  }
-  if(Number(l.generation)>0){
-    const u=first(s,"SELECT status,role,role_override,firebase_uid,android_session_generation,android_session_device_id,android_session_started_at FROM users WHERE user_id=?",str(l.user_id));
-    if(!u||str(u.status)!=="ACTIVE"||str(u.role)!=="PICKER"||(str(u.role_override)&&str(u.role_override)!=="PICKER")||str(u.firebase_uid)!==str(l.firebase_uid)){
-      qaEndExact(s,l,"SUPPRESSED");return qaLink(s,key);
-    }
-    if(Number(u.android_session_generation)!==Number(l.generation)||str(u.android_session_device_id)!==str(l.session_device)||!str(u.android_session_started_at)){
-      // Inventory kick/manual logout or a replacement already happened.
-      // Never touch the replacement generation.
-      qaEndExact(s,l,"SUPPRESSED");return qaLink(s,key);
-    }
-  }
-  return l;
-}
 function qaView(l:Row|undefined){return l?{state:str(l.state),grant_id:str(l.grant_id),loan_id:str(l.loan_id),loan_rev:Number(l.loan_rev),generation:Number(l.generation)}:{state:"NONE"};}
 function qaSessionLink(s:DurableObjectState,op:string,b:Body,d:Row,scopeHeader:string):Result{
   const key=str(d.device_key),scope=qaScope(scopeHeader,key),q=s.storage.sql;
@@ -1838,7 +1817,7 @@ function qaSessionLink(s:DurableObjectState,op:string,b:Body,d:Row,scopeHeader:s
   }else if(str(d.employee)&&!qaPickerUser(s,str(d.employee))){
     return fail(403,"SSO_PICKER_QA_REQUIRED");
   }
-  let l=qaReconcile(s,key);
+  const l=qaLink(s,key);
   if(op==="session-link-status")return ok(qaView(l));
   if(op==="session-link-stop"){
     if(!l||str(b.grant_id)!==str(l.grant_id)||str(b.loan_id)!==str(l.loan_id)||int(b.generation)!==Number(l.generation))return fail(409,"SSO_STALE_LINK");
@@ -2291,12 +2270,16 @@ export async function handlePdaManagerSocketMessage(s:DurableObjectState,ws:WebS
         const currentRev=Number(attachment.battery_revision||0);
         const stale=reportedRev>0?reportedRev<=currentRev:currentRev>0;
         if(!stale){
-          const nextRev=reportedRev>0?reportedRev:currentRev+1;
-          const snapshot={battery_pct:pct,charging,battery_at:at>0?at:now,reported_at:at>0?at:now};
-          attachment.battery_snapshot=snapshot;
-          attachment.battery_revision=nextRev;
-          attachment.battery_dirty=true;
-          emitManagerEvent(s,{type:"device_battery",device_key:str(attachment.device_key),connection_generation:Number(attachment.connection_generation||0),battery_snapshot:snapshot,battery_pct:pct,charging,battery_at:snapshot.battery_at,battery_revision:nextRev,reported_revision:reportedRev,at:now});
+          const prior=attachment.battery_snapshot&&typeof attachment.battery_snapshot==="object"?attachment.battery_snapshot as Body:null;
+          const changed=!prior||batterySnapshotChanged(Number(prior.battery_pct??-1),prior.charging===true?1:0,pct,charging,true);
+          if(changed){
+            const nextRev=reportedRev>0?reportedRev:currentRev+1;
+            const snapshot={battery_pct:pct,charging,battery_at:at>0?at:now,reported_at:at>0?at:now};
+            attachment.battery_snapshot=snapshot;
+            attachment.battery_revision=nextRev;
+            attachment.battery_dirty=true;
+            emitManagerEvent(s,{type:"device_battery",device_key:str(attachment.device_key),connection_generation:Number(attachment.connection_generation||0),battery_snapshot:snapshot,battery_pct:pct,charging,battery_at:snapshot.battery_at,battery_revision:nextRev,reported_revision:reportedRev,at:now});
+          }
         }
       }
     }else if(kind==="ping"){

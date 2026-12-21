@@ -1156,7 +1156,11 @@ test("QA Session Link grants are scoped, single-use, generation-bound and revoke
     assert.equal((await f.a("return",{device_key:f.key,session:loan.body.session,expected_revision:1})).status,200);
     assert.equal(user().gen,1);assert.equal(user().dev,"android:pda-session-link-qa:"+f.key);
     assert.equal(f.db.prepare("SELECT state FROM pdam_session_link_qa WHERE device_key=?").get(f.key).state,"LINKED");
-    assert.equal((await call("status")).body.state,"ENDED");
+    // Returning the device is a PDA business action and must not reconcile or
+    // mutate the Reporter SSO session. Only the explicit QA stop may end it.
+    assert.equal((await call("status")).body.state,"LINKED");
+    assert.equal(user().gen,1);assert.equal(user().dev,"android:pda-session-link-qa:"+f.key);
+    assert.equal((await call("stop",{grant_id:p.body.grant_id,generation:1})).body.state,"SUPPRESSED");
     assert.equal(user().gen,2);assert.equal(user().dev,null);
     assert.equal((await f.d("return-ack",{session:loan.body.session,expected_revision:1})).status,200);
     const next=await f.d("borrow",{employee_code:"NV001",expected_revision:2});
@@ -1166,7 +1170,9 @@ test("QA Session Link grants are scoped, single-use, generation-bound and revoke
     // Old grant cannot terminate new user/session.
     assert.equal((await call("stop",{grant_id:p.body.grant_id,generation:1})).body.error,"SSO_STALE_LINK");assert.equal(user().gen,3);
     f.db.prepare("UPDATE users SET android_session_generation=4,android_session_device_id='manual-other',android_session_started_at=CURRENT_TIMESTAMP WHERE user_id='qa-picker'").run();
-    assert.equal((await call("status",n)).body.state,"SUPPRESSED");
+    // Status is read-only: it observes the persisted link and never rewrites
+    // SSO generations behind the Reporter auth channel.
+    assert.equal((await call("status",n)).body.state,"CLAIMED");
     assert.equal(user().gen,4);assert.equal(user().dev,"manual-other");
     assert.equal((await call("prepare",n)).body.error,"SSO_ALREADY_CONSUMED_OR_SUPPRESSED");
     assert.equal((await f.a("return",{device_key:f.key,session:n.loan_id,expected_revision:n.loan_rev})).status,200);
@@ -1650,9 +1656,9 @@ test("V2 command states, lock levels and security-lock reconnect priority",async
     await f.d("commands",{});
     const ack=await f.d("command-ack",{command_id:secondId,stage:"ACK",observed_loan_session_id:"",observed_revision:0});
     assert.equal(ack.body.state,"ACKED");
-    const invalid=await f.d("command-ack",{command_id:secondId,stage:"RESULT",outcome:"EXECUTED",lock_level:"FAILED"});
+    const invalid=await f.d("command-ack",{command_id:secondId,stage:"RESULT",outcome:"EXECUTED",lock_level:"FAILED",observed_loan_session_id:"",observed_revision:0});
     assert.equal(invalid.status,409);assert.equal(invalid.body.error,"LOCK_LEVEL_REQUIRES_FAILED_OUTCOME");
-    const executed=await f.d("command-ack",{command_id:secondId,stage:"RESULT",outcome:"EXECUTED",lock_level:"FULL_DO"});
+    const executed=await f.d("command-ack",{command_id:secondId,stage:"RESULT",outcome:"EXECUTED",lock_level:"FULL_DO",observed_loan_session_id:"",observed_revision:0});
     assert.equal(executed.body.state,"EXECUTED");assert.equal(executed.body.lock_level,"FULL_DO");
     const duplicate=await f.d("command-ack",{command_id:secondId,stage:"RESULT",outcome:"FAILED"});
     assert.equal(duplicate.body.duplicate,true);assert.equal(duplicate.body.state,"EXECUTED");
@@ -1949,7 +1955,8 @@ test("V2 connectivity uses live WS state with short HTTP fallback and lock KPI i
     assert.equal(fleet.body.connectivity.threshold_ms,5*60_000);
     assert.equal(fleet.body.kpi_v2.online,0);assert.equal(fleet.body.kpi_v2.offline,1);
     const now=Date.now();
-    const device=fakeSocket({pdam:true,expires:now+600000,schema_version:2,role:"device",device_key:f.key,connected_at:now,last_message_at:now},["pdam:device","pdam:device:"+f.key]);
+    f.db.prepare("INSERT INTO pdam_ws_state(device_key,connection_generation,last_connected_at,last_disconnected_at) VALUES(?,?,?,0)").run(f.key,1,now);
+    const device=fakeSocket({pdam:true,expires:now+600000,schema_version:2,role:"device",device_key:f.key,credential_hash:f.hash,connection_generation:1,connected_at:now,last_message_at:now},["pdam:device","pdam:device:"+f.key]);
     f.state.__sockets.push(device);
     fleet=await f.a("sync",{state_cursor:0});
     assert.equal(fleet.body.kpi_v2.online,1);assert.equal(fleet.body.kpi_v2.offline,0);
@@ -1961,13 +1968,47 @@ test("V2 connectivity uses live WS state with short HTTP fallback and lock KPI i
     await f.d("commands",{});
     const ack=await f.d("command-ack",{command_id:sent.body.command.command_id,stage:"ACK",observed_loan_session_id:"",observed_revision:0});
     assert.equal(ack.body.state,"ACKED");
-    const executed=await f.d("command-ack",{command_id:sent.body.command.command_id,stage:"RESULT",outcome:"EXECUTED",lock_level:"FULL_DO"});
+    const executed=await f.d("command-ack",{command_id:sent.body.command.command_id,stage:"RESULT",outcome:"EXECUTED",lock_level:"FULL_DO",observed_loan_session_id:"",observed_revision:0});
     assert.equal(executed.body.state,"EXECUTED");
     fleet=await f.a("sync",{state_cursor:0});
     assert.equal(fleet.body.kpi_v2.locked,1);assert.equal(fleet.body.kpi_snapshot.values.locked,1);assert.equal(fleet.body.stats.locked,1);
   }finally{f.db.close();}
 });
 
+test("V2 WS presence requires a valid current credential and the latest connection generation",async()=>{
+  const f=fixture();
+  try{
+    await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+    await f.d("sync",{});
+    const now=Date.now();
+    f.db.prepare("UPDATE pdam_device SET last_sync_at=? WHERE device_key=?").run(now-6*60_000,f.key);
+    f.db.prepare("INSERT INTO pdam_ws_state(device_key,connection_generation,last_connected_at,last_disconnected_at) VALUES(?,?,?,0)").run(f.key,2,now);
+    const make=(credential,generation)=>fakeSocket({pdam:true,expires:now+600000,schema_version:2,role:"device",device_key:f.key,credential_hash:credential,connection_generation:generation,connected_at:now,last_message_at:now},["pdam:device","pdam:device:"+f.key]);
+    const device=()=>f.db.prepare("SELECT credential_hash FROM pdam_device WHERE device_key=?").get(f.key);
+    // A revoked credential is never presence, even with the newest generation.
+    f.db.prepare("INSERT INTO pdam_delete_receipt(device_key,credential_hash,revision,loan_rev) VALUES(?,?,?,?)").run(f.key,f.hash,1,0);
+    const revoked=make(f.hash,2);
+    f.state.__sockets.push(revoked);
+    let fleet=await f.a("sync",{state_cursor:0});
+    let deviceView=fleet.body.devices.find(d=>d.device_key===f.key);
+    assert.equal(deviceView.ws_online,false);assert.equal(deviceView.online,false);assert.equal(fleet.body.kpi_v2.online,0);
+    // Rotate the device credential. Old credential/mismatch and old generation stay offline.
+    const newHash="9".repeat(64);
+    f.db.prepare("UPDATE pdam_device SET credential_hash=? WHERE device_key=?").run(newHash,f.key);
+    assert.equal(device().credential_hash,newHash);
+    const staleCredential=make(f.hash,2),staleGeneration=make(newHash,1);
+    f.state.__sockets.push(staleCredential,staleGeneration);
+    fleet=await f.a("sync",{state_cursor:0});
+    deviceView=fleet.body.devices.find(d=>d.device_key===f.key);
+    assert.equal(deviceView.ws_online,false);assert.equal(deviceView.online,false);assert.equal(fleet.body.kpi_v2.online,0);
+    // Only the current credential with the latest connection generation is online.
+    const fresh=make(newHash,2);
+    f.state.__sockets.push(fresh);
+    fleet=await f.a("sync",{state_cursor:0});
+    deviceView=fleet.body.devices.find(d=>d.device_key===f.key);
+    assert.equal(deviceView.ws_online,true);assert.equal(deviceView.online,true);assert.equal(fleet.body.kpi_v2.online,1);assert.equal(deviceView.offline_after_ms,120000);
+  }finally{f.db.close();}
+});
 test("V2 WS battery snapshot realtime, revision fencing and normalized battery thresholds",async()=>{
   const f=fixture();
   try{
@@ -1989,10 +2030,29 @@ test("V2 WS battery snapshot realtime, revision fencing and normalized battery t
     assert.equal(device.attachment.battery_snapshot.battery_pct,77);assert.equal(device.attachment.battery_revision,1);assert.equal(manager.sent.length,1);
     await handlePdaManagerSocketMessage(f.state,device,JSON.stringify({type:"battery",battery_pct:60,charging:false,at:now+3,revision:2}));
     assert.equal(device.attachment.battery_snapshot.battery_pct,60);assert.equal(device.attachment.battery_revision,2);assert.equal(manager.sent.length,2);
+    // WS battery snapshots obey the same change threshold as HTTP telemetry:
+    // below 5% and no threshold crossing is neither recorded nor emitted.
+    await handlePdaManagerSocketMessage(f.state,device,JSON.stringify({type:"battery",battery_pct:56,charging:false,at:now+4,revision:3}));
+    assert.equal(device.attachment.battery_snapshot.battery_pct,60);assert.equal(device.attachment.battery_revision,2);assert.equal(manager.sent.length,2);
+    // A charging state change is always emitted.
+    await handlePdaManagerSocketMessage(f.state,device,JSON.stringify({type:"battery",battery_pct:56,charging:true,at:now+5,revision:4}));
+    assert.equal(device.attachment.battery_snapshot.battery_pct,56);assert.equal(device.attachment.battery_snapshot.charging,true);assert.equal(manager.sent.length,3);
+    await handlePdaManagerSocketMessage(f.state,device,JSON.stringify({type:"battery",battery_pct:16,charging:true,at:now+6,revision:5}));
+    await handlePdaManagerSocketMessage(f.state,device,JSON.stringify({type:"battery",battery_pct:15,charging:true,at:now+7,revision:6}));
+    // <=15% is a threshold crossing even though the delta is only 1%.
+    assert.equal(device.attachment.battery_snapshot.battery_pct,15);assert.equal(manager.sent.length,5);
+    await handlePdaManagerSocketMessage(f.state,device,JSON.stringify({type:"battery",battery_pct:12,charging:true,at:now+8,revision:7}));
+    assert.equal(device.attachment.battery_snapshot.battery_pct,15);assert.equal(manager.sent.length,5);
+    await handlePdaManagerSocketMessage(f.state,device,JSON.stringify({type:"battery",battery_pct:10,charging:true,at:now+9,revision:8}));
+    // <=10% and 100% crossings are accepted.
+    assert.equal(device.attachment.battery_snapshot.battery_pct,10);assert.equal(manager.sent.length,6);
+    await handlePdaManagerSocketMessage(f.state,device,JSON.stringify({type:"battery",battery_pct:99,charging:true,at:now+10,revision:9}));
+    await handlePdaManagerSocketMessage(f.state,device,JSON.stringify({type:"battery",battery_pct:100,charging:true,at:now+11,revision:10}));
+    assert.equal(device.attachment.battery_snapshot.battery_pct,100);assert.equal(device.attachment.battery_revision,10);assert.equal(manager.sent.length,8);
     const closed=await handlePdaManagerSocketClose(f.state,device,1000,"",true);
     assert.equal(closed.flushed,true);
     const row=()=>f.db.prepare("SELECT * FROM pdam_telemetry_v1 WHERE device_key=?");
-    assert.equal(row().get(f.key).battery_pct,60);
+    assert.equal(row().get(f.key).battery_pct,100);
     const sample=(battery_pct,charging=false)=>({policy_rev:0,telemetry_v1:{battery_pct,charging}});
     const rev=()=>Number(f.db.prepare("SELECT battery_revision FROM pdam_telemetry_v1 WHERE device_key=?").get(f.other).battery_revision);
     await f.d("sync",sample(80),f.other);assert.equal(row().get(f.other).battery_pct,80);
@@ -2085,6 +2145,36 @@ test("V2 RESULT revalidates conditions and persisted lock state controls SECURIT
   }finally{f.db.close();}
 });
 
+test("V2 RESULT enforces expected session and revision for conditional commands at zero revision",async()=>{
+  const f=fixture();
+  try{
+    await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+    const sent=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"idle conditional",idempotency_key:"result-idle-1"});
+    assert.equal(sent.status,200);
+    const cmd=sent.body.command;
+    assert.equal(cmd.expected_loan_session_id,"");assert.equal(cmd.expected_revision,0);assert.equal(cmd.lock_mode,"CONDITIONAL");
+    await f.d("commands",{});
+    const ack=await f.d("command-ack",{command_id:cmd.command_id,stage:"ACK",observed_loan_session_id:"",observed_revision:0});
+    assert.equal(ack.body.state,"ACKED");
+    // No observed revision is a missing condition, even though revision 0 is the expected one.
+    const missing=await f.d("command-ack",{command_id:cmd.command_id,stage:"RESULT",outcome:"EXECUTED",lock_level:"FULL_DO"});
+    assert.equal(missing.status,400);assert.equal(missing.body.error,"COMMAND_CONDITION_REQUIRED");
+    assert.equal(f.db.prepare("SELECT state FROM pdam_command WHERE command_id=?").get(cmd.command_id).state,"ACKED");
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_device_lock WHERE device_key=?").get(f.key).n,0);
+    // A mismatched session is rejected even when revision matches exactly.
+    const wrongSession=await f.d("command-ack",{command_id:cmd.command_id,stage:"RESULT",outcome:"EXECUTED",lock_level:"FULL_DO",observed_loan_session_id:"unexpected",observed_revision:0});
+    assert.equal(wrongSession.status,200);assert.equal(wrongSession.body.state,"FAILED");assert.equal(wrongSession.body.error_code,"CONDITION_MISMATCH");
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_device_lock WHERE device_key=?").get(f.key).n,0);
+    const second=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"idle conditional 2",idempotency_key:"result-idle-2"});
+    const secondId=second.body.command.command_id;
+    await f.d("commands",{});
+    const secondAck=await f.d("command-ack",{command_id:secondId,stage:"ACK",observed_loan_session_id:"",observed_revision:0});
+    assert.equal(secondAck.body.state,"ACKED");
+    const wrongRevision=await f.d("command-ack",{command_id:secondId,stage:"RESULT",outcome:"EXECUTED",lock_level:"FULL_DO",observed_loan_session_id:"",observed_revision:1});
+    assert.equal(wrongRevision.status,200);assert.equal(wrongRevision.body.state,"FAILED");assert.equal(wrongRevision.body.error_code,"CONDITION_MISMATCH");
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_device_lock WHERE device_key=?").get(f.key).n,0);
+  }finally{f.db.close();}
+});
 test("V2 OfflineSessionJournal handover enforces one employee per PDA, canonical MNV and atomic replay",async()=>{
   const f=fixture();
   try{
@@ -2222,9 +2312,10 @@ test("V2 PDA business actions never reconcile or mutate Reporter SSO session gen
     const next=await f.d("borrow",{employee_code:"NV001",expected_revision:ack.body.loan_rev});
     assert.equal(next.status,200);
     assert.equal(user().gen,1);assert.equal(user().dev,"android:pda-session-link-qa:"+f.key);assert.equal(linkState(),"LINKED");
-    const ended=await qa("status",{loan_id:next.body.session,loan_rev:next.body.loan_rev});
-    assert.equal(ended.status,200);assert.equal(ended.body.state,"ENDED");
-    assert.equal(user().gen,2);assert.equal(user().dev,null);
+    const still=await qa("status",{loan_id:next.body.session,loan_rev:next.body.loan_rev});
+    assert.equal(still.status,200);assert.equal(still.body.state,"LINKED");
+    assert.equal(user().gen,1);assert.equal(user().dev,"android:pda-session-link-qa:"+f.key);
+    assert.equal(linkState(),"LINKED");
   }finally{f.db.close();}
 });
 
