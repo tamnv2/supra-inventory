@@ -127,6 +127,22 @@ jobs:
                 if python3 "$gate" --release; then exit 1; fi
               fi
             done
+          elif [ "$PR_NUMBER" = 1055 ]; then
+            python3 tools/pda_manager_source_review.py --1055-preflight
+            # Source-only candidate: every existing production authorization must deny.
+            for gate in tools/pda_manager_release_gate.py tools/pda_manager_042_release_gate.py tools/pda_manager_044_release_gate.py tools/pda_manager_1030_release_gate.py tools/pda_manager_1031_release_gate.py tools/pda_manager_1032_release_gate.py tools/pda_manager_1036_release_gate.py tools/pda_manager_1037_release_gate.py tools/pda_manager_1040_release_gate.py tools/pda_manager_spec_locked_release_gate.py tools/pda_manager_generic_release_gate.py; do
+              if [ "$gate" = "tools/pda_manager_spec_locked_release_gate.py" ]; then
+                # Its preflight is control-plane-only by design; only release must deny.
+                if python3 "$gate" --release; then exit 1; fi
+                continue
+              fi
+              if python3 "$gate" --preflight; then exit 1; fi
+              if [ "$gate" = "tools/pda_manager_1037_release_gate.py" ] || [ "$gate" = "tools/pda_manager_1040_release_gate.py" ]; then
+                if python3 "$gate"; then exit 1; fi
+              else
+                if python3 "$gate" --release; then exit 1; fi
+              fi
+            done
           elif [ "$PR_NUMBER" = 1040 ]; then
             python3 tools/pda_manager_source_review.py --1040-preflight
             # A source candidate cannot inherit any earlier release authorization.
