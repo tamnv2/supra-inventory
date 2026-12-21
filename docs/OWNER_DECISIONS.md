@@ -5658,3 +5658,10 @@ Owner explicitly approves completing, testing, protected merging and deploying o
 ## 2026-12-21 — PDA manual asset compatibility: CI source routing only
 
 Owner authorizes independent control-plane correction for #1056. Preserve full regression tests, exact scope review, historical release denial, D172 hold and Owner-gated release. No deployment, runtime, version, device data, secrets, release gate, or V2 #1055 changes. Merge only against passing exact-head evidence.
+
+
+### D173 — PDA manual asset Manager compatibility (2026-12-21)
+
+Owner requests nine previously unregistered PDA assets recorded with available status, eight screen-broken and one intact, blank unknown metadata and 0% display placeholder for battery; exclude the already enrolled asset. Maintain published Manager 1.0.15 and Launcher 0.4.12. Use authenticated Backend-only import after exact required CI and release gate. Merge matching physical serial via existing authenticated setup ticket, with real metadata and no duplicate new approval; no serial-only credential issuance, synthetic enrollment, or remote operations on placeholders. Device serials are private runtime data, not public repository content. See `docs/PDA_MANAGER_MANUAL_ASSET_COMPAT.md`. No D172/Stable/provider creation/OTA changes or inferred field acceptance.
+
+Control-plane PR #1057 merged at 0fac6e4e21cc82554747758745974cd4478cfd4c after exact-head CI; runtime candidate must recheck independently.

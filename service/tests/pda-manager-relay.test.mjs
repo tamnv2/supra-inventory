@@ -1561,3 +1561,47 @@ test("launcher password recovery rejects unregistered devices, verifies codes an
     assert.equal(noDevice.status,400);assert.equal(noDevice.body.error,"INVALID_DEVICE_KEY");
   }finally{f.close();}
 });
+
+test("Owner-published manual assets sync as read-only Manager snapshots and merge using an authenticated setup ticket",async()=>{
+  const f=fixture();
+  assert.equal((await f.a("register")).status,200);
+  const assets=[{serial:"SYNTHETIC-A",condition_state:"SCREEN_BROKEN"},{serial:"MANUAL-C",condition_state:"INTACT"}];
+  assert.equal((await f.a("publish-manual-assets",{assets:[...assets,{serial:"MANUAL-C",condition_state:"INTACT"}]})).status,400);
+  assert.equal(f.db.prepare("SELECT count(*) AS n FROM pdam_manual_asset").get().n,0);
+  assert.equal((await f.a("publish-manual-assets",{assets})).body.published,2);
+  const first=await f.a("sync",{state_cursor:0,policy_rev:-1,delete_v1:true});
+  assert.equal(first.status,200);
+  const snapshots=first.body.devices;
+  assert.equal(snapshots.length,2);
+  const row=snapshots.find(d=>d.serial==="SYNTHETICA");
+  assert.match(row.device_key,/^[a-f0-9]{64}$/);
+  assert.equal(row.lifecycle,"AVAILABLE");
+  assert.equal(row.broken,true);
+  assert.equal(row.telemetry_v1.battery_pct,0);
+  assert.equal(row.last_sync_at,0);
+  assert.equal("credential_hash" in row,false);
+  assert.equal(first.body.stats.total,2);
+  assert.equal(first.body.stats.broken,1);
+  assert.equal(f.db.prepare("SELECT count(*) AS n FROM pdam_device").get().n,0);
+  assert.equal((await f.a("publish-manual-assets",{assets})).status,200);
+  assert.equal((await f.a("sync",{state_cursor:first.body.state_cursor,policy_rev:0,delete_v1:true})).body.devices.length,0);
+  assert.equal((await f.a("timed-lock",{device_keys:[row.device_key],minutes:15})).body.error,"MANUAL_ASSET_NOT_ENROLLED");
+  assert.equal((await f.d("sync",{},row.device_key)).status,401);
+  assert.equal((await f.call("setup","request",{device_key:row.device_key,device_token:"c".repeat(64)},{})).body.error,"MANUAL_ASSET_NOT_ENROLLED");
+  // Serial-only discovery does not authorize access.
+  f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(JSON.stringify({serial_normalized:"SYNTHETICA",model:"TEST"}),"pda_registry:"+f.key);
+  assert.equal((await f.call("setup","request",{device_key:f.key,device_token:"c".repeat(64)},{})).body.approved,false);
+  const ticket="d".repeat(64),ticketHash=createHash("sha256").update(ticket).digest("hex");
+  assert.equal((await f.a("setup-ticket",{serial:"SYNTHETICA",ticket_hash:ticketHash})).status,200);
+  assert.equal((await f.call("setup","redeem",{ticket,device_key:f.key,credential_hash:f.hash},{})).status,200);
+  const after=await f.a("sync",{state_cursor:first.body.state_cursor,policy_rev:0,delete_v1:true});
+  assert.equal(after.status,200);
+  assert.deepEqual(after.body.devices.find(d=>d.device_key===row.device_key),{device_key:row.device_key,state_rev:after.body.devices.find(d=>d.device_key===row.device_key).state_rev,deleted:true});
+  const actual=after.body.devices.find(d=>d.device_key===f.key);
+  assert.equal(actual.serial,"SYNTHETICA");
+  assert.equal(actual.broken,true);
+  assert.equal(actual.model,"TEST");
+  assert.equal(after.body.stats.total,2);
+  assert.equal((await f.a("pending-devices")).body.pending.length,0);
+  assert.equal((await f.a("publish-manual-assets",{assets})).body.error,"SERIAL_ALREADY_ENROLLED");
+});
