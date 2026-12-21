@@ -576,7 +576,7 @@ def verify_1037_scope(head):
 # exact scope is kept separate from the #1056/#1057 manual-asset allowlists and
 # never grants release authority.
 BASE_1055 = "039a6118d58e1075e277859f15f756eb33a36e08"
-SOURCE_1055 = "dc2ee745011a365c947387557b7d36d1cf9c8063"
+SOURCE_1055 = "7f48720d21e9246dea22f6454e99aa7a3f8483ac"
 BRANCH_1055 = "feat/pda-v2-b2-backend-realtime"
 RUNTIME_1055 = {
     "docs/PDA_SPEC_V2_LOCKED.md",
