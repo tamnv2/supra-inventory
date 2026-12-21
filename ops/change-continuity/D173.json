@@ -14059,5 +14059,22 @@
   "field_pass": false,
   "owner_pass": false,
   "production_deployed": false
+ },
+ "parallel_pda_manual_asset_compat": {
+  "date_vn": "2026-12-21",
+  "pr": 1056,
+  "working_branch": "fix/pda-manual-asset-manager-compat",
+  "status": "CODE_CANDIDATE__CI_BLOCKED__NO_PRODUCTION_MUTATION",
+  "owner_approval": true,
+  "facts": [
+   "Owner requests nine previously unregistered PDA asset records; exclude the already enrolled serial. All available, eight screen broken, one intact; placeholder 0% battery and blank other details; keep Manager 1.0.15 and Launcher 0.4.12.",
+   "Raw device serials remain private runtime data. Separate snapshot identity, existing authenticated setup ticket merges into real device, no credential issuance based on serial alone.",
+   "Initial head 7e650be832937d11f7162d76b9cf052c6d871582; local SQLite contract PASS; eight CI workflows failed including continuity omission and historical gates. No production data mutation."
+  ],
+  "next_action": "Resolve exact-source CI under independent control-plane authority, protected merge, exact Owner SHA dispatch, then authenticated private import.",
+  "evidence": "PR1056; run 50780690141 and 50780690242; last verified live Worker 39219fe577ff27fbcba4eef26a0979e3ad740d53.",
+  "field_pass": false,
+  "owner_pass": false,
+  "production_deployed": false
  }
 }

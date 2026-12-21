@@ -16697,5 +16697,32 @@
   "field_pass": false,
   "owner_pass": false,
   "pr": 1054
+ },
+ "parallel_pda_manual_asset_compat": {
+  "date_vn": "2026-12-21",
+  "pr": 1056,
+  "branch": "fix/pda-manual-asset-manager-compat",
+  "scope": "PDA_MANAGER_WORKER_ONLY__MANUAL_ASSET_COMPATIBILITY",
+  "baseline_live_worker": "39219fe577ff27fbcba4eef26a0979e3ad740d53",
+  "candidate_runtime_commit": "7e650be832937d11f7162d76b9cf052c6d871582",
+  "client_versions_unchanged": {
+   "manager": "1.0.15",
+   "launcher": "0.4.12"
+  },
+  "manual_assets": {
+   "requested": 9,
+   "screen_broken": 8,
+   "intact": 1,
+   "display_lifecycle": "AVAILABLE",
+   "battery_display_pct": 0,
+   "serials": "PRIVATE_RUNTIME_IMPORT_ONLY"
+  },
+  "code": "IMPLEMENTED__LOCAL_SQLITE_CONTRACT_PASS",
+  "ci": "FAILED__MISSING_CONTINUITY_AND_LEGACY_SCOPE_ROUTING",
+  "release": "BLOCKED__EXACT_CI_AND_OWNER_SHA_GATE_REQUIRED",
+  "production_deployed": false,
+  "production_data_mutated": false,
+  "field_pass": false,
+  "owner_pass": false
  }
 }
