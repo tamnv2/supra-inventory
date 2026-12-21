@@ -16773,5 +16773,20 @@
   "ci_control_pr": 1059,
   "ci_control_merge": "202815da2032ca9a8a331fd3e0c677f6dc4925a1",
   "ci_control_result": "38/38 completed, no failures"
+ },
+ "parallel_pda_pr1055_backend_v2": {
+  "date_vn": "2026-12-21",
+  "pr": 1055,
+  "branch": "feat/pda-v2-b2-backend-realtime",
+  "scope": "PDA_MANAGER_V2_B2_BACKEND_REALTIME__SOURCE_ONLY",
+  "base_main_sha": "039a6118d58e1075e277859f15f756eb33a36e08",
+  "code": "CODE_CANDIDATE",
+  "ci": "CI_PENDING",
+  "release": "NO_DEPLOY",
+  "production_deployed": false,
+  "field_pass": false,
+  "owner_pass": false,
+  "d172": "INDEPENDENT_PENDING_HOLD",
+  "stable": "OWNER_GATED"
  }
 }

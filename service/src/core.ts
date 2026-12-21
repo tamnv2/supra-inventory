@@ -20,7 +20,7 @@ import { handleSystemResetCoreRequest } from "./system-reset-core";
 import { handleAuthRecoveryCoreRequest } from "./auth-recovery-core";
 import { handleRuntimeLogCoreRequest, initializeRuntimeLogSchema } from "./runtime-logs-core";
 import { handlePdaRegistryCoreRequest } from "./pda-registry-core";
-import { handlePdaManagerRelay, resolveManagerLogin } from "./pda-manager-relay";
+import { handlePdaManagerRelay, handlePdaManagerSocketClose, handlePdaManagerSocketMessage, resolveManagerLogin } from "./pda-manager-relay";
 import { handleLauncherPasswordCoreRequest } from "./launcher-password-core";
 import { handlePrivilegedAuthCoreRequest } from "./privileged-auth-core";
 import { handleOperationalV2CoreRequest, initializeOperationalV2Schema, operationalV2Readiness } from "./operational-v2-core";
@@ -811,8 +811,10 @@ export class InventoryCore {
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    // PDA sockets are notification-only, never enter the unrelated D173 command transport.
-    if(typeof ws.deserializeAttachment==="function"&&(ws.deserializeAttachment() as {pdam?:boolean}|null)?.pdam){try{ws.close(1008,"notification-only");}catch{}return;}
+    // PDA sockets never enter the unrelated D173 command transport. B2 keeps
+    // hints notification-only, while device sockets may report battery state
+    // and keepalive frames for hibernation flush/sweep.
+    if(typeof ws.deserializeAttachment==="function"&&(ws.deserializeAttachment() as {pdam?:boolean}|null)?.pdam){try{await handlePdaManagerSocketMessage(this.state,ws,message);}catch{}return;}
     const execute = (request: Request) => this.handleRequest(request);
     await handleD173WebSocketFrame(this.state, ws, message, execute,
       (action, args, raw) => scheduleD173ShortageFcm(
@@ -821,9 +823,11 @@ export class InventoryCore {
       ), this.env.D173_COMMAND_TRANSPORT_DISABLED !== "1");
   }
 
-  async webSocketClose(_ws: WebSocket, _code: number, _reason: string, _wasClean: boolean): Promise<void> {
+  async webSocketClose(ws: WebSocket, code: number, reason: string, wasClean: boolean): Promise<void> {
     // D134: socket lifecycle is not Picker presence authority.
     // Login/logout/session generation and valid PickList activity are authoritative.
+    // PDA device_disconnecting and battery flush are scoped to the relay socket.
+    if(typeof ws.deserializeAttachment==="function"&&(ws.deserializeAttachment() as {pdam?:boolean}|null)?.pdam){try{await handlePdaManagerSocketClose(this.state,ws,code,reason,wasClean);}catch{}return;}
   }
 
   async webSocketError(_ws: WebSocket, _error: unknown): Promise<void> {

@@ -572,6 +572,53 @@ def verify_1037_scope(head):
     print("PDAM_1037_EXACT_SOURCE_PASS (test only; no production authorization)")
 
 
+# PR 1055 is an independent PDA v2 B2 backend realtime source candidate. Its
+# exact scope is kept separate from the #1056/#1057 manual-asset allowlists and
+# never grants release authority.
+BASE_1055 = "039a6118d58e1075e277859f15f756eb33a36e08"
+SOURCE_1055 = "7f48720d21e9246dea22f6454e99aa7a3f8483ac"
+BRANCH_1055 = "feat/pda-v2-b2-backend-realtime"
+RUNTIME_1055 = {
+    "docs/PDA_SPEC_V2_LOCKED.md",
+    "docs/pda-spec-0-15-contract.md",
+    "service/src/core.ts",
+    "service/src/index.ts",
+    "service/src/pda-manager-relay.ts",
+    "service/tests/pda-manager-relay.test.mjs",
+}
+ALLOWED_1055 = RUNTIME_1055 | {
+    ".github/workflows/pda-manager-relay-ci.yml",
+    "ops/project-state.json",
+    "tools/pda_manager_source_review.py",
+}
+
+def verify_1055_scope(head):
+    require(git("rev-parse","HEAD^{tree}")==git("rev-parse",head+"^{tree}"),"1055 exact checkout tree")
+    require(git("merge-base",BASE_1055,head)==BASE_1055,"1055 exact base")
+    require(git("merge-base",SOURCE_1055,head)==SOURCE_1055,"1055 original source ancestry")
+    changed=set(git("diff","--name-only",BASE_1055,head).splitlines())
+    require(changed==ALLOWED_1055,"1055 exact candidate paths "+repr(sorted(changed^ALLOWED_1055)))
+    for path in RUNTIME_1055:
+        require(git("rev-parse",head+":"+path)==git("rev-parse",SOURCE_1055+":"+path),"1055 runtime drift "+path)
+    previous=json.loads(subprocess.check_output(["git","show",BASE_1055+":ops/project-state.json"],cwd=ROOT))
+    current=json.loads((ROOT/"ops/project-state.json").read_text(encoding="utf-8"))
+    candidate=current.pop("parallel_pda_pr1055_backend_v2",{})
+    require(current==previous and candidate.get("pr")==1055 and candidate.get("branch")==BRANCH_1055
+            and candidate.get("code")=="CODE_CANDIDATE" and candidate.get("ci")=="CI_PENDING"
+            and candidate.get("release")=="NO_DEPLOY" and candidate.get("production_deployed") is False
+            and candidate.get("field_pass") is False and candidate.get("owner_pass") is False,
+            "1055 exact state isolation")
+    print("PDAM_1055_EXACT_SOURCE_PASS__NO_DEPLOY_PERMISSION")
+
+def backend_v2_preflight():
+    require(os.environ.get("GITHUB_REPOSITORY")=="tamnv2/supra-inventory" and os.environ.get("GITHUB_EVENT_NAME")=="pull_request","1055 PR source only")
+    pr=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["pull_request"]
+    require(pr["number"]==1055 and pr["head"]["ref"]==BRANCH_1055 and pr["base"]["ref"]=="main" and pr["base"]["sha"]==BASE_1055,"1055 exact PR/base")
+    require(all(pr[k]["repo"]["full_name"]=="tamnv2/supra-inventory" for k in ("head","base")),"1055 exact repo")
+    verify_1055_scope(pr["head"]["sha"])
+    print("PDAM_1055_PREFLIGHT_PASS__NO_DEPLOY_PERMISSION")
+
+
 # PR 1040: exact PDA-only condition and journal candidate; source review is not deployment authorization.
 BASE_1040 = "228f8c8df65e0da378c4eb263bdb7b51554f0d78"
 SOURCE_1040 = "5cc149d4d940a2377daa774aff312aeea625289f"
@@ -764,7 +811,8 @@ def main():
     authenticator=pr["number"]==1037 and pr["head"]["ref"]==BRANCH_1037
     condition_journal=pr["number"]==1040 and pr["head"]["ref"]==BRANCH_1040
     metadata=pr["number"]==1044 and pr["head"]["ref"]==BRANCH_1044
-    require(metadata or condition_journal or authenticator or session_link or deletion_protocol or field_feedback or unified_lock or repair or realtime or maintenance or successor or (pr["number"]==1020 and pr["head"]["ref"]=="feat/pda-manager-040-relay"),"exact PR")
+    backend_v2=pr["number"]==1055 and pr["head"]["ref"]==BRANCH_1055
+    require(metadata or condition_journal or authenticator or session_link or deletion_protocol or field_feedback or unified_lock or repair or realtime or maintenance or successor or backend_v2 or (pr["number"]==1020 and pr["head"]["ref"]=="feat/pda-manager-040-relay"),"exact PR")
     base_sha=BASE_043 if realtime and pr["base"]["ref"]=="main" else (BASE_044 if realtime else (BASE_043 if maintenance else (BASE_042 if successor else BASE)))
     if unified_lock: base_sha=BASE_UNIFIED_LOCK
     if field_feedback: base_sha=BASE_1031
@@ -773,12 +821,14 @@ def main():
     if authenticator: base_sha=BASE_1037
     if condition_journal: base_sha=BASE_1040
     if metadata: base_sha=BASE_1044
+    if backend_v2: base_sha=BASE_1055
     if repair:
         from pda_manager_044_release_gate import ORIGINAL_MERGE, repair_preflight
         base_sha=ORIGINAL_MERGE
     require((pr["base"]["ref"],pr["base"]["sha"]) in (((BRANCH_043,BASE_044),("main",BASE_043)) if realtime else (("main",base_sha),)),"base changed; reconcile first")
     require(pr["head"]["repo"]["full_name"]==pr["base"]["repo"]["full_name"]=="tamnv2/supra-inventory","repository")
     if metadata: metadata_preflight()
+    elif backend_v2: verify_1055_scope(head)
     elif condition_journal: condition_journal_preflight()
     elif authenticator: authenticator_preflight()
     elif session_link: verify_1036_scope(head)
@@ -822,6 +872,8 @@ if __name__=="__main__":
         compare_1044(sys.argv[2])
     elif sys.argv[1:]==["--1040-preflight"]:
         condition_journal_preflight()
+    elif sys.argv[1:]==["--1055-preflight"]:
+        backend_v2_preflight()
     elif sys.argv[1:]==["--043-preflight"]:
         maintenance_preflight()
     elif sys.argv[1:]==["--044-preflight"]:

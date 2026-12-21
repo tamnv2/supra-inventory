@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { createHash, createHmac } from "node:crypto";
-import { handlePdaManagerRelay,pdaManagerRoleAllowed,resolveManagerLogin } from "../src/pda-manager-relay.ts";
+import { handlePdaManagerRelay,handlePdaManagerSocketClose,handlePdaManagerSocketMessage,pdaManagerRoleAllowed,resolveManagerLogin } from "../src/pda-manager-relay.ts";
 import { validateLauncherRules, verifyLauncherOwnerApproval, resolveLauncherManifest } from "../src/launcher-update-policy.ts";
 import { handlePrivilegedAuthCoreRequest } from "../src/privileged-auth-core.ts";
 import { handleLauncherPasswordCoreRequest } from "../src/launcher-password-core.ts";
@@ -14,10 +14,16 @@ function fixture(){
     if(/^\s*(SELECT|PRAGMA)\b/i.test(sql))return {toArray:()=>stmt.all(...args)};
     stmt.run(...args);return {toArray:()=>[]};
   }};
+  const sockets=[];
   const state={storage:{sql:q,transactionSync(fn){
     db.exec("BEGIN IMMEDIATE");
     try{const out=fn();db.exec("COMMIT");return out;}catch(e){db.exec("ROLLBACK");throw e;}
-  }}};
+  }},__sockets:sockets,
+    getWebSockets(tag){return tag?sockets.filter(ws=>Array.isArray(ws.__tags)&&ws.__tags.includes(tag)):[...sockets];},
+    acceptWebSocket(ws,tags=[]){ws.__tags=[...tags];sockets.push(ws);},
+    setWebSocketAutoResponse(pair){state.autoResponse=pair;},
+    getWebSocketAutoResponseTimestamp(ws){return ws.__autoResponseTimestamp||null;},
+  };
   db.exec("CREATE TABLE users(employee_code TEXT,display_name TEXT,contractor_name TEXT,status TEXT,role TEXT,user_id TEXT,role_override TEXT,firebase_uid TEXT); CREATE TABLE app_config(key TEXT PRIMARY KEY,value_json TEXT);");
   db.exec("INSERT INTO users(employee_code,display_name,contractor_name,status,role) VALUES('NV001','Synthetic A','Test','ACTIVE','PICKER'),('NV002','Synthetic B','Test','DISABLED','PICKER');");
   const key="a".repeat(64),other="b".repeat(64), token="c".repeat(64),hash=createHash("sha256").update(token).digest("hex");
@@ -30,6 +36,15 @@ function fixture(){
   const a=(operation,body={},client=admin1,actor="operator-a")=>call("admin",operation,{client_id:client,...(operation==="register"?{history_cursor:0}:{}),...body},{"x-pdam-actor":actor});
   const d=(operation,body={},k=key,t=token)=>call("device",operation,body,{"x-pdam-device":k,"x-pdam-token":t});
   return {db,a,d,key,other,hash,admin1,admin2,call,state};
+}
+function fakeSocket(attachment={pdam:true,expires:Date.now()+600000},tags=[],autoResponseTimestamp=null){
+  let current=attachment;const sent=[],closed=[];
+  return {__tags:[...tags],__autoResponseTimestamp:autoResponseTimestamp,sent,closed,
+    deserializeAttachment:()=>current,
+    serializeAttachment:next=>{current=next;},
+    send:message=>{sent.push(message);},
+    close:(code,reason)=>{closed.push({code,reason});},
+    get attachment(){return current;}};
 }
 let workerModulePromise;
 async function loadWorkerModule(){
@@ -976,9 +991,10 @@ test("authenticated telemetry: coarse contact, battery delta, thresholds, creden
   assert.equal(row().battery_pct,86);assert.ok(row().contact_at>0);
   const firstRev=rev(),firstTime=row().battery_at;
   await f.d("sync",sample(85));assert.equal(rev(),firstRev);assert.equal(row().battery_pct,86);
-  await f.d("sync",sample(84));assert.ok(rev()>firstRev);assert.equal(row().battery_pct,84);
-  await f.d("sync",sample(21));const beforeThreshold=rev();
-  await f.d("sync",sample(20));assert.ok(rev()>beforeThreshold);
+  await f.d("sync",sample(82));assert.equal(rev(),firstRev);assert.equal(row().battery_pct,86);
+  await f.d("sync",sample(81));assert.ok(rev()>firstRev);assert.equal(row().battery_pct,81);
+  await f.d("sync",sample(16));const beforeThreshold=rev();
+  await f.d("sync",sample(15));assert.ok(rev()>beforeThreshold);
   await f.d("sync",sample(11));const beforeCritical=rev();
   await f.d("sync",sample(10));assert.ok(rev()>beforeCritical);
   await f.d("sync",sample(10,true));assert.equal(row().charging,1);
@@ -1138,8 +1154,14 @@ test("QA Session Link grants are scoped, single-use, generation-bound and revoke
     assert.equal((await call("ack",{grant_id:p.body.grant_id,generation:1})).body.state,"LINKED");
     assert.equal((await call("status")).body.state,"LINKED");
     assert.equal((await f.a("return",{device_key:f.key,session:loan.body.session,expected_revision:1})).status,200);
+    assert.equal(user().gen,1);assert.equal(user().dev,"android:pda-session-link-qa:"+f.key);
+    assert.equal(f.db.prepare("SELECT state FROM pdam_session_link_qa WHERE device_key=?").get(f.key).state,"LINKED");
+    // Returning the device is a PDA business action and must not reconcile or
+    // mutate the Reporter SSO session. Only the explicit QA stop may end it.
+    assert.equal((await call("status")).body.state,"LINKED");
+    assert.equal(user().gen,1);assert.equal(user().dev,"android:pda-session-link-qa:"+f.key);
+    assert.equal((await call("stop",{grant_id:p.body.grant_id,generation:1})).body.state,"SUPPRESSED");
     assert.equal(user().gen,2);assert.equal(user().dev,null);
-    assert.equal((await call("status")).body.state,"ENDED");
     assert.equal((await f.d("return-ack",{session:loan.body.session,expected_revision:1})).status,200);
     const next=await f.d("borrow",{employee_code:"NV001",expected_revision:2});
     const n={loan_id:next.body.session,loan_rev:next.body.loan_rev};
@@ -1148,7 +1170,9 @@ test("QA Session Link grants are scoped, single-use, generation-bound and revoke
     // Old grant cannot terminate new user/session.
     assert.equal((await call("stop",{grant_id:p.body.grant_id,generation:1})).body.error,"SSO_STALE_LINK");assert.equal(user().gen,3);
     f.db.prepare("UPDATE users SET android_session_generation=4,android_session_device_id='manual-other',android_session_started_at=CURRENT_TIMESTAMP WHERE user_id='qa-picker'").run();
-    assert.equal((await call("status",n)).body.state,"SUPPRESSED");
+    // Status is read-only: it observes the persisted link and never rewrites
+    // SSO generations behind the Reporter auth channel.
+    assert.equal((await call("status",n)).body.state,"CLAIMED");
     assert.equal(user().gen,4);assert.equal(user().dev,"manual-other");
     assert.equal((await call("prepare",n)).body.error,"SSO_ALREADY_CONSUMED_OR_SUPPRESSED");
     assert.equal((await f.a("return",{device_key:f.key,session:n.loan_id,expected_revision:n.loan_rev})).status,200);
@@ -1340,7 +1364,7 @@ test("borrow accepts active non-Picker users, writes no user session, and Sessio
   }finally{f.db.close();}
 });
 
-test("damaged is independent from broken, refuses active-loan damage and is not available",async()=>{
+test("damaged is independent from broken, allows active-loan damage with recall and is not available",async()=>{
   const f=fixture();
   try{
     await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
@@ -1369,12 +1393,16 @@ test("damaged is independent from broken, refuses active-loan damage and is not 
     const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
     assert.equal(loan.status,200);
     f.db.prepare("UPDATE pdam_totp SET last_step=-1 WHERE actor='operator-a'").run();
-    assert.equal((await cond({damaged:true})).body.error,"PDA_ACTIVE_LOAN_CANNOT_DAMAGE");
+    const damagedOnLoan=await cond({damaged:true});
+    assert.equal(damagedOnLoan.status,200);assert.equal(damagedOnLoan.body.damaged,true);
+    assert.equal(damagedOnLoan.body.recall_command.command_type,"RECALL_LOAN");
+    assert.equal(damagedOnLoan.body.recall_command.expected_loan_session_id,loan.body.session);
+    assert.equal(damagedOnLoan.body.recall_command.expected_revision,loan.body.loan_rev);
     const repairId="33333333-3333-4333-8333-333333333333";
     f.db.prepare("INSERT INTO pdam_owner_maintenance VALUES(?,?,?,?,?,?,?,?,?,?,?)").run(repairId,f.key,"operator-a","x",loan.body.loan_rev,Date.now()+600000,"REQUESTED",Date.now(),Date.now(),"","{}");
     f.db.prepare("INSERT INTO pdam_repair_intent VALUES(?,?,?)").run(repairId,f.key,f.hash);
     const withRepair=(await f.a("sync",{state_cursor:0})).body.stats;
-    assert.equal(withRepair.damaged,0);assert.equal(withRepair.pending_repair,1);
+    assert.equal(withRepair.damaged,1);assert.equal(withRepair.pending_repair,1);
   }finally{f.db.close();}
 });
 
@@ -1445,7 +1473,7 @@ test("condition lifecycle, connectivity, charge event idempotency and manual ass
     assert.equal(synced.status,200);assert.equal(synced.body.charge_result.accepted,1);assert.equal(synced.body.charging,false);assert.equal(synced.body.charging_at,now+1000);
     f.db.prepare("UPDATE pdam_device SET last_sync_at=? WHERE device_key=?").run(Date.now()-31*60_000,f.key);
     let fleet=await f.a("sync",{state_cursor:0});
-    assert.equal(fleet.body.connectivity.threshold_ms,30*60_000);assert.equal(fleet.body.connectivity.online,0);assert.equal(fleet.body.connectivity.offline,1);
+    assert.equal(fleet.body.connectivity.threshold_ms,5*60_000);assert.equal(fleet.body.connectivity.online,0);assert.equal(fleet.body.connectivity.offline,1);
     await f.d("sync",{});fleet=await f.a("sync",{state_cursor:0});assert.equal(fleet.body.connectivity.online,1);assert.equal(fleet.body.connectivity.offline,0);
     assert.deepEqual(Object.keys(fleet.body.kpi_snapshot.values).sort(),["available","borrowed","broken","damaged","locked","pending_approval","pending_repair","total"]);
     const manual=await f.a("add-asset",{serial:"MANUAL-001",model:"NLS-MT90",condition_state:"DAMAGED",note:"Legacy review"});
@@ -1563,6 +1591,734 @@ test("launcher password recovery rejects unregistered devices, verifies codes an
   }finally{f.close();}
 });
 
+test("V2 display status labels, KPI formula, screen-broken and damaged recall",async()=>{
+  const f=fixture();
+  try{
+    await f.a("register");
+    for(const key of [f.key,f.other])assert.equal((await f.a("enroll",{device_key:key,credential_hash:f.hash})).status,200);
+    const initial=await f.a("sync",{state_cursor:0});
+    assert.equal(initial.status,200);
+    assert.equal(initial.body.kpi_v2.total,2);assert.equal(initial.body.kpi_v2.available,2);assert.equal(initial.body.kpi_v2.in_use,0);
+    assert.equal(initial.body.kpi_v2.formula,"total = available + in_use + damaged + in_repair");
+    assert.equal(initial.body.kpi_v2.labels.status.IN_USE,"Đang mượn");
+    assert.equal(initial.body.kpi_v2.labels.condition.SCREEN_BROKEN,"Vỡ màn hình");
+    assert.deepEqual(Object.keys(initial.body.kpi_snapshot.values).sort(),["available","borrowed","broken","damaged","locked","pending_approval","pending_repair","total"]);
+    assert.equal(initial.body.stats.available,2);
+    const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
+    assert.equal(loan.status,200);
+    let sync=await f.d("sync",{policy_rev:0});
+    assert.equal(sync.body.status,"IN_USE");assert.equal(sync.body.status_label,"Đang mượn");assert.equal(sync.body.condition_label,"Nguyên vẹn");
+    const broken=await f.a("condition-review",{device_key:f.key,condition_state:"SCREEN_BROKEN",reason:"screen cracked"});
+    assert.equal(broken.status,200);assert.equal(broken.body.condition_label,"Vỡ màn hình");assert.equal(broken.body.recall_command,undefined);
+    sync=await f.d("sync",{policy_rev:0});
+    assert.equal(sync.body.condition_state,"SCREEN_BROKEN");assert.equal(sync.body.condition_label,"Vỡ màn hình");assert.equal(sync.body.status,"IN_USE");assert.equal(sync.body.damaged,false);
+    let fleet=await f.a("sync",{state_cursor:0});
+    assert.equal(fleet.body.kpi_v2.in_use,1);assert.equal(fleet.body.kpi_v2.available,1);assert.equal(fleet.body.kpi_v2.screen_broken,1);assert.equal(fleet.body.kpi_v2.damaged,0);
+    assert.deepEqual(Object.keys(fleet.body.kpi_snapshot.values).sort(),["available","borrowed","broken","damaged","locked","pending_approval","pending_repair","total"]);
+    const damaged=await f.a("condition-review",{device_key:f.key,condition_state:"DAMAGED",reason:"liquid damage"});
+    assert.equal(damaged.status,200);assert.equal(damaged.body.condition_label,"Hư hỏng");
+    assert.equal(damaged.body.recall_command.command_type,"RECALL_LOAN");
+    assert.equal(damaged.body.recall_command.expected_loan_session_id,loan.body.session);
+    assert.equal(damaged.body.recall_command.expected_revision,loan.body.loan_rev);
+    assert.equal(damaged.body.recall_command.lock_mode,"NONE");
+    fleet=await f.a("sync",{state_cursor:0});
+    assert.equal(fleet.body.kpi_v2.damaged,1);assert.equal(fleet.body.kpi_v2.in_use,0);assert.equal(fleet.body.kpi_v2.total,2);
+    sync=await f.d("sync",{policy_rev:0});
+    assert.equal(sync.body.status,"DAMAGED");assert.equal(sync.body.status_label,"Hư hỏng");assert.equal(sync.body.condition_label,"Hư hỏng");
+    const recall=sync.body.commands.find(c=>c.command_type==="RECALL_LOAN");
+    assert.ok(recall);assert.equal(recall.state,"SENT");
+    const ack=await f.d("command-ack",{command_id:recall.command_id,stage:"ACK",observed_loan_session_id:loan.body.session,observed_revision:loan.body.loan_rev});
+    assert.equal(ack.status,200);assert.equal(ack.body.state,"ACKED");
+    const done=await f.d("command-ack",{command_id:recall.command_id,stage:"RESULT",outcome:"EXECUTED",observed_loan_session_id:loan.body.session,observed_revision:loan.body.loan_rev});
+    assert.equal(done.status,200);assert.equal(done.body.state,"EXECUTED");
+    sync=await f.d("sync",{policy_rev:0});
+    assert.equal(sync.body.session,"");assert.equal(sync.body.loan_rev,2);assert.equal(sync.body.status,"DAMAGED");
+  }finally{f.db.close();}
+});
+
+test("V2 command states, lock levels and security-lock reconnect priority",async()=>{
+  const f=fixture();
+  try{
+    await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+    const sent=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"lock for review",idempotency_key:"cmd-lock-0001"});
+    assert.equal(sent.status,200);const lockId=sent.body.command.command_id;
+    assert.equal(sent.body.command.state,"QUEUED");assert.equal(sent.body.command.lock_mode,"CONDITIONAL");assert.equal(sent.body.command.revision,0);
+    const replay=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"lock for review",idempotency_key:"cmd-lock-0001"});
+    assert.equal(replay.body.command.command_id,lockId);assert.equal(replay.body.duplicate,true);
+    const conflict=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"different request",idempotency_key:"cmd-lock-0001"});
+    assert.equal(conflict.status,409);assert.equal(conflict.body.error,"IDEMPOTENCY_CONFLICT");
+    const cmds=await f.d("commands",{});
+    assert.equal(cmds.body.commands.length,1);assert.equal(cmds.body.commands[0].state,"SENT");
+    const mismatch=await f.d("command-ack",{command_id:lockId,stage:"ACK",observed_loan_session_id:"wrong-session",observed_revision:0});
+    assert.equal(mismatch.status,200);assert.equal(mismatch.body.state,"FAILED");assert.equal(mismatch.body.error_code,"CONDITION_MISMATCH");
+    const second=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"lock second",idempotency_key:"cmd-lock-0002"});
+    const secondId=second.body.command.command_id;
+    await f.d("commands",{});
+    const ack=await f.d("command-ack",{command_id:secondId,stage:"ACK",observed_loan_session_id:"",observed_revision:0});
+    assert.equal(ack.body.state,"ACKED");
+    const invalid=await f.d("command-ack",{command_id:secondId,stage:"RESULT",outcome:"EXECUTED",lock_level:"FAILED",observed_loan_session_id:"",observed_revision:0});
+    assert.equal(invalid.status,409);assert.equal(invalid.body.error,"LOCK_LEVEL_REQUIRES_FAILED_OUTCOME");
+    const executed=await f.d("command-ack",{command_id:secondId,stage:"RESULT",outcome:"EXECUTED",lock_level:"FULL_DO",observed_loan_session_id:"",observed_revision:0});
+    assert.equal(executed.body.state,"EXECUTED");assert.equal(executed.body.lock_level,"FULL_DO");
+    const duplicate=await f.d("command-ack",{command_id:secondId,stage:"RESULT",outcome:"FAILED"});
+    assert.equal(duplicate.body.duplicate,true);assert.equal(duplicate.body.state,"EXECUTED");
+    const pendingLock=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"deferred lock",idempotency_key:"cmd-lock-0003"});
+    const sec=await f.a("command-send",{device_key:f.key,command_type:"SECURITY_LOCK",reason:"security lock",idempotency_key:"sec-lock-0001"});
+    assert.equal(sec.status,200);const secId=sec.body.command.command_id;
+    const priority=await f.d("commands",{});
+    assert.equal(priority.body.commands.length,1);assert.equal(priority.body.commands[0].command_id,secId);assert.equal(priority.body.commands[0].command_type,"SECURITY_LOCK");
+    assert.equal(priority.body.security_lock_pending,true);
+    assert.equal((await f.a("command-status",{command_id:pendingLock.body.command.command_id})).body.command.state,"QUEUED");
+    const secAck=await f.d("command-ack",{command_id:secId,stage:"ACK"});
+    assert.equal(secAck.status,200);assert.equal(secAck.body.state,"ACKED");assert.equal(secAck.body.condition_matched,true);
+    assert.equal((await f.d("commands",{})).body.commands[0].command_id,secId);
+    const secDone=await f.d("command-ack",{command_id:secId,stage:"RESULT",outcome:"EXECUTED",lock_level:"LIMITED_OVERLAY"});
+    assert.equal(secDone.body.state,"EXECUTED");assert.equal(secDone.body.lock_level,"LIMITED_OVERLAY");
+    const deferred=await f.d("commands",{});
+    assert.equal(deferred.body.commands.find(c=>c.command_id===pendingLock.body.command.command_id).state,"SENT");
+    const nextLock=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"supersede lock",idempotency_key:"cmd-lock-0004"});
+    const superseded=await f.a("command-status",{command_id:pendingLock.body.command.command_id});
+    assert.equal(superseded.body.command.state,"SUPERSEDED");assert.equal(superseded.body.command.superseded_by,nextLock.body.command.command_id);
+    f.db.prepare("UPDATE pdam_command SET expires_at=? WHERE command_id=?").run(Date.now()-1,nextLock.body.command.command_id);
+    assert.equal((await f.a("command-status",{command_id:nextLock.body.command.command_id})).body.command.state,"EXPIRED");
+    const expired=await f.d("commands",{});
+    assert.equal(expired.body.commands.find(c=>c.command_id===nextLock.body.command.command_id),undefined);
+    const statuses=await f.a("command-status",{device_key:f.key});
+    assert.ok(statuses.body.commands.length>=4);
+  }finally{f.db.close();}
+});
+
+test("V2 reassign is atomic and multi-device grants are time-limited and audited",async()=>{
+  const f=fixture();
+  try{
+    await f.a("register");
+    for(const key of [f.key,f.other])assert.equal((await f.a("enroll",{device_key:key,credential_hash:f.hash})).status,200);
+    const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
+    assert.equal(loan.status,200);
+    assert.equal((await f.d("borrow",{employee_code:"NV001",expected_revision:0},f.other)).body.error,"EMPLOYEE_LIMIT_REACHED");
+    const grant=await f.a("multi-device-grant",{employee_code:"NV001",max_devices:2,ttl_minutes:60,reason:"temporary second PDA"});
+    assert.equal(grant.status,200);assert.ok(grant.body.expires_at>Date.now());assert.equal(grant.body.granted,true);
+    const otherLoan=await f.d("borrow",{employee_code:"NV001",expected_revision:0},f.other);
+    assert.equal(otherLoan.status,200);
+    let audit=await f.a("audit-list",{});
+    const grantAudit=audit.body.audit.find(row=>row.action==="multi-device-grant");
+    assert.ok(grantAudit);assert.equal(grantAudit.reason,"temporary second PDA");assert.equal(grantAudit.detail.max_devices,2);
+    assert.ok(f.db.prepare("SELECT * FROM pdam_multi_device_grant WHERE employee='nv001'").get());
+    // A failed reassign must leave both links and events untouched.
+    const eventCount=f.db.prepare("SELECT count(*) n FROM pdam_events").get().n;
+    const failed=await f.a("reassign",{from_device_key:f.key,to_device_key:f.other,employee_code:"NV001",reason:"target is not idle",idempotency_key:"reassign-fail-0001"});
+    assert.equal(failed.status,409);assert.equal(failed.body.error,"TARGET_NOT_IDLE");
+    assert.equal(f.db.prepare("SELECT session FROM pdam_device WHERE device_key=?").get(f.key).session,loan.body.session);
+    assert.equal(f.db.prepare("SELECT session FROM pdam_device WHERE device_key=?").get(f.other).session,otherLoan.body.session);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_events").get().n,eventCount);
+    f.db.prepare("UPDATE pdam_multi_device_grant SET expires_at=? WHERE employee='nv001'").run(Date.now()-1);
+    const keyRev=f.db.prepare("SELECT state_rev FROM pdam_device WHERE device_key=?").get(f.key).state_rev;
+    const forced=await f.a("force-return",{device_key:f.key,reason:"free target for reassign",expected_revision:keyRev,idempotency_key:"force-return-key-1"});
+    assert.equal(forced.status,200);
+    const keyLoanRev=f.db.prepare("SELECT loan_rev FROM pdam_device WHERE device_key=?").get(f.key).loan_rev;
+    assert.equal((await f.d("borrow",{employee_code:"NV001",expected_revision:keyLoanRev})).body.error,"EMPLOYEE_LIMIT_REACHED");
+    const oldRev=f.db.prepare("SELECT state_rev FROM pdam_device WHERE device_key=?").get(f.other).state_rev;
+    const targetRev=f.db.prepare("SELECT state_rev FROM pdam_device WHERE device_key=?").get(f.key).state_rev;
+    const moved=await f.a("reassign",{from_device_key:f.other,to_device_key:f.key,employee_code:"NV001",reason:"replace offline PDA",expected_revision:oldRev,to_expected_revision:targetRev,idempotency_key:"reassign-key-0001"});
+    assert.equal(moved.status,200);assert.equal(moved.body.transferred,true);assert.equal(moved.body.employee_code,"NV001");
+    assert.equal(moved.body.old_session,otherLoan.body.session);assert.equal(moved.body.expected_loan_session_id,otherLoan.body.session);
+    assert.equal(moved.body.revision,otherLoan.body.loan_rev);
+    assert.equal(moved.body.command.command_type,"REASSIGN_REVOKE_LOCK");assert.equal(moved.body.command.lock_mode,"CONDITIONAL");
+    const source=f.db.prepare("SELECT * FROM pdam_device WHERE device_key=?").get(f.other);
+    const target=f.db.prepare("SELECT * FROM pdam_device WHERE device_key=?").get(f.key);
+    assert.equal(source.session,"");assert.equal(target.session,moved.body.new_session);assert.equal(target.employee,"NV001");
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_device WHERE lower(employee)='nv001' AND session<>''").get().n,1);
+    const replay=await f.a("reassign",{from_device_key:f.other,to_device_key:f.key,employee_code:"NV001",reason:"replace offline PDA",expected_revision:oldRev,to_expected_revision:targetRev,idempotency_key:"reassign-key-0001"});
+    assert.equal(replay.status,200);assert.deepEqual(replay.body,moved.body);
+    const oldCommands=await f.d("commands",{},f.other);
+    const revoke=oldCommands.body.commands.find(c=>c.command_type==="REASSIGN_REVOKE_LOCK");
+    assert.ok(revoke);assert.equal(revoke.state,"SENT");assert.equal(revoke.expected_loan_session_id,otherLoan.body.session);
+    const revokeAck=await f.d("command-ack",{command_id:revoke.command_id,stage:"ACK",observed_loan_session_id:otherLoan.body.session,observed_revision:otherLoan.body.loan_rev},f.other);
+    assert.equal(revokeAck.status,200);assert.equal(revokeAck.body.state,"ACKED");assert.equal(revokeAck.body.condition_matched,true);
+    const revokeDone=await f.d("command-ack",{command_id:revoke.command_id,stage:"RESULT",outcome:"EXECUTED",lock_level:"FULL_DO",observed_loan_session_id:otherLoan.body.session,observed_revision:otherLoan.body.loan_rev},f.other);
+    assert.equal(revokeDone.status,200);assert.equal(revokeDone.body.state,"EXECUTED");
+    audit=await f.a("audit-list",{});
+    assert.ok(audit.body.audit.some(row=>row.action==="reassign"&&row.idempotency_key==="reassign-key-0001"));
+    const revoked=await f.a("multi-device-revoke",{employee_code:"NV001",reason:"grant no longer needed"});
+    assert.equal(revoked.status,200);assert.equal(revoked.body.revoked,true);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_multi_device_grant WHERE employee='nv001'").get().n,0);
+  }finally{f.db.close();}
+});
+
+test("V2 batch notice, lock and recall plus offline journal reconciliation",async()=>{
+  const f=fixture();
+  try{
+    await f.a("register");
+    for(const key of [f.key,f.other])assert.equal((await f.a("enroll",{device_key:key,credential_hash:f.hash})).status,200);
+    const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
+    assert.equal(loan.status,200);
+    const notice=await f.a("batch",{operation:"notice",device_keys:[f.key,f.other],text:"Batch notice",ttl_minutes:5});
+    assert.equal(notice.status,200);assert.equal(notice.body.operation,"notice");assert.equal(notice.body.results.length,2);assert.equal(notice.body.accepted,2);
+    assert.equal((await f.d("sync",{policy_rev:0,notice_v1:true},f.other)).body.notices[0].text,"Batch notice");
+    const locked=await f.a("batch",{operation:"lock",device_keys:[f.key,f.other,"f".repeat(64)],reason:"batch security lock",lock_mode:"SECURITY_LOCK"});
+    assert.equal(locked.status,200);assert.equal(locked.body.success_count,2);assert.equal(locked.body.failure_count,1);
+    assert.equal(locked.body.results.find(r=>r.device_key==="f".repeat(64)).ok,false);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_command WHERE command_type='SECURITY_LOCK'").get().n,2);
+    const keyCommands=await f.d("commands",{});
+    assert.equal(keyCommands.body.commands[0].command_type,"SECURITY_LOCK");
+    const recall=await f.a("batch",{operation:"recall",device_keys:[f.key],reason:"batch recall",idempotency_key:"batch-recall-01"});
+    assert.equal(recall.status,200);assert.equal(recall.body.success_count,1);assert.equal(recall.body.results[0].ok,true);
+    const fleet=await f.a("sync",{state_cursor:0});
+    const keyDevice=fleet.body.devices.find(d=>d.device_key===f.key);
+    assert.equal(keyDevice.session,loan.body.session);assert.equal(keyDevice.reapproval_pending,false);
+    const batchRecall=f.db.prepare("SELECT * FROM pdam_command WHERE device_key=? AND command_type='RECALL_LOAN' ORDER BY created_at DESC LIMIT 1").get(f.key);
+    assert.ok(batchRecall);assert.equal(batchRecall.lock_mode,"NONE");assert.equal(Number(batchRecall.expected_revision),Number(loan.body.loan_rev));
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_reapproval WHERE device_key=?").get(f.key).n,0);
+    assert.equal((await f.a("batch",{operation:"notice",device_keys:[],text:"x"})).status,400);
+    assert.equal((await f.a("batch",{operation:"unknown",device_keys:[f.key]})).status,400);
+    assert.equal((await f.a("batch",{operation:"notice",device_keys:[f.other],text:"Second batch"})).status,200);
+  }finally{f.db.close();}
+});
+
+test("V2 OfflineSessionJournal priorities, pending reconciliation, handover chain and idempotency",async()=>{
+  const f=fixture();
+  try{
+    await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+    f.db.prepare("INSERT INTO users(employee_code,display_name,contractor_name,status,role) VALUES('NV003','Synthetic C','Test','ACTIVE','PICKER')").run();
+    const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
+    assert.equal(loan.status,200);
+    await f.a("command-send",{device_key:f.key,command_type:"SECURITY_LOCK",reason:"journal priority",idempotency_key:"journal-sec-01"});
+    const entries=[
+      {entry_id:"j1",kind:"HANDOVER",sequence:1,at:Date.now(),session:loan.body.session,employee_code:"NV001",next_employee_code:"NV002",next_session:"offline:0000000000000001"},
+      {entry_id:"j2",kind:"HANDOVER",sequence:2,at:Date.now(),session:"offline:0000000000000001",employee_code:"NV002",next_employee_code:"NV003",next_session:"offline:0000000000000002"},
+    ];
+    const blocked=await f.d("offline-journal",{entries});
+    assert.equal(blocked.status,409);assert.equal(blocked.body.error,"SECURITY_LOCK_PRIORITY");
+    const sec=(await f.d("commands",{})).body.commands[0];
+    assert.equal(sec.command_type,"SECURITY_LOCK");
+    await f.d("command-ack",{command_id:sec.command_id,stage:"ACK"});
+    await f.d("command-ack",{command_id:sec.command_id,stage:"RESULT",outcome:"EXECUTED",lock_level:"FULL_DO"});
+    const stillLocked=await f.d("offline-journal",{entries});
+    assert.equal(stillLocked.status,409);assert.equal(stillLocked.body.error,"SECURITY_LOCK_PRIORITY");
+    const unlock=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"unlock to replay journal",idempotency_key:"journal-unlock-01"});
+    assert.equal(unlock.status,200);
+    await f.d("commands",{});
+    const unlockAck=await f.d("command-ack",{command_id:unlock.body.command.command_id,stage:"ACK",observed_loan_session_id:loan.body.session,observed_revision:loan.body.loan_rev});
+    assert.equal(unlockAck.status,200);assert.equal(unlockAck.body.state,"ACKED");
+    const unlockDone=await f.d("command-ack",{command_id:unlock.body.command.command_id,stage:"RESULT",outcome:"EXECUTED",lock_level:"UNLOCKED",observed_loan_session_id:loan.body.session,observed_revision:loan.body.loan_rev});
+    assert.equal(unlockDone.status,200);assert.equal(unlockDone.body.state,"EXECUTED");
+    const pending=await f.d("offline-journal",{entries});
+    assert.equal(pending.status,200);assert.equal(pending.body.pending_count,2);assert.equal(pending.body.applied_count,0);
+    assert.equal(pending.body.entries.every(e=>e.status==="PENDING_RECONCILIATION"),true);
+    const deferredLock=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"wait for journal flush",idempotency_key:"journal-lock-01"});
+    assert.equal(deferredLock.status,200);
+    const deferredSync=await f.d("sync",{policy_rev:0,journal_pending:true});
+    assert.equal(deferredSync.body.commands.length,0);assert.equal(deferredSync.body.deferred_commands,true);
+    assert.equal((await f.a("command-status",{command_id:deferredLock.body.command.command_id})).body.command.state,"QUEUED");
+    let sync=await f.d("sync",{policy_rev:0});
+    assert.equal(sync.body.session,loan.body.session);assert.equal(sync.body.employee_code,"NV001");
+    const listed=await f.a("offline-journal",{device_key:f.key,pending_only:true});
+    assert.equal(listed.status,200);assert.equal(listed.body.pending_count,2);
+    const still=await f.a("offline-journal-resolve",{device_key:f.key});
+    assert.equal(still.status,200);assert.equal(still.body.pending_count,2);
+    f.db.prepare("UPDATE users SET status='ACTIVE' WHERE employee_code='NV002'").run();
+    const resolved=await f.a("offline-journal-resolve",{device_key:f.key});
+    assert.equal(resolved.status,200);assert.equal(resolved.body.resolved.length,2);assert.equal(resolved.body.pending_count,0);
+    sync=await f.d("sync",{policy_rev:0});
+    assert.equal(sync.body.session,"offline:0000000000000002");assert.equal(sync.body.employee_code,"NV003");assert.equal(sync.body.loan_rev,5);
+    const eventCount=f.db.prepare("SELECT count(*) n FROM pdam_events").get().n;
+    const replay=await f.d("offline-journal",{entries});
+    assert.equal(replay.status,200);assert.equal(replay.body.entries.every(e=>e.duplicate===true&&e.status==="APPLIED"),true);assert.equal(replay.body.pending_count,0);
+    assert.equal(replay.body.applied_count,0);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_events").get().n,eventCount);
+    const conflict=await f.d("offline-journal",{entries:[{...entries[0],session:"offline:9999999999999999"}]});
+    assert.equal(conflict.status,409);assert.equal(conflict.body.error,"JOURNAL_ENTRY_CONFLICT");
+    const exit=await f.d("offline-journal",{entries:[{entry_id:"j3",kind:"EXIT",sequence:3,at:Date.now(),session:"offline:0000000000000002",employee_code:"NV003"}]});
+    assert.equal(exit.status,200);assert.equal(exit.body.applied_count,1);
+    sync=await f.d("sync",{policy_rev:0});
+    assert.equal(sync.body.session,"");assert.equal(sync.body.loan_rev,6);assert.equal(sync.body.status,"AVAILABLE");
+    const beforeAlready=f.db.prepare("SELECT count(*) n FROM pdam_events").get().n;
+    const already=await f.d("offline-journal",{entries:[{entry_id:"j4",kind:"EXIT",sequence:4,at:Date.now(),session:"offline:0000000000000002",employee_code:"NV003"}]});
+    assert.equal(already.status,200);assert.equal(already.body.applied_count,0);assert.equal(already.body.entries[0].already_returned,true);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_events").get().n,beforeAlready);
+    const all=await f.a("offline-journal",{device_key:f.key});
+    assert.equal(all.body.entries.length,4);assert.equal(all.body.pending_count,0);
+    const missingNext=await f.d("offline-journal",{entries:[{entry_id:"j5",kind:"HANDOVER",sequence:5,at:Date.now(),session:"",employee_code:"NV003",next_employee_code:"NV001"}]});
+    assert.equal(missingNext.status,400);
+  }finally{f.db.close();}
+});
+
+test("V2 WebSocket attachment, battery flush, device_disconnecting and throttled sweep",async()=>{
+  const f=fixture();
+  const oldResponse=globalThis.Response,oldPair=globalThis.WebSocketPair,oldRequestResponsePair=globalThis.WebSocketRequestResponsePair;
+  try{
+    await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+    const socketPairs=[];
+    globalThis.WebSocketPair=class{constructor(){this[0]=fakeSocket();this[1]=fakeSocket();socketPairs.push(this[1]);}};
+    globalThis.WebSocketRequestResponsePair=class{constructor(request,response){this.request=request;this.response=response;}};
+    globalThis.Response=class{constructor(body,init){this.body=body;this.status=init?.status||200;this.webSocket=init?.webSocket;}async json(){return JSON.parse(this.body);}async text(){return String(this.body);}};
+    const adminToken="f".repeat(64),adminHash=createHash("sha256").update(adminToken).digest("hex"),now=Date.now();
+    f.db.prepare("INSERT INTO pdam_auth_session(token_hash,actor,expires_at) VALUES(?,?,?)").run(adminHash,"operator-a",now+600000);
+    const zombie=fakeSocket({pdam:true,expires:now+600000,schema_version:2,role:"device",device_key:f.key,connected_at:now-200000,last_message_at:now-200000},["pdam:device","pdam:device:"+f.key]);
+    const legacy=fakeSocket({pdam:true,expires:now+600000},["pdam:device"]);
+    const freshAuto=fakeSocket({pdam:true,expires:now+600000,schema_version:2,role:"device",device_key:f.key,connected_at:now-200000,last_message_at:now-200000},["pdam:device"],new Date(now-1000));
+    const oldAuto=fakeSocket({pdam:true,expires:now+600000,schema_version:2,role:"device",device_key:f.key,connected_at:now-200000,last_message_at:now-200000},["pdam:device"],new Date(now-200000));
+    f.state.__sockets.push(zombie,legacy,freshAuto,oldAuto);
+    // Registration also runs the throttled sweep; expire that throttle so the
+    // fresh Manager connection below performs its own sweep.
+    f.db.prepare("DELETE FROM pdam_ws_meta WHERE key='sweep_at'").run();
+    const managerResponse=await handlePdaManagerRelay(f.state,new Request("https://inventory-core.internal/pda-manager/v1/admin/events",{method:"GET",headers:{Upgrade:"websocket","x-pdam-socket-auth":adminHash,"x-pdam-actor":"operator-a"}}));
+    assert.equal(managerResponse.status,101);
+    const manager=socketPairs.at(-1);
+    assert.deepEqual(manager.__tags,["pdam:manager"]);
+    assert.equal(manager.attachment.pdam,true);assert.equal(manager.attachment.schema_version,2);assert.equal(manager.attachment.role,"manager");assert.equal(manager.attachment.credential_hash,adminHash);assert.ok(manager.attachment.connected_at>0);
+    assert.equal(f.state.autoResponse.request,"ping");assert.equal(f.state.autoResponse.response,"pong");
+    assert.deepEqual(zombie.closed,[{code:1001,reason:"zombie"}]);assert.deepEqual(legacy.closed,[]);assert.deepEqual(freshAuto.closed,[]);assert.deepEqual(oldAuto.closed,[{code:1001,reason:"zombie"}]);
+    for(const closed of [zombie,oldAuto]){const index=f.state.__sockets.indexOf(closed);if(index>=0)f.state.__sockets.splice(index,1);}
+    const throttled=await f.a("sweep",{});
+    assert.equal(throttled.status,200);assert.equal(throttled.body.throttled,true);
+    f.db.prepare("UPDATE pdam_ws_meta SET value=? WHERE key='sweep_at'").run(String(now-60000));
+    const swept=await f.a("sweep",{});
+    assert.equal(swept.body.throttled,false);assert.equal(swept.body.checked,2);assert.equal(swept.body.closed,0);
+    const deviceResponse=await handlePdaManagerRelay(f.state,new Request("https://inventory-core.internal/pda-manager/v1/device/events",{method:"GET",headers:{Upgrade:"websocket","x-pdam-device":f.key,"x-pdam-token":"c".repeat(64)}}));
+    assert.equal(deviceResponse.status,101);
+    const device=socketPairs.at(-1);
+    assert.deepEqual(device.__tags,["pdam:device","pdam:device:"+f.key]);
+    assert.equal(device.attachment.role,"device");assert.equal(device.attachment.device_key,f.key);assert.equal(device.attachment.credential_hash,f.hash);assert.equal(device.attachment.schema_version,2);assert.equal(device.attachment.battery_snapshot,null);
+    const generation=device.attachment.connection_generation;
+    assert.equal(Number(f.db.prepare("SELECT connection_generation FROM pdam_ws_state WHERE device_key=?").get(f.key).connection_generation),generation);
+    await handlePdaManagerSocketMessage(f.state,device,JSON.stringify({type:"battery",battery_pct:77,charging:true,at:Date.now(),revision:1}));
+    assert.equal(device.attachment.battery_dirty,true);assert.equal(device.attachment.battery_revision,1);assert.equal(device.attachment.battery_snapshot.battery_pct,77);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_telemetry_v1").get().n,0);
+    const closedFirst=await handlePdaManagerSocketClose(f.state,device,1000,"",true);
+    assert.equal(closedFirst.handled,true);assert.equal(closedFirst.flushed,true);
+    const telemetryFirst=f.db.prepare("SELECT * FROM pdam_telemetry_v1 WHERE device_key=?").get(f.key);
+    assert.equal(telemetryFirst.battery_pct,77);assert.equal(telemetryFirst.charging,1);assert.equal(telemetryFirst.battery_revision,1);assert.equal(telemetryFirst.connection_generation,generation);
+    assert.ok(manager.sent.some(text=>{try{const e=JSON.parse(text);return e.type==="device_disconnecting"&&e.device_key===f.key&&e.connection_generation===generation;}catch{return false;}}));
+    assert.ok(Number(f.db.prepare("SELECT last_disconnected_at FROM pdam_ws_state WHERE device_key=?").get(f.key).last_disconnected_at)>0);
+    const secondResponse=await handlePdaManagerRelay(f.state,new Request("https://inventory-core.internal/pda-manager/v1/device/events",{method:"GET",headers:{Upgrade:"websocket","x-pdam-device":f.key,"x-pdam-token":"c".repeat(64)}}));
+    assert.equal(secondResponse.status,101);
+    const second=socketPairs.at(-1);
+    const secondGeneration=second.attachment.connection_generation;
+    assert.ok(secondGeneration>generation);
+    await handlePdaManagerSocketMessage(f.state,second,JSON.stringify({type:"battery",battery_pct:55,charging:false,at:Date.now(),revision:2}));
+    const closedSecond=await handlePdaManagerSocketClose(f.state,second,1000,"",true);
+    assert.equal(closedSecond.flushed,true);
+    const telemetrySecond=f.db.prepare("SELECT * FROM pdam_telemetry_v1 WHERE device_key=?").get(f.key);
+    assert.equal(telemetrySecond.battery_pct,55);assert.equal(telemetrySecond.battery_revision,2);assert.equal(telemetrySecond.connection_generation,secondGeneration);
+    const stale=fakeSocket({...second.attachment,connection_generation:generation,battery_dirty:true,battery_revision:10,battery_snapshot:{battery_pct:9,charging:false,battery_at:Date.now()}}, ["pdam:device"]);
+    const staleClose=await handlePdaManagerSocketClose(f.state,stale,1000,"",true);
+    assert.equal(staleClose.flushed,false);assert.equal(staleClose.reason,"STALE_CONNECTION_GENERATION");
+    assert.equal(f.db.prepare("SELECT battery_pct FROM pdam_telemetry_v1 WHERE device_key=?").get(f.key).battery_pct,55);
+    const clean=fakeSocket({...second.attachment,connection_generation:secondGeneration,battery_dirty:false,battery_revision:99},["pdam:device"]);
+    const cleanClose=await handlePdaManagerSocketClose(f.state,clean,1000,"",true);
+    assert.equal(cleanClose.flushed,false);assert.equal(cleanClose.reason,"NOT_DIRTY");
+  }finally{f.db.close();globalThis.Response=oldResponse;globalThis.WebSocketPair=oldPair;globalThis.WebSocketRequestResponsePair=oldRequestResponsePair;}
+});
+
+test("V2 conditional recall and reassign revoke stay pending past expiry until executed or superseded",async()=>{
+  const f=fixture();
+  try{
+    await f.a("register");
+    for(const key of [f.key,f.other])assert.equal((await f.a("enroll",{device_key:key,credential_hash:f.hash})).status,200);
+    const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
+    assert.equal(loan.status,200);
+    const damaged=await f.a("condition-review",{device_key:f.key,condition_state:"DAMAGED",reason:"liquid damage"});
+    const recall=damaged.body.recall_command;
+    assert.equal(recall.command_type,"RECALL_LOAN");
+    f.db.prepare("UPDATE pdam_command SET expires_at=? WHERE command_id=?").run(Date.now()-1,recall.command_id);
+    let sync=await f.d("sync",{policy_rev:0});
+    const pendingRecall=sync.body.commands.find(c=>c.command_id===recall.command_id);
+    assert.ok(pendingRecall);assert.equal(pendingRecall.state,"SENT");
+    assert.equal((await f.a("command-status",{command_id:recall.command_id})).body.command.state,"SENT");
+    const oldRev=Number(f.db.prepare("SELECT state_rev FROM pdam_device WHERE device_key=?").get(f.key).state_rev);
+    const targetRev=Number(f.db.prepare("SELECT state_rev FROM pdam_device WHERE device_key=?").get(f.other).state_rev);
+    const moved=await f.a("reassign",{from_device_key:f.key,to_device_key:f.other,employee_code:"NV001",reason:"old PDA offline",expected_revision:oldRev,to_expected_revision:targetRev,idempotency_key:"durable-reassign-1"});
+    assert.equal(moved.status,200);
+    const revoke=moved.body.command;
+    assert.equal(revoke.command_type,"REASSIGN_REVOKE_LOCK");
+    assert.equal((await f.a("command-status",{command_id:recall.command_id})).body.command.state,"SUPERSEDED");
+    f.db.prepare("UPDATE pdam_command SET expires_at=? WHERE command_id=?").run(Date.now()-1,revoke.command_id);
+    const oldCommands=await f.d("commands",{},f.key);
+    const still=oldCommands.body.commands.find(c=>c.command_id===revoke.command_id);
+    assert.ok(still);assert.equal(still.state,"SENT");
+    assert.equal((await f.a("command-status",{command_id:revoke.command_id})).body.command.state,"SENT");
+    const ack=await f.d("command-ack",{command_id:revoke.command_id,stage:"ACK",observed_loan_session_id:loan.body.session,observed_revision:loan.body.loan_rev},f.key);
+    assert.equal(ack.status,200);assert.equal(ack.body.state,"ACKED");
+    const done=await f.d("command-ack",{command_id:revoke.command_id,stage:"RESULT",outcome:"EXECUTED",lock_level:"FULL_DO",observed_loan_session_id:loan.body.session,observed_revision:loan.body.loan_rev},f.key);
+    assert.equal(done.body.state,"EXECUTED");
+  }finally{f.db.close();}
+});
+
+test("V2 connectivity uses live WS state with short HTTP fallback and lock KPI includes V2 commands",async()=>{
+  const f=fixture();
+  try{
+    await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+    await f.d("sync",{});
+    f.db.prepare("UPDATE pdam_device SET last_sync_at=? WHERE device_key=?").run(Date.now()-6*60_000,f.key);
+    let fleet=await f.a("sync",{state_cursor:0});
+    assert.equal(fleet.body.connectivity.threshold_ms,5*60_000);
+    assert.equal(fleet.body.kpi_v2.online,0);assert.equal(fleet.body.kpi_v2.offline,1);
+    const now=Date.now();
+    f.db.prepare("INSERT INTO pdam_ws_state(device_key,connection_generation,last_connected_at,last_disconnected_at) VALUES(?,?,?,0)").run(f.key,1,now);
+    const device=fakeSocket({pdam:true,expires:now+600000,schema_version:2,role:"device",device_key:f.key,credential_hash:f.hash,connection_generation:1,connected_at:now,last_message_at:now},["pdam:device","pdam:device:"+f.key]);
+    f.state.__sockets.push(device);
+    fleet=await f.a("sync",{state_cursor:0});
+    assert.equal(fleet.body.kpi_v2.online,1);assert.equal(fleet.body.kpi_v2.offline,0);
+    const onlineDevice=fleet.body.devices.find(d=>d.device_key===f.key);
+    assert.equal(onlineDevice.online,true);assert.equal(onlineDevice.ws_online,true);assert.equal(onlineDevice.offline_after_ms,120000);
+    const sent=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"lock KPI",idempotency_key:"lock-kpi-1"});
+    assert.equal(sent.status,200);
+    fleet=await f.a("sync",{state_cursor:0});assert.equal(fleet.body.kpi_v2.locked,0);
+    await f.d("commands",{});
+    const ack=await f.d("command-ack",{command_id:sent.body.command.command_id,stage:"ACK",observed_loan_session_id:"",observed_revision:0});
+    assert.equal(ack.body.state,"ACKED");
+    const executed=await f.d("command-ack",{command_id:sent.body.command.command_id,stage:"RESULT",outcome:"EXECUTED",lock_level:"FULL_DO",observed_loan_session_id:"",observed_revision:0});
+    assert.equal(executed.body.state,"EXECUTED");
+    fleet=await f.a("sync",{state_cursor:0});
+    assert.equal(fleet.body.kpi_v2.locked,1);assert.equal(fleet.body.kpi_snapshot.values.locked,1);assert.equal(fleet.body.stats.locked,1);
+  }finally{f.db.close();}
+});
+
+test("V2 WS presence requires a valid current credential and the latest connection generation",async()=>{
+  const f=fixture();
+  try{
+    await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+    await f.d("sync",{});
+    const now=Date.now();
+    f.db.prepare("UPDATE pdam_device SET last_sync_at=? WHERE device_key=?").run(now-6*60_000,f.key);
+    f.db.prepare("INSERT INTO pdam_ws_state(device_key,connection_generation,last_connected_at,last_disconnected_at) VALUES(?,?,?,0)").run(f.key,2,now);
+    const make=(credential,generation)=>fakeSocket({pdam:true,expires:now+600000,schema_version:2,role:"device",device_key:f.key,credential_hash:credential,connection_generation:generation,connected_at:now,last_message_at:now},["pdam:device","pdam:device:"+f.key]);
+    const device=()=>f.db.prepare("SELECT credential_hash FROM pdam_device WHERE device_key=?").get(f.key);
+    // A revoked credential is never presence, even with the newest generation.
+    f.db.prepare("INSERT INTO pdam_delete_receipt(device_key,credential_hash,revision,loan_rev) VALUES(?,?,?,?)").run(f.key,f.hash,1,0);
+    const revoked=make(f.hash,2);
+    f.state.__sockets.push(revoked);
+    let fleet=await f.a("sync",{state_cursor:0});
+    let deviceView=fleet.body.devices.find(d=>d.device_key===f.key);
+    assert.equal(deviceView.ws_online,false);assert.equal(deviceView.online,false);assert.equal(fleet.body.kpi_v2.online,0);
+    // Rotate the device credential. Old credential/mismatch and old generation stay offline.
+    const newHash="9".repeat(64);
+    f.db.prepare("UPDATE pdam_device SET credential_hash=? WHERE device_key=?").run(newHash,f.key);
+    assert.equal(device().credential_hash,newHash);
+    const staleCredential=make(f.hash,2),staleGeneration=make(newHash,1);
+    f.state.__sockets.push(staleCredential,staleGeneration);
+    fleet=await f.a("sync",{state_cursor:0});
+    deviceView=fleet.body.devices.find(d=>d.device_key===f.key);
+    assert.equal(deviceView.ws_online,false);assert.equal(deviceView.online,false);assert.equal(fleet.body.kpi_v2.online,0);
+    // Only the current credential with the latest connection generation is online.
+    const fresh=make(newHash,2);
+    f.state.__sockets.push(fresh);
+    fleet=await f.a("sync",{state_cursor:0});
+    deviceView=fleet.body.devices.find(d=>d.device_key===f.key);
+    assert.equal(deviceView.ws_online,true);assert.equal(deviceView.online,true);assert.equal(fleet.body.kpi_v2.online,1);assert.equal(deviceView.offline_after_ms,120000);
+  }finally{f.db.close();}
+});
+test("V2 WS battery snapshot realtime, revision fencing and normalized battery thresholds",async()=>{
+  const f=fixture();
+  try{
+    await f.a("register");
+    for(const key of [f.key,f.other])assert.equal((await f.a("enroll",{device_key:key,credential_hash:f.hash})).status,200);
+    const now=Date.now();
+    const manager=fakeSocket({pdam:true,expires:now+600000,schema_version:2,role:"manager",device_key:""},["pdam:manager"]);
+    const generation=1;
+    f.db.prepare("INSERT INTO pdam_ws_state(device_key,connection_generation,last_connected_at,last_disconnected_at) VALUES(?,?,?,0)").run(f.key,generation,now);
+    const device=fakeSocket({pdam:true,expires:now+600000,schema_version:2,role:"device",device_key:f.key,credential_hash:f.hash,connection_generation:generation,connected_at:now,last_message_at:now,battery_snapshot:null,battery_revision:0,battery_dirty:false},["pdam:device","pdam:device:"+f.key]);
+    f.state.__sockets.push(manager,device);
+    await handlePdaManagerSocketMessage(f.state,device,JSON.stringify({type:"battery",battery_pct:77,charging:true,at:now,revision:1}));
+    const events=manager.sent.map(text=>JSON.parse(text));
+    assert.equal(events.length,1);
+    assert.equal(events[0].type,"device_battery");assert.equal(events[0].device_key,f.key);assert.equal(events[0].battery_pct,77);assert.equal(events[0].charging,true);assert.equal(events[0].battery_revision,1);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_telemetry_v1").get().n,0);
+    await handlePdaManagerSocketMessage(f.state,device,JSON.stringify({type:"battery",battery_pct:20,charging:false,at:now+1,revision:1}));
+    await handlePdaManagerSocketMessage(f.state,device,JSON.stringify({type:"battery",battery_pct:30,charging:false,at:now+2,revision:0}));
+    assert.equal(device.attachment.battery_snapshot.battery_pct,77);assert.equal(device.attachment.battery_revision,1);assert.equal(manager.sent.length,1);
+    await handlePdaManagerSocketMessage(f.state,device,JSON.stringify({type:"battery",battery_pct:60,charging:false,at:now+3,revision:2}));
+    assert.equal(device.attachment.battery_snapshot.battery_pct,60);assert.equal(device.attachment.battery_revision,2);assert.equal(manager.sent.length,2);
+    // WS battery snapshots obey the same change threshold as HTTP telemetry:
+    // below 5% and no threshold crossing is neither recorded nor emitted.
+    await handlePdaManagerSocketMessage(f.state,device,JSON.stringify({type:"battery",battery_pct:56,charging:false,at:now+4,revision:3}));
+    assert.equal(device.attachment.battery_snapshot.battery_pct,60);assert.equal(device.attachment.battery_revision,2);assert.equal(manager.sent.length,2);
+    // A charging state change is always emitted.
+    await handlePdaManagerSocketMessage(f.state,device,JSON.stringify({type:"battery",battery_pct:56,charging:true,at:now+5,revision:4}));
+    assert.equal(device.attachment.battery_snapshot.battery_pct,56);assert.equal(device.attachment.battery_snapshot.charging,true);assert.equal(manager.sent.length,3);
+    await handlePdaManagerSocketMessage(f.state,device,JSON.stringify({type:"battery",battery_pct:16,charging:true,at:now+6,revision:5}));
+    await handlePdaManagerSocketMessage(f.state,device,JSON.stringify({type:"battery",battery_pct:15,charging:true,at:now+7,revision:6}));
+    // <=15% is a threshold crossing even though the delta is only 1%.
+    assert.equal(device.attachment.battery_snapshot.battery_pct,15);assert.equal(manager.sent.length,5);
+    await handlePdaManagerSocketMessage(f.state,device,JSON.stringify({type:"battery",battery_pct:12,charging:true,at:now+8,revision:7}));
+    assert.equal(device.attachment.battery_snapshot.battery_pct,15);assert.equal(manager.sent.length,5);
+    await handlePdaManagerSocketMessage(f.state,device,JSON.stringify({type:"battery",battery_pct:10,charging:true,at:now+9,revision:8}));
+    // <=10% and 100% crossings are accepted.
+    assert.equal(device.attachment.battery_snapshot.battery_pct,10);assert.equal(manager.sent.length,6);
+    await handlePdaManagerSocketMessage(f.state,device,JSON.stringify({type:"battery",battery_pct:99,charging:true,at:now+10,revision:9}));
+    await handlePdaManagerSocketMessage(f.state,device,JSON.stringify({type:"battery",battery_pct:100,charging:true,at:now+11,revision:10}));
+    assert.equal(device.attachment.battery_snapshot.battery_pct,100);assert.equal(device.attachment.battery_revision,10);assert.equal(manager.sent.length,8);
+    const closed=await handlePdaManagerSocketClose(f.state,device,1000,"",true);
+    assert.equal(closed.flushed,true);
+    const row=()=>f.db.prepare("SELECT * FROM pdam_telemetry_v1 WHERE device_key=?");
+    assert.equal(row().get(f.key).battery_pct,100);
+    const sample=(battery_pct,charging=false)=>({policy_rev:0,telemetry_v1:{battery_pct,charging}});
+    const rev=()=>Number(f.db.prepare("SELECT battery_revision FROM pdam_telemetry_v1 WHERE device_key=?").get(f.other).battery_revision);
+    await f.d("sync",sample(80),f.other);assert.equal(row().get(f.other).battery_pct,80);
+    const r80=rev();
+    await f.d("sync",sample(76),f.other);assert.equal(rev(),r80);assert.equal(row().get(f.other).battery_pct,80);
+    await f.d("sync",sample(75),f.other);assert.ok(rev()>r80);assert.equal(row().get(f.other).battery_pct,75);
+    await f.d("sync",sample(16),f.other);const r16=rev();
+    await f.d("sync",sample(15),f.other);assert.ok(rev()>r16);assert.equal(row().get(f.other).battery_pct,15);
+    await f.d("sync",sample(11),f.other);const r11=rev();
+    await f.d("sync",sample(10),f.other);assert.ok(rev()>r11);assert.equal(row().get(f.other).battery_pct,10);
+    await f.d("sync",sample(99),f.other);const r99=rev();
+    await f.d("sync",sample(100),f.other);assert.ok(rev()>r99);assert.equal(row().get(f.other).battery_pct,100);
+  }finally{f.db.close();}
+});
+
+test("V2 WS attachment binds credential and close fencing rejects stale sockets",async()=>{
+  const f=fixture();
+  try{
+    await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+    const now=Date.now();
+    const manager=fakeSocket({pdam:true,expires:now+600000,schema_version:2,role:"manager",device_key:"",credential_hash:"f".repeat(64)},["pdam:manager"]);
+    f.db.prepare("INSERT INTO pdam_ws_state(device_key,connection_generation,last_connected_at,last_disconnected_at) VALUES(?,?,?,0)").run(f.key,2,now);
+    const make=(generation)=>fakeSocket({pdam:true,expires:now+600000,schema_version:2,role:"device",device_key:f.key,credential_hash:f.hash,connection_generation:generation,connected_at:now,last_message_at:now,battery_snapshot:null,battery_revision:0,battery_dirty:false},["pdam:device","pdam:device:"+f.key]);
+    const old=make(1),fresh=make(2);
+    f.state.__sockets.push(manager,old,fresh);
+    await handlePdaManagerSocketMessage(f.state,old,JSON.stringify({type:"battery",battery_pct:11,charging:false,at:now,revision:5}));
+    assert.equal(old.attachment.battery_dirty,false);
+    assert.deepEqual(old.closed,[{code:1008,reason:"reconnect"}]);
+    await handlePdaManagerSocketMessage(f.state,fresh,JSON.stringify({type:"battery",battery_pct:60,charging:false,at:now,revision:1}));
+    assert.equal(fresh.attachment.battery_dirty,true);
+    const freshClose=await handlePdaManagerSocketClose(f.state,fresh,1000,"",true);
+    assert.equal(freshClose.flushed,true);
+    const disconnectedAt=Number(f.db.prepare("SELECT last_disconnected_at FROM pdam_ws_state WHERE device_key=?").get(f.key).last_disconnected_at);
+    assert.ok(disconnectedAt>0);
+    const events=()=>manager.sent.map(t=>JSON.parse(t)).filter(e=>e.type==="device_disconnecting");
+    assert.equal(events().length,1);assert.equal(events()[0].connection_generation,2);
+    const stale=fakeSocket({...fresh.attachment,connection_generation:1,battery_dirty:true,battery_revision:99,battery_snapshot:{battery_pct:9,charging:false,battery_at:now}},["pdam:device","pdam:device:"+f.key]);
+    const staleClose=await handlePdaManagerSocketClose(f.state,stale,1000,"",true);
+    assert.equal(staleClose.reason,"STALE_CONNECTION_GENERATION");assert.equal(staleClose.disconnecting_sent,0);
+    assert.equal(Number(f.db.prepare("SELECT last_disconnected_at FROM pdam_ws_state WHERE device_key=?").get(f.key).last_disconnected_at),disconnectedAt);
+    assert.equal(f.db.prepare("SELECT battery_pct FROM pdam_telemetry_v1 WHERE device_key=?").get(f.key).battery_pct,60);
+    assert.equal(events().length,1);
+    f.db.prepare("UPDATE pdam_ws_state SET connection_generation=3 WHERE device_key=?").run(f.key);
+    const forged=fakeSocket({...fresh.attachment,credential_hash:"9".repeat(64),connection_generation:3,battery_dirty:false,battery_revision:0},["pdam:device","pdam:device:"+f.key]);
+    await handlePdaManagerSocketMessage(f.state,forged,JSON.stringify({type:"battery",battery_pct:5,charging:false,at:now,revision:100}));
+    assert.equal(forged.attachment.battery_dirty,false);
+    const forgedClose=await handlePdaManagerSocketClose(f.state,forged,1000,"",true);
+    assert.equal(forgedClose.reason,"CREDENTIAL_MISMATCH");assert.equal(forgedClose.disconnecting_sent,0);
+    assert.equal(Number(f.db.prepare("SELECT last_disconnected_at FROM pdam_ws_state WHERE device_key=?").get(f.key).last_disconnected_at),disconnectedAt);
+    assert.equal(events().length,1);
+  }finally{f.db.close();}
+});
+
+test("V2 RESULT revalidates conditions and persisted lock state controls SECURITY_LOCK",async()=>{
+  const f=fixture();
+  try{
+    await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+    const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
+    assert.equal(loan.status,200);
+    const sent=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"conditional lock",idempotency_key:"result-condition-1"});
+    const id=sent.body.command.command_id;
+    await f.d("commands",{});
+    const ack=await f.d("command-ack",{command_id:id,stage:"ACK",observed_loan_session_id:loan.body.session,observed_revision:loan.body.loan_rev});
+    assert.equal(ack.body.state,"ACKED");
+    const wrong=await f.d("command-ack",{command_id:id,stage:"RESULT",outcome:"EXECUTED",lock_level:"FULL_DO",observed_loan_session_id:"wrong-session",observed_revision:loan.body.loan_rev});
+    assert.equal(wrong.status,200);assert.equal(wrong.body.state,"FAILED");assert.equal(wrong.body.error_code,"CONDITION_MISMATCH");assert.equal(wrong.body.condition_matched,false);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_device_lock WHERE device_key=? AND lock_level<>'UNLOCKED'").get(f.key).n,0);
+    const sent2=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"conditional lock 2",idempotency_key:"result-condition-2"});
+    await f.d("commands",{});
+    await f.d("command-ack",{command_id:sent2.body.command.command_id,stage:"ACK",observed_loan_session_id:loan.body.session,observed_revision:loan.body.loan_rev});
+    const missing=await f.d("command-ack",{command_id:sent2.body.command.command_id,stage:"RESULT",outcome:"EXECUTED",lock_level:"FULL_DO"});
+    assert.equal(missing.status,400);assert.equal(missing.body.error,"COMMAND_CONDITION_REQUIRED");
+    const sec=await f.a("command-send",{device_key:f.key,command_type:"SECURITY_LOCK",reason:"persist lock state",idempotency_key:"persist-sec-lock-1"});
+    await f.d("commands",{});
+    const secAck=await f.d("command-ack",{command_id:sec.body.command.command_id,stage:"ACK"});assert.equal(secAck.body.state,"ACKED");
+    const secDone=await f.d("command-ack",{command_id:sec.body.command.command_id,stage:"RESULT",outcome:"EXECUTED",lock_level:"LIMITED_OVERLAY"});
+    assert.equal(secDone.body.state,"EXECUTED");
+    const blocked=await f.d("offline-journal",{entries:[{entry_id:"lock-j1",kind:"EXIT",sequence:1,at:Date.now(),session:loan.body.session,employee_code:"NV001"}]});
+    assert.equal(blocked.status,409);assert.equal(blocked.body.error,"SECURITY_LOCK_PRIORITY");
+    let fleet=await f.a("sync",{state_cursor:0});assert.equal(fleet.body.kpi_v2.locked,1);
+    const unlock=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"unlock device",idempotency_key:"persist-unlock-1"});
+    await f.d("commands",{});
+    const unlockAck=await f.d("command-ack",{command_id:unlock.body.command.command_id,stage:"ACK",observed_loan_session_id:loan.body.session,observed_revision:loan.body.loan_rev});
+    assert.equal(unlockAck.body.state,"ACKED");
+    const unlockDone=await f.d("command-ack",{command_id:unlock.body.command.command_id,stage:"RESULT",outcome:"EXECUTED",lock_level:"UNLOCKED",observed_loan_session_id:loan.body.session,observed_revision:loan.body.loan_rev});
+    assert.equal(unlockDone.body.state,"EXECUTED");
+    fleet=await f.a("sync",{state_cursor:0});assert.equal(fleet.body.kpi_v2.locked,0);
+    const replay=await f.d("offline-journal",{entries:[{entry_id:"lock-j1",kind:"EXIT",sequence:1,at:Date.now(),session:loan.body.session,employee_code:"NV001"}]});
+    assert.equal(replay.status,200);assert.equal(replay.body.applied_count,1);
+  }finally{f.db.close();}
+});
+
+test("V2 RESULT enforces expected session and revision for conditional commands at zero revision",async()=>{
+  const f=fixture();
+  try{
+    await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+    const sent=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"idle conditional",idempotency_key:"result-idle-1"});
+    assert.equal(sent.status,200);
+    const cmd=sent.body.command;
+    assert.equal(cmd.expected_loan_session_id,"");assert.equal(cmd.expected_revision,0);assert.equal(cmd.lock_mode,"CONDITIONAL");
+    await f.d("commands",{});
+    const ack=await f.d("command-ack",{command_id:cmd.command_id,stage:"ACK",observed_loan_session_id:"",observed_revision:0});
+    assert.equal(ack.body.state,"ACKED");
+    // No observed revision is a missing condition, even though revision 0 is the expected one.
+    const missing=await f.d("command-ack",{command_id:cmd.command_id,stage:"RESULT",outcome:"EXECUTED",lock_level:"FULL_DO"});
+    assert.equal(missing.status,400);assert.equal(missing.body.error,"COMMAND_CONDITION_REQUIRED");
+    assert.equal(f.db.prepare("SELECT state FROM pdam_command WHERE command_id=?").get(cmd.command_id).state,"ACKED");
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_device_lock WHERE device_key=?").get(f.key).n,0);
+    // A mismatched session is rejected even when revision matches exactly.
+    const wrongSession=await f.d("command-ack",{command_id:cmd.command_id,stage:"RESULT",outcome:"EXECUTED",lock_level:"FULL_DO",observed_loan_session_id:"unexpected",observed_revision:0});
+    assert.equal(wrongSession.status,200);assert.equal(wrongSession.body.state,"FAILED");assert.equal(wrongSession.body.error_code,"CONDITION_MISMATCH");
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_device_lock WHERE device_key=?").get(f.key).n,0);
+    const second=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"idle conditional 2",idempotency_key:"result-idle-2"});
+    const secondId=second.body.command.command_id;
+    await f.d("commands",{});
+    const secondAck=await f.d("command-ack",{command_id:secondId,stage:"ACK",observed_loan_session_id:"",observed_revision:0});
+    assert.equal(secondAck.body.state,"ACKED");
+    const wrongRevision=await f.d("command-ack",{command_id:secondId,stage:"RESULT",outcome:"EXECUTED",lock_level:"FULL_DO",observed_loan_session_id:"",observed_revision:1});
+    assert.equal(wrongRevision.status,200);assert.equal(wrongRevision.body.state,"FAILED");assert.equal(wrongRevision.body.error_code,"CONDITION_MISMATCH");
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_device_lock WHERE device_key=?").get(f.key).n,0);
+  }finally{f.db.close();}
+});
+test("V2 OfflineSessionJournal handover enforces one employee per PDA, canonical MNV and atomic replay",async()=>{
+  const f=fixture();
+  try{
+    await f.a("register");
+    for(const key of [f.key,f.other])assert.equal((await f.a("enroll",{device_key:key,credential_hash:f.hash})).status,200);
+    f.db.prepare("INSERT INTO users(employee_code,display_name,contractor_name,status,role) VALUES('NV003','Synthetic C','Test','ACTIVE','PICKER')").run();
+    const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
+    assert.equal(loan.status,200);
+    const targetLoan=await f.d("borrow",{employee_code:"NV003",expected_revision:0},f.other);
+    assert.equal(targetLoan.status,200);
+    const handover={entry_id:"limit-j1",kind:"HANDOVER",sequence:1,at:Date.now(),session:loan.body.session,employee_code:"NV001",next_employee_code:"nv003",next_session:"offline:0000000000000001"};
+    const grant=await f.a("multi-device-grant",{employee_code:"NV003",max_devices:2,ttl_minutes:60,reason:"temporary second PDA"});
+    assert.equal(grant.status,200);
+    f.db.prepare("UPDATE pdam_multi_device_grant SET expires_at=? WHERE employee=?").run(Date.now()-1,"nv003");
+    const expired=await f.d("offline-journal",{entries:[handover]});
+    assert.equal(expired.status,409);assert.equal(expired.body.error,"EMPLOYEE_LIMIT_REACHED");
+    assert.equal(f.db.prepare("SELECT session FROM pdam_device WHERE device_key=?").get(f.key).session,loan.body.session);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_offline_journal WHERE device_key=?").get(f.key).n,0);
+    assert.equal((await f.a("multi-device-grant",{employee_code:"NV003",max_devices:2,ttl_minutes:60,reason:"temporary second PDA"})).status,200);
+    const applied=await f.d("offline-journal",{entries:[handover]});
+    assert.equal(applied.status,200);assert.equal(applied.body.applied_count,1);
+    assert.equal(applied.body.entries[0].employee_code,"NV003");assert.equal(applied.body.entries[0].from_employee,"NV001");
+    assert.equal(f.db.prepare("SELECT employee FROM pdam_device WHERE device_key=?").get(f.key).employee,"NV003");
+    assert.equal(f.db.prepare("SELECT employee FROM pdam_device WHERE device_key=?").get(f.other).employee,"NV003");
+    f.db.prepare("UPDATE pdam_multi_device_grant SET expires_at=? WHERE employee=?").run(Date.now()-1,"nv003");
+    const eventsBefore=Number(f.db.prepare("SELECT count(*) n FROM pdam_events WHERE device_key=?").get(f.key).n);
+    const chain=[
+      {entry_id:"chain-j1",kind:"HANDOVER",sequence:2,at:Date.now(),session:handover.next_session,employee_code:"NV003",next_employee_code:"NV001",next_session:"offline:0000000000000002"},
+      {entry_id:"chain-j2",kind:"HANDOVER",sequence:3,at:Date.now(),session:"offline:0000000000000002",employee_code:"NV001",next_employee_code:"NV003",next_session:"offline:0000000000000003"},
+    ];
+    const badChain=await f.d("offline-journal",{entries:chain});
+    assert.equal(badChain.status,409);assert.equal(badChain.body.error,"EMPLOYEE_LIMIT_REACHED");
+    assert.equal(f.db.prepare("SELECT employee FROM pdam_device WHERE device_key=?").get(f.key).employee,"NV003");
+    assert.equal(f.db.prepare("SELECT employee FROM pdam_device WHERE device_key=?").get(f.other).employee,"NV003");
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_offline_journal WHERE device_key=? AND entry_id LIKE 'chain-%'").get(f.key).n,0);
+    assert.equal(Number(f.db.prepare("SELECT count(*) n FROM pdam_events WHERE device_key=?").get(f.key).n),eventsBefore);
+  }finally{f.db.close();}
+});
+
+test("V2 batch recall stays conditional and batch lock checks reapproval per device",async()=>{
+  const f=fixture();
+  try{
+    await f.a("register");
+    for(const key of [f.key,f.other])assert.equal((await f.a("enroll",{device_key:key,credential_hash:f.hash})).status,200);
+    const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
+    assert.equal(loan.status,200);
+    const recall=await f.a("batch",{operation:"recall",device_keys:[f.key,f.other],reason:"conditional recall",idempotency_key:"batch-recall-cond-1"});
+    assert.equal(recall.status,200);assert.equal(recall.body.success_count,1);
+    const ok=recall.body.results.find(r=>r.device_key===f.key);
+    assert.equal(ok.ok,true);assert.equal(ok.command.command_type,"RECALL_LOAN");assert.equal(ok.command.lock_mode,"NONE");
+    assert.equal(ok.command.expected_loan_session_id,loan.body.session);assert.equal(ok.command.expected_revision,loan.body.loan_rev);
+    const idle=recall.body.results.find(r=>r.device_key===f.other);
+    assert.equal(idle.ok,false);assert.equal(idle.status,409);assert.equal(idle.error,"NO_ACTIVE_LOAN");
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_reapproval WHERE device_key IN (?,?)").get(f.key,f.other).n,0);
+    const device=f.db.prepare("SELECT * FROM pdam_device WHERE device_key=?").get(f.key);
+    assert.equal(device.session,loan.body.session);
+    const replay=await f.a("batch",{operation:"recall",device_keys:[f.key,f.other],reason:"conditional recall",idempotency_key:"batch-recall-cond-1"});
+    assert.equal(replay.status,200);assert.equal(replay.body.results.find(r=>r.device_key===f.key).duplicate,true);
+    const targetRev=Number(f.db.prepare("SELECT state_rev FROM pdam_device WHERE device_key=?").get(f.other).state_rev);
+    assert.equal((await f.a("force-recall",{device_key:f.other,reason:"approval pending for batch lock test",expected_revision:targetRev,idempotency_key:"force-recall-batch-1"})).status,200);
+    const locked=await f.a("batch",{operation:"lock",device_keys:[f.key,f.other],reason:"batch lock",lock_mode:"SECURITY_LOCK",idempotency_key:"batch-lock-reapproval-1"});
+    assert.equal(locked.status,200);
+    const pending=locked.body.results.find(r=>r.device_key===f.other);
+    assert.equal(pending.ok,false);assert.equal(pending.status,409);assert.equal(pending.error,"PDA_REAPPROVAL_PENDING");
+    assert.equal(locked.body.results.find(r=>r.device_key===f.key).ok,true);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_command WHERE device_key=? AND command_type='SECURITY_LOCK'").get(f.other).n,0);
+    const blocked=await f.a("batch",{operation:"recall",device_keys:[f.other],reason:"pending reapproval",idempotency_key:"batch-recall-pending-1"});
+    assert.equal(blocked.body.results[0].error,"PDA_REAPPROVAL_PENDING");
+  }finally{f.db.close();}
+});
+
+test("V2 reassign isolates its idempotency key from the generated revoke command",async()=>{
+  const f=fixture();
+  try{
+    await f.a("register");
+    for(const key of [f.key,f.other])assert.equal((await f.a("enroll",{device_key:key,credential_hash:f.hash})).status,200);
+    const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
+    assert.equal(loan.status,200);
+    const sent=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"preexisting lock",idempotency_key:"reassign-ns-key-1"});
+    assert.equal(sent.status,200);
+    const moved=await f.a("reassign",{from_device_key:f.key,to_device_key:f.other,employee_code:"NV001",reason:"replace PDA",idempotency_key:"reassign-ns-key-1"});
+    assert.equal(moved.status,200);assert.equal(moved.body.transferred,true);
+    assert.equal(moved.body.command.command_type,"REASSIGN_REVOKE_LOCK");
+    assert.notEqual(moved.body.command.idempotency_key,"reassign-ns-key-1");
+    assert.equal(moved.body.command.idempotency_key,"reassign-revoke:reassign-ns-key-1");
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_command WHERE device_key=? AND command_type='LOCK_DEVICE'").get(f.key).n,1);
+  }finally{f.db.close();}
+});
+
+test("V2 reassign rejects a generated command payload conflict before mutating either device",async()=>{
+  const f=fixture();
+  try{
+    await f.a("register");
+    for(const key of [f.key,f.other])assert.equal((await f.a("enroll",{device_key:key,credential_hash:f.hash})).status,200);
+    const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
+    assert.equal(loan.status,200);
+    const now=Date.now();
+    f.db.prepare("INSERT INTO pdam_command(command_id,device_key,command_type,state,actor,reason,payload_json,expected_loan_session_id,expected_revision,lock_mode,created_at,expires_at,idempotency_key) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)").run("33333333-3333-4333-8333-333333333333",f.key,"REASSIGN_REVOKE_LOCK","QUEUED","operator-a","replace PDA",JSON.stringify({reassigned_to:f.other,new_session:"different",employee_code:"NV001",trigger:"admin-reassign"}),loan.body.session,loan.body.loan_rev,"CONDITIONAL",now,now+600000,"reassign-revoke:reassign-conflict-1");
+    const events=f.db.prepare("SELECT count(*) n FROM pdam_events").get().n;
+    const failed=await f.a("reassign",{from_device_key:f.key,to_device_key:f.other,employee_code:"NV001",reason:"replace PDA",idempotency_key:"reassign-conflict-1"});
+    assert.equal(failed.status,409);assert.equal(failed.body.error,"IDEMPOTENCY_CONFLICT");
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_events").get().n,events);
+    assert.equal(f.db.prepare("SELECT session FROM pdam_device WHERE device_key=?").get(f.key).session,loan.body.session);
+    assert.equal(f.db.prepare("SELECT session FROM pdam_device WHERE device_key=?").get(f.other).session,"");
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_idempotency").get().n,0);
+  }finally{f.db.close();}
+});
+
+test("V2 PDA business actions never reconcile or mutate Reporter SSO session generation",async()=>{
+  const f=fixture();
+  try{
+    f.db.exec("ALTER TABLE users ADD COLUMN android_session_generation INTEGER DEFAULT 0; ALTER TABLE users ADD COLUMN android_session_device_id TEXT; ALTER TABLE users ADD COLUMN android_session_started_at TEXT; ALTER TABLE users ADD COLUMN updated_at TEXT; UPDATE users SET user_id='qa-picker',firebase_uid='qa-firebase' WHERE employee_code='NV001'");
+    await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+    const cert="e".repeat(64),app="vn.supra.sessionlinktest",scope=JSON.stringify({device_key:f.key,employee_codes:["NV001"],cert_hash:cert});
+    const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
+    assert.equal(loan.status,200);
+    f.db.prepare("UPDATE pdam_device SET apps_json=? WHERE device_key=?").run(JSON.stringify([{package_name:app,cert_hash:cert,version_code:1}]),f.key);
+    const base={loan_id:loan.body.session,loan_rev:loan.body.loan_rev,package_name:app,cert_hash:cert};
+    const qa=(op,body={})=>f.call("device","session-link-"+op,{...base,...body},{"x-pdam-device":f.key,"x-pdam-token":"c".repeat(64),"x-pdam-session-link-qa":scope});
+    const user=()=>f.db.prepare("SELECT android_session_generation AS gen,android_session_device_id AS dev FROM users WHERE user_id='qa-picker'").get();
+    const linkState=()=>f.db.prepare("SELECT state FROM pdam_session_link_qa WHERE device_key=?").get(f.key).state;
+    const p=await qa("prepare");assert.equal(p.status,200);
+    const c=await qa("consume",{grant_id:p.body.grant_id});assert.equal(c.status,200);
+    assert.equal((await qa("ack",{grant_id:p.body.grant_id,generation:c.body.generation})).status,200);
+    assert.equal(user().gen,1);assert.equal(linkState(),"LINKED");
+    const sync=await f.d("sync",{policy_rev:0,session_link_qa_v1:true});
+    assert.equal(sync.status,200);assert.equal(sync.body.session_link_qa.state,"LINKED");
+    assert.equal(user().gen,1);assert.equal(linkState(),"LINKED");
+    const ret=await f.a("return",{device_key:f.key,session:loan.body.session,expected_revision:loan.body.loan_rev});
+    assert.equal(ret.status,200);
+    assert.equal(user().gen,1);assert.equal(user().dev,"android:pda-session-link-qa:"+f.key);assert.equal(linkState(),"LINKED");
+    const ack=await f.d("return-ack",{session:loan.body.session,expected_revision:loan.body.loan_rev});
+    assert.equal(ack.status,200);
+    assert.equal(user().gen,1);assert.equal(user().dev,"android:pda-session-link-qa:"+f.key);assert.equal(linkState(),"LINKED");
+    const next=await f.d("borrow",{employee_code:"NV001",expected_revision:ack.body.loan_rev});
+    assert.equal(next.status,200);
+    assert.equal(user().gen,1);assert.equal(user().dev,"android:pda-session-link-qa:"+f.key);assert.equal(linkState(),"LINKED");
+    const still=await qa("status",{loan_id:next.body.session,loan_rev:next.body.loan_rev});
+    assert.equal(still.status,200);assert.equal(still.body.state,"LINKED");
+    assert.equal(user().gen,1);assert.equal(user().dev,"android:pda-session-link-qa:"+f.key);
+    assert.equal(linkState(),"LINKED");
+  }finally{f.db.close();}
+});
+
 test("Owner-published manual assets sync as read-only Manager snapshots and merge using an authenticated setup ticket",async()=>{
   const f=fixture();
   assert.equal((await f.a("register")).status,200);
@@ -1605,6 +2361,40 @@ test("Owner-published manual assets sync as read-only Manager snapshots and merg
   assert.equal(after.body.stats.total,2);
   assert.equal((await f.a("pending-devices")).body.pending.length,0);
   assert.equal((await f.a("publish-manual-assets",{assets})).body.error,"SERIAL_ALREADY_ENROLLED");
+});
+
+test("V2 batch, reassign, lock and offline journal routes reject active and retired manual-asset projection keys",async()=>{
+  const f=fixture();
+  try{
+    assert.equal((await f.a("register")).status,200);
+    assert.equal((await f.a("publish-manual-assets",{assets:[{serial:"SYNTHETIC-A",condition_state:"INTACT"}]})).body.published,1);
+    const snap=await f.a("sync",{state_cursor:0,policy_rev:-1,delete_v1:true});
+    const row=snap.body.devices.find(d=>d.serial==="SYNTHETICA");
+    const key=row.device_key;
+    assert.match(key,/^[a-f0-9]{64}$/);
+    const blocked=async(operation,body)=>{
+      const res=await f.a(operation,body);
+      assert.equal(res.status,409,operation);
+      assert.equal(res.body.error,"MANUAL_ASSET_NOT_ENROLLED",operation);
+    };
+    const guard=async()=>{
+      await blocked("batch",{operation:"lock",device_keys:[key]});
+      await blocked("command-send",{device_key:key,command_type:"LOCK_DEVICE",reason:"projection guard",idempotency_key:"v2-projection-command-1"});
+      await blocked("reassign",{from_device_key:f.key,to_device_key:key,employee_code:"NV001",reason:"projection guard",idempotency_key:"v2-projection-reassign-1"});
+      await blocked("reassign",{from_device_key:key,to_device_key:f.other,employee_code:"NV001",reason:"projection guard",idempotency_key:"v2-projection-reassign-2"});
+      await blocked("timed-lock",{device_keys:[key],minutes:15});
+      await blocked("timed-lock",{device_keys:[key],minutes:0});
+      await blocked("offline-journal",{device_key:key});
+      await blocked("offline-journal-resolve",{device_key:key,entry_id:"journal-entry-1"});
+    };
+    await guard();
+    f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(JSON.stringify({serial_normalized:"SYNTHETICA",model:"TEST"}),"pda_registry:"+f.key);
+    const ticket="d".repeat(64),ticketHash=createHash("sha256").update(ticket).digest("hex");
+    assert.equal((await f.a("setup-ticket",{serial:"SYNTHETICA",ticket_hash:ticketHash})).status,200);
+    assert.equal((await f.call("setup","redeem",{ticket,device_key:f.key,credential_hash:f.hash},{})).status,200);
+    assert.equal(f.db.prepare("SELECT retired FROM pdam_manual_projection WHERE snapshot_key=?").get(key).retired,1);
+    await guard();
+  }finally{f.db.close();}
 });
 
 test("idle damaged enrolled PDA projects repair status and refreshes a legacy Manager cache exactly once",async()=>{

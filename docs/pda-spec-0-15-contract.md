@@ -1,12 +1,12 @@
 # PDA backend spec 0-15 contract (candidate)
 
-Status: **CANDIDATE_SPEC_LOCKED_BACKEND_V1 source contract**. This document records the backend behaviour implemented in the current candidate; it is not a deployment or Owner-PASS record. Line 4 of `ops/project-state.json` and `ops/project-scope.json` remain the canonical release state.
+Status: **CANDIDATE_SPEC_LOCKED_BACKEND_V2 source contract** (V1 compatibility retained). This document records the backend behaviour implemented in the current candidate; it is not a deployment or Owner-PASS record. Line 4 of `ops/project-state.json` and `ops/project-scope.json` remain the canonical release state.
 
 ## Scope
 
-- Source: `service/src/pda-manager-relay.ts`, `service/src/index.ts`, `service/src/privileged-auth-core.ts`, `service/src/privileged-auth.ts`, `service/src/google-mail.ts`.
+- Source: `service/src/pda-manager-relay.ts`, `service/src/core.ts` (PDA socket hook only), `service/src/index.ts` (PDA route allow-list only), `service/src/privileged-auth-core.ts`, `service/src/privileged-auth.ts`, `service/src/google-mail.ts`.
 - Tests: `service/tests/pda-manager-relay.test.mjs`.
-- All additions to admin/device payloads are additive. The original Manager readback contract remains exact: `kpi_snapshot.values` has only `available`, `borrowed`, `broken`, `damaged`, `locked`, `pending_approval`, `pending_repair`, `total`; `revision === state_cursor`; `as_of` is an integer. New readback fields are siblings, not replacements.
+- All additions to admin/device payloads are additive. The original Manager readback contract remains exact: `kpi_snapshot.values` has only `available`, `borrowed`, `broken`, `damaged`, `locked`, `pending_approval`, `pending_repair`, `total`; `revision === state_cursor`; `as_of` is an integer. New readback fields are siblings, not replacements. `kpi_v2` is the V2 sibling and does not change `stats` or the legacy eight-key snapshot.
 - No change is made to launcher update policy files for PR #1034, to `ops/project-state.json`, `ops/project-scope.json`, relay-agent, D172, or the production release gate.
 
 ## Contract checklist (spec 0-15)
@@ -25,7 +25,7 @@ Device `sync` updates `last_sync_at`; each safe device carries `last_sync_at`, `
 
 ### 2. Damaged and pending-repair are separate
 
-Condition state is `INTACT`, `SCREEN_BROKEN`, or `DAMAGED`, with legacy `broken`/`damaged` booleans retained. `condition-review` and device `condition-update` expose `condition_state` and `review_required`; the audit table carries the normalized `condition_state`. `DAMAGED` alone does not create `PENDING_REPAIR`; that lifecycle requires an active repair intent. KPI `damaged` and `pending_repair` remain separate. Marking a device damaged while it has an active loan is rejected with `PDA_ACTIVE_LOAN_CANNOT_DAMAGE`. Legacy broken/damaged condition rows are migrated with `review_required` for owner review.
+Condition state is `INTACT`, `SCREEN_BROKEN`, or `DAMAGED`, with legacy `broken`/`damaged` booleans retained. `condition-review` and device `condition-update` expose `condition_state` and `review_required`; the audit table carries the normalized `condition_state`. `DAMAGED` alone does not create `PENDING_REPAIR`; that lifecycle requires an active repair intent. KPI `damaged` and `pending_repair` remain separate. **V2:** the old `PDA_ACTIVE_LOAN_CANNOT_DAMAGE` guard is removed: `SCREEN_BROKEN` and `DAMAGED` may be recorded while the device is borrowed. A borrowed device moving to `DAMAGED` (or a repair intent being requested on a borrowed device) now creates a conditional `RECALL_LOAN` command instead of rejecting the condition. Legacy broken/damaged condition rows remain migrated with `review_required` for owner review.
 
 ### 3. Manual assets, no fake device key, auto-merge
 
@@ -93,18 +93,58 @@ Existing opt-in fields remain compatible: `delete_v1`, `reapproval_v1`, `delete_
 
 Current launcher policy defaults `required` to `false` and pins `0.4.9`/`0.4.10` as optional. PR #1034 (`fix/pda-optional-field-test-ota`, head `c1925c79`, OPEN) permits a signed field-test release as OPTIONAL under an explicit authenticated ROOT revision-checked activation, with no force-update and no automatic policy writes. This backend candidate does not modify that policy, PR #1034, or the official 0.4.7 activation state; the two changes should be compared separately and neither releases the other.
 
+## V2 additions (B2 backend realtime)
+
+### V2.1 Display condition, mutually exclusive status and KPI v2
+
+- Tình trạng máy (`condition_state`) has exactly `INTACT`, `SCREEN_BROKEN`, `DAMAGED`; labels are `Nguyên vẹn`, `Vỡ màn hình`, `Hư hỏng` (`condition_label`).
+- Trạng thái (`status`) has exactly `PENDING_APPROVAL`, `AVAILABLE`, `IN_USE`, `DAMAGED`, `IN_REPAIR`; labels are `Chờ duyệt`, `Khả dụng`, `Đang mượn`, `Hư hỏng`, `Gửi sửa chữa` (`status_label`). Precedence: pending reapproval/delete request -> active repair intent (`IN_REPAIR`) -> condition `DAMAGED` -> active session or `return_pending` (`IN_USE`) -> `AVAILABLE`.
+- `safeDevice()` and device `sync` expose `status`, `status_label`, and `condition_label`. The legacy seven-value `lifecycle` and legacy `broken`/`damaged` booleans remain present and unchanged in meaning.
+- Admin `sync` adds sibling `kpi_v2`: `{as_of,total,available,in_use,damaged,in_repair,pending_approval,online,offline,locked,screen_broken,truncated,formula,labels}`. `total = available + in_use + damaged + in_repair`; `pending_approval`, `online`/`offline`, `locked`, and `screen_broken` are separate counters and are not added to `total`. `labels` carries the condition and status maps. Legacy `stats` and `kpi_snapshot.values` keep their exact eight keys.
+- `SCREEN_BROKEN` is allowed while borrowed and does not create a recall. `DAMAGED` while borrowed and repair requests with an active loan return a conditional `RECALL_LOAN` (`recall_command` on `condition-review` / `condition-update`); admin repair and forced recall supersede open recall commands when the loan closes.
+
+### V2.2 Command transport and ACK states
+
+Command state is stored separately from device status: `QUEUED`, `SENT`, `ACKED`, `EXECUTED`, `FAILED`, `EXPIRED`, `SUPERSEDED`. The device transport is:
+
+- Admin `POST command-send` with `{device_key, command_type, reason, expected_loan_session_id?, expected_revision?, lock_mode?, idempotency_key?, ttl_minutes?, expires_at?}`. Supported command types are `LOCK_DEVICE`, `SECURITY_LOCK`, `RECALL_LOAN`; `REASSIGN_REVOKE_LOCK` is created only by `reassign`. Replaying the same key and request returns the original command with `duplicate: true`; reusing the key with a different request returns `409 IDEMPOTENCY_CONFLICT`.
+- Admin `POST command-status` with `command_id` or `device_key` returns command view(s), including `revision`/`expected_revision`, `expected_loan_session_id`, `lock_mode`, `lock_level`, timestamps, `error_code`, and `result`.
+- Device `POST commands` returns `commands` (including `ACKED` commands that still need a result) and `security_lock_pending`. While an active `SECURITY_LOCK` exists only that command is returned; other commands stay `QUEUED`.
+- Device `POST command-ack` takes `{command_id, stage: "ACK"|"RESULT", observed_loan_session_id?, observed_revision?, outcome?, lock_level?, error_code?, result?}`. Conditional commands (`LOCK_DEVICE`, `RECALL_LOAN`, `REASSIGN_REVOKE_LOCK`) fail with `CONDITION_MISMATCH` if the observed session/revision does not match. Only `SECURITY_LOCK` is unconditional. Lock outcomes use `FULL_DO`, `LIMITED_OVERLAY`, or `FAILED`; `EXECUTED` with `lock_level: "FAILED"` is rejected as `LOCK_LEVEL_REQUIRES_FAILED_OUTCOME`. Executing a matching `RECALL_LOAN` closes the server loan and writes the returned event.
+- Admin `POST batch` supports `{operation: "notice"|"recall"|"lock", device_keys: [1..100], ...}`. Notice reuses the existing all-or-nothing notice-send semantics; recall derives per-device forced-recall keys from `idempotency_key`; lock creates one `LOCK_DEVICE` or `SECURITY_LOCK` per device. Recall/lock return per-target `ok`, `status`, and command data where applicable; unknown devices are reported per target. Lock replay with a changed request returns `IDEMPOTENCY_CONFLICT` per target.
+
+### V2.3 Atomic forced reassign and time-limited multi-device grant
+
+- Admin `POST reassign` requires `from_device_key`, `to_device_key`, `reason`, `idempotency_key`, optional `expected_revision` (`from` state revision) and `to_expected_revision`. In the caller's single admin `transactionSync` it revokes the old loan link, allocates the target PDA/session/event, and creates exactly one conditional `REASSIGN_REVOKE_LOCK` command tied to the old `expected_loan_session_id` and loan revision. It is rejected without partial state changes if either device is reapproval-pending, the source has no active loan, the target is not idle/damaged/maintenance/locked, or the expected revisions differ. Replaying the same idempotency key returns the stored response.
+- `limit` keeps legacy behavior. A legacy `limit` above 1 now also writes a time-limited `pdam_multi_device_grant`; explicit `multi-device-grant` requires an active employee, `max_devices` 2..100, `reason`, and a bounded expiry (`expires_at` or `ttl_minutes`; default 24h, maximum 30 days). `multi-device-revoke` removes the grant. Grant/revoke are audited (`multi-device-grant` / `multi-device-revoke`); borrow enforces the active grant limit and defaults to 1 device per employee.
+
+### V2.4 OfflineSessionJournal and reconnect priority
+
+Device `POST offline-journal` accepts `entries` (1..100) of `EXIT` or `HANDOVER` with `entry_id`, `sequence`, `at`, `session`, `employee_code`, and for `HANDOVER` `next_employee_code` plus required `next_session`. Admin `POST offline-journal` lists entries (optionally `device_key`, `pending_only`); admin `POST offline-journal-resolve` retries pending entries for a device in sequence order.
+
+- Reconnect priority is: (1) active `SECURITY_LOCK` -> (2) flush `OfflineSessionJournal` -> (3) other pending commands. A device `offline-journal` request is rejected with `SECURITY_LOCK_PRIORITY` while a security lock is active; device `sync`/`commands` with `journal_pending: true` defers non-security commands and returns `deferred_commands: true`.
+- Each entry is idempotent by `(device_key, entry_id)` and payload hash. Same entry + same payload returns the stored result (`duplicate: true`); different payload is `409 JOURNAL_ENTRY_CONFLICT`. Unknown/disabled/ambiguous employee codes (including handover targets) store `PENDING_RECONCILIATION` with `pending_reconciliation: true` and stop applying later chain entries until resolved. `HANDOVER` closes the old session and opens the next session with the same PDA; `EXIT` closes the session. Server sessions, loan events, and state revisions are written only when the entry applies. OTP challenge verification and device-local `used_otps` replay storage belong to the Launcher B3 contract; the backend prevents journal-entry replay through entry ids and payload hashes.
+
+### V2.5 WebSocket hibernation, disconnect event, battery flush and socket sweep
+
+- Admin and device sockets keep their existing tags (`pdam:manager`, `pdam:device`, `pdam:device:<key>`) and the `ping`/`pong` AutoResponse pair (clients ping on a 30s cadence). Daemon/DO attachment is upgraded additively to `{pdam:true,expires,schema_version:2,role:"manager"|"device",device_key,connection_generation,connected_at,last_message_at,battery_snapshot,battery_revision,battery_dirty}`. Legacy `{pdam:true,expires}` attachments remain readable.
+- Device socket close emits `{"type":"device_disconnecting",device_key,connection_generation,disconnected_at}` to manager sockets, records `last_disconnected_at`, and flushes battery only from a dirty attachment whose `battery_revision` is newer than SQLite and whose `connection_generation` is not older than the stored device generation. Older sockets cannot overwrite a newer connection. `ChargeEvents` and their idempotency remain unchanged.
+- Zombie sockets are closed with code `1001` when no connection message or AutoResponse timestamp is newer than 120 seconds. The sweep is throttled to once per 30 seconds using `pdam_ws_meta`; it runs on admin `register`, admin `sync`, a fresh Manager socket connection, and admin `sweep`. No alarm is scheduled or deleted, and D070 SLA alarms are not touched.
+- Device socket messages accept `{"type":"battery",battery_pct,charging,at,revision}` (integer 0..100, boolean charging) and `ping`; manager hints remain one-way `{"type":"changed"}` notifications. Battery values are only flushed to SQLite on close, guarded by revision and generation. HTTP fallback fields remain unchanged; `NightSyncPolicy` remains a client scheduling policy and no D070 alarm/route is altered.
+
 ## Endpoint summary
 
 | Surface | Endpoint / operation |
 | --- | --- |
 | Manager auth | `POST /api/pda-manager/auth/login`, `code`, `resend`, `totp-login`, `totp-begin`, `totp-confirm`, `condition-update`, `logout`, `restore`, `forget` |
-| Device | `POST /api/pda/manager/v1/sync`, `charge-event`, `borrow`, `return-ack`, `conflict-ack`, `maintenance-*`, `notice-ack`, `apk-*` |
-| Admin | `POST /api/agent/pda-manager/v1/{manual-assets,add-asset,policy-preview,condition-review,force-return,force-recall,soft-delete,launcher-handover,launcher-revoke,audit-list,delete-device,...}` |
+| Device | `POST /api/pda/manager/v1/sync`, `charge-event`, `borrow`, `return-ack`, `conflict-ack`, `maintenance-*`, `notice-ack`, `apk-*`, `command-ack`, `offline-journal`, `commands` |
+| Admin | `POST /api/agent/pda-manager/v1/{manual-assets,add-asset,policy-preview,condition-review,force-return,force-recall,soft-delete,launcher-handover,launcher-revoke,audit-list,delete-device,batch,reassign,sweep,command-send,command-status,multi-device-grant,multi-device-revoke,offline-journal,offline-journal-resolve,...}` |
 | Launcher password | `GET /api/launcher/password/status`, `POST /api/launcher/password/verify`, `POST /api/launcher/password/reset` |
 | Setup | `POST /api/pda-manager/setup/request`, `POST /api/pda-manager/setup/redeem` |
 
 ## Verification and boundaries
 
-- Local relay suite: `node --test --test-isolation=none service/tests/pda-manager-relay.test.mjs` -> 51/51 passing in-process (including the new condition/connectivity/charge/manual-asset, forced-operation/idempotency/audit, policy-preview/KPI, and launcher-password recovery tests).
-- Local typecheck: `service/node_modules/.bin/tsc --noEmit` -> exit 0.
+- Local relay suite: `node --test service/tests/pda-manager-relay.test.mjs` -> 57/57 passing (51 V1 regression tests plus B2 contract tests for display status/KPI, command states/lock levels, atomic reassign/multi-device grant, batch/offline journal, and WebSocket/battery/sweep behaviour).
+- Local typecheck: `npm --prefix service run typecheck` (`tsc --noEmit`) -> exit 0.
+- B2 is a source candidate on branch `feat/pda-v2-b2-backend-realtime`; no production deploy, no Owner PASS, no OTA policy mutation, and no forbidden project-state/scope/D172/D173 edit is part of this candidate. Existing `apk-*` routes remain unchanged.
 - No production deploy, no Owner PASS, no OTA policy mutation, and no forbidden project-state/scope edit is part of this candidate.
