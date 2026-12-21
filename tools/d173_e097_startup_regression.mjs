@@ -438,6 +438,14 @@ if (process.env.GITHUB_EVENT_NAME === "pull_request" &&
   assert.match(denied.stderr,/D173_E097_WORKER_RELEASE_DENIED:/);
   execFileSync("python3",["tools/d173_e541_source_guard.py"],{stdio:"pipe"});
   console.log("E541_SQLITE_STARTUP_RUNTIME_PASS__OLD_WORKER_GRANT_DENIED");
+} else if(process.env.GITHUB_EVENT_NAME==="pull_request"&&["fix/pda-manual-asset-manager-compat","chore/pda-manual-asset-ci-scope"].includes(process.env.GITHUB_HEAD_REF)){
+  // All startup assertions above remain mandatory; no historical release rights.
+  const denied=spawnSync("python3",["tools/d173_e097_release_gate.py","--component","worker","--preflight"],{encoding:"utf8"});
+  assert.equal(denied.error,undefined);
+  assert.notEqual(denied.status,0,"Manual asset scope cannot inherit E097 production release");
+  assert.match(denied.stderr,/D173_E097_WORKER_RELEASE_DENIED:/);
+  execFileSync("python3",["tools/pda_manager_manual_asset_ci_scope.py","--preflight"],{stdio:"pipe"});
+  console.log("PDAM_MANUAL_ASSET_STARTUP_RUNTIME_PASS__OLD_WORKER_GRANT_DENIED");
 } else if(process.env.GITHUB_EVENT_NAME==="pull_request"&&["feat/pda-manager-040-relay","feat/pda-relay-simple-enrollment-042","feat/pda-owner-maintenance-contract","feat/pda-realtime-lock-contract","fix/pda-044-deploy-yaml-gate","feature/pdam-unified-lock-receipt","fix/pda-reapproval-2026-12-14","feature/pda-manager-deletion-protocol","feat/pda-management-session-link-20261215","feature/pda-manager-authenticator-20261216","chore/pda-1037-release-auth","chore/pda-1040-release-auth","chore/pda-1040-release-repair","chore/pda-1040-expression-repair","feat/pda-spec-locked-n4-metadata-20261217"].includes(process.env.GITHUB_HEAD_REF)){
   // All runtime assertions above remain mandatory. The old grant must deny
   // this additive Worker scope; the Relay's own exact scope must pass.

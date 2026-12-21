@@ -16698,6 +16698,22 @@
   "owner_pass": false,
   "pr": 1054
  },
+ "parallel_pda_manual_asset_ci_routing": {
+  "date_vn": "2026-12-21",
+  "scope": "PDA_MANUAL_ASSET_CI_ROUTING__SOURCE_ONLY",
+  "owner_authorization": "Owner approved separate CI routing repair; no release authorization",
+  "runtime_pr": 1056,
+  "branch": "chore/pda-manual-asset-ci-scope",
+  "baseline": "620f454456f3c1e2bbfe6dde2783c7a50d1ab4dd",
+  "checks": "Exact source scope, existing regression suites retained, historical release grants denied; no deploy or client change",
+  "d172": "INDEPENDENT_PENDING_HOLD",
+  "stable": "OWNER_GATED",
+  "merge_triggers_live_deploy": false,
+  "auto_merge": false,
+  "field_pass": false,
+  "owner_pass": false,
+  "production_deployed": false
+ },
  "parallel_pda_manual_asset_compat": {
   "date_vn": "2026-12-21",
   "pr": 1056,
@@ -16718,11 +16734,14 @@
    "serials": "PRIVATE_RUNTIME_IMPORT_ONLY"
   },
   "code": "IMPLEMENTED__LOCAL_SQLITE_CONTRACT_PASS",
-  "ci": "FAILED__MISSING_CONTINUITY_AND_LEGACY_SCOPE_ROUTING",
+  "ci": "RECHECK_REQUIRED__CONTROL_PLANE_MERGED",
   "release": "BLOCKED__EXACT_CI_AND_OWNER_SHA_GATE_REQUIRED",
   "production_deployed": false,
   "production_data_mutated": false,
   "field_pass": false,
-  "owner_pass": false
+  "owner_pass": false,
+  "ci_control_pr": 1057,
+  "ci_control_merge": "0fac6e4e21cc82554747758745974cd4478cfd4c",
+  "ci_control_result": "38 completed: 13 success, 25 skipped; no failures"
  }
 }
