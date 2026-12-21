@@ -16743,5 +16743,18 @@
   "ci_control_pr": 1057,
   "ci_control_merge": "0fac6e4e21cc82554747758745974cd4478cfd4c",
   "ci_control_result": "38 completed: 13 success, 25 skipped; no failures"
+ },
+ "parallel_pda_damaged_lifecycle_ci_routing": {
+  "date_vn": "2026-12-21",
+  "scope": "PDA_DAMAGED_LIFECYCLE_CI_ROUTING__SOURCE_ONLY",
+  "runtime_pr": 1058,
+  "branch": "chore/pda-damaged-lifecycle-ci-scope",
+  "baseline": "8506f0624b9b9f9ac1e1bcf6f22b93b45270fc0f",
+  "checks": "Exact independent source routing through preserved regression checks; no release authority",
+  "d172": "INDEPENDENT_PENDING_HOLD",
+  "stable": "OWNER_GATED",
+  "production_deployed": false,
+  "field_pass": false,
+  "owner_pass": false
  }
 }
