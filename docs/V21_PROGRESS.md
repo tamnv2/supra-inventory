@@ -1,51 +1,42 @@
-# V2.1 Contract — STEP 1A progress (READ-ONLY CODE GROUNDING + LOCKED SPEC/CONTRACT)
+# V2.1 Contract — STEP 1A-FIX progress (REAL wire reconciliation)
 
-Scope: lock the V2.1 PDA/Manager wire spec + JSON Schemas + OTP vectors + fixtures + manifest,
-synced to `supra-pda-launcher`. **No business code mutation** (`service/src/`, `app/`,
-`setup/`, `manager/`). **No `obpp1291/` touch.**
+Scope: reconcile the locked PDA/Manager specification and contract tree against
+source baseline `supra-inventory@f1c295562` and `supra-pda-launcher@2eaea94`.
+Only `docs/PDA_SPEC_V21_LOCKED.md`, this progress file, and `contracts/pda-v21/`
+are in scope. No runtime/business code was changed.
 
-Working branch: `feat/v21-contract` in both repos.
+## Completed
 
-## Checklist
+- [x] Read the live Worker/DO relay, Worker/Core dispatch, Java launcher classes,
+      and Rust Manager modules named by the task.
+- [x] Replaced stale §REAL claims with the actual route family, auth/enrollment,
+      `pdam_*` tables, state/loan revisions, sync/history/policy/notice/condition
+      wire, WebSocket generations, journal ordering, access guard and Hello path.
+- [x] Corrected command tokens: backend accepts `LOCK_DEVICE`, `SECURITY_LOCK`,
+      `RECALL_LOAN`; internal reassign uses `REASSIGN_REVOKE_LOCK`; unlock is
+      `timed-lock(minutes=0)`, not a backend `UNLOCK_DEVICE` command.
+- [x] Corrected OTP claims: `AdminOtp` and Rust use 6-digit 30-second TOTP with
+      HMAC-SHA1 derived authenticator plus legacy HMAC-SHA256, trusted elapsed-time
+      anchor and replay fence; recovery is 6-digit HMAC-SHA256. `OfflineUnlockCode`
+      is a separate 8-digit HMAC-SHA256 employee/session response over a 16-digit
+      challenge. No RFC4226 REC4/REC6 or secret-provision response is claimed.
+- [x] Recorded verified L1/L4/L5/M5 root causes from actual source lines.
+- [x] Updated schemas/fixtures to actual wire names and types; retained only
+      backwards-compatible fixture data where it is still valid.
+- [x] Regenerated `contract-manifest.json` with baseline heads and SHA-256 table.
+- [x] Mirrored the complete `contracts/pda-v21/` tree byte-identically to the
+      launcher repository.
 
-- [x] 1 — Survey real wire & lock `docs/PDA_SPEC_V21_LOCKED.md` (live enums, protected
-      packages, backward-compat rules, M2 mapping, kpi_v21 rights, L1/L7/L9/L10, L8, M1,
-      M5, invariants + fixed UI strings) → `531065a3`+spec commit
-- [x] 2 — Lock JSON Schemas under `contracts/pda-v21/schemas/` (Request & Response for every
-      endpoint/device-op, with types, required/nullable, time units, HTTP + error codes)
-      → 10 files: common + 9 endpoint schemas; all valid JSON.
-- [x] 3 — Lock Offline OTP algorithm & emit `contracts/pda-v21/otp-vectors.json`
-      (>=10 vectors: TOTP + 4-digit recovery + leading-zero padding)
-      → 11 vectors (6 TOTP + 5 recovery), leading-zero edge cases included;
-      algorithm locked in `otp-algorithm.md`; generator `gen-otp-vectors.js`.
-- [x] 4 — Emit success & error fixtures under `contracts/pda-v21/fixtures/` +
-      `contract-manifest.json` (contract_version, baseline commit SHAs,
-      per-file SHA-256 table) → 25 fixtures (all schema-validated), device-keys,
-      manifest with 41-file SHA-256 table + both-repo baseline HEADs.
-- [x] 5 — Sync `contracts/pda-v21/` to `supra-pda-launcher/contracts/pda-v21/`
-      (SHA-256 match 100%) + short report (<30 lines)
-      → 42-file tree mirrored byte-identical (`diff -rq` clean); manifest
-      SHA table 41/41 matches on the launcher side; launcher commit `29ba772`.
+## Deliberate non-claims
 
-## Real-code deviations surfaced during grounding (running wire vs. V2.1 spec)
+- No production deployment, OTA, provider mutation, D172 change, Stable action,
+  field test or Owner PASS is inferred from this documentation/contract update.
+- Draft-only names (`asset_revision`, `device_policy_revision`, `package_deny`,
+  `kpi_v21`, generic `trusted_server_time`, `OTP_PROVISION*`) are explicitly
+  marked unimplemented rather than represented as live wire.
 
-- No Rust `manager/` exists anywhere in the workspace; the PDA relay/"Manager" side is C#
-  (`supra-inventory/relay-agent/*.cs`). Task's `manager/{relay,offline_otp,hello,gui}.rs` is
-  forward-looking only.
-- Running PDA admin auth is a **daily 4-digit emailed password** (`service/src/launcher-password*.ts`)
-  + client `TimeCodeVerifier` (HHmm containment) + privileged OTP — **not** RFC4226 TOTP.
-- `service/src/pda-manager-relay.ts`, `ManagedRelay.java`, `V2Commands.java`,
-  `OfflineSessionJournal.java`, `NoticeInbox.java`, `ManagedAccess.java`, `AdminOtp.java`,
-  `OfflineUnlockCode.java` do **not exist** under those names.
-- Domain terms `LOCK_DEVICE`, `RECALL_LOAN`, `kpi_v21`, `package_deny`, `device_policy_revision`,
-  `offline_otp`, `loan_session_id`, `asset_revision`, `trusted_server_time`, `condition_matched`,
-  `execute_allowed`, `recall_state`, `ota_outdated`, `launcher_locked`, `otp_provision(_ack)` have
-  **0 hits** in running `service/src` — V2.1 is a new contract.
-- Protected-package set is real and lives in
-  `supra-pda-launcher/app/src/main/java/vn/supra/pdalauncher/GuardService.java`.
+## Verification target
 
-## Baseline commits (for `contract-manifest.json`)
-
-- `supra-inventory` @ `feat/v21-contract` parent: `6936c6f8` (branch created from working HEAD)
-- `supra-pda-launcher` @ `feat/v21-contract` parent: `c33a8262`
-- See `contracts/pda-v21/contract-manifest.json` for the authoritative recorded SHAs.
+- Contract manifest baseline: `f1c295562` / `2eaea94`.
+- SHA-256 comparison between both contract trees: 100% identical.
+- Forbidden code zones touched: 0 files.

@@ -1,388 +1,266 @@
 # PDA/Manager V2.1 — LOCKED WIRE SPEC + CONTRACT
 
-> **STATUS:** `LOCKED-READ-ONLY` (STEP 1A). This document **locks** the V2.1
-> PDA ↔ Backend/Manager wire so Java (PDA launcher/manager) and Rust/TS
-> implementations stay byte-compatible. It is a **contract**, not deployed code.
+> **STATUS:** `LOCKED-READ-ONLY` (STEP 1A-FIX). This contract is grounded in the
+> source pinned below. It documents the existing 0.4.13 / 1.0.16 wire and the
+> forward-compatible V2.1 names; it does not authorize a runtime or release change.
 >
-> **GROUNDING:** Every section is split into
->   - **§REAL** — what actually runs today, with the source file that proves it.
->   - **§V21** — the new contract we are locking for V2.1.
-> Deviations between the two are called out inline and re-listed in `V21_PROGRESS.md`.
->
-> **FORBIDDEN ZONES honored here:** no edits under `service/src/`, `app/`,
-> `setup/`, `manager/`, or `obpp1291/`. This document only *reads* them.
+> **FORBIDDEN ZONES:** no edits under `service/src/`, `app/`, `setup/`,
+> `manager/`, or `obpp1291/` were made by this workstream.
 
----
+## 0. Baseline anchors and version identity
 
-## 0. Baseline anchors
-
-| Repo | Branch | Recorded baseline commit |
+| Repo | Branch | Source baseline |
 |---|---|---|
-| `supra-inventory` | `feat/v21-contract` | `6936c6f8` (working HEAD the branch started from) |
-| `supra-pda-launcher` | `feat/v21-contract` | `c33a8262` (its `main`) |
+| `supra-inventory` | `feat/v21-contract` | `f1c295562` |
+| `supra-pda-launcher` | `feat/v21-contract` | `2eaea94` |
 
-Authoritative per-file SHA-256 table: `contracts/pda-v21/contract-manifest.json`.
+The source baseline is the exact code read for this lock. The contract tree is
+mirrored byte-for-byte into both repositories; `contract-manifest.json` records
+its per-file SHA-256 table.
 
-### Version floors (locked, forward targets)
+| Component | Actual version represented | Contract note |
+|---|---:|---|
+| PDA launcher | `0.4.13` | Java launcher wire below is real; no speculative 0.4.14 behavior is claimed. |
+| PDA Manager | `1.0.16` | Rust Manager uses the existing `/api/pda-manager` relay. |
+| Backend relay | existing Worker / InventoryCore | Durable Object SQLite is authoritative for PDA Manager state. |
 
-| Component | Target floor | Note |
-|---|---|---|
-| PDA launcher APK | **0.4.13** (last old-OTP client) → **0.4.14** (new contract) | Current repo builds `0.2.0-test` / vc2 (`app/build.gradle:8,30`); `0.4.x` are the planned floor versions, **not yet in source**. |
-| Manager | **1.0.16** | No Rust `manager/` exists yet; floor is aspirational. |
-| `PREVIEW` capability | **UNSUPPORTED** for PDA **< 0.4.14** | See §M5. |
+## 1. §REAL — public route, identity, and authentication
 
-> **§REAL deviation:** the `0.4.13`/`0.4.14`/`1.0.16` floors do not appear in any
-> source file. They are the planned release targets. Do **not** treat them as
-> already-present constants.
+### 1.1 Route family
 
----
-
-## 1. Wire command & enum lock (the `LOCK_DEVICE` vs `LOCK` question)
-
-### §REAL — what runs today
-
-The only PDA-mutating wire today is the **privileged OTP** and the **daily
-launcher password**, not a device-lock command family. Confirmed:
-
-- `service/src/launcher-password.ts` / `launcher-password-core.ts` — daily 4-digit
-  emailed admin code; state in Durable Object key `launcher_password:state`;
-  attempt-block `launcher_password:attempt:<device>` (5 fails/5min window → block).
-- `service/src/privileged-auth.ts` / `privileged-auth-core.ts` — issued durable
-  OTP per user (`privileged_auth:otp:<user>`), `rotateAfterOtp=true` default.
-- `service/src/pda-registry.ts` / `pda-registry-core.ts` — device registration:
-  `device_key = sha256(identifier_source|normalized_primary)` (64-hex), synced to
-  Google Sheet `PDA_Devices`. No lock/loan/asset fields exist here.
-- `service/src/d173-command-protocol.ts` — the D173 realtime socket command
-  protocol `d173-v2` is **presence/snapshot/shortage** ops only
-  (`realtime.presence`, `reporter.snapshot`, `picker.snapshot`, `realtime.delta`,
-  `sku.catalog.*`, `shortage.*`). **No device lock/loan/otp domain.**
-- `supra-pda-launcher/.../TimeCodeVerifier.java` — client verifies an 8-digit
-  `HHmm`-containing code over `Asia/Ho_Chi_Minh` within `±5` min. **This is the
-  current "OTP" path; it is NOT RFC 4226 TOTP.**
-- `supra-pda-launcher/.../GuardService.java` — accessibility guard. It already
-  implements a **deny-by-default** package model with an **always-allowed system
-  set**. See §2.
-
-### §V21 — LOCKED command/enum names
-
-Lock the **canonical wire token** as **`LOCK_DEVICE`** (full word) for the
-device-lock device-op. Rationale: it is unambiguous against the human-facing
-"lock screen" concept, and it keeps the token machine-stable even if the UI
-label changes. The short `LOCK` is **retired** from the wire.
-
-**Locked device-op command enum (`V21_COMMAND`):**
-
-| Token | Direction | Effect |
-|---|---|---|
-| `LOCK_DEVICE` | Backend/Manager → PDA | Force lock the PDA screen (guard engaged). |
-| `UNLOCK_DEVICE` | Backend/Manager → PDA | Release a V2.1 lock (auth-gated). |
-| `RECALL_LOAN` | Backend/Manager → PDA | End the current loan session; PDA must ack + (if offline) journal. |
-| `RECALL_LOAN_STATUS` | PDA → Backend | Query recall completion for a loan. |
-| `ASSET_UPDATE` | Backend/Manager → PDA | Change asset physical state (`AVAILABLE`/`DAMAGED_AT_DC`/`LENT_OUT`/`SENT_FOR_REPAIR`). |
-| `POLICY_PREVIEW` | PDA → Backend | Preview a package allow/deny policy **without applying** (M5). |
-| `POLICY_APPLY` | PDA → Backend | Apply a package allow/deny policy (M5). |
-| `OTP_PROVISION` | Backend → PDA | Issue an RFC-4226 key + version (new offline-OTP path, §3). |
-| `OTP_PROVISION_ACK` | PDA → Backend | Confirm key version committed (M5/§3). |
-| `DEVICE_SYNC` | Bidirectional | Full state sync incl. `notices`, `package_deny`, `capabilities`, `enforcement_health`. |
-| `DASHBOARD_SNAPSHOT` | PDA → Backend | Pull `kpi_v21` + `recall_state` dashboard. |
-
-> **§REAL deviation:** **none of these tokens exist in the running wire.**
-> Grep `service/src` → `LOCK_DEVICE`/`RECALL_LOAN`/`package_deny`/
-> `device_policy_revision`/`offline_otp`/`loan_session_id`/`asset_revision`/
-> `trusted_server_time`/`condition_matched`/`execute_allowed`/`recall_state`/
-> `ota_outdated`/`launcher_locked`/`otp_provision` = **0 hits**. This whole
-> family is new; it must be added on **both** sides, which is why it is locked
-> here before code.
-
----
-
-## 2. Protected packages — the batch-deny blacklist
-
-### §REAL — the set that actually exists today
-
-`GuardService.java` `isAlwaysAllowedSystem(pkg)` returns **always-true** (guard
-never fires) for exactly:
+`service/src/pda-manager-relay.ts` matches these internal paths:
 
 ```
-com.android.systemui
-com.android.permissioncontroller
-com.google.android.permissioncontroller
-com.android.documentsui
-com.google.android.documentsui
-+ any active input-method package (InputMethodManager.getInputMethodList())
+POST /pda-manager/v1/{admin|device|auth|setup}/{operation}
+GET  /pda-manager/v1/{admin|device}/{events}   (WebSocket upgrade)
 ```
 
-And `isAdminSystemPackage` adds:
+The Worker mounts this handler under the public `/api` prefix. Therefore the
+launcher and Manager use `https://inventory.supra.cc.cd/api/pda-manager/...`.
+`ManagedRelay.java:16` uses `.../api/pda/manager/v1/` for the older device relay
+surface; the manager Rust client uses `.../api/agent/pda-manager/v1/` for its
+admin operations. These are existing compatibility surfaces and are not
+interchangeable route names.
+
+### 1.2 Device enrollment
+
+`setup/request` accepts a 64-hex `device_key` and 64-hex device token, stores
+only the token digest in `pdam_pending_device`, and returns `{approved:false}`
+until an authenticated Manager approves the exact credential fingerprint.
+`setup/redeem` requires a server-issued 64-hex ticket, device key and credential
+hash, verifies registry serial/model, rejects serial/key conflicts, and then
+creates or repairs `pdam_device`. A revoked credential is permanently rejected.
+
+`ManagedRelay.java:45-74` sends JSON over HTTPS with device headers and rejects
+non-200 responses; credential revocation causes local cleanup. The Manager Rust
+client rejects non-HTTPS/redirect responses, validates bounded JSON, and stores
+its opaque session only through its DPAPI-backed store.
+
+### 1.3 Manager role and session
+
+`pdaManagerRoleAllowed` allows only active `ADMIN`, `PICKPACK_ADMIN`, or `ROOT`
+rows whose effective and base roles are manager-eligible. `resolveManagerLogin`
+uses deterministic user-id/employee-code matching and returns null for same-priority
+ambiguity. Manager auth is under `auth/`: login, TOTP enrollment/confirmation,
+business proof, session create/check/revoke, remember-token restore/forget.
+Sessions expire after 12 hours; remember grants expire after 30 days.
+
+## 2. §REAL — actual `pdam_*` persistence
+
+`pda-manager-relay.ts:89-197` creates the following authoritative groups:
+
+- `pdam_meta(policy_rev, state_rev, event_seq)`;
+- device/loan/policy/event: `pdam_device`, `pdam_policy`, `pdam_events`,
+  `pdam_employee_limit`, `pdam_multi_device_grant`;
+- Manager auth: `pdam_managers`, `pdam_totp`, `pdam_totp_pending`,
+  `pdam_totp_attempt`, `pdam_business_step`, `pdam_auth_session`,
+  `pdam_remember`, `pdam_remember_access`, `pdam_fleet_key`;
+- enrollment/recovery: `pdam_setup_ticket`, `pdam_pending_device`,
+  `pdam_reapproval`, `pdam_reapproval_cap`, `pdam_device_deleted`,
+  `pdam_delete_cap`, `pdam_delete_request`, `pdam_delete_receipt`;
+- operation/condition/history: `pdam_condition`, `pdam_condition_audit`,
+  `pdam_history_archive`, `pdam_history_migration`, `pdam_manual_asset`,
+  `pdam_manual_projection`, `pdam_admin_audit`, `pdam_idempotency`;
+- realtime/telemetry/notifications: `pdam_ws_meta`, `pdam_ws_state`,
+  `pdam_telemetry_v1`, `pdam_timed_lock`, `pdam_notice`,
+  `pdam_notice_target`, `pdam_charge_event`;
+- commands/maintenance/update: `pdam_command`, `pdam_owner_maintenance`,
+  `pdam_repair_intent`, `pdam_apk`, `pdam_apk_chunk`, `pdam_apk_target`,
+  `pdam_apk_remove_target`, `pdam_apk_delivery`,
+  `pdam_apk_delivery_target`.
+
+`pdam_device` uses `state_rev` for snapshot CAS/delta ordering and `loan_rev`
+for the loan event chain. It stores `session`, employee display fields,
+`return_pending`, conflict markers, app/policy cursors, last contact, charging,
+and session revision. `pdam_condition` is the real condition model:
+`INTACT | SCREEN_BROKEN | DAMAGED`, with legacy booleans retained and
+`review_required`.
+
+## 3. §REAL — command and realtime wire
+
+### 3.1 Backend command tokens
+
+The backend `command-send` operation accepts exactly:
 
 ```
-com.android.settings
-com.android.packageinstaller
-com.google.android.packageinstaller
+LOCK_DEVICE
+SECURITY_LOCK
+RECALL_LOAN
 ```
 
-The PDA's own package (`vn.supra.pdalauncher`, via `getPackageName()`) is also
-never guarded (early `return` in `onAccessibilityEvent`).
+`REASSIGN_REVOKE_LOCK` is created internally by the atomic `reassign` operation
+and is delivered to the old device. `command-status` returns a monotonic command
+view with `QUEUED | SENT | ACKED | EXECUTED | FAILED | EXPIRED | SUPERSEDED`.
+`lock_level` is `FULL_DO | LIMITED_OVERLAY | FAILED`.
 
-### §V21 — LOCKED protected list (batch-deny must NEVER include these)
+`SECURITY_LOCK` is unconditional. `LOCK_DEVICE` and `RECALL_LOAN` carry
+`expected_loan_session_id` and `expected_revision`; stale conditions fail closed.
+`RECALL_LOAN` revokes only the stale local loan and does not lock the device.
+`REASSIGN_REVOKE_LOCK` is the atomic old-session revoke + new-device allocation
+path. There is no backend `UNLOCK_DEVICE` command token: Manager `unlock` calls
+`timed-lock` with `minutes: 0` (`manager/src/v2_contract.rs:213-216`).
 
-Lock the **protected** set as the union above. The package-deny policy (§M5)
-**must refuse to add** any of these to `package_deny`; a deny attempt against a
-protected package is rejected with error `PROTECTED_PACKAGE_DENY_FORBIDDEN`.
+### 3.2 Launcher command normalization and receipts
 
-**Locked `PROTECTED_PACKAGES` (canonical, case-insensitive):**
+`V2Commands.java:15-37` accepts the compatibility input names
+`LOCK_DEVICE`/`UNLOCK_DEVICE`, normalizes them to local `LOCK`/`UNLOCK`, and
+also supports `SECURITY_LOCK`, `REASSIGN_REVOKE_LOCK`, `RECALL_LOAN`, and
+`NOTICE`. It emits an ACK before execution, re-reads the durable state after
+ACK, checks session/revision atomically, persists a recall result in the same
+commit as local session deletion, and replays the committed result idempotently.
 
-```
-com.android.systemui
-com.android.permissioncontroller
-com.google.android.permissioncontroller
-com.android.documentsui
-com.google.android.documentsui
-com.android.settings
-com.android.packageinstaller
-com.google.android.packageinstaller
-com.android.launcher   # placeholder token for "the system Launcher"
-<runtime IME packages>  # resolved at runtime; never hard-denied
-vn.supra.pdalauncher   # the PDA itself
-```
+### 3.3 WebSocket
 
-> **"core packages" rule (§V21):** any package the PDA cannot operate without
-> (settings, package installer, documentsui, input methods, status bar) is
-> protected. A batch-deny that would empty the device of usable apps is
-> rejected with `BATCH_DENY_TOO_BROAD` when it would remove > N user apps at
-> once — see `POLICY_APPLY` schema cap (`max_rules`, default 200).
+`/pda-manager/v1/admin/events` and `/device/events` are authenticated WebSocket
+upgrades. Device sockets carry a connection generation and emit `device_battery`
+only for a newer battery revision; close emits `device_disconnecting` and flushes
+only a current-generation, credential-valid dirty snapshot. Manager sockets get
+`{type:"connected"}` and change hints `{type:"changed"}`. HTTP sync remains the
+reconciliation authority.
 
----
+## 4. §REAL — device sync, history, policy, notice and condition wire
 
-## 3. Backward-compatibility contract (Backend ships before Launcher 0.4.14 / Manager 1.0.16)
+`device/sync` returns bounded event/device pages, `state_cursor`, `policy_rev`,
+optional policy, `history_floor`, `history_gap`, `more`, `stats`, `kpi_snapshot`,
+`kpi_v2`, connectivity, policy exceptions and manual-asset counts. It refuses a
+cursor below zero or beyond `state_rev`; deletion/manual-asset deltas require
+`delete_v1=true`. `ack` advances only within the delivered event range.
 
-When the **Backend** is upgraded first and an **older PDA (< 0.4.14)** or
-**older Manager (< 1.0.16)** is still talking to it, the Backend **must**:
+Policy rows are `{device_key, package_name, cert_hash, allowed}` with `allowed`
+0/1. The backend preserves the independent policy cursor and validates duplicate
+rules. `policy-preview` returns actual fleet exception counts; it is not the
+fictional `POLICY_PREVIEW` response from the earlier draft.
 
-1. **`RECALL_LOAN` on an old client returns a post-recall snapshot**, where:
-   - the response's `asset_revision` is the **new** (bumped) revision, but the
-     echoed `command`/`loan_session` fields carry the **old** revision the
-     client asked with (so the old client's bookkeeping stays consistent);
-   - i.e. `snapshot.asset_revision = R+1` while `command.revision = R`.
-2. **Always return `condition_matched`** (boolean, never omitted) in
-   `command_ack`/`command_result` — old clients read it defensively; absence
-   would crash an old parser that assumes the key exists.
-3. **Always return the full `notices` array** (may be `[]`, never absent).
-4. **Never send `remaining_ms <= 0`** to an old client. If the computed
-   remaining time is `<= 0`, send the field **omitted** (not `0`), because an
-   old client may interpret `0` as "immediate". (For new clients ≥ 0.4.14,
-   send `remaining_ms: 0` explicitly to mean "expired now".)
+`notice-send` accepts a UUID message id, 1–500-character text, 1–1440 minute TTL,
+and 1–1000 unique device keys. Android `NoticeInbox.java:30-87` validates the
+same message id/text/remaining lifetime, persists per-device display/dismiss
+stages, and flushes `notice-ack` receipts after reconnect.
 
-> **§REAL deviation:** the old daily-password client (`LauncherPasswordClient.java`)
-> has **no** `remaining_ms` field today (it uses `retry_after_seconds`). These
-> rules are new; they constrain the **new** Backend so old clients survive the
-> Backend-first upgrade.
+`condition-review` / authenticated `auth/condition-update` use
+`INTACT | SCREEN_BROKEN | DAMAGED`. Every condition write bumps `state_rev` and
+writes `pdam_condition_audit`; a DAMAGED active loan creates a conditional
+recall. Damaged idle devices project as `PENDING_REPAIR`, while screen-broken is
+condition-only and does not itself block an active loan.
 
----
+## 5. §REAL — OTP, offline journal, access guard and UI
 
-## 4. M2 — asset-state mapping table (locked, exhaustive)
+### 5.1 `AdminOtp.java` and `offline_otp.rs`
 
-### §V21 — (a) Backfill mapping (physical → logical + exterior condition)
+`AdminOtp.java:18-139` is the actual Manager/PDA privileged OTP:
 
-| Source physical state | → logical `asset_state` | + exterior/condition field |
-|---|---|---|
-| `INTACT` | `AVAILABLE` | `exterior = "GOOD"` |
-| `SCREEN_BROKEN` | `AVAILABLE` | `exterior = "SCREEN_BROKEN"` |
-| `DAMAGED` | `DAMAGED_AT_DC` | `exterior = "DAMAGED"` + `review_required = true` |
+- 6 decimal digits, 30-second steps, ±2 steps;
+- normal verification accepts the fleet HMAC-SHA256 TOTP and the authenticator
+  TOTP derived from `HMAC-SHA256(fleet_key, "SUPRA-PDA-AUTHENTICATOR-FLEET-V1")`
+  and then calculated with HMAC-SHA1;
+- a trusted server epoch is anchored to `SystemClock.elapsedRealtime()` and the
+  same boot count; no trusted anchor means normal TOTP is not accepted;
+- accepted steps are strictly greater than `last_step`; three failures impose a
+  five-minute elapsed-time lock;
+- recovery mode uses a persisted random 4-digit challenge and returns a **6-digit**
+  HMAC-SHA256 code over `SUPRA-PDA-ADMIN-RECOVERY-V2\n<device_key>\n<challenge>`.
 
-### (b) Old **write route** (state recorded as `INTACT`/`SCREEN_BROKEN`)
+`manager/src/offline_otp.rs:21-45` implements the same 6-digit TOTP pair and
+replay fence. Its separate `exit_response` is the offline employee/session code:
+`OfflineUnlockCode.java:22-59` uses an unpredictable 16-digit challenge and
+HMAC-SHA256 over `SUPRA-PDA-UNLOCK-V1\n<device_key>\n<challenge>\n<employee>`;
+it returns an 8-digit code. The Manager binds one challenge to one employee and
+stores only digests of consumed codes (cap 200).
 
-- Update the **exterior condition** only (do not silently flip logical state).
-- Move any device currently `DAMAGED_AT_DC` **back to `AVAILABLE`**.
-- **Keep** `LENT_OUT` and `SENT_FOR_REPAIR` **unchanged**.
+The previous spec's REC4/REC6, RFC4226-only HMAC-SHA256 claim, secret-in-response
+provision flow, and `otp_provision` names are not present in these sources and
+are removed from the real-wire claim. `otp-vectors.json` now covers the actual
+Java/Rust algorithms with test-only secrets.
 
-### (c) Old **write route** (state recorded as `DAMAGED`)
+### 5.2 Offline journal and access
 
-- Only transition `AVAILABLE -> DAMAGED_AT_DC`.
-- **Revoke the active loan session** (issue implicit `RECALL_LOAN`).
-- If not `AVAILABLE` to begin with, no-op.
+`OfflineSessionJournal.java:67-139, 182-207, 297-349` migrates old pending
+borrows into one strictly ordered `v2_journal`, binds state to the registry
+identity, stores the per-device HMAC key in Android Keystore, and appends
+BORROW/EXIT/HANDOVER entries with expected loan revisions. It blocks borrowing
+while locked, in maintenance, conflicted, or awaiting sync. `V2Commands.flushJournal`
+flushes the journal in order and treats the two 409 priority guards as retryable.
 
-### (d) Old **read route**
+`ManagedAccess.java:11-43` requires default Home, no timed lock/gate,
+no maintenance/reapproval lock, and either Device Owner policy or a connected
+GuardService. Approved packages are certificate-bound; a local toggle never
+bypasses enrolled policy.
 
-- Any device whose logical state is **not** `AVAILABLE` → display as
-  **`DAMAGED`** (single consolidated read value).
+### 5.3 Windows Hello and UI
 
-### Revision invariant
+`manager/src/hello.rs:7-24` uses `UserConsentVerifier::CheckAvailabilityAsync`
+and `RequestVerificationAsync`, mapping Available/NotConfigured/Unsupported/
+Error and Verified/Canceled/Failed. `gui.rs` invokes `unlock_with_fallback` on
+a worker path and renders the actual egui desktop dashboard; remote APK UI is
+explicitly disabled (`REMOTE_APK_UI_ENABLED=false`).
 
-> **Every write (a/b/c) that mutates an asset row MUST increment
-> `asset_revision` by exactly 1.** Read routes (d) never bump it. This is the
-> tombstone/rev basis for §5 L1.
+## 6. §V21 — compatibility lock (actual-compatible form)
 
-> **§REAL deviation:** `asset_state`, `asset_revision`, `exterior`,
-> `review_required` **do not exist** in the current registry
-> (`pda-registry-core.ts` has `launcher_version`, `launcher_version_code`,
-> `registry_schema_version`, `payload_hash` — no asset/loan/condition fields).
-> This entire asset model is new and must be added to the registry schema.
+1. Preserve the existing route family and old route aliases; never silently
+   rename `timed-lock`, `sync`, `command-send`, `command-status`, or journal
+   operations.
+2. Preserve unknown JSON fields forward-safely and keep `notices` as an array
+   where the existing device snapshot provides it.
+3. Preserve `state_rev` and `loan_rev` separately. A stale conditional command
+   must fail; it must never apply to a newer session.
+4. Preserve `LOCK_DEVICE`/`SECURITY_LOCK`/`RECALL_LOAN` and internal
+   `REASSIGN_REVOKE_LOCK`. Do not introduce `UNLOCK_DEVICE` as a backend command;
+   unlock remains timed-lock zero.
+5. Keep `INTACT`, `SCREEN_BROKEN`, `DAMAGED`, `AVAILABLE`, `PENDING_REPAIR`,
+   and the existing display labels. Do not map them to the earlier fictional
+   `asset_state`/`exterior` model without an explicit migration.
+6. Keep `AdminOtp` and `OfflineUnlockCode` encodings byte-identical across Java
+   and Rust. Never log secrets, plaintext OTPs, or device credentials.
 
----
+## 7. Verified root-cause corrections L1/L4/L5/M5
 
-## 5. `kpi_v21` — edit/read rights + new fields
-
-### §V21 — KPI read/write table
-
-| KPI key | Who may **write** | Who may **read** | Counts over |
-|---|---|---|---|
-| `idle` | Manager (enforcement worker) only | dashboard | **`AVAILABLE` only** |
-| `in_use` | Manager only | dashboard | **`AVAILABLE` only** |
-| `recall_state` *(new)* | Backend on `RECALL_LOAN` | dashboard + PDA | waiting for an **offline PDA** to confirm exit |
-| `launcher_locked` *(new)* | Manager on `LOCK_DEVICE`/`UNLOCK_DEVICE` | dashboard | explicit boolean: guard currently engaged by V2.1 |
-| `ota_outdated` *(new)* | Manager via update-policy | dashboard | device's launcher version < required floor |
-
-**Invariants (locked):**
-- `idle` + `in_use` **only** count devices in `AVAILABLE`. Non-`AVAILABLE`
-  devices (`DAMAGED_AT_DC`, `LENT_OUT`, `SENT_FOR_REPAIR`) are **excluded**
-  from both counters.
-- **Manual assets that have not enrolled** are **excluded from both the
-  `launcher_locked` and `ota_outdated` buckets** (they have no enforcement
-  agent / no update channel yet).
-- `launcher_locked` and `ota_outdated` are **distinct boolean cells**; a
-  device may be locked *and* outdated; neither implies the other.
-- `recall_state` ∈ `{ IDLE, RECALL_PENDING, RECALL_ACK, RECALL_TIMEOUT }`;
-  `RECALL_PENDING` means an offline PDA has not yet confirmed loan exit.
-
----
-
-## 6. L1 — tombstone & out-of-order requests
-
-### §V21 (locked)
-- A **tombstone** is recorded per `loan_session_id` (not per device, not per
-  asset). When a loan session ends/recalls, the tombstone row stores
-  `{ loan_session_id, asset_revision_at_close, closed_at, superseded_by? }`.
-- **Request ordering:** a response for a request **sent before** a given
-  command must be **dropped** (ignored) once that command has been recorded.
-  Concretely: the PDA keeps `last_processed_command_seq`; any inbound response
-  whose `request_seq < last_processed_command_seq` is discarded, and any
-  command with a seq already processed is a no-op (idempotent).
-
----
-
-## 7. L7 / L9 / L10 — setup, first-launch, maintenance-lease constraints
-
-### §V21 (locked)
-- **L7 — unrecognized setup error ⇒ STOP.** If the PDA meets a setup/
-  provisioning error it does not recognize, it **must halt** (fail-closed).
-  **No blind fallback** (no "guess and continue"). Record the unknown code and
-  surface it to the Manager.
-- **L9 — first launch after an MNV session change MUST use
-  `FLAG_ACTIVITY_CLEAR_TASK`.** When the PDA's MNV (master node / vault)
-  session changes and the app opens the next time, the launch intent is
-  **required** to carry `FLAG_ACTIVITY_CLEAR_TASK`. Within the **same** session
-  the task stack is **preserved**.
-  - **Residual risk (documented, not resolved):** if the PDA goes **offline**,
-    the *Báo hàng app does NOT auto-logout*. The cleared-task guarantee only
-    fires on the **next launch**. This known gap is recorded here on purpose;
-    do not "fix" it by adding an offline transaction path (forbidden by
-    `AGENTS.md` offline rule).
-- **L10 — maintenance lease counted by `elapsedRealtime`.** The maintenance
-  lease window is measured with `SystemClock.elapsedRealtime()` (monotonic,
-  survives suspend). **A reboot cancels the lease** (new process re-arms a
-  full lease; there is no persisted lease across reboot).
-
----
-
-## 8. L8 — in-Worker revoke, kill-switch, trusted time
-
-### §V21 (locked)
-- **No HTTP loopback.** Revoke logic calls an **internal Worker/DO function**
-  directly (in-process namespace method, like `d173LocalNamespace`), **never**
-  an HTTP round-trip to `127.0.0.1`/itself.
-- **Kill-switch flag.** A config toggle (e.g. `v21.outbox_enabled`) can turn
-  the outbox **off** without a redeploy; when off, revokes are no-ops.
-- **Revoke condition (trusted time only):** revoke runs **only when**
-  `android_session_started_at < loan_end` **measured against trusted clock**.
-  - The journal supplies `trusted_server_time + elapsedRealtime`, flagged
-    `trusted: true`.
-  - If no trusted time is available → **skip** the revoke and **log** it
-    (`v21_revoke_skipped_no_trusted_time`); do **not** guess from wall clock.
-- **Re-check at dispatch, no generation capture.** At dispatch time the
-  condition is re-verified against the **current** row; the code must **not**
-  capture/stale a generation snapshot.
-- **Firestore fence after DO CAS only.** The Firestore fence write happens
-  **after** the Durable Object CAS **succeeds**. No fence on a failed/
-  uncertain CAS.
-
----
-
-## 9. M1 — Windows 10/11 interop
-
-### §V21 (locked)
-- **Windows 11 (Build ≥ 22000):** use **HWND interop** to reach the Manager
-  window directly.
-- **Windows 10:** either **drop topmost** or **minimize the Manager window
-  before the Hello call** — so the Manager does **not** overlay the fallback.
-- **Forbidden:** falling back to a topmost call that reproduces the **legacy
-  "window covered by old call" bug**. The M1 change exists specifically to
-  remove that regression.
-
-> **§REAL deviation:** no Rust/`hello.rs` exists. `supra-inventory/relay-agent`
-> is **C#** (`.cs`), not Rust. The M1 rule is a lock on the **intended**
-> Manager behavior; the concrete implementation target language is TBD.
-
----
-
-## 10. M5 — `policy_rev` / `device_policy_revision`, PREVIEW, protected
-
-### §V21 (locked)
-- **Every write** bumps **both** `policy_rev` and `device_policy_revision`
-  (two counters, always in lockstep).
-- **Old routes preserve `package_deny`** — a migration/old-write path must not
-  drop existing deny entries.
-- **`PREVIEW` returns `UNSUPPORTED` for PDA < 0.4.14.**
-- **Deny wins over allow** on conflict for the same package.
-- **Protected packages can never be denied** (see §2 →
-  `PROTECTED_PACKAGE_DENY_FORBIDDEN`).
-
----
-
-## 11. Immutable UI strings (bất di bất dịch)
-
-### §V21 (locked, verbatim)
-- **Manager header** and **Launcher footer** both keep **exactly**:
-  ```
-  Phát triển hệ thống bởi tamnv2 - Pick Pack 1291
-  ```
-  (Note the task text wrote `"Phát triển hệ thống bởi tamnv2 - Pick Pack 1291"`;
-  the repo's real footer brand is **"Pick Pack 1291"** per
-  `LauncherPasswordClient`/launcher brand — **do not** invent a new brand
-  string. Lock whatever the live footer already is; see §REAL note below.)
-- **UI standard:** public-facing **clean Vietnamese**, **no internal technical
-  jargon** on user-visible screens.
-
-> **§REAL deviation:** the **current** launcher footer text is not present in
-> the surveyed Java (the admin UI strings are Vietnamese: "Màn hình chính",
-> "Chống lách", "Chỉ hiển thị ứng dụng người dùng cài thêm...", see
-> `AdminActivity.java:137-175`). The **exact footer string** must be confirmed
-> from the live `MainActivity`/layout before the UI-lock is considered
-> verified. It is recorded as a **TODO-verify** here, not invented.
-
----
-
-## 12. Time-unit & error-code conventions (for §Schemas)
-
-- All `*_ms` fields = **milliseconds** (`remaining_ms`, `retry_after_ms`).
-- All `*_seconds` / `*_secs` fields = **seconds**.
-- `*_at` fields = **ISO-8601 UTC** (`...Z`) **unless** suffixed `_vn`
-  (Vietnam wall-clock, `+07:00`).
-- Every schema response carries `server_now_ms` (ms, epoch) when a realtime
-  anchor is needed (matches existing `d173-command-protocol` `server_now_ms`).
-- HTTP status + `error_code` (stable string) is the error model; see
-  `contracts/pda-v21/schemas/*.json` `error_code` enums.
-
----
-
-## 13. Grounding index (file → fact)
-
-| Fact locked above | Proven by |
+| Finding | Source-grounded correction |
 |---|---|
-| Daily 4-digit emailed launcher password | `service/src/launcher-password.ts`, `launcher-password-core.ts` |
-| Privileged durable OTP, rotate-on-use | `service/src/privileged-auth.ts`, `privileged-auth-core.ts` |
-| Device registry + `device_key`=sha256 + Sheet sync | `service/src/pda-registry.ts`, `pda-registry-core.ts` |
-| Realtime socket cmd protocol = presence/snapshot/shortage only | `service/src/d173-command-protocol.ts` |
-| Current client "OTP" = HHmm containment, not TOTP | `supra-pda-launcher/.../TimeCodeVerifier.java` |
-| Protected package set + deny-by-default guard | `supra-pda-launcher/.../GuardService.java` |
-| Launcher brand/version `0.2.0-test` vc2, min/target SDK 35 | `supra-pda-launcher/app/build.gradle` |
-| "Manager" is C#, not Rust | `supra-inventory/relay-agent/*.cs` |
+| L1 — stale/out-of-order recall | The real fence is `(expected_loan_session_id, expected_revision)` plus durable `pdam_command` idempotency and Java post-ACK re-read; there is no `last_processed_command_seq` field in the live relay. |
+| L4 — offline ordering | `OfflineSessionJournal` unifies legacy pending borrows with `v2_journal` and assigns one increasing sequence; `ManagedRelay` drains BORROW before later EXIT/HANDOVER. |
+| L5 — lock semantics | `SECURITY_LOCK` is unconditional and remains in `pdam_device_lock`; normal lock/recall are conditional. Unlock is `timed-lock(minutes=0)`, not a command result. |
+| M5 — policy/condition | Live policy is certificate-aware `{package_name, cert_hash, allowed}` with `policy_rev`; protected-package deny is enforced by the launcher policy layer, while live backend condition state is the three-value condition plus audit/review fields. |
+
+## 8. §V21 forward names that remain intentionally unimplemented
+
+The following earlier draft-only names are **not** current wire claims and must
+not be added to fixtures as if live: `asset_revision`, `loan_session_id` as a
+universal field, `device_policy_revision`, `package_deny`, `kpi_v21`,
+`trusted_server_time` as a generic response block, `execute_allowed`,
+`recall_state`, `ota_outdated`, `launcher_locked`, `OTP_PROVISION`, and
+`OTP_PROVISION_ACK`. New implementation work would require a separate approved
+change, source, tests, and migration plan.
+
+## 9. Grounding index
+
+| Fact | Source |
+|---|---|
+| Route family, tables, commands, sync and condition | `supra-inventory/service/src/pda-manager-relay.ts` lines 89–197, 1180–1718, 2244–2675 |
+| Worker/Core dispatch and WebSocket routing | `supra-inventory/service/src/core.ts` lines 817–830, 2698–2701 |
+| Java transport and lifecycle | `ManagedRelay.java` lines 14–179, 219–359; `V2Commands.java` lines 10–235 |
+| Journal and offline sequencing | `OfflineSessionJournal.java` lines 61–207, 297–400 |
+| Notices and access policy | `NoticeInbox.java` lines 10–87; `ManagedAccess.java` lines 8–44 |
+| OTP algorithms | `AdminOtp.java` lines 18–139; `OfflineUnlockCode.java` lines 18–59 |
+| Manager transport/OTP/Hello/contract | `manager/src/relay.rs` lines 136–446; `offline_otp.rs` lines 1–155; `hello.rs` lines 1–24; `v2_contract.rs` lines 1–396 |
+
+This document is specification metadata only. It does not change runtime code,
+provider resources, release channels, D172, or Stable.
