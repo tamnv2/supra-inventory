@@ -1,5 +1,17 @@
 # V2.1 Contract — STEP 1A-FIX progress (REAL wire reconciliation)
 
+## Step 2/6 — Backend implementation progress
+
+- [x] M2 contract mapping and `asset_update` V2.1 request/response fixtures locked;
+      schema fixture validation passes for all three `asset_update` fixtures.
+- [ ] M2 canonical asset persistence, migration, reducer, routes, and KPI.
+- [ ] L1/L4 command ACK/result, notice, and 0.4.13 compatibility.
+- [ ] L8 Picker revoke outbox and kill switch.
+- [ ] L6 per-device OTP provisioning.
+- [ ] M5 two-phase batch policy and package deny.
+- [ ] Unit/contract regression suite and full verification.
+
+
 Scope: reconcile the locked PDA/Manager specification and contract tree against
 source baseline `supra-inventory@f1c295562` and `supra-pda-launcher@2eaea94`.
 Only `docs/PDA_SPEC_V21_LOCKED.md`, this progress file, and `contracts/pda-v21/`

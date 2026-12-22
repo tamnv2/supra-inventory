@@ -238,10 +238,39 @@ explicitly disabled (`REMOTE_APK_UI_ENABLED=false`).
    `REASSIGN_REVOKE_LOCK`. Do not introduce `UNLOCK_DEVICE` as a backend command;
    unlock remains timed-lock zero.
 5. Keep `INTACT`, `SCREEN_BROKEN`, `DAMAGED`, `AVAILABLE`, `PENDING_REPAIR`,
-   and the existing display labels. Do not map them to the earlier fictional
-   `asset_state`/`exterior` model without an explicit migration.
+   and the existing display labels in the §REAL legacy wire. The additive §V21
+   asset model below is implemented only by the separately authorized backend
+   branch; it does not rename or reinterpret the legacy wire in place.
 6. Keep `AdminOtp` and `OfflineUnlockCode` encodings byte-identical across Java
    and Rust. Never log secrets, plaintext OTPs, or device credentials.
+
+## 6A. §V21 M2 — canonical asset projection (backend branch target)
+
+This section is the additive target for `feat/v21-backend`; it is not a claim
+that the §REAL service already implements these fields. Legacy tables and routes
+remain available. Backfill is additive and must not drop or rename legacy data.
+
+| Legacy `condition` | `exterior` |
+|---|---|
+| `SCREEN_BROKEN` | `SCREEN_BROKEN` |
+| `INTACT`, `DAMAGED`, or `NULL` | `INTACT` |
+
+| Legacy lifecycle marker (precedence order) | `asset_state` |
+|---|---|
+| `LENT_OUT` | `LENT_OUT` |
+| `SENT_FOR_REPAIR` (when not `LENT_OUT`) | `SENT_FOR_REPAIR` |
+| `DAMAGED` (when neither marker above applies) | `DAMAGED_AT_DC` |
+| `INTACT`, `SCREEN_BROKEN`, or `NULL` (remaining rows) | `AVAILABLE` |
+
+The two mappings are independent: for example, a legacy `SCREEN_BROKEN` row
+that is `LENT_OUT` backfills as `exterior=SCREEN_BROKEN`,
+`asset_state=LENT_OUT`. Apply lifecycle precedence in the listed order, so an
+active loan/repair marker is never lost. Every backfilled row starts at
+`asset_revision = 1`. Every subsequent canonical or legacy-route write
+increments `asset_revision` by exactly one. `INTACT` and `SCREEN_BROKEN` legacy
+condition writes must preserve `LENT_OUT` and `SENT_FOR_REPAIR`; legacy
+`DAMAGED` changes only `AVAILABLE` to `DAMAGED_AT_DC` and revokes any active
+loan session through the shared reducer.
 
 ## 7. Verified root-cause corrections L1/L4/L5/M5
 
@@ -252,15 +281,15 @@ explicitly disabled (`REMOTE_APK_UI_ENABLED=false`).
 | L5 — lock semantics | `SECURITY_LOCK` is unconditional and remains in `pdam_device_lock`; normal lock/recall are conditional. Unlock is `timed-lock(minutes=0)`, not a command result. |
 | M5 — policy/condition | Live policy is certificate-aware `{package_name, cert_hash, allowed}` with `policy_rev`; protected-package deny is enforced by the launcher policy layer, while live backend condition state is the three-value condition plus audit/review fields. |
 
-## 8. §V21 forward names that remain intentionally unimplemented
+## 8. §V21 forward names and implementation boundary
 
-The following earlier draft-only names are **not** current wire claims and must
-not be added to fixtures as if live: `asset_revision`, `loan_session_id` as a
-universal field, `device_policy_revision`, `package_deny`, `kpi_v21`,
-`trusted_server_time` as a generic response block, `execute_allowed`,
-`recall_state`, `ota_outdated`, `launcher_locked`, `OTP_PROVISION`, and
-`OTP_PROVISION_ACK`. New implementation work would require a separate approved
-change, source, tests, and migration plan.
+The §V21 fields `asset_revision`, `device_policy_revision`, `package_deny`,
+`kpi_v21`, `trusted_server_time` as a generic response block,
+`execute_allowed`, `recall_state`, `ota_outdated`, `launcher_locked`, and
+`OTP_PROVISION*` are not §REAL wire claims. They are explicit additive targets
+for the separately approved `feat/v21-backend` implementation, including the
+M2 mapping in §6A. Tests/fixtures describe that target wire and must not be read
+as proof of deployed/runtime behavior.
 
 ## 9. Grounding index
 
