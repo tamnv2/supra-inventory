@@ -188,8 +188,20 @@ stores only digests of consumed codes (cap 200).
 
 The previous spec's REC4/REC6, RFC4226-only HMAC-SHA256 claim, secret-in-response
 provision flow, and `otp_provision` names are not present in these sources and
-are removed from the real-wire claim. `otp-vectors.json` now covers the actual
-Java/Rust algorithms with test-only secrets.
+are removed from the real-wire claim. `otp-vectors.json` retains the legacy
+`totp` and `offline_exit` data for 0.4.13 compatibility and adds separately named
+vectors for the V2.1 per-device contract and the running Admin recovery path.
+
+### 5.1A §V21 L6 — per-device OTP contract (not yet running)
+
+This is an additive V2.1 contract and does not replace the `AdminOtp` or
+`OfflineUnlockCode` behavior above. Both new paths use a 32-byte raw
+`device_otp_key` provisioned per PDA by the future `otp-provision` operation.
+
+- **Device TOTP:** Build UTF-8 `SUPRA-PDA-OTP-V21-TOTP\\n<device_key>\\n<otp_key_version>\\n`, append `uint64_be(step)` where `step = floor(trusted_time_ms / 30000)`, then compute HMAC-SHA256. Apply RFC 4226 dynamic truncation, modulo 1,000,000 and zero-pad to six digits. Accept the ±2-step window only when the matched step is strictly greater than `last_step`.
+- **Recovery 4-to-6:** When clock state is `CLOCK_UNTRUSTED`, use UTF-8 `SUPRA-PDA-OTP-V21-REC4\\n<device_key>\\n<serial>\\n<otp_key_version>\\n<challenge_4_digits>` as the HMAC-SHA256 message. Apply RFC 4226 dynamic truncation, modulo 1,000,000 and zero-pad to six digits. The preimage does not contain `loan_session_id` or `loan_rev`.
+- PDA binds the four-digit challenge to its local session; it retains the challenge when reopening the same session and clears it on session change. A challenge cannot be reused within one `otp_key_version`. Three failures trigger a five-minute `elapsedRealtime` lock; reboot starts a fresh full five-minute lock.
+- `otp-vectors.json` keeps the original `totp` and `offline_exit` arrays unchanged and adds `v21_device_totp`, `v21_recovery_4to6`, and `legacy_admin_recovery` arrays. Test vectors are not production keys.
 
 ### 5.2 Offline journal and access
 
