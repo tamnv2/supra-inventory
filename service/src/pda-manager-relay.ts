@@ -213,11 +213,14 @@ function init(s:DurableObjectState){
       for(const d of q.exec<Row>("SELECT * FROM pdam_device").toArray()){
         const c=condition(s,str(d.device_key));
         const state=str(d.session)?"LENT_OUT":activeMaintenance(s,str(d.device_key))?"SENT_FOR_REPAIR":c.condition_state==="DAMAGED"?"DAMAGED_AT_DC":"AVAILABLE";
-        q.exec("INSERT OR IGNORE INTO pdam_asset(asset_id,device_key,serial,model,asset_state,exterior,physical_state,employee_code,loan_session_id,recall_state,review_required,asset_revision,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",str(d.device_key),str(d.device_key),str(d.serial),str(d.model),state,c.condition_state==="SCREEN_BROKEN"?"SCREEN_BROKEN":"GOOD",c.condition_state,str(d.employee),str(d.session),"IDLE",c.review_required?1:0,1,now);
+        const ext=inferLegacyExterior(s,str(d.device_key),str(d.serial),c.broken,c.damaged||c.condition_state==="DAMAGED",c.review_required);
+        q.exec("INSERT OR IGNORE INTO pdam_asset(asset_id,device_key,serial,model,asset_state,exterior,physical_state,employee_code,loan_session_id,recall_state,review_required,asset_revision,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",str(d.device_key),str(d.device_key),str(d.serial),str(d.model),state,ext.exterior,c.condition_state,str(d.employee),str(d.session),"IDLE",ext.review_required,1,now);
       }
       for(const a of q.exec<Row>("SELECT * FROM pdam_manual_asset WHERE merged_at=0").toArray()){
-        const state=Number(a.damaged)===1?"DAMAGED_AT_DC":"AVAILABLE";
-        q.exec("INSERT OR IGNORE INTO pdam_asset(asset_id,serial,model,asset_state,exterior,physical_state,review_required,asset_revision,updated_at) VALUES(?,?,?,?,?,?,?,?,?)", "manual:"+str(a.serial),str(a.serial),str(a.model),state,Number(a.broken)===1?"SCREEN_BROKEN":"GOOD",str(a.condition_state)||"INTACT",Number(a.review_required||0),1,now);
+        const isDamaged=Number(a.damaged)===1||str(a.condition_state)==="DAMAGED";
+        const state=isDamaged?"DAMAGED_AT_DC":"AVAILABLE";
+        const ext=inferLegacyExterior(s,"",str(a.serial),Number(a.broken)===1,isDamaged,Number(a.review_required||0)===1);
+        q.exec("INSERT OR IGNORE INTO pdam_asset(asset_id,serial,model,asset_state,exterior,physical_state,review_required,asset_revision,updated_at) VALUES(?,?,?,?,?,?,?,?,?)","manual:"+str(a.serial),str(a.serial),str(a.model),state,ext.exterior,str(a.condition_state)||"INTACT",ext.review_required,1,now);
       }
       q.exec("INSERT INTO pdam_asset_migration VALUES(1)");
     }
@@ -520,21 +523,67 @@ function touchLastSync(s:DurableObjectState,key:string,now=Date.now()):number{
   return now;
 }
 function manualAsset(s:DurableObjectState,serial:string){return first(s,"SELECT * FROM pdam_manual_asset WHERE serial=?",serial);}
+function inferLegacyExterior(s:DurableObjectState,deviceKey:string,serial:string,brokenFlag:boolean,damagedFlag:boolean,reviewFlag:boolean):{exterior:"GOOD"|"SCREEN_BROKEN";review_required:number}{
+  if(!damagedFlag)return {exterior:brokenFlag?"SCREEN_BROKEN":"GOOD",review_required:reviewFlag?1:0};
+  if(brokenFlag)return {exterior:"SCREEN_BROKEN",review_required:reviewFlag?1:0};
+  // Legacy DAMAGED rows cleared broken=0 without recording whether the screen remained intact.
+  // Cross-check condition audit history and manual asset records; never silently assume intact.
+  let priorBroken=false;
+  try{
+    const audit=first(
+      s,
+      "SELECT broken,condition_state FROM pdam_condition_audit WHERE ((?<>'' AND device_key=?) OR (?<>'' AND serial=?)) AND (broken=1 OR condition_state='SCREEN_BROKEN') ORDER BY revision DESC LIMIT 1",
+      deviceKey,deviceKey,serial,serial,
+    );
+    if(audit)priorBroken=true;
+  }catch{/* optional audit table */}
+  if(!priorBroken&&serial){
+    try{
+      const manual=first(s,"SELECT broken,condition_state FROM pdam_manual_asset WHERE serial=? AND (broken=1 OR condition_state='SCREEN_BROKEN') LIMIT 1",serial);
+      if(manual)priorBroken=true;
+    }catch{/* optional manual table */}
+  }
+  return {exterior:priorBroken?"SCREEN_BROKEN":"GOOD",review_required:1};
+}
 function canonicalAsset(s:DurableObjectState,serial:string){
   const normalized=serialKey(serial),existing=first(s,"SELECT * FROM pdam_asset WHERE serial=? OR serial=?",serial,normalized);if(existing)return existing;
   const d=first(s,"SELECT * FROM pdam_device WHERE serial=? OR serial=?",serial,normalized);
-  if(d){const c=condition(s,str(d.device_key)),state=str(d.session)?"LENT_OUT":c.condition_state==="DAMAGED"?"DAMAGED_AT_DC":"AVAILABLE";s.storage.sql.exec("INSERT OR IGNORE INTO pdam_asset(asset_id,device_key,serial,model,asset_state,exterior,physical_state,employee_code,loan_session_id,recall_state,review_required,asset_revision,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",str(d.device_key),str(d.device_key),serial,str(d.model),state,c.condition_state==="SCREEN_BROKEN"?"SCREEN_BROKEN":"GOOD",c.condition_state,str(d.employee),str(d.session),"IDLE",c.review_required?1:0,1,Date.now());return first(s,"SELECT * FROM pdam_asset WHERE serial=?",serial);}
-  const manual=first(s,"SELECT * FROM pdam_manual_asset WHERE serial=?",serial);if(manual){s.storage.sql.exec("INSERT OR IGNORE INTO pdam_asset(asset_id,serial,model,asset_state,exterior,physical_state,review_required,asset_revision,updated_at) VALUES(?,?,?,?,?,?,?,?,?)","manual:"+serial,serial,str(manual.model),Number(manual.damaged)===1?"DAMAGED_AT_DC":"AVAILABLE",Number(manual.broken)===1?"SCREEN_BROKEN":"GOOD",str(manual.condition_state)||"INTACT",Number(manual.review_required||0),1,Date.now());return first(s,"SELECT * FROM pdam_asset WHERE serial=?",serial);}
+  if(d){
+    const c=condition(s,str(d.device_key)),state=str(d.session)?"LENT_OUT":activeMaintenance(s,str(d.device_key))?"SENT_FOR_REPAIR":c.condition_state==="DAMAGED"?"DAMAGED_AT_DC":"AVAILABLE";
+    const ext=inferLegacyExterior(s,str(d.device_key),str(d.serial),c.broken,c.damaged||c.condition_state==="DAMAGED",c.review_required);
+    s.storage.sql.exec("INSERT OR IGNORE INTO pdam_asset(asset_id,device_key,serial,model,asset_state,exterior,physical_state,employee_code,loan_session_id,recall_state,review_required,asset_revision,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",str(d.device_key),str(d.device_key),str(d.serial),str(d.model),state,ext.exterior,c.condition_state,str(d.employee),str(d.session),"IDLE",ext.review_required,1,Date.now());
+    return first(s,"SELECT * FROM pdam_asset WHERE serial=?",str(d.serial));
+  }
+  const manual=first(s,"SELECT * FROM pdam_manual_asset WHERE serial=? OR serial=?",serial,normalized);
+  if(manual){
+    const isDamaged=Number(manual.damaged)===1||str(manual.condition_state)==="DAMAGED";
+    const ext=inferLegacyExterior(s,"",str(manual.serial),Number(manual.broken)===1,isDamaged,Number(manual.review_required||0)===1);
+    s.storage.sql.exec("INSERT OR IGNORE INTO pdam_asset(asset_id,serial,model,asset_state,exterior,physical_state,review_required,asset_revision,updated_at) VALUES(?,?,?,?,?,?,?,?,?)","manual:"+str(manual.serial),str(manual.serial),str(manual.model),isDamaged?"DAMAGED_AT_DC":"AVAILABLE",ext.exterior,str(manual.condition_state)||"INTACT",ext.review_required,1,Date.now());
+    return first(s,"SELECT * FROM pdam_asset WHERE serial=?",str(manual.serial));
+  }
   return undefined;
 }
 function canonicalAssetView(row:Row){return {asset_id:str(row.asset_id),device_key:str(row.device_key),serial:str(row.serial),model:str(row.model),asset_state:str(row.asset_state),exterior:str(row.exterior),physical_state:str(row.physical_state),employee_code:str(row.employee_code)||null,loan_session_id:str(row.loan_session_id)||null,recall_state:str(row.recall_state)||"IDLE",review_required:Number(row.review_required)===1,asset_revision:Number(row.asset_revision)};}
-function canonicalKpi(s:DurableObjectState,now=Date.now()){
+function reviewRequiredAssets(s:DurableObjectState,now=Date.now(),snapshotRevision=Number(meta(s).state_rev)){
+  const rows=s.storage.sql.exec<Row>("SELECT * FROM pdam_asset WHERE review_required=1 ORDER BY updated_at DESC,serial ASC LIMIT 500").toArray();
+  return {snapshot_revision:snapshotRevision,server_now_ms:now,count:rows.length,assets:rows.map(canonicalAssetView)};
+}
+function canonicalKpi(s:DurableObjectState,now=Date.now(),snapshotRevision=Number(meta(s).state_rev)){
   const rows=s.storage.sql.exec<Row>("SELECT * FROM pdam_asset ORDER BY asset_id").toArray();
-  const enrolled=rows.filter(r=>str(r.device_key));
-  const available=enrolled.filter(r=>str(r.asset_state)==="AVAILABLE");
-  const counts={total:rows.length,available:0,in_use:0,damaged_at_dc:0,sent_for_repair:0,idle:0,launcher_locked:0,ota_outdated:0};
-  for(const r of rows){const state=str(r.asset_state);if(state==="AVAILABLE")counts.available++;if(state==="LENT_OUT")counts.in_use++;if(state==="DAMAGED_AT_DC")counts.damaged_at_dc++;if(state==="SENT_FOR_REPAIR")counts.sent_for_repair++;if(str(r.device_key)&&state==="AVAILABLE"&&!str(r.loan_session_id))counts.idle++;if(str(r.device_key)&&state!=="AVAILABLE")counts.launcher_locked++;}
-  return {as_of:now,total:counts.total,available:counts.available,in_use:counts.in_use,damaged_at_dc:counts.damaged_at_dc,sent_for_repair:counts.sent_for_repair,idle:counts.idle,launcher_locked:counts.launcher_locked,ota_outdated:0,formula:"total = available + in_use + damaged_at_dc + sent_for_repair",revision:Number(meta(s).state_rev)};
+  const counts={total:rows.length,available:0,in_use:0,damaged_at_dc:0,sent_for_repair:0,idle:0,unavailable:0,launcher_locked:0,ota_outdated:0,review_required:0};
+  for(const r of rows){
+    const state=str(r.asset_state),enrolled=str(r.device_key)!=="";
+    if(state==="AVAILABLE")counts.available++;
+    if(state==="LENT_OUT")counts.in_use++;
+    if(state==="DAMAGED_AT_DC")counts.damaged_at_dc++;
+    if(state==="SENT_FOR_REPAIR")counts.sent_for_repair++;
+    if(state!=="AVAILABLE")counts.unavailable++;
+    // Manual assets count in total/available/idle (or unavailable), NEVER in launcher_locked or ota_outdated.
+    if(state==="AVAILABLE"&&!str(r.loan_session_id))counts.idle++;
+    if(enrolled&&state!=="AVAILABLE")counts.launcher_locked++;
+    if(Number(r.review_required)===1)counts.review_required++;
+  }
+  return {as_of:now,server_now_ms:now,snapshot_revision:snapshotRevision,total:counts.total,available:counts.available,in_use:counts.in_use,damaged_at_dc:counts.damaged_at_dc,sent_for_repair:counts.sent_for_repair,unavailable:counts.unavailable,idle:counts.idle,launcher_locked:counts.launcher_locked,ota_outdated:counts.ota_outdated,review_required:counts.review_required,formula:"total = available + in_use + damaged_at_dc + sent_for_repair",revision:snapshotRevision};
 }
 function writeCanonicalAsset(s:DurableObjectState,input:{serial:string;device_key?:string;model?:string;asset_state?:string;exterior?:string;physical_state?:ConditionState;employee_code?:string;loan_session_id?:string;recall_state?:string;review_required?:boolean;request_id:string;actor:string;rule:string;expected_revision?:number}):Result{
   const q=s.storage.sql,serial=str(input.serial).trim(),row=canonicalAsset(s,serial);
@@ -1603,6 +1652,10 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     q.exec("UPDATE pdam_picker_revoke_config SET enabled=? WHERE id=1",b.enabled?1:0);
     return ok({enabled:b.enabled});
   }
+  if(operation==="asset/review-list"){
+    const now=Date.now(),rev=Number(meta(s).state_rev);
+    return ok(reviewRequiredAssets(s,now,rev));
+  }
   if(operation==="asset/update"){
     const requestId=str(b.request_id);if(!requestId||!/^[A-Za-z0-9._:-]{1,128}$/.test(requestId))return fail(400,"INVALID_REQUEST_ID");
     const serial=str(b.serial).trim();const key=str(b.device_key);const row=serial?canonicalAsset(s,serial):(key?first(s,"SELECT * FROM pdam_asset WHERE device_key=?",key):undefined);
@@ -1672,6 +1725,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       return ok({asset:manualAssetView(manualAsset(s,serial)!),created:false,device_key:""});
     }
     q.exec("INSERT INTO pdam_manual_asset(serial,model,condition_state,broken,damaged,review_required,note,device_key,merged_at,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'',0,?,?,?)",serial,model,state,broken?1:0,damaged?1:0,review,note,actor,now,now);
+    canonicalAsset(s,serial);
     return ok({asset:manualAssetView(manualAsset(s,serial)!),created:true,device_key:""});
   }
   if(operation==="policy-preview"){
@@ -2006,6 +2060,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     q.exec("INSERT INTO pdam_device(device_key,credential_hash,serial,model,state_rev,loan_rev) VALUES(?,?,?,?,?,?)",key,digest,str(info.serial_normalized),str(info.model),rev,previousLoanRevision(s,key));
     const merged=mergeManualAsset(s,str(info.serial_normalized),key,actor);
     if(merged)return merged;
+    canonicalAsset(s,str(info.serial_normalized));
     return ok({device_key:key,state_rev:rev});
   }
   if(operation==="sync"){
@@ -2033,10 +2088,11 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     const archive=archiveCursor>=0&&archiveSession.length<=128?q.exec<Row>("SELECT * FROM pdam_history_archive WHERE revision>? OR (revision=? AND session>?) ORDER BY revision,session LIMIT 100",archiveCursor,archiveCursor,archiveSession).toArray():undefined;
     const snapshotRevision=Number(meta(s).state_rev),snapshotAt=Date.now(),stats=fleetStats(s);
     return ok({archive,events:events.map(e=>({seq:Number(e.seq),event:JSON.parse(str(e.payload))})),
-      devices,state_cursor:devices.length?Number(devices[devices.length-1].state_rev):Number(meta(s).state_rev),
+      devices,state_cursor:devices.length?Number(devices[devices.length-1].state_rev):snapshotRevision,
+      snapshot_revision:snapshotRevision,server_now_ms:snapshotAt,
       policy_rev,global_policy_revision:Number(meta(s).global_policy_revision||0),global_package_deny:ownPackageDeny(s,""),policy,history_floor:after,history_gap:ack<floor,more:events.length===100||devices.length===100||archive?.length===100,
       stats,kpi_snapshot:{as_of:snapshotAt,revision:snapshotRevision,values:stats},kpi_v2:fleetKpiV2(s,snapshotAt),socket_sweep:sweepSockets(s,snapshotAt),
-      connectivity:connectivitySummary(s,snapshotAt),policy_exceptions:policyExceptionSummary(s),kpi_v21:canonicalKpi(s,snapshotAt),
+      connectivity:connectivitySummary(s,snapshotAt),policy_exceptions:policyExceptionSummary(s),kpi_v21:canonicalKpi(s,snapshotAt,snapshotRevision),
       manual_assets:{unmerged:Number(first(s,"SELECT COUNT(*) AS n FROM pdam_manual_asset WHERE merged_at=0")?.n||0),total:Number(first(s,"SELECT COUNT(*) AS n FROM pdam_manual_asset")?.n||0)}});
   }
   if(operation==="ack"){
