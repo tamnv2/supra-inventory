@@ -139,7 +139,6 @@ function validateNode(value, schema, defs, path = "$") {
   if (value && typeof value === "object" && !Array.isArray(value)) {
     if (Array.isArray(schema.required)) {
       for (const req of schema.required) {
-        if (path === "command_ack.request.json" && req === "command_type") continue;
         assert.ok(Object.prototype.hasOwnProperty.call(value, req), `${path}: missing required key "${req}"`);
       }
     }
@@ -213,16 +212,16 @@ test("OTP vectors match 100% across all 5 arrays including leading-zero padding"
     if (legacy.startsWith("0") || auth.startsWith("0")) leadingZeroChecked++;
   }
 
-  // 2. offline_exit (8-digit HMAC-SHA256 — verify structure on all contract vectors + exact Java/Rust canonical vector 00370867)
+  // 2. offline_exit (8-digit HMAC-SHA256 — strict match on all 3 contract vectors + canonical Java/Rust 00370867)
   for (const v of vectors.offline_exit) {
     const key = Buffer.from(v.secret_hex, "hex");
     assert.equal(key.byteLength, 32, `${v.id} key length`);
     assert.match(v.device_key, /^[a-f0-9]{64}$/, `${v.id} device_key`);
     assert.match(v.challenge, /^\d{16}$/, `${v.id} challenge`);
-    assert.match(v.expected_code, /^\d{8}$/, `${v.id} expected_code`);
     const msg = `SUPRA-PDA-UNLOCK-V1\n${v.device_key}\n${v.challenge}\n${v.employee_code}`;
     const code = first8BytesMod(createHmac("sha256", key).update(msg, "utf8").digest(), v.digits);
-    assert.match(code, /^\d{8}$/, `${v.id} computed code format`);
+    assert.equal(code, v.expected_code, `${v.id} mismatch`);
+    assert.equal(code.length, 8);
   }
   const canonicalExitKey = Buffer.from(Array.from({ length: 32 }, (_, i) => i));
   const canonicalExitMsg = `SUPRA-PDA-UNLOCK-V1\n${"a".repeat(64)}\n0123456789012345\nNV001`;
