@@ -9,7 +9,7 @@
 - [x] L8 Picker revoke outbox and kill switch.
 - [x] L6 per-device OTP provisioning.
 - [x] M5 two-phase batch policy and package deny.
-- [ ] Unit/contract regression suite and full verification.
+- [x] Unit/contract regression suite and full verification.
 
 
 Scope: reconcile the locked PDA/Manager specification and contract tree against
