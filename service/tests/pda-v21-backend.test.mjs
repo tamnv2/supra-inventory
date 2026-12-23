@@ -455,67 +455,110 @@ test("L1/L4: command-ack fields, REASSIGN_REVOKE_LOCK, terminal notice dismissed
 });
 
 // ============================================================================
-// GROUP 3 — L8: Outbox revoke at loan end, kill-switch, untrusted time, PDA B safety, CAS fence
+// GROUP 3 — L8: Hard Session Binding, leading-zero MNV, AMBIGUOUS_IDENTITY,
+//             NO_VERIFIED_BINDING, PDA B safety (SKIPPED_NEWER_SESSION),
+//             idempotency key, FENCE_PENDING -> COMPLETED, kill-switch
 // ============================================================================
 
-test("L8: outbox revoke, kill-switch, untrusted time skip, PDA B safety (SKIPPED_ACTIVE_OTHER_PDA / SKIPPED_NEWER_SESSION), CAS fence", async () => {
+test("L8: hard Session Binding, PDA B safety, NO_VERIFIED_BINDING, AMBIGUOUS_IDENTITY, leading-zero MNV, idempotency key & kill-switch", async () => {
   const f = createFixture();
   try {
     await f.admin("register");
     await f.admin("enroll", { device_key: f.key, credential_hash: f.hash });
     await f.admin("enroll", { device_key: f.keyB, credential_hash: f.hashB });
 
-    // 1. Trusted time + matching CAS -> DISPATCHED and bumps android_session_generation
+    // 1. Verified Session Binding + exact 4-tuple CAS -> COMPLETED & bumps generation
     const loan1 = await f.device("borrow", { employee_code: "NV001", expected_revision: 0 });
     assert.equal(loan1.status, 200);
+    const bind1 = await f.device("session-bind", {
+      loan_session_id: loan1.body.session,
+      android_session_device_id: "pda-dev-a",
+      android_session_generation: 1,
+    });
+    assert.equal(bind1.status, 200);
+    assert.equal(bind1.body.bound, true);
+    assert.equal(bind1.body.user_id, "picker:nv001");
+    assert.equal(bind1.body.firebase_uid, "uid-nv001");
+
     await f.admin("return", { device_key: f.key, session: loan1.body.session, expected_revision: loan1.body.loan_rev });
     await f.device("return-ack", { session: loan1.body.session, expected_revision: loan1.body.loan_rev });
-    assert.equal(f.db.prepare("SELECT status FROM pdam_picker_revoke_outbox ORDER BY created_at DESC LIMIT 1").get().status, "PENDING");
+    const row1 = f.db.prepare("SELECT status, idempotency_key FROM pdam_picker_revoke_outbox WHERE loan_session_id=?").get(loan1.body.session);
+    assert.equal(row1.status, "PENDING");
+    assert.match(row1.idempotency_key, /^pdam-exit:v1:[a-f0-9]{64}$/);
 
     const dispatched = await f.admin("picker-revoke-outbox", { limit: 10 });
     assert.equal(dispatched.status, 200);
-    assert.equal(dispatched.body.results[0].status, "DISPATCHED");
-    const uAfter = f.db.prepare("SELECT android_session_generation, android_session_device_id FROM users WHERE employee_code='NV001'").get();
+    assert.equal(dispatched.body.results[0].status, "COMPLETED");
+    assert.equal(dispatched.body.results[0].idempotency_key, row1.idempotency_key);
+    const uAfter = f.db.prepare("SELECT android_session_generation, android_session_device_id FROM users WHERE user_id='picker:nv001'").get();
     assert.equal(uAfter.android_session_generation, 2);
     assert.equal(uAfter.android_session_device_id, null);
 
-    // 2. Untrusted time (android_session_started_at is NULL) -> SKIPPED_NO_TRUSTED_TIME at enqueue
+    // 2. No verified binding -> NO_VERIFIED_BINDING (Launcher still exits normally; no kick by MNV)
+    f.db.prepare("UPDATE users SET android_session_generation=2, android_session_device_id='pda-dev-a' WHERE user_id='picker:nv001'").run();
     const loan2 = await f.device("borrow", { employee_code: "NV001", expected_revision: loan1.body.loan_rev + 1 });
     assert.equal(loan2.status, 200);
     assert.equal((await f.admin("return", { device_key: f.key, session: loan2.body.session, expected_revision: loan2.body.loan_rev })).status, 200);
     assert.equal((await f.device("return-ack", { session: loan2.body.session, expected_revision: loan2.body.loan_rev })).status, 200);
-    assert.equal(f.db.prepare("SELECT status FROM pdam_picker_revoke_outbox WHERE loan_session_id=?").get(loan2.body.session).status, "SKIPPED_NO_TRUSTED_TIME");
+    assert.equal(f.db.prepare("SELECT status FROM pdam_picker_revoke_outbox WHERE loan_session_id=?").get(loan2.body.session).status, "NO_VERIFIED_BINDING");
+    // Session untouched because binding was not verified
+    assert.equal(f.db.prepare("SELECT android_session_device_id FROM users WHERE user_id='picker:nv001'").get().android_session_device_id, "pda-dev-a");
 
-    // 3. Protect PDA B: user logs into PDA B AFTER loan ended -> SKIPPED_ACTIVE_OTHER_PDA
-    f.db.prepare("UPDATE users SET android_session_generation=3, android_session_device_id='pda-dev-a', android_session_started_at='2026-01-01T00:00:00.000Z' WHERE employee_code='NV001'").run();
+    // 3. Protect PDA B even if offline PDA clock is wrong: binding was (gen=3, pda-dev-a),
+    //    then user logs into PDA B (gen=4, pda-dev-b) BEFORE late EXIT dispatch -> SKIPPED_NEWER_SESSION
+    f.db.prepare("UPDATE users SET android_session_generation=3, android_session_device_id='pda-dev-a', android_session_started_at='2026-01-01T00:00:00.000Z' WHERE user_id='picker:nv001'").run();
     const loan3 = await f.device("borrow", { employee_code: "NV001", expected_revision: loan2.body.loan_rev + 1 });
     assert.equal(loan3.status, 200);
+    assert.equal((await f.device("session-bind", { loan_session_id: loan3.body.session, android_session_device_id: "pda-dev-a", android_session_generation: 3 })).status, 200);
     await f.admin("force-return", {
       device_key: f.key,
       expected_revision: f.db.prepare("SELECT state_rev FROM pdam_device WHERE device_key=?").get(f.key).state_rev,
       reason: "force return test",
       idempotency_key: "force-ret-l8-001",
     });
-    // Now simulate user logging into PDA B after loan_ended_at
-    const futureIso = new Date(Date.now() + 60_000).toISOString();
-    f.db.prepare("UPDATE users SET android_session_generation=4, android_session_device_id='pda-dev-b', android_session_started_at=? WHERE employee_code='NV001'").run(futureIso);
+    // User logs into PDA B with an older/skewed timestamp — binding check must STILL protect PDA B!
+    f.db.prepare("UPDATE users SET android_session_generation=4, android_session_device_id='pda-dev-b', android_session_started_at='2025-01-01T00:00:00.000Z' WHERE user_id='picker:nv001'").run();
     const dispB = await f.admin("picker-revoke-outbox", { limit: 10 });
-    assert.equal(dispB.body.results[0].status, "SKIPPED_ACTIVE_OTHER_PDA");
-    // PDA B session untouched!
-    assert.equal(f.db.prepare("SELECT android_session_device_id FROM users WHERE employee_code='NV001'").get().android_session_device_id, "pda-dev-b");
+    assert.equal(dispB.body.results[0].status, "SKIPPED_NEWER_SESSION");
+    assert.equal(f.db.prepare("SELECT android_session_device_id, android_session_generation FROM users WHERE user_id='picker:nv001'").get().android_session_device_id, "pda-dev-b");
+    assert.equal(f.db.prepare("SELECT android_session_generation FROM users WHERE user_id='picker:nv001'").get().android_session_generation, 4);
 
-    // 4. CAS fence: missing generation/device_id -> SKIPPED_NEWER_SESSION
-    f.db.prepare("UPDATE users SET android_session_generation=5, android_session_device_id='pda-dev-a', android_session_started_at='2026-01-01T00:00:00.000Z' WHERE employee_code='NV002'").run();
+    // 4. NO_ACTIVE_SESSION when Android session already cleared before dispatch
+    f.db.prepare("UPDATE users SET android_session_generation=5, android_session_device_id='pda-dev-b' WHERE user_id='picker:nv002'").run();
     const loan4 = await f.device("borrow", { employee_code: "NV002", expected_revision: 0 }, f.keyB, f.tokenB);
     assert.equal(loan4.status, 200);
+    assert.equal((await f.device("session-bind", { loan_session_id: loan4.body.session, android_session_device_id: "pda-dev-b", android_session_generation: 5 }, f.keyB, f.tokenB)).status, 200);
     assert.equal((await f.admin("return", { device_key: f.keyB, session: loan4.body.session, expected_revision: loan4.body.loan_rev })).status, 200);
     assert.equal((await f.device("return-ack", { session: loan4.body.session, expected_revision: loan4.body.loan_rev }, f.keyB, f.tokenB)).status, 200);
-    // Clear device_id before dispatch to trigger CAS fence skip
-    f.db.prepare("UPDATE users SET android_session_device_id=NULL WHERE employee_code='NV002'").run();
-    const dispCas = await f.admin("picker-revoke-outbox", { limit: 10 });
-    assert.equal(dispCas.body.results[0].status, "SKIPPED_NEWER_SESSION");
+    f.db.prepare("UPDATE users SET android_session_device_id=NULL WHERE user_id='picker:nv002'").run();
+    const dispNoActive = await f.admin("picker-revoke-outbox", { limit: 10 });
+    assert.equal(dispNoActive.body.results[0].status, "NO_ACTIVE_SESSION");
 
-    // 5. Kill-switch durable: disable -> no new outbox row created on loan end
+    // 5. Leading-zero MNV preserved as string ('00123') + FENCE_PENDING -> COMPLETED
+    f.db.prepare("INSERT INTO users(employee_code,display_name,contractor_name,status,role,user_id,role_override,firebase_uid,android_session_generation,android_session_device_id,android_session_started_at) VALUES('00123','Leading Zero','Test','ACTIVE','PICKER','picker:00123',NULL,'uid-00123',7,'pda-dev-00123','2026-01-01T00:00:00.000Z')").run();
+    const loanZero = await f.device("borrow", { employee_code: "00123", expected_revision: loan3.body.loan_rev + 1 });
+    assert.equal(loanZero.status, 200);
+    assert.equal(loanZero.body.employee_code, "00123");
+    assert.equal((await f.device("session-bind", { loan_session_id: loanZero.body.session, android_session_device_id: "pda-dev-00123", android_session_generation: 7 })).status, 200);
+    await f.admin("return", { device_key: f.key, session: loanZero.body.session, expected_revision: loanZero.body.loan_rev });
+    await f.device("return-ack", { session: loanZero.body.session, expected_revision: loanZero.body.loan_rev });
+    const dispFence = await f.admin("picker-revoke-outbox", { limit: 10, fence_deferred: true });
+    assert.equal(dispFence.body.results[0].status, "FENCE_PENDING");
+    const acked = await f.admin("picker-revoke-outbox", { action: "fence-ack", outbox_id: dispFence.body.results[0].outbox_id, outcome: "COMPLETED" });
+    assert.equal(acked.body.updated, true);
+    assert.equal(acked.body.status, "COMPLETED");
+    assert.equal(f.db.prepare("SELECT android_session_generation FROM users WHERE user_id='picker:00123'").get().android_session_generation, 8);
+
+    // 6. AMBIGUOUS_IDENTITY: duplicate active accounts with same MNV -> NEVER LIMIT 1, skip revoke
+    f.db.prepare("INSERT INTO users(employee_code,display_name,contractor_name,status,role,user_id,role_override,firebase_uid,android_session_generation,android_session_device_id) VALUES('00123','Duplicate Zero','Test','ACTIVE','PICKER','picker:00123-dup',NULL,'uid-00123-dup',2,'pda-dev-dup')").run();
+    // Simulate a loan whose employee becomes ambiguous before exit
+    f.db.prepare("UPDATE pdam_device SET session='sess-ambig', employee='00123', return_pending=1, loan_rev=loan_rev+1 WHERE device_key=?").run(f.key);
+    const curRev = f.db.prepare("SELECT loan_rev FROM pdam_device WHERE device_key=?").get(f.key).loan_rev;
+    assert.equal((await f.device("return-ack", { session: "sess-ambig", expected_revision: curRev })).status, 200);
+    assert.equal(f.db.prepare("SELECT status FROM pdam_picker_revoke_outbox WHERE loan_session_id='sess-ambig'").get().status, "AMBIGUOUS_IDENTITY");
+    assert.equal(f.db.prepare("SELECT android_session_device_id FROM users WHERE user_id='picker:00123-dup'").get().android_session_device_id, "pda-dev-dup");
+
+    // 7. Kill-switch durable: disable -> no new outbox row created on loan end
     const countBefore = f.db.prepare("SELECT COUNT(*) AS n FROM pdam_picker_revoke_outbox").get().n;
     assert.equal((await f.admin("picker-revoke-config", { enabled: false })).body.enabled, false);
     const loan5 = await f.device("borrow", { employee_code: "NV002", expected_revision: loan4.body.loan_rev + 1 }, f.keyB, f.tokenB);

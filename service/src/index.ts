@@ -3092,7 +3092,7 @@ export default {
       }
       // END PDA_SESSION_LINK_QA_ONLY
       const pdamAdmin = /^\/api\/agent\/pda-manager\/v1\/(asset\/update|otp\/provision|policy\/batch|picker-revoke-outbox|picker-revoke-config|employee|register|enroll|sync|ack|limit|policy|policy-preview|return|resolve-conflict|fleet-key|rotate-fleet-key|setup-ticket|pending-devices|approve-device|reset-device-approval|delete-device|soft-delete|force-return|force-recall|condition-review|manual-assets|add-asset|publish-manual-assets|launcher-handover|launcher-revoke|audit-list|maintenance-request|maintenance-status|timed-lock|notice-send|notice-status|apk-create|apk-upload|apk-dispatch|apk-status|apk-cancel|batch|reassign|sweep|command-send|command-status|multi-device-grant|multi-device-revoke|offline-journal|offline-journal-resolve)$/.exec(url.pathname);
-      const pdamDevice = /^\/api\/pda\/manager\/v1\/(employee-preview|sync|apps|charge-event|borrow|offline-borrow|return-ack|conflict-ack|local-policy|maintenance-claim|maintenance-result|maintenance-device-status|notice-ack|apk-chunk|apk-result|command-ack|offline-journal|commands|otp-provision|otp-provision-ack)$/.exec(url.pathname);
+      const pdamDevice = /^\/api\/pda\/manager\/v1\/(employee-preview|sync|apps|charge-event|borrow|offline-borrow|return-ack|conflict-ack|local-policy|maintenance-claim|maintenance-result|maintenance-device-status|notice-ack|apk-chunk|apk-result|command-ack|offline-journal|commands|otp-provision|otp-provision-ack|session-bind)$/.exec(url.pathname);
       if (pdamAdmin || pdamDevice) {
         if(request.method!=="POST")return json({error:"METHOD_NOT_ALLOWED"},405);
         const headers=new Headers({"content-type":"application/json"});
