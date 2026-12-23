@@ -184,6 +184,9 @@ function init(s:DurableObjectState){
   q.exec("CREATE INDEX IF NOT EXISTS pdam_picker_revoke_outbox_pending ON pdam_picker_revoke_outbox(status,created_at)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_picker_revoke_config(id INTEGER PRIMARY KEY CHECK(id=1),enabled INTEGER NOT NULL DEFAULT 1)");
   q.exec("INSERT OR IGNORE INTO pdam_picker_revoke_config(id,enabled) VALUES(1,1)");
+  // V2.1 L6 per-device OTP key lifecycle (separate from legacy pdam_fleet_key).
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_device_otp_key(device_key TEXT NOT NULL,otp_key_version INTEGER NOT NULL,secret_hex TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('PENDING','PROVISIONED','ACTIVE','RETIRING','REVOKED')),created_at INTEGER NOT NULL,provisioned_at INTEGER NOT NULL DEFAULT 0,acked_at INTEGER NOT NULL DEFAULT 0,revoked_at INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(device_key,otp_key_version))");
+  q.exec("CREATE INDEX IF NOT EXISTS pdam_device_otp_key_state ON pdam_device_otp_key(device_key,state,otp_key_version DESC)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_asset_migration(id INTEGER PRIMARY KEY CHECK(id=1))");
   s.storage.transactionSync(()=>{
     if(!first(s,"SELECT id FROM pdam_asset_migration WHERE id=1")){
@@ -381,6 +384,10 @@ function setCondition(s:DurableObjectState,d:Row,actor:string,value:{broken?:boo
   const finalRev=Number(first(s,"SELECT state_rev FROM pdam_device WHERE device_key=?",key)?.state_rev??rev);
   return ok({updated:true,broken:next.broken,damaged:next.damaged,condition_state:state,condition_label:conditionLabel(state),review_required:review===1,state_rev:finalRev,...(recall?{recall_command:recall}:{})});
 }
+function otpKeyMeta(s:DurableObjectState,key:string):{otp_key_version:number;otp_key_state:string}{
+  const row=first(s,"SELECT otp_key_version,state FROM pdam_device_otp_key WHERE device_key=? ORDER BY CASE state WHEN 'ACTIVE' THEN 0 WHEN 'PROVISIONED' THEN 1 WHEN 'PENDING' THEN 2 WHEN 'RETIRING' THEN 3 ELSE 4 END,otp_key_version DESC LIMIT 1",key);
+  return {otp_key_version:Number(row?.otp_key_version||0),otp_key_state:str(row?.state)||"NONE"};
+}
 function safeDevice(s:DurableObjectState,r:Row){
   const {credential_hash:_secret,apps_json,last_returned_session:_returned,last_discarded_session:_discarded,...safe}=r;
   const lock=timedLock(s,str(r.device_key));
@@ -392,7 +399,8 @@ function safeDevice(s:DurableObjectState,r:Row){
   const info=registry?JSON.parse(str(registry.value_json)) as Body:{};
   const owner=first(s,"SELECT owner_present FROM pdam_maintenance_cap WHERE device_key=?",str(r.device_key));
   const status=displayStatus(s,r);
-  return {...safe,device_info:{android_version:str(info.android_version),launcher_version:str(info.launcher_version),owner:owner?(Number(owner.owner_present)===1?"Có":"Không"):""},broken:cond.broken,damaged:cond.damaged,condition_state:cond.condition_state,condition_label:conditionLabel(cond.condition_state),status,status_label:statusLabel(status),review_required:cond.review_required,lifecycle:deviceLifecycle(s,r),...connectivityFor(s,r),charging:Number(r.charging||0)===1,charging_at:Number(r.charging_at||0),session_revision:Number(r.session_revision||0),...(repairView?{repair_v2:repairView}:{}),...(telemetry?{telemetry_v1:{battery_pct:Number(telemetry.battery_pct),charging:Number(telemetry.charging)===1,battery_at:Number(telemetry.battery_at),contact_at:Number(telemetry.contact_at)}}:{}),delete_supported:!!first(s,"SELECT device_key FROM pdam_delete_cap WHERE device_key=?",str(r.device_key)),delete_pending:!!deleteRequest(s,str(r.device_key)),reapproval_pending:!!reapproval(s,str(r.device_key)),reapproval_supported:!!first(s,"SELECT device_key FROM pdam_reapproval_cap WHERE device_key=?",str(r.device_key)),apps:JSON.parse(str(apps_json)||"[]"),timed_lock_supported:!!lock,lock_revision:Number(lock?.revision||0),lock_until_ms:Number(lock?.until_ms||0),lock_received_revision:Number(lock?.received_revision||0),lock_applied_revision:Number(lock?.applied_revision||0)};
+  const otpMeta=otpKeyMeta(s,str(r.device_key));
+  return {...safe,...otpMeta,device_info:{android_version:str(info.android_version),launcher_version:str(info.launcher_version),owner:owner?(Number(owner.owner_present)===1?"Có":"Không"):""},broken:cond.broken,damaged:cond.damaged,condition_state:cond.condition_state,condition_label:conditionLabel(cond.condition_state),status,status_label:statusLabel(status),review_required:cond.review_required,lifecycle:deviceLifecycle(s,r),...connectivityFor(s,r),charging:Number(r.charging||0)===1,charging_at:Number(r.charging_at||0),session_revision:Number(r.session_revision||0),...(repairView?{repair_v2:repairView}:{}),...(telemetry?{telemetry_v1:{battery_pct:Number(telemetry.battery_pct),charging:Number(telemetry.charging)===1,battery_at:Number(telemetry.battery_at),contact_at:Number(telemetry.contact_at)}}:{}),delete_supported:!!first(s,"SELECT device_key FROM pdam_delete_cap WHERE device_key=?",str(r.device_key)),delete_pending:!!deleteRequest(s,str(r.device_key)),reapproval_pending:!!reapproval(s,str(r.device_key)),reapproval_supported:!!first(s,"SELECT device_key FROM pdam_reapproval_cap WHERE device_key=?",str(r.device_key)),apps:JSON.parse(str(apps_json)||"[]"),timed_lock_supported:!!lock,lock_revision:Number(lock?.revision||0),lock_until_ms:Number(lock?.until_ms||0),lock_received_revision:Number(lock?.received_revision||0),lock_applied_revision:Number(lock?.applied_revision||0)};
 }
 function deviceLockLevel(s:DurableObjectState,key:string):string{
   const row=first(s,"SELECT lock_level FROM pdam_device_lock WHERE device_key=?",key);
@@ -1049,7 +1057,7 @@ function finalizeDeletion(s:DurableObjectState,key:string,input:Row,actor:string
   const deleteRevision=bump(s,true);
   q.exec("INSERT INTO pdam_delete_receipt(device_key,credential_hash,revision,loan_rev) VALUES(?,?,?,?) ON CONFLICT(device_key,credential_hash) DO UPDATE SET revision=excluded.revision,loan_rev=excluded.loan_rev",key,str(d.credential_hash),deleteRevision,loanRev);
   // Remove live registration, individual rules and command targets; never delete immutable completed loan events.
-  for(const table of ["pdam_policy","pdam_pending_device","pdam_maintenance_cap","pdam_telemetry_v1","pdam_repair_intent","pdam_owner_maintenance","pdam_timed_lock","pdam_notice_target","pdam_apk_target","pdam_apk_remove_target","pdam_reapproval","pdam_reapproval_cap","pdam_delete_request","pdam_delete_cap","pdam_condition"]){
+  for(const table of ["pdam_policy","pdam_pending_device","pdam_maintenance_cap","pdam_telemetry_v1","pdam_repair_intent","pdam_owner_maintenance","pdam_timed_lock","pdam_notice_target","pdam_apk_target","pdam_apk_remove_target","pdam_reapproval","pdam_reapproval_cap","pdam_delete_request","pdam_delete_cap","pdam_condition","pdam_device_otp_key"]){
     q.exec("DELETE FROM "+table+" WHERE device_key=?",key);
   }
   q.exec("DELETE FROM pdam_setup_ticket WHERE device_key=? OR serial=?",key,str(d.serial));
@@ -1325,6 +1333,49 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
   if(operation==="fleet-key"||operation==="rotate-fleet-key"){
     const row=fleetKey(s,operation==="rotate-fleet-key");
     return ok({key_version:Number(row.version),secret:str(row.secret),server_now_ms:Date.now()});
+  }
+  if(operation==="otp/provision"){
+    const actorRow=first(s,"SELECT status,role,role_override FROM users WHERE lower(user_id)=lower(?) LIMIT 1",actor);
+    if(actorRow){
+      const baseRole=str(actorRow.role),override=str(actorRow.role_override);
+      const effRole=baseRole==="ROOT"&&["PICKER","REPORTER","ADMIN","PICKPACK_ADMIN"].includes(override)?override:baseRole;
+      if(!pdaManagerRoleAllowed({status:str(actorRow.status),role:effRole,base_role:baseRole}))return fail(403,"PDA_MANAGER_OPERATOR_REQUIRED");
+    }
+    const serial=str(b.serial).trim();
+    const d=keyRe.test(key)?device(s,key):(serial?first(s,"SELECT * FROM pdam_device WHERE serial=?",serial):undefined);
+    if(!d)return fail(404,"PDA_NOT_REGISTERED");
+    const dKey=str(d.device_key),now=Date.now(),action=str(b.action).trim().toLowerCase(),reason=str(b.reason).trim().slice(0,500),reqId=str(b.request_id).trim().slice(0,128);
+    const maxVer=Number(first(s,"SELECT COALESCE(MAX(otp_key_version),0) AS v FROM pdam_device_otp_key WHERE device_key=?",dKey)?.v||0);
+    if(action==="prepare"||action==="rotate"){
+      if(action==="prepare"){
+        const pending=first(s,"SELECT otp_key_version,state FROM pdam_device_otp_key WHERE device_key=? AND state IN ('PENDING','PROVISIONED') ORDER BY otp_key_version DESC LIMIT 1",dKey);
+        if(pending)return ok({device_key:dKey,serial:str(d.serial),otp_key_version:Number(pending.otp_key_version),state:str(pending.state),acked:false,server_now_ms:now});
+      }else{
+        q.exec("UPDATE pdam_device_otp_key SET state='RETIRING' WHERE device_key=? AND state='ACTIVE'",dKey);
+        q.exec("UPDATE pdam_device_otp_key SET state='REVOKED',revoked_at=? WHERE device_key=? AND state IN ('PENDING','PROVISIONED')",now,dKey);
+      }
+      const nextVer=maxVer+1;
+      q.exec("INSERT INTO pdam_device_otp_key(device_key,otp_key_version,secret_hex,state,created_at) VALUES(?,?,?,'PENDING',?)",dKey,nextVer,randomKey(),now);
+      auditAdmin(s,actor,"otp-provision-"+action,dKey,str(d.serial),reason||("otp key "+action),-1,nextVer,reqId,{otp_key_version:nextVer,state:"PENDING"});
+      return ok({device_key:dKey,serial:str(d.serial),otp_key_version:nextVer,state:"PENDING",acked:false,server_now_ms:now});
+    }
+    if(action==="revoke"){
+      q.exec("UPDATE pdam_device_otp_key SET state='REVOKED',revoked_at=? WHERE device_key=? AND state<>'REVOKED'",now,dKey);
+      q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),dKey);
+      auditAdmin(s,actor,"otp-provision-revoke",dKey,str(d.serial),reason||"otp key revoke",-1,0,reqId,{revoked:true});
+      return ok({device_key:dKey,serial:str(d.serial),revoked:true,server_now_ms:now});
+    }
+    const active=first(s,"SELECT otp_key_version,secret_hex,acked_at FROM pdam_device_otp_key WHERE device_key=? AND state='ACTIVE' AND acked_at>0 ORDER BY otp_key_version DESC LIMIT 1",dKey);
+    if(!active){
+      const latest=first(s,"SELECT otp_key_version,state FROM pdam_device_otp_key WHERE device_key=? ORDER BY otp_key_version DESC LIMIT 1",dKey);
+      return {status:409,body:{error:"OTP_KEY_NOT_ACKED",error_code:"OTP_KEY_NOT_ACKED",state:str(latest?.state)||"NONE",otp_key_version:Number(latest?.otp_key_version||0)}};
+    }
+    const reqVer=b.otp_key_version!==undefined?int(b.otp_key_version):(b.key_version!==undefined?int(b.key_version):-1);
+    if((b.otp_key_version!==undefined||b.key_version!==undefined)&&reqVer!==Number(active.otp_key_version)){
+      return {status:409,body:{error:"KEY_VERSION_MISMATCH",error_code:"KEY_VERSION_MISMATCH",active_version:Number(active.otp_key_version)}};
+    }
+    auditAdmin(s,actor,"otp-provision",dKey,str(d.serial),reason||"manager otp key provision",-1,Number(active.otp_key_version),reqId,{otp_key_version:Number(active.otp_key_version),state:"ACTIVE"});
+    return ok({device_key:dKey,serial:str(d.serial),otp_key_version:Number(active.otp_key_version),device_otp_key_hex:str(active.secret_hex),state:"ACTIVE",acked_at:Number(active.acked_at),server_now_ms:now});
   }
   if(operation==="picker-revoke-outbox")return ok(dispatchPickerRevokes(s,Math.min(Math.max(int(b.limit)||50,1),100)));
   if(operation==="picker-revoke-config"){
@@ -2160,12 +2211,57 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
     const apk_jobs=b.apk_v1===true?(apkIdle(s,d)?q.exec<Row>("SELECT a.*,t.status,x.kind AS delivery_kind,x.url AS delivery_url,g.download_token FROM pdam_apk a JOIN pdam_apk_target t ON a.job_id=t.job_id LEFT JOIN pdam_apk_delivery x ON x.job_id=a.job_id LEFT JOIN pdam_apk_delivery_target g ON g.job_id=a.job_id AND g.device_key=t.device_key WHERE t.device_key=? AND a.dispatched=1 AND a.cancelled=0 AND (a.expires_at>? OR (a.byte_size=0 AND t.status IN ('installing','awaiting_confirmation'))) AND (a.byte_size>0 OR (?=1 AND EXISTS(SELECT 1 FROM pdam_apk_remove_target x WHERE x.job_id=a.job_id AND x.device_key=t.device_key AND x.credential_hash=?))) AND (x.job_id IS NULL OR (?=1 AND g.credential_hash=?)) AND t.status IN ('pending','downloading','awaiting_confirmation','installing') ORDER BY a.job_id LIMIT 1",key,Date.now(),b.apk_remove_v1===true?1:0,str(d.credential_hash),b.apk_delivery_v2===true?1:0,str(d.credential_hash)).toArray().map(row=>({...apkJobManifest(row,row.delivery_kind?{kind:row.delivery_kind}:undefined),...(row.delivery_kind?{delivery_url:str(row.delivery_url),...(row.delivery_kind==="LAN"?{delivery_token:str(row.download_token)}:{})}:{}),status:str(row.status),remaining_ms:Math.max(apkRemove(row)?1:0,Number(row.expires_at)-Date.now()),...(apkRemove(row)&&Number(row.expires_at)<=Date.now()?{receipt_only:true}:{})})):[]):undefined;
     updateTelemetry(s,d,b,Date.now());
     const session_link_qa=b.session_link_qa_v1===true?qaView(qaLink(s,key)):undefined;
-    const fresh=device(s,key)||d,cond=condition(s,key);
+    const fresh=device(s,key)||d,cond=condition(s,key),otpMeta=otpKeyMeta(s,key);
     const journalPending=b.journal_pending===true,commands=deviceCommands(s,key,Date.now(),journalPending),status=displayStatus(s,fresh);
-    return ok({session_link_qa,owner_maintenance,timed_lock,notices,apk_jobs,commands,deferred_commands:journalPending&&commands.length===0,employee_codes,fleet_version,fleet_secret,server_now_ms:Date.now(),device_key:key,loan_rev:current,session:str(d.session),employee_code:str(d.employee),full_name:str(d.full_name),contractor:str(d.contractor),
+    return ok({session_link_qa,owner_maintenance,timed_lock,notices,apk_jobs,commands,deferred_commands:journalPending&&commands.length===0,employee_codes,fleet_version,fleet_secret,...otpMeta,server_now_ms:Date.now(),device_key:key,loan_rev:current,session:str(d.session),employee_code:str(d.employee),full_name:str(d.full_name),contractor:str(d.contractor),
       return_pending:Number(d.return_pending)===1,conflict_session:str(d.conflict_session),conflict_discard:Number(d.conflict_discard)===1,policy_rev:revision,policy,
       broken:cond.broken,damaged:cond.damaged,condition_state:cond.condition_state,condition_label:conditionLabel(cond.condition_state),review_required:cond.review_required,status,status_label:statusLabel(status),lifecycle:deviceLifecycle(s,fresh),session_revision:Number(fresh.session_revision||0),charging:Number(fresh.charging||0)===1,charging_at:Number(fresh.charging_at||0),...connectivityFor(s,fresh),charge_result,session_link_allowed:!!qaPickerUser(s,str(d.employee)),
       policy_sent_rev:nextSent,policy_received_rev:received,policy_applied_rev:applied});
+  }
+  if(operation==="otp-provision"){
+    const now=Date.now(),rotate=b.rotate===true;
+    const active=first(s,"SELECT otp_key_version,secret_hex,acked_at FROM pdam_device_otp_key WHERE device_key=? AND state='ACTIVE' ORDER BY otp_key_version DESC LIMIT 1",key);
+    const pending=first(s,"SELECT otp_key_version,secret_hex,state FROM pdam_device_otp_key WHERE device_key=? AND state IN ('PENDING','PROVISIONED') ORDER BY otp_key_version DESC LIMIT 1",key);
+    const maxVer=Number(first(s,"SELECT COALESCE(MAX(otp_key_version),0) AS v FROM pdam_device_otp_key WHERE device_key=?",key)?.v||0);
+    if(b.expected_version!==undefined){
+      const expected=int(b.expected_version),currentVer=Number(active?.otp_key_version||0);
+      if(expected!==currentVer)return {status:409,body:{error:"KEY_VERSION_MISMATCH",error_code:"KEY_VERSION_MISMATCH",active_version:currentVer}};
+    }
+    if(rotate){
+      q.exec("UPDATE pdam_device_otp_key SET state='RETIRING' WHERE device_key=? AND state='ACTIVE'",key);
+      q.exec("UPDATE pdam_device_otp_key SET state='REVOKED',revoked_at=? WHERE device_key=? AND state IN ('PENDING','PROVISIONED')",now,key);
+      const nextVer=maxVer+1,secret=randomKey();
+      q.exec("INSERT INTO pdam_device_otp_key(device_key,otp_key_version,secret_hex,state,created_at,provisioned_at) VALUES(?,?,?,'PROVISIONED',?,?)",key,nextVer,secret,now,now);
+      return ok({device_key:key,otp_key_version:nextVer,device_otp_key_hex:secret,state:"PROVISIONED",server_now_ms:now});
+    }
+    if(pending){
+      if(str(pending.state)==="PENDING")q.exec("UPDATE pdam_device_otp_key SET state='PROVISIONED',provisioned_at=? WHERE device_key=? AND otp_key_version=?",now,key,Number(pending.otp_key_version));
+      return ok({device_key:key,otp_key_version:Number(pending.otp_key_version),device_otp_key_hex:str(pending.secret_hex),state:"PROVISIONED",server_now_ms:now});
+    }
+    if(active){
+      const cur=b.current_version!==undefined?int(b.current_version):-1;
+      if(cur===Number(active.otp_key_version))return ok({device_key:key,otp_key_version:Number(active.otp_key_version),state:"ACTIVE",already_active:true,server_now_ms:now});
+      return ok({device_key:key,otp_key_version:Number(active.otp_key_version),device_otp_key_hex:str(active.secret_hex),state:"ACTIVE",server_now_ms:now});
+    }
+    const nextVer=maxVer+1,secret=randomKey();
+    q.exec("INSERT INTO pdam_device_otp_key(device_key,otp_key_version,secret_hex,state,created_at,provisioned_at) VALUES(?,?,?,'PROVISIONED',?,?)",key,nextVer,secret,now,now);
+    return ok({device_key:key,otp_key_version:nextVer,device_otp_key_hex:secret,state:"PROVISIONED",server_now_ms:now});
+  }
+  if(operation==="otp-provision-ack"){
+    const version=b.otp_key_version!==undefined?int(b.otp_key_version):int(b.key_version);
+    if(version<1)return {status:400,body:{error:"INVALID_OTP_KEY_VERSION",error_code:"INVALID_OTP_KEY_VERSION"}};
+    const row=first(s,"SELECT otp_key_version,state,acked_at FROM pdam_device_otp_key WHERE device_key=? AND otp_key_version=?",key,version);
+    const now=Date.now();
+    if(!row||["REVOKED","RETIRING"].includes(str(row.state))){
+      return {status:409,body:{error:"KEY_VERSION_MISMATCH",error_code:"KEY_VERSION_MISMATCH"}};
+    }
+    if(str(row.state)==="ACTIVE"){
+      return ok({ok:true,device_key:key,otp_key_version:version,state:"ACTIVE",acked_at:Number(row.acked_at),duplicate:true,server_now_ms:now});
+    }
+    q.exec("UPDATE pdam_device_otp_key SET state='REVOKED',revoked_at=? WHERE device_key=? AND otp_key_version<>? AND state IN ('ACTIVE','RETIRING')",now,key,version);
+    q.exec("UPDATE pdam_device_otp_key SET state='ACTIVE',provisioned_at=CASE WHEN provisioned_at=0 THEN ? ELSE provisioned_at END,acked_at=? WHERE device_key=? AND otp_key_version=?",now,now,key,version);
+    q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
+    return ok({ok:true,device_key:key,otp_key_version:version,state:"ACTIVE",acked_at:now,duplicate:false,server_now_ms:now});
   }
   if(operation==="local-policy"){
     // A provisioned PDA may update only its own certificate-bound rule.
