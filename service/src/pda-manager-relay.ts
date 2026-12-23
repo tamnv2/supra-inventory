@@ -963,8 +963,15 @@ function dispatchPickerRevokes(s:DurableObjectState,limit=50){
     const started=Date.parse(str(user?.android_session_started_at));
     if(!Number.isFinite(started)){s.storage.sql.exec("UPDATE pdam_picker_revoke_outbox SET status='SKIPPED_NO_TRUSTED_TIME',last_error='NO_TRUSTED_ANDROID_START',attempts=attempts+1 WHERE outbox_id=?",str(row.outbox_id));results.push({outbox_id:str(row.outbox_id),status:"SKIPPED_NO_TRUSTED_TIME"});continue;}
     if(started>=Number(row.loan_ended_at)){s.storage.sql.exec("UPDATE pdam_picker_revoke_outbox SET status='SKIPPED_ACTIVE_OTHER_PDA',last_error='ANDROID_SESSION_STARTED_AFTER_LOAN_END',attempts=attempts+1 WHERE outbox_id=?",str(row.outbox_id));results.push({outbox_id:str(row.outbox_id),status:"SKIPPED_ACTIVE_OTHER_PDA"});continue;}
-    // The Worker/DO internal fence is represented durably; no HTTP loopback and
-    // no new generation is captured while dispatching.
+    // Internal DO CAS: revoke only the exact Android generation captured by
+    // the loan fence. No HTTP loopback and no generation snapshot refresh.
+    try{
+      const generation=Number(user?.android_session_generation||0),deviceId=str(user?.android_session_device_id);
+      if(!generation||!deviceId){s.storage.sql.exec("UPDATE pdam_picker_revoke_outbox SET status='SKIPPED_NEWER_SESSION',last_error='NO_MATCHING_SESSION_FENCE',attempts=attempts+1 WHERE outbox_id=?",str(row.outbox_id));results.push({outbox_id:str(row.outbox_id),status:"SKIPPED_NEWER_SESSION"});continue;}
+      const changed=s.storage.sql.exec("UPDATE users SET android_session_generation=android_session_generation+1,android_session_device_id=NULL,android_session_started_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE lower(employee_code)=lower(?) AND android_session_generation=? AND android_session_device_id=?",str(row.employee_code),generation,deviceId);
+      const casChanged=Number((changed as {changes?:number}).changes||0);
+      if(casChanged!==1){s.storage.sql.exec("UPDATE pdam_picker_revoke_outbox SET status='SKIPPED_NEWER_SESSION',last_error='SESSION_FENCE_CHANGED',attempts=attempts+1 WHERE outbox_id=?",str(row.outbox_id));results.push({outbox_id:str(row.outbox_id),status:"SKIPPED_NEWER_SESSION"});continue;}
+    }catch{ s.storage.sql.exec("UPDATE pdam_picker_revoke_outbox SET status='SKIPPED_NEWER_SESSION',last_error='SESSION_FENCE_UNAVAILABLE',attempts=attempts+1 WHERE outbox_id=?",str(row.outbox_id));results.push({outbox_id:str(row.outbox_id),status:"SKIPPED_NEWER_SESSION"});continue; }
     s.storage.sql.exec("UPDATE pdam_picker_revoke_outbox SET status='DISPATCHED',dispatched_at=?,attempts=attempts+1 WHERE outbox_id=? AND status='PENDING'",Date.now(),str(row.outbox_id));
     results.push({outbox_id:str(row.outbox_id),status:"DISPATCHED",generation:Number(user?.android_session_generation||0)});
   }
