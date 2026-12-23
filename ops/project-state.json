@@ -1,12 +1,12 @@
 {
  "parallel_pda_v21_backend": {
-  "date_vn": "2026-12-23",
-  "pr": 1060,
+  "date_vn": "2026-12-24",
+  "pr": 1061,
   "branch": "feat/v21-backend",
-  "source_head": "ed1581b8f12d97ec2497c9279fa44e5b7fa64b45",
-  "base_main_sha": "f1c295562fb838f17cbcee73b8a3cf5fcddd091a",
-  "scope": "PDA_V21_BACKEND_RELAY_CANONICAL_ASSET_KPI_L6_OTP_M5_BATCH_POLICY",
-  "local_relay_tests": "PASS_86_OF_86",
+  "source_head": "cad5f6eb799ba34d95577acf3ab3374772c40f16",
+  "base_main_sha": "259ed7b494d6d30937da7375ab9dbcf991793ad8",
+  "scope": "PDA_V21_BACKEND_RELAY_MANUAL_ASSET_PROJECTION_KPI_SYNC",
+  "local_relay_tests": "PASS_87_OF_87",
   "code_ready": true,
   "production_deployed": false,
   "field_pass": false,
@@ -14,7 +14,7 @@
   "d172": "INDEPENDENT_HOLD",
   "stable": "OWNER_GATED",
   "ota": "OPTIONAL",
-  "notes": "SUPRA PDA V2.1 backend relay (contracts/pda-v21 42 files, M2 canonical asset & 5 KPI equalities, M5 2-phase batch policy, L1/L4 command-ack & notice, L6 zero-touch OTP, L7 launcher capabilities, L8 session binding, 2E atomic add-asset & borrow 409 error codes). Backward-compatible with Launcher 0.4.13 and Manager 1.0.16."
+  "notes": "Fix add-asset & asset/update manual projection sync: publish manual assets into pdam_manual_projection, backfill existing unmerged manual assets, include canonical asset_state/exterior/asset_revision in sync manualProjectionView and manualAssetView so Manager KPI and PDA list reflect newly added manual serials immediately."
  },
  "ci_essential_v01_baseline": {
   "date_vn": "2026-12-17",

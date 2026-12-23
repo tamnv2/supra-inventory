@@ -1241,3 +1241,95 @@ test("2E borrow 409 exposes a distinct error_code per branch with revision diagn
   }
 });
 
+test("Regression: manual add-asset with DAMAGED_AT_DC publishes projection to sync, increments total/damaged_at_dc, and never double-counts", async () => {
+  const f = createFixture();
+  try {
+    await f.admin("register");
+    await f.admin("enroll", { device_key: f.key, credential_hash: f.hash });
+
+    const before = await f.admin("sync", { state_cursor: 0, delete_v1: true });
+    assert.equal(before.status, 200);
+    assert.equal(before.body.kpi_v21.total, 1);
+    assert.equal(before.body.kpi_v21.damaged_at_dc, 0);
+    assert.equal(before.body.stats.total, 1);
+    assert.equal(before.body.stats.damaged, 0);
+
+    // Exact Manager payload: exterior GOOD -> condition_state INTACT, asset_state DAMAGED_AT_DC.
+    const added = await f.admin("add-asset", {
+      serial: "MANUAL-DMG-01",
+      model: "",
+      condition_state: "INTACT",
+      asset_state: "DAMAGED_AT_DC",
+      exterior: "GOOD",
+      note: "broken trigger",
+    });
+    assert.equal(added.status, 200);
+    assert.equal(added.body.created, true);
+    assert.equal(added.body.asset.asset_state, "DAMAGED_AT_DC");
+    assert.equal(added.body.asset.exterior, "GOOD");
+    assert.ok(added.body.asset.asset_revision >= 1);
+
+    // Incremental sync must deliver the manual asset row with canonical V2.1 fields.
+    const afterAdd = await f.admin("sync", { state_cursor: before.body.state_cursor, delete_v1: true });
+    assert.equal(afterAdd.status, 200);
+    const projected = afterAdd.body.devices.find((d) => d.serial === "MANUALDMG01");
+    assert.ok(projected, "manual asset must be projected in sync.devices");
+    assert.equal(projected.manual_asset_only, true);
+    assert.equal(projected.asset_id, "manual:MANUALDMG01");
+    assert.equal(projected.asset_state, "DAMAGED_AT_DC");
+    assert.equal(projected.exterior, "GOOD");
+    assert.equal(projected.note, "broken trigger");
+
+    // Verify 5 M2 KPI identities and +1 on total & damaged_at_dc.
+    const kpi = afterAdd.body.kpi_v21;
+    assert.equal(kpi.total, 2);
+    assert.equal(kpi.damaged_at_dc, 1);
+    assert.equal(kpi.available, 1);
+    assert.equal(kpi.idle, 1);
+    assert.equal(kpi.in_use, 0);
+    assert.equal(kpi.sent_for_repair, 0);
+    assert.equal(kpi.unavailable, 1);
+    assert.equal(kpi.total, kpi.available + kpi.in_use + kpi.damaged_at_dc + kpi.sent_for_repair);
+    assert.equal(kpi.launcher_locked, 0);
+    assert.equal(kpi.ota_outdated, 0);
+    assert.equal(afterAdd.body.stats.total, 2);
+    assert.equal(afterAdd.body.stats.damaged, 1);
+
+    // Updating manual asset via asset/update must also propagate to incremental sync.
+    const upd = await f.admin("asset/update", {
+      serial: "MANUALDMG01",
+      request_id: "manual-upd-1",
+      expected_asset_revision: projected.asset_revision,
+      asset_state: "SENT_FOR_REPAIR",
+      exterior: "SCREEN_BROKEN",
+    });
+    assert.equal(upd.status, 200);
+    const afterUpd = await f.admin("sync", { state_cursor: afterAdd.body.state_cursor, delete_v1: true });
+    const projectedUpd = afterUpd.body.devices.find((d) => d.serial === "MANUALDMG01");
+    assert.ok(projectedUpd, "updated manual asset must be re-emitted in incremental sync");
+    assert.equal(projectedUpd.asset_state, "SENT_FOR_REPAIR");
+    assert.equal(projectedUpd.exterior, "SCREEN_BROKEN");
+    assert.equal(afterUpd.body.kpi_v21.total, 2);
+    assert.equal(afterUpd.body.kpi_v21.sent_for_repair, 1);
+    assert.equal(afterUpd.body.kpi_v21.damaged_at_dc, 0);
+
+    // Enrolling the same serial retires the manual projection and never double-counts.
+    f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(
+      JSON.stringify({ serial_normalized: "MANUALDMG01", model: "DT50", launcher_version: "0.4.14" }),
+      "pda_registry:" + f.keyC,
+    );
+    const ticket = "9".repeat(64);
+    const ticketHash = createHash("sha256").update(ticket).digest("hex");
+    assert.equal((await f.admin("setup-ticket", { serial: "MANUALDMG01", ticket_hash: ticketHash })).status, 200);
+    assert.equal((await f.call("setup", "redeem", { ticket, device_key: f.keyC, credential_hash: f.hashC }, {})).status, 200);
+    const afterMerge = await f.admin("sync", { state_cursor: afterUpd.body.state_cursor, delete_v1: true });
+    assert.equal(afterMerge.status, 200);
+    assert.ok(afterMerge.body.devices.some((d) => d.device_key === projected.device_key && d.deleted === true));
+    assert.ok(afterMerge.body.devices.some((d) => d.device_key === f.keyC && d.serial === "MANUALDMG01"));
+    assert.equal(afterMerge.body.kpi_v21.total, 2);
+    assert.equal(afterMerge.body.stats.total, 2);
+  } finally {
+    f.db.close();
+  }
+});
+
