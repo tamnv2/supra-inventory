@@ -8,7 +8,7 @@
 - [x] L1/L4 command ACK/result, notice, and 0.4.13 compatibility.
 - [x] L8 Picker revoke outbox and kill switch.
 - [x] L6 per-device OTP provisioning.
-- [ ] M5 two-phase batch policy and package deny.
+- [x] M5 two-phase batch policy and package deny.
 - [ ] Unit/contract regression suite and full verification.
 
 
