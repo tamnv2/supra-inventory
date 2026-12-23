@@ -232,6 +232,17 @@ function init(s:DurableObjectState){
       q.exec("INSERT INTO pdam_asset_migration VALUES(1)");
     }
   });
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_manual_projection_backfill(id INTEGER PRIMARY KEY CHECK(id=1))");
+  s.storage.transactionSync(()=>{
+    if(!first(s,"SELECT id FROM pdam_manual_projection_backfill WHERE id=1")){
+      for(const a of q.exec<Row>("SELECT serial FROM pdam_manual_asset WHERE merged_at=0").toArray()){
+        if(!first(s,"SELECT serial FROM pdam_manual_projection WHERE serial=?",str(a.serial))){
+          publishManualAsset(s,str(a.serial));
+        }
+      }
+      q.exec("INSERT INTO pdam_manual_projection_backfill VALUES(1)");
+    }
+  });
   // Server-side forced transitions keep an immutable audit trail and a durable
   // idempotency receipt so a retried Manager request cannot double-apply.
   q.exec("CREATE TABLE IF NOT EXISTS pdam_admin_audit(audit_id TEXT PRIMARY KEY,at INTEGER NOT NULL,actor TEXT NOT NULL,action TEXT NOT NULL,device_key TEXT NOT NULL DEFAULT '',serial TEXT NOT NULL DEFAULT '',reason TEXT NOT NULL DEFAULT '',expected_revision INTEGER NOT NULL DEFAULT -1,result_revision INTEGER NOT NULL DEFAULT 0,idempotency_key TEXT NOT NULL DEFAULT '',detail_json TEXT NOT NULL DEFAULT '{}')");
@@ -515,8 +526,19 @@ function fleetStats(s:DurableObjectState){
     if(locked)stats.locked++;
     if(!pending&&!borrowed&&!str(row.conflict_session)&&Number(row.broken)!==1&&Number(row.damaged)!==1&&!pendingRepair&&!locked)stats.available++;
   }
-  const manual=s.storage.sql.exec<Row>("SELECT a.broken,a.damaged FROM pdam_manual_asset a JOIN pdam_manual_projection p ON p.serial=a.serial WHERE p.retired=0 AND a.merged_at=0").toArray();
-  for(const row of manual){stats.total++;if(Number(row.broken)===1)stats.broken++;if(Number(row.damaged)===1)stats.damaged++;if(Number(row.broken)!==1&&Number(row.damaged)!==1)stats.available++;}
+  const manual=s.storage.sql.exec<Row>("SELECT a.broken,a.damaged,c.asset_state,c.exterior FROM pdam_manual_asset a JOIN pdam_manual_projection p ON p.serial=a.serial LEFT JOIN pdam_asset c ON c.serial=a.serial WHERE p.retired=0 AND a.merged_at=0").toArray();
+  for(const row of manual){
+    const assetState=str(row.asset_state);
+    const isBroken=Number(row.broken)===1||str(row.exterior)==="SCREEN_BROKEN";
+    const isDamaged=Number(row.damaged)===1||assetState==="DAMAGED_AT_DC";
+    const isRepair=assetState==="SENT_FOR_REPAIR";
+    const isLent=assetState==="LENT_OUT";
+    stats.total++;
+    if(isBroken)stats.broken++;
+    if(isDamaged)stats.damaged++;
+    if(isRepair)stats.pending_repair++;
+    if(!isBroken&&!isDamaged&&!isRepair&&!isLent)stats.available++;
+  }
   return stats;
 }
 // Contract V2 KPI: mutually exclusive status buckets. PENDING_APPROVAL,
@@ -633,6 +655,7 @@ function writeCanonicalAsset(s:DurableObjectState,input:{serial:string;device_ke
   if(!["AVAILABLE","LENT_OUT","SENT_FOR_REPAIR","DAMAGED_AT_DC"].includes(nextState)||!["GOOD","SCREEN_BROKEN"].includes(nextExterior)||!(["INTACT","SCREEN_BROKEN","DAMAGED"] as string[]).includes(nextPhysical))return fail(400,"INVALID_ASSET_STATE");
   const nextRev=current+1,now=Date.now();
   q.exec("UPDATE pdam_asset SET asset_state=?,exterior=?,physical_state=?,employee_code=?,loan_session_id=?,recall_state=?,review_required=?,asset_revision=?,updated_at=? WHERE serial=?",nextState,nextExterior,nextPhysical,input.employee_code??str(row.employee),input.loan_session_id??str(row.loan_session_id),(input.recall_state??str(row.recall_state))||"IDLE",input.review_required===undefined?Number(row.review_required):input.review_required?1:0,nextRev,now,serial);
+  if(!str(row.device_key)&&first(s,"SELECT serial FROM pdam_manual_projection WHERE serial=? AND retired=0",serial))publishManualAsset(s,serial);
   q.exec("INSERT INTO pdam_asset_audit VALUES(?,?,?,?,?,?,?,?,?)",crypto.randomUUID(),str(row.asset_id),input.request_id,input.actor,input.rule,current,nextRev,now,JSON.stringify({asset_state:nextState,physical_state:nextPhysical}));
   return ok({ok:true,request_id:input.request_id,applied_rule:input.rule,asset_state:nextState,exterior:nextExterior,recall_state:(input.recall_state??str(row.recall_state))||"IDLE",review_required:input.review_required??Number(row.review_required)===1,asset_revision:nextRev,loan_session_revoked:false,tombstone_id:null,server_now_ms:now});
 }
@@ -672,17 +695,26 @@ function publishManualAsset(s:DurableObjectState,serial:string):void{
 function manualProjectionView(row:Row){
   const key=str(row.snapshot_key),rev=Number(row.state_rev);
   if(Number(row.retired)===1)return {device_key:key,state_rev:rev,deleted:true};
+  const isDamaged=Number(row.damaged)===1||str(row.condition_state)==="DAMAGED";
+  const isBroken=Number(row.broken)===1||str(row.condition_state)==="SCREEN_BROKEN";
+  const assetState=str(row.asset_state)||(isDamaged?"DAMAGED_AT_DC":"AVAILABLE");
+  const exterior=str(row.exterior)||(isBroken?"SCREEN_BROKEN":"GOOD");
+  const lifecycle=assetState==="SENT_FOR_REPAIR"||assetState==="DAMAGED_AT_DC"||isDamaged?"PENDING_REPAIR":"AVAILABLE";
+  const reviewRequired=Number(row.canonical_review_required??row.manual_review_required??0)===1;
   // This shape is accepted by Manager 1.0.15. The 0% value is a requested
   // display placeholder, with no device, battery or contact observation time.
-  return {device_key:key,state_rev:rev,serial:str(row.serial),model:"",employee:"",full_name:"",contractor:"",session:"",
-    lifecycle:Number(row.damaged)===1?"PENDING_REPAIR":"AVAILABLE",condition_state:str(row.condition_state),broken:Number(row.broken)===1,damaged:Number(row.damaged)===1,
+  return {device_key:key,state_rev:rev,asset_id:str(row.asset_id)||("manual:"+str(row.serial)),serial:str(row.serial),model:str(row.model),note:str(row.note),employee:"",full_name:"",contractor:"",session:"",
+    asset_state:assetState,exterior,asset_revision:Number(row.asset_revision||1),review_required:reviewRequired,
+    lifecycle,condition_state:str(row.condition_state),broken:Number(row.broken)===1,damaged:Number(row.damaged)===1,
     online:false,connectivity:"OFFLINE",last_sync_at:0,telemetry_v1:{battery_pct:0,charging:false,battery_at:0,contact_at:0},
     timed_lock_supported:false,delete_supported:false,reapproval_supported:false,apps:[],manual_asset_only:true};
 }
-function manualAssetView(row:Row){
+function manualAssetView(row:Row,canonical?:Row){
   const state=normalizeConditionState(row.condition_state)||deriveConditionState(Number(row.broken)===1,Number(row.damaged)===1);
   const merged=Number(row.merged_at)>0;
-  return {serial:str(row.serial),model:str(row.model),condition_state:state,broken:Number(row.broken)===1,damaged:Number(row.damaged)===1,review_required:Number(row.review_required)===1,note:str(row.note),device_key:str(row.device_key),merged,merged_at:Number(row.merged_at),created_by:str(row.created_by),created_at:Number(row.created_at),updated_at:Number(row.updated_at),borrow_locked:!merged,handover_locked:!merged,enroll_required:!merged};
+  const assetState=str(canonical?.asset_state)||(Number(row.damaged)===1||state==="DAMAGED"?"DAMAGED_AT_DC":"AVAILABLE");
+  const exterior=str(canonical?.exterior)||(Number(row.broken)===1||state==="SCREEN_BROKEN"?"SCREEN_BROKEN":"GOOD");
+  return {serial:str(row.serial),model:str(row.model),condition_state:state,broken:Number(row.broken)===1,damaged:Number(row.damaged)===1,review_required:Number(row.review_required)===1,note:str(row.note),device_key:str(row.device_key),merged,merged_at:Number(row.merged_at),created_by:str(row.created_by),created_at:Number(row.created_at),updated_at:Number(row.updated_at),borrow_locked:!merged,handover_locked:!merged,enroll_required:!merged,asset_id:str(canonical?.asset_id)||("manual:"+str(row.serial)),asset_state:assetState,exterior,asset_revision:Number(canonical?.asset_revision||1)};
 }
 // A manual asset is merged exactly once, when the matching serial is enrolled.
 // It never invents a device_key: until enrollment the row remains keyless and
@@ -1754,7 +1786,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
   }
   if(operation==="manual-assets"){
     const rows=q.exec<Row>("SELECT * FROM pdam_manual_asset ORDER BY created_at,serial LIMIT 1001").toArray();
-    return ok({assets:rows.slice(0,1000).map(manualAssetView),truncated:rows.length>1000,unmerged:rows.slice(0,1000).filter(r=>Number(r.merged_at)===0).length});
+    return ok({assets:rows.slice(0,1000).map(r=>manualAssetView(r,canonicalAsset(s,str(r.serial)))),truncated:rows.length>1000,unmerged:rows.slice(0,1000).filter(r=>Number(r.merged_at)===0).length});
   }
   if(operation==="publish-manual-assets"){
     // Worker accepts this operation only from the authenticated Owner.
@@ -1804,7 +1836,6 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     if(existing){
       if(Number(existing.merged_at)>0)return fail(409,"SERIAL_ALREADY_ENROLLED");
       q.exec("UPDATE pdam_manual_asset SET model=?,condition_state=?,broken=?,damaged=?,review_required=?,note=?,updated_at=? WHERE serial=?",model||str(existing.model),state,broken?1:0,damaged?1:0,review,note||str(existing.note),now,serial);
-      if(first(s,"SELECT serial FROM pdam_manual_projection WHERE serial=? AND retired=0",serial))publishManualAsset(s,serial);
     }else{
       q.exec("INSERT INTO pdam_manual_asset(serial,model,condition_state,broken,damaged,review_required,note,device_key,merged_at,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'',0,?,?,?)",serial,model,state,broken?1:0,damaged?1:0,review,note,actor,now,now);
     }
@@ -1813,7 +1844,8 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       const applied=writeCanonicalAsset(s,{serial,asset_state:assetState,exterior,physical_state:state,request_id:"add-asset:"+serial+"@"+now,actor,rule:"ASSET_ADD"});
       if(applied.status!==200)return applied;
     }
-    return ok({asset:manualAssetView(manualAsset(s,serial)!),created:!existing,device_key:""});
+    publishManualAsset(s,serial);
+    return ok({asset:manualAssetView(manualAsset(s,serial)!,canonicalAsset(s,serial)),created:!existing,device_key:""});
   }
   if(operation==="policy-preview"){
     const pkg=str(b.package_name),cert=str(b.cert_hash);
@@ -2159,7 +2191,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     const deleted=q.exec<Row>("SELECT device_key,state_rev FROM pdam_device_deleted WHERE state_rev>? ORDER BY state_rev LIMIT 100",stateCursor).toArray();
     // A legacy Manager cannot apply removal from its SQLite snapshot.
     // Never silently advance its cursor beyond an unapplied deletion.
-    const manual=q.exec<Row>("SELECT p.*,a.condition_state,a.broken,a.damaged FROM pdam_manual_projection p JOIN pdam_manual_asset a ON a.serial=p.serial WHERE p.state_rev>? ORDER BY p.state_rev LIMIT 100",stateCursor).toArray();
+    const manual=q.exec<Row>("SELECT p.*,a.model,a.note,a.condition_state,a.broken,a.damaged,a.review_required AS manual_review_required,c.asset_id,c.asset_state,c.exterior,c.review_required AS canonical_review_required,c.asset_revision FROM pdam_manual_projection p JOIN pdam_manual_asset a ON a.serial=p.serial LEFT JOIN pdam_asset c ON c.serial=a.serial WHERE p.state_rev>? AND (?=1 OR ?>0 OR p.retired=0) ORDER BY p.state_rev LIMIT 100",stateCursor,b.delete_v1===true?1:0,stateCursor).toArray();
     if((deleted.length||manual.some(r=>Number(r.retired)===1))&&b.delete_v1!==true)return fail(409,"PDA_MANAGER_UPGRADE_REQUIRED");
     const devices=[...live.map(d=>({...safeDevice(s,d),state_rev:Number(d.state_rev)})),...deleted.map(d=>({device_key:d.device_key,state_rev:d.state_rev,deleted:true})),...manual.map(manualProjectionView)].sort((a,b)=>Number(a.state_rev)-Number(b.state_rev)).slice(0,100);
     const delivered=events.length?Number(events[events.length-1].seq):after;
