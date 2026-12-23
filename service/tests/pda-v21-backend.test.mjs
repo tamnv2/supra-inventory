@@ -799,3 +799,222 @@ test("M5: PREVIEW/APPLY, idempotency, conflict, protected packages, partial succ
     f.db.close();
   }
 });
+
+// ============================================================================
+// GROUP 6 — Step 2D Hardening: M2 DAMAGED review_required & atomic snapshot,
+//             M5 PREVIEW_EXPIRED / tamper / SKIPPED_SCOPE_CHANGED,
+//             L7 Launcher capabilities + 0.4.13 fallback
+// ============================================================================
+
+test("M2 (2D): legacy DAMAGED backfill flags review_required, cross-checks audit, review-list, and atomic snapshot/KPI", async () => {
+  const f = createFixture();
+  try {
+    f.db.exec(`
+      CREATE TABLE pdam_device(device_key TEXT PRIMARY KEY, credential_hash TEXT NOT NULL, serial TEXT NOT NULL, model TEXT NOT NULL, state_rev INTEGER NOT NULL, loan_rev INTEGER NOT NULL DEFAULT 0, session TEXT NOT NULL DEFAULT '', employee TEXT NOT NULL DEFAULT '', full_name TEXT NOT NULL DEFAULT '', contractor TEXT NOT NULL DEFAULT '', borrowed_at INTEGER NOT NULL DEFAULT 0, return_pending INTEGER NOT NULL DEFAULT 0, last_returned_session TEXT NOT NULL DEFAULT '', conflict_session TEXT NOT NULL DEFAULT '', conflict_employee TEXT NOT NULL DEFAULT '', conflict_reason TEXT NOT NULL DEFAULT '', conflict_discard INTEGER NOT NULL DEFAULT 0, last_discarded_session TEXT NOT NULL DEFAULT '', app_hash TEXT NOT NULL DEFAULT '', apps_json TEXT NOT NULL DEFAULT '[]', policy_sent_rev INTEGER NOT NULL DEFAULT -1, policy_received_rev INTEGER NOT NULL DEFAULT -1, policy_applied_rev INTEGER NOT NULL DEFAULT -1);
+      CREATE TABLE pdam_condition(device_key TEXT PRIMARY KEY, broken INTEGER NOT NULL DEFAULT 0, damaged INTEGER NOT NULL DEFAULT 0, condition_state TEXT NOT NULL DEFAULT 'INTACT', review_required INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE pdam_condition_audit(revision INTEGER PRIMARY KEY, device_key TEXT NOT NULL, serial TEXT NOT NULL, actor TEXT NOT NULL, previous INTEGER NOT NULL, broken INTEGER NOT NULL, damaged INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL, condition_state TEXT NOT NULL DEFAULT '');
+      CREATE TABLE pdam_manual_asset(serial TEXT PRIMARY KEY, model TEXT NOT NULL DEFAULT '', condition_state TEXT NOT NULL DEFAULT 'INTACT', broken INTEGER NOT NULL DEFAULT 0, damaged INTEGER NOT NULL DEFAULT 0, review_required INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '', device_key TEXT NOT NULL DEFAULT '', merged_at INTEGER NOT NULL DEFAULT 0, created_by TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);
+    `);
+    // Device A: legacy DAMAGED with broken=0 and no prior audit -> review_required=1, exterior=GOOD
+    f.db.prepare("INSERT INTO pdam_device(device_key,credential_hash,serial,model,state_rev,loan_rev) VALUES(?,?,?,?,1,0)").run(f.key, f.hash, "SYNTHETIC-A", "NLS-MT90");
+    f.db.prepare("INSERT INTO pdam_condition VALUES(?,0,1,'DAMAGED',0,1000)").run(f.key);
+
+    // Device B: legacy DAMAGED with broken=0, but audit shows prior SCREEN_BROKEN -> exterior=SCREEN_BROKEN, review_required=1
+    f.db.prepare("INSERT INTO pdam_device(device_key,credential_hash,serial,model,state_rev,loan_rev) VALUES(?,?,?,?,2,0)").run(f.keyB, f.hashB, "SYNTHETIC-B", "NLS-MT90");
+    f.db.prepare("INSERT INTO pdam_condition VALUES(?,0,1,'DAMAGED',0,2000)").run(f.keyB);
+    f.db.prepare("INSERT INTO pdam_condition_audit VALUES(1,?,'SYNTHETIC-B','op',0,1,0,1500,'SCREEN_BROKEN')").run(f.keyB);
+
+    // Manual asset: AVAILABLE INTACT -> counts in total, available, idle; NOT in launcher_locked or ota_outdated
+    f.db.prepare("INSERT INTO pdam_manual_asset(serial,model,condition_state,broken,damaged,review_required,merged_at,created_at,updated_at) VALUES('MANUAL-AVAIL','DT50','INTACT',0,0,0,0,1000,1000)").run();
+
+    assert.equal((await f.admin("register")).status, 200);
+    const reviewList = await f.admin("asset/review-list");
+    assert.equal(reviewList.status, 200);
+    assert.equal(reviewList.body.count, 2);
+    const revA = reviewList.body.assets.find(a => a.serial === "SYNTHETIC-A");
+    const revB = reviewList.body.assets.find(a => a.serial === "SYNTHETIC-B");
+    assert.equal(revA.review_required, true);
+    assert.equal(revA.exterior, "GOOD");
+    assert.equal(revB.review_required, true);
+    assert.equal(revB.exterior, "SCREEN_BROKEN");
+
+    // Atomic snapshot_revision and server_now_ms match between sync and kpi_v21
+    const sync = await f.admin("sync", { state_cursor: 0 });
+    assert.equal(sync.status, 200);
+    assert.equal(sync.body.snapshot_revision, sync.body.kpi_v21.snapshot_revision);
+    assert.equal(sync.body.server_now_ms, sync.body.kpi_v21.server_now_ms);
+    assert.equal(sync.body.kpi_v21.total, 3);
+    assert.equal(sync.body.kpi_v21.available, 1);
+    assert.equal(sync.body.kpi_v21.idle, 1);
+    assert.equal(sync.body.kpi_v21.damaged_at_dc, 2);
+    assert.equal(sync.body.kpi_v21.launcher_locked, 2);
+    assert.equal(sync.body.kpi_v21.ota_outdated, 0);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("M5 (2D): PREVIEW_EXPIRED, actor/site mismatch, payload/cert_hash tamper rejection, SKIPPED_SCOPE_CHANGED, UNCHANGED accounting", async () => {
+  const f = createFixture();
+  try {
+    await f.admin("register");
+    await f.admin("register", { client_id: "22222222-2222-4222-8222-222222222222" }, "other-actor");
+    await f.admin("enroll", { device_key: f.key, credential_hash: f.hash });   // NLS-MT90, 0.4.14
+    await f.admin("enroll", { device_key: f.keyC, credential_hash: f.hashC }); // DT50, 0.4.14
+
+    const cert1 = "1".repeat(64);
+    const certTampered = "2".repeat(64);
+
+    // 1. Missing preview_id on APPLY -> 400 PREVIEW_REQUIRED
+    const noPreview = await f.admin("policy/batch", {
+      phase: "APPLY",
+      request_id: "pb-no-preview",
+      targets: [{ device_key: f.key, package_deny: ["com.example.a"] }],
+    });
+    assert.equal(noPreview.status, 400);
+    assert.equal(noPreview.body.error_code, "PREVIEW_REQUIRED");
+
+    // 2. Preview with site + scope, test wrong actor/site, tampered cert_hash, tampered device list
+    const prev = await f.admin("policy/batch", {
+      phase: "PREVIEW",
+      site: "DC-HN",
+      scope: { asset_state: "AVAILABLE" },
+      targets: [
+        { device_key: f.key, expected_device_policy_revision: 0, rules: [{ package_name: "com.example.app", cert_hash: cert1, allowed: true }], package_deny: ["com.example.bad"] },
+        { device_key: f.keyC, expected_device_policy_revision: 0, package_deny: [] },
+      ],
+    });
+    assert.equal(prev.status, 200);
+
+    // Wrong actor
+    const wrongActor = await f.admin("policy/batch", {
+      client_id: "22222222-2222-4222-8222-222222222222",
+      phase: "APPLY",
+      preview_id: prev.body.preview_id,
+      site: "DC-HN",
+      request_id: "pb-wrong-actor",
+    }, "other-actor");
+    assert.equal(wrongActor.status, 403);
+    assert.equal(wrongActor.body.error_code, "PREVIEW_ACTOR_OR_SITE_MISMATCH");
+
+    // Wrong site
+    const wrongSite = await f.admin("policy/batch", {
+      phase: "APPLY",
+      preview_id: prev.body.preview_id,
+      site: "DC-OTHER",
+      request_id: "pb-wrong-site",
+    });
+    assert.equal(wrongSite.status, 403);
+    assert.equal(wrongSite.body.error_code, "PREVIEW_ACTOR_OR_SITE_MISMATCH");
+
+    // Tampered cert_hash outside preview -> 409 PREVIEW_PAYLOAD_MISMATCH
+    const tamperedCert = await f.admin("policy/batch", {
+      phase: "APPLY",
+      preview_id: prev.body.preview_id,
+      site: "DC-HN",
+      request_id: "pb-tamper-cert",
+      targets: [
+        { device_key: f.key, expected_device_policy_revision: 0, rules: [{ package_name: "com.example.app", cert_hash: certTampered, allowed: true }], package_deny: ["com.example.bad"] },
+        { device_key: f.keyC, expected_device_policy_revision: 0, package_deny: [] },
+      ],
+    });
+    assert.equal(tamperedCert.status, 409);
+    assert.equal(tamperedCert.body.error_code, "PREVIEW_PAYLOAD_MISMATCH");
+
+    // Tampered target list (injecting keyB) -> 409 PREVIEW_PAYLOAD_MISMATCH
+    const tamperedTarget = await f.admin("policy/batch", {
+      phase: "APPLY",
+      preview_id: prev.body.preview_id,
+      site: "DC-HN",
+      request_id: "pb-tamper-target",
+      targets: [
+        { device_key: f.key, expected_device_policy_revision: 0, rules: [{ package_name: "com.example.app", cert_hash: cert1, allowed: true }], package_deny: ["com.example.bad"] },
+        { device_key: f.keyB, expected_device_policy_revision: 0, package_deny: [] },
+        { device_key: f.keyC, expected_device_policy_revision: 0, package_deny: [] },
+      ],
+    });
+    assert.equal(tamperedTarget.status, 409);
+    assert.equal(tamperedTarget.body.error_code, "PREVIEW_PAYLOAD_MISMATCH");
+
+    // 3. Scope changes between PREVIEW and APPLY: key becomes LENT_OUT (or DAMAGED_AT_DC) -> SKIPPED_SCOPE_CHANGED; keyC is UNCHANGED
+    const upd = await f.admin("asset/update", { serial: "SYNTHETIC-A", request_id: "scope-chg-1", expected_asset_revision: 1, physical_state: "DAMAGED", asset_state: "DAMAGED_AT_DC" });
+    assert.equal(upd.status, 200);
+
+    const applyScope = await f.admin("policy/batch", {
+      phase: "APPLY",
+      preview_id: prev.body.preview_id,
+      site: "DC-HN",
+      request_id: "pb-scope-recheck",
+    });
+    assert.equal(applyScope.status, 200);
+    assert.equal(applyScope.body.summary.selected, 2);
+    assert.equal(applyScope.body.summary.selected, applyScope.body.summary.updated + applyScope.body.summary.unchanged + applyScope.body.summary.skipped + applyScope.body.summary.failed);
+    assert.equal(applyScope.body.summary.skipped, 1);
+    assert.equal(applyScope.body.summary.unchanged, 1);
+    assert.equal(applyScope.body.results.find(r => r.device_key === f.key).status, "SKIPPED_SCOPE_CHANGED");
+    assert.equal(applyScope.body.results.find(r => r.device_key === f.keyC).status, "UNCHANGED");
+
+    // 4. PREVIEW_EXPIRED rejected
+    const prevExp = await f.admin("policy/batch", {
+      phase: "PREVIEW",
+      targets: [{ device_key: f.keyC, package_deny: ["com.example.exp"] }],
+    });
+    assert.equal(prevExp.status, 200);
+    f.db.prepare("UPDATE pdam_policy_batch_preview SET expires_at=? WHERE preview_id=?").run(Date.now() - 1000, prevExp.body.preview_id);
+    const expiredApply = await f.admin("policy/batch", {
+      phase: "APPLY",
+      preview_id: prevExp.body.preview_id,
+      request_id: "pb-expired-1",
+    });
+    assert.equal(expiredApply.status, 409);
+    assert.equal(expiredApply.body.error_code, "PREVIEW_EXPIRED");
+  } finally {
+    f.db.close();
+  }
+});
+
+test("L7 (2D): stores and returns Launcher capabilities in Manager dashboard snapshot with 0.4.13 fallback", async () => {
+  const f = createFixture();
+  try {
+    await f.admin("register");
+    await f.admin("enroll", { device_key: f.key, credential_hash: f.hash });   // 0.4.14
+    await f.admin("enroll", { device_key: f.keyB, credential_hash: f.hashB }); // 0.4.13
+
+    // 0.4.14 reports capabilities on device sync
+    const syncA = await f.device("sync", {
+      client_version: "0.4.14",
+      launcher_mode: "DEVICE_OWNER",
+      enforcement_health: "HEALTHY",
+      lock_level: "FULL_DO",
+      home_verified: true,
+      guard_connected: true,
+    }, f.key, f.token);
+    assert.equal(syncA.status, 200);
+
+    // 0.4.13 syncs WITHOUT any capability fields (backwards compatible)
+    const syncB = await f.device("sync", { client_version: "0.4.13" }, f.keyB, f.tokenB);
+    assert.equal(syncB.status, 200);
+
+    // Manager dashboard snapshot exposes accurate capabilities for A and clean null fallback for B
+    const dash = await f.admin("sync", { state_cursor: 0 });
+    assert.equal(dash.status, 200);
+    const devA = dash.body.devices.find(d => d.device_key === f.key);
+    const devB = dash.body.devices.find(d => d.device_key === f.keyB);
+
+    assert.equal(devA.launcher_mode, "DEVICE_OWNER");
+    assert.equal(devA.enforcement_health, "HEALTHY");
+    assert.equal(devA.lock_level, "FULL_DO");
+    assert.equal(devA.home_verified, true);
+    assert.equal(devA.guard_connected, true);
+    assert.equal(devA.launcher_capabilities.reported, true);
+
+    assert.equal(devB.launcher_mode, null);
+    assert.equal(devB.enforcement_health, null);
+    assert.equal(devB.home_verified, null);
+    assert.equal(devB.guard_connected, null);
+    assert.equal(devB.launcher_capabilities.reported, false);
+    assert.equal(devB.launcher_capabilities.lock_level, null);
+  } finally {
+    f.db.close();
+  }
+});

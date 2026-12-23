@@ -207,6 +207,12 @@ function init(s:DurableObjectState){
   }
   if(!hasColumn(s,"pdam_device","device_policy_revision"))q.exec("ALTER TABLE pdam_device ADD COLUMN device_policy_revision INTEGER NOT NULL DEFAULT 0");
   if(!hasColumn(s,"pdam_device","launcher_version"))q.exec("ALTER TABLE pdam_device ADD COLUMN launcher_version TEXT NOT NULL DEFAULT ''");
+  if(!hasColumn(s,"pdam_device","launcher_mode"))q.exec("ALTER TABLE pdam_device ADD COLUMN launcher_mode TEXT NOT NULL DEFAULT ''");
+  if(!hasColumn(s,"pdam_device","enforcement_health"))q.exec("ALTER TABLE pdam_device ADD COLUMN enforcement_health TEXT NOT NULL DEFAULT ''");
+  if(!hasColumn(s,"pdam_device","reported_lock_level"))q.exec("ALTER TABLE pdam_device ADD COLUMN reported_lock_level TEXT NOT NULL DEFAULT ''");
+  if(!hasColumn(s,"pdam_device","home_verified"))q.exec("ALTER TABLE pdam_device ADD COLUMN home_verified INTEGER");
+  if(!hasColumn(s,"pdam_device","guard_connected"))q.exec("ALTER TABLE pdam_device ADD COLUMN guard_connected INTEGER");
+  if(!hasColumn(s,"pdam_device","capability_updated_at"))q.exec("ALTER TABLE pdam_device ADD COLUMN capability_updated_at INTEGER NOT NULL DEFAULT 0");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_asset_migration(id INTEGER PRIMARY KEY CHECK(id=1))");
   s.storage.transactionSync(()=>{
     if(!first(s,"SELECT id FROM pdam_asset_migration WHERE id=1")){
@@ -434,8 +440,35 @@ function otpKeyMeta(s:DurableObjectState,key:string):{otp_key_version:number;otp
   const row=first(s,"SELECT otp_key_version,state FROM pdam_device_otp_key WHERE device_key=? ORDER BY CASE state WHEN 'ACTIVE' THEN 0 WHEN 'PROVISIONED' THEN 1 WHEN 'PENDING' THEN 2 WHEN 'RETIRING' THEN 3 ELSE 4 END,otp_key_version DESC LIMIT 1",key);
   return {otp_key_version:Number(row?.otp_key_version||0),otp_key_state:str(row?.state)||"NONE"};
 }
+function updateLauncherCapabilities(s:DurableObjectState,d:Row,b:Body,now:number):void{
+  const nested=(b.launcher_capabilities&&typeof b.launcher_capabilities==="object"&&!Array.isArray(b.launcher_capabilities))
+    ?(b.launcher_capabilities as Body)
+    :((b.capabilities&&typeof b.capabilities==="object"&&!Array.isArray(b.capabilities))?(b.capabilities as Body):{});
+  const pick=(k:string)=>b[k]!==undefined?b[k]:nested[k];
+  const rawMode=pick("launcher_mode"),rawHealth=pick("enforcement_health"),rawLock=pick("lock_level"),rawHome=pick("home_verified"),rawGuard=pick("guard_connected");
+  if(rawMode===undefined&&rawHealth===undefined&&rawLock===undefined&&rawHome===undefined&&rawGuard===undefined)return;
+  const cleanEnum=(v:unknown,fallback:string)=>{
+    if(typeof v!=="string")return fallback;
+    const t=v.trim();
+    return /^[A-Za-z0-9_:-]{1,64}$/.test(t)?t:fallback;
+  };
+  const nextMode=cleanEnum(rawMode,str(d.launcher_mode));
+  const nextHealth=cleanEnum(rawHealth,str(d.enforcement_health));
+  const nextLock=cleanEnum(rawLock,str(d.reported_lock_level));
+  const curHome=d.home_verified===null||d.home_verified===undefined?null:Number(d.home_verified);
+  const curGuard=d.guard_connected===null||d.guard_connected===undefined?null:Number(d.guard_connected);
+  const nextHome=typeof rawHome==="boolean"?(rawHome?1:0):curHome;
+  const nextGuard=typeof rawGuard==="boolean"?(rawGuard?1:0):curGuard;
+  const changed=nextMode!==str(d.launcher_mode)||nextHealth!==str(d.enforcement_health)||nextLock!==str(d.reported_lock_level)||nextHome!==curHome||nextGuard!==curGuard||Number(d.capability_updated_at||0)===0;
+  if(!changed)return;
+  const rev=bump(s);
+  s.storage.sql.exec(
+    "UPDATE pdam_device SET launcher_mode=?,enforcement_health=?,reported_lock_level=?,home_verified=?,guard_connected=?,capability_updated_at=?,state_rev=? WHERE device_key=?",
+    nextMode,nextHealth,nextLock,nextHome,nextGuard,now,rev,str(d.device_key),
+  );
+}
 function safeDevice(s:DurableObjectState,r:Row){
-  const {credential_hash:_secret,apps_json,last_returned_session:_returned,last_discarded_session:_discarded,...safe}=r;
+  const {credential_hash:_secret,apps_json,last_returned_session:_returned,last_discarded_session:_discarded,reported_lock_level:_repLock,capability_updated_at:_capAt,...safe}=r;
   const lock=timedLock(s,str(r.device_key));
   const cond=condition(s,str(r.device_key));
   const telemetry=first(s,"SELECT battery_pct,charging,battery_at,contact_at FROM pdam_telemetry_v1 WHERE device_key=? AND credential_hash=?",str(r.device_key),str(r.credential_hash));
@@ -447,7 +480,13 @@ function safeDevice(s:DurableObjectState,r:Row){
   const status=displayStatus(s,r);
   const otpMeta=otpKeyMeta(s,str(r.device_key));
   const pkgDeny=ownPackageDeny(s,str(r.device_key));
-  return {...safe,...otpMeta,device_policy_revision:Number(r.device_policy_revision||0),package_deny:pkgDeny,device_info:{android_version:str(info.android_version),launcher_version:str(r.launcher_version)||str(info.launcher_version),owner:owner?(Number(owner.owner_present)===1?"Có":"Không"):""},broken:cond.broken,damaged:cond.damaged,condition_state:cond.condition_state,condition_label:conditionLabel(cond.condition_state),status,status_label:statusLabel(status),review_required:cond.review_required,lifecycle:deviceLifecycle(s,r),...connectivityFor(s,r),charging:Number(r.charging||0)===1,charging_at:Number(r.charging_at||0),session_revision:Number(r.session_revision||0),...(repairView?{repair_v2:repairView}:{}),...(telemetry?{telemetry_v1:{battery_pct:Number(telemetry.battery_pct),charging:Number(telemetry.charging)===1,battery_at:Number(telemetry.battery_at),contact_at:Number(telemetry.contact_at)}}:{}),delete_supported:!!first(s,"SELECT device_key FROM pdam_delete_cap WHERE device_key=?",str(r.device_key)),delete_pending:!!deleteRequest(s,str(r.device_key)),reapproval_pending:!!reapproval(s,str(r.device_key)),reapproval_supported:!!first(s,"SELECT device_key FROM pdam_reapproval_cap WHERE device_key=?",str(r.device_key)),apps:JSON.parse(str(apps_json)||"[]"),timed_lock_supported:!!lock,lock_revision:Number(lock?.revision||0),lock_until_ms:Number(lock?.until_ms||0),lock_received_revision:Number(lock?.received_revision||0),lock_applied_revision:Number(lock?.applied_revision||0)};
+  const capMode=str(r.launcher_mode)||null;
+  const capHealth=str(r.enforcement_health)||null;
+  const capReportedLock=str(r.reported_lock_level)||null;
+  const capHome=r.home_verified===null||r.home_verified===undefined?null:Number(r.home_verified)===1;
+  const capGuard=r.guard_connected===null||r.guard_connected===undefined?null:Number(r.guard_connected)===1;
+  const capUpdatedAt=Number(r.capability_updated_at||0);
+  return {...safe,...otpMeta,device_policy_revision:Number(r.device_policy_revision||0),package_deny:pkgDeny,launcher_mode:capMode,enforcement_health:capHealth,lock_level:capReportedLock||deviceLockLevel(s,str(r.device_key)),home_verified:capHome,guard_connected:capGuard,launcher_capabilities:{reported:capUpdatedAt>0,launcher_mode:capMode,enforcement_health:capHealth,lock_level:capReportedLock,home_verified:capHome,guard_connected:capGuard,updated_at:capUpdatedAt},device_info:{android_version:str(info.android_version),launcher_version:str(r.launcher_version)||str(info.launcher_version),owner:owner?(Number(owner.owner_present)===1?"Có":"Không"):""},broken:cond.broken,damaged:cond.damaged,condition_state:cond.condition_state,condition_label:conditionLabel(cond.condition_state),status,status_label:statusLabel(status),review_required:cond.review_required,lifecycle:deviceLifecycle(s,r),...connectivityFor(s,r),charging:Number(r.charging||0)===1,charging_at:Number(r.charging_at||0),session_revision:Number(r.session_revision||0),...(repairView?{repair_v2:repairView}:{}),...(telemetry?{telemetry_v1:{battery_pct:Number(telemetry.battery_pct),charging:Number(telemetry.charging)===1,battery_at:Number(telemetry.battery_at),contact_at:Number(telemetry.contact_at)}}:{}),delete_supported:!!first(s,"SELECT device_key FROM pdam_delete_cap WHERE device_key=?",str(r.device_key)),delete_pending:!!deleteRequest(s,str(r.device_key)),reapproval_pending:!!reapproval(s,str(r.device_key)),reapproval_supported:!!first(s,"SELECT device_key FROM pdam_reapproval_cap WHERE device_key=?",str(r.device_key)),apps:JSON.parse(str(apps_json)||"[]"),timed_lock_supported:!!lock,lock_revision:Number(lock?.revision||0),lock_until_ms:Number(lock?.until_ms||0),lock_received_revision:Number(lock?.received_revision||0),lock_applied_revision:Number(lock?.applied_revision||0)};
 }
 function deviceLockLevel(s:DurableObjectState,key:string):string{
   const row=first(s,"SELECT lock_level FROM pdam_device_lock WHERE device_key=?",key);
@@ -2724,6 +2763,7 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
     }
     const apk_jobs=b.apk_v1===true?(apkIdle(s,d)?q.exec<Row>("SELECT a.*,t.status,x.kind AS delivery_kind,x.url AS delivery_url,g.download_token FROM pdam_apk a JOIN pdam_apk_target t ON a.job_id=t.job_id LEFT JOIN pdam_apk_delivery x ON x.job_id=a.job_id LEFT JOIN pdam_apk_delivery_target g ON g.job_id=a.job_id AND g.device_key=t.device_key WHERE t.device_key=? AND a.dispatched=1 AND a.cancelled=0 AND (a.expires_at>? OR (a.byte_size=0 AND t.status IN ('installing','awaiting_confirmation'))) AND (a.byte_size>0 OR (?=1 AND EXISTS(SELECT 1 FROM pdam_apk_remove_target x WHERE x.job_id=a.job_id AND x.device_key=t.device_key AND x.credential_hash=?))) AND (x.job_id IS NULL OR (?=1 AND g.credential_hash=?)) AND t.status IN ('pending','downloading','awaiting_confirmation','installing') ORDER BY a.job_id LIMIT 1",key,Date.now(),b.apk_remove_v1===true?1:0,str(d.credential_hash),b.apk_delivery_v2===true?1:0,str(d.credential_hash)).toArray().map(row=>({...apkJobManifest(row,row.delivery_kind?{kind:row.delivery_kind}:undefined),...(row.delivery_kind?{delivery_url:str(row.delivery_url),...(row.delivery_kind==="LAN"?{delivery_token:str(row.download_token)}:{})}:{}),status:str(row.status),remaining_ms:Math.max(apkRemove(row)?1:0,Number(row.expires_at)-Date.now()),...(apkRemove(row)&&Number(row.expires_at)<=Date.now()?{receipt_only:true}:{})})):[]):undefined;
     updateTelemetry(s,d,b,Date.now());
+    updateLauncherCapabilities(s,device(s,key)||d,b,Date.now());
     const session_link_qa=b.session_link_qa_v1===true?qaView(qaLink(s,key)):undefined;
     const fresh=device(s,key)||d,cond=condition(s,key),otpMeta=otpKeyMeta(s,key);
     const journalPending=b.journal_pending===true,commands=deviceCommands(s,key,Date.now(),journalPending),status=displayStatus(s,fresh);
