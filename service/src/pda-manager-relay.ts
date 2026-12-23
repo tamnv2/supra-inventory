@@ -1658,7 +1658,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
   }
   const m=manager(s,id,actor);
   if(!m)return fail(403,"MANAGER_NOT_REGISTERED");
-  if((key&&projectionKey(s,key))||(Array.isArray(b.device_keys)&&b.device_keys.some(k=>typeof k==="string"&&projectionKey(s,k))))return fail(409,"MANUAL_ASSET_NOT_ENROLLED");
+  if((operation!=="delete-device"&&key&&projectionKey(s,key))||(Array.isArray(b.device_keys)&&b.device_keys.some(k=>typeof k==="string"&&projectionKey(s,k))))return fail(409,"MANUAL_ASSET_NOT_ENROLLED");
     if(key&&reapproval(s,key)&&!["approve-device","reset-device-approval","delete-device","soft-delete"].includes(operation))return fail(409,"PDA_REAPPROVAL_PENDING");
   if(operation!=="batch"&&Array.isArray(b.device_keys)&&b.device_keys.some(k=>typeof k==="string"&&reapproval(s,k)))return fail(409,"PDA_REAPPROVAL_PENDING");
   if(operation.startsWith("apk-"))return apkAdmin(s,operation,b,actor,authHash);
@@ -2085,6 +2085,17 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
   }
   if(operation==="delete-device"){
     if(!maintenanceActor(s,actor,authHash))return fail(403,"AUTH_DENIED");
+    const proj=key?projectionKey(s,key):undefined;
+    if(proj){
+      const serial=str(proj.serial);
+      if(str(b.serial)&&str(b.serial)!==serial)return fail(409,"PDA_STATE_CHANGED");
+      const rev=bump(s),reason=str(b.reason).trim()||"admin manual asset delete";
+      q.exec("UPDATE pdam_manual_projection SET retired=1,state_rev=? WHERE snapshot_key=?",rev,key);
+      q.exec("DELETE FROM pdam_manual_asset WHERE serial=?",serial);
+      q.exec("DELETE FROM pdam_asset WHERE serial=? AND device_key=''",serial);
+      auditAdmin(s,actor,"delete-device",key,serial,reason,int(b.expected_revision),rev,str(b.idempotency_key),{manual_asset:true});
+      return ok({device_key:key,serial,deleted:true,delete_revision:rev,state_rev:rev});
+    }
     const d=device(s,key);
     if(!d||!keyRe.test(key))return fail(404,"PDA_NOT_REGISTERED");
     if(reapproval(s,key))return fail(409,"PDA_REAPPROVAL_PENDING");
