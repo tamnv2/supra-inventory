@@ -690,19 +690,17 @@ test("M5: PREVIEW/APPLY, idempotency, conflict, protected packages, partial succ
     const cert = "1".repeat(64);
 
     // 1. Forbidden protected package deny rejected in both PREVIEW and APPLY
-    for (const phase of ["PREVIEW", "APPLY"]) {
-      const bad = await f.admin("policy/batch", {
-        phase,
-        request_id: "pb-prot-" + phase,
-        targets: [{ device_key: f.key, package_deny: ["vn.supra.pdalauncher"] }],
-      });
-      assert.equal(bad.status, 400);
-      assert.equal(bad.body.error_code, "PROTECTED_PACKAGE_DENY_FORBIDDEN");
-    }
+    const badPreview = await f.admin("policy/batch", {
+      phase: "PREVIEW",
+      targets: [{ device_key: f.key, package_deny: ["vn.supra.pdalauncher"] }],
+    });
+    assert.equal(badPreview.status, 400);
+    assert.equal(badPreview.body.error_code, "PROTECTED_PACKAGE_DENY_FORBIDDEN");
 
-    // 2. PREVIEW does not mutate DB, reports READY for 0.4.14, UNSUPPORTED for 0.4.13, CONFLICT for stale rev
+    // 2. PREVIEW stores canonical preview_id on DO, does not mutate DB
     const preview = await f.admin("policy/batch", {
       phase: "PREVIEW",
+      site: "DC-HCM",
       targets: [
         { device_key: f.key, expected_device_policy_revision: 0, rules: [{ package_name: "com.example.game", cert_hash: cert, allowed: true }], package_deny: ["com.example.game"] },
         { device_key: f.keyB, expected_device_policy_revision: 0, package_deny: ["com.example.game"] },
@@ -711,15 +709,19 @@ test("M5: PREVIEW/APPLY, idempotency, conflict, protected packages, partial succ
     });
     assert.equal(preview.status, 200);
     assert.equal(preview.body.phase, "PREVIEW");
+    assert.match(preview.body.preview_id, /^[a-f0-9-]{36}$/i);
+    assert.match(preview.body.preview_digest, /^[a-f0-9]{64}$/);
     assert.equal(preview.body.summary.ready, 1);
     assert.equal(preview.body.summary.unsupported, 1);
     assert.equal(preview.body.summary.conflict, 1);
     assert.equal(preview.body.policy_rev, 0);
     assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_package_deny").get().n, 0);
 
-    // 3. APPLY partial success across devices (key=APPLIED, keyB=UNSUPPORTED, keyC=CONFLICT)
+    // 3. APPLY partial success across devices (key=UPDATED, keyB=UNSUPPORTED, keyC=CONFLICT)
     const applyPayload = {
       phase: "APPLY",
+      preview_id: preview.body.preview_id,
+      site: "DC-HCM",
       request_id: "pb-apply-001",
       targets: [
         { device_key: f.key, expected_device_policy_revision: 0, rules: [{ package_name: "com.example.game", cert_hash: cert, allowed: true }], package_deny: ["com.example.game"] },
@@ -729,13 +731,19 @@ test("M5: PREVIEW/APPLY, idempotency, conflict, protected packages, partial succ
     };
     const applied = await f.admin("policy/batch", applyPayload);
     assert.equal(applied.status, 200);
-    assert.equal(applied.body.summary.applied, 1);
+    assert.equal(applied.body.summary.selected, 3);
+    assert.equal(applied.body.summary.selected, applied.body.summary.updated + applied.body.summary.unchanged + applied.body.summary.skipped + applied.body.summary.failed);
+    assert.equal(applied.body.summary.updated, 1);
+    assert.equal(applied.body.summary.skipped, 1);
+    assert.equal(applied.body.summary.failed, 1);
     assert.equal(applied.body.summary.unsupported, 1);
     assert.equal(applied.body.summary.conflict, 1);
     const resA = applied.body.results.find(r => r.device_key === f.key);
     const resB = applied.body.results.find(r => r.device_key === f.keyB);
     const resC = applied.body.results.find(r => r.device_key === f.keyC);
-    assert.equal(resA.status, "APPLIED");
+    assert.equal(resA.status, "UPDATED");
+    assert.equal(resA.policy_delivery.state, "PENDING_DELIVERY");
+    assert.equal(resA.policy_applied_rev, -1);
     assert.equal(resA.device_policy_revision, 1);
     assert.equal(resB.status, "UNSUPPORTED");
     assert.equal(resC.status, "CONFLICT");

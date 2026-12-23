@@ -200,6 +200,7 @@ function init(s:DurableObjectState){
   q.exec("CREATE INDEX IF NOT EXISTS pdam_device_otp_key_state ON pdam_device_otp_key(device_key,state,otp_key_version DESC)");
   // V2.1 M5 package-level deny list (deny wins over allow; protected packages forbidden).
   q.exec("CREATE TABLE IF NOT EXISTS pdam_package_deny(device_key TEXT NOT NULL,package_name TEXT NOT NULL,updated_at INTEGER NOT NULL,actor TEXT NOT NULL DEFAULT '',PRIMARY KEY(device_key,package_name))");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_policy_batch_preview(preview_id TEXT PRIMARY KEY,actor TEXT NOT NULL,site TEXT NOT NULL DEFAULT '',digest TEXT NOT NULL,scope_json TEXT NOT NULL DEFAULT '{}',targets_json TEXT NOT NULL,created_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,consumed_at INTEGER NOT NULL DEFAULT 0)");
   if(!hasColumn(s,"pdam_meta","global_policy_revision")){
     q.exec("ALTER TABLE pdam_meta ADD COLUMN global_policy_revision INTEGER NOT NULL DEFAULT 0");
     q.exec("UPDATE pdam_meta SET global_policy_revision=policy_rev WHERE id=1 AND global_policy_revision=0 AND policy_rev>0");
@@ -2219,64 +2220,148 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       }
     }
     type TargetSpec={device_key:string;expected_device_policy_revision?:number;rules:{package_name:string;cert_hash:string;allowed:boolean}[];package_deny:string[];package_deny_remove:string[]};
-    const rawTargets:Body[]=Array.isArray(b.targets)?(b.targets as Body[]):Array.isArray(b.device_keys)?(b.device_keys as unknown[]).map(k=>({device_key:k,rules:b.rules,package_deny:b.package_deny,package_deny_remove:b.package_deny_remove,expected_device_policy_revision:(b.expected_revisions&&typeof b.expected_revisions==="object"&&!Array.isArray(b.expected_revisions))?(b.expected_revisions as Body)[str(k)]:undefined})):[];
-    if(!rawTargets.length||rawTargets.length>200)return {status:400,body:{error:"INVALID_POLICY_BATCH",error_code:"INVALID_POLICY_BATCH"}};
-    const targets:TargetSpec[]=[],seenKeys=new Set<string>();
-    for(const item of rawTargets){
-      if(!item||typeof item!=="object"||Array.isArray(item))return {status:400,body:{error:"INVALID_POLICY_BATCH",error_code:"INVALID_POLICY_BATCH"}};
-      const dKey=str(item.device_key);
-      if(!keyRe.test(dKey)||seenKeys.has(dKey))return {status:400,body:{error:"INVALID_POLICY_BATCH",error_code:"INVALID_POLICY_BATCH"}};
-      seenKeys.add(dKey);
-      const rules:TargetSpec["rules"]=[];
-      if(item.rules!==undefined){
-        if(!Array.isArray(item.rules)||item.rules.length>200)return {status:400,body:{error:"INVALID_POLICY",error_code:"INVALID_POLICY"}};
-        for(const r of item.rules){
-          if(!r||typeof r!=="object"||Array.isArray(r))return {status:400,body:{error:"INVALID_POLICY",error_code:"INVALID_POLICY"}};
-          const rb=r as Body,pkg=str(rb.package_name),cert=str(rb.cert_hash);
-          if(pkg.length>200||!packageRe.test(pkg)||!keyRe.test(cert)||typeof rb.allowed!=="boolean")return {status:400,body:{error:"INVALID_POLICY",error_code:"INVALID_POLICY"}};
-          if(!rb.allowed&&PROTECTED_PACKAGES.has(pkg))return {status:400,body:{error:"PROTECTED_PACKAGE_DENY_FORBIDDEN",error_code:"PROTECTED_PACKAGE_DENY_FORBIDDEN",package_name:pkg}};
-          rules.push({package_name:pkg,cert_hash:cert,allowed:rb.allowed});
+    type ScopeSpec={model?:string;asset_state?:string;site?:string};
+    const parseScope=(raw:unknown):ScopeSpec|null=>{
+      if(raw===undefined||raw===null)return {};
+      if(typeof raw!=="object"||Array.isArray(raw))return null;
+      const o=raw as Body,out:ScopeSpec={};
+      if(o.model!==undefined){const v=str(o.model).trim();if(!v||v.length>120)return null;out.model=v;}
+      if(o.asset_state!==undefined){const v=str(o.asset_state).trim().toUpperCase();if(!["AVAILABLE","LENT_OUT","SENT_FOR_REPAIR","DAMAGED_AT_DC"].includes(v))return null;out.asset_state=v;}
+      if(o.site!==undefined){const v=str(o.site).trim();if(!v||v.length>120)return null;out.site=v;}
+      return out;
+    };
+    const parseTargets=(body:Body):TargetSpec[]|Result=>{
+      const rawTargets:Body[]=Array.isArray(body.targets)?(body.targets as Body[]):Array.isArray(body.device_keys)?(body.device_keys as unknown[]).map(k=>({device_key:k,rules:body.rules,package_deny:body.package_deny,package_deny_remove:body.package_deny_remove,expected_device_policy_revision:(body.expected_revisions&&typeof body.expected_revisions==="object"&&!Array.isArray(body.expected_revisions))?(body.expected_revisions as Body)[str(k)]:undefined})):[];
+      if(!rawTargets.length||rawTargets.length>200)return {status:400,body:{error:"INVALID_POLICY_BATCH",error_code:"INVALID_POLICY_BATCH"}};
+      const parsed:TargetSpec[]=[],seenKeys=new Set<string>();
+      for(const item of rawTargets){
+        if(!item||typeof item!=="object"||Array.isArray(item))return {status:400,body:{error:"INVALID_POLICY_BATCH",error_code:"INVALID_POLICY_BATCH"}};
+        const dKey=str(item.device_key);
+        if(!keyRe.test(dKey)||seenKeys.has(dKey))return {status:400,body:{error:"INVALID_POLICY_BATCH",error_code:"INVALID_POLICY_BATCH"}};
+        seenKeys.add(dKey);
+        const rules:TargetSpec["rules"]=[];
+        if(item.rules!==undefined){
+          if(!Array.isArray(item.rules)||item.rules.length>200)return {status:400,body:{error:"INVALID_POLICY",error_code:"INVALID_POLICY"}};
+          for(const r of item.rules){
+            if(!r||typeof r!=="object"||Array.isArray(r))return {status:400,body:{error:"INVALID_POLICY",error_code:"INVALID_POLICY"}};
+            const rb=r as Body,pkg=str(rb.package_name),cert=str(rb.cert_hash);
+            if(pkg.length>200||!packageRe.test(pkg)||!keyRe.test(cert)||typeof rb.allowed!=="boolean")return {status:400,body:{error:"INVALID_POLICY",error_code:"INVALID_POLICY"}};
+            if(!rb.allowed&&PROTECTED_PACKAGES.has(pkg))return {status:400,body:{error:"PROTECTED_PACKAGE_DENY_FORBIDDEN",error_code:"PROTECTED_PACKAGE_DENY_FORBIDDEN",package_name:pkg}};
+            rules.push({package_name:pkg,cert_hash:cert,allowed:rb.allowed});
+          }
         }
-      }
-      const denyList:string[]=[];
-      if(item.package_deny!==undefined){
-        if(!Array.isArray(item.package_deny)||item.package_deny.length>200)return {status:400,body:{error:"INVALID_POLICY",error_code:"INVALID_POLICY"}};
-        for(const p of item.package_deny){
-          const pkg=str(p).trim();
-          if(PROTECTED_PACKAGES.has(pkg))return {status:400,body:{error:"PROTECTED_PACKAGE_DENY_FORBIDDEN",error_code:"PROTECTED_PACKAGE_DENY_FORBIDDEN",package_name:pkg}};
-          if(pkg.length>200||!packageRe.test(pkg))return {status:400,body:{error:"INVALID_POLICY",error_code:"INVALID_POLICY"}};
-          if(!denyList.includes(pkg))denyList.push(pkg);
+        const denyList:string[]=[];
+        if(item.package_deny!==undefined){
+          if(!Array.isArray(item.package_deny)||item.package_deny.length>200)return {status:400,body:{error:"INVALID_POLICY",error_code:"INVALID_POLICY"}};
+          for(const p of item.package_deny){
+            const pkg=str(p).trim();
+            if(PROTECTED_PACKAGES.has(pkg))return {status:400,body:{error:"PROTECTED_PACKAGE_DENY_FORBIDDEN",error_code:"PROTECTED_PACKAGE_DENY_FORBIDDEN",package_name:pkg}};
+            if(pkg.length>200||!packageRe.test(pkg))return {status:400,body:{error:"INVALID_POLICY",error_code:"INVALID_POLICY"}};
+            if(!denyList.includes(pkg))denyList.push(pkg);
+          }
         }
-      }
-      const denyRemove:string[]=[];
-      if(item.package_deny_remove!==undefined){
-        if(!Array.isArray(item.package_deny_remove)||item.package_deny_remove.length>200)return {status:400,body:{error:"INVALID_POLICY",error_code:"INVALID_POLICY"}};
-        for(const p of item.package_deny_remove){
-          const pkg=str(p).trim();
-          if(pkg.length>200||!packageRe.test(pkg))return {status:400,body:{error:"INVALID_POLICY",error_code:"INVALID_POLICY"}};
-          if(!denyRemove.includes(pkg))denyRemove.push(pkg);
+        const denyRemove:string[]=[];
+        if(item.package_deny_remove!==undefined){
+          if(!Array.isArray(item.package_deny_remove)||item.package_deny_remove.length>200)return {status:400,body:{error:"INVALID_POLICY",error_code:"INVALID_POLICY"}};
+          for(const p of item.package_deny_remove){
+            const pkg=str(p).trim();
+            if(pkg.length>200||!packageRe.test(pkg))return {status:400,body:{error:"INVALID_POLICY",error_code:"INVALID_POLICY"}};
+            if(!denyRemove.includes(pkg))denyRemove.push(pkg);
+          }
         }
+        const expRaw=item.expected_device_policy_revision??item.expected_revision;
+        const expected=expRaw!==undefined?int(expRaw):undefined;
+        if(expRaw!==undefined&&(expected===undefined||expected<0))return {status:400,body:{error:"INVALID_POLICY_BATCH",error_code:"INVALID_POLICY_BATCH"}};
+        parsed.push({
+          device_key:dKey,
+          expected_device_policy_revision:expected,
+          rules:rules.sort((a,c)=>a.package_name.localeCompare(c.package_name)||a.cert_hash.localeCompare(c.cert_hash)),
+          package_deny:denyList.sort(),
+          package_deny_remove:denyRemove.sort(),
+        });
       }
-      const expRaw=item.expected_device_policy_revision??item.expected_revision;
-      const expected=expRaw!==undefined?int(expRaw):undefined;
-      if(expRaw!==undefined&&(expected===undefined||expected<0))return {status:400,body:{error:"INVALID_POLICY_BATCH",error_code:"INVALID_POLICY_BATCH"}};
-      targets.push({device_key:dKey,expected_device_policy_revision:expected,rules,package_deny:denyList,package_deny_remove:denyRemove});
+      return parsed.sort((a,c)=>a.device_key.localeCompare(c.device_key));
+    };
+    const canonicalBatchDigest=(siteVal:string,scopeVal:ScopeSpec,list:TargetSpec[])=>sha256Sync(canonicalJson({
+      site:siteVal,
+      scope:scopeVal,
+      targets:list.map(t=>({device_key:t.device_key,expected_device_policy_revision:t.expected_device_policy_revision??null,rules:t.rules,package_deny:t.package_deny,package_deny_remove:t.package_deny_remove})),
+    }));
+    const deviceScopeMismatch=(d:Row,scopeSpec:ScopeSpec,baseline?:{model?:string}):string|null=>{
+      const dk=str(d.device_key);
+      if(reapproval(s,dk)||deleteRequest(s,dk)||activeMaintenance(s,dk))return "DEVICE_MAINTENANCE_OR_REAPPROVAL";
+      if(baseline?.model&&str(d.model)!==baseline.model)return "MODEL_CHANGED";
+      if(scopeSpec.model&&str(d.model)!==scopeSpec.model)return "SCOPE_MODEL_MISMATCH";
+      if(scopeSpec.asset_state){
+        const asset=canonicalAsset(s,str(d.serial));
+        const curState=asset?str(asset.asset_state):(str(d.session)?"LENT_OUT":damaged(s,dk)?"DAMAGED_AT_DC":"AVAILABLE");
+        if(curState!==scopeSpec.asset_state)return "SCOPE_ASSET_STATE_MISMATCH";
+      }
+      return null;
+    };
+
+    const now=Date.now(),site=str(b.site).trim().slice(0,120);
+    let targets:TargetSpec[]=[],scopeSpec:ScopeSpec={},previewId=str(b.preview_id).trim(),previewDigest="";
+    let baselines:Record<string,{model:string}>={};
+    if(phase==="PREVIEW"){
+      const parsedScope=parseScope(b.scope);
+      if(!parsedScope)return {status:400,body:{error:"INVALID_POLICY_BATCH_SCOPE",error_code:"INVALID_POLICY_BATCH_SCOPE"}};
+      scopeSpec=parsedScope;
+      const parsed=parseTargets(b);
+      if(!Array.isArray(parsed))return parsed;
+      targets=parsed;
+      previewDigest=canonicalBatchDigest(site,scopeSpec,targets);
+      for(const t of targets){const d=device(s,t.device_key);if(d)baselines[t.device_key]={model:str(d.model)};}
+    }else{
+      if(!uuidRe.test(previewId))return {status:400,body:{error:"PREVIEW_REQUIRED",error_code:"PREVIEW_REQUIRED"}};
+      const previewRow=first(s,"SELECT * FROM pdam_policy_batch_preview WHERE preview_id=?",previewId);
+      if(!previewRow)return {status:404,body:{error:"PREVIEW_NOT_FOUND",error_code:"PREVIEW_NOT_FOUND"}};
+      if(str(previewRow.actor)!==actor||str(previewRow.site)!==site){
+        return {status:403,body:{error:"PREVIEW_ACTOR_OR_SITE_MISMATCH",error_code:"PREVIEW_ACTOR_OR_SITE_MISMATCH"}};
+      }
+      if(now>=Number(previewRow.expires_at)){
+        return {status:409,body:{error:"PREVIEW_EXPIRED",error_code:"PREVIEW_EXPIRED",preview_id:previewId,expires_at:Number(previewRow.expires_at)}};
+      }
+      scopeSpec=JSON.parse(str(previewRow.scope_json)||"{}") as ScopeSpec;
+      const stored=JSON.parse(str(previewRow.targets_json)||"{}") as {targets:TargetSpec[];baselines?:Record<string,{model:string}>};
+      previewDigest=str(previewRow.digest);
+      baselines=stored.baselines||{};
+      if(b.targets!==undefined||b.device_keys!==undefined){
+        const parsed=parseTargets(b);
+        if(!Array.isArray(parsed))return parsed;
+        const incomingScope=b.scope!==undefined?parseScope(b.scope):scopeSpec;
+        if(!incomingScope)return {status:400,body:{error:"INVALID_POLICY_BATCH_SCOPE",error_code:"INVALID_POLICY_BATCH_SCOPE"}};
+        const incomingDigest=canonicalBatchDigest(site,incomingScope,parsed);
+        if(incomingDigest!==previewDigest){
+          return {status:409,body:{error:"PREVIEW_PAYLOAD_MISMATCH",error_code:"PREVIEW_PAYLOAD_MISMATCH",preview_id:previewId}};
+        }
+        targets=parsed;
+      }else{
+        targets=stored.targets||[];
+      }
     }
-    const now=Date.now(),reason=str(b.reason).trim().slice(0,500)||"policy batch "+phase.toLowerCase();
+
+    const reason=str(b.reason).trim().slice(0,500)||"policy batch "+phase.toLowerCase();
     const results:Body[]=[];
-    let appliedCount=0,readyCount=0,unsupportedCount=0,conflictCount=0,failedCount=0;
+    let updatedCount=0,unchangedCount=0,skippedCount=0,failedCount=0,readyCount=0,unsupportedCount=0,scopeChangedCount=0,conflictCount=0;
     for(let idx=0;idx<targets.length;idx++){
       const t=targets[idx],d=device(s,t.device_key);
       if(!d){failedCount++;results.push({device_key:t.device_key,status:"NOT_FOUND",error_code:"PDA_NOT_REGISTERED",applied:false});continue;}
       const ver=deviceLauncherVersion(s,t.device_key,d);
       if(ver&&compareSemver(ver,"0.4.14")<0){
-        unsupportedCount++;
+        unsupportedCount++;skippedCount++;
         results.push({device_key:t.device_key,status:"UNSUPPORTED",error_code:"UNSUPPORTED",launcher_version:ver,applied:false});
+        continue;
+      }
+      const scopeErr=deviceScopeMismatch(d,scopeSpec,phase==="APPLY"?baselines[t.device_key]:undefined);
+      if(scopeErr){
+        scopeChangedCount++;skippedCount++;
+        results.push({device_key:t.device_key,status:"SKIPPED_SCOPE_CHANGED",error_code:"SKIPPED_SCOPE_CHANGED",reason:scopeErr,applied:false});
         continue;
       }
       const curDevRev=Number(d.device_policy_revision||0);
       if(t.expected_device_policy_revision!==undefined&&t.expected_device_policy_revision!==curDevRev){
-        conflictCount++;
+        conflictCount++;failedCount++;
         results.push({device_key:t.device_key,status:"CONFLICT",error_code:"POLICY_REVISION_CONFLICT",current_device_policy_revision:curDevRev,expected_device_policy_revision:t.expected_device_policy_revision,applied:false});
         continue;
       }
@@ -2292,9 +2377,16 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
         }
       }
       const nextDenySorted=Array.from(nextDeny).sort();
+      const deliveryState={sent_rev:Number(d.policy_sent_rev),received_rev:Number(d.policy_received_rev),applied_rev:Number(d.policy_applied_rev)};
       if(phase==="PREVIEW"){
         readyCount++;
-        results.push({device_key:t.device_key,status:"READY",applied:false,will_change:willChange,current_device_policy_revision:curDevRev,next_device_policy_revision:curDevRev+(willChange?1:0),package_deny:nextDenySorted});
+        results.push({device_key:t.device_key,status:"READY",applied:false,will_change:willChange,current_device_policy_revision:curDevRev,next_device_policy_revision:curDevRev+(willChange?1:0),package_deny:nextDenySorted,policy_applied_rev:deliveryState.applied_rev});
+        continue;
+      }
+      if(!willChange){
+        unchangedCount++;
+        const curPolicyRev=Number(meta(s).policy_rev);
+        results.push({device_key:t.device_key,status:"UNCHANGED",applied:true,changed:false,device_policy_revision:curDevRev,policy_rev:curPolicyRev,package_deny:nextDenySorted,policy_applied_rev:deliveryState.applied_rev,policy_delivery:{state:deliveryState.applied_rev>=curPolicyRev?"APPLIED_ON_DEVICE":"PENDING_DELIVERY",...deliveryState,target_policy_rev:curPolicyRev,device_policy_revision:curDevRev}});
         continue;
       }
       const sp="sp_pb_"+idx;
@@ -2309,16 +2401,12 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
         for(const p of t.package_deny_remove){
           q.exec("DELETE FROM pdam_package_deny WHERE device_key=? AND package_name=?",t.device_key,p);
         }
-        let nextDevRev=curDevRev;
-        if(willChange){
-          const stateRev=bump(s,true);
-          nextDevRev=curDevRev+1;
-          q.exec("UPDATE pdam_device SET device_policy_revision=?,state_rev=? WHERE device_key=?",nextDevRev,stateRev,t.device_key);
-          auditAdmin(s,actor,"policy-batch",t.device_key,str(d.serial),reason,t.expected_device_policy_revision??-1,nextDevRev,reqId,{rules_count:t.rules.length,package_deny:nextDenySorted});
-        }
+        const stateRev=bump(s,true),nextDevRev=curDevRev+1,newPolicyRev=Number(meta(s).policy_rev);
+        q.exec("UPDATE pdam_device SET device_policy_revision=?,state_rev=? WHERE device_key=?",nextDevRev,stateRev,t.device_key);
+        auditAdmin(s,actor,"policy-batch",t.device_key,str(d.serial),reason,t.expected_device_policy_revision??-1,nextDevRev,reqId,{preview_id:previewId,rules_count:t.rules.length,package_deny:nextDenySorted});
         q.exec("RELEASE "+sp);
-        appliedCount++;
-        results.push({device_key:t.device_key,status:"APPLIED",applied:true,changed:willChange,device_policy_revision:nextDevRev,policy_rev:Number(meta(s).policy_rev),package_deny:nextDenySorted});
+        updatedCount++;
+        results.push({device_key:t.device_key,status:"UPDATED",applied:true,changed:true,device_policy_revision:nextDevRev,policy_rev:newPolicyRev,package_deny:nextDenySorted,policy_applied_rev:deliveryState.applied_rev,policy_delivery:{state:"PENDING_DELIVERY",...deliveryState,target_policy_rev:newPolicyRev,device_policy_revision:nextDevRev}});
       }catch{
         q.exec("ROLLBACK TO "+sp);
         q.exec("RELEASE "+sp);
@@ -2327,8 +2415,17 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       }
     }
     const mNow=meta(s);
-    const response=ok({phase,request_id:reqId||undefined,policy_rev:Number(mNow.policy_rev),global_policy_revision:Number(mNow.global_policy_revision||0),summary:{total:targets.length,applied:appliedCount,ready:readyCount,unsupported:unsupportedCount,conflict:conflictCount,failed:failedCount},results});
-    if(phase==="APPLY"&&idemKey)storeIdempotent(s,actor,"policy/batch",b,idemKey,response);
+    if(phase==="PREVIEW"){
+      previewId=crypto.randomUUID();
+      const ttlMs=int(b.preview_ttl_ms)>0?Math.min(Math.max(int(b.preview_ttl_ms),1000),30*60_000):10*60_000;
+      const expiresAt=now+ttlMs;
+      q.exec("DELETE FROM pdam_policy_batch_preview WHERE expires_at<=?",now-60_000);
+      q.exec("INSERT INTO pdam_policy_batch_preview(preview_id,actor,site,digest,scope_json,targets_json,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?)",previewId,actor,site,previewDigest,JSON.stringify(scopeSpec),JSON.stringify({targets,baselines}),now,expiresAt);
+      return ok({phase,preview_id:previewId,preview_digest:previewDigest,site,expires_at:expiresAt,policy_rev:Number(mNow.policy_rev),global_policy_revision:Number(mNow.global_policy_revision||0),summary:{selected:targets.length,total:targets.length,ready:readyCount,updated:0,unchanged:0,skipped:skippedCount,failed:failedCount,unsupported:unsupportedCount,scope_changed:scopeChangedCount,conflict:conflictCount},results});
+    }
+    q.exec("UPDATE pdam_policy_batch_preview SET consumed_at=? WHERE preview_id=?",now,previewId);
+    const response=ok({phase,preview_id:previewId,preview_digest:previewDigest,site,request_id:reqId,policy_rev:Number(mNow.policy_rev),global_policy_revision:Number(mNow.global_policy_revision||0),summary:{selected:targets.length,total:targets.length,updated:updatedCount,unchanged:unchangedCount,skipped:skippedCount,failed:failedCount,applied:updatedCount+unchangedCount,ready:0,unsupported:unsupportedCount,scope_changed:scopeChangedCount,conflict:conflictCount},results});
+    if(idemKey)storeIdempotent(s,actor,"policy/batch",b,idemKey,response);
     return response;
   }
   if(operation==="resolve-conflict"){
