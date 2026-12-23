@@ -4,9 +4,9 @@
 
 - [x] M2 contract mapping and `asset_update` V2.1 request/response fixtures locked;
       schema fixture validation passes for all three `asset_update` fixtures.
-- [ ] M2 canonical asset persistence, migration, reducer, routes, and KPI.
-- [ ] L1/L4 command ACK/result, notice, and 0.4.13 compatibility.
-- [ ] L8 Picker revoke outbox and kill switch.
+- [x] M2 canonical asset persistence, migration, reducer, routes, and KPI.
+- [x] L1/L4 command ACK/result, notice, and 0.4.13 compatibility.
+- [x] L8 Picker revoke outbox and kill switch.
 - [ ] L6 per-device OTP provisioning.
 - [ ] M5 two-phase batch policy and package deny.
 - [ ] Unit/contract regression suite and full verification.
