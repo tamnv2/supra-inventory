@@ -637,6 +637,23 @@ function writeCanonicalAsset(s:DurableObjectState,input:{serial:string;device_ke
   return ok({ok:true,request_id:input.request_id,applied_rule:input.rule,asset_state:nextState,exterior:nextExterior,recall_state:(input.recall_state??str(row.recall_state))||"IDLE",review_required:input.review_required??Number(row.review_required)===1,asset_revision:nextRev,loan_session_revoked:false,tombstone_id:null,server_now_ms:now});
 }
 function assetError(result:Result):Result{return result.status===409?{status:409,body:{ok:false,error_code:"CAS_CONFLICT"}}:result;}
+// add-asset accepts the V2.1 asset fields so a damaged unit is stored in one
+// atomic call. Unknown values fail closed (400) instead of reaching SQL CHECKs.
+function normalizeAssetStateInput(value:unknown):string|undefined|null{
+  const raw=str(value).trim().toUpperCase();
+  if(!raw)return undefined;
+  // M2 wire name DAMAGED_SENT_REPAIR is the canonical SENT_FOR_REPAIR bucket.
+  if(raw==="DAMAGED_SENT_REPAIR"||raw==="SENT_FOR_REPAIR")return "SENT_FOR_REPAIR";
+  return ["AVAILABLE","LENT_OUT","DAMAGED_AT_DC"].includes(raw)?raw:null;
+}
+function normalizeExteriorInput(value:unknown):string|undefined|null{
+  const raw=str(value).trim().toUpperCase();
+  if(!raw)return undefined;
+  if(raw==="INTACT"||raw==="GOOD")return "GOOD";
+  if(raw==="BROKEN_SCREEN"||raw==="SCREEN_BROKEN")return "SCREEN_BROKEN";
+  return null;
+}
+function conditionSeverity(state:ConditionState):number{return state==="DAMAGED"?2:state==="SCREEN_BROKEN"?1:0;}
 function syncCanonicalFromDevice(s:DurableObjectState,d:Row,actor:string,requestId:string,rule:string,physicalState?:ConditionState):Result|undefined{
   const row=canonicalAsset(s,str(d.serial));if(!row)return undefined;
   const c=physicalState||condition(s,str(d.device_key)).condition_state;
@@ -670,24 +687,40 @@ function manualAssetView(row:Row){
 // A manual asset is merged exactly once, when the matching serial is enrolled.
 // It never invents a device_key: until enrollment the row remains keyless and
 // both borrowing and handover remain locked.
-function mergeManualAsset(s:DurableObjectState,serialInput:unknown,deviceKey:string,actor:string):Result|undefined{
+function mergeManualAsset(s:DurableObjectState,serialInput:unknown,deviceKey:string,actor:string,modelInput?:unknown):Result|undefined{
   const serial=serialKey(serialInput);
   if(!serial)return undefined;
   const row=manualAsset(s,serial);
   if(!row||Number(row.merged_at)>0)return undefined;
   const d=device(s,deviceKey);
   if(!d)return undefined;
-  const state=normalizeConditionState(row.condition_state)||deriveConditionState(Number(row.broken)===1,Number(row.damaged)===1);
+  const manualState=normalizeConditionState(row.condition_state)||deriveConditionState(Number(row.broken)===1,Number(row.damaged)===1);
+  // The manual row can predate a real field observation on this unit. Keep the
+  // more severe state so merging never downgrades a valid DAMAGED/SCREEN_BROKEN.
+  const deviceState=condition(s,deviceKey).condition_state;
+  const state=conditionSeverity(manualState)>=conditionSeverity(deviceState)?manualState:deviceState;
   const changed=setCondition(s,d,actor,{condition_state:state,review_required:Number(row.review_required)===1});
   if(changed.status!==200)return changed;
   const now=Date.now();
   s.storage.sql.exec("UPDATE pdam_manual_asset SET device_key=?,merged_at=?,updated_at=? WHERE serial=?",deviceKey,now,now,serial);
+  // Backfill an empty manual model from the setup/redeem identity, keeping the
+  // original asset_id and never creating a duplicate row for the same serial.
+  const model=str(modelInput).trim().slice(0,120),manualModel=str(row.model).trim(),backfilled=!!model&&!manualModel;
+  if(backfilled)s.storage.sql.exec("UPDATE pdam_manual_asset SET model=? WHERE serial=?",model,serial);
+  const asset=first(s,"SELECT model FROM pdam_asset WHERE serial=?",serial);
+  if(asset&&!str(asset.model)&&(model||manualModel))s.storage.sql.exec("UPDATE pdam_asset SET model=? WHERE serial=?",model||manualModel,serial);
   if(first(s,"SELECT serial FROM pdam_manual_projection WHERE serial=? AND retired=0",serial))s.storage.sql.exec("UPDATE pdam_manual_projection SET retired=1,state_rev=? WHERE serial=?",bump(s),serial);
-  auditAdmin(s,actor,"manual-asset-merge",deviceKey,serial,"merged from manual asset",-1,Number(first(s,"SELECT state_rev FROM pdam_device WHERE device_key=?",deviceKey)?.state_rev||0),"",{condition_state:state});
+  auditAdmin(s,actor,"manual-asset-merge",deviceKey,serial,"merged from manual asset",-1,Number(first(s,"SELECT state_rev FROM pdam_device WHERE device_key=?",deviceKey)?.state_rev||0),"",{condition_state:state,model_backfilled:backfilled});
   return undefined;
 }
 function auditAdmin(s:DurableObjectState,actor:string,action:string,deviceKey:string,serial:string,reason:string,expectedRevision:number,resultRevision:number,idempotencyKey:string,detail:unknown):void{
   s.storage.sql.exec("INSERT INTO pdam_admin_audit(audit_id,at,actor,action,device_key,serial,reason,expected_revision,result_revision,idempotency_key,detail_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)",crypto.randomUUID(),Date.now(),actor,action,deviceKey,serial,reason,expectedRevision,resultRevision,idempotencyKey,JSON.stringify(detail??{}));
+}
+// Redacted, structured operational trace for a rejected borrow: only the device
+// key, error code, current loan revision and non-sensitive counters. Never
+// employee identity, tokens or credentials.
+function auditBorrowRejection(s:DurableObjectState,deviceKey:string,errorCode:string,loanRevision:number,actor:string,extra:Body):void{
+  try{auditAdmin(s,actor,"borrow-rejected",deviceKey,"",errorCode,-1,loanRevision,"",{device_key:deviceKey,error_code:errorCode,loan_revision:loanRevision,...extra});}catch{/* diagnostics must never mask the rejection */}
 }
 function canonicalJson(value:unknown):string{
   if(value===null||typeof value!=="object")return JSON.stringify(value);
@@ -1750,9 +1783,19 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
   if(operation==="add-asset"){
     const serial=serialKey(b.serial);
     if(!serial||serial.length>96||serial==="UNKNOWN")return fail(400,"INVALID_SERIAL");
+    // V2.1 fields are validated before any write and applied inside this same
+    // admin transaction, so a damaged unit never exists transiently as AVAILABLE.
+    const assetState=normalizeAssetStateInput(b.asset_state);
+    if(assetState===null)return {status:400,body:{error:"INVALID_ASSET_STATE",error_code:"INVALID_ASSET_STATE"}};
+    const exterior=normalizeExteriorInput(b.exterior!==undefined?b.exterior:b.physical_exterior);
+    if(exterior===null)return {status:400,body:{error:"INVALID_EXTERIOR",error_code:"INVALID_EXTERIOR"}};
     let state=normalizeConditionState(b.condition_state??b.condition);
+    if(!state&&exterior)state=exterior==="SCREEN_BROKEN"?"SCREEN_BROKEN":"INTACT";
+    if(!state&&assetState)state=assetState==="DAMAGED_AT_DC"?"DAMAGED":"INTACT";
     if(!state&&(typeof b.broken==="boolean"||typeof b.damaged==="boolean"))state=deriveConditionState(b.broken===true,b.damaged===true);
     if(!state)return fail(400,"INVALID_CONDITION");
+    if(exterior&&(state==="SCREEN_BROKEN")!==(exterior==="SCREEN_BROKEN"))return {status:400,body:{error:"INVALID_EXTERIOR",error_code:"INVALID_EXTERIOR"}};
+    if(assetState&&state==="DAMAGED"&&(assetState==="AVAILABLE"||assetState==="LENT_OUT"))return {status:400,body:{error:"INVALID_ASSET_STATE",error_code:"INVALID_ASSET_STATE"}};
     const broken=state==="SCREEN_BROKEN"||(state==="DAMAGED"&&b.broken===true),damaged=state==="DAMAGED";
     if((typeof b.broken==="boolean"&&b.broken!==broken)||(typeof b.damaged==="boolean"&&b.damaged!==damaged))return fail(400,"INVALID_CONDITION");
     const alreadyEnrolled=s.storage.sql.exec<Row>("SELECT device_key,serial FROM pdam_device").toArray().find(r=>serialKey(r.serial)===serial);
@@ -1762,11 +1805,15 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       if(Number(existing.merged_at)>0)return fail(409,"SERIAL_ALREADY_ENROLLED");
       q.exec("UPDATE pdam_manual_asset SET model=?,condition_state=?,broken=?,damaged=?,review_required=?,note=?,updated_at=? WHERE serial=?",model||str(existing.model),state,broken?1:0,damaged?1:0,review,note||str(existing.note),now,serial);
       if(first(s,"SELECT serial FROM pdam_manual_projection WHERE serial=? AND retired=0",serial))publishManualAsset(s,serial);
-      return ok({asset:manualAssetView(manualAsset(s,serial)!),created:false,device_key:""});
+    }else{
+      q.exec("INSERT INTO pdam_manual_asset(serial,model,condition_state,broken,damaged,review_required,note,device_key,merged_at,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'',0,?,?,?)",serial,model,state,broken?1:0,damaged?1:0,review,note,actor,now,now);
     }
-    q.exec("INSERT INTO pdam_manual_asset(serial,model,condition_state,broken,damaged,review_required,note,device_key,merged_at,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'',0,?,?,?)",serial,model,state,broken?1:0,damaged?1:0,review,note,actor,now,now);
-    canonicalAsset(s,serial);
-    return ok({asset:manualAssetView(manualAsset(s,serial)!),created:true,device_key:""});
+    const canonical=canonicalAsset(s,serial);
+    if((assetState&&str(canonical?.asset_state)!==assetState)||(exterior&&str(canonical?.exterior)!==exterior)){
+      const applied=writeCanonicalAsset(s,{serial,asset_state:assetState,exterior,physical_state:state,request_id:"add-asset:"+serial+"@"+now,actor,rule:"ASSET_ADD"});
+      if(applied.status!==200)return applied;
+    }
+    return ok({asset:manualAssetView(manualAsset(s,serial)!),created:!existing,device_key:""});
   }
   if(operation==="policy-preview"){
     const pkg=str(b.package_name),cert=str(b.cert_hash);
@@ -2055,7 +2102,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
         const condition=setCondition(s,d,actor,{broken:typeof b.broken==="boolean"?b.broken:undefined,damaged:typeof b.damaged==="boolean"?b.damaged:undefined});
         if(condition.status!==200)return condition;
       }
-      const mergedReset=mergeManualAsset(s,str(d.serial),key,actor);
+      const mergedReset=mergeManualAsset(s,str(d.serial),key,actor,str(d.model));
       if(mergedReset)return mergedReset;
       return ok({approved:true,device_key:key});
     }
@@ -2081,7 +2128,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       const condition=setCondition(s,device(s,key)!,actor,{broken:typeof b.broken==="boolean"?b.broken:undefined,damaged:typeof b.damaged==="boolean"?b.damaged:undefined});
       if(condition.status!==200)return condition;
     }
-    const merged=mergeManualAsset(s,str(pending.serial),key,actor);
+    const merged=mergeManualAsset(s,str(pending.serial),key,actor,str(pending.model));
     if(merged)return merged;
     return ok({approved:true,device_key:key});
   }
@@ -2098,7 +2145,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     if(!str(info.serial_normalized)||!str(info.model))return fail(409,"PDA_IDENTITY_INCOMPLETE");
     const rev=bump(s);
     q.exec("INSERT INTO pdam_device(device_key,credential_hash,serial,model,state_rev,loan_rev) VALUES(?,?,?,?,?,?)",key,digest,str(info.serial_normalized),str(info.model),rev,previousLoanRevision(s,key));
-    const merged=mergeManualAsset(s,str(info.serial_normalized),key,actor);
+    const merged=mergeManualAsset(s,str(info.serial_normalized),key,actor,str(info.model));
     if(merged)return merged;
     canonicalAsset(s,str(info.serial_normalized));
     return ok({device_key:key,state_rev:rev});
@@ -2855,36 +2902,50 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
     return ok({discarded:true,session:b.session});
   }
   if(operation==="borrow"||operation==="offline-borrow"){
+    const offline=operation==="offline-borrow";
+    // Pre-condition 409s stay plain failures (no offline conflict is recorded)
+    // but still carry a structured error_code and one redacted audit row.
+    const rejectEarly=(reason:string,extra:Body={})=>{
+      auditBorrowRejection(s,key,reason,Number(d.loan_rev),"",extra);
+      return {status:409,body:{error:reason,error_code:reason,...extra}};
+    };
     // Once irreversible removal is authorized, do not admit another borrower
     // until its truthful terminal receipt. An expired pending job is not a fence.
-    if(first(s,"SELECT t.job_id FROM pdam_apk_target t JOIN pdam_apk a ON a.job_id=t.job_id JOIN pdam_apk_remove_target x ON x.job_id=t.job_id AND x.device_key=t.device_key WHERE t.device_key=? AND x.credential_hash=? AND a.dispatched=1 AND a.cancelled=0 AND a.byte_size=0 AND t.status IN ('installing','awaiting_confirmation')",key,str(d.credential_hash)))return fail(409,"APK_REMOVE_IN_PROGRESS");
+    if(first(s,"SELECT t.job_id FROM pdam_apk_target t JOIN pdam_apk a ON a.job_id=t.job_id JOIN pdam_apk_remove_target x ON x.job_id=t.job_id AND x.device_key=t.device_key WHERE t.device_key=? AND x.credential_hash=? AND a.dispatched=1 AND a.cancelled=0 AND a.byte_size=0 AND t.status IN ('installing','awaiting_confirmation')",key,str(d.credential_hash)))return rejectEarly("APK_REMOVE_IN_PROGRESS");
     if(activeMaintenance(s,key)){
       const m=maintenanceRow(s,key)!;
-      if(operation!=="offline-borrow"||str(m.status)!=="REQUESTED")return fail(409,"MAINTENANCE_IN_PROGRESS");
+      if(!offline||str(m.status)!=="REQUESTED")return rejectEarly("MAINTENANCE_IN_PROGRESS");
       // A real provisional offline loan takes precedence over an unclaimed
       // maintenance request; no existing loan is closed by maintenance.
       if(!repairIntent(s,m))q.exec("UPDATE pdam_owner_maintenance SET status='ACTIVE_LOAN',updated_at=?,error_code='ACTIVE_LOAN' WHERE request_id=?",Date.now(),str(m.request_id));
     }
     const code=str(b.employee_code).trim(),requested=str(b.session);
     if(!employeeLookupRe.test(code))return fail(400,"INVALID_EMPLOYEE_CODE");
-    const offline=operation==="offline-borrow";
     if(offline&&!/^offline:[0-9]{16}$/.test(requested))return fail(400,"INVALID_OFFLINE_SESSION");
-    if(str(d.conflict_session)&&(Number(d.conflict_discard)||!offline||str(d.conflict_session)!==requested))return fail(409,"OFFLINE_CONFLICT_PENDING");
-    const reject=(status:number,reason:string)=>offline?conflict(s,d,requested,code,status,reason):fail(status,reason);
+    if(str(d.conflict_session)&&(Number(d.conflict_discard)||!offline||str(d.conflict_session)!==requested))return rejectEarly("OFFLINE_CONFLICT_PENDING",{conflict_reason:str(d.conflict_reason)||"OFFLINE_CONFLICT_PENDING"});
+    // Every rejection keeps the legacy {error} field and adds the same value as
+    // error_code plus non-sensitive operational diagnostics. Offline borrows
+    // still record the conflict through conflict() for their existing flow.
+    const reject=(status:number,reason:string,extra:Body={})=>{
+      const base=offline?conflict(s,d,requested,code,status,reason):fail(status,reason);
+      const errorCode=str((base.body as Body).error)||reason;
+      if(base.status===409)auditBorrowRejection(s,key,errorCode,Number(d.loan_rev),"",extra);
+      return {status:base.status,body:{...(base.body as Body),error_code:errorCode,...extra}};
+    };
     if(str(d.session)){
     if(operation==="offline-borrow"&&requested===str(d.session)&&code.toLowerCase()===str(d.employee).toLowerCase())
         return ok({session:d.session,loan_rev:current,employee_code:str(d.employee),full_name:str(d.full_name),contractor:str(d.contractor),session_link_allowed:employee(s,code)?.session_link_allowed===true});
-      return reject(409,"PDA_ALREADY_BORROWED");
+      return reject(409,"PDA_ALREADY_BORROWED",{active_device_count:str(d.employee)?Number(first(s,"SELECT count(*) AS n FROM pdam_device WHERE session<>'' AND lower(employee)=lower(?)",str(d.employee))?.n||0):0});
     }
-    if(int(b.expected_revision)!==current)return reject(409,"LOAN_REVISION_CONFLICT");
+    if(int(b.expected_revision)!==current)return reject(409,"LOAN_REVISION_CONFLICT",{current_loan_revision:current,expected_loan_revision:int(b.expected_revision)});
     if(offline&&(requested===str(d.last_returned_session)||requested===str(d.last_discarded_session)))return reject(409,"OFFLINE_SESSION_REPLAY");
     const e=employee(s,code);
     if(!e)return reject(404,"EMPLOYEE_NOT_ACTIVE_OR_AMBIGUOUS");
-    if(damaged(s,key))return reject(409,"PDA_DAMAGED");
+    if(damaged(s,key))return reject(409,"PDA_DAMAGED",{condition_state:condition(s,key).condition_state});
     const canonical=str(e.employee_code);
     const limit=multiDeviceLimit(s,canonical.toLowerCase());
     const count=Number(first(s,"SELECT count(*) AS n FROM pdam_device WHERE lower(employee)=lower(?) AND session<>''",canonical)?.n||0);
-    if(count>=limit)return reject(409,"EMPLOYEE_LIMIT_REACHED");
+    if(count>=limit)return reject(409,"EMPLOYEE_LIMIT_REACHED",{active_device_count:count,multi_device_limit:limit});
     const now=Date.now(),session=operation==="offline-borrow"?requested:crypto.randomUUID();
     const next={...d,session,employee:canonical,full_name:str(e.display_name),contractor:str(e.contractor_name)};
     const rev=addLoanEvent(s,next,false,now),stateRev=bump(s),sessionRev=Number(d.session_revision||0)+1;
@@ -3230,7 +3291,7 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
         const rev=bump(s);
         q.exec("INSERT INTO pdam_device(device_key,credential_hash,serial,model,state_rev,loan_rev) VALUES(?,?,?,?,?,?)",key,credential,str(info.serial_normalized),str(info.model),rev,previousLoanRevision(s,key));
       }
-      const merged=mergeManualAsset(s,str(info.serial_normalized),key,actor);
+      const merged=mergeManualAsset(s,str(info.serial_normalized),key,actor,str(info.model));
       if(merged)return merged;
       q.exec("UPDATE pdam_setup_ticket SET device_key=?,credential_hash=? WHERE ticket_hash=?",key,credential,hash);
       return ok({device_key:key,enrolled:true});

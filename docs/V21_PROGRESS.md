@@ -10,6 +10,23 @@
 - [x] L6 per-device OTP provisioning.
 - [x] M5 two-phase batch policy and package deny.
 - [x] Unit/contract regression suite and full verification.
+## Step 2E/6 — Backend V2.1 patches from RCA 4E-2
+
+Patched `service/src/pda-manager-relay.ts` only; tests extended in
+`service/tests/pda-v21-backend.test.mjs`. No contract, launcher or Manager
+behaviour was changed, and 0.4.13 Launcher / 1.0.16 Manager clients keep their
+existing wire.
+
+| # | Requirement | Change | Verification |
+| --- | --- | --- | --- |
+| 1 | Atomic `add-asset` for `asset_state`/`exterior` | `admin()` `add-asset` now accepts optional `asset_state` (`AVAILABLE`, `LENT_OUT`, `DAMAGED_AT_DC`, plus the `DAMAGED_SENT_REPAIR` alias for the `SENT_FOR_REPAIR` bucket) and `exterior`/`physical_exterior` (`INTACT`, `BROKEN_SCREEN`). Values are validated before any write and applied inside the same admin transaction, so a damaged unit is never created as `AVAILABLE`. Unknown or contradictory values return `400` with `INVALID_ASSET_STATE` / `INVALID_EXTERIOR`. `model: ""`/`null` stays optional and legacy callers are unchanged. | `2E add-asset stores asset_state/exterior atomically ...` |
+| 2 | `model` backfill when `setup/redeem` merges a manual asset | `mergeManualAsset(serial, key, actor, model?)` records the setup/redeem `model` when the manual row has none, keeps the original `asset_id`, never creates a duplicate row, and keeps the more severe of the manual/device condition so a valid field state is not overwritten. All four call sites now pass the identity model. | `2E setup/redeem merge backfills ...` |
+| 3 | Normalized `409` contract at `borrow` | Every rejection keeps the legacy `{error}` body and HTTP status, adds a distinct `error_code` (`PDA_ALREADY_BORROWED`, `LOAN_REVISION_CONFLICT`, `OFFLINE_CONFLICT_PENDING`, `PDA_DAMAGED`, `EMPLOYEE_LIMIT_REACHED`, `APK_REMOVE_IN_PROGRESS`, `MAINTENANCE_IN_PROGRESS`), and adds non-sensitive diagnostics: `current_loan_revision`/`expected_loan_revision` for revision conflicts, `active_device_count`/`multi_device_limit`/`condition_state`/`conflict_reason` elsewhere. Each rejected borrow writes one redacted `borrow-rejected` audit row with `device_key`, `error_code` and `loan_revision` only. | `2E borrow 409 exposes a distinct error_code ...` |
+
+Regression evidence (local): `node --test service/tests/pda-manager-relay.test.mjs
+service/tests/pda-v21-backend.test.mjs` -> 86 tests, 86 pass, 0 fail.
+
+Still not claimed: no deployment, OTA, provider mutation or field/Owner PASS.
 
 
 Scope: reconcile the locked PDA/Manager specification and contract tree against

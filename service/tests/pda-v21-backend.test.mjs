@@ -1018,3 +1018,226 @@ test("L7 (2D): stores and returns Launcher capabilities in Manager dashboard sna
     f.db.close();
   }
 });
+// ============================================================================
+// GROUP 7 - Step 2E: atomic add-asset asset fields, manual-merge model backfill,
+// and normalized borrow 409 contracts (RCA 4E-2).
+// ============================================================================
+
+test("2E add-asset stores asset_state/exterior atomically and fails closed on unknown values", async () => {
+  const f = createFixture();
+  try {
+    await f.admin("register");
+    await f.admin("enroll", { device_key: f.key, credential_hash: f.hash });
+
+    // No model + explicit damaged state: one call, one canonical asset, rev=1.
+    const damaged = await f.admin("add-asset", { serial: "ATOMICDMG01", asset_state: "DAMAGED_AT_DC" });
+    assert.equal(damaged.status, 200);
+    assert.equal(damaged.body.asset.model, "");
+    assert.equal(damaged.body.asset.condition_state, "DAMAGED");
+    const row = f.db.prepare("SELECT * FROM pdam_asset WHERE serial='ATOMICDMG01'").get();
+    assert.equal(row.asset_state, "DAMAGED_AT_DC");
+    assert.equal(row.exterior, "GOOD");
+    assert.equal(row.physical_state, "DAMAGED");
+    assert.equal(row.asset_revision, 1);
+    assert.equal(row.model, "");
+    assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_asset WHERE serial='ATOMICDMG01'").get().n, 1);
+    // The unit never exists transiently as AVAILABLE: no corrective write needed.
+    assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_asset_audit WHERE asset_id='manual:ATOMICDMG01'").get().n, 0);
+
+    // exterior/physical_exterior + the DAMAGED_SENT_REPAIR alias for repair.
+    const repair = await f.admin("add-asset", { serial: "ATOMICREP01", physical_exterior: "BROKEN_SCREEN", asset_state: "DAMAGED_SENT_REPAIR" });
+    assert.equal(repair.status, 200);
+    assert.equal(repair.body.asset.condition_state, "SCREEN_BROKEN");
+    const repairRow = f.db.prepare("SELECT * FROM pdam_asset WHERE serial='ATOMICREP01'").get();
+    assert.equal(repairRow.asset_state, "SENT_FOR_REPAIR");
+    assert.equal(repairRow.exterior, "SCREEN_BROKEN");
+    // This one needed a canonical correction, so exactly one additive audit row exists.
+    const repairAudit = f.db.prepare("SELECT rule,detail_json FROM pdam_asset_audit WHERE asset_id='manual:ATOMICREP01'").all();
+    assert.equal(repairAudit.length, 1);
+    assert.equal(repairAudit[0].rule, "ASSET_ADD");
+    assert.equal(JSON.parse(repairAudit[0].detail_json).asset_state, "SENT_FOR_REPAIR");
+
+    const ok1 = await f.admin("add-asset", { serial: "ATOMICOK01", asset_state: "AVAILABLE", exterior: "INTACT" });
+    assert.equal(ok1.status, 200);
+    const okRow = f.db.prepare("SELECT * FROM pdam_asset WHERE serial='ATOMICOK01'").get();
+    assert.equal(okRow.asset_state, "AVAILABLE");
+    assert.equal(okRow.exterior, "GOOD");
+
+    // Exact KPI equality: 1 enrolled idle device + 3 manual assets.
+    const kpi = (await f.admin("sync", { state_cursor: 0 })).body.kpi_v21;
+    assert.equal(kpi.total, 4);
+    assert.equal(kpi.total, kpi.available + kpi.in_use + kpi.damaged_at_dc + kpi.sent_for_repair);
+    assert.equal(kpi.damaged_at_dc, 1);
+    assert.equal(kpi.sent_for_repair, 1);
+    assert.equal(kpi.available, 2);
+    assert.equal(kpi.in_use, 0);
+    assert.equal(kpi.unavailable, 2);
+    // Manual assets never enter launcher_locked / ota_outdated.
+    assert.equal(kpi.launcher_locked, 0);
+    assert.equal(kpi.ota_outdated, 0);
+
+    // Fail closed on unknown values with nothing persisted.
+    const badState = await f.admin("add-asset", { serial: "ATOMICBAD01", asset_state: "LOST_IN_SPACE" });
+    assert.equal(badState.status, 400);
+    assert.equal(badState.body.error_code, "INVALID_ASSET_STATE");
+    assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_manual_asset WHERE serial='ATOMICBAD01'").get().n, 0);
+    assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_asset WHERE serial='ATOMICBAD01'").get().n, 0);
+
+    const badExterior = await f.admin("add-asset", { serial: "ATOMICBAD02", exterior: "MELTED" });
+    assert.equal(badExterior.status, 400);
+    assert.equal(badExterior.body.error_code, "INVALID_EXTERIOR");
+    assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_manual_asset WHERE serial='ATOMICBAD02'").get().n, 0);
+
+    // Contradictory physical combination is rejected before any write.
+    const contradiction = await f.admin("add-asset", { serial: "ATOMICBAD03", condition_state: "INTACT", exterior: "BROKEN_SCREEN" });
+    assert.equal(contradiction.status, 400);
+    assert.equal(contradiction.body.error_code, "INVALID_EXTERIOR");
+    assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_manual_asset WHERE serial='ATOMICBAD03'").get().n, 0);
+
+    // Legacy clients that omit asset_state keep working unchanged.
+    const legacy = await f.admin("add-asset", { serial: "ATOMICLEGACY01", model: "DT50", condition_state: "DAMAGED" });
+    assert.equal(legacy.status, 200);
+    assert.equal(legacy.body.asset.model, "DT50");
+    assert.equal(f.db.prepare("SELECT asset_state FROM pdam_asset WHERE serial='ATOMICLEGACY01'").get().asset_state, "DAMAGED_AT_DC");
+    assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_asset_audit WHERE asset_id='manual:ATOMICLEGACY01'").get().n, 0);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("2E setup/redeem merge backfills a missing manual model, keeps one asset_id and preserves a valid field state", async () => {
+  const f = createFixture();
+  try {
+    await f.admin("register");
+    await f.admin("enroll", { device_key: f.key, credential_hash: f.hash });
+    // The PDA registry carries the setup/redeem identity for the manual serial.
+    f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(
+      JSON.stringify({ serial_normalized: "SYNTHETICD", model: "DT50", launcher_version: "0.4.14" }),
+      "pda_registry:" + f.keyC,
+    );
+
+    // Manual asset created WITHOUT a model, then the same serial is enrolled.
+    const added = await f.admin("add-asset", { serial: "SYNTHETICD", condition_state: "INTACT" });
+    assert.equal(added.status, 200);
+    assert.equal(added.body.asset.model, "");
+    assert.equal(added.body.asset.merged, false);
+    assert.equal((await f.admin("sync", { state_cursor: 0 })).body.kpi_v21.total, 2);
+
+    // A real field observation already recorded on this unit must survive the merge.
+    f.db.prepare("INSERT INTO pdam_condition(device_key,broken,damaged,condition_state,review_required,updated_at) VALUES(?,0,1,'DAMAGED',0,?)").run(f.keyC, Date.now());
+
+    const ticket = "a".repeat(64);
+    const ticketHash = createHash("sha256").update(ticket).digest("hex");
+    assert.equal((await f.admin("setup-ticket", { serial: "SYNTHETICD", ticket_hash: ticketHash })).status, 200);
+    const redeem = await f.call("setup", "redeem", { ticket, device_key: f.keyC, credential_hash: f.hashC }, {});
+    assert.equal(redeem.status, 200);
+    assert.equal(redeem.body.enrolled, true);
+
+    // The manual row merges into the existing device and keeps its asset_id.
+    const manual = f.db.prepare("SELECT * FROM pdam_manual_asset WHERE serial='SYNTHETICD'").get();
+    assert.equal(manual.model, "DT50");
+    assert.equal(manual.device_key, f.keyC);
+    assert.ok(Number(manual.merged_at) > 0);
+    const assetRows = f.db.prepare("SELECT * FROM pdam_asset WHERE serial='SYNTHETICD'").all();
+    assert.equal(assetRows.length, 1);
+    assert.equal(assetRows[0].asset_id, "manual:SYNTHETICD");
+    assert.equal(assetRows[0].model, "DT50");
+    assert.equal(assetRows[0].asset_state, "AVAILABLE");
+    // The merge never downgrades the device to the stale INTACT manual state.
+    assert.equal(f.db.prepare("SELECT condition_state FROM pdam_condition WHERE device_key=?").get(f.keyC).condition_state, "DAMAGED");
+    assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_admin_audit WHERE action='manual-asset-merge'").get().n, 1);
+
+    // One device, one canonical asset: no duplicate counting across the KPIs.
+    const kpi = (await f.admin("sync", { state_cursor: 0 })).body.kpi_v21;
+    assert.equal(kpi.total, 2);
+    assert.equal(kpi.total, kpi.available + kpi.in_use + kpi.damaged_at_dc + kpi.sent_for_repair);
+    assert.equal(kpi.available, 2);
+    assert.equal(kpi.idle, 2);
+    assert.equal(kpi.launcher_locked, 0);
+    assert.equal(kpi.ota_outdated, 0);
+    assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_device WHERE serial='SYNTHETICD'").get().n, 1);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("2E borrow 409 exposes a distinct error_code per branch with revision diagnostics and redacted audit", async () => {
+  const f = createFixture();
+  try {
+    await f.admin("register");
+    await f.admin("enroll", { device_key: f.key, credential_hash: f.hash });
+    await f.admin("enroll", { device_key: f.keyB, credential_hash: f.hashB });
+    await f.admin("enroll", { device_key: f.keyC, credential_hash: f.hashC });
+
+    // LOAN_REVISION_CONFLICT carries both revisions so a Launcher can resync.
+    const stale = await f.device("borrow", { employee_code: "NV001", expected_revision: 5 });
+    assert.equal(stale.status, 409);
+    assert.equal(stale.body.error_code, "LOAN_REVISION_CONFLICT");
+    assert.equal(stale.body.error, "LOAN_REVISION_CONFLICT");
+    assert.equal(stale.body.current_loan_revision, 0);
+    assert.equal(stale.body.expected_loan_revision, 5);
+
+    // EMPLOYEE_LIMIT_REACHED carries an operational summary only.
+    const first = await f.device("borrow", { employee_code: "NV001", expected_revision: 0 });
+    assert.equal(first.status, 200);
+    const limit = await f.device("borrow", { employee_code: "NV001", expected_revision: 0 }, f.keyB, f.tokenB);
+    assert.equal(limit.status, 409);
+    assert.equal(limit.body.error_code, "EMPLOYEE_LIMIT_REACHED");
+    assert.equal(limit.body.active_device_count, 1);
+    assert.equal(limit.body.multi_device_limit, 1);
+
+    // PDA_ALREADY_BORROWED on the same device, with a non-sensitive count.
+    const already = await f.device("borrow", { employee_code: "NV002", expected_revision: 0 });
+    assert.equal(already.status, 409);
+    assert.equal(already.body.error_code, "PDA_ALREADY_BORROWED");
+    assert.equal(already.body.active_device_count, 1);
+
+    // PDA_DAMAGED keeps the legacy body plus a condition hint.
+    await f.admin("return", { device_key: f.key, session: first.body.session, expected_revision: first.body.loan_rev });
+    await f.device("return-ack", { session: first.body.session, expected_revision: first.body.loan_rev });
+    await f.admin("condition-review", { device_key: f.key, condition_state: "DAMAGED", reason: "screen failure" });
+    const damaged = await f.device("borrow", { employee_code: "NV001", expected_revision: 2 });
+    assert.equal(damaged.status, 409);
+    assert.equal(damaged.body.error_code, "PDA_DAMAGED");
+    assert.equal(damaged.body.condition_state, "DAMAGED");
+
+    // APK_REMOVE_IN_PROGRESS is fenced before any other borrow precondition.
+    const jobId = "1".repeat(64);
+    f.db.prepare("INSERT INTO pdam_apk VALUES(?,?,?,?,?,?,?,?,?,?,?)").run(
+      jobId, "operator", "com.example.app", 2, "a".repeat(64), "b".repeat(64), 0, Date.now() + 600000, 1, 0, "[]",
+    );
+    f.db.prepare("INSERT INTO pdam_apk_target(job_id,device_key,status) VALUES(?,?,'installing')").run(jobId, f.keyB);
+    f.db.prepare("INSERT INTO pdam_apk_remove_target(job_id,device_key,credential_hash) VALUES(?,?,?)").run(jobId, f.keyB, f.hashB);
+    const apk = await f.device("borrow", { employee_code: "NV002", expected_revision: 0 }, f.keyB, f.tokenB);
+    assert.equal(apk.status, 409);
+    assert.equal(apk.body.error_code, "APK_REMOVE_IN_PROGRESS");
+
+    // MAINTENANCE_IN_PROGRESS keeps its own code on an idle, undamaged unit.
+    f.db.prepare("INSERT INTO pdam_owner_maintenance(request_id,device_key,actor,auth_hash,loan_rev,expires_at,status,created_at,updated_at,error_code,target_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)").run(
+      "req-2e", f.keyC, "owner", "h".repeat(64), 0, Date.now() + 600000, "CLAIMED", Date.now(), Date.now(), "", "{}",
+    );
+    const maintenance = await f.device("borrow", { employee_code: "NV002", expected_revision: 0 }, f.keyC, f.tokenC);
+    assert.equal(maintenance.status, 409);
+    assert.equal(maintenance.body.error_code, "MAINTENANCE_IN_PROGRESS");
+
+    // Each 409 wrote one redacted audit row: device_key, error_code, revision.
+    const audits = f.db.prepare("SELECT device_key,reason,detail_json FROM pdam_admin_audit WHERE action='borrow-rejected' ORDER BY at").all();
+    assert.equal(audits.length, 6);
+    for (const audit of audits) {
+      const detail = JSON.parse(audit.detail_json);
+      assert.equal(detail.error_code, audit.reason);
+      assert.equal(detail.device_key, audit.device_key);
+      assert.equal(typeof detail.loan_revision, "number");
+      assert.equal(detail.employee_code, undefined);
+      assert.equal(detail.token, undefined);
+      assert.doesNotMatch(audit.detail_json, /NV00|credential|secret/i);
+    }
+    assert.deepEqual(
+      [...new Set(audits.map((a) => a.reason))].sort(),
+      ["APK_REMOVE_IN_PROGRESS", "EMPLOYEE_LIMIT_REACHED", "LOAN_REVISION_CONFLICT", "MAINTENANCE_IN_PROGRESS", "PDA_ALREADY_BORROWED", "PDA_DAMAGED"],
+    );
+  } finally {
+    f.db.close();
+  }
+});
+
