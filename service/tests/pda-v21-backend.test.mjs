@@ -1,0 +1,1243 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { createHash, createHmac } from "node:crypto";
+import { readFileSync, readdirSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { handlePdaManagerRelay } from "../src/pda-manager-relay.ts";
+
+const __dirname = fileURLToPath(new URL(".", import.meta.url));
+const CONTRACT_DIR = resolve(__dirname, "../../contracts/pda-v21");
+
+function createFixture(options = {}) {
+  const db = new DatabaseSync(":memory:");
+  const q = {
+    exec(sql, ...args) {
+      const stmt = db.prepare(sql);
+      if (/^\s*(SELECT|PRAGMA)/i.test(sql)) return { toArray: () => stmt.all(...args) };
+      const info = stmt.run(...args);
+      return { toArray: () => [], changes: Number(info?.changes || 0) };
+    },
+  };
+  const state = {
+    storage: {
+      sql: q,
+      transactionSync(fn) {
+        db.exec("BEGIN IMMEDIATE");
+        try {
+          const v = fn();
+          db.exec("COMMIT");
+          return v;
+        } catch (e) {
+          db.exec("ROLLBACK");
+          throw e;
+        }
+      },
+    },
+  };
+  db.exec(`
+    CREATE TABLE users(
+      employee_code TEXT,
+      display_name TEXT,
+      contractor_name TEXT,
+      status TEXT,
+      role TEXT,
+      user_id TEXT,
+      role_override TEXT,
+      firebase_uid TEXT,
+      android_session_generation INTEGER DEFAULT 0,
+      android_session_device_id TEXT,
+      android_session_started_at TEXT,
+      updated_at TEXT
+    );
+    CREATE TABLE app_config(key TEXT PRIMARY KEY, value_json TEXT);
+    INSERT INTO users(employee_code,display_name,contractor_name,status,role,user_id,role_override,firebase_uid,android_session_generation,android_session_device_id,android_session_started_at)
+      VALUES
+        ('NV001','Synthetic A','Test','ACTIVE','PICKER','picker:nv001',NULL,'uid-nv001',1,'pda-dev-a','2026-01-01T00:00:00.000Z'),
+        ('NV002','Synthetic B','Test','ACTIVE','PICKER','picker:nv002',NULL,'uid-nv002',1,'pda-dev-b','2026-01-01T00:00:00.000Z'),
+        ('ADM01','Admin One','Test','ACTIVE','ADMIN','admin:adm01',NULL,'uid-adm01',0,NULL,NULL);
+  `);
+  const key = "a".repeat(64);
+  const keyB = "b".repeat(64);
+  const keyC = "d".repeat(64);
+  const token = "c".repeat(64);
+  const tokenB = "e".repeat(64);
+  const tokenC = "f".repeat(64);
+  const hash = createHash("sha256").update(token).digest("hex");
+  const hashB = createHash("sha256").update(tokenB).digest("hex");
+  const hashC = createHash("sha256").update(tokenC).digest("hex");
+  if (!options.skipDefaultRegistry) {
+    db.prepare("INSERT INTO app_config VALUES(?,?)").run("pda_registry:" + key, JSON.stringify({ serial_normalized: "SYNTHETIC-A", model: "NLS-MT90", launcher_version: options.launcherVersionA ?? "0.4.14" }));
+    db.prepare("INSERT INTO app_config VALUES(?,?)").run("pda_registry:" + keyB, JSON.stringify({ serial_normalized: "SYNTHETIC-B", model: "NLS-MT90", launcher_version: options.launcherVersionB ?? "0.4.13" }));
+    db.prepare("INSERT INTO app_config VALUES(?,?)").run("pda_registry:" + keyC, JSON.stringify({ serial_normalized: "SYNTHETIC-C", model: "DT50", launcher_version: options.launcherVersionC ?? "0.4.14" }));
+  }
+  const call = async (kind, op, body, headers = {}) => {
+    const r = await handlePdaManagerRelay(
+      state,
+      new Request(`https://core/pda-manager/v1/${kind}/${op}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...headers },
+        body: JSON.stringify(body),
+      }),
+    );
+    return { status: r.status, headers: r.headers, body: await r.json() };
+  };
+  const admin = (op, body = {}, actor = "operator") =>
+    call("admin", op, { client_id: "11111111-1111-4111-8111-111111111111", ...body }, { "x-pdam-actor": actor });
+  const device = (op, body = {}, devKey = key, devToken = token) =>
+    call("device", op, body, { "x-pdam-device": devKey, "x-pdam-token": devToken });
+  return { db, state, admin, device, call, key, keyB, keyC, token, tokenB, tokenC, hash, hashB, hashC };
+}
+
+// ---- RFC 4226 & OTP algorithm helpers for contract vector verification ----
+function rfc4226Truncate(mac, digits = 6) {
+  const offset = mac[mac.length - 1] & 0x0f;
+  const binCode =
+    ((mac[offset] & 0x7f) << 24) |
+    ((mac[offset + 1] & 0xff) << 16) |
+    ((mac[offset + 2] & 0xff) << 8) |
+    (mac[offset + 3] & 0xff);
+  return String(binCode % 10 ** digits).padStart(digits, "0");
+}
+function uint64Be(step) {
+  const buf = Buffer.alloc(8);
+  buf.writeBigUInt64BE(BigInt(step));
+  return buf;
+}
+function first8BytesMod(mac, digits) {
+  const val = mac.readBigUInt64BE(0) % BigInt(10 ** digits);
+  return val.toString().padStart(digits, "0");
+}
+
+// ---- Minimal JSON Schema 2020-12 structural validator for contract fixtures ----
+function validateNode(value, schema, defs, path = "$") {
+  if (!schema || typeof schema !== "object") return;
+  if (schema.$ref) {
+    const refName = schema.$ref.split("/").pop();
+    const target = defs[refName];
+    assert.ok(target, `Missing $ref definition ${schema.$ref} at ${path}`);
+    return validateNode(value, target, defs, path);
+  }
+  if (schema.type) {
+    const types = Array.isArray(schema.type) ? schema.type : [schema.type];
+    const actual = value === null ? "null" : Array.isArray(value) ? "array" : typeof value === "number" && Number.isInteger(value) ? "integer" : typeof value;
+    const okType = types.includes(actual) || (types.includes("number") && actual === "integer");
+    assert.ok(okType, `${path}: expected type ${types.join("|")}, got ${actual}`);
+  }
+  if (schema.const !== undefined) assert.deepEqual(value, schema.const, `${path}: const mismatch`);
+  if (schema.enum) assert.ok(schema.enum.includes(value), `${path}: ${value} not in enum ${JSON.stringify(schema.enum)}`);
+  if (typeof value === "string" && schema.pattern) assert.match(value, new RegExp(schema.pattern), `${path}: pattern mismatch`);
+  if (typeof value === "number") {
+    if (schema.minimum !== undefined) assert.ok(value >= schema.minimum, `${path}: ${value} < minimum ${schema.minimum}`);
+    if (schema.maximum !== undefined) assert.ok(value <= schema.maximum, `${path}: ${value} > maximum ${schema.maximum}`);
+  }
+  if (Array.isArray(value)) {
+    if (schema.maxItems !== undefined) assert.ok(value.length <= schema.maxItems, `${path}: array length > ${schema.maxItems}`);
+    if (schema.items) value.forEach((item, i) => validateNode(item, schema.items, defs, `${path}[${i}]`));
+  }
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    if (Array.isArray(schema.required)) {
+      for (const req of schema.required) {
+        assert.ok(Object.prototype.hasOwnProperty.call(value, req), `${path}: missing required key "${req}"`);
+      }
+    }
+    if (schema.properties) {
+      for (const [k, propSchema] of Object.entries(schema.properties)) {
+        if (Object.prototype.hasOwnProperty.call(value, k)) validateNode(value[k], propSchema, defs, `${path}.${k}`);
+      }
+    }
+  }
+}
+
+// ============================================================================
+// CONTRACT FIXTURES & OTP VECTORS (100% match against contracts/pda-v21/)
+// ============================================================================
+
+test("Contract manifest SHA-256 and all fixtures in contracts/pda-v21/ validate 100%", () => {
+  const manifest = JSON.parse(readFileSync(join(CONTRACT_DIR, "contract-manifest.json"), "utf8"));
+  const common = JSON.parse(readFileSync(join(CONTRACT_DIR, "schemas/common.json"), "utf8"));
+  const defs = common.$defs || {};
+
+  for (const [relPath, entry] of Object.entries(manifest.files)) {
+    const rawBuf = readFileSync(join(CONTRACT_DIR, relPath));
+    const lfBuf = Buffer.from(rawBuf.toString("utf8").replace(/\r\n/g, "\n"), "utf8");
+    const shaRaw = createHash("sha256").update(rawBuf).digest("hex");
+    const shaLf = createHash("sha256").update(lfBuf).digest("hex");
+    assert.ok(shaRaw === entry.sha256 || shaLf === entry.sha256, `SHA-256 mismatch for ${relPath}`);
+    assert.ok(rawBuf.byteLength === entry.size_bytes || lfBuf.byteLength === entry.size_bytes, `Size mismatch for ${relPath}`);
+  }
+
+  const fixtureFiles = readdirSync(join(CONTRACT_DIR, "fixtures")).filter(f => f.endsWith(".json"));
+  assert.ok(fixtureFiles.length >= 20, "Expected complete fixture set");
+  for (const file of fixtureFiles) {
+    const data = JSON.parse(readFileSync(join(CONTRACT_DIR, "fixtures", file), "utf8"));
+    if (file === "device-keys.json") {
+      assert.ok(Array.isArray(data.devices) || typeof data === "object");
+      continue;
+    }
+    const [endpoint, variant] = file.replace(/\.json$/, "").split(".");
+    const schema = JSON.parse(readFileSync(join(CONTRACT_DIR, "schemas", `${endpoint}.json`), "utf8"));
+    if (variant === "request") {
+      validateNode(data, schema.request, defs, `${file}`);
+    } else if (variant === "success" || variant === "apply_success") {
+      validateNode(data, schema.response, defs, `${file}`);
+    } else {
+      assert.equal(data.ok, false, `${file}: error fixture must have ok=false`);
+      assert.equal(typeof data.error_code, "string", `${file}: error_code must be string`);
+      assert.equal(typeof data.http_status, "number", `${file}: http_status must be number`);
+    }
+  }
+});
+
+test("OTP vectors match 100% across all 5 arrays including leading-zero padding", () => {
+  const vectors = JSON.parse(readFileSync(join(CONTRACT_DIR, "otp-vectors.json"), "utf8"));
+  const requiredArrays = ["totp", "offline_exit", "legacy_admin_recovery", "v21_device_totp", "v21_recovery_4to6"];
+  for (const name of requiredArrays) {
+    assert.ok(Array.isArray(vectors[name]) && vectors[name].length > 0, `Missing vector array ${name}`);
+  }
+
+  let leadingZeroChecked = 0;
+
+  // 1. totp (legacy HMAC-SHA256 + authenticator HMAC-SHA1)
+  for (const v of vectors.totp) {
+    const key = Buffer.from(v.secret_hex, "hex");
+    assert.equal(Math.floor(v.trusted_time_ms / (v.period_seconds * 1000)), v.step);
+    const counter = uint64Be(v.step);
+    const legacy = rfc4226Truncate(createHmac("sha256", key).update(counter).digest(), v.digits);
+    const authSeed = createHmac("sha256", key).update("SUPRA-PDA-AUTHENTICATOR-FLEET-V1", "ascii").digest();
+    const auth = rfc4226Truncate(createHmac("sha1", authSeed).update(counter).digest(), v.digits);
+    assert.equal(legacy, v.expected_legacy, `${v.id} legacy mismatch`);
+    assert.equal(auth, v.expected_authenticator, `${v.id} authenticator mismatch`);
+    if (legacy.startsWith("0") || auth.startsWith("0")) leadingZeroChecked++;
+  }
+
+  // 2. offline_exit (8-digit HMAC-SHA256 — strict match on all 3 contract vectors + canonical Java/Rust 00370867)
+  for (const v of vectors.offline_exit) {
+    const key = Buffer.from(v.secret_hex, "hex");
+    assert.equal(key.byteLength, 32, `${v.id} key length`);
+    assert.match(v.device_key, /^[a-f0-9]{64}$/, `${v.id} device_key`);
+    assert.match(v.challenge, /^\d{16}$/, `${v.id} challenge`);
+    const msg = `SUPRA-PDA-UNLOCK-V1\n${v.device_key}\n${v.challenge}\n${v.employee_code}`;
+    const code = first8BytesMod(createHmac("sha256", key).update(msg, "utf8").digest(), v.digits);
+    assert.equal(code, v.expected_code, `${v.id} mismatch`);
+    assert.equal(code.length, 8);
+  }
+  const canonicalExitKey = Buffer.from(Array.from({ length: 32 }, (_, i) => i));
+  const canonicalExitMsg = `SUPRA-PDA-UNLOCK-V1\n${"a".repeat(64)}\n0123456789012345\nNV001`;
+  const canonicalExitCode = first8BytesMod(createHmac("sha256", canonicalExitKey).update(canonicalExitMsg, "utf8").digest(), 8);
+  assert.equal(canonicalExitCode, "00370867", "OfflineUnlockCode Java/Rust canonical vector mismatch (leading-zero %08d)");
+  leadingZeroChecked++;
+
+  // 3. legacy_admin_recovery (6-digit HMAC-SHA256)
+  for (const v of vectors.legacy_admin_recovery) {
+    const key = Buffer.from(v.fleet_key_hex, "hex");
+    const msg = `SUPRA-PDA-ADMIN-RECOVERY-V2\n${v.device_key}\n${v.challenge_4_digits}`;
+    const code = first8BytesMod(createHmac("sha256", key).update(msg, "utf8").digest(), v.digits);
+    assert.equal(code, v.expected_code, `${v.id} mismatch`);
+    assert.equal(code.length, 6);
+    if (code.startsWith("0")) leadingZeroChecked++;
+  }
+
+  // 4. v21_device_totp (6-digit per-device HMAC-SHA256 RFC4226)
+  for (const v of vectors.v21_device_totp) {
+    const key = Buffer.from(v.device_otp_key_hex, "hex");
+    assert.equal(key.byteLength, 32);
+    assert.equal(Math.floor(v.trusted_time_ms / (v.period_seconds * 1000)), v.step);
+    const prefix = Buffer.from(`SUPRA-PDA-OTP-V21-TOTP\n${v.device_key}\n${v.otp_key_version}\n`, "utf8");
+    const mac = createHmac("sha256", key).update(Buffer.concat([prefix, uint64Be(v.step)])).digest();
+    const code = rfc4226Truncate(mac, v.digits);
+    assert.equal(code, v.expected_code, `${v.id} mismatch`);
+    assert.equal(code.length, 6);
+    if (code.startsWith("0")) leadingZeroChecked++;
+  }
+
+  // 5. v21_recovery_4to6 (6-digit per-device HMAC-SHA256 RFC4226, CLOCK_UNTRUSTED)
+  for (const v of vectors.v21_recovery_4to6) {
+    const key = Buffer.from(v.device_otp_key_hex, "hex");
+    assert.equal(key.byteLength, 32);
+    const msg = `SUPRA-PDA-OTP-V21-REC4\n${v.device_key}\n${v.serial}\n${v.otp_key_version}\n${v.challenge_4_digits}`;
+    const code = rfc4226Truncate(createHmac("sha256", key).update(msg, "utf8").digest(), v.digits);
+    assert.equal(code, v.expected_code, `${v.id} mismatch`);
+    assert.equal(code.length, 6);
+    if (code.startsWith("0")) leadingZeroChecked++;
+  }
+
+  assert.ok(leadingZeroChecked >= 5, `Expected leading-zero padding vectors verified, got ${leadingZeroChecked}`);
+});
+
+// ============================================================================
+// GROUP 1 — M2: Additive backfill, dual projection, CAS conflict, KPI hard equalities
+// ============================================================================
+
+test("M2: additive backfill preserves legacy precedence and starts at asset_revision=1", async () => {
+  const f = createFixture();
+  try {
+    // Seed legacy tables BEFORE relay init runs
+    f.db.exec(`
+      CREATE TABLE pdam_device(device_key TEXT PRIMARY KEY, credential_hash TEXT NOT NULL, serial TEXT NOT NULL, model TEXT NOT NULL, state_rev INTEGER NOT NULL, loan_rev INTEGER NOT NULL DEFAULT 0, session TEXT NOT NULL DEFAULT '', employee TEXT NOT NULL DEFAULT '', full_name TEXT NOT NULL DEFAULT '', contractor TEXT NOT NULL DEFAULT '', borrowed_at INTEGER NOT NULL DEFAULT 0, return_pending INTEGER NOT NULL DEFAULT 0, last_returned_session TEXT NOT NULL DEFAULT '', conflict_session TEXT NOT NULL DEFAULT '', conflict_employee TEXT NOT NULL DEFAULT '', conflict_reason TEXT NOT NULL DEFAULT '', conflict_discard INTEGER NOT NULL DEFAULT 0, last_discarded_session TEXT NOT NULL DEFAULT '', app_hash TEXT NOT NULL DEFAULT '', apps_json TEXT NOT NULL DEFAULT '[]', policy_sent_rev INTEGER NOT NULL DEFAULT -1, policy_received_rev INTEGER NOT NULL DEFAULT -1, policy_applied_rev INTEGER NOT NULL DEFAULT -1);
+      CREATE TABLE pdam_condition(device_key TEXT PRIMARY KEY, broken INTEGER NOT NULL DEFAULT 0, damaged INTEGER NOT NULL DEFAULT 0, condition_state TEXT NOT NULL DEFAULT 'INTACT', review_required INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0, updated_by TEXT NOT NULL DEFAULT '');
+      CREATE TABLE pdam_manual_asset(serial TEXT PRIMARY KEY, model TEXT NOT NULL DEFAULT '', condition_state TEXT NOT NULL DEFAULT 'INTACT', broken INTEGER NOT NULL DEFAULT 0, damaged INTEGER NOT NULL DEFAULT 0, review_required INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '', device_key TEXT NOT NULL DEFAULT '', merged_at INTEGER NOT NULL DEFAULT 0, created_by TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);
+    `);
+    f.db.prepare("INSERT INTO pdam_device(device_key,credential_hash,serial,model,state_rev,loan_rev,session,employee,full_name,contractor,borrowed_at) VALUES(?,?,?,?,1,1,'sess-1','NV001','Synthetic A','Test',1000)").run(f.key, f.hash, "SYNTHETIC-A", "NLS-MT90");
+    f.db.prepare("INSERT INTO pdam_condition VALUES(?,1,0,'SCREEN_BROKEN',0,1000,'op')").run(f.key);
+    f.db.prepare("INSERT INTO pdam_device(device_key,credential_hash,serial,model,state_rev,loan_rev) VALUES(?,?,?,?,2,0)").run(f.keyB, f.hashB, "SYNTHETIC-B", "NLS-MT90");
+    f.db.prepare("INSERT INTO pdam_condition VALUES(?,0,1,'DAMAGED',1,1000,'op')").run(f.keyB);
+    f.db.prepare("INSERT INTO pdam_manual_asset(serial,model,condition_state,broken,damaged,merged_at,created_at,updated_at) VALUES('MANUAL-01','DT50','DAMAGED',0,1,0,1000,1000)").run();
+
+    assert.equal((await f.admin("register")).status, 200);
+    const rows = f.db.prepare("SELECT * FROM pdam_asset ORDER BY serial").all();
+    const bySerial = Object.fromEntries(rows.map(r => [r.serial, r]));
+    // Active loan + SCREEN_BROKEN => LENT_OUT + SCREEN_BROKEN, rev=1
+    assert.equal(bySerial["SYNTHETIC-A"].asset_state, "LENT_OUT");
+    assert.equal(bySerial["SYNTHETIC-A"].exterior, "SCREEN_BROKEN");
+    assert.equal(bySerial["SYNTHETIC-A"].asset_revision, 1);
+    // Idle DAMAGED => DAMAGED_AT_DC + GOOD, rev=1
+    assert.equal(bySerial["SYNTHETIC-B"].asset_state, "DAMAGED_AT_DC");
+    assert.equal(bySerial["SYNTHETIC-B"].exterior, "GOOD");
+    assert.equal(bySerial["SYNTHETIC-B"].asset_revision, 1);
+    // Manual asset => DAMAGED_AT_DC, empty device_key, rev=1
+    assert.equal(bySerial["MANUAL-01"].asset_state, "DAMAGED_AT_DC");
+    assert.equal(bySerial["MANUAL-01"].device_key, "");
+    assert.equal(bySerial["MANUAL-01"].asset_revision, 1);
+
+    // Manual asset must NOT be counted in launcher_locked or ota_outdated
+    const sync = await f.admin("sync", { state_cursor: 0 });
+    const kpi = sync.body.kpi_v21;
+    assert.equal(kpi.total, 3);
+    assert.equal(kpi.total, kpi.available + kpi.in_use + kpi.damaged_at_dc + kpi.sent_for_repair);
+    assert.ok(kpi.idle <= kpi.available);
+    // Only 2 enrolled devices are non-AVAILABLE (SYNTHETIC-A LENT_OUT, SYNTHETIC-B DAMAGED_AT_DC); MANUAL-01 excluded
+    assert.equal(kpi.launcher_locked, 2);
+    assert.equal(kpi.ota_outdated, 0);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("M2: dual projection (legacy condition-review + V2.1 asset/update), CAS conflict, and 5 KPI hard equalities", async () => {
+  const f = createFixture();
+  try {
+    assert.equal((await f.admin("register")).status, 200);
+    assert.equal((await f.admin("enroll", { device_key: f.key, credential_hash: f.hash })).status, 200);
+    assert.equal((await f.admin("enroll", { device_key: f.keyB, credential_hash: f.hashB })).status, 200);
+    assert.equal((await f.admin("add-asset", { serial: "MANUAL-02", model: "DT50", condition_state: "DAMAGED" })).status, 200);
+
+    // V2.1 canonical asset/update increments asset_revision
+    const u1 = await f.admin("asset/update", { serial: "SYNTHETIC-A", request_id: "m2-req-1", expected_asset_revision: 1, physical_state: "SCREEN_BROKEN" });
+    assert.equal(u1.status, 200);
+    assert.equal(u1.body.asset_revision, 2);
+    assert.equal(u1.body.exterior, "SCREEN_BROKEN");
+
+    // CAS conflict on stale expected_asset_revision
+    const conflict = await f.admin("asset/update", { serial: "SYNTHETIC-A", request_id: "m2-req-2", expected_asset_revision: 1, physical_state: "INTACT" });
+    assert.equal(conflict.status, 409);
+    assert.equal(conflict.body.error_code, "CAS_CONFLICT");
+
+    // Legacy condition-review also updates canonical projection & increments asset_revision
+    const legacy = await f.admin("condition-review", { device_key: f.key, condition_state: "DAMAGED", reason: "drop test" });
+    assert.equal(legacy.status, 200);
+    const assetRow = f.db.prepare("SELECT * FROM pdam_asset WHERE serial='SYNTHETIC-A'").get();
+    assert.equal(assetRow.asset_state, "DAMAGED_AT_DC");
+    assert.equal(assetRow.asset_revision, 3);
+    assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_asset_audit").get().n, 2);
+
+    // Verify manual asset materialized and verify 5 hard KPI equalities
+    const sync = await f.admin("sync", { state_cursor: 0 });
+    const kpi = sync.body.kpi_v21;
+    // 1. Exact partition sum
+    assert.equal(kpi.total, kpi.available + kpi.in_use + kpi.damaged_at_dc + kpi.sent_for_repair);
+    // 2. Non-negative buckets
+    assert.ok(kpi.available >= 0 && kpi.in_use >= 0 && kpi.damaged_at_dc >= 0 && kpi.sent_for_repair >= 0);
+    // 3. idle <= available
+    assert.ok(kpi.idle >= 0 && kpi.idle <= kpi.available);
+    // 4. launcher_locked <= total - available (only enrolled non-available devices)
+    assert.ok(kpi.launcher_locked >= 0 && kpi.launcher_locked <= kpi.total - kpi.available);
+    // 5. ota_outdated >= 0 and never includes manual assets
+    assert.equal(kpi.ota_outdated, 0);
+    assert.equal(kpi.launcher_locked, 1);
+  } finally {
+    f.db.close();
+  }
+});
+
+// ============================================================================
+// GROUP 2 — L1/L4: command-ack, REASSIGN_REVOKE_LOCK, notice terminal/remaining_ms, <0.4.14 compat
+// ============================================================================
+
+test("L1/L4: command-ack fields, REASSIGN_REVOKE_LOCK, terminal notice dismissed, remaining_ms > 0, 0.4.13 compat", async () => {
+  const f = createFixture();
+  try {
+    await f.admin("register");
+    await f.admin("enroll", { device_key: f.key, credential_hash: f.hash });
+    await f.admin("enroll", { device_key: f.keyB, credential_hash: f.hashB });
+
+    // Notice: remaining_ms > 0, displayed -> dismissed is terminal, dismissed before displayed rejected
+    const noticeId = "11111111-aaaa-4bbb-8ccc-222222222222";
+    assert.equal((await f.admin("notice-send", { message_id: noticeId, text: "Shift check", ttl_minutes: 5, device_keys: [f.keyB] })).status, 200);
+    const snap0413 = await f.device("sync", { notice_v1: true, client_version: "0.4.13" }, f.keyB, f.tokenB);
+    assert.equal(snap0413.status, 200);
+    assert.equal(Array.isArray(snap0413.body.notices), true);
+    assert.equal(snap0413.body.notices.length, 1);
+    assert.ok(snap0413.body.notices[0].remaining_ms > 0);
+    assert.equal(snap0413.body.notices[0].dismissed, false);
+
+    // Dismiss before display rejected
+    const earlyDismiss = await f.device("notice-ack", { message_id: noticeId, stage: "dismissed" }, f.keyB, f.tokenB);
+    assert.equal(earlyDismiss.status, 409);
+    // Display then dismiss -> terminal
+    assert.equal((await f.device("notice-ack", { message_id: noticeId, stage: "displayed" }, f.keyB, f.tokenB)).status, 200);
+    assert.equal((await f.device("notice-ack", { message_id: noticeId, stage: "dismissed" }, f.keyB, f.tokenB)).status, 200);
+    const afterDismiss = await f.device("sync", { notice_v1: true, client_version: "0.4.13" }, f.keyB, f.tokenB);
+    assert.equal(afterDismiss.body.notices.length, 0);
+
+    // L1: command-ack condition_matched, execute_allowed, duplicate
+    const loan = await f.device("borrow", { employee_code: "NV001", expected_revision: 0 }, f.key, f.token);
+    assert.equal(loan.status, 200);
+    const sent = await f.admin("command-send", {
+      device_key: f.key,
+      command_type: "RECALL_LOAN",
+      expected_loan_session_id: loan.body.session,
+      expected_revision: loan.body.loan_rev,
+      reason: "recall test",
+      idempotency_key: "cmd-l1-001",
+    });
+    assert.equal(sent.status, 200);
+    const cmd = (await f.device("commands", {}, f.key, f.token)).body.commands[0];
+
+    // First ACK matching condition
+    const ack1 = await f.device("command-ack", {
+      command_id: cmd.command_id,
+      stage: "ACK",
+      observed_loan_session_id: loan.body.session,
+      observed_revision: loan.body.loan_rev,
+    }, f.key, f.token);
+    assert.equal(ack1.status, 200);
+    assert.equal(ack1.body.condition_matched, true);
+    assert.equal(ack1.body.execute_allowed, true);
+    assert.equal(ack1.body.duplicate, false);
+
+    // Duplicate ACK
+    const ackDup = await f.device("command-ack", {
+      command_id: cmd.command_id,
+      stage: "ACK",
+      observed_loan_session_id: loan.body.session,
+      observed_revision: loan.body.loan_rev,
+    }, f.key, f.token);
+    assert.equal(ackDup.status, 200);
+    assert.equal(ackDup.body.duplicate, true);
+
+    // Direct command-send of REASSIGN_REVOKE_LOCK is forbidden
+    const directRevoke = await f.admin("command-send", {
+      device_key: f.key,
+      command_type: "REASSIGN_REVOKE_LOCK",
+      reason: "direct forbidden",
+      idempotency_key: "cmd-l1-002",
+    });
+    assert.equal(directRevoke.status, 400);
+
+    // Reassign from PDA A -> PDA B emits REASSIGN_REVOKE_LOCK on PDA A
+    const reassigned = await f.admin("reassign", {
+      from_device_key: f.key,
+      to_device_key: f.keyB,
+      employee_code: "NV001",
+      expected_from_revision: loan.body.loan_rev,
+      expected_to_revision: 0,
+      reason: "swap broken battery",
+      idempotency_key: "reassign-l1-001",
+    });
+    assert.equal(reassigned.status, 200);
+    const cmdsA = (await f.device("commands", {}, f.key, f.token)).body.commands;
+    assert.ok(cmdsA.some(c => c.command_type === "REASSIGN_REVOKE_LOCK"));
+  } finally {
+    f.db.close();
+  }
+});
+
+// ============================================================================
+// GROUP 3 — L8: Hard Session Binding, leading-zero MNV, AMBIGUOUS_IDENTITY,
+//             NO_VERIFIED_BINDING, PDA B safety (SKIPPED_NEWER_SESSION),
+//             idempotency key, FENCE_PENDING -> COMPLETED, kill-switch
+// ============================================================================
+
+test("L8: hard Session Binding, PDA B safety, NO_VERIFIED_BINDING, AMBIGUOUS_IDENTITY, leading-zero MNV, idempotency key & kill-switch", async () => {
+  const f = createFixture();
+  try {
+    await f.admin("register");
+    await f.admin("enroll", { device_key: f.key, credential_hash: f.hash });
+    await f.admin("enroll", { device_key: f.keyB, credential_hash: f.hashB });
+
+    // 1. Verified Session Binding + exact 4-tuple CAS -> COMPLETED & bumps generation
+    const loan1 = await f.device("borrow", { employee_code: "NV001", expected_revision: 0 });
+    assert.equal(loan1.status, 200);
+    const bind1 = await f.device("session-bind", {
+      loan_session_id: loan1.body.session,
+      android_session_device_id: "pda-dev-a",
+      android_session_generation: 1,
+    });
+    assert.equal(bind1.status, 200);
+    assert.equal(bind1.body.bound, true);
+    assert.equal(bind1.body.user_id, "picker:nv001");
+    assert.equal(bind1.body.firebase_uid, "uid-nv001");
+
+    await f.admin("return", { device_key: f.key, session: loan1.body.session, expected_revision: loan1.body.loan_rev });
+    await f.device("return-ack", { session: loan1.body.session, expected_revision: loan1.body.loan_rev });
+    const row1 = f.db.prepare("SELECT status, idempotency_key FROM pdam_picker_revoke_outbox WHERE loan_session_id=?").get(loan1.body.session);
+    assert.equal(row1.status, "PENDING");
+    assert.match(row1.idempotency_key, /^pdam-exit:v1:[a-f0-9]{64}$/);
+
+    const dispatched = await f.admin("picker-revoke-outbox", { limit: 10 });
+    assert.equal(dispatched.status, 200);
+    assert.equal(dispatched.body.results[0].status, "COMPLETED");
+    assert.equal(dispatched.body.results[0].idempotency_key, row1.idempotency_key);
+    const uAfter = f.db.prepare("SELECT android_session_generation, android_session_device_id FROM users WHERE user_id='picker:nv001'").get();
+    assert.equal(uAfter.android_session_generation, 2);
+    assert.equal(uAfter.android_session_device_id, null);
+
+    // 2. No verified binding -> NO_VERIFIED_BINDING (Launcher still exits normally; no kick by MNV)
+    f.db.prepare("UPDATE users SET android_session_generation=2, android_session_device_id='pda-dev-a' WHERE user_id='picker:nv001'").run();
+    const loan2 = await f.device("borrow", { employee_code: "NV001", expected_revision: loan1.body.loan_rev + 1 });
+    assert.equal(loan2.status, 200);
+    assert.equal((await f.admin("return", { device_key: f.key, session: loan2.body.session, expected_revision: loan2.body.loan_rev })).status, 200);
+    assert.equal((await f.device("return-ack", { session: loan2.body.session, expected_revision: loan2.body.loan_rev })).status, 200);
+    assert.equal(f.db.prepare("SELECT status FROM pdam_picker_revoke_outbox WHERE loan_session_id=?").get(loan2.body.session).status, "NO_VERIFIED_BINDING");
+    // Session untouched because binding was not verified
+    assert.equal(f.db.prepare("SELECT android_session_device_id FROM users WHERE user_id='picker:nv001'").get().android_session_device_id, "pda-dev-a");
+
+    // 3. Protect PDA B even if offline PDA clock is wrong: binding was (gen=3, pda-dev-a),
+    //    then user logs into PDA B (gen=4, pda-dev-b) BEFORE late EXIT dispatch -> SKIPPED_NEWER_SESSION
+    f.db.prepare("UPDATE users SET android_session_generation=3, android_session_device_id='pda-dev-a', android_session_started_at='2026-01-01T00:00:00.000Z' WHERE user_id='picker:nv001'").run();
+    const loan3 = await f.device("borrow", { employee_code: "NV001", expected_revision: loan2.body.loan_rev + 1 });
+    assert.equal(loan3.status, 200);
+    assert.equal((await f.device("session-bind", { loan_session_id: loan3.body.session, android_session_device_id: "pda-dev-a", android_session_generation: 3 })).status, 200);
+    await f.admin("force-return", {
+      device_key: f.key,
+      expected_revision: f.db.prepare("SELECT state_rev FROM pdam_device WHERE device_key=?").get(f.key).state_rev,
+      reason: "force return test",
+      idempotency_key: "force-ret-l8-001",
+    });
+    // User logs into PDA B with an older/skewed timestamp — binding check must STILL protect PDA B!
+    f.db.prepare("UPDATE users SET android_session_generation=4, android_session_device_id='pda-dev-b', android_session_started_at='2025-01-01T00:00:00.000Z' WHERE user_id='picker:nv001'").run();
+    const dispB = await f.admin("picker-revoke-outbox", { limit: 10 });
+    assert.equal(dispB.body.results[0].status, "SKIPPED_NEWER_SESSION");
+    assert.equal(f.db.prepare("SELECT android_session_device_id, android_session_generation FROM users WHERE user_id='picker:nv001'").get().android_session_device_id, "pda-dev-b");
+    assert.equal(f.db.prepare("SELECT android_session_generation FROM users WHERE user_id='picker:nv001'").get().android_session_generation, 4);
+
+    // 4. NO_ACTIVE_SESSION when Android session already cleared before dispatch
+    f.db.prepare("UPDATE users SET android_session_generation=5, android_session_device_id='pda-dev-b' WHERE user_id='picker:nv002'").run();
+    const loan4 = await f.device("borrow", { employee_code: "NV002", expected_revision: 0 }, f.keyB, f.tokenB);
+    assert.equal(loan4.status, 200);
+    assert.equal((await f.device("session-bind", { loan_session_id: loan4.body.session, android_session_device_id: "pda-dev-b", android_session_generation: 5 }, f.keyB, f.tokenB)).status, 200);
+    assert.equal((await f.admin("return", { device_key: f.keyB, session: loan4.body.session, expected_revision: loan4.body.loan_rev })).status, 200);
+    assert.equal((await f.device("return-ack", { session: loan4.body.session, expected_revision: loan4.body.loan_rev }, f.keyB, f.tokenB)).status, 200);
+    f.db.prepare("UPDATE users SET android_session_device_id=NULL WHERE user_id='picker:nv002'").run();
+    const dispNoActive = await f.admin("picker-revoke-outbox", { limit: 10 });
+    assert.equal(dispNoActive.body.results[0].status, "NO_ACTIVE_SESSION");
+
+    // 5. Leading-zero MNV preserved as string ('00123') + FENCE_PENDING -> COMPLETED
+    f.db.prepare("INSERT INTO users(employee_code,display_name,contractor_name,status,role,user_id,role_override,firebase_uid,android_session_generation,android_session_device_id,android_session_started_at) VALUES('00123','Leading Zero','Test','ACTIVE','PICKER','picker:00123',NULL,'uid-00123',7,'pda-dev-00123','2026-01-01T00:00:00.000Z')").run();
+    const loanZero = await f.device("borrow", { employee_code: "00123", expected_revision: loan3.body.loan_rev + 1 });
+    assert.equal(loanZero.status, 200);
+    assert.equal(loanZero.body.employee_code, "00123");
+    assert.equal((await f.device("session-bind", { loan_session_id: loanZero.body.session, android_session_device_id: "pda-dev-00123", android_session_generation: 7 })).status, 200);
+    await f.admin("return", { device_key: f.key, session: loanZero.body.session, expected_revision: loanZero.body.loan_rev });
+    await f.device("return-ack", { session: loanZero.body.session, expected_revision: loanZero.body.loan_rev });
+    const dispFence = await f.admin("picker-revoke-outbox", { limit: 10, fence_deferred: true });
+    assert.equal(dispFence.body.results[0].status, "FENCE_PENDING");
+    const acked = await f.admin("picker-revoke-outbox", { action: "fence-ack", outbox_id: dispFence.body.results[0].outbox_id, outcome: "COMPLETED" });
+    assert.equal(acked.body.updated, true);
+    assert.equal(acked.body.status, "COMPLETED");
+    assert.equal(f.db.prepare("SELECT android_session_generation FROM users WHERE user_id='picker:00123'").get().android_session_generation, 8);
+
+    // 6. AMBIGUOUS_IDENTITY: duplicate active accounts with same MNV -> NEVER LIMIT 1, skip revoke
+    f.db.prepare("INSERT INTO users(employee_code,display_name,contractor_name,status,role,user_id,role_override,firebase_uid,android_session_generation,android_session_device_id) VALUES('00123','Duplicate Zero','Test','ACTIVE','PICKER','picker:00123-dup',NULL,'uid-00123-dup',2,'pda-dev-dup')").run();
+    // Simulate a loan whose employee becomes ambiguous before exit
+    f.db.prepare("UPDATE pdam_device SET session='sess-ambig', employee='00123', return_pending=1, loan_rev=loan_rev+1 WHERE device_key=?").run(f.key);
+    const curRev = f.db.prepare("SELECT loan_rev FROM pdam_device WHERE device_key=?").get(f.key).loan_rev;
+    assert.equal((await f.device("return-ack", { session: "sess-ambig", expected_revision: curRev })).status, 200);
+    assert.equal(f.db.prepare("SELECT status FROM pdam_picker_revoke_outbox WHERE loan_session_id='sess-ambig'").get().status, "AMBIGUOUS_IDENTITY");
+    assert.equal(f.db.prepare("SELECT android_session_device_id FROM users WHERE user_id='picker:00123-dup'").get().android_session_device_id, "pda-dev-dup");
+
+    // 7. Kill-switch durable: disable -> no new outbox row created on loan end
+    const countBefore = f.db.prepare("SELECT COUNT(*) AS n FROM pdam_picker_revoke_outbox").get().n;
+    assert.equal((await f.admin("picker-revoke-config", { enabled: false })).body.enabled, false);
+    const loan5 = await f.device("borrow", { employee_code: "NV002", expected_revision: loan4.body.loan_rev + 1 }, f.keyB, f.tokenB);
+    assert.equal(loan5.status, 200);
+    assert.equal((await f.admin("return", { device_key: f.keyB, session: loan5.body.session, expected_revision: loan5.body.loan_rev })).status, 200);
+    assert.equal((await f.device("return-ack", { session: loan5.body.session, expected_revision: loan5.body.loan_rev }, f.keyB, f.tokenB)).status, 200);
+    assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_picker_revoke_outbox").get().n, countBefore);
+  } finally {
+    f.db.close();
+  }
+});
+
+// ============================================================================
+// GROUP 4 — L6: Zero-touch Offline OTP Provisioning lifecycle, no-store, no-leak, 0.4.13 compat
+// ============================================================================
+
+test("L6: per-device OTP lifecycle (PENDING->PROVISIONED->ACTIVE->RETIRING->REVOKED), Cache-Control: no-store, no-leak, 0.4.13 compat", async () => {
+  const f = createFixture();
+  try {
+    await f.admin("register");
+    await f.admin("register", { client_id: "22222222-2222-4222-8222-222222222222" }, "admin:adm01");
+    await f.admin("register", { client_id: "33333333-3333-4333-8333-333333333333" }, "picker:nv001");
+    await f.admin("enroll", { device_key: f.key, credential_hash: f.hash });
+    await f.admin("enroll", { device_key: f.keyB, credential_hash: f.hashB });
+
+    // Legacy 0.4.13 fleet-key path still works independently
+    const fleet = await f.admin("fleet-key");
+    assert.equal(fleet.status, 200);
+    assert.match(fleet.body.secret, /^[a-f0-9]{64}$/);
+    const sync0413 = await f.device("sync", { fleet_version: 0, client_version: "0.4.13" }, f.keyB, f.tokenB);
+    assert.equal(sync0413.status, 200);
+    assert.equal(sync0413.body.fleet_secret, fleet.body.secret);
+
+    // Non-operator (PICKER) rejected from admin otp/provision
+    const denied = await f.admin("otp/provision", { client_id: "33333333-3333-4333-8333-333333333333", device_key: f.key }, "picker:nv001");
+    assert.equal(denied.status, 403);
+
+    const admCid = { client_id: "22222222-2222-4222-8222-222222222222" };
+    // Admin prepare -> PENDING (no secret returned)
+    const prep = await f.admin("otp/provision", { ...admCid, device_key: f.key, action: "prepare", reason: "init v21 otp" }, "admin:adm01");
+    assert.equal(prep.status, 200);
+    assert.equal(prep.body.state, "PENDING");
+    assert.equal(prep.body.otp_key_version, 1);
+    assert.equal(prep.body.device_otp_key_hex, undefined);
+
+    // Admin fetch before device ack -> 409 OTP_KEY_NOT_ACKED
+    const notAcked = await f.admin("otp/provision", { ...admCid, device_key: f.key }, "admin:adm01");
+    assert.equal(notAcked.status, 409);
+    assert.equal(notAcked.body.error_code, "OTP_KEY_NOT_ACKED");
+    assert.equal(notAcked.body.device_otp_key_hex, undefined);
+
+    // Device otp-provision -> PROVISIONED with 32-byte (64-hex) key distinct from fleet_key
+    const prov = await f.device("otp-provision", {}, f.key, f.token);
+    assert.equal(prov.status, 200);
+    assert.equal(prov.headers.get("cache-control"), "no-store");
+    assert.equal(prov.body.state, "PROVISIONED");
+    assert.equal(prov.body.otp_key_version, 1);
+    assert.match(prov.body.device_otp_key_hex, /^[a-f0-9]{64}$/);
+    assert.notEqual(prov.body.device_otp_key_hex, fleet.body.secret);
+    const v1Secret = prov.body.device_otp_key_hex;
+
+    // Still not acked -> Manager still cannot fetch
+    assert.equal((await f.admin("otp/provision", { ...admCid, device_key: f.key }, "admin:adm01")).status, 409);
+
+    // Wrong version ack -> 409 KEY_VERSION_MISMATCH
+    const badAck = await f.device("otp-provision-ack", { otp_key_version: 99 }, f.key, f.token);
+    assert.equal(badAck.status, 409);
+    assert.equal(badAck.body.error_code, "KEY_VERSION_MISMATCH");
+
+    // Device acks version 1 -> ACTIVE
+    const ack1 = await f.device("otp-provision-ack", { otp_key_version: 1 }, f.key, f.token);
+    assert.equal(ack1.status, 200);
+    assert.equal(ack1.body.state, "ACTIVE");
+    assert.equal(ack1.body.duplicate, false);
+
+    // Duplicate ack is idempotent
+    const ackDup = await f.device("otp-provision-ack", { otp_key_version: 1 }, f.key, f.token);
+    assert.equal(ackDup.status, 200);
+    assert.equal(ackDup.body.duplicate, true);
+
+    // Now Manager can fetch acked version 1 with Cache-Control: no-store and audit recorded
+    const mgrFetch = await f.admin("otp/provision", { ...admCid, device_key: f.key, reason: "offline recovery" }, "admin:adm01");
+    assert.equal(mgrFetch.status, 200);
+    assert.equal(mgrFetch.headers.get("cache-control"), "no-store");
+    assert.equal(mgrFetch.body.otp_key_version, 1);
+    assert.equal(mgrFetch.body.device_otp_key_hex, v1Secret);
+
+    // No secret leak in admin sync (dashboard), device sync, or audit-list
+    const adminSync = await f.admin("sync", { state_cursor: 0 });
+    const deviceSync = await f.device("sync", { fleet_version: fleet.body.key_version }, f.key, f.token);
+    const auditList = await f.admin("audit-list");
+    assert.equal(JSON.stringify(adminSync.body).includes(v1Secret), false, "Secret leaked in admin/sync!");
+    assert.equal(JSON.stringify(deviceSync.body).includes(v1Secret), false, "Secret leaked in device/sync!");
+    assert.equal(JSON.stringify(auditList.body).includes(v1Secret), false, "Secret leaked in audit-list!");
+    assert.ok(auditList.body.audit.some(a => a.action === "otp-provision" && a.device_key === f.key));
+
+    // Rotate: v1 -> RETIRING, v2 -> PROVISIONED, then ack v2 -> v1 REVOKED, v2 ACTIVE
+    const rot = await f.device("otp-provision", { rotate: true }, f.key, f.token);
+    assert.equal(rot.status, 200);
+    assert.equal(rot.body.otp_key_version, 2);
+    assert.equal(rot.body.state, "PROVISIONED");
+    assert.equal(f.db.prepare("SELECT state FROM pdam_device_otp_key WHERE device_key=? AND otp_key_version=1").get(f.key).state, "RETIRING");
+
+    assert.equal((await f.device("otp-provision-ack", { otp_key_version: 2 }, f.key, f.token)).body.state, "ACTIVE");
+    assert.equal(f.db.prepare("SELECT state FROM pdam_device_otp_key WHERE device_key=? AND otp_key_version=1").get(f.key).state, "REVOKED");
+
+    // Admin revoke -> REVOKED and subsequent fetch fails
+    assert.equal((await f.admin("otp/provision", { ...admCid, device_key: f.key, action: "revoke" }, "admin:adm01")).body.revoked, true);
+    assert.equal((await f.admin("otp/provision", { ...admCid, device_key: f.key }, "admin:adm01")).status, 409);
+  } finally {
+    f.db.close();
+  }
+});
+
+// ============================================================================
+// GROUP 5 — M5: Two-phase Batch Policy (PREVIEW->APPLY), idempotency, conflict,
+//             protected package deny forbidden, partial success + UNSUPPORTED <0.4.14,
+//             deny wins over allow, legacy policy preserves package_deny
+// ============================================================================
+
+test("M5: PREVIEW/APPLY, idempotency, conflict, protected packages, partial success + UNSUPPORTED <0.4.14, legacy preserves package_deny", async () => {
+  const f = createFixture();
+  try {
+    await f.admin("register");
+    await f.admin("enroll", { device_key: f.key, credential_hash: f.hash });   // 0.4.14
+    await f.admin("enroll", { device_key: f.keyB, credential_hash: f.hashB }); // 0.4.13
+    await f.admin("enroll", { device_key: f.keyC, credential_hash: f.hashC }); // 0.4.14
+
+    const cert = "1".repeat(64);
+
+    // 1. Forbidden protected package deny rejected in both PREVIEW and APPLY
+    const badPreview = await f.admin("policy/batch", {
+      phase: "PREVIEW",
+      targets: [{ device_key: f.key, package_deny: ["vn.supra.pdalauncher"] }],
+    });
+    assert.equal(badPreview.status, 400);
+    assert.equal(badPreview.body.error_code, "PROTECTED_PACKAGE_DENY_FORBIDDEN");
+
+    // 2. PREVIEW stores canonical preview_id on DO, does not mutate DB
+    const preview = await f.admin("policy/batch", {
+      phase: "PREVIEW",
+      site: "DC-HCM",
+      targets: [
+        { device_key: f.key, expected_device_policy_revision: 0, rules: [{ package_name: "com.example.game", cert_hash: cert, allowed: true }], package_deny: ["com.example.game"] },
+        { device_key: f.keyB, expected_device_policy_revision: 0, package_deny: ["com.example.game"] },
+        { device_key: f.keyC, expected_device_policy_revision: 99, package_deny: ["com.example.game"] },
+      ],
+    });
+    assert.equal(preview.status, 200);
+    assert.equal(preview.body.phase, "PREVIEW");
+    assert.match(preview.body.preview_id, /^[a-f0-9-]{36}$/i);
+    assert.match(preview.body.preview_digest, /^[a-f0-9]{64}$/);
+    assert.equal(preview.body.summary.ready, 1);
+    assert.equal(preview.body.summary.unsupported, 1);
+    assert.equal(preview.body.summary.conflict, 1);
+    assert.equal(preview.body.policy_rev, 0);
+    assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_package_deny").get().n, 0);
+
+    // 3. APPLY partial success across devices (key=UPDATED, keyB=UNSUPPORTED, keyC=CONFLICT)
+    const applyPayload = {
+      phase: "APPLY",
+      preview_id: preview.body.preview_id,
+      site: "DC-HCM",
+      request_id: "pb-apply-001",
+      targets: [
+        { device_key: f.key, expected_device_policy_revision: 0, rules: [{ package_name: "com.example.game", cert_hash: cert, allowed: true }], package_deny: ["com.example.game"] },
+        { device_key: f.keyB, expected_device_policy_revision: 0, package_deny: ["com.example.game"] },
+        { device_key: f.keyC, expected_device_policy_revision: 99, package_deny: ["com.example.game"] },
+      ],
+    };
+    const applied = await f.admin("policy/batch", applyPayload);
+    assert.equal(applied.status, 200);
+    assert.equal(applied.body.summary.selected, 3);
+    assert.equal(applied.body.summary.selected, applied.body.summary.updated + applied.body.summary.unchanged + applied.body.summary.skipped + applied.body.summary.failed);
+    assert.equal(applied.body.summary.updated, 1);
+    assert.equal(applied.body.summary.skipped, 1);
+    assert.equal(applied.body.summary.failed, 1);
+    assert.equal(applied.body.summary.unsupported, 1);
+    assert.equal(applied.body.summary.conflict, 1);
+    const resA = applied.body.results.find(r => r.device_key === f.key);
+    const resB = applied.body.results.find(r => r.device_key === f.keyB);
+    const resC = applied.body.results.find(r => r.device_key === f.keyC);
+    assert.equal(resA.status, "UPDATED");
+    assert.equal(resA.policy_delivery.state, "PENDING_DELIVERY");
+    assert.equal(resA.policy_applied_rev, -1);
+    assert.equal(resA.device_policy_revision, 1);
+    assert.equal(resB.status, "UNSUPPORTED");
+    assert.equal(resC.status, "CONFLICT");
+    assert.equal(applied.body.policy_rev, 1);
+
+    // 4. Idempotent replay with same request_id returns cached result without bumping revisions
+    const replay = await f.admin("policy/batch", applyPayload);
+    assert.equal(replay.status, 200);
+    assert.equal(replay.body.idempotent_replay, true);
+    assert.equal(replay.body.policy_rev, 1);
+
+    // Different payload with same request_id -> 409 IDEMPOTENCY_CONFLICT
+    const idemConflict = await f.admin("policy/batch", { ...applyPayload, targets: [{ device_key: f.key, package_deny: ["com.other.app"] }] });
+    assert.equal(idemConflict.status, 409);
+    assert.equal(idemConflict.body.error_code, "IDEMPOTENCY_CONFLICT");
+
+    // 5. Deny wins over allow in device("sync")
+    const devSync = await f.device("sync", { policy_rev: 0 }, f.key, f.token);
+    assert.equal(devSync.status, 200);
+    assert.equal(devSync.body.device_policy_revision, 1);
+    assert.deepEqual(devSync.body.package_deny, ["com.example.game"]);
+    const gameRule = devSync.body.policy.find(r => r.package_name === "com.example.game");
+    assert.equal(gameRule.allowed, 0, "package_deny must win over allow");
+
+    // 6. Legacy admin("policy") increments BOTH policy_rev and device_policy_revision AND preserves package_deny
+    const legAdmin = await f.admin("policy", {
+      device_key: f.key,
+      package_name: "com.example.tool",
+      cert_hash: cert,
+      allowed: true,
+      expected_revision: 1,
+    });
+    assert.equal(legAdmin.status, 200);
+    assert.equal(legAdmin.body.policy_rev, 2);
+    assert.equal(legAdmin.body.device_policy_revision, 2);
+
+    // Legacy device("local-policy") increments BOTH policy_rev and device_policy_revision AND preserves package_deny
+    const legLocal = await f.device("local-policy", {
+      package_name: "com.example.local",
+      cert_hash: cert,
+      allowed: true,
+      expected: -1,
+    }, f.key, f.token);
+    assert.equal(legLocal.status, 200);
+    assert.equal(legLocal.body.policy_rev, 3);
+    assert.equal(legLocal.body.device_policy_revision, 3);
+
+    // package_deny is still preserved after legacy policy writes!
+    const devSyncAfter = await f.device("sync", { policy_rev: 0 }, f.key, f.token);
+    assert.deepEqual(devSyncAfter.body.package_deny, ["com.example.game"]);
+    assert.equal(devSyncAfter.body.device_policy_revision, 3);
+  } finally {
+    f.db.close();
+  }
+});
+
+// ============================================================================
+// GROUP 6 — Step 2D Hardening: M2 DAMAGED review_required & atomic snapshot,
+//             M5 PREVIEW_EXPIRED / tamper / SKIPPED_SCOPE_CHANGED,
+//             L7 Launcher capabilities + 0.4.13 fallback
+// ============================================================================
+
+test("M2 (2D): legacy DAMAGED backfill flags review_required, cross-checks audit, review-list, and atomic snapshot/KPI", async () => {
+  const f = createFixture();
+  try {
+    f.db.exec(`
+      CREATE TABLE pdam_device(device_key TEXT PRIMARY KEY, credential_hash TEXT NOT NULL, serial TEXT NOT NULL, model TEXT NOT NULL, state_rev INTEGER NOT NULL, loan_rev INTEGER NOT NULL DEFAULT 0, session TEXT NOT NULL DEFAULT '', employee TEXT NOT NULL DEFAULT '', full_name TEXT NOT NULL DEFAULT '', contractor TEXT NOT NULL DEFAULT '', borrowed_at INTEGER NOT NULL DEFAULT 0, return_pending INTEGER NOT NULL DEFAULT 0, last_returned_session TEXT NOT NULL DEFAULT '', conflict_session TEXT NOT NULL DEFAULT '', conflict_employee TEXT NOT NULL DEFAULT '', conflict_reason TEXT NOT NULL DEFAULT '', conflict_discard INTEGER NOT NULL DEFAULT 0, last_discarded_session TEXT NOT NULL DEFAULT '', app_hash TEXT NOT NULL DEFAULT '', apps_json TEXT NOT NULL DEFAULT '[]', policy_sent_rev INTEGER NOT NULL DEFAULT -1, policy_received_rev INTEGER NOT NULL DEFAULT -1, policy_applied_rev INTEGER NOT NULL DEFAULT -1);
+      CREATE TABLE pdam_condition(device_key TEXT PRIMARY KEY, broken INTEGER NOT NULL DEFAULT 0, damaged INTEGER NOT NULL DEFAULT 0, condition_state TEXT NOT NULL DEFAULT 'INTACT', review_required INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE pdam_condition_audit(revision INTEGER PRIMARY KEY, device_key TEXT NOT NULL, serial TEXT NOT NULL, actor TEXT NOT NULL, previous INTEGER NOT NULL, broken INTEGER NOT NULL, damaged INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL, condition_state TEXT NOT NULL DEFAULT '');
+      CREATE TABLE pdam_manual_asset(serial TEXT PRIMARY KEY, model TEXT NOT NULL DEFAULT '', condition_state TEXT NOT NULL DEFAULT 'INTACT', broken INTEGER NOT NULL DEFAULT 0, damaged INTEGER NOT NULL DEFAULT 0, review_required INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '', device_key TEXT NOT NULL DEFAULT '', merged_at INTEGER NOT NULL DEFAULT 0, created_by TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);
+    `);
+    // Device A: legacy DAMAGED with broken=0 and no prior audit -> review_required=1, exterior=GOOD
+    f.db.prepare("INSERT INTO pdam_device(device_key,credential_hash,serial,model,state_rev,loan_rev) VALUES(?,?,?,?,1,0)").run(f.key, f.hash, "SYNTHETIC-A", "NLS-MT90");
+    f.db.prepare("INSERT INTO pdam_condition VALUES(?,0,1,'DAMAGED',0,1000)").run(f.key);
+
+    // Device B: legacy DAMAGED with broken=0, but audit shows prior SCREEN_BROKEN -> exterior=SCREEN_BROKEN, review_required=1
+    f.db.prepare("INSERT INTO pdam_device(device_key,credential_hash,serial,model,state_rev,loan_rev) VALUES(?,?,?,?,2,0)").run(f.keyB, f.hashB, "SYNTHETIC-B", "NLS-MT90");
+    f.db.prepare("INSERT INTO pdam_condition VALUES(?,0,1,'DAMAGED',0,2000)").run(f.keyB);
+    f.db.prepare("INSERT INTO pdam_condition_audit VALUES(1,?,'SYNTHETIC-B','op',0,1,0,1500,'SCREEN_BROKEN')").run(f.keyB);
+
+    // Manual asset: AVAILABLE INTACT -> counts in total, available, idle; NOT in launcher_locked or ota_outdated
+    f.db.prepare("INSERT INTO pdam_manual_asset(serial,model,condition_state,broken,damaged,review_required,merged_at,created_at,updated_at) VALUES('MANUAL-AVAIL','DT50','INTACT',0,0,0,0,1000,1000)").run();
+
+    assert.equal((await f.admin("register")).status, 200);
+    const reviewList = await f.admin("asset/review-list");
+    assert.equal(reviewList.status, 200);
+    assert.equal(reviewList.body.count, 2);
+    const revA = reviewList.body.assets.find(a => a.serial === "SYNTHETIC-A");
+    const revB = reviewList.body.assets.find(a => a.serial === "SYNTHETIC-B");
+    assert.equal(revA.review_required, true);
+    assert.equal(revA.exterior, "GOOD");
+    assert.equal(revB.review_required, true);
+    assert.equal(revB.exterior, "SCREEN_BROKEN");
+
+    // Atomic snapshot_revision and server_now_ms match between sync and kpi_v21
+    const sync = await f.admin("sync", { state_cursor: 0 });
+    assert.equal(sync.status, 200);
+    assert.equal(sync.body.snapshot_revision, sync.body.kpi_v21.snapshot_revision);
+    assert.equal(sync.body.server_now_ms, sync.body.kpi_v21.server_now_ms);
+    assert.equal(sync.body.kpi_v21.total, 3);
+    assert.equal(sync.body.kpi_v21.available, 1);
+    assert.equal(sync.body.kpi_v21.idle, 1);
+    assert.equal(sync.body.kpi_v21.damaged_at_dc, 2);
+    assert.equal(sync.body.kpi_v21.launcher_locked, 2);
+    assert.equal(sync.body.kpi_v21.ota_outdated, 0);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("M5 (2D): PREVIEW_EXPIRED, actor/site mismatch, payload/cert_hash tamper rejection, SKIPPED_SCOPE_CHANGED, UNCHANGED accounting", async () => {
+  const f = createFixture();
+  try {
+    await f.admin("register");
+    await f.admin("register", { client_id: "22222222-2222-4222-8222-222222222222" }, "other-actor");
+    await f.admin("enroll", { device_key: f.key, credential_hash: f.hash });   // NLS-MT90, 0.4.14
+    await f.admin("enroll", { device_key: f.keyC, credential_hash: f.hashC }); // DT50, 0.4.14
+
+    const cert1 = "1".repeat(64);
+    const certTampered = "2".repeat(64);
+
+    // 1. Missing preview_id on APPLY -> 400 PREVIEW_REQUIRED
+    const noPreview = await f.admin("policy/batch", {
+      phase: "APPLY",
+      request_id: "pb-no-preview",
+      targets: [{ device_key: f.key, package_deny: ["com.example.a"] }],
+    });
+    assert.equal(noPreview.status, 400);
+    assert.equal(noPreview.body.error_code, "PREVIEW_REQUIRED");
+
+    // 2. Preview with site + scope, test wrong actor/site, tampered cert_hash, tampered device list
+    const prev = await f.admin("policy/batch", {
+      phase: "PREVIEW",
+      site: "DC-HN",
+      scope: { asset_state: "AVAILABLE" },
+      targets: [
+        { device_key: f.key, expected_device_policy_revision: 0, rules: [{ package_name: "com.example.app", cert_hash: cert1, allowed: true }], package_deny: ["com.example.bad"] },
+        { device_key: f.keyC, expected_device_policy_revision: 0, package_deny: [] },
+      ],
+    });
+    assert.equal(prev.status, 200);
+
+    // Wrong actor
+    const wrongActor = await f.admin("policy/batch", {
+      client_id: "22222222-2222-4222-8222-222222222222",
+      phase: "APPLY",
+      preview_id: prev.body.preview_id,
+      site: "DC-HN",
+      request_id: "pb-wrong-actor",
+    }, "other-actor");
+    assert.equal(wrongActor.status, 403);
+    assert.equal(wrongActor.body.error_code, "PREVIEW_ACTOR_OR_SITE_MISMATCH");
+
+    // Wrong site
+    const wrongSite = await f.admin("policy/batch", {
+      phase: "APPLY",
+      preview_id: prev.body.preview_id,
+      site: "DC-OTHER",
+      request_id: "pb-wrong-site",
+    });
+    assert.equal(wrongSite.status, 403);
+    assert.equal(wrongSite.body.error_code, "PREVIEW_ACTOR_OR_SITE_MISMATCH");
+
+    // Tampered cert_hash outside preview -> 409 PREVIEW_PAYLOAD_MISMATCH
+    const tamperedCert = await f.admin("policy/batch", {
+      phase: "APPLY",
+      preview_id: prev.body.preview_id,
+      site: "DC-HN",
+      request_id: "pb-tamper-cert",
+      targets: [
+        { device_key: f.key, expected_device_policy_revision: 0, rules: [{ package_name: "com.example.app", cert_hash: certTampered, allowed: true }], package_deny: ["com.example.bad"] },
+        { device_key: f.keyC, expected_device_policy_revision: 0, package_deny: [] },
+      ],
+    });
+    assert.equal(tamperedCert.status, 409);
+    assert.equal(tamperedCert.body.error_code, "PREVIEW_PAYLOAD_MISMATCH");
+
+    // Tampered target list (injecting keyB) -> 409 PREVIEW_PAYLOAD_MISMATCH
+    const tamperedTarget = await f.admin("policy/batch", {
+      phase: "APPLY",
+      preview_id: prev.body.preview_id,
+      site: "DC-HN",
+      request_id: "pb-tamper-target",
+      targets: [
+        { device_key: f.key, expected_device_policy_revision: 0, rules: [{ package_name: "com.example.app", cert_hash: cert1, allowed: true }], package_deny: ["com.example.bad"] },
+        { device_key: f.keyB, expected_device_policy_revision: 0, package_deny: [] },
+        { device_key: f.keyC, expected_device_policy_revision: 0, package_deny: [] },
+      ],
+    });
+    assert.equal(tamperedTarget.status, 409);
+    assert.equal(tamperedTarget.body.error_code, "PREVIEW_PAYLOAD_MISMATCH");
+
+    // 3. Scope changes between PREVIEW and APPLY: key becomes LENT_OUT (or DAMAGED_AT_DC) -> SKIPPED_SCOPE_CHANGED; keyC is UNCHANGED
+    const upd = await f.admin("asset/update", { serial: "SYNTHETIC-A", request_id: "scope-chg-1", expected_asset_revision: 1, physical_state: "DAMAGED", asset_state: "DAMAGED_AT_DC" });
+    assert.equal(upd.status, 200);
+
+    const applyScope = await f.admin("policy/batch", {
+      phase: "APPLY",
+      preview_id: prev.body.preview_id,
+      site: "DC-HN",
+      request_id: "pb-scope-recheck",
+    });
+    assert.equal(applyScope.status, 200);
+    assert.equal(applyScope.body.summary.selected, 2);
+    assert.equal(applyScope.body.summary.selected, applyScope.body.summary.updated + applyScope.body.summary.unchanged + applyScope.body.summary.skipped + applyScope.body.summary.failed);
+    assert.equal(applyScope.body.summary.skipped, 1);
+    assert.equal(applyScope.body.summary.unchanged, 1);
+    assert.equal(applyScope.body.results.find(r => r.device_key === f.key).status, "SKIPPED_SCOPE_CHANGED");
+    assert.equal(applyScope.body.results.find(r => r.device_key === f.keyC).status, "UNCHANGED");
+
+    // 4. PREVIEW_EXPIRED rejected
+    const prevExp = await f.admin("policy/batch", {
+      phase: "PREVIEW",
+      targets: [{ device_key: f.keyC, package_deny: ["com.example.exp"] }],
+    });
+    assert.equal(prevExp.status, 200);
+    f.db.prepare("UPDATE pdam_policy_batch_preview SET expires_at=? WHERE preview_id=?").run(Date.now() - 1000, prevExp.body.preview_id);
+    const expiredApply = await f.admin("policy/batch", {
+      phase: "APPLY",
+      preview_id: prevExp.body.preview_id,
+      request_id: "pb-expired-1",
+    });
+    assert.equal(expiredApply.status, 409);
+    assert.equal(expiredApply.body.error_code, "PREVIEW_EXPIRED");
+  } finally {
+    f.db.close();
+  }
+});
+
+test("L7 (2D): stores and returns Launcher capabilities in Manager dashboard snapshot with 0.4.13 fallback", async () => {
+  const f = createFixture();
+  try {
+    await f.admin("register");
+    await f.admin("enroll", { device_key: f.key, credential_hash: f.hash });   // 0.4.14
+    await f.admin("enroll", { device_key: f.keyB, credential_hash: f.hashB }); // 0.4.13
+
+    // 0.4.14 reports capabilities on device sync
+    const syncA = await f.device("sync", {
+      client_version: "0.4.14",
+      launcher_mode: "DEVICE_OWNER",
+      enforcement_health: "HEALTHY",
+      lock_level: "FULL_DO",
+      home_verified: true,
+      guard_connected: true,
+    }, f.key, f.token);
+    assert.equal(syncA.status, 200);
+
+    // 0.4.13 syncs WITHOUT any capability fields (backwards compatible)
+    const syncB = await f.device("sync", { client_version: "0.4.13" }, f.keyB, f.tokenB);
+    assert.equal(syncB.status, 200);
+
+    // Manager dashboard snapshot exposes accurate capabilities for A and clean null fallback for B
+    const dash = await f.admin("sync", { state_cursor: 0 });
+    assert.equal(dash.status, 200);
+    const devA = dash.body.devices.find(d => d.device_key === f.key);
+    const devB = dash.body.devices.find(d => d.device_key === f.keyB);
+
+    assert.equal(devA.launcher_mode, "DEVICE_OWNER");
+    assert.equal(devA.enforcement_health, "HEALTHY");
+    assert.equal(devA.lock_level, "FULL_DO");
+    assert.equal(devA.home_verified, true);
+    assert.equal(devA.guard_connected, true);
+    assert.equal(devA.launcher_capabilities.reported, true);
+
+    assert.equal(devB.launcher_mode, null);
+    assert.equal(devB.enforcement_health, null);
+    assert.equal(devB.home_verified, null);
+    assert.equal(devB.guard_connected, null);
+    assert.equal(devB.launcher_capabilities.reported, false);
+    assert.equal(devB.launcher_capabilities.lock_level, null);
+  } finally {
+    f.db.close();
+  }
+});
+// ============================================================================
+// GROUP 7 - Step 2E: atomic add-asset asset fields, manual-merge model backfill,
+// and normalized borrow 409 contracts (RCA 4E-2).
+// ============================================================================
+
+test("2E add-asset stores asset_state/exterior atomically and fails closed on unknown values", async () => {
+  const f = createFixture();
+  try {
+    await f.admin("register");
+    await f.admin("enroll", { device_key: f.key, credential_hash: f.hash });
+
+    // No model + explicit damaged state: one call, one canonical asset, rev=1.
+    const damaged = await f.admin("add-asset", { serial: "ATOMICDMG01", asset_state: "DAMAGED_AT_DC" });
+    assert.equal(damaged.status, 200);
+    assert.equal(damaged.body.asset.model, "");
+    assert.equal(damaged.body.asset.condition_state, "DAMAGED");
+    const row = f.db.prepare("SELECT * FROM pdam_asset WHERE serial='ATOMICDMG01'").get();
+    assert.equal(row.asset_state, "DAMAGED_AT_DC");
+    assert.equal(row.exterior, "GOOD");
+    assert.equal(row.physical_state, "DAMAGED");
+    assert.equal(row.asset_revision, 1);
+    assert.equal(row.model, "");
+    assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_asset WHERE serial='ATOMICDMG01'").get().n, 1);
+    // The unit never exists transiently as AVAILABLE: no corrective write needed.
+    assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_asset_audit WHERE asset_id='manual:ATOMICDMG01'").get().n, 0);
+
+    // exterior/physical_exterior + the DAMAGED_SENT_REPAIR alias for repair.
+    const repair = await f.admin("add-asset", { serial: "ATOMICREP01", physical_exterior: "BROKEN_SCREEN", asset_state: "DAMAGED_SENT_REPAIR" });
+    assert.equal(repair.status, 200);
+    assert.equal(repair.body.asset.condition_state, "SCREEN_BROKEN");
+    const repairRow = f.db.prepare("SELECT * FROM pdam_asset WHERE serial='ATOMICREP01'").get();
+    assert.equal(repairRow.asset_state, "SENT_FOR_REPAIR");
+    assert.equal(repairRow.exterior, "SCREEN_BROKEN");
+    // This one needed a canonical correction, so exactly one additive audit row exists.
+    const repairAudit = f.db.prepare("SELECT rule,detail_json FROM pdam_asset_audit WHERE asset_id='manual:ATOMICREP01'").all();
+    assert.equal(repairAudit.length, 1);
+    assert.equal(repairAudit[0].rule, "ASSET_ADD");
+    assert.equal(JSON.parse(repairAudit[0].detail_json).asset_state, "SENT_FOR_REPAIR");
+
+    const ok1 = await f.admin("add-asset", { serial: "ATOMICOK01", asset_state: "AVAILABLE", exterior: "INTACT" });
+    assert.equal(ok1.status, 200);
+    const okRow = f.db.prepare("SELECT * FROM pdam_asset WHERE serial='ATOMICOK01'").get();
+    assert.equal(okRow.asset_state, "AVAILABLE");
+    assert.equal(okRow.exterior, "GOOD");
+
+    // Exact KPI equality: 1 enrolled idle device + 3 manual assets.
+    const kpi = (await f.admin("sync", { state_cursor: 0 })).body.kpi_v21;
+    assert.equal(kpi.total, 4);
+    assert.equal(kpi.total, kpi.available + kpi.in_use + kpi.damaged_at_dc + kpi.sent_for_repair);
+    assert.equal(kpi.damaged_at_dc, 1);
+    assert.equal(kpi.sent_for_repair, 1);
+    assert.equal(kpi.available, 2);
+    assert.equal(kpi.in_use, 0);
+    assert.equal(kpi.unavailable, 2);
+    // Manual assets never enter launcher_locked / ota_outdated.
+    assert.equal(kpi.launcher_locked, 0);
+    assert.equal(kpi.ota_outdated, 0);
+
+    // Fail closed on unknown values with nothing persisted.
+    const badState = await f.admin("add-asset", { serial: "ATOMICBAD01", asset_state: "LOST_IN_SPACE" });
+    assert.equal(badState.status, 400);
+    assert.equal(badState.body.error_code, "INVALID_ASSET_STATE");
+    assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_manual_asset WHERE serial='ATOMICBAD01'").get().n, 0);
+    assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_asset WHERE serial='ATOMICBAD01'").get().n, 0);
+
+    const badExterior = await f.admin("add-asset", { serial: "ATOMICBAD02", exterior: "MELTED" });
+    assert.equal(badExterior.status, 400);
+    assert.equal(badExterior.body.error_code, "INVALID_EXTERIOR");
+    assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_manual_asset WHERE serial='ATOMICBAD02'").get().n, 0);
+
+    // Contradictory physical combination is rejected before any write.
+    const contradiction = await f.admin("add-asset", { serial: "ATOMICBAD03", condition_state: "INTACT", exterior: "BROKEN_SCREEN" });
+    assert.equal(contradiction.status, 400);
+    assert.equal(contradiction.body.error_code, "INVALID_EXTERIOR");
+    assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_manual_asset WHERE serial='ATOMICBAD03'").get().n, 0);
+
+    // Legacy clients that omit asset_state keep working unchanged.
+    const legacy = await f.admin("add-asset", { serial: "ATOMICLEGACY01", model: "DT50", condition_state: "DAMAGED" });
+    assert.equal(legacy.status, 200);
+    assert.equal(legacy.body.asset.model, "DT50");
+    assert.equal(f.db.prepare("SELECT asset_state FROM pdam_asset WHERE serial='ATOMICLEGACY01'").get().asset_state, "DAMAGED_AT_DC");
+    assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_asset_audit WHERE asset_id='manual:ATOMICLEGACY01'").get().n, 0);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("2E setup/redeem merge backfills a missing manual model, keeps one asset_id and preserves a valid field state", async () => {
+  const f = createFixture();
+  try {
+    await f.admin("register");
+    await f.admin("enroll", { device_key: f.key, credential_hash: f.hash });
+    // The PDA registry carries the setup/redeem identity for the manual serial.
+    f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(
+      JSON.stringify({ serial_normalized: "SYNTHETICD", model: "DT50", launcher_version: "0.4.14" }),
+      "pda_registry:" + f.keyC,
+    );
+
+    // Manual asset created WITHOUT a model, then the same serial is enrolled.
+    const added = await f.admin("add-asset", { serial: "SYNTHETICD", condition_state: "INTACT" });
+    assert.equal(added.status, 200);
+    assert.equal(added.body.asset.model, "");
+    assert.equal(added.body.asset.merged, false);
+    assert.equal((await f.admin("sync", { state_cursor: 0 })).body.kpi_v21.total, 2);
+
+    // A real field observation already recorded on this unit must survive the merge.
+    f.db.prepare("INSERT INTO pdam_condition(device_key,broken,damaged,condition_state,review_required,updated_at) VALUES(?,0,1,'DAMAGED',0,?)").run(f.keyC, Date.now());
+
+    const ticket = "a".repeat(64);
+    const ticketHash = createHash("sha256").update(ticket).digest("hex");
+    assert.equal((await f.admin("setup-ticket", { serial: "SYNTHETICD", ticket_hash: ticketHash })).status, 200);
+    const redeem = await f.call("setup", "redeem", { ticket, device_key: f.keyC, credential_hash: f.hashC }, {});
+    assert.equal(redeem.status, 200);
+    assert.equal(redeem.body.enrolled, true);
+
+    // The manual row merges into the existing device and keeps its asset_id.
+    const manual = f.db.prepare("SELECT * FROM pdam_manual_asset WHERE serial='SYNTHETICD'").get();
+    assert.equal(manual.model, "DT50");
+    assert.equal(manual.device_key, f.keyC);
+    assert.ok(Number(manual.merged_at) > 0);
+    const assetRows = f.db.prepare("SELECT * FROM pdam_asset WHERE serial='SYNTHETICD'").all();
+    assert.equal(assetRows.length, 1);
+    assert.equal(assetRows[0].asset_id, "manual:SYNTHETICD");
+    assert.equal(assetRows[0].model, "DT50");
+    assert.equal(assetRows[0].asset_state, "AVAILABLE");
+    // The merge never downgrades the device to the stale INTACT manual state.
+    assert.equal(f.db.prepare("SELECT condition_state FROM pdam_condition WHERE device_key=?").get(f.keyC).condition_state, "DAMAGED");
+    assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_admin_audit WHERE action='manual-asset-merge'").get().n, 1);
+
+    // One device, one canonical asset: no duplicate counting across the KPIs.
+    const kpi = (await f.admin("sync", { state_cursor: 0 })).body.kpi_v21;
+    assert.equal(kpi.total, 2);
+    assert.equal(kpi.total, kpi.available + kpi.in_use + kpi.damaged_at_dc + kpi.sent_for_repair);
+    assert.equal(kpi.available, 2);
+    assert.equal(kpi.idle, 2);
+    assert.equal(kpi.launcher_locked, 0);
+    assert.equal(kpi.ota_outdated, 0);
+    assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_device WHERE serial='SYNTHETICD'").get().n, 1);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("2E borrow 409 exposes a distinct error_code per branch with revision diagnostics and redacted audit", async () => {
+  const f = createFixture();
+  try {
+    await f.admin("register");
+    await f.admin("enroll", { device_key: f.key, credential_hash: f.hash });
+    await f.admin("enroll", { device_key: f.keyB, credential_hash: f.hashB });
+    await f.admin("enroll", { device_key: f.keyC, credential_hash: f.hashC });
+
+    // LOAN_REVISION_CONFLICT carries both revisions so a Launcher can resync.
+    const stale = await f.device("borrow", { employee_code: "NV001", expected_revision: 5 });
+    assert.equal(stale.status, 409);
+    assert.equal(stale.body.error_code, "LOAN_REVISION_CONFLICT");
+    assert.equal(stale.body.error, "LOAN_REVISION_CONFLICT");
+    assert.equal(stale.body.current_loan_revision, 0);
+    assert.equal(stale.body.expected_loan_revision, 5);
+
+    // EMPLOYEE_LIMIT_REACHED carries an operational summary only.
+    const first = await f.device("borrow", { employee_code: "NV001", expected_revision: 0 });
+    assert.equal(first.status, 200);
+    const limit = await f.device("borrow", { employee_code: "NV001", expected_revision: 0 }, f.keyB, f.tokenB);
+    assert.equal(limit.status, 409);
+    assert.equal(limit.body.error_code, "EMPLOYEE_LIMIT_REACHED");
+    assert.equal(limit.body.active_device_count, 1);
+    assert.equal(limit.body.multi_device_limit, 1);
+
+    // PDA_ALREADY_BORROWED on the same device, with a non-sensitive count.
+    const already = await f.device("borrow", { employee_code: "NV002", expected_revision: 0 });
+    assert.equal(already.status, 409);
+    assert.equal(already.body.error_code, "PDA_ALREADY_BORROWED");
+    assert.equal(already.body.active_device_count, 1);
+
+    // PDA_DAMAGED keeps the legacy body plus a condition hint.
+    await f.admin("return", { device_key: f.key, session: first.body.session, expected_revision: first.body.loan_rev });
+    await f.device("return-ack", { session: first.body.session, expected_revision: first.body.loan_rev });
+    await f.admin("condition-review", { device_key: f.key, condition_state: "DAMAGED", reason: "screen failure" });
+    const damaged = await f.device("borrow", { employee_code: "NV001", expected_revision: 2 });
+    assert.equal(damaged.status, 409);
+    assert.equal(damaged.body.error_code, "PDA_DAMAGED");
+    assert.equal(damaged.body.condition_state, "DAMAGED");
+
+    // APK_REMOVE_IN_PROGRESS is fenced before any other borrow precondition.
+    const jobId = "1".repeat(64);
+    f.db.prepare("INSERT INTO pdam_apk VALUES(?,?,?,?,?,?,?,?,?,?,?)").run(
+      jobId, "operator", "com.example.app", 2, "a".repeat(64), "b".repeat(64), 0, Date.now() + 600000, 1, 0, "[]",
+    );
+    f.db.prepare("INSERT INTO pdam_apk_target(job_id,device_key,status) VALUES(?,?,'installing')").run(jobId, f.keyB);
+    f.db.prepare("INSERT INTO pdam_apk_remove_target(job_id,device_key,credential_hash) VALUES(?,?,?)").run(jobId, f.keyB, f.hashB);
+    const apk = await f.device("borrow", { employee_code: "NV002", expected_revision: 0 }, f.keyB, f.tokenB);
+    assert.equal(apk.status, 409);
+    assert.equal(apk.body.error_code, "APK_REMOVE_IN_PROGRESS");
+
+    // MAINTENANCE_IN_PROGRESS keeps its own code on an idle, undamaged unit.
+    f.db.prepare("INSERT INTO pdam_owner_maintenance(request_id,device_key,actor,auth_hash,loan_rev,expires_at,status,created_at,updated_at,error_code,target_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)").run(
+      "req-2e", f.keyC, "owner", "h".repeat(64), 0, Date.now() + 600000, "CLAIMED", Date.now(), Date.now(), "", "{}",
+    );
+    const maintenance = await f.device("borrow", { employee_code: "NV002", expected_revision: 0 }, f.keyC, f.tokenC);
+    assert.equal(maintenance.status, 409);
+    assert.equal(maintenance.body.error_code, "MAINTENANCE_IN_PROGRESS");
+
+    // Each 409 wrote one redacted audit row: device_key, error_code, revision.
+    const audits = f.db.prepare("SELECT device_key,reason,detail_json FROM pdam_admin_audit WHERE action='borrow-rejected' ORDER BY at").all();
+    assert.equal(audits.length, 6);
+    for (const audit of audits) {
+      const detail = JSON.parse(audit.detail_json);
+      assert.equal(detail.error_code, audit.reason);
+      assert.equal(detail.device_key, audit.device_key);
+      assert.equal(typeof detail.loan_revision, "number");
+      assert.equal(detail.employee_code, undefined);
+      assert.equal(detail.token, undefined);
+      assert.doesNotMatch(audit.detail_json, /NV00|credential|secret/i);
+    }
+    assert.deepEqual(
+      [...new Set(audits.map((a) => a.reason))].sort(),
+      ["APK_REMOVE_IN_PROGRESS", "EMPLOYEE_LIMIT_REACHED", "LOAN_REVISION_CONFLICT", "MAINTENANCE_IN_PROGRESS", "PDA_ALREADY_BORROWED", "PDA_DAMAGED"],
+    );
+  } finally {
+    f.db.close();
+  }
+});
+
