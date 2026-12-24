@@ -818,10 +818,12 @@ export function resolveLauncherArchiveTimestamp(
     return new Date(`${vietnamDateKey(new Date(receivedMs))}T12:00:00+07:00`);
   }
   const launcherDay = String(payload?.date || "");
-  if (/^\d{4}-\d{2}-\d{2}$/.test(launcherDay)) {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(launcherDay) && payload?.clock_verified === true) {
     const parsedMs = Date.parse(`${launcherDay}T12:00:00+07:00`);
     const year = Number(launcherDay.slice(0, 4));
-    if (Number.isFinite(parsedMs) && year >= 2024 && year <= 2100 && Math.abs(parsedMs - receivedMs) <= 36 * 60 * 60_000) {
+    if (Number.isFinite(parsedMs) && year >= 2024 && year <= 2100
+        && parsedMs <= receivedMs + 24 * 60 * 60_000
+        && receivedMs - parsedMs <= 30 * 24 * 60 * 60_000) {
       return new Date(`${launcherDay}T12:00:00+07:00`);
     }
     return new Date(`${vietnamDateKey(new Date(receivedMs))}T12:00:00+07:00`);

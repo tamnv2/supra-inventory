@@ -116,6 +116,7 @@ function init(s:DurableObjectState){
   q.exec("CREATE TABLE IF NOT EXISTS pdam_timed_lock(device_key TEXT PRIMARY KEY,revision INTEGER NOT NULL DEFAULT 0,until_ms INTEGER NOT NULL DEFAULT 0,received_revision INTEGER NOT NULL DEFAULT 0,applied_revision INTEGER NOT NULL DEFAULT 0,seen_at INTEGER NOT NULL DEFAULT 0)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_notice(message_id TEXT PRIMARY KEY, actor TEXT NOT NULL, text TEXT NOT NULL, targets_json TEXT NOT NULL, ttl_minutes INTEGER NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_notice_target(message_id TEXT NOT NULL, device_key TEXT NOT NULL, sent_at INTEGER NOT NULL DEFAULT 0, displayed_at INTEGER NOT NULL DEFAULT 0, dismissed_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(message_id,device_key))");
+  if(!hasColumn(s,"pdam_notice_target","fallback_notified_at"))q.exec("ALTER TABLE pdam_notice_target ADD COLUMN fallback_notified_at INTEGER NOT NULL DEFAULT 0");
   q.exec("CREATE INDEX IF NOT EXISTS pdam_notice_device ON pdam_notice_target(device_key,dismissed_at)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_apk(job_id TEXT PRIMARY KEY,actor TEXT NOT NULL,package_name TEXT NOT NULL,version_code INTEGER NOT NULL,sha256 TEXT NOT NULL,cert_hash TEXT NOT NULL,byte_size INTEGER NOT NULL,expires_at INTEGER NOT NULL,dispatched INTEGER NOT NULL DEFAULT 0,cancelled INTEGER NOT NULL DEFAULT 0,targets_json TEXT NOT NULL)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_apk_chunk(job_id TEXT NOT NULL,chunk_index INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(job_id,chunk_index))");
@@ -970,7 +971,10 @@ function commandAckAction(s:DurableObjectState,d:Row,b:Body):Result{
   if(finalState==="EXECUTED"&&str(row.command_type)==="RECALL_LOAN"){
     const fresh=device(s,key);
     if(fresh&&str(fresh.session)&&str(fresh.session)===str(row.expected_loan_session_id)&&Number(fresh.loan_rev)===Number(row.expected_revision)){
-      const loanRev=addLoanEvent(s,fresh,true,Math.max(now,Number(fresh.borrowed_at)),str(row.reason)||"recall command executed","RECALL_LOAN",returnedByLabel("manager",str(row.actor))),sessionRev=Number(fresh.session_revision||0)+1,stateRev=bump(s);
+      let cmdSource="";
+      try{cmdSource=str((JSON.parse(str(row.payload_json)||"{}") as Body).source);}catch{}
+      const skipPickerRevoke=cmdSource==="admin-command-send"||cmdSource==="admin-batch-recall";
+      const loanRev=addLoanEvent(s,fresh,true,Math.max(now,Number(fresh.borrowed_at)),str(row.reason)||"recall command executed","RECALL_LOAN",returnedByLabel("manager",str(row.actor)),skipPickerRevoke),sessionRev=Number(fresh.session_revision||0)+1,stateRev=bump(s);
       s.storage.sql.exec("UPDATE pdam_device SET last_returned_session=session,session='',employee='',full_name='',contractor='',borrowed_at=0,return_pending=0,return_requested_by='',loan_rev=?,session_revision=?,state_rev=? WHERE device_key=?",loanRev,sessionRev,stateRev,key);
       const repair=maintenanceRow(s,key);
       if(repair&&repairIntent(s,repair)&&str(repair.status)==="REQUESTED")s.storage.sql.exec("UPDATE pdam_owner_maintenance SET loan_rev=?,updated_at=? WHERE request_id=?",loanRev,now,str(repair.request_id));
@@ -1012,7 +1016,7 @@ function parseJournalEntries(raw:unknown):JournalEntry[]|string{
     if(kind==="HANDOVER"&&(!employeeLookupRe.test(nextEmployee)||!nextSession||!/^[A-Za-z0-9:._-]{1,128}$/.test(nextSession)))return "INVALID_OFFLINE_JOURNAL_ENTRY";
     if(!session||session.length>128||!/^[A-Za-z0-9:._-]{1,128}$/.test(session))return "INVALID_OFFLINE_JOURNAL_ENTRY";
     const atValue=at>0?at:Date.now();
-    const normalized={entry_id,sequence:seq||out.length+1,entry_type:kind as "EXIT"|"HANDOVER",at:atValue,session,employee_code:employeeCode,next_employee_code:nextEmployee,next_session:nextSession};
+    const normalized={entry_id,sequence:seq||out.length+1,entry_type:kind as "EXIT"|"HANDOVER",at:atValue,session,employee_code:employeeCode,next_employee_code:nextEmployee,next_session:nextSession,...(otpVerified?{otp_verified:true}:{})};
     const hash=canonicalJson(normalized);
     out.push({...normalized,otp_verified:otpVerified,hash});lastSeq=normalized.sequence;
   }
@@ -1153,7 +1157,7 @@ function returnedByLabel(kind:"manager"|"otp"|"none",actor=""):string{
   if(kind==="otp")return "Picker nhập OTP";
   return "";
 }
-function addLoanEvent(s:DurableObjectState,d:Row,returned:boolean,at:number,reason="",eventType="",returnedBy=""){
+function addLoanEvent(s:DurableObjectState,d:Row,returned:boolean,at:number,reason="",eventType="",returnedBy="",skipPickerRevoke=false){
   const revision=Number(d.loan_rev)+1;
   const event_id=crypto.randomUUID();
   const safeReturnedBy=returned?returnedBy.trim().slice(0,120):"";
@@ -1163,8 +1167,8 @@ function addLoanEvent(s:DurableObjectState,d:Row,returned:boolean,at:number,reas
   s.storage.sql.exec("INSERT INTO pdam_events(seq,event_id,device_key,loan_rev,payload) VALUES(?,?,?,?,?)",
     maxSeq(s),event_id,str(d.device_key),revision,JSON.stringify(payload));
   if(returned){
-    // L11: RECALL_LOAN ends only the PDA loan session; do not revoke Báo hàng Picker session.
-    if(eventType!=="RECALL_LOAN")enqueuePickerRevoke(s,d,at,reason||eventType||"loan ended",eventType==="OFFLINE_EXIT"?true:true);
+    // L11: Only operational Manager RECALL_LOAN (skipPickerRevoke=true) leaves Báo hàng 1291 logged in.
+    if(!skipPickerRevoke)enqueuePickerRevoke(s,d,at,reason||eventType||"loan ended",eventType==="OFFLINE_EXIT"?true:true);
     s.storage.sql.exec("UPDATE pdam_history_archive SET returned_at=?,broken=?,revision=?,returned_by=? WHERE session=? AND device_key=?",at,broken(s,str(d.device_key))?1:0,maxSeq(s),safeReturnedBy,str(d.session),str(d.device_key));
   }else{
     s.storage.sql.exec("INSERT INTO pdam_history_archive(session,device_key,serial,employee,name,contractor,borrowed_at,returned_at,broken,revision,returned_by) VALUES(?,?,?,?,?,?,?,?,?,?,?)",str(d.session),str(d.device_key),str(d.serial),str(d.employee),str(d.full_name),str(d.contractor),at,null,broken(s,str(d.device_key))?1:0,maxSeq(s),"");
@@ -1977,6 +1981,8 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     if(!type)type=str(b.lock_mode).toUpperCase()==="SECURITY_LOCK"?"SECURITY_LOCK":"LOCK_DEVICE";
     if(!COMMAND_TYPES.includes(type))return fail(400,"INVALID_COMMAND_TYPE");
     if(type==="REASSIGN_REVOKE_LOCK")return fail(400,"USE_REASSIGN");
+    // L10: Block permanent SECURITY_LOCK at the backend so EXE 1.0.18 cannot trap APK 0.4.14.
+    if(type==="SECURITY_LOCK")return fail(409,"PERMANENT_LOCK_DISABLED");
     const security=type==="SECURITY_LOCK";
     const reason=str(b.reason).trim().slice(0,500);
     const expectedSession=security?"":str(b.expected_loan_session_id??d.session);
@@ -2045,6 +2051,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       const d=device(s,target);
       if(!d){results.push({device_key:target,ok:false,status:404,error:"PDA_NOT_REGISTERED"});continue;}
       if(reapproval(s,target)||deleteRequest(s,target)){results.push({device_key:target,ok:false,status:409,error:"PDA_REAPPROVAL_PENDING"});continue;}
+      if(security){results.push({device_key:target,ok:false,status:409,error:"PERMANENT_LOCK_DISABLED"});continue;}
       const type=security?"SECURITY_LOCK":"LOCK_DEVICE";
       const expectedSession=security?"":str(d.session),expectedRevision=security?-1:Number(d.loan_rev),lockMode=security?"SECURITY_LOCK":"CONDITIONAL",idem=(base+":"+target.slice(0,16)).slice(0,128);
       const payload={source:"admin-batch-lock"};
@@ -2297,8 +2304,8 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     const prior=first(s,"SELECT * FROM pdam_notice WHERE message_id=?",messageId),now=Date.now();
     if(operation==="notice-status"){
       if(!prior||str(prior.actor)!==actor)return fail(404,"NOTICE_NOT_FOUND");
-      const targets=q.exec<Row>("SELECT device_key,sent_at,displayed_at,dismissed_at FROM pdam_notice_target WHERE message_id=? ORDER BY device_key",messageId).toArray();
-      return ok({message_id:messageId,expires_at:Number(prior.expires_at),targets:targets.map(t=>({...t,status:Number(t.dismissed_at)>0?"dismissed":now>=Number(prior.expires_at)?"expired":Number(t.displayed_at)>0?"displayed":Number(t.sent_at)>0?"sent":"pending"}))});
+      const targets=q.exec<Row>("SELECT device_key,sent_at,fallback_notified_at,displayed_at,dismissed_at FROM pdam_notice_target WHERE message_id=? ORDER BY device_key",messageId).toArray();
+      return ok({message_id:messageId,expires_at:Number(prior.expires_at),targets:targets.map(t=>({...t,status:Number(t.dismissed_at)>0?"dismissed":now>=Number(prior.expires_at)?"expired":Number(t.displayed_at)>0?"displayed":Number(t.fallback_notified_at)>0?"fallback_notified":Number(t.sent_at)>0?"sent":"pending"}))});
     }
     const message=str(b.text).trim(),keys=b.device_keys,ttl=int(b.ttl_minutes);
     if(!message||message.length>500||/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(message)||!Array.isArray(keys)||keys.length<1||keys.length>1000||new Set(keys).size!==keys.length||keys.some(k=>typeof k!=="string"||!keyRe.test(k))||ttl<1||ttl>1440)
@@ -2365,279 +2372,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     return ok({policy_rev:Number(mNow.policy_rev),global_policy_revision:Number(mNow.global_policy_revision||0),...(key?{device_policy_revision:Number(device(s,key)?.device_policy_revision||0)}:{})});
   }
   if(operation==="policy/batch"){
-    const phase=str(b.phase).trim().toUpperCase();
-    if(phase!=="PREVIEW"&&phase!=="APPLY")return {status:400,body:{error:"INVALID_POLICY_BATCH",error_code:"INVALID_POLICY_BATCH"}};
-    const reqId=str(b.request_id).trim();
-    if(phase==="APPLY"&&(!reqId||!/^[A-Za-z0-9._:-]{1,128}$/.test(reqId)))return {status:400,body:{error:"INVALID_REQUEST_ID",error_code:"INVALID_REQUEST_ID"}};
-    const idemKey=reqId?"policy/batch:"+reqId:"";
-    if(phase==="APPLY"&&idemKey){
-      const prior=first(s,"SELECT * FROM pdam_idempotency WHERE key=?",idemKey),hash=requestHash(b);
-      if(prior){
-        if(str(prior.actor)!==actor||str(prior.operation)!=="policy/batch"||str(prior.request_hash)!==hash)return {status:409,body:{error:"IDEMPOTENCY_CONFLICT",error_code:"IDEMPOTENCY_CONFLICT"}};
-        return {status:Number(prior.status),body:{...(JSON.parse(str(prior.response_json)) as Body),idempotent_replay:true}};
-      }
-    }
-    type TargetSpec={device_key:string;expected_device_policy_revision?:number;rules:{package_name:string;cert_hash:string;allowed:boolean}[];package_deny:string[];package_deny_remove:string[]};
-    type ScopeSpec={model?:string;asset_state?:string;site?:string};
-    const parseScope=(raw:unknown):ScopeSpec|null=>{
-      if(raw===undefined||raw===null)return {};
-      if(typeof raw!=="object"||Array.isArray(raw))return null;
-      const o=raw as Body,out:ScopeSpec={};
-      if(o.model!==undefined){const v=str(o.model).trim();if(!v||v.length>120)return null;out.model=v;}
-      if(o.asset_state!==undefined){const v=str(o.asset_state).trim().toUpperCase();if(!["AVAILABLE","LENT_OUT","SENT_FOR_REPAIR","DAMAGED_AT_DC"].includes(v))return null;out.asset_state=v;}
-      if(o.site!==undefined){const v=str(o.site).trim();if(!v||v.length>120)return null;out.site=v;}
-      return out;
-    };
-    const parseTargets=(body:Body):TargetSpec[]|Result=>{
-      const rawTargets:Body[]=Array.isArray(body.targets)?(body.targets as Body[]):Array.isArray(body.device_keys)?(body.device_keys as unknown[]).map(k=>({device_key:k,rules:body.rules,package_deny:body.package_deny,package_deny_remove:body.package_deny_remove,expected_device_policy_revision:(body.expected_revisions&&typeof body.expected_revisions==="object"&&!Array.isArray(body.expected_revisions))?(body.expected_revisions as Body)[str(k)]:undefined})):[];
-      if(!rawTargets.length||rawTargets.length>200)return {status:400,body:{error:"INVALID_POLICY_BATCH",error_code:"INVALID_POLICY_BATCH"}};
-      const parsed:TargetSpec[]=[],seenKeys=new Set<string>();
-      for(const item of rawTargets){
-        if(!item||typeof item!=="object"||Array.isArray(item))return {status:400,body:{error:"INVALID_POLICY_BATCH",error_code:"INVALID_POLICY_BATCH"}};
-        const dKey=str(item.device_key);
-        if(!keyRe.test(dKey)||seenKeys.has(dKey))return {status:400,body:{error:"INVALID_POLICY_BATCH",error_code:"INVALID_POLICY_BATCH"}};
-        seenKeys.add(dKey);
-        const rules:TargetSpec["rules"]=[];
-        if(item.rules!==undefined){
-          if(!Array.isArray(item.rules)||item.rules.length>200)return {status:400,body:{error:"INVALID_POLICY",error_code:"INVALID_POLICY"}};
-          for(const r of item.rules){
-            if(!r||typeof r!=="object"||Array.isArray(r))return {status:400,body:{error:"INVALID_POLICY",error_code:"INVALID_POLICY"}};
-            const rb=r as Body,pkg=str(rb.package_name).trim(),cert=str(rb.cert_hash).trim().toLowerCase();
-            if(pkg.length>200||!packageRe.test(pkg)||!keyRe.test(cert)||typeof rb.allowed!=="boolean")return {status:400,body:{error:"INVALID_POLICY",error_code:"INVALID_POLICY"}};
-            if(!rb.allowed&&PROTECTED_PACKAGES.has(pkg))return {status:400,body:{error:"PROTECTED_PACKAGE_DENY_FORBIDDEN",error_code:"PROTECTED_PACKAGE_DENY_FORBIDDEN",package_name:pkg}};
-            rules.push({package_name:pkg,cert_hash:cert,allowed:rb.allowed});
-          }
-        }
-        const denyList:string[]=[];
-        if(item.package_deny!==undefined){
-          if(!Array.isArray(item.package_deny)||item.package_deny.length>200)return {status:400,body:{error:"INVALID_POLICY",error_code:"INVALID_POLICY"}};
-          for(const p of item.package_deny){
-            const pkg=str(p).trim();
-            if(PROTECTED_PACKAGES.has(pkg))return {status:400,body:{error:"PROTECTED_PACKAGE_DENY_FORBIDDEN",error_code:"PROTECTED_PACKAGE_DENY_FORBIDDEN",package_name:pkg}};
-            if(pkg.length>200||!packageRe.test(pkg))return {status:400,body:{error:"INVALID_POLICY",error_code:"INVALID_POLICY"}};
-            if(!denyList.includes(pkg))denyList.push(pkg);
-          }
-        }
-        const denyRemove:string[]=[];
-        if(item.package_deny_remove!==undefined){
-          if(!Array.isArray(item.package_deny_remove)||item.package_deny_remove.length>200)return {status:400,body:{error:"INVALID_POLICY",error_code:"INVALID_POLICY"}};
-          for(const p of item.package_deny_remove){
-            const pkg=str(p).trim();
-            if(pkg.length>200||!packageRe.test(pkg))return {status:400,body:{error:"INVALID_POLICY",error_code:"INVALID_POLICY"}};
-            if(!denyRemove.includes(pkg))denyRemove.push(pkg);
-          }
-        }
-        const expRaw=item.expected_device_policy_revision??item.expected_revision;
-        const expected=expRaw!==undefined?int(expRaw):undefined;
-        if(expRaw!==undefined&&(expected===undefined||expected<0))return {status:400,body:{error:"INVALID_POLICY_BATCH",error_code:"INVALID_POLICY_BATCH"}};
-        parsed.push({
-          device_key:dKey,
-          expected_device_policy_revision:expected,
-          rules:rules.sort((a,c)=>a.package_name.localeCompare(c.package_name)||a.cert_hash.localeCompare(c.cert_hash)),
-          package_deny:denyList.sort(),
-          package_deny_remove:denyRemove.sort(),
-        });
-      }
-      return parsed.sort((a,c)=>a.device_key.localeCompare(c.device_key));
-    };
-    const canonicalBatchDigest=(siteVal:string,scopeVal:ScopeSpec,list:TargetSpec[])=>sha256Sync(canonicalJson({
-      site:siteVal,
-      scope:scopeVal,
-      targets:list.map(t=>({device_key:t.device_key,expected_device_policy_revision:t.expected_device_policy_revision??null,rules:t.rules,package_deny:t.package_deny,package_deny_remove:t.package_deny_remove})),
-    }));
-    const deviceScopeMismatch=(d:Row,scopeSpec:ScopeSpec,baseline?:{model?:string}):string|null=>{
-      const dk=str(d.device_key);
-      if(reapproval(s,dk)||deleteRequest(s,dk)||activeMaintenance(s,dk))return "DEVICE_MAINTENANCE_OR_REAPPROVAL";
-      if(baseline?.model&&str(d.model)!==baseline.model)return "MODEL_CHANGED";
-      if(scopeSpec.model&&str(d.model)!==scopeSpec.model)return "SCOPE_MODEL_MISMATCH";
-      if(scopeSpec.asset_state){
-        const asset=canonicalAsset(s,str(d.serial));
-        const curState=asset?str(asset.asset_state):(str(d.session)?"LENT_OUT":damaged(s,dk)?"DAMAGED_AT_DC":"AVAILABLE");
-        if(curState!==scopeSpec.asset_state)return "SCOPE_ASSET_STATE_MISMATCH";
-      }
-      return null;
-    };
-
-    const now=Date.now(),site=str(b.site).trim().slice(0,120);
-    let targets:TargetSpec[]=[],scopeSpec:ScopeSpec={},previewId=str(b.preview_id).trim(),previewDigest="";
-    let baselines:Record<string,{model:string}>={};
-    if(phase==="PREVIEW"){
-      const parsedScope=parseScope(b.scope);
-      if(!parsedScope)return {status:400,body:{error:"INVALID_POLICY_BATCH_SCOPE",error_code:"INVALID_POLICY_BATCH_SCOPE"}};
-      scopeSpec=parsedScope;
-      const parsed=parseTargets(b);
-      if(!Array.isArray(parsed))return parsed;
-      targets=parsed;
-      previewDigest=canonicalBatchDigest(site,scopeSpec,targets);
-      for(const t of targets){const d=device(s,t.device_key);if(d)baselines[t.device_key]={model:str(d.model)};}
-    }else{
-      if(!uuidRe.test(previewId))return {status:400,body:{error:"PREVIEW_REQUIRED",error_code:"PREVIEW_REQUIRED"}};
-      const previewRow=first(s,"SELECT * FROM pdam_policy_batch_preview WHERE preview_id=?",previewId);
-      if(!previewRow)return {status:404,body:{error:"PREVIEW_NOT_FOUND",error_code:"PREVIEW_NOT_FOUND"}};
-      if(str(previewRow.actor)!==actor||str(previewRow.site)!==site){
-        return {status:403,body:{error:"PREVIEW_ACTOR_OR_SITE_MISMATCH",error_code:"PREVIEW_ACTOR_OR_SITE_MISMATCH"}};
-      }
-      if(now>=Number(previewRow.expires_at)){
-        return {status:409,body:{error:"PREVIEW_EXPIRED",error_code:"PREVIEW_EXPIRED",preview_id:previewId,expires_at:Number(previewRow.expires_at)}};
-      }
-      scopeSpec=JSON.parse(str(previewRow.scope_json)||"{}") as ScopeSpec;
-      const stored=JSON.parse(str(previewRow.targets_json)||"{}") as {targets:TargetSpec[];baselines?:Record<string,{model:string}>};
-      previewDigest=str(previewRow.digest);
-      baselines=stored.baselines||{};
-      if(b.targets!==undefined||b.device_keys!==undefined){
-        const parsed=parseTargets(b);
-        if(!Array.isArray(parsed))return parsed;
-        const incomingScope=b.scope!==undefined?parseScope(b.scope):scopeSpec;
-        if(!incomingScope)return {status:400,body:{error:"INVALID_POLICY_BATCH_SCOPE",error_code:"INVALID_POLICY_BATCH_SCOPE"}};
-        const incomingDigest=canonicalBatchDigest(site,incomingScope,parsed);
-        if(incomingDigest!==previewDigest){
-          return {status:409,body:{error:"PREVIEW_PAYLOAD_MISMATCH",error_code:"PREVIEW_PAYLOAD_MISMATCH",preview_id:previewId}};
-        }
-        targets=parsed;
-      }else{
-        targets=stored.targets||[];
-      }
-    }
-
-    const reason=str(b.reason).trim().slice(0,500)||"policy batch "+phase.toLowerCase();
-    const results:Body[]=[];
-    let updatedCount=0,unchangedCount=0,skippedCount=0,failedCount=0,readyCount=0,unsupportedCount=0,scopeChangedCount=0,conflictCount=0;
-    for(let idx=0;idx<targets.length;idx++){
-      const t=targets[idx],d=device(s,t.device_key);
-      if(!d){failedCount++;results.push({device_key:t.device_key,status:"NOT_FOUND",error_code:"PDA_NOT_REGISTERED",applied:false});continue;}
-      const ver=deviceLauncherVersion(s,t.device_key,d);
-      if(ver&&compareSemver(ver,"0.4.14")<0){
-        unsupportedCount++;skippedCount++;
-        results.push({device_key:t.device_key,status:"UNSUPPORTED",error_code:"UNSUPPORTED",launcher_version:ver,applied:false});
-        continue;
-      }
-      const scopeErr=deviceScopeMismatch(d,scopeSpec,phase==="APPLY"?baselines[t.device_key]:undefined);
-      if(scopeErr){
-        scopeChangedCount++;skippedCount++;
-        results.push({device_key:t.device_key,status:"SKIPPED_SCOPE_CHANGED",error_code:"SKIPPED_SCOPE_CHANGED",reason:scopeErr,applied:false});
-        continue;
-      }
-      const curDevRev=Number(d.device_policy_revision||0);
-      if(t.expected_device_policy_revision!==undefined&&t.expected_device_policy_revision!==curDevRev){
-        conflictCount++;failedCount++;
-        results.push({device_key:t.device_key,status:"CONFLICT",error_code:"POLICY_REVISION_CONFLICT",current_device_policy_revision:curDevRev,expected_device_policy_revision:t.expected_device_policy_revision,applied:false});
-        continue;
-      }
-      const existingDeny=new Set(ownPackageDeny(s,t.device_key));
-      const globalDeny=new Set(ownPackageDeny(s,""));
-      const nextDeny=new Set(existingDeny);
-      for(const p of t.package_deny)nextDeny.add(p);
-      for(const p of t.package_deny_remove)nextDeny.delete(p);
-      let willChange=nextDeny.size!==existingDeny.size||Array.from(nextDeny).some(p=>!existingDeny.has(p));
-      const installedApps=new Map<string,Set<string>>();
-      try{
-        const rawApps=JSON.parse(str(d.apps_json)||"[]");
-        if(Array.isArray(rawApps)){
-          for(const a of rawApps){
-            if(!a||typeof a!=="object")continue;
-            const ap=str((a as Body).package_name),ac=str((a as Body).cert_hash).trim().toLowerCase();
-            if(ap){
-              if(!installedApps.has(ap))installedApps.set(ap,new Set());
-              if(ac)installedApps.get(ap)!.add(ac);
-            }
-          }
-        }
-      }catch{}
-      const effectiveRuleAllowed=(pkg:string,cert:string):boolean=>{
-        if(existingDeny.has(pkg)||globalDeny.has(pkg))return false;
-        const devRow=first(s,"SELECT allowed FROM pdam_policy WHERE device_key=? AND package_name=? AND cert_hash=?",t.device_key,pkg,cert);
-        if(devRow)return Number(devRow.allowed)===1;
-        const globRow=first(s,"SELECT allowed FROM pdam_policy WHERE device_key='' AND package_name=? AND cert_hash=?",pkg,cert);
-        return globRow?Number(globRow.allowed)===1:false;
-      };
-      const appResults:Body[]=[];
-      const seenAppPkgs=new Set<string>();
-      for(const r of t.rules){
-        const devRow=first(s,"SELECT allowed FROM pdam_policy WHERE device_key=? AND package_name=? AND cert_hash=?",t.device_key,r.package_name,r.cert_hash);
-        const effBefore=effectiveRuleAllowed(r.package_name,r.cert_hash);
-        const devChanged=!devRow||Number(devRow.allowed)!==(r.allowed?1:0);
-        const ruleWillChange=effBefore!==r.allowed||devChanged;
-        if(ruleWillChange)willChange=true;
-        const blockedByGlobal=r.allowed&&globalDeny.has(r.package_name);
-        const installed=installedApps.has(r.package_name);
-        seenAppPkgs.add(r.package_name);
-        appResults.push({
-          package_name:r.package_name,
-          action:r.allowed?"ALLOW":"DENY",
-          status:blockedByGlobal?"CONFLICT":!installed?"MISSING_APP":ruleWillChange?"WILL_CHANGE":"ALREADY_MATCHED",
-          reason:blockedByGlobal?"GLOBAL_PACKAGE_DENY":!installed?"APP_NOT_INSTALLED":ruleWillChange?"STATE_CHANGE":"ALREADY_IN_DESIRED_STATE",
-          will_change:ruleWillChange&&!blockedByGlobal,
-        });
-      }
-      for(const p of t.package_deny){
-        if(seenAppPkgs.has(p))continue;
-        seenAppPkgs.add(p);
-        const changed=!existingDeny.has(p);
-        appResults.push({package_name:p,action:"DENY",status:changed?"WILL_CHANGE":"ALREADY_MATCHED",reason:changed?"ADD_PACKAGE_DENY":"ALREADY_DENIED",will_change:changed});
-      }
-      for(const p of t.package_deny_remove){
-        if(seenAppPkgs.has(p))continue;
-        seenAppPkgs.add(p);
-        const blockedByGlobal=globalDeny.has(p);
-        const installed=installedApps.has(p);
-        const changed=existingDeny.has(p);
-        appResults.push({
-          package_name:p,
-          action:"ALLOW",
-          status:blockedByGlobal?"CONFLICT":!installed?"MISSING_APP":changed?"WILL_CHANGE":"ALREADY_MATCHED",
-          reason:blockedByGlobal?"GLOBAL_PACKAGE_DENY":!installed?"APP_NOT_INSTALLED":changed?"REMOVE_PACKAGE_DENY":"ALREADY_ALLOWED_OR_NO_RULE",
-          will_change:changed&&!blockedByGlobal,
-        });
-      }
-      const nextDenySorted=Array.from(nextDeny).sort();
-      const deliveryState={sent_rev:Number(d.policy_sent_rev),received_rev:Number(d.policy_received_rev),applied_rev:Number(d.policy_applied_rev)};
-      if(phase==="PREVIEW"){
-        readyCount++;
-        results.push({device_key:t.device_key,status:"READY",applied:false,will_change:willChange,current_device_policy_revision:curDevRev,next_device_policy_revision:curDevRev+(willChange?1:0),package_deny:nextDenySorted,policy_applied_rev:deliveryState.applied_rev,app_results:appResults});
-        continue;
-      }
-      if(!willChange){
-        unchangedCount++;
-        const curPolicyRev=Number(meta(s).policy_rev);
-        results.push({device_key:t.device_key,status:"UNCHANGED",applied:true,changed:false,device_policy_revision:curDevRev,policy_rev:curPolicyRev,package_deny:nextDenySorted,policy_applied_rev:deliveryState.applied_rev,policy_delivery:{state:deliveryState.applied_rev>=curPolicyRev?"APPLIED_ON_DEVICE":"PENDING_DELIVERY",...deliveryState,target_policy_rev:curPolicyRev,device_policy_revision:curDevRev},app_results:appResults});
-        continue;
-      }
-      // Cloudflare DO SqlStorage forbids raw SAVEPOINT/RELEASE/ROLLBACK SQL
-      // inside transactionSync(); all per-target inputs are already validated
-      // above and the outer transactionSync provides atomicity.
-      try{
-        for(const r of t.rules){
-          q.exec("INSERT INTO pdam_policy VALUES(?,?,?,?) ON CONFLICT(device_key,package_name,cert_hash) DO UPDATE SET allowed=excluded.allowed",t.device_key,r.package_name,r.cert_hash,r.allowed?1:0);
-        }
-        for(const p of t.package_deny){
-          q.exec("INSERT INTO pdam_package_deny(device_key,package_name,updated_at,actor) VALUES(?,?,?,?) ON CONFLICT(device_key,package_name) DO UPDATE SET updated_at=excluded.updated_at,actor=excluded.actor",t.device_key,p,now,actor);
-        }
-        for(const p of t.package_deny_remove){
-          q.exec("DELETE FROM pdam_package_deny WHERE device_key=? AND package_name=?",t.device_key,p);
-        }
-        const stateRev=bump(s,true),nextDevRev=curDevRev+1,newPolicyRev=Number(meta(s).policy_rev);
-        q.exec("UPDATE pdam_device SET device_policy_revision=?,state_rev=? WHERE device_key=?",nextDevRev,stateRev,t.device_key);
-        auditAdmin(s,actor,"policy-batch",t.device_key,str(d.serial),reason,t.expected_device_policy_revision??-1,nextDevRev,reqId,{preview_id:previewId,rules_count:t.rules.length,package_deny:nextDenySorted});
-        updatedCount++;
-        results.push({device_key:t.device_key,status:"UPDATED",applied:true,changed:true,device_policy_revision:nextDevRev,policy_rev:newPolicyRev,package_deny:nextDenySorted,policy_applied_rev:deliveryState.applied_rev,policy_delivery:{state:"PENDING_DELIVERY",...deliveryState,target_policy_rev:newPolicyRev,device_policy_revision:nextDevRev},app_results:appResults});
-      }catch{
-        failedCount++;
-        results.push({device_key:t.device_key,status:"FAILED",error_code:"POLICY_BATCH_APPLY_FAILED",applied:false,app_results:appResults});
-      }
-    }
-    const mNow=meta(s);
-    if(phase==="PREVIEW"){
-      previewId=crypto.randomUUID();
-      const ttlMs=int(b.preview_ttl_ms)>0?Math.min(Math.max(int(b.preview_ttl_ms),1000),30*60_000):10*60_000;
-      const expiresAt=now+ttlMs;
-      q.exec("DELETE FROM pdam_policy_batch_preview WHERE expires_at<=?",now-60_000);
-      q.exec("INSERT INTO pdam_policy_batch_preview(preview_id,actor,site,digest,scope_json,targets_json,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?)",previewId,actor,site,previewDigest,JSON.stringify(scopeSpec),JSON.stringify({targets,baselines}),now,expiresAt);
-      return ok({phase,preview_id:previewId,preview_digest:previewDigest,site,expires_at:expiresAt,policy_rev:Number(mNow.policy_rev),global_policy_revision:Number(mNow.global_policy_revision||0),summary:{selected:targets.length,total:targets.length,ready:readyCount,updated:0,unchanged:0,skipped:skippedCount,failed:failedCount,unsupported:unsupportedCount,scope_changed:scopeChangedCount,conflict:conflictCount},results});
-    }
-    q.exec("UPDATE pdam_policy_batch_preview SET consumed_at=? WHERE preview_id=?",now,previewId);
-    const response=ok({phase,preview_id:previewId,preview_digest:previewDigest,site,request_id:reqId,policy_rev:Number(mNow.policy_rev),global_policy_revision:Number(mNow.global_policy_revision||0),summary:{selected:targets.length,total:targets.length,updated:updatedCount,unchanged:unchangedCount,skipped:skippedCount,failed:failedCount,applied:updatedCount+unchangedCount,ready:0,unsupported:unsupportedCount,scope_changed:scopeChangedCount,conflict:conflictCount},results});
-    if(idemKey)storeIdempotent(s,actor,"policy/batch",b,idemKey,response);
-    return response;
+    return policyBatchAdmin(s,b,actor);
   }
   if(operation==="resolve-conflict"){
     const d=device(s,key);
@@ -2659,6 +2394,345 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     return ok({return_pending:true,session:d.session});
   }
   return fail(404,"NOT_FOUND");
+}
+function policyBatchAdmin(s:DurableObjectState,b:Body,actor:string):Result{
+  const q=s.storage.sql,id=str(b.client_id),key=str(b.device_key);
+  type TargetSpec={device_key:string;expected_device_policy_revision?:number;rules:{package_name:string;cert_hash:string;allowed:boolean}[];package_deny:string[];package_deny_remove:string[]};
+  type ScopeSpec={model?:string;asset_state?:string;site?:string};
+  const parseScope=(raw:unknown):ScopeSpec|null=>{
+    if(raw===undefined||raw===null)return {};
+    if(typeof raw!=="object"||Array.isArray(raw))return null;
+    const o=raw as Body,out:ScopeSpec={};
+    if(o.model!==undefined){const v=str(o.model).trim();if(!v||v.length>120)return null;out.model=v;}
+    if(o.asset_state!==undefined){const v=str(o.asset_state).trim().toUpperCase();if(!["AVAILABLE","LENT_OUT","SENT_FOR_REPAIR","DAMAGED_AT_DC"].includes(v))return null;out.asset_state=v;}
+    if(o.site!==undefined){const v=str(o.site).trim();if(!v||v.length>120)return null;out.site=v;}
+    return out;
+  };
+  const parseTargets=(body:Body):TargetSpec[]|Result=>{
+    const rawTargets:Body[]=Array.isArray(body.targets)?(body.targets as Body[]):Array.isArray(body.device_keys)?(body.device_keys as unknown[]).map(k=>({device_key:k,rules:body.rules,package_deny:body.package_deny,package_deny_remove:body.package_deny_remove,expected_device_policy_revision:(body.expected_revisions&&typeof body.expected_revisions==="object"&&!Array.isArray(body.expected_revisions))?(body.expected_revisions as Body)[str(k)]:undefined})):[];
+    if(!rawTargets.length||rawTargets.length>200)return {status:400,body:{error:"INVALID_POLICY_BATCH",error_code:"INVALID_POLICY_BATCH"}};
+    const parsed:TargetSpec[]=[],seenKeys=new Set<string>();
+    for(const item of rawTargets){
+      if(!item||typeof item!=="object"||Array.isArray(item))return {status:400,body:{error:"INVALID_POLICY_BATCH",error_code:"INVALID_POLICY_BATCH"}};
+      const dKey=str(item.device_key);
+      if(!keyRe.test(dKey)||seenKeys.has(dKey))return {status:400,body:{error:"INVALID_POLICY_BATCH",error_code:"INVALID_POLICY_BATCH"}};
+      seenKeys.add(dKey);
+      const rules:TargetSpec["rules"]=[];
+      if(item.rules!==undefined){
+        if(!Array.isArray(item.rules)||item.rules.length>200)return {status:400,body:{error:"INVALID_POLICY",error_code:"INVALID_POLICY"}};
+        for(const r of item.rules){
+          if(!r||typeof r!=="object"||Array.isArray(r))return {status:400,body:{error:"INVALID_POLICY",error_code:"INVALID_POLICY"}};
+          const rb=r as Body,pkg=str(rb.package_name).trim(),cert=str(rb.cert_hash).trim().toLowerCase();
+          if(pkg.length>200||!packageRe.test(pkg)||!keyRe.test(cert)||typeof rb.allowed!=="boolean")return {status:400,body:{error:"INVALID_POLICY",error_code:"INVALID_POLICY"}};
+          if(!rb.allowed&&PROTECTED_PACKAGES.has(pkg))return {status:400,body:{error:"PROTECTED_PACKAGE_DENY_FORBIDDEN",error_code:"PROTECTED_PACKAGE_DENY_FORBIDDEN",package_name:pkg}};
+          rules.push({package_name:pkg,cert_hash:cert,allowed:rb.allowed});
+        }
+      }
+      const denyList:string[]=[];
+      if(item.package_deny!==undefined){
+        if(!Array.isArray(item.package_deny)||item.package_deny.length>200)return {status:400,body:{error:"INVALID_POLICY",error_code:"INVALID_POLICY"}};
+        for(const p of item.package_deny){
+          const pkg=str(p).trim();
+          if(PROTECTED_PACKAGES.has(pkg))return {status:400,body:{error:"PROTECTED_PACKAGE_DENY_FORBIDDEN",error_code:"PROTECTED_PACKAGE_DENY_FORBIDDEN",package_name:pkg}};
+          if(pkg.length>200||!packageRe.test(pkg))return {status:400,body:{error:"INVALID_POLICY",error_code:"INVALID_POLICY"}};
+          if(!denyList.includes(pkg))denyList.push(pkg);
+        }
+      }
+      const denyRemove:string[]=[];
+      if(item.package_deny_remove!==undefined){
+        if(!Array.isArray(item.package_deny_remove)||item.package_deny_remove.length>200)return {status:400,body:{error:"INVALID_POLICY",error_code:"INVALID_POLICY"}};
+        for(const p of item.package_deny_remove){
+          const pkg=str(p).trim();
+          if(pkg.length>200||!packageRe.test(pkg))return {status:400,body:{error:"INVALID_POLICY",error_code:"INVALID_POLICY"}};
+          if(!denyRemove.includes(pkg))denyRemove.push(pkg);
+        }
+      }
+      const expRaw=item.expected_device_policy_revision??item.expected_revision;
+      const expected=expRaw!==undefined?int(expRaw):undefined;
+      if(expRaw!==undefined&&(expected===undefined||expected<0))return {status:400,body:{error:"INVALID_POLICY_BATCH",error_code:"INVALID_POLICY_BATCH"}};
+      parsed.push({
+        device_key:dKey,
+        expected_device_policy_revision:expected,
+        rules:rules.sort((a,c)=>a.package_name.localeCompare(c.package_name)||a.cert_hash.localeCompare(c.cert_hash)),
+        package_deny:denyList.sort(),
+        package_deny_remove:denyRemove.sort(),
+      });
+    }
+    return parsed.sort((a,c)=>a.device_key.localeCompare(c.device_key));
+  };
+  const canonicalBatchDigest=(siteVal:string,scopeVal:ScopeSpec,list:TargetSpec[])=>sha256Sync(canonicalJson({
+    site:siteVal,
+    scope:scopeVal,
+    targets:list.map(t=>({device_key:t.device_key,expected_device_policy_revision:t.expected_device_policy_revision??null,rules:t.rules,package_deny:t.package_deny,package_deny_remove:t.package_deny_remove})),
+  }));
+  const deviceScopeMismatch=(d:Row,scopeSpec:ScopeSpec,baseline?:{model?:string}):string|null=>{
+    const dk=str(d.device_key);
+    if(reapproval(s,dk)||deleteRequest(s,dk)||activeMaintenance(s,dk))return "DEVICE_MAINTENANCE_OR_REAPPROVAL";
+    if(baseline?.model&&str(d.model)!==baseline.model)return "MODEL_CHANGED";
+    if(scopeSpec.model&&str(d.model)!==scopeSpec.model)return "SCOPE_MODEL_MISMATCH";
+    if(scopeSpec.asset_state){
+      const asset=canonicalAsset(s,str(d.serial));
+      const curState=asset?str(asset.asset_state):(str(d.session)?"LENT_OUT":damaged(s,dk)?"DAMAGED_AT_DC":"AVAILABLE");
+      if(curState!==scopeSpec.asset_state)return "SCOPE_ASSET_STATE_MISMATCH";
+    }
+    return null;
+  };
+  const evaluateTarget=(t:TargetSpec,d:Row)=>{
+    const existingDeny=new Set(ownPackageDeny(s,t.device_key));
+    const globalDeny=new Set(ownPackageDeny(s,""));
+    const nextDeny=new Set(existingDeny);
+    for(const p of t.package_deny)nextDeny.add(p);
+    for(const p of t.package_deny_remove)nextDeny.delete(p);
+    let willChange=nextDeny.size!==existingDeny.size||Array.from(nextDeny).some(p=>!existingDeny.has(p));
+    const installedApps=new Map<string,Set<string>>();
+    try{
+      const rawApps=JSON.parse(str(d.apps_json)||"[]");
+      if(Array.isArray(rawApps)){
+        for(const a of rawApps){
+          if(!a||typeof a!=="object")continue;
+          const ap=str((a as Body).package_name),ac=str((a as Body).cert_hash).trim().toLowerCase();
+          if(ap){
+            if(!installedApps.has(ap))installedApps.set(ap,new Set());
+            if(ac)installedApps.get(ap)!.add(ac);
+          }
+        }
+      }
+    }catch{}
+    const effectiveRuleAllowed=(pkg:string,cert:string,denySet:Set<string>,overrideAllowed?:boolean):boolean=>{
+      if(PROTECTED_PACKAGES.has(pkg))return true;
+      if(denySet.has(pkg)||globalDeny.has(pkg))return false;
+      if(overrideAllowed!==undefined)return overrideAllowed;
+      const devRow=first(s,"SELECT allowed FROM pdam_policy WHERE device_key=? AND package_name=? AND cert_hash=?",t.device_key,pkg,cert);
+      if(devRow)return Number(devRow.allowed)===1;
+      const globRow=first(s,"SELECT allowed FROM pdam_policy WHERE device_key='' AND package_name=? AND cert_hash=?",pkg,cert);
+      return globRow?Number(globRow.allowed)===1:false;
+    };
+    const effectivePkgAllowed=(pkg:string,denySet:Set<string>):boolean=>{
+      if(PROTECTED_PACKAGES.has(pkg))return true;
+      if(denySet.has(pkg)||globalDeny.has(pkg))return false;
+      const certs=installedApps.get(pkg);
+      if(certs&&certs.size>0){
+        for(const cert of certs){if(effectiveRuleAllowed(pkg,cert,denySet))return true;}
+        return false;
+      }
+      const anyDev=first(s,"SELECT allowed FROM pdam_policy WHERE device_key=? AND package_name=? AND allowed=1 LIMIT 1",t.device_key,pkg);
+      if(anyDev)return true;
+      const anyDevDeny=first(s,"SELECT allowed FROM pdam_policy WHERE device_key=? AND package_name=? LIMIT 1",t.device_key,pkg);
+      if(anyDevDeny)return false;
+      return !!first(s,"SELECT allowed FROM pdam_policy WHERE device_key='' AND package_name=? AND allowed=1 LIMIT 1",pkg);
+    };
+    const appResults:Body[]=[];
+    const seenAppPkgs=new Set<string>();
+    for(const r of t.rules){
+      const devRow=first(s,"SELECT allowed FROM pdam_policy WHERE device_key=? AND package_name=? AND cert_hash=?",t.device_key,r.package_name,r.cert_hash);
+      const effBefore=effectiveRuleAllowed(r.package_name,r.cert_hash,existingDeny);
+      const effAfter=effectiveRuleAllowed(r.package_name,r.cert_hash,nextDeny,r.allowed);
+      const ruleWrite=!devRow||Number(devRow.allowed)!==(r.allowed?1:0);
+      const effectiveChanged=effBefore!==effAfter;
+      if(ruleWrite||effectiveChanged)willChange=true;
+      const blockedByGlobal=r.allowed&&globalDeny.has(r.package_name);
+      const blockedByDevice=!blockedByGlobal&&r.allowed&&nextDeny.has(r.package_name);
+      const blocked=blockedByGlobal||blockedByDevice;
+      const installed=installedApps.has(r.package_name);
+      const isProtected=PROTECTED_PACKAGES.has(r.package_name);
+      seenAppPkgs.add(r.package_name);
+      appResults.push({
+        package_name:r.package_name,
+        action:r.allowed?"ALLOW":"DENY",
+        status:blocked?"CONFLICT":!installed?"MISSING_APP":effectiveChanged?"WILL_CHANGE":"ALREADY_MATCHED",
+        reason:blockedByGlobal?"GLOBAL_PACKAGE_DENY":blockedByDevice?"DEVICE_PACKAGE_DENY":!installed?"APP_NOT_INSTALLED":effectiveChanged?"STATE_CHANGE":isProtected?"PROTECTED_PACKAGE_ALWAYS_ALLOWED":(ruleWrite&&effBefore===r.allowed)?"INHERITED_POLICY_MATCHED":"ALREADY_IN_DESIRED_STATE",
+        will_change:effectiveChanged&&!blocked,
+        effective_before:effBefore,
+        effective_after:effAfter,
+        effective_changed:effectiveChanged,
+        rule_write:ruleWrite,
+      });
+    }
+    for(const p of t.package_deny){
+      if(seenAppPkgs.has(p))continue;
+      seenAppPkgs.add(p);
+      const installed=installedApps.has(p);
+      const effBefore=effectivePkgAllowed(p,existingDeny);
+      const effAfter=false;
+      const effectiveChanged=effBefore!==effAfter;
+      const ruleWrite=!existingDeny.has(p);
+      appResults.push({
+        package_name:p,
+        action:"DENY",
+        status:!installed?"MISSING_APP":effectiveChanged?"WILL_CHANGE":"ALREADY_MATCHED",
+        reason:!installed?"APP_NOT_INSTALLED":effectiveChanged?"ADD_PACKAGE_DENY":existingDeny.has(p)?"ALREADY_DENIED":globalDeny.has(p)?"GLOBAL_PACKAGE_DENY":"ALREADY_NOT_ALLOWED",
+        will_change:effectiveChanged,
+        effective_before:effBefore,
+        effective_after:effAfter,
+        effective_changed:effectiveChanged,
+        rule_write:ruleWrite,
+      });
+    }
+    for(const p of t.package_deny_remove){
+      if(seenAppPkgs.has(p))continue;
+      seenAppPkgs.add(p);
+      const blockedByGlobal=globalDeny.has(p);
+      const installed=installedApps.has(p);
+      const effBefore=effectivePkgAllowed(p,existingDeny);
+      const effAfter=effectivePkgAllowed(p,nextDeny);
+      const effectiveChanged=effBefore!==effAfter;
+      const ruleWrite=existingDeny.has(p);
+      appResults.push({
+        package_name:p,
+        action:"ALLOW",
+        status:blockedByGlobal?"CONFLICT":!installed?"MISSING_APP":effectiveChanged?"WILL_CHANGE":"ALREADY_MATCHED",
+        reason:blockedByGlobal?"GLOBAL_PACKAGE_DENY":!installed?"APP_NOT_INSTALLED":effectiveChanged?"REMOVE_PACKAGE_DENY":ruleWrite?"DENY_REMOVED_NO_ALLOW_RULE":"ALREADY_ALLOWED_OR_NO_RULE",
+        will_change:effectiveChanged&&!blockedByGlobal,
+        effective_before:effBefore,
+        effective_after:effAfter,
+        effective_changed:effectiveChanged,
+        rule_write:ruleWrite,
+      });
+    }
+    return {nextDenySorted:Array.from(nextDeny).sort(),willChange,appResults};
+  };
+
+  const prep=s.storage.transactionSync(():Result|{
+    targets:TargetSpec[];baselines:Record<string,{model:string}>;scopeSpec:ScopeSpec;
+    previewId:string;previewDigest:string;site:string;reason:string;reqId:string;idemKey:string;now:number;
+  }=>{
+    finalizeLegacyDeletes(s);
+    if(!uuidRe.test(id))return fail(400,"INVALID_MANAGER_ID");
+    if(!manager(s,id,actor))return fail(403,"MANAGER_NOT_REGISTERED");
+    if((key&&projectionKey(s,key))||(Array.isArray(b.device_keys)&&b.device_keys.some(k=>typeof k==="string"&&projectionKey(s,k))))return fail(409,"MANUAL_ASSET_NOT_ENROLLED");
+    if(key&&reapproval(s,key))return fail(409,"PDA_REAPPROVAL_PENDING");
+    if(Array.isArray(b.device_keys)&&b.device_keys.some(k=>typeof k==="string"&&reapproval(s,k)))return fail(409,"PDA_REAPPROVAL_PENDING");
+
+    const phase=str(b.phase).trim().toUpperCase();
+    if(phase!=="PREVIEW"&&phase!=="APPLY")return {status:400,body:{error:"INVALID_POLICY_BATCH",error_code:"INVALID_POLICY_BATCH"}};
+    const reqId=str(b.request_id).trim();
+    if(phase==="APPLY"&&(!reqId||!/^[A-Za-z0-9._:-]{1,128}$/.test(reqId)))return {status:400,body:{error:"INVALID_REQUEST_ID",error_code:"INVALID_REQUEST_ID"}};
+    const idemKey=reqId?"policy/batch:"+reqId:"";
+    if(phase==="APPLY"&&idemKey){
+      const prior=first(s,"SELECT * FROM pdam_idempotency WHERE key=?",idemKey),hash=requestHash(b);
+      if(prior){
+        if(str(prior.actor)!==actor||str(prior.operation)!=="policy/batch"||str(prior.request_hash)!==hash)return {status:409,body:{error:"IDEMPOTENCY_CONFLICT",error_code:"IDEMPOTENCY_CONFLICT"}};
+        return {status:Number(prior.status),body:{...(JSON.parse(str(prior.response_json)) as Body),idempotent_replay:true}};
+      }
+    }
+    const now=Date.now(),site=str(b.site).trim().slice(0,120);
+    const reason=str(b.reason).trim().slice(0,500)||"policy batch "+phase.toLowerCase();
+    if(phase==="PREVIEW"){
+      const parsedScope=parseScope(b.scope);
+      if(!parsedScope)return {status:400,body:{error:"INVALID_POLICY_BATCH_SCOPE",error_code:"INVALID_POLICY_BATCH_SCOPE"}};
+      const parsed=parseTargets(b);
+      if(!Array.isArray(parsed))return parsed;
+      const targets=parsed,scopeSpec=parsedScope;
+      const previewDigest=canonicalBatchDigest(site,scopeSpec,targets);
+      const baselines:Record<string,{model:string}>={};
+      const results:Body[]=[];
+      let readyCount=0,skippedCount=0,failedCount=0,unsupportedCount=0,scopeChangedCount=0,conflictCount=0;
+      for(const t of targets){
+        const d=device(s,t.device_key);
+        if(!d){failedCount++;results.push({device_key:t.device_key,status:"NOT_FOUND",error_code:"PDA_NOT_REGISTERED",applied:false});continue;}
+        baselines[t.device_key]={model:str(d.model)};
+        const ver=deviceLauncherVersion(s,t.device_key,d);
+        if(ver&&compareSemver(ver,"0.4.14")<0){unsupportedCount++;skippedCount++;results.push({device_key:t.device_key,status:"UNSUPPORTED",error_code:"UNSUPPORTED",launcher_version:ver,applied:false});continue;}
+        const scopeErr=deviceScopeMismatch(d,scopeSpec);
+        if(scopeErr){scopeChangedCount++;skippedCount++;results.push({device_key:t.device_key,status:"SKIPPED_SCOPE_CHANGED",error_code:"SKIPPED_SCOPE_CHANGED",reason:scopeErr,applied:false});continue;}
+        const curDevRev=Number(d.device_policy_revision||0);
+        if(t.expected_device_policy_revision!==undefined&&t.expected_device_policy_revision!==curDevRev){conflictCount++;failedCount++;results.push({device_key:t.device_key,status:"CONFLICT",error_code:"POLICY_REVISION_CONFLICT",current_device_policy_revision:curDevRev,expected_device_policy_revision:t.expected_device_policy_revision,applied:false});continue;}
+        const ev=evaluateTarget(t,d);
+        readyCount++;
+        results.push({device_key:t.device_key,status:"READY",applied:false,will_change:ev.willChange,current_device_policy_revision:curDevRev,next_device_policy_revision:curDevRev+(ev.willChange?1:0),package_deny:ev.nextDenySorted,policy_applied_rev:Number(d.policy_applied_rev),app_results:ev.appResults});
+      }
+      const mNow=meta(s);
+      const previewId=crypto.randomUUID();
+      const ttlMs=int(b.preview_ttl_ms)>0?Math.min(Math.max(int(b.preview_ttl_ms),1000),30*60_000):10*60_000;
+      const expiresAt=now+ttlMs;
+      q.exec("DELETE FROM pdam_policy_batch_preview WHERE expires_at<=?",now-60_000);
+      q.exec("INSERT INTO pdam_policy_batch_preview(preview_id,actor,site,digest,scope_json,targets_json,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?)",previewId,actor,site,previewDigest,JSON.stringify(scopeSpec),JSON.stringify({targets,baselines}),now,expiresAt);
+      return ok({phase,preview_id:previewId,preview_digest:previewDigest,site,expires_at:expiresAt,policy_rev:Number(mNow.policy_rev),global_policy_revision:Number(mNow.global_policy_revision||0),summary:{selected:targets.length,total:targets.length,ready:readyCount,updated:0,unchanged:0,skipped:skippedCount,failed:failedCount,unsupported:unsupportedCount,scope_changed:scopeChangedCount,conflict:conflictCount},results});
+    }
+    const previewId=str(b.preview_id).trim();
+    if(!uuidRe.test(previewId))return {status:400,body:{error:"PREVIEW_REQUIRED",error_code:"PREVIEW_REQUIRED"}};
+    const previewRow=first(s,"SELECT * FROM pdam_policy_batch_preview WHERE preview_id=?",previewId);
+    if(!previewRow)return {status:404,body:{error:"PREVIEW_NOT_FOUND",error_code:"PREVIEW_NOT_FOUND"}};
+    if(str(previewRow.actor)!==actor||str(previewRow.site)!==site)return {status:403,body:{error:"PREVIEW_ACTOR_OR_SITE_MISMATCH",error_code:"PREVIEW_ACTOR_OR_SITE_MISMATCH"}};
+    if(now>=Number(previewRow.expires_at))return {status:409,body:{error:"PREVIEW_EXPIRED",error_code:"PREVIEW_EXPIRED",preview_id:previewId,expires_at:Number(previewRow.expires_at)}};
+    const scopeSpec=JSON.parse(str(previewRow.scope_json)||"{}") as ScopeSpec;
+    const stored=JSON.parse(str(previewRow.targets_json)||"{}") as {targets:TargetSpec[];baselines?:Record<string,{model:string}>};
+    const previewDigest=str(previewRow.digest);
+    const baselines=stored.baselines||{};
+    let targets:TargetSpec[];
+    if(b.targets!==undefined||b.device_keys!==undefined){
+      const parsed=parseTargets(b);
+      if(!Array.isArray(parsed))return parsed;
+      const incomingScope=b.scope!==undefined?parseScope(b.scope):scopeSpec;
+      if(!incomingScope)return {status:400,body:{error:"INVALID_POLICY_BATCH_SCOPE",error_code:"INVALID_POLICY_BATCH_SCOPE"}};
+      if(canonicalBatchDigest(site,incomingScope,parsed)!==previewDigest)return {status:409,body:{error:"PREVIEW_PAYLOAD_MISMATCH",error_code:"PREVIEW_PAYLOAD_MISMATCH",preview_id:previewId}};
+      targets=parsed;
+    }else{
+      targets=stored.targets||[];
+    }
+    return {targets,baselines,scopeSpec,previewId,previewDigest,site,reason,reqId,idemKey,now};
+  });
+  if("status" in prep)return prep;
+
+  const {targets,baselines,scopeSpec,previewId,previewDigest,site,reason,reqId,idemKey,now}=prep;
+  const results:Body[]=[];
+  let updatedCount=0,unchangedCount=0,skippedCount=0,failedCount=0,unsupportedCount=0,scopeChangedCount=0,conflictCount=0;
+  for(const t of targets){
+    let fallbackAppResults:Body[]=[];
+    try{
+      // Per-PDA DO transactionSync boundary: any failure after the first write
+      // rolls back all policy, deny, revision, and audit writes for this PDA.
+      const outcome=s.storage.transactionSync(():{kind:"NOT_FOUND"|"UNSUPPORTED"|"SKIPPED"|"CONFLICT"|"UNCHANGED"|"UPDATED";row:Body}=>{
+        const d=device(s,t.device_key);
+        if(!d)return {kind:"NOT_FOUND",row:{device_key:t.device_key,status:"NOT_FOUND",error_code:"PDA_NOT_REGISTERED",applied:false}};
+        const ver=deviceLauncherVersion(s,t.device_key,d);
+        if(ver&&compareSemver(ver,"0.4.14")<0)return {kind:"UNSUPPORTED",row:{device_key:t.device_key,status:"UNSUPPORTED",error_code:"UNSUPPORTED",launcher_version:ver,applied:false}};
+        const scopeErr=deviceScopeMismatch(d,scopeSpec,baselines[t.device_key]);
+        if(scopeErr)return {kind:"SKIPPED",row:{device_key:t.device_key,status:"SKIPPED_SCOPE_CHANGED",error_code:"SKIPPED_SCOPE_CHANGED",reason:scopeErr,applied:false}};
+        const curDevRev=Number(d.device_policy_revision||0);
+        if(t.expected_device_policy_revision!==undefined&&t.expected_device_policy_revision!==curDevRev){
+          return {kind:"CONFLICT",row:{device_key:t.device_key,status:"CONFLICT",error_code:"POLICY_REVISION_CONFLICT",current_device_policy_revision:curDevRev,expected_device_policy_revision:t.expected_device_policy_revision,applied:false}};
+        }
+        const ev=evaluateTarget(t,d);
+        fallbackAppResults=ev.appResults;
+        const deliveryState={sent_rev:Number(d.policy_sent_rev),received_rev:Number(d.policy_received_rev),applied_rev:Number(d.policy_applied_rev)};
+        if(!ev.willChange){
+          const curPolicyRev=Number(meta(s).policy_rev);
+          return {kind:"UNCHANGED",row:{device_key:t.device_key,status:"UNCHANGED",applied:true,changed:false,device_policy_revision:curDevRev,policy_rev:curPolicyRev,package_deny:ev.nextDenySorted,policy_applied_rev:deliveryState.applied_rev,policy_delivery:{state:deliveryState.applied_rev>=curPolicyRev?"APPLIED_ON_DEVICE":"PENDING_DELIVERY",...deliveryState,target_policy_rev:curPolicyRev,device_policy_revision:curDevRev},app_results:ev.appResults}};
+        }
+        for(const r of t.rules){
+          q.exec("INSERT INTO pdam_policy VALUES(?,?,?,?) ON CONFLICT(device_key,package_name,cert_hash) DO UPDATE SET allowed=excluded.allowed",t.device_key,r.package_name,r.cert_hash,r.allowed?1:0);
+        }
+        for(const p of t.package_deny){
+          q.exec("INSERT INTO pdam_package_deny(device_key,package_name,updated_at,actor) VALUES(?,?,?,?) ON CONFLICT(device_key,package_name) DO UPDATE SET updated_at=excluded.updated_at,actor=excluded.actor",t.device_key,p,now,actor);
+        }
+        for(const p of t.package_deny_remove){
+          q.exec("DELETE FROM pdam_package_deny WHERE device_key=? AND package_name=?",t.device_key,p);
+        }
+        const stateRev=bump(s,true),nextDevRev=curDevRev+1,newPolicyRev=Number(meta(s).policy_rev);
+        q.exec("UPDATE pdam_device SET device_policy_revision=?,state_rev=? WHERE device_key=?",nextDevRev,stateRev,t.device_key);
+        auditAdmin(s,actor,"policy-batch",t.device_key,str(d.serial),reason,t.expected_device_policy_revision??-1,nextDevRev,reqId,{preview_id:previewId,rules_count:t.rules.length,package_deny:ev.nextDenySorted});
+        return {kind:"UPDATED",row:{device_key:t.device_key,status:"UPDATED",applied:true,changed:true,device_policy_revision:nextDevRev,policy_rev:newPolicyRev,package_deny:ev.nextDenySorted,policy_applied_rev:deliveryState.applied_rev,policy_delivery:{state:"PENDING_DELIVERY",...deliveryState,target_policy_rev:newPolicyRev,device_policy_revision:nextDevRev},app_results:ev.appResults}};
+      });
+      if(outcome.kind==="NOT_FOUND")failedCount++;
+      else if(outcome.kind==="UNSUPPORTED"){unsupportedCount++;skippedCount++;}
+      else if(outcome.kind==="SKIPPED"){scopeChangedCount++;skippedCount++;}
+      else if(outcome.kind==="CONFLICT"){conflictCount++;failedCount++;}
+      else if(outcome.kind==="UNCHANGED")unchangedCount++;
+      else updatedCount++;
+      results.push(outcome.row);
+    }catch{
+      failedCount++;
+      results.push({device_key:t.device_key,status:"FAILED",error_code:"POLICY_BATCH_APPLY_FAILED",applied:false,app_results:fallbackAppResults});
+    }
+  }
+  return s.storage.transactionSync(()=>{
+    q.exec("UPDATE pdam_policy_batch_preview SET consumed_at=? WHERE preview_id=?",now,previewId);
+    const mNow=meta(s);
+    const response=ok({phase:"APPLY",preview_id:previewId,preview_digest:previewDigest,site,request_id:reqId,policy_rev:Number(mNow.policy_rev),global_policy_revision:Number(mNow.global_policy_revision||0),summary:{selected:targets.length,total:targets.length,updated:updatedCount,unchanged:unchangedCount,skipped:skippedCount,failed:failedCount,applied:updatedCount+unchangedCount,ready:0,unsupported:unsupportedCount,scope_changed:scopeChangedCount,conflict:conflictCount},results});
+    if(idemKey)storeIdempotent(s,actor,"policy/batch",b,idemKey,response);
+    return response;
+  });
 }
 function conflict(s:DurableObjectState,d:Row,session:string,code:string,status:number,reason:string):Result{
   if(str(d.conflict_session)&&str(d.conflict_session)!==session)return fail(409,"OTHER_OFFLINE_CONFLICT_PENDING");
@@ -2823,13 +2897,19 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
   }
   if(operation==="notice-ack"){
     const id=str(b.message_id),stage=str(b.stage),now=Date.now();
-    if(!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(id)||!["displayed","dismissed"].includes(stage))return fail(400,"INVALID_NOTICE_RECEIPT");
+    if(!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(id)||!["fallback_notified","displayed","dismissed"].includes(stage))return fail(400,"INVALID_NOTICE_RECEIPT");
     const target=first(s,"SELECT t.*,m.expires_at FROM pdam_notice_target t JOIN pdam_notice m ON m.message_id=t.message_id WHERE t.message_id=? AND t.device_key=?",id,key);
     if(!target||Number(target.sent_at)===0)return fail(409,"NOTICE_NOT_DELIVERED");
-    if(Number(target.dismissed_at)>0||(stage==="displayed"&&Number(target.displayed_at)>0))return ok({message_id:id,status:Number(target.dismissed_at)>0?"dismissed":"displayed"});
+    if(Number(target.dismissed_at)>0)return ok({message_id:id,status:"dismissed"});
+    if(stage==="displayed"&&Number(target.displayed_at)>0)return ok({message_id:id,status:"displayed"});
+    if(stage==="fallback_notified"){
+      if(Number(target.displayed_at)>0)return ok({message_id:id,status:"displayed"});
+      if(Number(target.fallback_notified_at)>0)return ok({message_id:id,status:"fallback_notified"});
+    }
     if(Number(target.expires_at)<=now)return fail(409,"NOTICE_EXPIRED");
-    if(stage==="dismissed"&&Number(target.displayed_at)===0)return fail(409,"NOTICE_NOT_DISPLAYED");
-    if(stage==="displayed")q.exec("UPDATE pdam_notice_target SET displayed_at=? WHERE message_id=? AND device_key=?",now,id,key);
+    if(stage==="dismissed"&&Number(target.displayed_at)===0&&Number(target.fallback_notified_at)===0)return fail(409,"NOTICE_NOT_DISPLAYED");
+    if(stage==="fallback_notified")q.exec("UPDATE pdam_notice_target SET fallback_notified_at=? WHERE message_id=? AND device_key=?",now,id,key);
+    else if(stage==="displayed")q.exec("UPDATE pdam_notice_target SET displayed_at=? WHERE message_id=? AND device_key=?",now,id,key);
     else q.exec("UPDATE pdam_notice_target SET dismissed_at=? WHERE message_id=? AND device_key=?",now,id,key);
     bump(s);return ok({message_id:id,status:stage});
   }
@@ -2928,10 +3008,10 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
     let notices:unknown=undefined;
     if(b.notice_v1===true){
       const now=Date.now();
-      const pending=q.exec<Row>("SELECT m.message_id,m.text,m.expires_at,t.sent_at,t.displayed_at FROM pdam_notice_target t JOIN pdam_notice m ON m.message_id=t.message_id WHERE t.device_key=? AND t.dismissed_at=0 AND m.expires_at>? ORDER BY m.created_at,m.message_id LIMIT 20",key,now).toArray();
+      const pending=q.exec<Row>("SELECT m.message_id,m.text,m.expires_at,t.sent_at,t.fallback_notified_at,t.displayed_at FROM pdam_notice_target t JOIN pdam_notice m ON m.message_id=t.message_id WHERE t.device_key=? AND t.dismissed_at=0 AND m.expires_at>? ORDER BY m.created_at,m.message_id LIMIT 20",key,now).toArray();
       for(const item of pending)if(Number(item.sent_at)===0)q.exec("UPDATE pdam_notice_target SET sent_at=? WHERE message_id=? AND device_key=?",now,str(item.message_id),key);
       if(pending.some(item=>Number(item.sent_at)===0))bump(s);
-      notices=pending.map(item=>({message_id:str(item.message_id),text:str(item.text),remaining_ms:Math.max(1,Number(item.expires_at)-now),displayed:Number(item.displayed_at)>0,dismissed:Number(item.dismissed_at)>0}));
+      notices=pending.map(item=>({message_id:str(item.message_id),text:str(item.text),remaining_ms:Math.max(1,Number(item.expires_at)-now),fallback_notified:Number(item.fallback_notified_at)>0,displayed:Number(item.displayed_at)>0,dismissed:Number(item.dismissed_at)>0}));
     }
     const apk_jobs=b.apk_v1===true?(apkIdle(s,d)?q.exec<Row>("SELECT a.*,t.status,x.kind AS delivery_kind,x.url AS delivery_url,g.download_token FROM pdam_apk a JOIN pdam_apk_target t ON a.job_id=t.job_id LEFT JOIN pdam_apk_delivery x ON x.job_id=a.job_id LEFT JOIN pdam_apk_delivery_target g ON g.job_id=a.job_id AND g.device_key=t.device_key WHERE t.device_key=? AND a.dispatched=1 AND a.cancelled=0 AND (a.expires_at>? OR (a.byte_size=0 AND t.status IN ('installing','awaiting_confirmation'))) AND (a.byte_size>0 OR (?=1 AND EXISTS(SELECT 1 FROM pdam_apk_remove_target x WHERE x.job_id=a.job_id AND x.device_key=t.device_key AND x.credential_hash=?))) AND (x.job_id IS NULL OR (?=1 AND g.credential_hash=?)) AND t.status IN ('pending','downloading','awaiting_confirmation','installing') ORDER BY a.job_id LIMIT 1",key,Date.now(),b.apk_remove_v1===true?1:0,str(d.credential_hash),b.apk_delivery_v2===true?1:0,str(d.credential_hash)).toArray().map(row=>({...apkJobManifest(row,row.delivery_kind?{kind:row.delivery_kind}:undefined),...(row.delivery_kind?{delivery_url:str(row.delivery_url),...(row.delivery_kind==="LAN"?{delivery_token:str(row.download_token)}:{})}:{}),status:str(row.status),remaining_ms:Math.max(apkRemove(row)?1:0,Number(row.expires_at)-Date.now()),...(apkRemove(row)&&Number(row.expires_at)<=Date.now()?{receipt_only:true}:{})})):[]):undefined;
     updateTelemetry(s,d,b,Date.now());
@@ -3548,11 +3628,13 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
     if(!actor)return reply(fail(401,"ADMIN_REQUIRED"));
     init(s);
     const before=Number(meta(s).state_rev),op=match[2];
-    const result=s.storage.transactionSync(()=>{
-      finalizeLegacyDeletes(s);
-      const result=admin(s,op,b,actor,request.headers.get("x-pdam-maintenance-auth")||"");
-      return result;
-    });
+    const result=op==="policy/batch"
+      ? policyBatchAdmin(s,b,actor)
+      : s.storage.transactionSync(()=>{
+          finalizeLegacyDeletes(s);
+          const result=admin(s,op,b,actor,request.headers.get("x-pdam-maintenance-auth")||"");
+          return result;
+        });
     const changed=Number(meta(s).state_rev)!==before;
     if(result.status===200){
       if(["batch","command-send","reassign","offline-journal-resolve"].includes(op)&&changed){

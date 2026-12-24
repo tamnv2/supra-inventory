@@ -1385,6 +1385,20 @@ test("Pack1 M2: returned_by flows through events, history_archive, and admin syn
       }],
     });
     assert.equal(j2.status, 200);
+    // Replaying same entry_id with altered otp_verified must fail with OFFLINE_JOURNAL_IDEMPOTENCY_CONFLICT
+    const j2Tamper = await f.device("offline-journal", {
+      entries: [{
+        entry_id: "exit-otp-1",
+        sequence: 1,
+        entry_type: "EXIT",
+        at: j2.body.entries[0].at,
+        session: b2.body.session,
+        employee_code: "NV001",
+        otp_verified: false,
+      }],
+    });
+    assert.equal(j2Tamper.status, 409);
+    assert.equal(j2Tamper.body.error, "JOURNAL_ENTRY_CONFLICT");
 
     // 3. Offline exit WITHOUT OTP proof -> empty returned_by
     const b3 = await f.device("borrow", { employee_code: "NV001", expected_revision: b2.body.loan_rev + 1 });
@@ -1499,6 +1513,131 @@ test("Pack1 M6: cd.cc.supra.inventory.beta is protected, policy/batch APPLY runs
   }
 });
 
+test("Pack1 M6 rollback + app_results: fault after first write rolls back per-PDA completely, and app_results covers missing app, global/device deny, inherited allow, and protected package", async () => {
+  const f = createFixture();
+  try {
+    await f.admin("register");
+    await f.admin("enroll", { device_key: f.key, credential_hash: f.hash });
+    await f.admin("enroll", { device_key: f.keyC, credential_hash: f.hashC });
+    await f.device("sync", { launcher_version: "0.4.15" }, f.key, f.token);
+    await f.device("sync", { launcher_version: "0.4.15" }, f.keyC, f.tokenC);
+
+    const cert = "a".repeat(64);
+    await f.device("apps", {
+      app_hash: "1".repeat(64),
+      apps: [
+        { package_name: "com.supra.sft", label: "SFT", cert_hash: cert, version_name: "1.0", version_code: 1, system: false },
+        { package_name: "com.supra.inherited", label: "Inh", cert_hash: cert, version_name: "1.0", version_code: 1, system: false },
+        { package_name: "com.supra.globalblocked", label: "Blk", cert_hash: cert, version_name: "1.0", version_code: 1, system: false },
+        { package_name: "cd.cc.supra.inventory.beta", label: "Inv", cert_hash: cert, version_name: "1.0", version_code: 1, system: false },
+      ],
+    }, f.key, f.token);
+    await f.device("apps", {
+      app_hash: "2".repeat(64),
+      apps: [{ package_name: "com.supra.sft", label: "SFT", cert_hash: cert, version_name: "1.0", version_code: 1, system: false }],
+    }, f.keyC, f.tokenC);
+
+    // Seed global inherited allow and global deny
+    f.db.prepare("INSERT INTO pdam_policy VALUES('',?,?,1)").run("com.supra.inherited", cert);
+    f.db.prepare("INSERT INTO pdam_package_deny VALUES('',?,?,?)").run("com.supra.globalblocked", Date.now(), "operator");
+
+    // 1. Verify app_results matrix in PREVIEW
+    const matrixPrev = await f.admin("policy/batch", {
+      phase: "PREVIEW",
+      targets: [{
+        device_key: f.key,
+        rules: [
+          { package_name: "com.supra.inherited", cert_hash: cert, allowed: true },
+          { package_name: "com.supra.globalblocked", cert_hash: cert, allowed: true },
+          { package_name: "com.supra.missing", cert_hash: cert, allowed: true },
+          { package_name: "cd.cc.supra.inventory.beta", cert_hash: cert, allowed: true },
+        ],
+        package_deny: ["com.supra.sft", "com.supra.notinstalled"],
+      }],
+    });
+    assert.equal(matrixPrev.status, 200);
+    const byPkg = new Map(matrixPrev.body.results[0].app_results.map((r) => [r.package_name, r]));
+    assert.equal(byPkg.get("com.supra.inherited").status, "ALREADY_MATCHED");
+    assert.equal(byPkg.get("com.supra.inherited").reason, "INHERITED_POLICY_MATCHED");
+    assert.equal(byPkg.get("com.supra.inherited").rule_write, true);
+    assert.equal(byPkg.get("com.supra.inherited").effective_changed, false);
+    assert.equal(byPkg.get("com.supra.inherited").will_change, false);
+    assert.equal(byPkg.get("com.supra.globalblocked").status, "CONFLICT");
+    assert.equal(byPkg.get("com.supra.globalblocked").reason, "GLOBAL_PACKAGE_DENY");
+    assert.equal(byPkg.get("com.supra.missing").status, "MISSING_APP");
+    assert.equal(byPkg.get("cd.cc.supra.inventory.beta").status, "ALREADY_MATCHED");
+    assert.equal(byPkg.get("cd.cc.supra.inventory.beta").reason, "PROTECTED_PACKAGE_ALWAYS_ALLOWED");
+    // package_deny-only distinguishes missing app vs already-not-allowed
+    assert.equal(byPkg.get("com.supra.notinstalled").status, "MISSING_APP");
+    assert.equal(byPkg.get("com.supra.sft").status, "ALREADY_MATCHED");
+    assert.equal(byPkg.get("com.supra.sft").reason, "ALREADY_NOT_ALLOWED");
+    assert.equal(byPkg.get("com.supra.sft").rule_write, true);
+    assert.equal(byPkg.get("com.supra.sft").effective_changed, false);
+
+    // 2. Fault injection AFTER first write on key, while keyC succeeds
+    const prev = await f.admin("policy/batch", {
+      phase: "PREVIEW",
+      targets: [
+        { device_key: f.key, rules: [{ package_name: "com.supra.sft", cert_hash: cert, allowed: true }], package_deny: ["com.supra.bad"] },
+        { device_key: f.keyC, rules: [{ package_name: "com.supra.sft", cert_hash: cert, allowed: true }] },
+      ],
+    });
+    assert.equal(prev.status, 200);
+
+    const origExec = f.state.storage.sql.exec.bind(f.state.storage.sql);
+    let injected = false;
+    f.state.storage.sql.exec = (query, ...args) => {
+      if (/^\s*(SAVEPOINT|RELEASE|ROLLBACK\s+TO)\b/i.test(query)) {
+        throw new Error("DO_SQLITE_FORBIDS_TRANSACTION_SQL");
+      }
+      // Fail AFTER pdam_policy & pdam_package_deny writes, during UPDATE pdam_device for f.key
+      if (!injected && /UPDATE\s+pdam_device\s+SET\s+device_policy_revision/i.test(query) && args[2] === f.key) {
+        injected = true;
+        throw new Error("SIMULATED_MID_TARGET_FAILURE");
+      }
+      return origExec(query, ...args);
+    };
+
+    const applied = await f.admin("policy/batch", {
+      phase: "APPLY",
+      preview_id: prev.body.preview_id,
+      request_id: "m6-rollback-test-1",
+    });
+    f.state.storage.sql.exec = origExec;
+
+    assert.equal(applied.status, 200);
+    assert.equal(injected, true);
+    assert.equal(applied.body.summary.failed, 1);
+    assert.equal(applied.body.summary.updated, 1);
+    assert.equal(applied.body.results.find((r) => r.device_key === f.key).status, "FAILED");
+    assert.equal(applied.body.results.find((r) => r.device_key === f.keyC).status, "UPDATED");
+
+    // Verify ZERO partial writes for failed f.key
+    assert.equal(f.db.prepare("SELECT * FROM pdam_policy WHERE device_key=?").all(f.key).length, 0);
+    assert.equal(f.db.prepare("SELECT * FROM pdam_package_deny WHERE device_key=?").all(f.key).length, 0);
+    assert.equal(f.db.prepare("SELECT device_policy_revision FROM pdam_device WHERE device_key=?").get(f.key).device_policy_revision, 0);
+    assert.equal(f.db.prepare("SELECT * FROM pdam_admin_audit WHERE device_key=? AND action='policy-batch'").all(f.key).length, 0);
+
+    // Verify keyC succeeded cleanly
+    assert.equal(f.db.prepare("SELECT * FROM pdam_policy WHERE device_key=?").all(f.keyC).length, 1);
+    assert.equal(f.db.prepare("SELECT device_policy_revision FROM pdam_device WHERE device_key=?").get(f.keyC).device_policy_revision, 1);
+    assert.equal(f.db.prepare("SELECT * FROM pdam_admin_audit WHERE device_key=? AND action='policy-batch'").all(f.keyC).length, 1);
+
+    // Retry with same request_id returns exact cached response without re-running
+    const retry = await f.admin("policy/batch", {
+      phase: "APPLY",
+      preview_id: prev.body.preview_id,
+      request_id: "m6-rollback-test-1",
+    });
+    assert.equal(retry.status, 200);
+    assert.equal(retry.body.idempotent_replay, true);
+    assert.equal(retry.body.summary.failed, 1);
+    assert.equal(retry.body.summary.updated, 1);
+  } finally {
+    f.db.close();
+  }
+});
+
 test("Pack1 L10/L11: timed-lock returns target revisions, RECALL_LOAN ACK retry keeps execute_allowed=true, and RECALL_LOAN never enqueues Picker revoke", async () => {
   const f = createFixture();
   try {
@@ -1571,6 +1710,164 @@ test("Pack1 L10/L11: timed-lock returns target revisions, RECALL_LOAN ACK retry 
     // NV001 can immediately borrow PDA B
     const bOther = await f.device("borrow", { employee_code: "NV001", expected_revision: 0 }, f.keyB, f.tokenB);
     assert.equal(bOther.status, 200);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("Pack1 L7: notice fallback_notified stays distinct from overlay displayed, supports fallback->overlay->dismiss and fallback->dismiss", async () => {
+  const f = createFixture();
+  try {
+    await f.admin("register");
+    await f.admin("enroll", { device_key: f.key, credential_hash: f.hash });
+    await f.admin("enroll", { device_key: f.keyB, credential_hash: f.hashB });
+
+    const msgId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const sent = await f.admin("notice-send", {
+      message_id: msgId,
+      device_keys: [f.key, f.keyB],
+      text: "Kiểm tra thông báo L7",
+      ttl_minutes: 30,
+    });
+    assert.equal(sent.status, 200);
+
+    // Deliver via sync to both devices
+    const syncA = await f.device("sync", { notice_v1: true }, f.key, f.token);
+    const syncB = await f.device("sync", { notice_v1: true }, f.keyB, f.tokenB);
+    assert.equal(syncA.body.notices.length, 1);
+    assert.equal(syncB.body.notices.length, 1);
+
+    // Device A: fallback_notified first -> status is fallback_notified (NOT displayed!)
+    const fbA = await f.device("notice-ack", { message_id: msgId, stage: "fallback_notified" }, f.key, f.token);
+    assert.equal(fbA.status, 200);
+    assert.equal(fbA.body.status, "fallback_notified");
+
+    // Device B: fallback_notified then directly dismissed (from notification action)
+    const fbB = await f.device("notice-ack", { message_id: msgId, stage: "fallback_notified" }, f.keyB, f.tokenB);
+    assert.equal(fbB.status, 200);
+    assert.equal(fbB.body.status, "fallback_notified");
+
+    let status = await f.admin("notice-status", { message_id: msgId });
+    assert.equal(status.body.targets.find((t) => t.device_key === f.key).status, "fallback_notified");
+    assert.equal(status.body.targets.find((t) => t.device_key === f.key).displayed_at, 0);
+    assert.ok(status.body.targets.find((t) => t.device_key === f.key).fallback_notified_at > 0);
+
+    // Device A: later overlay shown -> transitions to displayed; late fallback_notified stays displayed
+    const dispA = await f.device("notice-ack", { message_id: msgId, stage: "displayed" }, f.key, f.token);
+    assert.equal(dispA.status, 200);
+    assert.equal(dispA.body.status, "displayed");
+    const lateFbA = await f.device("notice-ack", { message_id: msgId, stage: "fallback_notified" }, f.key, f.token);
+    assert.equal(lateFbA.status, 200);
+    assert.equal(lateFbA.body.status, "displayed");
+
+    // Device B: dismiss directly from fallback notification without ever showing overlay
+    const dismB = await f.device("notice-ack", { message_id: msgId, stage: "dismissed" }, f.keyB, f.tokenB);
+    assert.equal(dismB.status, 200);
+    assert.equal(dismB.body.status, "dismissed");
+
+    // Device A: dismiss from overlay
+    const dismA = await f.device("notice-ack", { message_id: msgId, stage: "dismissed" }, f.key, f.token);
+    assert.equal(dismA.status, 200);
+    assert.equal(dismA.body.status, "dismissed");
+
+    status = await f.admin("notice-status", { message_id: msgId });
+    const tA = status.body.targets.find((t) => t.device_key === f.key);
+    const tB = status.body.targets.find((t) => t.device_key === f.keyB);
+    assert.equal(tA.status, "dismissed");
+    assert.ok(tA.displayed_at > 0 && tA.fallback_notified_at > 0 && tA.dismissed_at > 0);
+    assert.equal(tB.status, "dismissed");
+    assert.equal(tB.displayed_at, 0, "dismissing from fallback notification must not fabricate displayed_at");
+    assert.ok(tB.fallback_notified_at > 0 && tB.dismissed_at > 0);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("Pack1 L10/L11 compat: EXE 1.0.18 SECURITY_LOCK rejected before APK 0.4.14, lost-RESULT replay is idempotent, and asset/update RECALL_LOAN still enqueues Picker revoke", async () => {
+  const f = createFixture();
+  try {
+    await f.admin("register");
+    await f.admin("enroll", { device_key: f.key, credential_hash: f.hash });
+    await f.admin("enroll", { device_key: f.keyC, credential_hash: f.hashC });
+
+    // 1. L10 trio: EXE 1.0.18 sends SECURITY_LOCK targeting APK 0.4.14 -> rejected with 409 PERMANENT_LOCK_DISABLED
+    const singleLock = await f.admin("command-send", {
+      device_key: f.key,
+      command_type: "SECURITY_LOCK",
+      reason: "legacy EXE 1.0.18 click",
+      idempotency_key: "exe1018-sec-1",
+    });
+    assert.equal(singleLock.status, 409);
+    assert.equal(singleLock.body.error, "PERMANENT_LOCK_DISABLED");
+
+    const batchLock = await f.admin("batch", {
+      operation: "lock",
+      device_keys: [f.key],
+      lock_mode: "SECURITY_LOCK",
+      reason: "legacy EXE 1.0.18 batch",
+    });
+    assert.equal(batchLock.status, 200);
+    assert.equal(batchLock.body.failure_count, 1);
+    assert.equal(batchLock.body.results[0].error, "PERMANENT_LOCK_DISABLED");
+    // APK 0.4.14 sees zero SECURITY_LOCK commands
+    const devSync0414 = await f.device("sync", { launcher_version: "0.4.14", timed_lock_v1: true }, f.key, f.token);
+    assert.equal(devSync0414.body.commands.length, 0);
+
+    // Timed lock 1..60m and unlock (0m) still work cleanly on 0.4.14
+    const tl = await f.admin("timed-lock", { device_keys: [f.key], minutes: 20 });
+    assert.equal(tl.status, 200);
+    assert.equal(tl.body.revisions[f.key], 1);
+    const tlSync = await f.device("sync", { launcher_version: "0.4.14", timed_lock_v1: true, timed_lock_received: 1, timed_lock_applied: 1 }, f.key, f.token);
+    assert.equal(tlSync.body.timed_lock.revision, 1);
+    const ul = await f.admin("timed-lock", { device_keys: [f.key], minutes: 0 });
+    assert.equal(ul.status, 200);
+    assert.equal(ul.body.revisions[f.key], 2);
+
+    // 2. L11: server committed RESULT but client lost response -> replay RESULT returns duplicate=true, state=EXECUTED; NV002 can borrow PDA A
+    const b1 = await f.device("borrow", { employee_code: "NV001", expected_revision: 0 }, f.key, f.token);
+    assert.equal(b1.status, 200);
+    const cmd = await f.admin("command-send", {
+      device_key: f.key,
+      command_type: "RECALL_LOAN",
+      reason: "exit test",
+      expected_loan_session_id: b1.body.session,
+      expected_revision: b1.body.loan_rev,
+    });
+    const cid = cmd.body.command.command_id;
+    await f.device("sync", { launcher_version: "0.4.15" }, f.key, f.token);
+    await f.device("command-ack", { command_id: cid, stage: "ACK", observed_loan_session_id: b1.body.session, observed_revision: b1.body.loan_rev }, f.key, f.token);
+    const res1 = await f.device("command-ack", { command_id: cid, stage: "RESULT", outcome: "EXECUTED", observed_loan_session_id: b1.body.session, observed_revision: b1.body.loan_rev }, f.key, f.token);
+    assert.equal(res1.status, 200);
+    assert.equal(res1.body.state, "EXECUTED");
+    // Client lost response, replays exact RESULT after reconnect (even though command is no longer in pending commands!)
+    const afterSync = await f.device("sync", { launcher_version: "0.4.15" }, f.key, f.token);
+    assert.equal(afterSync.body.commands.length, 0);
+    const resReplay = await f.device("command-ack", { command_id: cid, stage: "RESULT", outcome: "EXECUTED", observed_loan_session_id: b1.body.session, observed_revision: b1.body.loan_rev }, f.key, f.token);
+    assert.equal(resReplay.status, 200);
+    assert.equal(resReplay.body.duplicate, true);
+    assert.equal(resReplay.body.state, "EXECUTED");
+    // MNV B (NV002) borrows old PDA A without interference
+    const b2 = await f.device("borrow", { employee_code: "NV002", expected_revision: b1.body.loan_rev + 1 }, f.key, f.token);
+    assert.equal(b2.status, 200);
+
+    // 3. L11 scope: asset/update marking a borrowed PDA as DAMAGED_AT_DC STILL enqueues Picker revoke!
+    const bC = await f.device("borrow", { employee_code: "NV001", expected_revision: 0 }, f.keyC, f.tokenC);
+    assert.equal(bC.status, 200);
+    await f.device("session-bind", {
+      loan_session_id: bC.body.session,
+      android_session_device_id: "pda-dev-a",
+      android_session_generation: 1,
+    }, f.keyC, f.tokenC);
+    const dmg = await f.admin("asset/update", {
+      serial: "SYNTHETIC-C",
+      request_id: "asset-dmg-revoke-1",
+      expected_asset_revision: 1,
+      asset_state: "DAMAGED_AT_DC",
+      physical_state: "DAMAGED",
+    });
+    assert.equal(dmg.status, 200);
+    const outboxC = f.db.prepare("SELECT * FROM pdam_picker_revoke_outbox WHERE loan_session_id=?").get(bC.body.session);
+    assert.ok(outboxC, "asset/update DAMAGED_AT_DC must still enqueue Picker revoke");
   } finally {
     f.db.close();
   }

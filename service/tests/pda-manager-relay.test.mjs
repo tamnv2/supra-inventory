@@ -1663,8 +1663,13 @@ test("V2 command states, lock levels and security-lock reconnect priority",async
     const duplicate=await f.d("command-ack",{command_id:secondId,stage:"RESULT",outcome:"FAILED"});
     assert.equal(duplicate.body.duplicate,true);assert.equal(duplicate.body.state,"EXECUTED");
     const pendingLock=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"deferred lock",idempotency_key:"cmd-lock-0003"});
-    const sec=await f.a("command-send",{device_key:f.key,command_type:"SECURITY_LOCK",reason:"security lock",idempotency_key:"sec-lock-0001"});
-    assert.equal(sec.status,200);const secId=sec.body.command.command_id;
+    // L10: new operational SECURITY_LOCK via command-send is disabled (409 PERMANENT_LOCK_DISABLED).
+    const secBlocked=await f.a("command-send",{device_key:f.key,command_type:"SECURITY_LOCK",reason:"security lock",idempotency_key:"sec-lock-0001"});
+    assert.equal(secBlocked.status,409);assert.equal(secBlocked.body.error,"PERMANENT_LOCK_DISABLED");
+    // Pre-existing queued SECURITY_LOCK row in DB still maintains reconnect priority.
+    const secId="11111111-1111-4111-8111-111111111111";
+    f.db.prepare("INSERT INTO pdam_command(command_id,device_key,command_type,state,actor,reason,expected_loan_session_id,expected_revision,lock_mode,payload_json,created_at,expires_at,idempotency_key) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run(secId,f.key,"SECURITY_LOCK","QUEUED","operator","legacy security lock","",-1,"SECURITY_LOCK","{}",Date.now(),Date.now()+3600_000,"legacy-sec-1");
     const priority=await f.d("commands",{});
     assert.equal(priority.body.commands.length,1);assert.equal(priority.body.commands[0].command_id,secId);assert.equal(priority.body.commands[0].command_type,"SECURITY_LOCK");
     assert.equal(priority.body.security_lock_pending,true);
@@ -1756,11 +1761,10 @@ test("V2 batch notice, lock and recall plus offline journal reconciliation",asyn
     assert.equal(notice.status,200);assert.equal(notice.body.operation,"notice");assert.equal(notice.body.results.length,2);assert.equal(notice.body.accepted,2);
     assert.equal((await f.d("sync",{policy_rev:0,notice_v1:true},f.other)).body.notices[0].text,"Batch notice");
     const locked=await f.a("batch",{operation:"lock",device_keys:[f.key,f.other,"f".repeat(64)],reason:"batch security lock",lock_mode:"SECURITY_LOCK"});
-    assert.equal(locked.status,200);assert.equal(locked.body.success_count,2);assert.equal(locked.body.failure_count,1);
-    assert.equal(locked.body.results.find(r=>r.device_key==="f".repeat(64)).ok,false);
-    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_command WHERE command_type='SECURITY_LOCK'").get().n,2);
-    const keyCommands=await f.d("commands",{});
-    assert.equal(keyCommands.body.commands[0].command_type,"SECURITY_LOCK");
+    assert.equal(locked.status,200);assert.equal(locked.body.success_count,0);assert.equal(locked.body.failure_count,3);
+    assert.equal(locked.body.results.find(r=>r.device_key===f.key).error,"PERMANENT_LOCK_DISABLED");
+    assert.equal(locked.body.results.find(r=>r.device_key==="f".repeat(64)).error,"PDA_NOT_REGISTERED");
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_command WHERE command_type='SECURITY_LOCK'").get().n,0);
     const recall=await f.a("batch",{operation:"recall",device_keys:[f.key],reason:"batch recall",idempotency_key:"batch-recall-01"});
     assert.equal(recall.status,200);assert.equal(recall.body.success_count,1);assert.equal(recall.body.results[0].ok,true);
     const fleet=await f.a("sync",{state_cursor:0});
@@ -1782,7 +1786,9 @@ test("V2 OfflineSessionJournal priorities, pending reconciliation, handover chai
     f.db.prepare("INSERT INTO users(employee_code,display_name,contractor_name,status,role) VALUES('NV003','Synthetic C','Test','ACTIVE','PICKER')").run();
     const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
     assert.equal(loan.status,200);
-    await f.a("command-send",{device_key:f.key,command_type:"SECURITY_LOCK",reason:"journal priority",idempotency_key:"journal-sec-01"});
+    const secLegacyId="22222222-2222-4222-8222-222222222222";
+    f.db.prepare("INSERT INTO pdam_command(command_id,device_key,command_type,state,actor,reason,expected_loan_session_id,expected_revision,lock_mode,payload_json,created_at,expires_at,idempotency_key) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run(secLegacyId,f.key,"SECURITY_LOCK","QUEUED","operator","journal priority","",-1,"SECURITY_LOCK","{}",Date.now(),Date.now()+3600_000,"journal-sec-01");
     const entries=[
       {entry_id:"j1",kind:"HANDOVER",sequence:1,at:Date.now(),session:loan.body.session,employee_code:"NV001",next_employee_code:"NV002",next_session:"offline:0000000000000001"},
       {entry_id:"j2",kind:"HANDOVER",sequence:2,at:Date.now(),session:"offline:0000000000000001",employee_code:"NV002",next_employee_code:"NV003",next_session:"offline:0000000000000002"},
@@ -2125,10 +2131,12 @@ test("V2 RESULT revalidates conditions and persisted lock state controls SECURIT
     await f.d("command-ack",{command_id:sent2.body.command.command_id,stage:"ACK",observed_loan_session_id:loan.body.session,observed_revision:loan.body.loan_rev});
     const missing=await f.d("command-ack",{command_id:sent2.body.command.command_id,stage:"RESULT",outcome:"EXECUTED",lock_level:"FULL_DO"});
     assert.equal(missing.status,400);assert.equal(missing.body.error,"COMMAND_CONDITION_REQUIRED");
-    const sec=await f.a("command-send",{device_key:f.key,command_type:"SECURITY_LOCK",reason:"persist lock state",idempotency_key:"persist-sec-lock-1"});
+    const secLegacy2="33333333-3333-4333-8333-333333333333";
+    f.db.prepare("INSERT INTO pdam_command(command_id,device_key,command_type,state,actor,reason,expected_loan_session_id,expected_revision,lock_mode,payload_json,created_at,expires_at,idempotency_key) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run(secLegacy2,f.key,"SECURITY_LOCK","QUEUED","operator","persist lock state","",-1,"SECURITY_LOCK","{}",Date.now(),Date.now()+3600_000,"persist-sec-lock-1");
     await f.d("commands",{});
-    const secAck=await f.d("command-ack",{command_id:sec.body.command.command_id,stage:"ACK"});assert.equal(secAck.body.state,"ACKED");
-    const secDone=await f.d("command-ack",{command_id:sec.body.command.command_id,stage:"RESULT",outcome:"EXECUTED",lock_level:"LIMITED_OVERLAY"});
+    const secAck=await f.d("command-ack",{command_id:secLegacy2,stage:"ACK"});assert.equal(secAck.body.state,"ACKED");
+    const secDone=await f.d("command-ack",{command_id:secLegacy2,stage:"RESULT",outcome:"EXECUTED",lock_level:"LIMITED_OVERLAY"});
     assert.equal(secDone.body.state,"EXECUTED");
     const blocked=await f.d("offline-journal",{entries:[{entry_id:"lock-j1",kind:"EXIT",sequence:1,at:Date.now(),session:loan.body.session,employee_code:"NV001"}]});
     assert.equal(blocked.status,409);assert.equal(blocked.body.error,"SECURITY_LOCK_PRIORITY");
@@ -2239,7 +2247,7 @@ test("V2 batch recall stays conditional and batch lock checks reapproval per dev
     assert.equal(locked.status,200);
     const pending=locked.body.results.find(r=>r.device_key===f.other);
     assert.equal(pending.ok,false);assert.equal(pending.status,409);assert.equal(pending.error,"PDA_REAPPROVAL_PENDING");
-    assert.equal(locked.body.results.find(r=>r.device_key===f.key).ok,true);
+    assert.equal(locked.body.results.find(r=>r.device_key===f.key).error,"PERMANENT_LOCK_DISABLED");
     assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_command WHERE device_key=? AND command_type='SECURITY_LOCK'").get(f.other).n,0);
     const blocked=await f.a("batch",{operation:"recall",device_keys:[f.other],reason:"pending reapproval",idempotency_key:"batch-recall-pending-1"});
     assert.equal(blocked.body.results[0].error,"PDA_REAPPROVAL_PENDING");
