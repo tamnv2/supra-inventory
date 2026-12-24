@@ -2898,3 +2898,151 @@ test("PACK3 R2 C: asset/update preserves employee_code and review_required, allo
     f.db.close();
   }
 });
+
+test("PACK3 R2A B: asset/update strict idempotency intent hash, null rejection, legacy audit conflict, actor isolation, replay after CAS advance", async () => {
+  const f = createFixture();
+  try {
+    await f.admin("register");
+    await f.admin("enroll", { device_key: f.key, credential_hash: f.hash });
+
+    // Null on schema-disallowed fields must return 400
+    for (const bad of [
+      { expected_asset_revision: null },
+      { asset_state: null },
+      { exterior: null },
+      { physical_state: null },
+      { review_required: null },
+      { expected_manual_only: null },
+    ]) {
+      const r = await f.admin("asset/update", {
+        serial: "SYNTHETIC-A",
+        request_id: "r2a-null-" + Object.keys(bad)[0],
+        expected_asset_revision: 1,
+        ...bad,
+      });
+      assert.equal(r.status, 400, `null field ${Object.keys(bad)[0]} must return 400`);
+    }
+
+    // Commit u1 with review_required explicitly false
+    const u1 = await f.admin("asset/update", {
+      serial: "SYNTHETIC-A",
+      request_id: "r2a-idem-1",
+      expected_asset_revision: 1,
+      exterior: "SCREEN_BROKEN",
+      review_required: false,
+    });
+    assert.equal(u1.status, 200);
+    assert.equal(u1.body.asset_revision, 2);
+    const auditCountBefore = f.db.prepare("SELECT count(*) n FROM pdam_asset_audit WHERE asset_id=?").get(f.key).n;
+
+    // Advance CAS with a different update u2 (rev 2 -> 3)
+    const u2 = await f.admin("asset/update", {
+      serial: "SYNTHETIC-A",
+      request_id: "r2a-idem-2",
+      expected_asset_revision: 2,
+      exterior: "GOOD",
+      review_required: true,
+    });
+    assert.equal(u2.status, 200);
+    assert.equal(u2.body.asset_revision, 3);
+    const auditCountAfterU2 = f.db.prepare("SELECT count(*) n FROM pdam_asset_audit WHERE asset_id=?").get(f.key).n;
+
+    // Exact replay of u1 after CAS advanced MUST return u1's original response (rev 2, SCREEN_BROKEN, review_required:false) with idempotent_replay=true
+    const replay1 = await f.admin("asset/update", {
+      serial: "SYNTHETIC-A",
+      request_id: "r2a-idem-1",
+      expected_asset_revision: 1,
+      exterior: "SCREEN_BROKEN",
+      review_required: false,
+    });
+    assert.equal(replay1.status, 200);
+    assert.equal(replay1.body.idempotent_replay, true);
+    assert.equal(replay1.body.asset_revision, 2);
+    assert.equal(replay1.body.exterior, "SCREEN_BROKEN");
+    assert.equal(replay1.body.review_required, false);
+    assert.equal(replay1.body.server_now_ms, u1.body.server_now_ms);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_asset_audit WHERE asset_id=?").get(f.key).n, auditCountAfterU2);
+
+    // Omitting review_required differs from review_required:false -> 409 IDEMPOTENCY_CONFLICT
+    const diffAbsent = await f.admin("asset/update", {
+      serial: "SYNTHETIC-A",
+      request_id: "r2a-idem-1",
+      expected_asset_revision: 1,
+      exterior: "SCREEN_BROKEN",
+    });
+    assert.equal(diffAbsent.status, 409);
+    assert.equal(diffAbsent.body.error_code, "IDEMPOTENCY_CONFLICT");
+
+    // Different expected_asset_revision -> 409 IDEMPOTENCY_CONFLICT
+    const diffRev = await f.admin("asset/update", {
+      serial: "SYNTHETIC-A",
+      request_id: "r2a-idem-1",
+      expected_asset_revision: 2,
+      exterior: "SCREEN_BROKEN",
+      review_required: false,
+    });
+    assert.equal(diffRev.status, 409);
+    assert.equal(diffRev.body.error_code, "IDEMPOTENCY_CONFLICT");
+
+    // Different employee_code (absent vs null) -> 409 IDEMPOTENCY_CONFLICT
+    const diffEmpNull = await f.admin("asset/update", {
+      serial: "SYNTHETIC-A",
+      request_id: "r2a-idem-1",
+      expected_asset_revision: 1,
+      exterior: "SCREEN_BROKEN",
+      review_required: false,
+      employee_code: null,
+    });
+    assert.equal(diffEmpNull.status, 409);
+    assert.equal(diffEmpNull.body.error_code, "IDEMPOTENCY_CONFLICT");
+
+    // Different actor with same request_id -> 409 IDEMPOTENCY_CONFLICT (no data leak)
+    const otherManager = "22222222-2222-4222-8222-222222222222";
+    f.db.prepare("INSERT INTO users(employee_code,display_name,contractor_name,status,role,user_id,firebase_uid,android_session_device_id,android_session_generation) VALUES('mgr2','Other Mgr','Test','ACTIVE','MANAGER','mgr-2','uid-mgr2','',0)").run();
+    const otherAuth = await f.call("auth", "create", {}, { "x-pdam-actor": "mgr-2" });
+    assert.equal(otherAuth.status, 200, JSON.stringify(otherAuth.body));
+    const otherHeaders = {
+      "x-pdam-actor": "mgr-2",
+      "x-pdam-maintenance-auth": createHash("sha256").update(otherAuth.body.token).digest("hex"),
+    };
+    const otherReg = await f.call("admin", "register", { client_id: otherManager }, otherHeaders);
+    assert.equal(otherReg.status, 200, JSON.stringify(otherReg.body));
+    const otherRes = await f.call("admin", "asset/update", {
+      client_id: otherManager,
+      serial: "SYNTHETIC-A",
+      request_id: "r2a-idem-1",
+      expected_asset_revision: 1,
+      exterior: "SCREEN_BROKEN",
+      review_required: false,
+    }, otherHeaders);
+    assert.equal(otherRes.status, 409, JSON.stringify(otherRes.body));
+    assert.equal(otherRes.body.error_code, "IDEMPOTENCY_CONFLICT");
+    assert.equal(otherRes.body.asset_revision, undefined);
+
+    // Unauthenticated call with reused request_id must fail auth BEFORE replay
+    const unauth = await f.call("admin", "asset/update", {
+      client_id: f.manager,
+      serial: "SYNTHETIC-A",
+      request_id: "r2a-idem-1",
+      expected_asset_revision: 1,
+      exterior: "SCREEN_BROKEN",
+      review_required: false,
+    }, {});
+    assert.ok(unauth.status === 401 || unauth.status === 403, `expected 401/403, got ${unauth.status}`);
+
+    // Legacy audit row without pdam_idempotency evidence -> safe 409 IDEMPOTENCY_CONFLICT
+    f.db.prepare("INSERT INTO pdam_asset_audit(audit_id,asset_id,request_id,actor,rule,previous_revision,new_revision,at,detail_json) VALUES(?,?,?,?,?,?,?,?,?)")
+      .run("legacy-aud-1", f.key, "r2a-legacy-1", "owner-test", "ASSET_UPDATE", 0, 1, 1733300000000, JSON.stringify({ asset_state: "AVAILABLE", exterior: "GOOD", physical_state: "INTACT", review_required: false }));
+    const legacyReplay = await f.admin("asset/update", {
+      serial: "SYNTHETIC-A",
+      request_id: "r2a-legacy-1",
+      expected_asset_revision: 0,
+      exterior: "GOOD",
+    });
+    assert.equal(legacyReplay.status, 409);
+    assert.equal(legacyReplay.body.error_code, "IDEMPOTENCY_CONFLICT");
+    assert.ok(auditCountBefore >= 1);
+  } finally {
+    f.db.close();
+  }
+});
