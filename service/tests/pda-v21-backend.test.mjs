@@ -1912,5 +1912,3 @@ test("Pack1 L10/L11 compat: EXE 1.0.18 SECURITY_LOCK rejected before APK 0.4.14,
     f.db.close();
   }
 });
-
-
