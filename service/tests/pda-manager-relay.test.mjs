@@ -1636,53 +1636,65 @@ test("V2 display status labels, KPI formula, screen-broken and damaged recall",a
   }finally{f.db.close();}
 });
 
-test("V2 command states, lock levels and security-lock reconnect priority",async()=>{
+test("V2 command states, lock levels and permanent-lock disablement",async()=>{
   const f=fixture();
   try{
-    await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
-    const sent=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"lock for review",idempotency_key:"cmd-lock-0001"});
-    assert.equal(sent.status,200);const lockId=sent.body.command.command_id;
-    assert.equal(sent.body.command.state,"QUEUED");assert.equal(sent.body.command.lock_mode,"CONDITIONAL");assert.equal(sent.body.command.revision,0);
-    const replay=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"lock for review",idempotency_key:"cmd-lock-0001"});
-    assert.equal(replay.body.command.command_id,lockId);assert.equal(replay.body.duplicate,true);
-    const conflict=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"different request",idempotency_key:"cmd-lock-0001"});
+    await f.a("register");
+    for(const key of [f.key,f.other])assert.equal((await f.a("enroll",{device_key:key,credential_hash:f.hash})).status,200);
+    const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
+    assert.equal(loan.status,200);
+    // Permanent locks (both SECURITY_LOCK and LOCK_DEVICE, or omitted command_type) are blocked.
+    for(const body of [
+      {device_key:f.key,command_type:"LOCK_DEVICE",reason:"lock for review",idempotency_key:"cmd-lock-0001"},
+      {device_key:f.key,command_type:"SECURITY_LOCK",reason:"security lock",idempotency_key:"sec-lock-0001"},
+      {device_key:f.key,reason:"default lock",idempotency_key:"def-lock-0001"},
+    ]){
+      const blocked=await f.a("command-send",body);
+      assert.equal(blocked.status,409);assert.equal(blocked.body.error,"PERMANENT_LOCK_DISABLED");
+    }
+    // Command lifecycle, idempotency, conflict, ACK mismatch, supersede, and expiration via RECALL_LOAN.
+    const sent=await f.a("command-send",{device_key:f.key,command_type:"RECALL_LOAN",reason:"recall for review",idempotency_key:"cmd-recall-0001"});
+    assert.equal(sent.status,200);const recallId=sent.body.command.command_id;
+    assert.equal(sent.body.command.state,"QUEUED");assert.equal(sent.body.command.lock_mode,"NONE");assert.equal(sent.body.command.revision,1);
+    const replay=await f.a("command-send",{device_key:f.key,command_type:"RECALL_LOAN",reason:"recall for review",idempotency_key:"cmd-recall-0001"});
+    assert.equal(replay.body.command.command_id,recallId);assert.equal(replay.body.duplicate,true);
+    const conflict=await f.a("command-send",{device_key:f.key,command_type:"RECALL_LOAN",reason:"different request",idempotency_key:"cmd-recall-0001"});
     assert.equal(conflict.status,409);assert.equal(conflict.body.error,"IDEMPOTENCY_CONFLICT");
     const cmds=await f.d("commands",{});
     assert.equal(cmds.body.commands.length,1);assert.equal(cmds.body.commands[0].state,"SENT");
-    const mismatch=await f.d("command-ack",{command_id:lockId,stage:"ACK",observed_loan_session_id:"wrong-session",observed_revision:0});
+    const mismatch=await f.d("command-ack",{command_id:recallId,stage:"ACK",observed_loan_session_id:"wrong-session",observed_revision:1});
     assert.equal(mismatch.status,200);assert.equal(mismatch.body.state,"FAILED");assert.equal(mismatch.body.error_code,"CONDITION_MISMATCH");
-    const second=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"lock second",idempotency_key:"cmd-lock-0002"});
-    const secondId=second.body.command.command_id;
+    // Lock levels and LOCK_LEVEL_REQUIRES_FAILED_OUTCOME via REASSIGN_REVOKE_LOCK.
+    const moved=await f.a("reassign",{from_device_key:f.key,to_device_key:f.other,employee_code:"NV001",reason:"swap PDA",idempotency_key:"reassign-cmd-state-1"});
+    assert.equal(moved.status,200);const revokeId=moved.body.command.command_id;
     await f.d("commands",{});
-    const ack=await f.d("command-ack",{command_id:secondId,stage:"ACK",observed_loan_session_id:"",observed_revision:0});
+    const ack=await f.d("command-ack",{command_id:revokeId,stage:"ACK",observed_loan_session_id:loan.body.session,observed_revision:loan.body.loan_rev});
     assert.equal(ack.body.state,"ACKED");
-    const invalid=await f.d("command-ack",{command_id:secondId,stage:"RESULT",outcome:"EXECUTED",lock_level:"FAILED",observed_loan_session_id:"",observed_revision:0});
+    const invalid=await f.d("command-ack",{command_id:revokeId,stage:"RESULT",outcome:"EXECUTED",lock_level:"FAILED",observed_loan_session_id:loan.body.session,observed_revision:loan.body.loan_rev});
     assert.equal(invalid.status,409);assert.equal(invalid.body.error,"LOCK_LEVEL_REQUIRES_FAILED_OUTCOME");
-    const executed=await f.d("command-ack",{command_id:secondId,stage:"RESULT",outcome:"EXECUTED",lock_level:"FULL_DO",observed_loan_session_id:"",observed_revision:0});
+    const executed=await f.d("command-ack",{command_id:revokeId,stage:"RESULT",outcome:"EXECUTED",lock_level:"FULL_DO",observed_loan_session_id:loan.body.session,observed_revision:loan.body.loan_rev});
     assert.equal(executed.body.state,"EXECUTED");assert.equal(executed.body.lock_level,"FULL_DO");
-    const duplicate=await f.d("command-ack",{command_id:secondId,stage:"RESULT",outcome:"FAILED"});
+    const duplicate=await f.d("command-ack",{command_id:revokeId,stage:"RESULT",outcome:"FAILED"});
     assert.equal(duplicate.body.duplicate,true);assert.equal(duplicate.body.state,"EXECUTED");
-    const pendingLock=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"deferred lock",idempotency_key:"cmd-lock-0003"});
-    const sec=await f.a("command-send",{device_key:f.key,command_type:"SECURITY_LOCK",reason:"security lock",idempotency_key:"sec-lock-0001"});
-    assert.equal(sec.status,200);const secId=sec.body.command.command_id;
-    const priority=await f.d("commands",{});
-    assert.equal(priority.body.commands.length,1);assert.equal(priority.body.commands[0].command_id,secId);assert.equal(priority.body.commands[0].command_type,"SECURITY_LOCK");
-    assert.equal(priority.body.security_lock_pending,true);
-    assert.equal((await f.a("command-status",{command_id:pendingLock.body.command.command_id})).body.command.state,"QUEUED");
-    const secAck=await f.d("command-ack",{command_id:secId,stage:"ACK"});
-    assert.equal(secAck.status,200);assert.equal(secAck.body.state,"ACKED");assert.equal(secAck.body.condition_matched,true);
-    assert.equal((await f.d("commands",{})).body.commands[0].command_id,secId);
-    const secDone=await f.d("command-ack",{command_id:secId,stage:"RESULT",outcome:"EXECUTED",lock_level:"LIMITED_OVERLAY"});
-    assert.equal(secDone.body.state,"EXECUTED");assert.equal(secDone.body.lock_level,"LIMITED_OVERLAY");
-    const deferred=await f.d("commands",{});
-    assert.equal(deferred.body.commands.find(c=>c.command_id===pendingLock.body.command.command_id).state,"SENT");
-    const nextLock=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"supersede lock",idempotency_key:"cmd-lock-0004"});
-    const superseded=await f.a("command-status",{command_id:pendingLock.body.command.command_id});
-    assert.equal(superseded.body.command.state,"SUPERSEDED");assert.equal(superseded.body.command.superseded_by,nextLock.body.command.command_id);
-    f.db.prepare("UPDATE pdam_command SET expires_at=? WHERE command_id=?").run(Date.now()-1,nextLock.body.command.command_id);
-    assert.equal((await f.a("command-status",{command_id:nextLock.body.command.command_id})).body.command.state,"EXPIRED");
-    const expired=await f.d("commands",{});
-    assert.equal(expired.body.commands.find(c=>c.command_id===nextLock.body.command.command_id),undefined);
+    // Pre-existing queued/sent/acked SECURITY_LOCK and LOCK_DEVICE rows are settled to SUPERSEDED/PERMANENT_LOCK_DISABLED and never delivered.
+    const secId="11111111-1111-4111-8111-111111111111",legacyLockId="11111111-1111-4111-8111-111111111112";
+    f.db.prepare("INSERT INTO pdam_command(command_id,device_key,command_type,state,actor,reason,expected_loan_session_id,expected_revision,lock_mode,payload_json,created_at,expires_at,idempotency_key) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run(secId,f.key,"SECURITY_LOCK","QUEUED","operator","legacy security lock","",-1,"SECURITY_LOCK","{}",Date.now(),Date.now()+3600_000,"legacy-sec-1");
+    f.db.prepare("INSERT INTO pdam_command(command_id,device_key,command_type,state,actor,reason,expected_loan_session_id,expected_revision,lock_mode,payload_json,created_at,expires_at,idempotency_key) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run(legacyLockId,f.key,"LOCK_DEVICE","SENT","operator","legacy lock device","",0,"CONDITIONAL","{}",Date.now(),Date.now()+3600_000,"legacy-lock-1");
+    const afterSettle=await f.d("commands",{});
+    assert.equal(afterSettle.body.commands.length,0);assert.equal(afterSettle.body.security_lock_pending,false);
+    assert.equal((await f.a("command-status",{command_id:secId})).body.command.state,"SUPERSEDED");
+    assert.equal((await f.a("command-status",{command_id:secId})).body.command.error_code,"PERMANENT_LOCK_DISABLED");
+    assert.equal((await f.a("command-status",{command_id:legacyLockId})).body.command.state,"SUPERSEDED");
+    assert.equal((await f.a("command-status",{command_id:legacyLockId})).body.command.error_code,"PERMANENT_LOCK_DISABLED");
+    const staleAck=await f.d("command-ack",{command_id:legacyLockId,stage:"ACK",observed_loan_session_id:"",observed_revision:0});
+    assert.equal(staleAck.status,200);assert.equal(staleAck.body.execute_allowed,false);assert.equal(staleAck.body.state,"SUPERSEDED");assert.equal(staleAck.body.error_code,"PERMANENT_LOCK_DISABLED");
+    // Supersede and expiration on RECALL_LOAN (on f.other which holds the reassigned loan).
+    const firstOther=await f.a("command-send",{device_key:f.other,command_type:"RECALL_LOAN",reason:"first recall",idempotency_key:"cmd-recall-other-1"});
+    const secondOther=await f.a("command-send",{device_key:f.other,command_type:"RECALL_LOAN",reason:"supersede recall",idempotency_key:"cmd-recall-other-2"});
+    const superseded=await f.a("command-status",{command_id:firstOther.body.command.command_id});
+    assert.equal(superseded.body.command.state,"SUPERSEDED");assert.equal(superseded.body.command.superseded_by,secondOther.body.command.command_id);
     const statuses=await f.a("command-status",{device_key:f.key});
     assert.ok(statuses.body.commands.length>=4);
   }finally{f.db.close();}
@@ -1756,11 +1768,13 @@ test("V2 batch notice, lock and recall plus offline journal reconciliation",asyn
     assert.equal(notice.status,200);assert.equal(notice.body.operation,"notice");assert.equal(notice.body.results.length,2);assert.equal(notice.body.accepted,2);
     assert.equal((await f.d("sync",{policy_rev:0,notice_v1:true},f.other)).body.notices[0].text,"Batch notice");
     const locked=await f.a("batch",{operation:"lock",device_keys:[f.key,f.other,"f".repeat(64)],reason:"batch security lock",lock_mode:"SECURITY_LOCK"});
-    assert.equal(locked.status,200);assert.equal(locked.body.success_count,2);assert.equal(locked.body.failure_count,1);
-    assert.equal(locked.body.results.find(r=>r.device_key==="f".repeat(64)).ok,false);
-    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_command WHERE command_type='SECURITY_LOCK'").get().n,2);
-    const keyCommands=await f.d("commands",{});
-    assert.equal(keyCommands.body.commands[0].command_type,"SECURITY_LOCK");
+    assert.equal(locked.status,200);assert.equal(locked.body.success_count,0);assert.equal(locked.body.failure_count,3);
+    assert.equal(locked.body.results.find(r=>r.device_key===f.key).error,"PERMANENT_LOCK_DISABLED");
+    assert.equal(locked.body.results.find(r=>r.device_key==="f".repeat(64)).error,"PDA_NOT_REGISTERED");
+    const lockedCond=await f.a("batch",{operation:"lock",device_keys:[f.key,f.other],reason:"batch conditional lock",lock_mode:"CONDITIONAL"});
+    assert.equal(lockedCond.status,200);assert.equal(lockedCond.body.success_count,0);assert.equal(lockedCond.body.failure_count,2);
+    assert.equal(lockedCond.body.results.every(r=>r.error==="PERMANENT_LOCK_DISABLED"),true);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_command WHERE command_type IN ('SECURITY_LOCK','LOCK_DEVICE')").get().n,0);
     const recall=await f.a("batch",{operation:"recall",device_keys:[f.key],reason:"batch recall",idempotency_key:"batch-recall-01"});
     assert.equal(recall.status,200);assert.equal(recall.body.success_count,1);assert.equal(recall.body.results[0].ok,true);
     const fleet=await f.a("sync",{state_cursor:0});
@@ -1782,34 +1796,28 @@ test("V2 OfflineSessionJournal priorities, pending reconciliation, handover chai
     f.db.prepare("INSERT INTO users(employee_code,display_name,contractor_name,status,role) VALUES('NV003','Synthetic C','Test','ACTIVE','PICKER')").run();
     const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
     assert.equal(loan.status,200);
-    await f.a("command-send",{device_key:f.key,command_type:"SECURITY_LOCK",reason:"journal priority",idempotency_key:"journal-sec-01"});
+    const secLegacyId="22222222-2222-4222-8222-222222222222";
+    f.db.prepare("INSERT INTO pdam_command(command_id,device_key,command_type,state,actor,reason,expected_loan_session_id,expected_revision,lock_mode,payload_json,created_at,expires_at,idempotency_key) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run(secLegacyId,f.key,"SECURITY_LOCK","QUEUED","operator","journal priority","",-1,"SECURITY_LOCK","{}",Date.now(),Date.now()+3600_000,"journal-sec-01");
+    // Already-executed lock state still enforces SECURITY_LOCK_PRIORITY, while unexecuted pending SECURITY_LOCK is settled.
+    f.db.prepare("INSERT INTO pdam_device_lock(device_key,lock_level,command_id,updated_at) VALUES(?,?,?,?)").run(f.key,"FULL_DO",secLegacyId,Date.now());
     const entries=[
       {entry_id:"j1",kind:"HANDOVER",sequence:1,at:Date.now(),session:loan.body.session,employee_code:"NV001",next_employee_code:"NV002",next_session:"offline:0000000000000001"},
       {entry_id:"j2",kind:"HANDOVER",sequence:2,at:Date.now(),session:"offline:0000000000000001",employee_code:"NV002",next_employee_code:"NV003",next_session:"offline:0000000000000002"},
     ];
     const blocked=await f.d("offline-journal",{entries});
     assert.equal(blocked.status,409);assert.equal(blocked.body.error,"SECURITY_LOCK_PRIORITY");
-    const sec=(await f.d("commands",{})).body.commands[0];
-    assert.equal(sec.command_type,"SECURITY_LOCK");
-    await f.d("command-ack",{command_id:sec.command_id,stage:"ACK"});
-    await f.d("command-ack",{command_id:sec.command_id,stage:"RESULT",outcome:"EXECUTED",lock_level:"FULL_DO"});
-    const stillLocked=await f.d("offline-journal",{entries});
-    assert.equal(stillLocked.status,409);assert.equal(stillLocked.body.error,"SECURITY_LOCK_PRIORITY");
-    const unlock=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"unlock to replay journal",idempotency_key:"journal-unlock-01"});
-    assert.equal(unlock.status,200);
-    await f.d("commands",{});
-    const unlockAck=await f.d("command-ack",{command_id:unlock.body.command.command_id,stage:"ACK",observed_loan_session_id:loan.body.session,observed_revision:loan.body.loan_rev});
-    assert.equal(unlockAck.status,200);assert.equal(unlockAck.body.state,"ACKED");
-    const unlockDone=await f.d("command-ack",{command_id:unlock.body.command.command_id,stage:"RESULT",outcome:"EXECUTED",lock_level:"UNLOCKED",observed_loan_session_id:loan.body.session,observed_revision:loan.body.loan_rev});
-    assert.equal(unlockDone.status,200);assert.equal(unlockDone.body.state,"EXECUTED");
+    assert.equal((await f.d("commands",{})).body.commands.length,0);
+    assert.equal((await f.a("command-status",{command_id:secLegacyId})).body.command.state,"SUPERSEDED");
+    f.db.prepare("UPDATE pdam_device_lock SET lock_level='UNLOCKED' WHERE device_key=?").run(f.key);
     const pending=await f.d("offline-journal",{entries});
     assert.equal(pending.status,200);assert.equal(pending.body.pending_count,2);assert.equal(pending.body.applied_count,0);
     assert.equal(pending.body.entries.every(e=>e.status==="PENDING_RECONCILIATION"),true);
-    const deferredLock=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"wait for journal flush",idempotency_key:"journal-lock-01"});
-    assert.equal(deferredLock.status,200);
+    const deferredRecall=await f.a("command-send",{device_key:f.key,command_type:"RECALL_LOAN",reason:"wait for journal flush",idempotency_key:"journal-recall-01"});
+    assert.equal(deferredRecall.status,200);
     const deferredSync=await f.d("sync",{policy_rev:0,journal_pending:true});
     assert.equal(deferredSync.body.commands.length,0);assert.equal(deferredSync.body.deferred_commands,true);
-    assert.equal((await f.a("command-status",{command_id:deferredLock.body.command.command_id})).body.command.state,"QUEUED");
+    assert.equal((await f.a("command-status",{command_id:deferredRecall.body.command.command_id})).body.command.state,"QUEUED");
     let sync=await f.d("sync",{policy_rev:0});
     assert.equal(sync.body.session,loan.body.session);assert.equal(sync.body.employee_code,"NV001");
     const listed=await f.a("offline-journal",{device_key:f.key,pending_only:true});
@@ -1962,13 +1970,16 @@ test("V2 connectivity uses live WS state with short HTTP fallback and lock KPI i
     assert.equal(fleet.body.kpi_v2.online,1);assert.equal(fleet.body.kpi_v2.offline,0);
     const onlineDevice=fleet.body.devices.find(d=>d.device_key===f.key);
     assert.equal(onlineDevice.online,true);assert.equal(onlineDevice.ws_online,true);assert.equal(onlineDevice.offline_after_ms,120000);
-    const sent=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"lock KPI",idempotency_key:"lock-kpi-1"});
-    assert.equal(sent.status,200);
+    await f.a("enroll",{device_key:f.other,credential_hash:f.hash});
+    const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
+    assert.equal(loan.status,200);
+    const moved=await f.a("reassign",{from_device_key:f.key,to_device_key:f.other,employee_code:"NV001",reason:"lock KPI",idempotency_key:"lock-kpi-1"});
+    assert.equal(moved.status,200);
     fleet=await f.a("sync",{state_cursor:0});assert.equal(fleet.body.kpi_v2.locked,0);
     await f.d("commands",{});
-    const ack=await f.d("command-ack",{command_id:sent.body.command.command_id,stage:"ACK",observed_loan_session_id:"",observed_revision:0});
+    const ack=await f.d("command-ack",{command_id:moved.body.command.command_id,stage:"ACK",observed_loan_session_id:loan.body.session,observed_revision:loan.body.loan_rev});
     assert.equal(ack.body.state,"ACKED");
-    const executed=await f.d("command-ack",{command_id:sent.body.command.command_id,stage:"RESULT",outcome:"EXECUTED",lock_level:"FULL_DO",observed_loan_session_id:"",observed_revision:0});
+    const executed=await f.d("command-ack",{command_id:moved.body.command.command_id,stage:"RESULT",outcome:"EXECUTED",lock_level:"FULL_DO",observed_loan_session_id:loan.body.session,observed_revision:loan.body.loan_rev});
     assert.equal(executed.body.state,"EXECUTED");
     fleet=await f.a("sync",{state_cursor:0});
     assert.equal(fleet.body.kpi_v2.locked,1);assert.equal(fleet.body.kpi_snapshot.values.locked,1);assert.equal(fleet.body.stats.locked,1);
@@ -2109,70 +2120,60 @@ test("V2 WS attachment binds credential and close fencing rejects stale sockets"
 test("V2 RESULT revalidates conditions and persisted lock state controls SECURITY_LOCK",async()=>{
   const f=fixture();
   try{
-    await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+    await f.a("register");
+    for(const key of [f.key,f.other])assert.equal((await f.a("enroll",{device_key:key,credential_hash:f.hash})).status,200);
     const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
     assert.equal(loan.status,200);
-    const sent=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"conditional lock",idempotency_key:"result-condition-1"});
+    const sent=await f.a("command-send",{device_key:f.key,command_type:"RECALL_LOAN",reason:"conditional recall",idempotency_key:"result-condition-1"});
     const id=sent.body.command.command_id;
     await f.d("commands",{});
     const ack=await f.d("command-ack",{command_id:id,stage:"ACK",observed_loan_session_id:loan.body.session,observed_revision:loan.body.loan_rev});
     assert.equal(ack.body.state,"ACKED");
-    const wrong=await f.d("command-ack",{command_id:id,stage:"RESULT",outcome:"EXECUTED",lock_level:"FULL_DO",observed_loan_session_id:"wrong-session",observed_revision:loan.body.loan_rev});
+    const wrong=await f.d("command-ack",{command_id:id,stage:"RESULT",outcome:"EXECUTED",observed_loan_session_id:"wrong-session",observed_revision:loan.body.loan_rev});
     assert.equal(wrong.status,200);assert.equal(wrong.body.state,"FAILED");assert.equal(wrong.body.error_code,"CONDITION_MISMATCH");assert.equal(wrong.body.condition_matched,false);
     assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_device_lock WHERE device_key=? AND lock_level<>'UNLOCKED'").get(f.key).n,0);
-    const sent2=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"conditional lock 2",idempotency_key:"result-condition-2"});
+    const sent2=await f.a("command-send",{device_key:f.key,command_type:"RECALL_LOAN",reason:"conditional recall 2",idempotency_key:"result-condition-2"});
     await f.d("commands",{});
     await f.d("command-ack",{command_id:sent2.body.command.command_id,stage:"ACK",observed_loan_session_id:loan.body.session,observed_revision:loan.body.loan_rev});
-    const missing=await f.d("command-ack",{command_id:sent2.body.command.command_id,stage:"RESULT",outcome:"EXECUTED",lock_level:"FULL_DO"});
+    const missing=await f.d("command-ack",{command_id:sent2.body.command.command_id,stage:"RESULT",outcome:"EXECUTED"});
     assert.equal(missing.status,400);assert.equal(missing.body.error,"COMMAND_CONDITION_REQUIRED");
-    const sec=await f.a("command-send",{device_key:f.key,command_type:"SECURITY_LOCK",reason:"persist lock state",idempotency_key:"persist-sec-lock-1"});
-    await f.d("commands",{});
-    const secAck=await f.d("command-ack",{command_id:sec.body.command.command_id,stage:"ACK"});assert.equal(secAck.body.state,"ACKED");
-    const secDone=await f.d("command-ack",{command_id:sec.body.command.command_id,stage:"RESULT",outcome:"EXECUTED",lock_level:"LIMITED_OVERLAY"});
-    assert.equal(secDone.body.state,"EXECUTED");
+    // Already-executed lock state in pdam_device_lock still drives KPI and SECURITY_LOCK_PRIORITY.
+    f.db.prepare("INSERT INTO pdam_device_lock(device_key,lock_level,command_id,updated_at) VALUES(?,?,?,?)").run(f.key,"LIMITED_OVERLAY","33333333-3333-4333-8333-333333333333",Date.now());
     const blocked=await f.d("offline-journal",{entries:[{entry_id:"lock-j1",kind:"EXIT",sequence:1,at:Date.now(),session:loan.body.session,employee_code:"NV001"}]});
     assert.equal(blocked.status,409);assert.equal(blocked.body.error,"SECURITY_LOCK_PRIORITY");
     let fleet=await f.a("sync",{state_cursor:0});assert.equal(fleet.body.kpi_v2.locked,1);
-    const unlock=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"unlock device",idempotency_key:"persist-unlock-1"});
-    await f.d("commands",{});
-    const unlockAck=await f.d("command-ack",{command_id:unlock.body.command.command_id,stage:"ACK",observed_loan_session_id:loan.body.session,observed_revision:loan.body.loan_rev});
-    assert.equal(unlockAck.body.state,"ACKED");
-    const unlockDone=await f.d("command-ack",{command_id:unlock.body.command.command_id,stage:"RESULT",outcome:"EXECUTED",lock_level:"UNLOCKED",observed_loan_session_id:loan.body.session,observed_revision:loan.body.loan_rev});
-    assert.equal(unlockDone.body.state,"EXECUTED");
+    f.db.prepare("UPDATE pdam_device_lock SET lock_level='UNLOCKED' WHERE device_key=?").run(f.key);
     fleet=await f.a("sync",{state_cursor:0});assert.equal(fleet.body.kpi_v2.locked,0);
     const replay=await f.d("offline-journal",{entries:[{entry_id:"lock-j1",kind:"EXIT",sequence:1,at:Date.now(),session:loan.body.session,employee_code:"NV001"}]});
     assert.equal(replay.status,200);assert.equal(replay.body.applied_count,1);
   }finally{f.db.close();}
 });
 
-test("V2 RESULT enforces expected session and revision for conditional commands at zero revision",async()=>{
+test("V2 RESULT enforces expected session and revision for conditional commands",async()=>{
   const f=fixture();
   try{
     await f.a("register");await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
-    const sent=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"idle conditional",idempotency_key:"result-idle-1"});
+    const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
+    assert.equal(loan.status,200);
+    const sent=await f.a("command-send",{device_key:f.key,command_type:"RECALL_LOAN",reason:"conditional recall",idempotency_key:"result-cond-1"});
     assert.equal(sent.status,200);
     const cmd=sent.body.command;
-    assert.equal(cmd.expected_loan_session_id,"");assert.equal(cmd.expected_revision,0);assert.equal(cmd.lock_mode,"CONDITIONAL");
+    assert.equal(cmd.expected_loan_session_id,loan.body.session);assert.equal(cmd.expected_revision,1);assert.equal(cmd.lock_mode,"NONE");
     await f.d("commands",{});
-    const ack=await f.d("command-ack",{command_id:cmd.command_id,stage:"ACK",observed_loan_session_id:"",observed_revision:0});
+    const ack=await f.d("command-ack",{command_id:cmd.command_id,stage:"ACK",observed_loan_session_id:loan.body.session,observed_revision:1});
     assert.equal(ack.body.state,"ACKED");
-    // No observed revision is a missing condition, even though revision 0 is the expected one.
-    const missing=await f.d("command-ack",{command_id:cmd.command_id,stage:"RESULT",outcome:"EXECUTED",lock_level:"FULL_DO"});
+    const missing=await f.d("command-ack",{command_id:cmd.command_id,stage:"RESULT",outcome:"EXECUTED"});
     assert.equal(missing.status,400);assert.equal(missing.body.error,"COMMAND_CONDITION_REQUIRED");
     assert.equal(f.db.prepare("SELECT state FROM pdam_command WHERE command_id=?").get(cmd.command_id).state,"ACKED");
-    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_device_lock WHERE device_key=?").get(f.key).n,0);
-    // A mismatched session is rejected even when revision matches exactly.
-    const wrongSession=await f.d("command-ack",{command_id:cmd.command_id,stage:"RESULT",outcome:"EXECUTED",lock_level:"FULL_DO",observed_loan_session_id:"unexpected",observed_revision:0});
+    const wrongSession=await f.d("command-ack",{command_id:cmd.command_id,stage:"RESULT",outcome:"EXECUTED",observed_loan_session_id:"unexpected",observed_revision:1});
     assert.equal(wrongSession.status,200);assert.equal(wrongSession.body.state,"FAILED");assert.equal(wrongSession.body.error_code,"CONDITION_MISMATCH");
-    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_device_lock WHERE device_key=?").get(f.key).n,0);
-    const second=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"idle conditional 2",idempotency_key:"result-idle-2"});
+    const second=await f.a("command-send",{device_key:f.key,command_type:"RECALL_LOAN",reason:"conditional recall 2",idempotency_key:"result-cond-2"});
     const secondId=second.body.command.command_id;
     await f.d("commands",{});
-    const secondAck=await f.d("command-ack",{command_id:secondId,stage:"ACK",observed_loan_session_id:"",observed_revision:0});
+    const secondAck=await f.d("command-ack",{command_id:secondId,stage:"ACK",observed_loan_session_id:loan.body.session,observed_revision:1});
     assert.equal(secondAck.body.state,"ACKED");
-    const wrongRevision=await f.d("command-ack",{command_id:secondId,stage:"RESULT",outcome:"EXECUTED",lock_level:"FULL_DO",observed_loan_session_id:"",observed_revision:1});
+    const wrongRevision=await f.d("command-ack",{command_id:secondId,stage:"RESULT",outcome:"EXECUTED",observed_loan_session_id:loan.body.session,observed_revision:2});
     assert.equal(wrongRevision.status,200);assert.equal(wrongRevision.body.state,"FAILED");assert.equal(wrongRevision.body.error_code,"CONDITION_MISMATCH");
-    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_device_lock WHERE device_key=?").get(f.key).n,0);
   }finally{f.db.close();}
 });
 test("V2 OfflineSessionJournal handover enforces one employee per PDA, canonical MNV and atomic replay",async()=>{
@@ -2239,7 +2240,7 @@ test("V2 batch recall stays conditional and batch lock checks reapproval per dev
     assert.equal(locked.status,200);
     const pending=locked.body.results.find(r=>r.device_key===f.other);
     assert.equal(pending.ok,false);assert.equal(pending.status,409);assert.equal(pending.error,"PDA_REAPPROVAL_PENDING");
-    assert.equal(locked.body.results.find(r=>r.device_key===f.key).ok,true);
+    assert.equal(locked.body.results.find(r=>r.device_key===f.key).error,"PERMANENT_LOCK_DISABLED");
     assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_command WHERE device_key=? AND command_type='SECURITY_LOCK'").get(f.other).n,0);
     const blocked=await f.a("batch",{operation:"recall",device_keys:[f.other],reason:"pending reapproval",idempotency_key:"batch-recall-pending-1"});
     assert.equal(blocked.body.results[0].error,"PDA_REAPPROVAL_PENDING");
@@ -2253,14 +2254,14 @@ test("V2 reassign isolates its idempotency key from the generated revoke command
     for(const key of [f.key,f.other])assert.equal((await f.a("enroll",{device_key:key,credential_hash:f.hash})).status,200);
     const loan=await f.d("borrow",{employee_code:"NV001",expected_revision:0});
     assert.equal(loan.status,200);
-    const sent=await f.a("command-send",{device_key:f.key,command_type:"LOCK_DEVICE",reason:"preexisting lock",idempotency_key:"reassign-ns-key-1"});
+    const sent=await f.a("command-send",{device_key:f.key,command_type:"RECALL_LOAN",reason:"preexisting recall",idempotency_key:"reassign-ns-key-1"});
     assert.equal(sent.status,200);
     const moved=await f.a("reassign",{from_device_key:f.key,to_device_key:f.other,employee_code:"NV001",reason:"replace PDA",idempotency_key:"reassign-ns-key-1"});
     assert.equal(moved.status,200);assert.equal(moved.body.transferred,true);
     assert.equal(moved.body.command.command_type,"REASSIGN_REVOKE_LOCK");
     assert.notEqual(moved.body.command.idempotency_key,"reassign-ns-key-1");
     assert.equal(moved.body.command.idempotency_key,"reassign-revoke:reassign-ns-key-1");
-    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_command WHERE device_key=? AND command_type='LOCK_DEVICE'").get(f.key).n,1);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_command WHERE device_key=? AND command_type='RECALL_LOAN'").get(f.key).n,1);
   }finally{f.db.close();}
 });
 

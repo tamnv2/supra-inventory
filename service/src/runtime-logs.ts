@@ -798,6 +798,43 @@ function logEnvelope(actor: RuntimeLogActor, body: RuntimeLogBody): {
   return { source, severity, filename, generatedAt, receivedAt, content, bundleId, boundaryId, traceId };
 }
 
+// Shared Launcher archive date resolution so initial Drive upload and
+// buffered backfill always select the exact same Vietnam daily folder.
+export function resolveLauncherArchiveTimestamp(
+  payload: Record<string, unknown> | undefined,
+  generatedAt: string | undefined,
+  receivedAt: string | undefined,
+): Date {
+  const receivedMs = receivedAt && Number.isFinite(Date.parse(receivedAt))
+    ? Date.parse(receivedAt) : Date.now();
+  const archiveDay = String(payload?.archive_date_vn || "");
+  if (/^\d{4}-\d{2}-\d{2}$/.test(archiveDay)) {
+    return new Date(`${archiveDay}T12:00:00+07:00`);
+  }
+  const unverified = payload?.event_time_unverified === true
+    || payload?.time_unverified === true
+    || payload?.clock_verified === false;
+  if (unverified) {
+    return new Date(`${vietnamDateKey(new Date(receivedMs))}T12:00:00+07:00`);
+  }
+  const launcherDay = String(payload?.date || "");
+  if (/^\d{4}-\d{2}-\d{2}$/.test(launcherDay) && payload?.clock_verified === true) {
+    const parsedMs = Date.parse(`${launcherDay}T12:00:00+07:00`);
+    const year = Number(launcherDay.slice(0, 4));
+    if (Number.isFinite(parsedMs) && year >= 2024 && year <= 2100
+        && parsedMs <= receivedMs + 24 * 60 * 60_000
+        && receivedMs - parsedMs <= 30 * 24 * 60 * 60_000) {
+      return new Date(`${launcherDay}T12:00:00+07:00`);
+    }
+    return new Date(`${vietnamDateKey(new Date(receivedMs))}T12:00:00+07:00`);
+  }
+  if (generatedAt && Number.isFinite(Date.parse(generatedAt))) {
+    const genMs = Date.parse(generatedAt);
+    if (Math.abs(genMs - receivedMs) <= 36 * 60 * 60_000) return new Date(genMs);
+  }
+  return new Date(`${vietnamDateKey(new Date(receivedMs))}T12:00:00+07:00`);
+}
+
 export async function uploadRuntimeLog(
   env: RuntimeLogsEnv,
   actor: RuntimeLogActor,
@@ -868,14 +905,15 @@ export async function uploadRuntimeLog(
     const archiveEnv = { ...env, LOGS_FOLDER_ID: effectiveFolder };
     await maybeCleanupRuntimeLogs(archiveEnv, token).catch(() => undefined);
 
-    // PDA Launcher runs two device-local daily slots. An evening event may
-    // legitimately be sealed into tomorrow's 13:30 bucket: archive by the
-    // filename's logical Vietnam date, not its last event timestamp.
-    const launcherDay = actor.user_id === "launcher-system"
-      && body.payload && typeof body.payload === "object"
-      ? String((body.payload as Record<string, unknown>).date || "") : "";
-    const archiveTimestamp = /^\d{4}-\d{2}-\d{2}$/.test(launcherDay)
-      ? new Date(`${launcherDay}T12:00:00+07:00`) : new Date(generatedAt);
+    // PDA Launcher runs two device-local daily windows. Both initial upload
+    // and deferred backfill resolve the daily folder through the same helper.
+    const archiveTimestamp = actor.user_id === "launcher-system"
+      ? resolveLauncherArchiveTimestamp(
+          body.payload && typeof body.payload === "object" ? body.payload as Record<string, unknown> : undefined,
+          generatedAt,
+          receivedAt,
+        )
+      : new Date(generatedAt);
     const daily = await resolveRuntimeLogDailyFolder(archiveEnv, token, archiveTimestamp);
     const logicalBoundary = boundaryId
       ? await sha256Hex(`${source}|${actor.user_id}|${String((sanitize(body.device || {}) as Record<string, unknown>).device_id || "")}|${boundaryId}`)
@@ -996,7 +1034,7 @@ async function archiveBufferedJson(
 
   // Retain the dedicated Launcher destination even when Drive archival was
   // deferred and the server retries hours or days after initial reception.
-  const isLauncher = /^scheduled_android_launcher-|^error_android_launcher-|^crash_android_launcher-/i.test(filename);
+  const isLauncher = /^(?:scheduled|error|crash|manual)_android_launcher-/i.test(filename);
   if (isLauncher && !env.LAUNCHER_LOGS_FOLDER_ID) throw new Error("LAUNCHER_LOG_FOLDER_NOT_CONFIGURED");
   const destination = isLauncher
     ? { ...env, LOGS_FOLDER_ID: (await launcherFolderFromCore(env)) || env.LAUNCHER_LOGS_FOLDER_ID }
@@ -1005,13 +1043,12 @@ async function archiveBufferedJson(
   try {
     const parsed = JSON.parse(content) as {
       generated_at?: string;
+      received_at?: string;
       actor?: {user_id?: string};
-      payload?: { date?: string };
+      payload?: Record<string, unknown>;
     };
-    const launcherDay = parsed.actor?.user_id === "launcher-system"
-      ? String(parsed.payload?.date || "") : "";
-    if (/^\d{4}-\d{2}-\d{2}$/.test(launcherDay)) {
-      sourceDate = new Date(`${launcherDay}T12:00:00+07:00`);
+    if (parsed.actor?.user_id === "launcher-system" || isLauncher) {
+      sourceDate = resolveLauncherArchiveTimestamp(parsed.payload, parsed.generated_at, parsed.received_at);
     } else if (parsed.generated_at && Number.isFinite(Date.parse(parsed.generated_at))) {
       sourceDate = new Date(parsed.generated_at);
     }

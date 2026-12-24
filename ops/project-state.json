@@ -16811,5 +16811,25 @@
     "pr": 1062,
     "branch": "fix/pda-delete-manual-asset",
     "scope": "ALLOW_DELETE_DEVICE_FOR_MANUAL_ASSET_PROJECTION"
+  },
+  "parallel_pda_pack1_v0415_v1019": {
+    "date_vn": "2026-12-24",
+    "branch": "feat/pda-pack1-v0415-v1019",
+    "source_head": "0c5570b12dbb51dd1b8b9d8953748f59d42c4193",
+    "client_candidate_head": "40364e6a71496c15ef4a642f8fdd527f3424337d",
+    "base_main_sha": "1eba828e7aaa27c63cffeaa930f2bef1cc8b1e21",
+    "scope": "PDA_PACK1_V0415_V1019_BACKEND_RELAY_DIAGNOSTICS_V21_CONTRACTS",
+    "local_verification": "TYPECHECK_PASS__RELAY_72_OF_72__V21_21_OF_21__LAUNCHER_DIAG_3_OF_3__GUARDS_PASS",
+    "code_ready": true,
+    "ci": "PENDING",
+    "release": "PENDING_OWNER_CONFIRMATION",
+    "production_deployed": false,
+    "field_pass": false,
+    "field_status": "FIELD_PENDING",
+    "owner_pass": false,
+    "d172": "INDEPENDENT_HOLD",
+    "stable": "OWNER_GATED",
+    "ota": "OPTIONAL",
+    "notes": "Pack 1 backend candidate (M2 returned_by, M6 policy batch/SFT/protected package, L2/L3 clock/redaction diagnostics, L7 notice fallback, L10/L11 compat, block permanent LOCK_DEVICE). Paired with client Launcher 0.4.15 (415) / Manager 1.0.19."
   }
 }
