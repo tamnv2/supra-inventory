@@ -3046,3 +3046,255 @@ test("PACK3 R2A B: asset/update strict idempotency intent hash, null rejection, 
     f.db.close();
   }
 });
+
+test("PACK3 R2 Final S1: asset/update atomicity, dual-ID strictness, rollback on mid/late fault, R2 allow_loan_recall=false, and L11 single-revoke", async () => {
+  const f = createFixture();
+  const snapAll = () => ({
+    asset: f.db.prepare("SELECT * FROM pdam_asset ORDER BY asset_id").all(),
+    device: f.db.prepare("SELECT device_key,serial,session,employee,loan_rev,session_revision,state_rev FROM pdam_device ORDER BY device_key").all(),
+    commands: f.db.prepare("SELECT * FROM pdam_command ORDER BY command_id").all(),
+    events: f.db.prepare("SELECT * FROM pdam_events ORDER BY seq").all(),
+    audit: f.db.prepare("SELECT * FROM pdam_asset_audit ORDER BY audit_id").all(),
+    outbox: f.db.prepare("SELECT * FROM pdam_picker_revoke_outbox ORDER BY outbox_id").all(),
+    idem: f.db.prepare("SELECT * FROM pdam_idempotency ORDER BY key").all(),
+    meta: f.db.prepare("SELECT state_rev FROM pdam_meta WHERE id=1").get(),
+  });
+  try {
+    await f.admin("register");
+    await f.admin("enroll", { device_key: f.key, credential_hash: f.hash });
+    await f.admin("enroll", { device_key: f.keyB, credential_hash: f.hashB });
+
+    // Capability advertisement in sync
+    const sync0 = await f.admin("sync", { state_cursor: 0 });
+    assert.equal(sync0.status, 200);
+    assert.ok(Array.isArray(sync0.body.asset_update_modes) && sync0.body.asset_update_modes.includes("safe_no_recall"),
+      "sync must advertise asset_update_modes including safe_no_recall");
+
+    // Borrow PDA A with Picker session binding
+    const bA = await f.device("borrow", { employee_code: "NV001", expected_revision: 0 });
+    assert.equal(bA.status, 200);
+    await f.device("session-bind", {
+      loan_session_id: bA.body.session,
+      android_session_device_id: "pda-dev-a",
+      android_session_generation: 1,
+    });
+    f.db.prepare("UPDATE pdam_asset SET employee_code=?, loan_session_id=?, asset_state='LENT_OUT', asset_revision=2 WHERE serial='SYNTHETIC-A'")
+      .run("NV001", bA.body.session);
+
+    // 1. Lent-out PDA + DAMAGED_AT_DC with stale expected_asset_revision (1 instead of 2):
+    // MUST return 409 AND leave ZERO side effects (no RECALL_LOAN, no loan close, no Picker revoke, no audit/idem)
+    const beforeStale = snapAll();
+    const staleRev = await f.admin("asset/update", {
+      serial: "SYNTHETIC-A",
+      request_id: "s1-stale-rev",
+      expected_asset_revision: 1,
+      asset_state: "DAMAGED_AT_DC",
+      physical_state: "DAMAGED",
+    });
+    assert.equal(staleRev.status, 409);
+    assert.deepEqual(snapAll(), beforeStale, "stale expected_asset_revision on DAMAGED_AT_DC must leave zero side effects");
+
+    // 1b. Wrong expected_loan_session_id or wrong expected_revision (loan_rev) -> 409 and zero side effects
+    const badSess = await f.admin("asset/update", {
+      serial: "SYNTHETIC-A",
+      request_id: "s1-bad-sess",
+      expected_asset_revision: 2,
+      asset_state: "DAMAGED_AT_DC",
+      expected_loan_session_id: "wrong-session",
+    });
+    assert.equal(badSess.status, 409);
+    assert.deepEqual(snapAll(), beforeStale, "wrong expected_loan_session_id must leave zero side effects");
+
+    const badLoanRev = await f.admin("asset/update", {
+      serial: "SYNTHETIC-A",
+      request_id: "s1-bad-lrev",
+      expected_asset_revision: 2,
+      asset_state: "DAMAGED_AT_DC",
+      expected_revision: bA.body.loan_rev + 99,
+    });
+    assert.equal(badLoanRev.status, 409);
+    assert.deepEqual(snapAll(), beforeStale, "wrong expected_revision (loan_rev) must leave zero side effects");
+
+    // 2. Dual-ID strictness: both serial and device_key provided -> both must exist and match same asset
+    const missingKey = "9".repeat(64);
+    for (const badPair of [
+      { serial: "SYNTHETIC-A", device_key: f.keyB, request_id: "s1-dual-diff" },
+      { serial: "SYNTHETIC-A", device_key: missingKey, request_id: "s1-dual-nokey" },
+      { serial: "NONEXISTENT-999", device_key: f.key, request_id: "s1-dual-noserial" },
+    ]) {
+      const r = await f.admin("asset/update", {
+        ...badPair,
+        expected_asset_revision: 2,
+        exterior: "SCREEN_BROKEN",
+      });
+      assert.equal(r.status, 409, `dual-ID mismatch ${badPair.request_id} must return 409`);
+      assert.deepEqual(snapAll(), beforeStale, `dual-ID mismatch ${badPair.request_id} must leave zero side effects`);
+    }
+
+    // 3. R2 safe-update separation (allow_loan_recall: false)
+    // 3a. Changing asset_state to DAMAGED_AT_DC / AVAILABLE / SENT_FOR_REPAIR while lent out -> 409 LOAN_ACTIVE, zero side effects
+    for (const st of ["DAMAGED_AT_DC", "AVAILABLE", "SENT_FOR_REPAIR"]) {
+      const r = await f.admin("asset/update", {
+        serial: "SYNTHETIC-A",
+        device_key: f.key,
+        request_id: "s1-r2-block-" + st,
+        expected_asset_revision: 2,
+        asset_state: st,
+        allow_loan_recall: false,
+      });
+      assert.equal(r.status, 409, `allow_loan_recall:false + ${st} on lent PDA must be rejected`);
+      assert.equal(r.body.error_code, "CAS_CONFLICT");
+      assert.equal(r.body.reason, "LOAN_ACTIVE");
+      assert.deepEqual(snapAll(), beforeStale, `allow_loan_recall:false + ${st} must leave zero side effects`);
+    }
+    // 3b. allow_loan_recall: null must return 400
+    const badAllow = await f.admin("asset/update", {
+      serial: "SYNTHETIC-A",
+      request_id: "s1-r2-null-allow",
+      expected_asset_revision: 2,
+      exterior: "SCREEN_BROKEN",
+      allow_loan_recall: null,
+    });
+    assert.equal(badAllow.status, 400);
+
+    // 3c. Exterior-only + review_required with allow_loan_recall: false on lent PDA -> 200 OK, preserves loan & MNV, 0 outbox/commands
+    const extOnly = await f.admin("asset/update", {
+      serial: "SYNTHETIC-A",
+      device_key: f.key,
+      request_id: "s1-r2-ext-ok",
+      expected_asset_revision: 2,
+      exterior: "SCREEN_BROKEN",
+      review_required: false,
+      allow_loan_recall: false,
+    });
+    assert.equal(extOnly.status, 200);
+    assert.equal(extOnly.body.asset_revision, 3);
+    assert.equal(extOnly.body.loan_session_revoked, false);
+    assert.equal(f.db.prepare("SELECT session FROM pdam_device WHERE device_key=?").get(f.key).session, bA.body.session);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_picker_revoke_outbox").get().n, 0);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_command").get().n, 0);
+
+    // 3d. Reusing request_id with different allow_loan_recall (absent vs false) -> 409 IDEMPOTENCY_CONFLICT
+    const allowDiff = await f.admin("asset/update", {
+      serial: "SYNTHETIC-A",
+      device_key: f.key,
+      request_id: "s1-r2-ext-ok",
+      expected_asset_revision: 2,
+      exterior: "SCREEN_BROKEN",
+      review_required: false,
+    });
+    assert.equal(allowDiff.status, 409);
+    assert.equal(allowDiff.body.error_code, "IDEMPOTENCY_CONFLICT");
+
+    // 3e. Setting LENT_OUT on idle PDA B with allow_loan_recall: false -> 409 LOAN_NOT_ACTIVE
+    const beforeIdleB = snapAll();
+    const idleLent = await f.admin("asset/update", {
+      device_key: f.keyB,
+      request_id: "s1-r2-idle-lent",
+      expected_asset_revision: 1,
+      asset_state: "LENT_OUT",
+      allow_loan_recall: false,
+    });
+    assert.equal(idleLent.status, 409);
+    assert.deepEqual(snapAll(), beforeIdleB);
+
+    // 4. Controlled fault injection mid-transaction (on UPDATE pdam_asset) and late-transaction (on INSERT INTO pdam_idempotency):
+    // Verify real SQLite ROLLBACK restores exact pre-call snapshot!
+    const origExec = f.state.storage.sql.exec;
+    for (const [label, pattern] of [
+      ["mid-tx-asset-write", /^UPDATE pdam_asset\b/i],
+      ["late-tx-idempotency-write", /^INSERT INTO pdam_idempotency\b/i],
+    ]) {
+      const beforeFault = snapAll();
+      f.state.storage.sql.exec = (sql, ...args) => {
+        if (pattern.test(sql)) throw new Error(`SIMULATED_FAULT_${label}`);
+        return origExec(sql, ...args);
+      };
+      let threw = false;
+      try {
+        await f.admin("asset/update", {
+          serial: "SYNTHETIC-A",
+          request_id: `s1-fault-${label}`,
+          expected_asset_revision: 3,
+          asset_state: "DAMAGED_AT_DC",
+          physical_state: "DAMAGED",
+        });
+      } catch (e) {
+        threw = String(e?.message || e).includes(`SIMULATED_FAULT_${label}`);
+      } finally {
+        f.state.storage.sql.exec = origExec;
+      }
+      assert.equal(threw, true, `expected simulated fault ${label} to throw`);
+      assert.deepEqual(snapAll(), beforeFault, `fault ${label} must roll back entire SQLite transaction atomically`);
+    }
+
+    // 5. Legacy L11 recall (without allow_loan_recall:false) succeeds, revokes Picker ONCE, and replay does not duplicate
+    const l11 = await f.admin("asset/update", {
+      serial: "SYNTHETIC-A",
+      request_id: "s1-l11-recall",
+      expected_asset_revision: 3,
+      asset_state: "DAMAGED_AT_DC",
+      physical_state: "DAMAGED",
+    });
+    assert.equal(l11.status, 200);
+    assert.equal(l11.body.loan_session_revoked, true);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_picker_revoke_outbox WHERE loan_session_id=?").get(bA.body.session).n, 1);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_command WHERE device_key=? AND command_type='RECALL_LOAN'").get(f.key).n, 1);
+
+    const l11Replay = await f.admin("asset/update", {
+      serial: "SYNTHETIC-A",
+      request_id: "s1-l11-recall",
+      expected_asset_revision: 3,
+      asset_state: "DAMAGED_AT_DC",
+      physical_state: "DAMAGED",
+    });
+    assert.equal(l11Replay.status, 200);
+    assert.equal(l11Replay.body.idempotent_replay, true);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_picker_revoke_outbox WHERE loan_session_id=?").get(bA.body.session).n, 1);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_command WHERE device_key=? AND command_type='RECALL_LOAN'").get(f.key).n, 1);
+
+    // 6. Borrowed AFTER preview (asset_revision unchanged at 1) + R2 allow_loan_recall:false -> rejected with zero side effects!
+    const bB = await f.device("borrow", { employee_code: "NV002", expected_revision: 0 }, f.keyB, f.tokenB);
+    assert.equal(bB.status, 200);
+    assert.equal(f.db.prepare("SELECT asset_revision FROM pdam_asset WHERE serial='SYNTHETIC-B'").get().asset_revision, 1);
+    const beforeAfterPreview = snapAll();
+    const afterPreview = await f.admin("asset/update", {
+      serial: "SYNTHETIC-B",
+      device_key: f.keyB,
+      request_id: "s1-borrowed-after-preview",
+      expected_asset_revision: 1,
+      asset_state: "DAMAGED_AT_DC",
+      allow_loan_recall: false,
+    });
+    assert.equal(afterPreview.status, 409);
+    assert.equal(afterPreview.body.error_code, "CAS_CONFLICT");
+    assert.equal(afterPreview.body.reason, "LOAN_ACTIVE");
+    assert.deepEqual(snapAll(), beforeAfterPreview, "borrowed-after-preview R2 update must not recall or modify loan");
+
+    // 7. Manual asset merged -> enrolled: expected_manual_only:true returns 409 SCOPE_CHANGED with zero writes
+    const addMan = await f.admin("add-asset", { serial: "MANS1MERGE", condition_state: "INTACT", asset_state: "AVAILABLE", exterior: "GOOD" });
+    assert.equal(addMan.status, 200);
+    const keyM = "7".repeat(64);
+    const tokM = "8".repeat(64);
+    const hashM = createHash("sha256").update(tokM).digest("hex");
+    f.db.prepare("INSERT INTO app_config VALUES(?,?)").run("pda_registry:" + keyM, JSON.stringify({ serial_normalized: "MANS1MERGE", model: "DT50", launcher_version: "0.4.15" }));
+    const enrM = await f.admin("enroll", { device_key: keyM, credential_hash: hashM });
+    assert.equal(enrM.status, 200);
+    const manAssetRev = f.db.prepare("SELECT asset_revision FROM pdam_asset WHERE serial='MANS1MERGE'").get().asset_revision;
+    const beforeMergeScope = snapAll();
+    const mergeScope = await f.admin("asset/update", {
+      serial: "MANS1MERGE",
+      request_id: "s1-merge-scope",
+      expected_asset_revision: manAssetRev,
+      expected_manual_only: true,
+      exterior: "SCREEN_BROKEN",
+      allow_loan_recall: false,
+    });
+    assert.equal(mergeScope.status, 409);
+    assert.equal(mergeScope.body.error_code, "CAS_CONFLICT");
+    assert.equal(mergeScope.body.reason, "SCOPE_CHANGED");
+    assert.deepEqual(snapAll(), beforeMergeScope);
+  } finally {
+    f.db.close();
+  }
+});

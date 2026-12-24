@@ -1909,7 +1909,12 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     const key=typeof b.device_key==="string"?b.device_key:"";
     const bySerial=serial?canonicalAsset(s,serial):undefined;
     const byKey=key?first(s,"SELECT * FROM pdam_asset WHERE device_key=?",key):undefined;
-    if(bySerial&&byKey&&str(bySerial.asset_id)!==str(byKey.asset_id))return fail(409,"DEVICE_MISMATCH");
+    if(serial&&key){
+      if(!bySerial&&!byKey)return fail(404,"NOT_FOUND");
+      if(!bySerial||!byKey||str(bySerial.asset_id)!==str(byKey.asset_id)){
+        return {status:409,body:{ok:false,error:"DEVICE_MISMATCH",error_code:"DEVICE_MISMATCH"}};
+      }
+    }
     const row=bySerial||byKey;
     if(!row)return fail(404,"NOT_FOUND");
     if(b.physical_state!==undefined){
@@ -1940,6 +1945,11 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       if(typeof b.expected_manual_only!=="boolean")return fail(400,"INVALID_ASSET_STATE");
       expectedManualOnly=b.expected_manual_only;
     }
+    let allowLoanRecall:boolean|undefined;
+    if(b.allow_loan_recall!==undefined){
+      if(typeof b.allow_loan_recall!=="boolean")return fail(400,"INVALID_ASSET_STATE");
+      allowLoanRecall=b.allow_loan_recall;
+    }
     if(b.employee_code!==undefined&&b.employee_code!==null&&typeof b.employee_code!=="string")return fail(400,"INVALID_ASSET_STATE");
     if(b.expected_loan_session_id!==undefined&&b.expected_loan_session_id!==null&&typeof b.expected_loan_session_id!=="string")return fail(400,"INVALID_ASSET_STATE");
     if(b.expected_revision!==undefined&&b.expected_revision!==null&&(typeof b.expected_revision!=="number"||!Number.isInteger(b.expected_revision)||b.expected_revision<0))return fail(400,"INVALID_ASSET_STATE");
@@ -1951,6 +1961,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     if(physicalState!==undefined)intent.physical_state=physicalState;
     if(reviewRequired!==undefined)intent.review_required=reviewRequired;
     if(expectedManualOnly!==undefined)intent.expected_manual_only=expectedManualOnly;
+    if(allowLoanRecall!==undefined)intent.allow_loan_recall=allowLoanRecall;
     if(b.employee_code!==undefined)intent.employee_code=b.employee_code;
     if(b.expected_loan_session_id!==undefined)intent.expected_loan_session_id=b.expected_loan_session_id;
     if(b.expected_revision!==undefined)intent.expected_revision=b.expected_revision;
@@ -1970,18 +1981,35 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     if(priorAudit){
       return {status:409,body:{ok:false,error:"IDEMPOTENCY_CONFLICT",error_code:"IDEMPOTENCY_CONFLICT"}};
     }
+    // Validate ALL preconditions BEFORE any write or side effect.
     if(expectedManualOnly===true&&str(row.device_key)!==""){
       return {status:409,body:{ok:false,error_code:"CAS_CONFLICT",reason:"SCOPE_CHANGED"}};
     }
+    if(Number(row.asset_revision)!==expected){
+      return {status:409,body:{ok:false,error_code:"CAS_CONFLICT"}};
+    }
     const d=str(row.device_key)?device(s,str(row.device_key)):undefined, oldSession=d?str(d.session):str(row.loan_session_id), oldLoanRev=d?Number(d.loan_rev):-1;
+    if(b.expected_loan_session_id!==undefined&&b.expected_loan_session_id!==null&&str(b.expected_loan_session_id)!==oldSession){
+      return {status:409,body:{ok:false,error_code:"CAS_CONFLICT",reason:"LOAN_SESSION_MISMATCH"}};
+    }
+    if(b.expected_revision!==undefined&&b.expected_revision!==null&&int(b.expected_revision)!==oldLoanRev){
+      return {status:409,body:{ok:false,error_code:"CAS_CONFLICT",reason:"LOAN_REVISION_MISMATCH"}};
+    }
+    if(allowLoanRecall===false){
+      if(oldSession&&((desired!==undefined&&desired!=="LENT_OUT")||physicalState==="DAMAGED")){
+        return {status:409,body:{ok:false,error:"LOAN_ACTIVE",error_code:"CAS_CONFLICT",reason:"LOAN_ACTIVE"}};
+      }
+      if(!oldSession&&desired==="LENT_OUT"){
+        return {status:409,body:{ok:false,error:"LOAN_NOT_ACTIVE",error_code:"CAS_CONFLICT",reason:"LOAN_NOT_ACTIVE"}};
+      }
+    }
     if((desired==="DAMAGED_AT_DC"||physicalState==="DAMAGED")&&oldSession){
-      if(b.expected_loan_session_id!==undefined&&b.expected_loan_session_id!==null&&str(b.expected_loan_session_id)!==oldSession)return fail(409,"CAS_CONFLICT");
-      if(b.expected_revision!==undefined&&b.expected_revision!==null&&int(b.expected_revision)!==oldLoanRev)return fail(409,"CAS_CONFLICT");
-      const recall=createCommand(s,{device_key:str(d!.device_key),command_type:"RECALL_LOAN",actor,reason:"canonical asset update",expected_loan_session_id:oldSession,expected_revision:oldLoanRev,lock_mode:"NONE",idempotency_key:"asset-recall:"+requestId,payload:{source:"asset/update"}}).command;
-      const now=Date.now(),loanRev=addLoanEvent(s,d!,true,Math.max(now,Number(d!.borrowed_at)),"canonical asset update","RECALL_LOAN",returnedByLabel("manager",actor)),sessionRev=Number(d!.session_revision||0)+1,stateRev=bump(s);
-      q.exec("UPDATE pdam_device SET last_returned_session=session,session='',employee='',full_name='',contractor='',borrowed_at=0,return_pending=0,return_requested_by='',loan_rev=?,session_revision=?,state_rev=? WHERE device_key=?",loanRev,sessionRev,stateRev,str(d!.device_key));
+      if(!d)return {status:409,body:{ok:false,error_code:"CAS_CONFLICT"}};
+      const recall=createCommand(s,{device_key:str(d.device_key),command_type:"RECALL_LOAN",actor,reason:"canonical asset update",expected_loan_session_id:oldSession,expected_revision:oldLoanRev,lock_mode:"NONE",idempotency_key:"asset-recall:"+requestId,payload:{source:"asset/update"}}).command;
+      const now=Date.now(),loanRev=addLoanEvent(s,d,true,Math.max(now,Number(d.borrowed_at)),"canonical asset update","RECALL_LOAN",returnedByLabel("manager",actor)),sessionRev=Number(d.session_revision||0)+1,stateRev=bump(s);
+      q.exec("UPDATE pdam_device SET last_returned_session=session,session='',employee='',full_name='',contractor='',borrowed_at=0,return_pending=0,return_requested_by='',loan_rev=?,session_revision=?,state_rev=? WHERE device_key=?",loanRev,sessionRev,stateRev,str(d.device_key));
       const changed=writeCanonicalAsset(s,{serial:str(row.serial),asset_state:desired||"DAMAGED_AT_DC",physical_state:physicalState||"DAMAGED",exterior,employee_code:"",loan_session_id:"",recall_state:"RECALLED",review_required:reviewRequired,request_id:requestId,actor,rule:"ASSET_UPDATE_RECALL",expected_revision:expected});
-      if(changed.status!==200)return assetError(changed);
+      if(changed.status!==200)throw new RollbackResult(assetError(changed));
       const body=changed.body as Body;
       const result=ok({...body,loan_session_revoked:true,recall_command:recall});
       storeIdempotent(s,actor,"asset/update",intent,idemKey,result);
@@ -1989,7 +2017,8 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     }
     const changed=writeCanonicalAsset(s,{serial:str(row.serial),asset_state:desired,physical_state:physicalState,exterior,employee_code:b.employee_code===null?"":(typeof b.employee_code==="string"?b.employee_code||undefined:undefined),loan_session_id:oldSession||undefined,request_id:requestId,actor,rule:"ASSET_UPDATE",review_required:reviewRequired,expected_revision:expected});
     const out=assetError(changed);
-    if(out.status===200)storeIdempotent(s,actor,"asset/update",intent,idemKey,out);
+    if(out.status!==200)throw new RollbackResult(out);
+    storeIdempotent(s,actor,"asset/update",intent,idemKey,out);
     return out;
   }
   if(operation==="manual-assets"){
@@ -2501,6 +2530,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       connectivity:connectivitySummary(s,snapshotAt),policy_exceptions:policyExceptionSummary(s),kpi_v21:canonicalKpi(s,snapshotAt,snapshotRevision),
       delete_modes:["normal","emergency"],
       force_return_modes:["launcher_recall","server_immediate"],
+      asset_update_modes:["safe_no_recall"],
       notice_revoke_v1:true,
       manual_assets:{unmerged:Number(first(s,"SELECT COUNT(*) AS n FROM pdam_manual_asset WHERE merged_at=0")?.n||0),total:Number(first(s,"SELECT COUNT(*) AS n FROM pdam_manual_asset")?.n||0)}});
   }
@@ -4010,13 +4040,19 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
     if(!actor)return reply(fail(401,"ADMIN_REQUIRED"));
     init(s);
     const before=Number(meta(s).state_rev),op=match[2];
-    const result=op==="policy/batch"
-      ? policyBatchAdmin(s,b,actor)
-      : s.storage.transactionSync(()=>{
-          finalizeLegacyDeletes(s);
-          const result=admin(s,op,b,actor,request.headers.get("x-pdam-maintenance-auth")||"");
-          return result;
-        });
+    let result:Result;
+    try{
+      result=op==="policy/batch"
+        ? policyBatchAdmin(s,b,actor)
+        : s.storage.transactionSync(()=>{
+            finalizeLegacyDeletes(s);
+            const result=admin(s,op,b,actor,request.headers.get("x-pdam-maintenance-auth")||"");
+            return result;
+          });
+    }catch(error){
+      if(error instanceof RollbackResult)return reply(error.result);
+      throw error;
+    }
     const changed=Number(meta(s).state_rev)!==before;
     if(result.status===200){
       if(["batch","command-send","reassign","offline-journal-resolve"].includes(op)&&changed){
