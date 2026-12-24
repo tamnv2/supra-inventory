@@ -662,9 +662,9 @@ function writeCanonicalAsset(s:DurableObjectState,input:{serial:string;device_ke
   const nextState=input.asset_state||str(row.asset_state),nextExterior=input.exterior||(input.physical_state==="SCREEN_BROKEN"?"SCREEN_BROKEN":input.physical_state==="INTACT"?"GOOD":str(row.exterior)),nextPhysical=input.physical_state||str(row.physical_state) as ConditionState;
   if(!["AVAILABLE","LENT_OUT","SENT_FOR_REPAIR","DAMAGED_AT_DC"].includes(nextState)||!["GOOD","SCREEN_BROKEN"].includes(nextExterior)||!(["INTACT","SCREEN_BROKEN","DAMAGED"] as string[]).includes(nextPhysical))return fail(400,"INVALID_ASSET_STATE");
   const nextRev=current+1,now=Date.now();
-  q.exec("UPDATE pdam_asset SET asset_state=?,exterior=?,physical_state=?,employee_code=?,loan_session_id=?,recall_state=?,review_required=?,asset_revision=?,updated_at=? WHERE serial=?",nextState,nextExterior,nextPhysical,input.employee_code??str(row.employee),input.loan_session_id??str(row.loan_session_id),(input.recall_state??str(row.recall_state))||"IDLE",input.review_required===undefined?Number(row.review_required):input.review_required?1:0,nextRev,now,serial);
+  q.exec("UPDATE pdam_asset SET asset_state=?,exterior=?,physical_state=?,employee_code=?,loan_session_id=?,recall_state=?,review_required=?,asset_revision=?,updated_at=? WHERE serial=?",nextState,nextExterior,nextPhysical,input.employee_code??str(row.employee_code),input.loan_session_id??str(row.loan_session_id),(input.recall_state??str(row.recall_state))||"IDLE",input.review_required===undefined?Number(row.review_required):input.review_required?1:0,nextRev,now,serial);
   if(!str(row.device_key)&&first(s,"SELECT serial FROM pdam_manual_projection WHERE serial=? AND retired=0",serial))publishManualAsset(s,serial);
-  q.exec("INSERT INTO pdam_asset_audit VALUES(?,?,?,?,?,?,?,?,?)",crypto.randomUUID(),str(row.asset_id),input.request_id,input.actor,input.rule,current,nextRev,now,JSON.stringify({asset_state:nextState,physical_state:nextPhysical}));
+  q.exec("INSERT INTO pdam_asset_audit VALUES(?,?,?,?,?,?,?,?,?)",crypto.randomUUID(),str(row.asset_id),input.request_id,input.actor,input.rule,current,nextRev,now,JSON.stringify({asset_state:nextState,exterior:nextExterior,physical_state:nextPhysical,review_required:input.review_required===undefined?Number(row.review_required)===1:input.review_required}));
   return ok({ok:true,request_id:input.request_id,applied_rule:input.rule,asset_state:nextState,exterior:nextExterior,recall_state:(input.recall_state??str(row.recall_state))||"IDLE",review_required:input.review_required??Number(row.review_required)===1,asset_revision:nextRev,loan_session_revoked:false,tombstone_id:null,server_now_ms:now});
 }
 function assetError(result:Result):Result{return result.status===409?{status:409,body:{ok:false,error_code:"CAS_CONFLICT"}}:result;}
@@ -1908,6 +1908,24 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     if(b.physical_state!==undefined&&!physicalState)return fail(400,"INVALID_ASSET_STATE");
     const desired=str(b.asset_state)||undefined;
     if(desired&&!['AVAILABLE','LENT_OUT','SENT_FOR_REPAIR','DAMAGED_AT_DC'].includes(desired))return fail(400,"INVALID_ASSET_STATE");
+    const exterior=normalizeExteriorInput(b.exterior);
+    if(exterior===null)return {status:400,body:{ok:false,error:"INVALID_ASSET_STATE",error_code:"INVALID_ASSET_STATE"}};
+    const reviewRequired=typeof b.review_required==="boolean"?b.review_required:undefined;
+    // Idempotent replay before CAS: if this (asset_id, request_id) already committed, return the stored outcome.
+    const priorAudit=first(s,"SELECT * FROM pdam_asset_audit WHERE asset_id=? AND request_id=? LIMIT 1",str(row.asset_id),requestId);
+    if(priorAudit){
+      let detail:Body={};
+      try{detail=JSON.parse(str(priorAudit.detail_json)||"{}");}catch{}
+      const sameState=desired===undefined||str(detail.asset_state)===desired;
+      const sameExt=exterior===undefined||detail.exterior===undefined||str(detail.exterior)===exterior;
+      const samePhys=physicalState===undefined||str(detail.physical_state)===physicalState;
+      const sameRev=reviewRequired===undefined||detail.review_required===undefined||Boolean(detail.review_required)===reviewRequired;
+      if(!sameState||!sameExt||!samePhys||!sameRev)return {status:409,body:{ok:false,error:"IDEMPOTENCY_CONFLICT",error_code:"IDEMPOTENCY_CONFLICT"}};
+      return ok({ok:true,request_id:requestId,applied_rule:str(priorAudit.rule),asset_state:str(detail.asset_state)||str(row.asset_state),exterior:str(detail.exterior)||str(row.exterior),recall_state:str(row.recall_state)||"IDLE",review_required:detail.review_required===undefined?Number(row.review_required)===1:Boolean(detail.review_required),asset_revision:Number(priorAudit.new_revision),loan_session_revoked:str(priorAudit.rule)==="ASSET_UPDATE_RECALL",tombstone_id:null,idempotent_replay:true,server_now_ms:Number(priorAudit.at)});
+    }
+    if(b.expected_manual_only===true&&str(row.device_key)!==""){
+      return {status:409,body:{ok:false,error_code:"CAS_CONFLICT",reason:"SCOPE_CHANGED"}};
+    }
     const d=str(row.device_key)?device(s,str(row.device_key)):undefined, oldSession=d?str(d.session):str(row.loan_session_id), oldLoanRev=d?Number(d.loan_rev):-1;
     if((desired==="DAMAGED_AT_DC"||physicalState==="DAMAGED")&&oldSession){
       if(b.expected_loan_session_id!==undefined&&str(b.expected_loan_session_id)!==oldSession)return fail(409,"CAS_CONFLICT");
@@ -1915,11 +1933,11 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       const recall=createCommand(s,{device_key:str(d!.device_key),command_type:"RECALL_LOAN",actor,reason:"canonical asset update",expected_loan_session_id:oldSession,expected_revision:oldLoanRev,lock_mode:"NONE",idempotency_key:"asset-recall:"+requestId,payload:{source:"asset/update"}}).command;
       const now=Date.now(),loanRev=addLoanEvent(s,d!,true,Math.max(now,Number(d!.borrowed_at)),"canonical asset update","RECALL_LOAN",returnedByLabel("manager",actor)),sessionRev=Number(d!.session_revision||0)+1,stateRev=bump(s);
       q.exec("UPDATE pdam_device SET last_returned_session=session,session='',employee='',full_name='',contractor='',borrowed_at=0,return_pending=0,return_requested_by='',loan_rev=?,session_revision=?,state_rev=? WHERE device_key=?",loanRev,sessionRev,stateRev,str(d!.device_key));
-      const changed=writeCanonicalAsset(s,{serial:str(row.serial),asset_state:desired||"DAMAGED_AT_DC",physical_state:physicalState||"DAMAGED",employee_code:"",loan_session_id:"",recall_state:"RECALLED",review_required:b.review_required===true,request_id:requestId,actor,rule:"ASSET_UPDATE_RECALL",expected_revision:expected});
+      const changed=writeCanonicalAsset(s,{serial:str(row.serial),asset_state:desired||"DAMAGED_AT_DC",physical_state:physicalState||"DAMAGED",exterior,employee_code:"",loan_session_id:"",recall_state:"RECALLED",review_required:reviewRequired,request_id:requestId,actor,rule:"ASSET_UPDATE_RECALL",expected_revision:expected});
       if(changed.status!==200)return assetError(changed);
       const body=changed.body as Body;return ok({...body,loan_session_revoked:true,recall_command:recall});
     }
-    const changed=writeCanonicalAsset(s,{serial:str(row.serial),asset_state:desired,physical_state:physicalState,exterior:str(b.exterior)==="SCREEN_BROKEN"?"SCREEN_BROKEN":undefined,employee_code:b.employee_code===null?"":str(b.employee_code)||undefined,loan_session_id:oldSession||undefined,request_id:requestId,actor,rule:"ASSET_UPDATE",review_required:b.review_required===true,expected_revision:expected});
+    const changed=writeCanonicalAsset(s,{serial:str(row.serial),asset_state:desired,physical_state:physicalState,exterior,employee_code:b.employee_code===null?"":str(b.employee_code)||undefined,loan_session_id:oldSession||undefined,request_id:requestId,actor,rule:"ASSET_UPDATE",review_required:reviewRequired,expected_revision:expected});
     return assetError(changed);
   }
   if(operation==="manual-assets"){

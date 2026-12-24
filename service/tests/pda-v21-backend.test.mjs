@@ -2810,3 +2810,91 @@ test("Pack2 R2 D: remote notice-revoke RBAC, partial/full, duplicate-text isolat
     f.db.close();
   }
 });
+
+test("PACK3 R2 C: asset/update preserves employee_code and review_required, allows SCREEN_BROKEN->GOOD, supports idempotent replay and scope guard", async () => {
+  const f = createFixture();
+  try {
+    await f.admin("register");
+    await f.admin("enroll", { device_key: f.key, credential_hash: f.hash });
+
+    // Borrow device so employee_code is populated on canonical asset
+    const b = await f.device("borrow", { employee_code: "NV001", expected_revision: 0 });
+    assert.equal(b.status, 200);
+    f.db.prepare("UPDATE pdam_asset SET employee_code=?, loan_session_id=?, asset_state='LENT_OUT', review_required=1 WHERE serial='SYNTHETIC-A'")
+      .run("NV001", b.body.session);
+
+    // 1. Exterior-only update (SCREEN_BROKEN) must preserve employee_code and review_required=1
+    const u1 = await f.admin("asset/update", {
+      serial: "SYNTHETIC-A",
+      request_id: "r2-ext-1",
+      expected_asset_revision: 1,
+      exterior: "SCREEN_BROKEN",
+    });
+    assert.equal(u1.status, 200);
+    assert.equal(u1.body.exterior, "SCREEN_BROKEN");
+    assert.equal(u1.body.review_required, true);
+    const after1 = f.db.prepare("SELECT employee_code, review_required, exterior, asset_revision FROM pdam_asset WHERE serial='SYNTHETIC-A'").get();
+    assert.equal(after1.employee_code, "NV001");
+    assert.equal(after1.review_required, 1);
+    assert.equal(after1.exterior, "SCREEN_BROKEN");
+    assert.equal(after1.asset_revision, 2);
+
+    // 2. Idempotent replay with same request_id + payload returns 200 idempotent_replay=true
+    const replay = await f.admin("asset/update", {
+      serial: "SYNTHETIC-A",
+      request_id: "r2-ext-1",
+      expected_asset_revision: 1,
+      exterior: "SCREEN_BROKEN",
+    });
+    assert.equal(replay.status, 200);
+    assert.equal(replay.body.ok, true);
+    assert.equal(replay.body.idempotent_replay, true);
+    assert.equal(replay.body.asset_revision, 2);
+
+    // 3. Conflicting payload with reused request_id returns 409 IDEMPOTENCY_CONFLICT
+    const idemConflict = await f.admin("asset/update", {
+      serial: "SYNTHETIC-A",
+      request_id: "r2-ext-1",
+      expected_asset_revision: 1,
+      exterior: "GOOD",
+    });
+    assert.equal(idemConflict.status, 409);
+    assert.equal(idemConflict.body.error_code, "IDEMPOTENCY_CONFLICT");
+
+    // 4. SCREEN_BROKEN -> GOOD works and explicit review_required:false clears flag
+    const u2 = await f.admin("asset/update", {
+      serial: "SYNTHETIC-A",
+      request_id: "r2-ext-2",
+      expected_asset_revision: 2,
+      exterior: "GOOD",
+      review_required: false,
+    });
+    assert.equal(u2.status, 200);
+    assert.equal(u2.body.exterior, "GOOD");
+    assert.equal(u2.body.review_required, false);
+
+    // 5. expected_manual_only:true against an enrolled device returns 409 CAS_CONFLICT / SCOPE_CHANGED
+    const scopeErr = await f.admin("asset/update", {
+      serial: "SYNTHETIC-A",
+      request_id: "r2-scope-1",
+      expected_asset_revision: 3,
+      expected_manual_only: true,
+      exterior: "SCREEN_BROKEN",
+    });
+    assert.equal(scopeErr.status, 409);
+    assert.equal(scopeErr.body.error_code, "CAS_CONFLICT");
+    assert.equal(scopeErr.body.reason, "SCOPE_CHANGED");
+
+    // 6. Invalid exterior value returns 400
+    const badExt = await f.admin("asset/update", {
+      serial: "SYNTHETIC-A",
+      request_id: "r2-bad-ext",
+      expected_asset_revision: 3,
+      exterior: "CRACKED_INVALID",
+    });
+    assert.equal(badExt.status, 400);
+    assert.equal(badExt.body.error_code, "INVALID_ASSET_STATE");
+  } finally {
+    f.db.close();
+  }
+});
