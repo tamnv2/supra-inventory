@@ -346,48 +346,84 @@ export async function handleRuntimeLogCoreRequest(
             const incoming = JSON.parse(content) as Record<string, unknown>;
             delete previous.received_at;
             delete incoming.received_at;
-            // E175: a later authenticated same-device user may relay the same
-            // sealed log with fresh authentication. The archived first receipt
-            // remains authoritative: ignore only sender identity and volatile
-            // app-version metadata (which can change after an OTA), never payload,
-            // reason, origin, bundle identity, boundary or generated_at.
-            const forwarded = previous.source === "ANDROID" && incoming.source === "ANDROID" &&
-              (previous.reason === "session_end_logout" ||
-                (typeof previous.reason === "string" && previous.reason.startsWith("scheduled_"))) &&
-              previous.reason === incoming.reason;
-            let originalUserUnchanged = true;
-            if (forwarded) {
-              // Authentication for the forwarding user never proves ownership
-              // of a previous session. Preserve the original sealed user claim
-              // (or old vc127 first submitter) across idempotent retries.
-              const oldOrigin = previous.log_origin as Record<string, unknown> | null;
-              const newOrigin = incoming.log_origin as Record<string, unknown> | null;
-              const oldActor = previous.actor as Record<string, unknown> | null;
-              const newActor = incoming.actor as Record<string, unknown> | null;
-              const priorOwner = String(oldOrigin?.user_id_claim || oldActor?.user_id || "").trim();
-              const replayOwner = String(newOrigin?.user_id_claim ||
-                (oldActor?.user_id === newActor?.user_id ? newActor?.user_id : "") || "").trim();
-              originalUserUnchanged = Boolean(priorOwner) && priorOwner === replayOwner;
-              delete previous.actor;
-              delete incoming.actor;
-              delete previous.log_origin;
-              delete incoming.log_origin;
-              const aDevice = previous.device as Record<string, unknown> | undefined;
-              const bDevice = incoming.device as Record<string, unknown> | undefined;
-              if (!aDevice || !bDevice ||
-                  aDevice.device_id !== bDevice.device_id ||
-                  aDevice.package !== bDevice.package) {
-                sameImmutablePayload = false;
-              } else {
-                // Metadata describing the same physical device and APK build
-                // may be absent in vc127 or updated in vc128. Preserve the
-                // initial archived version; do not mutate stored records.
-                delete previous.device;
-                delete incoming.device;
+            // Launcher retry adapter: the same sealed local JSONL may be retried
+            // across auto/manual mode, unverified-clock timestamp regeneration,
+            // or post-OTA app version metadata changes. Never overwrite stored
+            // records and never relax integrity for Web or Inventory Android logs.
+            const prevActor = previous.actor as Record<string, unknown> | null;
+            const incActor = incoming.actor as Record<string, unknown> | null;
+            const prevDev = previous.device as Record<string, unknown> | null;
+            const incDev = incoming.device as Record<string, unknown> | null;
+            const prevPayload = previous.payload as Record<string, unknown> | null;
+            const incPayload = incoming.payload as Record<string, unknown> | null;
+            const isLauncherRetry =
+              previous.source === "ANDROID" &&
+              incoming.source === "ANDROID" &&
+              prevActor?.user_id === "launcher-system" &&
+              incActor?.user_id === "launcher-system" &&
+              prevPayload?.schema === "supra-launcher-log-v1" &&
+              incPayload?.schema === "supra-launcher-log-v1";
+            if (isLauncherRetry) {
+              const sameIdentity =
+                String(prevDev?.device_key || "").toLowerCase() !== "" &&
+                String(prevDev?.device_key || "").toLowerCase() === String(incDev?.device_key || "").toLowerCase() &&
+                String(prevDev?.package || "") === String(incDev?.package || "") &&
+                String(previous.boundary_id || "") === String(incoming.boundary_id || "") &&
+                String(previous.bundle_id || "") === String(incoming.bundle_id || "") &&
+                String(prevPayload?.date || "") === String(incPayload?.date || "");
+              const prevContentHash = String(prevPayload?.content_sha256 || "").toLowerCase();
+              const incContentHash = String(incPayload?.content_sha256 || "").toLowerCase();
+              const contentHashOk = !prevContentHash || !incContentHash || prevContentHash === incContentHash;
+              sameImmutablePayload =
+                sameIdentity &&
+                contentHashOk &&
+                Array.isArray(prevPayload?.events) &&
+                Array.isArray(incPayload?.events) &&
+                JSON.stringify(prevPayload.events) === JSON.stringify(incPayload.events);
+            } else {
+              // E175: a later authenticated same-device user may relay the same
+              // sealed log with fresh authentication. The archived first receipt
+              // remains authoritative: ignore only sender identity and volatile
+              // app-version metadata (which can change after an OTA), never payload,
+              // reason, origin, bundle identity, boundary or generated_at.
+              const forwarded = previous.source === "ANDROID" && incoming.source === "ANDROID" &&
+                (previous.reason === "session_end_logout" ||
+                  (typeof previous.reason === "string" && previous.reason.startsWith("scheduled_"))) &&
+                previous.reason === incoming.reason;
+              let originalUserUnchanged = true;
+              if (forwarded) {
+                // Authentication for the forwarding user never proves ownership
+                // of a previous session. Preserve the original sealed user claim
+                // (or old vc127 first submitter) across idempotent retries.
+                const oldOrigin = previous.log_origin as Record<string, unknown> | null;
+                const newOrigin = incoming.log_origin as Record<string, unknown> | null;
+                const oldActor = previous.actor as Record<string, unknown> | null;
+                const newActor = incoming.actor as Record<string, unknown> | null;
+                const priorOwner = String(oldOrigin?.user_id_claim || oldActor?.user_id || "").trim();
+                const replayOwner = String(newOrigin?.user_id_claim ||
+                  (oldActor?.user_id === newActor?.user_id ? newActor?.user_id : "") || "").trim();
+                originalUserUnchanged = Boolean(priorOwner) && priorOwner === replayOwner;
+                delete previous.actor;
+                delete incoming.actor;
+                delete previous.log_origin;
+                delete incoming.log_origin;
+                const aDevice = previous.device as Record<string, unknown> | undefined;
+                const bDevice = incoming.device as Record<string, unknown> | undefined;
+                if (!aDevice || !bDevice ||
+                    aDevice.device_id !== bDevice.device_id ||
+                    aDevice.package !== bDevice.package) {
+                  sameImmutablePayload = false;
+                } else {
+                  // Metadata describing the same physical device and APK build
+                  // may be absent in vc127 or updated in vc128. Preserve the
+                  // initial archived version; do not mutate stored records.
+                  delete previous.device;
+                  delete incoming.device;
+                }
               }
+              sameImmutablePayload = originalUserUnchanged &&
+                JSON.stringify(previous) === JSON.stringify(incoming);
             }
-            sameImmutablePayload = originalUserUnchanged &&
-              JSON.stringify(previous) === JSON.stringify(incoming);
           } catch { /* Fail closed on malformed envelopes. */ }
           if (!sameImmutablePayload) {
             return response({ error: "RUNTIME_LOG_BUNDLE_ID_CONFLICT" }, 409);
@@ -607,14 +643,17 @@ export async function handleRuntimeLogCoreRequest(
   if (request.method === "GET" && url.pathname === "/runtime-logs/launcher-archive-status") {
     const bundleId = String(url.searchParams.get("bundle_id") || "").trim().toLowerCase();
     const deviceKey = String(url.searchParams.get("device_key") || "").trim().toLowerCase();
-    if (!/^[a-f0-9]{32,64}$/.test(bundleId) || !/^[a-f0-9]{64}$/.test(deviceKey)) {
+    const contentSha256 = String(url.searchParams.get("content_sha256") || "").trim().toLowerCase();
+    if (!/^[a-f0-9]{32,64}$/.test(bundleId) || !/^[a-f0-9]{64}$/.test(deviceKey)
+        || (contentSha256 && !/^[a-f0-9]{64}$/.test(contentSha256))) {
       return response({ error: "INVALID_LAUNCHER_ARCHIVE_RECEIPT" }, 400);
     }
     const row = state.storage.sql.exec<SqlRow>(
       "SELECT drive_file_id, drive_synced_at, content_text FROM runtime_log_buffer WHERE bundle_id = ? LIMIT 1",
       bundleId,
     ).toArray()[0];
-    if (!row) return response({ status: "NOT_FOUND", archived: false }, 404);
+    if (!row) return response({ status: "NOT_FOUND", archived: false, content_verified: false }, 404);
+    let storedHash = "";
     try {
       const log = JSON.parse(String(row.content_text || "")) as Record<string, unknown>;
       const device = log.device && typeof log.device === "object"
@@ -622,13 +661,29 @@ export async function handleRuntimeLogCoreRequest(
       if (String(log.actor && typeof log.actor === "object"
           ? (log.actor as Record<string, unknown>).user_id : "") !== "launcher-system"
           || String(device.device_key || "").toLowerCase() !== deviceKey) {
-        return response({ status: "NOT_FOUND", archived: false }, 404);
+        return response({ status: "NOT_FOUND", archived: false, content_verified: false }, 404);
       }
+      const payload = log.payload && typeof log.payload === "object"
+        ? log.payload as Record<string, unknown> : {};
+      storedHash = String(payload.content_sha256 || "").trim().toLowerCase();
     } catch {
-      return response({ status: "NOT_FOUND", archived: false }, 404);
+      return response({ status: "NOT_FOUND", archived: false, content_verified: false }, 404);
+    }
+    if (contentSha256 && storedHash && storedHash !== contentSha256) {
+      return response({
+        status: "CONFLICT",
+        archived: false,
+        content_verified: false,
+        error: "LAUNCHER_LOG_CONTENT_MISMATCH",
+      }, 409);
     }
     const archived = Boolean(row.drive_file_id && row.drive_synced_at);
-    return response({ status: archived ? "DRIVE_SYNCED" : "BUFFERED", archived });
+    const contentVerified = Boolean(contentSha256 && storedHash && storedHash === contentSha256);
+    return response({
+      status: archived ? "DRIVE_SYNCED" : "BUFFERED",
+      archived,
+      content_verified: contentVerified,
+    });
   }
 
   if (request.method === "GET" && url.pathname === "/runtime-logs/pending-drive") {

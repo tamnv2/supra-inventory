@@ -16831,5 +16831,25 @@
     "stable": "OWNER_GATED",
     "ota": "OPTIONAL",
     "notes": "Pack 1 backend candidate (M2 returned_by, M6 policy batch/SFT/protected package, L2/L3 clock/redaction diagnostics, L7 notice fallback, L10/L11 compat, block permanent LOCK_DEVICE). Paired with client Launcher 0.4.15 (415) / Manager 1.0.19."
+  },
+  "parallel_pda_pack2_v0416_v1020": {
+    "date_vn": "2026-12-25",
+    "branch": "feat/pda-pack2-core-data",
+    "source_head": "e0335f1ff7e6beb49fbaee3f855122ff4adc713a",
+    "client_candidate_head": "e982b7df1876c2e41bd5861a0952e5461dcc7e1a",
+    "base_main_sha": "6e4588917fd40d108d8807d17a6d5d1b924354b7",
+    "scope": "PDA_PACK2_V0416_V1020_CORE_DATA_SERVER_IMMEDIATE_POLICY_NOTICE_REVOKE_V21_CONTRACTS",
+    "local_verification": "TYPECHECK_PASS__RELAY_72_OF_72__V21_28_OF_28__LAUNCHER_DIAG_4_OF_4__CLIENT_ANDROID_RUST_PYTHON_CONTRACT_PASS",
+    "code_ready": true,
+    "ci": "PENDING",
+    "release": "OWNER_APPROVED_ALL_OPTIONAL_AFTER_GATES",
+    "production_deployed": false,
+    "field_pass": false,
+    "field_status": "FIELD_PENDING",
+    "owner_pass": false,
+    "d172": "INDEPENDENT_HOLD",
+    "stable": "OWNER_GATED",
+    "ota": "OPTIONAL",
+    "notes": "Pack 2 backend candidate (core data/safe deletion, DO diagnostics log buffer 409 idempotency, R1 01B server_immediate force-return, R2 policy/batch global-deny conflict + remote notice-revoke). Paired with client Launcher 0.4.16 (416) / Manager 1.0.20."
   }
 }

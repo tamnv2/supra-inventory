@@ -860,6 +860,7 @@ export async function uploadRuntimeLog(
   });
   const buffered = await bufferedResponse.json() as {
     error?: string;
+    idempotent_replay?: boolean;
     file?: Record<string, unknown> | null;
   };
   if (!bufferedResponse.ok || !buffered.file) {
@@ -868,6 +869,21 @@ export async function uploadRuntimeLog(
 
   const localFile = buffered.file;
   const localId = String(localFile.log_id || "");
+  if (buffered.idempotent_replay && localFile.drive_file_id && localFile.drive_synced_at) {
+    return {
+      status: "buffered_and_archived",
+      source,
+      severity,
+      idempotent_replay: true,
+      file: {
+        id: localId,
+        name: String(localFile.filename || filename),
+        created_at: String(localFile.received_at || receivedAt),
+        size: Number(localFile.size_bytes || content.length),
+      },
+      archive_status: "DRIVE_SYNCED",
+    };
+  }
   // E165: the Service is the durable owner of scheduled Web logs. Do not hold
   // the browser open while performing OAuth/Drive I/O; its local journal may be
   // acknowledged after InventoryCore has committed the immutable bundle.

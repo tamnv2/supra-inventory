@@ -180,7 +180,7 @@ test("Contract manifest SHA-256 and all fixtures in contracts/pda-v21/ validate 
     const schema = JSON.parse(readFileSync(join(CONTRACT_DIR, "schemas", `${endpoint}.json`), "utf8"));
     if (variant === "request") {
       validateNode(data, schema.request, defs, `${file}`);
-    } else if (variant === "success" || variant === "apply_success") {
+    } else if (variant === "success" || variant === "apply_success" || variant === "replay") {
       validateNode(data, schema.response, defs, `${file}`);
     } else {
       assert.equal(data.ok, false, `${file}: error fixture must have ok=false`);
@@ -1908,6 +1908,904 @@ test("Pack1 L10/L11 compat: EXE 1.0.18 SECURITY_LOCK rejected before APK 0.4.14,
     assert.equal(dmg.status, 200);
     const outboxC = f.db.prepare("SELECT * FROM pdam_picker_revoke_outbox WHERE loan_session_id=?").get(bC.body.session);
     assert.ok(outboxC, "asset/update DAMAGED_AT_DC must still enqueue Picker revoke");
+  } finally {
+    f.db.close();
+  }
+});
+
+test("Pack2 A: dotted/role-prefixed employee codes, multi-MNV same PDA, same MNV two PDAs, revision retry, and redacted 400 audit", async () => {
+  const f = createFixture();
+  try {
+    await f.admin("register");
+    await f.admin("enroll", { device_key: f.key, credential_hash: f.hash });
+    await f.admin("enroll", { device_key: f.keyB, credential_hash: f.hashB });
+
+    // Add active user with a dot in employee_code (valid per hr-sync.ts)
+    f.db.prepare("INSERT INTO users(user_id,employee_code,display_name,contractor_name,role,status) VALUES(?,?,?,?,?,?)")
+      .run("picker:nv.100", "nv.100", "Nguyen Van Dot", "SUPRA", "PICKER", "ACTIVE");
+
+    // Directory sync includes dotted employee_code
+    const dirSync = await f.device("sync", { employee_directory: true });
+    assert.equal(dirSync.status, 200);
+    assert.ok(dirSync.body.employee_codes.includes("nv.100"), "employee_codes must include dotted code nv.100");
+
+    // 1. Invalid code returns 400 with structured error_code and redacted audit (no raw employee code)
+    const bad = await f.device("borrow", { employee_code: "bad code!", expected_revision: 0 });
+    assert.equal(bad.status, 400);
+    assert.equal(bad.body.error_code, "INVALID_EMPLOYEE_CODE");
+    assert.equal(bad.body.current_loan_revision, 0);
+    const badAudit = f.db.prepare("SELECT detail_json, reason FROM pdam_admin_audit WHERE device_key=? AND action='borrow-rejected' ORDER BY at DESC LIMIT 1").get(f.key);
+    assert.equal(badAudit.reason, "INVALID_EMPLOYEE_CODE");
+    assert.ok(!badAudit.detail_json.includes("bad code!"), "audit must not store raw employee input");
+
+    // 2. Dotted MNV borrow succeeds on PDA A
+    const bDot = await f.device("borrow", { employee_code: "nv.100", expected_revision: 0 });
+    assert.equal(bDot.status, 200);
+    assert.equal(bDot.body.employee_code, "nv.100");
+
+    // 3. Same MNV on PDA B blocked with EMPLOYEE_LIMIT_REACHED (limit=1)
+    const limitHit = await f.device("borrow", { employee_code: "nv.100", expected_revision: 0 }, f.keyB, f.tokenB);
+    assert.equal(limitHit.status, 409);
+    assert.equal(limitHit.body.error_code, "EMPLOYEE_LIMIT_REACHED");
+
+    // 4. Return PDA A, then borrow with role-prefixed lookup picker:nv.100 after stale expected_revision -> 409 LOAN_REVISION_CONFLICT -> retry once succeeds
+    const stateRev = f.db.prepare("SELECT state_rev FROM pdam_device WHERE device_key=?").get(f.key).state_rev;
+    const ret = await f.admin("force-return", { device_key: f.key, reason: "test return", idempotency_key: "pack2a-ret-1", expected_revision: stateRev });
+    assert.equal(ret.status, 200);
+    const stale = await f.device("borrow", { employee_code: "picker:nv.100", expected_revision: 0 });
+    assert.equal(stale.status, 409);
+    assert.equal(stale.body.error_code, "LOAN_REVISION_CONFLICT");
+    assert.equal(stale.body.current_loan_revision, ret.body.loan_rev);
+    const retryOk = await f.device("borrow", { employee_code: "picker:nv.100", expected_revision: stale.body.current_loan_revision });
+    assert.equal(retryOk.status, 200);
+    assert.equal(retryOk.body.employee_code, "nv.100");
+    assert.equal(retryOk.body.loan_rev, ret.body.loan_rev + 1);
+
+    // 5. Multiple numeric MNVs (e.g. 100, 200) on same PDA + lost response reconciliation -> no duplicate loan
+    f.db.prepare("INSERT INTO users(user_id,employee_code,display_name,contractor_name,role,status) VALUES(?,?,?,?,?,?)")
+      .run("picker:100", "100", "Numeric 100", "SUPRA", "PICKER", "ACTIVE");
+    f.db.prepare("INSERT INTO users(user_id,employee_code,display_name,contractor_name,role,status) VALUES(?,?,?,?,?,?)")
+      .run("picker:200", "200", "Numeric 200", "SUPRA", "PICKER", "ACTIVE");
+    const stRev2 = f.db.prepare("SELECT state_rev FROM pdam_device WHERE device_key=?").get(f.key).state_rev;
+    const ret2 = await f.admin("force-return", { device_key: f.key, reason: "clear before numeric", idempotency_key: "pack2a-ret-2", expected_revision: stRev2 });
+    assert.equal(ret2.status, 200);
+    const b100 = await f.device("borrow", { employee_code: "100", expected_revision: ret2.body.loan_rev });
+    assert.equal(b100.status, 200);
+    assert.equal(b100.body.employee_code, "100");
+    // Simulated lost response: second borrow attempt with old expected_revision must NOT create a duplicate loan
+    const dup100 = await f.device("borrow", { employee_code: "100", expected_revision: ret2.body.loan_rev });
+    assert.equal(dup100.status, 409);
+    const afterSync = await f.device("sync", {});
+    assert.equal(afterSync.body.session, b100.body.session);
+    assert.equal(afterSync.body.employee_code, "100");
+    // Another valid numeric MNV (200) cannot overwrite active loan of 100 on same PDA
+    const b200WhileBusy = await f.device("borrow", { employee_code: "200", expected_revision: b100.body.loan_rev });
+    assert.equal(b200WhileBusy.status, 409);
+    assert.equal(b200WhileBusy.body.error_code, "PDA_ALREADY_BORROWED");
+  } finally {
+    f.db.close();
+  }
+});
+
+test("Pack2 C: normal delete vs emergency revoke, manual tombstone/re-add/CAS/post-merge replay, journal preservation, and two-Manager sync", async () => {
+  const f = createFixture();
+  try {
+    // Register OWNER + two Managers (M1 & M2)
+    f.db.exec("INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Owner Test','ACTIVE','ROOT','owner-c')");
+    const authRes = await f.call("auth", "create", {}, { "x-pdam-actor": "owner-c" });
+    const ownerHash = createHash("sha256").update(authRes.body.token).digest("hex");
+    const m1Id = "11111111-1111-4111-8111-111111111111";
+    const m1 = (op, body = {}, h = ownerHash) => f.call("admin", op, { client_id: m1Id, ...body }, { "x-pdam-actor": "owner-c", "x-pdam-maintenance-auth": h });
+    const m2Id = "22222222-2222-4222-8222-222222222222";
+    const m2 = (op, body = {}) => f.call("admin", op, { client_id: m2Id, ...body }, { "x-pdam-actor": "owner-c", "x-pdam-maintenance-auth": ownerHash });
+    await m1("register");
+    await m2("register");
+
+    // --- 1. Manual asset: add -> sync M1 & M2 -> stale CAS rejected -> delete -> M2 gets tombstone -> re-add same serial ---
+    const add1 = await m1("add-asset", { serial: "MANC001", condition_state: "DAMAGED", asset_state: "DAMAGED_AT_DC", exterior: "GOOD", model: "DT50", note: "broken" });
+    assert.equal(add1.status, 200);
+    const s1 = await m1("sync", { state_cursor: 0, delete_v1: true });
+    const s2Before = await m2("sync", { state_cursor: 0, delete_v1: true });
+    const manRow = s1.body.devices.find((d) => d.serial === "MANC001");
+    assert.ok(manRow && manRow.manual_asset_only === true);
+    assert.ok(s2Before.body.devices.some((d) => d.device_key === manRow.device_key));
+
+    // Stale expected_revision on manual delete -> 409 PDA_STATE_CHANGED
+    const badCas = await m1("delete-device", { device_key: manRow.device_key, serial: "MANC001", expected_revision: manRow.state_rev - 1 });
+    assert.equal(badCas.status, 409);
+    assert.equal(badCas.body.error, "PDA_STATE_CHANGED");
+
+    // Non-OWNER -> 403 AUTH_DENIED
+    const noOwner = await m1("delete-device", { device_key: manRow.device_key, serial: "MANC001", expected_revision: manRow.state_rev }, "");
+    assert.equal(noOwner.status, 403);
+
+    // Valid manual delete with idempotency_key
+    const delMan = await m1("delete-device", {
+      device_key: manRow.device_key,
+      serial: "MANC001",
+      expected_revision: manRow.state_rev,
+      idempotency_key: "pack2c-del-man-1",
+    });
+    assert.equal(delMan.status, 200);
+    assert.equal(delMan.body.deleted, true);
+    assert.equal(delMan.body.manual_asset, true);
+    assert.ok(delMan.body.delete_revision > manRow.state_rev);
+
+    // Idempotent retry after lost response returns exact same delete_revision
+    const delManRetry = await m1("delete-device", {
+      device_key: manRow.device_key,
+      serial: "MANC001",
+      expected_revision: manRow.state_rev,
+      idempotency_key: "pack2c-del-man-1",
+    });
+    assert.equal(delManRetry.status, 200);
+    assert.equal(delManRetry.body.delete_revision, delMan.body.delete_revision);
+
+    // D2: Manager #2 incremental sync MUST receive exact 3-key tombstone for deleted manual asset!
+    const s2After = await m2("sync", { state_cursor: s2Before.body.state_cursor, delete_v1: true });
+    const tomb = s2After.body.devices.find((d) => d.device_key === manRow.device_key);
+    assert.deepEqual(tomb, { device_key: manRow.device_key, state_rev: delMan.body.delete_revision, deleted: true });
+
+    // D3: Re-add same serial MANC001 -> gets fresh snapshot_key, active again!
+    const reAdd = await m1("add-asset", { serial: "MANC001", condition_state: "INTACT", asset_state: "AVAILABLE", exterior: "GOOD", model: "DT50", note: "re-added" });
+    assert.equal(reAdd.status, 200);
+    const s2ReAdd = await m2("sync", { state_cursor: s2After.body.state_cursor, delete_v1: true });
+    const reAddedRow = s2ReAdd.body.devices.find((d) => d.serial === "MANC001");
+    assert.ok(reAddedRow && reAddedRow.manual_asset_only === true);
+    assert.notEqual(reAddedRow.device_key, manRow.device_key, "re-added manual asset must get fresh snapshot_key");
+
+    // Replay of OLD delete targeting old snapshot_key fails cleanly (never deletes re-added asset!)
+    const oldReplay = await m1("delete-device", { device_key: manRow.device_key, serial: "MANC001", expected_revision: manRow.state_rev });
+    assert.equal(oldReplay.status, 404);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_manual_asset WHERE serial='MANC001'").get().n, 1);
+
+    // --- 2. Manual -> enrolled merge -> replay old manual delete rejected ---
+    await m1("enroll", { device_key: f.key, credential_hash: f.hash }); // serial SYNTHETIC-A
+    const addMerge = await m1("add-asset", { serial: "SYNTHETIC-B", condition_state: "INTACT", asset_state: "AVAILABLE", exterior: "GOOD", model: "DT50", note: "" });
+    assert.equal(addMerge.status, 200);
+    const mergeSerial = addMerge.body.asset.serial;
+    const beforeMergeSync = await m1("sync", { state_cursor: 0, delete_v1: true });
+    const projB = beforeMergeSync.body.devices.find((d) => d.serial === mergeSerial);
+    assert.ok(projB, "manual projection for SYNTHETIC-B should exist before merge");
+    await m1("enroll", { device_key: f.keyB, credential_hash: f.hashB }); // merges SYNTHETIC-B
+    // pdam_asset now bound to f.keyB
+    assert.equal(f.db.prepare("SELECT device_key FROM pdam_asset WHERE serial=?").get(mergeSerial).device_key, f.keyB);
+    // Replay old manual delete after merge -> 409 PDA_STATE_CHANGED
+    const mergeReplay = await m1("delete-device", { device_key: projB.device_key, serial: mergeSerial, expected_revision: projB.state_rev });
+    assert.equal(mergeReplay.status, 409);
+    assert.equal(mergeReplay.body.error, "PDA_STATE_CHANGED");
+
+    // --- 3. Enrolled PDA: offline normal delete rejected -> online safe normal delete succeeds -> physical asset retained ---
+    const revA1 = f.db.prepare("SELECT state_rev FROM pdam_device WHERE device_key=?").get(f.key).state_rev;
+    // Device A has not synced yet -> offline / no delete_cap -> normal delete rejected
+    const offDel = await m1("delete-device", { device_key: f.key, serial: "SYNTHETIC-A", expected_revision: revA1 });
+    assert.equal(offDel.status, 409);
+    assert.equal(offDel.body.error, "PDA_OFFLINE_REQUIRES_EMERGENCY");
+
+    // Device A syncs with delete_v1=true -> normal delete issues safe-delete request (never deletes on Online flag alone)
+    await f.device("sync", { delete_v1: true });
+    const revA2 = f.db.prepare("SELECT state_rev FROM pdam_device WHERE device_key=?").get(f.key).state_rev;
+    // soft-delete without recall/emergency intent is blocked
+    const softNoIntent = await m1("soft-delete", { device_key: f.key, expected_revision: revA2, reason: "bypass try", idempotency_key: "pack2c-soft-noid-1" });
+    assert.equal(softNoIntent.status, 409);
+    assert.equal(softNoIntent.body.error, "EMERGENCY_INTENT_REQUIRED");
+
+    const normDel = await m1("delete-device", { device_key: f.key, serial: "SYNTHETIC-A", expected_revision: revA2, idempotency_key: "pack2c-norm-a-1" });
+    assert.equal(normDel.status, 200);
+    assert.equal(normDel.body.deleted, false);
+    assert.equal(normDel.body.pending, true);
+    assert.equal(normDel.body.delete_pending, true);
+    assert.equal(normDel.body.mode, "normal");
+    assert.equal(normDel.body.server_revoked, false);
+    assert.equal(normDel.body.device_acknowledged, false);
+    // Device A still registered while waiting for PDA ACK (e.g. if PDA went offline right after heartbeat)
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_device WHERE device_key=?").get(f.key).n, 1);
+
+    // If PDA reports unsent local journal/offline loan (reapproval_local_idle=false), delete request is cancelled safely
+    const cancelSync = await f.device("sync", { reapproval_v1: true, delete_v1: true, reapproval_local_idle: false });
+    assert.equal(cancelSync.status, 200);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_delete_request WHERE device_key=?").get(f.key).n, 0);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_device WHERE device_key=?").get(f.key).n, 1);
+
+    // Re-issue normal delete and confirm from PDA with exact revision + local idle ACK -> finalized with device_acknowledged=true
+    const revA3 = f.db.prepare("SELECT state_rev FROM pdam_device WHERE device_key=?").get(f.key).state_rev;
+    const normDel2 = await m1("delete-device", { device_key: f.key, serial: "SYNTHETIC-A", expected_revision: revA3, idempotency_key: "pack2c-norm-a-2" });
+    assert.equal(normDel2.status, 200);
+    assert.equal(normDel2.body.pending, true);
+    const ackDel = await f.device("sync", {
+      reapproval_v1: true,
+      delete_v1: true,
+      reapproval_ack: normDel2.body.revision,
+      reapproval_local_idle: true,
+      delete_local_idle: true,
+    });
+    assert.equal(ackDel.status, 200);
+    assert.equal(ackDel.body.deleted, true);
+    assert.equal(ackDel.body.server_revoked, true);
+    assert.equal(ackDel.body.device_acknowledged, true);
+    // Physical asset retained with device_key cleared
+    const retainedA = f.db.prepare("SELECT device_key, asset_state FROM pdam_asset WHERE serial='SYNTHETIC-A'").get();
+    assert.equal(retainedA.device_key, "");
+    assert.equal(retainedA.asset_state, "AVAILABLE");
+
+    // --- 4. Enrolled PDA with active loan: normal delete & soft-delete rejected, emergency revoke succeeds, replay across new client_id succeeds ---
+    await f.device("sync", { delete_v1: true }, f.keyB, f.tokenB);
+    const loanB = await f.device("borrow", { employee_code: "NV001", expected_revision: 0 }, f.keyB, f.tokenB);
+    assert.equal(loanB.status, 200);
+    const revB = f.db.prepare("SELECT state_rev FROM pdam_device WHERE device_key=?").get(f.keyB).state_rev;
+    const normBorrowed = await m1("delete-device", { device_key: f.keyB, serial: "SYNTHETIC-B", expected_revision: revB });
+    assert.equal(normBorrowed.status, 409);
+    assert.equal(normBorrowed.body.error, "ACTIVE_LOAN");
+    const softBorrowed = await m1("soft-delete", { device_key: f.keyB, expected_revision: revB, reason: "try bypass", idempotency_key: "pack2c-soft-loan-1" });
+    assert.equal(softBorrowed.status, 409);
+    assert.equal(softBorrowed.body.error, "ACTIVE_LOAN");
+
+    const emergPayload = {
+      device_key: f.keyB,
+      serial: "SYNTHETIC-B",
+      expected_revision: revB,
+      mode: "emergency",
+      reason: "PDA thất lạc ngoài kho",
+      idempotency_key: "pack2c-emerg-b-1",
+    };
+    const emergB = await m1("delete-device", emergPayload);
+    assert.equal(emergB.status, 200);
+    assert.equal(emergB.body.deleted, true);
+    assert.equal(emergB.body.mode, "emergency");
+    assert.equal(emergB.body.server_revoked, true);
+    assert.equal(emergB.body.device_acknowledged, false);
+    // Replay from a different client_id (simulated Manager crash/restart) succeeds idempotently
+    const emergBReplayNewClient = await m2("delete-device", emergPayload);
+    assert.equal(emergBReplayNewClient.status, 200);
+    assert.equal(emergBReplayNewClient.body.delete_revision, emergB.body.delete_revision);
+    // Old credential revoked, no Picker revoke enqueued by MNV
+    assert.equal((await f.device("sync", { delete_v1: true }, f.keyB, f.tokenB)).body.error, "PDA_CREDENTIAL_REVOKED");
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_picker_revoke_outbox").get().n, 0);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("Pack2 D: mixed batch delete (manual + enrolled + emergency), mid-batch failure, crash retry idempotency, re-added serial safety, expired auth, and 101+ sync", async () => {
+  const f = createFixture();
+  try {
+    f.db.exec("INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Owner Batch','ACTIVE','ROOT','owner-d')");
+    const authRes = await f.call("auth", "create", {}, { "x-pdam-actor": "owner-d" });
+    const ownerHash = createHash("sha256").update(authRes.body.token).digest("hex");
+    const m1Id = "11111111-1111-4111-8111-111111111111";
+    const m2Id = "22222222-2222-4222-8222-222222222222";
+    const m1 = (op, body = {}, h = ownerHash) => f.call("admin", op, { client_id: m1Id, ...body }, { "x-pdam-actor": "owner-d", "x-pdam-maintenance-auth": h });
+    const m2 = (op, body = {}) => f.call("admin", op, { client_id: m2Id, ...body }, { "x-pdam-actor": "owner-d", "x-pdam-maintenance-auth": ownerHash });
+    await m1("register");
+    await m2("register");
+
+    // Seed mixed batch targets:
+    // Item 1: Manual asset (eligible normal)
+    await m1("add-asset", { serial: "BATCHM01", condition_state: "INTACT", asset_state: "AVAILABLE", exterior: "GOOD", model: "DT50", note: "" });
+    // Item 2: Enrolled PDA A (online & idle -> eligible normal, but we will send stale revision mid-batch!)
+    await m1("enroll", { device_key: f.key, credential_hash: f.hash });
+    await f.device("sync", { delete_v1: true });
+    // Item 3: Enrolled PDA B (active loan -> requires emergency)
+    await m1("enroll", { device_key: f.keyB, credential_hash: f.hashB });
+    await f.device("sync", { delete_v1: true }, f.keyB, f.tokenB);
+    await f.device("borrow", { employee_code: "NV001", expected_revision: 0 }, f.keyB, f.tokenB);
+
+    const beforeM2 = await m2("sync", { state_cursor: 0, delete_v1: true });
+    const manItem = beforeM2.body.devices.find((d) => d.serial === "BATCHM01");
+    const pdaA = beforeM2.body.devices.find((d) => d.device_key === f.key);
+    const pdaB = beforeM2.body.devices.find((d) => d.device_key === f.keyB);
+
+    const batchId = "pack2d-batch-0001";
+    const batchPlan = [
+      { device_key: manItem.device_key, serial: "BATCHM01", expected_revision: manItem.state_rev, mode: "normal", reason: "" },
+      { device_key: pdaA.device_key, serial: pdaA.serial, expected_revision: pdaA.state_rev - 1, mode: "normal", reason: "" }, // intentional stale CAS mid-batch
+      { device_key: pdaB.device_key, serial: pdaB.serial, expected_revision: pdaB.state_rev, mode: "emergency", reason: "Thu hồi lô máy hỏng" },
+    ];
+
+    // Execute batch using single OWNER auth session and deterministic per-item idempotency keys
+    const runBatch = async (authH = ownerHash) => {
+      const results = [];
+      for (const item of batchPlan) {
+        const res = await m1("delete-device", {
+          ...item,
+          idempotency_key: `delbatch:${batchId}:${item.device_key}`.slice(0, 128),
+        }, authH);
+        results.push(res);
+      }
+      return results;
+    };
+
+    const run1 = await runBatch();
+    assert.equal(run1[0].status, 200);
+    assert.equal(run1[0].body.deleted, true);
+    assert.equal(run1[1].status, 409); // Mid-batch CAS failure does NOT abort item #3!
+    assert.equal(run1[1].body.error, "PDA_STATE_CHANGED");
+    assert.equal(run1[2].status, 200);
+    assert.equal(run1[2].body.deleted, true);
+    assert.equal(run1[2].body.mode, "emergency");
+
+    // Audit count is strictly 1 for item 1 and 1 for item 3 (0 for failed item 2)
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_admin_audit WHERE action='delete-device'").get().n, 2);
+
+    // Re-add BATCHM01 before retrying the crashed batch -> retry must NOT delete the re-added serial!
+    await m1("add-asset", { serial: "BATCHM01", condition_state: "INTACT", asset_state: "AVAILABLE", exterior: "GOOD", model: "DT50", note: "re-added" });
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_manual_asset WHERE serial='BATCHM01'").get().n, 1);
+
+    // Retry exact same batchId after simulated crash -> items 1 & 3 replay idempotently, ZERO duplicate audit, re-added BATCHM01 untouched!
+    const run2 = await runBatch();
+    assert.equal(run2[0].status, 200);
+    assert.equal(run2[0].body.delete_revision, run1[0].body.delete_revision);
+    assert.equal(run2[1].status, 409);
+    assert.equal(run2[2].status, 200);
+    assert.equal(run2[2].body.delete_revision, run1[2].body.delete_revision);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_admin_audit WHERE action='delete-device'").get().n, 2);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_manual_asset WHERE serial='BATCHM01'").get().n, 1);
+
+    // Expired OWNER auth session -> 403 AUTH_DENIED
+    f.db.prepare("UPDATE pdam_auth_session SET expires_at=? WHERE token_hash=?").run(Date.now() - 1000, ownerHash);
+    const expiredRes = await m1("delete-device", {
+      device_key: pdaA.device_key,
+      serial: pdaA.serial,
+      expected_revision: pdaA.state_rev,
+      mode: "normal",
+      idempotency_key: "delbatch:expired-check-1",
+    });
+    assert.equal(expiredRes.status, 403);
+    assert.equal(expiredRes.body.error, "AUTH_DENIED");
+
+    // Manager #2 sync receives tombstones for both deleted manual and emergency-revoked PDA B
+    const afterM2 = await m2("sync", { state_cursor: beforeM2.body.state_cursor, delete_v1: true });
+    assert.ok(afterM2.body.devices.some((d) => d.device_key === manItem.device_key && d.deleted === true));
+    assert.ok(afterM2.body.devices.some((d) => d.device_key === pdaB.device_key && d.deleted === true));
+  } finally {
+    f.db.close();
+  }
+});
+
+test("Pack2 R1 01B: server_immediate force-return frees offline MNV for PDA B before any A ACK/sync, without Picker revoke, and survives stale recall/journal/replay", async () => {
+  const f = createFixture();
+  try {
+    const m1 = (op, body = {}) => f.admin(op, body, "mgr1");
+    const m2Id = "22222222-2222-4222-8222-222222222222";
+    const m2 = (op, body = {}) => f.admin(op, { ...body, client_id: m2Id }, "mgr2");
+    await m1("register");
+    await m2("register");
+
+    // Enroll PDA A and PDA B
+    await m1("enroll", { device_key: f.key, credential_hash: f.hash });
+    await m1("enroll", { device_key: f.keyB, credential_hash: f.hashB });
+
+    // Sync advertises force_return_modes capability
+    const initSync = await m1("sync", { state_cursor: 0, delete_v1: true });
+    assert.equal(initSync.status, 200);
+    assert.deepEqual(initSync.body.force_return_modes, ["launcher_recall", "server_immediate"]);
+
+    // PDA A borrows MNV NV001 (limit = 1). A then goes offline (no further requests from A).
+    const borrowA = await f.device("borrow", { employee_code: "NV001", expected_revision: 0 });
+    assert.equal(borrowA.status, 200);
+    const sessionX = borrowA.body.session;
+    const loanRevX = borrowA.body.loan_rev;
+
+    // Seed a Picker session binding so any accidental Picker revoke would be visible in pdam_picker_revoke_outbox
+    f.db.prepare("UPDATE users SET android_session_generation=3, android_session_device_id='dev-a' WHERE employee_code='NV001'").run();
+
+    // Manager sends RECALL_LOAN to offline PDA A -> command is QUEUED, loan X stays active, PDA B still blocked!
+    const recallCmd = await m1("command-send", {
+      device_key: f.key,
+      command_type: "RECALL_LOAN",
+      reason: "Thu hồi qua Launcher trước",
+      expected_loan_session_id: sessionX,
+      expected_revision: loanRevX,
+      idempotency_key: "r1-01b-recall-a-1",
+    });
+    assert.equal(recallCmd.status, 200);
+    const recallCmdId = recallCmd.body.command.command_id;
+
+    // Simulate A had ACKED recall before losing network (so command is ACKED)
+    f.db.prepare("UPDATE pdam_command SET state='ACKED', sent_at=?, acked_at=? WHERE command_id=?").run(Date.now(), Date.now(), recallCmdId);
+
+    // Proof of reproduction: B borrowing NV001 is rejected with EMPLOYEE_LIMIT_REACHED
+    const blockedB = await f.device("borrow", { employee_code: "NV001", expected_revision: 0 }, f.keyB, f.tokenB);
+    assert.equal(blockedB.status, 409);
+    assert.equal(blockedB.body.error_code, "EMPLOYEE_LIMIT_REACHED");
+
+    // Capture preview state for Manager 1 & Manager 2
+    const snap1 = await m1("sync", { state_cursor: 0, delete_v1: true });
+    const snap2 = await m2("sync", { state_cursor: 0, delete_v1: true });
+    const rowA = snap1.body.devices.find((d) => d.device_key === f.key);
+    assert.equal(rowA.session, sessionX);
+
+    // Invalid mode rejected fail-closed
+    const badMode = await m1("force-return", {
+      device_key: f.key,
+      mode: "unknown_mode",
+      expected_revision: rowA.state_rev,
+      expected_loan_session_id: sessionX,
+      expected_loan_rev: loanRevX,
+      reason: "test",
+      idempotency_key: "r1-01b-bad-mode-1",
+    });
+    assert.equal(badMode.status, 400);
+    assert.equal(badMode.body.error, "INVALID_FORCE_RETURN_MODE");
+
+    // Missing expected_loan_session_id / wrong CAS rejected
+    const wrongCas = await m1("force-return", {
+      device_key: f.key,
+      mode: "server_immediate",
+      expected_revision: rowA.state_rev,
+      expected_loan_session_id: "wrong-session",
+      expected_loan_rev: loanRevX,
+      reason: "Máy mất mạng",
+      idempotency_key: "r1-01b-wrong-cas-1",
+    });
+    assert.equal(wrongCas.status, 409);
+    assert.equal(wrongCas.body.error, "PDA_STATE_CHANGED");
+
+    // Manager executes server_immediate force-return on offline PDA A
+    const frBody = {
+      device_key: f.key,
+      mode: "server_immediate",
+      expected_revision: rowA.state_rev,
+      expected_loan_session_id: sessionX,
+      expected_loan_rev: loanRevX,
+      reason: "PDA A đã trả vật lý nhưng mất mạng",
+      idempotency_key: "r1-01b-fr-a-0001",
+    };
+    const frRes = await m1("force-return", frBody);
+    assert.equal(frRes.status, 200);
+    assert.equal(frRes.body.returned, true);
+    assert.equal(frRes.body.server_closed, true);
+    assert.equal(frRes.body.device_synced, false);
+    assert.equal(frRes.body.mode, "server_immediate");
+    assert.equal(frRes.body.closed_session, sessionX);
+    assert.equal(frRes.body.loan_rev, loanRevX + 1);
+    assert.ok(frRes.body.session_revision > rowA.session_revision);
+
+    // Picker revoke outbox MUST have 0 rows (no Picker logout!)
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_picker_revoke_outbox").get().n, 0);
+
+    // Old ACKED RECALL_LOAN command for sessionX must now be SUPERSEDED / LOAN_CLOSED
+    const cmdAfter = f.db.prepare("SELECT state, error_code FROM pdam_command WHERE command_id=?").get(recallCmdId);
+    assert.equal(cmdAfter.state, "SUPERSEDED");
+    assert.equal(cmdAfter.error_code, "LOAN_CLOSED");
+
+    // Replay with exact same idempotency_key returns identical 200 receipt (even from different client_id)
+    const frReplay = await m1("force-return", { ...frBody, client_id: "33333333-3333-4333-8333-333333333333" });
+    // Register client_id 3333... or replay with same client_id
+    const frReplaySame = await m1("force-return", frBody);
+    assert.equal(frReplaySame.status, 200);
+    assert.deepEqual(frReplaySame.body, frRes.body);
+    assert.equal(frReplay.status, 403); // unregistered manager id still blocked
+
+    // Same idempotency_key with different payload -> 409 IDEMPOTENCY_CONFLICT
+    const frTamper = await m1("force-return", { ...frBody, reason: "Khác lý do" });
+    assert.equal(frTamper.status, 409);
+    assert.equal(frTamper.body.error, "IDEMPOTENCY_CONFLICT");
+
+    // Different actor with same idempotency_key -> 409 IDEMPOTENCY_CONFLICT
+    const frOtherActor = await m2("force-return", frBody);
+    assert.equal(frOtherActor.status, 409);
+    assert.equal(frOtherActor.body.error, "IDEMPOTENCY_CONFLICT");
+
+    // CRITICAL PROOF: PDA B borrows NV001 IMMEDIATELY before ANY ACK/sync from PDA A!
+    const borrowB = await f.device("borrow", { employee_code: "NV001", expected_revision: 0 }, f.keyB, f.tokenB);
+    assert.equal(borrowB.status, 200);
+    assert.equal(borrowB.body.employee_code, "NV001");
+    const sessionB = borrowB.body.session;
+
+    // Both Manager 1 and Manager 2 sync see PDA A idle and PDA B borrowed by NV001
+    const afterM1 = await m1("sync", { state_cursor: snap1.body.state_cursor, delete_v1: true });
+    const afterM2 = await m2("sync", { state_cursor: snap2.body.state_cursor, delete_v1: true });
+    for (const snap of [afterM1, afterM2]) {
+      const devA = snap.body.devices.find((d) => d.device_key === f.key);
+      const devB = snap.body.devices.find((d) => d.device_key === f.keyB);
+      assert.equal(devA.session, "");
+      assert.equal(devA.employee, "");
+      assert.equal(devB.session, sessionB);
+      assert.equal(devB.employee, "NV001");
+    }
+
+    // PDA A reconnects and sends stale RECALL_LOAN RESULT -> server returns terminal SUPERSEDED/LOAN_CLOSED, B keeps loan, A stays idle, history for X has exactly 1 return, 0 Picker revokes
+    const staleResult = await f.device("command-ack", {
+      command_id: recallCmdId,
+      stage: "RESULT",
+      outcome: "EXECUTED",
+      observed_loan_session_id: sessionX,
+      observed_revision: loanRevX,
+      lock_level: "NONE",
+    });
+    assert.equal(staleResult.status, 200);
+    assert.equal(staleResult.body.state, "SUPERSEDED");
+    assert.equal(staleResult.body.error_code, "LOAN_CLOSED");
+    assert.equal(staleResult.body.execute_allowed, false);
+
+    // PDA A syncs and receives empty session + bumped session_revision + bumped loan_rev
+    const syncA = await f.device("sync", { policy_rev: -1 });
+    assert.equal(syncA.status, 200);
+    assert.equal(syncA.body.session, "");
+    assert.equal(syncA.body.loan_rev, loanRevX + 1);
+    assert.equal(syncA.body.session_revision, frRes.body.session_revision);
+
+    // Verify B still holds loan, A history for sessionX has exactly 1 returned_at, returned_by = "mgr1 kích Launcher", 0 Picker revokes
+    const devBRow = f.db.prepare("SELECT session, employee FROM pdam_device WHERE device_key=?").get(f.keyB);
+    assert.equal(devBRow.session, sessionB);
+    assert.equal(devBRow.employee, "NV001");
+    const histRows = f.db.prepare("SELECT * FROM pdam_history_archive WHERE session=?").all(sessionX);
+    assert.equal(histRows.length, 1);
+    assert.ok(histRows[0].returned_at > 0);
+    assert.equal(histRows[0].returned_by, "mgr1 kích Launcher");
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_picker_revoke_outbox").get().n, 0);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("Pack2 R1 01B edge cases: without prior recall, return_pending, new session Y safety, idle rejection, offline handover preservation, legacy force-return unchanged, multi-device grant isolation", async () => {
+  const f = createFixture();
+  try {
+    const m1 = (op, body = {}) => f.admin(op, body, "mgr1");
+    await m1("register");
+    await m1("enroll", { device_key: f.key, credential_hash: f.hash });
+    await m1("enroll", { device_key: f.keyB, credential_hash: f.hashB });
+    f.db.prepare("UPDATE users SET android_session_generation=5, android_session_device_id='dev-a' WHERE employee_code='NV001'").run();
+
+    // 1. Works WITHOUT any prior RECALL_LOAN + even while return_pending=1
+    const b1 = await f.device("borrow", { employee_code: "NV001", expected_revision: 0 });
+    assert.equal(b1.status, 200);
+    const sess1 = b1.body.session;
+    const retReq = await m1("return", { device_key: f.key, session: sess1, expected_revision: b1.body.loan_rev });
+    assert.equal(retReq.status, 200);
+    const snap1 = await m1("sync", { state_cursor: 0, delete_v1: true });
+    const rowA1 = snap1.body.devices.find((d) => d.device_key === f.key);
+    assert.equal(rowA1.return_pending, 1);
+
+    const fr1 = await m1("force-return", {
+      device_key: f.key,
+      mode: "server_immediate",
+      expected_revision: rowA1.state_rev,
+      expected_loan_session_id: sess1,
+      expected_loan_rev: rowA1.loan_rev,
+      reason: "Thoát ngay không cần recall trước",
+      idempotency_key: "r1-01b-no-recall-1",
+    });
+    assert.equal(fr1.status, 200);
+    assert.equal(fr1.body.returned, true);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_picker_revoke_outbox").get().n, 0);
+
+    // B borrows NV001 immediately
+    const bOnB = await f.device("borrow", { employee_code: "NV001", expected_revision: 0 }, f.keyB, f.tokenB);
+    assert.equal(bOnB.status, 200);
+
+    // 2. Idle device rejected with NO_ACTIVE_LOAN for server_immediate
+    const snapIdle = await m1("sync", { state_cursor: 0, delete_v1: true });
+    const rowAIdle = snapIdle.body.devices.find((d) => d.device_key === f.key);
+    const frIdle = await m1("force-return", {
+      device_key: f.key,
+      mode: "server_immediate",
+      expected_revision: rowAIdle.state_rev,
+      expected_loan_session_id: sess1,
+      expected_loan_rev: rowAIdle.loan_rev,
+      reason: "Đã idle",
+      idempotency_key: "r1-01b-idle-check-1",
+    });
+    assert.equal(frIdle.status, 409);
+    assert.equal(frIdle.body.error, "NO_ACTIVE_LOAN");
+
+    // 3. Offline HANDOVER(sess1 -> NV002) arriving late after server_immediate force-return is preserved as PENDING_RECONCILIATION (never resurrects sess1, never auto-borrows NV002)
+    const lateHandover = await f.device("offline-journal", {
+      entries: [{
+        entry_id: "ho-late-0001",
+        sequence: 1,
+        entry_type: "HANDOVER",
+        at: Date.now(),
+        session: sess1,
+        employee_code: "NV001",
+        next_employee_code: "NV002",
+        next_session: "offline-sess-nv002",
+      }],
+    });
+    assert.equal(lateHandover.status, 200);
+    assert.equal(lateHandover.body.entries[0].status, "PENDING_RECONCILIATION");
+    assert.equal(lateHandover.body.entries[0].reason, "SESSION_ALREADY_CLOSED");
+    assert.equal(f.db.prepare("SELECT session FROM pdam_device WHERE device_key=?").get(f.key).session, "");
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_offline_journal WHERE entry_id='ho-late-0001' AND pending_reconciliation=1").get().n, 1);
+
+    // 4. New session Y on PDA A: replay of old fr1 idempotency_key returns old receipt without touching Y; new request with old session fails 409 PDA_STATE_CHANGED
+    const bY = await f.device("borrow", { employee_code: "NV002", expected_revision: fr1.body.loan_rev });
+    assert.equal(bY.status, 200);
+    const sessY = bY.body.session;
+
+    const replayOld = await m1("force-return", {
+      device_key: f.key,
+      mode: "server_immediate",
+      expected_revision: rowA1.state_rev,
+      expected_loan_session_id: sess1,
+      expected_loan_rev: rowA1.loan_rev,
+      reason: "Thoát ngay không cần recall trước",
+      idempotency_key: "r1-01b-no-recall-1",
+    });
+    assert.equal(replayOld.status, 200);
+    assert.equal(replayOld.body.closed_session, sess1);
+    assert.equal(f.db.prepare("SELECT session FROM pdam_device WHERE device_key=?").get(f.key).session, sessY);
+
+    const staleNewKey = await m1("force-return", {
+      device_key: f.key,
+      mode: "server_immediate",
+      expected_revision: rowA1.state_rev,
+      expected_loan_session_id: sess1,
+      expected_loan_rev: rowA1.loan_rev,
+      reason: "Stale retry with new key",
+      idempotency_key: "r1-01b-stale-new-key-1",
+    });
+    assert.equal(staleNewKey.status, 409);
+    assert.equal(staleNewKey.body.error, "PDA_STATE_CHANGED");
+    assert.equal(f.db.prepare("SELECT session FROM pdam_device WHERE device_key=?").get(f.key).session, sessY);
+
+    // 5. Multi-device grant: closing A does NOT release B's valid loan for the same MNV
+    // Grant NV001 max_devices=2, borrow A with NV001 too (first close Y via legacy force-return to verify legacy still enqueues Picker revoke!)
+    const snapY = await m1("sync", { state_cursor: 0, delete_v1: true });
+    const rowAY = snapY.body.devices.find((d) => d.device_key === f.key);
+    // Legacy force-return (no mode) ignores any client skipPickerRevoke=true flag and preserves legacy behavior
+    const legacyFr = await m1("force-return", {
+      device_key: f.key,
+      expected_revision: rowAY.state_rev,
+      reason: "Legacy force return",
+      idempotency_key: "r1-01b-legacy-fr-1",
+      skipPickerRevoke: true,
+    });
+    assert.equal(legacyFr.status, 200);
+    assert.equal(legacyFr.body.returned, true);
+    // Legacy path enqueues picker revoke (1 row) even if client tried to pass skipPickerRevoke=true
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_picker_revoke_outbox").get().n, 1);
+
+    // Multi-device isolation: NV001 has loan on B; grant limit=2, borrow A as NV001, then server_immediate force-return A -> B stays borrowed!
+    await m1("multi-device-grant", { employee_code: "NV001", max_devices: 2, reason: "Test multi" });
+    const bA2 = await f.device("borrow", { employee_code: "NV001", expected_revision: legacyFr.body.loan_rev });
+    assert.equal(bA2.status, 200);
+    const snapA2 = await m1("sync", { state_cursor: 0, delete_v1: true });
+    const rowA2 = snapA2.body.devices.find((d) => d.device_key === f.key);
+    const frA2 = await m1("force-return", {
+      device_key: f.key,
+      mode: "server_immediate",
+      expected_revision: rowA2.state_rev,
+      expected_loan_session_id: bA2.body.session,
+      expected_loan_rev: bA2.body.loan_rev,
+      reason: "Chỉ thoát máy A",
+      idempotency_key: "r1-01b-multi-a-1",
+    });
+    assert.equal(frA2.status, 200);
+    assert.equal(f.db.prepare("SELECT session FROM pdam_device WHERE device_key=?").get(f.key).session, "");
+    assert.equal(f.db.prepare("SELECT session FROM pdam_device WHERE device_key=?").get(f.keyB).session, bOnB.body.session);
+    // Outbox count stayed 1 (no new revoke from server_immediate)
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_picker_revoke_outbox").get().n, 1);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("Pack2 R2 A: policy/batch multi-app, same-label different-pkg, missing APK, protected, global deny conflict, unsupported <0.4.14, live ACK & superseded revision", async () => {
+  const f = createFixture();
+  try {
+    await f.admin("register");
+    await f.admin("enroll", { device_key: f.key, credential_hash: f.hash });
+    await f.admin("enroll", { device_key: f.keyB, credential_hash: f.hashB });
+    await f.admin("enroll", { device_key: f.keyC, credential_hash: f.hashC });
+    const certA = "1".repeat(64);
+    const certB = "2".repeat(64);
+    // Register apps on PDA A (same label "Scanner", two distinct packages) and PDA B (missing com.ext.scan2)
+    await f.device("apps", {
+      app_hash: "a".repeat(64),
+      apps: [
+        { package_name: "com.ext.scan1", label: "Scanner", cert_hash: certA },
+        { package_name: "com.ext.scan2", label: "Scanner", cert_hash: certB },
+      ],
+    }, f.key, f.token);
+    await f.device("apps", {
+      app_hash: "b".repeat(64),
+      apps: [
+        { package_name: "com.ext.scan1", label: "Scanner", cert_hash: certA },
+      ],
+    }, f.keyB, f.tokenB);
+    // Set PDA C to old launcher 0.4.12
+    await f.device("sync", { launcher_version: "0.4.12" }, f.keyC, f.tokenC);
+    await f.device("sync", { launcher_version: "0.4.15", launcher_mode: "DEVICE_OWNER", enforcement_health: "FULL", guard_connected: true }, f.key, f.token);
+    await f.device("sync", { launcher_version: "0.4.15", launcher_mode: "NORMAL", enforcement_health: "LIMITED", guard_connected: true }, f.keyB, f.tokenB);
+
+    // Protected package deny is forbidden
+    const protRes = await f.admin("policy/batch", {
+      phase: "PREVIEW",
+      targets: [{ device_key: f.key, package_deny: ["cd.cc.supra.inventory.beta"] }],
+    });
+    assert.equal(protRes.status, 400);
+    assert.equal(protRes.body.error_code, "PROTECTED_PACKAGE_DENY_FORBIDDEN");
+
+    // Preview multi-app across 3 PDAs (A has both, B misses scan2, C is 0.4.12 unsupported)
+    const prev = await f.admin("policy/batch", {
+      phase: "PREVIEW",
+      targets: [
+        { device_key: f.key, expected_device_policy_revision: 0, rules: [{ package_name: "com.ext.scan1", cert_hash: certA, allowed: true }, { package_name: "com.ext.scan2", cert_hash: certB, allowed: false }], package_deny: ["com.ext.scan2"] },
+        { device_key: f.keyB, expected_device_policy_revision: 0, rules: [{ package_name: "com.ext.scan1", cert_hash: certA, allowed: true }], package_deny: ["com.ext.scan2"] },
+        { device_key: f.keyC, expected_device_policy_revision: 0, package_deny: ["com.ext.scan2"] },
+      ],
+    });
+    assert.equal(prev.status, 200);
+    assert.equal(prev.body.summary.ready, 2);
+    assert.equal(prev.body.summary.unsupported, 1);
+    const oldRowPrev = prev.body.results.find((r) => r.device_key === f.keyC);
+    assert.equal(oldRowPrev.status, "UNSUPPORTED");
+    assert.equal(oldRowPrev.launcher_version, "0.4.12");
+    assert.ok(oldRowPrev.serial);
+    const bRowPrev = prev.body.results.find((r) => r.device_key === f.keyB);
+    assert.equal(bRowPrev.app_results.find((a) => a.package_name === "com.ext.scan2").status, "MISSING_APP");
+
+    // APPLY with request_id; replay preserves exact result
+    const app1 = await f.admin("policy/batch", {
+      phase: "APPLY",
+      preview_id: prev.body.preview_id,
+      request_id: "r2-a-batch-1",
+      targets: [
+        { device_key: f.key, expected_device_policy_revision: 0, rules: [{ package_name: "com.ext.scan1", cert_hash: certA, allowed: true }, { package_name: "com.ext.scan2", cert_hash: certB, allowed: false }], package_deny: ["com.ext.scan2"] },
+        { device_key: f.keyB, expected_device_policy_revision: 0, rules: [{ package_name: "com.ext.scan1", cert_hash: certA, allowed: true }], package_deny: ["com.ext.scan2"] },
+        { device_key: f.keyC, expected_device_policy_revision: 0, package_deny: ["com.ext.scan2"] },
+      ],
+    });
+    assert.equal(app1.status, 200);
+    assert.equal(app1.body.summary.updated, 2);
+    assert.equal(app1.body.summary.unsupported, 1);
+    const targetRev = app1.body.policy_rev;
+    const replay = await f.admin("policy/batch", {
+      phase: "APPLY",
+      preview_id: prev.body.preview_id,
+      request_id: "r2-a-batch-1",
+      targets: [
+        { device_key: f.key, expected_device_policy_revision: 0, rules: [{ package_name: "com.ext.scan1", cert_hash: certA, allowed: true }, { package_name: "com.ext.scan2", cert_hash: certB, allowed: false }], package_deny: ["com.ext.scan2"] },
+        { device_key: f.keyB, expected_device_policy_revision: 0, rules: [{ package_name: "com.ext.scan1", cert_hash: certA, allowed: true }], package_deny: ["com.ext.scan2"] },
+        { device_key: f.keyC, expected_device_policy_revision: 0, package_deny: ["com.ext.scan2"] },
+      ],
+    });
+    assert.equal(replay.status, 200);
+    assert.equal(replay.body.idempotent_replay, true);
+
+    // PDA A syncs and sends received + applied receipt; admin/sync reflects live policy_applied_rev without re-APPLY
+    const devSync1 = await f.device("sync", { launcher_version: "0.4.15", policy_rev: 0 }, f.key, f.token);
+    assert.equal(devSync1.body.policy_rev, targetRev);
+    const devReceipt = await f.device("sync", { launcher_version: "0.4.15", policy_rev: targetRev, received_policy_rev: targetRev, applied_policy_rev: targetRev }, f.key, f.token);
+    assert.equal(devReceipt.status, 200);
+    const admSnap = await f.admin("sync", { state_cursor: 0 });
+    const liveA = admSnap.body.devices.find((d) => d.device_key === f.key);
+    assert.equal(liveA.policy_applied_rev, targetRev);
+    assert.equal(liveA.device_policy_revision, 1);
+
+    // Global package_deny blocks re-enabling via batch -> returns CONFLICT instead of UPDATED
+    f.db.prepare("INSERT OR REPLACE INTO pdam_package_deny(device_key,package_name,updated_at,actor) VALUES('',?,?,'tamnv2')").run("com.ext.scan2", Date.now());
+    const prevConf = await f.admin("policy/batch", {
+      phase: "PREVIEW",
+      targets: [{ device_key: f.key, expected_device_policy_revision: 1, rules: [{ package_name: "com.ext.scan2", cert_hash: certB, allowed: true }], package_deny_remove: [] }],
+    });
+    assert.equal(prevConf.status, 200);
+    assert.equal(prevConf.body.results[0].app_results[0].status, "CONFLICT");
+    const appConf = await f.admin("policy/batch", {
+      phase: "APPLY",
+      preview_id: prevConf.body.preview_id,
+      request_id: "r2-a-conflict-1",
+      targets: [{ device_key: f.key, expected_device_policy_revision: 1, rules: [{ package_name: "com.ext.scan2", cert_hash: certB, allowed: true }], package_deny_remove: [] }],
+    });
+    assert.equal(appConf.status, 200);
+    assert.equal(appConf.body.results[0].status, "CONFLICT");
+    assert.equal(appConf.body.results[0].error_code, "GLOBAL_PACKAGE_DENY");
+  } finally {
+    f.db.close();
+  }
+});
+
+test("Pack2 R2 D: remote notice-revoke RBAC, partial/full, duplicate-text isolation, out-of-order read proof, offline/stale protection, old client flag, and idempotency", async () => {
+  const f = createFixture();
+  try {
+    const owner = (op, body = {}) => f.admin(op, body, "tamnv2");
+    const mgr1 = (op, body = {}) => f.admin(op, { ...body, client_id: "22222222-2222-4222-8222-222222222222" }, "mgr1");
+    const mgr2 = (op, body = {}) => f.admin(op, { ...body, client_id: "33333333-3333-4333-8333-333333333333" }, "mgr2");
+    await owner("register");
+    await mgr1("register");
+    await mgr2("register");
+    await owner("enroll", { device_key: f.key, credential_hash: f.hash });
+    await owner("enroll", { device_key: f.keyB, credential_hash: f.hashB });
+    await owner("enroll", { device_key: f.keyC, credential_hash: f.hashC });
+
+    // Advertise notice_revoke_v1 capability in admin/sync
+    const syncCap = await owner("sync", { state_cursor: 0 });
+    assert.equal(syncCap.body.notice_revoke_v1, true);
+
+    // Borrow loan on PDA A to verify notice-revoke NEVER touches loan/Picker/credential
+    const bA = await f.device("borrow", { employee_code: "NV001", expected_revision: 0 }, f.key, f.token);
+    assert.equal(bA.status, 200);
+
+    // Set PDA C to older launcher 0.4.14
+    await f.device("sync", { launcher_version: "0.4.15", notice_v1: true }, f.key, f.token);
+    await f.device("sync", { launcher_version: "0.4.15", notice_v1: true }, f.keyB, f.tokenB);
+    await f.device("sync", { launcher_version: "0.4.14", notice_v1: true }, f.keyC, f.tokenC);
+
+    // mgr1 sends two notices with IDENTICAL text but DIFFERENT message_ids
+    const msg1 = "11111111-1111-4111-8111-111111111111";
+    const msg2 = "22222222-2222-4222-8222-222222222222";
+    const s1 = await mgr1("notice-send", { message_id: msg1, device_keys: [f.key, f.keyB, f.keyC], text: "Kiểm kê khu A ngay", ttl_minutes: 30 });
+    assert.equal(s1.status, 200);
+    const s2 = await mgr1("notice-send", { message_id: msg2, device_keys: [f.key], text: "Kiểm kê khu A ngay", ttl_minutes: 30 });
+    assert.equal(s2.status, 200);
+
+    // PDA A and PDA B sync and receive msg1; PDA A displays msg1, PDA B does NOT display yet
+    const devA1 = await f.device("sync", { launcher_version: "0.4.15", notice_v1: true }, f.key, f.token);
+    assert.equal(devA1.body.notices.length, 2);
+    await f.device("notice-ack", { message_id: msg1, stage: "displayed" }, f.key, f.token);
+    const devB1 = await f.device("sync", { launcher_version: "0.4.15", notice_v1: true }, f.keyB, f.tokenB);
+    assert.equal(devB1.body.notices.length, 1);
+
+    // RBAC: mgr2 cannot revoke mgr1's notice (403)
+    const forbid = await mgr2("notice-revoke", { message_id: msg1, reason: "unauthorized" });
+    assert.equal(forbid.status, 403);
+    assert.equal(forbid.body.error, "NOTICE_REVOKE_FORBIDDEN");
+
+    // Partial batch revoke by sender mgr1: revoke msg1 ONLY on PDA B (before display)
+    const revPartial = await mgr1("notice-revoke", { message_id: msg1, device_keys: [f.keyB], reason: "Nhầm máy B", idempotency_key: "rev-b-1" });
+    assert.equal(revPartial.status, 200);
+    assert.equal(revPartial.body.revoked_count, 1);
+    assert.equal(revPartial.body.pending_ack_count, 1);
+    // Replay with same idempotency_key returns idempotent_replay=true
+    const revReplay = await mgr1("notice-revoke", { message_id: msg1, device_keys: [f.keyB], reason: "Nhầm máy B", idempotency_key: "rev-b-1" });
+    assert.equal(revReplay.status, 200);
+    assert.equal(revReplay.body.idempotent_replay, true);
+
+    // PDA B syncs -> msg1 is GONE from notices AND appears in revoked_notices!
+    const devB2 = await f.device("sync", { launcher_version: "0.4.15", notice_v1: true }, f.keyB, f.tokenB);
+    assert.equal(devB2.body.notices.length, 0);
+    assert.equal(devB2.body.revoked_notices.length, 1);
+    assert.equal(devB2.body.revoked_notices[0].message_id, msg1);
+    // PDA B sends revoked_ack -> server records revoked_ack_at, NEVER sets dismissed_at!
+    const ackB = await f.device("notice-ack", { message_id: msg1, stage: "revoked_ack" }, f.keyB, f.tokenB);
+    assert.equal(ackB.status, 200);
+    assert.equal(ackB.body.status, "revoked_ack");
+    assert.equal(ackB.body.dismissed, false);
+    const rowB = f.db.prepare("SELECT dismissed_at, revoked_at, revoked_ack_at FROM pdam_notice_target WHERE message_id=? AND device_key=?").get(msg1, f.keyB);
+    assert.equal(rowB.dismissed_at, 0);
+    assert.ok(rowB.revoked_at > 0);
+    assert.ok(rowB.revoked_ack_at > 0);
+
+    // OWNER revokes msg1 on ALL remaining targets (PDA A while displayed, PDA C old launcher 0.4.14)
+    const revAll = await owner("notice-revoke", { message_id: msg1, reason: "OWNER thu hồi toàn bộ", idempotency_key: "rev-all-1" });
+    assert.equal(revAll.status, 200);
+    assert.equal(revAll.body.revoked_count, 2); // A and C newly revoked, B already revoked
+    assert.equal(revAll.body.already_revoked_count, 1);
+    const targetC = revAll.body.targets.find((t) => t.device_key === f.keyC);
+    assert.equal(targetC.revoke_supported, false); // 0.4.14 reported as limited support
+
+    // Out-of-order concurrent read on PDA A: user tapped "Đã đọc" right as OWNER revoked -> genuine read proof preserved!
+    const readA = await f.device("notice-ack", { message_id: msg1, stage: "dismissed" }, f.key, f.token);
+    assert.equal(readA.status, 200);
+    assert.equal(readA.body.status, "dismissed");
+    assert.equal(readA.body.revoked, true);
+    const rowA = f.db.prepare("SELECT dismissed_at, revoked_at, revoked_ack_at FROM pdam_notice_target WHERE message_id=? AND device_key=?").get(msg1, f.key);
+    assert.ok(rowA.dismissed_at > 0);
+    assert.ok(rowA.revoked_ack_at > 0);
+
+    // Duplicate-text msg2 on PDA A is STILL active and untouched!
+    const devA2 = await f.device("sync", { launcher_version: "0.4.15", notice_v1: true }, f.key, f.token);
+    assert.equal(devA2.body.notices.length, 1);
+    assert.equal(devA2.body.notices[0].message_id, msg2);
+
+    // Loan on PDA A is completely untouched and Picker outbox is empty
+    assert.equal(f.db.prepare("SELECT session FROM pdam_device WHERE device_key=?").get(f.key).session, bA.body.session);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_picker_revoke_outbox").get().n, 0);
+
+    // notice-list RBAC: OWNER sees all, mgr2 sees 0, mgr1 sees 2
+    const listOwner = await owner("notice-list", {});
+    assert.equal(listOwner.status, 200);
+    assert.equal(listOwner.body.notices.length, 2);
+    const listMgr2 = await mgr2("notice-list", {});
+    assert.equal(listMgr2.body.notices.length, 0);
+    // Read count for msg1 is 1 (only PDA A genuinely read it; PDA B's revoke_ack did NOT inflate read count!)
+    const msg1Summary = listOwner.body.notices.find((n) => n.message_id === msg1).summary;
+    assert.equal(msg1Summary.read, 1);
+    assert.equal(msg1Summary.revoke_confirmed, 2); // A and B confirmed
+    assert.equal(msg1Summary.revoke_pending, 1); // C still pending
   } finally {
     f.db.close();
   }
