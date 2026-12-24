@@ -1333,3 +1333,247 @@ test("Regression: manual add-asset with DAMAGED_AT_DC publishes projection to sy
   }
 });
 
+test("Pack1 M2: returned_by flows through events, history_archive, and admin sync for manager commands, OTP exit, and empty/unproven paths", async () => {
+  const f = createFixture();
+  try {
+    await f.admin("register");
+    await f.admin("enroll", { device_key: f.key, credential_hash: f.hash });
+
+    // 1. Manager RECALL_LOAN -> "<actor> kích Launcher"
+    const b1 = await f.device("borrow", { employee_code: "NV001", expected_revision: 0 });
+    assert.equal(b1.status, 200);
+    const cmd = await f.admin("command-send", {
+      device_key: f.key,
+      command_type: "RECALL_LOAN",
+      reason: "recall test",
+      expected_loan_session_id: b1.body.session,
+      expected_revision: b1.body.loan_rev,
+    });
+    assert.equal(cmd.status, 200);
+    const cid = cmd.body.command.command_id;
+    await f.device("sync", { launcher_version: "0.4.15" });
+    const ack1 = await f.device("command-ack", {
+      command_id: cid,
+      stage: "ACK",
+      observed_loan_session_id: b1.body.session,
+      observed_revision: b1.body.loan_rev,
+    });
+    assert.equal(ack1.status, 200);
+    assert.equal(ack1.body.execute_allowed, true);
+    const res1 = await f.device("command-ack", {
+      command_id: cid,
+      stage: "RESULT",
+      outcome: "EXECUTED",
+      observed_loan_session_id: b1.body.session,
+      observed_revision: b1.body.loan_rev,
+    });
+    assert.equal(res1.status, 200);
+
+    // 2. Launcher OTP exit with otp_verified=true -> "Picker nhập OTP"
+    const b2 = await f.device("borrow", { employee_code: "NV001", expected_revision: b1.body.loan_rev + 1 });
+    assert.equal(b2.status, 200);
+    const j2 = await f.device("offline-journal", {
+      entries: [{
+        entry_id: "exit-otp-1",
+        sequence: 1,
+        entry_type: "EXIT",
+        at: Date.now(),
+        session: b2.body.session,
+        employee_code: "NV001",
+        otp_verified: true,
+        auth_method: "OTP",
+      }],
+    });
+    assert.equal(j2.status, 200);
+
+    // 3. Offline exit WITHOUT OTP proof -> empty returned_by
+    const b3 = await f.device("borrow", { employee_code: "NV001", expected_revision: b2.body.loan_rev + 1 });
+    assert.equal(b3.status, 200);
+    const j3 = await f.device("offline-journal", {
+      entries: [{
+        entry_id: "exit-no-proof-1",
+        sequence: 2,
+        entry_type: "EXIT",
+        at: Date.now(),
+        session: b3.body.session,
+        employee_code: "NV001",
+      }],
+    });
+    assert.equal(j3.status, 200);
+
+    // 4. Open loan -> empty returned_by
+    const b4 = await f.device("borrow", { employee_code: "NV001", expected_revision: b3.body.loan_rev + 1 });
+    assert.equal(b4.status, 200);
+
+    const sync = await f.admin("sync", { state_cursor: 0, archive_cursor: 0, archive_after_session: "" });
+    assert.equal(sync.status, 200);
+    const bySession = new Map(sync.body.archive.map((r) => [r.session, r]));
+    assert.equal(bySession.get(b1.body.session).returned_by, "operator kích Launcher");
+    assert.equal(bySession.get(b2.body.session).returned_by, "Picker nhập OTP");
+    assert.equal(bySession.get(b3.body.session).returned_by, "");
+    assert.equal(bySession.get(b4.body.session).returned_by, "");
+
+    const returnEvents = sync.body.events.map((e) => e.event).filter((e) => e.returned === true);
+    assert.equal(returnEvents.find((e) => e.session === b1.body.session).returned_by, "operator kích Launcher");
+    assert.equal(returnEvents.find((e) => e.session === b2.body.session).returned_by, "Picker nhập OTP");
+    assert.equal(returnEvents.find((e) => e.session === b3.body.session).returned_by, undefined);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("Pack1 M6: cd.cc.supra.inventory.beta is protected, policy/batch APPLY runs without DO-forbidden SAVEPOINT, and SFT preview/apply returns PDA x app status", async () => {
+  const f = createFixture();
+  try {
+    await f.admin("register");
+    await f.admin("enroll", { device_key: f.key, credential_hash: f.hash });
+    await f.device("sync", { launcher_version: "0.4.15" });
+    const sftCert = "A".repeat(64); // uppercase to verify normalization
+    const appsRes = await f.device("apps", {
+      app_hash: "1".repeat(64),
+      apps: [{ package_name: "com.supra.sft", label: "SFT", cert_hash: sftCert.toLowerCase(), version_name: "1.0", version_code: 1, system: false }],
+    });
+    assert.equal(appsRes.status, 200);
+
+    // 1. cd.cc.supra.inventory.beta must be protected in both policy/batch and legacy policy
+    const badBatch = await f.admin("policy/batch", {
+      phase: "PREVIEW",
+      targets: [{ device_key: f.key, rules: [], package_deny: ["cd.cc.supra.inventory.beta"] }],
+    });
+    assert.equal(badBatch.status, 400);
+    assert.equal(badBatch.body.error_code, "PROTECTED_PACKAGE_DENY_FORBIDDEN");
+
+    const badLegacy = await f.admin("policy", {
+      device_key: f.key,
+      package_name: "cd.cc.supra.inventory.beta",
+      cert_hash: "b".repeat(64),
+      allowed: false,
+      expected_revision: 0,
+    });
+    assert.equal(badLegacy.status, 400);
+    assert.equal(badLegacy.body.error_code, "PROTECTED_PACKAGE_DENY_FORBIDDEN");
+
+    // 2. Enforce Cloudflare DO SQLite restriction: forbid raw SAVEPOINT/RELEASE/ROLLBACK SQL
+    const origExec = f.state.storage.sql.exec.bind(f.state.storage.sql);
+    f.state.storage.sql.exec = (query, ...args) => {
+      if (/^\s*(SAVEPOINT|RELEASE|ROLLBACK\s+TO)\b/i.test(query)) {
+        throw new Error("DO_SQLITE_FORBIDS_TRANSACTION_SQL");
+      }
+      return origExec(query, ...args);
+    };
+
+    // 3. SFT batch preview -> apply succeeds with app_results and idempotent retry
+    const prev = await f.admin("policy/batch", {
+      phase: "PREVIEW",
+      targets: [{
+        device_key: f.key,
+        rules: [{ package_name: "com.supra.sft", cert_hash: sftCert, allowed: true }],
+        package_deny: [],
+        package_deny_remove: ["com.supra.sft"],
+      }],
+    });
+    assert.equal(prev.status, 200);
+    assert.equal(prev.body.results[0].status, "READY");
+    assert.equal(prev.body.results[0].will_change, true);
+    assert.equal(prev.body.results[0].app_results[0].package_name, "com.supra.sft");
+    assert.equal(prev.body.results[0].app_results[0].status, "WILL_CHANGE");
+
+    const apply = await f.admin("policy/batch", {
+      phase: "APPLY",
+      preview_id: prev.body.preview_id,
+      request_id: "sft-apply-1",
+    });
+    assert.equal(apply.status, 200);
+    assert.equal(apply.body.results[0].status, "UPDATED");
+    assert.equal(apply.body.summary.updated, 1);
+
+    const retry = await f.admin("policy/batch", {
+      phase: "APPLY",
+      preview_id: prev.body.preview_id,
+      request_id: "sft-apply-1",
+    });
+    assert.equal(retry.status, 200);
+    assert.equal(retry.body.idempotent_replay, true);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("Pack1 L10/L11: timed-lock returns target revisions, RECALL_LOAN ACK retry keeps execute_allowed=true, and RECALL_LOAN never enqueues Picker revoke", async () => {
+  const f = createFixture();
+  try {
+    await f.admin("register");
+    await f.admin("enroll", { device_key: f.key, credential_hash: f.hash });
+    await f.admin("enroll", { device_key: f.keyB, credential_hash: f.hashB });
+    await f.device("sync", { launcher_version: "0.4.15", timed_lock_v1: true });
+
+    // L10: timed-lock returns exact revisions map
+    const tl = await f.admin("timed-lock", { device_keys: [f.key], minutes: 15 });
+    assert.equal(tl.status, 200);
+    assert.equal(tl.body.revisions[f.key], 1);
+    const unlock = await f.admin("timed-lock", { device_keys: [f.key], minutes: 0 });
+    assert.equal(unlock.status, 200);
+    assert.equal(unlock.body.revisions[f.key], 2);
+
+    // L11: RECALL_LOAN lost-ACK retry + no Picker revoke + immediate re-borrow on PDA B
+    const b1 = await f.device("borrow", { employee_code: "NV001", expected_revision: 0 });
+    assert.equal(b1.status, 200);
+    await f.device("session-bind", {
+      loan_session_id: b1.body.session,
+      android_session_device_id: "pda-dev-a",
+      android_session_generation: 1,
+    });
+    const cmd = await f.admin("command-send", {
+      device_key: f.key,
+      command_type: "RECALL_LOAN",
+      reason: "recall without picker logout",
+      expected_loan_session_id: b1.body.session,
+      expected_revision: b1.body.loan_rev,
+    });
+    const cid = cmd.body.command.command_id;
+    await f.device("sync", { launcher_version: "0.4.15" });
+
+    // First ACK succeeds -> state=ACKED
+    const ack1 = await f.device("command-ack", {
+      command_id: cid,
+      stage: "ACK",
+      observed_loan_session_id: b1.body.session,
+      observed_revision: b1.body.loan_rev,
+    });
+    assert.equal(ack1.status, 200);
+    assert.equal(ack1.body.execute_allowed, true);
+
+    // Retry ACK after lost network response -> still execute_allowed=true!
+    const ackRetry = await f.device("command-ack", {
+      command_id: cid,
+      stage: "ACK",
+      observed_loan_session_id: b1.body.session,
+      observed_revision: b1.body.loan_rev,
+    });
+    assert.equal(ackRetry.status, 200);
+    assert.equal(ackRetry.body.duplicate, true);
+    assert.equal(ackRetry.body.execute_allowed, true);
+
+    // RESULT closes loan
+    const res = await f.device("command-ack", {
+      command_id: cid,
+      stage: "RESULT",
+      outcome: "EXECUTED",
+      observed_loan_session_id: b1.body.session,
+      observed_revision: b1.body.loan_rev,
+    });
+    assert.equal(res.status, 200);
+
+    // Must NOT enqueue picker revoke for RECALL_LOAN
+    const outbox = f.db.prepare("SELECT * FROM pdam_picker_revoke_outbox WHERE loan_session_id=?").get(b1.body.session);
+    assert.equal(outbox, undefined);
+
+    // NV001 can immediately borrow PDA B
+    const bOther = await f.device("borrow", { employee_code: "NV001", expected_revision: 0 }, f.keyB, f.tokenB);
+    assert.equal(bOther.status, 200);
+  } finally {
+    f.db.close();
+  }
+});
+
+

@@ -14,7 +14,64 @@ const CORE_NAME = "inventory-core";
 const DEVICE_KEY_RE = /^[a-f0-9]{64}$/;
 const BOUNDARY_RE = /^launcher:[a-f0-9]{12,64}:\d{4}-\d{2}-\d{2}(?::[a-z0-9._-]{1,24})?$/;
 const MAX_BODY_CHARS = 160_000;
+const LAUNCHER_SENSITIVE_KEY = /authorization|bearer|token|password|passwd|otp|pin|passcode|totp|secret|private|credential|api.?key|refresh|cookie|signing|keystore|employee|full_name|display_name|contractor|mnv|imei|meid|serial|ssid|bssid|ip_address/i;
 const lastUploadByDevice = new Map<string, number>();
+
+function vietnamDateKey(date = new Date()): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(date);
+  const pick = (type: string) => parts.find((part) => part.type === type)?.value || "00";
+  return `${pick("year")}-${pick("month")}-${pick("day")}`;
+}
+
+function scrubLauncherString(value: string): string {
+  return value
+    .replace(/-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----/g, "[REDACTED_KEY]")
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, "Bearer [REDACTED]")
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, "[REDACTED_JWT]")
+    .slice(0, 2000);
+}
+
+function sanitizeLauncherValue(value: unknown, depth = 0): unknown {
+  if (value === null || value === undefined || typeof value === "boolean" || typeof value === "number") return value;
+  if (typeof value === "string") return scrubLauncherString(value);
+  if (depth >= 6) return "[TRUNCATED]";
+  if (Array.isArray(value)) return value.slice(0, 180).map((item) => sanitizeLauncherValue(item, depth + 1));
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>).slice(0, 100)) {
+      if (LAUNCHER_SENSITIVE_KEY.test(k)) {
+        out[k] = "[REDACTED]";
+      } else {
+        out[k] = sanitizeLauncherValue(v, depth + 1);
+      }
+    }
+    return out;
+  }
+  return String(value);
+}
+
+function resolveLauncherArchiveMeta(payload: Record<string, unknown>, receivedAtMs: number): { archiveDateVn: string; eventTimeUnverified: boolean } {
+  const serverVnDate = vietnamDateKey(new Date(receivedAtMs));
+  const rawDate = text(payload.date, 20);
+  const declaredUnverified = payload.event_time_unverified === true
+    || payload.time_unverified === true
+    || payload.clock_verified === false;
+  if (declaredUnverified || !/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+    return { archiveDateVn: serverVnDate, eventTimeUnverified: true };
+  }
+  const parsedMs = Date.parse(`${rawDate}T12:00:00+07:00`);
+  const year = Number(rawDate.slice(0, 4));
+  // Guard against wrong device clocks (skew > 1 day or out-of-range year).
+  if (!Number.isFinite(parsedMs) || year < 2024 || year > 2100 || Math.abs(parsedMs - receivedAtMs) > 36 * 60 * 60_000) {
+    return { archiveDateVn: serverVnDate, eventTimeUnverified: true };
+  }
+  return { archiveDateVn: rawDate, eventTimeUnverified: false };
+}
 
 function json(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload, null, 2), {
@@ -132,8 +189,9 @@ async function processLauncherDiagnosticLog(
     }
   }
 
-  const events = Array.isArray(payload.events) ? payload.events.slice(0, 180) : [];
-  const summary = record(payload.summary);
+  const events = (Array.isArray(payload.events) ? payload.events.slice(0, 180) : []).map((ev) => sanitizeLauncherValue(ev));
+  const summary = sanitizeLauncherValue(record(payload.summary)) as Record<string, unknown>;
+  const { archiveDateVn, eventTimeUnverified } = resolveLauncherArchiveMeta(payload, now);
 
   try {
     // Use an independent root folder for Launcher; preserve Inventory logs root.
@@ -150,7 +208,7 @@ async function processLauncherDiagnosticLog(
         source: "ANDROID",
         severity: text(input.severity, 16).toUpperCase() === "ERROR" ? "ERROR" : "INFO",
         reason: text(input.reason, 120) || "launcher_daily_diagnostic",
-        generated_at: generatedAt,
+        generated_at: eventTimeUnverified ? new Date(now).toISOString() : generatedAt,
         bundle_id: text(input.bundle_id, 64),
         boundary_id: boundaryId,
         trace_id: text(input.trace_id, 180),
@@ -172,6 +230,8 @@ async function processLauncherDiagnosticLog(
         payload: {
           schema: "supra-launcher-log-v1",
           date: text(payload.date, 20),
+          archive_date_vn: archiveDateVn,
+          event_time_unverified: eventTimeUnverified,
           upload_window: text(payload.upload_window, 80),
           summary,
           events,
