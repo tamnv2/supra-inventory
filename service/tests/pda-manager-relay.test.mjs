@@ -2430,3 +2430,62 @@ test("idle damaged enrolled PDA projects repair status and refreshes a legacy Ma
     assert.equal(final.body.stats.available,1);
   }finally{f.db.close();}
 });
+
+test("PACK3 A: explicit empty observed_loan_session_id settles stale SENT/ACKED commands at rev 26 instead of 400 loop while missing/invalid fields still return 400",async()=>{
+  const f=fixture();
+  try{
+    await f.a("register");
+    await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+    // Advance device to rev=26 idle with a stale SENT command expecting an older session X (rev 25)
+    const oldSession="synthetic-session-x";
+    f.db.prepare("UPDATE pdam_device SET loan_rev=26,session='',employee='',full_name='',contractor='' WHERE device_key=?").run(f.key);
+    const staleSentId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
+    const staleAckedId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2";
+    const staleResultId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3";
+    const now=Date.now();
+    const insertCmd=(id,type,state)=>f.db.prepare(
+      "INSERT INTO pdam_command(command_id,device_key,command_type,state,actor,reason,payload_json,expected_loan_session_id,expected_revision,lock_mode,created_at,expires_at,idempotency_key) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)"
+    ).run(id,f.key,type,state,"operator-a","stale test","{}",oldSession,25,"NONE",now-60_000,now+3600_000,"pack3-"+id);
+    insertCmd(staleSentId,"RECALL_LOAN","SENT");
+    insertCmd(staleAckedId,"RECALL_LOAN","ACKED");
+    insertCmd(staleResultId,"REASSIGN_REVOKE_LOCK","ACKED");
+
+    // 1. Missing observed_loan_session_id (omitted) or invalid revision MUST still return 400 COMMAND_CONDITION_REQUIRED
+    const missingSession=await f.d("command-ack",{command_id:staleSentId,stage:"ACK",observed_revision:26});
+    assert.equal(missingSession.status,400);assert.equal(missingSession.body.error,"COMMAND_CONDITION_REQUIRED");
+    const nullSession=await f.d("command-ack",{command_id:staleSentId,stage:"ACK",observed_loan_session_id:null,observed_revision:26});
+    assert.equal(nullSession.status,400);assert.equal(nullSession.body.error,"COMMAND_CONDITION_REQUIRED");
+    const negRev=await f.d("command-ack",{command_id:staleSentId,stage:"ACK",observed_loan_session_id:"",observed_revision:-1});
+    assert.equal(negRev.status,400);assert.equal(negRev.body.error,"COMMAND_CONDITION_REQUIRED");
+    const strRev=await f.d("command-ack",{command_id:staleSentId,stage:"ACK",observed_loan_session_id:"",observed_revision:"26"});
+    assert.equal(strRev.status,400);assert.equal(strRev.body.error,"COMMAND_CONDITION_REQUIRED");
+
+    // 2. Explicit empty observed_loan_session_id="" with valid revision=26 is a valid observation (idle PDA):
+    //    must settle SENT, ACKED (retry ACK), and ACKED (RESULT) as 200 FAILED / CONDITION_MISMATCH
+    const ackSent=await f.d("command-ack",{command_id:staleSentId,stage:"ACK",observed_loan_session_id:"",observed_revision:26});
+    assert.equal(ackSent.status,200);assert.equal(ackSent.body.state,"FAILED");assert.equal(ackSent.body.error_code,"CONDITION_MISMATCH");
+    assert.equal(ackSent.body.condition_matched,false);assert.equal(ackSent.body.execute_allowed,false);
+
+    const ackRetry=await f.d("command-ack",{command_id:staleAckedId,stage:"ACK",observed_loan_session_id:"",observed_revision:26});
+    assert.equal(ackRetry.status,200);assert.equal(ackRetry.body.state,"FAILED");assert.equal(ackRetry.body.error_code,"CONDITION_MISMATCH");
+    assert.equal(ackRetry.body.condition_matched,false);assert.equal(ackRetry.body.execute_allowed,false);
+
+    const resAcked=await f.d("command-ack",{command_id:staleResultId,stage:"RESULT",outcome:"EXECUTED",lock_level:"FULL_DO",observed_loan_session_id:"",observed_revision:26});
+    assert.equal(resAcked.status,200);assert.equal(resAcked.body.state,"FAILED");assert.equal(resAcked.body.error_code,"CONDITION_MISMATCH");
+    assert.equal(resAcked.body.condition_matched,false);
+
+    // 3. Subsequent sync has no stuck commands and valid borrow at expected_revision=26 succeeds once
+    const synced=await f.d("sync",{policy_rev:-1,launcher_version:"0.4.16"});
+    assert.equal(synced.status,200);assert.equal((synced.body.commands||[]).length,0);
+    const borrowed=await f.d("borrow",{employee_code:"NV001",expected_revision:26});
+    assert.equal(borrowed.status,200);assert.equal(borrowed.body.loan_rev,27);assert.ok(borrowed.body.session);
+
+    // 4. Stale command for old session X while active session Y exists must mismatch without affecting Y
+    const staleWhileY="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4";
+    insertCmd(staleWhileY,"RECALL_LOAN","SENT");
+    const mismatchY=await f.d("command-ack",{command_id:staleWhileY,stage:"ACK",observed_loan_session_id:borrowed.body.session,observed_revision:27});
+    assert.equal(mismatchY.status,200);assert.equal(mismatchY.body.state,"FAILED");assert.equal(mismatchY.body.error_code,"CONDITION_MISMATCH");
+    const afterY=await f.d("sync",{policy_rev:-1,launcher_version:"0.4.16"});
+    assert.equal(afterY.body.session,borrowed.body.session);assert.equal(afterY.body.loan_rev,27);
+  }finally{f.db.close();}
+});

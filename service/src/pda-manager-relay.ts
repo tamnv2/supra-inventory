@@ -945,6 +945,15 @@ function deviceCommands(s:DurableObjectState,key:string,now=Date.now(),deferNonS
   if(changed)s.storage.sql.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
   return rows.map(r=>commandView(first(s,"SELECT * FROM pdam_command WHERE command_id=?",str(r.command_id))!));
 }
+function parseObservedCondition(b:Body):{ok:true;session:string;revision:number}|{ok:false}{
+  const hasSession=Object.prototype.hasOwnProperty.call(b,"observed_loan_session_id")||Object.prototype.hasOwnProperty.call(b,"current_loan_session_id");
+  const rawSession=Object.prototype.hasOwnProperty.call(b,"observed_loan_session_id")?b.observed_loan_session_id:b.current_loan_session_id;
+  if(!hasSession||typeof rawSession!=="string")return {ok:false};
+  const rawRev=Object.prototype.hasOwnProperty.call(b,"observed_revision")?b.observed_revision:b.current_revision;
+  const revision=int(rawRev);
+  if(revision<0)return {ok:false};
+  return {ok:true,session:rawSession,revision};
+}
 function commandAckAction(s:DurableObjectState,d:Row,b:Body):Result{
   const now=Date.now(),key=str(d.device_key),id=str(b.command_id);
   if(!uuidRe.test(id))return fail(400,"INVALID_COMMAND_ID");
@@ -967,11 +976,10 @@ function commandAckAction(s:DurableObjectState,d:Row,b:Body):Result{
       // Retry after a lost ACK response: preserve execution permission when the
       // expected loan condition still holds, but fail closed if the loan moved on.
       if(!isSecurity){
-        const observedSession=str(b.observed_loan_session_id??b.current_loan_session_id);
-        const observedRev=int(b.observed_revision??b.current_revision);
-        if(observedRev<0||(!observedSession&&str(row.expected_loan_session_id)))return fail(400,"COMMAND_CONDITION_REQUIRED");
-        if(observedSession!==str(row.expected_loan_session_id)||observedRev!==Number(row.expected_revision)){
-          s.storage.sql.exec("UPDATE pdam_command SET state='FAILED',error_code='CONDITION_MISMATCH',executed_at=?,result_lock_level='FAILED',result_json=? WHERE command_id=?",now,JSON.stringify({observed_loan_session_id:observedSession,observed_revision:observedRev,lock_level:"FAILED"}),id);
+        const obs=parseObservedCondition(b);
+        if(!obs.ok)return fail(400,"COMMAND_CONDITION_REQUIRED");
+        if(obs.session!==str(row.expected_loan_session_id)||obs.revision!==Number(row.expected_revision)){
+          s.storage.sql.exec("UPDATE pdam_command SET state='FAILED',error_code='CONDITION_MISMATCH',executed_at=?,result_lock_level='FAILED',result_json=? WHERE command_id=?",now,JSON.stringify({observed_loan_session_id:obs.session,observed_revision:obs.revision,lock_level:"FAILED"}),id);
           s.storage.sql.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
           return ok({...refresh(),duplicate:true,condition_matched:false,execute_allowed:false});
         }
@@ -980,11 +988,10 @@ function commandAckAction(s:DurableObjectState,d:Row,b:Body):Result{
     }
     if(state!=="SENT")return fail(409,"COMMAND_NOT_SENT");
     if(!isSecurity){
-      const observedSession=str(b.observed_loan_session_id??b.current_loan_session_id);
-      const observedRev=int(b.observed_revision??b.current_revision);
-      if(observedRev<0||(!observedSession&&str(row.expected_loan_session_id)))return fail(400,"COMMAND_CONDITION_REQUIRED");
-      if(observedSession!==str(row.expected_loan_session_id)||observedRev!==Number(row.expected_revision)){
-        s.storage.sql.exec("UPDATE pdam_command SET state='FAILED',error_code='CONDITION_MISMATCH',acked_at=?,result_json=? WHERE command_id=?",now,JSON.stringify({observed_loan_session_id:observedSession,observed_revision:observedRev,lock_level:"FAILED"}),id);
+      const obs=parseObservedCondition(b);
+      if(!obs.ok)return fail(400,"COMMAND_CONDITION_REQUIRED");
+      if(obs.session!==str(row.expected_loan_session_id)||obs.revision!==Number(row.expected_revision)){
+        s.storage.sql.exec("UPDATE pdam_command SET state='FAILED',error_code='CONDITION_MISMATCH',acked_at=?,executed_at=?,result_lock_level='FAILED',result_json=? WHERE command_id=?",now,now,JSON.stringify({observed_loan_session_id:obs.session,observed_revision:obs.revision,lock_level:"FAILED"}),id);
         s.storage.sql.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
         return ok({...refresh(),condition_matched:false,execute_allowed:false,duplicate:false});
       }
@@ -998,13 +1005,12 @@ function commandAckAction(s:DurableObjectState,d:Row,b:Body):Result{
   const isLock=LOCK_COMMANDS.includes(str(row.command_type));
   if(!isSecurity){
     const expectedSession=str(row.expected_loan_session_id),expectedRevision=Number(row.expected_revision);
-    const observedSession=str(b.observed_loan_session_id??b.current_loan_session_id);
-    const observedRev=int(b.observed_revision??b.current_revision);
-    if(observedRev<0||(!observedSession&&expectedSession))return fail(400,"COMMAND_CONDITION_REQUIRED");
-    if(observedSession!==expectedSession||observedRev!==expectedRevision){
-      s.storage.sql.exec("UPDATE pdam_command SET state='FAILED',error_code='CONDITION_MISMATCH',executed_at=?,result_lock_level='FAILED',result_json=? WHERE command_id=?",now,JSON.stringify({observed_loan_session_id:observedSession,observed_revision:observedRev,lock_level:"FAILED"}),id);
+    const obs=parseObservedCondition(b);
+    if(!obs.ok)return fail(400,"COMMAND_CONDITION_REQUIRED");
+    if(obs.session!==expectedSession||obs.revision!==expectedRevision){
+      s.storage.sql.exec("UPDATE pdam_command SET state='FAILED',error_code='CONDITION_MISMATCH',executed_at=?,result_lock_level='FAILED',result_json=? WHERE command_id=?",now,JSON.stringify({observed_loan_session_id:obs.session,observed_revision:obs.revision,lock_level:"FAILED"}),id);
       s.storage.sql.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
-      return ok({...refresh(),condition_matched:false});
+      return ok({...refresh(),condition_matched:false,execute_allowed:false,duplicate:false});
     }
   }
   const outcome=str(b.outcome??b.state).toUpperCase();
