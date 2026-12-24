@@ -1508,6 +1508,14 @@ test("Pack1 M6: cd.cc.supra.inventory.beta is protected, policy/batch APPLY runs
     });
     assert.equal(retry.status, 200);
     assert.equal(retry.body.idempotent_replay, true);
+
+    // Readback from device/sync and admin/sync confirms SFT rule is persisted and delivered
+    const devReadback = await f.device("sync", { launcher_version: "0.4.15", policy_rev: -1 }, f.key, f.token);
+    assert.equal(devReadback.status, 200);
+    assert.ok(devReadback.body.policy.some((r) => r.package_name === "com.supra.sft" && r.cert_hash === sftCert.toLowerCase() && r.allowed === 1));
+    const adminReadback = await f.admin("sync", { state_cursor: 0, policy_rev: -1 });
+    assert.equal(adminReadback.status, 200);
+    assert.equal(adminReadback.body.devices.find((d) => d.device_key === f.key).device_policy_revision, 1);
   } finally {
     f.db.close();
   }
@@ -1790,28 +1798,60 @@ test("Pack1 L10/L11 compat: EXE 1.0.18 SECURITY_LOCK rejected before APK 0.4.14,
     await f.admin("enroll", { device_key: f.key, credential_hash: f.hash });
     await f.admin("enroll", { device_key: f.keyC, credential_hash: f.hashC });
 
-    // 1. L10 trio: EXE 1.0.18 sends SECURITY_LOCK targeting APK 0.4.14 -> rejected with 409 PERMANENT_LOCK_DISABLED
-    const singleLock = await f.admin("command-send", {
-      device_key: f.key,
-      command_type: "SECURITY_LOCK",
-      reason: "legacy EXE 1.0.18 click",
-      idempotency_key: "exe1018-sec-1",
-    });
-    assert.equal(singleLock.status, 409);
-    assert.equal(singleLock.body.error, "PERMANENT_LOCK_DISABLED");
+    // 1. L10 trio: EXE 1.0.18 sends SECURITY_LOCK or LOCK_DEVICE (single or batch) targeting APK 0.4.14 -> rejected with 409 PERMANENT_LOCK_DISABLED
+    for (const body of [
+      { device_key: f.key, command_type: "SECURITY_LOCK", reason: "legacy EXE 1.0.18 sec", idempotency_key: "exe1018-sec-1" },
+      { device_key: f.key, command_type: "LOCK_DEVICE", reason: "legacy EXE 1.0.18 lock", idempotency_key: "exe1018-lock-1" },
+      { device_key: f.key, reason: "legacy EXE 1.0.18 default", idempotency_key: "exe1018-def-1" },
+    ]) {
+      const singleLock = await f.admin("command-send", body);
+      assert.equal(singleLock.status, 409);
+      assert.equal(singleLock.body.error, "PERMANENT_LOCK_DISABLED");
+    }
 
-    const batchLock = await f.admin("batch", {
-      operation: "lock",
-      device_keys: [f.key],
-      lock_mode: "SECURITY_LOCK",
-      reason: "legacy EXE 1.0.18 batch",
-    });
-    assert.equal(batchLock.status, 200);
-    assert.equal(batchLock.body.failure_count, 1);
-    assert.equal(batchLock.body.results[0].error, "PERMANENT_LOCK_DISABLED");
-    // APK 0.4.14 sees zero SECURITY_LOCK commands
+    for (const lockMode of ["SECURITY_LOCK", "CONDITIONAL", ""]) {
+      const batchLock = await f.admin("batch", {
+        operation: "lock",
+        device_keys: [f.key],
+        ...(lockMode ? { lock_mode: lockMode } : {}),
+        reason: "legacy EXE 1.0.18 batch",
+      });
+      assert.equal(batchLock.status, 200);
+      assert.equal(batchLock.body.success_count, 0);
+      assert.equal(batchLock.body.failure_count, 1);
+      assert.equal(batchLock.body.results[0].error, "PERMANENT_LOCK_DISABLED");
+    }
+
+    // Pre-existing pending LOCK_DEVICE / SECURITY_LOCK rows from older backend are settled to SUPERSEDED/PERMANENT_LOCK_DISABLED, audited, never delivered to APK 0.4.14, and stale ACK/RESULT returns execute_allowed=false.
+    const legacyQueued = "44444444-4444-4444-8444-444444444441";
+    const legacySent = "44444444-4444-4444-8444-444444444442";
+    const legacyAcked = "44444444-4444-4444-8444-444444444443";
+    const ins = f.db.prepare("INSERT INTO pdam_command(command_id,device_key,command_type,state,actor,reason,expected_loan_session_id,expected_revision,lock_mode,payload_json,created_at,expires_at,idempotency_key) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)");
+    ins.run(legacyQueued, f.key, "LOCK_DEVICE", "QUEUED", "legacy-op", "old queued lock", "", 0, "CONDITIONAL", "{}", Date.now(), Date.now() + 3600_000, "old-q-1");
+    ins.run(legacySent, f.key, "SECURITY_LOCK", "SENT", "legacy-op", "old sent sec lock", "", -1, "SECURITY_LOCK", "{}", Date.now(), Date.now() + 3600_000, "old-s-1");
+    ins.run(legacyAcked, f.key, "LOCK_DEVICE", "ACKED", "legacy-op", "old acked lock", "", 0, "CONDITIONAL", "{}", Date.now(), Date.now() + 3600_000, "old-a-1");
+
+    // APK 0.4.14 sees zero permanent lock commands on sync and commands
     const devSync0414 = await f.device("sync", { launcher_version: "0.4.14", timed_lock_v1: true }, f.key, f.token);
     assert.equal(devSync0414.body.commands.length, 0);
+    const devCmds0414 = await f.device("commands", {}, f.key, f.token);
+    assert.equal(devCmds0414.body.commands.length, 0);
+    for (const cid of [legacyQueued, legacySent, legacyAcked]) {
+      const st = await f.admin("command-status", { command_id: cid });
+      assert.equal(st.body.command.state, "SUPERSEDED");
+      assert.equal(st.body.command.error_code, "PERMANENT_LOCK_DISABLED");
+    }
+    const auditDisable = f.db.prepare("SELECT count(*) n FROM pdam_admin_audit WHERE action='permanent-lock-disabled' AND device_key=?").get(f.key).n;
+    assert.equal(auditDisable, 3);
+    // Stale APK 0.4.14 ACK/RESULT on disabled command is denied execution without locking
+    const staleAck = await f.device("command-ack", { command_id: legacySent, stage: "ACK" }, f.key, f.token);
+    assert.equal(staleAck.status, 200);
+    assert.equal(staleAck.body.execute_allowed, false);
+    assert.equal(staleAck.body.error_code, "PERMANENT_LOCK_DISABLED");
+    const staleRes = await f.device("command-ack", { command_id: legacyAcked, stage: "RESULT", outcome: "EXECUTED", lock_level: "FULL_DO", observed_loan_session_id: "", observed_revision: 0 }, f.key, f.token);
+    assert.equal(staleRes.status, 200);
+    assert.equal(staleRes.body.execute_allowed, false);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_device_lock WHERE device_key=?").get(f.key).n, 0);
 
     // Timed lock 1..60m and unlock (0m) still work cleanly on 0.4.14
     const tl = await f.admin("timed-lock", { device_keys: [f.key], minutes: 20 });

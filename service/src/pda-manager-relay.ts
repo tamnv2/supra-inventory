@@ -281,7 +281,7 @@ function init(s:DurableObjectState){
   });
   // Legacy delete_pending rows predate immediate deletion. Finalize them now so
   // a credential cannot remain permanently pending without a device handshake.
-  s.storage.transactionSync(()=>finalizeLegacyDeletes(s));
+  s.storage.transactionSync(()=>{finalizeLegacyDeletes(s);settleDisabledPermanentLocks(s);});
   // Existing Manager caches may have stored AVAILABLE for an idle damaged
   // device. Refresh each affected snapshot once, without changing its condition,
   // credential, loan or maintenance records. Never reuse a state revision.
@@ -839,17 +839,32 @@ function commandStillNeeded(s:DurableObjectState,row:Row):boolean{
   }
   return false;
 }
+function settleDisabledPermanentLocks(s:DurableObjectState):number{
+  const rows=s.storage.sql.exec<Row>("SELECT command_id,device_key,command_type,state FROM pdam_command WHERE command_type IN ('SECURITY_LOCK','LOCK_DEVICE') AND state IN ('QUEUED','SENT','ACKED') ORDER BY created_at,command_id").toArray();
+  if(!rows.length)return 0;
+  const keys=new Set<string>();
+  for(const row of rows){
+    const id=str(row.command_id),key=str(row.device_key);
+    s.storage.sql.exec("UPDATE pdam_command SET state='SUPERSEDED',error_code='PERMANENT_LOCK_DISABLED' WHERE command_id=? AND state IN ('QUEUED','SENT','ACKED')",id);
+    const d=device(s,key);
+    auditAdmin(s,"system","permanent-lock-disabled",key,str(d?.serial),"disabled pending permanent lock command",-1,Number(d?.state_rev||0),"",{command_id:id,command_type:str(row.command_type),previous_state:str(row.state)});
+    keys.add(key);
+  }
+  for(const key of keys)s.storage.sql.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
+  return rows.length;
+}
 function settleExpiredCommands(s:DurableObjectState,now=Date.now()):number{
+  const disabled=settleDisabledPermanentLocks(s);
   const candidates=s.storage.sql.exec<Row>("SELECT * FROM pdam_command WHERE state IN ('QUEUED','SENT','ACKED') AND expires_at>0 AND expires_at<=? ORDER BY created_at,command_id",now).toArray();
   const rows=candidates.filter(row=>!commandStillNeeded(s,row));
-  if(!rows.length)return 0;
+  if(!rows.length)return disabled;
   const keys=new Set<string>();
   for(const row of rows){
     s.storage.sql.exec("UPDATE pdam_command SET state='EXPIRED',error_code=CASE WHEN error_code='' THEN 'COMMAND_EXPIRED' ELSE error_code END WHERE command_id=? AND state IN ('QUEUED','SENT','ACKED')",str(row.command_id));
     keys.add(str(row.device_key));
   }
   for(const key of keys)s.storage.sql.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
-  return rows.length;
+  return disabled+rows.length;
 }
 function createCommand(s:DurableObjectState,input:{device_key:string;command_type:string;actor:string;reason?:string;expected_loan_session_id?:string;expected_revision?:number;lock_mode?:string;expires_at?:number;expires_in_ms?:number;supersede?:boolean;idempotency_key?:string;payload?:Body}):{created:boolean;command:ReturnType<typeof commandView>}{
   const now=Date.now(),key=input.device_key,type=input.command_type,idem=str(input.idempotency_key);
@@ -909,6 +924,9 @@ function commandAckAction(s:DurableObjectState,d:Row,b:Body):Result{
   if(!["ACK","RESULT"].includes(stage))return fail(400,"INVALID_COMMAND_STAGE");
   const isSecurity=str(row.command_type)==="SECURITY_LOCK";
   const refresh=()=>commandView(first(s,"SELECT * FROM pdam_command WHERE command_id=?",id)!);
+  if(state==="SUPERSEDED"&&str(row.error_code)==="PERMANENT_LOCK_DISABLED"){
+    return ok({...refresh(),condition_matched:false,execute_allowed:false,duplicate:false});
+  }
   if(stage==="ACK"){
     if(["EXECUTED","FAILED"].includes(state))return ok({...refresh(),duplicate:true,condition_matched:state!=="FAILED",execute_allowed:false});
     if(state==="ACKED"){
@@ -1046,8 +1064,7 @@ function journalTransition(s:DurableObjectState,key:string,e:JournalEntry,now:nu
   return {entry_id:e.entry_id,entry_type:e.entry_type,sequence:e.sequence,status:"APPLIED",pending_reconciliation:false,handed_over:true,from_employee:str(current.employee)||e.employee_code,employee_code:str(next.employee_code),session:nextSession,loan_rev:borrowRev,session_revision:sessionRev,state_rev:stateRev};
 }
 function activeSecurityLock(s:DurableObjectState,key:string):Row|undefined{
-  const pending=first(s,"SELECT * FROM pdam_command WHERE device_key=? AND command_type='SECURITY_LOCK' AND state IN ('QUEUED','SENT','ACKED') ORDER BY created_at LIMIT 1",key);
-  if(pending)return pending;
+  settleDisabledPermanentLocks(s);
   return first(s,"SELECT * FROM pdam_device_lock WHERE device_key=? AND lock_level IN ('FULL_DO','LIMITED_OVERLAY') LIMIT 1",key);
 }
 function offlineJournalDevice(s:DurableObjectState,d:Row,b:Body):Result{
@@ -1981,8 +1998,8 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     if(!type)type=str(b.lock_mode).toUpperCase()==="SECURITY_LOCK"?"SECURITY_LOCK":"LOCK_DEVICE";
     if(!COMMAND_TYPES.includes(type))return fail(400,"INVALID_COMMAND_TYPE");
     if(type==="REASSIGN_REVOKE_LOCK")return fail(400,"USE_REASSIGN");
-    // L10: Block permanent SECURITY_LOCK at the backend so EXE 1.0.18 cannot trap APK 0.4.14.
-    if(type==="SECURITY_LOCK")return fail(409,"PERMANENT_LOCK_DISABLED");
+    // L10: Block permanent SECURITY_LOCK and LOCK_DEVICE at the backend so EXE 1.0.18 cannot trap APK 0.4.14.
+    if(type==="SECURITY_LOCK"||type==="LOCK_DEVICE")return fail(409,"PERMANENT_LOCK_DISABLED");
     const security=type==="SECURITY_LOCK";
     const reason=str(b.reason).trim().slice(0,500);
     const expectedSession=security?"":str(b.expected_loan_session_id??d.session);
@@ -2046,21 +2063,15 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       return ok({operation:"recall",results,success_count:results.filter(r=>r.ok===true).length,failure_count:results.filter(r=>r.ok!==true).length});
     }
     const security=str(b.lock_mode).toUpperCase()==="SECURITY_LOCK";
-    const ttl=int(b.ttl_minutes),expiresAt=int(b.expires_at),reason=str(b.reason).trim().slice(0,500);
+    const reason=str(b.reason).trim().slice(0,500);
     for(const target of targets){
       const d=device(s,target);
       if(!d){results.push({device_key:target,ok:false,status:404,error:"PDA_NOT_REGISTERED"});continue;}
       if(reapproval(s,target)||deleteRequest(s,target)){results.push({device_key:target,ok:false,status:409,error:"PDA_REAPPROVAL_PENDING"});continue;}
-      if(security){results.push({device_key:target,ok:false,status:409,error:"PERMANENT_LOCK_DISABLED"});continue;}
-      const type=security?"SECURITY_LOCK":"LOCK_DEVICE";
-      const expectedSession=security?"":str(d.session),expectedRevision=security?-1:Number(d.loan_rev),lockMode=security?"SECURITY_LOCK":"CONDITIONAL",idem=(base+":"+target.slice(0,16)).slice(0,128);
-      const payload={source:"admin-batch-lock"};
-      if(commandIdemConflicts(s,target,idem,{command_type:type,reason,expected_loan_session_id:expectedSession,expected_revision:expectedRevision,lock_mode:lockMode,payload})){results.push({device_key:target,ok:false,status:409,error:"IDEMPOTENCY_CONFLICT"});continue;}
-      const created=createCommand(s,{device_key:target,command_type:type,actor,reason,expected_loan_session_id:expectedSession,expected_revision:expectedRevision,lock_mode:lockMode,expires_at:expiresAt>0?expiresAt:undefined,expires_in_ms:ttl>0?Math.min(ttl*60_000,7*86400_000):undefined,supersede:true,idempotency_key:idem,payload});
-      results.push({device_key:target,ok:true,status:200,command:created.command,duplicate:!created.created});
+      results.push({device_key:target,ok:false,status:409,error:"PERMANENT_LOCK_DISABLED"});
     }
-    auditAdmin(s,actor,"batch-lock","","",reason,0,0,base,{device_keys:targets,security_lock:security,results:results.map(r=>({device_key:r.device_key,ok:r.ok,command_id:(r.command as Body|undefined)?.command_id}))});
-    return ok({operation:"lock",results,success_count:results.filter(r=>r.ok===true).length,failure_count:results.filter(r=>r.ok!==true).length});
+    auditAdmin(s,actor,"batch-lock","","",reason,0,0,base,{device_keys:targets,security_lock:security,results:results.map(r=>({device_key:r.device_key,ok:r.ok,error:r.error}))});
+    return ok({operation:"lock",results,success_count:0,failure_count:results.length});
   }
   if(operation==="reassign"){
     const oldKey=str(b.from_device_key??b.old_device_key),newKey=str(b.to_device_key??b.new_device_key);
