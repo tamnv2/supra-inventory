@@ -782,7 +782,14 @@ function canonicalJson(value:unknown):string{
   const obj=value as Body;
   return "{"+Object.keys(obj).sort().filter(k=>obj[k]!==undefined).map(k=>JSON.stringify(k)+":"+canonicalJson(obj[k])).join(",")+"}";
 }
-function requestHash(value:unknown):string{return canonicalJson(value);}
+function requestHash(value:unknown):string{
+  if(value&&typeof value==="object"&&!Array.isArray(value)){
+    const copy={...(value as Body)};
+    delete copy.client_id;
+    return canonicalJson(copy);
+  }
+  return canonicalJson(value);
+}
 function forcedPrelude(s:DurableObjectState,actor:string,operation:string,b:Body):Result|{key:string;reason:string}{
   const key=str(b.idempotency_key);
   if(!/^[A-Za-z0-9._:-]{8,128}$/.test(key))return fail(400,"IDEMPOTENCY_KEY_REQUIRED");
@@ -1486,7 +1493,7 @@ function deletionBusy(s:DurableObjectState,key:string,d:Row):boolean{
   return !idle(d)||activeMaintenance(s,key)||Number(timedLock(s,key)?.until_ms||0)>Date.now()||
     !!first(s,"SELECT t.job_id FROM pdam_apk_target t JOIN pdam_apk a ON a.job_id=t.job_id WHERE t.device_key=? AND a.dispatched=1 AND a.cancelled=0 AND (t.status IN ('awaiting_confirmation','installing') OR (a.expires_at>? AND t.status IN ('pending','downloading')))",key,Date.now());
 }
-function finalizeDeletion(s:DurableObjectState,key:string,input:Row,actor:string,reason="admin device recovery"):Result{
+function finalizeDeletion(s:DurableObjectState,key:string,input:Row,actor:string,reason="admin device recovery",deviceAcknowledged=false):Result{
   const q=s.storage.sql;
   let d=input,loanRev=Number(d.loan_rev),sessionRevision=Number(d.session_revision||0)+1;
   if(str(d.session)){
@@ -1508,10 +1515,19 @@ function finalizeDeletion(s:DurableObjectState,key:string,input:Row,actor:string
   // Retain physical asset after unregistration, clearing only the revoked registration & loan binding.
   q.exec("UPDATE pdam_asset SET device_key='',employee_code='',loan_session_id='',asset_state=CASE WHEN asset_state='LENT_OUT' THEN 'AVAILABLE' ELSE asset_state END,asset_revision=asset_revision+1,updated_at=? WHERE device_key=?",Date.now(),key);
   q.exec("INSERT INTO pdam_device_deleted(device_key,state_rev,session_revision) VALUES(?,?,?) ON CONFLICT(device_key) DO UPDATE SET state_rev=excluded.state_rev,session_revision=excluded.session_revision",key,deleteRevision,sessionRevision);
-  return ok({device_key:key,deleted:true,delete_revision:deleteRevision,state_rev:deleteRevision,loan_rev:loanRev,session_revision:sessionRevision,reason,server_revoked:true,device_acknowledged:false});
+  return ok({device_key:key,deleted:true,delete_revision:deleteRevision,state_rev:deleteRevision,loan_rev:loanRev,session_revision:sessionRevision,reason,server_revoked:true,device_acknowledged:deviceAcknowledged});
 }
-function finishDeletion(s:DurableObjectState,key:string,d:Row,_revision:number):Result{
-  return finalizeDeletion(s,key,d,"admin device recovery");
+function finishDeletion(s:DurableObjectState,key:string,d:Row,revision:number,actor="pda-ack"):Result{
+  if(str(d.session))return fail(409,"ACTIVE_LOAN");
+  if(Number(d.return_pending)===1)return fail(409,"RETURN_PENDING");
+  if(str(d.conflict_session))return fail(409,"OFFLINE_CONFLICT_PENDING");
+  if(first(s,"SELECT 1 FROM pdam_offline_journal WHERE device_key=? AND pending_reconciliation=1 LIMIT 1",key))return fail(409,"OFFLINE_JOURNAL_PENDING");
+  const result=finalizeDeletion(s,key,d,actor,"pda confirmed safe delete",true);
+  if(result.status===200){
+    const body=result.body as Body;
+    auditAdmin(s,actor,"delete-device",key,str(d.serial),"pda confirmed safe delete",revision,Number(body.delete_revision||0),"",{mode:"normal",server_revoked:true,device_acknowledged:true,loan_rev:Number(body.loan_rev||0),session_revision:Number(body.session_revision||0)});
+  }
+  return result;
 }
 function finalizeLegacyDeletes(s:DurableObjectState){
   const rows=s.storage.sql.exec<Row>("SELECT device_key FROM pdam_delete_request").toArray();
@@ -1985,10 +2001,17 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     const d=device(s,key);
     if(!d||!keyRe.test(key))return fail(404,"PDA_NOT_REGISTERED");
     if(int(b.expected_revision)!==Number(d.state_rev))return fail(409,"PDA_STATE_CHANGED");
-    const result=finalizeDeletion(s,key,d,actor,pre.reason);
+    // Guard soft-delete: never close an active loan or bypass emergency intent as a normal delete.
+    if(str(d.session))return fail(409,"ACTIVE_LOAN");
+    if(Number(d.return_pending)===1)return fail(409,"RETURN_PENDING");
+    if(str(d.conflict_session))return fail(409,"OFFLINE_CONFLICT_PENDING");
+    if(first(s,"SELECT 1 FROM pdam_offline_journal WHERE device_key=? AND pending_reconciliation=1 LIMIT 1",key))return fail(409,"OFFLINE_JOURNAL_PENDING");
+    const mode=str(b.mode).trim().toLowerCase();
+    if(!reapproval(s,key)&&mode!=="emergency")return fail(409,"EMERGENCY_INTENT_REQUIRED");
+    const result=finalizeDeletion(s,key,d,actor,pre.reason,false);
     if(result.status===200){
       const body=result.body as Body;
-      auditAdmin(s,actor,operation,key,str(d.serial),pre.reason,int(b.expected_revision),Number(body.delete_revision||0),pre.key,{loan_rev:Number(body.loan_rev||0),session_revision:Number(body.session_revision||0)});
+      auditAdmin(s,actor,operation,key,str(d.serial),pre.reason,int(b.expected_revision),Number(body.delete_revision||0),pre.key,{loan_rev:Number(body.loan_rev||0),session_revision:Number(body.session_revision||0),server_revoked:true,device_acknowledged:false});
       storeIdempotent(s,actor,operation,b,pre.key,result);
     }
     return result;
@@ -2182,13 +2205,14 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     }
     const d=device(s,key);
     if(!d||!keyRe.test(key))return fail(404,"PDA_NOT_REGISTERED");
-    if(reapproval(s,key))return fail(409,"PDA_REAPPROVAL_PENDING");
     if(int(b.expected_revision)!==Number(d.state_rev)||str(b.serial)!==str(d.serial))return fail(409,"PDA_STATE_CHANGED");
     const reason=str(b.reason).trim();
     if(reason&&(reason.length>500||/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(reason)))return fail(400,"INVALID_REASON");
     if(mode==="normal"){
-      // Normal delete is strictly for safe, idle, online, delete-capable PDAs.
-      // Never auto-upgrade a normal delete request into emergency revoke.
+      // Normal delete requires PDA-side safe-delete ACK bound to this registration & revision.
+      // Never use the Online flag alone as proof of zero unsent local journal, and never auto-upgrade to emergency.
+      if(deleteRequest(s,key))return fail(409,"PDA_DELETE_PENDING");
+      if(reapproval(s,key))return fail(409,"PDA_REAPPROVAL_PENDING");
       if(str(d.session))return fail(409,"ACTIVE_LOAN");
       if(Number(d.return_pending)===1)return fail(409,"RETURN_PENDING");
       if(str(d.conflict_session))return fail(409,"OFFLINE_CONFLICT_PENDING");
@@ -2196,14 +2220,22 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       if(deletionBusy(s,key,d))return fail(409,"PDA_NOT_IDLE");
       const conn=connectivityFor(s,d);
       if(!conn.online||!first(s,"SELECT device_key FROM pdam_delete_cap WHERE device_key=?",key))return fail(409,"PDA_OFFLINE_REQUIRES_EMERGENCY");
-    }else{
-      // Emergency revoke requires explicit reason + idempotency_key.
-      if(!reason)return fail(400,"REASON_REQUIRED");
-      if(!idemKey)return fail(400,"IDEMPOTENCY_KEY_REQUIRED");
+      const revision=bump(s);
+      q.exec("INSERT INTO pdam_reapproval(device_key,revision,actor,requested_at) VALUES(?,?,?,?)",key,revision,actor,Date.now());
+      q.exec("INSERT INTO pdam_delete_request(device_key,revision) VALUES(?,?)",key,revision);
+      q.exec("DELETE FROM pdam_pending_device WHERE device_key=?",key);
+      q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",revision,key);
+      const outResult=ok({device_key:key,serial:str(d.serial),deleted:false,pending:true,delete_pending:true,revision,state_rev:revision,mode:"normal",server_revoked:false,device_acknowledged:false});
+      auditAdmin(s,actor,"delete-device-request",key,str(d.serial),reason||"admin safe delete request",int(b.expected_revision),revision,idemKey,{mode:"normal",pending:true,server_revoked:false,device_acknowledged:false});
+      if(idemKey)storeIdempotent(s,actor,operation,b,idemKey,outResult);
+      return outResult;
     }
+    // Emergency revoke requires explicit reason + idempotency_key. Allowed even if reapproval/delete_request is pending.
+    if(!reason)return fail(400,"REASON_REQUIRED");
+    if(!idemKey)return fail(400,"IDEMPOTENCY_KEY_REQUIRED");
     const hadActiveLoan=!!str(d.session);
-    const effectiveReason=reason||(mode==="emergency"?"emergency device revoke":"admin device delete");
-    const result=finalizeDeletion(s,key,d,actor,effectiveReason);
+    const effectiveReason=reason;
+    const result=finalizeDeletion(s,key,d,actor,effectiveReason,false);
     if(result.status===200){
       const body=result.body as Body;
       const outBody={...body,mode};
@@ -2327,6 +2359,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       policy_rev,global_policy_revision:Number(meta(s).global_policy_revision||0),global_package_deny:ownPackageDeny(s,""),policy,history_floor:after,history_gap:ack<floor,more:events.length===100||devices.length===100||archive?.length===100,
       stats,kpi_snapshot:{as_of:snapshotAt,revision:snapshotRevision,values:stats},kpi_v2:fleetKpiV2(s,snapshotAt),socket_sweep:sweepSockets(s,snapshotAt),
       connectivity:connectivitySummary(s,snapshotAt),policy_exceptions:policyExceptionSummary(s),kpi_v21:canonicalKpi(s,snapshotAt,snapshotRevision),
+      delete_modes:["normal","emergency"],
       manual_assets:{unmerged:Number(first(s,"SELECT COUNT(*) AS n FROM pdam_manual_asset WHERE merged_at=0")?.n||0),total:Number(first(s,"SELECT COUNT(*) AS n FROM pdam_manual_asset")?.n||0)}});
   }
   if(operation==="ack"){
@@ -3779,7 +3812,7 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
       const deletion=deleteRequest(s,key);
       if(deletion){
         if(b.delete_v1!==true)return fail(409,"PDA_DELETE_UNSUPPORTED");
-        if(int(b.reapproval_ack)===Number(reset.revision)&&b.reapproval_local_idle===true&&b.delete_local_idle===true)return finishDeletion(s,key,d,Number(reset.revision));
+        if(int(b.reapproval_ack)===Number(reset.revision)&&b.reapproval_local_idle===true&&b.delete_local_idle===true)return finishDeletion(s,key,d,Number(reset.revision),str(reset.actor)||"pda-ack");
         return ok({device_key:key,reapproval_pending:true,reapproval_revision:Number(reset.revision),delete_pending:true});
       }
       if(!Number(reset.ack_at)&&int(b.reapproval_ack)===Number(reset.revision)&&b.reapproval_local_idle===true){

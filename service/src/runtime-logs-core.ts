@@ -371,8 +371,12 @@ export async function handleRuntimeLogCoreRequest(
                 String(previous.boundary_id || "") === String(incoming.boundary_id || "") &&
                 String(previous.bundle_id || "") === String(incoming.bundle_id || "") &&
                 String(prevPayload?.date || "") === String(incPayload?.date || "");
+              const prevContentHash = String(prevPayload?.content_sha256 || "").toLowerCase();
+              const incContentHash = String(incPayload?.content_sha256 || "").toLowerCase();
+              const contentHashOk = !prevContentHash || !incContentHash || prevContentHash === incContentHash;
               sameImmutablePayload =
                 sameIdentity &&
+                contentHashOk &&
                 Array.isArray(prevPayload?.events) &&
                 Array.isArray(incPayload?.events) &&
                 JSON.stringify(prevPayload.events) === JSON.stringify(incPayload.events);
@@ -639,14 +643,17 @@ export async function handleRuntimeLogCoreRequest(
   if (request.method === "GET" && url.pathname === "/runtime-logs/launcher-archive-status") {
     const bundleId = String(url.searchParams.get("bundle_id") || "").trim().toLowerCase();
     const deviceKey = String(url.searchParams.get("device_key") || "").trim().toLowerCase();
-    if (!/^[a-f0-9]{32,64}$/.test(bundleId) || !/^[a-f0-9]{64}$/.test(deviceKey)) {
+    const contentSha256 = String(url.searchParams.get("content_sha256") || "").trim().toLowerCase();
+    if (!/^[a-f0-9]{32,64}$/.test(bundleId) || !/^[a-f0-9]{64}$/.test(deviceKey)
+        || (contentSha256 && !/^[a-f0-9]{64}$/.test(contentSha256))) {
       return response({ error: "INVALID_LAUNCHER_ARCHIVE_RECEIPT" }, 400);
     }
     const row = state.storage.sql.exec<SqlRow>(
       "SELECT drive_file_id, drive_synced_at, content_text FROM runtime_log_buffer WHERE bundle_id = ? LIMIT 1",
       bundleId,
     ).toArray()[0];
-    if (!row) return response({ status: "NOT_FOUND", archived: false }, 404);
+    if (!row) return response({ status: "NOT_FOUND", archived: false, content_verified: false }, 404);
+    let storedHash = "";
     try {
       const log = JSON.parse(String(row.content_text || "")) as Record<string, unknown>;
       const device = log.device && typeof log.device === "object"
@@ -654,13 +661,29 @@ export async function handleRuntimeLogCoreRequest(
       if (String(log.actor && typeof log.actor === "object"
           ? (log.actor as Record<string, unknown>).user_id : "") !== "launcher-system"
           || String(device.device_key || "").toLowerCase() !== deviceKey) {
-        return response({ status: "NOT_FOUND", archived: false }, 404);
+        return response({ status: "NOT_FOUND", archived: false, content_verified: false }, 404);
       }
+      const payload = log.payload && typeof log.payload === "object"
+        ? log.payload as Record<string, unknown> : {};
+      storedHash = String(payload.content_sha256 || "").trim().toLowerCase();
     } catch {
-      return response({ status: "NOT_FOUND", archived: false }, 404);
+      return response({ status: "NOT_FOUND", archived: false, content_verified: false }, 404);
+    }
+    if (contentSha256 && storedHash && storedHash !== contentSha256) {
+      return response({
+        status: "CONFLICT",
+        archived: false,
+        content_verified: false,
+        error: "LAUNCHER_LOG_CONTENT_MISMATCH",
+      }, 409);
     }
     const archived = Boolean(row.drive_file_id && row.drive_synced_at);
-    return response({ status: archived ? "DRIVE_SYNCED" : "BUFFERED", archived });
+    const contentVerified = Boolean(contentSha256 && storedHash && storedHash === contentSha256);
+    return response({
+      status: archived ? "DRIVE_SYNCED" : "BUFFERED",
+      archived,
+      content_verified: contentVerified,
+    });
   }
 
   if (request.method === "GET" && url.pathname === "/runtime-logs/pending-drive") {

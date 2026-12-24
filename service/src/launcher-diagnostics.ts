@@ -125,20 +125,33 @@ async function processLauncherDiagnosticLog(
     if (env.APP_ENV !== "beta") return json({ error: "NOT_FOUND" }, 404);
     const deviceKey = String(url.searchParams.get("device_key") || "").trim().toLowerCase();
     const bundleId = String(url.searchParams.get("bundle_id") || "").trim().toLowerCase();
-    if (!DEVICE_KEY_RE.test(deviceKey) || !/^[a-f0-9]{32,64}$/.test(bundleId)) {
+    const contentSha256 = String(url.searchParams.get("content_sha256") || "").trim().toLowerCase();
+    if (!DEVICE_KEY_RE.test(deviceKey) || !/^[a-f0-9]{32,64}$/.test(bundleId)
+        || (contentSha256 && !/^[a-f0-9]{64}$/.test(contentSha256))) {
       return json({ error: "INVALID_LAUNCHER_RECEIPT_QUERY" }, 400);
     }
     if (!(await isRegisteredDevice(env, deviceKey))) {
       return json({ error: "PDA_NOT_REGISTERED" }, 403);
     }
     const core = env.INVENTORY_CORE.get(env.INVENTORY_CORE.idFromName(CORE_NAME));
+    const query = `device_key=${encodeURIComponent(deviceKey)}&bundle_id=${encodeURIComponent(bundleId)}`
+      + (contentSha256 ? `&content_sha256=${encodeURIComponent(contentSha256)}` : "");
     const result = await core.fetch(
-      `https://inventory-core.internal/runtime-logs/launcher-archive-status?device_key=${encodeURIComponent(deviceKey)}&bundle_id=${encodeURIComponent(bundleId)}`,
+      `https://inventory-core.internal/runtime-logs/launcher-archive-status?${query}`,
     );
-    const receipt = await result.json() as { status?: string; archived?: boolean };
+    const receipt = await result.json() as { status?: string; archived?: boolean; content_verified?: boolean; error?: string };
+    if (result.status === 409) {
+      return json({
+        status: "CONFLICT",
+        archived: false,
+        content_verified: false,
+        error: String(receipt.error || "LAUNCHER_LOG_CONTENT_MISMATCH"),
+      }, 409);
+    }
     return json({
       status: result.ok ? (receipt.archived === true ? "DRIVE_SYNCED" : "BUFFERED") : "NOT_FOUND",
       archived: result.ok && receipt.archived === true,
+      content_verified: result.ok && receipt.content_verified === true,
     }, result.status === 404 ? 404 : result.ok ? 200 : 503);
   }
   if (request.method !== "POST" || url.pathname !== "/api/pda/launcher/logs") return null;
@@ -176,10 +189,12 @@ async function processLauncherDiagnosticLog(
   const packageName = text(device.package, 120);
   const boundaryId = text(input.boundary_id, 180);
   const generatedAt = text(input.generated_at, 80);
+  const contentSha256 = text(input.content_sha256, 64).toLowerCase();
 
   if (!DEVICE_KEY_RE.test(deviceKey)
       || packageName !== "vn.supra.pdalauncher"
-      || !BOUNDARY_RE.test(boundaryId)) {
+      || !BOUNDARY_RE.test(boundaryId)
+      || (contentSha256 && !/^[a-f0-9]{64}$/.test(contentSha256))) {
     return json({ error: "INVALID_LAUNCHER_LOG_IDENTITY" }, 400);
   }
 
@@ -242,6 +257,7 @@ async function processLauncherDiagnosticLog(
           archive_date_vn: archiveDateVn,
           event_time_unverified: eventTimeUnverified,
           upload_window: text(payload.upload_window, 80),
+          ...(contentSha256 ? { content_sha256: contentSha256 } : {}),
           summary,
           events,
           privacy: {

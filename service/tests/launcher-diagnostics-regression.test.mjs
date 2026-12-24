@@ -323,7 +323,7 @@ test("Pack2 B: real DO SQLite buffer handles auto->manual/post-OTA/unverified-cl
     env,
   );
   assert.equal(st1.status, 200);
-  assert.deepEqual(await st1.json(), { status: "BUFFERED", archived: false });
+  assert.deepEqual(await st1.json(), { status: "BUFFERED", archived: false, content_verified: false });
 
   // 2. Direct upsert replay with manual reason, manual window, post-OTA 0.4.15, different generated_at -> idempotent 200 (NOT 409!)
   const replayEnvelope = {
@@ -395,7 +395,7 @@ test("Pack2 B: real DO SQLite buffer handles auto->manual/post-OTA/unverified-cl
     env,
   );
   assert.equal(st2.status, 200);
-  assert.deepEqual(await st2.json(), { status: "DRIVE_SYNCED", archived: true });
+  assert.deepEqual(await st2.json(), { status: "DRIVE_SYNCED", archived: true, content_verified: false });
 
   // 5. Non-Launcher WEB log integrity is NOT relaxed
   const webBundle = "9".repeat(32);
@@ -464,6 +464,66 @@ test("Pack2 B: real DO SQLite buffer handles auto->manual/post-OTA/unverified-cl
   const rColBody = await rCol.json();
   assert.equal(rColBody.error, "LAUNCHER_LOG_BUNDLE_CONFLICT");
   assert.equal(rColBody.message, undefined, "must not expose raw internal exception message");
+
+  // 7. Content-verified receipt: A with content_sha256 stored; matching hash verifies true,
+  //    colliding file B (same bundle_id, different content_sha256) gets 409 LAUNCHER_LOG_CONTENT_MISMATCH.
+  const dev3 = "8".repeat(64);
+  const bundle3 = "a".repeat(32);
+  const hashA = "1".repeat(64);
+  const hashB = "2".repeat(64);
+  const env3 = {
+    ...env,
+    INVENTORY_CORE: {
+      idFromName: () => "core-id",
+      get: () => ({
+        fetch: async (url, init) => {
+          const u = new URL(url);
+          if (u.pathname === "/pda-registry/status") {
+            return new Response(JSON.stringify({ registered: u.searchParams.get("device_key") === dev3 }), { status: 200 });
+          }
+          const handled = await handleRuntimeLogCoreRequest(state, new Request(url, init));
+          return handled || new Response(JSON.stringify({ error: "not_found" }), { status: 404 });
+        },
+      }),
+    },
+  };
+  const upA = await handleLauncherDiagnosticLog(new Request("https://inventory.supra.cc.cd/api/pda/launcher/logs", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-supra-launcher-log-version": "1" },
+    body: JSON.stringify({
+      schema: "supra-launcher-log-v1",
+      reason: "manual_diagnostic_upload",
+      generated_at: "2026-12-24T12:00:00.000Z",
+      bundle_id: bundle3,
+      content_sha256: hashA,
+      boundary_id: `launcher:${dev3.slice(0, 16)}:2026-12-24:s1230`,
+      device: { device_key: dev3, package: "vn.supra.pdalauncher", version_name: "0.4.15", version_code: 415 },
+      payload: { date: "2026-12-24", upload_window: "manual", summary: {}, events: [{ ts: "2026-12-24T05:30:00.000Z", event: "alpha" }] },
+    }),
+  }), env3);
+  assert.equal(upA.status, 202);
+  const row3 = db.prepare("SELECT log_id FROM runtime_log_buffer WHERE bundle_id=?").get(bundle3);
+  await handleRuntimeLogCoreRequest(state, new Request("https://inventory-core.internal/runtime-logs/mark-drive", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ log_id: row3.log_id, drive_file_id: "drive-file-a" }),
+  }));
+  const stMatch = await handleLauncherDiagnosticLog(
+    new Request(`https://inventory.supra.cc.cd/api/pda/launcher/logs/status?device_key=${dev3}&bundle_id=${bundle3}&content_sha256=${hashA}`),
+    env3,
+  );
+  assert.equal(stMatch.status, 200);
+  assert.deepEqual(await stMatch.json(), { status: "DRIVE_SYNCED", archived: true, content_verified: true });
+
+  const stMismatch = await handleLauncherDiagnosticLog(
+    new Request(`https://inventory.supra.cc.cd/api/pda/launcher/logs/status?device_key=${dev3}&bundle_id=${bundle3}&content_sha256=${hashB}`),
+    env3,
+  );
+  assert.equal(stMismatch.status, 409);
+  const stMismatchBody = await stMismatch.json();
+  assert.equal(stMismatchBody.error, "LAUNCHER_LOG_CONTENT_MISMATCH");
+  assert.equal(stMismatchBody.archived, false);
+  assert.equal(stMismatchBody.content_verified, false);
 
   db.close();
 });

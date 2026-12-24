@@ -1960,6 +1960,28 @@ test("Pack2 A: dotted/role-prefixed employee codes, multi-MNV same PDA, same MNV
     assert.equal(retryOk.status, 200);
     assert.equal(retryOk.body.employee_code, "nv.100");
     assert.equal(retryOk.body.loan_rev, ret.body.loan_rev + 1);
+
+    // 5. Multiple numeric MNVs (e.g. 100, 200) on same PDA + lost response reconciliation -> no duplicate loan
+    f.db.prepare("INSERT INTO users(user_id,employee_code,display_name,contractor_name,role,status) VALUES(?,?,?,?,?,?)")
+      .run("picker:100", "100", "Numeric 100", "SUPRA", "PICKER", "ACTIVE");
+    f.db.prepare("INSERT INTO users(user_id,employee_code,display_name,contractor_name,role,status) VALUES(?,?,?,?,?,?)")
+      .run("picker:200", "200", "Numeric 200", "SUPRA", "PICKER", "ACTIVE");
+    const stRev2 = f.db.prepare("SELECT state_rev FROM pdam_device WHERE device_key=?").get(f.key).state_rev;
+    const ret2 = await f.admin("force-return", { device_key: f.key, reason: "clear before numeric", idempotency_key: "pack2a-ret-2", expected_revision: stRev2 });
+    assert.equal(ret2.status, 200);
+    const b100 = await f.device("borrow", { employee_code: "100", expected_revision: ret2.body.loan_rev });
+    assert.equal(b100.status, 200);
+    assert.equal(b100.body.employee_code, "100");
+    // Simulated lost response: second borrow attempt with old expected_revision must NOT create a duplicate loan
+    const dup100 = await f.device("borrow", { employee_code: "100", expected_revision: ret2.body.loan_rev });
+    assert.equal(dup100.status, 409);
+    const afterSync = await f.device("sync", {});
+    assert.equal(afterSync.body.session, b100.body.session);
+    assert.equal(afterSync.body.employee_code, "100");
+    // Another valid numeric MNV (200) cannot overwrite active loan of 100 on same PDA
+    const b200WhileBusy = await f.device("borrow", { employee_code: "200", expected_revision: b100.body.loan_rev });
+    assert.equal(b200WhileBusy.status, 409);
+    assert.equal(b200WhileBusy.body.error_code, "PDA_ALREADY_BORROWED");
   } finally {
     f.db.close();
   }
@@ -2060,19 +2082,53 @@ test("Pack2 C: normal delete vs emergency revoke, manual tombstone/re-add/CAS/po
     assert.equal(offDel.status, 409);
     assert.equal(offDel.body.error, "PDA_OFFLINE_REQUIRES_EMERGENCY");
 
-    // Device A syncs with delete_v1=true -> now online & safe -> normal delete succeeds
+    // Device A syncs with delete_v1=true -> normal delete issues safe-delete request (never deletes on Online flag alone)
     await f.device("sync", { delete_v1: true });
     const revA2 = f.db.prepare("SELECT state_rev FROM pdam_device WHERE device_key=?").get(f.key).state_rev;
+    // soft-delete without recall/emergency intent is blocked
+    const softNoIntent = await m1("soft-delete", { device_key: f.key, expected_revision: revA2, reason: "bypass try", idempotency_key: "pack2c-soft-noid-1" });
+    assert.equal(softNoIntent.status, 409);
+    assert.equal(softNoIntent.body.error, "EMERGENCY_INTENT_REQUIRED");
+
     const normDel = await m1("delete-device", { device_key: f.key, serial: "SYNTHETIC-A", expected_revision: revA2, idempotency_key: "pack2c-norm-a-1" });
     assert.equal(normDel.status, 200);
-    assert.equal(normDel.body.deleted, true);
+    assert.equal(normDel.body.deleted, false);
+    assert.equal(normDel.body.pending, true);
+    assert.equal(normDel.body.delete_pending, true);
     assert.equal(normDel.body.mode, "normal");
+    assert.equal(normDel.body.server_revoked, false);
+    assert.equal(normDel.body.device_acknowledged, false);
+    // Device A still registered while waiting for PDA ACK (e.g. if PDA went offline right after heartbeat)
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_device WHERE device_key=?").get(f.key).n, 1);
+
+    // If PDA reports unsent local journal/offline loan (reapproval_local_idle=false), delete request is cancelled safely
+    const cancelSync = await f.device("sync", { reapproval_v1: true, delete_v1: true, reapproval_local_idle: false });
+    assert.equal(cancelSync.status, 200);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_delete_request WHERE device_key=?").get(f.key).n, 0);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_device WHERE device_key=?").get(f.key).n, 1);
+
+    // Re-issue normal delete and confirm from PDA with exact revision + local idle ACK -> finalized with device_acknowledged=true
+    const revA3 = f.db.prepare("SELECT state_rev FROM pdam_device WHERE device_key=?").get(f.key).state_rev;
+    const normDel2 = await m1("delete-device", { device_key: f.key, serial: "SYNTHETIC-A", expected_revision: revA3, idempotency_key: "pack2c-norm-a-2" });
+    assert.equal(normDel2.status, 200);
+    assert.equal(normDel2.body.pending, true);
+    const ackDel = await f.device("sync", {
+      reapproval_v1: true,
+      delete_v1: true,
+      reapproval_ack: normDel2.body.revision,
+      reapproval_local_idle: true,
+      delete_local_idle: true,
+    });
+    assert.equal(ackDel.status, 200);
+    assert.equal(ackDel.body.deleted, true);
+    assert.equal(ackDel.body.server_revoked, true);
+    assert.equal(ackDel.body.device_acknowledged, true);
     // Physical asset retained with device_key cleared
     const retainedA = f.db.prepare("SELECT device_key, asset_state FROM pdam_asset WHERE serial='SYNTHETIC-A'").get();
     assert.equal(retainedA.device_key, "");
     assert.equal(retainedA.asset_state, "AVAILABLE");
 
-    // --- 4. Enrolled PDA with active loan: normal delete rejected, emergency revoke succeeds, preserves journal, no Picker revoke ---
+    // --- 4. Enrolled PDA with active loan: normal delete & soft-delete rejected, emergency revoke succeeds, replay across new client_id succeeds ---
     await f.device("sync", { delete_v1: true }, f.keyB, f.tokenB);
     const loanB = await f.device("borrow", { employee_code: "NV001", expected_revision: 0 }, f.keyB, f.tokenB);
     assert.equal(loanB.status, 200);
@@ -2080,20 +2136,28 @@ test("Pack2 C: normal delete vs emergency revoke, manual tombstone/re-add/CAS/po
     const normBorrowed = await m1("delete-device", { device_key: f.keyB, serial: "SYNTHETIC-B", expected_revision: revB });
     assert.equal(normBorrowed.status, 409);
     assert.equal(normBorrowed.body.error, "ACTIVE_LOAN");
+    const softBorrowed = await m1("soft-delete", { device_key: f.keyB, expected_revision: revB, reason: "try bypass", idempotency_key: "pack2c-soft-loan-1" });
+    assert.equal(softBorrowed.status, 409);
+    assert.equal(softBorrowed.body.error, "ACTIVE_LOAN");
 
-    const emergB = await m1("delete-device", {
+    const emergPayload = {
       device_key: f.keyB,
       serial: "SYNTHETIC-B",
       expected_revision: revB,
       mode: "emergency",
       reason: "PDA thất lạc ngoài kho",
       idempotency_key: "pack2c-emerg-b-1",
-    });
+    };
+    const emergB = await m1("delete-device", emergPayload);
     assert.equal(emergB.status, 200);
     assert.equal(emergB.body.deleted, true);
     assert.equal(emergB.body.mode, "emergency");
     assert.equal(emergB.body.server_revoked, true);
     assert.equal(emergB.body.device_acknowledged, false);
+    // Replay from a different client_id (simulated Manager crash/restart) succeeds idempotently
+    const emergBReplayNewClient = await m2("delete-device", emergPayload);
+    assert.equal(emergBReplayNewClient.status, 200);
+    assert.equal(emergBReplayNewClient.body.delete_revision, emergB.body.delete_revision);
     // Old credential revoked, no Picker revoke enqueued by MNV
     assert.equal((await f.device("sync", { delete_v1: true }, f.keyB, f.tokenB)).body.error, "PDA_CREDENTIAL_REVOKED");
     assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_picker_revoke_outbox").get().n, 0);
