@@ -9,10 +9,10 @@ type Body = Record<string, unknown>;
 type Result = {status:number; body:unknown};
 class RollbackResult extends Error{result:Result;constructor(result:Result){super("ROLLBACK");this.result=result;}}
 const keyRe=/^[a-f0-9]{64}$/;
-const employeeRe=/^[A-Za-z0-9_-]{1,64}$/;
+const employeeRe=/^[A-Za-z0-9._-]{1,64}$/;
 // Operational loan lookup accepts an Inventory user_id with its role prefix
-// (for example root:borrower) as well as an MNV/employee code.
-const employeeLookupRe=/^(?:[A-Za-z0-9_-]{1,64}:)?[A-Za-z0-9_-]{1,64}$/;
+// (for example root:borrower) as well as an MNV/employee code (including dots, matching hr-sync).
+const employeeLookupRe=/^(?:[A-Za-z0-9_-]{1,64}:)?[A-Za-z0-9._-]{1,64}$/;
 const uuidRe=/^[a-f0-9-]{36}$/i;
 const packageRe=/^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+$/;
 const ready=new WeakSet<DurableObjectState>();
@@ -687,10 +687,26 @@ function syncCanonicalFromDevice(s:DurableObjectState,d:Row,actor:string,request
   return writeCanonicalAsset(s,{serial:str(d.serial),device_key:str(d.device_key),asset_state:state,physical_state:c,employee_code:str(d.employee),loan_session_id:str(d.session),request_id:requestId,actor,rule});
 }
 
-function projectionKey(s:DurableObjectState,key:string){return first(s,"SELECT serial FROM pdam_manual_projection WHERE snapshot_key=?",key);}
+function projectionKey(s:DurableObjectState,key:string){return first(s,"SELECT serial,state_rev,retired FROM pdam_manual_projection WHERE snapshot_key=?",key);}
 function publishManualAsset(s:DurableObjectState,serial:string):void{
   const q=s.storage.sql,existing=first(s,"SELECT * FROM pdam_manual_projection WHERE serial=?",serial);
-  if(existing){q.exec("UPDATE pdam_manual_projection SET state_rev=? WHERE serial=? AND retired=0",bump(s),serial);return;}
+  if(existing){
+    if(Number(existing.retired)===0){
+      q.exec("UPDATE pdam_manual_projection SET state_rev=? WHERE serial=? AND retired=0",bump(s),serial);
+      return;
+    }
+    // Re-adding a previously deleted/retired manual serial: record a tombstone
+    // for the old snapshot_key so stale caches drop it and old replays cannot
+    // target the re-added asset, then assign a fresh snapshot_key.
+    const oldKey=str(existing.snapshot_key);
+    if(oldKey&&!first(s,"SELECT device_key FROM pdam_device_deleted WHERE device_key=?",oldKey)){
+      q.exec("INSERT INTO pdam_device_deleted(device_key,state_rev,session_revision) VALUES(?,?,0)",oldKey,bump(s));
+    }
+    let freshKey=randomKey();
+    while(projectionKey(s,freshKey)||device(s,freshKey)||first(s,"SELECT key FROM app_config WHERE key=?","pda_registry:"+freshKey)||first(s,"SELECT device_key FROM pdam_device_deleted WHERE device_key=?",freshKey))freshKey=randomKey();
+    q.exec("UPDATE pdam_manual_projection SET snapshot_key=?,state_rev=?,retired=0 WHERE serial=?",freshKey,bump(s),serial);
+    return;
+  }
   let key=randomKey();
   while(projectionKey(s,key)||device(s,key)||first(s,"SELECT key FROM app_config WHERE key=?","pda_registry:"+key)||first(s,"SELECT device_key FROM pdam_device_deleted WHERE device_key=?",key))key=randomKey();
   q.exec("INSERT INTO pdam_manual_projection(serial,snapshot_key,state_rev) VALUES(?,?,?)",serial,key,bump(s));
@@ -742,8 +758,11 @@ function mergeManualAsset(s:DurableObjectState,serialInput:unknown,deviceKey:str
   // original asset_id and never creating a duplicate row for the same serial.
   const model=str(modelInput).trim().slice(0,120),manualModel=str(row.model).trim(),backfilled=!!model&&!manualModel;
   if(backfilled)s.storage.sql.exec("UPDATE pdam_manual_asset SET model=? WHERE serial=?",model,serial);
-  const asset=first(s,"SELECT model FROM pdam_asset WHERE serial=?",serial);
-  if(asset&&!str(asset.model)&&(model||manualModel))s.storage.sql.exec("UPDATE pdam_asset SET model=? WHERE serial=?",model||manualModel,serial);
+  const asset=first(s,"SELECT model,device_key FROM pdam_asset WHERE serial=?",serial);
+  if(asset){
+    if(!str(asset.model)&&(model||manualModel))s.storage.sql.exec("UPDATE pdam_asset SET model=? WHERE serial=?",model||manualModel,serial);
+    if(!str(asset.device_key))s.storage.sql.exec("UPDATE pdam_asset SET device_key=? WHERE serial=?",deviceKey,serial);
+  }
   if(first(s,"SELECT serial FROM pdam_manual_projection WHERE serial=? AND retired=0",serial))s.storage.sql.exec("UPDATE pdam_manual_projection SET retired=1,state_rev=? WHERE serial=?",bump(s),serial);
   auditAdmin(s,actor,"manual-asset-merge",deviceKey,serial,"merged from manual asset",-1,Number(first(s,"SELECT state_rev FROM pdam_device WHERE device_key=?",deviceKey)?.state_rev||0),"",{condition_state:state,model_backfilled:backfilled});
   return undefined;
@@ -1471,21 +1490,25 @@ function finalizeDeletion(s:DurableObjectState,key:string,input:Row,actor:string
   const q=s.storage.sql;
   let d=input,loanRev=Number(d.loan_rev),sessionRevision=Number(d.session_revision||0)+1;
   if(str(d.session)){
-    loanRev=addLoanEvent(s,d,true,Date.now(),reason);
+    const hasVerifiedBinding=!!first(s,"SELECT 1 FROM pdam_loan_session_binding WHERE loan_session_id=? AND device_key=? AND verified=1",str(d.session),key);
+    loanRev=addLoanEvent(s,d,true,Date.now(),reason,"FORCE_RETURN",returnedByLabel("manager",actor),!hasVerifiedBinding);
     d={...d,session:"",employee:"",full_name:"",contractor:"",borrowed_at:0,return_pending:0,loan_rev:loanRev};
     q.exec("UPDATE pdam_device SET session='',employee='',full_name='',contractor='',borrowed_at=0,return_pending=0,loan_rev=? WHERE device_key=?",loanRev,key);
   }
   const deleteRevision=bump(s,true);
   q.exec("INSERT INTO pdam_delete_receipt(device_key,credential_hash,revision,loan_rev) VALUES(?,?,?,?) ON CONFLICT(device_key,credential_hash) DO UPDATE SET revision=excluded.revision,loan_rev=excluded.loan_rev",key,str(d.credential_hash),deleteRevision,loanRev);
-  // Remove live registration, individual rules and command targets; never delete immutable completed loan events.
+  // Remove live registration, individual rules and command targets; never delete
+  // immutable completed loan events, offline journal audit, or physical pdam_asset.
   for(const table of ["pdam_policy","pdam_package_deny","pdam_pending_device","pdam_maintenance_cap","pdam_telemetry_v1","pdam_repair_intent","pdam_owner_maintenance","pdam_timed_lock","pdam_notice_target","pdam_apk_target","pdam_apk_remove_target","pdam_reapproval","pdam_reapproval_cap","pdam_delete_request","pdam_delete_cap","pdam_condition","pdam_device_otp_key"]){
     q.exec("DELETE FROM "+table+" WHERE device_key=?",key);
   }
   q.exec("DELETE FROM pdam_setup_ticket WHERE device_key=? OR serial=?",key,str(d.serial));
   q.exec("DELETE FROM app_config WHERE key=?","pda_registry:"+key);
   q.exec("DELETE FROM pdam_device WHERE device_key=?",key);
+  // Retain physical asset after unregistration, clearing only the revoked registration & loan binding.
+  q.exec("UPDATE pdam_asset SET device_key='',employee_code='',loan_session_id='',asset_state=CASE WHEN asset_state='LENT_OUT' THEN 'AVAILABLE' ELSE asset_state END,asset_revision=asset_revision+1,updated_at=? WHERE device_key=?",Date.now(),key);
   q.exec("INSERT INTO pdam_device_deleted(device_key,state_rev,session_revision) VALUES(?,?,?) ON CONFLICT(device_key) DO UPDATE SET state_rev=excluded.state_rev,session_revision=excluded.session_revision",key,deleteRevision,sessionRevision);
-  return ok({device_key:key,deleted:true,delete_revision:deleteRevision,session_revision:sessionRevision,reason});
+  return ok({device_key:key,deleted:true,delete_revision:deleteRevision,state_rev:deleteRevision,loan_rev:loanRev,session_revision:sessionRevision,reason,server_revoked:true,device_acknowledged:false});
 }
 function finishDeletion(s:DurableObjectState,key:string,d:Row,_revision:number):Result{
   return finalizeDeletion(s,key,d,"admin device recovery");
@@ -2129,29 +2152,66 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
   }
   if(operation==="delete-device"){
     if(!maintenanceActor(s,actor,authHash))return fail(403,"AUTH_DENIED");
+    const modeRaw=str(b.mode).trim().toLowerCase();
+    const mode=modeRaw||"normal";
+    if(mode!=="normal"&&mode!=="emergency")return fail(400,"INVALID_DELETE_MODE");
+    const idemKey=str(b.idempotency_key).trim();
+    if(idemKey&&!/^[A-Za-z0-9._:-]{8,128}$/.test(idemKey))return fail(400,"IDEMPOTENCY_KEY_REQUIRED");
+    if(idemKey){
+      const prior=first(s,"SELECT * FROM pdam_idempotency WHERE key=?",idemKey),hash=requestHash(b);
+      if(prior){
+        if(str(prior.actor)!==actor||str(prior.operation)!==operation||str(prior.request_hash)!==hash)return fail(409,"IDEMPOTENCY_CONFLICT");
+        return {status:Number(prior.status),body:JSON.parse(str(prior.response_json))};
+      }
+    }
     const proj=key?projectionKey(s,key):undefined;
     if(proj){
+      if(Number(proj.retired)===1)return fail(409,"PDA_STATE_CHANGED");
       const serial=str(proj.serial);
-      if(str(b.serial)&&str(b.serial)!==serial)return fail(409,"PDA_STATE_CHANGED");
-      const rev=bump(s),reason=str(b.reason).trim()||"admin manual asset delete";
+      if((str(b.serial)&&str(b.serial)!==serial)||int(b.expected_revision)!==Number(proj.state_rev))return fail(409,"PDA_STATE_CHANGED");
+      const reason=str(b.reason).trim()||"admin manual asset delete";
+      if(reason.length>500||/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(reason))return fail(400,"INVALID_REASON");
+      const rev=bump(s);
       q.exec("UPDATE pdam_manual_projection SET retired=1,state_rev=? WHERE snapshot_key=?",rev,key);
       q.exec("DELETE FROM pdam_manual_asset WHERE serial=?",serial);
       q.exec("DELETE FROM pdam_asset WHERE serial=? AND device_key=''",serial);
-      auditAdmin(s,actor,"delete-device",key,serial,reason,int(b.expected_revision),rev,str(b.idempotency_key),{manual_asset:true});
-      return ok({device_key:key,serial,deleted:true,delete_revision:rev,state_rev:rev});
+      auditAdmin(s,actor,"delete-device",key,serial,reason,int(b.expected_revision),rev,idemKey,{manual_asset:true,mode});
+      const result=ok({device_key:key,serial,deleted:true,delete_revision:rev,state_rev:rev,manual_asset:true,mode,reason});
+      if(idemKey)storeIdempotent(s,actor,operation,b,idemKey,result);
+      return result;
     }
     const d=device(s,key);
     if(!d||!keyRe.test(key))return fail(404,"PDA_NOT_REGISTERED");
     if(reapproval(s,key))return fail(409,"PDA_REAPPROVAL_PENDING");
     if(int(b.expected_revision)!==Number(d.state_rev)||str(b.serial)!==str(d.serial))return fail(409,"PDA_STATE_CHANGED");
-    // Deletion is a terminal, immediate operation. It is not a second
-    // reapproval handshake, and it is not blocked by a busy APK/maintenance
-    // state: the Owner's recovery action closes the loan and revokes the
-    // credential in one transaction.
     const reason=str(b.reason).trim();
     if(reason&&(reason.length>500||/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(reason)))return fail(400,"INVALID_REASON");
-    const result=finalizeDeletion(s,key,d,actor,reason||"admin device recovery");
-    if(result.status===200){const body=result.body as Body;auditAdmin(s,actor,"delete-device",key,str(d.serial),reason||"admin device recovery",int(b.expected_revision),Number(body.delete_revision||0),str(b.idempotency_key),{loan_rev:Number(body.loan_rev||0),session_revision:Number(body.session_revision||0)});}
+    if(mode==="normal"){
+      // Normal delete is strictly for safe, idle, online, delete-capable PDAs.
+      // Never auto-upgrade a normal delete request into emergency revoke.
+      if(str(d.session))return fail(409,"ACTIVE_LOAN");
+      if(Number(d.return_pending)===1)return fail(409,"RETURN_PENDING");
+      if(str(d.conflict_session))return fail(409,"OFFLINE_CONFLICT_PENDING");
+      if(first(s,"SELECT 1 FROM pdam_offline_journal WHERE device_key=? AND pending_reconciliation=1 LIMIT 1",key))return fail(409,"OFFLINE_JOURNAL_PENDING");
+      if(deletionBusy(s,key,d))return fail(409,"PDA_NOT_IDLE");
+      const conn=connectivityFor(s,d);
+      if(!conn.online||!first(s,"SELECT device_key FROM pdam_delete_cap WHERE device_key=?",key))return fail(409,"PDA_OFFLINE_REQUIRES_EMERGENCY");
+    }else{
+      // Emergency revoke requires explicit reason + idempotency_key.
+      if(!reason)return fail(400,"REASON_REQUIRED");
+      if(!idemKey)return fail(400,"IDEMPOTENCY_KEY_REQUIRED");
+    }
+    const hadActiveLoan=!!str(d.session);
+    const effectiveReason=reason||(mode==="emergency"?"emergency device revoke":"admin device delete");
+    const result=finalizeDeletion(s,key,d,actor,effectiveReason);
+    if(result.status===200){
+      const body=result.body as Body;
+      const outBody={...body,mode};
+      const outResult={status:200,body:outBody};
+      auditAdmin(s,actor,"delete-device",key,str(d.serial),effectiveReason,int(b.expected_revision),Number(body.delete_revision||0),idemKey,{mode,had_active_loan:hadActiveLoan,loan_rev:Number(body.loan_rev||0),session_revision:Number(body.session_revision||0),server_revoked:true,device_acknowledged:false});
+      if(idemKey)storeIdempotent(s,actor,operation,b,idemKey,outResult);
+      return outResult;
+    }
     return result;
   }
   if(operation==="reset-device-approval"){
@@ -2246,7 +2306,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     const deleted=q.exec<Row>("SELECT device_key,state_rev FROM pdam_device_deleted WHERE state_rev>? ORDER BY state_rev LIMIT 100",stateCursor).toArray();
     // A legacy Manager cannot apply removal from its SQLite snapshot.
     // Never silently advance its cursor beyond an unapplied deletion.
-    const manual=q.exec<Row>("SELECT p.*,a.model,a.note,a.condition_state,a.broken,a.damaged,a.review_required AS manual_review_required,c.asset_id,c.asset_state,c.exterior,c.review_required AS canonical_review_required,c.asset_revision FROM pdam_manual_projection p JOIN pdam_manual_asset a ON a.serial=p.serial LEFT JOIN pdam_asset c ON c.serial=a.serial WHERE p.state_rev>? AND (?=1 OR ?>0 OR p.retired=0) ORDER BY p.state_rev LIMIT 100",stateCursor,b.delete_v1===true?1:0,stateCursor).toArray();
+    const manual=q.exec<Row>("SELECT p.*,a.model,a.note,a.condition_state,a.broken,a.damaged,a.review_required AS manual_review_required,c.asset_id,c.asset_state,c.exterior,c.review_required AS canonical_review_required,c.asset_revision FROM pdam_manual_projection p LEFT JOIN pdam_manual_asset a ON a.serial=p.serial LEFT JOIN pdam_asset c ON c.serial=p.serial WHERE p.state_rev>? AND (p.retired=1 OR a.serial IS NOT NULL) AND (?=1 OR ?>0 OR p.retired=0) ORDER BY p.state_rev LIMIT 100",stateCursor,b.delete_v1===true?1:0,stateCursor).toArray();
     if((deleted.length||manual.some(r=>Number(r.retired)===1))&&b.delete_v1!==true)return fail(409,"PDA_MANAGER_UPGRADE_REQUIRED");
     const devices=[...live.map(d=>({...safeDevice(s,d),state_rev:Number(d.state_rev)})),...deleted.map(d=>({device_key:d.device_key,state_rev:d.state_rev,deleted:true})),...manual.map(manualProjectionView)].sort((a,b)=>Number(a.state_rev)-Number(b.state_rev)).slice(0,100);
     const delivered=events.length?Number(events[events.length-1].seq):after;
@@ -3136,8 +3196,14 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
       if(!repairIntent(s,m))q.exec("UPDATE pdam_owner_maintenance SET status='ACTIVE_LOAN',updated_at=?,error_code='ACTIVE_LOAN' WHERE request_id=?",Date.now(),str(m.request_id));
     }
     const code=str(b.employee_code).trim(),requested=str(b.session);
-    if(!employeeLookupRe.test(code))return fail(400,"INVALID_EMPLOYEE_CODE");
-    if(offline&&!/^offline:[0-9]{16}$/.test(requested))return fail(400,"INVALID_OFFLINE_SESSION");
+    if(!employeeLookupRe.test(code)){
+      auditBorrowRejection(s,key,"INVALID_EMPLOYEE_CODE",current,"",{});
+      return {status:400,body:{error:"INVALID_EMPLOYEE_CODE",error_code:"INVALID_EMPLOYEE_CODE",current_loan_revision:current}};
+    }
+    if(offline&&!/^offline:[0-9]{16}$/.test(requested)){
+      auditBorrowRejection(s,key,"INVALID_OFFLINE_SESSION",current,"",{});
+      return {status:400,body:{error:"INVALID_OFFLINE_SESSION",error_code:"INVALID_OFFLINE_SESSION",current_loan_revision:current}};
+    }
     if(str(d.conflict_session)&&(Number(d.conflict_discard)||!offline||str(d.conflict_session)!==requested))return rejectEarly("OFFLINE_CONFLICT_PENDING",{conflict_reason:str(d.conflict_reason)||"OFFLINE_CONFLICT_PENDING"});
     // Every rejection keeps the legacy {error} field and adds the same value as
     // error_code plus non-sensitive operational diagnostics. Offline borrows

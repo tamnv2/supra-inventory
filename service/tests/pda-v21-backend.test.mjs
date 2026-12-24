@@ -1912,3 +1912,288 @@ test("Pack1 L10/L11 compat: EXE 1.0.18 SECURITY_LOCK rejected before APK 0.4.14,
     f.db.close();
   }
 });
+
+test("Pack2 A: dotted/role-prefixed employee codes, multi-MNV same PDA, same MNV two PDAs, revision retry, and redacted 400 audit", async () => {
+  const f = createFixture();
+  try {
+    await f.admin("register");
+    await f.admin("enroll", { device_key: f.key, credential_hash: f.hash });
+    await f.admin("enroll", { device_key: f.keyB, credential_hash: f.hashB });
+
+    // Add active user with a dot in employee_code (valid per hr-sync.ts)
+    f.db.prepare("INSERT INTO users(user_id,employee_code,display_name,contractor_name,role,status) VALUES(?,?,?,?,?,?)")
+      .run("picker:nv.100", "nv.100", "Nguyen Van Dot", "SUPRA", "PICKER", "ACTIVE");
+
+    // Directory sync includes dotted employee_code
+    const dirSync = await f.device("sync", { employee_directory: true });
+    assert.equal(dirSync.status, 200);
+    assert.ok(dirSync.body.employee_codes.includes("nv.100"), "employee_codes must include dotted code nv.100");
+
+    // 1. Invalid code returns 400 with structured error_code and redacted audit (no raw employee code)
+    const bad = await f.device("borrow", { employee_code: "bad code!", expected_revision: 0 });
+    assert.equal(bad.status, 400);
+    assert.equal(bad.body.error_code, "INVALID_EMPLOYEE_CODE");
+    assert.equal(bad.body.current_loan_revision, 0);
+    const badAudit = f.db.prepare("SELECT detail_json, reason FROM pdam_admin_audit WHERE device_key=? AND action='borrow-rejected' ORDER BY at DESC LIMIT 1").get(f.key);
+    assert.equal(badAudit.reason, "INVALID_EMPLOYEE_CODE");
+    assert.ok(!badAudit.detail_json.includes("bad code!"), "audit must not store raw employee input");
+
+    // 2. Dotted MNV borrow succeeds on PDA A
+    const bDot = await f.device("borrow", { employee_code: "nv.100", expected_revision: 0 });
+    assert.equal(bDot.status, 200);
+    assert.equal(bDot.body.employee_code, "nv.100");
+
+    // 3. Same MNV on PDA B blocked with EMPLOYEE_LIMIT_REACHED (limit=1)
+    const limitHit = await f.device("borrow", { employee_code: "nv.100", expected_revision: 0 }, f.keyB, f.tokenB);
+    assert.equal(limitHit.status, 409);
+    assert.equal(limitHit.body.error_code, "EMPLOYEE_LIMIT_REACHED");
+
+    // 4. Return PDA A, then borrow with role-prefixed lookup picker:nv.100 after stale expected_revision -> 409 LOAN_REVISION_CONFLICT -> retry once succeeds
+    const stateRev = f.db.prepare("SELECT state_rev FROM pdam_device WHERE device_key=?").get(f.key).state_rev;
+    const ret = await f.admin("force-return", { device_key: f.key, reason: "test return", idempotency_key: "pack2a-ret-1", expected_revision: stateRev });
+    assert.equal(ret.status, 200);
+    const stale = await f.device("borrow", { employee_code: "picker:nv.100", expected_revision: 0 });
+    assert.equal(stale.status, 409);
+    assert.equal(stale.body.error_code, "LOAN_REVISION_CONFLICT");
+    assert.equal(stale.body.current_loan_revision, ret.body.loan_rev);
+    const retryOk = await f.device("borrow", { employee_code: "picker:nv.100", expected_revision: stale.body.current_loan_revision });
+    assert.equal(retryOk.status, 200);
+    assert.equal(retryOk.body.employee_code, "nv.100");
+    assert.equal(retryOk.body.loan_rev, ret.body.loan_rev + 1);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("Pack2 C: normal delete vs emergency revoke, manual tombstone/re-add/CAS/post-merge replay, journal preservation, and two-Manager sync", async () => {
+  const f = createFixture();
+  try {
+    // Register OWNER + two Managers (M1 & M2)
+    f.db.exec("INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Owner Test','ACTIVE','ROOT','owner-c')");
+    const authRes = await f.call("auth", "create", {}, { "x-pdam-actor": "owner-c" });
+    const ownerHash = createHash("sha256").update(authRes.body.token).digest("hex");
+    const m1Id = "11111111-1111-4111-8111-111111111111";
+    const m1 = (op, body = {}, h = ownerHash) => f.call("admin", op, { client_id: m1Id, ...body }, { "x-pdam-actor": "owner-c", "x-pdam-maintenance-auth": h });
+    const m2Id = "22222222-2222-4222-8222-222222222222";
+    const m2 = (op, body = {}) => f.call("admin", op, { client_id: m2Id, ...body }, { "x-pdam-actor": "owner-c", "x-pdam-maintenance-auth": ownerHash });
+    await m1("register");
+    await m2("register");
+
+    // --- 1. Manual asset: add -> sync M1 & M2 -> stale CAS rejected -> delete -> M2 gets tombstone -> re-add same serial ---
+    const add1 = await m1("add-asset", { serial: "MANC001", condition_state: "DAMAGED", asset_state: "DAMAGED_AT_DC", exterior: "GOOD", model: "DT50", note: "broken" });
+    assert.equal(add1.status, 200);
+    const s1 = await m1("sync", { state_cursor: 0, delete_v1: true });
+    const s2Before = await m2("sync", { state_cursor: 0, delete_v1: true });
+    const manRow = s1.body.devices.find((d) => d.serial === "MANC001");
+    assert.ok(manRow && manRow.manual_asset_only === true);
+    assert.ok(s2Before.body.devices.some((d) => d.device_key === manRow.device_key));
+
+    // Stale expected_revision on manual delete -> 409 PDA_STATE_CHANGED
+    const badCas = await m1("delete-device", { device_key: manRow.device_key, serial: "MANC001", expected_revision: manRow.state_rev - 1 });
+    assert.equal(badCas.status, 409);
+    assert.equal(badCas.body.error, "PDA_STATE_CHANGED");
+
+    // Non-OWNER -> 403 AUTH_DENIED
+    const noOwner = await m1("delete-device", { device_key: manRow.device_key, serial: "MANC001", expected_revision: manRow.state_rev }, "");
+    assert.equal(noOwner.status, 403);
+
+    // Valid manual delete with idempotency_key
+    const delMan = await m1("delete-device", {
+      device_key: manRow.device_key,
+      serial: "MANC001",
+      expected_revision: manRow.state_rev,
+      idempotency_key: "pack2c-del-man-1",
+    });
+    assert.equal(delMan.status, 200);
+    assert.equal(delMan.body.deleted, true);
+    assert.equal(delMan.body.manual_asset, true);
+    assert.ok(delMan.body.delete_revision > manRow.state_rev);
+
+    // Idempotent retry after lost response returns exact same delete_revision
+    const delManRetry = await m1("delete-device", {
+      device_key: manRow.device_key,
+      serial: "MANC001",
+      expected_revision: manRow.state_rev,
+      idempotency_key: "pack2c-del-man-1",
+    });
+    assert.equal(delManRetry.status, 200);
+    assert.equal(delManRetry.body.delete_revision, delMan.body.delete_revision);
+
+    // D2: Manager #2 incremental sync MUST receive exact 3-key tombstone for deleted manual asset!
+    const s2After = await m2("sync", { state_cursor: s2Before.body.state_cursor, delete_v1: true });
+    const tomb = s2After.body.devices.find((d) => d.device_key === manRow.device_key);
+    assert.deepEqual(tomb, { device_key: manRow.device_key, state_rev: delMan.body.delete_revision, deleted: true });
+
+    // D3: Re-add same serial MANC001 -> gets fresh snapshot_key, active again!
+    const reAdd = await m1("add-asset", { serial: "MANC001", condition_state: "INTACT", asset_state: "AVAILABLE", exterior: "GOOD", model: "DT50", note: "re-added" });
+    assert.equal(reAdd.status, 200);
+    const s2ReAdd = await m2("sync", { state_cursor: s2After.body.state_cursor, delete_v1: true });
+    const reAddedRow = s2ReAdd.body.devices.find((d) => d.serial === "MANC001");
+    assert.ok(reAddedRow && reAddedRow.manual_asset_only === true);
+    assert.notEqual(reAddedRow.device_key, manRow.device_key, "re-added manual asset must get fresh snapshot_key");
+
+    // Replay of OLD delete targeting old snapshot_key fails cleanly (never deletes re-added asset!)
+    const oldReplay = await m1("delete-device", { device_key: manRow.device_key, serial: "MANC001", expected_revision: manRow.state_rev });
+    assert.equal(oldReplay.status, 404);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_manual_asset WHERE serial='MANC001'").get().n, 1);
+
+    // --- 2. Manual -> enrolled merge -> replay old manual delete rejected ---
+    await m1("enroll", { device_key: f.key, credential_hash: f.hash }); // serial SYNTHETIC-A
+    const addMerge = await m1("add-asset", { serial: "SYNTHETIC-B", condition_state: "INTACT", asset_state: "AVAILABLE", exterior: "GOOD", model: "DT50", note: "" });
+    assert.equal(addMerge.status, 200);
+    const mergeSerial = addMerge.body.asset.serial;
+    const beforeMergeSync = await m1("sync", { state_cursor: 0, delete_v1: true });
+    const projB = beforeMergeSync.body.devices.find((d) => d.serial === mergeSerial);
+    assert.ok(projB, "manual projection for SYNTHETIC-B should exist before merge");
+    await m1("enroll", { device_key: f.keyB, credential_hash: f.hashB }); // merges SYNTHETIC-B
+    // pdam_asset now bound to f.keyB
+    assert.equal(f.db.prepare("SELECT device_key FROM pdam_asset WHERE serial=?").get(mergeSerial).device_key, f.keyB);
+    // Replay old manual delete after merge -> 409 PDA_STATE_CHANGED
+    const mergeReplay = await m1("delete-device", { device_key: projB.device_key, serial: mergeSerial, expected_revision: projB.state_rev });
+    assert.equal(mergeReplay.status, 409);
+    assert.equal(mergeReplay.body.error, "PDA_STATE_CHANGED");
+
+    // --- 3. Enrolled PDA: offline normal delete rejected -> online safe normal delete succeeds -> physical asset retained ---
+    const revA1 = f.db.prepare("SELECT state_rev FROM pdam_device WHERE device_key=?").get(f.key).state_rev;
+    // Device A has not synced yet -> offline / no delete_cap -> normal delete rejected
+    const offDel = await m1("delete-device", { device_key: f.key, serial: "SYNTHETIC-A", expected_revision: revA1 });
+    assert.equal(offDel.status, 409);
+    assert.equal(offDel.body.error, "PDA_OFFLINE_REQUIRES_EMERGENCY");
+
+    // Device A syncs with delete_v1=true -> now online & safe -> normal delete succeeds
+    await f.device("sync", { delete_v1: true });
+    const revA2 = f.db.prepare("SELECT state_rev FROM pdam_device WHERE device_key=?").get(f.key).state_rev;
+    const normDel = await m1("delete-device", { device_key: f.key, serial: "SYNTHETIC-A", expected_revision: revA2, idempotency_key: "pack2c-norm-a-1" });
+    assert.equal(normDel.status, 200);
+    assert.equal(normDel.body.deleted, true);
+    assert.equal(normDel.body.mode, "normal");
+    // Physical asset retained with device_key cleared
+    const retainedA = f.db.prepare("SELECT device_key, asset_state FROM pdam_asset WHERE serial='SYNTHETIC-A'").get();
+    assert.equal(retainedA.device_key, "");
+    assert.equal(retainedA.asset_state, "AVAILABLE");
+
+    // --- 4. Enrolled PDA with active loan: normal delete rejected, emergency revoke succeeds, preserves journal, no Picker revoke ---
+    await f.device("sync", { delete_v1: true }, f.keyB, f.tokenB);
+    const loanB = await f.device("borrow", { employee_code: "NV001", expected_revision: 0 }, f.keyB, f.tokenB);
+    assert.equal(loanB.status, 200);
+    const revB = f.db.prepare("SELECT state_rev FROM pdam_device WHERE device_key=?").get(f.keyB).state_rev;
+    const normBorrowed = await m1("delete-device", { device_key: f.keyB, serial: "SYNTHETIC-B", expected_revision: revB });
+    assert.equal(normBorrowed.status, 409);
+    assert.equal(normBorrowed.body.error, "ACTIVE_LOAN");
+
+    const emergB = await m1("delete-device", {
+      device_key: f.keyB,
+      serial: "SYNTHETIC-B",
+      expected_revision: revB,
+      mode: "emergency",
+      reason: "PDA thất lạc ngoài kho",
+      idempotency_key: "pack2c-emerg-b-1",
+    });
+    assert.equal(emergB.status, 200);
+    assert.equal(emergB.body.deleted, true);
+    assert.equal(emergB.body.mode, "emergency");
+    assert.equal(emergB.body.server_revoked, true);
+    assert.equal(emergB.body.device_acknowledged, false);
+    // Old credential revoked, no Picker revoke enqueued by MNV
+    assert.equal((await f.device("sync", { delete_v1: true }, f.keyB, f.tokenB)).body.error, "PDA_CREDENTIAL_REVOKED");
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_picker_revoke_outbox").get().n, 0);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("Pack2 D: mixed batch delete (manual + enrolled + emergency), mid-batch failure, crash retry idempotency, re-added serial safety, expired auth, and 101+ sync", async () => {
+  const f = createFixture();
+  try {
+    f.db.exec("INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Owner Batch','ACTIVE','ROOT','owner-d')");
+    const authRes = await f.call("auth", "create", {}, { "x-pdam-actor": "owner-d" });
+    const ownerHash = createHash("sha256").update(authRes.body.token).digest("hex");
+    const m1Id = "11111111-1111-4111-8111-111111111111";
+    const m2Id = "22222222-2222-4222-8222-222222222222";
+    const m1 = (op, body = {}, h = ownerHash) => f.call("admin", op, { client_id: m1Id, ...body }, { "x-pdam-actor": "owner-d", "x-pdam-maintenance-auth": h });
+    const m2 = (op, body = {}) => f.call("admin", op, { client_id: m2Id, ...body }, { "x-pdam-actor": "owner-d", "x-pdam-maintenance-auth": ownerHash });
+    await m1("register");
+    await m2("register");
+
+    // Seed mixed batch targets:
+    // Item 1: Manual asset (eligible normal)
+    await m1("add-asset", { serial: "BATCHM01", condition_state: "INTACT", asset_state: "AVAILABLE", exterior: "GOOD", model: "DT50", note: "" });
+    // Item 2: Enrolled PDA A (online & idle -> eligible normal, but we will send stale revision mid-batch!)
+    await m1("enroll", { device_key: f.key, credential_hash: f.hash });
+    await f.device("sync", { delete_v1: true });
+    // Item 3: Enrolled PDA B (active loan -> requires emergency)
+    await m1("enroll", { device_key: f.keyB, credential_hash: f.hashB });
+    await f.device("sync", { delete_v1: true }, f.keyB, f.tokenB);
+    await f.device("borrow", { employee_code: "NV001", expected_revision: 0 }, f.keyB, f.tokenB);
+
+    const beforeM2 = await m2("sync", { state_cursor: 0, delete_v1: true });
+    const manItem = beforeM2.body.devices.find((d) => d.serial === "BATCHM01");
+    const pdaA = beforeM2.body.devices.find((d) => d.device_key === f.key);
+    const pdaB = beforeM2.body.devices.find((d) => d.device_key === f.keyB);
+
+    const batchId = "pack2d-batch-0001";
+    const batchPlan = [
+      { device_key: manItem.device_key, serial: "BATCHM01", expected_revision: manItem.state_rev, mode: "normal", reason: "" },
+      { device_key: pdaA.device_key, serial: pdaA.serial, expected_revision: pdaA.state_rev - 1, mode: "normal", reason: "" }, // intentional stale CAS mid-batch
+      { device_key: pdaB.device_key, serial: pdaB.serial, expected_revision: pdaB.state_rev, mode: "emergency", reason: "Thu hồi lô máy hỏng" },
+    ];
+
+    // Execute batch using single OWNER auth session and deterministic per-item idempotency keys
+    const runBatch = async (authH = ownerHash) => {
+      const results = [];
+      for (const item of batchPlan) {
+        const res = await m1("delete-device", {
+          ...item,
+          idempotency_key: `delbatch:${batchId}:${item.device_key}`.slice(0, 128),
+        }, authH);
+        results.push(res);
+      }
+      return results;
+    };
+
+    const run1 = await runBatch();
+    assert.equal(run1[0].status, 200);
+    assert.equal(run1[0].body.deleted, true);
+    assert.equal(run1[1].status, 409); // Mid-batch CAS failure does NOT abort item #3!
+    assert.equal(run1[1].body.error, "PDA_STATE_CHANGED");
+    assert.equal(run1[2].status, 200);
+    assert.equal(run1[2].body.deleted, true);
+    assert.equal(run1[2].body.mode, "emergency");
+
+    // Audit count is strictly 1 for item 1 and 1 for item 3 (0 for failed item 2)
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_admin_audit WHERE action='delete-device'").get().n, 2);
+
+    // Re-add BATCHM01 before retrying the crashed batch -> retry must NOT delete the re-added serial!
+    await m1("add-asset", { serial: "BATCHM01", condition_state: "INTACT", asset_state: "AVAILABLE", exterior: "GOOD", model: "DT50", note: "re-added" });
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_manual_asset WHERE serial='BATCHM01'").get().n, 1);
+
+    // Retry exact same batchId after simulated crash -> items 1 & 3 replay idempotently, ZERO duplicate audit, re-added BATCHM01 untouched!
+    const run2 = await runBatch();
+    assert.equal(run2[0].status, 200);
+    assert.equal(run2[0].body.delete_revision, run1[0].body.delete_revision);
+    assert.equal(run2[1].status, 409);
+    assert.equal(run2[2].status, 200);
+    assert.equal(run2[2].body.delete_revision, run1[2].body.delete_revision);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_admin_audit WHERE action='delete-device'").get().n, 2);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_manual_asset WHERE serial='BATCHM01'").get().n, 1);
+
+    // Expired OWNER auth session -> 403 AUTH_DENIED
+    f.db.prepare("UPDATE pdam_auth_session SET expires_at=? WHERE token_hash=?").run(Date.now() - 1000, ownerHash);
+    const expiredRes = await m1("delete-device", {
+      device_key: pdaA.device_key,
+      serial: pdaA.serial,
+      expected_revision: pdaA.state_rev,
+      mode: "normal",
+      idempotency_key: "delbatch:expired-check-1",
+    });
+    assert.equal(expiredRes.status, 403);
+    assert.equal(expiredRes.body.error, "AUTH_DENIED");
+
+    // Manager #2 sync receives tombstones for both deleted manual and emergency-revoked PDA B
+    const afterM2 = await m2("sync", { state_cursor: beforeM2.body.state_cursor, delete_v1: true });
+    assert.ok(afterM2.body.devices.some((d) => d.device_key === manItem.device_key && d.deleted === true));
+    assert.ok(afterM2.body.devices.some((d) => d.device_key === pdaB.device_key && d.deleted === true));
+  } finally {
+    f.db.close();
+  }
+});

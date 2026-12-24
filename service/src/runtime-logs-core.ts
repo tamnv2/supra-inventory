@@ -346,48 +346,80 @@ export async function handleRuntimeLogCoreRequest(
             const incoming = JSON.parse(content) as Record<string, unknown>;
             delete previous.received_at;
             delete incoming.received_at;
-            // E175: a later authenticated same-device user may relay the same
-            // sealed log with fresh authentication. The archived first receipt
-            // remains authoritative: ignore only sender identity and volatile
-            // app-version metadata (which can change after an OTA), never payload,
-            // reason, origin, bundle identity, boundary or generated_at.
-            const forwarded = previous.source === "ANDROID" && incoming.source === "ANDROID" &&
-              (previous.reason === "session_end_logout" ||
-                (typeof previous.reason === "string" && previous.reason.startsWith("scheduled_"))) &&
-              previous.reason === incoming.reason;
-            let originalUserUnchanged = true;
-            if (forwarded) {
-              // Authentication for the forwarding user never proves ownership
-              // of a previous session. Preserve the original sealed user claim
-              // (or old vc127 first submitter) across idempotent retries.
-              const oldOrigin = previous.log_origin as Record<string, unknown> | null;
-              const newOrigin = incoming.log_origin as Record<string, unknown> | null;
-              const oldActor = previous.actor as Record<string, unknown> | null;
-              const newActor = incoming.actor as Record<string, unknown> | null;
-              const priorOwner = String(oldOrigin?.user_id_claim || oldActor?.user_id || "").trim();
-              const replayOwner = String(newOrigin?.user_id_claim ||
-                (oldActor?.user_id === newActor?.user_id ? newActor?.user_id : "") || "").trim();
-              originalUserUnchanged = Boolean(priorOwner) && priorOwner === replayOwner;
-              delete previous.actor;
-              delete incoming.actor;
-              delete previous.log_origin;
-              delete incoming.log_origin;
-              const aDevice = previous.device as Record<string, unknown> | undefined;
-              const bDevice = incoming.device as Record<string, unknown> | undefined;
-              if (!aDevice || !bDevice ||
-                  aDevice.device_id !== bDevice.device_id ||
-                  aDevice.package !== bDevice.package) {
-                sameImmutablePayload = false;
-              } else {
-                // Metadata describing the same physical device and APK build
-                // may be absent in vc127 or updated in vc128. Preserve the
-                // initial archived version; do not mutate stored records.
-                delete previous.device;
-                delete incoming.device;
+            // Launcher retry adapter: the same sealed local JSONL may be retried
+            // across auto/manual mode, unverified-clock timestamp regeneration,
+            // or post-OTA app version metadata changes. Never overwrite stored
+            // records and never relax integrity for Web or Inventory Android logs.
+            const prevActor = previous.actor as Record<string, unknown> | null;
+            const incActor = incoming.actor as Record<string, unknown> | null;
+            const prevDev = previous.device as Record<string, unknown> | null;
+            const incDev = incoming.device as Record<string, unknown> | null;
+            const prevPayload = previous.payload as Record<string, unknown> | null;
+            const incPayload = incoming.payload as Record<string, unknown> | null;
+            const isLauncherRetry =
+              previous.source === "ANDROID" &&
+              incoming.source === "ANDROID" &&
+              prevActor?.user_id === "launcher-system" &&
+              incActor?.user_id === "launcher-system" &&
+              prevPayload?.schema === "supra-launcher-log-v1" &&
+              incPayload?.schema === "supra-launcher-log-v1";
+            if (isLauncherRetry) {
+              const sameIdentity =
+                String(prevDev?.device_key || "").toLowerCase() !== "" &&
+                String(prevDev?.device_key || "").toLowerCase() === String(incDev?.device_key || "").toLowerCase() &&
+                String(prevDev?.package || "") === String(incDev?.package || "") &&
+                String(previous.boundary_id || "") === String(incoming.boundary_id || "") &&
+                String(previous.bundle_id || "") === String(incoming.bundle_id || "") &&
+                String(prevPayload?.date || "") === String(incPayload?.date || "");
+              sameImmutablePayload =
+                sameIdentity &&
+                Array.isArray(prevPayload?.events) &&
+                Array.isArray(incPayload?.events) &&
+                JSON.stringify(prevPayload.events) === JSON.stringify(incPayload.events);
+            } else {
+              // E175: a later authenticated same-device user may relay the same
+              // sealed log with fresh authentication. The archived first receipt
+              // remains authoritative: ignore only sender identity and volatile
+              // app-version metadata (which can change after an OTA), never payload,
+              // reason, origin, bundle identity, boundary or generated_at.
+              const forwarded = previous.source === "ANDROID" && incoming.source === "ANDROID" &&
+                (previous.reason === "session_end_logout" ||
+                  (typeof previous.reason === "string" && previous.reason.startsWith("scheduled_"))) &&
+                previous.reason === incoming.reason;
+              let originalUserUnchanged = true;
+              if (forwarded) {
+                // Authentication for the forwarding user never proves ownership
+                // of a previous session. Preserve the original sealed user claim
+                // (or old vc127 first submitter) across idempotent retries.
+                const oldOrigin = previous.log_origin as Record<string, unknown> | null;
+                const newOrigin = incoming.log_origin as Record<string, unknown> | null;
+                const oldActor = previous.actor as Record<string, unknown> | null;
+                const newActor = incoming.actor as Record<string, unknown> | null;
+                const priorOwner = String(oldOrigin?.user_id_claim || oldActor?.user_id || "").trim();
+                const replayOwner = String(newOrigin?.user_id_claim ||
+                  (oldActor?.user_id === newActor?.user_id ? newActor?.user_id : "") || "").trim();
+                originalUserUnchanged = Boolean(priorOwner) && priorOwner === replayOwner;
+                delete previous.actor;
+                delete incoming.actor;
+                delete previous.log_origin;
+                delete incoming.log_origin;
+                const aDevice = previous.device as Record<string, unknown> | undefined;
+                const bDevice = incoming.device as Record<string, unknown> | undefined;
+                if (!aDevice || !bDevice ||
+                    aDevice.device_id !== bDevice.device_id ||
+                    aDevice.package !== bDevice.package) {
+                  sameImmutablePayload = false;
+                } else {
+                  // Metadata describing the same physical device and APK build
+                  // may be absent in vc127 or updated in vc128. Preserve the
+                  // initial archived version; do not mutate stored records.
+                  delete previous.device;
+                  delete incoming.device;
+                }
               }
+              sameImmutablePayload = originalUserUnchanged &&
+                JSON.stringify(previous) === JSON.stringify(incoming);
             }
-            sameImmutablePayload = originalUserUnchanged &&
-              JSON.stringify(previous) === JSON.stringify(incoming);
           } catch { /* Fail closed on malformed envelopes. */ }
           if (!sameImmutablePayload) {
             return response({ error: "RUNTIME_LOG_BUNDLE_ID_CONFLICT" }, 409);

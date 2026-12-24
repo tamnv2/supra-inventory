@@ -950,8 +950,12 @@ test("owner deletion is immediate, closes an active loan with recovery reason an
   f.db.prepare("INSERT INTO pdam_apk_target(job_id,device_key,status) VALUES(?,?,?)").run(apkId,f.key,"installing");
   assert.equal((await a("delete-device",{...request(),expected_revision:0})).body.error,"PDA_STATE_CHANGED");
   assert.equal((await a("delete-device",request(),"")).status,403);
-  const deletion=await a("delete-device",request());assert.equal(deletion.status,200);
+  // Pack 2 C: normal delete must reject an active loan (never auto-upgrade to emergency).
+  assert.equal((await a("delete-device",request())).body.error,"ACTIVE_LOAN");
+  assert.equal((await a("delete-device",{...request(),mode:"emergency"})).body.error,"REASON_REQUIRED");
+  const deletion=await a("delete-device",{...request(),mode:"emergency",reason:"admin device recovery",idempotency_key:"owner-emerg-del-1"});assert.equal(deletion.status,200);
   assert.equal(deletion.body.deleted,true);assert.equal(deletion.body.reason,"admin device recovery");
+  assert.equal(deletion.body.server_revoked,true);assert.equal(deletion.body.device_acknowledged,false);
   assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_delete_request").get().n,0);
   assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_reapproval").get().n,0);
   assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_device WHERE device_key=?").get(f.key).n,0);

@@ -262,10 +262,17 @@ async function processLauncherDiagnosticLog(
       archive_status: String(result.archive_status || "DEFERRED"),
     }, archived ? 200 : 202);
   } catch (error) {
-    return json({
-      error: "LAUNCHER_LOG_UPLOAD_FAILED",
-      message: error instanceof Error ? error.message : "upload_failed",
-    }, 502);
+    const msg = error instanceof Error ? error.message : "";
+    if (msg === "LOGS_BUFFER_FAILED:RUNTIME_LOG_BUNDLE_ID_CONFLICT") {
+      return json({ error: "LAUNCHER_LOG_BUNDLE_CONFLICT" }, 409);
+    }
+    if (msg === "LOGS_BUFFER_FAILED:INVALID_RUNTIME_LOG") {
+      return json({ error: "LAUNCHER_LOG_INVALID_ENVELOPE" }, 400);
+    }
+    if (msg.startsWith("LOGS_BUFFER_FAILED:")) {
+      return json({ error: "LAUNCHER_LOG_BUFFER_UNAVAILABLE" }, 503);
+    }
+    return json({ error: "LAUNCHER_LOG_UPLOAD_FAILED" }, 502);
   }
 }
 
