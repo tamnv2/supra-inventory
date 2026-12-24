@@ -953,6 +953,9 @@ function commandAckAction(s:DurableObjectState,d:Row,b:Body):Result{
   if(state==="SUPERSEDED"&&str(row.error_code)==="PERMANENT_LOCK_DISABLED"){
     return ok({...refresh(),condition_matched:false,execute_allowed:false,duplicate:false});
   }
+  if(state==="SUPERSEDED"&&str(row.error_code)==="LOAN_CLOSED"){
+    return ok({...refresh(),condition_matched:false,execute_allowed:false,duplicate:true});
+  }
   if(stage==="ACK"){
     if(["EXECUTED","FAILED"].includes(state))return ok({...refresh(),duplicate:true,condition_matched:state!=="FAILED",execute_allowed:false});
     if(state==="ACKED"){
@@ -1122,7 +1125,10 @@ function offlineJournalDevice(s:DurableObjectState,d:Row,b:Body):Result{
     if(!holder||(e.entry_type==="HANDOVER"&&!nextHolder)){checkPending=true;continue;}
     if(checkSession){
       if(e.session!==checkSession||e.employee_code!==checkEmployee)return fail(409,"JOURNAL_SESSION_MISMATCH");
-    }else if(e.session===checkLast)continue;
+    }else if(e.session===checkLast){
+      if(e.entry_type==="HANDOVER"){checkPending=true;}
+      continue;
+    }
     else return fail(409,"JOURNAL_SESSION_MISMATCH");
     if(e.entry_type==="HANDOVER"){
       if(e.next_session===e.session||e.next_session===checkLast)return fail(409,"JOURNAL_SESSION_MISMATCH");
@@ -1158,6 +1164,11 @@ function offlineJournalDevice(s:DurableObjectState,d:Row,b:Body):Result{
     if(session){
       if(e.session!==session||e.employee_code!==employeeCode)throw new RollbackResult(fail(409,"JOURNAL_SESSION_MISMATCH"));
     }else if(e.session===lastReturned){
+      if(e.entry_type==="HANDOVER"){
+        chainPending=true;
+        const result=pending("SESSION_ALREADY_CLOSED");
+        insertRow("PENDING_RECONCILIATION",true,result);results.push(result);continue;
+      }
       const result={entry_id:e.entry_id,entry_type:e.entry_type,sequence:e.sequence,status:"APPLIED",pending_reconciliation:false,already_returned:true,session:e.session};
       insertRow("APPLIED",false,result);results.push(result);continue;
     }else throw new RollbackResult(fail(409,"JOURNAL_SESSION_MISMATCH"));
@@ -1221,6 +1232,36 @@ function addLoanEvent(s:DurableObjectState,d:Row,returned:boolean,at:number,reas
   const cutoff=maxSeq(s)-MAX_PENDING_EVENTS;
   if(cutoff>0)s.storage.sql.exec("DELETE FROM pdam_events WHERE seq<=?",cutoff);
   return revision;
+}
+function closeLoanImmediatelyOnServer(
+  s:DurableObjectState,
+  d:Row,
+  actor:string,
+  reason:string,
+  eventType:string,
+  skipPickerRevoke:boolean,
+  requestId:string,
+  assetRule:string
+):{loanRev:number;sessionRev:number;stateRev:number;closedSession:string;closedEmployee:string}{
+  const q=s.storage.sql, key=str(d.device_key), now=Date.now();
+  const closedSession=str(d.session), closedEmployee=str(d.employee);
+  const loanRev=addLoanEvent(s,d,true,Math.max(now,Number(d.borrowed_at)),reason,eventType,returnedByLabel("manager",actor),skipPickerRevoke);
+  const sessionRev=Number(d.session_revision||0)+1;
+  const stateRev=bump(s);
+  q.exec("UPDATE pdam_device SET last_returned_session=session,session='',employee='',full_name='',contractor='',borrowed_at=0,return_pending=0,return_requested_by='',loan_rev=?,session_revision=?,state_rev=? WHERE device_key=?",loanRev,sessionRev,stateRev,key);
+  q.exec("UPDATE pdam_command SET state='SUPERSEDED',error_code='LOAN_CLOSED' WHERE device_key=? AND command_type='RECALL_LOAN' AND state IN ('QUEUED','SENT','ACKED') AND (expected_loan_session_id='' OR expected_loan_session_id=?)",key,closedSession);
+  const repair=maintenanceRow(s,key);
+  if(repair&&repairIntent(s,repair)&&str(repair.status)==="REQUESTED"){
+    q.exec("UPDATE pdam_owner_maintenance SET loan_rev=?,updated_at=? WHERE request_id=?",loanRev,now,str(repair.request_id));
+  }
+  const existingAsset=first(s,"SELECT serial,recall_state FROM pdam_asset WHERE device_key=? OR serial=?",key,str(d.serial));
+  if(existingAsset){
+    const c=condition(s,key).condition_state;
+    const nextAssetState=activeMaintenance(s,key)?"SENT_FOR_REPAIR":c==="DAMAGED"?"DAMAGED_AT_DC":"AVAILABLE";
+    const nextRecallState=["RECALL_PENDING","RECALL_ACK"].includes(str(existingAsset.recall_state))?"RECALLED":str(existingAsset.recall_state)||"IDLE";
+    writeCanonicalAsset(s,{serial:str(existingAsset.serial),device_key:key,asset_state:nextAssetState,physical_state:c,employee_code:"",loan_session_id:"",recall_state:nextRecallState,request_id:requestId,actor,rule:assetRule});
+  }
+  return {loanRev,sessionRev,stateRev,closedSession,closedEmployee};
 }
 const PICKER_REVOKE_STATUSES=new Set(["PENDING","DO_REVOKED","FENCE_PENDING","COMPLETED","NO_ACTIVE_SESSION","SKIPPED_NEWER_SESSION","NO_VERIFIED_BINDING","AMBIGUOUS_IDENTITY","FAILED_RETRYABLE","FAILED_PERMANENT"]);
 const SHA256_K=new Uint32Array([0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2]);
@@ -1960,19 +2001,37 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     return result;
   }
   if(operation==="force-return"){
+    const modeRaw=str(b.mode).trim().toLowerCase();
+    if(modeRaw&&modeRaw!=="server_immediate")return fail(400,"INVALID_FORCE_RETURN_MODE");
     const pre=forcedPrelude(s,actor,operation,b);if("status" in pre)return pre;
     const d=device(s,key);
     if(!d||!keyRe.test(key))return fail(404,"PDA_NOT_REGISTERED");
+    if(modeRaw==="server_immediate"){
+      const expectedSession=str(b.expected_loan_session_id).trim();
+      if(!expectedSession)return fail(400,"EXPECTED_LOAN_SESSION_REQUIRED");
+      const expectedLoanRev=int(b.expected_loan_rev);
+      if(expectedLoanRev<0)return fail(400,"INVALID_EXPECTED_LOAN_REVISION");
+      const expectedStateRev=int(b.expected_revision);
+      if(expectedStateRev<0)return fail(400,"INVALID_EXPECTED_REVISION");
+      if(!str(d.session)){
+        if(expectedStateRev!==Number(d.state_rev)||expectedLoanRev!==Number(d.loan_rev))return fail(409,"PDA_STATE_CHANGED");
+        return fail(409,"NO_ACTIVE_LOAN");
+      }
+      if(str(d.session)!==expectedSession||Number(d.loan_rev)!==expectedLoanRev||Number(d.state_rev)!==expectedStateRev)return fail(409,"PDA_STATE_CHANGED");
+      // Backend exclusively decides skipPickerRevoke=true for server_immediate; never trust client flags.
+      const closed=closeLoanImmediatelyOnServer(s,d,actor,pre.reason,"FORCED_RETURN",true,"force-return:"+pre.key,"SERVER_IMMEDIATE_FORCE_RETURN");
+      const result=ok({device_key:key,mode:"server_immediate",returned:true,server_closed:true,device_synced:false,closed_session:closed.closedSession,closed_employee:closed.closedEmployee,loan_rev:closed.loanRev,session_revision:closed.sessionRev,reason:pre.reason,state_rev:closed.stateRev});
+      auditAdmin(s,actor,"force-return-immediate",key,str(d.serial),pre.reason,expectedStateRev,closed.stateRev,pre.key,{mode:"server_immediate",closed_session:closed.closedSession,closed_employee:closed.closedEmployee,expected_loan_rev:expectedLoanRev,loan_rev:closed.loanRev,session_revision:closed.sessionRev,skip_picker_revoke:true});
+      storeIdempotent(s,actor,operation,b,pre.key,result);return result;
+    }
     if(int(b.expected_revision)!==Number(d.state_rev))return fail(409,"PDA_STATE_CHANGED");
     if(!str(d.session)){
       const result=ok({device_key:key,returned:false,already_idle:true,loan_rev:Number(d.loan_rev),session_revision:Number(d.session_revision||0),reason:pre.reason,state_rev:Number(d.state_rev)});
       storeIdempotent(s,actor,operation,b,pre.key,result);return result;
     }
-    const now=Date.now(),loanRev=addLoanEvent(s,d,true,Math.max(now,Number(d.borrowed_at)),pre.reason,"FORCED_RETURN",returnedByLabel("manager",actor)),stateRev=bump(s),sessionRev=Number(d.session_revision||0)+1;
-    q.exec("UPDATE pdam_device SET last_returned_session=session,session='',employee='',full_name='',contractor='',borrowed_at=0,return_pending=0,return_requested_by='',loan_rev=?,session_revision=?,state_rev=? WHERE device_key=?",loanRev,sessionRev,stateRev,key);
-    q.exec("UPDATE pdam_command SET state='SUPERSEDED',error_code='LOAN_CLOSED' WHERE device_key=? AND command_type='RECALL_LOAN' AND state IN ('QUEUED','SENT','ACKED')",key);
-    const result=ok({device_key:key,returned:true,loan_rev:loanRev,session_revision:sessionRev,reason:pre.reason,state_rev:stateRev});
-    auditAdmin(s,actor,operation,key,str(d.serial),pre.reason,int(b.expected_revision),stateRev,pre.key,{loan_rev:loanRev});
+    const closed=closeLoanImmediatelyOnServer(s,d,actor,pre.reason,"FORCED_RETURN",false,"force-return:"+pre.key,"LEGACY_FORCE_RETURN");
+    const result=ok({device_key:key,returned:true,loan_rev:closed.loanRev,session_revision:closed.sessionRev,reason:pre.reason,state_rev:closed.stateRev});
+    auditAdmin(s,actor,operation,key,str(d.serial),pre.reason,int(b.expected_revision),closed.stateRev,pre.key,{loan_rev:closed.loanRev});
     storeIdempotent(s,actor,operation,b,pre.key,result);return result;
   }
   if(operation==="force-recall"){
@@ -2360,6 +2419,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       stats,kpi_snapshot:{as_of:snapshotAt,revision:snapshotRevision,values:stats},kpi_v2:fleetKpiV2(s,snapshotAt),socket_sweep:sweepSockets(s,snapshotAt),
       connectivity:connectivitySummary(s,snapshotAt),policy_exceptions:policyExceptionSummary(s),kpi_v21:canonicalKpi(s,snapshotAt,snapshotRevision),
       delete_modes:["normal","emergency"],
+      force_return_modes:["launcher_recall","server_immediate"],
       manual_assets:{unmerged:Number(first(s,"SELECT COUNT(*) AS n FROM pdam_manual_asset WHERE merged_at=0")?.n||0),total:Number(first(s,"SELECT COUNT(*) AS n FROM pdam_manual_asset")?.n||0)}});
   }
   if(operation==="ack"){
