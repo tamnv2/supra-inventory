@@ -117,6 +117,11 @@ function init(s:DurableObjectState){
   q.exec("CREATE TABLE IF NOT EXISTS pdam_notice(message_id TEXT PRIMARY KEY, actor TEXT NOT NULL, text TEXT NOT NULL, targets_json TEXT NOT NULL, ttl_minutes INTEGER NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_notice_target(message_id TEXT NOT NULL, device_key TEXT NOT NULL, sent_at INTEGER NOT NULL DEFAULT 0, displayed_at INTEGER NOT NULL DEFAULT 0, dismissed_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(message_id,device_key))");
   if(!hasColumn(s,"pdam_notice_target","fallback_notified_at"))q.exec("ALTER TABLE pdam_notice_target ADD COLUMN fallback_notified_at INTEGER NOT NULL DEFAULT 0");
+  if(!hasColumn(s,"pdam_notice_target","revoked_at"))q.exec("ALTER TABLE pdam_notice_target ADD COLUMN revoked_at INTEGER NOT NULL DEFAULT 0");
+  if(!hasColumn(s,"pdam_notice_target","revoked_by"))q.exec("ALTER TABLE pdam_notice_target ADD COLUMN revoked_by TEXT NOT NULL DEFAULT ''");
+  if(!hasColumn(s,"pdam_notice_target","revoke_reason"))q.exec("ALTER TABLE pdam_notice_target ADD COLUMN revoke_reason TEXT NOT NULL DEFAULT ''");
+  if(!hasColumn(s,"pdam_notice_target","revoked_ack_at"))q.exec("ALTER TABLE pdam_notice_target ADD COLUMN revoked_ack_at INTEGER NOT NULL DEFAULT 0");
+  if(!hasColumn(s,"pdam_notice_target","revoke_revision"))q.exec("ALTER TABLE pdam_notice_target ADD COLUMN revoke_revision INTEGER NOT NULL DEFAULT 0");
   q.exec("CREATE INDEX IF NOT EXISTS pdam_notice_device ON pdam_notice_target(device_key,dismissed_at)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_apk(job_id TEXT PRIMARY KEY,actor TEXT NOT NULL,package_name TEXT NOT NULL,version_code INTEGER NOT NULL,sha256 TEXT NOT NULL,cert_hash TEXT NOT NULL,byte_size INTEGER NOT NULL,expires_at INTEGER NOT NULL,dispatched INTEGER NOT NULL DEFAULT 0,cancelled INTEGER NOT NULL DEFAULT 0,targets_json TEXT NOT NULL)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_apk_chunk(job_id TEXT NOT NULL,chunk_index INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(job_id,chunk_index))");
@@ -2420,6 +2425,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       connectivity:connectivitySummary(s,snapshotAt),policy_exceptions:policyExceptionSummary(s),kpi_v21:canonicalKpi(s,snapshotAt,snapshotRevision),
       delete_modes:["normal","emergency"],
       force_return_modes:["launcher_recall","server_immediate"],
+      notice_revoke_v1:true,
       manual_assets:{unmerged:Number(first(s,"SELECT COUNT(*) AS n FROM pdam_manual_asset WHERE merged_at=0")?.n||0),total:Number(first(s,"SELECT COUNT(*) AS n FROM pdam_manual_asset")?.n||0)}});
   }
   if(operation==="ack"){
@@ -2462,14 +2468,117 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     auditAdmin(s,actor,"multi-device-grant","",canonical,reason,0,0,"",{employee:canonical,max_devices:maxDevices,expires_at:expiresAt});
     return ok({employee_code:str(e.employee_code),max_devices:maxDevices,expires_at:expiresAt,granted:true});
   }
+  if(operation==="notice-list"){
+    const now=Date.now(),isOwner=actor.toLowerCase()==="tamnv2";
+    const rows=isOwner
+      ?q.exec<Row>("SELECT * FROM pdam_notice WHERE expires_at>? ORDER BY created_at DESC LIMIT 50",now-7*24*60*60_000).toArray()
+      :q.exec<Row>("SELECT * FROM pdam_notice WHERE actor=? AND expires_at>? ORDER BY created_at DESC LIMIT 50",actor,now-7*24*60*60_000).toArray();
+    const notices=rows.map(m=>{
+      const mid=str(m.message_id),exp=Number(m.expires_at);
+      const trows=q.exec<Row>("SELECT device_key,sent_at,fallback_notified_at,displayed_at,dismissed_at,revoked_at,revoked_by,revoke_reason,revoked_ack_at,revoke_revision FROM pdam_notice_target WHERE message_id=? ORDER BY device_key",mid).toArray();
+      let readCount=0,unreadCount=0,revokePendingCount=0,revokeConfirmedCount=0;
+      const targets=trows.map(t=>{
+        const dk=str(t.device_key),dev=device(s,dk),ver=dev?deviceLauncherVersion(s,dk,dev):"";
+        const conn=dev?connectivityFor(s,dev).connectivity:"OFFLINE";
+        const dis=Number(t.dismissed_at)>0,rev=Number(t.revoked_at)>0,revAck=Number(t.revoked_ack_at)>0;
+        if(dis)readCount++;else unreadCount++;
+        if(rev&&revAck)revokeConfirmedCount++;else if(rev)revokePendingCount++;
+        const st=dis?"dismissed":rev?(revAck?"revoked_confirmed":"revoked_pending"):now>=exp?"expired":Number(t.displayed_at)>0?"displayed":Number(t.fallback_notified_at)>0?"fallback_notified":Number(t.sent_at)>0?"sent":"pending";
+        return {
+          device_key:dk,serial:dev?str(dev.serial):"",launcher_version:ver,connectivity:conn,
+          revoke_supported:!ver||compareSemver(ver,"0.4.15")>=0,
+          sent_at:Number(t.sent_at),fallback_notified_at:Number(t.fallback_notified_at),
+          displayed_at:Number(t.displayed_at),dismissed_at:Number(t.dismissed_at),
+          revoked_at:Number(t.revoked_at),revoked_by:str(t.revoked_by),revoke_reason:str(t.revoke_reason),
+          revoked_ack_at:Number(t.revoked_ack_at),revoke_revision:Number(t.revoke_revision),
+          revoked:rev,status:st,
+        };
+      });
+      return {
+        message_id:mid,actor:str(m.actor),text:str(m.text),ttl_minutes:Number(m.ttl_minutes),
+        created_at:Number(m.created_at),expires_at:exp,active:exp>now,
+        summary:{total:targets.length,read:readCount,unread:unreadCount,revoke_pending:revokePendingCount,revoke_confirmed:revokeConfirmedCount},
+        targets,
+      };
+    });
+    return ok({notices,server_now_ms:now});
+  }
+  if(operation==="notice-revoke"){
+    const messageId=str(b.message_id);
+    if(!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(messageId))return fail(400,"INVALID_NOTICE_ID");
+    const prior=first(s,"SELECT * FROM pdam_notice WHERE message_id=?",messageId),now=Date.now();
+    if(!prior)return fail(404,"NOTICE_NOT_FOUND");
+    const isOwner=actor.toLowerCase()==="tamnv2";
+    if(!isOwner&&str(prior.actor)!==actor)return fail(403,"NOTICE_REVOKE_FORBIDDEN");
+    const allTargets=q.exec<Row>("SELECT * FROM pdam_notice_target WHERE message_id=? ORDER BY device_key",messageId).toArray();
+    const byKey=new Map<string,Row>();
+    for(const t of allTargets)byKey.set(str(t.device_key),t);
+    let selectedKeys:string[];
+    if(b.device_keys!==undefined){
+      if(!Array.isArray(b.device_keys)||b.device_keys.length<1||b.device_keys.length>1000)return fail(400,"INVALID_NOTICE_REVOKE_TARGETS");
+      const seen=new Set<string>();
+      selectedKeys=[];
+      for(const k of b.device_keys){
+        if(typeof k!=="string"||!keyRe.test(k)||seen.has(k))return fail(400,"INVALID_NOTICE_REVOKE_TARGETS");
+        if(!byKey.has(k))return fail(404,"NOTICE_TARGET_NOT_FOUND");
+        seen.add(k);selectedKeys.push(k);
+      }
+      selectedKeys.sort();
+    }else{
+      selectedKeys=allTargets.map(t=>str(t.device_key));
+    }
+    const reason=str(b.reason).trim().slice(0,300)||"manager_revoke";
+    const idemRaw=str(b.idempotency_key).trim().slice(0,128);
+    const idemKey=idemRaw?("notice-revoke:"+messageId+":"+idemRaw):"";
+    if(idemKey){
+      const prev=first(s,"SELECT * FROM pdam_idempotency WHERE key=?",idemKey),hash=requestHash({message_id:messageId,device_keys:selectedKeys,reason});
+      if(prev){
+        if(str(prev.actor)!==actor||str(prev.operation)!=="notice-revoke"||str(prev.request_hash)!==hash)return fail(409,"IDEMPOTENCY_CONFLICT");
+        return {status:Number(prev.status),body:{...(JSON.parse(str(prev.response_json)) as Body),idempotent_replay:true}};
+      }
+    }
+    let revokedNow=0,alreadyRevoked=0;
+    for(const dk of selectedKeys){
+      const t=byKey.get(dk)!;
+      if(Number(t.revoked_at)>0){alreadyRevoked++;continue;}
+      const nextRev=Number(t.revoke_revision||0)+1;
+      q.exec("UPDATE pdam_notice_target SET revoked_at=?,revoked_by=?,revoke_reason=?,revoke_revision=? WHERE message_id=? AND device_key=? AND revoked_at=0",now,actor,reason,nextRev,messageId,dk);
+      revokedNow++;
+    }
+    if(revokedNow>0){
+      bump(s);
+      auditAdmin(s,actor,"notice-revoke",selectedKeys.length===1?selectedKeys[0]:"batch",messageId,reason,0,revokedNow,idemRaw,{message_id:messageId,target_count:selectedKeys.length,revoked_now:revokedNow,already_revoked:alreadyRevoked});
+    }
+    const freshTargets=q.exec<Row>("SELECT device_key,sent_at,fallback_notified_at,displayed_at,dismissed_at,revoked_at,revoked_by,revoke_reason,revoked_ack_at,revoke_revision FROM pdam_notice_target WHERE message_id=? ORDER BY device_key",messageId).toArray();
+    const exp=Number(prior.expires_at);
+    let pendingAck=0,confirmedAck=0;
+    const outTargets=freshTargets.map(t=>{
+      const dk=str(t.device_key),dev=device(s,dk),ver=dev?deviceLauncherVersion(s,dk,dev):"";
+      const conn=dev?connectivityFor(s,dev).connectivity:"OFFLINE";
+      const dis=Number(t.dismissed_at)>0,rev=Number(t.revoked_at)>0,revAck=Number(t.revoked_ack_at)>0;
+      if(rev&&revAck)confirmedAck++;else if(rev)pendingAck++;
+      const st=dis?"dismissed":rev?(revAck?"revoked_confirmed":"revoked_pending"):now>=exp?"expired":Number(t.displayed_at)>0?"displayed":Number(t.fallback_notified_at)>0?"fallback_notified":Number(t.sent_at)>0?"sent":"pending";
+      return {...t,serial:dev?str(dev.serial):"",launcher_version:ver,connectivity:conn,revoke_supported:!ver||compareSemver(ver,"0.4.15")>=0,revoked:rev,status:st};
+    });
+    const resp=ok({message_id:messageId,revoked_count:revokedNow,already_revoked_count:alreadyRevoked,pending_ack_count:pendingAck,confirmed_ack_count:confirmedAck,revoked_keys:selectedKeys,targets:outTargets,idempotent_replay:false});
+    if(idemKey)storeIdempotent(s,actor,"notice-revoke",{message_id:messageId,device_keys:selectedKeys,reason},idemKey,resp);
+    return resp;
+  }
   if(operation==="notice-send"||operation==="notice-status"){
     const messageId=str(b.message_id);
     if(!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(messageId))return fail(400,"INVALID_NOTICE_ID");
     const prior=first(s,"SELECT * FROM pdam_notice WHERE message_id=?",messageId),now=Date.now();
     if(operation==="notice-status"){
-      if(!prior||str(prior.actor)!==actor)return fail(404,"NOTICE_NOT_FOUND");
-      const targets=q.exec<Row>("SELECT device_key,sent_at,fallback_notified_at,displayed_at,dismissed_at FROM pdam_notice_target WHERE message_id=? ORDER BY device_key",messageId).toArray();
-      return ok({message_id:messageId,expires_at:Number(prior.expires_at),targets:targets.map(t=>({...t,status:Number(t.dismissed_at)>0?"dismissed":now>=Number(prior.expires_at)?"expired":Number(t.displayed_at)>0?"displayed":Number(t.fallback_notified_at)>0?"fallback_notified":Number(t.sent_at)>0?"sent":"pending"}))});
+      const isOwner=actor.toLowerCase()==="tamnv2";
+      if(!prior||(!isOwner&&str(prior.actor)!==actor))return fail(404,"NOTICE_NOT_FOUND");
+      const targets=q.exec<Row>("SELECT device_key,sent_at,fallback_notified_at,displayed_at,dismissed_at,revoked_at,revoked_by,revoke_reason,revoked_ack_at,revoke_revision FROM pdam_notice_target WHERE message_id=? ORDER BY device_key",messageId).toArray();
+      return ok({message_id:messageId,actor:str(prior.actor),text:str(prior.text),ttl_minutes:Number(prior.ttl_minutes),created_at:Number(prior.created_at),expires_at:Number(prior.expires_at),targets:targets.map(t=>{
+        const dk=str(t.device_key),dev=device(s,dk),ver=dev?deviceLauncherVersion(s,dk,dev):"";
+        const conn=dev?connectivityFor(s,dev).connectivity:"OFFLINE";
+        const dis=Number(t.dismissed_at)>0,rev=Number(t.revoked_at)>0,revAck=Number(t.revoked_ack_at)>0;
+        const st=dis?"dismissed":rev?(revAck?"revoked_confirmed":"revoked_pending"):now>=Number(prior.expires_at)?"expired":Number(t.displayed_at)>0?"displayed":Number(t.fallback_notified_at)>0?"fallback_notified":Number(t.sent_at)>0?"sent":"pending";
+        return {...t,serial:dev?str(dev.serial):"",launcher_version:ver,connectivity:conn,revoke_supported:!ver||compareSemver(ver,"0.4.15")>=0,revoked:rev,status:st};
+      })});
     }
     const message=str(b.text).trim(),keys=b.device_keys,ttl=int(b.ttl_minutes);
     if(!message||message.length>500||/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(message)||!Array.isArray(keys)||keys.length<1||keys.length>1000||new Set(keys).size!==keys.length||keys.some(k=>typeof k!=="string"||!keyRe.test(k))||ttl<1||ttl>1440)
@@ -2482,7 +2591,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     // Validate every target and queue limit before mutation; offline enrolled PDA may receive later.
     for(const target of targets){
       if(!device(s,target)||activeMaintenance(s,target))return fail(409,"NOTICE_DEVICE_UNAVAILABLE");
-      const count=Number(first(s,"SELECT COUNT(*) AS n FROM pdam_notice_target t JOIN pdam_notice m ON m.message_id=t.message_id WHERE t.device_key=? AND t.dismissed_at=0 AND m.expires_at>?",target,now)?.n||0);
+      const count=Number(first(s,"SELECT COUNT(*) AS n FROM pdam_notice_target t JOIN pdam_notice m ON m.message_id=t.message_id WHERE t.device_key=? AND t.dismissed_at=0 AND t.revoked_at=0 AND m.expires_at>?",target,now)?.n||0);
       if(count>=20)return fail(409,"NOTICE_QUEUE_FULL");
     }
     // Keep dedup receipts for seven days after expiry, and cap retained data.
@@ -2693,10 +2802,10 @@ function policyBatchAdmin(s:DurableObjectState,b:Body,actor:string):Result{
       const effAfter=effectiveRuleAllowed(r.package_name,r.cert_hash,nextDeny,r.allowed);
       const ruleWrite=!devRow||Number(devRow.allowed)!==(r.allowed?1:0);
       const effectiveChanged=effBefore!==effAfter;
-      if(ruleWrite||effectiveChanged)willChange=true;
       const blockedByGlobal=r.allowed&&globalDeny.has(r.package_name);
       const blockedByDevice=!blockedByGlobal&&r.allowed&&nextDeny.has(r.package_name);
       const blocked=blockedByGlobal||blockedByDevice;
+      if(!blocked&&(ruleWrite||effectiveChanged))willChange=true;
       const installed=installedApps.has(r.package_name);
       const isProtected=PROTECTED_PACKAGES.has(r.package_name);
       seenAppPkgs.add(r.package_name);
@@ -2753,7 +2862,7 @@ function policyBatchAdmin(s:DurableObjectState,b:Body,actor:string):Result{
         rule_write:ruleWrite,
       });
     }
-    return {nextDenySorted:Array.from(nextDeny).sort(),willChange,appResults};
+    return {nextDenySorted:Array.from(nextDeny).sort(),globalDeny,willChange,appResults};
   };
 
   const prep=s.storage.transactionSync(():Result|{
@@ -2796,14 +2905,14 @@ function policyBatchAdmin(s:DurableObjectState,b:Body,actor:string):Result{
         if(!d){failedCount++;results.push({device_key:t.device_key,status:"NOT_FOUND",error_code:"PDA_NOT_REGISTERED",applied:false});continue;}
         baselines[t.device_key]={model:str(d.model)};
         const ver=deviceLauncherVersion(s,t.device_key,d);
-        if(ver&&compareSemver(ver,"0.4.14")<0){unsupportedCount++;skippedCount++;results.push({device_key:t.device_key,status:"UNSUPPORTED",error_code:"UNSUPPORTED",launcher_version:ver,applied:false});continue;}
+        if(ver&&compareSemver(ver,"0.4.14")<0){unsupportedCount++;skippedCount++;results.push({device_key:t.device_key,serial:str(d.serial),status:"UNSUPPORTED",error_code:"UNSUPPORTED",launcher_version:ver,applied:false});continue;}
         const scopeErr=deviceScopeMismatch(d,scopeSpec);
-        if(scopeErr){scopeChangedCount++;skippedCount++;results.push({device_key:t.device_key,status:"SKIPPED_SCOPE_CHANGED",error_code:"SKIPPED_SCOPE_CHANGED",reason:scopeErr,applied:false});continue;}
+        if(scopeErr){scopeChangedCount++;skippedCount++;results.push({device_key:t.device_key,serial:str(d.serial),status:"SKIPPED_SCOPE_CHANGED",error_code:"SKIPPED_SCOPE_CHANGED",reason:scopeErr,applied:false});continue;}
         const curDevRev=Number(d.device_policy_revision||0);
-        if(t.expected_device_policy_revision!==undefined&&t.expected_device_policy_revision!==curDevRev){conflictCount++;failedCount++;results.push({device_key:t.device_key,status:"CONFLICT",error_code:"POLICY_REVISION_CONFLICT",current_device_policy_revision:curDevRev,expected_device_policy_revision:t.expected_device_policy_revision,applied:false});continue;}
+        if(t.expected_device_policy_revision!==undefined&&t.expected_device_policy_revision!==curDevRev){conflictCount++;failedCount++;results.push({device_key:t.device_key,serial:str(d.serial),status:"CONFLICT",error_code:"POLICY_REVISION_CONFLICT",current_device_policy_revision:curDevRev,expected_device_policy_revision:t.expected_device_policy_revision,applied:false});continue;}
         const ev=evaluateTarget(t,d);
         readyCount++;
-        results.push({device_key:t.device_key,status:"READY",applied:false,will_change:ev.willChange,current_device_policy_revision:curDevRev,next_device_policy_revision:curDevRev+(ev.willChange?1:0),package_deny:ev.nextDenySorted,policy_applied_rev:Number(d.policy_applied_rev),app_results:ev.appResults});
+        results.push({device_key:t.device_key,serial:str(d.serial),status:"READY",applied:false,will_change:ev.willChange,current_device_policy_revision:curDevRev,next_device_policy_revision:curDevRev+(ev.willChange?1:0),package_deny:ev.nextDenySorted,policy_applied_rev:Number(d.policy_applied_rev),app_results:ev.appResults});
       }
       const mNow=meta(s);
       const previewId=crypto.randomUUID();
@@ -2850,21 +2959,25 @@ function policyBatchAdmin(s:DurableObjectState,b:Body,actor:string):Result{
         const d=device(s,t.device_key);
         if(!d)return {kind:"NOT_FOUND",row:{device_key:t.device_key,status:"NOT_FOUND",error_code:"PDA_NOT_REGISTERED",applied:false}};
         const ver=deviceLauncherVersion(s,t.device_key,d);
-        if(ver&&compareSemver(ver,"0.4.14")<0)return {kind:"UNSUPPORTED",row:{device_key:t.device_key,status:"UNSUPPORTED",error_code:"UNSUPPORTED",launcher_version:ver,applied:false}};
+        if(ver&&compareSemver(ver,"0.4.14")<0)return {kind:"UNSUPPORTED",row:{device_key:t.device_key,serial:str(d.serial),status:"UNSUPPORTED",error_code:"UNSUPPORTED",launcher_version:ver,applied:false}};
         const scopeErr=deviceScopeMismatch(d,scopeSpec,baselines[t.device_key]);
-        if(scopeErr)return {kind:"SKIPPED",row:{device_key:t.device_key,status:"SKIPPED_SCOPE_CHANGED",error_code:"SKIPPED_SCOPE_CHANGED",reason:scopeErr,applied:false}};
+        if(scopeErr)return {kind:"SKIPPED",row:{device_key:t.device_key,serial:str(d.serial),status:"SKIPPED_SCOPE_CHANGED",error_code:"SKIPPED_SCOPE_CHANGED",reason:scopeErr,applied:false}};
         const curDevRev=Number(d.device_policy_revision||0);
         if(t.expected_device_policy_revision!==undefined&&t.expected_device_policy_revision!==curDevRev){
-          return {kind:"CONFLICT",row:{device_key:t.device_key,status:"CONFLICT",error_code:"POLICY_REVISION_CONFLICT",current_device_policy_revision:curDevRev,expected_device_policy_revision:t.expected_device_policy_revision,applied:false}};
+          return {kind:"CONFLICT",row:{device_key:t.device_key,serial:str(d.serial),status:"CONFLICT",error_code:"POLICY_REVISION_CONFLICT",current_device_policy_revision:curDevRev,expected_device_policy_revision:t.expected_device_policy_revision,applied:false}};
         }
         const ev=evaluateTarget(t,d);
         fallbackAppResults=ev.appResults;
         const deliveryState={sent_rev:Number(d.policy_sent_rev),received_rev:Number(d.policy_received_rev),applied_rev:Number(d.policy_applied_rev)};
         if(!ev.willChange){
+          if(ev.appResults.length>0&&ev.appResults.every(a=>a.status==="CONFLICT")){
+            return {kind:"CONFLICT",row:{device_key:t.device_key,serial:str(d.serial),status:"CONFLICT",error_code:"GLOBAL_PACKAGE_DENY",applied:false,device_policy_revision:curDevRev,package_deny:ev.nextDenySorted,app_results:ev.appResults}};
+          }
           const curPolicyRev=Number(meta(s).policy_rev);
-          return {kind:"UNCHANGED",row:{device_key:t.device_key,status:"UNCHANGED",applied:true,changed:false,device_policy_revision:curDevRev,policy_rev:curPolicyRev,package_deny:ev.nextDenySorted,policy_applied_rev:deliveryState.applied_rev,policy_delivery:{state:deliveryState.applied_rev>=curPolicyRev?"APPLIED_ON_DEVICE":"PENDING_DELIVERY",...deliveryState,target_policy_rev:curPolicyRev,device_policy_revision:curDevRev},app_results:ev.appResults}};
+          return {kind:"UNCHANGED",row:{device_key:t.device_key,serial:str(d.serial),status:"UNCHANGED",applied:true,changed:false,device_policy_revision:curDevRev,policy_rev:curPolicyRev,package_deny:ev.nextDenySorted,policy_applied_rev:deliveryState.applied_rev,policy_delivery:{state:deliveryState.applied_rev>=curPolicyRev?"APPLIED_ON_DEVICE":"PENDING_DELIVERY",...deliveryState,target_policy_rev:curPolicyRev,device_policy_revision:curDevRev},app_results:ev.appResults}};
         }
         for(const r of t.rules){
+          if(r.allowed&&ev.globalDeny.has(r.package_name))continue;
           q.exec("INSERT INTO pdam_policy VALUES(?,?,?,?) ON CONFLICT(device_key,package_name,cert_hash) DO UPDATE SET allowed=excluded.allowed",t.device_key,r.package_name,r.cert_hash,r.allowed?1:0);
         }
         for(const p of t.package_deny){
@@ -2876,7 +2989,7 @@ function policyBatchAdmin(s:DurableObjectState,b:Body,actor:string):Result{
         const stateRev=bump(s,true),nextDevRev=curDevRev+1,newPolicyRev=Number(meta(s).policy_rev);
         q.exec("UPDATE pdam_device SET device_policy_revision=?,state_rev=? WHERE device_key=?",nextDevRev,stateRev,t.device_key);
         auditAdmin(s,actor,"policy-batch",t.device_key,str(d.serial),reason,t.expected_device_policy_revision??-1,nextDevRev,reqId,{preview_id:previewId,rules_count:t.rules.length,package_deny:ev.nextDenySorted});
-        return {kind:"UPDATED",row:{device_key:t.device_key,status:"UPDATED",applied:true,changed:true,device_policy_revision:nextDevRev,policy_rev:newPolicyRev,package_deny:ev.nextDenySorted,policy_applied_rev:deliveryState.applied_rev,policy_delivery:{state:"PENDING_DELIVERY",...deliveryState,target_policy_rev:newPolicyRev,device_policy_revision:nextDevRev},app_results:ev.appResults}};
+        return {kind:"UPDATED",row:{device_key:t.device_key,serial:str(d.serial),status:"UPDATED",applied:true,changed:true,device_policy_revision:nextDevRev,policy_rev:newPolicyRev,package_deny:ev.nextDenySorted,policy_applied_rev:deliveryState.applied_rev,policy_delivery:{state:"PENDING_DELIVERY",...deliveryState,target_policy_rev:newPolicyRev,device_policy_revision:nextDevRev},app_results:ev.appResults}};
       });
       if(outcome.kind==="NOT_FOUND")failedCount++;
       else if(outcome.kind==="UNSUPPORTED"){unsupportedCount++;skippedCount++;}
@@ -3061,10 +3174,30 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
   }
   if(operation==="notice-ack"){
     const id=str(b.message_id),stage=str(b.stage),now=Date.now();
-    if(!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(id)||!["fallback_notified","displayed","dismissed"].includes(stage))return fail(400,"INVALID_NOTICE_RECEIPT");
+    if(!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(id)||!["fallback_notified","displayed","dismissed","revoked_ack"].includes(stage))return fail(400,"INVALID_NOTICE_RECEIPT");
     const target=first(s,"SELECT t.*,m.expires_at FROM pdam_notice_target t JOIN pdam_notice m ON m.message_id=t.message_id WHERE t.message_id=? AND t.device_key=?",id,key);
-    if(!target||Number(target.sent_at)===0)return fail(409,"NOTICE_NOT_DELIVERED");
-    if(Number(target.dismissed_at)>0)return ok({message_id:id,status:"dismissed"});
+    if(!target)return fail(409,"NOTICE_NOT_DELIVERED");
+    if(stage==="revoked_ack"){
+      if(Number(target.revoked_at)===0)return fail(409,"NOTICE_NOT_REVOKED");
+      const ackAt=Number(target.revoked_ack_at)>0?Number(target.revoked_ack_at):now;
+      if(Number(target.revoked_ack_at)===0){
+        q.exec("UPDATE pdam_notice_target SET revoked_ack_at=? WHERE message_id=? AND device_key=?",ackAt,id,key);
+        bump(s);
+      }
+      return ok({message_id:id,status:"revoked_ack",revoked_ack_at:ackAt,dismissed:Number(target.dismissed_at)>0});
+    }
+    if(Number(target.sent_at)===0)return fail(409,"NOTICE_NOT_DELIVERED");
+    if(Number(target.dismissed_at)>0)return ok({message_id:id,status:"dismissed",revoked:Number(target.revoked_at)>0});
+    if(Number(target.revoked_at)>0){
+      // Preserve genuine read proof if the user tapped "Đã đọc" concurrently with remote revoke.
+      if(stage==="dismissed"&&(Number(target.displayed_at)>0||Number(target.fallback_notified_at)>0)){
+        const ackAt=Number(target.revoked_ack_at)>0?Number(target.revoked_ack_at):now;
+        q.exec("UPDATE pdam_notice_target SET dismissed_at=?,revoked_ack_at=? WHERE message_id=? AND device_key=?",now,ackAt,id,key);
+        bump(s);
+        return ok({message_id:id,status:"dismissed",revoked:true,revoked_ack_at:ackAt});
+      }
+      return ok({message_id:id,status:"revoked",revoked:true});
+    }
     if(stage==="displayed"&&Number(target.displayed_at)>0)return ok({message_id:id,status:"displayed"});
     if(stage==="fallback_notified"){
       if(Number(target.displayed_at)>0)return ok({message_id:id,status:"displayed"});
@@ -3170,12 +3303,15 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
       q.exec("UPDATE pdam_device SET policy_sent_rev=?,policy_received_rev=?,policy_applied_rev=?,state_rev=? WHERE device_key=?",nextSent,received,applied,rev,key);
     }
     let notices:unknown=undefined;
+    let revoked_notices:unknown=undefined;
     if(b.notice_v1===true){
       const now=Date.now();
-      const pending=q.exec<Row>("SELECT m.message_id,m.text,m.expires_at,t.sent_at,t.fallback_notified_at,t.displayed_at FROM pdam_notice_target t JOIN pdam_notice m ON m.message_id=t.message_id WHERE t.device_key=? AND t.dismissed_at=0 AND m.expires_at>? ORDER BY m.created_at,m.message_id LIMIT 20",key,now).toArray();
+      const pending=q.exec<Row>("SELECT m.message_id,m.text,m.expires_at,t.sent_at,t.fallback_notified_at,t.displayed_at FROM pdam_notice_target t JOIN pdam_notice m ON m.message_id=t.message_id WHERE t.device_key=? AND t.dismissed_at=0 AND t.revoked_at=0 AND m.expires_at>? ORDER BY m.created_at,m.message_id LIMIT 20",key,now).toArray();
       for(const item of pending)if(Number(item.sent_at)===0)q.exec("UPDATE pdam_notice_target SET sent_at=? WHERE message_id=? AND device_key=?",now,str(item.message_id),key);
       if(pending.some(item=>Number(item.sent_at)===0))bump(s);
       notices=pending.map(item=>({message_id:str(item.message_id),text:str(item.text),remaining_ms:Math.max(1,Number(item.expires_at)-now),fallback_notified:Number(item.fallback_notified_at)>0,displayed:Number(item.displayed_at)>0,dismissed:Number(item.dismissed_at)>0}));
+      const revokedRows=q.exec<Row>("SELECT message_id,revoked_at,revoke_revision FROM pdam_notice_target WHERE device_key=? AND revoked_at>0 AND (revoked_ack_at=0 OR revoked_at>?) ORDER BY revoked_at DESC LIMIT 50",key,now-24*60*60_000).toArray();
+      revoked_notices=revokedRows.map(item=>({message_id:str(item.message_id),revoked_at:Number(item.revoked_at),revoke_revision:Number(item.revoke_revision)}));
     }
     const apk_jobs=b.apk_v1===true?(apkIdle(s,d)?q.exec<Row>("SELECT a.*,t.status,x.kind AS delivery_kind,x.url AS delivery_url,g.download_token FROM pdam_apk a JOIN pdam_apk_target t ON a.job_id=t.job_id LEFT JOIN pdam_apk_delivery x ON x.job_id=a.job_id LEFT JOIN pdam_apk_delivery_target g ON g.job_id=a.job_id AND g.device_key=t.device_key WHERE t.device_key=? AND a.dispatched=1 AND a.cancelled=0 AND (a.expires_at>? OR (a.byte_size=0 AND t.status IN ('installing','awaiting_confirmation'))) AND (a.byte_size>0 OR (?=1 AND EXISTS(SELECT 1 FROM pdam_apk_remove_target x WHERE x.job_id=a.job_id AND x.device_key=t.device_key AND x.credential_hash=?))) AND (x.job_id IS NULL OR (?=1 AND g.credential_hash=?)) AND t.status IN ('pending','downloading','awaiting_confirmation','installing') ORDER BY a.job_id LIMIT 1",key,Date.now(),b.apk_remove_v1===true?1:0,str(d.credential_hash),b.apk_delivery_v2===true?1:0,str(d.credential_hash)).toArray().map(row=>({...apkJobManifest(row,row.delivery_kind?{kind:row.delivery_kind}:undefined),...(row.delivery_kind?{delivery_url:str(row.delivery_url),...(row.delivery_kind==="LAN"?{delivery_token:str(row.download_token)}:{})}:{}),status:str(row.status),remaining_ms:Math.max(apkRemove(row)?1:0,Number(row.expires_at)-Date.now()),...(apkRemove(row)&&Number(row.expires_at)<=Date.now()?{receipt_only:true}:{})})):[]):undefined;
     updateTelemetry(s,d,b,Date.now());
@@ -3183,7 +3319,7 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
     const session_link_qa=b.session_link_qa_v1===true?qaView(qaLink(s,key)):undefined;
     const fresh=device(s,key)||d,cond=condition(s,key),otpMeta=otpKeyMeta(s,key);
     const journalPending=b.journal_pending===true,commands=deviceCommands(s,key,Date.now(),journalPending),status=displayStatus(s,fresh);
-    return ok({session_link_qa,owner_maintenance,timed_lock,notices,apk_jobs,commands,deferred_commands:journalPending&&commands.length===0,employee_codes,fleet_version,fleet_secret,...otpMeta,server_now_ms:Date.now(),device_key:key,loan_rev:current,session:str(d.session),employee_code:str(d.employee),full_name:str(d.full_name),contractor:str(d.contractor),
+    return ok({session_link_qa,owner_maintenance,timed_lock,notices,revoked_notices,apk_jobs,commands,deferred_commands:journalPending&&commands.length===0,employee_codes,fleet_version,fleet_secret,...otpMeta,server_now_ms:Date.now(),device_key:key,loan_rev:current,session:str(d.session),employee_code:str(d.employee),full_name:str(d.full_name),contractor:str(d.contractor),
       return_pending:Number(d.return_pending)===1,conflict_session:str(d.conflict_session),conflict_discard:Number(d.conflict_discard)===1,policy_rev:revision,device_policy_revision:Number(fresh.device_policy_revision||0),global_policy_revision:Number(meta(s).global_policy_revision||0),package_deny,policy,
       broken:cond.broken,damaged:cond.damaged,condition_state:cond.condition_state,condition_label:conditionLabel(cond.condition_state),review_required:cond.review_required,status,status_label:statusLabel(status),lifecycle:deviceLifecycle(s,fresh),session_revision:Number(fresh.session_revision||0),charging:Number(fresh.charging||0)===1,charging_at:Number(fresh.charging_at||0),...connectivityFor(s,fresh),charge_result,session_link_allowed:!!qaPickerUser(s,str(d.employee)),
       policy_sent_rev:nextSent,policy_received_rev:received,policy_applied_rev:applied});
@@ -3816,6 +3952,12 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
         for(const key of keys)if(keyRe.test(key))notifyPda(s,"pdam:device:"+key);
       }
       else if((op==="timed-lock"||op==="notice-send")&&changed){notifyPda(s,"pdam:manager");for(const key of b.device_keys as string[])notifyPda(s,"pdam:device:"+key);}
+      else if(op==="notice-revoke"&&changed){
+        notifyPda(s,"pdam:manager");
+        const rBody=result.body as Body|undefined;
+        const rKeys=Array.isArray(rBody?.revoked_keys)?(rBody!.revoked_keys as string[]):[];
+        for(const key of rKeys)if(keyRe.test(key))notifyPda(s,"pdam:device:"+key);
+      }
       else if((op==="apk-dispatch"||op==="apk-cancel")&&changed){notifyPda(s,"pdam:manager");const row=first(s,"SELECT targets_json FROM pdam_apk WHERE job_id=?",str(b.job_id));if(row)for(const key of JSON.parse(str(row.targets_json)) as string[])notifyPda(s,"pdam:device:"+key);}
       else if(op==="policy"&&changed)notifyCommit(s,before,result,str(b.device_key)?"pdam:device:"+str(b.device_key):"pdam:device");
       else if(op==="policy/batch"&&changed){

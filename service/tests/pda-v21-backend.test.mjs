@@ -2582,3 +2582,231 @@ test("Pack2 R1 01B edge cases: without prior recall, return_pending, new session
     f.db.close();
   }
 });
+
+test("Pack2 R2 A: policy/batch multi-app, same-label different-pkg, missing APK, protected, global deny conflict, unsupported <0.4.14, live ACK & superseded revision", async () => {
+  const f = createFixture();
+  try {
+    await f.admin("register");
+    await f.admin("enroll", { device_key: f.key, credential_hash: f.hash });
+    await f.admin("enroll", { device_key: f.keyB, credential_hash: f.hashB });
+    await f.admin("enroll", { device_key: f.keyC, credential_hash: f.hashC });
+    const certA = "1".repeat(64);
+    const certB = "2".repeat(64);
+    // Register apps on PDA A (same label "Scanner", two distinct packages) and PDA B (missing com.ext.scan2)
+    await f.device("apps", {
+      app_hash: "a".repeat(64),
+      apps: [
+        { package_name: "com.ext.scan1", label: "Scanner", cert_hash: certA },
+        { package_name: "com.ext.scan2", label: "Scanner", cert_hash: certB },
+      ],
+    }, f.key, f.token);
+    await f.device("apps", {
+      app_hash: "b".repeat(64),
+      apps: [
+        { package_name: "com.ext.scan1", label: "Scanner", cert_hash: certA },
+      ],
+    }, f.keyB, f.tokenB);
+    // Set PDA C to old launcher 0.4.12
+    await f.device("sync", { launcher_version: "0.4.12" }, f.keyC, f.tokenC);
+    await f.device("sync", { launcher_version: "0.4.15", launcher_mode: "DEVICE_OWNER", enforcement_health: "FULL", guard_connected: true }, f.key, f.token);
+    await f.device("sync", { launcher_version: "0.4.15", launcher_mode: "NORMAL", enforcement_health: "LIMITED", guard_connected: true }, f.keyB, f.tokenB);
+
+    // Protected package deny is forbidden
+    const protRes = await f.admin("policy/batch", {
+      phase: "PREVIEW",
+      targets: [{ device_key: f.key, package_deny: ["cd.cc.supra.inventory.beta"] }],
+    });
+    assert.equal(protRes.status, 400);
+    assert.equal(protRes.body.error_code, "PROTECTED_PACKAGE_DENY_FORBIDDEN");
+
+    // Preview multi-app across 3 PDAs (A has both, B misses scan2, C is 0.4.12 unsupported)
+    const prev = await f.admin("policy/batch", {
+      phase: "PREVIEW",
+      targets: [
+        { device_key: f.key, expected_device_policy_revision: 0, rules: [{ package_name: "com.ext.scan1", cert_hash: certA, allowed: true }, { package_name: "com.ext.scan2", cert_hash: certB, allowed: false }], package_deny: ["com.ext.scan2"] },
+        { device_key: f.keyB, expected_device_policy_revision: 0, rules: [{ package_name: "com.ext.scan1", cert_hash: certA, allowed: true }], package_deny: ["com.ext.scan2"] },
+        { device_key: f.keyC, expected_device_policy_revision: 0, package_deny: ["com.ext.scan2"] },
+      ],
+    });
+    assert.equal(prev.status, 200);
+    assert.equal(prev.body.summary.ready, 2);
+    assert.equal(prev.body.summary.unsupported, 1);
+    const oldRowPrev = prev.body.results.find((r) => r.device_key === f.keyC);
+    assert.equal(oldRowPrev.status, "UNSUPPORTED");
+    assert.equal(oldRowPrev.launcher_version, "0.4.12");
+    assert.ok(oldRowPrev.serial);
+    const bRowPrev = prev.body.results.find((r) => r.device_key === f.keyB);
+    assert.equal(bRowPrev.app_results.find((a) => a.package_name === "com.ext.scan2").status, "MISSING_APP");
+
+    // APPLY with request_id; replay preserves exact result
+    const app1 = await f.admin("policy/batch", {
+      phase: "APPLY",
+      preview_id: prev.body.preview_id,
+      request_id: "r2-a-batch-1",
+      targets: [
+        { device_key: f.key, expected_device_policy_revision: 0, rules: [{ package_name: "com.ext.scan1", cert_hash: certA, allowed: true }, { package_name: "com.ext.scan2", cert_hash: certB, allowed: false }], package_deny: ["com.ext.scan2"] },
+        { device_key: f.keyB, expected_device_policy_revision: 0, rules: [{ package_name: "com.ext.scan1", cert_hash: certA, allowed: true }], package_deny: ["com.ext.scan2"] },
+        { device_key: f.keyC, expected_device_policy_revision: 0, package_deny: ["com.ext.scan2"] },
+      ],
+    });
+    assert.equal(app1.status, 200);
+    assert.equal(app1.body.summary.updated, 2);
+    assert.equal(app1.body.summary.unsupported, 1);
+    const targetRev = app1.body.policy_rev;
+    const replay = await f.admin("policy/batch", {
+      phase: "APPLY",
+      preview_id: prev.body.preview_id,
+      request_id: "r2-a-batch-1",
+      targets: [
+        { device_key: f.key, expected_device_policy_revision: 0, rules: [{ package_name: "com.ext.scan1", cert_hash: certA, allowed: true }, { package_name: "com.ext.scan2", cert_hash: certB, allowed: false }], package_deny: ["com.ext.scan2"] },
+        { device_key: f.keyB, expected_device_policy_revision: 0, rules: [{ package_name: "com.ext.scan1", cert_hash: certA, allowed: true }], package_deny: ["com.ext.scan2"] },
+        { device_key: f.keyC, expected_device_policy_revision: 0, package_deny: ["com.ext.scan2"] },
+      ],
+    });
+    assert.equal(replay.status, 200);
+    assert.equal(replay.body.idempotent_replay, true);
+
+    // PDA A syncs and sends received + applied receipt; admin/sync reflects live policy_applied_rev without re-APPLY
+    const devSync1 = await f.device("sync", { launcher_version: "0.4.15", policy_rev: 0 }, f.key, f.token);
+    assert.equal(devSync1.body.policy_rev, targetRev);
+    const devReceipt = await f.device("sync", { launcher_version: "0.4.15", policy_rev: targetRev, received_policy_rev: targetRev, applied_policy_rev: targetRev }, f.key, f.token);
+    assert.equal(devReceipt.status, 200);
+    const admSnap = await f.admin("sync", { state_cursor: 0 });
+    const liveA = admSnap.body.devices.find((d) => d.device_key === f.key);
+    assert.equal(liveA.policy_applied_rev, targetRev);
+    assert.equal(liveA.device_policy_revision, 1);
+
+    // Global package_deny blocks re-enabling via batch -> returns CONFLICT instead of UPDATED
+    f.db.prepare("INSERT OR REPLACE INTO pdam_package_deny(device_key,package_name,updated_at,actor) VALUES('',?,?,'tamnv2')").run("com.ext.scan2", Date.now());
+    const prevConf = await f.admin("policy/batch", {
+      phase: "PREVIEW",
+      targets: [{ device_key: f.key, expected_device_policy_revision: 1, rules: [{ package_name: "com.ext.scan2", cert_hash: certB, allowed: true }], package_deny_remove: [] }],
+    });
+    assert.equal(prevConf.status, 200);
+    assert.equal(prevConf.body.results[0].app_results[0].status, "CONFLICT");
+    const appConf = await f.admin("policy/batch", {
+      phase: "APPLY",
+      preview_id: prevConf.body.preview_id,
+      request_id: "r2-a-conflict-1",
+      targets: [{ device_key: f.key, expected_device_policy_revision: 1, rules: [{ package_name: "com.ext.scan2", cert_hash: certB, allowed: true }], package_deny_remove: [] }],
+    });
+    assert.equal(appConf.status, 200);
+    assert.equal(appConf.body.results[0].status, "CONFLICT");
+    assert.equal(appConf.body.results[0].error_code, "GLOBAL_PACKAGE_DENY");
+  } finally {
+    f.db.close();
+  }
+});
+
+test("Pack2 R2 D: remote notice-revoke RBAC, partial/full, duplicate-text isolation, out-of-order read proof, offline/stale protection, old client flag, and idempotency", async () => {
+  const f = createFixture();
+  try {
+    const owner = (op, body = {}) => f.admin(op, body, "tamnv2");
+    const mgr1 = (op, body = {}) => f.admin(op, { ...body, client_id: "22222222-2222-4222-8222-222222222222" }, "mgr1");
+    const mgr2 = (op, body = {}) => f.admin(op, { ...body, client_id: "33333333-3333-4333-8333-333333333333" }, "mgr2");
+    await owner("register");
+    await mgr1("register");
+    await mgr2("register");
+    await owner("enroll", { device_key: f.key, credential_hash: f.hash });
+    await owner("enroll", { device_key: f.keyB, credential_hash: f.hashB });
+    await owner("enroll", { device_key: f.keyC, credential_hash: f.hashC });
+
+    // Advertise notice_revoke_v1 capability in admin/sync
+    const syncCap = await owner("sync", { state_cursor: 0 });
+    assert.equal(syncCap.body.notice_revoke_v1, true);
+
+    // Borrow loan on PDA A to verify notice-revoke NEVER touches loan/Picker/credential
+    const bA = await f.device("borrow", { employee_code: "NV001", expected_revision: 0 }, f.key, f.token);
+    assert.equal(bA.status, 200);
+
+    // Set PDA C to older launcher 0.4.14
+    await f.device("sync", { launcher_version: "0.4.15", notice_v1: true }, f.key, f.token);
+    await f.device("sync", { launcher_version: "0.4.15", notice_v1: true }, f.keyB, f.tokenB);
+    await f.device("sync", { launcher_version: "0.4.14", notice_v1: true }, f.keyC, f.tokenC);
+
+    // mgr1 sends two notices with IDENTICAL text but DIFFERENT message_ids
+    const msg1 = "11111111-1111-4111-8111-111111111111";
+    const msg2 = "22222222-2222-4222-8222-222222222222";
+    const s1 = await mgr1("notice-send", { message_id: msg1, device_keys: [f.key, f.keyB, f.keyC], text: "Kiểm kê khu A ngay", ttl_minutes: 30 });
+    assert.equal(s1.status, 200);
+    const s2 = await mgr1("notice-send", { message_id: msg2, device_keys: [f.key], text: "Kiểm kê khu A ngay", ttl_minutes: 30 });
+    assert.equal(s2.status, 200);
+
+    // PDA A and PDA B sync and receive msg1; PDA A displays msg1, PDA B does NOT display yet
+    const devA1 = await f.device("sync", { launcher_version: "0.4.15", notice_v1: true }, f.key, f.token);
+    assert.equal(devA1.body.notices.length, 2);
+    await f.device("notice-ack", { message_id: msg1, stage: "displayed" }, f.key, f.token);
+    const devB1 = await f.device("sync", { launcher_version: "0.4.15", notice_v1: true }, f.keyB, f.tokenB);
+    assert.equal(devB1.body.notices.length, 1);
+
+    // RBAC: mgr2 cannot revoke mgr1's notice (403)
+    const forbid = await mgr2("notice-revoke", { message_id: msg1, reason: "unauthorized" });
+    assert.equal(forbid.status, 403);
+    assert.equal(forbid.body.error, "NOTICE_REVOKE_FORBIDDEN");
+
+    // Partial batch revoke by sender mgr1: revoke msg1 ONLY on PDA B (before display)
+    const revPartial = await mgr1("notice-revoke", { message_id: msg1, device_keys: [f.keyB], reason: "Nhầm máy B", idempotency_key: "rev-b-1" });
+    assert.equal(revPartial.status, 200);
+    assert.equal(revPartial.body.revoked_count, 1);
+    assert.equal(revPartial.body.pending_ack_count, 1);
+    // Replay with same idempotency_key returns idempotent_replay=true
+    const revReplay = await mgr1("notice-revoke", { message_id: msg1, device_keys: [f.keyB], reason: "Nhầm máy B", idempotency_key: "rev-b-1" });
+    assert.equal(revReplay.status, 200);
+    assert.equal(revReplay.body.idempotent_replay, true);
+
+    // PDA B syncs -> msg1 is GONE from notices AND appears in revoked_notices!
+    const devB2 = await f.device("sync", { launcher_version: "0.4.15", notice_v1: true }, f.keyB, f.tokenB);
+    assert.equal(devB2.body.notices.length, 0);
+    assert.equal(devB2.body.revoked_notices.length, 1);
+    assert.equal(devB2.body.revoked_notices[0].message_id, msg1);
+    // PDA B sends revoked_ack -> server records revoked_ack_at, NEVER sets dismissed_at!
+    const ackB = await f.device("notice-ack", { message_id: msg1, stage: "revoked_ack" }, f.keyB, f.tokenB);
+    assert.equal(ackB.status, 200);
+    assert.equal(ackB.body.status, "revoked_ack");
+    assert.equal(ackB.body.dismissed, false);
+    const rowB = f.db.prepare("SELECT dismissed_at, revoked_at, revoked_ack_at FROM pdam_notice_target WHERE message_id=? AND device_key=?").get(msg1, f.keyB);
+    assert.equal(rowB.dismissed_at, 0);
+    assert.ok(rowB.revoked_at > 0);
+    assert.ok(rowB.revoked_ack_at > 0);
+
+    // OWNER revokes msg1 on ALL remaining targets (PDA A while displayed, PDA C old launcher 0.4.14)
+    const revAll = await owner("notice-revoke", { message_id: msg1, reason: "OWNER thu hồi toàn bộ", idempotency_key: "rev-all-1" });
+    assert.equal(revAll.status, 200);
+    assert.equal(revAll.body.revoked_count, 2); // A and C newly revoked, B already revoked
+    assert.equal(revAll.body.already_revoked_count, 1);
+    const targetC = revAll.body.targets.find((t) => t.device_key === f.keyC);
+    assert.equal(targetC.revoke_supported, false); // 0.4.14 reported as limited support
+
+    // Out-of-order concurrent read on PDA A: user tapped "Đã đọc" right as OWNER revoked -> genuine read proof preserved!
+    const readA = await f.device("notice-ack", { message_id: msg1, stage: "dismissed" }, f.key, f.token);
+    assert.equal(readA.status, 200);
+    assert.equal(readA.body.status, "dismissed");
+    assert.equal(readA.body.revoked, true);
+    const rowA = f.db.prepare("SELECT dismissed_at, revoked_at, revoked_ack_at FROM pdam_notice_target WHERE message_id=? AND device_key=?").get(msg1, f.key);
+    assert.ok(rowA.dismissed_at > 0);
+    assert.ok(rowA.revoked_ack_at > 0);
+
+    // Duplicate-text msg2 on PDA A is STILL active and untouched!
+    const devA2 = await f.device("sync", { launcher_version: "0.4.15", notice_v1: true }, f.key, f.token);
+    assert.equal(devA2.body.notices.length, 1);
+    assert.equal(devA2.body.notices[0].message_id, msg2);
+
+    // Loan on PDA A is completely untouched and Picker outbox is empty
+    assert.equal(f.db.prepare("SELECT session FROM pdam_device WHERE device_key=?").get(f.key).session, bA.body.session);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_picker_revoke_outbox").get().n, 0);
+
+    // notice-list RBAC: OWNER sees all, mgr2 sees 0, mgr1 sees 2
+    const listOwner = await owner("notice-list", {});
+    assert.equal(listOwner.status, 200);
+    assert.equal(listOwner.body.notices.length, 2);
+    const listMgr2 = await mgr2("notice-list", {});
+    assert.equal(listMgr2.body.notices.length, 0);
+    // Read count for msg1 is 1 (only PDA A genuinely read it; PDA B's revoke_ack did NOT inflate read count!)
+    const msg1Summary = listOwner.body.notices.find((n) => n.message_id === msg1).summary;
+    assert.equal(msg1Summary.read, 1);
+    assert.equal(msg1Summary.revoke_confirmed, 2); // A and B confirmed
+    assert.equal(msg1Summary.revoke_pending, 1); // C still pending
+  } finally {
+    f.db.close();
+  }
+});
