@@ -1,4 +1,5 @@
 import { pdaManagerRoleAllowed } from "./pda-manager-relay";
+import { resolveOfficialLauncherOtaTargetWithTimeout } from "./launcher-ota-target";
 import { handlePickfaceSkuApi } from "./d173-pickface-sku";
 import { handleAgentLiteAuth } from "./d173-agent-lite-auth";
 import { verifyD173SqlAuditSignature, D173_SQL_AUDIT_PATH } from "./d173-sql-audit-auth";
@@ -3147,6 +3148,10 @@ export default {
             {method:"POST",headers,body:JSON.stringify({serial:b.serial,ticket_hash:digest})});
           if(!issued.ok)return issued;
           return json({ticket,expires_in:600},200,{"cache-control":"no-store"});
+        }
+        if(pdamAdmin&&operation==="sync"){
+          const otaTarget=await resolveOfficialLauncherOtaTargetWithTimeout(2500);
+          headers.set("x-pdam-ota-target",JSON.stringify(otaTarget));
         }
         return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/"+kind+"/"+operation,
           {method:"POST",headers,body:raw});
