@@ -16908,6 +16908,6 @@
     "d172": "INDEPENDENT_HOLD",
     "stable": "OWNER_GATED",
     "ota": "OPTIONAL",
-    "notes": "Hotfix Manager 1.0.23 backend support: 1B outer-Worker cached official Launcher APK metadata resolver passed via x-pdam-ota-target into sync & canonicalKpi (zero DO transaction network calls, zero state_rev bump); 2A safeDevice reads canonical pdam_asset.review_required with optional legacy trace fields without letting legacy override false."
+    "notes": "Hotfix Manager 1.0.23 backend support: 1B outer-Worker cached official Launcher APK metadata resolver (service/src/pda-manager-ota-target.ts) passed via x-pdam-ota-target into sync & canonicalKpi (zero DO transaction network calls, zero state_rev bump); 2A safeDevice reads canonical pdam_asset.review_required with optional legacy trace fields without letting legacy override false."
   }
 }
