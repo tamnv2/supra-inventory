@@ -47,6 +47,33 @@ function parseOtaTargetHeader(raw:string|null):OtaTargetMeta|undefined{
     return {status,version,version_code:versionCode,release_tag:releaseTag,sha256,fetched_at:fetchedAt,stale,...(error?{error}:{})};
   }catch{return undefined;}
 }
+function reconcileDurableOtaTarget(prev:OtaTargetMeta|undefined,incoming:OtaTargetMeta):{ok:true;target:OtaTargetMeta}|{ok:false;error:string}{
+  if(!prev||prev.status!=="verified"||!prev.version)return {ok:true,target:incoming};
+  const p=parseStrictSemver3(prev.version),n=parseStrictSemver3(incoming.version);
+  if(!p||!n)return {ok:false,error:"OTA_TARGET_INVALID_SEMVER"};
+  const cmp=n[0]!==p[0]?n[0]-p[0]:n[1]!==p[1]?n[1]-p[1]:n[2]-p[2];
+  if(cmp<0)return {ok:false,error:`OTA_TARGET_VERSION_REGRESSION:${incoming.version}<${prev.version}`};
+  if(cmp===0&&prev.sha256&&incoming.sha256&&prev.sha256!==incoming.sha256)return {ok:false,error:`OTA_TARGET_HASH_CONFLICT:${incoming.version}`};
+  if(cmp===0&&incoming.fetched_at<prev.fetched_at)return {ok:false,error:"OTA_TARGET_STALE_RESPONSE"};
+  return {ok:true,target:incoming};
+}
+const DURABLE_OTA_TARGET_KEY="pdam_last_verified_ota_target_v1";
+function resolveDurableOtaTarget(s:DurableObjectState,incoming?:OtaTargetMeta):OtaTargetMeta|undefined{
+  const row=first(s,"SELECT value_json FROM app_config WHERE key=?",DURABLE_OTA_TARGET_KEY);
+  const stored=row?parseOtaTargetHeader(str(row.value_json)):undefined;
+  const prev=stored?.status==="verified"&&stored.version?stored:undefined;
+  if(incoming?.status==="verified"&&incoming.version){
+    const check=reconcileDurableOtaTarget(prev,incoming);
+    if(!check.ok)return prev?{...prev,stale:true,error:check.error}:{...incoming,stale:true,error:check.error};
+    const changed=!prev||prev.version!==incoming.version||prev.sha256!==incoming.sha256||(!incoming.stale&&incoming.fetched_at>prev.fetched_at);
+    if(!incoming.stale&&changed){
+      s.storage.sql.exec("INSERT OR REPLACE INTO app_config(key,value_json) VALUES(?,?)",DURABLE_OTA_TARGET_KEY,JSON.stringify({...incoming,stale:false}));
+    }
+    return incoming;
+  }
+  if(prev)return {...prev,stale:true,...(incoming?.error?{error:incoming.error}:{})};
+  return incoming;
+}
 
 type Row = Record<string, SqlStorageValue>;
 type EmployeeRow = Record<string, SqlStorageValue | boolean> & {session_link_allowed: boolean};
@@ -2811,6 +2838,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     return ok({device_key:key,state_rev:rev});
   }
   if(operation==="sync"){
+    const effectiveOtaTarget=resolveDurableOtaTarget(s,otaTarget);
     const stateCursor=int(b.state_cursor);
     if(stateCursor<0||stateCursor>Number(meta(s).state_rev))return fail(400,"INVALID_STATE_CURSOR");
     const floor=historyFloor(s),ack=Number(m.ack_seq),after=Math.max(ack,floor);
@@ -2821,7 +2849,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     // Never silently advance its cursor beyond an unapplied deletion.
     const manual=q.exec<Row>("SELECT p.*,a.model,a.note,a.condition_state,a.broken,a.damaged,a.review_required AS manual_review_required,c.asset_id,c.asset_state,c.exterior,c.review_required AS canonical_review_required,c.asset_revision,c.department_loan_state,c.department_loan_rev FROM pdam_manual_projection p LEFT JOIN pdam_manual_asset a ON a.serial=p.serial LEFT JOIN pdam_asset c ON c.serial=p.serial WHERE p.state_rev>? AND (p.retired=1 OR a.serial IS NOT NULL) AND (?=1 OR ?>0 OR p.retired=0) ORDER BY p.state_rev LIMIT 100",stateCursor,b.delete_v1===true?1:0,stateCursor).toArray();
     if((deleted.length||manual.some(r=>Number(r.retired)===1))&&b.delete_v1!==true)return fail(409,"PDA_MANAGER_UPGRADE_REQUIRED");
-    const devices=[...live.map(d=>({...safeDevice(s,d,otaTarget),state_rev:Number(d.state_rev)})),...deleted.map(d=>({device_key:d.device_key,state_rev:d.state_rev,deleted:true})),...manual.map(manualProjectionView)].sort((a,b)=>Number(a.state_rev)-Number(b.state_rev)).slice(0,100);
+    const devices=[...live.map(d=>({...safeDevice(s,d,effectiveOtaTarget),state_rev:Number(d.state_rev)})),...deleted.map(d=>({device_key:d.device_key,state_rev:d.state_rev,deleted:true})),...manual.map(manualProjectionView)].sort((a,b)=>Number(a.state_rev)-Number(b.state_rev)).slice(0,100);
     const delivered=events.length?Number(events[events.length-1].seq):after;
     if(delivered>Number(m.delivered_seq))q.exec("UPDATE pdam_managers SET delivered_seq=? WHERE client_id=?",delivered,id);
     const policy_rev=Number(meta(s).policy_rev);
@@ -2839,8 +2867,8 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       snapshot_revision:snapshotRevision,server_now_ms:snapshotAt,
       policy_rev,global_policy_revision:Number(meta(s).global_policy_revision||0),global_package_deny:ownPackageDeny(s,""),policy,history_floor:after,history_gap:ack<floor,more:events.length===100||devices.length===100||archive?.length===100,
       stats,kpi_snapshot:{as_of:snapshotAt,revision:snapshotRevision,values:stats},kpi_v2:fleetKpiV2(s,snapshotAt),socket_sweep:sweepSockets(s,snapshotAt),
-      connectivity:connectivitySummary(s,snapshotAt),policy_exceptions:policyExceptionSummary(s),kpi_v21:canonicalKpi(s,snapshotAt,snapshotRevision,otaTarget),
-      ota_target:otaTarget??{status:"unverified",version:null,version_code:null,release_tag:null,sha256:null,fetched_at:snapshotAt,stale:true},
+      connectivity:connectivitySummary(s,snapshotAt),policy_exceptions:policyExceptionSummary(s),kpi_v21:canonicalKpi(s,snapshotAt,snapshotRevision,effectiveOtaTarget),
+      ota_target:effectiveOtaTarget??{status:"unverified",version:null,version_code:null,release_tag:null,sha256:null,fetched_at:snapshotAt,stale:true},
       delete_modes:["normal","emergency"],
       force_return_modes:["launcher_recall","server_immediate"],
       asset_update_modes:["safe_no_recall","department_loan_v1"],

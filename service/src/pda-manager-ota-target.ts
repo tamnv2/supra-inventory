@@ -4,6 +4,8 @@ const STRICT_SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const OFFICIAL_TAG_RE = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const SHA256_RE = /^[a-f0-9]{64}$/;
 const DEFAULT_TTL_MS = 5 * 60_000;
+const DEFAULT_BACKOFF_BASE_MS = 15_000;
+const DEFAULT_BACKOFF_MAX_MS = 5 * 60_000;
 const MAX_PAGES = 10;
 const MAX_RECEIPT_BYTES = 64 * 1024;
 const MAX_CHECKSUM_BYTES = 4 * 1024;
@@ -110,20 +112,49 @@ async function fetchLimitedText(fetchImpl: typeof fetch, url: string, maxBytes: 
   return text;
 }
 
+export function reconcileVerifiedOtaTarget(
+  prev: OtaTargetMeta | null | undefined,
+  incoming: OtaTargetMeta,
+): { ok: true; target: OtaTargetMeta } | { ok: false; error: string } {
+  if (!prev || prev.status !== "verified" || !prev.version) {
+    return { ok: true, target: incoming };
+  }
+  const prevSemver = parseStrictSemver3(prev.version);
+  const nextSemver = parseStrictSemver3(incoming.version);
+  if (!prevSemver || !nextSemver) {
+    return { ok: false, error: "OTA_TARGET_INVALID_SEMVER" };
+  }
+  const cmp = compareStrictSemver3(nextSemver, prevSemver);
+  if (cmp < 0) {
+    return { ok: false, error: `OTA_TARGET_VERSION_REGRESSION:${incoming.version}<${prev.version}` };
+  }
+  if (cmp === 0 && prev.sha256 && incoming.sha256 && prev.sha256 !== incoming.sha256) {
+    return { ok: false, error: `OTA_TARGET_HASH_CONFLICT:${incoming.version}` };
+  }
+  if (cmp === 0 && incoming.fetched_at < prev.fetched_at) {
+    return { ok: false, error: "OTA_TARGET_STALE_RESPONSE" };
+  }
+  return { ok: true, target: incoming };
+}
+
 async function fetchLatestOfficialLauncher(
   fetchImpl: typeof fetch,
   nowMs: number,
   maxPages: number,
 ): Promise<OtaTargetMeta> {
-  const candidates: Array<{
+  // Phase 1: Identify the single highest official Launcher release across all pages.
+  // Never drop a matching official Launcher release due to asset issues, and never
+  // fall back to an older release if the highest one fails verification.
+  const seenTags = new Set<string>();
+  let highest: {
     semver: [number, number, number];
     version: string;
     code: number;
     tag: string;
-    apkName: string;
-    apkAsset: ReleaseAsset;
-  }> = [];
+    release: ReleaseItem;
+  } | null = null;
 
+  let truncated = false;
   for (let page = 1; page <= maxPages; page++) {
     const raw = await fetchLimitedText(fetchImpl, `${RELEASES_API}?per_page=100&page=${page}`, 8 * 1024 * 1024);
     const parsed: unknown = JSON.parse(raw);
@@ -140,92 +171,141 @@ async function fetchLatestOfficialLauncher(
       const code = semver[0] * 10000 + semver[1] * 100 + semver[2];
       if (code <= 0 || code > 2147483647) continue;
       const tag = r.tag_name;
-      const version = tag.slice(1);
-      const apkName = `SUPRA-PDA-Launcher-${tag}.apk`;
-      const apkAsset = findUniqueAsset(r, tag, apkName);
-      const checksumAsset = findUniqueAsset(r, tag, `${apkName}.sha256`);
-      const receiptAsset = findUniqueAsset(r, tag, "launcher-rollout-receipt.json");
-      if (!apkAsset || !checksumAsset || !receiptAsset) continue;
-      const size = Number(apkAsset.size);
-      if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_APK_BYTES) continue;
-      candidates.push({ semver, version, code, tag, apkName, apkAsset });
+      if (seenTags.has(tag)) throw new Error(`DUPLICATE_OFFICIAL_RELEASE_TAG:${tag}`);
+      seenTags.add(tag);
+      if (!highest || compareStrictSemver3(semver, highest.semver) > 0) {
+        highest = { semver, version: tag.slice(1), code, tag, release: r };
+      }
     }
-    if (parsed.length < 100) break;
+    if (parsed.length < 100) {
+      truncated = false;
+      break;
+    }
+    truncated = true;
   }
 
-  candidates.sort((a, b) => compareStrictSemver3(b.semver, a.semver));
+  if (truncated) throw new Error("RELEASES_PAGINATION_INCOMPLETE");
+  if (!highest) throw new Error("NO_OFFICIAL_LAUNCHER_RELEASE");
 
-  for (const c of candidates) {
-    try {
-      const receiptRaw = await fetchLimitedText(
-        fetchImpl,
-        `${DOWNLOAD_ROOT}${c.tag}/launcher-rollout-receipt.json`,
-        MAX_RECEIPT_BYTES,
-      );
-      const receipt = JSON.parse(receiptRaw) as Record<string, unknown>;
-      if (!receipt || typeof receipt !== "object" || Array.isArray(receipt)) continue;
-      if (receipt.schema !== "supra.launcher.owner_receipt.v1") continue;
-      if (receipt.approved_by !== "tamnv2") continue;
-      if (receipt.version !== c.version) continue;
-      if (receipt.version_code !== c.code) continue;
-      const fieldStatus = String(receipt.field_status || "");
-      if (fieldStatus !== "FIELD_PASS" && fieldStatus !== "FIELD_PENDING") continue;
-      const hash = typeof receipt.sha256 === "string" ? receipt.sha256.trim().toLowerCase() : "";
-      if (!SHA256_RE.test(hash)) continue;
-      if (typeof c.apkAsset.digest === "string" && c.apkAsset.digest !== `sha256:${hash}`) continue;
-
-      const checksumRaw = await fetchLimitedText(
-        fetchImpl,
-        `${DOWNLOAD_ROOT}${c.tag}/${c.apkName}.sha256`,
-        MAX_CHECKSUM_BYTES,
-      );
-      const parts = checksumRaw.trim().split(/\s+/);
-      if (parts.length !== 2) continue;
-      const filePart = parts[1].replace(/^\*/, "").split("/").pop() || "";
-      if (parts[0].toLowerCase() !== hash || filePart !== c.apkName) continue;
-
-      return {
-        status: "verified",
-        version: c.version,
-        version_code: c.code,
-        release_tag: c.tag,
-        sha256: hash,
-        fetched_at: nowMs,
-        stale: false,
-      };
-    } catch {
-      continue;
-    }
+  // Phase 2: Strictly verify metadata of ONLY the highest official Launcher release.
+  const apkName = `SUPRA-PDA-Launcher-${highest.tag}.apk`;
+  const apkAsset = findUniqueAsset(highest.release, highest.tag, apkName);
+  const checksumAsset = findUniqueAsset(highest.release, highest.tag, `${apkName}.sha256`);
+  const receiptAsset = findUniqueAsset(highest.release, highest.tag, "launcher-rollout-receipt.json");
+  if (!apkAsset || !checksumAsset || !receiptAsset) {
+    throw new Error(`HIGHEST_RELEASE_ASSETS_INVALID:${highest.tag}`);
+  }
+  const size = Number(apkAsset.size);
+  if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_APK_BYTES) {
+    throw new Error(`HIGHEST_RELEASE_APK_SIZE_INVALID:${highest.tag}`);
   }
 
-  throw new Error("NO_VERIFIED_OFFICIAL_LAUNCHER_RELEASE");
+  const receiptRaw = await fetchLimitedText(
+    fetchImpl,
+    `${DOWNLOAD_ROOT}${highest.tag}/launcher-rollout-receipt.json`,
+    MAX_RECEIPT_BYTES,
+  );
+  const receipt = JSON.parse(receiptRaw) as Record<string, unknown>;
+  if (!receipt || typeof receipt !== "object" || Array.isArray(receipt)) {
+    throw new Error(`HIGHEST_RELEASE_RECEIPT_INVALID:${highest.tag}`);
+  }
+  if (receipt.schema !== "supra.launcher.owner_receipt.v1") throw new Error("RECEIPT_SCHEMA_MISMATCH");
+  if (receipt.approved_by !== "tamnv2") throw new Error("RECEIPT_APPROVER_MISMATCH");
+  if (receipt.version !== highest.version) throw new Error("RECEIPT_VERSION_MISMATCH");
+  if (receipt.version_code !== highest.code) throw new Error("RECEIPT_VERSION_CODE_MISMATCH");
+  const fieldStatus = String(receipt.field_status || "");
+  if (fieldStatus !== "FIELD_PASS" && fieldStatus !== "FIELD_PENDING") {
+    throw new Error("RECEIPT_FIELD_STATUS_INVALID");
+  }
+  const hash = typeof receipt.sha256 === "string" ? receipt.sha256.trim().toLowerCase() : "";
+  if (!SHA256_RE.test(hash)) throw new Error("RECEIPT_SHA256_INVALID");
+  if (typeof apkAsset.digest === "string" && apkAsset.digest !== `sha256:${hash}`) {
+    throw new Error("APK_DIGEST_MISMATCH");
+  }
+
+  const checksumRaw = await fetchLimitedText(
+    fetchImpl,
+    `${DOWNLOAD_ROOT}${highest.tag}/${apkName}.sha256`,
+    MAX_CHECKSUM_BYTES,
+  );
+  const parts = checksumRaw.trim().split(/\s+/);
+  if (parts.length !== 2) throw new Error("CHECKSUM_FORMAT_INVALID");
+  const rawPath = parts[1].replace(/^\*/, "");
+  if (parts[0].toLowerCase() !== hash || (rawPath !== apkName && rawPath !== `dist/${apkName}`)) {
+    throw new Error("CHECKSUM_CONTENT_MISMATCH");
+  }
+
+  return {
+    status: "verified",
+    version: highest.version,
+    version_code: highest.code,
+    release_tag: highest.tag,
+    sha256: hash,
+    fetched_at: nowMs,
+    stale: false,
+  };
 }
 
 let lastVerified: OtaTargetMeta | null = null;
 let lastAttemptAt = 0;
+let consecutiveFailures = 0;
+let nextRetryAt = 0;
+let lastError = "";
 let inFlight: Promise<OtaTargetMeta> | null = null;
 
 export function resetOfficialLauncherOtaCacheForTests(): void {
   lastVerified = null;
   lastAttemptAt = 0;
+  consecutiveFailures = 0;
+  nextRetryAt = 0;
+  lastError = "";
   inFlight = null;
 }
 
-export async function resolveOfficialLauncherOtaTarget(options?: {
+export interface ResolveOtaTargetOptions {
   fetchImpl?: typeof fetch;
   now?: () => number;
   forceRefresh?: boolean;
   ttlMs?: number;
   maxPages?: number;
-}): Promise<OtaTargetMeta> {
+  backoffBaseMs?: number;
+  backoffMaxMs?: number;
+}
+
+function staleOrUnverified(nowMs: number, error: string): OtaTargetMeta {
+  const err = error.slice(0, 160);
+  if (lastVerified) {
+    return { ...lastVerified, stale: true, error: err };
+  }
+  return {
+    status: "unverified",
+    version: null,
+    version_code: null,
+    release_tag: null,
+    sha256: null,
+    fetched_at: nowMs,
+    stale: true,
+    error: err,
+  };
+}
+
+export async function resolveOfficialLauncherOtaTarget(
+  options?: ResolveOtaTargetOptions,
+): Promise<OtaTargetMeta> {
   const fetchImpl = options?.fetchImpl ?? fetch;
   const nowFn = options?.now ?? Date.now;
   const ttlMs = options?.ttlMs ?? DEFAULT_TTL_MS;
   const maxPages = options?.maxPages ?? MAX_PAGES;
+  const backoffBaseMs = options?.backoffBaseMs ?? DEFAULT_BACKOFF_BASE_MS;
+  const backoffMaxMs = options?.backoffMaxMs ?? DEFAULT_BACKOFF_MAX_MS;
   const nowMs = nowFn();
 
-  if (!options?.forceRefresh && lastVerified && nowMs - lastAttemptAt < ttlMs) {
+  if (!options?.forceRefresh && lastVerified && consecutiveFailures === 0 && nowMs - lastAttemptAt < ttlMs) {
     return { ...lastVerified, stale: false };
+  }
+
+  if (!options?.forceRefresh && nextRetryAt > nowMs) {
+    return staleOrUnverified(nowMs, lastError || "OTA_META_BACKOFF");
   }
 
   if (inFlight) return inFlight;
@@ -233,24 +313,23 @@ export async function resolveOfficialLauncherOtaTarget(options?: {
   const task = (async (): Promise<OtaTargetMeta> => {
     try {
       const fresh = await fetchLatestOfficialLauncher(fetchImpl, nowFn(), maxPages);
-      lastVerified = fresh;
-      lastAttemptAt = fresh.fetched_at;
-      return fresh;
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (lastVerified) {
-        return { ...lastVerified, stale: true, error: message.slice(0, 160) };
+      const check = reconcileVerifiedOtaTarget(lastVerified, fresh);
+      if (!check.ok) {
+        throw new Error(check.error);
       }
-      return {
-        status: "unverified",
-        version: null,
-        version_code: null,
-        release_tag: null,
-        sha256: null,
-        fetched_at: nowFn(),
-        stale: true,
-        error: message.slice(0, 160),
-      };
+      lastVerified = check.target;
+      lastAttemptAt = check.target.fetched_at;
+      consecutiveFailures = 0;
+      nextRetryAt = 0;
+      lastError = "";
+      return check.target;
+    } catch (err) {
+      const message = (err instanceof Error ? err.message : String(err)).slice(0, 160);
+      consecutiveFailures = Math.min(consecutiveFailures + 1, 10);
+      const delay = Math.min(backoffMaxMs, backoffBaseMs * (2 ** (consecutiveFailures - 1)));
+      nextRetryAt = nowFn() + delay;
+      lastError = message;
+      return staleOrUnverified(nowFn(), message);
     } finally {
       inFlight = null;
     }
@@ -262,30 +341,23 @@ export async function resolveOfficialLauncherOtaTarget(options?: {
 
 export async function resolveOfficialLauncherOtaTargetWithTimeout(
   timeoutMs = 2500,
+  options?: ResolveOtaTargetOptions,
 ): Promise<OtaTargetMeta> {
-  const nowMs = Date.now();
-  if (lastVerified && nowMs - lastAttemptAt < DEFAULT_TTL_MS) {
+  const nowFn = options?.now ?? Date.now;
+  const ttlMs = options?.ttlMs ?? DEFAULT_TTL_MS;
+  const nowMs = nowFn();
+  if (!options?.forceRefresh && lastVerified && consecutiveFailures === 0 && nowMs - lastAttemptAt < ttlMs) {
     return { ...lastVerified, stale: false };
   }
-  const fetchPromise = resolveOfficialLauncherOtaTarget();
+  if (!options?.forceRefresh && nextRetryAt > nowMs) {
+    return staleOrUnverified(nowMs, lastError || "OTA_META_BACKOFF");
+  }
+  const fetchPromise = resolveOfficialLauncherOtaTarget(options);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const timeoutPromise = new Promise<OtaTargetMeta>((resolve) => {
       timer = setTimeout(() => {
-        if (lastVerified) {
-          resolve({ ...lastVerified, stale: true, error: "OTA_META_REFRESH_TIMEOUT" });
-        } else {
-          resolve({
-            status: "unverified",
-            version: null,
-            version_code: null,
-            release_tag: null,
-            sha256: null,
-            fetched_at: Date.now(),
-            stale: true,
-            error: "OTA_META_REFRESH_TIMEOUT",
-          });
-        }
+        resolve(staleOrUnverified(nowFn(), "OTA_META_REFRESH_TIMEOUT"));
       }, timeoutMs);
     });
     return await Promise.race([fetchPromise, timeoutPromise]);
