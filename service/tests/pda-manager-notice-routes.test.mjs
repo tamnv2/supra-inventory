@@ -175,9 +175,11 @@ test("PACK4: Worker index.ts routes notice-list and notice-revoke with auth, par
     assert.equal(revConflict.status,409);
 
     // While PDA A is offline, notice remains in active list (revoked_pending + PDA B pending)
+    // Summary buckets must be mutually exclusive: unread=1 (B), revoke_pending=1 (A), read=0, revoke_confirmed=0
     const listPending=await h.admin("notice-list",{},h.tokA);
     assert.equal(listPending.body.notices.length,1);
     assert.equal(listPending.body.notices[0].targets.find(t=>t.device_key===h.keyA).status,"revoked_pending");
+    assert.deepEqual(listPending.body.notices[0].summary,{total:2,read:0,unread:1,revoke_pending:1,revoke_confirmed:0,expired:0});
 
     // PDA A reconnects -> receives revoked_notices, no active notices -> sends revoked_ack (no fake dismissed!)
     const syncA2=await h.device("sync",{notice_v1:true,launcher_version:"0.4.17"},h.keyA);
@@ -202,6 +204,21 @@ test("PACK4: Worker index.ts routes notice-list and notice-revoke with auth, par
     assert.equal(histAfter.body.notices[0].targets.find(t=>t.device_key===h.keyA).status,"revoked_confirmed");
     assert.equal(histAfter.body.notices[0].targets.find(t=>t.device_key===h.keyA).dismissed_at,0);
     assert.equal(histAfter.body.notices[0].targets.find(t=>t.device_key===h.keyB).status,"dismissed");
+    assert.deepEqual(histAfter.body.notices[0].summary,{total:2,read:1,unread:0,revoke_pending:0,revoke_confirmed:1,expired:0});
+
+    // Sequential partial revoke: 1/2 then remaining 1/2 with distinct idempotency keys succeeds without 409
+    const midSplit="66666666-aaaa-4bbb-8ccc-666666666666";
+    assert.equal((await h.admin("notice-send",{message_id:midSplit,text:"Split revoke",ttl_minutes:30,device_keys:[h.keyA,h.keyB]},h.tokA)).status,200);
+    const split1=await h.admin("notice-revoke",{message_id:midSplit,device_keys:[h.keyA],reason:"Đợt 1",idempotency_key:"split-k1"},h.tokA);
+    assert.equal(split1.status,200);
+    assert.equal(split1.body.revoked_count,1);
+    const split2=await h.admin("notice-revoke",{message_id:midSplit,device_keys:[h.keyB],reason:"Đợt 2",idempotency_key:"split-k2"},h.tokA);
+    assert.equal(split2.status,200);
+    assert.equal(split2.body.revoked_count,1);
+    assert.equal(split2.body.pending_ack_count,2);
+    // Clean up split notice ACKs so active counts below stay clean
+    await h.device("notice-ack",{message_id:midSplit,stage:"revoked_ack"},h.keyA);
+    await h.device("notice-ack",{message_id:midSplit,stage:"revoked_ack"},h.keyB);
 
     // Race condition: PDA displays, manager revokes, PDA taps "Đã đọc" (dismissed) concurrently
     const midRace="22222222-aaaa-4bbb-8ccc-222222222222";
