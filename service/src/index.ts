@@ -2999,8 +2999,9 @@ export default {
             return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/auth/totp-begin",{method:"POST",headers:{"content-type":"application/json","x-pdam-actor":user.user_id},body:JSON.stringify({token})});
           }
           // Only an independent Manager session is issued; no interactive session is activated.
+          // Tag email_otp login sessions so they can NEVER be used as OWNER business proof.
           return coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/auth/create",{
-            method:"POST",headers:{"content-type":"application/json","x-pdam-actor":user.user_id},body:JSON.stringify({remember:body.remember===true})});
+            method:"POST",headers:{"content-type":"application/json","x-pdam-actor":user.user_id},body:JSON.stringify({remember:body.remember===true,auth_channel:isPrivilegedOneTimeUser(user)?"email_otp":"password"})});
         }catch(error){return privilegedAuthErrorResponse(error);}
       }
       if(url.pathname==="/api/pda-manager/events"||url.pathname==="/api/pda/manager/v1/events"){

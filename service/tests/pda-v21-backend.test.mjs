@@ -263,6 +263,19 @@ test("OTP vectors match 100% across all 5 arrays including leading-zero padding"
     if (code.startsWith("0")) leadingZeroChecked++;
   }
 
+  // 6. v22_recovery_4to6_purpose (6-digit purpose-bound EXIT_SESSION vs ADMIN)
+  assert.ok(Array.isArray(vectors.v22_recovery_4to6_purpose) && vectors.v22_recovery_4to6_purpose.length >= 4);
+  for (const v of vectors.v22_recovery_4to6_purpose) {
+    const key = Buffer.from(v.device_otp_key_hex, "hex");
+    assert.equal(key.byteLength, 32);
+    assert.ok(["EXIT_SESSION", "ADMIN"].includes(v.purpose));
+    const msg = `SUPRA-PDA-OTP-V22-REC4P\n${v.purpose}\n${v.device_key}\n${v.serial}\n${v.otp_key_version}\n${v.challenge_4_digits}`;
+    const code = rfc4226Truncate(createHmac("sha256", key).update(msg, "utf8").digest(), v.digits);
+    assert.equal(code, v.expected_code, `${v.id} mismatch`);
+    assert.equal(code.length, 6);
+  }
+  assert.notEqual(vectors.v22_recovery_4to6_purpose[0].expected_code, vectors.v22_recovery_4to6_purpose[1].expected_code, "EXIT_SESSION and ADMIN codes must differ for same challenge");
+
   assert.ok(leadingZeroChecked >= 5, `Expected leading-zero padding vectors verified, got ${leadingZeroChecked}`);
 });
 
@@ -1992,7 +2005,15 @@ test("Pack2 C: normal delete vs emergency revoke, manual tombstone/re-add/CAS/po
   try {
     // Register OWNER + two Managers (M1 & M2)
     f.db.exec("INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Owner Test','ACTIVE','ROOT','owner-c')");
-    const authRes = await f.call("auth", "create", {}, { "x-pdam-actor": "owner-c" });
+    const baseAuth = await f.call("auth", "create", {}, { "x-pdam-actor": "owner-c" });
+    await f.call("admin", "register", { client_id: "11111111-1111-4111-8111-111111111111", history_cursor: 0 }, { "x-pdam-actor": "owner-c" });
+    const fkC = await f.call("admin", "fleet-key", { client_id: "11111111-1111-4111-8111-111111111111" }, { "x-pdam-actor": "owner-c" });
+    const seedC = createHmac("sha256", Buffer.from(fkC.body.secret, "hex")).update("SUPRA-PDA-AUTHENTICATOR-FLEET-V1").digest();
+    const bufC = Buffer.alloc(8); bufC.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)));
+    const macC = createHmac("sha1", seedC).update(bufC).digest();
+    const oC = macC[macC.length - 1] & 15;
+    const codeC = String((((macC[oC] & 127) << 24) | ((macC[oC + 1] & 255) << 16) | ((macC[oC + 2] & 255) << 8) | (macC[oC + 3] & 255)) % 1000000).padStart(6, "0");
+    const authRes = await f.call("auth", "business-proof", { token: baseAuth.body.token, code: codeC }, { "x-pdam-actor": "owner-c" });
     const ownerHash = createHash("sha256").update(authRes.body.token).digest("hex");
     const m1Id = "11111111-1111-4111-8111-111111111111";
     const m1 = (op, body = {}, h = ownerHash) => f.call("admin", op, { client_id: m1Id, ...body }, { "x-pdam-actor": "owner-c", "x-pdam-maintenance-auth": h });
@@ -2170,7 +2191,15 @@ test("Pack2 D: mixed batch delete (manual + enrolled + emergency), mid-batch fai
   const f = createFixture();
   try {
     f.db.exec("INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Owner Batch','ACTIVE','ROOT','owner-d')");
-    const authRes = await f.call("auth", "create", {}, { "x-pdam-actor": "owner-d" });
+    const baseAuthD = await f.call("auth", "create", {}, { "x-pdam-actor": "owner-d" });
+    await f.call("admin", "register", { client_id: "11111111-1111-4111-8111-111111111111", history_cursor: 0 }, { "x-pdam-actor": "owner-d" });
+    const fkD = await f.call("admin", "fleet-key", { client_id: "11111111-1111-4111-8111-111111111111" }, { "x-pdam-actor": "owner-d" });
+    const seedD = createHmac("sha256", Buffer.from(fkD.body.secret, "hex")).update("SUPRA-PDA-AUTHENTICATOR-FLEET-V1").digest();
+    const bufD = Buffer.alloc(8); bufD.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)));
+    const macD = createHmac("sha1", seedD).update(bufD).digest();
+    const oD = macD[macD.length - 1] & 15;
+    const codeD = String((((macD[oD] & 127) << 24) | ((macD[oD + 1] & 255) << 16) | ((macD[oD + 2] & 255) << 8) | (macD[oD + 3] & 255)) % 1000000).padStart(6, "0");
+    const authRes = await f.call("auth", "business-proof", { token: baseAuthD.body.token, code: codeD }, { "x-pdam-actor": "owner-d" });
     const ownerHash = createHash("sha256").update(authRes.body.token).digest("hex");
     const m1Id = "11111111-1111-4111-8111-111111111111";
     const m2Id = "22222222-2222-4222-8222-222222222222";
@@ -3186,17 +3215,30 @@ test("PACK3 R2 Final S1: asset/update atomicity, dual-ID strictness, rollback on
     assert.equal(allowDiff.status, 409);
     assert.equal(allowDiff.body.error_code, "IDEMPOTENCY_CONFLICT");
 
-    // 3e. Setting LENT_OUT on idle PDA B with allow_loan_recall: false -> 409 LOAN_NOT_ACTIVE
+    // 3e. PACK3 R3 (1A/2A): Setting LENT_OUT on idle PDA B with legacy launcher (<0.4.17) is safely refused
+    // with 409 LAUNCHER_UPGRADE_REQUIRED and zero writes; setting LENT_OUT on borrowed PDA A is rejected (1A LOAN_ACTIVE).
     const beforeIdleB = snapAll();
-    const idleLent = await f.admin("asset/update", {
+    const idleLentOldLauncher = await f.admin("asset/update", {
       device_key: f.keyB,
       request_id: "s1-r2-idle-lent",
       expected_asset_revision: 1,
       asset_state: "LENT_OUT",
       allow_loan_recall: false,
     });
-    assert.equal(idleLent.status, 409);
+    assert.equal(idleLentOldLauncher.status, 409);
+    assert.equal(idleLentOldLauncher.body.error_code, "LAUNCHER_UPGRADE_REQUIRED");
     assert.deepEqual(snapAll(), beforeIdleB);
+
+    const beforeBorrowedLent = snapAll();
+    const borrowedLent = await f.admin("asset/update", {
+      device_key: f.key,
+      request_id: "s1-r3-1a-borrowed-lent",
+      expected_asset_revision: 3,
+      asset_state: "LENT_OUT",
+    });
+    assert.equal(borrowedLent.status, 409);
+    assert.equal(borrowedLent.body.reason, "LOAN_ACTIVE");
+    assert.deepEqual(snapAll(), beforeBorrowedLent);
 
     // 4. Controlled fault injection mid-transaction (on UPDATE pdam_asset) and late-transaction (on INSERT INTO pdam_idempotency):
     // Verify real SQLite ROLLBACK restores exact pre-call snapshot!
@@ -3294,6 +3336,208 @@ test("PACK3 R2 Final S1: asset/update atomicity, dual-ID strictness, rollback on
     assert.equal(mergeScope.body.error_code, "CAS_CONFLICT");
     assert.equal(mergeScope.body.reason, "SCOPE_CHANGED");
     assert.deepEqual(snapAll(), beforeMergeScope);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("PACK3 R3 Part A: 1A/2A department loan separation, ACK lifecycle, stale ACK, manual merge, legacy migration, and borrow blocking", async () => {
+  const f = createFixture();
+  try {
+    assert.equal((await f.admin("register")).status, 200);
+    // Enroll PDA A with 0.4.17 (capable) and PDA B with 0.4.16 (legacy)
+    f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(
+      JSON.stringify({ serial_normalized: "SYNTHETIC-A", model: "NLS-MT90", launcher_version: "0.4.17" }),
+      "pda_registry:" + f.key,
+    );
+    f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(
+      JSON.stringify({ serial_normalized: "SYNTHETIC-B", model: "NLS-MT90", launcher_version: "0.4.16" }),
+      "pda_registry:" + f.keyB,
+    );
+    assert.equal((await f.admin("enroll", { device_key: f.key, credential_hash: f.hash })).status, 200);
+    assert.equal((await f.admin("enroll", { device_key: f.keyB, credential_hash: f.hashB })).status, 200);
+
+    // Server advertises department_loan_v1 in asset_update_modes
+    const syncCap = await f.admin("sync", { state_cursor: 0, delete_v1: true });
+    assert.ok(syncCap.body.asset_update_modes.includes("safe_no_recall"));
+    assert.ok(syncCap.body.asset_update_modes.includes("department_loan_v1"));
+
+    // 1. 2A: Manual asset transitions AVAILABLE <-> LENT_OUT immediately without waiting for PDA ACK
+    assert.equal((await f.admin("add-asset", { serial: "MANR3A", condition_state: "INTACT", asset_state: "AVAILABLE", exterior: "GOOD" })).status, 200);
+    const manLent = await f.admin("asset/update", {
+      serial: "MANR3A",
+      request_id: "r3a-man-lent",
+      expected_asset_revision: 1,
+      asset_state: "LENT_OUT",
+      allow_loan_recall: false,
+    });
+    assert.equal(manLent.status, 200);
+    assert.equal(manLent.body.asset_state, "LENT_OUT");
+    assert.equal(manLent.body.department_loan_state, "ACTIVE");
+    assert.equal(manLent.body.department_loan_rev, 1);
+    const manAudit = f.db.prepare("SELECT * FROM pdam_asset_audit WHERE request_id='r3a-man-lent'").get();
+    const manDetail = JSON.parse(manAudit.detail_json);
+    assert.equal(manDetail.actor, "operator");
+    assert.equal(manDetail.before.asset_state, "AVAILABLE");
+    assert.equal(manDetail.after.asset_state, "LENT_OUT");
+    assert.equal(manDetail.after.department_loan_state, "ACTIVE");
+
+    // Merging LENT_OUT manual asset into a newly enrolled PDA preserves LENT_OUT as PENDING_SYNC and blocks borrow
+    const keyM = "9".repeat(64);
+    const tokM = "a".repeat(64);
+    const hashM = createHash("sha256").update(tokM).digest("hex");
+    f.db.prepare("INSERT INTO app_config VALUES(?,?)").run("pda_registry:" + keyM, JSON.stringify({ serial_normalized: "MANR3A", model: "DT50", launcher_version: "0.4.17" }));
+    assert.equal((await f.admin("enroll", { device_key: keyM, credential_hash: hashM })).status, 200);
+    const mergedBorrow = await f.device("borrow", { employee_code: "NV001", expected_revision: 0 }, keyM, tokM);
+    assert.equal(mergedBorrow.status, 409);
+    assert.equal(mergedBorrow.body.error_code, "PDA_DEPARTMENT_LENT_OUT");
+
+    // 2. 2A: Enrolled idle 0.4.17 PDA A -> LENT_OUT enters PENDING_SYNC, immediately blocks online & offline borrow
+    const lentA = await f.admin("asset/update", {
+      device_key: f.key,
+      serial: "SYNTHETIC-A",
+      request_id: "r3a-pda-lent",
+      expected_asset_revision: 1,
+      asset_state: "LENT_OUT",
+      allow_loan_recall: false,
+    });
+    assert.equal(lentA.status, 200);
+    assert.equal(lentA.body.asset_state, "LENT_OUT");
+    assert.equal(lentA.body.department_loan_state, "PENDING_SYNC");
+    assert.equal(lentA.body.department_loan_rev, 1);
+
+    // Online borrow blocked immediately while PENDING_SYNC
+    const blockedOnline = await f.device("borrow", { employee_code: "NV001", expected_revision: 0 });
+    assert.equal(blockedOnline.status, 409);
+    assert.equal(blockedOnline.body.error_code, "PDA_DEPARTMENT_LENT_OUT");
+
+    // PDA A syncs and receives borrow_blocked=true, department_loan_state=PENDING_SYNC, rev=1
+    const dSync1 = await f.device("sync", { policy_rev: 0, department_loan_v1: true });
+    assert.equal(dSync1.status, 200);
+    assert.equal(dSync1.body.asset_state, "LENT_OUT");
+    assert.equal(dSync1.body.department_loan_state, "PENDING_SYNC");
+    assert.equal(dSync1.body.department_loan_rev, 1);
+    assert.equal(dSync1.body.borrow_blocked, true);
+
+    // PDA A ACKs rev=1 with journal_pending=false -> promotes to ACTIVE
+    const dSyncAck = await f.device("sync", { policy_rev: 0, department_loan_v1: true, department_loan_ack_rev: 1, journal_pending: false });
+    assert.equal(dSyncAck.status, 200);
+    assert.equal(dSyncAck.body.department_loan_state, "ACTIVE");
+    assert.equal(dSyncAck.body.borrow_blocked, true);
+
+    // 3. 2A: Manager returns PDA A to AVAILABLE -> rev=2, NONE, online borrow allowed again
+    const retA = await f.admin("asset/update", {
+      device_key: f.key,
+      serial: "SYNTHETIC-A",
+      request_id: "r3a-pda-return",
+      expected_asset_revision: 2,
+      asset_state: "AVAILABLE",
+      allow_loan_recall: false,
+    });
+    assert.equal(retA.status, 200);
+    assert.equal(retA.body.asset_state, "AVAILABLE");
+    assert.equal(retA.body.department_loan_state, "NONE");
+    assert.equal(retA.body.department_loan_rev, 2);
+
+    // Stale ACK with old rev=1 after returning to AVAILABLE must NOT resurrect LENT_OUT
+    const staleAck = await f.device("sync", { policy_rev: 0, department_loan_v1: true, department_loan_ack_rev: 1, journal_pending: false });
+    assert.equal(staleAck.status, 200);
+    assert.equal(staleAck.body.asset_state, "AVAILABLE");
+    assert.equal(staleAck.body.department_loan_state, "NONE");
+    assert.equal(staleAck.body.department_loan_rev, 2);
+    assert.equal(staleAck.body.borrow_blocked, false);
+
+    // Borrow now succeeds cleanly
+    const borrowOk = await f.device("borrow", { employee_code: "NV001", expected_revision: 0 });
+    assert.equal(borrowOk.status, 200);
+
+    // 4. 1A: With active MNV session (even after preview), LENT_OUT is strictly rejected even without allow_loan_recall
+    const revBefore1A = f.db.prepare("SELECT asset_revision FROM pdam_asset WHERE device_key=?").get(f.key).asset_revision;
+    const reject1A = await f.admin("asset/update", {
+      device_key: f.key,
+      request_id: "r3a-1a-reject",
+      expected_asset_revision: revBefore1A,
+      asset_state: "LENT_OUT",
+    });
+    assert.equal(reject1A.status, 409);
+    assert.equal(reject1A.body.reason, "LOAN_ACTIVE");
+    assert.equal(f.db.prepare("SELECT session FROM pdam_device WHERE device_key=?").get(f.key).session, borrowOk.body.session);
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_picker_revoke_outbox").get().n, 0);
+
+    // 5. Legacy Launcher (<0.4.17) on PDA B cannot be set to LENT_OUT
+    const legacyRefused = await f.admin("asset/update", {
+      device_key: f.keyB,
+      request_id: "r3a-legacy-refuse",
+      expected_asset_revision: 1,
+      asset_state: "LENT_OUT",
+      allow_loan_recall: false,
+    });
+    assert.equal(legacyRefused.status, 409);
+    assert.equal(legacyRefused.body.error_code, "LAUNCHER_UPGRADE_REQUIRED");
+  } finally {
+    f.db.close();
+  }
+});
+
+test("PACK3 R3 Part B.1: OWNER business operations reject email/login sessions and accept only SUPRA OTP PDA or OTP EXE business-proof with anti-replay", async () => {
+  const f = createFixture();
+  try {
+    f.db.exec("INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Owner B1','ACTIVE','ROOT','owner-b1')");
+    const b1Client = "11111111-1111-4111-8111-111111111111";
+    await f.call("admin", "register", { client_id: b1Client, history_cursor: 0 }, { "x-pdam-actor": "owner-b1" });
+    assert.equal((await f.call("admin", "add-asset", { client_id: b1Client, serial: "MANB1TEST", condition_state: "INTACT", asset_state: "AVAILABLE", exterior: "GOOD" }, { "x-pdam-actor": "owner-b1" })).status, 200);
+
+    // 1. Direct email_otp login session MUST be rejected on delete-device (even via direct API call)
+    const emailLogin = await f.call("auth", "create", { auth_channel: "email_otp" }, { "x-pdam-actor": "owner-b1" });
+    assert.equal(emailLogin.status, 200);
+    const emailHash = createHash("sha256").update(emailLogin.body.token).digest("hex");
+    const delWithEmail = await f.call("admin", "delete-device", { client_id: b1Client, serial: "MANB1TEST", expected_revision: 1, mode: "normal", idempotency_key: "b1-email-del" }, { "x-pdam-actor": "owner-b1", "x-pdam-maintenance-auth": emailHash });
+    assert.equal(delWithEmail.status, 403);
+    assert.equal(delWithEmail.body.error, "AUTH_DENIED");
+
+    // 2. Obtain business-proof via SUPRA OTP PDA (fleet key) -> succeeds and allows delete-device
+    const fk = await f.call("admin", "fleet-key", { client_id: b1Client }, { "x-pdam-actor": "owner-b1" });
+    const seed = createHmac("sha256", Buffer.from(fk.body.secret, "hex")).update("SUPRA-PDA-AUTHENTICATOR-FLEET-V1").digest();
+    const stepNow = Math.floor(Date.now() / 30000);
+    const makeTotp = (keyBuf, step) => {
+      const buf = Buffer.alloc(8); buf.writeBigUInt64BE(BigInt(step));
+      const mac = createHmac("sha1", keyBuf).update(buf).digest();
+      const o = mac[mac.length - 1] & 15;
+      return String((((mac[o] & 127) << 24) | ((mac[o + 1] & 255) << 16) | ((mac[o + 2] & 255) << 8) | (mac[o + 3] & 255)) % 1000000).padStart(6, "0");
+    };
+    const fleetCode = makeTotp(seed, stepNow);
+    const bp1 = await f.call("auth", "business-proof", { token: emailLogin.body.token, code: fleetCode }, { "x-pdam-actor": "owner-b1" });
+    assert.equal(bp1.status, 200);
+
+    // Replay of same SUPRA OTP PDA code -> rejected 401
+    const bpReplay = await f.call("auth", "business-proof", { token: emailLogin.body.token, code: fleetCode }, { "x-pdam-actor": "owner-b1" });
+    assert.equal(bpReplay.status, 401);
+
+    // Business-proof token succeeds on delete-device
+    const bp1Hash = createHash("sha256").update(bp1.body.token).digest("hex");
+    const syncB1 = await f.call("admin", "sync", { client_id: b1Client, state_cursor: 0, delete_v1: true }, { "x-pdam-actor": "owner-b1" });
+    const manB1 = syncB1.body.devices.find((d) => d.serial === "MANB1TEST");
+    assert.ok(manB1);
+    const delWithFleet = await f.call("admin", "delete-device", { client_id: b1Client, device_key: manB1.device_key, serial: "MANB1TEST", expected_revision: manB1.state_rev, mode: "normal", idempotency_key: "b1-fleet-del" }, { "x-pdam-actor": "owner-b1", "x-pdam-maintenance-auth": bp1Hash });
+    assert.equal(delWithFleet.status, 200);
+    assert.equal(delWithFleet.body.deleted, true);
+
+    // 3. Personal OTP EXE (pdam_totp) also accepted by business-proof, with replay protection
+    const begin = await f.call("auth", "totp-begin", { token: emailLogin.body.token }, { "x-pdam-actor": "owner-b1" });
+    assert.equal(begin.status, 200);
+    const personalKey = Buffer.from(begin.body.secret, "hex");
+    const confirmCode = makeTotp(personalKey, stepNow - 1);
+    assert.equal((await f.call("auth", "totp-confirm", { token: emailLogin.body.token, code: confirmCode }, { "x-pdam-actor": "owner-b1" })).status, 200);
+    const exeCode = makeTotp(personalKey, stepNow);
+    const bpExe = await f.call("auth", "business-proof", { token: emailLogin.body.token, code: exeCode }, { "x-pdam-actor": "owner-b1" });
+    assert.equal(bpExe.status, 200);
+    // Replay of personal OTP EXE rejected
+    assert.equal((await f.call("auth", "business-proof", { token: emailLogin.body.token, code: exeCode }, { "x-pdam-actor": "owner-b1" })).status, 401);
+
+    // Revoked session cannot mint business-proof
+    assert.equal((await f.call("auth", "revoke", { token: emailLogin.body.token }, { "x-pdam-actor": "owner-b1" })).status, 200);
+    const nextExeCode = makeTotp(personalKey, stepNow + 1);
+    assert.equal((await f.call("auth", "business-proof", { token: emailLogin.body.token, code: nextExeCode }, { "x-pdam-actor": "owner-b1" })).status, 401);
   } finally {
     f.db.close();
   }

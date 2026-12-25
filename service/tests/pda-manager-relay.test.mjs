@@ -35,7 +35,18 @@ function fixture(){
   }
   const a=(operation,body={},client=admin1,actor="operator-a")=>call("admin",operation,{client_id:client,...(operation==="register"?{history_cursor:0}:{}),...body},{"x-pdam-actor":actor});
   const d=(operation,body={},k=key,t=token)=>call("device",operation,body,{"x-pdam-device":k,"x-pdam-token":t});
-  return {db,a,d,key,other,hash,admin1,admin2,call,state};
+  async function businessProof(actor="owner-test"){
+    const base=await call("auth","create",{},{"x-pdam-actor":actor});
+    await call("admin","register",{client_id:admin1,history_cursor:0},{"x-pdam-actor":actor});
+    const fk=await call("admin","fleet-key",{client_id:admin1},{"x-pdam-actor":actor});
+    const seed=createHmac("sha256",Buffer.from(fk.body.secret,"hex")).update("SUPRA-PDA-AUTHENTICATOR-FLEET-V1").digest();
+    const buf=Buffer.alloc(8);buf.writeBigUInt64BE(BigInt(Math.floor(Date.now()/30000)));
+    const mac=createHmac("sha1",seed).update(buf).digest();
+    const o=mac[mac.length-1]&15;
+    const code=String((((mac[o]&127)<<24)|((mac[o+1]&255)<<16)|((mac[o+2]&255)<<8)|(mac[o+3]&255))%1000000).padStart(6,"0");
+    return call("auth","business-proof",{token:base.body.token,code},{"x-pdam-actor":actor});
+  }
+  return {db,a,d,key,other,hash,admin1,admin2,call,state,businessProof};
 }
 function fakeSocket(attachment={pdam:true,expires:Date.now()+600000},tags=[],autoResponseTimestamp=null){
   let current=attachment;const sent=[],closed=[];
@@ -537,7 +548,7 @@ test("owner maintenance requires fresh owner, physical identity and idle loan; c
   const f=fixture();
   f.db.exec("INSERT INTO users(employee_code,display_name,contractor_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','','ACTIVE','ROOT','owner-test')");
   f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(JSON.stringify({serial_normalized:"SYNTHETIC-a",model:"NLS-MT90",build_fingerprint:"newland/mt90/mt90:11/release"}),"pda_registry:"+f.key);
-  const auth=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
+  const auth=await f.businessProof("owner-test");
   const hash=createHash("sha256").update(auth.body.token).digest("hex");
   const a=(op,body={},h=hash)=>f.call("admin",op,{client_id:f.admin1,...body},{"x-pdam-actor":"owner-test","x-pdam-maintenance-auth":h});
   await a("register");
@@ -576,7 +587,7 @@ test("maintenance claim refuses revoked or stale authorization, and old-device s
   const f=fixture();
   f.db.exec("INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
   f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(JSON.stringify({serial_normalized:"SYNTHETIC-a",model:"NLS-MT90",build_fingerprint:"newland/mt90/mt90:11/release"}),"pda_registry:"+f.key);
-  const auth=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
+  const auth=await f.businessProof("owner-test");
   const hash=createHash("sha256").update(auth.body.token).digest("hex");
   const a=(op,body={})=>f.call("admin",op,{client_id:f.admin1,...body},{"x-pdam-actor":"owner-test","x-pdam-maintenance-auth":hash});
   await a("register");await a("enroll",{device_key:f.key,credential_hash:f.hash});
@@ -766,7 +777,7 @@ test("remote APK distribution is owner-authorized, immutable, target-scoped and 
   const f=fixture();
   try{
     f.db.exec("INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
-    const auth=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
+    const auth=await f.businessProof("owner-test");
     const hash=createHash("sha256").update(auth.body.token).digest("hex");
     const a=(op,body={},h=hash)=>f.call("admin",op,{client_id:f.admin1,...body},{"x-pdam-actor":"owner-test","x-pdam-maintenance-auth":h});
     await a("register");
@@ -938,7 +949,7 @@ test("deletion markers are revision ordered, minimal and require a compatible Ma
 test("owner deletion is immediate, closes an active loan with recovery reason and revokes only the old credential",async()=>{
   const f=fixture();
   f.db.exec("INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
-  const session=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
+  const session=await f.businessProof("owner-test");
   const hash=createHash("sha256").update(session.body.token).digest("hex");
   const a=(op,body={},h=hash)=>f.call("admin",op,{client_id:f.admin1,...body},{"x-pdam-actor":"owner-test","x-pdam-maintenance-auth":h});
   await a("register");await a("enroll",{device_key:f.key,credential_hash:f.hash});
@@ -1021,7 +1032,7 @@ test("repair v2 stays pending offline, requires exact new-client claim, and supp
   const f=fixture();
   f.db.exec("INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
   f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(JSON.stringify({serial_normalized:"SYNTHETICA",model:"NLS-MT90",build_fingerprint:"newland/mt90/mt90:11/release"}),"pda_registry:"+f.key);
-  const auth=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
+  const auth=await f.businessProof("owner-test");
   const hash=createHash("sha256").update(auth.body.token).digest("hex");
   const a=(op,body={})=>f.call("admin",op,{client_id:f.admin1,...body},{"x-pdam-actor":"owner-test","x-pdam-maintenance-auth":hash});
   await a("register");await a("enroll",{device_key:f.key,credential_hash:f.hash});
@@ -1081,7 +1092,7 @@ test("remote removal is exact signer/version/credential bound; old clients canno
   try{
     f.db.exec("INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
     f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(JSON.stringify({serial_normalized:"SYNTHETIC-A",model:"NLS-MT90",build_fingerprint:"newland/mt90/mt90:11/release"}),"pda_registry:"+f.key);
-    const auth=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
+    const auth=await f.businessProof("owner-test");
     const hash=createHash("sha256").update(auth.body.token).digest("hex");
     const a=(op,body={},h=hash)=>f.call("admin",op,{client_id:f.admin1,...body},{"x-pdam-actor":"owner-test","x-pdam-maintenance-auth":h});
     await a("register");
@@ -1273,7 +1284,7 @@ test("external APK delivery is metadata-only, opt-in and credential-bound",async
   const f=fixture();
   try{
     f.db.exec("INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
-    const auth=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
+    const auth=await f.businessProof("owner-test");
     const hash=createHash("sha256").update(auth.body.token).digest("hex");
     const a=(op,body={},h=hash)=>f.call("admin",op,{client_id:f.admin1,...body},{"x-pdam-actor":"owner-test","x-pdam-maintenance-auth":h});
     await a("register");
@@ -1514,7 +1525,7 @@ test("forced return and recall require reason, revision and idempotency; soft de
   const f=fixture();
   try{
     f.db.exec("INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
-    const session=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
+    const session=await f.businessProof("owner-test");
     const maintenance=createHash("sha256").update(session.body.token).digest("hex");
     const a=(op,body={},h=maintenance)=>f.call("admin",op,{client_id:f.admin1,...body},{"x-pdam-actor":"owner-test","x-pdam-maintenance-auth":h});
     await a("register");await a("enroll",{device_key:f.key,credential_hash:f.hash});
