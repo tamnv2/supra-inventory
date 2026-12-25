@@ -287,3 +287,447 @@ test("1B: launcher-ota-target resolver handles pagination, filters junk/manager/
   assert.equal(r5.version, null);
   assert.equal(r5.stale, true);
 });
+
+test("1B regression: never falls back to 417 when 418 fails any asset/HTTP/receipt/checksum/pagination check (cold & warm cache)", async () => {
+  const mod = await import("../src/pda-manager-ota-target.ts");
+  const ROOT = "https://github.com/tamnv2/supra-pda-launcher/releases/download/";
+  const sha418 = "c6ad5233aa5a5065d990e6c54d07d51c38e3e92dbe9deffc712d80d71c7b7c7f";
+  const sha417 = "d".repeat(64);
+
+  const mkValidRelease = (tag, sha, extraAssets = []) => ({
+    tag_name: tag,
+    draft: false,
+    prerelease: false,
+    assets: [
+      { name: `SUPRA-PDA-Launcher-${tag}.apk`, size: 428256, state: "uploaded", browser_download_url: `${ROOT}${tag}/SUPRA-PDA-Launcher-${tag}.apk`, digest: `sha256:${sha}` },
+      { name: `SUPRA-PDA-Launcher-${tag}.apk.sha256`, size: 102, state: "uploaded", browser_download_url: `${ROOT}${tag}/SUPRA-PDA-Launcher-${tag}.apk.sha256` },
+      { name: "launcher-rollout-receipt.json", size: 585, state: "uploaded", browser_download_url: `${ROOT}${tag}/launcher-rollout-receipt.json` },
+      ...extraAssets,
+    ],
+  });
+  const receiptJson = (ver, code, sha, overrides = {}) => JSON.stringify({
+    schema: "supra.launcher.owner_receipt.v1",
+    approved_by: "tamnv2",
+    version: ver,
+    version_code: code,
+    scope: "ALL",
+    required: false,
+    field_status: "FIELD_PENDING",
+    sha256: sha,
+    ...overrides,
+  });
+
+  const makeGoodFetch = () => async (url) => {
+    const u = String(url);
+    if (u.includes("releases?per_page=100&page=1")) {
+      return new Response(JSON.stringify([
+        { tag_name: "manager-v1.0.23", draft: false, prerelease: false, assets: [] },
+        mkValidRelease("v0.4.18", sha418),
+        mkValidRelease("v0.4.17", sha417),
+      ]), { status: 200 });
+    }
+    if (u === `${ROOT}v0.4.18/launcher-rollout-receipt.json`) return new Response(receiptJson("0.4.18", 418, sha418), { status: 200 });
+    if (u === `${ROOT}v0.4.18/SUPRA-PDA-Launcher-v0.4.18.apk.sha256`) return new Response(`${sha418}  dist/SUPRA-PDA-Launcher-v0.4.18.apk\n`, { status: 200 });
+    if (u === `${ROOT}v0.4.17/launcher-rollout-receipt.json`) return new Response(receiptJson("0.4.17", 417, sha417), { status: 200 });
+    if (u === `${ROOT}v0.4.17/SUPRA-PDA-Launcher-v0.4.17.apk.sha256`) return new Response(`${sha417}  dist/SUPRA-PDA-Launcher-v0.4.17.apk\n`, { status: 200 });
+    return new Response("not found", { status: 404 });
+  };
+
+  const failureScenarios = [
+    {
+      name: "418 missing receipt asset",
+      fetchImpl: async (url) => {
+        const u = String(url);
+        if (u.includes("releases?per_page=100&page=1")) {
+          const bad418 = mkValidRelease("v0.4.18", sha418);
+          bad418.assets = bad418.assets.filter((a) => a.name !== "launcher-rollout-receipt.json");
+          return new Response(JSON.stringify([bad418, mkValidRelease("v0.4.17", sha417)]), { status: 200 });
+        }
+        return makeGoodFetch()(url);
+      },
+    },
+    {
+      name: "418 duplicate apk asset",
+      fetchImpl: async (url) => {
+        const u = String(url);
+        if (u.includes("releases?per_page=100&page=1")) {
+          const dup = { name: "SUPRA-PDA-Launcher-v0.4.18.apk", size: 428256, state: "uploaded", browser_download_url: `${ROOT}v0.4.18/SUPRA-PDA-Launcher-v0.4.18.apk`, digest: `sha256:${sha418}` };
+          return new Response(JSON.stringify([mkValidRelease("v0.4.18", sha418, [dup]), mkValidRelease("v0.4.17", sha417)]), { status: 200 });
+        }
+        return makeGoodFetch()(url);
+      },
+    },
+    {
+      name: "418 receipt HTTP 403",
+      fetchImpl: async (url) => {
+        if (String(url).includes("v0.4.18/launcher-rollout-receipt.json")) return new Response("rate limit", { status: 403 });
+        return makeGoodFetch()(url);
+      },
+    },
+    {
+      name: "418 receipt HTTP 429",
+      fetchImpl: async (url) => {
+        if (String(url).includes("v0.4.18/launcher-rollout-receipt.json")) return new Response("too many", { status: 429 });
+        return makeGoodFetch()(url);
+      },
+    },
+    {
+      name: "418 receipt HTTP 502",
+      fetchImpl: async (url) => {
+        if (String(url).includes("v0.4.18/launcher-rollout-receipt.json")) return new Response("bad gateway", { status: 502 });
+        return makeGoodFetch()(url);
+      },
+    },
+    {
+      name: "418 receipt invalid JSON",
+      fetchImpl: async (url) => {
+        if (String(url).includes("v0.4.18/launcher-rollout-receipt.json")) return new Response("{broken", { status: 200 });
+        return makeGoodFetch()(url);
+      },
+    },
+    {
+      name: "418 receipt wrong approver",
+      fetchImpl: async (url) => {
+        if (String(url).includes("v0.4.18/launcher-rollout-receipt.json")) return new Response(receiptJson("0.4.18", 418, sha418, { approved_by: "other" }), { status: 200 });
+        return makeGoodFetch()(url);
+      },
+    },
+    {
+      name: "418 digest mismatch",
+      fetchImpl: async (url) => {
+        if (String(url).includes("v0.4.18/launcher-rollout-receipt.json")) return new Response(receiptJson("0.4.18", 418, "e".repeat(64)), { status: 200 });
+        return makeGoodFetch()(url);
+      },
+    },
+    {
+      name: "418 checksum mismatch",
+      fetchImpl: async (url) => {
+        if (String(url).includes("v0.4.18/SUPRA-PDA-Launcher-v0.4.18.apk.sha256")) return new Response(`${"f".repeat(64)}  dist/SUPRA-PDA-Launcher-v0.4.18.apk\n`, { status: 200 });
+        return makeGoodFetch()(url);
+      },
+    },
+    {
+      name: "418 checksum unexpected path",
+      fetchImpl: async (url) => {
+        if (String(url).includes("v0.4.18/SUPRA-PDA-Launcher-v0.4.18.apk.sha256")) return new Response(`${sha418}  other/SUPRA-PDA-Launcher-v0.4.18.apk\n`, { status: 200 });
+        return makeGoodFetch()(url);
+      },
+    },
+    {
+      name: "pagination truncated at maxPages",
+      fetchImpl: async (url) => {
+        if (String(url).includes("releases?per_page=100&page=1")) {
+          const fullPage = [
+            mkValidRelease("v0.4.17", sha417),
+            ...Array.from({ length: 99 }, (_, i) => ({ tag_name: `junk-${i}`, draft: false, prerelease: false, assets: [] })),
+          ];
+          return new Response(JSON.stringify(fullPage), { status: 200 });
+        }
+        return makeGoodFetch()(url);
+      },
+      maxPages: 1,
+    },
+  ];
+
+  for (const sc of failureScenarios) {
+    // Cold start (no cache) -> must be unverified, NEVER 0.4.17
+    mod.resetOfficialLauncherOtaCacheForTests();
+    const cold = await mod.resolveOfficialLauncherOtaTarget({
+      fetchImpl: sc.fetchImpl,
+      now: () => 2_000_000,
+      maxPages: sc.maxPages ?? 10,
+    });
+    assert.equal(cold.status, "unverified", `[cold] ${sc.name}: must stay unverified, got ${cold.version}`);
+    assert.equal(cold.version, null, `[cold] ${sc.name}: version must be null`);
+    assert.equal(cold.stale, true, `[cold] ${sc.name}: must be stale`);
+
+    // Warm cache with 0.4.18 -> after TTL expires, must keep 0.4.18 stale=true with original fetched_at, NEVER 0.4.17
+    mod.resetOfficialLauncherOtaCacheForTests();
+    let t = 3_000_000;
+    const warm0 = await mod.resolveOfficialLauncherOtaTarget({ fetchImpl: makeGoodFetch(), now: () => t });
+    assert.equal(warm0.status, "verified");
+    assert.equal(warm0.version, "0.4.18");
+    assert.equal(warm0.stale, false);
+    assert.equal(warm0.fetched_at, 3_000_000);
+
+    t += 600_000;
+    const warmFail = await mod.resolveOfficialLauncherOtaTarget({
+      fetchImpl: sc.fetchImpl,
+      now: () => t,
+      maxPages: sc.maxPages ?? 10,
+    });
+    assert.equal(warmFail.status, "verified", `[warm] ${sc.name}: must retain last verified`);
+    assert.equal(warmFail.version, "0.4.18", `[warm] ${sc.name}: must NOT fall back to 0.4.17`);
+    assert.equal(warmFail.stale, true, `[warm] ${sc.name}: must be marked stale`);
+    assert.equal(warmFail.fetched_at, 3_000_000, `[warm] ${sc.name}: must preserve original verified fetched_at`);
+  }
+});
+
+test("1B regression: bounded backoff prevents GitHub hammering, preserves stale across syncs, and recovers cleanly", async () => {
+  const mod = await import("../src/pda-manager-ota-target.ts");
+  mod.resetOfficialLauncherOtaCacheForTests();
+  const ROOT = "https://github.com/tamnv2/supra-pda-launcher/releases/download/";
+  const sha418 = "c6ad5233aa5a5065d990e6c54d07d51c38e3e92dbe9deffc712d80d71c7b7c7f";
+  let listCalls = 0;
+  let failNow = false;
+
+  const fetchImpl = async (url) => {
+    const u = String(url);
+    if (u.includes("releases?per_page=100&page=1")) {
+      listCalls++;
+      if (failNow) return new Response("down", { status: 503 });
+      return new Response(JSON.stringify([{
+        tag_name: "v0.4.18",
+        draft: false,
+        prerelease: false,
+        assets: [
+          { name: "SUPRA-PDA-Launcher-v0.4.18.apk", size: 428256, state: "uploaded", browser_download_url: `${ROOT}v0.4.18/SUPRA-PDA-Launcher-v0.4.18.apk`, digest: `sha256:${sha418}` },
+          { name: "SUPRA-PDA-Launcher-v0.4.18.apk.sha256", size: 102, state: "uploaded", browser_download_url: `${ROOT}v0.4.18/SUPRA-PDA-Launcher-v0.4.18.apk.sha256` },
+          { name: "launcher-rollout-receipt.json", size: 585, state: "uploaded", browser_download_url: `${ROOT}v0.4.18/launcher-rollout-receipt.json` },
+        ],
+      }]), { status: 200 });
+    }
+    if (u.endsWith("launcher-rollout-receipt.json")) {
+      return new Response(JSON.stringify({
+        schema: "supra.launcher.owner_receipt.v1",
+        approved_by: "tamnv2",
+        version: "0.4.18",
+        version_code: 418,
+        field_status: "FIELD_PENDING",
+        sha256: sha418,
+      }), { status: 200 });
+    }
+    if (u.endsWith(".sha256")) {
+      return new Response(`${sha418}  dist/SUPRA-PDA-Launcher-v0.4.18.apk\n`, { status: 200 });
+    }
+    return new Response("404", { status: 404 });
+  };
+
+  let nowMs = 10_000_000;
+  const r0 = await mod.resolveOfficialLauncherOtaTarget({ fetchImpl, now: () => nowMs, ttlMs: 300_000 });
+  assert.equal(r0.status, "verified");
+  assert.equal(r0.stale, false);
+  assert.equal(listCalls, 1);
+
+  // Expire TTL and fail
+  nowMs += 301_000;
+  failNow = true;
+  const r1 = await mod.resolveOfficialLauncherOtaTarget({ fetchImpl, now: () => nowMs, ttlMs: 300_000 });
+  assert.equal(r1.status, "verified");
+  assert.equal(r1.version, "0.4.18");
+  assert.equal(r1.stale, true);
+  assert.equal(r1.fetched_at, 10_000_000);
+  assert.equal(listCalls, 2);
+
+  // Immediate subsequent syncs within backoff window must NOT hammer GitHub AND must remain stale=true
+  nowMs += 1_000;
+  const r2 = await mod.resolveOfficialLauncherOtaTarget({ fetchImpl, now: () => nowMs, ttlMs: 300_000 });
+  const r3 = await mod.resolveOfficialLauncherOtaTarget({ fetchImpl, now: () => nowMs + 2_000, ttlMs: 300_000 });
+  assert.equal(listCalls, 2, "must not re-fetch during backoff window");
+  assert.equal(r2.stale, true, "must never turn stale into fresh on backoff cache hit");
+  assert.equal(r3.stale, true);
+  assert.equal(r2.fetched_at, 10_000_000);
+
+  // After backoff expires and network recovers -> fresh verified again
+  nowMs += 60_000;
+  failNow = false;
+  const r4 = await mod.resolveOfficialLauncherOtaTarget({ fetchImpl, now: () => nowMs, ttlMs: 300_000 });
+  assert.equal(listCalls, 3);
+  assert.equal(r4.status, "verified");
+  assert.equal(r4.version, "0.4.18");
+  assert.equal(r4.stale, false);
+  assert.equal(r4.fetched_at, nowMs);
+});
+
+test("1B regression: blocks version downgrade (418->417) and same-version hash conflict", async () => {
+  const mod = await import("../src/pda-manager-ota-target.ts");
+  mod.resetOfficialLauncherOtaCacheForTests();
+  const ROOT = "https://github.com/tamnv2/supra-pda-launcher/releases/download/";
+  const sha418 = "c6ad5233aa5a5065d990e6c54d07d51c38e3e92dbe9deffc712d80d71c7b7c7f";
+  const sha418Alt = "9".repeat(64);
+  const sha417 = "d".repeat(64);
+
+  const mkFetch = (tag, ver, code, sha) => async (url) => {
+    const u = String(url);
+    if (u.includes("releases?per_page=100&page=1")) {
+      return new Response(JSON.stringify([{
+        tag_name: tag,
+        draft: false,
+        prerelease: false,
+        assets: [
+          { name: `SUPRA-PDA-Launcher-${tag}.apk`, size: 428256, state: "uploaded", browser_download_url: `${ROOT}${tag}/SUPRA-PDA-Launcher-${tag}.apk`, digest: `sha256:${sha}` },
+          { name: `SUPRA-PDA-Launcher-${tag}.apk.sha256`, size: 102, state: "uploaded", browser_download_url: `${ROOT}${tag}/SUPRA-PDA-Launcher-${tag}.apk.sha256` },
+          { name: "launcher-rollout-receipt.json", size: 585, state: "uploaded", browser_download_url: `${ROOT}${tag}/launcher-rollout-receipt.json` },
+        ],
+      }]), { status: 200 });
+    }
+    if (u.endsWith("launcher-rollout-receipt.json")) {
+      return new Response(JSON.stringify({
+        schema: "supra.launcher.owner_receipt.v1",
+        approved_by: "tamnv2",
+        version: ver,
+        version_code: code,
+        field_status: "FIELD_PENDING",
+        sha256: sha,
+      }), { status: 200 });
+    }
+    if (u.endsWith(".sha256")) {
+      return new Response(`${sha}  dist/SUPRA-PDA-Launcher-${tag}.apk\n`, { status: 200 });
+    }
+    return new Response("404", { status: 404 });
+  };
+
+  let nowMs = 20_000_000;
+  const r0 = await mod.resolveOfficialLauncherOtaTarget({ fetchImpl: mkFetch("v0.4.18", "0.4.18", 418, sha418), now: () => nowMs });
+  assert.equal(r0.version, "0.4.18");
+  assert.equal(r0.stale, false);
+
+  // List drops to 0.4.17 -> must block downgrade and retain 0.4.18 stale=true
+  nowMs += 400_000;
+  const rDown = await mod.resolveOfficialLauncherOtaTarget({ fetchImpl: mkFetch("v0.4.17", "0.4.17", 417, sha417), now: () => nowMs, forceRefresh: true });
+  assert.equal(rDown.status, "verified");
+  assert.equal(rDown.version, "0.4.18");
+  assert.equal(rDown.sha256, sha418);
+  assert.equal(rDown.stale, true);
+  assert.match(String(rDown.error || ""), /REGRESSION/i);
+
+  // Same version 0.4.18 with different sha256 -> must block overwrite
+  nowMs += 400_000;
+  const rHash = await mod.resolveOfficialLauncherOtaTarget({ fetchImpl: mkFetch("v0.4.18", "0.4.18", 418, sha418Alt), now: () => nowMs, forceRefresh: true });
+  assert.equal(rHash.status, "verified");
+  assert.equal(rHash.version, "0.4.18");
+  assert.equal(rHash.sha256, sha418);
+  assert.equal(rHash.stale, true);
+  assert.match(String(rHash.error || ""), /HASH_CONFLICT/i);
+});
+
+test("1B regression: timeout does not hang sync and late valid response populates cache cleanly", async () => {
+  const mod = await import("../src/pda-manager-ota-target.ts");
+  mod.resetOfficialLauncherOtaCacheForTests();
+  const ROOT = "https://github.com/tamnv2/supra-pda-launcher/releases/download/";
+  const sha418 = "c6ad5233aa5a5065d990e6c54d07d51c38e3e92dbe9deffc712d80d71c7b7c7f";
+  let releaseResolve;
+  const slowGate = new Promise((res) => { releaseResolve = res; });
+
+  const slowFetch = async (url) => {
+    const u = String(url);
+    if (u.includes("releases?per_page=100&page=1")) {
+      await slowGate;
+      return new Response(JSON.stringify([{
+        tag_name: "v0.4.18",
+        draft: false,
+        prerelease: false,
+        assets: [
+          { name: "SUPRA-PDA-Launcher-v0.4.18.apk", size: 428256, state: "uploaded", browser_download_url: `${ROOT}v0.4.18/SUPRA-PDA-Launcher-v0.4.18.apk`, digest: `sha256:${sha418}` },
+          { name: "SUPRA-PDA-Launcher-v0.4.18.apk.sha256", size: 102, state: "uploaded", browser_download_url: `${ROOT}v0.4.18/SUPRA-PDA-Launcher-v0.4.18.apk.sha256` },
+          { name: "launcher-rollout-receipt.json", size: 585, state: "uploaded", browser_download_url: `${ROOT}v0.4.18/launcher-rollout-receipt.json` },
+        ],
+      }]), { status: 200 });
+    }
+    if (u.endsWith("launcher-rollout-receipt.json")) {
+      return new Response(JSON.stringify({
+        schema: "supra.launcher.owner_receipt.v1",
+        approved_by: "tamnv2",
+        version: "0.4.18",
+        version_code: 418,
+        field_status: "FIELD_PENDING",
+        sha256: sha418,
+      }), { status: 200 });
+    }
+    if (u.endsWith(".sha256")) {
+      return new Response(`${sha418}  dist/SUPRA-PDA-Launcher-v0.4.18.apk\n`, { status: 200 });
+    }
+    return new Response("404", { status: 404 });
+  };
+
+  const timedOut = await mod.resolveOfficialLauncherOtaTargetWithTimeout(25, { fetchImpl: slowFetch });
+  assert.equal(timedOut.status, "unverified");
+  assert.equal(timedOut.stale, true);
+  assert.equal(timedOut.error, "OTA_META_REFRESH_TIMEOUT");
+
+  // Unblock late response and wait a tick
+  releaseResolve();
+  await new Promise((r) => setTimeout(r, 30));
+
+  const afterLate = await mod.resolveOfficialLauncherOtaTargetWithTimeout(50, { fetchImpl: slowFetch });
+  assert.equal(afterLate.status, "verified");
+  assert.equal(afterLate.version, "0.4.18");
+  assert.equal(afterLate.stale, false);
+});
+
+test("1B regression: DO persists last verified ota_target across Worker cold start without bumping state_rev, blocks downgrade, and scores 63-PDA fixture (62 outdated)", async () => {
+  const f = createFixture();
+  assert.equal((await f.admin("register")).status, 200);
+
+  // Enroll 63 PDAs: exactly 1 on 0.4.18, 62 outdated (mix of 0.4.17, 0.4.14, 0.4.19, empty, test suffix)
+  const expectedOutdatedIds = new Set();
+  for (let i = 0; i < 63; i++) {
+    const k = i.toString(16).padStart(64, "0");
+    const serial = `SN-FLEET-${String(i + 1).padStart(2, "0")}`;
+    const ver = i === 0 ? "0.4.18" : i % 5 === 0 ? "0.4.14" : i % 5 === 1 ? "0.4.17" : i % 5 === 2 ? "0.4.19" : i % 5 === 3 ? "" : "0.4.18-beta";
+    f.registerDevice(k, serial, "NLS-MT90", ver);
+    assert.equal((await f.admin("enroll", { device_key: k, credential_hash: sha256Hex(k) })).status, 200);
+    if (ver) f.db.prepare("UPDATE pdam_device SET launcher_version=? WHERE device_key=?").run(ver, k);
+    if (i !== 0) expectedOutdatedIds.add(k);
+  }
+  // Add manual asset (excluded)
+  assert.equal((await f.admin("add-asset", { serial: "MANUAL-64", model: "DT50", condition_state: "INTACT" })).status, 200);
+
+  const sha418 = "c6ad5233aa5a5065d990e6c54d07d51c38e3e92dbe9deffc712d80d71c7b7c7f";
+  const target418 = JSON.stringify({
+    status: "verified",
+    version: "0.4.18",
+    version_code: 418,
+    release_tag: "v0.4.18",
+    sha256: sha418,
+    fetched_at: 1700000000000,
+    stale: false,
+  });
+
+  const revBefore = Number(f.db.prepare("SELECT state_rev FROM pdam_meta WHERE id=1").get().state_rev);
+  const sync1 = await f.admin("sync", { state_cursor: 0, delete_v1: true }, { "x-pdam-ota-target": target418 });
+  const revAfter1 = Number(f.db.prepare("SELECT state_rev FROM pdam_meta WHERE id=1").get().state_rev);
+  assert.equal(revAfter1, revBefore, "sync ota_target persistence must NEVER bump state_rev");
+  assert.equal(sync1.body.ota_target.status, "verified");
+  assert.equal(sync1.body.ota_target.version, "0.4.18");
+  assert.equal(sync1.body.ota_target.stale, false);
+  assert.equal(sync1.body.kpi_v21.ota_outdated, 62);
+  const actualOutdatedIds = new Set(sync1.body.devices.filter((d) => d.ota_outdated === true).map((d) => d.device_key));
+  assert.deepEqual(actualOutdatedIds, expectedOutdatedIds);
+
+  // Simulate Worker cold start sending unverified -> DO serves persisted 0.4.18 with stale=true and original fetched_at
+  const unverified = JSON.stringify({
+    status: "unverified",
+    version: null,
+    version_code: null,
+    release_tag: null,
+    sha256: null,
+    fetched_at: 1700000500000,
+    stale: true,
+    error: "HTTP_503",
+  });
+  const syncCold = await f.admin("sync", { state_cursor: sync1.body.state_cursor, delete_v1: true }, { "x-pdam-ota-target": unverified });
+  assert.equal(syncCold.body.ota_target.status, "verified");
+  assert.equal(syncCold.body.ota_target.version, "0.4.18");
+  assert.equal(syncCold.body.ota_target.stale, true);
+  assert.equal(syncCold.body.ota_target.fetched_at, 1700000000000);
+  assert.equal(syncCold.body.kpi_v21.ota_outdated, 62);
+  assert.equal(Number(f.db.prepare("SELECT state_rev FROM pdam_meta WHERE id=1").get().state_rev), revBefore);
+
+  // Simulate Worker isolate sending downgraded 0.4.17 -> DO blocks downgrade, keeps 0.4.18 stale=true
+  const downgrade417 = JSON.stringify({
+    status: "verified",
+    version: "0.4.17",
+    version_code: 417,
+    release_tag: "v0.4.17",
+    sha256: "d".repeat(64),
+    fetched_at: 1700000600000,
+    stale: false,
+  });
+  const syncDown = await f.admin("sync", { state_cursor: sync1.body.state_cursor, delete_v1: true }, { "x-pdam-ota-target": downgrade417 });
+  assert.equal(syncDown.body.ota_target.status, "verified");
+  assert.equal(syncDown.body.ota_target.version, "0.4.18");
+  assert.equal(syncDown.body.ota_target.stale, true);
+  assert.match(String(syncDown.body.ota_target.error || ""), /REGRESSION/i);
+  assert.equal(syncDown.body.kpi_v21.ota_outdated, 62);
+});

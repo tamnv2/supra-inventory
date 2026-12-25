@@ -16894,10 +16894,10 @@
   },
   "parallel_pda_hotfix_manager_1023": {
     "date_vn": "2026-12-25",
-    "branch": "fix/manager-1023-ota-exterior",
-    "base_main_sha": "f04eaff7aa4d1397c6e66049bd301dd660668226",
-    "scope": "PDA_HOTFIX_MANAGER_1023_1B_OFFICIAL_APK_OTA_TARGET_AND_2A_CANONICAL_REVIEW_FLAG",
-    "local_verification": "TYPECHECK_PASS__PDA_NODE_TESTS_116_OF_116",
+    "branch": "fix/ota-target-no-fallback-1023",
+    "base_main_sha": "7df5cf921e841e0135348197631bddf6fdd9998c",
+    "scope": "PDA_HOTFIX_MANAGER_1023_1B_NO_FALLBACK_BACKOFF_DURABLE_OTA_TARGET",
+    "local_verification": "TYPECHECK_PASS__PDA_NODE_TESTS_121_OF_121",
     "code_ready": true,
     "ci": "PENDING",
     "release": "BETA_WORKER_ONLY_AFTER_PR_CI__NO_STABLE__NO_APK_POLICY_CHANGE",
@@ -16908,6 +16908,6 @@
     "d172": "INDEPENDENT_HOLD",
     "stable": "OWNER_GATED",
     "ota": "OPTIONAL",
-    "notes": "Hotfix Manager 1.0.23 backend support: 1B outer-Worker cached official Launcher APK metadata resolver (service/src/pda-manager-ota-target.ts) passed via x-pdam-ota-target into sync & canonicalKpi (zero DO transaction network calls, zero state_rev bump); 2A safeDevice reads canonical pdam_asset.review_required with optional legacy trace fields without letting legacy override false."
+    "notes": "Fix 1B OTA target root cause: separate highest official Launcher release discovery from metadata verification (never silently fall back to older release on asset/HTTP/receipt/checksum/pagination errors), add bounded exponential backoff preserving stale across syncs, block version regression/hash conflict/stale overwrite, and persist last verified target in DO app_config without bumping state_rev."
   }
 }
