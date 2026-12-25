@@ -16871,5 +16871,25 @@
     "stable": "OWNER_GATED",
     "ota": "OPTIONAL",
     "notes": "Pack 3 backend candidate (R1 pre_sync empty observed_loan_session_id, R2 atomic asset/update + safe_no_recall, R3 Part A 1A/2A department LENT_OUT separation with revisioned ACK & borrow blocking, R3 Part B OTP-only OWNER business-proof + V2.2 REC4P vectors). Paired with client Launcher 0.4.17 (417) / Manager 1.0.21."
+  },
+  "parallel_pda_pack4_v0418_v1022": {
+    "date_vn": "2026-12-25",
+    "branch": "feat/pda-pack4-manager-notices",
+    "source_head": "19a9e249aac055a99b58e9fcc7134916d7492bdc",
+    "client_candidate_head": "76a39c53d2dff96767c6afd9c6d12d51eda59de3",
+    "base_main_sha": "b5812dd74f9d2d35dc4dc7ce9286062c2f694aed",
+    "scope": "PDA_PACK4_V0418_V1022_NOTICE_REVOKE_ROUTES_UI_REFINEMENTS_AND_1A_2A_3A_SCREEN_PRESENCE",
+    "local_verification": "TYPECHECK_PASS__RELAY_V21_DIAG_NOTICE_SCREEN_113_OF_113__CLIENT_RUST_293_ANDROID_GRADLE_PYTHON_48_CONTRACT_PASS",
+    "code_ready": true,
+    "ci": "PENDING",
+    "release": "OWNER_APPROVED_ALL_OPTIONAL_AFTER_GATES",
+    "production_deployed": false,
+    "field_pass": false,
+    "field_status": "FIELD_PENDING",
+    "owner_pass": false,
+    "d172": "INDEPENDENT_HOLD",
+    "stable": "OWNER_GATED",
+    "ota": "OPTIONAL",
+    "notes": "Pack 4 backend candidate (expose notice-list/notice-revoke routes with active-first pagination and accurate summary counts; add backward-compatible 1A/2A/3A interactive screen presence with 300s expiry and zero state_rev bump/polling). Paired with client Launcher 0.4.18 (418) / Manager 1.0.22."
   }
 }
