@@ -2674,10 +2674,29 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     return ok({employee_code:str(e.employee_code),max_devices:maxDevices,expires_at:expiresAt,granted:true});
   }
   if(operation==="notice-list"){
-    const now=Date.now(),isOwner=actor.toLowerCase()==="tamnv2";
-    const rows=isOwner
-      ?q.exec<Row>("SELECT * FROM pdam_notice WHERE expires_at>? ORDER BY created_at DESC LIMIT 50",now-7*24*60*60_000).toArray()
-      :q.exec<Row>("SELECT * FROM pdam_notice WHERE actor=? AND expires_at>? ORDER BY created_at DESC LIMIT 50",actor,now-7*24*60*60_000).toArray();
+    const now=Date.now(),isOwner=actor.toLowerCase()==="tamnv2"||currentMaintenanceOwner(s,actor);
+    const rawScope=str(b.scope).trim().toLowerCase();
+    const scope=rawScope==="history"||rawScope==="all"?rawScope:"active";
+    const rawLimit=int(b.limit),limit=rawLimit>=1&&rawLimit<=100?rawLimit:50;
+    const rawOffset=int(b.offset),offset=rawOffset>=0&&rawOffset<=10000?rawOffset:0;
+    const windowDays=7,cutoff=now-windowDays*24*60*60_000;
+    const activeExists="EXISTS (SELECT 1 FROM pdam_notice_target t WHERE t.message_id=m.message_id AND ((t.revoked_at>0 AND t.revoked_ack_at=0) OR (m.expires_at>? AND t.dismissed_at=0 AND t.revoked_at=0)))";
+    let fetched:Row[];
+    if(scope==="active"){
+      fetched=isOwner
+        ?q.exec<Row>(`SELECT m.* FROM pdam_notice m WHERE ${activeExists} ORDER BY m.created_at DESC LIMIT ? OFFSET ?`,now,limit+1,offset).toArray()
+        :q.exec<Row>(`SELECT m.* FROM pdam_notice m WHERE m.actor=? AND ${activeExists} ORDER BY m.created_at DESC LIMIT ? OFFSET ?`,actor,now,limit+1,offset).toArray();
+    }else if(scope==="history"){
+      fetched=isOwner
+        ?q.exec<Row>(`SELECT m.* FROM pdam_notice m WHERE (m.expires_at>? OR m.created_at>?) AND NOT ${activeExists} ORDER BY m.created_at DESC LIMIT ? OFFSET ?`,cutoff,cutoff,now,limit+1,offset).toArray()
+        :q.exec<Row>(`SELECT m.* FROM pdam_notice m WHERE m.actor=? AND (m.expires_at>? OR m.created_at>?) AND NOT ${activeExists} ORDER BY m.created_at DESC LIMIT ? OFFSET ?`,actor,cutoff,cutoff,now,limit+1,offset).toArray();
+    }else{
+      fetched=isOwner
+        ?q.exec<Row>(`SELECT m.* FROM pdam_notice m WHERE (${activeExists} OR m.expires_at>? OR m.created_at>?) ORDER BY CASE WHEN ${activeExists} THEN 0 ELSE 1 END, m.created_at DESC LIMIT ? OFFSET ?`,now,cutoff,cutoff,now,limit+1,offset).toArray()
+        :q.exec<Row>(`SELECT m.* FROM pdam_notice m WHERE m.actor=? AND (${activeExists} OR m.expires_at>? OR m.created_at>?) ORDER BY CASE WHEN ${activeExists} THEN 0 ELSE 1 END, m.created_at DESC LIMIT ? OFFSET ?`,actor,now,cutoff,cutoff,now,limit+1,offset).toArray();
+    }
+    const hasMore=fetched.length>limit;
+    const rows=hasMore?fetched.slice(0,limit):fetched;
     const notices=rows.map(m=>{
       const mid=str(m.message_id),exp=Number(m.expires_at);
       const trows=q.exec<Row>("SELECT device_key,sent_at,fallback_notified_at,displayed_at,dismissed_at,revoked_at,revoked_by,revoke_reason,revoked_ack_at,revoke_revision FROM pdam_notice_target WHERE message_id=? ORDER BY device_key",mid).toArray();
@@ -2706,14 +2725,14 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
         targets,
       };
     });
-    return ok({notices,server_now_ms:now});
+    return ok({notices,server_now_ms:now,scope,limit,offset,has_more:hasMore,history_window_days:windowDays});
   }
   if(operation==="notice-revoke"){
     const messageId=str(b.message_id);
     if(!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(messageId))return fail(400,"INVALID_NOTICE_ID");
     const prior=first(s,"SELECT * FROM pdam_notice WHERE message_id=?",messageId),now=Date.now();
     if(!prior)return fail(404,"NOTICE_NOT_FOUND");
-    const isOwner=actor.toLowerCase()==="tamnv2";
+    const isOwner=actor.toLowerCase()==="tamnv2"||currentMaintenanceOwner(s,actor);
     if(!isOwner&&str(prior.actor)!==actor)return fail(403,"NOTICE_REVOKE_FORBIDDEN");
     const allTargets=q.exec<Row>("SELECT * FROM pdam_notice_target WHERE message_id=? ORDER BY device_key",messageId).toArray();
     const byKey=new Map<string,Row>();
@@ -2774,7 +2793,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     if(!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(messageId))return fail(400,"INVALID_NOTICE_ID");
     const prior=first(s,"SELECT * FROM pdam_notice WHERE message_id=?",messageId),now=Date.now();
     if(operation==="notice-status"){
-      const isOwner=actor.toLowerCase()==="tamnv2";
+      const isOwner=actor.toLowerCase()==="tamnv2"||currentMaintenanceOwner(s,actor);
       if(!prior||(!isOwner&&str(prior.actor)!==actor))return fail(404,"NOTICE_NOT_FOUND");
       const targets=q.exec<Row>("SELECT device_key,sent_at,fallback_notified_at,displayed_at,dismissed_at,revoked_at,revoked_by,revoke_reason,revoked_ack_at,revoke_revision FROM pdam_notice_target WHERE message_id=? ORDER BY device_key",messageId).toArray();
       return ok({message_id:messageId,actor:str(prior.actor),text:str(prior.text),ttl_minutes:Number(prior.ttl_minutes),created_at:Number(prior.created_at),expires_at:Number(prior.expires_at),targets:targets.map(t=>{
