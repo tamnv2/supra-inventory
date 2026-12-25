@@ -16891,5 +16891,23 @@
     "stable": "OWNER_GATED",
     "ota": "OPTIONAL",
     "notes": "Pack 4 backend candidate (expose notice-list/notice-revoke routes with active-first pagination and accurate summary counts; add backward-compatible 1A/2A/3A interactive screen presence with 300s expiry and zero state_rev bump/polling). Paired with client Launcher 0.4.18 (418) / Manager 1.0.22."
+  },
+  "parallel_pda_hotfix_manager_1023": {
+    "date_vn": "2026-12-25",
+    "branch": "fix/manager-1023-ota-exterior",
+    "base_main_sha": "f04eaff7aa4d1397c6e66049bd301dd660668226",
+    "scope": "PDA_HOTFIX_MANAGER_1023_1B_OFFICIAL_APK_OTA_TARGET_AND_2A_CANONICAL_REVIEW_FLAG",
+    "local_verification": "TYPECHECK_PASS__PDA_NODE_TESTS_116_OF_116",
+    "code_ready": true,
+    "ci": "PENDING",
+    "release": "BETA_WORKER_ONLY_AFTER_PR_CI__NO_STABLE__NO_APK_POLICY_CHANGE",
+    "production_deployed": false,
+    "field_pass": false,
+    "field_status": "FIELD_PENDING",
+    "owner_pass": false,
+    "d172": "INDEPENDENT_HOLD",
+    "stable": "OWNER_GATED",
+    "ota": "OPTIONAL",
+    "notes": "Hotfix Manager 1.0.23 backend support: 1B outer-Worker cached official Launcher APK metadata resolver passed via x-pdam-ota-target into sync & canonicalKpi (zero DO transaction network calls, zero state_rev bump); 2A safeDevice reads canonical pdam_asset.review_required with optional legacy trace fields without letting legacy override false."
   }
 }

@@ -3,6 +3,51 @@
  * tables are modified. Current device state + unacknowledged loan events only.
  * All public calls enter through the authenticated Worker route.
  */
+export interface OtaTargetMeta {
+  status: "verified" | "unverified";
+  version: string | null;
+  version_code: number | null;
+  release_tag: string | null;
+  sha256: string | null;
+  fetched_at: number;
+  stale: boolean;
+  error?: string;
+}
+const strictSemverRe=/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const officialTagRe=/^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+function parseStrictSemver3(raw:unknown):[number,number,number]|null{
+  if(typeof raw!=="string")return null;
+  const s=raw.trim(),body=s.startsWith("v")||s.startsWith("V")?s.slice(1):s;
+  const m=strictSemverRe.exec(body);
+  return m?[Number(m[1]),Number(m[2]),Number(m[3])]:null;
+}
+function isLauncherVersionUpToDate(installed:unknown,targetVersion:string):"up_to_date"|"outdated"|"higher"{
+  const target=parseStrictSemver3(targetVersion),cur=parseStrictSemver3(installed);
+  if(!target||!cur)return "outdated";
+  if(cur[0]!==target[0])return cur[0]>target[0]?"higher":"outdated";
+  if(cur[1]!==target[1])return cur[1]>target[1]?"higher":"outdated";
+  if(cur[2]!==target[2])return cur[2]>target[2]?"higher":"outdated";
+  return "up_to_date";
+}
+function parseOtaTargetHeader(raw:string|null):OtaTargetMeta|undefined{
+  if(!raw||raw.length>1024)return undefined;
+  try{
+    const obj=JSON.parse(raw) as Record<string,unknown>;
+    if(!obj||typeof obj!=="object"||Array.isArray(obj))return undefined;
+    const status=obj.status==="verified"?"verified":obj.status==="unverified"?"unverified":null;
+    if(!status)return undefined;
+    const version=typeof obj.version==="string"&&parseStrictSemver3(obj.version)?obj.version:null;
+    if(status==="verified"&&!version)return undefined;
+    const versionCode=typeof obj.version_code==="number"&&Number.isInteger(obj.version_code)?obj.version_code:null;
+    const releaseTag=typeof obj.release_tag==="string"&&officialTagRe.test(obj.release_tag)?obj.release_tag:null;
+    const sha256=typeof obj.sha256==="string"&&keyRe.test(obj.sha256)?obj.sha256:null;
+    const fetchedAt=typeof obj.fetched_at==="number"&&Number.isFinite(obj.fetched_at)?obj.fetched_at:Date.now();
+    const stale=obj.stale===true;
+    const error=typeof obj.error==="string"?obj.error.slice(0,160):undefined;
+    return {status,version,version_code:versionCode,release_tag:releaseTag,sha256,fetched_at:fetchedAt,stale,...(error?{error}:{})};
+  }catch{return undefined;}
+}
+
 type Row = Record<string, SqlStorageValue>;
 type EmployeeRow = Record<string, SqlStorageValue | boolean> & {session_link_allowed: boolean};
 type Body = Record<string, unknown>;
@@ -660,7 +705,7 @@ function updateLauncherCapabilities(s:DurableObjectState,d:Row,b:Body,now:number
     nextMode,nextHealth,nextLock,nextHome,nextGuard,now,rev,str(d.device_key),
   );
 }
-function safeDevice(s:DurableObjectState,r:Row){
+function safeDevice(s:DurableObjectState,r:Row,otaTarget?:OtaTargetMeta){
   const {credential_hash:_secret,apps_json,last_returned_session:_returned,last_discarded_session:_discarded,reported_lock_level:_repLock,capability_updated_at:_capAt,...safe}=r;
   const lock=timedLock(s,str(r.device_key));
   const cond=condition(s,str(r.device_key));
@@ -683,10 +728,17 @@ function safeDevice(s:DurableObjectState,r:Row){
   const canonState=canon?str(canon.asset_state):undefined;
   const canonExt=canon?str(canon.exterior):undefined;
   const canonRev=canon?Number(canon.asset_revision):undefined;
+  const canonReview=canon?Number(canon.review_required)===1:undefined;
+  const legacyReview=cond.review_required;
+  const effectiveReview=canonReview!==undefined?canonReview:legacyReview;
+  const reviewMismatch=canonReview!==undefined&&canonReview!==legacyReview;
   const deptState=canon?str(canon.department_loan_state)||"NONE":"NONE";
   const deptRev=canon?Number(canon.department_loan_rev||0):0;
   const screenView=screenPresenceFor(s,r);
-  return {...safe,...otpMeta,...(canon?{asset_id:str(canon.asset_id),asset_state:canonState,exterior:canonExt,asset_revision:canonRev,department_loan_state:deptState,department_loan_rev:deptRev}:{}),device_policy_revision:Number(r.device_policy_revision||0),package_deny:pkgDeny,launcher_mode:capMode,enforcement_health:capHealth,lock_level:capReportedLock||deviceLockLevel(s,str(r.device_key)),home_verified:capHome,guard_connected:capGuard,launcher_capabilities:{reported:capUpdatedAt>0,launcher_mode:capMode,enforcement_health:capHealth,lock_level:capReportedLock,home_verified:capHome,guard_connected:capGuard,updated_at:capUpdatedAt},device_info:{android_version:str(info.android_version),launcher_version:str(r.launcher_version)||str(info.launcher_version),owner:owner?(Number(owner.owner_present)===1?"Có":"Không"):""},broken:cond.broken,damaged:cond.damaged,condition_state:cond.condition_state,condition_label:conditionLabel(cond.condition_state),status,status_label:statusLabel(status),review_required:cond.review_required,lifecycle:deviceLifecycle(s,r),...connectivityFor(s,r),...(screenView?{screen_presence:screenView}:{}),charging:Number(r.charging||0)===1,charging_at:Number(r.charging_at||0),session_revision:Number(r.session_revision||0),...(repairView?{repair_v2:repairView}:{}),...(telemetry?{telemetry_v1:{battery_pct:Number(telemetry.battery_pct),charging:Number(telemetry.charging)===1,battery_at:Number(telemetry.battery_at),contact_at:Number(telemetry.contact_at)}}:{}),delete_supported:!!first(s,"SELECT device_key FROM pdam_delete_cap WHERE device_key=?",str(r.device_key)),delete_pending:!!deleteRequest(s,str(r.device_key)),reapproval_pending:!!reapproval(s,str(r.device_key)),reapproval_supported:!!first(s,"SELECT device_key FROM pdam_reapproval_cap WHERE device_key=?",str(r.device_key)),apps:JSON.parse(str(apps_json)||"[]"),timed_lock_supported:!!lock,lock_revision:Number(lock?.revision||0),lock_until_ms:Number(lock?.until_ms||0),lock_received_revision:Number(lock?.received_revision||0),lock_applied_revision:Number(lock?.applied_revision||0)};
+  const effectiveLauncherVersion=str(r.launcher_version)||str(info.launcher_version);
+  const verifiedOtaVersion=otaTarget?.status==="verified"&&otaTarget.version?otaTarget.version:null;
+  const computedOtaOutdated=verifiedOtaVersion?isLauncherVersionUpToDate(effectiveLauncherVersion,verifiedOtaVersion)!=="up_to_date":undefined;
+  return {...safe,...otpMeta,...(canon?{asset_id:str(canon.asset_id),asset_state:canonState,exterior:canonExt,asset_revision:canonRev,canonical_review_required:canonReview,department_loan_state:deptState,department_loan_rev:deptRev}:{}),...(computedOtaOutdated!==undefined?{ota_outdated:computedOtaOutdated}:{}),device_policy_revision:Number(r.device_policy_revision||0),package_deny:pkgDeny,launcher_mode:capMode,enforcement_health:capHealth,lock_level:capReportedLock||deviceLockLevel(s,str(r.device_key)),home_verified:capHome,guard_connected:capGuard,launcher_capabilities:{reported:capUpdatedAt>0,launcher_mode:capMode,enforcement_health:capHealth,lock_level:capReportedLock,home_verified:capHome,guard_connected:capGuard,updated_at:capUpdatedAt},device_info:{android_version:str(info.android_version),launcher_version:effectiveLauncherVersion,owner:owner?(Number(owner.owner_present)===1?"Có":"Không"):""},broken:cond.broken,damaged:cond.damaged,condition_state:cond.condition_state,condition_label:conditionLabel(cond.condition_state),status,status_label:statusLabel(status),review_required:effectiveReview,legacy_review_required:legacyReview,...(reviewMismatch?{review_source_mismatch:true}:{}),lifecycle:deviceLifecycle(s,r),...connectivityFor(s,r),...(screenView?{screen_presence:screenView}:{}),charging:Number(r.charging||0)===1,charging_at:Number(r.charging_at||0),session_revision:Number(r.session_revision||0),...(repairView?{repair_v2:repairView}:{}),...(telemetry?{telemetry_v1:{battery_pct:Number(telemetry.battery_pct),charging:Number(telemetry.charging)===1,battery_at:Number(telemetry.battery_at),contact_at:Number(telemetry.contact_at)}}:{}),delete_supported:!!first(s,"SELECT device_key FROM pdam_delete_cap WHERE device_key=?",str(r.device_key)),delete_pending:!!deleteRequest(s,str(r.device_key)),reapproval_pending:!!reapproval(s,str(r.device_key)),reapproval_supported:!!first(s,"SELECT device_key FROM pdam_reapproval_cap WHERE device_key=?",str(r.device_key)),apps:JSON.parse(str(apps_json)||"[]"),timed_lock_supported:!!lock,lock_revision:Number(lock?.revision||0),lock_until_ms:Number(lock?.until_ms||0),lock_received_revision:Number(lock?.received_revision||0),lock_applied_revision:Number(lock?.applied_revision||0)};
 }
 function deviceLockLevel(s:DurableObjectState,key:string):string{
   const row=first(s,"SELECT lock_level FROM pdam_device_lock WHERE device_key=?",key);
@@ -820,11 +872,12 @@ function reviewRequiredAssets(s:DurableObjectState,now=Date.now(),snapshotRevisi
   const rows=s.storage.sql.exec<Row>("SELECT * FROM pdam_asset WHERE review_required=1 ORDER BY updated_at DESC,serial ASC LIMIT 500").toArray();
   return {snapshot_revision:snapshotRevision,server_now_ms:now,count:rows.length,assets:rows.map(canonicalAssetView)};
 }
-function canonicalKpi(s:DurableObjectState,now=Date.now(),snapshotRevision=Number(meta(s).state_rev)){
+function canonicalKpi(s:DurableObjectState,now=Date.now(),snapshotRevision=Number(meta(s).state_rev),otaTarget?:OtaTargetMeta){
   const rows=s.storage.sql.exec<Row>("SELECT * FROM pdam_asset ORDER BY asset_id").toArray();
+  const verifiedOtaVersion=otaTarget?.status==="verified"&&otaTarget.version?otaTarget.version:null;
   const counts={total:rows.length,available:0,in_use:0,damaged_at_dc:0,sent_for_repair:0,idle:0,unavailable:0,launcher_locked:0,ota_outdated:0,review_required:0,department_lent_out:0,department_lent_out_pending:0};
   for(const r of rows){
-    const state=str(r.asset_state),enrolled=str(r.device_key)!=="",dept=str(r.department_loan_state)||"NONE";
+    const dk=str(r.device_key),state=str(r.asset_state),enrolled=dk!=="",dept=str(r.department_loan_state)||"NONE";
     if(state==="AVAILABLE")counts.available++;
     if(state==="LENT_OUT")counts.in_use++;
     if(state==="DAMAGED_AT_DC")counts.damaged_at_dc++;
@@ -835,6 +888,15 @@ function canonicalKpi(s:DurableObjectState,now=Date.now(),snapshotRevision=Numbe
     // Manual assets count in total/available/idle (or unavailable), NEVER in launcher_locked or ota_outdated.
     if(state==="AVAILABLE"&&!str(r.loan_session_id))counts.idle++;
     if(enrolled&&state!=="AVAILABLE")counts.launcher_locked++;
+    if(enrolled&&verifiedOtaVersion&&!reapproval(s,dk)&&!deleteRequest(s,dk)){
+      const dev=device(s,dk);
+      let ver=str(dev?.launcher_version);
+      if(!ver){
+        const reg=first(s,"SELECT value_json FROM app_config WHERE key=?","pda_registry:"+dk);
+        if(reg){try{ver=str((JSON.parse(str(reg.value_json)) as Body).launcher_version);}catch{/* ignore */}}
+      }
+      if(isLauncherVersionUpToDate(ver,verifiedOtaVersion)!=="up_to_date")counts.ota_outdated++;
+    }
     if(Number(r.review_required)===1)counts.review_required++;
   }
   return {as_of:now,server_now_ms:now,snapshot_revision:snapshotRevision,total:counts.total,available:counts.available,in_use:counts.in_use,damaged_at_dc:counts.damaged_at_dc,sent_for_repair:counts.sent_for_repair,unavailable:counts.unavailable,idle:counts.idle,launcher_locked:counts.launcher_locked,ota_outdated:counts.ota_outdated,review_required:counts.review_required,department_lent_out:counts.department_lent_out,department_lent_out_pending:counts.department_lent_out_pending,formula:"total = available + in_use + damaged_at_dc + sent_for_repair",revision:snapshotRevision};
@@ -926,11 +988,13 @@ function manualProjectionView(row:Row){
   const assetState=str(row.asset_state)||(isDamaged?"DAMAGED_AT_DC":"AVAILABLE");
   const exterior=str(row.exterior)||(isBroken?"SCREEN_BROKEN":"GOOD");
   const lifecycle=assetState==="SENT_FOR_REPAIR"||assetState==="DAMAGED_AT_DC"||isDamaged?"PENDING_REPAIR":"AVAILABLE";
-  const reviewRequired=Number(row.canonical_review_required??row.manual_review_required??0)===1;
+  const canonicalReview=row.canonical_review_required!==null&&row.canonical_review_required!==undefined?Number(row.canonical_review_required)===1:undefined;
+  const legacyReview=Number(row.manual_review_required??0)===1;
+  const reviewRequired=canonicalReview!==undefined?canonicalReview:legacyReview;
   // This shape is accepted by Manager 1.0.15. The 0% value is a requested
   // display placeholder, with no device, battery or contact observation time.
   return {device_key:key,state_rev:rev,asset_id:str(row.asset_id)||("manual:"+str(row.serial)),serial:str(row.serial),model:str(row.model),note:str(row.note),employee:"",full_name:"",contractor:"",session:"",
-    asset_state:assetState,exterior,asset_revision:Number(row.asset_revision||1),review_required:reviewRequired,
+    asset_state:assetState,exterior,asset_revision:Number(row.asset_revision||1),review_required:reviewRequired,...(canonicalReview!==undefined?{canonical_review_required:canonicalReview}:{}),legacy_review_required:legacyReview,...(canonicalReview!==undefined&&canonicalReview!==legacyReview?{review_source_mismatch:true}:{}),
     department_loan_state:str(row.department_loan_state)||(assetState==="LENT_OUT"?"ACTIVE":"NONE"),department_loan_rev:Number(row.department_loan_rev||0),
     lifecycle,condition_state:str(row.condition_state),broken:Number(row.broken)===1,damaged:Number(row.damaged)===1,
     online:false,connectivity:"OFFLINE",last_sync_at:0,telemetry_v1:{battery_pct:0,charging:false,battery_at:0,contact_at:0},
@@ -1970,7 +2034,7 @@ function apkDevice(s:DurableObjectState,op:string,b:Body,d:Row):Result{
   const chunk=first(s,"SELECT data FROM pdam_apk_chunk WHERE job_id=? AND chunk_index=?",id,i);
   return chunk?ok({chunk_index:i,data:str(chunk.data)}):fail(404,"APK_CHUNK_NOT_FOUND");
 }
-function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHash=""):Result{
+function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHash="",otaTarget?:OtaTargetMeta):Result{
   const q=s.storage.sql, id=str(b.client_id), key=str(b.device_key);
   if(operation==="employee"){
     const code=str(b.employee_code).trim();
@@ -2757,7 +2821,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     // Never silently advance its cursor beyond an unapplied deletion.
     const manual=q.exec<Row>("SELECT p.*,a.model,a.note,a.condition_state,a.broken,a.damaged,a.review_required AS manual_review_required,c.asset_id,c.asset_state,c.exterior,c.review_required AS canonical_review_required,c.asset_revision,c.department_loan_state,c.department_loan_rev FROM pdam_manual_projection p LEFT JOIN pdam_manual_asset a ON a.serial=p.serial LEFT JOIN pdam_asset c ON c.serial=p.serial WHERE p.state_rev>? AND (p.retired=1 OR a.serial IS NOT NULL) AND (?=1 OR ?>0 OR p.retired=0) ORDER BY p.state_rev LIMIT 100",stateCursor,b.delete_v1===true?1:0,stateCursor).toArray();
     if((deleted.length||manual.some(r=>Number(r.retired)===1))&&b.delete_v1!==true)return fail(409,"PDA_MANAGER_UPGRADE_REQUIRED");
-    const devices=[...live.map(d=>({...safeDevice(s,d),state_rev:Number(d.state_rev)})),...deleted.map(d=>({device_key:d.device_key,state_rev:d.state_rev,deleted:true})),...manual.map(manualProjectionView)].sort((a,b)=>Number(a.state_rev)-Number(b.state_rev)).slice(0,100);
+    const devices=[...live.map(d=>({...safeDevice(s,d,otaTarget),state_rev:Number(d.state_rev)})),...deleted.map(d=>({device_key:d.device_key,state_rev:d.state_rev,deleted:true})),...manual.map(manualProjectionView)].sort((a,b)=>Number(a.state_rev)-Number(b.state_rev)).slice(0,100);
     const delivered=events.length?Number(events[events.length-1].seq):after;
     if(delivered>Number(m.delivered_seq))q.exec("UPDATE pdam_managers SET delivered_seq=? WHERE client_id=?",delivered,id);
     const policy_rev=Number(meta(s).policy_rev);
@@ -2775,7 +2839,8 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       snapshot_revision:snapshotRevision,server_now_ms:snapshotAt,
       policy_rev,global_policy_revision:Number(meta(s).global_policy_revision||0),global_package_deny:ownPackageDeny(s,""),policy,history_floor:after,history_gap:ack<floor,more:events.length===100||devices.length===100||archive?.length===100,
       stats,kpi_snapshot:{as_of:snapshotAt,revision:snapshotRevision,values:stats},kpi_v2:fleetKpiV2(s,snapshotAt),socket_sweep:sweepSockets(s,snapshotAt),
-      connectivity:connectivitySummary(s,snapshotAt),policy_exceptions:policyExceptionSummary(s),kpi_v21:canonicalKpi(s,snapshotAt,snapshotRevision),
+      connectivity:connectivitySummary(s,snapshotAt),policy_exceptions:policyExceptionSummary(s),kpi_v21:canonicalKpi(s,snapshotAt,snapshotRevision,otaTarget),
+      ota_target:otaTarget??{status:"unverified",version:null,version_code:null,release_tag:null,sha256:null,fetched_at:snapshotAt,stale:true},
       delete_modes:["normal","emergency"],
       force_return_modes:["launcher_recall","server_immediate"],
       asset_update_modes:["safe_no_recall","department_loan_v1"],
@@ -4361,12 +4426,13 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
     init(s);
     const before=Number(meta(s).state_rev),op=match[2];
     let result:Result;
+    const otaTarget=op==="sync"?parseOtaTargetHeader(request.headers.get("x-pdam-ota-target")):undefined;
     try{
       result=op==="policy/batch"
         ? policyBatchAdmin(s,b,actor)
         : s.storage.transactionSync(()=>{
             finalizeLegacyDeletes(s);
-            const result=admin(s,op,b,actor,request.headers.get("x-pdam-maintenance-auth")||"");
+            const result=admin(s,op,b,actor,request.headers.get("x-pdam-maintenance-auth")||"",otaTarget);
             return result;
           });
     }catch(error){
