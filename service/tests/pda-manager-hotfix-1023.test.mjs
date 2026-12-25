@@ -181,7 +181,7 @@ test("1B: sync propagates ota_target even on empty delta and canonicalKpi counts
 });
 
 test("1B: launcher-ota-target resolver handles pagination, filters junk/manager/prerelease, caches, coalesces, and falls back safely", async () => {
-  const mod = await import("../src/launcher-ota-target.ts");
+  const mod = await import("../src/pda-manager-ota-target.ts");
   mod.resetOfficialLauncherOtaCacheForTests();
 
   const ROOT = "https://github.com/tamnv2/supra-pda-launcher/releases/download/";
