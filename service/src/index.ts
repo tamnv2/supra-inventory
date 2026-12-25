@@ -1,5 +1,5 @@
 import { pdaManagerRoleAllowed } from "./pda-manager-relay";
-import { resolveOfficialLauncherOtaTargetWithTimeout } from "./launcher-ota-target";
+import { resolveOfficialLauncherOtaTargetWithTimeout } from "./pda-manager-ota-target";
 import { handlePickfaceSkuApi } from "./d173-pickface-sku";
 import { handleAgentLiteAuth } from "./d173-agent-lite-auth";
 import { verifyD173SqlAuditSignature, D173_SQL_AUDIT_PATH } from "./d173-sql-audit-auth";
