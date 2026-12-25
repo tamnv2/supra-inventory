@@ -16851,5 +16851,25 @@
     "stable": "OWNER_GATED",
     "ota": "OPTIONAL",
     "notes": "Pack 2 backend candidate (core data/safe deletion, DO diagnostics log buffer 409 idempotency, R1 01B server_immediate force-return, R2 policy/batch global-deny conflict + remote notice-revoke). Paired with client Launcher 0.4.16 (416) / Manager 1.0.20."
+  },
+  "parallel_pda_pack3_v0417_v1021": {
+    "date_vn": "2026-12-25",
+    "branch": "feat/pda-pack3-sync-clock",
+    "source_head": "4877e6d1b04b6ae017c55b9d664362cd09f257b5",
+    "client_candidate_head": "36b3ec1",
+    "base_main_sha": "27c5d5f4360e2704733b8b8bd7b851a3d3adc641",
+    "scope": "PDA_PACK3_V0417_V1021_SYNC_CLOCK_SAFE_ASSETS_DEPT_LOAN_1A_2A_OTP_BUSINESS_PROOF_REC4P",
+    "local_verification": "TYPECHECK_PASS__RELAY_73_OF_73__V21_33_OF_33__LAUNCHER_DIAG_4_OF_4__CLIENT_ANDROID_RUST_PYTHON_CONTRACT_PASS",
+    "code_ready": true,
+    "ci": "PENDING",
+    "release": "OWNER_APPROVED_ALL_OPTIONAL_AFTER_GATES",
+    "production_deployed": false,
+    "field_pass": false,
+    "field_status": "FIELD_PENDING",
+    "owner_pass": false,
+    "d172": "INDEPENDENT_HOLD",
+    "stable": "OWNER_GATED",
+    "ota": "OPTIONAL",
+    "notes": "Pack 3 backend candidate (R1 pre_sync empty observed_loan_session_id, R2 atomic asset/update + safe_no_recall, R3 Part A 1A/2A department LENT_OUT separation with revisioned ACK & borrow blocking, R3 Part B OTP-only OWNER business-proof + V2.2 REC4P vectors). Paired with client Launcher 0.4.17 (417) / Manager 1.0.21."
   }
 }

@@ -101,6 +101,7 @@ function init(s:DurableObjectState){
   q.exec("CREATE TABLE IF NOT EXISTS pdam_totp_attempt(actor TEXT NOT NULL,purpose TEXT NOT NULL,window_at INTEGER NOT NULL,attempts INTEGER NOT NULL,PRIMARY KEY(actor,purpose))");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_business_step(actor TEXT PRIMARY KEY,version INTEGER NOT NULL,last_step INTEGER NOT NULL)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_auth_session(token_hash TEXT PRIMARY KEY,actor TEXT NOT NULL,expires_at INTEGER NOT NULL)");
+  if(!hasColumn(s,"pdam_auth_session","proof_type"))q.exec("ALTER TABLE pdam_auth_session ADD COLUMN proof_type TEXT NOT NULL DEFAULT 'login'");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_remember(token_hash TEXT PRIMARY KEY,actor TEXT NOT NULL,expires_at INTEGER NOT NULL)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_remember_access(session_hash TEXT PRIMARY KEY,remember_hash TEXT NOT NULL,restored INTEGER NOT NULL)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_fleet_key(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,secret TEXT NOT NULL)");
@@ -238,6 +239,34 @@ function init(s:DurableObjectState){
         q.exec("INSERT OR IGNORE INTO pdam_asset(asset_id,serial,model,asset_state,exterior,physical_state,review_required,asset_revision,updated_at) VALUES(?,?,?,?,?,?,?,?,?)","manual:"+str(a.serial),str(a.serial),str(a.model),state,ext.exterior,str(a.condition_state)||"INTACT",ext.review_required,1,now);
       }
       q.exec("INSERT INTO pdam_asset_migration VALUES(1)");
+    }
+  });
+  if(!hasColumn(s,"pdam_asset","department_loan_state"))q.exec("ALTER TABLE pdam_asset ADD COLUMN department_loan_state TEXT NOT NULL DEFAULT 'NONE'");
+  if(!hasColumn(s,"pdam_asset","department_loan_rev"))q.exec("ALTER TABLE pdam_asset ADD COLUMN department_loan_rev INTEGER NOT NULL DEFAULT 0");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_asset_dept_loan_migration(id INTEGER PRIMARY KEY CHECK(id=1))");
+  s.storage.transactionSync(()=>{
+    if(!first(s,"SELECT id FROM pdam_asset_dept_loan_migration WHERE id=1")){
+      const now=Date.now();
+      for(const a of q.exec<Row>("SELECT * FROM pdam_asset WHERE asset_state='LENT_OUT' AND department_loan_state='NONE'").toArray()){
+        const dk=str(a.device_key);
+        if(!dk){
+          q.exec("UPDATE pdam_asset SET department_loan_state='ACTIVE',department_loan_rev=MAX(1,department_loan_rev),updated_at=? WHERE asset_id=?",now,str(a.asset_id));
+          continue;
+        }
+        const dev=device(s,dk);
+        if(dev&&str(dev.session)!==""){
+          // Active MNV session: keep department_loan_state='NONE' (not an inter-department loan).
+          continue;
+        }
+        const hasAudit=first(s,"SELECT audit_id FROM pdam_asset_audit WHERE asset_id=? AND rule IN ('ASSET_UPDATE','ASSET_ADD','ASSET_DEPT_LOAN') AND detail_json LIKE '%\"asset_state\":\"LENT_OUT\"%' LIMIT 1",str(a.asset_id));
+        if(hasAudit){
+          q.exec("UPDATE pdam_asset SET department_loan_state='ACTIVE',department_loan_rev=MAX(1,department_loan_rev),updated_at=? WHERE asset_id=?",now,str(a.asset_id));
+        }else{
+          // Ambiguous legacy row (no active session and no explicit audit): preserve LENT_OUT and flag review_required; never silently open borrow.
+          q.exec("UPDATE pdam_asset SET review_required=1,updated_at=? WHERE asset_id=?",now,str(a.asset_id));
+        }
+      }
+      q.exec("INSERT INTO pdam_asset_dept_loan_migration VALUES(1)");
     }
   });
   q.exec("CREATE TABLE IF NOT EXISTS pdam_manual_projection_backfill(id INTEGER PRIMARY KEY CHECK(id=1))");
@@ -505,7 +534,13 @@ function safeDevice(s:DurableObjectState,r:Row){
   const capHome=r.home_verified===null||r.home_verified===undefined?null:Number(r.home_verified)===1;
   const capGuard=r.guard_connected===null||r.guard_connected===undefined?null:Number(r.guard_connected)===1;
   const capUpdatedAt=Number(r.capability_updated_at||0);
-  return {...safe,...otpMeta,device_policy_revision:Number(r.device_policy_revision||0),package_deny:pkgDeny,launcher_mode:capMode,enforcement_health:capHealth,lock_level:capReportedLock||deviceLockLevel(s,str(r.device_key)),home_verified:capHome,guard_connected:capGuard,launcher_capabilities:{reported:capUpdatedAt>0,launcher_mode:capMode,enforcement_health:capHealth,lock_level:capReportedLock,home_verified:capHome,guard_connected:capGuard,updated_at:capUpdatedAt},device_info:{android_version:str(info.android_version),launcher_version:str(r.launcher_version)||str(info.launcher_version),owner:owner?(Number(owner.owner_present)===1?"Có":"Không"):""},broken:cond.broken,damaged:cond.damaged,condition_state:cond.condition_state,condition_label:conditionLabel(cond.condition_state),status,status_label:statusLabel(status),review_required:cond.review_required,lifecycle:deviceLifecycle(s,r),...connectivityFor(s,r),charging:Number(r.charging||0)===1,charging_at:Number(r.charging_at||0),session_revision:Number(r.session_revision||0),...(repairView?{repair_v2:repairView}:{}),...(telemetry?{telemetry_v1:{battery_pct:Number(telemetry.battery_pct),charging:Number(telemetry.charging)===1,battery_at:Number(telemetry.battery_at),contact_at:Number(telemetry.contact_at)}}:{}),delete_supported:!!first(s,"SELECT device_key FROM pdam_delete_cap WHERE device_key=?",str(r.device_key)),delete_pending:!!deleteRequest(s,str(r.device_key)),reapproval_pending:!!reapproval(s,str(r.device_key)),reapproval_supported:!!first(s,"SELECT device_key FROM pdam_reapproval_cap WHERE device_key=?",str(r.device_key)),apps:JSON.parse(str(apps_json)||"[]"),timed_lock_supported:!!lock,lock_revision:Number(lock?.revision||0),lock_until_ms:Number(lock?.until_ms||0),lock_received_revision:Number(lock?.received_revision||0),lock_applied_revision:Number(lock?.applied_revision||0)};
+  const canon=canonicalAsset(s,str(r.serial));
+  const canonState=canon?str(canon.asset_state):undefined;
+  const canonExt=canon?str(canon.exterior):undefined;
+  const canonRev=canon?Number(canon.asset_revision):undefined;
+  const deptState=canon?str(canon.department_loan_state)||"NONE":"NONE";
+  const deptRev=canon?Number(canon.department_loan_rev||0):0;
+  return {...safe,...otpMeta,...(canon?{asset_id:str(canon.asset_id),asset_state:canonState,exterior:canonExt,asset_revision:canonRev,department_loan_state:deptState,department_loan_rev:deptRev}:{}),device_policy_revision:Number(r.device_policy_revision||0),package_deny:pkgDeny,launcher_mode:capMode,enforcement_health:capHealth,lock_level:capReportedLock||deviceLockLevel(s,str(r.device_key)),home_verified:capHome,guard_connected:capGuard,launcher_capabilities:{reported:capUpdatedAt>0,launcher_mode:capMode,enforcement_health:capHealth,lock_level:capReportedLock,home_verified:capHome,guard_connected:capGuard,updated_at:capUpdatedAt},device_info:{android_version:str(info.android_version),launcher_version:str(r.launcher_version)||str(info.launcher_version),owner:owner?(Number(owner.owner_present)===1?"Có":"Không"):""},broken:cond.broken,damaged:cond.damaged,condition_state:cond.condition_state,condition_label:conditionLabel(cond.condition_state),status,status_label:statusLabel(status),review_required:cond.review_required,lifecycle:deviceLifecycle(s,r),...connectivityFor(s,r),charging:Number(r.charging||0)===1,charging_at:Number(r.charging_at||0),session_revision:Number(r.session_revision||0),...(repairView?{repair_v2:repairView}:{}),...(telemetry?{telemetry_v1:{battery_pct:Number(telemetry.battery_pct),charging:Number(telemetry.charging)===1,battery_at:Number(telemetry.battery_at),contact_at:Number(telemetry.contact_at)}}:{}),delete_supported:!!first(s,"SELECT device_key FROM pdam_delete_cap WHERE device_key=?",str(r.device_key)),delete_pending:!!deleteRequest(s,str(r.device_key)),reapproval_pending:!!reapproval(s,str(r.device_key)),reapproval_supported:!!first(s,"SELECT device_key FROM pdam_reapproval_cap WHERE device_key=?",str(r.device_key)),apps:JSON.parse(str(apps_json)||"[]"),timed_lock_supported:!!lock,lock_revision:Number(lock?.revision||0),lock_until_ms:Number(lock?.until_ms||0),lock_received_revision:Number(lock?.received_revision||0),lock_applied_revision:Number(lock?.applied_revision||0)};
 }
 function deviceLockLevel(s:DurableObjectState,key:string):string{
   const row=first(s,"SELECT lock_level FROM pdam_device_lock WHERE device_key=?",key);
@@ -518,13 +553,14 @@ function deviceLocked(s:DurableObjectState,key:string,now=Date.now()):boolean{
 function fleetStats(s:DurableObjectState){
   const now=Date.now();
   const stats={total:0,available:0,damaged:0,pending_repair:0,broken:0,borrowed:0,pending_approval:0,locked:0};
-  const rows=s.storage.sql.exec<Row>("SELECT d.*,COALESCE(c.broken,0) AS broken,COALESCE(c.damaged,0) AS damaged FROM pdam_device d LEFT JOIN pdam_condition c ON c.device_key=d.device_key").toArray();
+  const rows=s.storage.sql.exec<Row>("SELECT d.*,COALESCE(c.broken,0) AS broken,COALESCE(c.damaged,0) AS damaged,a.asset_state AS canon_state,COALESCE(a.department_loan_state,'NONE') AS dept_state FROM pdam_device d LEFT JOIN pdam_condition c ON c.device_key=d.device_key LEFT JOIN pdam_asset a ON a.device_key=d.device_key").toArray();
   for(const row of rows){
     const key=str(row.device_key),pending=!!reapproval(s,key)||!!deleteRequest(s,key);
     const repair=maintenanceRow(s,key),intent=repair?repairIntent(s,repair):undefined;
     const pendingRepair=!!intent&&!!repair&&!["CANCELLED","EXPIRED","REENROLLED"].includes(str(repair.status));
     const locked=deviceLocked(s,key,now);
     const borrowed=!!str(row.session)||Number(row.return_pending)===1;
+    const deptLent=!borrowed&&(str(row.dept_state)!=="NONE"||str(row.canon_state)==="LENT_OUT");
     stats.total++;
     if(pending)stats.pending_approval++;
     if(Number(row.damaged)===1)stats.damaged++;
@@ -532,7 +568,7 @@ function fleetStats(s:DurableObjectState){
     if(pendingRepair)stats.pending_repair++;
     if(borrowed)stats.borrowed++;
     if(locked)stats.locked++;
-    if(!pending&&!borrowed&&!str(row.conflict_session)&&Number(row.broken)!==1&&Number(row.damaged)!==1&&!pendingRepair&&!locked)stats.available++;
+    if(!pending&&!borrowed&&!deptLent&&!str(row.conflict_session)&&Number(row.broken)!==1&&Number(row.damaged)!==1&&!pendingRepair&&!locked)stats.available++;
   }
   const manual=s.storage.sql.exec<Row>("SELECT a.broken,a.damaged,c.asset_state,c.exterior FROM pdam_manual_asset a JOIN pdam_manual_projection p ON p.serial=a.serial LEFT JOIN pdam_asset c ON c.serial=a.serial WHERE p.retired=0 AND a.merged_at=0").toArray();
   for(const row of manual){
@@ -633,39 +669,55 @@ function canonicalAsset(s:DurableObjectState,serial:string){
   }
   return undefined;
 }
-function canonicalAssetView(row:Row){return {asset_id:str(row.asset_id),device_key:str(row.device_key),serial:str(row.serial),model:str(row.model),asset_state:str(row.asset_state),exterior:str(row.exterior),physical_state:str(row.physical_state),employee_code:str(row.employee_code)||null,loan_session_id:str(row.loan_session_id)||null,recall_state:str(row.recall_state)||"IDLE",review_required:Number(row.review_required)===1,asset_revision:Number(row.asset_revision)};}
+function canonicalAssetView(row:Row){return {asset_id:str(row.asset_id),device_key:str(row.device_key),serial:str(row.serial),model:str(row.model),asset_state:str(row.asset_state),exterior:str(row.exterior),physical_state:str(row.physical_state),employee_code:str(row.employee_code)||null,loan_session_id:str(row.loan_session_id)||null,recall_state:str(row.recall_state)||"IDLE",review_required:Number(row.review_required)===1,asset_revision:Number(row.asset_revision),department_loan_state:str(row.department_loan_state)||"NONE",department_loan_rev:Number(row.department_loan_rev||0)};}
 function reviewRequiredAssets(s:DurableObjectState,now=Date.now(),snapshotRevision=Number(meta(s).state_rev)){
   const rows=s.storage.sql.exec<Row>("SELECT * FROM pdam_asset WHERE review_required=1 ORDER BY updated_at DESC,serial ASC LIMIT 500").toArray();
   return {snapshot_revision:snapshotRevision,server_now_ms:now,count:rows.length,assets:rows.map(canonicalAssetView)};
 }
 function canonicalKpi(s:DurableObjectState,now=Date.now(),snapshotRevision=Number(meta(s).state_rev)){
   const rows=s.storage.sql.exec<Row>("SELECT * FROM pdam_asset ORDER BY asset_id").toArray();
-  const counts={total:rows.length,available:0,in_use:0,damaged_at_dc:0,sent_for_repair:0,idle:0,unavailable:0,launcher_locked:0,ota_outdated:0,review_required:0};
+  const counts={total:rows.length,available:0,in_use:0,damaged_at_dc:0,sent_for_repair:0,idle:0,unavailable:0,launcher_locked:0,ota_outdated:0,review_required:0,department_lent_out:0,department_lent_out_pending:0};
   for(const r of rows){
-    const state=str(r.asset_state),enrolled=str(r.device_key)!=="";
+    const state=str(r.asset_state),enrolled=str(r.device_key)!=="",dept=str(r.department_loan_state)||"NONE";
     if(state==="AVAILABLE")counts.available++;
     if(state==="LENT_OUT")counts.in_use++;
     if(state==="DAMAGED_AT_DC")counts.damaged_at_dc++;
     if(state==="SENT_FOR_REPAIR")counts.sent_for_repair++;
     if(state!=="AVAILABLE")counts.unavailable++;
+    if(dept!=="NONE")counts.department_lent_out++;
+    if(dept==="PENDING_SYNC")counts.department_lent_out_pending++;
     // Manual assets count in total/available/idle (or unavailable), NEVER in launcher_locked or ota_outdated.
     if(state==="AVAILABLE"&&!str(r.loan_session_id))counts.idle++;
     if(enrolled&&state!=="AVAILABLE")counts.launcher_locked++;
     if(Number(r.review_required)===1)counts.review_required++;
   }
-  return {as_of:now,server_now_ms:now,snapshot_revision:snapshotRevision,total:counts.total,available:counts.available,in_use:counts.in_use,damaged_at_dc:counts.damaged_at_dc,sent_for_repair:counts.sent_for_repair,unavailable:counts.unavailable,idle:counts.idle,launcher_locked:counts.launcher_locked,ota_outdated:counts.ota_outdated,review_required:counts.review_required,formula:"total = available + in_use + damaged_at_dc + sent_for_repair",revision:snapshotRevision};
+  return {as_of:now,server_now_ms:now,snapshot_revision:snapshotRevision,total:counts.total,available:counts.available,in_use:counts.in_use,damaged_at_dc:counts.damaged_at_dc,sent_for_repair:counts.sent_for_repair,unavailable:counts.unavailable,idle:counts.idle,launcher_locked:counts.launcher_locked,ota_outdated:counts.ota_outdated,review_required:counts.review_required,department_lent_out:counts.department_lent_out,department_lent_out_pending:counts.department_lent_out_pending,formula:"total = available + in_use + damaged_at_dc + sent_for_repair",revision:snapshotRevision};
 }
-function writeCanonicalAsset(s:DurableObjectState,input:{serial:string;device_key?:string;model?:string;asset_state?:string;exterior?:string;physical_state?:ConditionState;employee_code?:string;loan_session_id?:string;recall_state?:string;review_required?:boolean;request_id:string;actor:string;rule:string;expected_revision?:number}):Result{
+function writeCanonicalAsset(s:DurableObjectState,input:{serial:string;device_key?:string;model?:string;asset_state?:string;exterior?:string;physical_state?:ConditionState;employee_code?:string;loan_session_id?:string;recall_state?:string;review_required?:boolean;department_loan_state?:string;department_loan_rev?:number;request_id:string;actor:string;rule:string;expected_revision?:number}):Result{
   const q=s.storage.sql,serial=str(input.serial).trim(),row=canonicalAsset(s,serial);
   if(!row)return fail(404,"NOT_FOUND");
   const current=Number(row.asset_revision);if(input.expected_revision!==undefined&&input.expected_revision!==current)return fail(409,"CAS_CONFLICT");
   const nextState=input.asset_state||str(row.asset_state),nextExterior=input.exterior||(input.physical_state==="SCREEN_BROKEN"?"SCREEN_BROKEN":input.physical_state==="INTACT"?"GOOD":str(row.exterior)),nextPhysical=input.physical_state||str(row.physical_state) as ConditionState;
-  if(!["AVAILABLE","LENT_OUT","SENT_FOR_REPAIR","DAMAGED_AT_DC"].includes(nextState)||!["GOOD","SCREEN_BROKEN"].includes(nextExterior)||!(["INTACT","SCREEN_BROKEN","DAMAGED"] as string[]).includes(nextPhysical))return fail(400,"INVALID_ASSET_STATE");
+  const prevDeptState=str(row.department_loan_state)||"NONE",prevDeptRev=Number(row.department_loan_rev||0);
+  const nextDeptState=input.department_loan_state??prevDeptState;
+  const nextDeptRev=input.department_loan_rev??prevDeptRev;
+  if(!["AVAILABLE","LENT_OUT","SENT_FOR_REPAIR","DAMAGED_AT_DC"].includes(nextState)||!["GOOD","SCREEN_BROKEN"].includes(nextExterior)||!(["INTACT","SCREEN_BROKEN","DAMAGED"] as string[]).includes(nextPhysical)||!["NONE","PENDING_SYNC","ACTIVE"].includes(nextDeptState))return fail(400,"INVALID_ASSET_STATE");
   const nextRev=current+1,now=Date.now();
-  q.exec("UPDATE pdam_asset SET asset_state=?,exterior=?,physical_state=?,employee_code=?,loan_session_id=?,recall_state=?,review_required=?,asset_revision=?,updated_at=? WHERE serial=?",nextState,nextExterior,nextPhysical,input.employee_code??str(row.employee),input.loan_session_id??str(row.loan_session_id),(input.recall_state??str(row.recall_state))||"IDLE",input.review_required===undefined?Number(row.review_required):input.review_required?1:0,nextRev,now,serial);
-  if(!str(row.device_key)&&first(s,"SELECT serial FROM pdam_manual_projection WHERE serial=? AND retired=0",serial))publishManualAsset(s,serial);
-  q.exec("INSERT INTO pdam_asset_audit VALUES(?,?,?,?,?,?,?,?,?)",crypto.randomUUID(),str(row.asset_id),input.request_id,input.actor,input.rule,current,nextRev,now,JSON.stringify({asset_state:nextState,physical_state:nextPhysical}));
-  return ok({ok:true,request_id:input.request_id,applied_rule:input.rule,asset_state:nextState,exterior:nextExterior,recall_state:(input.recall_state??str(row.recall_state))||"IDLE",review_required:input.review_required??Number(row.review_required)===1,asset_revision:nextRev,loan_session_revoked:false,tombstone_id:null,server_now_ms:now});
+  const nextReview=input.review_required===undefined?Number(row.review_required):input.review_required?1:0;
+  q.exec("UPDATE pdam_asset SET asset_state=?,exterior=?,physical_state=?,employee_code=?,loan_session_id=?,recall_state=?,review_required=?,department_loan_state=?,department_loan_rev=?,asset_revision=?,updated_at=? WHERE serial=?",nextState,nextExterior,nextPhysical,input.employee_code??str(row.employee_code),input.loan_session_id??str(row.loan_session_id),(input.recall_state??str(row.recall_state))||"IDLE",nextReview,nextDeptState,nextDeptRev,nextRev,now,serial);
+  if(str(row.device_key)!==""){
+    q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),str(row.device_key));
+  }else if(first(s,"SELECT serial FROM pdam_manual_projection WHERE serial=? AND retired=0",serial)){
+    publishManualAsset(s,serial);
+  }
+  q.exec("INSERT INTO pdam_asset_audit VALUES(?,?,?,?,?,?,?,?,?)",crypto.randomUUID(),str(row.asset_id),input.request_id,input.actor,input.rule,current,nextRev,now,JSON.stringify({
+    actor:input.actor,
+    target:{asset_id:str(row.asset_id),serial,device_key:str(row.device_key)},
+    before:{asset_state:str(row.asset_state),exterior:str(row.exterior),physical_state:str(row.physical_state),review_required:Number(row.review_required)===1,department_loan_state:prevDeptState,department_loan_rev:prevDeptRev},
+    after:{asset_state:nextState,exterior:nextExterior,physical_state:nextPhysical,review_required:nextReview===1,department_loan_state:nextDeptState,department_loan_rev:nextDeptRev},
+    asset_state:nextState,exterior:nextExterior,physical_state:nextPhysical,review_required:nextReview===1,department_loan_state:nextDeptState,department_loan_rev:nextDeptRev,
+  }));
+  return ok({ok:true,request_id:input.request_id,applied_rule:input.rule,asset_state:nextState,exterior:nextExterior,recall_state:(input.recall_state??str(row.recall_state))||"IDLE",review_required:nextReview===1,asset_revision:nextRev,department_loan_state:nextDeptState,department_loan_rev:nextDeptRev,loan_session_revoked:false,tombstone_id:null,server_now_ms:now});
 }
 function assetError(result:Result):Result{return result.status===409?{status:409,body:{ok:false,error_code:"CAS_CONFLICT"}}:result;}
 // add-asset accepts the V2.1 asset fields so a damaged unit is stored in one
@@ -688,8 +740,12 @@ function conditionSeverity(state:ConditionState):number{return state==="DAMAGED"
 function syncCanonicalFromDevice(s:DurableObjectState,d:Row,actor:string,requestId:string,rule:string,physicalState?:ConditionState):Result|undefined{
   const row=canonicalAsset(s,str(d.serial));if(!row)return undefined;
   const c=physicalState||condition(s,str(d.device_key)).condition_state;
-  const state=str(d.session)?"LENT_OUT":activeMaintenance(s,str(d.device_key))?"SENT_FOR_REPAIR":c==="DAMAGED"?"DAMAGED_AT_DC":"AVAILABLE";
-  return writeCanonicalAsset(s,{serial:str(d.serial),device_key:str(d.device_key),asset_state:state,physical_state:c,employee_code:str(d.employee),loan_session_id:str(d.session),request_id:requestId,actor,rule});
+  const prevDept=str(row.department_loan_state)||"NONE";
+  const preserveDept=!str(d.session)&&(prevDept!=="NONE"||(str(row.asset_state)==="LENT_OUT"&&Number(row.review_required)===1));
+  const state=str(d.session)?"LENT_OUT":activeMaintenance(s,str(d.device_key))?"SENT_FOR_REPAIR":c==="DAMAGED"?"DAMAGED_AT_DC":preserveDept?"LENT_OUT":"AVAILABLE";
+  const nextDept=(state==="SENT_FOR_REPAIR"||state==="DAMAGED_AT_DC")?"NONE":prevDept;
+  const nextDeptRev=nextDept!==prevDept?Number(row.department_loan_rev||0)+1:Number(row.department_loan_rev||0);
+  return writeCanonicalAsset(s,{serial:str(d.serial),device_key:str(d.device_key),asset_state:state,physical_state:c,employee_code:str(d.employee),loan_session_id:str(d.session),department_loan_state:nextDept,department_loan_rev:nextDeptRev,request_id:requestId,actor,rule});
 }
 
 function projectionKey(s:DurableObjectState,key:string){return first(s,"SELECT serial,state_rev,retired FROM pdam_manual_projection WHERE snapshot_key=?",key);}
@@ -729,6 +785,7 @@ function manualProjectionView(row:Row){
   // display placeholder, with no device, battery or contact observation time.
   return {device_key:key,state_rev:rev,asset_id:str(row.asset_id)||("manual:"+str(row.serial)),serial:str(row.serial),model:str(row.model),note:str(row.note),employee:"",full_name:"",contractor:"",session:"",
     asset_state:assetState,exterior,asset_revision:Number(row.asset_revision||1),review_required:reviewRequired,
+    department_loan_state:str(row.department_loan_state)||(assetState==="LENT_OUT"?"ACTIVE":"NONE"),department_loan_rev:Number(row.department_loan_rev||0),
     lifecycle,condition_state:str(row.condition_state),broken:Number(row.broken)===1,damaged:Number(row.damaged)===1,
     online:false,connectivity:"OFFLINE",last_sync_at:0,telemetry_v1:{battery_pct:0,charging:false,battery_at:0,contact_at:0},
     timed_lock_supported:false,delete_supported:false,reapproval_supported:false,apps:[],manual_asset_only:true};
@@ -738,7 +795,7 @@ function manualAssetView(row:Row,canonical?:Row){
   const merged=Number(row.merged_at)>0;
   const assetState=str(canonical?.asset_state)||(Number(row.damaged)===1||state==="DAMAGED"?"DAMAGED_AT_DC":"AVAILABLE");
   const exterior=str(canonical?.exterior)||(Number(row.broken)===1||state==="SCREEN_BROKEN"?"SCREEN_BROKEN":"GOOD");
-  return {serial:str(row.serial),model:str(row.model),condition_state:state,broken:Number(row.broken)===1,damaged:Number(row.damaged)===1,review_required:Number(row.review_required)===1,note:str(row.note),device_key:str(row.device_key),merged,merged_at:Number(row.merged_at),created_by:str(row.created_by),created_at:Number(row.created_at),updated_at:Number(row.updated_at),borrow_locked:!merged,handover_locked:!merged,enroll_required:!merged,asset_id:str(canonical?.asset_id)||("manual:"+str(row.serial)),asset_state:assetState,exterior,asset_revision:Number(canonical?.asset_revision||1)};
+  return {serial:str(row.serial),model:str(row.model),condition_state:state,broken:Number(row.broken)===1,damaged:Number(row.damaged)===1,review_required:Number(row.review_required)===1,note:str(row.note),device_key:str(row.device_key),merged,merged_at:Number(row.merged_at),created_by:str(row.created_by),created_at:Number(row.created_at),updated_at:Number(row.updated_at),borrow_locked:!merged,handover_locked:!merged,enroll_required:!merged,asset_id:str(canonical?.asset_id)||("manual:"+str(row.serial)),asset_state:assetState,exterior,asset_revision:Number(canonical?.asset_revision||1),department_loan_state:str(canonical?.department_loan_state)||(assetState==="LENT_OUT"?"ACTIVE":"NONE"),department_loan_rev:Number(canonical?.department_loan_rev||0)};
 }
 // A manual asset is merged exactly once, when the matching serial is enrolled.
 // It never invents a device_key: until enrollment the row remains keyless and
@@ -763,10 +820,18 @@ function mergeManualAsset(s:DurableObjectState,serialInput:unknown,deviceKey:str
   // original asset_id and never creating a duplicate row for the same serial.
   const model=str(modelInput).trim().slice(0,120),manualModel=str(row.model).trim(),backfilled=!!model&&!manualModel;
   if(backfilled)s.storage.sql.exec("UPDATE pdam_manual_asset SET model=? WHERE serial=?",model,serial);
-  const asset=first(s,"SELECT model,device_key FROM pdam_asset WHERE serial=?",serial);
+  const asset=first(s,"SELECT model,device_key,asset_state,department_loan_state,department_loan_rev FROM pdam_asset WHERE serial=?",serial);
   if(asset){
     if(!str(asset.model)&&(model||manualModel))s.storage.sql.exec("UPDATE pdam_asset SET model=? WHERE serial=?",model||manualModel,serial);
-    if(!str(asset.device_key))s.storage.sql.exec("UPDATE pdam_asset SET device_key=? WHERE serial=?",deviceKey,serial);
+    if(!str(asset.device_key)){
+      const wasDeptLent=str(asset.asset_state)==="LENT_OUT"||str(asset.department_loan_state)!=="NONE";
+      if(wasDeptLent){
+        const nextDeptRev=Math.max(1,Number(asset.department_loan_rev||0))+1;
+        s.storage.sql.exec("UPDATE pdam_asset SET device_key=?,asset_state='LENT_OUT',department_loan_state='PENDING_SYNC',department_loan_rev=?,asset_revision=asset_revision+1,updated_at=? WHERE serial=?",deviceKey,nextDeptRev,now,serial);
+      }else{
+        s.storage.sql.exec("UPDATE pdam_asset SET device_key=? WHERE serial=?",deviceKey,serial);
+      }
+    }
   }
   if(first(s,"SELECT serial FROM pdam_manual_projection WHERE serial=? AND retired=0",serial))s.storage.sql.exec("UPDATE pdam_manual_projection SET retired=1,state_rev=? WHERE serial=?",bump(s),serial);
   auditAdmin(s,actor,"manual-asset-merge",deviceKey,serial,"merged from manual asset",-1,Number(first(s,"SELECT state_rev FROM pdam_device WHERE device_key=?",deviceKey)?.state_rev||0),"",{condition_state:state,model_backfilled:backfilled});
@@ -945,6 +1010,15 @@ function deviceCommands(s:DurableObjectState,key:string,now=Date.now(),deferNonS
   if(changed)s.storage.sql.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
   return rows.map(r=>commandView(first(s,"SELECT * FROM pdam_command WHERE command_id=?",str(r.command_id))!));
 }
+function parseObservedCondition(b:Body):{ok:true;session:string;revision:number}|{ok:false}{
+  const hasSession=Object.prototype.hasOwnProperty.call(b,"observed_loan_session_id")||Object.prototype.hasOwnProperty.call(b,"current_loan_session_id");
+  const rawSession=Object.prototype.hasOwnProperty.call(b,"observed_loan_session_id")?b.observed_loan_session_id:b.current_loan_session_id;
+  if(!hasSession||typeof rawSession!=="string")return {ok:false};
+  const rawRev=Object.prototype.hasOwnProperty.call(b,"observed_revision")?b.observed_revision:b.current_revision;
+  const revision=int(rawRev);
+  if(revision<0)return {ok:false};
+  return {ok:true,session:rawSession,revision};
+}
 function commandAckAction(s:DurableObjectState,d:Row,b:Body):Result{
   const now=Date.now(),key=str(d.device_key),id=str(b.command_id);
   if(!uuidRe.test(id))return fail(400,"INVALID_COMMAND_ID");
@@ -967,11 +1041,10 @@ function commandAckAction(s:DurableObjectState,d:Row,b:Body):Result{
       // Retry after a lost ACK response: preserve execution permission when the
       // expected loan condition still holds, but fail closed if the loan moved on.
       if(!isSecurity){
-        const observedSession=str(b.observed_loan_session_id??b.current_loan_session_id);
-        const observedRev=int(b.observed_revision??b.current_revision);
-        if(observedRev<0||(!observedSession&&str(row.expected_loan_session_id)))return fail(400,"COMMAND_CONDITION_REQUIRED");
-        if(observedSession!==str(row.expected_loan_session_id)||observedRev!==Number(row.expected_revision)){
-          s.storage.sql.exec("UPDATE pdam_command SET state='FAILED',error_code='CONDITION_MISMATCH',executed_at=?,result_lock_level='FAILED',result_json=? WHERE command_id=?",now,JSON.stringify({observed_loan_session_id:observedSession,observed_revision:observedRev,lock_level:"FAILED"}),id);
+        const obs=parseObservedCondition(b);
+        if(!obs.ok)return fail(400,"COMMAND_CONDITION_REQUIRED");
+        if(obs.session!==str(row.expected_loan_session_id)||obs.revision!==Number(row.expected_revision)){
+          s.storage.sql.exec("UPDATE pdam_command SET state='FAILED',error_code='CONDITION_MISMATCH',executed_at=?,result_lock_level='FAILED',result_json=? WHERE command_id=?",now,JSON.stringify({observed_loan_session_id:obs.session,observed_revision:obs.revision,lock_level:"FAILED"}),id);
           s.storage.sql.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
           return ok({...refresh(),duplicate:true,condition_matched:false,execute_allowed:false});
         }
@@ -980,11 +1053,10 @@ function commandAckAction(s:DurableObjectState,d:Row,b:Body):Result{
     }
     if(state!=="SENT")return fail(409,"COMMAND_NOT_SENT");
     if(!isSecurity){
-      const observedSession=str(b.observed_loan_session_id??b.current_loan_session_id);
-      const observedRev=int(b.observed_revision??b.current_revision);
-      if(observedRev<0||(!observedSession&&str(row.expected_loan_session_id)))return fail(400,"COMMAND_CONDITION_REQUIRED");
-      if(observedSession!==str(row.expected_loan_session_id)||observedRev!==Number(row.expected_revision)){
-        s.storage.sql.exec("UPDATE pdam_command SET state='FAILED',error_code='CONDITION_MISMATCH',acked_at=?,result_json=? WHERE command_id=?",now,JSON.stringify({observed_loan_session_id:observedSession,observed_revision:observedRev,lock_level:"FAILED"}),id);
+      const obs=parseObservedCondition(b);
+      if(!obs.ok)return fail(400,"COMMAND_CONDITION_REQUIRED");
+      if(obs.session!==str(row.expected_loan_session_id)||obs.revision!==Number(row.expected_revision)){
+        s.storage.sql.exec("UPDATE pdam_command SET state='FAILED',error_code='CONDITION_MISMATCH',acked_at=?,executed_at=?,result_lock_level='FAILED',result_json=? WHERE command_id=?",now,now,JSON.stringify({observed_loan_session_id:obs.session,observed_revision:obs.revision,lock_level:"FAILED"}),id);
         s.storage.sql.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
         return ok({...refresh(),condition_matched:false,execute_allowed:false,duplicate:false});
       }
@@ -998,13 +1070,12 @@ function commandAckAction(s:DurableObjectState,d:Row,b:Body):Result{
   const isLock=LOCK_COMMANDS.includes(str(row.command_type));
   if(!isSecurity){
     const expectedSession=str(row.expected_loan_session_id),expectedRevision=Number(row.expected_revision);
-    const observedSession=str(b.observed_loan_session_id??b.current_loan_session_id);
-    const observedRev=int(b.observed_revision??b.current_revision);
-    if(observedRev<0||(!observedSession&&expectedSession))return fail(400,"COMMAND_CONDITION_REQUIRED");
-    if(observedSession!==expectedSession||observedRev!==expectedRevision){
-      s.storage.sql.exec("UPDATE pdam_command SET state='FAILED',error_code='CONDITION_MISMATCH',executed_at=?,result_lock_level='FAILED',result_json=? WHERE command_id=?",now,JSON.stringify({observed_loan_session_id:observedSession,observed_revision:observedRev,lock_level:"FAILED"}),id);
+    const obs=parseObservedCondition(b);
+    if(!obs.ok)return fail(400,"COMMAND_CONDITION_REQUIRED");
+    if(obs.session!==expectedSession||obs.revision!==expectedRevision){
+      s.storage.sql.exec("UPDATE pdam_command SET state='FAILED',error_code='CONDITION_MISMATCH',executed_at=?,result_lock_level='FAILED',result_json=? WHERE command_id=?",now,JSON.stringify({observed_loan_session_id:obs.session,observed_revision:obs.revision,lock_level:"FAILED"}),id);
       s.storage.sql.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
-      return ok({...refresh(),condition_matched:false});
+      return ok({...refresh(),condition_matched:false,execute_allowed:false,duplicate:false});
     }
   }
   const outcome=str(b.outcome??b.state).toUpperCase();
@@ -1559,7 +1630,7 @@ function finalizeDeletion(s:DurableObjectState,key:string,input:Row,actor:string
   q.exec("DELETE FROM app_config WHERE key=?","pda_registry:"+key);
   q.exec("DELETE FROM pdam_device WHERE device_key=?",key);
   // Retain physical asset after unregistration, clearing only the revoked registration & loan binding.
-  q.exec("UPDATE pdam_asset SET device_key='',employee_code='',loan_session_id='',asset_state=CASE WHEN asset_state='LENT_OUT' THEN 'AVAILABLE' ELSE asset_state END,asset_revision=asset_revision+1,updated_at=? WHERE device_key=?",Date.now(),key);
+  q.exec("UPDATE pdam_asset SET device_key='',employee_code='',loan_session_id='',asset_state=CASE WHEN asset_state='LENT_OUT' AND department_loan_state='NONE' THEN 'AVAILABLE' ELSE asset_state END,department_loan_state=CASE WHEN department_loan_state='PENDING_SYNC' THEN 'ACTIVE' ELSE department_loan_state END,asset_revision=asset_revision+1,updated_at=? WHERE device_key=?",Date.now(),key);
   q.exec("INSERT INTO pdam_device_deleted(device_key,state_rev,session_revision) VALUES(?,?,?) ON CONFLICT(device_key) DO UPDATE SET state_rev=excluded.state_rev,session_revision=excluded.session_revision",key,deleteRevision,sessionRevision);
   return ok({device_key:key,deleted:true,delete_revision:deleteRevision,state_rev:deleteRevision,loan_rev:loanRev,session_revision:sessionRevision,reason,server_revoked:true,device_acknowledged:deviceAcknowledged});
 }
@@ -1589,10 +1660,12 @@ function finalizeLegacyDeletes(s:DurableObjectState){
     s.storage.sql.exec("DELETE FROM pdam_delete_request WHERE device_key=?",key);
   }
 }
-function maintenanceActor(s:DurableObjectState,actor:string,hash:string):boolean{
+function maintenanceActor(s:DurableObjectState,actor:string,hash:string,requireBusinessProof=true):boolean{
   if(!keyRe.test(hash)||first(s,"SELECT session_hash FROM pdam_remember_access WHERE session_hash=? AND restored=1",hash))return false;
-  const a=first(s,"SELECT actor,expires_at FROM pdam_auth_session WHERE token_hash=?",hash);
-  return !!a&&str(a.actor)===actor&&Number(a.expires_at)>Date.now()&&currentMaintenanceOwner(s,actor);
+  const a=first(s,"SELECT actor,expires_at,proof_type FROM pdam_auth_session WHERE token_hash=?",hash);
+  if(!a||str(a.actor)!==actor||Number(a.expires_at)<=Date.now()||!currentMaintenanceOwner(s,actor))return false;
+  if(requireBusinessProof&&str(a.proof_type)!=="business_proof")return false;
+  return true;
 }
 function currentMaintenanceOwner(s:DurableObjectState,actor:string):boolean{
   const u=first(s,"SELECT status,COALESCE(role_override,role) AS role,employee_code FROM users WHERE user_id=?",actor);
@@ -1631,7 +1704,7 @@ function removeIdentity(d:Row,pkg:string,version:number,cert:string):boolean{
 
 function apkManifest(row:Row){return {job_id:str(row.job_id),package_name:str(row.package_name),version_code:Number(row.version_code),sha256:str(row.sha256),cert_hash:str(row.cert_hash),byte_size:Number(row.byte_size),chunk_bytes:APK_CHUNK_BYTES,chunk_count:Math.ceil(Number(row.byte_size)/APK_CHUNK_BYTES),expires_at:Number(row.expires_at),...(apkRemove(row)?{action:"REMOVE"}:{})};}
 function apkAdmin(s:DurableObjectState,op:string,b:Body,actor:string,authHash:string):Result{
-  if(!maintenanceActor(s,actor,authHash))return fail(403,"AUTH_DENIED");
+  if(!maintenanceActor(s,actor,authHash,op!=="apk-status"))return fail(403,"AUTH_DENIED");
   const q=s.storage.sql,id=str(b.job_id),now=Date.now();
   if(!apkIdRe.test(id))return fail(400,"INVALID_APK_JOB");
   const row=first(s,"SELECT * FROM pdam_apk WHERE job_id=?",id);
@@ -1797,7 +1870,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
   if(operation==="maintenance-status"||operation==="maintenance-request"){
     const d=device(s,key);
     if(!d||!keyRe.test(key))return fail(404,"DEVICE_MISMATCH");
-    if(!maintenanceActor(s,actor,authHash))return fail(403,"AUTH_DENIED");
+    if(!maintenanceActor(s,actor,authHash,operation!=="maintenance-status"))return fail(403,"AUTH_DENIED");
     const prior=maintenanceRow(s,key);
     if(operation==="maintenance-status"){
       if(!prior||(str(b.request_id)&&str(b.request_id)!==str(prior.request_id)))return fail(404,"DEVICE_MISMATCH");
@@ -1895,26 +1968,157 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
   }
   if(operation==="asset/update"){
     const requestId=str(b.request_id);if(!requestId||!/^[A-Za-z0-9._:-]{1,128}$/.test(requestId))return fail(400,"INVALID_REQUEST_ID");
-    const serial=str(b.serial).trim();const key=str(b.device_key);const row=serial?canonicalAsset(s,serial):(key?first(s,"SELECT * FROM pdam_asset WHERE device_key=?",key):undefined);
-    if(!row)return fail(404,"NOT_FOUND");
-    const expected=int(b.expected_asset_revision);if(expected<0)return fail(400,"INVALID_EXPECTED_ASSET_REVISION");
-    const physicalState=normalizeConditionState(b.physical_state??b.condition_state??b.condition);
-    if(b.physical_state!==undefined&&!physicalState)return fail(400,"INVALID_ASSET_STATE");
-    const desired=str(b.asset_state)||undefined;
-    if(desired&&!['AVAILABLE','LENT_OUT','SENT_FOR_REPAIR','DAMAGED_AT_DC'].includes(desired))return fail(400,"INVALID_ASSET_STATE");
-    const d=str(row.device_key)?device(s,str(row.device_key)):undefined, oldSession=d?str(d.session):str(row.loan_session_id), oldLoanRev=d?Number(d.loan_rev):-1;
-    if((desired==="DAMAGED_AT_DC"||physicalState==="DAMAGED")&&oldSession){
-      if(b.expected_loan_session_id!==undefined&&str(b.expected_loan_session_id)!==oldSession)return fail(409,"CAS_CONFLICT");
-      if(b.expected_revision!==undefined&&int(b.expected_revision)!==oldLoanRev)return fail(409,"CAS_CONFLICT");
-      const recall=createCommand(s,{device_key:str(d!.device_key),command_type:"RECALL_LOAN",actor,reason:"canonical asset update",expected_loan_session_id:oldSession,expected_revision:oldLoanRev,lock_mode:"NONE",idempotency_key:"asset-recall:"+requestId,payload:{source:"asset/update"}}).command;
-      const now=Date.now(),loanRev=addLoanEvent(s,d!,true,Math.max(now,Number(d!.borrowed_at)),"canonical asset update","RECALL_LOAN",returnedByLabel("manager",actor)),sessionRev=Number(d!.session_revision||0)+1,stateRev=bump(s);
-      q.exec("UPDATE pdam_device SET last_returned_session=session,session='',employee='',full_name='',contractor='',borrowed_at=0,return_pending=0,return_requested_by='',loan_rev=?,session_revision=?,state_rev=? WHERE device_key=?",loanRev,sessionRev,stateRev,str(d!.device_key));
-      const changed=writeCanonicalAsset(s,{serial:str(row.serial),asset_state:desired||"DAMAGED_AT_DC",physical_state:physicalState||"DAMAGED",employee_code:"",loan_session_id:"",recall_state:"RECALLED",review_required:b.review_required===true,request_id:requestId,actor,rule:"ASSET_UPDATE_RECALL",expected_revision:expected});
-      if(changed.status!==200)return assetError(changed);
-      const body=changed.body as Body;return ok({...body,loan_session_revoked:true,recall_command:recall});
+    if(typeof b.expected_asset_revision!=="number"||!Number.isInteger(b.expected_asset_revision)||b.expected_asset_revision<0)return fail(400,"INVALID_EXPECTED_ASSET_REVISION");
+    const expected=b.expected_asset_revision;
+    if(b.serial!==undefined&&(typeof b.serial!=="string"||!b.serial.trim()))return fail(400,"INVALID_SERIAL");
+    if(b.device_key!==undefined&&(typeof b.device_key!=="string"||!keyRe.test(b.device_key)))return fail(400,"INVALID_DEVICE_KEY");
+    const serial=typeof b.serial==="string"?b.serial.trim():"";
+    const key=typeof b.device_key==="string"?b.device_key:"";
+    const bySerial=serial?canonicalAsset(s,serial):undefined;
+    const byKey=key?first(s,"SELECT * FROM pdam_asset WHERE device_key=?",key):undefined;
+    if(serial&&key){
+      if(!bySerial&&!byKey)return fail(404,"NOT_FOUND");
+      if(!bySerial||!byKey||str(bySerial.asset_id)!==str(byKey.asset_id)){
+        return {status:409,body:{ok:false,error:"DEVICE_MISMATCH",error_code:"DEVICE_MISMATCH"}};
+      }
     }
-    const changed=writeCanonicalAsset(s,{serial:str(row.serial),asset_state:desired,physical_state:physicalState,exterior:str(b.exterior)==="SCREEN_BROKEN"?"SCREEN_BROKEN":undefined,employee_code:b.employee_code===null?"":str(b.employee_code)||undefined,loan_session_id:oldSession||undefined,request_id:requestId,actor,rule:"ASSET_UPDATE",review_required:b.review_required===true,expected_revision:expected});
-    return assetError(changed);
+    const row=bySerial||byKey;
+    if(!row)return fail(404,"NOT_FOUND");
+    if(b.physical_state!==undefined){
+      if(typeof b.physical_state!=="string")return fail(400,"INVALID_ASSET_STATE");
+    }
+    const rawCond=b.physical_state!==undefined?b.physical_state:(b.condition_state??b.condition);
+    const physicalState=normalizeConditionState(rawCond);
+    if(b.physical_state!==undefined&&!physicalState)return fail(400,"INVALID_ASSET_STATE");
+    let desired:string|undefined;
+    if(b.asset_state!==undefined){
+      if(typeof b.asset_state!=="string"||!['AVAILABLE','LENT_OUT','SENT_FOR_REPAIR','DAMAGED_AT_DC'].includes(b.asset_state))return fail(400,"INVALID_ASSET_STATE");
+      desired=b.asset_state;
+    }
+    let exterior:string|undefined;
+    if(b.exterior!==undefined){
+      if(typeof b.exterior!=="string")return {status:400,body:{ok:false,error:"INVALID_ASSET_STATE",error_code:"INVALID_ASSET_STATE"}};
+      const normExt=normalizeExteriorInput(b.exterior);
+      if(!normExt)return {status:400,body:{ok:false,error:"INVALID_ASSET_STATE",error_code:"INVALID_ASSET_STATE"}};
+      exterior=normExt;
+    }
+    let reviewRequired:boolean|undefined;
+    if(b.review_required!==undefined){
+      if(typeof b.review_required!=="boolean")return fail(400,"INVALID_ASSET_STATE");
+      reviewRequired=b.review_required;
+    }
+    let expectedManualOnly:boolean|undefined;
+    if(b.expected_manual_only!==undefined){
+      if(typeof b.expected_manual_only!=="boolean")return fail(400,"INVALID_ASSET_STATE");
+      expectedManualOnly=b.expected_manual_only;
+    }
+    let allowLoanRecall:boolean|undefined;
+    if(b.allow_loan_recall!==undefined){
+      if(typeof b.allow_loan_recall!=="boolean")return fail(400,"INVALID_ASSET_STATE");
+      allowLoanRecall=b.allow_loan_recall;
+    }
+    if(b.employee_code!==undefined&&b.employee_code!==null&&typeof b.employee_code!=="string")return fail(400,"INVALID_ASSET_STATE");
+    if(b.expected_loan_session_id!==undefined&&b.expected_loan_session_id!==null&&typeof b.expected_loan_session_id!=="string")return fail(400,"INVALID_ASSET_STATE");
+    if(b.expected_revision!==undefined&&b.expected_revision!==null&&(typeof b.expected_revision!=="number"||!Number.isInteger(b.expected_revision)||b.expected_revision<0))return fail(400,"INVALID_ASSET_STATE");
+
+    // Canonical intent hash preserves the distinction between absent, false, and null.
+    const intent:Body={asset_id:str(row.asset_id),expected_asset_revision:expected};
+    if(desired!==undefined)intent.asset_state=desired;
+    if(exterior!==undefined)intent.exterior=exterior;
+    if(physicalState!==undefined)intent.physical_state=physicalState;
+    if(reviewRequired!==undefined)intent.review_required=reviewRequired;
+    if(expectedManualOnly!==undefined)intent.expected_manual_only=expectedManualOnly;
+    if(allowLoanRecall!==undefined)intent.allow_loan_recall=allowLoanRecall;
+    if(b.employee_code!==undefined)intent.employee_code=b.employee_code;
+    if(b.expected_loan_session_id!==undefined)intent.expected_loan_session_id=b.expected_loan_session_id;
+    if(b.expected_revision!==undefined)intent.expected_revision=b.expected_revision;
+    const idemKey="asset/update:"+requestId;
+    const intentHash=requestHash(intent);
+
+    // Idempotent replay before CAS: return the exact stored original response if actor+intent match.
+    const priorIdem=first(s,"SELECT * FROM pdam_idempotency WHERE key=?",idemKey);
+    if(priorIdem){
+      if(str(priorIdem.actor)!==actor||str(priorIdem.operation)!=="asset/update"||str(priorIdem.request_hash)!==intentHash){
+        return {status:409,body:{ok:false,error:"IDEMPOTENCY_CONFLICT",error_code:"IDEMPOTENCY_CONFLICT"}};
+      }
+      return {status:Number(priorIdem.status),body:{...(JSON.parse(str(priorIdem.response_json)) as Body),idempotent_replay:true}};
+    }
+    // Legacy audit row without pdam_idempotency proof: fail safely instead of guessing original payload or re-writing.
+    const priorAudit=first(s,"SELECT audit_id FROM pdam_asset_audit WHERE asset_id=? AND request_id=? LIMIT 1",str(row.asset_id),requestId);
+    if(priorAudit){
+      return {status:409,body:{ok:false,error:"IDEMPOTENCY_CONFLICT",error_code:"IDEMPOTENCY_CONFLICT"}};
+    }
+    // Validate ALL preconditions BEFORE any write or side effect.
+    if(expectedManualOnly===true&&str(row.device_key)!==""){
+      return {status:409,body:{ok:false,error_code:"CAS_CONFLICT",reason:"SCOPE_CHANGED"}};
+    }
+    if(Number(row.asset_revision)!==expected){
+      return {status:409,body:{ok:false,error_code:"CAS_CONFLICT"}};
+    }
+    const d=str(row.device_key)?device(s,str(row.device_key)):undefined, oldSession=d?str(d.session):str(row.loan_session_id), oldLoanRev=d?Number(d.loan_rev):-1;
+    if(b.expected_loan_session_id!==undefined&&b.expected_loan_session_id!==null&&str(b.expected_loan_session_id)!==oldSession){
+      return {status:409,body:{ok:false,error_code:"CAS_CONFLICT",reason:"LOAN_SESSION_MISMATCH"}};
+    }
+    if(b.expected_revision!==undefined&&b.expected_revision!==null&&int(b.expected_revision)!==oldLoanRev){
+      return {status:409,body:{ok:false,error_code:"CAS_CONFLICT",reason:"LOAN_REVISION_MISMATCH"}};
+    }
+    // 1A: Never allow transitioning an active MNV session into inter-department LENT_OUT, even if allow_loan_recall is omitted.
+    if(oldSession&&desired==="LENT_OUT"){
+      return {status:409,body:{ok:false,error:"LOAN_ACTIVE",error_code:"CAS_CONFLICT",reason:"LOAN_ACTIVE"}};
+    }
+    if(allowLoanRecall===false){
+      if(oldSession&&((desired!==undefined&&desired!=="LENT_OUT")||physicalState==="DAMAGED")){
+        return {status:409,body:{ok:false,error:"LOAN_ACTIVE",error_code:"CAS_CONFLICT",reason:"LOAN_ACTIVE"}};
+      }
+    }
+    if((desired==="DAMAGED_AT_DC"||physicalState==="DAMAGED")&&oldSession){
+      if(!d)return {status:409,body:{ok:false,error_code:"CAS_CONFLICT"}};
+      const recall=createCommand(s,{device_key:str(d.device_key),command_type:"RECALL_LOAN",actor,reason:"canonical asset update",expected_loan_session_id:oldSession,expected_revision:oldLoanRev,lock_mode:"NONE",idempotency_key:"asset-recall:"+requestId,payload:{source:"asset/update"}}).command;
+      const now=Date.now(),loanRev=addLoanEvent(s,d,true,Math.max(now,Number(d.borrowed_at)),"canonical asset update","RECALL_LOAN",returnedByLabel("manager",actor)),sessionRev=Number(d.session_revision||0)+1,stateRev=bump(s);
+      q.exec("UPDATE pdam_device SET last_returned_session=session,session='',employee='',full_name='',contractor='',borrowed_at=0,return_pending=0,return_requested_by='',loan_rev=?,session_revision=?,state_rev=? WHERE device_key=?",loanRev,sessionRev,stateRev,str(d.device_key));
+      const changed=writeCanonicalAsset(s,{serial:str(row.serial),asset_state:desired||"DAMAGED_AT_DC",physical_state:physicalState||"DAMAGED",exterior,employee_code:"",loan_session_id:"",recall_state:"RECALLED",review_required:reviewRequired,department_loan_state:"NONE",request_id:requestId,actor,rule:"ASSET_UPDATE_RECALL",expected_revision:expected});
+      if(changed.status!==200)throw new RollbackResult(assetError(changed));
+      const body=changed.body as Body;
+      const result=ok({...body,loan_session_revoked:true,recall_command:recall});
+      storeIdempotent(s,actor,"asset/update",intent,idemKey,result);
+      return result;
+    }
+    // 2A: Inter-department LENT_OUT <-> AVAILABLE when no active MNV session.
+    let nextDeptState:string|undefined=undefined;
+    let nextDeptRev:number|undefined=undefined;
+    let appliedRule="ASSET_UPDATE";
+    const curDeptState=str(row.department_loan_state)||"NONE";
+    const curDeptRev=Number(row.department_loan_rev||0);
+    if(!oldSession&&desired==="LENT_OUT"){
+      if(d){
+        const dk=str(d.device_key);
+        if(Number(d.return_pending)===1||str(d.conflict_session)!==""){
+          return {status:409,body:{ok:false,error:"OFFLINE_CONFLICT_PENDING",error_code:"CAS_CONFLICT",reason:"OFFLINE_CONFLICT_PENDING"}};
+        }
+        if(first(s,"SELECT 1 FROM pdam_offline_journal WHERE device_key=? AND pending_reconciliation=1 LIMIT 1",dk)){
+          return {status:409,body:{ok:false,error:"OFFLINE_JOURNAL_PENDING",error_code:"CAS_CONFLICT",reason:"OFFLINE_JOURNAL_PENDING"}};
+        }
+        const ver=deviceLauncherVersion(s,dk,d);
+        if(ver&&compareSemver(ver,"0.4.17")<0){
+          return {status:409,body:{ok:false,error:"LAUNCHER_UPGRADE_REQUIRED",error_code:"LAUNCHER_UPGRADE_REQUIRED",reason:"DEPARTMENT_LOAN_ACK_UNSUPPORTED",launcher_version:ver}};
+        }
+        nextDeptState="PENDING_SYNC";
+        nextDeptRev=curDeptRev+1;
+      }else{
+        nextDeptState="ACTIVE";
+        nextDeptRev=curDeptRev+1;
+      }
+      appliedRule="ASSET_DEPT_LOAN";
+    }else if(!oldSession&&desired!==undefined&&desired!=="LENT_OUT"&&(curDeptState!=="NONE"||str(row.asset_state)==="LENT_OUT")){
+      nextDeptState="NONE";
+      nextDeptRev=curDeptRev+1;
+      appliedRule=desired==="AVAILABLE"?"ASSET_DEPT_RETURN":"ASSET_UPDATE";
+    }
+    const changed=writeCanonicalAsset(s,{serial:str(row.serial),asset_state:desired,physical_state:physicalState,exterior,employee_code:desired==="LENT_OUT"?"":(b.employee_code===null?"":(typeof b.employee_code==="string"?b.employee_code||undefined:undefined)),loan_session_id:desired==="LENT_OUT"?"":(oldSession||undefined),department_loan_state:nextDeptState,department_loan_rev:nextDeptRev,request_id:requestId,actor,rule:appliedRule,review_required:reviewRequired,expected_revision:expected});
+    const out=assetError(changed);
+    if(out.status!==200)throw new RollbackResult(out);
+    storeIdempotent(s,actor,"asset/update",intent,idemKey,out);
+    return out;
   }
   if(operation==="manual-assets"){
     const rows=q.exec<Row>("SELECT * FROM pdam_manual_asset ORDER BY created_at,serial LIMIT 1001").toArray();
@@ -2402,7 +2606,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     const deleted=q.exec<Row>("SELECT device_key,state_rev FROM pdam_device_deleted WHERE state_rev>? ORDER BY state_rev LIMIT 100",stateCursor).toArray();
     // A legacy Manager cannot apply removal from its SQLite snapshot.
     // Never silently advance its cursor beyond an unapplied deletion.
-    const manual=q.exec<Row>("SELECT p.*,a.model,a.note,a.condition_state,a.broken,a.damaged,a.review_required AS manual_review_required,c.asset_id,c.asset_state,c.exterior,c.review_required AS canonical_review_required,c.asset_revision FROM pdam_manual_projection p LEFT JOIN pdam_manual_asset a ON a.serial=p.serial LEFT JOIN pdam_asset c ON c.serial=p.serial WHERE p.state_rev>? AND (p.retired=1 OR a.serial IS NOT NULL) AND (?=1 OR ?>0 OR p.retired=0) ORDER BY p.state_rev LIMIT 100",stateCursor,b.delete_v1===true?1:0,stateCursor).toArray();
+    const manual=q.exec<Row>("SELECT p.*,a.model,a.note,a.condition_state,a.broken,a.damaged,a.review_required AS manual_review_required,c.asset_id,c.asset_state,c.exterior,c.review_required AS canonical_review_required,c.asset_revision,c.department_loan_state,c.department_loan_rev FROM pdam_manual_projection p LEFT JOIN pdam_manual_asset a ON a.serial=p.serial LEFT JOIN pdam_asset c ON c.serial=p.serial WHERE p.state_rev>? AND (p.retired=1 OR a.serial IS NOT NULL) AND (?=1 OR ?>0 OR p.retired=0) ORDER BY p.state_rev LIMIT 100",stateCursor,b.delete_v1===true?1:0,stateCursor).toArray();
     if((deleted.length||manual.some(r=>Number(r.retired)===1))&&b.delete_v1!==true)return fail(409,"PDA_MANAGER_UPGRADE_REQUIRED");
     const devices=[...live.map(d=>({...safeDevice(s,d),state_rev:Number(d.state_rev)})),...deleted.map(d=>({device_key:d.device_key,state_rev:d.state_rev,deleted:true})),...manual.map(manualProjectionView)].sort((a,b)=>Number(a.state_rev)-Number(b.state_rev)).slice(0,100);
     const delivered=events.length?Number(events[events.length-1].seq):after;
@@ -2425,6 +2629,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       connectivity:connectivitySummary(s,snapshotAt),policy_exceptions:policyExceptionSummary(s),kpi_v21:canonicalKpi(s,snapshotAt,snapshotRevision),
       delete_modes:["normal","emergency"],
       force_return_modes:["launcher_recall","server_immediate"],
+      asset_update_modes:["safe_no_recall","department_loan_v1"],
       notice_revoke_v1:true,
       manual_assets:{unmerged:Number(first(s,"SELECT COUNT(*) AS n FROM pdam_manual_asset WHERE merged_at=0")?.n||0),total:Number(first(s,"SELECT COUNT(*) AS n FROM pdam_manual_asset")?.n||0)}});
   }
@@ -3319,9 +3524,27 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
     const session_link_qa=b.session_link_qa_v1===true?qaView(qaLink(s,key)):undefined;
     const fresh=device(s,key)||d,cond=condition(s,key),otpMeta=otpKeyMeta(s,key);
     const journalPending=b.journal_pending===true,commands=deviceCommands(s,key,Date.now(),journalPending),status=displayStatus(s,fresh);
+    let canonAsset=canonicalAsset(s,str(fresh.serial));
+    if(b.department_loan_v1===true&&canonAsset&&str(canonAsset.department_loan_state)==="PENDING_SYNC"){
+      const ackRev=int(b.department_loan_ack_rev);
+      const curDeptRev=Number(canonAsset.department_loan_rev||0);
+      const hasPendingJournal=journalPending||!!first(s,"SELECT 1 FROM pdam_offline_journal WHERE device_key=? AND pending_reconciliation=1 LIMIT 1",key);
+      if(ackRev===curDeptRev&&curDeptRev>0&&!hasPendingJournal&&!str(fresh.session)&&!str(fresh.conflict_session)&&Number(fresh.return_pending)!==1){
+        const ackNow=Date.now();
+        q.exec("UPDATE pdam_asset SET department_loan_state='ACTIVE',updated_at=? WHERE asset_id=?",ackNow,str(canonAsset.asset_id));
+        q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
+        q.exec("INSERT INTO pdam_asset_audit VALUES(?,?,?,?,?,?,?,?,?)",crypto.randomUUID(),str(canonAsset.asset_id),"dept-ack:"+key+":"+curDeptRev,"pda-device","ASSET_DEPT_LOAN_ACK",Number(canonAsset.asset_revision),Number(canonAsset.asset_revision),ackNow,JSON.stringify({actor:"pda-device",target:{asset_id:str(canonAsset.asset_id),serial:str(canonAsset.serial),device_key:key},before:{department_loan_state:"PENDING_SYNC",department_loan_rev:curDeptRev},after:{department_loan_state:"ACTIVE",department_loan_rev:curDeptRev}}));
+        canonAsset=canonicalAsset(s,str(fresh.serial));
+      }
+    }
+    const devAssetState=canonAsset?str(canonAsset.asset_state):"AVAILABLE";
+    const devDeptState=canonAsset?str(canonAsset.department_loan_state)||"NONE":"NONE";
+    const devDeptRev=canonAsset?Number(canonAsset.department_loan_rev||0):0;
+    const borrowBlocked=devDeptState!=="NONE"||(devAssetState==="LENT_OUT"&&!str(fresh.session))||devAssetState==="DAMAGED_AT_DC"||devAssetState==="SENT_FOR_REPAIR";
     return ok({session_link_qa,owner_maintenance,timed_lock,notices,revoked_notices,apk_jobs,commands,deferred_commands:journalPending&&commands.length===0,employee_codes,fleet_version,fleet_secret,...otpMeta,server_now_ms:Date.now(),device_key:key,loan_rev:current,session:str(d.session),employee_code:str(d.employee),full_name:str(d.full_name),contractor:str(d.contractor),
       return_pending:Number(d.return_pending)===1,conflict_session:str(d.conflict_session),conflict_discard:Number(d.conflict_discard)===1,policy_rev:revision,device_policy_revision:Number(fresh.device_policy_revision||0),global_policy_revision:Number(meta(s).global_policy_revision||0),package_deny,policy,
       broken:cond.broken,damaged:cond.damaged,condition_state:cond.condition_state,condition_label:conditionLabel(cond.condition_state),review_required:cond.review_required,status,status_label:statusLabel(status),lifecycle:deviceLifecycle(s,fresh),session_revision:Number(fresh.session_revision||0),charging:Number(fresh.charging||0)===1,charging_at:Number(fresh.charging_at||0),...connectivityFor(s,fresh),charge_result,session_link_allowed:!!qaPickerUser(s,str(d.employee)),
+      asset_state:devAssetState,department_loan_state:devDeptState,department_loan_rev:devDeptRev,borrow_blocked:borrowBlocked,
       policy_sent_rev:nextSent,policy_received_rev:received,policy_applied_rev:applied});
   }
   if(operation==="otp-provision"){
@@ -3453,6 +3676,10 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
     const e=employee(s,code);
     if(!e)return reject(404,"EMPLOYEE_NOT_ACTIVE_OR_AMBIGUOUS");
     if(damaged(s,key))return reject(409,"PDA_DAMAGED",{condition_state:condition(s,key).condition_state});
+    const borrowAsset=canonicalAsset(s,str(d.serial));
+    if(borrowAsset&&(str(borrowAsset.department_loan_state)!=="NONE"||(str(borrowAsset.asset_state)==="LENT_OUT"&&!str(d.session)))){
+      return reject(409,"PDA_DEPARTMENT_LENT_OUT",{asset_state:str(borrowAsset.asset_state),department_loan_state:str(borrowAsset.department_loan_state)||"NONE",department_loan_rev:Number(borrowAsset.department_loan_rev||0)});
+    }
     const canonical=str(e.employee_code);
     const limit=multiDeviceLimit(s,canonical.toLowerCase());
     const count=Number(first(s,"SELECT count(*) AS n FROM pdam_device WHERE lower(employee)=lower(?) AND session<>''",canonical)?.n||0);
@@ -3824,20 +4051,41 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
       if(!s.storage.transactionSync(()=>otpAttempt(s,actor,operation)))return reply({status:429,body:{error:"PRIVILEGED_AUTH_RATE_LIMITED",retry_after_seconds:300}});
       const proof=str(b.code);
       const pending=operation==="totp-confirm"?first(s,"SELECT * FROM pdam_totp_pending WHERE actor=?",actor):undefined;
-      const personal=(operation==="totp-login"||operation==="condition-update")?first(s,"SELECT * FROM pdam_totp WHERE actor=?",actor):undefined;
+      const personal=(operation==="totp-login"||operation==="condition-update"||operation==="business-proof")?first(s,"SELECT * FROM pdam_totp WHERE actor=?",actor):undefined;
       const fleet=operation==="business-proof"?first(s,"SELECT version,secret FROM pdam_fleet_key WHERE id=1"):undefined;
       if(pending&&(str(pending.session_hash)!==hash||Number(pending.expires_at)<=Date.now()))return reply(fail(401,"INVALID_CREDENTIALS"));
-      const row=pending||personal||fleet;
-      if(!row)return reply(fail(401,"INVALID_CREDENTIALS"));
-      const secret=str(row.secret),base=hexBytes(secret);
-      const key=fleet?await otpMac(base,"SHA-256",new TextEncoder().encode("SUPRA-PDA-AUTHENTICATOR-FLEET-V1")):base;
-      let step=await otpStep(key,proof,"SHA-1");
-      if(step<0&&fleet)step=await otpStep(base,proof,"SHA-256");
-      if(step<0)return reply(fail(401,"INVALID_CREDENTIALS"));
+      let matchedKind:"pending"|"personal"|"fleet"|""="";
+      let matchedSecret="";
+      let step=-1;
+      if(pending){
+        const secret=str(pending.secret),base=hexBytes(secret);
+        step=await otpStep(base,proof,"SHA-1");
+        if(step>=0){matchedKind="pending";matchedSecret=secret;}
+      }else if(operation==="business-proof"){
+        // Business proof accepts ONLY SUPRA OTP PDA (fleet key) OR personal OTP EXE (pdam_totp); never email login OTP.
+        if(fleet){
+          const secret=str(fleet.secret),base=hexBytes(secret);
+          const key=await otpMac(base,"SHA-256",new TextEncoder().encode("SUPRA-PDA-AUTHENTICATOR-FLEET-V1"));
+          let s1=await otpStep(key,proof,"SHA-1");
+          if(s1<0)s1=await otpStep(base,proof,"SHA-256");
+          if(s1>=0){matchedKind="fleet";matchedSecret=secret;step=s1;}
+        }
+        if(step<0&&personal){
+          const secret=str(personal.secret),base=hexBytes(secret);
+          const s2=await otpStep(base,proof,"SHA-1");
+          if(s2>=0){matchedKind="personal";matchedSecret=secret;step=s2;}
+        }
+      }else if(personal){
+        const secret=str(personal.secret),base=hexBytes(secret);
+        step=await otpStep(base,proof,"SHA-1");
+        if(step>=0){matchedKind="personal";matchedSecret=secret;}
+      }
+      if(!matchedKind||step<0)return reply(fail(401,"INVALID_CREDENTIALS"));
+      const secret=matchedSecret;
       const next=randomKey(),nextHash=await digestHex(next),remember=operation==="totp-login"&&b.remember===true?randomKey():"",rememberHash=remember?await digestHex(remember):"";
       return reply(s.storage.transactionSync(()=>{
         if(operation!=="totp-login"&&!hasSession())return fail(401,"PDA_MANAGER_AUTH_REQUIRED");
-        if(pending){
+        if(matchedKind==="pending"){
           const current=first(s,"SELECT * FROM pdam_totp_pending WHERE actor=?",actor);
           if(!current||str(current.secret)!==secret||str(current.session_hash)!==hash||Number(current.expires_at)<=Date.now())return fail(401,"INVALID_CREDENTIALS");
           q.exec("INSERT INTO pdam_totp VALUES(?,?,?) ON CONFLICT(actor) DO UPDATE SET secret=excluded.secret,last_step=excluded.last_step",actor,secret,step);
@@ -3845,7 +4093,7 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
           q.exec("DELETE FROM pdam_totp_attempt WHERE actor=? AND purpose=?",actor,operation);
           return ok({enrolled:true});
         }
-        if(personal){
+        if(matchedKind==="personal"){
           const current=first(s,"SELECT * FROM pdam_totp WHERE actor=?",actor);
           if(!current||str(current.secret)!==secret||Number(current.last_step)>=step)return fail(401,"INVALID_CREDENTIALS");
           if(operation==="condition-update"){
@@ -3863,15 +4111,16 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
             return ok({updated:true,broken:cond.broken,damaged:cond.damaged,condition_state:cond.condition_state,condition_label:conditionLabel(cond.condition_state),review_required:cond.review_required,state_rev:Number(body.state_rev||Number(d.state_rev)),...(body.recall_command?{recall_command:body.recall_command}:{})});
           }
           q.exec("UPDATE pdam_totp SET last_step=? WHERE actor=?",step,actor);
-        }else if(fleet){
+        }else if(matchedKind==="fleet"&&fleet){
           const current=first(s,"SELECT version,secret FROM pdam_fleet_key WHERE id=1"),used=first(s,"SELECT version,last_step FROM pdam_business_step WHERE actor=?",actor);
           if(!current||str(current.secret)!==secret||Number(current.version)!==Number(fleet.version)||(used&&Number(used.version)===Number(fleet.version)&&Number(used.last_step)>=step))return fail(401,"INVALID_CREDENTIALS");
           q.exec("INSERT INTO pdam_business_step VALUES(?,?,?) ON CONFLICT(actor) DO UPDATE SET version=excluded.version,last_step=excluded.last_step",actor,Number(fleet.version),step);
         }else return fail(401,"INVALID_CREDENTIALS");
         q.exec("DELETE FROM pdam_totp_attempt WHERE actor=? AND purpose=?",actor,operation);
         const expires=Date.now()+12*60*60_000,rememberExpiry=Date.now()+30*24*60*60_000;
+        const proofType=operation==="business-proof"?"business_proof":"totp_login";
         q.exec("DELETE FROM pdam_auth_session WHERE expires_at<=?",Date.now());
-        q.exec("INSERT INTO pdam_auth_session VALUES(?,?,?)",nextHash,actor,expires);
+        q.exec("INSERT INTO pdam_auth_session(token_hash,actor,expires_at,proof_type) VALUES(?,?,?,?)",nextHash,actor,expires,proofType);
         if(remember){
           q.exec("INSERT INTO pdam_remember VALUES(?,?,?)",rememberHash,actor,rememberExpiry);
           q.exec("INSERT INTO pdam_remember_access VALUES(?,?,0)",nextHash,rememberHash);
@@ -3887,7 +4136,8 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
         q.exec("DELETE FROM pdam_auth_session WHERE expires_at<=?",Date.now());
         q.exec("DELETE FROM pdam_remember WHERE expires_at<=?",Date.now());
         q.exec("DELETE FROM pdam_remember_access WHERE session_hash NOT IN (SELECT token_hash FROM pdam_auth_session)");
-        q.exec("INSERT INTO pdam_auth_session VALUES(?,?,?)",hash,actor,expires);
+        const proofType=str(b.auth_channel)==="email_otp"?"email_login":str(b.auth_channel)==="password"?"password_login":"login";
+        q.exec("INSERT INTO pdam_auth_session(token_hash,actor,expires_at,proof_type) VALUES(?,?,?,?)",hash,actor,expires,proofType);
         if(remembered){
           q.exec("INSERT INTO pdam_remember VALUES(?,?,?)",rememberHash,actor,rememberExpiry);
           q.exec("INSERT INTO pdam_remember_access VALUES(?,?,0)",hash,rememberHash);
@@ -3913,7 +4163,7 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
         const expires=Math.min(Date.now()+12*60*60_000,Number(grant.expires_at));
         q.exec("DELETE FROM pdam_auth_session WHERE token_hash IN (SELECT session_hash FROM pdam_remember_access WHERE remember_hash=?)",hash);
         q.exec("DELETE FROM pdam_remember_access WHERE remember_hash=?",hash);
-        q.exec("INSERT INTO pdam_auth_session VALUES(?,?,?)",nextHash,actor,expires);
+        q.exec("INSERT INTO pdam_auth_session(token_hash,actor,expires_at,proof_type) VALUES(?,?,?,?)",nextHash,actor,expires,"restore");
         q.exec("INSERT INTO pdam_remember_access VALUES(?,?,1)",nextHash,hash);
         return ok({token:next,expires_at:expires,remember_token:token,remember_expires_at:Number(grant.expires_at)});
       }));
@@ -3934,13 +4184,19 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
     if(!actor)return reply(fail(401,"ADMIN_REQUIRED"));
     init(s);
     const before=Number(meta(s).state_rev),op=match[2];
-    const result=op==="policy/batch"
-      ? policyBatchAdmin(s,b,actor)
-      : s.storage.transactionSync(()=>{
-          finalizeLegacyDeletes(s);
-          const result=admin(s,op,b,actor,request.headers.get("x-pdam-maintenance-auth")||"");
-          return result;
-        });
+    let result:Result;
+    try{
+      result=op==="policy/batch"
+        ? policyBatchAdmin(s,b,actor)
+        : s.storage.transactionSync(()=>{
+            finalizeLegacyDeletes(s);
+            const result=admin(s,op,b,actor,request.headers.get("x-pdam-maintenance-auth")||"");
+            return result;
+          });
+    }catch(error){
+      if(error instanceof RollbackResult)return reply(error.result);
+      throw error;
+    }
     const changed=Number(meta(s).state_rev)!==before;
     if(result.status===200){
       if(["batch","command-send","reassign","offline-journal-resolve"].includes(op)&&changed){

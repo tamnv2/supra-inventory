@@ -35,7 +35,18 @@ function fixture(){
   }
   const a=(operation,body={},client=admin1,actor="operator-a")=>call("admin",operation,{client_id:client,...(operation==="register"?{history_cursor:0}:{}),...body},{"x-pdam-actor":actor});
   const d=(operation,body={},k=key,t=token)=>call("device",operation,body,{"x-pdam-device":k,"x-pdam-token":t});
-  return {db,a,d,key,other,hash,admin1,admin2,call,state};
+  async function businessProof(actor="owner-test"){
+    const base=await call("auth","create",{},{"x-pdam-actor":actor});
+    await call("admin","register",{client_id:admin1,history_cursor:0},{"x-pdam-actor":actor});
+    const fk=await call("admin","fleet-key",{client_id:admin1},{"x-pdam-actor":actor});
+    const seed=createHmac("sha256",Buffer.from(fk.body.secret,"hex")).update("SUPRA-PDA-AUTHENTICATOR-FLEET-V1").digest();
+    const buf=Buffer.alloc(8);buf.writeBigUInt64BE(BigInt(Math.floor(Date.now()/30000)));
+    const mac=createHmac("sha1",seed).update(buf).digest();
+    const o=mac[mac.length-1]&15;
+    const code=String((((mac[o]&127)<<24)|((mac[o+1]&255)<<16)|((mac[o+2]&255)<<8)|(mac[o+3]&255))%1000000).padStart(6,"0");
+    return call("auth","business-proof",{token:base.body.token,code},{"x-pdam-actor":actor});
+  }
+  return {db,a,d,key,other,hash,admin1,admin2,call,state,businessProof};
 }
 function fakeSocket(attachment={pdam:true,expires:Date.now()+600000},tags=[],autoResponseTimestamp=null){
   let current=attachment;const sent=[],closed=[];
@@ -537,7 +548,7 @@ test("owner maintenance requires fresh owner, physical identity and idle loan; c
   const f=fixture();
   f.db.exec("INSERT INTO users(employee_code,display_name,contractor_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','','ACTIVE','ROOT','owner-test')");
   f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(JSON.stringify({serial_normalized:"SYNTHETIC-a",model:"NLS-MT90",build_fingerprint:"newland/mt90/mt90:11/release"}),"pda_registry:"+f.key);
-  const auth=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
+  const auth=await f.businessProof("owner-test");
   const hash=createHash("sha256").update(auth.body.token).digest("hex");
   const a=(op,body={},h=hash)=>f.call("admin",op,{client_id:f.admin1,...body},{"x-pdam-actor":"owner-test","x-pdam-maintenance-auth":h});
   await a("register");
@@ -576,7 +587,7 @@ test("maintenance claim refuses revoked or stale authorization, and old-device s
   const f=fixture();
   f.db.exec("INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
   f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(JSON.stringify({serial_normalized:"SYNTHETIC-a",model:"NLS-MT90",build_fingerprint:"newland/mt90/mt90:11/release"}),"pda_registry:"+f.key);
-  const auth=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
+  const auth=await f.businessProof("owner-test");
   const hash=createHash("sha256").update(auth.body.token).digest("hex");
   const a=(op,body={})=>f.call("admin",op,{client_id:f.admin1,...body},{"x-pdam-actor":"owner-test","x-pdam-maintenance-auth":hash});
   await a("register");await a("enroll",{device_key:f.key,credential_hash:f.hash});
@@ -766,7 +777,7 @@ test("remote APK distribution is owner-authorized, immutable, target-scoped and 
   const f=fixture();
   try{
     f.db.exec("INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
-    const auth=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
+    const auth=await f.businessProof("owner-test");
     const hash=createHash("sha256").update(auth.body.token).digest("hex");
     const a=(op,body={},h=hash)=>f.call("admin",op,{client_id:f.admin1,...body},{"x-pdam-actor":"owner-test","x-pdam-maintenance-auth":h});
     await a("register");
@@ -938,7 +949,7 @@ test("deletion markers are revision ordered, minimal and require a compatible Ma
 test("owner deletion is immediate, closes an active loan with recovery reason and revokes only the old credential",async()=>{
   const f=fixture();
   f.db.exec("INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
-  const session=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
+  const session=await f.businessProof("owner-test");
   const hash=createHash("sha256").update(session.body.token).digest("hex");
   const a=(op,body={},h=hash)=>f.call("admin",op,{client_id:f.admin1,...body},{"x-pdam-actor":"owner-test","x-pdam-maintenance-auth":h});
   await a("register");await a("enroll",{device_key:f.key,credential_hash:f.hash});
@@ -1021,7 +1032,7 @@ test("repair v2 stays pending offline, requires exact new-client claim, and supp
   const f=fixture();
   f.db.exec("INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
   f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(JSON.stringify({serial_normalized:"SYNTHETICA",model:"NLS-MT90",build_fingerprint:"newland/mt90/mt90:11/release"}),"pda_registry:"+f.key);
-  const auth=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
+  const auth=await f.businessProof("owner-test");
   const hash=createHash("sha256").update(auth.body.token).digest("hex");
   const a=(op,body={})=>f.call("admin",op,{client_id:f.admin1,...body},{"x-pdam-actor":"owner-test","x-pdam-maintenance-auth":hash});
   await a("register");await a("enroll",{device_key:f.key,credential_hash:f.hash});
@@ -1081,7 +1092,7 @@ test("remote removal is exact signer/version/credential bound; old clients canno
   try{
     f.db.exec("INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
     f.db.prepare("UPDATE app_config SET value_json=? WHERE key=?").run(JSON.stringify({serial_normalized:"SYNTHETIC-A",model:"NLS-MT90",build_fingerprint:"newland/mt90/mt90:11/release"}),"pda_registry:"+f.key);
-    const auth=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
+    const auth=await f.businessProof("owner-test");
     const hash=createHash("sha256").update(auth.body.token).digest("hex");
     const a=(op,body={},h=hash)=>f.call("admin",op,{client_id:f.admin1,...body},{"x-pdam-actor":"owner-test","x-pdam-maintenance-auth":h});
     await a("register");
@@ -1273,7 +1284,7 @@ test("external APK delivery is metadata-only, opt-in and credential-bound",async
   const f=fixture();
   try{
     f.db.exec("INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
-    const auth=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
+    const auth=await f.businessProof("owner-test");
     const hash=createHash("sha256").update(auth.body.token).digest("hex");
     const a=(op,body={},h=hash)=>f.call("admin",op,{client_id:f.admin1,...body},{"x-pdam-actor":"owner-test","x-pdam-maintenance-auth":h});
     await a("register");
@@ -1514,7 +1525,7 @@ test("forced return and recall require reason, revision and idempotency; soft de
   const f=fixture();
   try{
     f.db.exec("INSERT INTO users(employee_code,display_name,status,role,user_id) VALUES('tamnv2','Synthetic Owner','ACTIVE','ROOT','owner-test')");
-    const session=await f.call("auth","create",{},{"x-pdam-actor":"owner-test"});
+    const session=await f.businessProof("owner-test");
     const maintenance=createHash("sha256").update(session.body.token).digest("hex");
     const a=(op,body={},h=maintenance)=>f.call("admin",op,{client_id:f.admin1,...body},{"x-pdam-actor":"owner-test","x-pdam-maintenance-auth":h});
     await a("register");await a("enroll",{device_key:f.key,credential_hash:f.hash});
@@ -2428,5 +2439,64 @@ test("idle damaged enrolled PDA projects repair status and refreshes a legacy Ma
     const final=await f.a("sync",{state_cursor:refreshed.state_cursor,delete_v1:true});
     assert.equal(final.body.devices.find(d=>d.device_key===f.key).lifecycle,"AVAILABLE");
     assert.equal(final.body.stats.available,1);
+  }finally{f.db.close();}
+});
+
+test("PACK3 A: explicit empty observed_loan_session_id settles stale SENT/ACKED commands at rev 26 instead of 400 loop while missing/invalid fields still return 400",async()=>{
+  const f=fixture();
+  try{
+    await f.a("register");
+    await f.a("enroll",{device_key:f.key,credential_hash:f.hash});
+    // Advance device to rev=26 idle with a stale SENT command expecting an older session X (rev 25)
+    const oldSession="synthetic-session-x";
+    f.db.prepare("UPDATE pdam_device SET loan_rev=26,session='',employee='',full_name='',contractor='' WHERE device_key=?").run(f.key);
+    const staleSentId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
+    const staleAckedId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2";
+    const staleResultId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3";
+    const now=Date.now();
+    const insertCmd=(id,type,state)=>f.db.prepare(
+      "INSERT INTO pdam_command(command_id,device_key,command_type,state,actor,reason,payload_json,expected_loan_session_id,expected_revision,lock_mode,created_at,expires_at,idempotency_key) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)"
+    ).run(id,f.key,type,state,"operator-a","stale test","{}",oldSession,25,"NONE",now-60_000,now+3600_000,"pack3-"+id);
+    insertCmd(staleSentId,"RECALL_LOAN","SENT");
+    insertCmd(staleAckedId,"RECALL_LOAN","ACKED");
+    insertCmd(staleResultId,"REASSIGN_REVOKE_LOCK","ACKED");
+
+    // 1. Missing observed_loan_session_id (omitted) or invalid revision MUST still return 400 COMMAND_CONDITION_REQUIRED
+    const missingSession=await f.d("command-ack",{command_id:staleSentId,stage:"ACK",observed_revision:26});
+    assert.equal(missingSession.status,400);assert.equal(missingSession.body.error,"COMMAND_CONDITION_REQUIRED");
+    const nullSession=await f.d("command-ack",{command_id:staleSentId,stage:"ACK",observed_loan_session_id:null,observed_revision:26});
+    assert.equal(nullSession.status,400);assert.equal(nullSession.body.error,"COMMAND_CONDITION_REQUIRED");
+    const negRev=await f.d("command-ack",{command_id:staleSentId,stage:"ACK",observed_loan_session_id:"",observed_revision:-1});
+    assert.equal(negRev.status,400);assert.equal(negRev.body.error,"COMMAND_CONDITION_REQUIRED");
+    const strRev=await f.d("command-ack",{command_id:staleSentId,stage:"ACK",observed_loan_session_id:"",observed_revision:"26"});
+    assert.equal(strRev.status,400);assert.equal(strRev.body.error,"COMMAND_CONDITION_REQUIRED");
+
+    // 2. Explicit empty observed_loan_session_id="" with valid revision=26 is a valid observation (idle PDA):
+    //    must settle SENT, ACKED (retry ACK), and ACKED (RESULT) as 200 FAILED / CONDITION_MISMATCH
+    const ackSent=await f.d("command-ack",{command_id:staleSentId,stage:"ACK",observed_loan_session_id:"",observed_revision:26});
+    assert.equal(ackSent.status,200);assert.equal(ackSent.body.state,"FAILED");assert.equal(ackSent.body.error_code,"CONDITION_MISMATCH");
+    assert.equal(ackSent.body.condition_matched,false);assert.equal(ackSent.body.execute_allowed,false);
+
+    const ackRetry=await f.d("command-ack",{command_id:staleAckedId,stage:"ACK",observed_loan_session_id:"",observed_revision:26});
+    assert.equal(ackRetry.status,200);assert.equal(ackRetry.body.state,"FAILED");assert.equal(ackRetry.body.error_code,"CONDITION_MISMATCH");
+    assert.equal(ackRetry.body.condition_matched,false);assert.equal(ackRetry.body.execute_allowed,false);
+
+    const resAcked=await f.d("command-ack",{command_id:staleResultId,stage:"RESULT",outcome:"EXECUTED",lock_level:"FULL_DO",observed_loan_session_id:"",observed_revision:26});
+    assert.equal(resAcked.status,200);assert.equal(resAcked.body.state,"FAILED");assert.equal(resAcked.body.error_code,"CONDITION_MISMATCH");
+    assert.equal(resAcked.body.condition_matched,false);
+
+    // 3. Subsequent sync has no stuck commands and valid borrow at expected_revision=26 succeeds once
+    const synced=await f.d("sync",{policy_rev:-1,launcher_version:"0.4.16"});
+    assert.equal(synced.status,200);assert.equal((synced.body.commands||[]).length,0);
+    const borrowed=await f.d("borrow",{employee_code:"NV001",expected_revision:26});
+    assert.equal(borrowed.status,200);assert.equal(borrowed.body.loan_rev,27);assert.ok(borrowed.body.session);
+
+    // 4. Stale command for old session X while active session Y exists must mismatch without affecting Y
+    const staleWhileY="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4";
+    insertCmd(staleWhileY,"RECALL_LOAN","SENT");
+    const mismatchY=await f.d("command-ack",{command_id:staleWhileY,stage:"ACK",observed_loan_session_id:borrowed.body.session,observed_revision:27});
+    assert.equal(mismatchY.status,200);assert.equal(mismatchY.body.state,"FAILED");assert.equal(mismatchY.body.error_code,"CONDITION_MISMATCH");
+    const afterY=await f.d("sync",{policy_rev:-1,launcher_version:"0.4.16"});
+    assert.equal(afterY.body.session,borrowed.body.session);assert.equal(afterY.body.loan_rev,27);
   }finally{f.db.close();}
 });
