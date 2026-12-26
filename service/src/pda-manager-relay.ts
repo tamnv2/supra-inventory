@@ -198,6 +198,23 @@ function init(s:DurableObjectState){
   if(!hasColumn(s,"pdam_timed_lock","reason"))q.exec("ALTER TABLE pdam_timed_lock ADD COLUMN reason TEXT NOT NULL DEFAULT ''");
   if(!hasColumn(s,"pdam_timed_lock","request_id"))q.exec("ALTER TABLE pdam_timed_lock ADD COLUMN request_id TEXT NOT NULL DEFAULT ''");
   if(!hasColumn(s,"pdam_timed_lock","supports_v2"))q.exec("ALTER TABLE pdam_timed_lock ADD COLUMN supports_v2 INTEGER NOT NULL DEFAULT 0");
+  if(!hasColumn(s,"pdam_timed_lock","active_revision")){
+    q.exec("ALTER TABLE pdam_timed_lock ADD COLUMN active_revision INTEGER NOT NULL DEFAULT 0");
+    if(!hasColumn(s,"pdam_timed_lock","active_mode"))q.exec("ALTER TABLE pdam_timed_lock ADD COLUMN active_mode TEXT NOT NULL DEFAULT 'NONE'");
+    if(!hasColumn(s,"pdam_timed_lock","active_duration_ms"))q.exec("ALTER TABLE pdam_timed_lock ADD COLUMN active_duration_ms INTEGER NOT NULL DEFAULT 0");
+    if(!hasColumn(s,"pdam_timed_lock","active_until_ms"))q.exec("ALTER TABLE pdam_timed_lock ADD COLUMN active_until_ms INTEGER NOT NULL DEFAULT 0");
+    if(!hasColumn(s,"pdam_timed_lock","active_received_at"))q.exec("ALTER TABLE pdam_timed_lock ADD COLUMN active_received_at INTEGER NOT NULL DEFAULT 0");
+    if(!hasColumn(s,"pdam_timed_lock","active_applied_revision"))q.exec("ALTER TABLE pdam_timed_lock ADD COLUMN active_applied_revision INTEGER NOT NULL DEFAULT 0");
+    if(!hasColumn(s,"pdam_timed_lock","active_local_unlock_revision"))q.exec("ALTER TABLE pdam_timed_lock ADD COLUMN active_local_unlock_revision INTEGER NOT NULL DEFAULT 0");
+    // Preserve already-active pre-migration locks (both legacy v1 and applied v2) without touching historical rows.
+    q.exec("UPDATE pdam_timed_lock SET active_revision=revision,active_mode=CASE WHEN mode IN ('TIMED','INDEFINITE') THEN mode ELSE 'TIMED' END,active_duration_ms=duration_ms,active_until_ms=CASE WHEN mode='INDEFINITE' THEN 0 ELSE until_ms END,active_received_at=received_at,active_applied_revision=applied_revision WHERE revision>0 AND status NOT IN ('REJECTED','CANCELLED','EXPIRED','UNLOCKED') AND ((supports_v2=0 AND until_ms>0) OR (supports_v2=1 AND desired_state='LOCKED' AND received_revision>=revision))");
+  }
+  if(!hasColumn(s,"pdam_timed_lock","active_mode"))q.exec("ALTER TABLE pdam_timed_lock ADD COLUMN active_mode TEXT NOT NULL DEFAULT 'NONE'");
+  if(!hasColumn(s,"pdam_timed_lock","active_duration_ms"))q.exec("ALTER TABLE pdam_timed_lock ADD COLUMN active_duration_ms INTEGER NOT NULL DEFAULT 0");
+  if(!hasColumn(s,"pdam_timed_lock","active_until_ms"))q.exec("ALTER TABLE pdam_timed_lock ADD COLUMN active_until_ms INTEGER NOT NULL DEFAULT 0");
+  if(!hasColumn(s,"pdam_timed_lock","active_received_at"))q.exec("ALTER TABLE pdam_timed_lock ADD COLUMN active_received_at INTEGER NOT NULL DEFAULT 0");
+  if(!hasColumn(s,"pdam_timed_lock","active_applied_revision"))q.exec("ALTER TABLE pdam_timed_lock ADD COLUMN active_applied_revision INTEGER NOT NULL DEFAULT 0");
+  if(!hasColumn(s,"pdam_timed_lock","active_local_unlock_revision"))q.exec("ALTER TABLE pdam_timed_lock ADD COLUMN active_local_unlock_revision INTEGER NOT NULL DEFAULT 0");
   // Independent Locate / Ring channel (no 24h TTL; separate revision & receipts from timed-lock).
   q.exec("CREATE TABLE IF NOT EXISTS pdam_locate(device_key TEXT PRIMARY KEY,credential_hash TEXT NOT NULL DEFAULT '',revision INTEGER NOT NULL DEFAULT 0,desired_state TEXT NOT NULL DEFAULT 'IDLE',status TEXT NOT NULL DEFAULT 'IDLE',queued_at INTEGER NOT NULL DEFAULT 0,received_revision INTEGER NOT NULL DEFAULT 0,started_at INTEGER NOT NULL DEFAULT 0,ended_at INTEGER NOT NULL DEFAULT 0,end_revision INTEGER NOT NULL DEFAULT 0,reason TEXT NOT NULL DEFAULT '',request_id TEXT NOT NULL DEFAULT '',supports_v1 INTEGER NOT NULL DEFAULT 0,seen_at INTEGER NOT NULL DEFAULT 0)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_notice(message_id TEXT PRIMARY KEY, actor TEXT NOT NULL, text TEXT NOT NULL, targets_json TEXT NOT NULL, ttl_minutes INTEGER NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)");
@@ -492,7 +509,37 @@ function invalidateDeviceChannelCommands(s:DurableObjectState,key:string){
   s.storage.sql.exec("DELETE FROM pdam_timed_lock WHERE device_key=?",key);
   s.storage.sql.exec("DELETE FROM pdam_locate WHERE device_key=?",key);
 }
-function timedLockEffectiveStatus(row:Row|undefined,now=Date.now()):string{
+type ActiveLockView={active:boolean;revision:number;mode:"NONE"|"TIMED"|"INDEFINITE";until_ms:number;remaining_ms:number;duration_ms:number;received_at:number;applied_revision:number};
+function activeLockSnapshot(row:Row|undefined,now=Date.now()):ActiveLockView{
+  if(!row)return {active:false,revision:0,mode:"NONE",until_ms:0,remaining_ms:0,duration_ms:0,received_at:0,applied_revision:0};
+  const v2=Number(row.supports_v2||0)===1;
+  const st=str(row.status)||"IDLE";
+  if(!v2){
+    const until=Number(row.until_ms||0);
+    const rev=Number(row.revision||0);
+    if(rev>0&&until>now&&!["REJECTED","CANCELLED","EXPIRED","UNLOCKED"].includes(st)){
+      return {active:true,revision:rev,mode:"TIMED",until_ms:until,remaining_ms:Math.max(0,until-now),duration_ms:Number(row.duration_ms||0),received_at:Number(row.received_at||0),applied_revision:Number(row.applied_revision||0)};
+    }
+    return {active:false,revision:0,mode:"NONE",until_ms:0,remaining_ms:0,duration_ms:0,received_at:0,applied_revision:0};
+  }
+  const aRev=Number(row.active_revision||0);
+  const aMode=str(row.active_mode)||"NONE";
+  const aUntil=Number(row.active_until_ms||0);
+  const aDur=Number(row.active_duration_ms||0);
+  const aRecAt=Number(row.active_received_at||0);
+  const aAppRev=Number(row.active_applied_revision||0);
+  const aLocalUnlock=Number(row.active_local_unlock_revision||0);
+  if(aRev>0&&aLocalUnlock<aRev){
+    if(aMode==="INDEFINITE"){
+      return {active:true,revision:aRev,mode:"INDEFINITE",until_ms:0,remaining_ms:0,duration_ms:0,received_at:aRecAt,applied_revision:aAppRev};
+    }
+    if(aMode==="TIMED"&&aUntil>now){
+      return {active:true,revision:aRev,mode:"TIMED",until_ms:aUntil,remaining_ms:Math.max(0,aUntil-now),duration_ms:aDur,received_at:aRecAt,applied_revision:aAppRev};
+    }
+  }
+  return {active:false,revision:0,mode:"NONE",until_ms:0,remaining_ms:0,duration_ms:0,received_at:0,applied_revision:0};
+}
+function timedLockCommandStatus(row:Row|undefined,now=Date.now()):string{
   if(!row)return "IDLE";
   const rev=Number(row.revision||0),rec=Number(row.received_revision||0),app=Number(row.applied_revision||0);
   const mode=str(row.mode)||"TIMED",desired=str(row.desired_state)||"",until=Number(row.until_ms||0),exp=Number(row.expires_at||0),st=str(row.status)||"IDLE";
@@ -514,21 +561,15 @@ function timedLockEffectiveStatus(row:Row|undefined,now=Date.now()):string{
   if(until>now)return app>=rev?"LOCKED":"RECEIVED";
   return "IDLE";
 }
+function timedLockEffectiveStatus(row:Row|undefined,now=Date.now()):string{
+  if(!row)return "IDLE";
+  if(activeLockSnapshot(row,now).active)return "LOCKED";
+  return timedLockCommandStatus(row,now);
+}
 function isTimedLockActive(s:DurableObjectState,key:string,now=Date.now()):boolean{
   const row=timedLock(s,key);
   if(!row)return false;
-  const rev=Number(row.revision||0),rec=Number(row.received_revision||0);
-  const mode=str(row.mode)||"TIMED",desired=str(row.desired_state)||"",until=Number(row.until_ms||0),st=str(row.status)||"IDLE";
-  const v2=Number(row.supports_v2||0)===1;
-  if(st==="REJECTED"||st==="CANCELLED"||st==="EXPIRED"||st==="UNLOCKED")return false;
-  if(!v2)return until>now;
-  if(desired==="LOCKED"){
-    // Pending v2 offline lock not yet received by PDA is NOT counted as locked!
-    if(rec<rev)return false;
-    if(mode==="INDEFINITE")return true;
-    return until>now;
-  }
-  return false;
+  return activeLockSnapshot(row,now).active;
 }
 type ConditionState="INTACT"|"SCREEN_BROKEN"|"DAMAGED";
 function deriveConditionState(broken:boolean,damaged:boolean):ConditionState{return damaged?"DAMAGED":broken?"SCREEN_BROKEN":"INTACT";}
@@ -822,10 +863,13 @@ function safeDevice(s:DurableObjectState,r:Row,otaTarget?:OtaTargetMeta){
   const effectiveLauncherVersion=str(r.launcher_version)||str(info.launcher_version);
   const verifiedOtaVersion=otaTarget?.status==="verified"&&otaTarget.version?otaTarget.version:null;
   const computedOtaOutdated=verifiedOtaVersion?isLauncherVersionUpToDate(effectiveLauncherVersion,verifiedOtaVersion)!=="up_to_date":undefined;
-  const lockStatus=timedLockEffectiveStatus(lock);
-  const lockIndef=!!lock&&isTimedLockActive(s,str(r.device_key))&&str(lock.mode)==="INDEFINITE";
+  const lockNow=Date.now();
+  const lockActive=activeLockSnapshot(lock,lockNow);
+  const lockCmdStatus=timedLockCommandStatus(lock,lockNow);
+  const lockStatus=timedLockEffectiveStatus(lock,lockNow);
+  const lockIndef=lockActive.active&&lockActive.mode==="INDEFINITE";
   const loc=locateRow(s,str(r.device_key));
-  return {...safe,...otpMeta,...(canon?{asset_id:str(canon.asset_id),asset_state:canonState,exterior:canonExt,asset_revision:canonRev,canonical_review_required:canonReview,department_loan_state:deptState,department_loan_rev:deptRev}:{}),...(computedOtaOutdated!==undefined?{ota_outdated:computedOtaOutdated}:{}),device_policy_revision:Number(r.device_policy_revision||0),package_deny:pkgDeny,launcher_mode:capMode,enforcement_health:capHealth,lock_level:capReportedLock||deviceLockLevel(s,str(r.device_key)),home_verified:capHome,guard_connected:capGuard,launcher_capabilities:{reported:capUpdatedAt>0,launcher_mode:capMode,enforcement_health:capHealth,lock_level:capReportedLock,home_verified:capHome,guard_connected:capGuard,updated_at:capUpdatedAt},device_info:{android_version:str(info.android_version),launcher_version:effectiveLauncherVersion,owner:owner?(Number(owner.owner_present)===1?"Có":"Không"):""},broken:cond.broken,damaged:cond.damaged,condition_state:cond.condition_state,condition_label:conditionLabel(cond.condition_state),status,status_label:statusLabel(status),review_required:effectiveReview,legacy_review_required:legacyReview,...(reviewMismatch?{review_source_mismatch:true}:{}),lifecycle:deviceLifecycle(s,r),...connectivityFor(s,r),...(screenView?{screen_presence:screenView}:{}),charging:Number(r.charging||0)===1,charging_at:Number(r.charging_at||0),session_revision:Number(r.session_revision||0),...(repairView?{repair_v2:repairView}:{}),...(telemetry?{telemetry_v1:{battery_pct:Number(telemetry.battery_pct),charging:Number(telemetry.charging)===1,battery_at:Number(telemetry.battery_at),contact_at:Number(telemetry.contact_at)}}:{}),delete_supported:!!first(s,"SELECT device_key FROM pdam_delete_cap WHERE device_key=?",str(r.device_key)),delete_pending:!!deleteRequest(s,str(r.device_key)),reapproval_pending:!!reapproval(s,str(r.device_key)),reapproval_supported:!!first(s,"SELECT device_key FROM pdam_reapproval_cap WHERE device_key=?",str(r.device_key)),apps:JSON.parse(str(apps_json)||"[]"),timed_lock_supported:!!lock,timed_lock_v2_supported:Number(lock?.supports_v2||0)===1,lock_revision:Number(lock?.revision||0),lock_until_ms:Number(lock?.until_ms||0),lock_received_revision:Number(lock?.received_revision||0),lock_applied_revision:Number(lock?.applied_revision||0),lock_mode:str(lock?.mode)||"TIMED",lock_desired_state:str(lock?.desired_state)||"UNLOCKED",lock_status:lockStatus,lock_duration_ms:Number(lock?.duration_ms||0),lock_queued_at:Number(lock?.queued_at||0),lock_expires_at:Number(lock?.expires_at||0),lock_received_at:Number(lock?.received_at||0),lock_reason:str(lock?.reason),lock_indefinite_active:lockIndef,locate_supported:Number(loc?.supports_v1||0)===1,locate_revision:Number(loc?.revision||0),locate_desired_state:str(loc?.desired_state)||"IDLE",locate_status:str(loc?.status)||"IDLE",locate_queued_at:Number(loc?.queued_at||0),locate_received_revision:Number(loc?.received_revision||0),locate_started_at:Number(loc?.started_at||0),locate_ended_at:Number(loc?.ended_at||0),locate_reason:str(loc?.reason)};
+  return {...safe,...otpMeta,...(canon?{asset_id:str(canon.asset_id),asset_state:canonState,exterior:canonExt,asset_revision:canonRev,canonical_review_required:canonReview,department_loan_state:deptState,department_loan_rev:deptRev}:{}),...(computedOtaOutdated!==undefined?{ota_outdated:computedOtaOutdated}:{}),device_policy_revision:Number(r.device_policy_revision||0),package_deny:pkgDeny,launcher_mode:capMode,enforcement_health:capHealth,lock_level:capReportedLock||deviceLockLevel(s,str(r.device_key)),home_verified:capHome,guard_connected:capGuard,launcher_capabilities:{reported:capUpdatedAt>0,launcher_mode:capMode,enforcement_health:capHealth,lock_level:capReportedLock,home_verified:capHome,guard_connected:capGuard,updated_at:capUpdatedAt},device_info:{android_version:str(info.android_version),launcher_version:effectiveLauncherVersion,owner:owner?(Number(owner.owner_present)===1?"Có":"Không"):""},broken:cond.broken,damaged:cond.damaged,condition_state:cond.condition_state,condition_label:conditionLabel(cond.condition_state),status,status_label:statusLabel(status),review_required:effectiveReview,legacy_review_required:legacyReview,...(reviewMismatch?{review_source_mismatch:true}:{}),lifecycle:deviceLifecycle(s,r),...connectivityFor(s,r),...(screenView?{screen_presence:screenView}:{}),charging:Number(r.charging||0)===1,charging_at:Number(r.charging_at||0),session_revision:Number(r.session_revision||0),...(repairView?{repair_v2:repairView}:{}),...(telemetry?{telemetry_v1:{battery_pct:Number(telemetry.battery_pct),charging:Number(telemetry.charging)===1,battery_at:Number(telemetry.battery_at),contact_at:Number(telemetry.contact_at)}}:{}),delete_supported:!!first(s,"SELECT device_key FROM pdam_delete_cap WHERE device_key=?",str(r.device_key)),delete_pending:!!deleteRequest(s,str(r.device_key)),reapproval_pending:!!reapproval(s,str(r.device_key)),reapproval_supported:!!first(s,"SELECT device_key FROM pdam_reapproval_cap WHERE device_key=?",str(r.device_key)),apps:JSON.parse(str(apps_json)||"[]"),timed_lock_supported:!!lock,timed_lock_v2_supported:Number(lock?.supports_v2||0)===1,lock_revision:Number(lock?.revision||0),lock_until_ms:lockActive.active?(lockActive.mode==="INDEFINITE"?0:lockActive.until_ms):Number(lock?.until_ms||0),lock_received_revision:Number(lock?.received_revision||0),lock_applied_revision:Number(lock?.applied_revision||0),lock_mode:lockActive.active?lockActive.mode:(str(lock?.mode)||"TIMED"),lock_desired_state:lockActive.active?"LOCKED":(str(lock?.desired_state)||"UNLOCKED"),lock_status:lockStatus,lock_duration_ms:Number(lock?.duration_ms||0),lock_queued_at:Number(lock?.queued_at||0),lock_expires_at:Number(lock?.expires_at||0),lock_received_at:lockActive.active?lockActive.received_at:Number(lock?.received_at||0),lock_reason:str(lock?.reason),lock_indefinite_active:lockIndef,lock_active:lockActive.active,lock_active_revision:lockActive.active?lockActive.revision:0,lock_active_mode:lockActive.active?lockActive.mode:"NONE",lock_active_until_ms:lockActive.active?lockActive.until_ms:0,lock_active_received_at:lockActive.active?lockActive.received_at:0,lock_active_applied_revision:lockActive.active?lockActive.applied_revision:0,lock_command_status:lockCmdStatus,lock_command_mode:str(lock?.mode)||"NONE",lock_command_desired_state:str(lock?.desired_state)||"UNLOCKED",lock_command_reason:str(lock?.reason),locate_supported:Number(loc?.supports_v1||0)===1,locate_revision:Number(loc?.revision||0),locate_desired_state:str(loc?.desired_state)||"IDLE",locate_status:str(loc?.status)||"IDLE",locate_queued_at:Number(loc?.queued_at||0),locate_received_revision:Number(loc?.received_revision||0),locate_started_at:Number(loc?.started_at||0),locate_ended_at:Number(loc?.ended_at||0),locate_reason:str(loc?.reason)};
 }
 function deviceLockLevel(s:DurableObjectState,key:string):string{
   const row=first(s,"SELECT lock_level FROM pdam_device_lock WHERE device_key=?",key);
@@ -3189,18 +3233,19 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       const d=device(s,target)!;
       const row=timedLock(s,target)!;
       const v2Cap=Number(row.supports_v2||0)===1;
-      const prevStatus=timedLockEffectiveStatus(row,now);
+      const prevCmdStatus=timedLockCommandStatus(row,now);
+      const prevActive=activeLockSnapshot(row,now);
       const rev=bump(s);
       if(lockMode==="UNLOCK"){
-        const nextStatus=prevStatus==="PENDING_DELIVERY"?"CANCELLED":"UNLOCK_QUEUED";
-        q.exec("UPDATE pdam_timed_lock SET revision=revision+1,credential_hash=?,mode='NONE',duration_ms=0,desired_state='UNLOCKED',until_ms=0,queued_at=?,expires_at=0,received_at=0,status=?,reason='MANAGER_UNLOCK',request_id=? WHERE device_key=?",str(d.credential_hash),now,nextStatus,reqId,target);
+        const nextStatus=!prevActive.active&&prevCmdStatus==="PENDING_DELIVERY"?"CANCELLED":"UNLOCK_QUEUED";
+        q.exec("UPDATE pdam_timed_lock SET revision=revision+1,credential_hash=?,mode='NONE',duration_ms=0,desired_state='UNLOCKED',until_ms=0,queued_at=?,expires_at=0,received_at=0,status=?,reason='MANAGER_UNLOCK',request_id=?,active_revision=0,active_mode='NONE',active_duration_ms=0,active_until_ms=0,active_received_at=0,active_applied_revision=0 WHERE device_key=?",str(d.credential_hash),now,nextStatus,reqId,target);
         q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",rev,target);
         const updated=timedLock(s,target)!;
-        return {revision:Number(updated.revision),until_ms:0,status:"UNLOCK_QUEUED",mode:"NONE",expires_at:0};
+        return {revision:Number(updated.revision),until_ms:0,status:nextStatus,mode:"NONE",expires_at:0};
       }
       if(v2Cap){
-        // V2: finite duration starts on device receipt (until_ms stays 0 while PENDING_DELIVERY);
-        // pending offline TTL is 24h from server acceptance for both TIMED and INDEFINITE.
+        // V2: preserve any currently effective active_* lock until the replacement revision is
+        // actually applied on the device. Pending offline TTL is 24h from server acceptance.
         const pendingExp=now+TIMED_LOCK_PENDING_TTL_MS;
         q.exec("UPDATE pdam_timed_lock SET revision=revision+1,credential_hash=?,mode=?,duration_ms=?,desired_state='LOCKED',until_ms=0,queued_at=?,expires_at=?,received_at=0,status='PENDING_DELIVERY',reason='',request_id=? WHERE device_key=?",str(d.credential_hash),lockMode,durationMs,now,pendingExp,reqId,target);
         q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",rev,target);
@@ -3915,13 +3960,17 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
       }else{
         let metaChanged=false;
         if(str(row.credential_hash)&&str(row.credential_hash)!==str(d.credential_hash)){
-          // Stale registration generation: invalidate old lock command
-          q.exec("UPDATE pdam_timed_lock SET credential_hash=?,mode='NONE',duration_ms=0,desired_state='UNLOCKED',until_ms=0,expires_at=0,received_at=0,status='IDLE',reason='CREDENTIAL_ROTATED',supports_v2=?,seen_at=? WHERE device_key=?",str(d.credential_hash),v2Client?1:0,now,key);
+          // Stale registration generation: invalidate old lock command and active lock
+          q.exec("UPDATE pdam_timed_lock SET credential_hash=?,mode='NONE',duration_ms=0,desired_state='UNLOCKED',until_ms=0,expires_at=0,received_at=0,status='IDLE',reason='CREDENTIAL_ROTATED',supports_v2=?,seen_at=?,active_revision=0,active_mode='NONE',active_duration_ms=0,active_until_ms=0,active_received_at=0,active_applied_revision=0,active_local_unlock_revision=0 WHERE device_key=?",str(d.credential_hash),v2Client?1:0,now,key);
           q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
           row=timedLock(s,key)!;
         }else{
           if((v2Client?1:0)!==Number(row.supports_v2||0)){
-            q.exec("UPDATE pdam_timed_lock SET supports_v2=?,seen_at=? WHERE device_key=?",v2Client?1:0,now,key);
+            if(v2Client&&Number(row.active_revision||0)===0&&Number(row.until_ms||0)>now&&!["REJECTED","CANCELLED","EXPIRED","UNLOCKED"].includes(str(row.status)||"IDLE")){
+              q.exec("UPDATE pdam_timed_lock SET supports_v2=1,seen_at=?,active_revision=revision,active_mode='TIMED',active_duration_ms=duration_ms,active_until_ms=until_ms,active_received_at=received_at,active_applied_revision=applied_revision WHERE device_key=?",now,key);
+            }else{
+              q.exec("UPDATE pdam_timed_lock SET supports_v2=?,seen_at=? WHERE device_key=?",v2Client?1:0,now,key);
+            }
             metaChanged=true;
           }else if(now-Number(row.seen_at)>30_000){
             q.exec("UPDATE pdam_timed_lock SET seen_at=? WHERE device_key=?",now,key);
@@ -3934,8 +3983,13 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
       let until=Number(row.until_ms),receivedAt=Number(row.received_at||0);
       let desired=str(row.desired_state)||"UNLOCKED",mode=str(row.mode)||"TIMED",status=str(row.status)||"IDLE",reason=str(row.reason);
       const durationMs=Number(row.duration_ms||0),expiresAt=Number(row.expires_at||0);
+      let activeRev=Number(row.active_revision||0),activeMode=str(row.active_mode)||"NONE";
+      let activeDur=Number(row.active_duration_ms||0),activeUntil=Number(row.active_until_ms||0);
+      let activeRecAt=Number(row.active_received_at||0),activeAppRev=Number(row.active_applied_revision||0);
+      let activeLocalUnlock=Number(row.active_local_unlock_revision||0);
 
-      // 24h pending TTL expiry check BEFORE accepting receipt or delivering pending lock
+      // 24h pending TTL expiry check BEFORE accepting receipt or delivering pending lock.
+      // Only expires the pending command; NEVER clears an already-active prior lock (active_*).
       if(desired==="LOCKED"&&received<curRev&&expiresAt>0&&now>=expiresAt){
         desired="UNLOCKED";until=0;status="EXPIRED";reason="PENDING_TTL_EXPIRED";
         q.exec("UPDATE pdam_timed_lock SET desired_state='UNLOCKED',until_ms=0,status='EXPIRED',reason='PENDING_TTL_EXPIRED' WHERE device_key=?",key);
@@ -3964,40 +4018,83 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
         if(report<0||report>received)return fail(409,"TIMED_LOCK_APPLY_NOT_RECEIVED");
         if(report>applied){
           applied=report;
-          if(report===curRev&&desired==="LOCKED"&&(mode==="INDEFINITE"||until>now)){status="LOCKED";}
-          else if(report===curRev&&desired==="UNLOCKED"){status="UNLOCKED";}
+          if(report===curRev&&desired==="LOCKED"&&!["REJECTED","EXPIRED","CANCELLED","UNLOCKED"].includes(status)&&(mode==="INDEFINITE"||until>now)){
+            status="LOCKED";
+            // Replacement/new lock is now verified applied on device -> atomically promote to active_*
+            activeRev=curRev;
+            activeMode=mode==="INDEFINITE"?"INDEFINITE":"TIMED";
+            activeDur=activeMode==="TIMED"?durationMs:0;
+            activeUntil=activeMode==="TIMED"?until:0;
+            activeRecAt=receivedAt||now;
+            activeAppRev=curRev;
+          }else if(report===curRev&&desired==="UNLOCKED"&&status==="UNLOCK_QUEUED"){
+            status="UNLOCKED";
+          }
         }
       }
-      // Device rejected indefinite lock because local recovery prerequisites were not satisfied
+      // Device rejected lock command (e.g. indefinite lock missing recovery prereq).
+      // Terminates ONLY the rejected command; NEVER clears an already-active prior lock (active_*).
       if(b.lock_rejected_revision!==undefined){
         const report=int(b.lock_rejected_revision);
         if(report<1||report>curRev)return fail(409,"TIMED_LOCK_REJECT_INVALID");
-        if(report===curRev&&desired==="LOCKED"){
+        if(report===curRev&&desired==="LOCKED"&&status!=="LOCKED"&&applied<curRev){
           received=Math.max(received,report);
           desired="UNLOCKED";until=0;status="REJECTED";reason=str(b.lock_reject_reason).trim().slice(0,120)||"DEVICE_REJECTED";
         }
       }
-      // A device-authenticated local OTP release can close only the exact
-      // already-received lease; an older release cannot cancel a newer lock.
+      // A device-authenticated local OTP release clears the exact active or current
+      // already-received lease. Unlocking an older active r1 while r2 is pending clears r1
+      // (so r1 is never resurrected if r2 fails) without cancelling the newer r2 command.
       if(b.lock_local_unlock_revision!==undefined){
         const report=int(b.lock_local_unlock_revision);
-        if(report<1||report>received||report>curRev)return fail(409,"TIMED_LOCK_LOCAL_UNLOCK_INVALID");
-        if(report===curRev){until=0;desired="UNLOCKED";status="UNLOCKED";reason="LOCAL_OTP_UNLOCK";}
+        if(report<1||report>curRev||report>received)return fail(409,"TIMED_LOCK_LOCAL_UNLOCK_INVALID");
+        if(activeRev>0&&report===activeRev){
+          activeLocalUnlock=Math.max(activeLocalUnlock,report);
+          activeRev=0;activeMode="NONE";activeDur=0;activeUntil=0;activeRecAt=0;activeAppRev=0;
+        }
+        if(report===curRev){
+          activeLocalUnlock=Math.max(activeLocalUnlock,report);
+          if(activeRev<=report){activeRev=0;activeMode="NONE";activeDur=0;activeUntil=0;activeRecAt=0;activeAppRev=0;}
+          until=0;desired="UNLOCKED";status="UNLOCKED";reason="LOCAL_OTP_UNLOCK";
+        }
       }
-      if(received!==Number(row.received_revision)||applied!==Number(row.applied_revision)||until!==Number(row.until_ms)||receivedAt!==Number(row.received_at||0)||desired!==(str(row.desired_state)||"UNLOCKED")||status!==(str(row.status)||"IDLE")||reason!==str(row.reason)){
-        q.exec("UPDATE pdam_timed_lock SET received_revision=?,applied_revision=?,until_ms=?,received_at=?,desired_state=?,status=?,reason=? WHERE device_key=?",received,applied,until,receivedAt,desired,status,reason,key);
+      if(received!==Number(row.received_revision)||applied!==Number(row.applied_revision)||until!==Number(row.until_ms)||receivedAt!==Number(row.received_at||0)||desired!==(str(row.desired_state)||"UNLOCKED")||status!==(str(row.status)||"IDLE")||reason!==str(row.reason)||activeRev!==Number(row.active_revision||0)||activeMode!==(str(row.active_mode)||"NONE")||activeDur!==Number(row.active_duration_ms||0)||activeUntil!==Number(row.active_until_ms||0)||activeRecAt!==Number(row.active_received_at||0)||activeAppRev!==Number(row.active_applied_revision||0)||activeLocalUnlock!==Number(row.active_local_unlock_revision||0)){
+        q.exec("UPDATE pdam_timed_lock SET received_revision=?,applied_revision=?,until_ms=?,received_at=?,desired_state=?,status=?,reason=?,active_revision=?,active_mode=?,active_duration_ms=?,active_until_ms=?,active_received_at=?,active_applied_revision=?,active_local_unlock_revision=? WHERE device_key=?",received,applied,until,receivedAt,desired,status,reason,activeRev,activeMode,activeDur,activeUntil,activeRecAt,activeAppRev,activeLocalUnlock,key);
         q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
       }
-      // Never send INDEFINITE lock state to a legacy v1-only APK
-      const deliverIndefinite=v2Client&&desired==="LOCKED"&&mode==="INDEFINITE";
-      const deliverRemaining=desired!=="LOCKED"?0:deliverIndefinite?0:(received<curRev&&v2Client&&until===0?durationMs:Math.max(0,until-now));
+      const nextRow:Row={...row,received_revision:received,applied_revision:applied,until_ms:until,received_at:receivedAt,desired_state:desired,status,reason,active_revision:activeRev,active_mode:activeMode,active_duration_ms:activeDur,active_until_ms:activeUntil,active_received_at:activeRecAt,active_applied_revision:activeAppRev,active_local_unlock_revision:activeLocalUnlock};
+      const act=activeLockSnapshot(nextRow,now);
+      const cmdStatus=timedLockCommandStatus(nextRow,now);
+      const effStatus=timedLockEffectiveStatus(nextRow,now);
+      const deliveringNewLock=desired==="LOCKED"&&(cmdStatus==="PENDING_DELIVERY"||cmdStatus==="RECEIVED");
+      let deliverUntil=0,deliverRemaining=0,respMode="NONE",respDesired="UNLOCKED",respDuration=0,respStatus=effStatus,respReceivedAt=receivedAt;
+      if(deliveringNewLock){
+        const deliverIndef=v2Client&&mode==="INDEFINITE";
+        deliverUntil=deliverIndef?0:until;
+        deliverRemaining=deliverIndef?0:(received<curRev&&v2Client&&until===0?durationMs:Math.max(0,until-now));
+        respMode=mode;
+        respDesired="LOCKED";
+        respDuration=durationMs;
+        respStatus=cmdStatus;
+      }else if(act.active){
+        // Keep the effective active lock authoritative (e.g. r1 remains locked after r2 is REJECTED/EXPIRED)
+        // and never emit UNLOCKED / remaining_ms=0 to either v2 or legacy v1 clients while r1 is active.
+        const deliverIndef=v2Client&&act.mode==="INDEFINITE";
+        deliverUntil=deliverIndef?0:(act.mode==="TIMED"?act.until_ms:0);
+        deliverRemaining=deliverIndef?0:(act.mode==="TIMED"?act.remaining_ms:0);
+        respMode=act.mode;
+        respDesired="LOCKED";
+        respDuration=act.duration_ms;
+        respStatus="LOCKED";
+        respReceivedAt=act.received_at;
+      }
       timed_lock={
         revision:curRev,
-        until_ms:deliverIndefinite?0:until,
+        until_ms:deliverUntil,
         remaining_ms:deliverRemaining,
         received_revision:received,
         applied_revision:applied,
-        ...(v2Client?{mode:desired==="LOCKED"?mode:"NONE",desired_state:desired,duration_ms:desired==="LOCKED"?durationMs:0,status:timedLockEffectiveStatus({...row,received_revision:received,applied_revision:applied,until_ms:until,desired_state:desired,status},now),expires_at:expiresAt,received_at:receivedAt}:{}),
+        ...(v2Client?{mode:respMode,desired_state:respDesired,duration_ms:respDuration,status:respStatus,command_status:cmdStatus,command_mode:mode,command_reason:reason,reason,expires_at:expiresAt,received_at:respReceivedAt,active_lock:act.active,active_revision:act.active?act.revision:0,active_mode:act.active?act.mode:"NONE",active_until_ms:act.active?act.until_ms:0,active_remaining_ms:act.active?act.remaining_ms:0,active_applied_revision:act.active?act.applied_revision:0}:{}),
       };
     }
     if(b.locate_v1===true){

@@ -16963,5 +16963,23 @@
     "stable": "OWNER_GATED",
     "ota": "OPTIONAL",
     "notes": "Pack 5 Step 2 S2 backend contract: extend pdam_timed_lock idempotently for v2 indefinite lock and 24h offline pending queue anchored on device receipt, add separate pdam_locate channel and /locate admin route with indefinite offline wait, advertise additive timed_lock_v2 and locate_v1 flags while preserving timed_lock_modes and legacy APK/Manager compatibility."
+  },
+  "parallel_pda_pack5_step2b_p0_verification": {
+    "date_vn": "2026-12-26",
+    "branch": "fix/pda-pack5-step1-bd",
+    "base_main_sha": "bdd54ca84a68f3eb3ae2cc5b2a23ef95602c93ad",
+    "scope": "PDA_PACK5_STEP2B_1A_TO_6A_P0_LOCK_REPLACEMENT_AND_VERIFICATION",
+    "local_verification": "PDA_NODE_TESTS_94_OF_94__SESSION_LINK_38_OF_38__TSC_NOEMIT_PASS",
+    "code_ready": true,
+    "ci": "PENDING",
+    "release": "HOLD_PENDING_OWNER_APPROVAL__NO_AUTO_MERGE_OR_DEPLOY",
+    "production_deployed": false,
+    "field_pass": false,
+    "field_status": "FIELD_WAIVED_BY_OWNER",
+    "owner_pass": false,
+    "d172": "INDEPENDENT_HOLD",
+    "stable": "OWNER_GATED",
+    "ota": "OPTIONAL",
+    "notes": "Pack 5 Step 2B (1A-6A): separate active effective lock (active_*) from latest replacement command in pdam_timed_lock via idempotent ALTER TABLE + backfill so REJECTED/EXPIRED replacement commands never clear or extend active TIMED/INDEFINITE locks, preserve T1 and KPI=1 across syncs and restarts, preserve local OTP unlock and SECURITY_LOCK isolation, and verify Locate/Lock channel non-interference."
   }
 }
