@@ -248,7 +248,8 @@ test("1B: launcher-ota-target resolver handles pagination, filters junk/manager/
   };
 
   let nowMs = 1_000_000;
-  // Concurrent calls coalesce to 1 fetch cycle
+  // Concurrent calls use data-only refresh lease (never share cross-request I/O Promises)
+  // while still preventing duplicate GitHub fetches.
   const [r1, r2] = await Promise.all([
     mod.resolveOfficialLauncherOtaTarget({ fetchImpl: fakeFetch, now: () => nowMs }),
     mod.resolveOfficialLauncherOtaTarget({ fetchImpl: fakeFetch, now: () => nowMs }),
@@ -258,7 +259,9 @@ test("1B: launcher-ota-target resolver handles pagination, filters junk/manager/
   assert.equal(r1.version_code, 418);
   assert.equal(r1.release_tag, "v0.4.18");
   assert.equal(r1.stale, false);
-  assert.deepEqual(r1, r2);
+  assert.equal(r2.status, "unverified");
+  assert.equal(r2.stale, true);
+  assert.equal(r2.error, "OTA_META_REFRESH_IN_PROGRESS");
   assert.equal(apiCalls, 2, "2 pages fetched once for both concurrent callers");
   assert.equal(apkDownloaded, false, "must never download APK bytes");
 
@@ -640,19 +643,20 @@ test("1B regression: timeout does not hang sync and late valid response populate
     return new Response("404", { status: 404 });
   };
 
-  const timedOut = await mod.resolveOfficialLauncherOtaTargetWithTimeout(25, { fetchImpl: slowFetch });
+  let nowMs = 30_000_000;
+  const timedOut = await mod.resolveOfficialLauncherOtaTargetWithTimeout(25, { fetchImpl: slowFetch, now: () => nowMs });
   assert.equal(timedOut.status, "unverified");
   assert.equal(timedOut.stale, true);
   assert.equal(timedOut.error, "OTA_META_REFRESH_TIMEOUT");
 
-  // Unblock late response and wait a tick
+  // Unblock upstream and advance past backoff window -> next sync recovers cleanly
   releaseResolve();
-  await new Promise((r) => setTimeout(r, 30));
+  nowMs += 60_000;
 
-  const afterLate = await mod.resolveOfficialLauncherOtaTargetWithTimeout(50, { fetchImpl: slowFetch });
-  assert.equal(afterLate.status, "verified");
-  assert.equal(afterLate.version, "0.4.18");
-  assert.equal(afterLate.stale, false);
+  const afterRecovery = await mod.resolveOfficialLauncherOtaTargetWithTimeout(200, { fetchImpl: slowFetch, now: () => nowMs });
+  assert.equal(afterRecovery.status, "verified");
+  assert.equal(afterRecovery.version, "0.4.18");
+  assert.equal(afterRecovery.stale, false);
 });
 
 test("1B regression: DO persists last verified ota_target across Worker cold start without bumping state_rev, blocks downgrade, and scores 63-PDA fixture (62 outdated)", async () => {
@@ -730,4 +734,181 @@ test("1B regression: DO persists last verified ota_target across Worker cold sta
   assert.equal(syncDown.body.ota_target.stale, true);
   assert.match(String(syncDown.body.ota_target.error || ""), /REGRESSION/i);
   assert.equal(syncDown.body.kpi_v21.ota_outdated, 62);
+});
+
+test("P0 regression: Cloudflare workerd per-request I/O isolation — timeout never wedges isolate and concurrent sync never shares I/O promises", async () => {
+  const mod = await import("../src/pda-manager-ota-target.ts");
+  mod.resetOfficialLauncherOtaCacheForTests();
+  const ROOT = "https://github.com/tamnv2/supra-pda-launcher/releases/download/";
+  const sha419 = "a".repeat(64);
+
+  // Simulate Cloudflare Workers (workerd) strict per-request I/O context:
+  // A Promise created during request N throws if awaited from request M != N,
+  // and if request N exits without aborting its fetch, the fetch never settles.
+  let activeRequestId = 0;
+  let abortedCount = 0;
+  let upstreamHealthy = false;
+  let releaseCalls = 0;
+
+  function makeWorkerdGuardedFetch(reqId) {
+    return (url, init = {}) => {
+      const u = String(url);
+      if (u.includes("releases?per_page=100&page=1")) releaseCalls++;
+      const signal = init?.signal;
+      if (signal) {
+        signal.addEventListener("abort", () => { abortedCount++; }, { once: true });
+      }
+      const rawPromise = (async () => {
+        if (!upstreamHealthy) {
+          // Hang until aborted (simulates hung GitHub fetch cancelled by workerd on timeout)
+          return await new Promise((_, reject) => {
+            if (signal?.aborted) {
+              reject(new Error("ABORTED"));
+              return;
+            }
+            signal?.addEventListener("abort", () => reject(new Error("ABORTED")), { once: true });
+          });
+        }
+        if (u.includes("releases?per_page=100&page=1")) {
+          return new Response(JSON.stringify([{
+            tag_name: "v0.4.19",
+            draft: false,
+            prerelease: false,
+            assets: [
+              { name: "SUPRA-PDA-Launcher-v0.4.19.apk", size: 428256, state: "uploaded", browser_download_url: `${ROOT}v0.4.19/SUPRA-PDA-Launcher-v0.4.19.apk`, digest: `sha256:${sha419}` },
+              { name: "SUPRA-PDA-Launcher-v0.4.19.apk.sha256", size: 102, state: "uploaded", browser_download_url: `${ROOT}v0.4.19/SUPRA-PDA-Launcher-v0.4.19.apk.sha256` },
+              { name: "launcher-rollout-receipt.json", size: 585, state: "uploaded", browser_download_url: `${ROOT}v0.4.19/launcher-rollout-receipt.json` },
+            ],
+          }]), { status: 200 });
+        }
+        if (u.endsWith("launcher-rollout-receipt.json")) {
+          return new Response(JSON.stringify({
+            schema: "supra.launcher.owner_receipt.v1",
+            approved_by: "tamnv2",
+            version: "0.4.19",
+            version_code: 419,
+            field_status: "FIELD_PENDING",
+            sha256: sha419,
+          }), { status: 200 });
+        }
+        if (u.endsWith(".sha256")) {
+          return new Response(`${sha419}  dist/SUPRA-PDA-Launcher-v0.4.19.apk\n`, { status: 200 });
+        }
+        return new Response("404", { status: 404 });
+      })();
+
+      // Wrap in a workerd-style request-bound thenable
+      return {
+        then(onFulfilled, onRejected) {
+          if (activeRequestId !== reqId) {
+            throw new Error("Cannot perform I/O on behalf of a different request.");
+          }
+          return rawPromise.then(onFulfilled, onRejected);
+        },
+        catch(onRejected) {
+          if (activeRequestId !== reqId) {
+            throw new Error("Cannot perform I/O on behalf of a different request.");
+          }
+          return rawPromise.catch(onRejected);
+        },
+      };
+    };
+  }
+
+  let nowMs = 50_000_000;
+
+  // Request 1 times out on hung upstream fetch
+  activeRequestId = 1;
+  const r1 = await mod.resolveOfficialLauncherOtaTargetWithTimeout(25, {
+    fetchImpl: makeWorkerdGuardedFetch(1),
+    now: () => nowMs,
+  });
+  assert.equal(r1.status, "unverified");
+  assert.equal(r1.stale, true);
+  assert.equal(r1.error, "OTA_META_REFRESH_TIMEOUT");
+  assert.equal(abortedCount, 1, "timeout must abort in-request fetch so no dangling I/O survives");
+
+  // Request 2 arrives shortly after from a DIFFERENT request context — MUST NOT throw or wedge!
+  nowMs += 1_000;
+  activeRequestId = 2;
+  const r2 = await mod.resolveOfficialLauncherOtaTargetWithTimeout(25, {
+    fetchImpl: makeWorkerdGuardedFetch(2),
+    now: () => nowMs,
+  });
+  assert.equal(r2.status, "unverified");
+  assert.equal(r2.stale, true);
+  assert.equal(releaseCalls, 1, "backoff must prevent immediate GitHub hammering after timeout");
+
+  // After backoff expires and upstream recovers, Request 3 succeeds cleanly
+  nowMs += 60_000;
+  upstreamHealthy = true;
+  activeRequestId = 3;
+  const r3 = await mod.resolveOfficialLauncherOtaTargetWithTimeout(500, {
+    fetchImpl: makeWorkerdGuardedFetch(3),
+    now: () => nowMs,
+  });
+  assert.equal(r3.status, "verified");
+  assert.equal(r3.version, "0.4.19");
+  assert.equal(r3.stale, false);
+
+  // Non-ASCII error messages must be sanitized to printable ASCII so Headers.set never throws
+  nowMs += 600_000;
+  activeRequestId = 4;
+  const r4 = await mod.resolveOfficialLauncherOtaTargetWithTimeout(500, {
+    fetchImpl: async () => { throw new Error("Lỗi kết nối — không phản hồi\r\n"); },
+    now: () => nowMs,
+  });
+  assert.equal(r4.status, "verified");
+  assert.equal(r4.version, "0.4.19");
+  assert.equal(r4.stale, true);
+  const serialized = JSON.stringify(r4);
+  assert.ok(serialized.length <= 1024);
+  assert.match(serialized, /^[\x20-\x7e]+$/, "header value must be strictly printable ASCII");
+  const h = new Headers();
+  assert.doesNotThrow(() => h.set("x-pdam-ota-target", serialized));
+
+  // Concurrent cross-request overlap: Request 5 starts slow refresh; Request 6 arrives while
+  // Request 5 is still in-flight and MUST NOT await Request 5's I/O promise or start duplicate fetch.
+  mod.resetOfficialLauncherOtaCacheForTests();
+  let req5GateResolve;
+  const req5Gate = new Promise((res) => { req5GateResolve = res; });
+  let concurrentCalls = 0;
+  const req5Fetch = (url) => {
+    const u = String(url);
+    if (u.includes("releases?per_page=100&page=1")) concurrentCalls++;
+    const p = (async () => {
+      if (u.includes("releases?per_page=100&page=1")) await req5Gate;
+      return makeWorkerdGuardedFetch(5)(url);
+    })();
+    return {
+      then(onF, onR) {
+        if (activeRequestId !== 5) throw new Error("Cannot perform I/O on behalf of a different request.");
+        return p.then(onF, onR);
+      },
+      catch(onR) {
+        if (activeRequestId !== 5) throw new Error("Cannot perform I/O on behalf of a different request.");
+        return p.catch(onR);
+      },
+    };
+  };
+  upstreamHealthy = true;
+  nowMs += 600_000;
+  activeRequestId = 5;
+  const p5 = mod.resolveOfficialLauncherOtaTargetWithTimeout(1000, { fetchImpl: req5Fetch, now: () => nowMs });
+  // Let Request 5 attach its own I/O promise before Request 6 arrives
+  await Promise.resolve();
+  // Switch to Request 6 while Request 5 is mid-flight
+  activeRequestId = 6;
+  const r6 = await mod.resolveOfficialLauncherOtaTargetWithTimeout(1000, { fetchImpl: makeWorkerdGuardedFetch(6), now: () => nowMs });
+  assert.equal(r6.status, "unverified");
+  assert.equal(r6.stale, true);
+  assert.equal(r6.error, "OTA_META_REFRESH_IN_PROGRESS");
+  assert.equal(concurrentCalls, 1, "concurrent request must not trigger duplicate GitHub fetch");
+  // Complete Request 5
+  activeRequestId = 5;
+  req5GateResolve();
+  const r5 = await p5;
+  assert.equal(r5.status, "verified");
+  assert.equal(r5.version, "0.4.19");
+  assert.equal(r5.stale, false);
 });
