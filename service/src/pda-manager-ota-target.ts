@@ -101,10 +101,16 @@ function findUniqueAsset(release: ReleaseItem, tag: string, name: string): Relea
   return match;
 }
 
-async function fetchLimitedText(fetchImpl: typeof fetch, url: string, maxBytes: number): Promise<string> {
+async function fetchLimitedText(
+  fetchImpl: typeof fetch,
+  url: string,
+  maxBytes: number,
+  signal?: AbortSignal,
+): Promise<string> {
   const res = await fetchImpl(url, {
     headers: { accept: "application/json", "user-agent": "SUPRA-Inventory-OTA-Meta/1.0" },
     redirect: "follow",
+    ...(signal ? { signal } : {}),
   });
   if (!res.ok) throw new Error(`HTTP_${res.status}`);
   const text = await res.text();
@@ -141,6 +147,7 @@ async function fetchLatestOfficialLauncher(
   fetchImpl: typeof fetch,
   nowMs: number,
   maxPages: number,
+  signal?: AbortSignal,
 ): Promise<OtaTargetMeta> {
   // Phase 1: Identify the single highest official Launcher release across all pages.
   // Never drop a matching official Launcher release due to asset issues, and never
@@ -156,7 +163,7 @@ async function fetchLatestOfficialLauncher(
 
   let truncated = false;
   for (let page = 1; page <= maxPages; page++) {
-    const raw = await fetchLimitedText(fetchImpl, `${RELEASES_API}?per_page=100&page=${page}`, 8 * 1024 * 1024);
+    const raw = await fetchLimitedText(fetchImpl, `${RELEASES_API}?per_page=100&page=${page}`, 8 * 1024 * 1024, signal);
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) throw new Error("INVALID_RELEASES_LIST");
     for (const item of parsed) {
@@ -204,6 +211,7 @@ async function fetchLatestOfficialLauncher(
     fetchImpl,
     `${DOWNLOAD_ROOT}${highest.tag}/launcher-rollout-receipt.json`,
     MAX_RECEIPT_BYTES,
+    signal,
   );
   const receipt = JSON.parse(receiptRaw) as Record<string, unknown>;
   if (!receipt || typeof receipt !== "object" || Array.isArray(receipt)) {
@@ -227,6 +235,7 @@ async function fetchLatestOfficialLauncher(
     fetchImpl,
     `${DOWNLOAD_ROOT}${highest.tag}/${apkName}.sha256`,
     MAX_CHECKSUM_BYTES,
+    signal,
   );
   const parts = checksumRaw.trim().split(/\s+/);
   if (parts.length !== 2) throw new Error("CHECKSUM_FORMAT_INVALID");
@@ -246,12 +255,16 @@ async function fetchLatestOfficialLauncher(
   };
 }
 
+// Pure data-only isolate cache. Never store I/O-bound Promises across Cloudflare
+// Workers requests: awaiting another request's fetch Promise throws
+// "Cannot perform I/O on behalf of a different request" and an unawaited timeout
+// leaves a cross-request Promise permanently wedged on the isolate.
 let lastVerified: OtaTargetMeta | null = null;
 let lastAttemptAt = 0;
 let consecutiveFailures = 0;
 let nextRetryAt = 0;
 let lastError = "";
-let inFlight: Promise<OtaTargetMeta> | null = null;
+let refreshLeaseUntil = 0;
 
 export function resetOfficialLauncherOtaCacheForTests(): void {
   lastVerified = null;
@@ -259,7 +272,7 @@ export function resetOfficialLauncherOtaCacheForTests(): void {
   consecutiveFailures = 0;
   nextRetryAt = 0;
   lastError = "";
-  inFlight = null;
+  refreshLeaseUntil = 0;
 }
 
 export interface ResolveOtaTargetOptions {
@@ -270,10 +283,31 @@ export interface ResolveOtaTargetOptions {
   maxPages?: number;
   backoffBaseMs?: number;
   backoffMaxMs?: number;
+  signal?: AbortSignal;
+  leaseMs?: number;
+}
+
+function sanitizeOtaError(raw: string): string {
+  const ascii = raw.replace(/[^\x20-\x7e]/g, " ").replace(/\s+/g, " ").trim();
+  return (ascii || "OTA_META_ERROR").slice(0, 160);
+}
+
+function recordOtaFailure(
+  nowMs: number,
+  message: string,
+  backoffBaseMs: number,
+  backoffMaxMs: number,
+): string {
+  const clean = sanitizeOtaError(message);
+  consecutiveFailures = Math.min(consecutiveFailures + 1, 10);
+  const delay = Math.min(backoffMaxMs, backoffBaseMs * (2 ** (consecutiveFailures - 1)));
+  nextRetryAt = nowMs + delay;
+  lastError = clean;
+  return clean;
 }
 
 function staleOrUnverified(nowMs: number, error: string): OtaTargetMeta {
-  const err = error.slice(0, 160);
+  const err = sanitizeOtaError(error);
   if (lastVerified) {
     return { ...lastVerified, stale: true, error: err };
   }
@@ -298,6 +332,7 @@ export async function resolveOfficialLauncherOtaTarget(
   const maxPages = options?.maxPages ?? MAX_PAGES;
   const backoffBaseMs = options?.backoffBaseMs ?? DEFAULT_BACKOFF_BASE_MS;
   const backoffMaxMs = options?.backoffMaxMs ?? DEFAULT_BACKOFF_MAX_MS;
+  const leaseMs = Math.max(1000, Math.min(options?.leaseMs ?? 5000, 15_000));
   const nowMs = nowFn();
 
   if (!options?.forceRefresh && lastVerified && consecutiveFailures === 0 && nowMs - lastAttemptAt < ttlMs) {
@@ -308,35 +343,33 @@ export async function resolveOfficialLauncherOtaTarget(
     return staleOrUnverified(nowMs, lastError || "OTA_META_BACKOFF");
   }
 
-  if (inFlight) return inFlight;
+  if (!options?.forceRefresh && refreshLeaseUntil > nowMs) {
+    return staleOrUnverified(nowMs, "OTA_META_REFRESH_IN_PROGRESS");
+  }
 
-  const task = (async (): Promise<OtaTargetMeta> => {
-    try {
-      const fresh = await fetchLatestOfficialLauncher(fetchImpl, nowFn(), maxPages);
-      const check = reconcileVerifiedOtaTarget(lastVerified, fresh);
-      if (!check.ok) {
-        throw new Error(check.error);
-      }
-      lastVerified = check.target;
-      lastAttemptAt = check.target.fetched_at;
-      consecutiveFailures = 0;
-      nextRetryAt = 0;
-      lastError = "";
-      return check.target;
-    } catch (err) {
-      const message = (err instanceof Error ? err.message : String(err)).slice(0, 160);
-      consecutiveFailures = Math.min(consecutiveFailures + 1, 10);
-      const delay = Math.min(backoffMaxMs, backoffBaseMs * (2 ** (consecutiveFailures - 1)));
-      nextRetryAt = nowFn() + delay;
-      lastError = message;
-      return staleOrUnverified(nowFn(), message);
-    } finally {
-      inFlight = null;
+  const leaseToken = nowMs + leaseMs;
+  refreshLeaseUntil = leaseToken;
+  try {
+    const fresh = await fetchLatestOfficialLauncher(fetchImpl, nowFn(), maxPages, options?.signal);
+    const check = reconcileVerifiedOtaTarget(lastVerified, fresh);
+    if (!check.ok) {
+      throw new Error(check.error);
     }
-  })();
-
-  inFlight = task;
-  return task;
+    lastVerified = check.target;
+    lastAttemptAt = check.target.fetched_at;
+    consecutiveFailures = 0;
+    nextRetryAt = 0;
+    lastError = "";
+    return check.target;
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const clean = recordOtaFailure(nowFn(), rawMsg, backoffBaseMs, backoffMaxMs);
+    return staleOrUnverified(nowFn(), clean);
+  } finally {
+    if (refreshLeaseUntil === leaseToken) {
+      refreshLeaseUntil = 0;
+    }
+  }
 }
 
 export async function resolveOfficialLauncherOtaTargetWithTimeout(
@@ -345,23 +378,51 @@ export async function resolveOfficialLauncherOtaTargetWithTimeout(
 ): Promise<OtaTargetMeta> {
   const nowFn = options?.now ?? Date.now;
   const ttlMs = options?.ttlMs ?? DEFAULT_TTL_MS;
-  const nowMs = nowFn();
-  if (!options?.forceRefresh && lastVerified && consecutiveFailures === 0 && nowMs - lastAttemptAt < ttlMs) {
-    return { ...lastVerified, stale: false };
-  }
-  if (!options?.forceRefresh && nextRetryAt > nowMs) {
-    return staleOrUnverified(nowMs, lastError || "OTA_META_BACKOFF");
-  }
-  const fetchPromise = resolveOfficialLauncherOtaTarget(options);
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  const backoffBaseMs = options?.backoffBaseMs ?? DEFAULT_BACKOFF_BASE_MS;
+  const backoffMaxMs = options?.backoffMaxMs ?? DEFAULT_BACKOFF_MAX_MS;
   try {
-    const timeoutPromise = new Promise<OtaTargetMeta>((resolve) => {
-      timer = setTimeout(() => {
-        resolve(staleOrUnverified(nowFn(), "OTA_META_REFRESH_TIMEOUT"));
-      }, timeoutMs);
+    const nowMs = nowFn();
+    if (!options?.forceRefresh && lastVerified && consecutiveFailures === 0 && nowMs - lastAttemptAt < ttlMs) {
+      return { ...lastVerified, stale: false };
+    }
+    if (!options?.forceRefresh && nextRetryAt > nowMs) {
+      return staleOrUnverified(nowMs, lastError || "OTA_META_BACKOFF");
+    }
+    if (!options?.forceRefresh && refreshLeaseUntil > nowMs) {
+      return staleOrUnverified(nowMs, "OTA_META_REFRESH_IN_PROGRESS");
+    }
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : undefined;
+    if (options?.signal && controller) {
+      if (options.signal.aborted) controller.abort();
+      else options.signal.addEventListener("abort", () => controller.abort(), { once: true });
+    }
+    const fetchPromise = resolveOfficialLauncherOtaTarget({
+      ...options,
+      signal: controller?.signal ?? options?.signal,
+      leaseMs: Math.max(timeoutMs + 500, 3000),
     });
-    return await Promise.race([fetchPromise, timeoutPromise]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
+    // Prevent unhandled rejections if a mock fetch ignores AbortSignal after timeout.
+    fetchPromise.catch(() => {});
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
+    try {
+      const timeoutPromise = new Promise<OtaTargetMeta>((resolve) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          controller?.abort();
+          refreshLeaseUntil = 0;
+          const clean = recordOtaFailure(nowFn(), "OTA_META_REFRESH_TIMEOUT", backoffBaseMs, backoffMaxMs);
+          resolve(staleOrUnverified(nowFn(), clean));
+        }, timeoutMs);
+      });
+      const result = await Promise.race([fetchPromise, timeoutPromise]);
+      return timedOut ? staleOrUnverified(nowFn(), "OTA_META_REFRESH_TIMEOUT") : result;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const clean = recordOtaFailure(nowFn(), rawMsg, backoffBaseMs, backoffMaxMs);
+    return staleOrUnverified(nowFn(), clean);
   }
 }

@@ -16909,5 +16909,23 @@
     "stable": "OWNER_GATED",
     "ota": "OPTIONAL",
     "notes": "Fix 1B OTA target root cause: separate highest official Launcher release discovery from metadata verification (never silently fall back to older release on asset/HTTP/receipt/checksum/pagination errors), add bounded exponential backoff preserving stale across syncs, block version regression/hash conflict/stale overwrite, and persist last verified target in DO app_config without bumping state_rev."
+  },
+  "parallel_pda_p0_http500_ota_io_isolation": {
+    "date_vn": "2026-12-26",
+    "branch": "fix/pda-p0-http500",
+    "base_main_sha": "f9ef7cf3667917f3459fb5dbe6ad8e1bccd90d72",
+    "scope": "PDA_P0_HTTP500_OTA_CROSS_REQUEST_IO_ISOLATION",
+    "local_verification": "TYPECHECK_PASS__PDA_NODE_TESTS_118_OF_118__SESSION_LINK_38_OF_38",
+    "code_ready": true,
+    "ci": "PENDING",
+    "release": "OWNER_APPROVED_EMERGENCY_WORKER_ONLY_AFTER_PR_CI__NO_STABLE__NO_D172__NO_CLIENT_RELEASE",
+    "production_deployed": false,
+    "field_pass": false,
+    "field_status": "FIELD_PENDING",
+    "owner_pass": false,
+    "d172": "INDEPENDENT_HOLD",
+    "stable": "OWNER_GATED",
+    "ota": "OPTIONAL",
+    "notes": "P0 HTTP 500 fix on /api/agent/pda-manager/v1/sync: remove module-level cross-request inFlight Promise in service/src/pda-manager-ota-target.ts (which caused Cloudflare workerd cross-request I/O exception and permanently wedged the isolate after 2500ms timeout), replace with pure data-only refresh lease, AbortController timeout cancellation, printable ASCII error sanitization, and guaranteed never-throw guard."
   }
 }
