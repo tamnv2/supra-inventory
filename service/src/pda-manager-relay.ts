@@ -891,26 +891,40 @@ function latestClosedSessionAnchor(s:DurableObjectState,employeeKey:string,login
   if(!isIsoBusinessDate(bd)||endedAt<=0)return null;
   return {business_date:bd,ended_at:endedAt};
 }
-function hasNewerUnverifiedClosedSession(s:DurableObjectState,employeeKey:string,loginMs:number,afterMs:number):boolean{
-  const row=first(s,"SELECT ended_at,updated_at FROM pdam_loan_session_shift WHERE employee_key=? AND ended_at>0 AND end_time_verified=0 AND updated_at<=? ORDER BY updated_at DESC,rowid DESC LIMIT 1",employeeKey,loginMs);
-  if(!row)return false;
-  const refAt=Math.max(Number(row.updated_at||0),Number(row.ended_at||0));
-  if(afterMs>0)return refAt>=afterMs;
-  return loginMs-refAt<=24*3600_000;
+function latestUnverifiedClosedSession(s:DurableObjectState,employeeKey:string,loginMs:number):{business_date:string;ended_at:number}|null{
+  const row=first(s,"SELECT business_date,ended_at FROM pdam_loan_session_shift WHERE employee_key=? AND ended_at>0 AND ended_at<=? AND end_time_verified=0 ORDER BY ended_at DESC,rowid DESC LIMIT 1",employeeKey,loginMs);
+  if(!row)return null;
+  const endedAt=Number(row.ended_at||0);
+  if(endedAt<=0)return null;
+  return {business_date:str(row.business_date),ended_at:endedAt};
 }
-export function resolveBusinessDayForLogin(s:DurableObjectState,employeeKey:string,loginMs:number):{business_date:string;continued_from_previous_day:boolean;history_status:"NO_HISTORY"|"VERIFIED"|"UNVERIFIED_RECENT_EXIT"}{
-  const parts=vnTimeParts(loginMs),today=parts.date;
+export type BusinessDayResolution=
+  |{needs_verification:false;business_date:string;continued_from_previous_day:boolean;history_status:"NO_HISTORY"|"VERIFIED"|"UNVERIFIED_RECENT_EXIT"}
+  |{needs_verification:true;business_date:null;continued_from_previous_day:false;history_status:"UNVERIFIED_RECENT_EXIT"};
+export function resolveBusinessDayForLogin(s:DurableObjectState,employeeKey:string,loginMs:number):BusinessDayResolution{
+  const parts=vnTimeParts(loginMs),today=parts.date,yesterday=previousBusinessDate(today);
   const latest=latestClosedSessionAnchor(s,employeeKey,loginMs);
-  const unverifiedGap=hasNewerUnverifiedClosedSession(s,employeeKey,loginMs,latest?latest.ended_at:0);
-  if(unverifiedGap){
-    return {business_date:today,continued_from_previous_day:false,history_status:"UNVERIFIED_RECENT_EXIT"};
+  const unverified=latestUnverifiedClosedSession(s,employeeKey,loginMs);
+  const unverifiedNewerThanLatest=!!unverified&&(!latest||unverified.ended_at>=latest.ended_at);
+  if(parts.hour<SHIFT_CONTINUATION_CUTOFF_HOUR_VN&&unverifiedNewerThanLatest&&unverified){
+    // ended_at on an unverified offline exit is the server receipt upper bound (actual_exit <= ended_at).
+    // If loginMs - ended_at >= 3_600_000 ms, even the latest possible exit time is outside the 60-minute window.
+    const withinWindow=(loginMs-unverified.ended_at)<SHIFT_CONTINUATION_WINDOW_MS;
+    const couldBeYesterday=unverified.business_date===""||unverified.business_date===yesterday;
+    if(withinWindow&&couldBeYesterday){
+      return {needs_verification:true,business_date:null,continued_from_previous_day:false,history_status:"UNVERIFIED_RECENT_EXIT"};
+    }
+    // Outside continuation window or already known not D-1: never fall back past a newer unverified exit to an older D-1 session.
+    return {needs_verification:false,business_date:today,continued_from_previous_day:false,history_status:"UNVERIFIED_RECENT_EXIT"};
   }
-  if(!latest)return {business_date:today,continued_from_previous_day:false,history_status:"NO_HISTORY"};
-  const yesterday=previousBusinessDate(today),diff=loginMs-latest.ended_at;
+  if(!latest){
+    return {needs_verification:false,business_date:today,continued_from_previous_day:false,history_status:unverified?"UNVERIFIED_RECENT_EXIT":"NO_HISTORY"};
+  }
+  const diff=loginMs-latest.ended_at;
   if(parts.hour<SHIFT_CONTINUATION_CUTOFF_HOUR_VN&&latest.business_date===yesterday&&diff>=0&&diff<SHIFT_CONTINUATION_WINDOW_MS){
-    return {business_date:yesterday,continued_from_previous_day:true,history_status:"VERIFIED"};
+    return {needs_verification:false,business_date:yesterday,continued_from_previous_day:true,history_status:"VERIFIED"};
   }
-  return {business_date:today,continued_from_previous_day:false,history_status:"VERIFIED"};
+  return {needs_verification:false,business_date:today,continued_from_previous_day:false,history_status:"VERIFIED"};
 }
 function employeeShiftRow(s:DurableObjectState,employeeKey:string,businessDate:string){
   return first(s,"SELECT * FROM pdam_employee_shift WHERE employee_key=? AND business_date=?",employeeKey,businessDate);
@@ -4415,6 +4429,27 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
     if(!e)return fail(404,"EMPLOYEE_NOT_ACTIVE_OR_AMBIGUOUS");
     const now=Date.now(),canonical=str(e.employee_code),empKey=canonical.toLowerCase();
     const day=resolveBusinessDayForLogin(s,empKey,now);
+    if(day.needs_verification){
+      return ok({
+        employee:e,
+        shift_preview:{
+          business_date:null,
+          continued_from_previous_day:false,
+          history_status:day.history_status,
+          shift_code:null,
+          shift_label:null,
+          shift_revision:0,
+          selection_required:false,
+          shift_status:"PENDING_SHIFT_VERIFICATION",
+          shift_status_label:"Chờ xác minh Ca",
+          shift_can_select:false,
+          shift_needs_manager_resolution:true,
+          allowed_shifts:[...SHIFT_CODES],
+          server_now_ms:now,
+          timezone:SHIFT_TIMEZONE,
+        },
+      });
+    }
     const sh=employeeShiftRow(s,empKey,day.business_date);
     const shiftCode=sh?str(sh.shift_code):null;
     return ok({
@@ -4427,6 +4462,10 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
         shift_label:shiftLabel(shiftCode),
         shift_revision:sh?Number(sh.shift_revision||1):0,
         selection_required:!sh,
+        shift_status:sh?"ASSIGNED":"PENDING_SELECTION",
+        shift_status_label:shiftLabel(shiftCode),
+        shift_can_select:!sh,
+        shift_needs_manager_resolution:false,
         allowed_shifts:[...SHIFT_CODES],
         server_now_ms:now,
         timezone:SHIFT_TIMEZONE,
@@ -5006,33 +5045,45 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
     if(b.shift_code!==undefined&&!requestedShift){
       return {status:400,body:{error:"INVALID_SHIFT_CODE",error_code:"INVALID_SHIFT_CODE"}};
     }
-    let resolvedBusinessDate="",resolvedContinued=false,resolvedTimeVerified=false;
+    let resolvedBusinessDate="",resolvedContinued=false,resolvedTimeVerified=false,onlineStartedAt=0;
     let createShiftCode:ShiftCode|null=null;
     if(!offline){
-      const day=resolveBusinessDayForLogin(s,empKey,now);
-      resolvedBusinessDate=day.business_date;
-      resolvedContinued=day.continued_from_previous_day;
-      resolvedTimeVerified=true;
-      const existingSh=employeeShiftRow(s,empKey,resolvedBusinessDate);
-      if(b.preview_business_date!==undefined){
+      onlineStartedAt=now;
+      if(b.preview_business_date!==undefined&&b.preview_business_date!==null){
         const prevDate=str(b.preview_business_date).trim();
         if(!isIsoBusinessDate(prevDate))return {status:400,body:{error:"INVALID_BUSINESS_DATE",error_code:"INVALID_BUSINESS_DATE"}};
-        if(prevDate!==resolvedBusinessDate){
-          return {status:409,body:{error:"SHIFT_BUSINESS_DATE_CHANGED",error_code:"SHIFT_BUSINESS_DATE_CHANGED",preview_business_date:prevDate,current_business_date:resolvedBusinessDate,continued_from_previous_day:resolvedContinued,existing_shift:existingSh?{shift_code:str(existingSh.shift_code),shift_label:shiftLabel(existingSh.shift_code),shift_revision:Number(existingSh.shift_revision||1)}:null}};
-        }
       }
-      if(existingSh){
-        const curCode=str(existingSh.shift_code);
-        if(requestedShift&&requestedShift!==curCode){
-          return {status:409,body:{error:"SHIFT_ALREADY_ASSIGNED",error_code:"SHIFT_ALREADY_ASSIGNED",business_date:resolvedBusinessDate,shift_code:curCode,shift_label:shiftLabel(curCode),shift_revision:Number(existingSh.shift_revision||1)}};
+      const day=resolveBusinessDayForLogin(s,empKey,now);
+      if(day.needs_verification){
+        // Ambiguous overnight continuation due to recent unverified offline exit:
+        // allow online borrow to succeed, preserve real server started_at, and hold as PENDING_SHIFT_VERIFICATION.
+        resolvedBusinessDate="";
+        resolvedContinued=false;
+        resolvedTimeVerified=false;
+      }else{
+        resolvedBusinessDate=day.business_date;
+        resolvedContinued=day.continued_from_previous_day;
+        resolvedTimeVerified=true;
+        const existingSh=employeeShiftRow(s,empKey,resolvedBusinessDate);
+        if(b.preview_business_date!==undefined&&b.preview_business_date!==null){
+          const prevDate=str(b.preview_business_date).trim();
+          if(prevDate!==resolvedBusinessDate){
+            return {status:409,body:{error:"SHIFT_BUSINESS_DATE_CHANGED",error_code:"SHIFT_BUSINESS_DATE_CHANGED",preview_business_date:prevDate,current_business_date:resolvedBusinessDate,continued_from_previous_day:resolvedContinued,existing_shift:existingSh?{shift_code:str(existingSh.shift_code),shift_label:shiftLabel(existingSh.shift_code),shift_revision:Number(existingSh.shift_revision||1)}:null}};
+          }
         }
-      }else if(b.shift_v1===true){
-        if(!requestedShift){
-          return {status:409,body:{error:"SHIFT_REQUIRED",error_code:"SHIFT_REQUIRED",business_date:resolvedBusinessDate,continued_from_previous_day:resolvedContinued,allowed_shifts:[...SHIFT_CODES]}};
+        if(existingSh){
+          const curCode=str(existingSh.shift_code);
+          if(requestedShift&&requestedShift!==curCode){
+            return {status:409,body:{error:"SHIFT_ALREADY_ASSIGNED",error_code:"SHIFT_ALREADY_ASSIGNED",business_date:resolvedBusinessDate,shift_code:curCode,shift_label:shiftLabel(curCode),shift_revision:Number(existingSh.shift_revision||1)}};
+          }
+        }else if(b.shift_v1===true){
+          if(!requestedShift){
+            return {status:409,body:{error:"SHIFT_REQUIRED",error_code:"SHIFT_REQUIRED",business_date:resolvedBusinessDate,continued_from_previous_day:resolvedContinued,allowed_shifts:[...SHIFT_CODES]}};
+          }
+          createShiftCode=requestedShift;
+        }else if(requestedShift){
+          createShiftCode=requestedShift;
         }
-        createShiftCode=requestedShift;
-      }else if(requestedShift){
-        createShiftCode=requestedShift;
       }
     }else{
       // Offline borrow has no server-verifiable timestamp proof: never trust client time_trusted or borrowed_at.
@@ -5050,7 +5101,7 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
     const activeShiftAfter=resolvedBusinessDate?employeeShiftRow(s,empKey,resolvedBusinessDate):undefined;
     const lssStatus=!resolvedTimeVerified?"PENDING_SHIFT_VERIFICATION":(activeShiftAfter?"ASSIGNED":"PENDING_SELECTION");
     const lssDateSource=!resolvedTimeVerified?"UNVERIFIED":"SERVER_ONLINE";
-    const startedAt=resolvedTimeVerified?now:0;
+    const startedAt=!offline?onlineStartedAt:0;
     q.exec("INSERT OR IGNORE INTO pdam_loan_session_shift(session_id,device_key,employee_key,employee_code,business_date,business_date_source,shift_status,time_verified,continued_from_previous_day,started_at,ended_at,end_time_verified,source,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,0,0,?,?,?)",session,key,empKey,canonical,resolvedBusinessDate,lssDateSource,lssStatus,resolvedTimeVerified?1:0,resolvedContinued?1:0,startedAt,offline?"OFFLINE":"ONLINE",now,now);
     const next={...d,session,employee:canonical,full_name:str(e.display_name),contractor:str(e.contractor_name)};
     const rev=addLoanEvent(s,next,false,now),stateRev=bump(s),sessionRev=Number(d.session_revision||0)+1;

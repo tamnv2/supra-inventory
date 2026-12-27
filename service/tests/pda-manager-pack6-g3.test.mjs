@@ -529,15 +529,201 @@ test("G3B-1 (G3-A4): client time_trusted=true is NEVER treated as verified (offl
       assert.equal(closed456.time_verified, 0);
       assert.equal(closed456.business_date, "");
 
-      // At 00:10 next day, 00123 must NOT connect to 2026-12-28 via unverified offline exit; history_status distinguishes UNVERIFIED_RECENT_EXIT from NO_HISTORY
+      // At 00:10 next day, 00123 has an unverified offline exit received at 23:50 (20 min < 60 min):
+      // MUST NOT guess 2026-12-29 OR connect 2026-12-28; must return PENDING_SHIFT_VERIFICATION with business_date=null!
       setNow(vnMs("2026-12-29T00:10:00.000"));
       const prev123 = await f.d("employee-preview", { employee_code: "00123", shift_v1: true }, f.kB);
-      assert.equal(prev123.body.shift_preview.business_date, "2026-12-29");
+      assert.equal(prev123.body.shift_preview.business_date, null);
       assert.equal(prev123.body.shift_preview.continued_from_previous_day, false);
       assert.equal(prev123.body.shift_preview.history_status, "UNVERIFIED_RECENT_EXIT");
+      assert.equal(prev123.body.shift_preview.shift_code, null);
+      assert.equal(prev123.body.shift_preview.shift_label, null);
+      assert.equal(prev123.body.shift_preview.selection_required, false);
+      assert.equal(prev123.body.shift_preview.shift_status, "PENDING_SHIFT_VERIFICATION");
+      assert.equal(prev123.body.shift_preview.shift_status_label, "Chờ xác minh Ca");
+      assert.equal(prev123.body.shift_preview.shift_can_select, false);
+      assert.equal(prev123.body.shift_preview.shift_needs_manager_resolution, true);
     });
   } finally {
     f.close();
+  }
+});
+
+test("G3C-1: unverified offline exit -> online preview 00:10 & borrow 00:15 on another PDA stays PENDING_SHIFT_VERIFICATION, keeps server started_at, Manager resolves without loan_rev bump", async () => {
+  const f = createDirectFixture();
+  try {
+    await withFakeClock(vnMs("2026-12-28T22:00:00.000"), async (setNow) => {
+      await f.setup();
+      // 00123 borrows online on 2026-12-28 (CA_2) on PDA A, then exits offline via journal received at 23:50
+      const b1 = await f.d("borrow", { employee_code: "00123", expected_revision: 0, shift_v1: true, shift_code: "CA_2" }, f.kA);
+      assert.equal(b1.status, 200);
+      setNow(vnMs("2026-12-28T23:50:00.000"));
+      const jExit = await f.d("offline-journal", {
+        entries: [
+          {
+            entry_id: "g3c-exit-1",
+            sequence: 1,
+            entry_type: "EXIT",
+            at: vnMs("2026-12-28T23:45:00.000"),
+            session: b1.body.session,
+            employee_code: "00123",
+            time_trusted: true,
+          },
+        ],
+      }, f.kA);
+      assert.equal(jExit.status, 200);
+
+      // 00:10 on 2026-12-29: preview on PDA B -> PENDING_SHIFT_VERIFICATION, no Ca leaked
+      setNow(vnMs("2026-12-29T00:10:00.000"));
+      const prev = await f.d("employee-preview", { employee_code: "00123", shift_v1: true }, f.kB);
+      assert.equal(prev.status, 200);
+      assert.equal(prev.body.shift_preview.history_status, "UNVERIFIED_RECENT_EXIT");
+      assert.equal(prev.body.shift_preview.business_date, null);
+      assert.equal(prev.body.shift_preview.shift_code, null);
+      assert.equal(prev.body.shift_preview.shift_label, null);
+      assert.equal(prev.body.shift_preview.selection_required, false);
+      assert.equal(prev.body.shift_preview.shift_status, "PENDING_SHIFT_VERIFICATION");
+      assert.equal(prev.body.shift_preview.shift_status_label, "Chờ xác minh Ca");
+      assert.equal(prev.body.shift_preview.shift_needs_manager_resolution, true);
+
+      // 00:15 on 2026-12-29: online borrow on PDA B WITHOUT shift_code -> succeeds (NOT SHIFT_REQUIRED!)
+      const loginAt = vnMs("2026-12-29T00:15:00.000");
+      setNow(loginAt);
+      const b2 = await f.d("borrow", { employee_code: "00123", expected_revision: 0, shift_v1: true }, f.kB);
+      assert.equal(b2.status, 200);
+      assert.equal(b2.body.shift_status, "PENDING_SHIFT_VERIFICATION");
+      assert.equal(b2.body.shift_status_label, "Chờ xác minh Ca");
+      assert.equal(b2.body.shift_business_date, null);
+      assert.equal(b2.body.shift_code, null);
+      assert.equal(b2.body.shift_can_select, false);
+      assert.equal(b2.body.shift_needs_manager_resolution, true);
+
+      // DB must keep real server login started_at, empty business_date, UNVERIFIED source, and NO day-D shift created
+      const lss = f.db.prepare("SELECT business_date, business_date_source, shift_status, time_verified, started_at FROM pdam_loan_session_shift WHERE session_id=?").get(b2.body.session);
+      assert.equal(lss.business_date, "");
+      assert.equal(lss.business_date_source, "UNVERIFIED");
+      assert.equal(lss.shift_status, "PENDING_SHIFT_VERIFICATION");
+      assert.equal(lss.time_verified, 0);
+      assert.equal(lss.started_at, loginAt, "must preserve real server started_at for online login");
+      assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_employee_shift WHERE employee_code='00123' AND business_date='2026-12-29'").get().n, 0);
+
+      // Launcher sync & shift-select still hold pending; even after 05:00 active session stays pending!
+      setNow(vnMs("2026-12-29T05:10:00.000"));
+      const devSync = await f.d("sync", { policy_rev: -1 }, f.kB);
+      assert.equal(devSync.body.shift_status, "PENDING_SHIFT_VERIFICATION");
+      assert.equal(devSync.body.shift_business_date, null);
+      assert.equal((await f.d("shift-select", { session: b2.body.session, shift_code: "CA_1" }, f.kB)).status, 409);
+
+      // Manager confirms via G3B preview(resolve_business_date) -> shift-change; loan_rev unchanged!
+      const loanRevBefore = b2.body.loan_rev;
+      const mPrev = await f.a("shift-preview", { device_keys: [f.kB], resolve_business_date: "2026-12-28" });
+      assert.equal(mPrev.status, 200);
+      assert.deepEqual(mPrev.body.groups[0].unresolved_device_keys, [f.kB]);
+      const mChg = await f.a("shift-change", {
+        shift_code: "CA_2",
+        groups: [toSubmitGroup(mPrev.body.groups[0])],
+        reason: "Xac minh ca cho phien online sau thoat offline",
+        idempotency_key: "g3c-resolve-1",
+      });
+      assert.equal(mChg.status, 200);
+      assert.equal(mChg.body.updated_groups.length, 1);
+
+      const syncAfter = await f.d("sync", { policy_rev: -1 }, f.kB);
+      assert.equal(syncAfter.body.shift_business_date, "2026-12-28");
+      assert.equal(syncAfter.body.shift_code, "CA_2");
+      assert.equal(syncAfter.body.loan_rev, loanRevBefore, "loan_rev must NOT change on Manager confirmation");
+    });
+  } finally {
+    f.close();
+  }
+});
+
+test("G3C-2: pre-existing day-D shift or stale preview_business_date + shift_code never bypassed or auto-assigned when unverified exit is in window", async () => {
+  const f = createDirectFixture();
+  try {
+    await withFakeClock(vnMs("2026-12-28T22:00:00.000"), async (setNow) => {
+      await f.setup();
+      // Pre-seed a shift on 2026-12-29 (day D) for 00123 to prove neither preview nor borrow leaks/attaches it!
+      f.db.prepare("INSERT INTO pdam_employee_shift(employee_key,employee_code,business_date,shift_code,shift_revision,source,updated_by,updated_at,created_at) VALUES('00123','00123','2026-12-29','CA_HC',1,'MANAGER','admin:op01',?,?)").run(vnMs("2026-12-28T22:00:00.000"), vnMs("2026-12-28T22:00:00.000"));
+
+      const b1 = await f.d("borrow", { employee_code: "00123", expected_revision: 0, shift_v1: true, shift_code: "CA_2" }, f.kA);
+      assert.equal(b1.status, 200);
+      setNow(vnMs("2026-12-28T23:50:00.000"));
+      assert.equal((await f.d("offline-journal", {
+        entries: [{ entry_id: "g3c2-exit", sequence: 1, entry_type: "EXIT", at: vnMs("2026-12-28T23:45:00.000"), session: b1.body.session, employee_code: "00123" }],
+      }, f.kA)).status, 200);
+
+      // 00:15: preview must NOT return CA_HC (day D) or CA_2 (day D-1)
+      setNow(vnMs("2026-12-29T00:15:00.000"));
+      const prev = await f.d("employee-preview", { employee_code: "00123", shift_v1: true }, f.kB);
+      assert.equal(prev.body.shift_preview.business_date, null);
+      assert.equal(prev.body.shift_preview.shift_code, null);
+      assert.equal(prev.body.shift_preview.shift_status, "PENDING_SHIFT_VERIFICATION");
+
+      // Direct borrow WITHOUT preview, passing stale preview_business_date + shift_code -> MUST still succeed in PENDING_SHIFT_VERIFICATION without modifying 2026-12-29 shift!
+      const b2 = await f.d("borrow", {
+        employee_code: "00123",
+        expected_revision: 0,
+        shift_v1: true,
+        shift_code: "CA_1",
+        preview_business_date: "2026-12-29",
+      }, f.kB);
+      assert.equal(b2.status, 200);
+      assert.equal(b2.body.shift_status, "PENDING_SHIFT_VERIFICATION");
+      assert.equal(b2.body.shift_business_date, null);
+      assert.equal(b2.body.shift_code, null);
+      const dayD = f.db.prepare("SELECT shift_code, shift_revision FROM pdam_employee_shift WHERE employee_code='00123' AND business_date='2026-12-29'").get();
+      assert.equal(dayD.shift_code, "CA_HC");
+      assert.equal(dayD.shift_revision, 1);
+    });
+  } finally {
+    f.close();
+  }
+});
+
+test("G3C-3: pending window ends at 05:00 and when unverified exit upper-bound is >= 60 minutes before login", async () => {
+  const cases = [
+    {
+      name: "same unverified exit at 23:50, login at 05:00 -> uses day D (not stuck pending)",
+      exitReceipt: "2026-12-28T23:50:00.000",
+      nextLogin: "2026-12-29T05:00:00.000",
+      expectDate: "2026-12-29",
+    },
+    {
+      name: "unverified exit received at 23:00 (>= 60 min before 00:15) -> uses day D",
+      exitReceipt: "2026-12-28T23:00:00.000",
+      nextLogin: "2026-12-29T00:15:00.000",
+      expectDate: "2026-12-29",
+    },
+    {
+      name: "unverified exit received at 23:15 (exact 60 min before 00:15) -> uses day D",
+      exitReceipt: "2026-12-28T23:15:00.000",
+      nextLogin: "2026-12-29T00:15:00.000",
+      expectDate: "2026-12-29",
+    },
+  ];
+  for (const tc of cases) {
+    const f = createDirectFixture();
+    try {
+      await withFakeClock(vnMs("2026-12-28T22:00:00.000"), async (setNow) => {
+        await f.setup();
+        const b1 = await f.d("borrow", { employee_code: "00123", expected_revision: 0, shift_v1: true, shift_code: "CA_2" }, f.kA);
+        assert.equal(b1.status, 200);
+        setNow(vnMs(tc.exitReceipt));
+        assert.equal((await f.d("offline-journal", {
+          entries: [{ entry_id: "g3c3-exit", sequence: 1, entry_type: "EXIT", at: vnMs("2026-12-28T22:30:00.000"), session: b1.body.session, employee_code: "00123" }],
+        }, f.kA)).status, 200);
+
+        setNow(vnMs(tc.nextLogin));
+        const prev = await f.d("employee-preview", { employee_code: "00123", shift_v1: true }, f.kB);
+        assert.equal(prev.status, 200, tc.name);
+        assert.equal(prev.body.shift_preview.business_date, tc.expectDate, tc.name);
+        assert.equal(prev.body.shift_preview.selection_required, true, tc.name);
+        assert.equal(prev.body.shift_preview.shift_status, "PENDING_SELECTION", tc.name);
+      });
+    } finally {
+      f.close();
+    }
   }
 });
 

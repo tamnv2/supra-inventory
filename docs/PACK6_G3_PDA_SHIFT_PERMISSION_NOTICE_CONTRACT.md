@@ -38,7 +38,9 @@
   - Phiên đang mở giữ nguyên `business_date` khi qua `00:00` và `05:00`, không tự đăng xuất.
   - Khi đăng nhập mới có mốc thời gian tin cậy `loginMs` thuộc ngày `D` (giờ VN):
     - Xét **duy nhất lần thoát hợp lệ gần nhất trước hoặc tại `loginMs`** của chính MNV chuẩn trên mọi PDA (`ended_at > 0 AND ended_at <= loginMs AND end_time_verified = 1 ORDER BY ended_at DESC, rowid DESC LIMIT 1`). Không lọc bỏ phiên mới hơn để tìm phiên `D-1` cũ hơn.
-    - Nếu tồn tại một phiên thoát offline chưa xác minh (`end_time_verified = 0`) mới hơn mốc thoát đã xác minh gần nhất trước `loginMs`, backend **không** tùy tiện lùi về phiên `D-1` cũ hơn và trả `history_status = "UNVERIFIED_RECENT_EXIT"` (tách biệt với `"NO_HISTORY"` và `"VERIFIED"`).
+    - Nếu tồn tại một phiên thoát offline chưa xác minh (`end_time_verified = 0`) mới hơn mốc thoát đã xác minh gần nhất trước `loginMs`:
+      - Khi `loginMs` trong khoảng `00:00`–`< 05:00` giờ VN và giới hạn trên do server ghi nhận (`ended_at`) vẫn cách `loginMs` `< 3_600_000` ms với phiên chưa loại trừ được `D-1`: kết quả chưa thể xác định có nối `D-1` hay sang `D` -> backend **không tự gán `D`**, **không tự nối `D-1`**, trả `business_date: null`, `history_status: "UNVERIFIED_RECENT_EXIT"`, `shift_status: "PENDING_SHIFT_VERIFICATION"` (`"Chờ xác minh Ca"`).
+      - Khi `loginMs >= 05:00` hoặc `loginMs - ended_at >= 3_600_000` ms (chắc chắn ngoài cửa sổ 60 phút): dùng ngày `D` bình thường, không kéo trạng thái chờ sang cả ngày và không lùi về phiên `D-1` cũ hơn.
     - Nối ngày `D-1` khi và chỉ khi:
       1. `latestClosed.business_date === previousBusinessDate(D)` (không kéo `D-2`),
       2. Giờ địa phương VN của `loginMs` `< 05:00:00.000`,
@@ -86,6 +88,30 @@
   }
 }
 ```
+- **Response `200` khi cần chờ xác minh do lần thoát offline chưa xác minh trong cửa sổ nối Ca (`00:00`–`< 05:00`, fixture):**
+```json
+{
+  "employee": { "employee_code": "00123", "display_name": "Nguyen Van A", "contractor_name": "SUPRA", "role": "PICKER", "session_link_allowed": true },
+  "shift_preview": {
+    "business_date": null,
+    "continued_from_previous_day": false,
+    "history_status": "UNVERIFIED_RECENT_EXIT",
+    "shift_code": null,
+    "shift_label": null,
+    "shift_revision": 0,
+    "selection_required": false,
+    "shift_status": "PENDING_SHIFT_VERIFICATION",
+    "shift_status_label": "Chờ xác minh Ca",
+    "shift_can_select": false,
+    "shift_needs_manager_resolution": true,
+    "allowed_shifts": ["CA_1", "CA_2", "CA_HC"],
+    "server_now_ms": 1798477800000,
+    "timezone": "Asia/Ho_Chi_Minh"
+  }
+}
+```
+  - **Hướng dẫn G4**: khi `shift_status === "PENDING_SHIFT_VERIFICATION"` (`business_date === null`, `selection_required === false`), Launcher ẩn bước chọn Ca, **không** gửi `preview_business_date: null` như một ngày hợp lệ, vẫn cho phép gọi `borrow` bình thường (không cần `shift_code`), và hiển thị trạng thái `"Chờ xác minh Ca"` cho đến khi Manager xác nhận qua `shift-preview(resolve_business_date)` -> `shift-change`.
+  - Ở `borrow`, server tự tính lại trạng thái độc lập: nếu đang cần chờ xác minh thì vẫn cho mượn thành công, giữ `started_at` thật từ đồng hồ server, lưu `business_date = ""`, `business_date_source = "UNVERIFIED"`, `shift_status = "PENDING_SHIFT_VERIFICATION"`, không trả `SHIFT_REQUIRED`/`SHIFT_BUSINESS_DATE_CHANGED`, không tạo hoặc ghi đè `pdam_employee_shift`.
 - **Request `borrow` (fixture):**
 ```json
 {
