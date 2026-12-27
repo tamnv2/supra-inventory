@@ -1,6 +1,6 @@
 # PACK 6 • G3 • Hợp đồng Backend PDA: Ca, Báo cáo quyền & Trạng thái hiển thị tin
 
-> Tài liệu đặc tả bổ sung cho `contracts/pda-v21` (không chỉnh sửa các fixture/schema đã ghim trong `contracts/pda-pda-v21` / `contracts/pda-v21/` để tránh lệch mirror giữa `supra-inventory` và `supra-pda-launcher`).
+> Tài liệu đặc tả bổ sung cho `contracts/pda-v21` (không chỉnh sửa các fixture/schema đã ghim trong `contracts/pda-v21/` để tránh lệch mirror giữa `supra-inventory` và `supra-pda-launcher`).
 > Tất cả ví dụ request/response dưới đây dùng **dữ liệu kiểm thử tổng hợp (synthetic test fixture)**, không chứa dữ liệu thật hoặc bí mật.
 
 ## 1. Capability & Tương thích ngược
@@ -30,10 +30,15 @@
 - **Revision độc lập**:
   - `shift_revision` tăng riêng trong `pdam_employee_shift` khi đổi Ca.
   - Đổi Ca chỉ tăng `state_rev` của các PDA đang mở phiên thuộc cặp `(employee_key, business_date)` để kích hoạt delta sync & WebSocket notify; **tuyệt đối không tăng `loan_rev`**.
+- **Nguồn thời gian thực sự được xác minh (G3B)**:
+  - **Đã xác minh độc lập**: chỉ các thao tác online dùng đồng hồ máy chủ (`borrow`, `return-ack`, `force-return`, `force-recall`, `RECALL_LOAN`, `asset/update`).
+  - **Chưa có chứng cứ thời gian độc lập**: mọi timestamp do client tự khai trong `offline-borrow` và `offline-journal` (`EXIT`, `HANDOVER`), kể cả khi client gửi `time_trusted: true` hoặc giá trị nằm trong khoảng hợp lý. Device credential chỉ xác thực danh tính máy, không xác thực thời điểm sự kiện offline.
+  - **Tách nghĩa ngày xác nhận bởi Manager**: khi Manager xác nhận ngày nghiệp vụ cho phiên offline, backend ghi `business_date_source = "MANAGER_CONFIRMED"` nhưng **giữ `time_verified = 0`** (không xác thực ngược giờ mượn/thoát của client).
 - **Phiên qua đêm & nối ngày `D-1`**:
   - Phiên đang mở giữ nguyên `business_date` khi qua `00:00` và `05:00`, không tự đăng xuất.
   - Khi đăng nhập mới có mốc thời gian tin cậy `loginMs` thuộc ngày `D` (giờ VN):
-    - Xét **duy nhất lần thoát hợp lệ gần nhất** của chính MNV chuẩn trên mọi PDA (`ended_at > 0 AND end_time_verified = 1 ORDER BY ended_at DESC LIMIT 1`). Không lọc bỏ phiên mới hơn để tìm phiên `D-1` cũ hơn.
+    - Xét **duy nhất lần thoát hợp lệ gần nhất trước hoặc tại `loginMs`** của chính MNV chuẩn trên mọi PDA (`ended_at > 0 AND ended_at <= loginMs AND end_time_verified = 1 ORDER BY ended_at DESC, rowid DESC LIMIT 1`). Không lọc bỏ phiên mới hơn để tìm phiên `D-1` cũ hơn.
+    - Nếu tồn tại một phiên thoát offline chưa xác minh (`end_time_verified = 0`) mới hơn mốc thoát đã xác minh gần nhất trước `loginMs`, backend **không** tùy tiện lùi về phiên `D-1` cũ hơn và trả `history_status = "UNVERIFIED_RECENT_EXIT"` (tách biệt với `"NO_HISTORY"` và `"VERIFIED"`).
     - Nối ngày `D-1` khi và chỉ khi:
       1. `latestClosed.business_date === previousBusinessDate(D)` (không kéo `D-2`),
       2. Giờ địa phương VN của `loginMs` `< 05:00:00.000`,
@@ -99,25 +104,29 @@
 
 ### 4.2. Mượn offline, đối soát & chọn lần đầu (`offline-borrow` -> `shift-select`)
 
-- `offline-borrow` không bao giờ từ chối chỉ vì thiếu Ca hoặc thiếu giờ tin cậy:
-  - `time_trusted: true` và `borrowed_at` hợp lệ -> server tính ngày theo `borrowed_at` (không dùng giờ nhận). Nếu đã có Ca -> gắn Ca hiện có (không ghi đè quyết định Manager); nếu chưa có Ca và không gửi `shift_code` -> `shift_status: "PENDING_SELECTION"`, `shift_can_select: true`.
-  - `time_trusted !== true` hoặc `borrowed_at` không hợp lệ -> `shift_status: "PENDING_SHIFT_VERIFICATION"`, `shift_status_label: "Chờ xác minh Ca"`, `shift_business_date: null`, `shift_needs_manager_resolution: true`.
+- `offline-borrow` và `offline-journal` (`EXIT`, `HANDOVER`) luôn giữ nguyên luồng mượn/trả/replay hợp lệ, **không từ chối** chỉ vì thiếu Ca hoặc thiếu giờ xác minh.
+- **Giới hạn hiện tại cho G4 (G3B)**: backend chưa có cơ chế chứng thực thời gian offline độc lập, nên mọi sự kiện offline (`offline-borrow`, `offline-journal` `EXIT`/`HANDOVER`) mặc định ở trạng thái chưa xác minh thời điểm (`time_verified = 0`, `business_date_source = "UNVERIFIED"`, `shift_status = "PENDING_SHIFT_VERIFICATION"`, `shift_status_label = "Chờ xác minh Ca"`, `shift_business_date = null`, `shift_can_select = false`). Backend **không** tạo Ca từ `shift_code`/`next_shift_code` của payload offline, kể cả khi client gửi `time_trusted: true`. G4 không được hứa tự xác minh Ca offline khi chưa có chứng cứ từ server.
 - **`POST /api/pda/manager/v1/shift-select` (fixture):**
 ```json
-{ "session": "offline:1000000000000002", "shift_code": "CA_2", "expected_business_date": "2026-12-27" }
+{ "session": "sess-online-legacy-01", "shift_code": "CA_2", "expected_business_date": "2026-12-28" }
 ```
-  - Chỉ thành công khi phiên còn mở, `time_verified = 1`, và chưa có Ca.
+  - Chỉ thành công khi phiên còn mở, có `time_verified = 1` (ví dụ phiên online của client cũ chưa chọn Ca), và chưa có Ca.
   - Nếu đã có Ca -> `409 SHIFT_ALREADY_ASSIGNED` (Launcher chỉ đọc sau khi có Ca).
-  - Nếu phiên chưa xác minh giờ -> `409 SHIFT_TIME_UNVERIFIED` (chuyển Manager xử lý).
+  - Nếu phiên offline chưa xác minh giờ -> `409 SHIFT_TIME_UNVERIFIED` (chuyển Manager xử lý theo mục 4.3).
 
-### 4.3. Manager đổi Ca đơn / hàng loạt (`shift-preview` -> `shift-change`)
+### 4.3. Manager đổi Ca đơn / hàng loạt & xác nhận ngày (`shift-preview` -> `shift-change`)
 
-- **Request `shift-preview` (fixture):**
+- **Bắt buộc quy trình 2 bước `shift-preview` -> `shift-change`** cho cả đổi đơn, đổi hàng loạt và xác nhận ngày máy offline. Server **từ chối** gửi trực tiếp `device_keys` sang `shift-change` (`400 SHIFT_PREVIEW_REQUIRED`).
+- **Request `shift-preview` (fixture — đổi thường hoặc thêm `resolve_business_date` khi có máy chờ xác minh):**
 ```json
-{ "client_id": "11111111-1111-4111-8111-111111111111", "device_keys": ["aaaa...64hex", "cccc...64hex"] }
+{
+  "client_id": "11111111-1111-4111-8111-111111111111",
+  "device_keys": ["aaaa...64hex", "cccc...64hex"],
+  "resolve_business_date": "2026-12-28"
+}
 ```
-- **Response `200` (fixture):** trả `summary` (`selected_device_count`, `group_count`, `affected_employee_count`, `total_affected_device_count`, `extra_affected_device_count`, `unresolved_time_count`, `skipped_count`), `groups[]` (mỗi nhóm có `employee_code`, `business_date`, `current_shift_code`, `current_shift_revision`, `selected_device_keys`, `extra_device_keys`, `all_device_keys`, `selected_sessions`, `all_sessions`), `unresolved_time_devices[]`, `skipped[]`.
-- **Request `shift-change` (chế độ `groups` ghim revision/session — khuyến nghị cho G4):**
+- **Response `200` (fixture):** trả `summary`, `groups[]` (mỗi nhóm có `employee_code`, `business_date`, `current_shift_code`, `current_shift_revision`, `selected_device_keys`, `extra_device_keys`, `all_device_keys`, `selected_sessions`, `all_sessions`, `unresolved_device_keys`, `unresolved_sessions`), `unresolved_time_devices[]`, `skipped[]`.
+- **Request `shift-change` (mọi trường `idempotency_key`, `groups[]`, `expected_shift_revision`, `expected_device_keys`, `expected_sessions` đều BẮT BUỘC):**
 ```json
 {
   "client_id": "11111111-1111-4111-8111-111111111111",
@@ -127,16 +136,24 @@
       "employee_code": "00123",
       "business_date": "2026-12-28",
       "expected_shift_revision": 1,
-      "expected_sessions": { "aaaa...64hex": "sess-1", "bbbb...64hex": "sess-2" }
+      "expected_device_keys": ["aaaa...64hex", "bbbb...64hex", "cccc...64hex"],
+      "expected_sessions": {
+        "aaaa...64hex": "sess-1",
+        "bbbb...64hex": "sess-2",
+        "cccc...64hex": "offline:3000000000000003"
+      },
+      "resolve_device_keys": ["cccc...64hex"]
     }
   ],
-  "reason": "Dieu chuyen ca",
+  "reason": "Dieu chuyen ca va xac nhan ngay may offline",
   "idempotency_key": "idem-shift-batch-1"
 }
 ```
-- **Chế độ xử lý máy offline chưa xác minh giờ:** gửi `device_keys` + `resolve_business_date: "YYYY-MM-DD"` + `shift_code`.
-- **Idempotency & No-op:** trùng `idempotency_key` + cùng payload -> `200` với `idempotent_replay: true`, không tăng `shift_revision`/audit; khác payload -> `409 IDEMPOTENCY_CONFLICT`. Ca mới trùng Ca cũ -> nằm trong `noop_groups`, không tăng revision/audit.
-- **Lý do skip theo nhóm:** `SHIFT_REVISION_CONFLICT`, `DEVICE_SESSION_CHANGED`, `GROUP_MEMBERSHIP_CHANGED`, `NO_ACTIVE_SESSION`, `SHIFT_BUSINESS_DATE_UNVERIFIED`.
+- **Ràng buộc & bảo toàn nguyên tử:**
+  - Mọi nhóm được kiểm tra cấu trúc trước khi ghi bất kỳ dòng nào; lỗi cấu trúc ở nhóm cuối trả `400` (`IDEMPOTENCY_KEY_REQUIRED`, `SHIFT_PREVIEW_REQUIRED`, `EXPECTED_SHIFT_REVISION_REQUIRED`, `EXPECTED_DEVICE_KEYS_REQUIRED`, `EXPECTED_SESSIONS_REQUIRED`, `EXPECTED_SESSIONS_MISMATCH`, `INVALID_RESOLVE_DEVICE_KEYS`, `DUPLICATE_SHIFT_GROUP`, `DUPLICATE_DEVICE_IN_SHIFT_GROUPS`) và **không ghi một phần**.
+  - Kiểm tra `idempotency_key` trước khi so revision live: retry cùng actor/key/payload trả `200` với `idempotent_replay: true` không tăng revision/audit; cùng key khác payload trả `409 IDEMPOTENCY_CONFLICT`.
+  - Khi gán máy `resolve_device_keys` vào nhóm đã có cùng `shift_code`: liên kết phiên với `business_date_source = "MANAGER_CONFIRMED"`, `time_verified = 0`, cập nhật `state_rev` để sync, **không tăng giả `shift_revision`** (`shift_revision_unchanged: true`).
+  - **Lý do skip riêng từng nhóm (nhóm hợp lệ khác trong batch vẫn áp dụng):** `SHIFT_REVISION_CONFLICT`, `DEVICE_SESSION_CHANGED`, `GROUP_MEMBERSHIP_CHANGED`, `DEVICE_NOT_ELIGIBLE`, `UNRESOLVED_DEVICE_ALREADY_RESOLVED`, `NO_ACTIVE_SESSION`.
 
 ### 4.4. Báo cáo quyền & ngoại lệ (`permission-report` / `sync.permission_report_v1`)
 

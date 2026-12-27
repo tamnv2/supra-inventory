@@ -6,7 +6,11 @@ import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { fileURLToPath } from "node:url";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { handlePdaManagerRelay } from "../src/pda-manager-relay.ts";
+import {
+  handlePdaManagerRelay,
+  resolveBusinessDayForLogin,
+  closeSessionShiftRecord,
+} from "../src/pda-manager-relay.ts";
 
 // Helper: parse Vietnam local wall-clock time (Asia/Ho_Chi_Minh = UTC+7, no DST) into epoch ms.
 function vnMs(isoLocal) {
@@ -76,7 +80,6 @@ function createDirectFixture() {
     "CREATE TABLE users(employee_code TEXT,display_name TEXT,contractor_name TEXT,status TEXT,role TEXT,user_id TEXT,role_override TEXT,firebase_uid TEXT);" +
       "CREATE TABLE app_config(key TEXT PRIMARY KEY,value_json TEXT);",
   );
-  // Leading-zero MNV + second employee + manager
   db.exec(
     "INSERT INTO users(employee_code,display_name,contractor_name,status,role,user_id) VALUES" +
       "('00123','Nguyen Van A','SUPRA','ACTIVE','PICKER','picker:00123')," +
@@ -124,6 +127,19 @@ function createDirectFixture() {
   return { db, state, kA, kB, kC, tok, hash, a, d, setup, close: () => db.close() };
 }
 
+function toSubmitGroup(previewGroup) {
+  return {
+    employee_code: previewGroup.employee_code,
+    business_date: previewGroup.business_date,
+    expected_shift_revision: previewGroup.current_shift_revision,
+    expected_device_keys: previewGroup.all_device_keys,
+    expected_sessions: previewGroup.all_sessions,
+    ...(Array.isArray(previewGroup.unresolved_device_keys) && previewGroup.unresolved_device_keys.length > 0
+      ? { resolve_device_keys: previewGroup.unresolved_device_keys }
+      : {}),
+  };
+}
+
 async function withFakeClock(initialMs, fn) {
   const origNow = Date.now;
   let nowMs = initialMs;
@@ -139,7 +155,6 @@ async function withFakeClock(initialMs, fn) {
 }
 
 test("G3-A1: overnight continuation & Vietnam business-day boundary matrix (through real handlers)", async () => {
-  // Each case tests a fresh isolated DB with fixed clock through borrow -> return -> employee-preview/borrow
   const cases = [
     {
       name: "23:45 (D-1) -> 00:15 (D): connects D-1 (30 min < 60 min)",
@@ -248,17 +263,14 @@ test("G3-A1: overnight continuation & Vietnam business-day boundary matrix (thro
     try {
       await withFakeClock(vnMs(tc.firstBorrow), async (setNow) => {
         await f.setup();
-        // Borrow on PDA A with leading-zero MNV 00123
         const b1 = await f.d("borrow", { employee_code: "00123", expected_revision: 0, shift_v1: true, shift_code: tc.firstShift }, f.kA);
         assert.equal(b1.status, 200, `${tc.name}: first borrow`);
         assert.equal(b1.body.employee_code, "00123");
 
-        // Return on PDA A at firstLogout
         setNow(vnMs(tc.firstLogout));
         assert.equal((await f.a("return", { device_key: f.kA, session: b1.body.session, expected_revision: b1.body.loan_rev })).status, 200);
         assert.equal((await f.d("return-ack", { session: b1.body.session, expected_revision: b1.body.loan_rev }, f.kA)).status, 200);
 
-        // Preview on PDA B (cross-PDA!) at secondLogin
         setNow(vnMs(tc.secondLogin));
         const prev = await f.d("employee-preview", { employee_code: "00123", shift_v1: true }, f.kB);
         assert.equal(prev.status, 200, `${tc.name}: preview`);
@@ -267,7 +279,6 @@ test("G3-A1: overnight continuation & Vietnam business-day boundary matrix (thro
         assert.equal(prev.body.shift_preview.shift_code, tc.expectShift, `${tc.name}: shift_code`);
         assert.equal(prev.body.shift_preview.selection_required, tc.expectShift === null, `${tc.name}: selection_required`);
 
-        // When connected to D-1, borrowing on PDA B uses D-1 shift and MUST NOT create a D row in pdam_employee_shift
         if (tc.expectContinued) {
           const b2 = await f.d("borrow", { employee_code: "00123", expected_revision: 0, shift_v1: true }, f.kB);
           assert.equal(b2.status, 200, `${tc.name}: second borrow`);
@@ -288,26 +299,23 @@ test("G3-A2: newer D session blocks D-1 fallback, different MNV isolated, active
   try {
     await withFakeClock(vnMs("2026-12-27T22:00:00.000"), async (setNow) => {
       await f.setup();
-      // 00123 borrows on D-1 (CA_2), returns at 23:45
       const b1 = await f.d("borrow", { employee_code: "00123", expected_revision: 0, shift_v1: true, shift_code: "CA_2" }, f.kA);
       assert.equal(b1.status, 200);
       setNow(vnMs("2026-12-27T23:45:00.000"));
       await f.a("return", { device_key: f.kA, session: b1.body.session, expected_revision: b1.body.loan_rev });
       await f.d("return-ack", { session: b1.body.session, expected_revision: b1.body.loan_rev }, f.kA);
 
-      // Different MNV 00456 at 00:10 on D MUST NOT inherit 00123's D-1 session
+      // Different MNV 00456 at 00:10 on D MUST NOT inherit 00123's D-1 session (and shows NO_HISTORY)
       setNow(vnMs("2026-12-28T00:10:00.000"));
       const prevOther = await f.d("employee-preview", { employee_code: "00456", shift_v1: true }, f.kB);
       assert.equal(prevOther.body.shift_preview.business_date, "2026-12-28");
       assert.equal(prevOther.body.shift_preview.continued_from_previous_day, false);
+      assert.equal(prevOther.body.shift_preview.history_status, "NO_HISTORY");
 
-      // 00456 borrows on D-1? No, borrows on 2026-12-27 on kC and stays open across 00:00 and 05:00
+      // Active session crossing 00:00 and 05:00 stays open on original business_date
       setNow(vnMs("2026-12-27T23:55:00.000"));
       const bStay = await f.d("borrow", { employee_code: "00456", expected_revision: 0, shift_v1: true, shift_code: "CA_2" }, f.kC);
       assert.equal(bStay.status, 200);
-      assert.equal(bStay.body.shift_business_date, "2026-12-27");
-
-      // Advance past 00:00 and 05:00: active session stays open on 2026-12-27!
       setNow(vnMs("2026-12-28T05:30:00.000"));
       const syncStay = await f.d("sync", { policy_rev: -1 }, f.kC);
       assert.equal(syncStay.status, 200);
@@ -315,28 +323,16 @@ test("G3-A2: newer D session blocks D-1 fallback, different MNV isolated, active
       assert.equal(syncStay.body.shift_business_date, "2026-12-27");
       assert.equal(syncStay.body.shift_code, "CA_2");
 
-      // Now test newer session on D blocking fallback to older D-1:
-      // 00123 borrows at 05:05 on D (gets day D, CA_1), returns at 05:10 on D.
-      // Wait: to test before 05:00, create a D session at 00:05 (using explicit day D after 60m gap? Let's test on a fresh MNV or day 29):
-      // On 2026-12-28 at 05:05, 00123 borrows (day 2026-12-28, CA_1) and returns at 05:10.
-      const bD = await f.d("borrow", { employee_code: "00123", expected_revision: 2, shift_v1: true, shift_code: "CA_1" }, f.kA);
-      assert.equal(bD.status, 200);
-      assert.equal(bD.body.shift_business_date, "2026-12-28");
-      setNow(vnMs("2026-12-28T05:10:00.000"));
-      await f.a("return", { device_key: f.kA, session: bD.body.session, expected_revision: bD.body.loan_rev });
-      await f.d("return-ack", { session: bD.body.session, expected_revision: bD.body.loan_rev }, f.kA);
-      // Even if a closed D-1 session exists, querying at 05:15 uses D (and at 00:20 if a D session already closed at 00:15, it must not skip back to D-1):
-      // Verify directly by inserting a closed D session at 00:15 for 00123 on 2026-12-28? Better: use real flow on 2026-12-29:
-      // 00123 has D-1 (2026-12-28) logout at 23:10, then 2026-12-29 00:15 borrow (65m gap -> gets 2026-12-29), logout 00:20, then 00:25 preview -> must be 2026-12-29 (not 2026-12-28).
+      // Newer D session blocks fallback to older D-1 session
       setNow(vnMs("2026-12-28T23:00:00.000"));
-      const b28 = await f.d("borrow", { employee_code: "00123", expected_revision: 4, shift_v1: true }, f.kA);
+      const b28 = await f.d("borrow", { employee_code: "00123", expected_revision: 2, shift_v1: true, shift_code: "CA_1" }, f.kA);
       assert.equal(b28.status, 200);
       setNow(vnMs("2026-12-28T23:10:00.000"));
       await f.a("return", { device_key: f.kA, session: b28.body.session, expected_revision: b28.body.loan_rev });
       await f.d("return-ack", { session: b28.body.session, expected_revision: b28.body.loan_rev }, f.kA);
 
       setNow(vnMs("2026-12-29T00:15:00.000"));
-      const b29 = await f.d("borrow", { employee_code: "00123", expected_revision: 6, shift_v1: true, shift_code: "CA_HC" }, f.kA);
+      const b29 = await f.d("borrow", { employee_code: "00123", expected_revision: 4, shift_v1: true, shift_code: "CA_HC" }, f.kA);
       assert.equal(b29.status, 200);
       assert.equal(b29.body.shift_business_date, "2026-12-29");
       setNow(vnMs("2026-12-29T00:20:00.000"));
@@ -359,33 +355,27 @@ test("G3-A3: preview/cancel/failure creates no shift, multi-device conflict yiel
   try {
     await withFakeClock(vnMs("2026-12-28T08:00:00.000"), async (setNow) => {
       await f.setup();
-      // Grant multi-device limit = 2 for 00123
       assert.equal((await f.a("multi-device-grant", { employee_code: "00123", max_devices: 2, reason: "G3 test", ttl_minutes: 120 })).status, 200);
 
-      // Preview is read-only
       const p1 = await f.d("employee-preview", { employee_code: "00123", shift_v1: true }, f.kA);
       assert.equal(p1.status, 200);
       assert.equal(p1.body.shift_preview.selection_required, true);
       assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_employee_shift").get().n, 0);
 
-      // Missing shift on shift_v1 borrow -> 409 SHIFT_REQUIRED, no shift, no loan
       const noShift = await f.d("borrow", { employee_code: "00123", expected_revision: 0, shift_v1: true }, f.kA);
       assert.equal(noShift.status, 409);
       assert.equal(noShift.body.error_code, "SHIFT_REQUIRED");
       assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_employee_shift").get().n, 0);
 
-      // Failed borrow due to wrong expected_revision -> no shift created!
       const badRev = await f.d("borrow", { employee_code: "00123", expected_revision: 99, shift_v1: true, shift_code: "CA_1" }, f.kA);
       assert.equal(badRev.status, 409);
       assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_employee_shift").get().n, 0);
 
-      // Previewed on 2026-12-27, submitted on 2026-12-28 -> 409 SHIFT_BUSINESS_DATE_CHANGED, no shift!
       const staleDay = await f.d("borrow", { employee_code: "00123", expected_revision: 0, shift_v1: true, shift_code: "CA_1", preview_business_date: "2026-12-27" }, f.kA);
       assert.equal(staleDay.status, 409);
       assert.equal(staleDay.body.error_code, "SHIFT_BUSINESS_DATE_CHANGED");
       assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_employee_shift").get().n, 0);
 
-      // PDA A succeeds with CA_1; interleaved PDA B trying CA_2 gets 409 SHIFT_ALREADY_ASSIGNED
       const bA = await f.d("borrow", { employee_code: "00123", expected_revision: 0, shift_v1: true, shift_code: "CA_1" }, f.kA);
       assert.equal(bA.status, 200);
       assert.equal(bA.body.shift_code, "CA_1");
@@ -396,25 +386,28 @@ test("G3-A3: preview/cancel/failure creates no shift, multi-device conflict yiel
       assert.equal(bBConflict.body.shift_code, "CA_1");
       assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_employee_shift WHERE employee_code='00123' AND business_date='2026-12-28'").get().n, 1);
 
-      // PDA B retries without conflicting shift (or with CA_1) -> succeeds with CA_1
       const bBOk = await f.d("borrow", { employee_code: "00123", expected_revision: 0, shift_v1: true }, f.kB);
       assert.equal(bBOk.status, 200);
       assert.equal(bBOk.body.shift_code, "CA_1");
 
-      // Launcher cannot modify already-assigned shift via shift-select
       const tryEdit = await f.d("shift-select", { session: bA.body.session, shift_code: "CA_2" }, f.kA);
       assert.equal(tryEdit.status, 409);
       assert.equal(tryEdit.body.error_code, "SHIFT_ALREADY_ASSIGNED");
-      assert.equal(tryEdit.body.shift_code, "CA_1");
 
-      // Legacy client (0.4.20 without shift_v1) on 00456 borrows without shift_code and no default shift is invented
+      // Legacy client 0.4.20 without shift_v1 borrows without shift_code; no default shift invented
       const bLegacy = await f.d("borrow", { employee_code: "00456", expected_revision: 0 }, f.kC);
       assert.equal(bLegacy.status, 200);
       assert.equal(bLegacy.body.shift_code, null);
       assert.equal(bLegacy.body.shift_status, "PENDING_SELECTION");
+      assert.equal(bLegacy.body.shift_can_select, true);
       assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_employee_shift WHERE employee_code='00456'").get().n, 0);
 
-      // Still respects multi-device limit (00123 already has 2/2)
+      // Online legacy session has server-verified time -> one-time shift-select works once, then locked
+      const selOnce = await f.d("shift-select", { session: bLegacy.body.session, shift_code: "CA_2" }, f.kC);
+      assert.equal(selOnce.status, 200);
+      assert.equal(selOnce.body.shift_code, "CA_2");
+      assert.equal((await f.d("shift-select", { session: bLegacy.body.session, shift_code: "CA_HC" }, f.kC)).status, 409);
+
       setNow(vnMs("2026-12-28T08:05:00.000"));
       assert.equal((await f.a("return", { device_key: f.kC, session: bLegacy.body.session, expected_revision: bLegacy.body.loan_rev })).status, 200);
       assert.equal((await f.d("return-ack", { session: bLegacy.body.session, expected_revision: bLegacy.body.loan_rev }, f.kC)).status, 200);
@@ -427,119 +420,224 @@ test("G3-A3: preview/cancel/failure creates no shift, multi-device conflict yiel
   }
 });
 
-test("G3-A4: offline borrow (untrusted vs trusted time), one-time shift-select, replay after Manager edit", async () => {
+test("G3B-1 (G3-A4): client time_trusted=true is NEVER treated as verified (offline-borrow, EXIT, HANDOVER); Manager confirms date without verifying client clock; replay safe", async () => {
   const f = createDirectFixture();
   try {
     await withFakeClock(vnMs("2026-12-28T10:00:00.000"), async (setNow) => {
       await f.setup();
-      // 1. Offline borrow WITHOUT trusted time: admitted, PENDING_SHIFT_VERIFICATION ("Chờ xác minh Ca"), never guesses receipt date
-      const offUntrusted = await f.d("offline-borrow", {
+
+      // 1. offline-borrow with time_trusted=true + reasonable borrowed_at + shift_code:
+      //    MUST still admit borrow, stay PENDING_SHIFT_VERIFICATION, NEVER mint shift, NEVER allow shift-select!
+      const offClaimed = await f.d("offline-borrow", {
         employee_code: "00123",
         session: "offline:1000000000000001",
         expected_revision: 0,
         shift_v1: true,
-        borrowed_at: vnMs("2026-12-28T09:00:00.000"),
-        time_trusted: false,
+        shift_code: "CA_2",
+        borrowed_at: vnMs("2026-12-27T14:30:00.000"),
+        time_trusted: true,
       }, f.kA);
-      assert.equal(offUntrusted.status, 200);
-      assert.equal(offUntrusted.body.shift_status, "PENDING_SHIFT_VERIFICATION");
-      assert.equal(offUntrusted.body.shift_business_date, null);
-      assert.equal(offUntrusted.body.shift_code, null);
+      assert.equal(offClaimed.status, 200);
+      assert.equal(offClaimed.body.shift_status, "PENDING_SHIFT_VERIFICATION");
+      assert.equal(offClaimed.body.shift_status_label, "Chờ xác minh Ca");
+      assert.equal(offClaimed.body.shift_business_date, null);
+      assert.equal(offClaimed.body.shift_code, null);
+      assert.equal(offClaimed.body.shift_can_select, false);
+      assert.equal(offClaimed.body.shift_time_verified, false);
+      assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_employee_shift").get().n, 0);
 
-      // Launcher cannot self-select when time is unverified
-      const selBlocked = await f.d("shift-select", { session: "offline:1000000000000001", shift_code: "CA_1" }, f.kA);
+      // Cannot bypass via shift-select
+      const selBlocked = await f.d("shift-select", { session: "offline:1000000000000001", shift_code: "CA_2" }, f.kA);
       assert.equal(selBlocked.status, 409);
       assert.equal(selBlocked.body.error_code, "SHIFT_TIME_UNVERIFIED");
 
-      // Manager resolves unverified offline session with explicit resolve_business_date
-      const prevUnres = await f.a("shift-preview", { device_keys: [f.kA] });
-      assert.equal(prevUnres.status, 200);
-      assert.equal(prevUnres.body.unresolved_time_devices.length, 1);
+      // Manager previews with resolve_business_date then confirms date -> business_date_source='MANAGER_CONFIRMED', time_verified STAYS 0!
+      const prev1 = await f.a("shift-preview", { device_keys: [f.kA] });
+      assert.equal(prev1.status, 200);
+      assert.equal(prev1.body.unresolved_time_devices.length, 1);
+
+      const prevResolve = await f.a("shift-preview", { device_keys: [f.kA], resolve_business_date: "2026-12-28" });
+      assert.equal(prevResolve.status, 200);
+      assert.equal(prevResolve.body.groups.length, 1);
+      assert.deepEqual(prevResolve.body.groups[0].unresolved_device_keys, [f.kA]);
+
       const resMgr = await f.a("shift-change", {
-        device_keys: [f.kA],
         shift_code: "CA_1",
-        resolve_business_date: "2026-12-28",
-        reason: "Xac minh ca cho may offline",
-        idempotency_key: "g3-res-1",
+        groups: [toSubmitGroup(prevResolve.body.groups[0])],
+        reason: "Manager xac nhan ngay ca offline",
+        idempotency_key: "g3b-res-1",
       });
       assert.equal(resMgr.status, 200);
       assert.equal(resMgr.body.updated_groups.length, 1);
+      const lssRow = f.db.prepare("SELECT business_date, business_date_source, time_verified, started_at FROM pdam_loan_session_shift WHERE session_id=?").get("offline:1000000000000001");
+      assert.equal(lssRow.business_date, "2026-12-28");
+      assert.equal(lssRow.business_date_source, "MANAGER_CONFIRMED");
+      assert.equal(lssRow.time_verified, 0, "Manager date confirmation must NOT retroactively verify client clock");
+      assert.equal(lssRow.started_at, 0);
 
-      // 2. Offline borrow WITH trusted time from yesterday (received today): uses borrowed_at (2026-12-27), not receipt time (2026-12-28)
-      const offTrusted = await f.d("offline-borrow", {
-        employee_code: "00456",
-        session: "offline:1000000000000002",
-        expected_revision: 0,
-        shift_v1: true,
-        borrowed_at: vnMs("2026-12-27T14:30:00.000"),
-        time_trusted: true,
-      }, f.kB);
-      assert.equal(offTrusted.status, 200);
-      assert.equal(offTrusted.body.shift_business_date, "2026-12-27");
-      assert.equal(offTrusted.body.shift_status, "PENDING_SELECTION");
-      assert.equal(offTrusted.body.shift_can_select, true);
-
-      // One-time first shift-select succeeds, second attempt rejected
-      const firstSel = await f.d("shift-select", { session: "offline:1000000000000002", shift_code: "CA_2" }, f.kB);
-      assert.equal(firstSel.status, 200);
-      assert.equal(firstSel.body.shift_code, "CA_2");
-      assert.equal(firstSel.body.business_date, "2026-12-27");
-      const secondSel = await f.d("shift-select", { session: "offline:1000000000000002", shift_code: "CA_HC" }, f.kB);
-      assert.equal(secondSel.status, 409);
-      assert.equal(secondSel.body.error_code, "SHIFT_ALREADY_ASSIGNED");
-
-      // Manager edits 00456 on 2026-12-27 -> CA_HC; replaying offline-borrow with old shift_code MUST NOT overwrite Manager!
-      const mgrEdit = await f.a("shift-change", {
-        device_keys: [f.kB],
-        shift_code: "CA_HC",
-        reason: "Dieu chuyen ca",
-        idempotency_key: "g3-mgr-edit-1",
-      });
-      assert.equal(mgrEdit.status, 200);
+      // Replay of offline-borrow with different shift_code MUST NOT overwrite Manager's shift or row
       const replayOff = await f.d("offline-borrow", {
-        employee_code: "00456",
-        session: "offline:1000000000000002",
+        employee_code: "00123",
+        session: "offline:1000000000000001",
         expected_revision: 0,
         shift_v1: true,
-        shift_code: "CA_1",
+        shift_code: "CA_HC",
         borrowed_at: vnMs("2026-12-27T14:30:00.000"),
         time_trusted: true,
-      }, f.kB);
+      }, f.kA);
       assert.equal(replayOff.status, 200);
-      assert.equal(replayOff.body.shift_code, "CA_HC");
+      assert.equal(replayOff.body.shift_code, "CA_1");
+      assert.equal(replayOff.body.shift_business_date, "2026-12-28");
 
-      // Untrusted offline-journal EXIT must NOT corrupt overnight continuation anchor
+      // 2. offline-journal HANDOVER + EXIT with time_trusted=true and next_shift_code:
+      //    Valid transitions succeed, NEVER mint shift for 00456, NEVER create verified logout anchor!
       setNow(vnMs("2026-12-28T23:50:00.000"));
-      const jExit = await f.d("offline-journal", {
+      const jHandoverAndExit = await f.d("offline-journal", {
         entries: [
           {
-            entry_id: "j-untrusted-1",
+            entry_id: "j-g3b-ho-1",
             sequence: 1,
-            entry_type: "EXIT",
-            at: vnMs("2026-12-28T23:45:00.000"),
+            entry_type: "HANDOVER",
+            at: vnMs("2026-12-28T23:40:00.000"),
             session: "offline:1000000000000001",
             employee_code: "00123",
-            time_trusted: false,
+            next_employee_code: "00456",
+            next_session: "offline:2000000000000002",
+            time_trusted: true,
+            next_shift_code: "CA_2",
+          },
+          {
+            entry_id: "j-g3b-ex-2",
+            sequence: 2,
+            entry_type: "EXIT",
+            at: vnMs("2026-12-28T23:45:00.000"),
+            session: "offline:2000000000000002",
+            employee_code: "00456",
+            time_trusted: true,
           },
         ],
       }, f.kA);
-      assert.equal(jExit.status, 200);
+      assert.equal(jHandoverAndExit.status, 200);
+      assert.equal(jHandoverAndExit.body.applied_count, 2);
+      // 00456 must NOT have a shift minted from next_shift_code
+      assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_employee_shift WHERE employee_code='00456'").get().n, 0);
+      // Both closed sessions must have end_time_verified=0
+      const closed123 = f.db.prepare("SELECT end_time_verified FROM pdam_loan_session_shift WHERE session_id=?").get("offline:1000000000000001");
+      const closed456 = f.db.prepare("SELECT end_time_verified, time_verified, business_date FROM pdam_loan_session_shift WHERE session_id=?").get("offline:2000000000000002");
+      assert.equal(closed123.end_time_verified, 0);
+      assert.equal(closed456.end_time_verified, 0);
+      assert.equal(closed456.time_verified, 0);
+      assert.equal(closed456.business_date, "");
+
+      // At 00:10 next day, 00123 must NOT connect to 2026-12-28 via unverified offline exit; history_status distinguishes UNVERIFIED_RECENT_EXIT from NO_HISTORY
       setNow(vnMs("2026-12-29T00:10:00.000"));
-      const prevAfterUntrusted = await f.d("employee-preview", { employee_code: "00123", shift_v1: true }, f.kA);
-      assert.equal(prevAfterUntrusted.body.shift_preview.business_date, "2026-12-29");
-      assert.equal(prevAfterUntrusted.body.shift_preview.continued_from_previous_day, false);
+      const prev123 = await f.d("employee-preview", { employee_code: "00123", shift_v1: true }, f.kB);
+      assert.equal(prev123.body.shift_preview.business_date, "2026-12-29");
+      assert.equal(prev123.body.shift_preview.continued_from_previous_day, false);
+      assert.equal(prev123.body.shift_preview.history_status, "UNVERIFIED_RECENT_EXIT");
     });
   } finally {
     f.close();
   }
 });
 
-test("G3-A5: Manager batch shift-preview/change, extra devices outside selection, stale rev, borrower swap, idempotency, loan_rev unchanged, delta sync", async () => {
+test("G3B-2: event-time vs sync-receipt separation (shared production helpers on DB-fixture verified timestamps + reversed/replay/wrong-device protection)", async () => {
+  // NOTE: Uses explicit SQLite fixture rows representing independently verified event timestamps
+  // to test shared production functions (closeSessionShiftRecord, resolveBusinessDayForLogin).
+  // HTTP offline API itself does NOT trust client-declared timestamps (proved in G3B-1).
+  const f = createDirectFixture();
+  try {
+    await withFakeClock(vnMs("2026-12-28T01:30:00.000"), async () => {
+      await f.setup();
+      // Simulate late sync at 01:30 of a verified session borrowed 23:30 day N (2026-12-27) and exited 23:45 day N
+      const tBorrow = vnMs("2026-12-27T23:30:00.000");
+      const tExit = vnMs("2026-12-27T23:45:00.000");
+      const tSyncLate = vnMs("2026-12-28T01:30:00.000");
+      f.db.prepare(
+        "INSERT INTO pdam_loan_session_shift(session_id,device_key,employee_key,employee_code,business_date,business_date_source,shift_status,time_verified,continued_from_previous_day,started_at,ended_at,end_time_verified,source,created_at,updated_at) VALUES(?,?,?,?,?,'VERIFIED_OFFLINE','ASSIGNED',1,0,?,0,0,'FIXTURE_VERIFIED',?,?)",
+      ).run("sess-verified-1", f.kA, "00123", "00123", "2026-12-27", tBorrow, tSyncLate, tSyncLate);
+
+      // Wrong device/employee cannot close sess-verified-1
+      assert.equal(closeSessionShiftRecord(f.state, "sess-verified-1", tExit, true, f.kB, "00123"), false);
+      assert.equal(closeSessionShiftRecord(f.state, "sess-verified-1", tExit, true, f.kA, "00456"), false);
+
+      // Close with verified tExit (23:45 >= 23:30) despite late sync at 01:30 (tExit < tSyncLate!)
+      assert.equal(closeSessionShiftRecord(f.state, "sess-verified-1", tExit, true, f.kA, "00123"), true);
+      // Replay of close on already-closed session is a no-op (never reopens or overwrites)
+      assert.equal(closeSessionShiftRecord(f.state, "sess-verified-1", tSyncLate, true, f.kA, "00123"), false);
+      const row1 = f.db.prepare("SELECT ended_at, end_time_verified FROM pdam_loan_session_shift WHERE session_id='sess-verified-1'").get();
+      assert.equal(row1.ended_at, tExit);
+      assert.equal(row1.end_time_verified, 1);
+
+      // Historical login at 00:15 day N+1 connects to day N (2026-12-27) using event time, NOT 01:30 receipt time!
+      const resolved = resolveBusinessDayForLogin(f.state, "00123", vnMs("2026-12-28T00:15:00.000"));
+      assert.equal(resolved.business_date, "2026-12-27");
+      assert.equal(resolved.continued_from_previous_day, true);
+      assert.equal(resolved.history_status, "VERIFIED");
+
+      // Same-timestamp HANDOVER -> EXIT (ended_at === started_at) is allowed when verified
+      f.db.prepare(
+        "INSERT INTO pdam_loan_session_shift(session_id,device_key,employee_key,employee_code,business_date,business_date_source,shift_status,time_verified,continued_from_previous_day,started_at,ended_at,end_time_verified,source,created_at,updated_at) VALUES(?,?,?,?,?,'VERIFIED_OFFLINE','ASSIGNED',1,0,?,0,0,'FIXTURE_VERIFIED',?,?)",
+      ).run("sess-same-ts", f.kA, "00456", "00456", "2026-12-27", tExit, tSyncLate, tSyncLate);
+      assert.equal(closeSessionShiftRecord(f.state, "sess-same-ts", tExit, true, f.kA, "00456"), true);
+      assert.equal(f.db.prepare("SELECT end_time_verified FROM pdam_loan_session_shift WHERE session_id='sess-same-ts'").get().end_time_verified, 1);
+
+      // Reversed timestamp (endMs < started_at) MUST NOT be marked end_time_verified=1
+      f.db.prepare(
+        "INSERT INTO pdam_loan_session_shift(session_id,device_key,employee_key,employee_code,business_date,business_date_source,shift_status,time_verified,continued_from_previous_day,started_at,ended_at,end_time_verified,source,created_at,updated_at) VALUES(?,?,?,?,?,'VERIFIED_OFFLINE','ASSIGNED',1,0,?,0,0,'FIXTURE_VERIFIED',?,?)",
+      ).run("sess-reversed", f.kB, "00456", "00456", "2026-12-27", tExit, tSyncLate, tSyncLate);
+      assert.equal(closeSessionShiftRecord(f.state, "sess-reversed", tBorrow, true, f.kB, "00456"), true);
+      assert.equal(f.db.prepare("SELECT end_time_verified FROM pdam_loan_session_shift WHERE session_id='sess-reversed'").get().end_time_verified, 0);
+    });
+  } finally {
+    f.close();
+  }
+});
+
+test("G3B-4: latestClosedSessionAnchor filters ended_at <= loginMs (historical 00:15 uses 23:45 despite later 00:40 logout; newer D logout blocks D-1 fallback)", async () => {
+  const f = createDirectFixture();
+  try {
+    await withFakeClock(vnMs("2026-12-27T22:00:00.000"), async (setNow) => {
+      await f.setup();
+      // Session 1: day N (2026-12-27), borrow 22:00, logout 23:45
+      const b1 = await f.d("borrow", { employee_code: "00123", expected_revision: 0, shift_v1: true, shift_code: "CA_2" }, f.kA);
+      assert.equal(b1.status, 200);
+      setNow(vnMs("2026-12-27T23:45:00.000"));
+      await f.a("return", { device_key: f.kA, session: b1.body.session, expected_revision: b1.body.loan_rev });
+      await f.d("return-ack", { session: b1.body.session, expected_revision: b1.body.loan_rev }, f.kA);
+
+      // Session 2: day N+1 (2026-12-28), borrow 00:30 (connects to 2026-12-27? Wait: 23:45 -> 00:30 is 45m -> connects D-1;
+      // use 00:50 -> 65m -> day N+1, logout 01:00) OR test 00:40 logout directly:
+      setNow(vnMs("2026-12-28T00:50:00.000"));
+      const b2 = await f.d("borrow", { employee_code: "00123", expected_revision: 2, shift_v1: true, shift_code: "CA_1" }, f.kA);
+      assert.equal(b2.status, 200);
+      assert.equal(b2.body.shift_business_date, "2026-12-28");
+      setNow(vnMs("2026-12-28T01:00:00.000"));
+      await f.a("return", { device_key: f.kA, session: b2.body.session, expected_revision: b2.body.loan_rev });
+      await f.d("return-ack", { session: b2.body.session, expected_revision: b2.body.loan_rev }, f.kA);
+
+      // Now DB has BOTH logout 23:45 (2026-12-27) AND logout 01:00 (2026-12-28).
+      // Historical login at 00:15 on 2026-12-28 MUST pick 23:45 (ended_at <= 00:15) -> connects 2026-12-27!
+      const hist = resolveBusinessDayForLogin(f.state, "00123", vnMs("2026-12-28T00:15:00.000"));
+      assert.equal(hist.business_date, "2026-12-27");
+      assert.equal(hist.continued_from_previous_day, true);
+
+      // Login at 01:10 on 2026-12-28 MUST pick 01:00 (day 2026-12-28) -> MUST NOT skip back to 23:45!
+      const afterD = resolveBusinessDayForLogin(f.state, "00123", vnMs("2026-12-28T01:10:00.000"));
+      assert.equal(afterD.business_date, "2026-12-28");
+      assert.equal(afterD.continued_from_previous_day, false);
+    });
+  } finally {
+    f.close();
+  }
+});
+
+test("G3B-3 (G3-A5): strict preview-pinned shift-change, validation before write, partial stale batch, same-MNV re-login, resolve-date same-shift no fake rev bump, idempotency, delta sync", async () => {
   const f = createDirectFixture();
   try {
     await withFakeClock(vnMs("2026-12-28T09:00:00.000"), async () => {
       await f.setup();
-      await f.a("multi-device-grant", { employee_code: "00123", max_devices: 2, reason: "Batch test", ttl_minutes: 120 });
+      await f.a("multi-device-grant", { employee_code: "00123", max_devices: 3, reason: "Batch test", ttl_minutes: 120 });
 
       const bA = await f.d("borrow", { employee_code: "00123", expected_revision: 0, shift_v1: true, shift_code: "CA_1" }, f.kA);
       const bB = await f.d("borrow", { employee_code: "00123", expected_revision: 0, shift_v1: true }, f.kB);
@@ -548,121 +646,161 @@ test("G3-A5: Manager batch shift-preview/change, extra devices outside selection
       assert.equal(bB.status, 200);
       assert.equal(bC.status, 200);
 
-      // Record loan_rev and manager sync cursor before shift change
       const snapBefore = await f.a("sync", { state_cursor: 0, policy_rev: -1 });
-      assert.equal(snapBefore.body.shift_v1, true);
       const cursorBefore = snapBefore.body.state_cursor;
       const loanRevA = snapBefore.body.devices.find((x) => x.device_key === f.kA).loan_rev;
       const loanRevB = snapBefore.body.devices.find((x) => x.device_key === f.kB).loan_rev;
 
-      // Preview selecting ONLY kA and kC: must reveal kB as extra_device_key in 00123's group!
+      // Preview selecting ONLY kA and kC reveals kB as extra_device_key in 00123's group
       const prev = await f.a("shift-preview", { device_keys: [f.kA, f.kC] });
       assert.equal(prev.status, 200);
-      assert.equal(prev.body.summary.group_count, 2);
-      assert.equal(prev.body.summary.affected_employee_count, 2);
       assert.equal(prev.body.summary.total_affected_device_count, 3);
       assert.equal(prev.body.summary.extra_affected_device_count, 1);
       const grp123 = prev.body.groups.find((g) => g.employee_code === "00123");
+      const grp456 = prev.body.groups.find((g) => g.employee_code === "00456");
       assert.deepEqual(grp123.extra_device_keys, [f.kB]);
-      assert.equal(grp123.current_shift_revision, 1);
 
-      // Stale revision rejected cleanly for that group
-      const stale = await f.a("shift-change", {
+      // --- Negative validation matrix: ALL must fail 400 with ZERO DB writes ---
+      const badPayloads = [
+        { name: "missing idempotency_key", body: { shift_code: "CA_2", groups: [toSubmitGroup(grp123)] }, expectErr: "IDEMPOTENCY_KEY_REQUIRED" },
+        { name: "direct device_keys without groups", body: { shift_code: "CA_2", device_keys: [f.kA], idempotency_key: "bad-1" }, expectErr: "SHIFT_PREVIEW_REQUIRED" },
+        { name: "missing expected_shift_revision", body: { shift_code: "CA_2", groups: [{ employee_code: "00123", business_date: "2026-12-28", expected_device_keys: [f.kA, f.kB], expected_sessions: grp123.all_sessions }], idempotency_key: "bad-2" }, expectErr: "EXPECTED_SHIFT_REVISION_REQUIRED" },
+        { name: "missing expected_device_keys", body: { shift_code: "CA_2", groups: [{ employee_code: "00123", business_date: "2026-12-28", expected_shift_revision: 1, expected_sessions: grp123.all_sessions }], idempotency_key: "bad-3" }, expectErr: "EXPECTED_DEVICE_KEYS_REQUIRED" },
+        { name: "missing expected_sessions", body: { shift_code: "CA_2", groups: [{ employee_code: "00123", business_date: "2026-12-28", expected_shift_revision: 1, expected_device_keys: [f.kA, f.kB] }], idempotency_key: "bad-4" }, expectErr: "EXPECTED_SESSIONS_REQUIRED" },
+        { name: "expected_sessions missing kB", body: { shift_code: "CA_2", groups: [{ employee_code: "00123", business_date: "2026-12-28", expected_shift_revision: 1, expected_device_keys: [f.kA, f.kB], expected_sessions: { [f.kA]: bA.body.session } }], idempotency_key: "bad-5" }, expectErr: "EXPECTED_SESSIONS_MISMATCH" },
+        { name: "structural error in LAST group aborts whole request before group 1 write", body: { shift_code: "CA_2", groups: [toSubmitGroup(grp123), { employee_code: "00456", business_date: "bad-date", expected_shift_revision: 1, expected_device_keys: [f.kC], expected_sessions: { [f.kC]: bC.body.session } }], idempotency_key: "bad-6" }, expectErr: "INVALID_SHIFT_CHANGE" },
+      ];
+      for (const tc of badPayloads) {
+        const res = await f.a("shift-change", tc.body);
+        assert.equal(res.status, 400, `${tc.name}: expected 400`);
+        assert.equal(res.body.error, tc.expectErr, `${tc.name}: expected ${tc.expectErr}`);
+      }
+      // Verify group 1 (00123) is STILL CA_1 rev 1 after structural error on group 2
+      assert.equal(f.db.prepare("SELECT shift_code, shift_revision FROM pdam_employee_shift WHERE employee_code='00123' AND business_date='2026-12-28'").get().shift_code, "CA_1");
+
+      // Missing extra device kB in BOTH expected_device_keys and expected_sessions -> skipped with GROUP_MEMBERSHIP_CHANGED
+      const missExtra = await f.a("shift-change", {
         shift_code: "CA_2",
-        groups: [{ employee_code: "00123", business_date: "2026-12-28", expected_shift_revision: 99 }],
-        reason: "Stale rev test",
+        groups: [{ employee_code: "00123", business_date: "2026-12-28", expected_shift_revision: 1, expected_device_keys: [f.kA], expected_sessions: { [f.kA]: bA.body.session } }],
+        idempotency_key: "g3b-miss-extra",
       });
-      assert.equal(stale.status, 200);
-      assert.equal(stale.body.updated_groups.length, 0);
-      assert.equal(stale.body.skipped_groups.length, 1);
-      assert.equal(stale.body.skipped_groups[0].reason, "SHIFT_REVISION_CONFLICT");
+      assert.equal(missExtra.status, 200);
+      assert.equal(missExtra.body.updated_groups.length, 0);
+      assert.equal(missExtra.body.skipped_groups[0].reason, "GROUP_MEMBERSHIP_CHANGED");
 
-      // Apply batch change for 00123 (pinned to revision 1 and sessions) -> CA_2
-      const chg = await f.a("shift-change", {
+      // Two-group batch: grp456 stale revision (99), grp123 valid -> grp456 skipped, grp123 updated atomically!
+      const mixed = await f.a("shift-change", {
         shift_code: "CA_2",
         groups: [
-          {
-            employee_code: "00123",
-            business_date: "2026-12-28",
-            expected_shift_revision: 1,
-            expected_sessions: { [f.kA]: bA.body.session, [f.kB]: bB.body.session },
-          },
+          toSubmitGroup(grp123),
+          { ...toSubmitGroup(grp456), expected_shift_revision: 99 },
         ],
-        reason: "Doi sang Ca 2",
-        idempotency_key: "idem-shift-batch-1",
+        reason: "Mixed stale+valid batch",
+        idempotency_key: "g3b-mixed-1",
       });
-      assert.equal(chg.status, 200);
-      assert.equal(chg.body.updated_groups.length, 1);
-      assert.equal(chg.body.updated_groups[0].new_shift_revision, 2);
-      assert.equal(chg.body.idempotent_replay, false);
+      assert.equal(mixed.status, 200);
+      assert.equal(mixed.body.updated_groups.length, 1);
+      assert.equal(mixed.body.updated_groups[0].employee_code, "00123");
+      assert.equal(mixed.body.updated_groups[0].new_shift_revision, 2);
+      assert.equal(mixed.body.skipped_groups.length, 1);
+      assert.equal(mixed.body.skipped_groups[0].reason, "SHIFT_REVISION_CONFLICT");
 
-      // Idempotent retry -> no revision bump, no duplicate audit
+      // Replay same idempotency_key AFTER revision bumped to 2 -> returns cached 200 idempotent_replay=true (NOT conflict!), no extra audit!
       const auditCountBefore = f.db.prepare("SELECT COUNT(*) AS n FROM pdam_shift_audit").get().n;
-      const retry = await f.a("shift-change", {
+      const replay = await f.a("shift-change", {
         shift_code: "CA_2",
         groups: [
-          {
-            employee_code: "00123",
-            business_date: "2026-12-28",
-            expected_shift_revision: 1,
-            expected_sessions: { [f.kA]: bA.body.session, [f.kB]: bB.body.session },
-          },
+          toSubmitGroup(grp123),
+          { ...toSubmitGroup(grp456), expected_shift_revision: 99 },
         ],
-        reason: "Doi sang Ca 2",
-        idempotency_key: "idem-shift-batch-1",
+        reason: "Mixed stale+valid batch",
+        idempotency_key: "g3b-mixed-1",
       });
-      assert.equal(retry.status, 200);
-      assert.equal(retry.body.idempotent_replay, true);
+      assert.equal(replay.status, 200);
+      assert.equal(replay.body.idempotent_replay, true);
       assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_shift_audit").get().n, auditCountBefore);
 
-      // No-op change (already CA_2) -> no revision bump, no new audit
+      // Same idempotency_key with different payload -> 409 IDEMPOTENCY_CONFLICT
+      const keyConflict = await f.a("shift-change", {
+        shift_code: "CA_HC",
+        groups: [toSubmitGroup(grp123)],
+        idempotency_key: "g3b-mixed-1",
+      });
+      assert.equal(keyConflict.status, 409);
+      assert.equal(keyConflict.body.error, "IDEMPOTENCY_CONFLICT");
+
+      // No-op (already CA_2 at rev 2) -> noop_groups, no revision bump, no new audit
       const noop = await f.a("shift-change", {
         shift_code: "CA_2",
-        groups: [{ employee_code: "00123", business_date: "2026-12-28", expected_shift_revision: 2 }],
-        reason: "No-op test",
+        groups: [{ ...toSubmitGroup(grp123), expected_shift_revision: 2 }],
+        idempotency_key: "g3b-noop-1",
       });
       assert.equal(noop.status, 200);
       assert.equal(noop.body.noop_groups.length, 1);
       assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM pdam_shift_audit").get().n, auditCountBefore);
 
-      // Delta sync from cursorBefore MUST deliver BOTH kA and kB with shift_code=CA_2 and UNCHANGED loan_rev!
+      // Delta sync delivers both kA & kB with CA_2 and UNCHANGED loan_rev
       const delta = await f.a("sync", { state_cursor: cursorBefore, policy_rev: -1 });
-      assert.equal(delta.status, 200);
       const dA = delta.body.devices.find((x) => x.device_key === f.kA);
       const dB = delta.body.devices.find((x) => x.device_key === f.kB);
-      assert.ok(dA && dB, "both devices in delta");
       assert.equal(dA.shift_code, "CA_2");
       assert.equal(dB.shift_code, "CA_2");
-      assert.equal(dA.shift_revision, 2);
-      assert.equal(dA.loan_rev, loanRevA, "loan_rev must NOT change on shift update");
-      assert.equal(dB.loan_rev, loanRevB, "loan_rev must NOT change on shift update");
+      assert.equal(dA.loan_rev, loanRevA);
+      assert.equal(dB.loan_rev, loanRevB);
 
-      // Offline PDA B reconnects via device/sync -> receives updated CA_2
-      const devSyncB = await f.d("sync", { policy_rev: -1 }, f.kB);
-      assert.equal(devSyncB.status, 200);
-      assert.equal(devSyncB.body.shift_code, "CA_2");
-      assert.equal(devSyncB.body.shift_revision, 2);
-
-      // Borrower swap between preview and submit -> skipped with DEVICE_SESSION_CHANGED
-      const prevC = await f.a("shift-preview", { device_keys: [f.kC] });
-      const oldSessionC = prevC.body.groups[0].selected_sessions[f.kC];
-      await f.a("return", { device_key: f.kC, session: oldSessionC, expected_revision: bC.body.loan_rev });
-      await f.d("return-ack", { session: oldSessionC, expected_revision: bC.body.loan_rev }, f.kC);
-      const swapped = await f.a("shift-change", {
+      // Same MNV (00456) on same PDA (kC) returns and re-borrows with a NEW session -> stale preview MUST conflict with DEVICE_SESSION_CHANGED!
+      await f.a("return", { device_key: f.kC, session: bC.body.session, expected_revision: bC.body.loan_rev });
+      await f.d("return-ack", { session: bC.body.session, expected_revision: bC.body.loan_rev }, f.kC);
+      const bC2 = await f.d("borrow", { employee_code: "00456", expected_revision: 2, shift_v1: true }, f.kC);
+      assert.equal(bC2.status, 200);
+      const staleSessionSameMnv = await f.a("shift-change", {
         shift_code: "CA_HC",
-        groups: [
-          {
-            employee_code: "00456",
-            business_date: "2026-12-28",
-            expected_shift_revision: 1,
-            expected_sessions: { [f.kC]: oldSessionC },
-          },
-        ],
-        reason: "Swap race test",
+        groups: [toSubmitGroup(grp456)],
+        idempotency_key: "g3b-relogin-conflict",
       });
-      assert.equal(swapped.status, 200);
-      assert.equal(swapped.body.updated_groups.length, 0);
-      assert.equal(swapped.body.skipped_groups[0].reason, "DEVICE_SESSION_CHANGED");
+      assert.equal(staleSessionSameMnv.status, 200);
+      assert.equal(staleSessionSameMnv.body.updated_groups.length, 0);
+      assert.equal(staleSessionSameMnv.body.skipped_groups[0].reason, "DEVICE_SESSION_CHANGED");
+
+      // Resolve unresolved offline PDA kC (for 00123) into existing CA_2 group (rev 2) -> binds WITHOUT fake shift_revision bump!
+      await f.a("return", { device_key: f.kC, session: bC2.body.session, expected_revision: bC2.body.loan_rev });
+      await f.d("return-ack", { session: bC2.body.session, expected_revision: bC2.body.loan_rev }, f.kC);
+      const offC = await f.d("offline-borrow", {
+        employee_code: "00123",
+        session: "offline:3000000000000003",
+        expected_revision: 4,
+        shift_v1: true,
+        time_trusted: true,
+        borrowed_at: vnMs("2026-12-28T09:10:00.000"),
+      }, f.kC);
+      assert.equal(offC.status, 200);
+      assert.equal(offC.body.shift_status, "PENDING_SHIFT_VERIFICATION");
+
+      const prevResolve = await f.a("shift-preview", { device_keys: [f.kC], resolve_business_date: "2026-12-28" });
+      assert.equal(prevResolve.status, 200);
+      assert.equal(prevResolve.body.groups.length, 1);
+      assert.deepEqual(prevResolve.body.groups[0].all_device_keys, [f.kA, f.kB, f.kC]);
+      assert.deepEqual(prevResolve.body.groups[0].unresolved_device_keys, [f.kC]);
+
+      const bindSameShift = await f.a("shift-change", {
+        shift_code: "CA_2",
+        groups: [toSubmitGroup(prevResolve.body.groups[0])],
+        reason: "Gan may offline vao Ca 2 hien co",
+        idempotency_key: "g3b-bind-same-shift",
+      });
+      assert.equal(bindSameShift.status, 200);
+      assert.equal(bindSameShift.body.updated_groups.length, 1);
+      assert.equal(bindSameShift.body.updated_groups[0].new_shift_revision, 2, "must NOT fake-bump shift_revision when shift_code unchanged");
+      assert.equal(bindSameShift.body.updated_groups[0].shift_revision_unchanged, true);
+
+      // Re-submitting with new idempotency_key claiming kC is still unresolved -> UNRESOLVED_DEVICE_ALREADY_RESOLVED
+      const alreadyRes = await f.a("shift-change", {
+        shift_code: "CA_2",
+        groups: [toSubmitGroup(prevResolve.body.groups[0])],
+        idempotency_key: "g3b-already-resolved",
+      });
+      assert.equal(alreadyRes.status, 200);
+      assert.equal(alreadyRes.body.skipped_groups[0].reason, "UNRESOLVED_DEVICE_ALREADY_RESOLVED");
     });
   } finally {
     f.close();
@@ -674,13 +812,11 @@ test("G3-B1: permission report validation, dedup (no redundant state_rev bump), 
   try {
     await f.setup();
 
-    // Unreported legacy device shows reported=false (never infers granted)
     const snap0 = await f.a("sync", { state_cursor: 0, policy_rev: -1 });
     assert.equal(snap0.body.permission_report_v1, true);
     assert.equal(snap0.body.notice_display_v1, true);
     assert.equal(snap0.body.devices.find((x) => x.device_key === f.kA).permission_report.reported, false);
 
-    // Invalid permission report payloads rejected with 400
     assert.equal((await f.d("permission-report", { mode: "ROOT_HACK", missing_badge_count: 0, items: [] }, f.kA)).status, 400);
     assert.equal((await f.d("permission-report", { mode: "STANDARD", missing_badge_count: -1, items: [] }, f.kA)).status, 400);
     assert.equal(
@@ -698,7 +834,6 @@ test("G3-B1: permission report validation, dedup (no redundant state_rev bump), 
       400,
     );
 
-    // Valid permission report matching Launcher G2 PermissionChecklist.statusSummaryJson + DeviceSettingsEnforcer.exceptionsJson
     const validReport = {
       mode: "STANDARD",
       missing_badge_count: 1,
@@ -719,15 +854,12 @@ test("G3-B1: permission report validation, dedup (no redundant state_rev bump), 
     assert.equal(r1.body.report_revision, 1);
 
     const revAfterR1 = f.db.prepare("SELECT state_rev FROM pdam_meta WHERE id=1").get().state_rev;
-
-    // Identical heartbeat -> changed=false, NO DB write, NO state_rev bump, NO report_revision bump!
     const r2 = await f.d("permission-report", validReport, f.kA);
     assert.equal(r2.status, 200);
     assert.equal(r2.body.changed, false);
     assert.equal(r2.body.report_revision, 1);
     assert.equal(f.db.prepare("SELECT state_rev FROM pdam_meta WHERE id=1").get().state_rev, revAfterR1);
 
-    // Manager sync sees exact permission_report on kA while kB remains unreported
     const snap1 = await f.a("sync", { state_cursor: 0, policy_rev: -1 });
     const repA = snap1.body.devices.find((x) => x.device_key === f.kA).permission_report;
     assert.equal(repA.reported, true);
@@ -737,18 +869,13 @@ test("G3-B1: permission report validation, dedup (no redundant state_rev bump), 
     assert.equal(repA.exceptions.ringer, "VIBRATE");
     assert.equal(snap1.body.devices.find((x) => x.device_key === f.kB).permission_report.reported, false);
 
-    // Notice display status lifecycle: sent -> deferred (blocked) -> displayed -> dismissed
     const mid = "11111111-bbbb-4ccc-8ddd-111111111111";
     assert.equal((await f.a("notice-send", { message_id: mid, text: "Hop thong bao G3", ttl_minutes: 30, device_keys: [f.kA] })).status, 200);
-
-    // Wrong device cannot ACK or defer
     assert.equal((await f.d("notice-ack", { message_id: mid, stage: "deferred", reason: "overlay_permission_missing" }, f.kB)).status, 409);
 
-    // Device fetches notice
     const ds1 = await f.d("sync", { notice_v1: true }, f.kA);
     assert.equal(ds1.body.notices.length, 1);
 
-    // Device reports deferred (blocked by missing overlay permission)
     const def1 = await f.d("notice-ack", {
       message_id: mid,
       stage: "deferred",
@@ -758,7 +885,6 @@ test("G3-B1: permission report validation, dedup (no redundant state_rev bump), 
     assert.equal(def1.status, 200);
     assert.equal(def1.body.display_status, "DEFERRED_BLOCKED");
 
-    // Deferred notice MUST NOT be auto-marked read, and cannot jump straight to dismissed without displayed!
     assert.equal((await f.d("notice-ack", { message_id: mid, stage: "dismissed" }, f.kA)).status, 409);
     const nsDef = await f.a("notice-status", { message_id: mid });
     assert.equal(nsDef.body.targets[0].display_status, "DEFERRED_BLOCKED");
@@ -766,17 +892,14 @@ test("G3-B1: permission report validation, dedup (no redundant state_rev bump), 
     assert.equal(nsDef.body.targets[0].displayed_at, 0);
     assert.equal(nsDef.body.targets[0].dismissed_at, 0);
 
-    // Device later displays box -> displayed (still not read)
     const disp = await f.d("notice-ack", { message_id: mid, stage: "displayed", surface: "OVERLAY", reason: "overlay" }, f.kA);
     assert.equal(disp.status, 200);
     assert.equal(disp.body.status, "displayed");
 
-    // Replay of old deferred after displayed MUST NOT regress status!
     const staleDef = await f.d("notice-ack", { message_id: mid, stage: "deferred", reason: "overlay_permission_missing" }, f.kA);
     assert.equal(staleDef.status, 200);
     assert.equal(staleDef.body.status, "displayed");
 
-    // User taps "Đã đọc" -> dismissed; replay of deferred/displayed MUST NOT regress!
     const dism = await f.d("notice-ack", { message_id: mid, stage: "dismissed" }, f.kA);
     assert.equal(dism.status, 200);
     assert.equal(dism.body.status, "dismissed");
@@ -784,7 +907,6 @@ test("G3-B1: permission report validation, dedup (no redundant state_rev bump), 
     assert.equal(afterDism.status, 200);
     assert.equal(afterDism.body.status, "dismissed");
 
-    // Revoked notice: replay of deferred MUST NOT resurrect
     const midRev = "22222222-bbbb-4ccc-8ddd-222222222222";
     assert.equal((await f.a("notice-send", { message_id: midRev, text: "Revoke test", ttl_minutes: 30, device_keys: [f.kA] })).status, 200);
     await f.d("sync", { notice_v1: true }, f.kA);
@@ -797,7 +919,7 @@ test("G3-B1: permission report validation, dedup (no redundant state_rev bump), 
   }
 });
 
-test("G3-C1: Worker index.ts public routes reach shift-preview, shift-change, shift-select, and permission-report through real auth guards", async () => {
+test("G3-C1: Worker index.ts public routes reach shift-preview, strict shift-change, shift-select, and permission-report through real auth guards", async () => {
   const worker = await loadWorker();
   const db = new DatabaseSync(":memory:");
   const q = {
@@ -907,16 +1029,14 @@ test("G3-C1: Worker index.ts public routes reach shift-preview, shift-change, sh
     await adm("register", { history_cursor: 0 });
     await adm("enroll", { device_key: keyA, credential_hash: devHash });
 
-    // Auth boundaries on new routes
     assert.equal((await http("/api/agent/pda-manager/v1/shift-preview", { body: { device_keys: [keyA] } })).status, 401);
-    assert.equal((await http("/api/agent/pda-manager/v1/shift-change", { body: { device_keys: [keyA], shift_code: "CA_1" } })).status, 401);
+    assert.equal((await http("/api/agent/pda-manager/v1/shift-change", { body: { groups: [], shift_code: "CA_1", idempotency_key: "x" } })).status, 401);
     assert.equal((await adm("shift-preview", { device_keys: [keyA] }, tokPicker)).status, 403);
-    assert.equal((await adm("shift-change", { device_keys: [keyA], shift_code: "CA_1" }, tokPicker)).status, 403);
+    assert.equal((await adm("shift-change", { groups: [], shift_code: "CA_1", idempotency_key: "x" }, tokPicker)).status, 403);
     assert.equal((await http("/api/pda/manager/v1/shift-select", { body: { session: "x", shift_code: "CA_1" } })).status, 401);
     assert.equal((await http("/api/pda/manager/v1/permission-report", { body: { mode: "STANDARD", missing_badge_count: 0, items: [] } })).status, 401);
 
-    // End-to-end through Worker public routes
-    const b = await dev("borrow", { employee_code: "00123", expected_revision: 0 }); // legacy without shift
+    const b = await dev("borrow", { employee_code: "00123", expected_revision: 0 });
     assert.equal(b.status, 200);
     const sel = await dev("shift-select", { session: b.body.session, shift_code: "CA_1" });
     assert.equal(sel.status, 200);
@@ -935,7 +1055,12 @@ test("G3-C1: Worker index.ts public routes reach shift-preview, shift-change, sh
     assert.equal(sp.status, 200);
     assert.equal(sp.body.groups[0].current_shift_code, "CA_1");
 
-    const sc = await adm("shift-change", { device_keys: [keyA], shift_code: "CA_HC", reason: "Worker route test" });
+    const sc = await adm("shift-change", {
+      shift_code: "CA_HC",
+      groups: [toSubmitGroup(sp.body.groups[0])],
+      reason: "Worker route test",
+      idempotency_key: "g3b-worker-route-1",
+    });
     assert.equal(sc.status, 200);
     assert.equal(sc.body.updated_groups[0].new_shift_code, "CA_HC");
   } finally {

@@ -233,6 +233,10 @@ function init(s:DurableObjectState){
   // PACK 6 G3: Shared shift per (canonical MNV, Vietnam business date), session link, audit, and permission report.
   q.exec("CREATE TABLE IF NOT EXISTS pdam_employee_shift(employee_key TEXT NOT NULL,employee_code TEXT NOT NULL,business_date TEXT NOT NULL,shift_code TEXT NOT NULL CHECK(shift_code IN ('CA_1','CA_2','CA_HC')),shift_revision INTEGER NOT NULL DEFAULT 1,source TEXT NOT NULL DEFAULT 'LAUNCHER',updated_by TEXT NOT NULL DEFAULT '',updated_at INTEGER NOT NULL,created_at INTEGER NOT NULL,PRIMARY KEY(employee_key,business_date))");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_loan_session_shift(session_id TEXT PRIMARY KEY,device_key TEXT NOT NULL,employee_key TEXT NOT NULL,employee_code TEXT NOT NULL,business_date TEXT NOT NULL DEFAULT '',shift_status TEXT NOT NULL DEFAULT 'UNASSIGNED',time_verified INTEGER NOT NULL DEFAULT 1,continued_from_previous_day INTEGER NOT NULL DEFAULT 0,started_at INTEGER NOT NULL,ended_at INTEGER NOT NULL DEFAULT 0,end_time_verified INTEGER NOT NULL DEFAULT 0,source TEXT NOT NULL DEFAULT 'ONLINE',created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL)");
+  if(!hasColumn(s,"pdam_loan_session_shift","business_date_source")){
+    q.exec("ALTER TABLE pdam_loan_session_shift ADD COLUMN business_date_source TEXT NOT NULL DEFAULT ''");
+    q.exec("UPDATE pdam_loan_session_shift SET business_date_source=CASE WHEN time_verified=1 AND business_date<>'' THEN 'SERVER_ONLINE' WHEN business_date<>'' THEN 'MANAGER_CONFIRMED' ELSE 'UNVERIFIED' END WHERE business_date_source=''");
+  }
   q.exec("CREATE INDEX IF NOT EXISTS pdam_lss_emp_ended ON pdam_loan_session_shift(employee_key,ended_at DESC)");
   q.exec("CREATE INDEX IF NOT EXISTS pdam_lss_device ON pdam_loan_session_shift(device_key,started_at DESC)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_shift_audit(audit_id TEXT PRIMARY KEY,at INTEGER NOT NULL,actor TEXT NOT NULL,action TEXT NOT NULL,employee_key TEXT NOT NULL,employee_code TEXT NOT NULL,business_date TEXT NOT NULL,previous_shift TEXT NOT NULL DEFAULT '',new_shift TEXT NOT NULL,previous_revision INTEGER NOT NULL DEFAULT 0,new_revision INTEGER NOT NULL DEFAULT 1,idempotency_key TEXT NOT NULL DEFAULT '',reason TEXT NOT NULL DEFAULT '',detail_json TEXT NOT NULL DEFAULT '{}')");
@@ -850,9 +854,6 @@ const SHIFT_TIMEZONE="Asia/Ho_Chi_Minh";
 const VN_OFFSET_MS=7*3600_000;
 const SHIFT_CONTINUATION_WINDOW_MS=3_600_000;
 const SHIFT_CONTINUATION_CUTOFF_HOUR_VN=5;
-const SHIFT_MIN_VALID_EPOCH_MS=Date.UTC(2020,0,1);
-const SHIFT_MAX_FUTURE_SKEW_MS=120_000;
-const SHIFT_MAX_OFFLINE_AGE_MS=7*86_400_000;
 function parseShiftCode(raw:unknown):ShiftCode|null{
   if(raw==="CA_1"||raw==="CA_2"||raw==="CA_HC")return raw;
   return null;
@@ -878,25 +879,38 @@ function previousBusinessDate(ymd:string):string{
   const prev=new Date(Date.UTC(y,m-1,d-1));
   return `${prev.getUTCFullYear()}-${String(prev.getUTCMonth()+1).padStart(2,"0")}-${String(prev.getUTCDate()).padStart(2,"0")}`;
 }
-function isTrustedOfflineTimestamp(atMs:unknown,nowMs:number):atMs is number{
-  return typeof atMs==="number"&&Number.isSafeInteger(atMs)&&atMs>=SHIFT_MIN_VALID_EPOCH_MS&&atMs<=nowMs+SHIFT_MAX_FUTURE_SKEW_MS&&(nowMs-atMs)<=SHIFT_MAX_OFFLINE_AGE_MS;
+function verifyOfflineEventTime(_atMs:unknown,_clientClaimedTrusted:unknown):{verified:false;event_time_ms:null;reason:"CLIENT_TIME_UNVERIFIED"}{
+  // Backend has no independent server-verifiable timestamp proof for offline client events.
+  // Device credentials identify the sender, never the wall-clock time of the offline event.
+  return {verified:false,event_time_ms:null,reason:"CLIENT_TIME_UNVERIFIED"};
 }
-function latestClosedSessionAnchor(s:DurableObjectState,employeeKey:string):{business_date:string;ended_at:number}|null{
-  const row=first(s,"SELECT business_date,ended_at FROM pdam_loan_session_shift WHERE employee_key=? AND ended_at>0 AND end_time_verified=1 ORDER BY ended_at DESC,rowid DESC LIMIT 1",employeeKey);
+function latestClosedSessionAnchor(s:DurableObjectState,employeeKey:string,loginMs:number):{business_date:string;ended_at:number}|null{
+  const row=first(s,"SELECT business_date,ended_at FROM pdam_loan_session_shift WHERE employee_key=? AND ended_at>0 AND ended_at<=? AND end_time_verified=1 ORDER BY ended_at DESC,rowid DESC LIMIT 1",employeeKey,loginMs);
   if(!row)return null;
   const bd=str(row.business_date),endedAt=Number(row.ended_at||0);
   if(!isIsoBusinessDate(bd)||endedAt<=0)return null;
   return {business_date:bd,ended_at:endedAt};
 }
-function resolveBusinessDayForLogin(s:DurableObjectState,employeeKey:string,loginMs:number):{business_date:string;continued_from_previous_day:boolean}{
+function hasNewerUnverifiedClosedSession(s:DurableObjectState,employeeKey:string,loginMs:number,afterMs:number):boolean{
+  const row=first(s,"SELECT ended_at,updated_at FROM pdam_loan_session_shift WHERE employee_key=? AND ended_at>0 AND end_time_verified=0 AND updated_at<=? ORDER BY updated_at DESC,rowid DESC LIMIT 1",employeeKey,loginMs);
+  if(!row)return false;
+  const refAt=Math.max(Number(row.updated_at||0),Number(row.ended_at||0));
+  if(afterMs>0)return refAt>=afterMs;
+  return loginMs-refAt<=24*3600_000;
+}
+export function resolveBusinessDayForLogin(s:DurableObjectState,employeeKey:string,loginMs:number):{business_date:string;continued_from_previous_day:boolean;history_status:"NO_HISTORY"|"VERIFIED"|"UNVERIFIED_RECENT_EXIT"}{
   const parts=vnTimeParts(loginMs),today=parts.date;
-  const latest=latestClosedSessionAnchor(s,employeeKey);
-  if(!latest)return {business_date:today,continued_from_previous_day:false};
+  const latest=latestClosedSessionAnchor(s,employeeKey,loginMs);
+  const unverifiedGap=hasNewerUnverifiedClosedSession(s,employeeKey,loginMs,latest?latest.ended_at:0);
+  if(unverifiedGap){
+    return {business_date:today,continued_from_previous_day:false,history_status:"UNVERIFIED_RECENT_EXIT"};
+  }
+  if(!latest)return {business_date:today,continued_from_previous_day:false,history_status:"NO_HISTORY"};
   const yesterday=previousBusinessDate(today),diff=loginMs-latest.ended_at;
   if(parts.hour<SHIFT_CONTINUATION_CUTOFF_HOUR_VN&&latest.business_date===yesterday&&diff>=0&&diff<SHIFT_CONTINUATION_WINDOW_MS){
-    return {business_date:yesterday,continued_from_previous_day:true};
+    return {business_date:yesterday,continued_from_previous_day:true,history_status:"VERIFIED"};
   }
-  return {business_date:today,continued_from_previous_day:false};
+  return {business_date:today,continued_from_previous_day:false,history_status:"VERIFIED"};
 }
 function employeeShiftRow(s:DurableObjectState,employeeKey:string,businessDate:string){
   return first(s,"SELECT * FROM pdam_employee_shift WHERE employee_key=? AND business_date=?",employeeKey,businessDate);
@@ -911,13 +925,22 @@ function auditShiftChange(s:DurableObjectState,actor:string,action:string,employ
     crypto.randomUUID(),now,actor,action,employeeKey,employeeCode,businessDate,prevShift,newShift,prevRev,newRev,idempotencyKey,reason.slice(0,300),JSON.stringify(detail??{}),
   );
 }
-function closeSessionShiftRecord(s:DurableObjectState,sessionId:string,endMs:number,endTimeVerified:boolean){
-  if(!sessionId)return;
+export function closeSessionShiftRecord(s:DurableObjectState,sessionId:string,endMs:number,endTimeVerified:boolean,expectedDeviceKey="",expectedEmployeeKey=""):boolean{
+  if(!sessionId)return false;
+  const row=sessionShiftRow(s,sessionId);
+  if(!row||Number(row.ended_at||0)>0)return false;
+  if(expectedDeviceKey&&str(row.device_key)!==expectedDeviceKey)return false;
+  if(expectedEmployeeKey&&str(row.employee_key)!==expectedEmployeeKey.toLowerCase())return false;
+  const startedAt=Number(row.started_at||0);
+  // Compare verified exit time against the session's own actual start time (equal allowed; reversed invalid).
+  const effectiveVerified=endTimeVerified&&endMs>0&&(startedAt<=0||endMs>=startedAt);
+  const recordedEnd=endMs>0?endMs:Date.now();
   const now=Date.now();
   s.storage.sql.exec(
     "UPDATE pdam_loan_session_shift SET ended_at=?,end_time_verified=?,updated_at=? WHERE session_id=? AND ended_at=0",
-    endMs,endTimeVerified?1:0,now,sessionId,
+    recordedEnd,effectiveVerified?1:0,now,sessionId,
   );
+  return true;
 }
 function activeDevicesForEmployeeDate(s:DurableObjectState,employeeKey:string,businessDate:string):Row[]{
   return s.storage.sql.exec<Row>(
@@ -938,25 +961,27 @@ function bumpDevicesForEmployeeDate(s:DurableObjectState,employeeKey:string,busi
 function deviceShiftView(s:DurableObjectState,d:Row){
   const sess=str(d.session),empCode=str(d.employee);
   if(!sess||!empCode){
-    return {shift_code:null as string|null,shift_label:null as string|null,shift_business_date:null as string|null,shift_revision:0,shift_status:"IDLE",shift_status_label:null as string|null,shift_can_select:false,shift_continued_from_previous_day:false,shift_needs_manager_resolution:false};
+    return {shift_code:null as string|null,shift_label:null as string|null,shift_business_date:null as string|null,shift_revision:0,shift_status:"IDLE",shift_status_label:null as string|null,shift_can_select:false,shift_continued_from_previous_day:false,shift_needs_manager_resolution:false,shift_time_verified:false,shift_business_date_source:""};
   }
   const empKey=empCode.toLowerCase();
   const lss=sessionShiftRow(s,sess);
   if(!lss){
-    return {shift_code:null as string|null,shift_label:null as string|null,shift_business_date:null as string|null,shift_revision:0,shift_status:"UNASSIGNED",shift_status_label:null as string|null,shift_can_select:false,shift_continued_from_previous_day:false,shift_needs_manager_resolution:true};
+    return {shift_code:null as string|null,shift_label:null as string|null,shift_business_date:null as string|null,shift_revision:0,shift_status:"UNASSIGNED",shift_status_label:null as string|null,shift_can_select:false,shift_continued_from_previous_day:false,shift_needs_manager_resolution:true,shift_time_verified:false,shift_business_date_source:"UNVERIFIED"};
   }
   const timeVerified=Number(lss.time_verified||0)===1;
   const bd=str(lss.business_date);
+  const bdSource=str(lss.business_date_source)||(timeVerified&&isIsoBusinessDate(bd)?"SERVER_ONLINE":isIsoBusinessDate(bd)?"MANAGER_CONFIRMED":"UNVERIFIED");
   const continued=Number(lss.continued_from_previous_day||0)===1;
-  if(!timeVerified||!isIsoBusinessDate(bd)){
-    return {shift_code:null as string|null,shift_label:null as string|null,shift_business_date:null as string|null,shift_revision:0,shift_status:"PENDING_SHIFT_VERIFICATION",shift_status_label:"Chờ xác minh Ca",shift_can_select:false,shift_continued_from_previous_day:false,shift_needs_manager_resolution:true};
+  const hasUsableDate=isIsoBusinessDate(bd)&&(timeVerified||bdSource==="MANAGER_CONFIRMED");
+  if(!hasUsableDate){
+    return {shift_code:null as string|null,shift_label:null as string|null,shift_business_date:null as string|null,shift_revision:0,shift_status:"PENDING_SHIFT_VERIFICATION",shift_status_label:"Chờ xác minh Ca",shift_can_select:false,shift_continued_from_previous_day:false,shift_needs_manager_resolution:true,shift_time_verified:false,shift_business_date_source:"UNVERIFIED"};
   }
   const sh=employeeShiftRow(s,empKey,bd);
   if(sh){
     const code=str(sh.shift_code);
-    return {shift_code:code,shift_label:shiftLabel(code),shift_business_date:bd,shift_revision:Number(sh.shift_revision||1),shift_status:"ASSIGNED",shift_status_label:shiftLabel(code),shift_can_select:false,shift_continued_from_previous_day:continued,shift_needs_manager_resolution:false};
+    return {shift_code:code,shift_label:shiftLabel(code),shift_business_date:bd,shift_revision:Number(sh.shift_revision||1),shift_status:"ASSIGNED",shift_status_label:shiftLabel(code),shift_can_select:false,shift_continued_from_previous_day:continued,shift_needs_manager_resolution:false,shift_time_verified:timeVerified,shift_business_date_source:bdSource};
   }
-  return {shift_code:null as string|null,shift_label:null as string|null,shift_business_date:bd,shift_revision:0,shift_status:"PENDING_SELECTION",shift_status_label:null as string|null,shift_can_select:true,shift_continued_from_previous_day:continued,shift_needs_manager_resolution:false};
+  return {shift_code:null as string|null,shift_label:null as string|null,shift_business_date:bd,shift_revision:0,shift_status:"PENDING_SELECTION",shift_status_label:null as string|null,shift_can_select:timeVerified,shift_continued_from_previous_day:continued,shift_needs_manager_resolution:!timeVerified,shift_time_verified:timeVerified,shift_business_date_source:bdSource};
 }
 const PERM_MODES=new Set(["DEVICE_OWNER","STANDARD"]);
 const PERM_CATEGORIES=new Set(["RUNTIME","SPECIAL_ACCESS","POLICY_MANAGED","OS_OR_ROM_LIMITED","HARDWARE_ABSENT"]);
@@ -1740,10 +1765,11 @@ function journalTransition(s:DurableObjectState,key:string,e:JournalEntry,now:nu
   const q=s.storage.sql,current=device(s,key);
   if(!current||str(current.session)!==e.session)return undefined;
   const returnedBy=e.otp_verified?returnedByLabel("otp"):"";
-  const trustedAt=e.time_trusted===true&&isTrustedOfflineTimestamp(e.at,now)&&e.at>=Number(current.borrowed_at||0);
-  const exitAt=trustedAt?e.at:Math.max(now,Number(current.borrowed_at));
+  // Offline journal timestamps are client-declared; never treat them as independently verified event times.
+  verifyOfflineEventTime(e.at,e.time_trusted);
+  const exitAt=Math.max(now,Number(current.borrowed_at));
   if(e.entry_type==="EXIT"){
-    const rev=addLoanEvent(s,current,true,exitAt,"offline journal exit","OFFLINE_EXIT",returnedBy,false,trustedAt),stateRev=bump(s),sessionRev=Number(current.session_revision||0)+1;
+    const rev=addLoanEvent(s,current,true,exitAt,"offline journal exit","OFFLINE_EXIT",returnedBy,false,false),stateRev=bump(s),sessionRev=Number(current.session_revision||0)+1;
     q.exec("UPDATE pdam_device SET last_returned_session=session,session='',employee='',full_name='',contractor='',borrowed_at=0,return_pending=0,return_requested_by='',loan_rev=?,session_revision=?,state_rev=? WHERE device_key=?",rev,sessionRev,stateRev,key);
     q.exec("UPDATE pdam_command SET state='SUPERSEDED',error_code='LOAN_CLOSED' WHERE device_key=? AND command_type='RECALL_LOAN' AND state IN ('QUEUED','SENT','ACKED')",key);
     const repair=maintenanceRow(s,key);
@@ -1753,23 +1779,13 @@ function journalTransition(s:DurableObjectState,key:string,e:JournalEntry,now:nu
   const next=employee(s,e.next_employee_code)!;
   const nextSession=e.next_session;
   if(nextSession===e.session||nextSession===str(current.last_returned_session))return undefined;
-  const retRev=addLoanEvent(s,current,true,exitAt,"offline journal handover","OFFLINE_HANDOVER",returnedBy,false,trustedAt);
+  const retRev=addLoanEvent(s,current,true,exitAt,"offline journal handover","OFFLINE_HANDOVER",returnedBy,false,false);
   const nextRow={...current,session:nextSession,employee:str(next.employee_code),full_name:str(next.display_name),contractor:str(next.contractor_name),loan_rev:retRev,borrowed_at:now};
   const borrowRev=addLoanEvent(s,nextRow,false,now,"","OFFLINE_HANDOVER"),stateRev=bump(s),sessionRev=Number(current.session_revision||0)+1;
   q.exec("UPDATE pdam_device SET session=?,employee=?,full_name=?,contractor=?,borrowed_at=?,loan_rev=?,return_pending=0,return_requested_by='',session_revision=?,state_rev=? WHERE device_key=?",nextSession,str(next.employee_code),str(next.display_name),str(next.contractor_name),now,borrowRev,sessionRev,stateRev,key);
   const nextEmpCode=str(next.employee_code),nextEmpKey=nextEmpCode.toLowerCase();
-  if(trustedAt){
-    const day=resolveBusinessDayForLogin(s,nextEmpKey,e.at);
-    let sh=employeeShiftRow(s,nextEmpKey,day.business_date);
-    if(!sh&&e.next_shift_code){
-      q.exec("INSERT INTO pdam_employee_shift(employee_key,employee_code,business_date,shift_code,shift_revision,source,updated_by,updated_at,created_at) VALUES(?,?,?,?,1,'OFFLINE_HANDOVER',?,?,?)",nextEmpKey,nextEmpCode,day.business_date,e.next_shift_code,key,now,now);
-      auditShiftChange(s,key,"OFFLINE_HANDOVER_SELECT",nextEmpKey,nextEmpCode,day.business_date,"",e.next_shift_code,0,1,"","offline handover shift",{device_key:key,session:nextSession},now);
-      sh=employeeShiftRow(s,nextEmpKey,day.business_date);
-    }
-    q.exec("INSERT OR IGNORE INTO pdam_loan_session_shift(session_id,device_key,employee_key,employee_code,business_date,shift_status,time_verified,continued_from_previous_day,started_at,ended_at,end_time_verified,source,created_at,updated_at) VALUES(?,?,?,?,?,?,1,?,?,0,0,'OFFLINE_HANDOVER',?,?)",nextSession,key,nextEmpKey,nextEmpCode,day.business_date,sh?"ASSIGNED":"PENDING_SELECTION",day.continued_from_previous_day?1:0,e.at,now,now);
-  }else{
-    q.exec("INSERT OR IGNORE INTO pdam_loan_session_shift(session_id,device_key,employee_key,employee_code,business_date,shift_status,time_verified,continued_from_previous_day,started_at,ended_at,end_time_verified,source,created_at,updated_at) VALUES(?,?,?,?,'','PENDING_SHIFT_VERIFICATION',0,0,?,0,0,'OFFLINE_HANDOVER',?,?)",nextSession,key,nextEmpKey,nextEmpCode,now,now,now);
-  }
+  // Offline handover lacks independent event-time proof: stay PENDING_SHIFT_VERIFICATION, never mint shift from client payload.
+  q.exec("INSERT OR IGNORE INTO pdam_loan_session_shift(session_id,device_key,employee_key,employee_code,business_date,business_date_source,shift_status,time_verified,continued_from_previous_day,started_at,ended_at,end_time_verified,source,created_at,updated_at) VALUES(?,?,?,?,'','UNVERIFIED','PENDING_SHIFT_VERIFICATION',0,0,0,0,0,'OFFLINE_HANDOVER',?,?)",nextSession,key,nextEmpKey,nextEmpCode,now,now);
   q.exec("UPDATE pdam_command SET state='SUPERSEDED',error_code='LOAN_CLOSED' WHERE device_key=? AND command_type='RECALL_LOAN' AND state IN ('QUEUED','SENT','ACKED')",key);
   return {entry_id:e.entry_id,entry_type:e.entry_type,sequence:e.sequence,status:"APPLIED",pending_reconciliation:false,handed_over:true,from_employee:str(current.employee)||e.employee_code,employee_code:str(next.employee_code),session:nextSession,loan_rev:borrowRev,session_revision:sessionRev,state_rev:stateRev};
 }
@@ -1904,7 +1920,7 @@ function addLoanEvent(s:DurableObjectState,d:Row,returned:boolean,at:number,reas
   if(returned){
     // L11: Only operational Manager RECALL_LOAN (skipPickerRevoke=true) leaves Báo hàng 1291 logged in.
     if(!skipPickerRevoke)enqueuePickerRevoke(s,d,at,reason||eventType||"loan ended",eventType==="OFFLINE_EXIT"?true:true);
-    closeSessionShiftRecord(s,str(d.session),at,endTimeVerified);
+    closeSessionShiftRecord(s,str(d.session),at,endTimeVerified,str(d.device_key),str(d.employee));
     s.storage.sql.exec("UPDATE pdam_history_archive SET returned_at=?,broken=?,revision=?,returned_by=? WHERE session=? AND device_key=?",at,broken(s,str(d.device_key))?1:0,maxSeq(s),safeReturnedBy,str(d.session),str(d.device_key));
   }else{
     s.storage.sql.exec("INSERT INTO pdam_history_archive(session,device_key,serial,employee,name,contractor,borrowed_at,returned_at,broken,revision,returned_by) VALUES(?,?,?,?,?,?,?,?,?,?,?)",str(d.session),str(d.device_key),str(d.serial),str(d.employee),str(d.full_name),str(d.contractor),at,null,broken(s,str(d.device_key))?1:0,maxSeq(s),"");
@@ -3654,12 +3670,14 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
   if(operation==="shift-preview"){
     const rawKeys=b.device_keys;
     if(!Array.isArray(rawKeys)||rawKeys.length<1||rawKeys.length>200)return fail(400,"INVALID_SHIFT_PREVIEW");
+    const resolveDate=b.resolve_business_date!==undefined?str(b.resolve_business_date).trim():"";
+    if(b.resolve_business_date!==undefined&&!isIsoBusinessDate(resolveDate))return fail(400,"INVALID_BUSINESS_DATE");
     const keys:string[]=[],seen=new Set<string>();
     for(const item of rawKeys){
       if(typeof item!=="string"||!keyRe.test(item)||seen.has(item))return fail(400,"INVALID_SHIFT_PREVIEW");
       seen.add(item);keys.push(item);
     }
-    const groupMap=new Map<string,{employee_key:string;employee_code:string;full_name:string;business_date:string;selected_device_keys:string[];selected_sessions:Record<string,string>}>();
+    const groupMap=new Map<string,{employee_key:string;employee_code:string;full_name:string;business_date:string;selected_device_keys:string[];selected_sessions:Record<string,string>;unresolved_device_keys:string[];unresolved_sessions:Record<string,string>}>();
     const unresolvedTimeDevices:Body[]=[],skipped:Body[]=[];
     for(const dk of keys){
       const d=device(s,dk);
@@ -3670,13 +3688,26 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       if(!sess||!empCode){skipped.push({device_key:dk,serial:str(d.serial),reason:"PDA_IDLE_NO_SESSION"});continue;}
       const sv=deviceShiftView(s,d);
       if(!sv.shift_business_date){
-        unresolvedTimeDevices.push({device_key:dk,serial:str(d.serial),session:sess,employee_code:empCode,full_name:str(d.full_name),shift_status:sv.shift_status,shift_status_label:sv.shift_status_label});
+        if(!resolveDate){
+          unresolvedTimeDevices.push({device_key:dk,serial:str(d.serial),session:sess,employee_code:empCode,full_name:str(d.full_name),shift_status:sv.shift_status,shift_status_label:sv.shift_status_label,shift_time_verified:false});
+          continue;
+        }
+        const empKey=empCode.toLowerCase(),gKey=`${empKey}|${resolveDate}`;
+        let g=groupMap.get(gKey);
+        if(!g){
+          g={employee_key:empKey,employee_code:empCode,full_name:str(d.full_name),business_date:resolveDate,selected_device_keys:[],selected_sessions:{},unresolved_device_keys:[],unresolved_sessions:{}};
+          groupMap.set(gKey,g);
+        }
+        g.selected_device_keys.push(dk);
+        g.selected_sessions[dk]=sess;
+        g.unresolved_device_keys.push(dk);
+        g.unresolved_sessions[dk]=sess;
         continue;
       }
       const empKey=empCode.toLowerCase(),gKey=`${empKey}|${sv.shift_business_date}`;
       let g=groupMap.get(gKey);
       if(!g){
-        g={employee_key:empKey,employee_code:empCode,full_name:str(d.full_name),business_date:sv.shift_business_date,selected_device_keys:[],selected_sessions:{}};
+        g={employee_key:empKey,employee_code:empCode,full_name:str(d.full_name),business_date:sv.shift_business_date,selected_device_keys:[],selected_sessions:{},unresolved_device_keys:[],unresolved_sessions:{}};
         groupMap.set(gKey,g);
       }
       g.selected_device_keys.push(dk);
@@ -3687,8 +3718,12 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     const extraAffectedSet=new Set<string>();
     const empSet=new Set<string>();
     for(const g of groupMap.values()){
-      const allActive=activeDevicesForEmployeeDate(s,g.employee_key,g.business_date);
-      const allKeys=allActive.map(x=>str(x.device_key));
+      const allActive=activeDevicesForEmployeeDate(s,g.employee_key,g.business_date).filter(dev=>!reapproval(s,str(dev.device_key))&&!deleteRequest(s,str(dev.device_key)));
+      const allSessions:Record<string,string>={};
+      const allKeySet=new Set<string>();
+      for(const dev of allActive){const k=str(dev.device_key);allKeySet.add(k);allSessions[k]=str(dev.session);}
+      for(const k of g.unresolved_device_keys){allKeySet.add(k);allSessions[k]=g.unresolved_sessions[k];}
+      const allKeys=Array.from(allKeySet).sort();
       const selSet=new Set(g.selected_device_keys);
       const extraKeys=allKeys.filter(k=>!selSet.has(k));
       for(const k of allKeys)allAffectedSet.add(k);
@@ -3697,8 +3732,6 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       const sh=employeeShiftRow(s,g.employee_key,g.business_date);
       const curCode=sh?str(sh.shift_code):null;
       const curRev=sh?Number(sh.shift_revision||1):0;
-      const allSessions:Record<string,string>={};
-      for(const dev of allActive)allSessions[str(dev.device_key)]=str(dev.session);
       groups.push({
         employee_code:g.employee_code,
         full_name:g.full_name,
@@ -3712,12 +3745,15 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
         total_affected_devices:allKeys.length,
         selected_sessions:g.selected_sessions,
         all_sessions:allSessions,
+        unresolved_device_keys:g.unresolved_device_keys.slice().sort(),
+        unresolved_sessions:g.unresolved_sessions,
       });
     }
     groups.sort((x,y)=>str(x.employee_code).localeCompare(str(y.employee_code))||str(x.business_date).localeCompare(str(y.business_date)));
     return ok({
       timezone:SHIFT_TIMEZONE,
       allowed_shifts:[...SHIFT_CODES],
+      ...(resolveDate?{resolve_business_date:resolveDate}:{}),
       server_now_ms:Date.now(),
       summary:{
         selected_device_count:keys.length,
@@ -3737,155 +3773,166 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     const shiftCode=parseShiftCode(b.shift_code);
     if(!shiftCode)return fail(400,"INVALID_SHIFT_CODE");
     const reason=str(b.reason).trim().slice(0,300);
-    const resolveDate=b.resolve_business_date!==undefined?str(b.resolve_business_date).trim():"";
-    if(resolveDate&&!isIsoBusinessDate(resolveDate))return fail(400,"INVALID_BUSINESS_DATE");
-    const hasGroups=Array.isArray(b.groups),hasKeys=Array.isArray(b.device_keys);
-    if((!hasGroups&&!hasKeys)||(hasGroups&&hasKeys))return fail(400,"INVALID_SHIFT_CHANGE");
-    const idemRaw=str(b.idempotency_key).trim().slice(0,128);
-    const idemKey=idemRaw?("shift-change:"+idemRaw):"";
-    const reqSig={shift_code:shiftCode,groups:hasGroups?b.groups:undefined,device_keys:hasKeys?b.device_keys:undefined,resolve_business_date:resolveDate||undefined,reason};
-    if(idemKey){
-      const prev=first(s,"SELECT * FROM pdam_idempotency WHERE key=?",idemKey),hash=requestHash(reqSig);
-      if(prev){
-        if(str(prev.actor)!==actor||str(prev.operation)!=="shift-change"||str(prev.request_hash)!==hash)return fail(409,"IDEMPOTENCY_CONFLICT");
-        return {status:Number(prev.status),body:{...(JSON.parse(str(prev.response_json)) as Body),idempotent_replay:true}};
+    const idemRaw=str(b.idempotency_key).trim();
+    if(!idemRaw||idemRaw.length>128)return fail(400,"IDEMPOTENCY_KEY_REQUIRED");
+    if(b.device_keys!==undefined||!Array.isArray(b.groups))return fail(400,"SHIFT_PREVIEW_REQUIRED");
+    const rawGroups=b.groups as unknown[];
+    if(rawGroups.length<1||rawGroups.length>200)return fail(400,"INVALID_SHIFT_CHANGE");
+    type ValidatedShiftGroup={
+      employee_key:string;
+      employee_code:string;
+      business_date:string;
+      expected_shift_revision:number;
+      expected_device_keys:string[];
+      expected_sessions:Record<string,string>;
+      resolve_device_keys:string[];
+    };
+    const validatedGroups:ValidatedShiftGroup[]=[];
+    const seenGroup=new Set<string>();
+    const seenDevicesAcrossGroups=new Set<string>();
+    // Validate EVERY group structurally BEFORE checking DB or performing ANY write.
+    for(const item of rawGroups){
+      if(!item||typeof item!=="object"||Array.isArray(item))return fail(400,"INVALID_SHIFT_CHANGE");
+      const g=item as Body;
+      const empRaw=str(g.employee_code).trim(),bd=str(g.business_date).trim();
+      if(!employeeLookupRe.test(empRaw)||!isIsoBusinessDate(bd))return fail(400,"INVALID_SHIFT_CHANGE");
+      const expRev=int(g.expected_shift_revision);
+      if(expRev<0)return fail(400,"EXPECTED_SHIFT_REVISION_REQUIRED");
+      if(!Array.isArray(g.expected_device_keys)||g.expected_device_keys.length<1||g.expected_device_keys.length>200)return fail(400,"EXPECTED_DEVICE_KEYS_REQUIRED");
+      const expKeySet=new Set<string>();
+      for(const k of g.expected_device_keys){
+        if(typeof k!=="string"||!keyRe.test(k)||expKeySet.has(k))return fail(400,"INVALID_EXPECTED_DEVICE_KEYS");
+        expKeySet.add(k);
       }
+      if(!g.expected_sessions||typeof g.expected_sessions!=="object"||Array.isArray(g.expected_sessions))return fail(400,"EXPECTED_SESSIONS_REQUIRED");
+      const sessEntries=Object.entries(g.expected_sessions as Body);
+      if(sessEntries.length!==expKeySet.size)return fail(400,"EXPECTED_SESSIONS_MISMATCH");
+      const expSessions:Record<string,string>={};
+      for(const [dk,sessVal] of sessEntries){
+        if(!expKeySet.has(dk)||typeof sessVal!=="string"||!sessVal.trim()||sessVal.length>128)return fail(400,"INVALID_EXPECTED_SESSIONS");
+        expSessions[dk]=sessVal;
+      }
+      const resolveKeys:string[]=[];
+      if(g.resolve_device_keys!==undefined){
+        if(!Array.isArray(g.resolve_device_keys)||g.resolve_device_keys.length>expKeySet.size)return fail(400,"INVALID_RESOLVE_DEVICE_KEYS");
+        const rSet=new Set<string>();
+        for(const rk of g.resolve_device_keys){
+          if(typeof rk!=="string"||!expKeySet.has(rk)||rSet.has(rk))return fail(400,"INVALID_RESOLVE_DEVICE_KEYS");
+          rSet.add(rk);resolveKeys.push(rk);
+        }
+      }
+      const emp=employee(s,empRaw);
+      const canonical=emp?str(emp.employee_code):empRaw;
+      const empKey=canonical.toLowerCase(),gId=`${empKey}|${bd}`;
+      if(seenGroup.has(gId))return fail(400,"DUPLICATE_SHIFT_GROUP");
+      seenGroup.add(gId);
+      for(const dk of expKeySet){
+        if(seenDevicesAcrossGroups.has(dk))return fail(400,"DUPLICATE_DEVICE_IN_SHIFT_GROUPS");
+        seenDevicesAcrossGroups.add(dk);
+      }
+      validatedGroups.push({
+        employee_key:empKey,
+        employee_code:canonical,
+        business_date:bd,
+        expected_shift_revision:expRev,
+        expected_device_keys:Array.from(expKeySet).sort(),
+        expected_sessions:expSessions,
+        resolve_device_keys:resolveKeys.sort(),
+      });
+    }
+    const idemKey="shift-change:"+idemRaw;
+    const reqSig={shift_code:shiftCode,groups:validatedGroups,reason};
+    const prevIdem=first(s,"SELECT * FROM pdam_idempotency WHERE key=?",idemKey),sigHash=requestHash(reqSig);
+    if(prevIdem){
+      if(str(prevIdem.actor)!==actor||str(prevIdem.operation)!=="shift-change"||str(prevIdem.request_hash)!==sigHash)return fail(409,"IDEMPOTENCY_CONFLICT");
+      return {status:Number(prevIdem.status),body:{...(JSON.parse(str(prevIdem.response_json)) as Body),idempotent_replay:true}};
     }
     const now=Date.now();
-    const updatedGroups:Body[]=[],noopGroups:Body[]=[],skippedGroups:Body[]=[],skippedDevices:Body[]=[];
+    const updatedGroups:Body[]=[],noopGroups:Body[]=[],skippedGroups:Body[]=[];
     const affectedDeviceKeys=new Set<string>();
-    if(hasGroups){
-      const rawGroups=b.groups as unknown[];
-      if(rawGroups.length<1||rawGroups.length>200)return fail(400,"INVALID_SHIFT_CHANGE");
-      const seenGroup=new Set<string>();
-      for(const item of rawGroups){
-        if(!item||typeof item!=="object"||Array.isArray(item))return fail(400,"INVALID_SHIFT_CHANGE");
-        const g=item as Body;
-        const empRaw=str(g.employee_code).trim(),bd=str(g.business_date).trim();
-        if(!employeeLookupRe.test(empRaw)||!isIsoBusinessDate(bd))return fail(400,"INVALID_SHIFT_CHANGE");
-        const emp=employee(s,empRaw);
-        const canonical=emp?str(emp.employee_code):empRaw;
-        const empKey=canonical.toLowerCase(),gId=`${empKey}|${bd}`;
-        if(seenGroup.has(gId))return fail(400,"DUPLICATE_SHIFT_GROUP");
-        seenGroup.add(gId);
-        // Validate expected_sessions if provided
-        if(g.expected_sessions!==undefined){
-          if(!g.expected_sessions||typeof g.expected_sessions!=="object"||Array.isArray(g.expected_sessions))return fail(400,"INVALID_SHIFT_CHANGE");
-          let mismatch=false;
-          for(const [dk,expSess] of Object.entries(g.expected_sessions as Body)){
-            if(!keyRe.test(dk)||typeof expSess!=="string"||!expSess){return fail(400,"INVALID_SHIFT_CHANGE");}
-            const dev=device(s,dk);
-            if(!dev||str(dev.session)!==expSess||str(dev.employee).toLowerCase()!==empKey){mismatch=true;break;}
-            const lss=sessionShiftRow(s,expSess);
-            if(!lss||str(lss.business_date)!==bd){mismatch=true;break;}
+    for(const g of validatedGroups){
+      const resolveSet=new Set(g.resolve_device_keys);
+      let groupSkipReason="";
+      let groupSkipExtra:Body={};
+      // 1. Verify every expected device is eligible, active, same MNV, exact same session, and resolution state matches preview.
+      for(const dk of g.expected_device_keys){
+        const dev=device(s,dk);
+        if(!dev||reapproval(s,dk)||deleteRequest(s,dk)){groupSkipReason="DEVICE_NOT_ELIGIBLE";groupSkipExtra={device_key:dk};break;}
+        const curSess=str(dev.session),curEmp=str(dev.employee);
+        if(!curSess||curSess!==g.expected_sessions[dk]||curEmp.toLowerCase()!==g.employee_key){
+          groupSkipReason="DEVICE_SESSION_CHANGED";groupSkipExtra={device_key:dk};break;
+        }
+        const sv=deviceShiftView(s,dev);
+        if(resolveSet.has(dk)){
+          if(sv.shift_business_date!==null){
+            groupSkipReason="UNRESOLVED_DEVICE_ALREADY_RESOLVED";groupSkipExtra={device_key:dk,current_business_date:sv.shift_business_date};break;
           }
-          if(mismatch){
-            skippedGroups.push({employee_code:canonical,business_date:bd,reason:"DEVICE_SESSION_CHANGED"});
-            continue;
-          }
-        }
-        const activeDevs=activeDevicesForEmployeeDate(s,empKey,bd);
-        if(g.expected_device_keys!==undefined){
-          if(!Array.isArray(g.expected_device_keys))return fail(400,"INVALID_SHIFT_CHANGE");
-          const expKeys=(g.expected_device_keys as unknown[]).map(x=>str(x)).sort();
-          const curKeys=activeDevs.map(x=>str(x.device_key)).sort();
-          if(expKeys.length!==curKeys.length||expKeys.some((k,i)=>k!==curKeys[i])){
-            skippedGroups.push({employee_code:canonical,business_date:bd,reason:"GROUP_MEMBERSHIP_CHANGED",current_device_keys:curKeys});
-            continue;
-          }
-        }
-        if(activeDevs.length===0&&!employeeShiftRow(s,empKey,bd)){
-          skippedGroups.push({employee_code:canonical,business_date:bd,reason:"NO_ACTIVE_SESSION"});
-          continue;
-        }
-        const curSh=employeeShiftRow(s,empKey,bd);
-        const curRev=curSh?Number(curSh.shift_revision||1):0;
-        const curCode=curSh?str(curSh.shift_code):"";
-        if(g.expected_shift_revision!==undefined){
-          const expRev=int(g.expected_shift_revision);
-          if(expRev<0)return fail(400,"INVALID_SHIFT_CHANGE");
-          if(expRev!==curRev){
-            skippedGroups.push({employee_code:canonical,business_date:bd,reason:"SHIFT_REVISION_CONFLICT",current_shift_code:curCode||null,current_shift_revision:curRev});
-            continue;
-          }
-        }
-        if(curCode===shiftCode){
-          noopGroups.push({employee_code:canonical,business_date:bd,shift_code:shiftCode,shift_label:shiftLabel(shiftCode),shift_revision:curRev,affected_device_keys:activeDevs.map(x=>str(x.device_key))});
-          continue;
-        }
-        const nextRev=curRev+1;
-        if(curSh){
-          q.exec("UPDATE pdam_employee_shift SET shift_code=?,shift_revision=?,source='MANAGER',updated_by=?,updated_at=? WHERE employee_key=? AND business_date=?",shiftCode,nextRev,actor,now,empKey,bd);
         }else{
-          q.exec("INSERT INTO pdam_employee_shift(employee_key,employee_code,business_date,shift_code,shift_revision,source,updated_by,updated_at,created_at) VALUES(?,?,?,?,1,'MANAGER',?,?,?)",empKey,canonical,bd,shiftCode,actor,now,now);
-        }
-        q.exec("UPDATE pdam_loan_session_shift SET shift_status='ASSIGNED',updated_at=? WHERE employee_key=? AND business_date=? AND ended_at=0",now,empKey,bd);
-        const bumped=bumpDevicesForEmployeeDate(s,empKey,bd);
-        for(const dk of bumped)affectedDeviceKeys.add(dk);
-        auditShiftChange(s,actor,"MANAGER_SHIFT_CHANGE",empKey,canonical,bd,curCode,shiftCode,curRev,nextRev,idemRaw,reason,{affected_device_keys:bumped},now);
-        updatedGroups.push({employee_code:canonical,business_date:bd,previous_shift_code:curCode||null,new_shift_code:shiftCode,new_shift_label:shiftLabel(shiftCode),previous_shift_revision:curRev,new_shift_revision:nextRev,affected_device_keys:bumped});
-      }
-    }else{
-      const rawKeys=b.device_keys as unknown[];
-      if(rawKeys.length<1||rawKeys.length>200)return fail(400,"INVALID_SHIFT_CHANGE");
-      const keys:string[]=[],seen=new Set<string>();
-      for(const item of rawKeys){
-        if(typeof item!=="string"||!keyRe.test(item)||seen.has(item))return fail(400,"INVALID_SHIFT_CHANGE");
-        seen.add(item);keys.push(item);
-      }
-      const groupMap=new Map<string,{employee_key:string;employee_code:string;business_date:string;resolved_sessions:string[]}>();
-      for(const dk of keys){
-        const d=device(s,dk);
-        if(!d){skippedDevices.push({device_key:dk,reason:"PDA_NOT_REGISTERED"});continue;}
-        if(reapproval(s,dk)){skippedDevices.push({device_key:dk,serial:str(d.serial),reason:"PDA_REAPPROVAL_PENDING"});continue;}
-        if(deleteRequest(s,dk)){skippedDevices.push({device_key:dk,serial:str(d.serial),reason:"PDA_DELETE_PENDING"});continue;}
-        const sess=str(d.session),empCode=str(d.employee);
-        if(!sess||!empCode){skippedDevices.push({device_key:dk,serial:str(d.serial),reason:"PDA_IDLE_NO_SESSION"});continue;}
-        const sv=deviceShiftView(s,d);
-        let bd=sv.shift_business_date||"";
-        let resolvedThis=false;
-        if(!bd){
-          if(!resolveDate){skippedDevices.push({device_key:dk,serial:str(d.serial),session:sess,employee_code:empCode,reason:"SHIFT_BUSINESS_DATE_UNVERIFIED"});continue;}
-          bd=resolveDate;resolvedThis=true;
-        }
-        const empKey=empCode.toLowerCase(),gId=`${empKey}|${bd}`;
-        let g=groupMap.get(gId);
-        if(!g){g={employee_key:empKey,employee_code:empCode,business_date:bd,resolved_sessions:[]};groupMap.set(gId,g);}
-        if(resolvedThis)g.resolved_sessions.push(sess);
-      }
-      for(const g of groupMap.values()){
-        // Bind any Manager-resolved unverified offline sessions to this business_date
-        for(const sessId of g.resolved_sessions){
-          const existingLss=sessionShiftRow(s,sessId);
-          if(existingLss){
-            q.exec("UPDATE pdam_loan_session_shift SET business_date=?,time_verified=1,shift_status='ASSIGNED',updated_at=? WHERE session_id=?",g.business_date,now,sessId);
-          }else{
-            const devRow=first(s,"SELECT device_key,borrowed_at FROM pdam_device WHERE session=?",sessId);
-            if(devRow){
-              q.exec("INSERT INTO pdam_loan_session_shift(session_id,device_key,employee_key,employee_code,business_date,shift_status,time_verified,continued_from_previous_day,started_at,ended_at,end_time_verified,source,created_at,updated_at) VALUES(?,?,?,?,?,'ASSIGNED',1,0,?,0,0,'MANAGER_RESOLVED',?,?)",sessId,str(devRow.device_key),g.employee_key,g.employee_code,g.business_date,Number(devRow.borrowed_at||now),now,now);
-            }
+          if(sv.shift_business_date!==g.business_date){
+            groupSkipReason="DEVICE_SESSION_CHANGED";groupSkipExtra={device_key:dk,current_business_date:sv.shift_business_date};break;
           }
         }
-        const curSh=employeeShiftRow(s,g.employee_key,g.business_date);
-        const curRev=curSh?Number(curSh.shift_revision||1):0;
-        const curCode=curSh?str(curSh.shift_code):"";
-        if(curCode===shiftCode&&g.resolved_sessions.length===0){
-          const activeDevs=activeDevicesForEmployeeDate(s,g.employee_key,g.business_date);
-          noopGroups.push({employee_code:g.employee_code,business_date:g.business_date,shift_code:shiftCode,shift_label:shiftLabel(shiftCode),shift_revision:curRev,affected_device_keys:activeDevs.map(x=>str(x.device_key))});
-          continue;
-        }
-        const nextRev=curCode===shiftCode?curRev:curRev+1;
-        if(curSh){
-          if(curCode!==shiftCode)q.exec("UPDATE pdam_employee_shift SET shift_code=?,shift_revision=?,source='MANAGER',updated_by=?,updated_at=? WHERE employee_key=? AND business_date=?",shiftCode,nextRev,actor,now,g.employee_key,g.business_date);
-        }else{
-          q.exec("INSERT INTO pdam_employee_shift(employee_key,employee_code,business_date,shift_code,shift_revision,source,updated_by,updated_at,created_at) VALUES(?,?,?,?,1,'MANAGER',?,?,?)",g.employee_key,g.employee_code,g.business_date,shiftCode,actor,now,now);
-        }
-        q.exec("UPDATE pdam_loan_session_shift SET shift_status='ASSIGNED',updated_at=? WHERE employee_key=? AND business_date=? AND ended_at=0",now,g.employee_key,g.business_date);
-        const bumped=bumpDevicesForEmployeeDate(s,g.employee_key,g.business_date);
-        for(const dk of bumped)affectedDeviceKeys.add(dk);
-        auditShiftChange(s,actor,g.resolved_sessions.length>0?"MANAGER_SHIFT_RESOLVE_CHANGE":"MANAGER_SHIFT_CHANGE",g.employee_key,g.employee_code,g.business_date,curCode,shiftCode,curRev,nextRev,idemRaw,reason,{affected_device_keys:bumped,resolved_sessions:g.resolved_sessions},now);
-        updatedGroups.push({employee_code:g.employee_code,business_date:g.business_date,previous_shift_code:curCode||null,new_shift_code:shiftCode,new_shift_label:shiftLabel(shiftCode),previous_shift_revision:curRev,new_shift_revision:nextRev,affected_device_keys:bumped});
       }
+      if(groupSkipReason){
+        skippedGroups.push({employee_code:g.employee_code,business_date:g.business_date,reason:groupSkipReason,...groupSkipExtra});
+        continue;
+      }
+      // 2. Verify exact two-way membership of the group (including any extra devices outside Manager's selection!).
+      const currentBoundDevs=activeDevicesForEmployeeDate(s,g.employee_key,g.business_date).filter(dev=>!reapproval(s,str(dev.device_key))&&!deleteRequest(s,str(dev.device_key)));
+      const currentUnionSet=new Set<string>(currentBoundDevs.map(dev=>str(dev.device_key)));
+      for(const rk of g.resolve_device_keys)currentUnionSet.add(rk);
+      const currentUnionKeys=Array.from(currentUnionSet).sort();
+      if(currentUnionKeys.length!==g.expected_device_keys.length||currentUnionKeys.some((k,i)=>k!==g.expected_device_keys[i])){
+        skippedGroups.push({employee_code:g.employee_code,business_date:g.business_date,reason:"GROUP_MEMBERSHIP_CHANGED",current_device_keys:currentUnionKeys});
+        continue;
+      }
+      // 3. Verify shift revision matches preview exactly.
+      const curSh=employeeShiftRow(s,g.employee_key,g.business_date);
+      const curRev=curSh?Number(curSh.shift_revision||1):0;
+      const curCode=curSh?str(curSh.shift_code):"";
+      if(g.expected_shift_revision!==curRev){
+        skippedGroups.push({employee_code:g.employee_code,business_date:g.business_date,reason:"SHIFT_REVISION_CONFLICT",current_shift_code:curCode||null,current_shift_revision:curRev});
+        continue;
+      }
+      // 4. All preconditions for this group passed -> apply atomically.
+      if(curCode===shiftCode&&g.resolve_device_keys.length===0){
+        noopGroups.push({employee_code:g.employee_code,business_date:g.business_date,shift_code:shiftCode,shift_label:shiftLabel(shiftCode),shift_revision:curRev,affected_device_keys:currentUnionKeys});
+        continue;
+      }
+      // Bind Manager-confirmed business date for unresolved sessions WITHOUT marking event time as verified!
+      for(const rk of g.resolve_device_keys){
+        const sessId=g.expected_sessions[rk];
+        const existingLss=sessionShiftRow(s,sessId);
+        if(existingLss){
+          q.exec("UPDATE pdam_loan_session_shift SET business_date=?,business_date_source='MANAGER_CONFIRMED',time_verified=0,shift_status='ASSIGNED',updated_at=? WHERE session_id=?",g.business_date,now,sessId);
+        }else{
+          q.exec("INSERT INTO pdam_loan_session_shift(session_id,device_key,employee_key,employee_code,business_date,business_date_source,shift_status,time_verified,continued_from_previous_day,started_at,ended_at,end_time_verified,source,created_at,updated_at) VALUES(?,?,?,?,?,'MANAGER_CONFIRMED','ASSIGNED',0,0,0,0,0,'MANAGER_RESOLVED',?,?)",sessId,rk,g.employee_key,g.employee_code,g.business_date,now,now);
+        }
+      }
+      const shiftChanged=curCode!==shiftCode;
+      const nextRev=shiftChanged?curRev+1:curRev;
+      if(curSh){
+        if(shiftChanged)q.exec("UPDATE pdam_employee_shift SET shift_code=?,shift_revision=?,source='MANAGER',updated_by=?,updated_at=? WHERE employee_key=? AND business_date=?",shiftCode,nextRev,actor,now,g.employee_key,g.business_date);
+      }else{
+        q.exec("INSERT INTO pdam_employee_shift(employee_key,employee_code,business_date,shift_code,shift_revision,source,updated_by,updated_at,created_at) VALUES(?,?,?,?,1,'MANAGER',?,?,?)",g.employee_key,g.employee_code,g.business_date,shiftCode,actor,now,now);
+      }
+      q.exec("UPDATE pdam_loan_session_shift SET shift_status='ASSIGNED',updated_at=? WHERE employee_key=? AND business_date=? AND ended_at=0",now,g.employee_key,g.business_date);
+      const bumped=bumpDevicesForEmployeeDate(s,g.employee_key,g.business_date);
+      for(const dk of bumped)affectedDeviceKeys.add(dk);
+      const auditAction=g.resolve_device_keys.length>0?(shiftChanged?"MANAGER_SHIFT_RESOLVE_CHANGE":"MANAGER_SHIFT_RESOLVE_BIND"):"MANAGER_SHIFT_CHANGE";
+      auditShiftChange(s,actor,auditAction,g.employee_key,g.employee_code,g.business_date,curCode,shiftCode,curRev,nextRev,idemRaw,reason,{affected_device_keys:bumped,resolved_device_keys:g.resolve_device_keys},now);
+      updatedGroups.push({
+        employee_code:g.employee_code,
+        business_date:g.business_date,
+        previous_shift_code:curCode||null,
+        new_shift_code:shiftCode,
+        new_shift_label:shiftLabel(shiftCode),
+        previous_shift_revision:curRev,
+        new_shift_revision:nextRev,
+        shift_revision_unchanged:!shiftChanged,
+        affected_device_keys:bumped,
+        ...(g.resolve_device_keys.length>0?{resolved_device_keys:g.resolve_device_keys}:{}),
+      });
     }
     const resp=ok({
       shift_code:shiftCode,
@@ -3893,11 +3940,10 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       updated_groups:updatedGroups,
       noop_groups:noopGroups,
       skipped_groups:skippedGroups,
-      skipped_devices:skippedDevices,
       affected_device_keys:Array.from(affectedDeviceKeys).sort(),
       idempotent_replay:false,
     });
-    if(idemKey)storeIdempotent(s,actor,"shift-change",reqSig,idemKey,resp);
+    storeIdempotent(s,actor,"shift-change",reqSig,idemKey,resp);
     return resp;
   }
   if(operation==="return"){
@@ -4376,6 +4422,7 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
       shift_preview:{
         business_date:day.business_date,
         continued_from_previous_day:day.continued_from_previous_day,
+        history_status:day.history_status,
         shift_code:shiftCode,
         shift_label:shiftLabel(shiftCode),
         shift_revision:sh?Number(sh.shift_revision||1):0,
@@ -4988,31 +5035,23 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
         createShiftCode=requestedShift;
       }
     }else{
-      const trustedOffline=b.time_trusted===true&&isTrustedOfflineTimestamp(b.borrowed_at,now);
-      if(trustedOffline){
-        const day=resolveBusinessDayForLogin(s,empKey,b.borrowed_at as number);
-        resolvedBusinessDate=day.business_date;
-        resolvedContinued=day.continued_from_previous_day;
-        resolvedTimeVerified=true;
-        const existingSh=employeeShiftRow(s,empKey,resolvedBusinessDate);
-        if(!existingSh&&requestedShift){
-          createShiftCode=requestedShift;
-        }
-      }else{
-        resolvedBusinessDate="";
-        resolvedContinued=false;
-        resolvedTimeVerified=false;
-      }
+      // Offline borrow has no server-verifiable timestamp proof: never trust client time_trusted or borrowed_at.
+      // Keep offline borrow admitted; stay PENDING_SHIFT_VERIFICATION and never mint shift from client payload.
+      verifyOfflineEventTime(b.borrowed_at,b.time_trusted);
+      resolvedBusinessDate="";
+      resolvedContinued=false;
+      resolvedTimeVerified=false;
     }
     const session=offline?requested:crypto.randomUUID();
     if(createShiftCode&&resolvedBusinessDate){
-      q.exec("INSERT INTO pdam_employee_shift(employee_key,employee_code,business_date,shift_code,shift_revision,source,updated_by,updated_at,created_at) VALUES(?,?,?,?,1,?,?,?,?)",empKey,canonical,resolvedBusinessDate,createShiftCode,offline?"OFFLINE_LAUNCHER":"LAUNCHER",key,now,now);
-      auditShiftChange(s,key,offline?"OFFLINE_LAUNCHER_FIRST_SELECT":"LAUNCHER_FIRST_SELECT",empKey,canonical,resolvedBusinessDate,"",createShiftCode,0,1,"","first shift selection on borrow",{device_key:key,session},now);
+      q.exec("INSERT INTO pdam_employee_shift(employee_key,employee_code,business_date,shift_code,shift_revision,source,updated_by,updated_at,created_at) VALUES(?,?,?,?,1,?,?,?,?)",empKey,canonical,resolvedBusinessDate,createShiftCode,"LAUNCHER",key,now,now);
+      auditShiftChange(s,key,"LAUNCHER_FIRST_SELECT",empKey,canonical,resolvedBusinessDate,"",createShiftCode,0,1,"","first shift selection on borrow",{device_key:key,session},now);
     }
     const activeShiftAfter=resolvedBusinessDate?employeeShiftRow(s,empKey,resolvedBusinessDate):undefined;
     const lssStatus=!resolvedTimeVerified?"PENDING_SHIFT_VERIFICATION":(activeShiftAfter?"ASSIGNED":"PENDING_SELECTION");
-    const startedAt=offline&&resolvedTimeVerified?(b.borrowed_at as number):now;
-    q.exec("INSERT OR REPLACE INTO pdam_loan_session_shift(session_id,device_key,employee_key,employee_code,business_date,shift_status,time_verified,continued_from_previous_day,started_at,ended_at,end_time_verified,source,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,0,0,?,?,?)",session,key,empKey,canonical,resolvedBusinessDate,lssStatus,resolvedTimeVerified?1:0,resolvedContinued?1:0,startedAt,offline?"OFFLINE":"ONLINE",now,now);
+    const lssDateSource=!resolvedTimeVerified?"UNVERIFIED":"SERVER_ONLINE";
+    const startedAt=resolvedTimeVerified?now:0;
+    q.exec("INSERT OR IGNORE INTO pdam_loan_session_shift(session_id,device_key,employee_key,employee_code,business_date,business_date_source,shift_status,time_verified,continued_from_previous_day,started_at,ended_at,end_time_verified,source,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,0,0,?,?,?)",session,key,empKey,canonical,resolvedBusinessDate,lssDateSource,lssStatus,resolvedTimeVerified?1:0,resolvedContinued?1:0,startedAt,offline?"OFFLINE":"ONLINE",now,now);
     const next={...d,session,employee:canonical,full_name:str(e.display_name),contractor:str(e.contractor_name)};
     const rev=addLoanEvent(s,next,false,now),stateRev=bump(s),sessionRev=Number(d.session_revision||0)+1;
     q.exec("UPDATE pdam_device SET session=?,employee=?,full_name=?,contractor=?,borrowed_at=?,loan_rev=?,return_pending=0,conflict_session='',conflict_employee='',conflict_reason='',conflict_discard=0,session_revision=?,state_rev=? WHERE device_key=?",
