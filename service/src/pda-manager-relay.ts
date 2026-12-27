@@ -225,7 +225,19 @@ function init(s:DurableObjectState){
   if(!hasColumn(s,"pdam_notice_target","revoke_reason"))q.exec("ALTER TABLE pdam_notice_target ADD COLUMN revoke_reason TEXT NOT NULL DEFAULT ''");
   if(!hasColumn(s,"pdam_notice_target","revoked_ack_at"))q.exec("ALTER TABLE pdam_notice_target ADD COLUMN revoked_ack_at INTEGER NOT NULL DEFAULT 0");
   if(!hasColumn(s,"pdam_notice_target","revoke_revision"))q.exec("ALTER TABLE pdam_notice_target ADD COLUMN revoke_revision INTEGER NOT NULL DEFAULT 0");
+  if(!hasColumn(s,"pdam_notice_target","display_state"))q.exec("ALTER TABLE pdam_notice_target ADD COLUMN display_state TEXT NOT NULL DEFAULT ''");
+  if(!hasColumn(s,"pdam_notice_target","display_reason"))q.exec("ALTER TABLE pdam_notice_target ADD COLUMN display_reason TEXT NOT NULL DEFAULT ''");
+  if(!hasColumn(s,"pdam_notice_target","display_surface"))q.exec("ALTER TABLE pdam_notice_target ADD COLUMN display_surface TEXT NOT NULL DEFAULT ''");
+  if(!hasColumn(s,"pdam_notice_target","display_updated_at"))q.exec("ALTER TABLE pdam_notice_target ADD COLUMN display_updated_at INTEGER NOT NULL DEFAULT 0");
   q.exec("CREATE INDEX IF NOT EXISTS pdam_notice_device ON pdam_notice_target(device_key,dismissed_at)");
+  // PACK 6 G3: Shared shift per (canonical MNV, Vietnam business date), session link, audit, and permission report.
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_employee_shift(employee_key TEXT NOT NULL,employee_code TEXT NOT NULL,business_date TEXT NOT NULL,shift_code TEXT NOT NULL CHECK(shift_code IN ('CA_1','CA_2','CA_HC')),shift_revision INTEGER NOT NULL DEFAULT 1,source TEXT NOT NULL DEFAULT 'LAUNCHER',updated_by TEXT NOT NULL DEFAULT '',updated_at INTEGER NOT NULL,created_at INTEGER NOT NULL,PRIMARY KEY(employee_key,business_date))");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_loan_session_shift(session_id TEXT PRIMARY KEY,device_key TEXT NOT NULL,employee_key TEXT NOT NULL,employee_code TEXT NOT NULL,business_date TEXT NOT NULL DEFAULT '',shift_status TEXT NOT NULL DEFAULT 'UNASSIGNED',time_verified INTEGER NOT NULL DEFAULT 1,continued_from_previous_day INTEGER NOT NULL DEFAULT 0,started_at INTEGER NOT NULL,ended_at INTEGER NOT NULL DEFAULT 0,end_time_verified INTEGER NOT NULL DEFAULT 0,source TEXT NOT NULL DEFAULT 'ONLINE',created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL)");
+  q.exec("CREATE INDEX IF NOT EXISTS pdam_lss_emp_ended ON pdam_loan_session_shift(employee_key,ended_at DESC)");
+  q.exec("CREATE INDEX IF NOT EXISTS pdam_lss_device ON pdam_loan_session_shift(device_key,started_at DESC)");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_shift_audit(audit_id TEXT PRIMARY KEY,at INTEGER NOT NULL,actor TEXT NOT NULL,action TEXT NOT NULL,employee_key TEXT NOT NULL,employee_code TEXT NOT NULL,business_date TEXT NOT NULL,previous_shift TEXT NOT NULL DEFAULT '',new_shift TEXT NOT NULL,previous_revision INTEGER NOT NULL DEFAULT 0,new_revision INTEGER NOT NULL DEFAULT 1,idempotency_key TEXT NOT NULL DEFAULT '',reason TEXT NOT NULL DEFAULT '',detail_json TEXT NOT NULL DEFAULT '{}')");
+  q.exec("CREATE INDEX IF NOT EXISTS pdam_shift_audit_emp ON pdam_shift_audit(employee_key,business_date,at DESC)");
+  q.exec("CREATE TABLE IF NOT EXISTS pdam_device_permission_report(device_key TEXT PRIMARY KEY,credential_hash TEXT NOT NULL,report_hash TEXT NOT NULL,report_revision INTEGER NOT NULL DEFAULT 1,mode TEXT NOT NULL,missing_badge_count INTEGER NOT NULL DEFAULT 0,notice_last_reason TEXT NOT NULL DEFAULT '',items_json TEXT NOT NULL DEFAULT '[]',exceptions_json TEXT NOT NULL DEFAULT '',reported_at INTEGER NOT NULL,updated_at INTEGER NOT NULL)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_apk(job_id TEXT PRIMARY KEY,actor TEXT NOT NULL,package_name TEXT NOT NULL,version_code INTEGER NOT NULL,sha256 TEXT NOT NULL,cert_hash TEXT NOT NULL,byte_size INTEGER NOT NULL,expires_at INTEGER NOT NULL,dispatched INTEGER NOT NULL DEFAULT 0,cancelled INTEGER NOT NULL DEFAULT 0,targets_json TEXT NOT NULL)");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_apk_chunk(job_id TEXT NOT NULL,chunk_index INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(job_id,chunk_index))");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_apk_target(job_id TEXT NOT NULL,device_key TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',error_code TEXT NOT NULL DEFAULT '',PRIMARY KEY(job_id,device_key))");
@@ -830,6 +842,230 @@ function updateLauncherCapabilities(s:DurableObjectState,d:Row,b:Body,now:number
     nextMode,nextHealth,nextLock,nextHome,nextGuard,now,rev,str(d.device_key),
   );
 }
+// ---- PACK 6 G3: Shift, Permission Report, and Notice Display Status helpers ----
+const SHIFT_CODES=["CA_1","CA_2","CA_HC"] as const;
+type ShiftCode=typeof SHIFT_CODES[number];
+const SHIFT_LABELS:Record<ShiftCode,string>={CA_1:"Ca 1",CA_2:"Ca 2",CA_HC:"Ca HC"};
+const SHIFT_TIMEZONE="Asia/Ho_Chi_Minh";
+const VN_OFFSET_MS=7*3600_000;
+const SHIFT_CONTINUATION_WINDOW_MS=3_600_000;
+const SHIFT_CONTINUATION_CUTOFF_HOUR_VN=5;
+const SHIFT_MIN_VALID_EPOCH_MS=Date.UTC(2020,0,1);
+const SHIFT_MAX_FUTURE_SKEW_MS=120_000;
+const SHIFT_MAX_OFFLINE_AGE_MS=7*86_400_000;
+function parseShiftCode(raw:unknown):ShiftCode|null{
+  if(raw==="CA_1"||raw==="CA_2"||raw==="CA_HC")return raw;
+  return null;
+}
+function shiftLabel(code:unknown):string|null{
+  if(code==="CA_1"||code==="CA_2"||code==="CA_HC")return SHIFT_LABELS[code];
+  return null;
+}
+function isIsoBusinessDate(raw:unknown):raw is string{
+  if(typeof raw!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(raw))return false;
+  const y=Number(raw.slice(0,4)),m=Number(raw.slice(5,7)),d=Number(raw.slice(8,10));
+  if(y<2020||y>2100||m<1||m>12||d<1||d>31)return false;
+  const dt=new Date(Date.UTC(y,m-1,d));
+  return dt.getUTCFullYear()===y&&dt.getUTCMonth()===m-1&&dt.getUTCDate()===d;
+}
+function vnTimeParts(utcMs:number){
+  const shifted=new Date(utcMs+VN_OFFSET_MS);
+  const y=shifted.getUTCFullYear(),m=String(shifted.getUTCMonth()+1).padStart(2,"0"),d=String(shifted.getUTCDate()).padStart(2,"0");
+  return {date:`${y}-${m}-${d}`,hour:shifted.getUTCHours()};
+}
+function previousBusinessDate(ymd:string):string{
+  const y=Number(ymd.slice(0,4)),m=Number(ymd.slice(5,7)),d=Number(ymd.slice(8,10));
+  const prev=new Date(Date.UTC(y,m-1,d-1));
+  return `${prev.getUTCFullYear()}-${String(prev.getUTCMonth()+1).padStart(2,"0")}-${String(prev.getUTCDate()).padStart(2,"0")}`;
+}
+function isTrustedOfflineTimestamp(atMs:unknown,nowMs:number):atMs is number{
+  return typeof atMs==="number"&&Number.isSafeInteger(atMs)&&atMs>=SHIFT_MIN_VALID_EPOCH_MS&&atMs<=nowMs+SHIFT_MAX_FUTURE_SKEW_MS&&(nowMs-atMs)<=SHIFT_MAX_OFFLINE_AGE_MS;
+}
+function latestClosedSessionAnchor(s:DurableObjectState,employeeKey:string):{business_date:string;ended_at:number}|null{
+  const row=first(s,"SELECT business_date,ended_at FROM pdam_loan_session_shift WHERE employee_key=? AND ended_at>0 AND end_time_verified=1 ORDER BY ended_at DESC,rowid DESC LIMIT 1",employeeKey);
+  if(!row)return null;
+  const bd=str(row.business_date),endedAt=Number(row.ended_at||0);
+  if(!isIsoBusinessDate(bd)||endedAt<=0)return null;
+  return {business_date:bd,ended_at:endedAt};
+}
+function resolveBusinessDayForLogin(s:DurableObjectState,employeeKey:string,loginMs:number):{business_date:string;continued_from_previous_day:boolean}{
+  const parts=vnTimeParts(loginMs),today=parts.date;
+  const latest=latestClosedSessionAnchor(s,employeeKey);
+  if(!latest)return {business_date:today,continued_from_previous_day:false};
+  const yesterday=previousBusinessDate(today),diff=loginMs-latest.ended_at;
+  if(parts.hour<SHIFT_CONTINUATION_CUTOFF_HOUR_VN&&latest.business_date===yesterday&&diff>=0&&diff<SHIFT_CONTINUATION_WINDOW_MS){
+    return {business_date:yesterday,continued_from_previous_day:true};
+  }
+  return {business_date:today,continued_from_previous_day:false};
+}
+function employeeShiftRow(s:DurableObjectState,employeeKey:string,businessDate:string){
+  return first(s,"SELECT * FROM pdam_employee_shift WHERE employee_key=? AND business_date=?",employeeKey,businessDate);
+}
+function sessionShiftRow(s:DurableObjectState,sessionId:string){
+  if(!sessionId)return undefined;
+  return first(s,"SELECT * FROM pdam_loan_session_shift WHERE session_id=?",sessionId);
+}
+function auditShiftChange(s:DurableObjectState,actor:string,action:string,employeeKey:string,employeeCode:string,businessDate:string,prevShift:string,newShift:string,prevRev:number,newRev:number,idempotencyKey:string,reason:string,detail:unknown,now:number){
+  s.storage.sql.exec(
+    "INSERT INTO pdam_shift_audit(audit_id,at,actor,action,employee_key,employee_code,business_date,previous_shift,new_shift,previous_revision,new_revision,idempotency_key,reason,detail_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    crypto.randomUUID(),now,actor,action,employeeKey,employeeCode,businessDate,prevShift,newShift,prevRev,newRev,idempotencyKey,reason.slice(0,300),JSON.stringify(detail??{}),
+  );
+}
+function closeSessionShiftRecord(s:DurableObjectState,sessionId:string,endMs:number,endTimeVerified:boolean){
+  if(!sessionId)return;
+  const now=Date.now();
+  s.storage.sql.exec(
+    "UPDATE pdam_loan_session_shift SET ended_at=?,end_time_verified=?,updated_at=? WHERE session_id=? AND ended_at=0",
+    endMs,endTimeVerified?1:0,now,sessionId,
+  );
+}
+function activeDevicesForEmployeeDate(s:DurableObjectState,employeeKey:string,businessDate:string):Row[]{
+  return s.storage.sql.exec<Row>(
+    "SELECT d.* FROM pdam_device d JOIN pdam_loan_session_shift l ON l.session_id=d.session WHERE d.session<>'' AND lower(d.employee)=? AND l.employee_key=? AND l.business_date=? ORDER BY d.device_key",
+    employeeKey,employeeKey,businessDate,
+  ).toArray();
+}
+function bumpDevicesForEmployeeDate(s:DurableObjectState,employeeKey:string,businessDate:string):string[]{
+  const devs=activeDevicesForEmployeeDate(s,employeeKey,businessDate);
+  const keys:string[]=[];
+  for(const dev of devs){
+    const dk=str(dev.device_key);
+    s.storage.sql.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),dk);
+    keys.push(dk);
+  }
+  return keys;
+}
+function deviceShiftView(s:DurableObjectState,d:Row){
+  const sess=str(d.session),empCode=str(d.employee);
+  if(!sess||!empCode){
+    return {shift_code:null as string|null,shift_label:null as string|null,shift_business_date:null as string|null,shift_revision:0,shift_status:"IDLE",shift_status_label:null as string|null,shift_can_select:false,shift_continued_from_previous_day:false,shift_needs_manager_resolution:false};
+  }
+  const empKey=empCode.toLowerCase();
+  const lss=sessionShiftRow(s,sess);
+  if(!lss){
+    return {shift_code:null as string|null,shift_label:null as string|null,shift_business_date:null as string|null,shift_revision:0,shift_status:"UNASSIGNED",shift_status_label:null as string|null,shift_can_select:false,shift_continued_from_previous_day:false,shift_needs_manager_resolution:true};
+  }
+  const timeVerified=Number(lss.time_verified||0)===1;
+  const bd=str(lss.business_date);
+  const continued=Number(lss.continued_from_previous_day||0)===1;
+  if(!timeVerified||!isIsoBusinessDate(bd)){
+    return {shift_code:null as string|null,shift_label:null as string|null,shift_business_date:null as string|null,shift_revision:0,shift_status:"PENDING_SHIFT_VERIFICATION",shift_status_label:"Chờ xác minh Ca",shift_can_select:false,shift_continued_from_previous_day:false,shift_needs_manager_resolution:true};
+  }
+  const sh=employeeShiftRow(s,empKey,bd);
+  if(sh){
+    const code=str(sh.shift_code);
+    return {shift_code:code,shift_label:shiftLabel(code),shift_business_date:bd,shift_revision:Number(sh.shift_revision||1),shift_status:"ASSIGNED",shift_status_label:shiftLabel(code),shift_can_select:false,shift_continued_from_previous_day:continued,shift_needs_manager_resolution:false};
+  }
+  return {shift_code:null as string|null,shift_label:null as string|null,shift_business_date:bd,shift_revision:0,shift_status:"PENDING_SELECTION",shift_status_label:null as string|null,shift_can_select:true,shift_continued_from_previous_day:continued,shift_needs_manager_resolution:false};
+}
+const PERM_MODES=new Set(["DEVICE_OWNER","STANDARD"]);
+const PERM_CATEGORIES=new Set(["RUNTIME","SPECIAL_ACCESS","POLICY_MANAGED","OS_OR_ROM_LIMITED","HARDWARE_ABSENT"]);
+const PERM_CONTROL_LEVELS=new Set(["PREVENTED_BY_POLICY","RESTORE_AFTER_CHANGE","MISSING_PERMISSION","ROM_OR_API_LIMITED","UNSUPPORTED_HARDWARE","EXCEPTION_ALLOWED","LEASE_PAUSED","OK"]);
+const PERM_RINGER_KINDS=new Set(["NORMAL","VIBRATE","SILENT"]);
+const PERM_AUDIO_STREAMS=new Set(["RING","NOTIFICATION","ALARM","MUSIC"]);
+const PERM_TOGGLE_KEYS=new Set(["BLUETOOTH","DND","FLASHLIGHT","AUTO_ROTATE","BATTERY_SAVER","AIRPLANE_MODE"]);
+const PERM_KEY_RE=/^[a-z0-9_]{1,48}$/;
+const PERM_REASON_RE=/^[a-z0-9_]{0,64}$/;
+const NOTICE_SURFACES=new Set(["","IN_APP_DIALOG","OVERLAY","DEFERRED_NO_PERMISSION","SUPPRESSED_LOCK_OR_MAINTENANCE"]);
+function validatePermissionReport(raw:unknown):{ok:true;report:Body;canonical:string}|{ok:false;error:string}{
+  if(!raw||typeof raw!=="object"||Array.isArray(raw))return {ok:false,error:"INVALID_PERMISSION_REPORT"};
+  if(JSON.stringify(raw).length>8192)return {ok:false,error:"PERMISSION_REPORT_TOO_LARGE"};
+  const obj=raw as Body;
+  const mode=typeof obj.mode==="string"?obj.mode.trim():"";
+  if(!PERM_MODES.has(mode))return {ok:false,error:"INVALID_PERMISSION_REPORT"};
+  const missingCount=obj.missing_badge_count;
+  if(typeof missingCount!=="number"||!Number.isSafeInteger(missingCount)||missingCount<0||missingCount>30)return {ok:false,error:"INVALID_PERMISSION_REPORT"};
+  const noticeReason=obj.notice_last_reason===undefined?"":obj.notice_last_reason;
+  if(typeof noticeReason!=="string"||!PERM_REASON_RE.test(noticeReason))return {ok:false,error:"INVALID_PERMISSION_REPORT"};
+  if(!Array.isArray(obj.items)||obj.items.length>30)return {ok:false,error:"INVALID_PERMISSION_REPORT"};
+  const seen=new Set<string>(),items:Body[]=[];
+  for(const entry of obj.items){
+    if(!entry||typeof entry!=="object"||Array.isArray(entry))return {ok:false,error:"INVALID_PERMISSION_REPORT"};
+    const it=entry as Body;
+    const k=typeof it.key==="string"?it.key:"",cat=typeof it.category==="string"?it.category:"",rsn=it.reason===undefined?"":it.reason;
+    if(!PERM_KEY_RE.test(k)||seen.has(k)||!PERM_CATEGORIES.has(cat)||typeof it.granted!=="boolean"||typeof it.badge!=="boolean"||typeof rsn!=="string"||!PERM_REASON_RE.test(rsn)){
+      return {ok:false,error:"INVALID_PERMISSION_REPORT"};
+    }
+    let ctrl:string|undefined;
+    if(it.control_level!==undefined){
+      if(typeof it.control_level!=="string"||!PERM_CONTROL_LEVELS.has(it.control_level))return {ok:false,error:"INVALID_PERMISSION_REPORT"};
+      ctrl=it.control_level;
+    }
+    seen.add(k);
+    items.push({key:k,category:cat,granted:it.granted,badge:it.badge,reason:rsn,...(ctrl?{control_level:ctrl}:{})});
+  }
+  items.sort((a,b)=>str(a.key)<str(b.key)?-1:str(a.key)>str(b.key)?1:0);
+  let exceptions:Body|null=null;
+  if(obj.exceptions!==undefined&&obj.exceptions!==null){
+    if(typeof obj.exceptions!=="object"||Array.isArray(obj.exceptions))return {ok:false,error:"INVALID_PERMISSION_REPORT"};
+    const ex=obj.exceptions as Body;
+    const ringer=ex.ringer===undefined?"NORMAL":ex.ringer;
+    if(typeof ringer!=="string"||!PERM_RINGER_KINDS.has(ringer))return {ok:false,error:"INVALID_PERMISSION_REPORT"};
+    const volumes:Record<string,number>={};
+    if(ex.volumes!==undefined){
+      if(!ex.volumes||typeof ex.volumes!=="object"||Array.isArray(ex.volumes))return {ok:false,error:"INVALID_PERMISSION_REPORT"};
+      for(const [vk,vv] of Object.entries(ex.volumes as Body).sort(([a],[b])=>a<b?-1:1)){
+        if(!PERM_AUDIO_STREAMS.has(vk)||typeof vv!=="number"||!Number.isSafeInteger(vv)||vv<0||vv>100)return {ok:false,error:"INVALID_PERMISSION_REPORT"};
+        volumes[vk]=vv;
+      }
+    }
+    const toggles:Record<string,boolean>={};
+    if(ex.toggles!==undefined){
+      if(!ex.toggles||typeof ex.toggles!=="object"||Array.isArray(ex.toggles))return {ok:false,error:"INVALID_PERMISSION_REPORT"};
+      for(const [tk,tv] of Object.entries(ex.toggles as Body).sort(([a],[b])=>a<b?-1:1)){
+        if(!PERM_TOGGLE_KEYS.has(tk)||typeof tv!=="boolean")return {ok:false,error:"INVALID_PERMISSION_REPORT"};
+        if(tv)toggles[tk]=true;
+      }
+    }
+    exceptions={ringer,volumes,toggles};
+  }
+  const report:Body={mode,missing_badge_count:missingCount,notice_last_reason:noticeReason,items,exceptions};
+  return {ok:true,report,canonical:JSON.stringify(report)};
+}
+function upsertPermissionReport(s:DurableObjectState,d:Row,raw:unknown,now:number):Result{
+  const parsed=validatePermissionReport(raw);
+  if(!parsed.ok)return fail(400,parsed.error);
+  const key=str(d.device_key),cred=str(d.credential_hash),hash=sha256Sync(parsed.canonical);
+  const existing=first(s,"SELECT credential_hash,report_hash,report_revision,reported_at FROM pdam_device_permission_report WHERE device_key=?",key);
+  if(existing&&equal(str(existing.credential_hash),cred)&&str(existing.report_hash)===hash){
+    return ok({ok:true,device_key:key,changed:false,report_revision:Number(existing.report_revision||1)});
+  }
+  const nextRev=existing&&equal(str(existing.credential_hash),cred)?Number(existing.report_revision||0)+1:1;
+  const rep=parsed.report;
+  s.storage.sql.exec(
+    "INSERT INTO pdam_device_permission_report(device_key,credential_hash,report_hash,report_revision,mode,missing_badge_count,notice_last_reason,items_json,exceptions_json,reported_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(device_key) DO UPDATE SET credential_hash=excluded.credential_hash,report_hash=excluded.report_hash,report_revision=excluded.report_revision,mode=excluded.mode,missing_badge_count=excluded.missing_badge_count,notice_last_reason=excluded.notice_last_reason,items_json=excluded.items_json,exceptions_json=excluded.exceptions_json,reported_at=excluded.reported_at,updated_at=excluded.updated_at",
+    key,cred,hash,nextRev,str(rep.mode),Number(rep.missing_badge_count),str(rep.notice_last_reason),JSON.stringify(rep.items),rep.exceptions?JSON.stringify(rep.exceptions):"",now,now,
+  );
+  const stateRev=bump(s);
+  s.storage.sql.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",stateRev,key);
+  return ok({ok:true,device_key:key,changed:true,report_revision:nextRev,state_rev:stateRev});
+}
+function devicePermissionReportView(s:DurableObjectState,d:Row){
+  const row=first(s,"SELECT * FROM pdam_device_permission_report WHERE device_key=? AND credential_hash=?",str(d.device_key),str(d.credential_hash));
+  if(!row){
+    return {reported:false,report_revision:0,mode:null as string|null,missing_badge_count:null as number|null,notice_last_reason:null as string|null,items:[] as Body[],exceptions:null as Body|null,reported_at:0,updated_at:0};
+  }
+  let items:Body[]=[],exceptions:Body|null=null;
+  try{items=JSON.parse(str(row.items_json)||"[]") as Body[];}catch{items=[];}
+  try{exceptions=str(row.exceptions_json)?(JSON.parse(str(row.exceptions_json)) as Body):null;}catch{exceptions=null;}
+  return {reported:true,report_revision:Number(row.report_revision||1),mode:str(row.mode)||null,missing_badge_count:Number(row.missing_badge_count||0),notice_last_reason:str(row.notice_last_reason),items,exceptions,reported_at:Number(row.reported_at||0),updated_at:Number(row.updated_at||0)};
+}
+function validateNoticeDisplayMeta(rawReason:unknown,rawSurface:unknown):{ok:true;reason:string;surface:string}|{ok:false}{
+  const reason=rawReason===undefined?"":rawReason,surface=rawSurface===undefined?"":rawSurface;
+  if(typeof reason!=="string"||!PERM_REASON_RE.test(reason))return {ok:false};
+  if(typeof surface!=="string"||!NOTICE_SURFACES.has(surface))return {ok:false};
+  return {ok:true,reason,surface};
+}
+function computeNoticeDisplayStatus(t:Row,expiresAt:number,now:number):string{
+  if(Number(t.dismissed_at)>0)return "DISMISSED";
+  if(Number(t.revoked_at)>0)return Number(t.revoked_ack_at)>0?"REVOKED_CONFIRMED":"REVOKED_PENDING";
+  if(now>=expiresAt)return "EXPIRED";
+  if(Number(t.displayed_at)>0)return "DISPLAYED";
+  if(str(t.display_state)==="DEFERRED_BLOCKED")return "DEFERRED_BLOCKED";
+  if(Number(t.fallback_notified_at)>0)return "FALLBACK_NOTIFIED";
+  if(Number(t.sent_at)>0)return "DELIVERED_UNREPORTED";
+  return "QUEUED_UNSENT";
+}
 function safeDevice(s:DurableObjectState,r:Row,otaTarget?:OtaTargetMeta){
   const {credential_hash:_secret,apps_json,last_returned_session:_returned,last_discarded_session:_discarded,reported_lock_level:_repLock,capability_updated_at:_capAt,...safe}=r;
   const lock=timedLock(s,str(r.device_key));
@@ -869,7 +1105,7 @@ function safeDevice(s:DurableObjectState,r:Row,otaTarget?:OtaTargetMeta){
   const lockStatus=timedLockEffectiveStatus(lock,lockNow);
   const lockIndef=lockActive.active&&lockActive.mode==="INDEFINITE";
   const loc=locateRow(s,str(r.device_key));
-  return {...safe,...otpMeta,...(canon?{asset_id:str(canon.asset_id),asset_state:canonState,exterior:canonExt,asset_revision:canonRev,canonical_review_required:canonReview,department_loan_state:deptState,department_loan_rev:deptRev}:{}),...(computedOtaOutdated!==undefined?{ota_outdated:computedOtaOutdated}:{}),device_policy_revision:Number(r.device_policy_revision||0),package_deny:pkgDeny,launcher_mode:capMode,enforcement_health:capHealth,lock_level:capReportedLock||deviceLockLevel(s,str(r.device_key)),home_verified:capHome,guard_connected:capGuard,launcher_capabilities:{reported:capUpdatedAt>0,launcher_mode:capMode,enforcement_health:capHealth,lock_level:capReportedLock,home_verified:capHome,guard_connected:capGuard,updated_at:capUpdatedAt},device_info:{android_version:str(info.android_version),launcher_version:effectiveLauncherVersion,owner:owner?(Number(owner.owner_present)===1?"Có":"Không"):""},broken:cond.broken,damaged:cond.damaged,condition_state:cond.condition_state,condition_label:conditionLabel(cond.condition_state),status,status_label:statusLabel(status),review_required:effectiveReview,legacy_review_required:legacyReview,...(reviewMismatch?{review_source_mismatch:true}:{}),lifecycle:deviceLifecycle(s,r),...connectivityFor(s,r),...(screenView?{screen_presence:screenView}:{}),charging:Number(r.charging||0)===1,charging_at:Number(r.charging_at||0),session_revision:Number(r.session_revision||0),...(repairView?{repair_v2:repairView}:{}),...(telemetry?{telemetry_v1:{battery_pct:Number(telemetry.battery_pct),charging:Number(telemetry.charging)===1,battery_at:Number(telemetry.battery_at),contact_at:Number(telemetry.contact_at)}}:{}),delete_supported:!!first(s,"SELECT device_key FROM pdam_delete_cap WHERE device_key=?",str(r.device_key)),delete_pending:!!deleteRequest(s,str(r.device_key)),reapproval_pending:!!reapproval(s,str(r.device_key)),reapproval_supported:!!first(s,"SELECT device_key FROM pdam_reapproval_cap WHERE device_key=?",str(r.device_key)),apps:JSON.parse(str(apps_json)||"[]"),timed_lock_supported:!!lock,timed_lock_v2_supported:Number(lock?.supports_v2||0)===1,lock_revision:Number(lock?.revision||0),lock_until_ms:lockActive.active?(lockActive.mode==="INDEFINITE"?0:lockActive.until_ms):Number(lock?.until_ms||0),lock_received_revision:Number(lock?.received_revision||0),lock_applied_revision:Number(lock?.applied_revision||0),lock_mode:lockActive.active?lockActive.mode:(str(lock?.mode)||"TIMED"),lock_desired_state:lockActive.active?"LOCKED":(str(lock?.desired_state)||"UNLOCKED"),lock_status:lockStatus,lock_duration_ms:Number(lock?.duration_ms||0),lock_queued_at:Number(lock?.queued_at||0),lock_expires_at:Number(lock?.expires_at||0),lock_received_at:lockActive.active?lockActive.received_at:Number(lock?.received_at||0),lock_reason:str(lock?.reason),lock_indefinite_active:lockIndef,lock_active:lockActive.active,lock_active_revision:lockActive.active?lockActive.revision:0,lock_active_mode:lockActive.active?lockActive.mode:"NONE",lock_active_until_ms:lockActive.active?lockActive.until_ms:0,lock_active_received_at:lockActive.active?lockActive.received_at:0,lock_active_applied_revision:lockActive.active?lockActive.applied_revision:0,lock_command_status:lockCmdStatus,lock_command_mode:str(lock?.mode)||"NONE",lock_command_desired_state:str(lock?.desired_state)||"UNLOCKED",lock_command_reason:str(lock?.reason),locate_supported:Number(loc?.supports_v1||0)===1,locate_revision:Number(loc?.revision||0),locate_desired_state:str(loc?.desired_state)||"IDLE",locate_status:str(loc?.status)||"IDLE",locate_queued_at:Number(loc?.queued_at||0),locate_received_revision:Number(loc?.received_revision||0),locate_started_at:Number(loc?.started_at||0),locate_ended_at:Number(loc?.ended_at||0),locate_reason:str(loc?.reason)};
+  return {...safe,...otpMeta,...deviceShiftView(s,r),permission_report:devicePermissionReportView(s,r),...(canon?{asset_id:str(canon.asset_id),asset_state:canonState,exterior:canonExt,asset_revision:canonRev,canonical_review_required:canonReview,department_loan_state:deptState,department_loan_rev:deptRev}:{}),...(computedOtaOutdated!==undefined?{ota_outdated:computedOtaOutdated}:{}),device_policy_revision:Number(r.device_policy_revision||0),package_deny:pkgDeny,launcher_mode:capMode,enforcement_health:capHealth,lock_level:capReportedLock||deviceLockLevel(s,str(r.device_key)),home_verified:capHome,guard_connected:capGuard,launcher_capabilities:{reported:capUpdatedAt>0,launcher_mode:capMode,enforcement_health:capHealth,lock_level:capReportedLock,home_verified:capHome,guard_connected:capGuard,updated_at:capUpdatedAt},device_info:{android_version:str(info.android_version),launcher_version:effectiveLauncherVersion,owner:owner?(Number(owner.owner_present)===1?"Có":"Không"):""},broken:cond.broken,damaged:cond.damaged,condition_state:cond.condition_state,condition_label:conditionLabel(cond.condition_state),status,status_label:statusLabel(status),review_required:effectiveReview,legacy_review_required:legacyReview,...(reviewMismatch?{review_source_mismatch:true}:{}),lifecycle:deviceLifecycle(s,r),...connectivityFor(s,r),...(screenView?{screen_presence:screenView}:{}),charging:Number(r.charging||0)===1,charging_at:Number(r.charging_at||0),session_revision:Number(r.session_revision||0),...(repairView?{repair_v2:repairView}:{}),...(telemetry?{telemetry_v1:{battery_pct:Number(telemetry.battery_pct),charging:Number(telemetry.charging)===1,battery_at:Number(telemetry.battery_at),contact_at:Number(telemetry.contact_at)}}:{}),delete_supported:!!first(s,"SELECT device_key FROM pdam_delete_cap WHERE device_key=?",str(r.device_key)),delete_pending:!!deleteRequest(s,str(r.device_key)),reapproval_pending:!!reapproval(s,str(r.device_key)),reapproval_supported:!!first(s,"SELECT device_key FROM pdam_reapproval_cap WHERE device_key=?",str(r.device_key)),apps:JSON.parse(str(apps_json)||"[]"),timed_lock_supported:!!lock,timed_lock_v2_supported:Number(lock?.supports_v2||0)===1,lock_revision:Number(lock?.revision||0),lock_until_ms:lockActive.active?(lockActive.mode==="INDEFINITE"?0:lockActive.until_ms):Number(lock?.until_ms||0),lock_received_revision:Number(lock?.received_revision||0),lock_applied_revision:Number(lock?.applied_revision||0),lock_mode:lockActive.active?lockActive.mode:(str(lock?.mode)||"TIMED"),lock_desired_state:lockActive.active?"LOCKED":(str(lock?.desired_state)||"UNLOCKED"),lock_status:lockStatus,lock_duration_ms:Number(lock?.duration_ms||0),lock_queued_at:Number(lock?.queued_at||0),lock_expires_at:Number(lock?.expires_at||0),lock_received_at:lockActive.active?lockActive.received_at:Number(lock?.received_at||0),lock_reason:str(lock?.reason),lock_indefinite_active:lockIndef,lock_active:lockActive.active,lock_active_revision:lockActive.active?lockActive.revision:0,lock_active_mode:lockActive.active?lockActive.mode:"NONE",lock_active_until_ms:lockActive.active?lockActive.until_ms:0,lock_active_received_at:lockActive.active?lockActive.received_at:0,lock_active_applied_revision:lockActive.active?lockActive.applied_revision:0,lock_command_status:lockCmdStatus,lock_command_mode:str(lock?.mode)||"NONE",lock_command_desired_state:str(lock?.desired_state)||"UNLOCKED",lock_command_reason:str(lock?.reason),locate_supported:Number(loc?.supports_v1||0)===1,locate_revision:Number(loc?.revision||0),locate_desired_state:str(loc?.desired_state)||"IDLE",locate_status:str(loc?.status)||"IDLE",locate_queued_at:Number(loc?.queued_at||0),locate_received_revision:Number(loc?.received_revision||0),locate_started_at:Number(loc?.started_at||0),locate_ended_at:Number(loc?.ended_at||0),locate_reason:str(loc?.reason)};
 }
 function deviceLockLevel(s:DurableObjectState,key:string):string{
   const row=first(s,"SELECT lock_level FROM pdam_device_lock WHERE device_key=?",key);
@@ -1470,7 +1706,7 @@ function employeeDeviceLimitReached(s:DurableObjectState,key:string,canonicalCod
   return count>=limit;
 }
 // ---- OfflineSessionJournal reconciliation ----
-type JournalEntry={entry_id:string;sequence:number;entry_type:"EXIT"|"HANDOVER";at:number;session:string;employee_code:string;next_employee_code:string;next_session:string;otp_verified:boolean;hash:string};
+type JournalEntry={entry_id:string;sequence:number;entry_type:"EXIT"|"HANDOVER";at:number;session:string;employee_code:string;next_employee_code:string;next_session:string;otp_verified:boolean;time_trusted?:boolean;next_shift_code?:ShiftCode;hash:string};
 function parseJournalEntries(raw:unknown):JournalEntry[]|string{
   if(!Array.isArray(raw)||raw.length<1||raw.length>100)return "INVALID_OFFLINE_JOURNAL";
   const out:JournalEntry[]=[];let lastSeq=-1;
@@ -1484,12 +1720,16 @@ function parseJournalEntries(raw:unknown):JournalEntry[]|string{
     const nextEmployee=kind==="HANDOVER"?str(e.next_employee_code).trim().toLowerCase():"";
     const nextSession=kind==="HANDOVER"?str(e.next_session):"";
     const otpVerified=e.otp_verified===true||str(e.auth_method).toUpperCase()==="OTP";
+    const hasTimeTrusted=typeof e.time_trusted==="boolean";
+    const timeTrusted=hasTimeTrusted?(e.time_trusted as boolean):undefined;
+    const nextShift=e.next_shift_code!==undefined?parseShiftCode(e.next_shift_code):null;
+    if(e.next_shift_code!==undefined&&!nextShift)return "INVALID_OFFLINE_JOURNAL_ENTRY";
     if(seq<0||seq>2147483647||(out.length>0&&seq<=lastSeq))return "INVALID_OFFLINE_JOURNAL_ENTRY";
     if(!employeeLookupRe.test(employeeCode))return "INVALID_OFFLINE_JOURNAL_ENTRY";
     if(kind==="HANDOVER"&&(!employeeLookupRe.test(nextEmployee)||!nextSession||!/^[A-Za-z0-9:._-]{1,128}$/.test(nextSession)))return "INVALID_OFFLINE_JOURNAL_ENTRY";
     if(!session||session.length>128||!/^[A-Za-z0-9:._-]{1,128}$/.test(session))return "INVALID_OFFLINE_JOURNAL_ENTRY";
     const atValue=at>0?at:Date.now();
-    const normalized={entry_id,sequence:seq||out.length+1,entry_type:kind as "EXIT"|"HANDOVER",at:atValue,session,employee_code:employeeCode,next_employee_code:nextEmployee,next_session:nextSession,...(otpVerified?{otp_verified:true}:{})};
+    const normalized={entry_id,sequence:seq||out.length+1,entry_type:kind as "EXIT"|"HANDOVER",at:atValue,session,employee_code:employeeCode,next_employee_code:nextEmployee,next_session:nextSession,...(otpVerified?{otp_verified:true}:{}),...(hasTimeTrusted?{time_trusted:timeTrusted}:{}),...(nextShift?{next_shift_code:nextShift}:{})};
     const hash=canonicalJson(normalized);
     out.push({...normalized,otp_verified:otpVerified,hash});lastSeq=normalized.sequence;
   }
@@ -1500,8 +1740,10 @@ function journalTransition(s:DurableObjectState,key:string,e:JournalEntry,now:nu
   const q=s.storage.sql,current=device(s,key);
   if(!current||str(current.session)!==e.session)return undefined;
   const returnedBy=e.otp_verified?returnedByLabel("otp"):"";
+  const trustedAt=e.time_trusted===true&&isTrustedOfflineTimestamp(e.at,now)&&e.at>=Number(current.borrowed_at||0);
+  const exitAt=trustedAt?e.at:Math.max(now,Number(current.borrowed_at));
   if(e.entry_type==="EXIT"){
-    const rev=addLoanEvent(s,current,true,Math.max(now,Number(current.borrowed_at)),"offline journal exit","OFFLINE_EXIT",returnedBy),stateRev=bump(s),sessionRev=Number(current.session_revision||0)+1;
+    const rev=addLoanEvent(s,current,true,exitAt,"offline journal exit","OFFLINE_EXIT",returnedBy,false,trustedAt),stateRev=bump(s),sessionRev=Number(current.session_revision||0)+1;
     q.exec("UPDATE pdam_device SET last_returned_session=session,session='',employee='',full_name='',contractor='',borrowed_at=0,return_pending=0,return_requested_by='',loan_rev=?,session_revision=?,state_rev=? WHERE device_key=?",rev,sessionRev,stateRev,key);
     q.exec("UPDATE pdam_command SET state='SUPERSEDED',error_code='LOAN_CLOSED' WHERE device_key=? AND command_type='RECALL_LOAN' AND state IN ('QUEUED','SENT','ACKED')",key);
     const repair=maintenanceRow(s,key);
@@ -1511,10 +1753,23 @@ function journalTransition(s:DurableObjectState,key:string,e:JournalEntry,now:nu
   const next=employee(s,e.next_employee_code)!;
   const nextSession=e.next_session;
   if(nextSession===e.session||nextSession===str(current.last_returned_session))return undefined;
-  const retRev=addLoanEvent(s,current,true,Math.max(now,Number(current.borrowed_at)),"offline journal handover","OFFLINE_HANDOVER",returnedBy);
+  const retRev=addLoanEvent(s,current,true,exitAt,"offline journal handover","OFFLINE_HANDOVER",returnedBy,false,trustedAt);
   const nextRow={...current,session:nextSession,employee:str(next.employee_code),full_name:str(next.display_name),contractor:str(next.contractor_name),loan_rev:retRev,borrowed_at:now};
   const borrowRev=addLoanEvent(s,nextRow,false,now,"","OFFLINE_HANDOVER"),stateRev=bump(s),sessionRev=Number(current.session_revision||0)+1;
   q.exec("UPDATE pdam_device SET session=?,employee=?,full_name=?,contractor=?,borrowed_at=?,loan_rev=?,return_pending=0,return_requested_by='',session_revision=?,state_rev=? WHERE device_key=?",nextSession,str(next.employee_code),str(next.display_name),str(next.contractor_name),now,borrowRev,sessionRev,stateRev,key);
+  const nextEmpCode=str(next.employee_code),nextEmpKey=nextEmpCode.toLowerCase();
+  if(trustedAt){
+    const day=resolveBusinessDayForLogin(s,nextEmpKey,e.at);
+    let sh=employeeShiftRow(s,nextEmpKey,day.business_date);
+    if(!sh&&e.next_shift_code){
+      q.exec("INSERT INTO pdam_employee_shift(employee_key,employee_code,business_date,shift_code,shift_revision,source,updated_by,updated_at,created_at) VALUES(?,?,?,?,1,'OFFLINE_HANDOVER',?,?,?)",nextEmpKey,nextEmpCode,day.business_date,e.next_shift_code,key,now,now);
+      auditShiftChange(s,key,"OFFLINE_HANDOVER_SELECT",nextEmpKey,nextEmpCode,day.business_date,"",e.next_shift_code,0,1,"","offline handover shift",{device_key:key,session:nextSession},now);
+      sh=employeeShiftRow(s,nextEmpKey,day.business_date);
+    }
+    q.exec("INSERT OR IGNORE INTO pdam_loan_session_shift(session_id,device_key,employee_key,employee_code,business_date,shift_status,time_verified,continued_from_previous_day,started_at,ended_at,end_time_verified,source,created_at,updated_at) VALUES(?,?,?,?,?,?,1,?,?,0,0,'OFFLINE_HANDOVER',?,?)",nextSession,key,nextEmpKey,nextEmpCode,day.business_date,sh?"ASSIGNED":"PENDING_SELECTION",day.continued_from_previous_day?1:0,e.at,now,now);
+  }else{
+    q.exec("INSERT OR IGNORE INTO pdam_loan_session_shift(session_id,device_key,employee_key,employee_code,business_date,shift_status,time_verified,continued_from_previous_day,started_at,ended_at,end_time_verified,source,created_at,updated_at) VALUES(?,?,?,?,'','PENDING_SHIFT_VERIFICATION',0,0,?,0,0,'OFFLINE_HANDOVER',?,?)",nextSession,key,nextEmpKey,nextEmpCode,now,now,now);
+  }
   q.exec("UPDATE pdam_command SET state='SUPERSEDED',error_code='LOAN_CLOSED' WHERE device_key=? AND command_type='RECALL_LOAN' AND state IN ('QUEUED','SENT','ACKED')",key);
   return {entry_id:e.entry_id,entry_type:e.entry_type,sequence:e.sequence,status:"APPLIED",pending_reconciliation:false,handed_over:true,from_employee:str(current.employee)||e.employee_code,employee_code:str(next.employee_code),session:nextSession,loan_rev:borrowRev,session_revision:sessionRev,state_rev:stateRev};
 }
@@ -1637,7 +1892,7 @@ function returnedByLabel(kind:"manager"|"otp"|"none",actor=""):string{
   if(kind==="otp")return "Picker nhập OTP";
   return "";
 }
-function addLoanEvent(s:DurableObjectState,d:Row,returned:boolean,at:number,reason="",eventType="",returnedBy="",skipPickerRevoke=false){
+function addLoanEvent(s:DurableObjectState,d:Row,returned:boolean,at:number,reason="",eventType="",returnedBy="",skipPickerRevoke=false,endTimeVerified=true){
   const revision=Number(d.loan_rev)+1;
   const event_id=crypto.randomUUID();
   const safeReturnedBy=returned?returnedBy.trim().slice(0,120):"";
@@ -1649,6 +1904,7 @@ function addLoanEvent(s:DurableObjectState,d:Row,returned:boolean,at:number,reas
   if(returned){
     // L11: Only operational Manager RECALL_LOAN (skipPickerRevoke=true) leaves Báo hàng 1291 logged in.
     if(!skipPickerRevoke)enqueuePickerRevoke(s,d,at,reason||eventType||"loan ended",eventType==="OFFLINE_EXIT"?true:true);
+    closeSessionShiftRecord(s,str(d.session),at,endTimeVerified);
     s.storage.sql.exec("UPDATE pdam_history_archive SET returned_at=?,broken=?,revision=?,returned_by=? WHERE session=? AND device_key=?",at,broken(s,str(d.device_key))?1:0,maxSeq(s),safeReturnedBy,str(d.session),str(d.device_key));
   }else{
     s.storage.sql.exec("INSERT INTO pdam_history_archive(session,device_key,serial,employee,name,contractor,borrowed_at,returned_at,broken,revision,returned_by) VALUES(?,?,?,?,?,?,?,?,?,?,?)",str(d.session),str(d.device_key),str(d.serial),str(d.employee),str(d.full_name),str(d.contractor),at,null,broken(s,str(d.device_key))?1:0,maxSeq(s),"");
@@ -2992,6 +3248,10 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       locate_v1:true,
       locate_modes:["locate_v1"],
       notice_revoke_v1:true,
+      shift_v1:true,
+      shift_codes:[...SHIFT_CODES],
+      permission_report_v1:true,
+      notice_display_v1:true,
       manual_assets:{unmerged:Number(first(s,"SELECT COUNT(*) AS n FROM pdam_manual_asset WHERE merged_at=0")?.n||0),total:Number(first(s,"SELECT COUNT(*) AS n FROM pdam_manual_asset")?.n||0)}});
   }
   if(operation==="ack"){
@@ -3060,8 +3320,9 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     const rows=hasMore?fetched.slice(0,limit):fetched;
     const notices=rows.map(m=>{
       const mid=str(m.message_id),exp=Number(m.expires_at);
-      const trows=q.exec<Row>("SELECT device_key,sent_at,fallback_notified_at,displayed_at,dismissed_at,revoked_at,revoked_by,revoke_reason,revoked_ack_at,revoke_revision FROM pdam_notice_target WHERE message_id=? ORDER BY device_key",mid).toArray();
+      const trows=q.exec<Row>("SELECT device_key,sent_at,fallback_notified_at,displayed_at,dismissed_at,revoked_at,revoked_by,revoke_reason,revoked_ack_at,revoke_revision,display_state,display_reason,display_surface,display_updated_at FROM pdam_notice_target WHERE message_id=? ORDER BY device_key",mid).toArray();
       let readCount=0,unreadCount=0,revokePendingCount=0,revokeConfirmedCount=0,expiredCount=0;
+      let dispDisplayed=0,dispDeferred=0,dispDeliveredUnrep=0,dispQueuedUnsent=0;
       const targets=trows.map(t=>{
         const dk=str(t.device_key),dev=device(s,dk),ver=dev?deviceLauncherVersion(s,dk,dev):"";
         const conn=dev?connectivityFor(s,dev).connectivity:"OFFLINE";
@@ -3072,6 +3333,11 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
         else if(!dis&&now>=exp)expiredCount++;
         else if(!dis)unreadCount++;
         const st=dis?"dismissed":rev?(revAck?"revoked_confirmed":"revoked_pending"):now>=exp?"expired":Number(t.displayed_at)>0?"displayed":Number(t.fallback_notified_at)>0?"fallback_notified":Number(t.sent_at)>0?"sent":"pending";
+        const dispStatus=computeNoticeDisplayStatus(t,exp,now);
+        if(dispStatus==="DISPLAYED")dispDisplayed++;
+        else if(dispStatus==="DEFERRED_BLOCKED")dispDeferred++;
+        else if(dispStatus==="DELIVERED_UNREPORTED")dispDeliveredUnrep++;
+        else if(dispStatus==="QUEUED_UNSENT")dispQueuedUnsent++;
         return {
           device_key:dk,serial:dev?str(dev.serial):"",launcher_version:ver,connectivity:conn,
           revoke_supported:!ver||compareSemver(ver,"0.4.15")>=0,
@@ -3080,12 +3346,14 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
           revoked_at:Number(t.revoked_at),revoked_by:str(t.revoked_by),revoke_reason:str(t.revoke_reason),
           revoked_ack_at:Number(t.revoked_ack_at),revoke_revision:Number(t.revoke_revision),
           revoked:rev,status:st,
+          display_status:dispStatus,display_reason:str(t.display_reason),display_surface:str(t.display_surface),display_updated_at:Number(t.display_updated_at||0),
         };
       });
       return {
         message_id:mid,actor:str(m.actor),text:str(m.text),ttl_minutes:Number(m.ttl_minutes),
         created_at:Number(m.created_at),expires_at:exp,active:exp>now,
         summary:{total:targets.length,read:readCount,unread:unreadCount,revoke_pending:revokePendingCount,revoke_confirmed:revokeConfirmedCount,expired:expiredCount},
+        display_summary:{total:targets.length,displayed:dispDisplayed,deferred_blocked:dispDeferred,delivered_unreported:dispDeliveredUnrep,queued_unsent:dispQueuedUnsent,read:readCount,revoke_pending:revokePendingCount,revoke_confirmed:revokeConfirmedCount,expired:expiredCount},
         targets,
       };
     });
@@ -3137,7 +3405,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       bump(s);
       auditAdmin(s,actor,"notice-revoke",selectedKeys.length===1?selectedKeys[0]:"batch",messageId,reason,0,revokedNow,idemRaw,{message_id:messageId,target_count:selectedKeys.length,revoked_now:revokedNow,already_revoked:alreadyRevoked});
     }
-    const freshTargets=q.exec<Row>("SELECT device_key,sent_at,fallback_notified_at,displayed_at,dismissed_at,revoked_at,revoked_by,revoke_reason,revoked_ack_at,revoke_revision FROM pdam_notice_target WHERE message_id=? ORDER BY device_key",messageId).toArray();
+    const freshTargets=q.exec<Row>("SELECT device_key,sent_at,fallback_notified_at,displayed_at,dismissed_at,revoked_at,revoked_by,revoke_reason,revoked_ack_at,revoke_revision,display_state,display_reason,display_surface,display_updated_at FROM pdam_notice_target WHERE message_id=? ORDER BY device_key",messageId).toArray();
     const exp=Number(prior.expires_at);
     let pendingAck=0,confirmedAck=0;
     const outTargets=freshTargets.map(t=>{
@@ -3146,7 +3414,8 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       const dis=Number(t.dismissed_at)>0,rev=Number(t.revoked_at)>0,revAck=Number(t.revoked_ack_at)>0;
       if(rev&&revAck)confirmedAck++;else if(rev)pendingAck++;
       const st=dis?"dismissed":rev?(revAck?"revoked_confirmed":"revoked_pending"):now>=exp?"expired":Number(t.displayed_at)>0?"displayed":Number(t.fallback_notified_at)>0?"fallback_notified":Number(t.sent_at)>0?"sent":"pending";
-      return {...t,serial:dev?str(dev.serial):"",launcher_version:ver,connectivity:conn,revoke_supported:!ver||compareSemver(ver,"0.4.15")>=0,revoked:rev,status:st};
+      const dispStatus=computeNoticeDisplayStatus(t,exp,now);
+      return {...t,serial:dev?str(dev.serial):"",launcher_version:ver,connectivity:conn,revoke_supported:!ver||compareSemver(ver,"0.4.15")>=0,revoked:rev,status:st,display_status:dispStatus,display_reason:str(t.display_reason),display_surface:str(t.display_surface),display_updated_at:Number(t.display_updated_at||0)};
     });
     const resp=ok({message_id:messageId,revoked_count:revokedNow,already_revoked_count:alreadyRevoked,pending_ack_count:pendingAck,confirmed_ack_count:confirmedAck,revoked_keys:selectedKeys,targets:outTargets,idempotent_replay:false});
     if(idemKey)storeIdempotent(s,actor,"notice-revoke",{message_id:messageId,device_keys:selectedKeys,reason},idemKey,resp);
@@ -3159,13 +3428,14 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     if(operation==="notice-status"){
       const isOwner=actor.toLowerCase()==="tamnv2"||currentMaintenanceOwner(s,actor);
       if(!prior||(!isOwner&&str(prior.actor)!==actor))return fail(404,"NOTICE_NOT_FOUND");
-      const targets=q.exec<Row>("SELECT device_key,sent_at,fallback_notified_at,displayed_at,dismissed_at,revoked_at,revoked_by,revoke_reason,revoked_ack_at,revoke_revision FROM pdam_notice_target WHERE message_id=? ORDER BY device_key",messageId).toArray();
+      const targets=q.exec<Row>("SELECT device_key,sent_at,fallback_notified_at,displayed_at,dismissed_at,revoked_at,revoked_by,revoke_reason,revoked_ack_at,revoke_revision,display_state,display_reason,display_surface,display_updated_at FROM pdam_notice_target WHERE message_id=? ORDER BY device_key",messageId).toArray();
       return ok({message_id:messageId,actor:str(prior.actor),text:str(prior.text),ttl_minutes:Number(prior.ttl_minutes),created_at:Number(prior.created_at),expires_at:Number(prior.expires_at),targets:targets.map(t=>{
         const dk=str(t.device_key),dev=device(s,dk),ver=dev?deviceLauncherVersion(s,dk,dev):"";
         const conn=dev?connectivityFor(s,dev).connectivity:"OFFLINE";
         const dis=Number(t.dismissed_at)>0,rev=Number(t.revoked_at)>0,revAck=Number(t.revoked_ack_at)>0;
         const st=dis?"dismissed":rev?(revAck?"revoked_confirmed":"revoked_pending"):now>=Number(prior.expires_at)?"expired":Number(t.displayed_at)>0?"displayed":Number(t.fallback_notified_at)>0?"fallback_notified":Number(t.sent_at)>0?"sent":"pending";
-        return {...t,serial:dev?str(dev.serial):"",launcher_version:ver,connectivity:conn,revoke_supported:!ver||compareSemver(ver,"0.4.15")>=0,revoked:rev,status:st};
+        const dispStatus=computeNoticeDisplayStatus(t,Number(prior.expires_at),now);
+        return {...t,serial:dev?str(dev.serial):"",launcher_version:ver,connectivity:conn,revoke_supported:!ver||compareSemver(ver,"0.4.15")>=0,revoked:rev,status:st,display_status:dispStatus,display_reason:str(t.display_reason),display_surface:str(t.display_surface),display_updated_at:Number(t.display_updated_at||0)};
       })});
     }
     const message=str(b.text).trim(),keys=b.device_keys,ttl=int(b.ttl_minutes);
@@ -3380,6 +3650,255 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       const rev=bump(s);q.exec("UPDATE pdam_device SET conflict_discard=1,state_rev=? WHERE device_key=?",rev,key);
     }
     return ok({discard_pending:true,session:b.session});
+  }
+  if(operation==="shift-preview"){
+    const rawKeys=b.device_keys;
+    if(!Array.isArray(rawKeys)||rawKeys.length<1||rawKeys.length>200)return fail(400,"INVALID_SHIFT_PREVIEW");
+    const keys:string[]=[],seen=new Set<string>();
+    for(const item of rawKeys){
+      if(typeof item!=="string"||!keyRe.test(item)||seen.has(item))return fail(400,"INVALID_SHIFT_PREVIEW");
+      seen.add(item);keys.push(item);
+    }
+    const groupMap=new Map<string,{employee_key:string;employee_code:string;full_name:string;business_date:string;selected_device_keys:string[];selected_sessions:Record<string,string>}>();
+    const unresolvedTimeDevices:Body[]=[],skipped:Body[]=[];
+    for(const dk of keys){
+      const d=device(s,dk);
+      if(!d){skipped.push({device_key:dk,reason:"PDA_NOT_REGISTERED"});continue;}
+      if(reapproval(s,dk)){skipped.push({device_key:dk,serial:str(d.serial),reason:"PDA_REAPPROVAL_PENDING"});continue;}
+      if(deleteRequest(s,dk)){skipped.push({device_key:dk,serial:str(d.serial),reason:"PDA_DELETE_PENDING"});continue;}
+      const sess=str(d.session),empCode=str(d.employee);
+      if(!sess||!empCode){skipped.push({device_key:dk,serial:str(d.serial),reason:"PDA_IDLE_NO_SESSION"});continue;}
+      const sv=deviceShiftView(s,d);
+      if(!sv.shift_business_date){
+        unresolvedTimeDevices.push({device_key:dk,serial:str(d.serial),session:sess,employee_code:empCode,full_name:str(d.full_name),shift_status:sv.shift_status,shift_status_label:sv.shift_status_label});
+        continue;
+      }
+      const empKey=empCode.toLowerCase(),gKey=`${empKey}|${sv.shift_business_date}`;
+      let g=groupMap.get(gKey);
+      if(!g){
+        g={employee_key:empKey,employee_code:empCode,full_name:str(d.full_name),business_date:sv.shift_business_date,selected_device_keys:[],selected_sessions:{}};
+        groupMap.set(gKey,g);
+      }
+      g.selected_device_keys.push(dk);
+      g.selected_sessions[dk]=sess;
+    }
+    const groups:Body[]=[];
+    const allAffectedSet=new Set<string>();
+    const extraAffectedSet=new Set<string>();
+    const empSet=new Set<string>();
+    for(const g of groupMap.values()){
+      const allActive=activeDevicesForEmployeeDate(s,g.employee_key,g.business_date);
+      const allKeys=allActive.map(x=>str(x.device_key));
+      const selSet=new Set(g.selected_device_keys);
+      const extraKeys=allKeys.filter(k=>!selSet.has(k));
+      for(const k of allKeys)allAffectedSet.add(k);
+      for(const k of extraKeys)extraAffectedSet.add(k);
+      empSet.add(g.employee_key);
+      const sh=employeeShiftRow(s,g.employee_key,g.business_date);
+      const curCode=sh?str(sh.shift_code):null;
+      const curRev=sh?Number(sh.shift_revision||1):0;
+      const allSessions:Record<string,string>={};
+      for(const dev of allActive)allSessions[str(dev.device_key)]=str(dev.session);
+      groups.push({
+        employee_code:g.employee_code,
+        full_name:g.full_name,
+        business_date:g.business_date,
+        current_shift_code:curCode,
+        current_shift_label:shiftLabel(curCode),
+        current_shift_revision:curRev,
+        selected_device_keys:g.selected_device_keys.slice().sort(),
+        extra_device_keys:extraKeys,
+        all_device_keys:allKeys,
+        total_affected_devices:allKeys.length,
+        selected_sessions:g.selected_sessions,
+        all_sessions:allSessions,
+      });
+    }
+    groups.sort((x,y)=>str(x.employee_code).localeCompare(str(y.employee_code))||str(x.business_date).localeCompare(str(y.business_date)));
+    return ok({
+      timezone:SHIFT_TIMEZONE,
+      allowed_shifts:[...SHIFT_CODES],
+      server_now_ms:Date.now(),
+      summary:{
+        selected_device_count:keys.length,
+        group_count:groups.length,
+        affected_employee_count:empSet.size,
+        total_affected_device_count:allAffectedSet.size,
+        extra_affected_device_count:extraAffectedSet.size,
+        unresolved_time_count:unresolvedTimeDevices.length,
+        skipped_count:skipped.length,
+      },
+      groups,
+      unresolved_time_devices:unresolvedTimeDevices,
+      skipped,
+    });
+  }
+  if(operation==="shift-change"){
+    const shiftCode=parseShiftCode(b.shift_code);
+    if(!shiftCode)return fail(400,"INVALID_SHIFT_CODE");
+    const reason=str(b.reason).trim().slice(0,300);
+    const resolveDate=b.resolve_business_date!==undefined?str(b.resolve_business_date).trim():"";
+    if(resolveDate&&!isIsoBusinessDate(resolveDate))return fail(400,"INVALID_BUSINESS_DATE");
+    const hasGroups=Array.isArray(b.groups),hasKeys=Array.isArray(b.device_keys);
+    if((!hasGroups&&!hasKeys)||(hasGroups&&hasKeys))return fail(400,"INVALID_SHIFT_CHANGE");
+    const idemRaw=str(b.idempotency_key).trim().slice(0,128);
+    const idemKey=idemRaw?("shift-change:"+idemRaw):"";
+    const reqSig={shift_code:shiftCode,groups:hasGroups?b.groups:undefined,device_keys:hasKeys?b.device_keys:undefined,resolve_business_date:resolveDate||undefined,reason};
+    if(idemKey){
+      const prev=first(s,"SELECT * FROM pdam_idempotency WHERE key=?",idemKey),hash=requestHash(reqSig);
+      if(prev){
+        if(str(prev.actor)!==actor||str(prev.operation)!=="shift-change"||str(prev.request_hash)!==hash)return fail(409,"IDEMPOTENCY_CONFLICT");
+        return {status:Number(prev.status),body:{...(JSON.parse(str(prev.response_json)) as Body),idempotent_replay:true}};
+      }
+    }
+    const now=Date.now();
+    const updatedGroups:Body[]=[],noopGroups:Body[]=[],skippedGroups:Body[]=[],skippedDevices:Body[]=[];
+    const affectedDeviceKeys=new Set<string>();
+    if(hasGroups){
+      const rawGroups=b.groups as unknown[];
+      if(rawGroups.length<1||rawGroups.length>200)return fail(400,"INVALID_SHIFT_CHANGE");
+      const seenGroup=new Set<string>();
+      for(const item of rawGroups){
+        if(!item||typeof item!=="object"||Array.isArray(item))return fail(400,"INVALID_SHIFT_CHANGE");
+        const g=item as Body;
+        const empRaw=str(g.employee_code).trim(),bd=str(g.business_date).trim();
+        if(!employeeLookupRe.test(empRaw)||!isIsoBusinessDate(bd))return fail(400,"INVALID_SHIFT_CHANGE");
+        const emp=employee(s,empRaw);
+        const canonical=emp?str(emp.employee_code):empRaw;
+        const empKey=canonical.toLowerCase(),gId=`${empKey}|${bd}`;
+        if(seenGroup.has(gId))return fail(400,"DUPLICATE_SHIFT_GROUP");
+        seenGroup.add(gId);
+        // Validate expected_sessions if provided
+        if(g.expected_sessions!==undefined){
+          if(!g.expected_sessions||typeof g.expected_sessions!=="object"||Array.isArray(g.expected_sessions))return fail(400,"INVALID_SHIFT_CHANGE");
+          let mismatch=false;
+          for(const [dk,expSess] of Object.entries(g.expected_sessions as Body)){
+            if(!keyRe.test(dk)||typeof expSess!=="string"||!expSess){return fail(400,"INVALID_SHIFT_CHANGE");}
+            const dev=device(s,dk);
+            if(!dev||str(dev.session)!==expSess||str(dev.employee).toLowerCase()!==empKey){mismatch=true;break;}
+            const lss=sessionShiftRow(s,expSess);
+            if(!lss||str(lss.business_date)!==bd){mismatch=true;break;}
+          }
+          if(mismatch){
+            skippedGroups.push({employee_code:canonical,business_date:bd,reason:"DEVICE_SESSION_CHANGED"});
+            continue;
+          }
+        }
+        const activeDevs=activeDevicesForEmployeeDate(s,empKey,bd);
+        if(g.expected_device_keys!==undefined){
+          if(!Array.isArray(g.expected_device_keys))return fail(400,"INVALID_SHIFT_CHANGE");
+          const expKeys=(g.expected_device_keys as unknown[]).map(x=>str(x)).sort();
+          const curKeys=activeDevs.map(x=>str(x.device_key)).sort();
+          if(expKeys.length!==curKeys.length||expKeys.some((k,i)=>k!==curKeys[i])){
+            skippedGroups.push({employee_code:canonical,business_date:bd,reason:"GROUP_MEMBERSHIP_CHANGED",current_device_keys:curKeys});
+            continue;
+          }
+        }
+        if(activeDevs.length===0&&!employeeShiftRow(s,empKey,bd)){
+          skippedGroups.push({employee_code:canonical,business_date:bd,reason:"NO_ACTIVE_SESSION"});
+          continue;
+        }
+        const curSh=employeeShiftRow(s,empKey,bd);
+        const curRev=curSh?Number(curSh.shift_revision||1):0;
+        const curCode=curSh?str(curSh.shift_code):"";
+        if(g.expected_shift_revision!==undefined){
+          const expRev=int(g.expected_shift_revision);
+          if(expRev<0)return fail(400,"INVALID_SHIFT_CHANGE");
+          if(expRev!==curRev){
+            skippedGroups.push({employee_code:canonical,business_date:bd,reason:"SHIFT_REVISION_CONFLICT",current_shift_code:curCode||null,current_shift_revision:curRev});
+            continue;
+          }
+        }
+        if(curCode===shiftCode){
+          noopGroups.push({employee_code:canonical,business_date:bd,shift_code:shiftCode,shift_label:shiftLabel(shiftCode),shift_revision:curRev,affected_device_keys:activeDevs.map(x=>str(x.device_key))});
+          continue;
+        }
+        const nextRev=curRev+1;
+        if(curSh){
+          q.exec("UPDATE pdam_employee_shift SET shift_code=?,shift_revision=?,source='MANAGER',updated_by=?,updated_at=? WHERE employee_key=? AND business_date=?",shiftCode,nextRev,actor,now,empKey,bd);
+        }else{
+          q.exec("INSERT INTO pdam_employee_shift(employee_key,employee_code,business_date,shift_code,shift_revision,source,updated_by,updated_at,created_at) VALUES(?,?,?,?,1,'MANAGER',?,?,?)",empKey,canonical,bd,shiftCode,actor,now,now);
+        }
+        q.exec("UPDATE pdam_loan_session_shift SET shift_status='ASSIGNED',updated_at=? WHERE employee_key=? AND business_date=? AND ended_at=0",now,empKey,bd);
+        const bumped=bumpDevicesForEmployeeDate(s,empKey,bd);
+        for(const dk of bumped)affectedDeviceKeys.add(dk);
+        auditShiftChange(s,actor,"MANAGER_SHIFT_CHANGE",empKey,canonical,bd,curCode,shiftCode,curRev,nextRev,idemRaw,reason,{affected_device_keys:bumped},now);
+        updatedGroups.push({employee_code:canonical,business_date:bd,previous_shift_code:curCode||null,new_shift_code:shiftCode,new_shift_label:shiftLabel(shiftCode),previous_shift_revision:curRev,new_shift_revision:nextRev,affected_device_keys:bumped});
+      }
+    }else{
+      const rawKeys=b.device_keys as unknown[];
+      if(rawKeys.length<1||rawKeys.length>200)return fail(400,"INVALID_SHIFT_CHANGE");
+      const keys:string[]=[],seen=new Set<string>();
+      for(const item of rawKeys){
+        if(typeof item!=="string"||!keyRe.test(item)||seen.has(item))return fail(400,"INVALID_SHIFT_CHANGE");
+        seen.add(item);keys.push(item);
+      }
+      const groupMap=new Map<string,{employee_key:string;employee_code:string;business_date:string;resolved_sessions:string[]}>();
+      for(const dk of keys){
+        const d=device(s,dk);
+        if(!d){skippedDevices.push({device_key:dk,reason:"PDA_NOT_REGISTERED"});continue;}
+        if(reapproval(s,dk)){skippedDevices.push({device_key:dk,serial:str(d.serial),reason:"PDA_REAPPROVAL_PENDING"});continue;}
+        if(deleteRequest(s,dk)){skippedDevices.push({device_key:dk,serial:str(d.serial),reason:"PDA_DELETE_PENDING"});continue;}
+        const sess=str(d.session),empCode=str(d.employee);
+        if(!sess||!empCode){skippedDevices.push({device_key:dk,serial:str(d.serial),reason:"PDA_IDLE_NO_SESSION"});continue;}
+        const sv=deviceShiftView(s,d);
+        let bd=sv.shift_business_date||"";
+        let resolvedThis=false;
+        if(!bd){
+          if(!resolveDate){skippedDevices.push({device_key:dk,serial:str(d.serial),session:sess,employee_code:empCode,reason:"SHIFT_BUSINESS_DATE_UNVERIFIED"});continue;}
+          bd=resolveDate;resolvedThis=true;
+        }
+        const empKey=empCode.toLowerCase(),gId=`${empKey}|${bd}`;
+        let g=groupMap.get(gId);
+        if(!g){g={employee_key:empKey,employee_code:empCode,business_date:bd,resolved_sessions:[]};groupMap.set(gId,g);}
+        if(resolvedThis)g.resolved_sessions.push(sess);
+      }
+      for(const g of groupMap.values()){
+        // Bind any Manager-resolved unverified offline sessions to this business_date
+        for(const sessId of g.resolved_sessions){
+          const existingLss=sessionShiftRow(s,sessId);
+          if(existingLss){
+            q.exec("UPDATE pdam_loan_session_shift SET business_date=?,time_verified=1,shift_status='ASSIGNED',updated_at=? WHERE session_id=?",g.business_date,now,sessId);
+          }else{
+            const devRow=first(s,"SELECT device_key,borrowed_at FROM pdam_device WHERE session=?",sessId);
+            if(devRow){
+              q.exec("INSERT INTO pdam_loan_session_shift(session_id,device_key,employee_key,employee_code,business_date,shift_status,time_verified,continued_from_previous_day,started_at,ended_at,end_time_verified,source,created_at,updated_at) VALUES(?,?,?,?,?,'ASSIGNED',1,0,?,0,0,'MANAGER_RESOLVED',?,?)",sessId,str(devRow.device_key),g.employee_key,g.employee_code,g.business_date,Number(devRow.borrowed_at||now),now,now);
+            }
+          }
+        }
+        const curSh=employeeShiftRow(s,g.employee_key,g.business_date);
+        const curRev=curSh?Number(curSh.shift_revision||1):0;
+        const curCode=curSh?str(curSh.shift_code):"";
+        if(curCode===shiftCode&&g.resolved_sessions.length===0){
+          const activeDevs=activeDevicesForEmployeeDate(s,g.employee_key,g.business_date);
+          noopGroups.push({employee_code:g.employee_code,business_date:g.business_date,shift_code:shiftCode,shift_label:shiftLabel(shiftCode),shift_revision:curRev,affected_device_keys:activeDevs.map(x=>str(x.device_key))});
+          continue;
+        }
+        const nextRev=curCode===shiftCode?curRev:curRev+1;
+        if(curSh){
+          if(curCode!==shiftCode)q.exec("UPDATE pdam_employee_shift SET shift_code=?,shift_revision=?,source='MANAGER',updated_by=?,updated_at=? WHERE employee_key=? AND business_date=?",shiftCode,nextRev,actor,now,g.employee_key,g.business_date);
+        }else{
+          q.exec("INSERT INTO pdam_employee_shift(employee_key,employee_code,business_date,shift_code,shift_revision,source,updated_by,updated_at,created_at) VALUES(?,?,?,?,1,'MANAGER',?,?,?)",g.employee_key,g.employee_code,g.business_date,shiftCode,actor,now,now);
+        }
+        q.exec("UPDATE pdam_loan_session_shift SET shift_status='ASSIGNED',updated_at=? WHERE employee_key=? AND business_date=? AND ended_at=0",now,g.employee_key,g.business_date);
+        const bumped=bumpDevicesForEmployeeDate(s,g.employee_key,g.business_date);
+        for(const dk of bumped)affectedDeviceKeys.add(dk);
+        auditShiftChange(s,actor,g.resolved_sessions.length>0?"MANAGER_SHIFT_RESOLVE_CHANGE":"MANAGER_SHIFT_CHANGE",g.employee_key,g.employee_code,g.business_date,curCode,shiftCode,curRev,nextRev,idemRaw,reason,{affected_device_keys:bumped,resolved_sessions:g.resolved_sessions},now);
+        updatedGroups.push({employee_code:g.employee_code,business_date:g.business_date,previous_shift_code:curCode||null,new_shift_code:shiftCode,new_shift_label:shiftLabel(shiftCode),previous_shift_revision:curRev,new_shift_revision:nextRev,affected_device_keys:bumped});
+      }
+    }
+    const resp=ok({
+      shift_code:shiftCode,
+      shift_label:shiftLabel(shiftCode),
+      updated_groups:updatedGroups,
+      noop_groups:noopGroups,
+      skipped_groups:skippedGroups,
+      skipped_devices:skippedDevices,
+      affected_device_keys:Array.from(affectedDeviceKeys).sort(),
+      idempotent_replay:false,
+    });
+    if(idemKey)storeIdempotent(s,actor,"shift-change",reqSig,idemKey,resp);
+    return resp;
   }
   if(operation==="return"){
     const d=device(s,key);
@@ -3847,7 +4366,55 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
     const code=str(b.employee_code);
     if(!employeeLookupRe.test(code))return fail(400,"INVALID_EMPLOYEE_CODE");
     const e=employee(s,code);
-    return e?ok({employee:e}):fail(404,"EMPLOYEE_NOT_ACTIVE_OR_AMBIGUOUS");
+    if(!e)return fail(404,"EMPLOYEE_NOT_ACTIVE_OR_AMBIGUOUS");
+    const now=Date.now(),canonical=str(e.employee_code),empKey=canonical.toLowerCase();
+    const day=resolveBusinessDayForLogin(s,empKey,now);
+    const sh=employeeShiftRow(s,empKey,day.business_date);
+    const shiftCode=sh?str(sh.shift_code):null;
+    return ok({
+      employee:e,
+      shift_preview:{
+        business_date:day.business_date,
+        continued_from_previous_day:day.continued_from_previous_day,
+        shift_code:shiftCode,
+        shift_label:shiftLabel(shiftCode),
+        shift_revision:sh?Number(sh.shift_revision||1):0,
+        selection_required:!sh,
+        allowed_shifts:[...SHIFT_CODES],
+        server_now_ms:now,
+        timezone:SHIFT_TIMEZONE,
+      },
+    });
+  }
+  if(operation==="shift-select"){
+    const sess=str(b.session),shiftCode=parseShiftCode(b.shift_code);
+    if(!shiftCode)return {status:400,body:{error:"INVALID_SHIFT_CODE",error_code:"INVALID_SHIFT_CODE"}};
+    if(!str(d.session)||sess!==str(d.session))return {status:409,body:{error:"SESSION_MISMATCH",error_code:"SESSION_MISMATCH"}};
+    const lss=sessionShiftRow(s,sess);
+    if(!lss||Number(lss.time_verified||0)!==1||!isIsoBusinessDate(str(lss.business_date))){
+      return {status:409,body:{error:"SHIFT_TIME_UNVERIFIED",error_code:"SHIFT_TIME_UNVERIFIED"}};
+    }
+    const empCode=str(d.employee),empKey=empCode.toLowerCase(),bd=str(lss.business_date);
+    if(str(lss.employee_key)!==empKey||str(lss.device_key)!==key){
+      return {status:409,body:{error:"SESSION_MISMATCH",error_code:"SESSION_MISMATCH"}};
+    }
+    if(b.expected_business_date!==undefined&&str(b.expected_business_date)!==bd){
+      return {status:409,body:{error:"SHIFT_BUSINESS_DATE_CHANGED",error_code:"SHIFT_BUSINESS_DATE_CHANGED",current_business_date:bd}};
+    }
+    const existing=employeeShiftRow(s,empKey,bd);
+    if(existing){
+      const curCode=str(existing.shift_code);
+      return {status:409,body:{error:"SHIFT_ALREADY_ASSIGNED",error_code:"SHIFT_ALREADY_ASSIGNED",business_date:bd,shift_code:curCode,shift_label:shiftLabel(curCode),shift_revision:Number(existing.shift_revision||1)}};
+    }
+    const now=Date.now();
+    q.exec("INSERT INTO pdam_employee_shift(employee_key,employee_code,business_date,shift_code,shift_revision,source,updated_by,updated_at,created_at) VALUES(?,?,?,?,1,'LAUNCHER_RECONCILE',?,?,?)",empKey,empCode,bd,shiftCode,key,now,now);
+    q.exec("UPDATE pdam_loan_session_shift SET shift_status='ASSIGNED',updated_at=? WHERE employee_key=? AND business_date=? AND ended_at=0",now,empKey,bd);
+    const affected=bumpDevicesForEmployeeDate(s,empKey,bd);
+    auditShiftChange(s,key,"LAUNCHER_RECONCILE_SELECT",empKey,empCode,bd,"",shiftCode,0,1,"","first shift selection after reconcile",{device_key:key,session:sess,affected_device_keys:affected},now);
+    return ok({session:sess,employee_code:empCode,business_date:bd,shift_code:shiftCode,shift_label:shiftLabel(shiftCode),shift_revision:1,shift_status:"ASSIGNED",affected_device_keys:affected});
+  }
+  if(operation==="permission-report"){
+    return upsertPermissionReport(s,d,b,Date.now());
   }
   if(operation==="charge-event"){
     const raw=Array.isArray(b.events)?b.events:[b];
@@ -3900,7 +4467,9 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
   }
   if(operation==="notice-ack"){
     const id=str(b.message_id),stage=str(b.stage),now=Date.now();
-    if(!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(id)||!["fallback_notified","displayed","dismissed","revoked_ack"].includes(stage))return fail(400,"INVALID_NOTICE_RECEIPT");
+    if(!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(id)||!["fallback_notified","deferred","displayed","dismissed","revoked_ack"].includes(stage))return fail(400,"INVALID_NOTICE_RECEIPT");
+    const metaCheck=validateNoticeDisplayMeta(b.reason,b.surface);
+    if(!metaCheck.ok)return fail(400,"INVALID_NOTICE_RECEIPT");
     const target=first(s,"SELECT t.*,m.expires_at FROM pdam_notice_target t JOIN pdam_notice m ON m.message_id=t.message_id WHERE t.message_id=? AND t.device_key=?",id,key);
     if(!target)return fail(409,"NOTICE_NOT_DELIVERED");
     if(stage==="revoked_ack"){
@@ -3913,28 +4482,39 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
       return ok({message_id:id,status:"revoked_ack",revoked_ack_at:ackAt,dismissed:Number(target.dismissed_at)>0});
     }
     if(Number(target.sent_at)===0)return fail(409,"NOTICE_NOT_DELIVERED");
-    if(Number(target.dismissed_at)>0)return ok({message_id:id,status:"dismissed",revoked:Number(target.revoked_at)>0});
+    if(Number(target.dismissed_at)>0)return ok({message_id:id,status:"dismissed",display_status:"DISMISSED",revoked:Number(target.revoked_at)>0});
     if(Number(target.revoked_at)>0){
       // Preserve genuine read proof if the user tapped "Đã đọc" concurrently with remote revoke.
       if(stage==="dismissed"&&(Number(target.displayed_at)>0||Number(target.fallback_notified_at)>0)){
         const ackAt=Number(target.revoked_ack_at)>0?Number(target.revoked_ack_at):now;
-        q.exec("UPDATE pdam_notice_target SET dismissed_at=?,revoked_ack_at=? WHERE message_id=? AND device_key=?",now,ackAt,id,key);
+        q.exec("UPDATE pdam_notice_target SET dismissed_at=?,revoked_ack_at=?,display_state='DISMISSED',display_updated_at=? WHERE message_id=? AND device_key=?",now,ackAt,now,id,key);
         bump(s);
-        return ok({message_id:id,status:"dismissed",revoked:true,revoked_ack_at:ackAt});
+        return ok({message_id:id,status:"dismissed",display_status:"DISMISSED",revoked:true,revoked_ack_at:ackAt});
       }
-      return ok({message_id:id,status:"revoked",revoked:true});
+      return ok({message_id:id,status:"revoked",display_status:Number(target.revoked_ack_at)>0?"REVOKED_CONFIRMED":"REVOKED_PENDING",revoked:true});
     }
-    if(stage==="displayed"&&Number(target.displayed_at)>0)return ok({message_id:id,status:"displayed"});
+    if(stage==="deferred"){
+      if(Number(target.displayed_at)>0)return ok({message_id:id,status:"displayed",display_status:"DISPLAYED"});
+      if(Number(target.expires_at)<=now)return fail(409,"NOTICE_EXPIRED");
+      const nextReason=metaCheck.reason||str(target.display_reason);
+      const nextSurface=metaCheck.surface||str(target.display_surface);
+      if(str(target.display_state)!=="DEFERRED_BLOCKED"||nextReason!==str(target.display_reason)||nextSurface!==str(target.display_surface)){
+        q.exec("UPDATE pdam_notice_target SET display_state='DEFERRED_BLOCKED',display_reason=?,display_surface=?,display_updated_at=? WHERE message_id=? AND device_key=?",nextReason,nextSurface,now,id,key);
+        bump(s);
+      }
+      return ok({message_id:id,status:"deferred",display_status:"DEFERRED_BLOCKED",reason:nextReason,surface:nextSurface});
+    }
+    if(stage==="displayed"&&Number(target.displayed_at)>0)return ok({message_id:id,status:"displayed",display_status:"DISPLAYED"});
     if(stage==="fallback_notified"){
-      if(Number(target.displayed_at)>0)return ok({message_id:id,status:"displayed"});
-      if(Number(target.fallback_notified_at)>0)return ok({message_id:id,status:"fallback_notified"});
+      if(Number(target.displayed_at)>0)return ok({message_id:id,status:"displayed",display_status:"DISPLAYED"});
+      if(Number(target.fallback_notified_at)>0)return ok({message_id:id,status:"fallback_notified",display_status:"FALLBACK_NOTIFIED"});
     }
     if(Number(target.expires_at)<=now)return fail(409,"NOTICE_EXPIRED");
     if(stage==="dismissed"&&Number(target.displayed_at)===0&&Number(target.fallback_notified_at)===0)return fail(409,"NOTICE_NOT_DISPLAYED");
     if(stage==="fallback_notified")q.exec("UPDATE pdam_notice_target SET fallback_notified_at=? WHERE message_id=? AND device_key=?",now,id,key);
-    else if(stage==="displayed")q.exec("UPDATE pdam_notice_target SET displayed_at=? WHERE message_id=? AND device_key=?",now,id,key);
-    else q.exec("UPDATE pdam_notice_target SET dismissed_at=? WHERE message_id=? AND device_key=?",now,id,key);
-    bump(s);return ok({message_id:id,status:stage});
+    else if(stage==="displayed")q.exec("UPDATE pdam_notice_target SET displayed_at=?,display_state='DISPLAYED',display_reason=?,display_surface=?,display_updated_at=? WHERE message_id=? AND device_key=?",now,metaCheck.reason||str(target.display_reason),metaCheck.surface||str(target.display_surface),now,id,key);
+    else q.exec("UPDATE pdam_notice_target SET dismissed_at=?,display_state='DISMISSED',display_updated_at=? WHERE message_id=? AND device_key=?",now,now,id,key);
+    bump(s);return ok({message_id:id,status:stage,display_status:stage==="displayed"?"DISPLAYED":stage==="dismissed"?"DISMISSED":"FALLBACK_NOTIFIED"});
   }
   if(operation==="sync"){
     let owner_maintenance:unknown=undefined;
@@ -4205,6 +4785,10 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
     const apk_jobs=b.apk_v1===true?(apkIdle(s,d)?q.exec<Row>("SELECT a.*,t.status,x.kind AS delivery_kind,x.url AS delivery_url,g.download_token FROM pdam_apk a JOIN pdam_apk_target t ON a.job_id=t.job_id LEFT JOIN pdam_apk_delivery x ON x.job_id=a.job_id LEFT JOIN pdam_apk_delivery_target g ON g.job_id=a.job_id AND g.device_key=t.device_key WHERE t.device_key=? AND a.dispatched=1 AND a.cancelled=0 AND (a.expires_at>? OR (a.byte_size=0 AND t.status IN ('installing','awaiting_confirmation'))) AND (a.byte_size>0 OR (?=1 AND EXISTS(SELECT 1 FROM pdam_apk_remove_target x WHERE x.job_id=a.job_id AND x.device_key=t.device_key AND x.credential_hash=?))) AND (x.job_id IS NULL OR (?=1 AND g.credential_hash=?)) AND t.status IN ('pending','downloading','awaiting_confirmation','installing') ORDER BY a.job_id LIMIT 1",key,Date.now(),b.apk_remove_v1===true?1:0,str(d.credential_hash),b.apk_delivery_v2===true?1:0,str(d.credential_hash)).toArray().map(row=>({...apkJobManifest(row,row.delivery_kind?{kind:row.delivery_kind}:undefined),...(row.delivery_kind?{delivery_url:str(row.delivery_url),...(row.delivery_kind==="LAN"?{delivery_token:str(row.download_token)}:{})}:{}),status:str(row.status),remaining_ms:Math.max(apkRemove(row)?1:0,Number(row.expires_at)-Date.now()),...(apkRemove(row)&&Number(row.expires_at)<=Date.now()?{receipt_only:true}:{})})):[]):undefined;
     updateTelemetry(s,d,b,Date.now());
     updateLauncherCapabilities(s,device(s,key)||d,b,Date.now());
+    if(b.permission_report_v1!==undefined){
+      const pr=upsertPermissionReport(s,device(s,key)||d,b.permission_report_v1,Date.now());
+      if(pr.status!==200)return pr;
+    }
     const session_link_qa=b.session_link_qa_v1===true?qaView(qaLink(s,key)):undefined;
     const fresh=device(s,key)||d,cond=condition(s,key),otpMeta=otpKeyMeta(s,key);
     const journalPending=b.journal_pending===true,commands=deviceCommands(s,key,Date.now(),journalPending),status=displayStatus(s,fresh);
@@ -4226,6 +4810,7 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
     const devDeptRev=canonAsset?Number(canonAsset.department_loan_rev||0):0;
     const borrowBlocked=devDeptState!=="NONE"||(devAssetState==="LENT_OUT"&&!str(fresh.session))||devAssetState==="DAMAGED_AT_DC"||devAssetState==="SENT_FOR_REPAIR";
     return ok({session_link_qa,owner_maintenance,timed_lock,locate,notices,revoked_notices,apk_jobs,commands,deferred_commands:journalPending&&commands.length===0,employee_codes,fleet_version,fleet_secret,...otpMeta,server_now_ms:Date.now(),device_key:key,serial:str(d.serial),loan_rev:current,session:str(d.session),employee_code:str(d.employee),full_name:str(d.full_name),contractor:str(d.contractor),
+      shift_v1:true,permission_report_v1:true,notice_display_v1:true,...deviceShiftView(s,fresh),
       return_pending:Number(d.return_pending)===1,conflict_session:str(d.conflict_session),conflict_discard:Number(d.conflict_discard)===1,policy_rev:revision,device_policy_revision:Number(fresh.device_policy_revision||0),global_policy_revision:Number(meta(s).global_policy_revision||0),package_deny,policy,
       broken:cond.broken,damaged:cond.damaged,condition_state:cond.condition_state,condition_label:conditionLabel(cond.condition_state),review_required:cond.review_required,status,status_label:statusLabel(status),lifecycle:deviceLifecycle(s,fresh),session_revision:Number(fresh.session_revision||0),charging:Number(fresh.charging||0)===1,charging_at:Number(fresh.charging_at||0),...connectivityFor(s,fresh),charge_result,session_link_allowed:!!qaPickerUser(s,str(d.employee)),
       asset_state:devAssetState,department_loan_state:devDeptState,department_loan_rev:devDeptRev,borrow_blocked:borrowBlocked,
@@ -4352,7 +4937,7 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
     };
     if(str(d.session)){
     if(operation==="offline-borrow"&&requested===str(d.session)&&code.toLowerCase()===str(d.employee).toLowerCase())
-        return ok({session:d.session,loan_rev:current,employee_code:str(d.employee),full_name:str(d.full_name),contractor:str(d.contractor),session_link_allowed:employee(s,code)?.session_link_allowed===true});
+        return ok({session:d.session,loan_rev:current,employee_code:str(d.employee),full_name:str(d.full_name),contractor:str(d.contractor),session_link_allowed:employee(s,code)?.session_link_allowed===true,...deviceShiftView(s,d)});
       return reject(409,"PDA_ALREADY_BORROWED",{active_device_count:str(d.employee)?Number(first(s,"SELECT count(*) AS n FROM pdam_device WHERE session<>'' AND lower(employee)=lower(?)",str(d.employee))?.n||0):0});
     }
     if(int(b.expected_revision)!==current)return reject(409,"LOAN_REVISION_CONFLICT",{current_loan_revision:current,expected_loan_revision:int(b.expected_revision)});
@@ -4364,16 +4949,76 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
     if(borrowAsset&&(str(borrowAsset.department_loan_state)!=="NONE"||(str(borrowAsset.asset_state)==="LENT_OUT"&&!str(d.session)))){
       return reject(409,"PDA_DEPARTMENT_LENT_OUT",{asset_state:str(borrowAsset.asset_state),department_loan_state:str(borrowAsset.department_loan_state)||"NONE",department_loan_rev:Number(borrowAsset.department_loan_rev||0)});
     }
-    const canonical=str(e.employee_code);
-    const limit=multiDeviceLimit(s,canonical.toLowerCase());
+    const canonical=str(e.employee_code),empKey=canonical.toLowerCase();
+    const limit=multiDeviceLimit(s,empKey);
     const count=Number(first(s,"SELECT count(*) AS n FROM pdam_device WHERE lower(employee)=lower(?) AND session<>''",canonical)?.n||0);
     if(count>=limit)return reject(409,"EMPLOYEE_LIMIT_REACHED",{active_device_count:count,multi_device_limit:limit});
-    const now=Date.now(),session=operation==="offline-borrow"?requested:crypto.randomUUID();
+    const now=Date.now();
+    // Validate shift inputs BEFORE writing any loan or shift rows (atomic transactionSync safety).
+    const requestedShift=b.shift_code!==undefined?parseShiftCode(b.shift_code):null;
+    if(b.shift_code!==undefined&&!requestedShift){
+      return {status:400,body:{error:"INVALID_SHIFT_CODE",error_code:"INVALID_SHIFT_CODE"}};
+    }
+    let resolvedBusinessDate="",resolvedContinued=false,resolvedTimeVerified=false;
+    let createShiftCode:ShiftCode|null=null;
+    if(!offline){
+      const day=resolveBusinessDayForLogin(s,empKey,now);
+      resolvedBusinessDate=day.business_date;
+      resolvedContinued=day.continued_from_previous_day;
+      resolvedTimeVerified=true;
+      const existingSh=employeeShiftRow(s,empKey,resolvedBusinessDate);
+      if(b.preview_business_date!==undefined){
+        const prevDate=str(b.preview_business_date).trim();
+        if(!isIsoBusinessDate(prevDate))return {status:400,body:{error:"INVALID_BUSINESS_DATE",error_code:"INVALID_BUSINESS_DATE"}};
+        if(prevDate!==resolvedBusinessDate){
+          return {status:409,body:{error:"SHIFT_BUSINESS_DATE_CHANGED",error_code:"SHIFT_BUSINESS_DATE_CHANGED",preview_business_date:prevDate,current_business_date:resolvedBusinessDate,continued_from_previous_day:resolvedContinued,existing_shift:existingSh?{shift_code:str(existingSh.shift_code),shift_label:shiftLabel(existingSh.shift_code),shift_revision:Number(existingSh.shift_revision||1)}:null}};
+        }
+      }
+      if(existingSh){
+        const curCode=str(existingSh.shift_code);
+        if(requestedShift&&requestedShift!==curCode){
+          return {status:409,body:{error:"SHIFT_ALREADY_ASSIGNED",error_code:"SHIFT_ALREADY_ASSIGNED",business_date:resolvedBusinessDate,shift_code:curCode,shift_label:shiftLabel(curCode),shift_revision:Number(existingSh.shift_revision||1)}};
+        }
+      }else if(b.shift_v1===true){
+        if(!requestedShift){
+          return {status:409,body:{error:"SHIFT_REQUIRED",error_code:"SHIFT_REQUIRED",business_date:resolvedBusinessDate,continued_from_previous_day:resolvedContinued,allowed_shifts:[...SHIFT_CODES]}};
+        }
+        createShiftCode=requestedShift;
+      }else if(requestedShift){
+        createShiftCode=requestedShift;
+      }
+    }else{
+      const trustedOffline=b.time_trusted===true&&isTrustedOfflineTimestamp(b.borrowed_at,now);
+      if(trustedOffline){
+        const day=resolveBusinessDayForLogin(s,empKey,b.borrowed_at as number);
+        resolvedBusinessDate=day.business_date;
+        resolvedContinued=day.continued_from_previous_day;
+        resolvedTimeVerified=true;
+        const existingSh=employeeShiftRow(s,empKey,resolvedBusinessDate);
+        if(!existingSh&&requestedShift){
+          createShiftCode=requestedShift;
+        }
+      }else{
+        resolvedBusinessDate="";
+        resolvedContinued=false;
+        resolvedTimeVerified=false;
+      }
+    }
+    const session=offline?requested:crypto.randomUUID();
+    if(createShiftCode&&resolvedBusinessDate){
+      q.exec("INSERT INTO pdam_employee_shift(employee_key,employee_code,business_date,shift_code,shift_revision,source,updated_by,updated_at,created_at) VALUES(?,?,?,?,1,?,?,?,?)",empKey,canonical,resolvedBusinessDate,createShiftCode,offline?"OFFLINE_LAUNCHER":"LAUNCHER",key,now,now);
+      auditShiftChange(s,key,offline?"OFFLINE_LAUNCHER_FIRST_SELECT":"LAUNCHER_FIRST_SELECT",empKey,canonical,resolvedBusinessDate,"",createShiftCode,0,1,"","first shift selection on borrow",{device_key:key,session},now);
+    }
+    const activeShiftAfter=resolvedBusinessDate?employeeShiftRow(s,empKey,resolvedBusinessDate):undefined;
+    const lssStatus=!resolvedTimeVerified?"PENDING_SHIFT_VERIFICATION":(activeShiftAfter?"ASSIGNED":"PENDING_SELECTION");
+    const startedAt=offline&&resolvedTimeVerified?(b.borrowed_at as number):now;
+    q.exec("INSERT OR REPLACE INTO pdam_loan_session_shift(session_id,device_key,employee_key,employee_code,business_date,shift_status,time_verified,continued_from_previous_day,started_at,ended_at,end_time_verified,source,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,0,0,?,?,?)",session,key,empKey,canonical,resolvedBusinessDate,lssStatus,resolvedTimeVerified?1:0,resolvedContinued?1:0,startedAt,offline?"OFFLINE":"ONLINE",now,now);
     const next={...d,session,employee:canonical,full_name:str(e.display_name),contractor:str(e.contractor_name)};
     const rev=addLoanEvent(s,next,false,now),stateRev=bump(s),sessionRev=Number(d.session_revision||0)+1;
     q.exec("UPDATE pdam_device SET session=?,employee=?,full_name=?,contractor=?,borrowed_at=?,loan_rev=?,return_pending=0,conflict_session='',conflict_employee='',conflict_reason='',conflict_discard=0,session_revision=?,state_rev=? WHERE device_key=?",
       session,canonical,str(e.display_name),str(e.contractor_name),now,rev,sessionRev,stateRev,key);
-    return ok({session,loan_rev:rev,employee_code:canonical,full_name:str(e.display_name),contractor:str(e.contractor_name),session_link_allowed:e.session_link_allowed===true});
+    const updatedDev=device(s,key)||next;
+    return ok({session,loan_rev:rev,employee_code:canonical,full_name:str(e.display_name),contractor:str(e.contractor_name),session_link_allowed:e.session_link_allowed===true,...deviceShiftView(s,updatedDev)});
   }
   if(operation==="return-ack"){
     if(!str(d.session)&&str(b.session)&&str(b.session)===str(d.last_returned_session)&&int(b.expected_revision)+1===current)return ok({loan_rev:current,returned:true});
@@ -4921,6 +5566,12 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
         if(resBody&&Array.isArray(resBody.results))for(const r of resBody.results as Body[])if(r&&typeof r==="object"&&keyRe.test(str(r.device_key)))keys.add(str(r.device_key));
         for(const k of keys)notifyPda(s,"pdam:device:"+k);
       }
+      else if(op==="shift-change"&&changed){
+        notifyPda(s,"pdam:manager");
+        const rBody=result.body as Body|undefined;
+        const aKeys=Array.isArray(rBody?.affected_device_keys)?(rBody!.affected_device_keys as string[]):[];
+        for(const k of aKeys)if(keyRe.test(k))notifyPda(s,"pdam:device:"+k);
+      }
       else if(op==="rotate-fleet-key"){notifyPda(s,"pdam:manager");notifyPda(s,"pdam:device");}
       else if(op==="maintenance-request")notifyCommit(s,before,result,"pdam:device:"+str(b.device_key),true);
       else notifyCommit(s,before,result,str(b.device_key)?"pdam:device:"+str(b.device_key):undefined);
@@ -4991,5 +5642,13 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
     if(error instanceof RollbackResult)return reply(error.result);
     throw error;
   }
-  notifyCommit(s,before,result,undefined,match[2]==="maintenance-result");return reply(result);
+  if(match[2]==="shift-select"&&result.status===200&&Number(meta(s).state_rev)!==before){
+    notifyPda(s,"pdam:manager");
+    const rBody=result.body as Body|undefined;
+    const aKeys=Array.isArray(rBody?.affected_device_keys)?(rBody!.affected_device_keys as string[]):[];
+    for(const k of aKeys)if(keyRe.test(k))notifyPda(s,"pdam:device:"+k);
+  }else{
+    notifyCommit(s,before,result,undefined,match[2]==="maintenance-result");
+  }
+  return reply(result);
 }
