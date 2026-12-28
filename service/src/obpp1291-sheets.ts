@@ -6,12 +6,12 @@ export interface ObppSheetEnv {
   GOOGLE_RUNTIME_SA_JSON?: string;
   D172_OBPP_SHEET_ID?: string;
 }
-type Item={event_key:string;kind:"RECORD"|"LOCATION"|"AUDIT"|"RECORD_DELETE"|"LOCATION_DELETE";ref_id:string;revision:number;row:Record<string,unknown>};
+type Item={event_key:string;kind:"RECORD"|"LOCATION"|"AUDIT"|"RECORD_DELETE"|"LOCATION_DELETE"|"RECORD_CLEAR";ref_id:string;revision:number;row:Record<string,unknown>;op_id?:string|null};
 const ROOT="inventory-core";
 const sheetsScope="https://www.googleapis.com/auth/spreadsheets";
 const tabs: Record<Item["kind"],string>={
   RECORD:"Ghi nhận Rớt", LOCATION:"Vị trí", AUDIT:"Nhật ký thao tác",
-  RECORD_DELETE:"Ghi nhận Rớt", LOCATION_DELETE:"Vị trí"
+  RECORD_DELETE:"Ghi nhận Rớt", LOCATION_DELETE:"Vị trí", RECORD_CLEAR:"Ghi nhận Rớt"
 };
 let token:{value:string;expires:number}|null=null;
 
@@ -27,6 +27,7 @@ function safeNote(v:unknown):string {
 function vnDateTime(value:unknown):string { const n=Date.parse(String(value||'')); if(!Number.isFinite(n))return safe(value); const t=new Date(n+25200000).toISOString(); return t.slice(8,10)+'/'+t.slice(5,7)+'/'+t.slice(0,4)+' '+t.slice(11,19); }
 function values(item:Item):string[]{
   const r=item.row;
+  if(item.kind==="RECORD_CLEAR")throw Error("OBPP_SHEET_CLEAR_HAS_NO_VALUES");
   if(item.kind==="RECORD")return [
     safe(r.id),safe(r.date_vn),safe(r.time_vn),safe(r.raw_scan),
     safe(r.store_code),safe(r.do_code),safe(r.total_parcels),
@@ -265,6 +266,20 @@ export function planObppSheetDeleteBatch(
     shiftDimension:"ROWS"
   }}));
 }
+/** E065: one A2:K(last) deleteRange clears all business rows while leaving
+ * row 1 header, auxiliary L:N cells and every other tab untouched. */
+export function planObppSheetClearBatch(sheetId:number,width:number,lastBusinessRow:number
+):Array<Record<string,unknown>> {
+  if(!Number.isSafeInteger(sheetId)||sheetId<0||width!==11||
+     !Number.isSafeInteger(lastBusinessRow)||lastBusinessRow<1||lastBusinessRow>50000)
+    throw Error("INVALID_OBPP_SHEET_CLEAR_BOUNDARY");
+  if(lastBusinessRow<=1)return [];
+  return [{deleteRange:{
+    range:{sheetId,startRowIndex:1,endRowIndex:lastBusinessRow,
+      startColumnIndex:0,endColumnIndex:width},
+    shiftDimension:"ROWS"
+  }}];
+}
 
 /** One Google batchUpdate per claimed delete group, not per row.
  * On uncertain Google ACK, a retry re-reads physical business keys first. */
@@ -273,7 +288,7 @@ async function syncDeletedGroup(
 ):Promise<void> {
   const kind=items[0]?.kind;
   if(!kind || !["RECORD_DELETE","LOCATION_DELETE"].includes(kind) ||
-     items.length>10 || items.some(item=>item.kind!==kind))
+     items.length>100 || items.some(item=>item.kind!==kind))
     throw Error("INVALID_OBPP_SHEET_DELETE_GROUP");
   const tab=tabs[kind],index=await indexForTab(env,tab,indexes);
   const keys=items.map(item=>kind==="LOCATION_DELETE"?
@@ -288,10 +303,28 @@ async function syncDeletedGroup(
   if(keys.some(key=>after.rows.has(key)))
     throw Error("OBPP_SHEET_DELETE_VERIFY_FAILED");
 }
+/** Clear-all is ACKed only after a fresh A:K read proves the business range is
+ * empty. The fixed header row is never included in the delete range. */
+async function syncClearGroup(env:ObppSheetEnv,items:readonly Item[],indexes:Map<string,SheetIndex>):Promise<void>{
+  if(items.length<1||items.length>100||items.some(item=>item.kind!=="RECORD_CLEAR"))
+    throw Error("INVALID_OBPP_SHEET_CLEAR_GROUP");
+  const tab="Ghi nhận Rớt";
+  const index=await indexForTab(env,tab,indexes);
+  const {id:sheetId}=await tabInfo(env,tab);
+  const requests=planObppSheetClearBatch(sheetId,11,index.lastBusinessRow);
+  if(requests.length===0)return;
+  await sheets(env,":batchUpdate","POST",{requests});
+  indexes.delete(tab);
+  const after=await indexForTab(env,tab,indexes);
+  if(after.lastBusinessRow!==1||after.rows.size!==0)
+    throw Error("OBPP_SHEET_CLEAR_VERIFY_FAILED");
+}
 
 /** Same-kind writes share one physical index and one atomic Google batch. */
 async function syncUpsertGroup(env:ObppSheetEnv,items:Item[],indexes:Map<string,SheetIndex>):Promise<void>{
   const kind=items[0].kind,tab=tabs[kind];
+  if(!["RECORD","LOCATION","AUDIT"].includes(kind)||items.length>100||
+     items.some(item=>item.kind!==kind))throw Error("INVALID_OBPP_SHEET_UPSERT_GROUP");
   const index=await indexForTab(env,tab,indexes);
   const {id:sheetId,rowCount}=await tabInfo(env,tab);
   const requests:Record<string,unknown>[]=[];
@@ -320,7 +353,7 @@ async function syncUpsertGroup(env:ObppSheetEnv,items:Item[],indexes:Map<string,
   indexes.delete(tab);
 }
 /**
- * At most 30 events per invocation. A single Durable Object lease ensures
+ * At most 100 events per invocation. A single Durable Object lease ensures
  * two concurrent PDA /refresh/POST callbacks do not append the same Sheet row.
  * Index columns are read once per tab per drain, not once per event.
  * Failed writes retain the durable outbox; existing five-minute Worker cron
@@ -328,54 +361,50 @@ async function syncUpsertGroup(env:ObppSheetEnv,items:Item[],indexes:Map<string,
  */
 export async function drainObppSheets(env:ObppSheetEnv):Promise<{processed:number;remaining:number;error_code?:string}>{
   let processed=0,error_code: string|undefined;
-  for(let batch=0;batch<3;batch++){
-    // A different invocation can acquire the lease between claims.
-    const indexes=new Map<string,SheetIndex>();
-    const lease_token=crypto.randomUUID();
-    const claimed=await coreApi<{items:Item[];busy?:boolean}>(env,
-      "/obpp1291/outbox/claim","POST",{limit:10,lease_token,...(batch===0?{priority:"BUSINESS"}:{})});
-    if(claimed.busy || claimed.items.length===0){
-      if(!claimed.busy)await coreApi(env,"/obpp1291/outbox/finish","POST",{lease_token});
-      break;
-    }
-    let failed=false;
-    try{
-      await resolveObppSheetId(env);
-      for(let i=0;i<claimed.items.length;){
-        const item=claimed.items[i];
-        const deleting=item.kind==="RECORD_DELETE"||item.kind==="LOCATION_DELETE";
-        let end=i+1;
-        while(end<claimed.items.length && claimed.items[end].kind===item.kind)end++;
-        const group=claimed.items.slice(i,end);
-        try{
-          if(deleting)await syncDeletedGroup(env,group,indexes);
-          else await syncUpsertGroup(env,group,indexes);
-          for(const entry of group){
-            await coreApi(env,"/obpp1291/outbox/ack","POST",entry);
-            processed++;
-          }
-        }catch(err){
-          const code=err instanceof Error?err.message:"";
-          error_code=/^OBPP_[A-Z0-9_]+$/.test(code)?code:"OBPP_SHEET_SYNC_FAILED";
-          // Sanitized failure telemetry: no row IDs, Sheet IDs or user content.
-          console.error("d172_obpp_sheet_mirror_failed",item.kind,error_code,group.length);
-          for(let j=i;j<claimed.items.length;j++)
-            await coreApi(env,"/obpp1291/outbox/release","POST",{event_key:claimed.items[j].event_key,...(j>=end?{deferred:true}:{})});
-          failed=true;
-          break;
+  const indexes=new Map<string,SheetIndex>();
+  const lease_token=crypto.randomUUID();
+  const claimed=await coreApi<{items:Item[];busy?:boolean}>(env,
+    "/obpp1291/outbox/claim","POST",{limit:100,lease_token,priority:"BUSINESS"});
+  if(claimed.busy || claimed.items.length===0){
+    if(!claimed.busy)await coreApi(env,"/obpp1291/outbox/finish","POST",{lease_token});
+    const {remaining}=await coreApi<{remaining:number}>(env,"/obpp1291/outbox/status");
+    return {processed,remaining};
+  }
+  try{
+    await resolveObppSheetId(env);
+    for(let i=0;i<claimed.items.length;){
+      const item=claimed.items[i];
+      const clearing=item.kind==="RECORD_CLEAR";
+      const deleting=item.kind==="RECORD_DELETE"||item.kind==="LOCATION_DELETE";
+      let end=i+1;
+      while(end<claimed.items.length && claimed.items[end].kind===item.kind)end++;
+      const group=claimed.items.slice(i,end);
+      try{
+        if(clearing)await syncClearGroup(env,group,indexes);
+        else if(deleting)await syncDeletedGroup(env,group,indexes);
+        else await syncUpsertGroup(env,group,indexes);
+        for(const entry of group){
+          await coreApi(env,"/obpp1291/outbox/ack","POST",entry);
+          processed++;
         }
-        i=end;
+      }catch(err){
+        const code=err instanceof Error?err.message:"";
+        error_code=/^OBPP_[A-Z0-9_]+$/.test(code)?code:"OBPP_SHEET_SYNC_FAILED";
+        // Sanitized failure telemetry: no row IDs, Sheet IDs or user content.
+        console.error("d172_obpp_sheet_mirror_failed",item.kind,error_code,group.length);
+        for(let j=i;j<claimed.items.length;j++)
+          await coreApi(env,"/obpp1291/outbox/release","POST",{event_key:claimed.items[j].event_key,...(j>=end?{deferred:true}:{})});
+        break;
       }
-    }catch(err){
-      const code=err instanceof Error?err.message:"";
-      error_code=/^OBPP_[A-Z0-9_]+$/.test(code)?code:"OBPP_SHEET_SYNC_FAILED";
-      for(const item of claimed.items)
-        await coreApi(env,"/obpp1291/outbox/release","POST",{event_key:item.event_key});
-      failed=true;
-    }finally{
-      await coreApi(env,"/obpp1291/outbox/finish","POST",{lease_token});
+      i=end;
     }
-    if(failed||claimed.items.length<10)break;
+  }catch(err){
+    const code=err instanceof Error?err.message:"";
+    error_code=/^OBPP_[A-Z0-9_]+$/.test(code)?code:"OBPP_SHEET_SYNC_FAILED";
+    for(const item of claimed.items)
+      await coreApi(env,"/obpp1291/outbox/release","POST",{event_key:item.event_key});
+  }finally{
+    await coreApi(env,"/obpp1291/outbox/finish","POST",{lease_token});
   }
   const {remaining}=await coreApi<{remaining:number}>(env,"/obpp1291/outbox/status");
   return {processed,remaining,...(error_code?{error_code}:{})};

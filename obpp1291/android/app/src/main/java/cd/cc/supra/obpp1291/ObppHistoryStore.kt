@@ -114,6 +114,18 @@ object ObppHistoryStore {
     }
 
     /** Remove only records positively acknowledged by the authoritative Core delete. */
+    /** Clear-all is applied locally only after the authoritative Core ACK. */
+    fun clearAll(context: Context, owner: String) {
+        if (owner.isBlank()) return
+        val sql = db(context)
+        sql.beginTransaction()
+        try {
+            sql.execSQL("DELETE FROM records WHERE owner=?",arrayOf(owner))
+            sql.execSQL("DELETE FROM sync_state WHERE owner=?",arrayOf(owner))
+            sql.setTransactionSuccessful()
+        } finally { sql.endTransaction() }
+    }
+
     fun removeAcknowledged(context: Context,owner: String,ids: Set<String>) {
         if (owner.isBlank() || ids.isEmpty()) return
         val sql = db(context)

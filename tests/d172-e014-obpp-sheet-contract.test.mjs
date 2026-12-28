@@ -405,7 +405,7 @@ test("D172 E047 does not compact historical blank business rows when later recor
   assert.equal(h.auxiliary.get("Ghi nhận Rớt").get(38)[0],"aux-M38");
 });
 
-test("D172 E060: 80 tombstones outrank 80 audits and compact Sheet A:K in eight Google writes",async()=>{
+test("D172 E060/E065: 80 tombstones outrank 80 audits and compact Sheet A:K in grouped writes up to 100",async()=>{
   const ids=Array.from({length:80},(_,i)=>"delete-"+String(i).padStart(3,"0"));
   const events=ids.flatMap(id=>[
     {event_key:"AUDIT:"+id,kind:"AUDIT",ref_id:id,revision:2,
@@ -420,19 +420,18 @@ test("D172 E060: 80 tombstones outrank 80 audits and compact Sheet A:K in eight 
   h.auxiliary.get("Ghi nhận Rớt").set(37,["aux-M-37","aux-N-37"]);
   const before=JSON.stringify([...h.auxiliary.get("Ghi nhận Rớt")]);
   const first=await h.drain(h.env);
-  assert.equal(first.processed,30,"bounded 30 events per invocation");
-  assert.equal(rows.length,50);
-  await h.drain(h.env);
-  assert.equal(rows.length,20);
-  await h.drain(h.env);
-  assert.equal(rows.length,0,"Core-deleted IDs must actually disappear from Sheet");
+  assert.equal(first.processed,100,"bounded 100 events per invocation");
+  assert.equal(rows.length,0,"all 80 delete intents run before the audits");
+  const second=await h.drain(h.env);
+  assert.equal(second.processed,60);
+  assert.equal(second.remaining,0);
   assert.equal(h.queue.filter(x=>x.kind==="RECORD_DELETE"&&x.status!=="SYNCED").length,0);
-  assert.equal(h.queue.filter(x=>x.kind==="AUDIT"&&x.status!=="SYNCED").length,70,
-    "all audits are preserved; 10 mirror after the first 80 deletes");
+  assert.equal(h.queue.filter(x=>x.kind==="AUDIT"&&x.status!=="SYNCED").length,0,
+    "all 80 audits are preserved in the bounded follow-up drain");
   const deleteBatches=h.calls.sheetBatches.filter(batch=>batch.every(kind=>kind==="deleteRange"));
-  assert.equal(deleteBatches.length,8,"10 deletes per Google Sheets API call, not 80 calls");
-  assert.ok(deleteBatches.every(batch=>batch.length===10));
-  assert.equal(h.calls.writes,9,"8 grouped deletes and one batch of 10 audit writes");
+  assert.equal(deleteBatches.length,1,"80 deletes fit in one Google Sheets batch, not 80 calls");
+  assert.equal(deleteBatches[0].length,80);
+  assert.equal(h.calls.writes,3,"one 80-row delete batch + 20 audit updates, then 60 audit updates");
   assert.equal(h.calls.operations.filter(x=>x.kind==="deleteRange").length,80);
   assert.ok(h.calls.operations.filter(x=>x.kind==="deleteRange")
     .every(x=>x.payload.range.startColumnIndex===0&&x.payload.range.endColumnIndex===11));
@@ -464,7 +463,7 @@ test("D172 E060: Google failure releases the entire delete batch and retry is id
 });
 
 
-test("D172 E062: 200 synthetic record+audit writes and 200 verified physical A:K deletes in isolated Google mock",async()=>{
+test("D172 E062/E065: 200 synthetic record+audit writes and 200 verified physical A:K deletes in 100-row batches",async()=>{
   const records=Array.from({length:200},(_,i)=>{
     const id=randomUUID(),label=String(i+1).padStart(3,"0");
     return {event_key:"RECORD:"+id+":1",kind:"RECORD",ref_id:id,revision:1,
@@ -521,16 +520,16 @@ test("D172 E062: 200 synthetic record+audit writes and 200 verified physical A:K
     "200 CREATE + 200 DELETE audits remain intact");
   const batches=h.calls.sheetBatches.filter(group=>
     group.length && group.every(kind=>kind==="deleteRange"));
-  assert.equal(batches.length,20,"20 Google writes, ten scoped deletions per batch");
-  assert.ok(batches.every(group=>group.length===10));
+  assert.equal(batches.length,2,"two Google writes, 100 scoped deletions per batch");
+  assert.ok(batches.every(group=>group.length===100));
   assert.ok(h.calls.operations.filter(x=>x.kind==="deleteRange")
     .every(x=>x.payload.range.startColumnIndex===0 &&
       x.payload.range.endColumnIndex===11));
-  assert.equal(h.calls.writes-beforeWrites,40,
-    "20 batched business deletes + 20 batches of 10 audited delete events");
+  assert.equal(h.calls.writes-beforeWrites,4,
+    "two 100-row delete batches + two 100-row audit batches");
   assert.equal(JSON.stringify([...aux]),auxiliaryBefore,
     "L:N auxiliary region may never be shifted by business-only A:K delete");
-  console.log("D172_E062_MOCK_SHEET_QA_200: 200 record mirrors; 200 delete intents; 20 scoped Google batch writes; 400 intact audits; BUSINESS_ROWS_REMAIN=0; PRODUCTION_WRITES=0");
+  console.log("D172_E062_MOCK_SHEET_QA_200: 200 record mirrors; 200 delete intents; 4 scoped 100-row Google batch writes; 400 intact audits; BUSINESS_ROWS_REMAIN=0; PRODUCTION_WRITES=0");
 });
 
 test("E064 bulk 236 deletions plus audit cannot delay a new record; counts remain truthful",async()=>{
@@ -546,8 +545,8 @@ test("E064 bulk 236 deletions plus audit cannot delay a new record; counts remai
   }}]);
   ids.forEach(id=>h.tabs.get("Ghi nhận Rớt").push([id]));
   const first=await h.drain(h.env);
-  assert.equal(first.processed,30);
-  assert.equal(first.remaining,443);
+  assert.equal(first.processed,100);
+  assert.equal(first.remaining,373);
   assert.ok(h.tabs.get("Ghi nhận Rớt").some(r=>r[0]===fresh));
   for(let i=0;i<20&&h.queue.some(x=>x.status!=="SYNCED");i++)await h.drain(h.env);
   assert.equal(h.queue.filter(x=>x.status!=="SYNCED").length,0);

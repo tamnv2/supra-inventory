@@ -3,14 +3,14 @@
   "project_key": "supra-inventory",
   "source_repo": "tamnv2/supra-inventory",
   "change_id": "D172",
-  "working_branch": "fix/d172-e064-r3-sheet-header-resilience-20261208",
-  "pr": 1008,
+  "working_branch": "feat/d172-e065-delete-sync-location-20261228",
+  "pr": null,
   "accepted_base": "D169_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D172-E064-R15-HEADER-RESILIENCE-RELEASE-PIN",
-    "date_vn": "2026-12-08"
+    "id": "D172-E065",
+    "date_vn": "2026-12-28"
   },
-  "deployment_gate": "E063_EXACT_CI_WORKER_PRODUCTION_AND_SIGNED_OBPP_V12_OTA_PASS__FIELD_OWNER_FALSE__NO_PRODUCTION_200_QA__D172_PENDING_HOLD",
+  "deployment_gate": "E065_OWNER_APPROVED_CODE_CANDIDATE__EXACT_CI_AND_RELEASE_PENDING__D172_PENDING_HOLD",
   "entries": [
     {
       "id": "D172-E001",
@@ -1991,6 +1991,25 @@
       ],
       "field_pass": false,
       "owner_pass": false
+    },
+    {
+      "id": "D172-E065",
+      "date_vn": "2026-12-28",
+      "kind": "OWNER_COMMAND",
+      "owner_approval": true,
+      "topic": "Clear-all Ghi nhận Rớt, realtime deletion progress/fence, faster Sheet sync, location rename cascade, duplicate-DO warning",
+      "status": "OWNER_APPROVED_CODE_AND_SCOPED_WORKER_ANDROID_RELEASE__CI_PENDING",
+      "facts": [
+        "Owner approved the complete isolated D172 list and directed separate-branch work, push and public release after code/CI pass.",
+        "Core clear-all is transactional with one DELETE_ALL audit, per-record DELETE deltas, one RECORD_CLEAR outbox event, Google business A2:K deleteRange with verify-empty ACK, and local SQLite clear only after ACK.",
+        "Delete operations persist in obpp_delete_ops; Core-only deletion status/active APIs, non-cancellable clear dialog, recorded Sheet ACK progress, retry/error UI and server HTTP409 SHEET_CLEAR_PENDING fence are implemented with progress persisted across restart/login.",
+        "Outbox drain claims at most 100 events per invocation, batches up to 100 same-kind rows, and preserves the durable remainder; Sheets clear/delete/upsert paths share this limit.",
+        "Location rename now discovers usage/revision sequentially warns old-to-new and affected count, cascades record revisions/events/change journal/audit with stable sheet_key, and rejects legacy non-empty rename with HTTP409 LOCATION_RENAME_REQUIRES_APP_UPDATE.",
+        "Duplicate-DO HTTP409 exposes do_code and historical duplicate_count (at least active count); app dialog uses the exact new wording and retries with the same operation_id only after Ghi nhận rớt.",
+        "D172-only tests cover these flows; E014/E043/E053 expectations were updated for the approved new contract. No D173/PDA/Web/Agent/Stable or provider resource changes are included."
+      ],
+      "next_action": "Run isolated D172 backend and Android CI on the exact PR head including release-metadata-only receipt commit, then protected merge with D172-E065_RELEASE marker, Worker deploy/health, signed APK v13/channel and readback.",
+      "evidence": "Owner instruction 2026-12-28; branch code/tests; isolated backend/Android CI pending; field/owner pass false"
     }
   ],
   "resume": {
@@ -2005,7 +2024,8 @@
       "D172-E045: independent OBPP area parked PENDING/HOLD, physical shared Worker/InventoryCore/Firebase user identity still requires cross-module impact review.",
       "D172 E053 Owner requested duplicate-DO modal with Bỏ qua / Xác nhận and compact fixed History filter by MCH/DO/vị trí; CODE CHANGE only, production authorization not implied.",
       "Owner 2026-11-07 explicitly authorizes release of D172-E053: existing shared Worker backend required for duplicate confirmation and independently signed OBPP Android APK only, after exact source CI.",
-      "D172-E057 2026-11-09 Owner explicitly authorized code and release for 100-item delete HTTP413 repair and complete account-scoped local-first SQLite read history with Core keyset/delta sync."
+      "D172-E057 2026-11-09 Owner explicitly authorized code and release for 100-item delete HTTP413 repair and complete account-scoped local-first SQLite read history with Core keyset/delta sync.",
+      "D172-E065 2026-12-28 Owner explicitly approved isolated clear-all/progress/fence, 100-event sync batching, location rename cascade and duplicate-DO warning for code, PR, existing Worker and signed APK v13 release after exact CI; no D173/PDA/Web/Agent/Stable scope."
     ],
     "implemented": [
       "Native Google Sheet new, three tabs verified",
@@ -2025,7 +2045,8 @@
       "D172 E033 PR686 23/23 required CI PASS, protected main 2f1d15f8; signed isolated v7 run39802273263 SUCCESS; OTA manifest release asset updated; existing Worker unchanged.",
       "D172 E036 E034 private Sheet Writer physical A/J fix source pinned f673ceab; PR689 27 checks (18 PASS/9 skipped), main 36083da4, shared existing Worker run39810981094 SUCCESS; signed OBPP v7 + OTA unchanged.",
       "D172-E055: protected PR852 main 4b865442, Worker run42315908520 SUCCESS and signed isolated obpp1291-v9 OTA run42315908336 SUCCESS; APK GitHub SHA256 verified.",
-      "D172-E057 candidate source staged in Draft PR877: Worker route-only 16KiB body guard, Core page/change log, OBPP SQLite store/UI, regression tests; SOURCE/CI verification still pending."
+      "D172-E057 candidate source staged in Draft PR877: Worker route-only 16KiB body guard, Core page/change log, OBPP SQLite store/UI, regression tests; SOURCE/CI verification still pending.",
+      "D172-E065 source/tests complete locally: Core clear-all/delete ops/location cascade/duplicate count, Sheets 100-event batched drain and verified clear, Android exact dialogs/progress/locks, E014/E043/E053 contract updates; PR CI/release not yet proven."
     ],
     "in_progress": [
       "D172 PENDING/HOLD, not in D173 working branch or automatic release. Field/Owner PASS remains FALSE.",
@@ -2033,12 +2054,14 @@
       "D172 E055 signed v9 technically released; FIELD/OWNER test not yet performed on PDA.",
       "D172-E056 SOURCE-VERIFIED analysis of HTTP413 100-row bulk delete and missing complete local-history persistence is recorded in Draft PR877; no code candidate.",
       "D172-E057 release guard and Owner receipt pinned to source af2505e; exact CI and protected merge pending, no production release yet.",
-      "E058 recovery for failed Worker D146 source contract guard run 42626915467 and dependent signed APK run 42626915344 staged; no deployment proof yet."
+      "E058 recovery for failed Worker D146 source contract guard run 42626915467 and dependent signed APK run 42626915344 staged; no deployment proof yet.",
+      "D172-E065 exact-source release receipt, PR CI, protected merge, Worker health and signed v13 APK/channel remain pending."
     ],
     "pending_approval": [
       "Owner field acceptance remains pending only, no new Dxxx",
       "E018 technical implementation plan: shared Web user creation/authorization integration and role guard; provider Sheet viewer protection, one-way mirror drift correction and Android UI; gated source/release.",
-      "D172-E053: exact-source CI, independent signed APK and existing shared Worker release require explicit Owner command and pinned approved release receipt; no release from PR #852."
+      "D172-E053: exact-source CI, independent signed APK and existing shared Worker release require explicit Owner command and pinned approved release receipt; no release from PR #852.",
+      "D172-E065 release is Owner-authorized in scope but still requires the repo receipt/gate, exact-head CI, protected merge, Worker health and signed v13 readback; FIELD/OWNER PASS remains pending."
     ],
     "blocked": [],
     "next_actions": [
@@ -2047,8 +2070,9 @@
       "Release E053 Worker after exact PR CI, then signed OBPP APK/OTA, verify tag/SHA and live readback; record technical vs FIELD/OWNER separately.",
       "Verify genuine PDA v9 OTA/QR/duplicate + Search/Google mirror against release receipt; Owner decides FIELD/OWNER PASS or supplies defect evidence.",
       "Review D172-E056 source-based proposal PR877; on scoped Owner approval stage isolated code/CI under D172 without touching D173 or Stable.",
-      "D172-E057: test, repair, protected merge and release Worker then signed standalone OBPP APK; record exact source/CI/release vs Field/Owner separately."
+      "D172-E057: test, repair, protected merge and release Worker then signed standalone OBPP APK; record exact source/CI/release vs Field/Owner separately.",
+      "D172-E065: push branch, open D172 PR with marker, run exact-head backend/Android/authority/state/shared regression CI, then merge with D172-E065_RELEASE marker, verify Worker deploy, dispatch signed v13 release and read back tag/channel; record evidence truthfully."
     ],
-    "release_boundary": "D172_E057_RELEASE_OWNER_APPROVED__SOURCE_CODE_STAGED__CI_RELEASE_FIELD_PENDING__HOLD"
+    "release_boundary": "D172_E065_RELEASE_OWNER_APPROVED__SOURCE_CODE_STAGED__CI_RELEASE_FIELD_PENDING__HOLD"
   }
 }

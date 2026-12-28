@@ -7,7 +7,9 @@ Historical E064 pin/allowlist logic is retired.  A release now requires:
     protected merge commit at HEAD;
   * an explicit workflow_dispatch Owner confirmation on main.
 Preflight validates only the receipt scope and component; it never authorizes
-a deploy or a historical source pin.
+a deploy or a historical source pin.  The E065 sub-receipt additionally pins
+reviewed_source_sha and only permits release-metadata-only descendants; no
+runtime/test/tool/workflow path may change after that reviewed source.
 """
 import argparse
 import json
@@ -22,6 +24,21 @@ COMPONENTS = ("worker", "android")
 OWNER_REFERENCE = "OWNER_EXPLICIT_D172_20261022_GITHUB_OTA_AND_COMPLETE_APP_DEPLOY"
 STATUS = "OWNER_EXPLICIT_DEPLOY_APPROVED"
 CONFIRMATION_PREFIX = "DUYET D172 "
+E065_KEY = "e065_obpp_delete_sync_location_release"
+E065_STATUS = "OWNER_EXPLICIT_DEPLOY_APPROVED"
+E065_MARKER = "D172-E065_RELEASE:"
+E065_PATHS = {
+    "ops/d172-release-authorization.json",
+    "ops/change-continuity/D172.json",
+    "ops/project-state.json",
+    "ops/authority-manifest.json",
+    "ops/project-scope.json",
+    "ops/resource-registry.json",
+    "ops/current-context.json",
+    "docs/OWNER_DECISIONS.md",
+    "docs/specs/OBPP1291_FALLEN_GOODS.md",
+    "docs/D172_E065_DELETE_SYNC_LOCATION_RELEASE_RECEIPT_2026-12-28.md",
+}
 
 
 def deny(message):
@@ -76,10 +93,86 @@ def source_is_exact(approved):
     deny("HEAD is not the approved source or its protected merge commit")
 
 
+def e065_is_release_descendant(approved):
+    """Exact reviewed source plus release-metadata-only commits."""
+    head = git("rev-parse", "HEAD")
+    if head.returncode or not re.fullmatch(r"[0-9a-f]{40}", head.stdout.strip()):
+        deny("HEAD unavailable")
+    head = head.stdout.strip()
+    if approved == head:
+        deny("release commit must be a release-metadata-only descendant of reviewed source")
+    exists = git("cat-file", "-e", approved + "^{commit}")
+    if exists.returncode:
+        deny("reviewed source commit unavailable")
+    ancestor = git("merge-base", "--is-ancestor", approved, head)
+    if ancestor.returncode:
+        deny("reviewed source is not an ancestor of HEAD")
+    changed = git("diff", "--name-only", approved, head)
+    if changed.returncode:
+        deny("cannot compare reviewed source to HEAD")
+    changed_paths = {line for line in changed.stdout.splitlines() if line.strip()}
+    if not changed_paths:
+        deny("release commit changes no release metadata")
+    forbidden = sorted(changed_paths - E065_PATHS)
+    if forbidden:
+        deny("non-release path changed after reviewed source: " + ",".join(forbidden))
+    return head
+
+
+def require_e065_event(component, approved):
+    subject = git("log", "-1", "--pretty=%s").stdout.strip()
+    if not subject.startswith(E065_MARKER):
+        deny("protected release marker missing: " + E065_MARKER)
+    event = os.getenv("GITHUB_EVENT_NAME")
+    ref = os.getenv("GITHUB_REF")
+    if component == "worker":
+        if event != "push" or ref != "refs/heads/main":
+            deny("Worker release requires protected main push with marker")
+    elif component == "android":
+        if event != "workflow_dispatch" or ref != "refs/heads/main":
+            deny("signed APK release requires explicit workflow_dispatch on main")
+        if os.getenv("D172_RELEASE_CONFIRMATION") != CONFIRMATION_PREFIX + approved:
+            deny("missing exact Owner dispatch confirmation")
+    else:
+        deny("component not approved")
+
+
 def check(component, preflight=False):
     data, approved = load_receipt()
     if component not in COMPONENTS or component not in data["approved_components"]:
         deny("component not approved: " + component)
+    e065 = data.get(E065_KEY)
+    if e065 is not None:
+        if not isinstance(e065, dict):
+            deny("E065 receipt invalid")
+        expected = {
+            "checkpoint": "D172-E065",
+            "status": E065_STATUS,
+            "owner_reference": "OWNER_20261228_D172_E065_DELETE_SYNC_LOCATION",
+            "approved_components": ["worker", "android"],
+            "release_merge_subject_prefix": E065_MARKER,
+            "field_pass": False,
+            "owner_pass": False,
+            "d172_lifecycle": "PENDING_HOLD",
+        }
+        for key, value in expected.items():
+            if e065.get(key) != value:
+                deny("E065 receipt mismatch: " + key)
+        reviewed = e065.get("reviewed_source_sha", "")
+        if not isinstance(reviewed, str) or not re.fullmatch(r"[0-9a-f]{40}", reviewed):
+            deny("E065 reviewed_source_sha is not a 40-hex commit")
+        if preflight:
+            head = e065_is_release_descendant(reviewed)
+            subject = git("log", "-1", "--pretty=%s").stdout.strip()
+            if not subject.startswith(E065_MARKER):
+                deny("protected release marker missing: " + E065_MARKER)
+            print("D172_E065_RELEASE_GATE_PASS preflight " + component + " " + head)
+            return
+        require_e065_event(component, reviewed)
+        head = e065_is_release_descendant(reviewed)
+        print("D172_E065_OWNER_DISPATCH_EXACT_SOURCE_PASS " + component + " " + head)
+        print("D172_SCOPED_RELEASE_GATE_PASS " + component + " " + reviewed[:12])
+        return
     if preflight:
         print("D172_SCOPED_RELEASE_GATE_PASS " + component + " preflight")
         return

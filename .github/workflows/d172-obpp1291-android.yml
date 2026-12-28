@@ -4,6 +4,7 @@ on:
     paths:
       - 'obpp1291/**'
       - '.github/workflows/d172-obpp1291-android.yml'
+      - 'tests/d172-e065-delete-sync-location.test.mjs'
   workflow_dispatch:
 permissions:
   contents: read
@@ -36,6 +37,8 @@ jobs:
         run: node --test tests/d172-e061-login-otp-ui.test.mjs
       - name: D172 E063 live status badges and active-tab footer regression
         run: node --test tests/d172-e063-live-sync-status.test.mjs
+      - name: D172 E065 deletion dialogs, operation locks and duplicate-DO UI contract
+        run: node --test tests/d172-e065-delete-sync-location.test.mjs
       - name: Run D172 QR parser unit tests and assemble unsigned debug APK (NOT OTA)
         run: gradle -p obpp1291/android :app:testDebugUnitTest :app:assembleDebug --no-daemon
       - name: Verify release signing code with disposable CI key (NEVER publish)

@@ -19,9 +19,10 @@ test("E043 default duplicate guard stays atomic; E053 needs explicit acknowledge
  assert.ok(core.includes("state.storage.transactionSync"));
  assert.ok(core.includes("if(duplicateFound && b.allow_duplicate_do!==true){duplicate=true;return;}"));
  assert.ok(core.includes("p.do_code!==String(before.do_code) && duplicateDo(state,p.do_code,id)"));
- assert.ok(core.includes('duplicate?reply({error:"DUPLICATE_RECORD"},409)'));
- assert.ok(core.includes("if(!conflict && !duplicate)writeResult(state,op,response)"));
- assert.ok(!core.includes("/obpp1291/records/do-check"));
+  assert.ok(core.includes('if(duplicate)return reply({error:"DUPLICATE_RECORD",do_code:duplicateCode,duplicate_count:duplicateCount},409);'));
+  assert.ok(core.includes("if(!conflict && !duplicate && !clearing && !legacyRenameRequiresUpdate)writeResult(state,op,response)"));
+  assert.ok(core.includes("duplicateDoCount(state,p.do_code)"));
+  assert.ok(!core.includes("/obpp1291/records/do-check"));
  assert.ok(!core.includes("duplicateRecord(state,p"));
 });
 

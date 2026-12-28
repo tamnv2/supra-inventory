@@ -79,7 +79,11 @@ jobs:
             expected_worker_sha="$GITHUB_SHA"
             # E038 changes both existing Worker and the separate APK; the
             # source must match this exact protected main merge after Worker deploy.
-            if jq -e '.e063_obpp_sync_live_status_release.status=="OWNER_EXPLICIT_DEPLOY_APPROVED"' ops/d172-release-authorization.json >/dev/null 2>&1; then
+            if jq -e '.e065_obpp_delete_sync_location_release.status=="OWNER_EXPLICIT_DEPLOY_APPROVED"' ops/d172-release-authorization.json >/dev/null 2>&1; then
+              # E065 changes shared existing Worker plus independent OBPP APK from
+              # the exact protected main merge carrying the E065 release marker.
+              expected_worker_sha="$GITHUB_SHA"
+            elif jq -e '.e063_obpp_sync_live_status_release.status=="OWNER_EXPLICIT_DEPLOY_APPROVED"' ops/d172-release-authorization.json >/dev/null 2>&1; then
               # E063 changes both the shared existing Worker and independent OBPP APK.
               # Never re-use E061's old Worker SHA: wait for this protected main SHA.
               expected_worker_sha="$GITHUB_SHA"
