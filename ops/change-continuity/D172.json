@@ -4,13 +4,13 @@
   "source_repo": "tamnv2/supra-inventory",
   "change_id": "D172",
   "working_branch": "fix/d172-e066-obpp-schema-selfheal-20261229",
-  "pr": 1073,
+  "pr": 1075,
   "accepted_base": "D169_LIMITED_OWNER_PASS",
   "last_checkpoint": {
     "id": "D172-E066",
     "date_vn": "2026-12-29"
   },
-  "deployment_gate": "E066_OWNER_APPROVED_CODE_AND_WORKER_ONLY_DEPLOY_PENDING_CI__D172_PENDING_HOLD",
+  "deployment_gate": "E066_WORKER_ONLY_RECEIPT_PINNED_PENDING_PREFLIGHT_AND_MERGE__D172_PENDING_HOLD",
   "entries": [
     {
       "id": "D172-E001",
@@ -2037,7 +2037,7 @@
         "Implemented ensureObppSchema(state) + isObppSchemaReady(state) + RAM WeakSet cache inside service/src/obpp1291-core.ts only (zero edit to shared service/src/core.ts, avoiding D173 legacy full-table migration scan and SQLITE_NOMEM risk), plus pre-E065 SQLite regression test and Worker-only D172-E066_WORKER_ONLY release gate."
       ],
       "next_action": "Run local and PR exact-head CI, pin E066 Worker-only release receipt, merge with D172-E066_WORKER_ONLY:, verify Production Worker health and /api/obpp1291/status, keep signed v13 unchanged, and await Owner FIELD proof.",
-      "evidence": "Owner approval 2026-12-29; main e121893e1; service/src/obpp1291-core.ts; tests/d172-e066-obpp-schema-selfheal.test.mjs; tools/d172_release_gate.py; FIELD/OWNER false"
+      "evidence": "Owner approval 2026-12-29; main e121893e1; PR #1075 reviewed source fdeb0f4472c92fbbb0adae4b510c628434711408; exact-head CI PASS (backend 52400014833, authority 52400014729, state 52400015623, shared E123 52400015831, relay 52400014955); local D172 87/87 PASS; receipt pinned in ops/d172-release-authorization.json#e066_obpp_schema_selfheal_worker_only; FIELD/OWNER false"
     }
   ],
   "resume": {
