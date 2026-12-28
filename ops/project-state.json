@@ -16981,5 +16981,26 @@
     "stable": "OWNER_GATED",
     "ota": "OPTIONAL",
     "notes": "Pack 5 Step 2B (1A-6A): separate active effective lock (active_*) from latest replacement command in pdam_timed_lock via idempotent ALTER TABLE + backfill so REJECTED/EXPIRED replacement commands never clear or extend active TIMED/INDEFINITE locks, preserve T1 and KPI=1 across syncs and restarts, preserve local OTP unlock and SECURITY_LOCK isolation, and verify Locate/Lock channel non-interference."
+  },
+  "parallel_pda_pack6_g5c": {
+    "date_vn": "2026-12-28",
+    "branch": "feat/d173-pack6-pda-shift",
+    "pr": 1072,
+    "base_main_sha": "d245de1e67dcfc3f5a0bcc035aefb39fafc84815",
+    "backend_source_sha": "847ef13e9160d6da37e3dba567e5144ec2891421",
+    "client_pr": "tamnv2/supra-pda-launcher#82",
+    "client_source_sha": "64743912ac5252aefd336331ae8fc67fe8058cf9",
+    "scope": "PDA Worker shift assignment, permission reports and notice display status",
+    "notes": "Canonical employee and Vietnam business date across PDAs. Overnight continuation requires a verified exit within one hour and login before 05:00. Ambiguous offline exits remain pending Manager resolution. Shift changes preserve loan_rev. Client candidates are Launcher 0.4.21 and Manager 1.0.26.",
+    "local_verification": "G3C focused tests 8/8. PACK6 handler and Manager wire contract passed. D172 local regression 83 passed across two batches.",
+    "ci": "PR checks pending on continuity update",
+    "release": "WORKER_ONLY_PENDING_EXACT_OWNER_SHA_CONFIRMATION",
+    "production_deployed": false,
+    "field_pass": false,
+    "field_status": "FIELD_PENDING",
+    "owner_pass": false,
+    "d172": "INDEPENDENT_HOLD",
+    "stable": "OWNER_GATED",
+    "ota": "ALL_OPTIONAL_PENDING"
   }
 }
