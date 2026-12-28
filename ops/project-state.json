@@ -10670,14 +10670,14 @@
       "status": "OWNER_APPROVED_SOURCE_CI_PASS__RELEASE_PREFLIGHT_PENDING",
       "working_branch": "feat/d172-e065-delete-sync-location-20261228",
       "pr": 1073,
-      "reviewed_source_sha": "dcbc9323d24e4183a2310460062de112b97561f3",
+      "reviewed_source_sha": "dba850e473176fe4466f61a7efdd5474a5bd6a4e",
       "source_ci": {
-        "d172_backend": 52317291315,
-        "d172_android": 52317291446,
-        "shared_d173_e123": 52317291348,
-        "authority": 52317291483,
-        "state": 52317291533,
-        "relay_ci": 52317291914
+        "d172_backend": 52319137512,
+        "d172_android": 52319137150,
+        "shared_d173_e123": 52319136884,
+        "authority": 52319137228,
+        "state": 52319137413,
+        "relay_ci": 52319137558
       },
       "owner_reference": "OWNER_20261228_D172_E065_DELETE_SYNC_LOCATION",
       "owner_directive": "Tiến hành xử lí riêng nhánh phục vụ app bắn rớt để không ảnh hưởng tới code các nghiệp vụ nhánh khác. Sau khi done pass code thì push và public phát hành !",

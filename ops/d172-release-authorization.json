@@ -3,7 +3,7 @@
   "change_id": "D172",
   "owner_reference": "OWNER_EXPLICIT_D172_20261022_GITHUB_OTA_AND_COMPLETE_APP_DEPLOY",
   "status": "OWNER_EXPLICIT_DEPLOY_APPROVED",
-  "approved_source_sha": "dcbc9323d24e4183a2310460062de112b97561f3",
+  "approved_source_sha": "dba850e473176fe4466f61a7efdd5474a5bd6a4e",
   "approved_components": [
     "worker",
     "android"
@@ -749,7 +749,7 @@
       "android"
     ],
     "baseline_main": "7af6eac3072d1ff3870b75ca466e74e4884d3cf1",
-    "reviewed_source_sha": "dcbc9323d24e4183a2310460062de112b97561f3",
+    "reviewed_source_sha": "dba850e473176fe4466f61a7efdd5474a5bd6a4e",
     "reviewed_pr": 1073,
     "app_package": "cd.cc.supra.obpp1291",
     "ota_channel": "obpp1291-latest",
@@ -791,12 +791,12 @@
       "tools/d172_release_gate.py"
     ],
     "required_ci": {
-      "d172_backend": 52317291315,
-      "d172_android": 52317291446,
-      "shared_d173_e123": 52317291348,
-      "authority": 52317291483,
-      "state": 52317291533,
-      "relay_ci": 52317291914
+      "d172_backend": 52319137512,
+      "d172_android": 52319137150,
+      "shared_d173_e123": 52319136884,
+      "authority": 52319137228,
+      "state": 52319137413,
+      "relay_ci": 52319137558
     },
     "objective": "OWNER_APPROVED_ISOLATED_OBPP1291_CLEAR_ALL_PROGRESS_FENCE_BATCHED_SYNC_LOCATION_CASCADE_DUPLICATE_WARNING",
     "release_sequence": "EXACT_SOURCE_B2_CI__RELEASE_METADATA_RECORD_PREFLIGHT__PROTECTED_MERGE_D172-E065_RELEASE__EXISTING_WORKER_HEALTH__SIGNED_V13_APK_CHANNEL_READBACK__FIELD_OWNER_SEPARATE"

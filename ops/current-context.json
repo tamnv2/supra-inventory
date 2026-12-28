@@ -137,7 +137,7 @@
   "current_branch": "feat/d172-e065-delete-sync-location-20261228",
   "current_pr": 1073,
   "current_status": "OWNER_APPROVED_SOURCE_CI_PASS__RELEASE_PREFLIGHT_PENDING",
-  "reviewed_source_sha": "dcbc9323d24e4183a2310460062de112b97561f3",
+  "reviewed_source_sha": "dba850e473176fe4466f61a7efdd5474a5bd6a4e",
   "target_release_tag": "obpp1291-v13",
   "target_channel": "obpp1291-latest",
   "field_pass": false,
