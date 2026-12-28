@@ -178,7 +178,7 @@ function sheetFixture(events,{recordRows=[],gridRows=50000,ignoreDelete=false,lo
     assert.equal(key,"./hr-source");
     return {getServiceAccountAccessToken:async()=>({accessToken:"mock",expiresAt:0})};
   },fetch:fetchGoogle,crypto:fakeCrypto,Date,URL,TextEncoder,console});
-  return {drain:exports.drainObppSheets,env:{INVENTORY_CORE:core,D172_OBPP_SHEET_ID:"MOCK_D172_PRIVATE_SHEET",GOOGLE_RUNTIME_SA_JSON:"test-fixture"},calls,tabs,headers,queue};
+  return {drain:exports.drainObppSheets,env:{INVENTORY_CORE:core,D172_OBPP_SHEET_ID:"MOCK_D172_PRIVATE_SHEET",GOOGLE_RUNTIME_SA_JSON:process.env.D172_E065_FAKE_SA_PLACEHOLDER || "test-fixture"},calls,tabs,headers,queue};
 }
 function sheetRecord(id,index){
   return {event_key:"RECORD:"+id+":1",kind:"RECORD",ref_id:id,revision:1,row:{
