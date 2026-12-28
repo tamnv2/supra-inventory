@@ -10,7 +10,7 @@
     "id": "D172-E066",
     "date_vn": "2026-12-29"
   },
-  "deployment_gate": "E066_WORKER_ONLY_RECEIPT_PINNED_PENDING_PREFLIGHT_AND_MERGE__D172_PENDING_HOLD",
+  "deployment_gate": "E066_WORKER_ONLY_TECHNICAL_RELEASE_PASS__APK_V13_UNCHANGED__FIELD_OWNER_PENDING__D172_PENDING_HOLD",
   "entries": [
     {
       "id": "D172-E001",
@@ -2027,7 +2027,7 @@
       "kind": "OWNER_COMMAND",
       "owner_approval": true,
       "topic": "OBPP v13 HTTP 500 OBPP_REQUEST_FAILED — isolated OBPP SQLite schema self-heal Worker-only hotfix",
-      "status": "OWNER_APPROVED_CODE_AND_WORKER_ONLY_RELEASE_IN_PROGRESS",
+      "status": "WORKER_ONLY_TECHNICAL_RELEASE_PASS__FIELD_OWNER_PENDING",
       "facts": [
         "Owner updated Android app to signed obpp1291-v13 (1.0.13) after D172-E065 release and reported field error: Service loi HTTP 500 [OBPP_REQUEST_FAILED].",
         "Deterministic source root cause: E065 added obpp_delete_ops, obpp_outbox.op_id, and three indexes inside service/src/obpp1291-core.ts::initializeObppSchema(), while Production InventoryCore SQLite already satisfied service/src/core.ts::isExistingSchemaReady() (E097 warm-boot fast-path) and returned early without invoking initializeObppSchema().",
@@ -2036,8 +2036,8 @@
         "Owner explicitly approved code and Worker-only deployment: 'Ok chot chay code va trien khai'.",
         "Implemented ensureObppSchema(state) + isObppSchemaReady(state) + RAM WeakSet cache inside service/src/obpp1291-core.ts only (zero edit to shared service/src/core.ts, avoiding D173 legacy full-table migration scan and SQLITE_NOMEM risk), plus pre-E065 SQLite regression test and Worker-only D172-E066_WORKER_ONLY release gate."
       ],
-      "next_action": "Run local and PR exact-head CI, pin E066 Worker-only release receipt, merge with D172-E066_WORKER_ONLY:, verify Production Worker health and /api/obpp1291/status, keep signed v13 unchanged, and await Owner FIELD proof.",
-      "evidence": "Owner approval 2026-12-29; main e121893e1; PR #1075 reviewed source fdeb0f4472c92fbbb0adae4b510c628434711408; exact-head CI PASS (backend 52400014833, authority 52400014729, state 52400015623, shared E123 52400015831, relay 52400014955); local D172 87/87 PASS; receipt pinned in ops/d172-release-authorization.json#e066_obpp_schema_selfheal_worker_only; FIELD/OWNER false"
+      "next_action": "E066 Worker-only technical release complete at main 02c55a88c11a670eebecef2261acaeb140fe6dad; signed obpp1291-v13 unchanged; await Owner real PDA FIELD verification; D172 remains PENDING/HOLD with FIELD/OWNER false.",
+      "evidence": "Owner approval 2026-12-29; PR #1075 reviewed source fdeb0f4472c92fbbb0adae4b510c628434711408 (exact-head CI PASS: backend 52400014833, authority 52400014729, state 52400015623, shared E123 52400015831, relay 52400014955); receipt c9291b8fc13c1ea607ce5f8ce29435cc9484c2f1 preflight 52400411303 PASS (Worker PASS, Android DENIED); merged main 02c55a88c11a670eebecef2261acaeb140fe6dad; Deploy Beta Worker run 52400669189 SUCCESS with live /health source_commit 02c55a88c11a670eebecef2261acaeb140fe6dad, storage.ok=true, missing_bindings=[], /api/obpp1291/status READY/SCOPED_CONNECTED; signed obpp1291-v13 unchanged; FIELD/OWNER false"
     }
   ],
   "resume": {
@@ -2101,6 +2101,6 @@
       "D172-E057: test, repair, protected merge and release Worker then signed standalone OBPP APK; record exact source/CI/release vs Field/Owner separately.",
       "D172-E065: no further code or release; await Owner field acceptance; D172 remains PENDING/HOLD; do not start another Dxxx or D173 work from this checkpoint."
     ],
-    "release_boundary": "D172_E066_WORKER_ONLY_HOTFIX_IN_PROGRESS__APK_V13_UNCHANGED__FIELD_OWNER_FALSE__HOLD"
+    "release_boundary": "D172_E066_WORKER_ONLY_TECHNICAL_RELEASE_PASS__APK_V13_UNCHANGED__FIELD_OWNER_FALSE__HOLD"
   }
 }
