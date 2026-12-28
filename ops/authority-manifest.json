@@ -267,13 +267,13 @@
   "d172_isolated_exception": {
    "approved": "2026-10-22",
    "working_branch": "feat/d172-e065-delete-sync-location-20261228",
-   "working_pr": null,
+   "working_pr": 1073,
    "stays_pending_until_explicit_owner_close": true,
    "independent_from_d170_d171": true,
    "current_docs_only_branch": "docs/d172-e055-obpp-v9-release-receipt-20261107",
    "current_docs_only_pr": 854,
    "docs_only_pending_no_release": false,
-   "current_code_only_candidate": "D172_E065_OWNER_APPROVED_DELETE_SYNC_LOCATION_CANDIDATE__EXACT_CI_AND_RELEASE_PENDING__FIELD_OWNER_FALSE__D172_HOLD",
+   "current_code_only_candidate": "D172_E065_OWNER_APPROVED_DELETE_SYNC_LOCATION_SOURCE_CI_PASS__RELEASE_PREFLIGHT_PENDING__FIELD_OWNER_FALSE__D172_HOLD",
    "e052_ci_only": {
     "pr": 730,
     "merge_sha": "f97408612e0e427dfab4355557997e10317803b9",
@@ -284,8 +284,9 @@
     "current_signed_tag": "obpp1291-v12",
     "e065_candidate": {
       "branch": "feat/d172-e065-delete-sync-location-20261228",
-      "pr": null,
-      "status": "OWNER_APPROVED_CODE_AND_SCOPED_WORKER_ANDROID_RELEASE__EXACT_CI_PENDING",
+      "pr": 1073,
+      "reviewed_source_sha": "dcbc9323d24e4183a2310460062de112b97561f3",
+      "status": "OWNER_APPROVED_SOURCE_CI_PASS__RELEASE_PREFLIGHT_PENDING",
       "release_gate": "tools/d172_release_gate.py",
       "release_receipt": "ops/d172-release-authorization.json#e065_obpp_delete_sync_location_release",
       "release_receipt_doc": "docs/D172_E065_DELETE_SYNC_LOCATION_RELEASE_RECEIPT_2026-12-28.md",
