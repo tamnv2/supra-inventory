@@ -22,6 +22,7 @@ on:
       - 'tests/d172-e063-live-sync-status.test.mjs'
       - 'tests/d172-e062-qa-200-core-lifecycle.test.mjs'
       - 'tests/d172-e065-delete-sync-location.test.mjs'
+      - 'tests/d172-e066-obpp-schema-selfheal.test.mjs'
       - 'tools/d172_sheet_migration_plan.mjs'
       - 'tools/d172_release_gate.py'
       - '.github/workflows/release-obpp1291.yml'
@@ -73,6 +74,8 @@ jobs:
         run: node --no-warnings --test tests/d172-e062-qa-200-core-lifecycle.test.mjs
       - name: D172 E065 clear-all, deletion progress/fence, location cascade and duplicate-DO contract
         run: node --test tests/d172-e065-delete-sync-location.test.mjs
+      - name: D172 E066 isolated OBPP SQLite schema self-heal on warm-boot DO
+        run: node --test tests/d172-e066-obpp-schema-selfheal.test.mjs
       # D172-E052 Owner: shared source changes from independent D173 must run
       # all D172 business regressions, but must not borrow the pinned E048
       # release permission during PR CI. Production release gates remain intact.
@@ -84,12 +87,23 @@ jobs:
           grep -Fq 'python3 tools/d172_release_gate.py --component android' .github/workflows/release-obpp1291.yml
           grep -Fq 'D172-E048_WORKER_ONLY:' .github/workflows/release-obpp1291.yml
           echo "D172_REGRESSION_ONLY_CI__EXACT_SHA_RELEASE_GATE_PRESERVED"
-      - name: D172 E065 exact-source release gate preflight (release metadata commit only)
+      - name: D172 E065/E066 exact-source release gate preflight (release metadata commit only)
         run: |
           set -euo pipefail
           python3 -m py_compile tools/d172_release_gate.py
-          if jq -e '.e065_obpp_delete_sync_location_release' ops/d172-release-authorization.json >/dev/null 2>&1; then
-            subject="$(git log -1 --pretty=%s)"
+          subject="$(git log -1 --pretty=%s)"
+          if jq -e '.e066_obpp_schema_selfheal_worker_only' ops/d172-release-authorization.json >/dev/null 2>&1; then
+            if [[ "$subject" == D172-E066_WORKER_ONLY:* ]]; then
+              python3 tools/d172_release_gate.py --component worker --preflight
+              if python3 tools/d172_release_gate.py --component android --preflight; then
+                echo "E066_MUST_DENY_ANDROID_RELEASE"
+                exit 1
+              fi
+              echo "D172_E066_WORKER_ONLY_PREFLIGHT_AND_ANDROID_DENIAL_PASS"
+            else
+              echo "D172_E066_RELEASE_PREFLIGHT_ONLY_AT_RELEASE_METADATA_COMMIT"
+            fi
+          elif jq -e '.e065_obpp_delete_sync_location_release' ops/d172-release-authorization.json >/dev/null 2>&1; then
             if [[ "$subject" == D172-E065_RELEASE:* ]]; then
               python3 tools/d172_release_gate.py --component worker --preflight
               python3 tools/d172_release_gate.py --component android --preflight
@@ -97,7 +111,7 @@ jobs:
               echo "D172_E065_RELEASE_PREFLIGHT_ONLY_AT_RELEASE_METADATA_COMMIT"
             fi
           else
-            echo "D172_E065_RELEASE_RECEIPT_NOT_YET_PINNED"
+            echo "D172_RELEASE_RECEIPT_NOT_YET_PINNED"
           fi
       - name: No out-of-scope new Worker or live release
         run: |

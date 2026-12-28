@@ -10002,8 +10002,8 @@
   "d172_obpp1291": {
     "change_id": "D172",
     "date_vn": "2026-10-22",
-    "working_branch": "feat/d172-e065-delete-sync-location-20261228",
-    "status": "D172_PENDING_HOLD_INDEPENDENT_OBPP__E065_TECHNICAL_RELEASE_PASS__FIELD_OWNER_FALSE",
+    "working_branch": "fix/d172-e066-obpp-schema-selfheal-20261229",
+    "status": "D172_PENDING_HOLD_INDEPENDENT_OBPP__E066_WORKER_ONLY_HOTFIX_SOURCE_CANDIDATE__FIELD_OWNER_FALSE",
     "owner_pass": false,
     "code_pass": true,
     "field_pass": false,
@@ -10748,6 +10748,28 @@
         "docs/D172_E065_DELETE_SYNC_LOCATION_RELEASE_RECEIPT_2026-12-28.md"
       ],
       "next_action": "E065 technical Worker and signed v13 release PASS; remain PENDING/HOLD pending Owner FIELD acceptance; no further code or release."
+    },
+    "e066": {
+      "checkpoint": "D172-E066",
+      "date_vn": "2026-12-29",
+      "status": "OWNER_APPROVED_CODE_AND_WORKER_ONLY_RELEASE_CANDIDATE__CI_PENDING",
+      "working_branch": "fix/d172-e066-obpp-schema-selfheal-20261229",
+      "owner_field_report": "V13_ANDROID_HTTP500_OBPP_REQUEST_FAILED_AFTER_E065_DEPLOY",
+      "root_cause": "CORE_E097_IS_EXISTING_SCHEMA_READY_FASTPATH_SKIPPED_INITIALIZE_OBPP_SCHEMA__PRODUCTION_MISSING_OBPP_DELETE_OPS_AND_OBPP_OUTBOX_OP_ID",
+      "fix_scope": "ISOLATED_OBPP1291_CORE_LAZY_WEAKSET_SCHEMA_SELFHEAL_NO_CORE_TS_EDIT_NO_APK_V14",
+      "worker_only": true,
+      "android_release": false,
+      "signed_apk_tag_unchanged": "obpp1291-v13",
+      "code_pass": false,
+      "ci_pass": false,
+      "release_pass": false,
+      "field_pass": false,
+      "owner_pass": false,
+      "d172_hold": true,
+      "docs": [
+        "docs/specs/OBPP1291_FALLEN_GOODS.md#D172-E066"
+      ],
+      "next_action": "Pass exact-head D172 backend, shared E123, authority and project-state CI; pin E066 Worker-only receipt; protected merge D172-E066_WORKER_ONLY and verify live Worker health/status; keep signed v13 unchanged; await Owner FIELD proof."
     }
   },
   "d173": {
