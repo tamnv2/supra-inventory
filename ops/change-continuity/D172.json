@@ -3,14 +3,14 @@
   "project_key": "supra-inventory",
   "source_repo": "tamnv2/supra-inventory",
   "change_id": "D172",
-  "working_branch": "feat/d172-e065-delete-sync-location-20261228",
-  "pr": 1073,
+  "working_branch": "fix/d172-e066-obpp-schema-selfheal-20261229",
+  "pr": 1075,
   "accepted_base": "D169_LIMITED_OWNER_PASS",
   "last_checkpoint": {
-    "id": "D172-E065",
-    "date_vn": "2026-12-28"
+    "id": "D172-E066",
+    "date_vn": "2026-12-29"
   },
-  "deployment_gate": "E065_TECHNICAL_RELEASE_PASS__FIELD_OWNER_PENDING__D172_PENDING_HOLD",
+  "deployment_gate": "E066_WORKER_ONLY_RECEIPT_PINNED_PENDING_PREFLIGHT_AND_MERGE__D172_PENDING_HOLD",
   "entries": [
     {
       "id": "D172-E001",
@@ -2020,6 +2020,24 @@
       ],
       "next_action": "E065 technical release complete at main bdeb297a6b9aa5f46450df0a21f8724da5d4042d with signed obpp1291-v13; await Owner FIELD acceptance only; D172 remains PENDING/HOLD with FIELD/OWNER false.",
       "evidence": "Owner instruction 2026-12-28; reviewed source dba850e473176fe4466f61a7efdd5474a5bd6a4e; preflight 52319817367 PASS; PR #1073 merged main bdeb297a6b9aa5f46450df0a21f8724da5d4042d; Worker run 52320441632 PASS with health source bdeb297a6b9aa5f46450df0a21f8724da5d4042d and READY/SCOPED_CONNECTED; signed v13 run 52320896726 PASS with APK SHA256 6242933c670c3d34183c56974aebde977b761fdba671d00c9aa6248d54f0c2ec and channel manifest version 13/1.0.13; FIELD/OWNER false"
+    },
+    {
+      "id": "D172-E066",
+      "date_vn": "2026-12-29",
+      "kind": "OWNER_COMMAND",
+      "owner_approval": true,
+      "topic": "OBPP v13 HTTP 500 OBPP_REQUEST_FAILED — isolated OBPP SQLite schema self-heal Worker-only hotfix",
+      "status": "OWNER_APPROVED_CODE_AND_WORKER_ONLY_RELEASE_IN_PROGRESS",
+      "facts": [
+        "Owner updated Android app to signed obpp1291-v13 (1.0.13) after D172-E065 release and reported field error: Service loi HTTP 500 [OBPP_REQUEST_FAILED].",
+        "Deterministic source root cause: E065 added obpp_delete_ops, obpp_outbox.op_id, and three indexes inside service/src/obpp1291-core.ts::initializeObppSchema(), while Production InventoryCore SQLite already satisfied service/src/core.ts::isExistingSchemaReady() (E097 warm-boot fast-path) and returned early without invoking initializeObppSchema().",
+        "Consequently Production lacked obpp_delete_ops and obpp_outbox.op_id, causing v13 startup GET /api/obpp1291/deletions/active, all OBPP writes, and outbox/claim Google Sheet sync to throw SQLite missing table/column errors mapped to HTTP 500 OBPP_REQUEST_FAILED.",
+        "Signed Android obpp1291-v13 client protocol matches E065 backend; no APK v14 release is required.",
+        "Owner explicitly approved code and Worker-only deployment: 'Ok chot chay code va trien khai'.",
+        "Implemented ensureObppSchema(state) + isObppSchemaReady(state) + RAM WeakSet cache inside service/src/obpp1291-core.ts only (zero edit to shared service/src/core.ts, avoiding D173 legacy full-table migration scan and SQLITE_NOMEM risk), plus pre-E065 SQLite regression test and Worker-only D172-E066_WORKER_ONLY release gate."
+      ],
+      "next_action": "Run local and PR exact-head CI, pin E066 Worker-only release receipt, merge with D172-E066_WORKER_ONLY:, verify Production Worker health and /api/obpp1291/status, keep signed v13 unchanged, and await Owner FIELD proof.",
+      "evidence": "Owner approval 2026-12-29; main e121893e1; PR #1075 reviewed source fdeb0f4472c92fbbb0adae4b510c628434711408; exact-head CI PASS (backend 52400014833, authority 52400014729, state 52400015623, shared E123 52400015831, relay 52400014955); local D172 87/87 PASS; receipt pinned in ops/d172-release-authorization.json#e066_obpp_schema_selfheal_worker_only; FIELD/OWNER false"
     }
   ],
   "resume": {
@@ -2083,6 +2101,6 @@
       "D172-E057: test, repair, protected merge and release Worker then signed standalone OBPP APK; record exact source/CI/release vs Field/Owner separately.",
       "D172-E065: no further code or release; await Owner field acceptance; D172 remains PENDING/HOLD; do not start another Dxxx or D173 work from this checkpoint."
     ],
-    "release_boundary": "D172_E065_TECHNICAL_RELEASE_PASS__FIELD_OWNER_PENDING__HOLD"
+    "release_boundary": "D172_E066_WORKER_ONLY_HOTFIX_IN_PROGRESS__APK_V13_UNCHANGED__FIELD_OWNER_FALSE__HOLD"
   }
 }

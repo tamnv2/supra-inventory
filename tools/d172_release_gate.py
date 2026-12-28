@@ -39,6 +39,21 @@ E065_PATHS = {
     "docs/specs/OBPP1291_FALLEN_GOODS.md",
     "docs/D172_E065_DELETE_SYNC_LOCATION_RELEASE_RECEIPT_2026-12-28.md",
 }
+E066_KEY = "e066_obpp_schema_selfheal_worker_only"
+E066_STATUS = "OWNER_EXPLICIT_WORKER_ONLY_DEPLOY_APPROVED"
+E066_MARKER = "D172-E066_WORKER_ONLY:"
+E066_PATHS = {
+    "ops/d172-release-authorization.json",
+    "ops/change-continuity/D172.json",
+    "ops/project-state.json",
+    "ops/authority-manifest.json",
+    "ops/project-scope.json",
+    "ops/resource-registry.json",
+    "ops/current-context.json",
+    "docs/OWNER_DECISIONS.md",
+    "docs/specs/OBPP1291_FALLEN_GOODS.md",
+    "docs/D172_E066_OBPP_SCHEMA_SELFHEAL_RELEASE_RECEIPT_2026-12-29.md",
+}
 
 
 def deny(message):
@@ -93,7 +108,7 @@ def source_is_exact(approved):
     deny("HEAD is not the approved source or its protected merge commit")
 
 
-def e065_is_release_descendant(approved):
+def e065_is_release_descendant(approved, allowed_paths=E065_PATHS):
     """Exact reviewed source plus release-metadata-only commits."""
     head = git("rev-parse", "HEAD")
     if head.returncode or not re.fullmatch(r"[0-9a-f]{40}", head.stdout.strip()):
@@ -113,7 +128,7 @@ def e065_is_release_descendant(approved):
     changed_paths = {line for line in changed.stdout.splitlines() if line.strip()}
     if not changed_paths:
         deny("release commit changes no release metadata")
-    forbidden = sorted(changed_paths - E065_PATHS)
+    forbidden = sorted(changed_paths - allowed_paths)
     if forbidden:
         deny("non-release path changed after reviewed source: " + ",".join(forbidden))
     return head
@@ -141,6 +156,41 @@ def check(component, preflight=False):
     data, approved = load_receipt()
     if component not in COMPONENTS or component not in data["approved_components"]:
         deny("component not approved: " + component)
+    e066 = data.get(E066_KEY)
+    if e066 is not None:
+        if not isinstance(e066, dict):
+            deny("E066 receipt invalid")
+        expected = {
+            "checkpoint": "D172-E066",
+            "status": E066_STATUS,
+            "owner_reference": "OWNER_20261229_D172_E066_OBPP_SCHEMA_SELFHEAL_WORKER_ONLY",
+            "approved_components": ["worker"],
+            "release_merge_subject_prefix": E066_MARKER,
+            "field_pass": False,
+            "owner_pass": False,
+            "d172_lifecycle": "PENDING_HOLD",
+        }
+        for key, value in expected.items():
+            if e066.get(key) != value:
+                deny("E066 receipt mismatch: " + key)
+        if component != "worker":
+            deny("E066 is Worker-only; component denied: " + component)
+        reviewed = e066.get("reviewed_source_sha", "")
+        if not isinstance(reviewed, str) or not re.fullmatch(r"[0-9a-f]{40}", reviewed):
+            deny("E066 reviewed_source_sha is not a 40-hex commit")
+        subject = git("log", "-1", "--pretty=%s").stdout.strip()
+        if not subject.startswith(E066_MARKER):
+            deny("protected release marker missing: " + E066_MARKER)
+        if preflight:
+            head = e065_is_release_descendant(reviewed, E066_PATHS)
+            print("D172_E066_RELEASE_GATE_PASS preflight " + component + " " + head)
+            return
+        if os.getenv("GITHUB_EVENT_NAME") != "push" or os.getenv("GITHUB_REF") != "refs/heads/main":
+            deny("Worker release requires protected main push with marker")
+        head = e065_is_release_descendant(reviewed, E066_PATHS)
+        print("D172_E066_OWNER_WORKER_ONLY_EXACT_SOURCE_PASS " + component + " " + head)
+        print("D172_SCOPED_RELEASE_GATE_PASS " + component + " " + reviewed[:12])
+        return
     e065 = data.get(E065_KEY)
     if e065 is not None:
         if not isinstance(e065, dict):

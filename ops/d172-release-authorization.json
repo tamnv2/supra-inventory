@@ -800,5 +800,54 @@
     },
     "objective": "OWNER_APPROVED_ISOLATED_OBPP1291_CLEAR_ALL_PROGRESS_FENCE_BATCHED_SYNC_LOCATION_CASCADE_DUPLICATE_WARNING",
     "release_sequence": "EXACT_SOURCE_B2_CI__RELEASE_METADATA_RECORD_PREFLIGHT__PROTECTED_MERGE_D172-E065_RELEASE__EXISTING_WORKER_HEALTH__SIGNED_V13_APK_CHANNEL_READBACK__FIELD_OWNER_SEPARATE"
+  },
+  "e066_obpp_schema_selfheal_worker_only": {
+    "change_id": "D172",
+    "checkpoint": "D172-E066",
+    "status": "OWNER_EXPLICIT_WORKER_ONLY_DEPLOY_APPROVED",
+    "owner_reference": "OWNER_20261229_D172_E066_OBPP_SCHEMA_SELFHEAL_WORKER_ONLY",
+    "owner_directive": "Ok chốt chạy code và triển khai",
+    "approved_components": [
+      "worker"
+    ],
+    "baseline_main": "e121893e1717e88a15e26335cc351c29062d5150",
+    "reviewed_source_sha": "fdeb0f4472c92fbbb0adae4b510c628434711408",
+    "reviewed_pr": 1075,
+    "only_existing_registered_worker": true,
+    "android_apk_release": false,
+    "signed_apk_tag_unchanged": "obpp1291-v13",
+    "registered_sheet_columns_unchanged": true,
+    "core_authoritative": true,
+    "google_sheet_one_way_mirror": true,
+    "new_provider_resources": false,
+    "web_agent_inventory_android_mutation": false,
+    "firebase_rules_mutation": false,
+    "stable_mutation": false,
+    "production_data_reset": false,
+    "field_pass": false,
+    "owner_pass": false,
+    "d172_lifecycle": "PENDING_HOLD",
+    "release_merge_subject_prefix": "D172-E066_WORKER_ONLY:",
+    "gate_mode": "EXACT_REVIEWED_SOURCE_PLUS_RELEASE_METADATA_ONLY_DESCENDANTS__WORKER_ONLY_DENY_ANDROID",
+    "source_paths": [
+      ".github/workflows/d172-obpp1291-backend.yml",
+      ".github/workflows/deploy-beta.yml",
+      "docs/OWNER_DECISIONS.md",
+      "docs/specs/OBPP1291_FALLEN_GOODS.md",
+      "ops/change-continuity/D172.json",
+      "ops/project-state.json",
+      "service/src/obpp1291-core.ts",
+      "tests/d172-e066-obpp-schema-selfheal.test.mjs",
+      "tools/d172_release_gate.py"
+    ],
+    "required_ci": {
+      "d172_backend": 52400014833,
+      "shared_d173_e123": 52400015831,
+      "authority": 52400014729,
+      "state": 52400015623,
+      "relay_ci": 52400014955
+    },
+    "objective": "ISOLATED_OBPP1291_CORE_LAZY_WEAKSET_SCHEMA_SELFHEAL_FIX_V13_HTTP500_OBPP_REQUEST_FAILED__WORKER_ONLY",
+    "release_sequence": "EXACT_SOURCE_CI__RELEASE_METADATA_PREFLIGHT_WORKER_ONLY__PROTECTED_MERGE_D172-E066_WORKER_ONLY__EXISTING_WORKER_HEALTH_AND_OBPP_STATUS__SIGNED_V13_UNCHANGED__FIELD_OWNER_SEPARATE"
   }
 }

@@ -286,6 +286,61 @@ export function initializeObppSchema(state:DurableObjectState):void{
       sql.exec("INSERT OR IGNORE INTO obpp_migrations(key) VALUES('LOCATION_SHEET_KEY_V1')");
     });
   }
+  obppSchemaVerified.add(state);
+}
+
+const obppSchemaVerified=new WeakSet<DurableObjectState>();
+
+/** D172-E066: verify isolated OBPP SQLite readiness independently of core.ts
+ * E097 warm-boot fast-path so additive D172 DDL never skips existing Production DOs. */
+export function isObppSchemaReady(state:DurableObjectState):boolean{
+  const sql=state.storage.sql;
+  try{
+    const requiredObjects:Array<[string,string]>=[
+      ["table","obpp_sessions"],["table","obpp_manual_sync_cooldown"],
+      ["table","obpp_records"],["table","obpp_locations"],
+      ["table","obpp_migrations"],["table","obpp_sheet_deletes"],
+      ["table","obpp_sheet_state"],["table","obpp_operations"],
+      ["table","obpp_audit"],["table","obpp_outbox"],
+      ["table","obpp_delete_ops"],["table","obpp_sync_lock"],
+      ["table","obpp_sync_failures"],["table","obpp_record_changes"],
+      ["index","obpp_session_hash_idx"],["index","obpp_duplicate_lookup_idx"],
+      ["index","obpp_do_lookup_idx"],["index","obpp_outbox_op_idx"],
+      ["index","obpp_delete_ops_status_idx"],["index","obpp_recent_idx"],
+      ["index","obpp_records_page_idx"],["index","obpp_pending_idx"],
+    ];
+    const objects=new Set(
+      sql.exec<Row>("SELECT type,name FROM sqlite_master WHERE type IN ('table','index')")
+        .toArray().map(row=>`${String(row.type)}:${String(row.name)}`),
+    );
+    if(requiredObjects.some(([type,name])=>!objects.has(`${type}:${name}`)))return false;
+    const requiredColumns:Array<[string,string]>=[
+      ["obpp_sessions","token_hash"],["obpp_sessions","issued_at_ms"],
+      ["obpp_records","actor_name"],["obpp_records","note"],
+      ["obpp_locations","sheet_key"],["obpp_locations","actor_name"],
+      ["obpp_outbox","op_id"],
+    ];
+    for(const [table,column] of requiredColumns){
+      const cols=sql.exec<Row>(`PRAGMA table_info(${table})`).toArray();
+      if(!cols.some(c=>String(c.name)===column))return false;
+    }
+    const migrations=new Set(
+      sql.exec<Row>(
+        "SELECT key FROM obpp_migrations WHERE key IN ('ACTOR_DISPLAY_V1','HARD_DELETE_LEGACY_V1','LOCATION_SHEET_KEY_V1')",
+      ).toArray().map(row=>String(row.key)),
+    );
+    return migrations.size===3;
+  }catch(error){
+    const msg=error&&typeof (error as {message?:unknown}).message==="string"?(error as {message:string}).message:String(error??"");
+    if(/SQLITE_(?:NOMEM|CORRUPT|IOERR|FULL)/.test(msg))throw error;
+    return false;
+  }
+}
+
+function ensureObppSchema(state:DurableObjectState):void{
+  if(obppSchemaVerified.has(state))return;
+  if(!isObppSchemaReady(state))initializeObppSchema(state);
+  obppSchemaVerified.add(state);
 }
 
 export async function handleObppCoreRequest(state:DurableObjectState,request:Request):Promise<Response|null>{
@@ -323,6 +378,7 @@ export async function handleObppCoreRequest(state:DurableObjectState,request:Req
       return reply({valid:Boolean(row && Number(row.generation)===generation)});
     }
     const userId=actor(request), displayName=actorName(request);
+    ensureObppSchema(state);
     if(path==="/obpp1291/sync/throttle" && method==="POST"){
       if(userId==="SYSTEM_OBPP")return reply({error:"FORBIDDEN"},403);
       let allowed=false,retryAfter=0;

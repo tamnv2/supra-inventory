@@ -10002,8 +10002,8 @@
   "d172_obpp1291": {
     "change_id": "D172",
     "date_vn": "2026-10-22",
-    "working_branch": "feat/d172-e065-delete-sync-location-20261228",
-    "status": "D172_PENDING_HOLD_INDEPENDENT_OBPP__E065_TECHNICAL_RELEASE_PASS__FIELD_OWNER_FALSE",
+    "working_branch": "fix/d172-e066-obpp-schema-selfheal-20261229",
+    "status": "D172_PENDING_HOLD_INDEPENDENT_OBPP__E066_WORKER_ONLY_HOTFIX_SOURCE_CANDIDATE__FIELD_OWNER_FALSE",
     "owner_pass": false,
     "code_pass": true,
     "field_pass": false,
@@ -10748,6 +10748,38 @@
         "docs/D172_E065_DELETE_SYNC_LOCATION_RELEASE_RECEIPT_2026-12-28.md"
       ],
       "next_action": "E065 technical Worker and signed v13 release PASS; remain PENDING/HOLD pending Owner FIELD acceptance; no further code or release."
+    },
+    "e066": {
+      "checkpoint": "D172-E066",
+      "date_vn": "2026-12-29",
+      "status": "OWNER_APPROVED_WORKER_ONLY_RECEIPT_PINNED__PREFLIGHT_AND_MERGE_PENDING",
+      "working_branch": "fix/d172-e066-obpp-schema-selfheal-20261229",
+      "pr": 1075,
+      "reviewed_source_sha": "fdeb0f4472c92fbbb0adae4b510c628434711408",
+      "source_ci": {
+        "d172_backend": 52400014833,
+        "shared_d173_e123": 52400015831,
+        "authority": 52400014729,
+        "state": 52400015623,
+        "relay_ci": 52400014955
+      },
+      "owner_field_report": "V13_ANDROID_HTTP500_OBPP_REQUEST_FAILED_AFTER_E065_DEPLOY",
+      "root_cause": "CORE_E097_IS_EXISTING_SCHEMA_READY_FASTPATH_SKIPPED_INITIALIZE_OBPP_SCHEMA__PRODUCTION_MISSING_OBPP_DELETE_OPS_AND_OBPP_OUTBOX_OP_ID",
+      "fix_scope": "ISOLATED_OBPP1291_CORE_LAZY_WEAKSET_SCHEMA_SELFHEAL_NO_CORE_TS_EDIT_NO_APK_V14",
+      "worker_only": true,
+      "android_release": false,
+      "signed_apk_tag_unchanged": "obpp1291-v13",
+      "code_pass": true,
+      "ci_pass": true,
+      "release_pass": false,
+      "field_pass": false,
+      "owner_pass": false,
+      "d172_hold": true,
+      "docs": [
+        "docs/specs/OBPP1291_FALLEN_GOODS.md#D172-E066",
+        "docs/D172_E066_OBPP_SCHEMA_SELFHEAL_RELEASE_RECEIPT_2026-12-29.md"
+      ],
+      "next_action": "Pass E066 Worker-only preflight on PR #1075, merge with D172-E066_WORKER_ONLY:, deploy existing Worker, verify live /health + /api/obpp1291/status, keep signed v13 unchanged, and await Owner FIELD proof."
     }
   },
   "d173": {
