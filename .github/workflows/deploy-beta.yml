@@ -312,7 +312,7 @@ jobs:
             python3 tools/d173_e170_release_gate.py --component worker
           elif [[ "$subject" == D173-E165_FULL_PRODUCTION_RELEASE:* ]]; then
             python3 tools/d173_e165_agent174_release_gate.py --component worker
-          elif [[ "$subject" == D172-E057_RELEASE:* || "$subject" == D172-E059_WORKER_ONLY:* || "$subject" == D172-E060_WORKER_ONLY:* || "$subject" == D172-E063_RELEASE:* || "$subject" == D172-E064_WORKER_ONLY:* ]]; then
+          elif [[ "$subject" == D172-E057_RELEASE:* || "$subject" == D172-E059_WORKER_ONLY:* || "$subject" == D172-E060_WORKER_ONLY:* || "$subject" == D172-E063_RELEASE:* || "$subject" == D172-E064_WORKER_ONLY:* || "$subject" == D172-E065_RELEASE:* ]]; then
             # Keep the independent, exact Owner-gated D172 Worker authority.
             python3 tools/d172_release_gate.py --component worker
           elif [[ "${GITHUB_EVENT_NAME:-}" == "workflow_dispatch" && -n "${RELEASE_MARKER:-}" ]]; then

@@ -23,6 +23,7 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
@@ -60,6 +61,22 @@ class MainActivity : Activity() {
     private var draft = JSONObject()
     private var restoringDraft = false
     private var savingRecord = false
+    private var saveButton: Button? = null
+    private var clearOpId: String? = null
+    private var clearOpStatus = ""
+    private var clearOpDone = 0
+    private var clearOpTotal = 0
+    private var clearDialog: AlertDialog? = null
+    private var selectedDeleteOpId: String? = null
+    private var selectedDeleteStatus = ""
+    private var selectedDeleteDone = 0
+    private var selectedDeleteTotal = 0
+    private val deletionPollHandler = Handler(Looper.getMainLooper())
+    private var deletionPollQueued = false
+    private var operationsRefreshing = false
+    private var deletionRetryRunning = false
+    private val clearPending: Boolean get() = !clearOpId.isNullOrBlank() && clearOpStatus != "DONE"
+    private val selectedDeleteActive: Boolean get() = !selectedDeleteOpId.isNullOrBlank() && selectedDeleteStatus != "DONE"
     private lateinit var note: EditText
     private fun captureDraft() {
         if (restoringDraft || selectedTab != "Nghiệp vụ" ||
@@ -116,6 +133,8 @@ class MainActivity : Activity() {
                 // every 30s in any tab without polling Google Sheets.
                 if(syncPollTick % 6 == 0)
                     call("GET","/api/obpp1291/session/status") { bindHistoryOwner(it) }
+                if(syncPollTick % 6 == 0 && !clearPending && !selectedDeleteActive)
+                    refreshDeletionState()
                 if(selectedTab == "Lịch sử"){
                     val states=(0 until recordData.length()).mapNotNull {
                         recordData.optJSONObject(it)?.optString("sync_status")
@@ -132,12 +151,16 @@ class MainActivity : Activity() {
         foreground = true
         syncPollHandler.removeCallbacks(syncPoll)
         syncPollHandler.postDelayed(syncPoll, 5000)
-        if(!sessionToken.isNullOrBlank())
+        if(!sessionToken.isNullOrBlank()){
             call("GET","/api/obpp1291/session/status") { bindHistoryOwner(it) }
+            refreshDeletionState()
+        }
     }
     override fun onPause() {
         foreground = false
         syncPollHandler.removeCallbacks(syncPoll)
+        deletionPollHandler.removeCallbacks(deletionPollRunnable)
+        deletionPollQueued = false
         super.onPause()
     }
     private var lastSyncMessage = ""
@@ -379,12 +402,191 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Lock only the record form while a global clear awaits Sheet ACK. */
+    private fun updateOperationLock() {
+        val locked = clearPending
+        if (::qr.isInitialized) qr.isEnabled = !locked
+        if (::store.isInitialized) store.isEnabled = !locked
+        if (::doCode.isInitialized) doCode.isEnabled = !locked
+        if (::parcels.isInitialized) parcels.isEnabled = !locked
+        if (::note.isInitialized) note.isEnabled = !locked
+        if (::locationSpinner.isInitialized) locationSpinner.isEnabled = !locked
+        saveButton?.isEnabled = !locked && !savingRecord
+    }
+
+    private fun clearDeletionMessage(): String =
+        if (clearOpStatus == "ERROR")
+            "Đã xóa trên Cloud $clearOpDone bản ghi\nGoogle Sheet chưa xóa xong — đang thử lại"
+        else
+            "Đã xóa trên Cloud $clearOpDone bản ghi\nĐang xóa toàn bộ trên Google Sheet…"
+
+    private fun updateClearDialog() {
+        if (!clearPending) {
+            clearDialog?.dismiss()
+            clearDialog = null
+            updateOperationLock()
+            return
+        }
+        val existing = clearDialog
+        if (existing == null || !existing.isShowing) {
+            val dialog = AlertDialog.Builder(this)
+                .setTitle("Xóa toàn bộ dữ liệu Ghi nhận Rớt")
+                .setMessage(clearDeletionMessage())
+                .setCancelable(false)
+                .setPositiveButton("Thử lại đồng bộ", null)
+                .create()
+            dialog.setCanceledOnTouchOutside(false)
+            dialog.show()
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener { retryDeletionSync() }
+            clearDialog = dialog
+        } else {
+            existing.setMessage(clearDeletionMessage())
+        }
+        clearDialog?.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = clearOpStatus == "ERROR"
+        updateOperationLock()
+    }
+
+    private fun finishClearAll() {
+        clearDialog?.dismiss()
+        clearDialog = null
+        clearOpId = null
+        clearOpStatus = ""
+        clearOpDone = 0
+        clearOpTotal = 0
+        if (historyOwner.isNotBlank()) ObppHistoryStore.clearAll(this, historyOwner)
+        renderLocalHistory()
+        message("Đã xóa xong trên Cloud và Google Sheet")
+        updateOperationLock()
+        refreshRecords(false)
+    }
+
+    private fun applyClearOp(op: JSONObject) {
+        clearOpStatus = op.optString("status", "PENDING").ifBlank { "PENDING" }
+        clearOpDone = op.optInt("done", 0).coerceAtLeast(0)
+        clearOpTotal = op.optInt("total", 0).coerceAtLeast(0)
+        if (clearOpStatus == "DONE") {
+            finishClearAll()
+            return
+        }
+        updateClearDialog()
+    }
+
+    private fun applySelectedDeleteOp(op: JSONObject) {
+        val prior = selectedDeleteStatus
+        selectedDeleteStatus = op.optString("status", "PENDING").ifBlank { "PENDING" }
+        selectedDeleteDone = op.optInt("done", 0).coerceAtLeast(0)
+        selectedDeleteTotal = op.optInt("total", 0).coerceAtLeast(0)
+        if (selectedDeleteStatus == "DONE") {
+            selectedDeleteOpId = null
+            selectedDeleteStatus = ""
+            selectedDeleteDone = 0
+            selectedDeleteTotal = 0
+            message("Đã xóa xong trên Google Sheet")
+            if (selectedTab == "Lịch sử" && ::historyResults.isInitialized) renderHistoryRows()
+            refreshRecords(false)
+            return
+        }
+        if (selectedDeleteStatus == "ERROR" && prior != "ERROR")
+            message("Google Sheet chưa xóa xong — đang thử lại")
+        if (selectedTab == "Lịch sử" && ::historyResults.isInitialized) renderHistoryRows()
+    }
+
+    private fun scheduleDeletionPoll() {
+        if (deletionPollQueued || (!clearPending && !selectedDeleteActive)) return
+        deletionPollQueued = true
+        deletionPollHandler.postDelayed(deletionPollRunnable, 1000)
+    }
+
+    private val deletionPollRunnable = object : Runnable {
+        override fun run() {
+            deletionPollQueued = false
+            if (!foreground || sessionToken.isNullOrBlank()) return
+            if (clearPending) pollClearDeletion()
+            if (selectedDeleteActive) pollSelectedDeletion()
+        }
+    }
+
+    private fun pollClearDeletion() {
+        val id = clearOpId ?: return
+        call("GET", "/api/obpp1291/deletions/status?op_id=" + java.net.URLEncoder.encode(id, "UTF-8"),
+            onFailure = { _, _ -> if (clearPending) scheduleDeletionPoll() }) { op ->
+            if (clearOpId != id) return@call
+            applyClearOp(op)
+            if (clearPending) scheduleDeletionPoll()
+        }
+    }
+
+    private fun pollSelectedDeletion() {
+        val id = selectedDeleteOpId ?: return
+        call("GET", "/api/obpp1291/deletions/status?op_id=" + java.net.URLEncoder.encode(id, "UTF-8"),
+            onFailure = { _, _ -> if (selectedDeleteActive) scheduleDeletionPoll() }) { op ->
+            if (selectedDeleteOpId != id) return@call
+            applySelectedDeleteOp(op)
+            if (selectedDeleteActive) scheduleDeletionPoll()
+        }
+    }
+
+    /** /deletions/active lets a restart/login resume the same lock and progress. */
+    private fun refreshDeletionState() {
+        if (operationsRefreshing || sessionToken.isNullOrBlank()) return
+        operationsRefreshing = true
+        call("GET", "/api/obpp1291/deletions/active",
+            onFailure = { _, _ -> operationsRefreshing = false }) { response ->
+            operationsRefreshing = false
+            if (response.optString("error").isNotBlank()) return@call
+            val operations = response.optJSONArray("operations") ?: JSONArray()
+            var activeAll: JSONObject? = null
+            var activeSelected: JSONObject? = null
+            for (i in 0 until operations.length()) {
+                val op = operations.optJSONObject(i) ?: continue
+                if (op.optString("kind") == "ALL" && activeAll == null) activeAll = op
+                if (op.optString("kind") == "SELECTED" && activeSelected == null) activeSelected = op
+            }
+            if (activeAll != null) {
+                clearOpId = activeAll.optString("op_id")
+                applyClearOp(activeAll)
+            } else if (clearPending) {
+                pollClearDeletion()
+            } else if (clearOpId != null) {
+                clearOpId = null; clearOpStatus = ""; updateClearDialog()
+            }
+            if (activeSelected != null) {
+                selectedDeleteOpId = activeSelected.optString("op_id")
+                applySelectedDeleteOp(activeSelected)
+            } else if (selectedDeleteActive) {
+                pollSelectedDeletion()
+            } else if (selectedDeleteOpId != null) {
+                selectedDeleteOpId = null; selectedDeleteStatus = ""
+                if (selectedTab == "Lịch sử" && ::historyResults.isInitialized) renderHistoryRows()
+            }
+            if (clearPending || selectedDeleteActive) scheduleDeletionPoll()
+        }
+    }
+
+    private fun retryDeletionSync() {
+        if (deletionRetryRunning) return
+        deletionRetryRunning = true
+        message("Google Sheet chưa xóa xong — đang thử lại")
+        call("POST", "/api/obpp1291/sync", JSONObject(),
+            onFailure = { _, _ ->
+                deletionRetryRunning = false
+                message("Google Sheet chưa xóa xong — đang thử lại")
+            }) { _ ->
+            deletionRetryRunning = false
+            if (clearPending || selectedDeleteActive) {
+                refreshDeletionState()
+                scheduleDeletionPoll()
+            } else refreshAll()
+        }
+    }
+
     private fun call(
         method: String,
         path: String,
         request: JSONObject? = null,
         authenticated: Boolean = true,
         onFailure: ((Int,String) -> Unit)? = null,
+        onErrorBody: ((JSONObject) -> Unit)? = null,
         onSuccess: (JSONObject) -> Unit
     ) {
         val bearer = sessionToken
@@ -395,6 +597,7 @@ class MainActivity : Activity() {
         }
         executor.execute {
             val startedAt=android.os.SystemClock.elapsedRealtime()
+            var parsedError = JSONObject()
             try {
                 val conn = URL(BuildConfig.API_BASE_URL.trimEnd('/') + path).openConnection() as HttpURLConnection
                 try {
@@ -424,10 +627,16 @@ class MainActivity : Activity() {
                         val safeError = try {
                             val raw = conn.errorStream?.bufferedReader(Charsets.UTF_8)
                                 ?.use { it.readText().take(1200) } ?: ""
-                            val key = JSONObject(raw).optString("error", "")
+                            val body = JSONObject(raw)
+                            parsedError = body
+                            val key = body.optString("error", "")
                             if (key.matches(Regex("^[A-Z][A-Z0-9_]{2,64}$"))) key else ""
                         } catch (_: Exception) { "" }
-                        val label = if (code == 409 &&
+                        val label = if (code == 409 && safeError == "SHEET_CLEAR_PENDING") {
+                            "Đang xóa toàn bộ trên Google Sheet…"
+                        } else if (code == 409 && safeError == "LOCATION_RENAME_REQUIRES_APP_UPDATE") {
+                            "Vị trí đang có bản ghi. Vui lòng cập nhật ứng dụng trước khi đổi tên."
+                        } else if (code == 409 &&
                             path == "/api/auth/privileged-code" &&
                             safeError == "CODE_PENDING_UNTIL_CONSUMED") {
                             "Đã có mã đăng nhập chưa sử dụng. Vui lòng dùng mã trong email quản trị."
@@ -442,6 +651,7 @@ class MainActivity : Activity() {
                         } + if (safeError.isBlank()) "" else " [" + safeError + "]"
                         runOnUiThread { 
                             if(path=="/api/obpp1291/sync") manualSyncRunning=false
+                            onErrorBody?.invoke(parsedError)
                             onFailure?.invoke(code,safeError)
                             // Duplicate DO is handled by the save confirmation dialog.
                             if(safeError!="DUPLICATE_RECORD" || onFailure==null) message(label)
@@ -471,6 +681,11 @@ class MainActivity : Activity() {
         historyOwner = ""
         historySyncing = false
         recordData = JSONArray()
+        clearDialog?.dismiss(); clearDialog = null
+        clearOpId = null; clearOpStatus = ""; clearOpDone = 0; clearOpTotal = 0
+        selectedDeleteOpId = null; selectedDeleteStatus = ""; selectedDeleteDone = 0; selectedDeleteTotal = 0
+        deletionPollHandler.removeCallbacks(deletionPollRunnable)
+        deletionPollQueued = false
         ObppSessionStore.clear(this)
         workplaceShown = false
         renderedTab = ""
@@ -538,6 +753,7 @@ class MainActivity : Activity() {
     }
 
     private fun refreshAll() {
+        refreshDeletionState()
         call("GET", "/api/obpp1291/locations") { res ->
             locationData = res.optJSONArray("locations") ?: JSONArray()
             if (workplaceShown && selectedTab == "Vị trí") showWorkplace()
@@ -829,8 +1045,10 @@ class MainActivity : Activity() {
             override fun onNothingSelected(parent:AdapterView<*>?) {}
         }
 
-        root.addView(action("LƯU GHI NHẬN") { saveRecord() },
-            LinearLayout.LayoutParams(-1, dp(46)))
+        val save = action("LƯU GHI NHẬN") { saveRecord() }
+        saveButton = save
+        root.addView(save, LinearLayout.LayoutParams(-1, dp(46)))
+        updateOperationLock()
         if (pendingQrFocus) {
             pendingQrFocus = false
             qr.requestFocus()
@@ -853,6 +1071,22 @@ class MainActivity : Activity() {
             "Đã lưu $storedCount bản ghi trên PDA • Trang ${historyPage+1}/${if(historyPageCount==0) 1 else (historyPageCount+99)/100}"
         else "Đang tải lịch sử về PDA: $storedCount/${state.expected.takeIf { it>0 } ?: "?"}"
         history.addView(heading(summary))
+        if (selectedDeleteActive) {
+            val progress = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            progress.addView(TextView(this).apply {
+                text = "Đang xóa trên Google Sheet: $selectedDeleteDone/$selectedDeleteTotal"
+                textSize = 13f
+                setTextColor(navy)
+            })
+            progress.addView(ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                max = selectedDeleteTotal.coerceAtLeast(1)
+                this.progress = selectedDeleteDone.coerceIn(0, this.max)
+            }, LinearLayout.LayoutParams(-1, dp(10)))
+            if (selectedDeleteStatus == "ERROR")
+                progress.addView(compactButton("Thử lại đồng bộ") { retryDeletionSync() },
+                    LinearLayout.LayoutParams(-1, dp(38)))
+            history.addView(progress, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(5) })
+        }
         val query = historySearchQuery.trim()
         val filtered = (0 until recordData.length()).mapNotNull { recordData.optJSONObject(it) }
             .filter { item -> query.isBlank() ||
@@ -872,7 +1106,7 @@ class MainActivity : Activity() {
             selectAll.text = if (availableIds.isNotEmpty() && selectedRecordIds.containsAll(availableIds))
                 "Bỏ chọn" else "Chọn trang đang xem"
             deleteSelected.text = "Xóa đã chọn (" + selectedRecordIds.size + ")"
-            deleteSelected.isEnabled = selectedRecordIds.isNotEmpty()
+            deleteSelected.isEnabled = selectedRecordIds.isNotEmpty() && !selectedDeleteActive
         }
         selectAll.setOnClickListener {
             if (selectedRecordIds.containsAll(availableIds)) selectedRecordIds.clear()
@@ -886,6 +1120,9 @@ class MainActivity : Activity() {
             leftMargin = dp(6)
         })
         history.addView(bar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
+        val clearAll = secondaryAction("Xóa toàn bộ dữ liệu Ghi nhận Rớt") { confirmClearAll() }
+        clearAll.isEnabled = !clearPending && !historyDeleting
+        history.addView(clearAll, LinearLayout.LayoutParams(-1, dp(40)).apply { bottomMargin = dp(4) })
 
         for (item in filtered) {
             val id = item.optString("id")
@@ -965,6 +1202,11 @@ class MainActivity : Activity() {
     }
 
     private fun confirmBulkDelete() {
+        if(clearPending){ message("Đang xóa toàn bộ trên Google Sheet…"); return }
+        if(selectedDeleteActive){
+            message("Đang xóa trên Google Sheet: $selectedDeleteDone/$selectedDeleteTotal")
+            return
+        }
         if(historyDeleting)return
         val items = JSONArray()
         for (i in 0 until recordData.length()) {
@@ -1001,6 +1243,15 @@ class MainActivity : Activity() {
                     if(deleted==items.length()){
                         ObppHistoryStore.removeAcknowledged(this,historyOwner,selectedSnapshot)
                         selectedRecordIds.clear()
+                        val opId=receipt.optString("deletion_op_id","")
+                        if(opId.isNotBlank()){
+                            selectedDeleteOpId=opId
+                            selectedDeleteStatus=receipt.optString("sync_status","PENDING").ifBlank { "PENDING" }
+                            selectedDeleteDone=0
+                            selectedDeleteTotal=deleted
+                            scheduleDeletionPoll()
+                            pollSelectedDeletion()
+                        }
                         message("Cloud đã xóa $deleted bản ghi. Google Sheet đang đồng bộ.")
                         renderLocalHistory()
                         refreshRecords()
@@ -1012,7 +1263,62 @@ class MainActivity : Activity() {
             }.show()
     }
 
+    private fun confirmClearAll() {
+        if(clearPending || historyDeleting){
+            message("Đang xóa toàn bộ trên Google Sheet…")
+            refreshDeletionState()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Xóa toàn bộ dữ liệu Ghi nhận Rớt")
+            .setMessage("Xóa toàn bộ bản ghi Ghi nhận Rớt trên Cloud và Google Sheet?")
+            .setNegativeButton("Hủy", null)
+            .setPositiveButton("Tiếp tục") { _, _ -> confirmClearAllFinal() }
+            .show()
+    }
+
+    private fun confirmClearAllFinal() {
+        AlertDialog.Builder(this)
+            .setTitle("Xóa toàn bộ dữ liệu Ghi nhận Rớt")
+            .setMessage("Không thể hoàn tác. Tiếp tục xóa toàn bộ bản ghi Ghi nhận Rớt?")
+            .setNegativeButton("Hủy", null)
+            .setPositiveButton("Xóa tất cả") { _, _ -> clearAllRecords() }
+            .show()
+    }
+
+    private fun clearAllRecords() {
+        if(historyDeleting || clearPending) return
+        historyDeleting=true
+        val payload = JSONObject().put("operation_id", UUID.randomUUID().toString())
+        message("Đang yêu cầu Cloud xóa toàn bộ bản ghi...")
+        call("POST", "/api/obpp1291/records/bulk-delete-all", payload,
+            onFailure = { code, error ->
+                historyDeleting=false
+                if(error=="SHEET_CLEAR_PENDING"){
+                    message("Đang xóa toàn bộ trên Google Sheet…")
+                    refreshDeletionState()
+                } else if(code==409) message("Dữ liệu đã thay đổi ở máy khác. Vui lòng tải lại.")
+            }) { receipt ->
+            historyDeleting=false
+            val count=receipt.optInt("deleted_count",0)
+            val opId=receipt.optString("deletion_op_id","")
+            if(opId.isNotBlank()){
+                clearOpId=opId
+                clearOpStatus=receipt.optString("sync_status","PENDING").ifBlank { "PENDING" }
+                clearOpDone=0
+                clearOpTotal=count
+                selectedRecordIds.clear()
+                if(historyOwner.isNotBlank()) ObppHistoryStore.clearAll(this,historyOwner)
+                renderLocalHistory()
+                message("Đã xóa trên Cloud $count bản ghi. Đang đồng bộ Google Sheet...")
+                updateClearDialog()
+                pollClearDeletion()
+            } else refreshDeletionState()
+        }
+    }
+
     private fun parseScan() {
+        if(clearPending){ message("Đang xóa toàn bộ trên Google Sheet…"); return }
         val raw = qr.text.toString()
         if (raw.isBlank()) return
         try {
@@ -1037,6 +1343,7 @@ class MainActivity : Activity() {
 
     private fun saveRecord(confirmedDuplicate: Boolean = false) {
         if(savingRecord)return
+        if(clearPending){ message("Đang xóa toàn bộ trên Google Sheet…"); return }
         captureDraft()
         val loc = locationSpinner.selectedItem?.toString().orEmpty()
         if (loc == "Chọn vị trí") {
@@ -1072,17 +1379,23 @@ class MainActivity : Activity() {
             call(if (id == null) "POST" else "PATCH", path, json,
                 onFailure={ _, error ->
                     savingRecord=false
-                    if(error=="DUPLICATE_RECORD") {
-                        if (confirmedDuplicate) {
-                            message("Chưa lưu được DO trùng. Vui lòng thử lại sau khi cập nhật dịch vụ.")
-                        } else {
-                            AlertDialog.Builder(this)
-                                .setTitle("DO đã tồn tại")
-                                .setMessage("DO này đã có trong lịch sử. Vẫn muốn lưu thêm?")
-                                .setNegativeButton("Bỏ qua", null)
-                                .setPositiveButton("Xác nhận") { _, _ -> saveRecord(true) }
-                                .show()
-                        }
+                    if(error=="DUPLICATE_RECORD" && confirmedDuplicate)
+                        message("Chưa lưu được DO trùng. Vui lòng thử lại sau khi cập nhật dịch vụ.")
+                    else if(error=="SHEET_CLEAR_PENDING"){
+                        message("Đang xóa toàn bộ trên Google Sheet…")
+                        refreshDeletionState()
+                    }
+                },
+                onErrorBody={ err ->
+                    if(err.optString("error")=="DUPLICATE_RECORD" && !confirmedDuplicate){
+                        val doNo=err.optString("do_code", doCode.text.toString())
+                        val count=err.optInt("duplicate_count", 1).coerceAtLeast(1)
+                        AlertDialog.Builder(this)
+                            .setTitle("DO " + doNo + " đã từng ghi nhận rớt : " + count + " lần?")
+                            .setMessage("Hãy thông báo ngay cho chuyên viên để xử lí.")
+                            .setNegativeButton("Bỏ qua", null)
+                            .setPositiveButton("Ghi nhận rớt") { _, _ -> saveRecord(true) }
+                            .show()
                     }
                 }) { res ->
                 savingRecord=false
@@ -1124,7 +1437,9 @@ class MainActivity : Activity() {
                         captureDraft()
                         message("Đang chỉnh sửa bản ghi")
                     }
-                    1 -> AlertDialog.Builder(this)
+                    1 -> if(clearPending || selectedDeleteActive) {
+                        message(if(clearPending) "Đang xóa toàn bộ trên Google Sheet…" else "Đang xóa bản ghi trên Google Sheet. Vui lòng chờ xong.")
+                    } else AlertDialog.Builder(this)
                         .setTitle("Xác nhận xóa")
                         .setMessage("Xóa bản ghi khỏi lịch sử?")
                         .setNegativeButton("Hủy", null)
@@ -1132,9 +1447,18 @@ class MainActivity : Activity() {
                             val payload = JSONObject().put("operation_id", UUID.randomUUID().toString())
                                 .put("expected_revision", record.optInt("revision"))
                             message("Đang yêu cầu Cloud xóa bản ghi...")
-                            call("DELETE", "/api/obpp1291/records/" + id, payload) {
+                            call("DELETE", "/api/obpp1291/records/" + id, payload) { receipt ->
                                 ObppHistoryStore.removeAcknowledged(this,historyOwner,setOf(id))
                                 selectedRecordIds.remove(id)
+                                val opId=receipt.optString("deletion_op_id","")
+                                if(opId.isNotBlank()){
+                                    selectedDeleteOpId=opId
+                                    selectedDeleteStatus=receipt.optString("sync_status","PENDING").ifBlank { "PENDING" }
+                                    selectedDeleteDone=0
+                                    selectedDeleteTotal=1
+                                    scheduleDeletionPoll()
+                                    pollSelectedDeletion()
+                                }
                                 message("Cloud đã xóa bản ghi. Google Sheet đang đồng bộ.")
                                 renderLocalHistory()
                                 refreshRecords(false)
@@ -1255,11 +1579,19 @@ class MainActivity : Activity() {
                         .setNegativeButton("Hủy", null).setPositiveButton("Lưu") { _, _ ->
                             try {
                                 val changed = ObQrParser.position(input.text.toString())
-                                call("PATCH", "/api/obpp1291/locations/" + java.net.URLEncoder.encode(oldCode, "UTF-8"),
-                                    JSONObject().put("code", changed).put("operation_id", UUID.randomUUID().toString())) {
-                                    refreshAll()
-                                    showWorkplace()
-                                    message("Đã cập nhật vị trí • Google Sheet đang đồng bộ.")
+                                if (changed == oldCode) message("Tên vị trí chưa thay đổi.")
+                                else {
+                                    message("Đang kiểm tra vị trí...")
+                                    call("GET", "/api/obpp1291/locations/" +
+                                        java.net.URLEncoder.encode(oldCode, "UTF-8").replace("+", "%20") + "/usage",
+                                        onFailure = { code, _ ->
+                                            message(if(code==404) "Vị trí không còn tồn tại. Vui lòng tải lại."
+                                                else "Chưa kiểm tra được vị trí. Vui lòng thử lại.")
+                                        }) { usage ->
+                                        showLocationRenameWarning(oldCode, changed,
+                                            usage.optInt("revision", 0),
+                                            usage.optInt("active_record_count", 0), 1)
+                                    }
                                 }
                             } catch (e: IllegalArgumentException) { message(e.message ?: "Vị trí không hợp lệ") }
                         }.show()
@@ -1269,5 +1601,48 @@ class MainActivity : Activity() {
                     confirmLocationDelete()
                 }
             }.show()
+    }
+
+    private fun showLocationRenameWarning(oldCode: String, newCode: String, revision: Int, affected: Int, step: Int) {
+        if (step == 1) {
+            AlertDialog.Builder(this)
+                .setTitle("Đổi tên vị trí")
+                .setMessage("Bạn sắp đổi tên vị trí:\n" + oldCode + " → " + newCode)
+                .setNegativeButton("Hủy", null)
+                .setPositiveButton("Tiếp tục") { _, _ ->
+                    showLocationRenameWarning(oldCode, newCode, revision, affected, 2)
+                }.show()
+        } else {
+            AlertDialog.Builder(this)
+                .setTitle("Xác nhận đổi tên vị trí")
+                .setMessage("Vị trí " + oldCode + " → " + newCode +
+                    "\nCó " + affected + " bản ghi Ghi nhận Rớt đang dùng vị trí này." +
+                    "\nTất cả sẽ được cập nhật sang tên mới và đồng bộ lại Google Sheet.")
+                .setNegativeButton("Hủy", null)
+                .setPositiveButton("Đổi tên") { _, _ ->
+                    patchLocationRename(oldCode, newCode, revision)
+                }.show()
+        }
+    }
+
+    private fun patchLocationRename(oldCode: String, newCode: String, revision: Int) {
+        val payload = JSONObject()
+            .put("code", newCode)
+            .put("expected_revision", revision)
+            .put("operation_id", UUID.randomUUID().toString())
+        call("PATCH", "/api/obpp1291/locations/" +
+            java.net.URLEncoder.encode(oldCode, "UTF-8").replace("+", "%20"), payload,
+            onFailure = { code, error ->
+                when {
+                    error == "LOCATION_RENAME_REQUIRES_APP_UPDATE" ->
+                        message("Vị trí đang có bản ghi. Vui lòng cập nhật ứng dụng trước khi đổi tên.")
+                    code == 409 -> message("Vị trí đã thay đổi ở máy khác. Vui lòng tải lại.")
+                }
+            }) { result ->
+            val updated = result.optInt("updated_record_count", 0)
+            refreshAll()
+            showWorkplace()
+            message("Đã cập nhật vị trí và $updated bản ghi • Google Sheet đang đồng bộ.")
+        }
     }
 }

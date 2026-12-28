@@ -56,6 +56,16 @@ function parcel(body: Record<string, unknown>) {
   }
   return {store_code,do_code,total_parcels,parcel_index,raw_scan,location:position(body.location),note:noteText(body.note)};
 }
+/** Historical warning count: active/legacy rows plus every audited creation, so
+ * hard-deleted records remain in the duplicate warning without a schema dump. */
+function duplicateDoCount(state:DurableObjectState,doCode:string,excludeId=""):number {
+  const sql=state.storage.sql;
+  const active=Number(sql.exec<Row>(
+    "SELECT COUNT(*) AS n FROM obpp_records WHERE deleted=0 AND do_code=? AND id<>?",doCode,excludeId).toArray()[0]?.n||0);
+  const audited=Number(sql.exec<Row>(
+    "SELECT COUNT(*) AS n FROM obpp_audit WHERE note=? AND action IN ('CREATE','CREATE_DUPLICATE_CONFIRMED')",doCode).toArray()[0]?.n||0);
+  return Math.max(active,audited);
+}
 function visibleRecord(r: Row) {
   return { id:r.id,raw_scan:r.raw_scan,store_code:r.store_code,do_code:r.do_code,
     total_parcels:r.total_parcels,parcel_index:r.parcel_index, location:r.location, note:r.note,
@@ -127,10 +137,10 @@ function operation(body: Record<string,unknown>): string {
   if(!uuid.test(op))throw Error("INVALID_OPERATION_ID");
   return op;
 }
-function event(state: DurableObjectState, id: string, kind: string, ref: string, revision: number) {
+function event(state: DurableObjectState, id: string, kind: string, ref: string, revision: number, opId?: string) {
   state.storage.sql.exec(
-    "INSERT OR IGNORE INTO obpp_outbox(event_key,kind,ref_id,revision,status,created_at) VALUES(?,?,?,?,?,?)",
-    id,kind,ref,revision,"PENDING",now());
+    "INSERT OR IGNORE INTO obpp_outbox(event_key,kind,ref_id,revision,status,created_at,op_id) VALUES(?,?,?,?,?,?,?)",
+    id,kind,ref,revision,"PENDING",now(),opId??null);
 }
 function audit(state: DurableObjectState, recordId:string, action:string, revision:number, userId:string, note:string): string {
   const id=crypto.randomUUID(), timestamp=now();
@@ -147,11 +157,21 @@ function previousResult(state:DurableObjectState,op:string):unknown|null{
   const r=state.storage.sql.exec<Row>("SELECT response_json FROM obpp_operations WHERE op_id=?",op).toArray()[0];
   return r?JSON.parse(String(r.response_json)):null;
 }
+function deleteOpView(row:Row){
+  return {op_id:String(row.op_id),kind:String(row.kind),total:Number(row.total),done:Number(row.done),
+    status:String(row.status),retry_at:row.retry_at?String(row.retry_at):null,
+    created_at:String(row.created_at),updated_at:String(row.updated_at)};
+}
+function createDeleteOp(state:DurableObjectState,opId:string,kind:"ALL"|"SELECTED",userId:string,total:number):void{
+  const stamp=now();
+  state.storage.sql.exec("INSERT OR IGNORE INTO obpp_delete_ops(op_id,kind,actor_id,total,done,status,retry_at,created_at,updated_at) VALUES(?,?,?,?,0,'PENDING',NULL,?,?)",
+    opId,kind,userId,total,stamp,stamp);
+}
 
 
 /** Permanent business-row deletion; only minimal audit/idempotent delete intent remain. */
 function hardDelete(state:DurableObjectState,kind:"RECORD"|"LOCATION",refId:string,revision:number,
-  userId:string):void{
+  userId:string,opId?:string):void{
   const sql=state.storage.sql;
   const table=kind==="RECORD"?"obpp_records":"obpp_locations";
   const column=kind==="RECORD"?"id":"code";
@@ -166,7 +186,7 @@ function hardDelete(state:DurableObjectState,kind:"RECORD"|"LOCATION",refId:stri
   sql.exec("INSERT INTO obpp_sheet_deletes(kind,ref_id,sheet_key,revision,deleted_at) VALUES(?,?,?,?,?) ON CONFLICT(kind,ref_id) DO UPDATE SET sheet_key=excluded.sheet_key,revision=excluded.revision,deleted_at=excluded.deleted_at",
     kind,refId,sheetKey,revision,now());
   audit(state,refId,kind==="RECORD"?"DELETE":"LOCATION_DELETE",revision,userId,"");
-  event(state,kind+"_DELETE:"+refId+":"+revision,kind+"_DELETE",refId,revision);
+  event(state,kind+"_DELETE:"+refId+":"+revision,kind+"_DELETE",refId,revision,opId);
 }
 
 export function initializeObppSchema(state:DurableObjectState):void{
@@ -228,6 +248,15 @@ export function initializeObppSchema(state:DurableObjectState):void{
   sql.exec(`CREATE TABLE IF NOT EXISTS obpp_outbox(
     event_key TEXT PRIMARY KEY,kind TEXT NOT NULL,ref_id TEXT NOT NULL,
     revision INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'PENDING',claimed_until INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL)`);
+  const outboxCols=sql.exec<Row>("PRAGMA table_info(obpp_outbox)").toArray();
+  if(!outboxCols.some(c=>String(c.name)==="op_id"))
+    sql.exec("ALTER TABLE obpp_outbox ADD COLUMN op_id TEXT");
+  sql.exec("CREATE INDEX IF NOT EXISTS obpp_outbox_op_idx ON obpp_outbox(op_id)");
+  sql.exec(`CREATE TABLE IF NOT EXISTS obpp_delete_ops(
+    op_id TEXT PRIMARY KEY,kind TEXT NOT NULL,actor_id TEXT NOT NULL,total INTEGER NOT NULL,
+    done INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'PENDING',retry_at TEXT,
+    created_at TEXT NOT NULL,updated_at TEXT NOT NULL)`);
+  sql.exec("CREATE INDEX IF NOT EXISTS obpp_delete_ops_status_idx ON obpp_delete_ops(status,created_at DESC)");
   sql.exec("CREATE TABLE IF NOT EXISTS obpp_sync_lock(name TEXT PRIMARY KEY,owner TEXT NOT NULL,expires_at INTEGER NOT NULL)");
   sql.exec("CREATE TABLE IF NOT EXISTS obpp_sync_failures(event_key TEXT PRIMARY KEY,attempts INTEGER NOT NULL DEFAULT 0,last_failure_at TEXT NOT NULL,retry_after_ms INTEGER NOT NULL DEFAULT 0)");
   // E022 one-time, idempotent cleanup of legacy v4 soft-deleted rows.
@@ -340,6 +369,28 @@ export async function handleObppCoreRequest(state:DurableObjectState,request:Req
       const locations=sql.exec<Row>("SELECT code,revision,actor_id,updated_at,sheet_key FROM obpp_locations ORDER BY code ASC LIMIT 500").toArray()
         .map(r=>({code:r.code,revision:r.revision,updated_at:r.updated_at,sheet_key:r.sheet_key||r.code}));
       return reply({locations});
+    }
+    const usageMatch=/^\/obpp1291\/locations\/(.+)\/usage$/.exec(path);
+    if(usageMatch && method==="GET"){
+      const code=position(decodeURIComponent(usageMatch[1]));
+      const location=sql.exec<Row>("SELECT code,revision,sheet_key FROM obpp_locations WHERE code=?",code).toArray()[0];
+      if(!location)return reply({error:"LOCATION_NOT_FOUND"},404);
+      const count=sql.exec<Row>("SELECT COUNT(*) AS n FROM obpp_records WHERE deleted=0 AND location=?",code).toArray()[0];
+      return reply({code:location.code,revision:Number(location.revision),
+        sheet_key:location.sheet_key||location.code,active_record_count:Number(count?.n||0)});
+    }
+    if(path==="/obpp1291/deletions/status" && method==="GET"){
+      const opId=url.searchParams.get("op_id")||"";
+      if(!uuid.test(opId))return reply({error:"INVALID_OPERATION_ID"},400);
+      const row=sql.exec<Row>("SELECT * FROM obpp_delete_ops WHERE op_id=?",opId).toArray()[0];
+      if(!row)return reply({error:"DELETE_OP_NOT_FOUND"},404);
+      return reply(deleteOpView(row));
+    }
+    if(path==="/obpp1291/deletions/active" && method==="GET"){
+      const operations=sql.exec<Row>(
+        "SELECT * FROM obpp_delete_ops WHERE status IN ('PENDING','SYNCING','ERROR') ORDER BY created_at DESC,op_id DESC LIMIT 100"
+      ).toArray().map(deleteOpView);
+      return reply({operations});
     }
     if(path==="/obpp1291/records/changes" && method==="GET"){
       const after=Number(url.searchParams.get("after")||"0");
@@ -464,7 +515,7 @@ export async function handleObppCoreRequest(state:DurableObjectState,request:Req
       if(request.headers.get("x-obpp-internal")!=="sync")return reply({error:"FORBIDDEN"},403);
       const payload=await request.json() as {lease_token?:string;limit?:number;priority?:string};
       if(!payload.lease_token || !uuid.test(payload.lease_token))return reply({error:"INVALID_LEASE"},400);
-      const limit=Math.min(10,Math.max(1,Number(payload.limit)||10));
+      const limit=Math.min(100,Math.max(1,Number(payload.limit)||100));
       const result=state.storage.transactionSync(()=>{
         const lease=sql.exec<Row>("SELECT owner,expires_at FROM obpp_sync_lock WHERE name='sheets'").toArray()[0];
         if(lease && Number(lease.expires_at)>Date.now())return {items:[] as Row[],busy:true};
@@ -472,11 +523,15 @@ export async function handleObppCoreRequest(state:DurableObjectState,request:Req
         // E060: deletion tombstones outrank AUDIT in a bounded claim: 100 deletes
         // must not wait for 100 preceding audit writes. Hard-delete already
         // drops earlier pending RECORD/LOCATION writes for the same ID.
-        const items=sql.exec<Row>("SELECT event_key,kind,ref_id,revision FROM obpp_outbox o WHERE (status='PENDING' OR (status='IN_FLIGHT' AND claimed_until<?)) AND NOT EXISTS(SELECT 1 FROM obpp_sync_failures f WHERE f.event_key=o.event_key AND f.retry_after_ms>?) ORDER BY CASE WHEN ?='BUSINESS' AND kind IN ('RECORD','LOCATION') THEN -1 ELSE 0 END, CASE kind WHEN 'RECORD_DELETE' THEN 0 WHEN 'LOCATION_DELETE' THEN 1 ELSE 2 END, created_at,event_key LIMIT ?",Date.now(),Date.now(),payload.priority==="BUSINESS"?"BUSINESS":"",limit).toArray();
+        const items=sql.exec<Row>("SELECT event_key,kind,ref_id,revision,op_id FROM obpp_outbox o WHERE (status='PENDING' OR (status='IN_FLIGHT' AND claimed_until<?)) AND NOT EXISTS(SELECT 1 FROM obpp_sync_failures f WHERE f.event_key=o.event_key AND f.retry_after_ms>?) ORDER BY CASE kind WHEN 'RECORD_CLEAR' THEN -2 ELSE 0 END, CASE WHEN ?='BUSINESS' AND kind IN ('RECORD','LOCATION') THEN -1 ELSE 0 END, CASE kind WHEN 'RECORD_DELETE' THEN 0 WHEN 'LOCATION_DELETE' THEN 1 ELSE 2 END, created_at,event_key LIMIT ?",Date.now(),Date.now(),payload.priority==="BUSINESS"?"BUSINESS":"",limit).toArray();
         for(const item of items)sql.exec("UPDATE obpp_outbox SET status='IN_FLIGHT',claimed_until=? WHERE event_key=?",Date.now()+90000,item.event_key);
+        for(const opId of new Set(items.map(item=>String(item.op_id||"")).filter(Boolean)))
+          sql.exec("UPDATE obpp_delete_ops SET status='SYNCING',retry_at=NULL,updated_at=? WHERE op_id=? AND status!='DONE'",now(),opId);
         return {items,busy:false};
       });
       const items=result.items.map(o=>{
+        if(o.kind==="RECORD_CLEAR")return {event_key:o.event_key,kind:o.kind,ref_id:o.ref_id,revision:o.revision,
+          op_id:o.op_id??null,row:{op_id:o.ref_id}};
         const isDelete=String(o.kind).endsWith("_DELETE");
         const table=o.kind==="AUDIT"?"obpp_audit":o.kind==="LOCATION"?"obpp_locations":"obpp_records";
         const column=o.kind==="LOCATION"?"code":"id";
@@ -485,7 +540,7 @@ export async function handleObppCoreRequest(state:DurableObjectState,request:Req
           String(o.kind).replace("_DELETE",""),o.ref_id).toArray()[0]:null;
         const row=isDelete?(tomb?{id:o.ref_id,code:o.ref_id,sheet_key:tomb.sheet_key,revision:tomb.revision}:null):
           sql.exec<Row>(`SELECT * FROM ${table} WHERE ${column}=? LIMIT 1`,o.ref_id).toArray()[0];
-        return {event_key:o.event_key,kind:o.kind,ref_id:o.ref_id,revision:o.revision,row};
+        return {event_key:o.event_key,kind:o.kind,ref_id:o.ref_id,revision:o.revision,op_id:o.op_id??null,row};
       }).filter(x=>Boolean(x.row));
       return reply({items,busy:result.busy});
     }
@@ -499,7 +554,7 @@ export async function handleObppCoreRequest(state:DurableObjectState,request:Req
     if(path==="/obpp1291/outbox/release" && method==="POST"){
       if(request.headers.get("x-obpp-internal")!=="sync")return reply({error:"FORBIDDEN"},403);
       const body=await request.json() as {event_key:string;deferred?:boolean};
-      const item=sql.exec<Row>("SELECT kind,ref_id,revision FROM obpp_outbox WHERE event_key=? AND status='IN_FLIGHT'",body.event_key).toArray()[0];
+      const item=sql.exec<Row>("SELECT kind,ref_id,revision,op_id FROM obpp_outbox WHERE event_key=? AND status='IN_FLIGHT'",body.event_key).toArray()[0];
       if(item){
         sql.exec("UPDATE obpp_outbox SET status='PENDING',claimed_until=0 WHERE event_key=?",body.event_key);
         if(body.deferred===true)return reply({ok:true});
@@ -508,6 +563,8 @@ export async function handleObppCoreRequest(state:DurableObjectState,request:Req
         const pause=Math.min(300000,5000*Math.pow(2,Math.min(attempt-1,6)));
         sql.exec("INSERT INTO obpp_sync_failures(event_key,attempts,last_failure_at,retry_after_ms) VALUES(?,?,?,?) ON CONFLICT(event_key) DO UPDATE SET attempts=excluded.attempts,last_failure_at=excluded.last_failure_at,retry_after_ms=excluded.retry_after_ms",
           body.event_key,attempt,now(),Date.now()+pause);
+        if(item.op_id)sql.exec("UPDATE obpp_delete_ops SET status='ERROR',retry_at=?,updated_at=? WHERE op_id=? AND status!='DONE'",
+          new Date(Date.now()+pause).toISOString(),now(),String(item.op_id));
         const attempts={attempts:attempt};
         if(item.kind==="RECORD" && Number(attempts?.attempts||0)>=3){
           state.storage.transactionSync(()=>{
@@ -529,12 +586,27 @@ export async function handleObppCoreRequest(state:DurableObjectState,request:Req
         // An internal ACK must match the claimed event. Never mark a record
         // synchronized merely because a client supplied its identifier.
         const eventRow=sql.exec<Row>(
-          "SELECT kind,ref_id,revision FROM obpp_outbox WHERE event_key=?",
+          "SELECT kind,ref_id,revision,status,op_id FROM obpp_outbox WHERE event_key=?",
           b.event_key).toArray()[0];
         if(!eventRow || String(eventRow.kind)!==b.kind ||
            String(eventRow.ref_id)!==b.ref_id ||
            Number(eventRow.revision)!==b.revision)return;
         sql.exec("UPDATE obpp_outbox SET status='SYNCED' WHERE event_key=? AND revision=?",b.event_key,b.revision);
+        if(String(eventRow.status)!=="SYNCED" && eventRow.op_id && (b.kind==="RECORD_CLEAR"||b.kind==="RECORD_DELETE")){
+          if(b.kind==="RECORD_CLEAR"){
+            sql.exec("UPDATE obpp_delete_ops SET done=total,status='DONE',retry_at=NULL,updated_at=? WHERE op_id=?",now(),String(eventRow.op_id));
+            // The global clear removes every remaining business row. Any selected
+            // delete that was still waiting is truthfully complete after this ACK.
+            sql.exec("UPDATE obpp_delete_ops SET done=total,status='DONE',retry_at=NULL,updated_at=? WHERE kind='SELECTED' AND status!='DONE'",now());
+          }else{
+            const opRow=sql.exec<Row>("SELECT total,done,status FROM obpp_delete_ops WHERE op_id=?",String(eventRow.op_id)).toArray()[0];
+            if(opRow && String(opRow.status)!=="DONE"){
+              const total=Number(opRow.total),done=Math.min(total,Number(opRow.done)+1);
+              sql.exec("UPDATE obpp_delete_ops SET done=?,status=?,retry_at=NULL,updated_at=? WHERE op_id=?",
+                done,done>=total?"DONE":"SYNCING",now(),String(eventRow.op_id));
+            }
+          }
+        }
         if(b.kind!=="RECORD")return;
         const current=sql.exec<Row>(
           "SELECT revision,sync_status FROM obpp_records WHERE id=?",b.ref_id).toArray()[0];
@@ -582,6 +654,32 @@ export async function handleObppCoreRequest(state:DurableObjectState,request:Req
       return conflict?reply({error:"CONFLICT_OR_CHANGED_REVISION"},409):reply(result);
     }
 
+    if(path==="/obpp1291/records/bulk-delete-all" && method==="POST"){
+      const b=await request.json() as {operation_id?:string};
+      const op=operation(b as Record<string,unknown>);
+      const previous=previousResult(state,op);
+      if(previous)return reply(previous);
+      let result:Record<string,unknown>={};
+      state.storage.transactionSync(()=>{
+        const replay=previousResult(state,op);
+        if(replay){result=replay as Record<string,unknown>;return;}
+        const current=sql.exec<Row>("SELECT id,revision FROM obpp_records WHERE deleted=0").toArray();
+        const count=current.length;
+        createDeleteOp(state,op,"ALL",userId,count);
+        // A global clear supersedes pending record writes and tombstones. Audits
+        // and locations are outside the cleared business range and stay durable.
+        sql.exec("DELETE FROM obpp_sync_failures WHERE event_key IN (SELECT event_key FROM obpp_outbox WHERE kind IN ('RECORD','RECORD_DELETE'))");
+        sql.exec("DELETE FROM obpp_outbox WHERE kind IN ('RECORD','RECORD_DELETE')");
+        sql.exec("DELETE FROM obpp_sheet_deletes WHERE kind='RECORD'");
+        sql.exec("DELETE FROM obpp_records");
+        for(const row of current)trackRecordChange(state,String(row.id),"DELETE");
+        audit(state,"ALL","DELETE_ALL",1,userId,String(count));
+        event(state,"RECORD_CLEAR:"+op+":1","RECORD_CLEAR",op,1,op);
+        result={deleted_count:count,sync_status:"PENDING",deletion_op_id:op};
+        writeResult(state,op,result);
+      });
+      return reply(result);
+    }
     if(path==="/obpp1291/records/bulk-delete" && method==="POST"){
       const b=await request.json() as {operation_id?:string;items?:Array<{id:string;expected_revision:number}>};
       const op=operation(b as Record<string,unknown>);
@@ -605,11 +703,12 @@ export async function handleObppCoreRequest(state:DurableObjectState,request:Req
           }
         }
         const stamp=now();
+        createDeleteOp(state,op,"SELECTED",userId,items.length);
         for(const item of items){
           const revision=item.expected_revision+1;
-          hardDelete(state,"RECORD",item.id,revision,userId);
+          hardDelete(state,"RECORD",item.id,revision,userId,op);
         }
-        result={deleted_count:items.length,sync_status:"PENDING"};
+        result={deleted_count:items.length,sync_status:"PENDING",deletion_op_id:op};
         writeResult(state,op,result);
       });
       return conflict?reply({error:"CONFLICT_OR_CHANGED_REVISION"},409):reply(result);
@@ -638,7 +737,8 @@ export async function handleObppCoreRequest(state:DurableObjectState,request:Req
     if(old)return reply(old);
 
     let response:Record<string,unknown>={};
-    let conflict=false,duplicate=false;
+    let conflict=false,duplicate=false,clearing=false,legacyRenameRequiresUpdate=false;
+    let duplicateCount=0,duplicateCode="";
     state.storage.transactionSync(()=>{
       const replay=previousResult(state,op);
       if(replay){response=replay as Record<string,unknown>;return;}
@@ -660,16 +760,37 @@ export async function handleObppCoreRequest(state:DurableObjectState,request:Req
         const active=typeof b.active==="boolean"?(b.active?1:0):Number(before.active);
         const revision=Number(before.revision)+1;
         if(next!==oldCode && sql.exec<Row>("SELECT code FROM obpp_locations WHERE code=?",next).toArray().length){conflict=true;return;}
-        sql.exec("UPDATE obpp_locations SET code=?,active=?,revision=?,actor_id=?,actor_name=?,updated_at=? WHERE code=?",next,active,revision,userId,displayName,now(),oldCode);
+        const renaming=next!==oldCode;
+        if(b.expected_revision!==undefined && (!Number.isSafeInteger(Number(b.expected_revision)) ||
+          Number(b.expected_revision)!==Number(before.revision))){conflict=true;return;}
+        const affected=renaming?sql.exec<Row>("SELECT id,revision FROM obpp_records WHERE deleted=0 AND location=?",oldCode).toArray():[];
+        // Old APK clients cannot cascade record locations; block only when rows
+        // would be left pointing at a renamed location. Empty renames stay safe.
+        if(renaming && b.expected_revision===undefined && affected.length>0){legacyRenameRequiresUpdate=true;return;}
+        const stamp=now();
+        sql.exec("UPDATE obpp_locations SET code=?,active=?,revision=?,actor_id=?,actor_name=?,updated_at=? WHERE code=?",next,active,revision,userId,displayName,stamp,oldCode);
         sql.exec("UPDATE obpp_outbox SET ref_id=? WHERE kind='LOCATION' AND ref_id=? AND status!='SYNCED'",next,oldCode);
+        if(renaming){
+          for(const record of affected){
+            const recordRevision=Number(record.revision)+1;
+            sql.exec("UPDATE obpp_records SET location=?,revision=?,updated_at=?,actor_id=?,actor_name=?,sync_status='PENDING' WHERE id=?",
+              next,recordRevision,stamp,userId,displayName,String(record.id));
+            event(state,"RECORD:"+record.id+":"+recordRevision,"RECORD",String(record.id),recordRevision);
+            trackRecordChange(state,String(record.id),"UPSERT");
+          }
+        }
         event(state,"LOCATION:"+next+":"+revision,"LOCATION",next,revision);
-        audit(state,next,next!==oldCode?"LOCATION_RENAME":"LOCATION_STATUS",revision,userId,oldCode);
-        response={code:next,active:Boolean(active),revision,sync_status:"PENDING"};
+        audit(state,next,renaming?"LOCATION_RENAME":"LOCATION_STATUS",revision,userId,renaming?oldCode+"|"+affected.length:oldCode);
+        response={code:next,active:Boolean(active),revision,sync_status:"PENDING",
+          ...(renaming?{updated_record_count:affected.length}:{})};
       }else if(isRecord){
+        const clearPending=sql.exec<Row>("SELECT op_id FROM obpp_delete_ops WHERE kind='ALL' AND status IN ('PENDING','SYNCING','ERROR') LIMIT 1").toArray()[0];
+        if(clearPending){clearing=true;return;}
         const p=parcel(b);
         const exists=sql.exec<Row>("SELECT code FROM obpp_locations WHERE code=?",p.location).toArray()[0];
         if(!exists){conflict=true;return;}
         const duplicateFound=duplicateDo(state,p.do_code);
+        if(duplicateFound){duplicateCode=p.do_code;duplicateCount=duplicateDoCount(state,p.do_code);}
         if(duplicateFound && b.allow_duplicate_do!==true){duplicate=true;return;}
         const id=crypto.randomUUID(),timestamp=now(),dt=dayTime(timestamp);
         sql.exec(`INSERT INTO obpp_records(id,raw_scan,store_code,do_code,total_parcels,parcel_index,location,note,
@@ -694,7 +815,8 @@ export async function handleObppCoreRequest(state:DurableObjectState,request:Req
         if(!before||Number(before.deleted)!==0 || Number(b.expected_revision)!==Number(before.revision)){conflict=true;return;}
         const revision=Number(before.revision)+1;
         if(method==="DELETE"){
-          hardDelete(state,"RECORD",id,revision,userId);
+          createDeleteOp(state,op,"SELECTED",userId,1);
+          hardDelete(state,"RECORD",id,revision,userId,op);
         }else{
           const p=parcel(b);
           const active=sql.exec<Row>("SELECT active FROM obpp_locations WHERE code=?",p.location).toArray()[0];
@@ -702,6 +824,7 @@ export async function handleObppCoreRequest(state:DurableObjectState,request:Req
           // Editing this existing DO is safe: no new active DO is created.
           // Changing the DO must never collide with a different active record.
           const duplicateFound=p.do_code!==String(before.do_code) && duplicateDo(state,p.do_code,id);
+          if(duplicateFound){duplicateCode=p.do_code;duplicateCount=duplicateDoCount(state,p.do_code,id);}
           if(duplicateFound && b.allow_duplicate_do!==true){duplicate=true;return;}
           sql.exec(`UPDATE obpp_records SET raw_scan=?,store_code=?,do_code=?,total_parcels=?,parcel_index=?,
             location=?,note=?,actor_id=?,actor_name=?,revision=?,updated_at=?,sync_status='PENDING' WHERE id=?`,
@@ -712,12 +835,16 @@ export async function handleObppCoreRequest(state:DurableObjectState,request:Req
           event(state,"RECORD:"+id+":"+revision,"RECORD",id,revision);
           trackRecordChange(state,id,"UPSERT");
         }
-        response={id,revision,sync_status:"PENDING",deleted:method==="DELETE"};
+        response={id,revision,sync_status:"PENDING",deleted:method==="DELETE",
+          ...(method==="DELETE"?{deletion_op_id:op}:{})};
       }
-      if(!conflict && !duplicate)writeResult(state,op,response);
+      if(!conflict && !duplicate && !clearing && !legacyRenameRequiresUpdate)writeResult(state,op,response);
     });
     // Existing APKs still get 409 until the user explicitly confirms in a newer OBPP client.
-    return duplicate?reply({error:"DUPLICATE_RECORD"},409):conflict?reply({error:"CONFLICT_OR_INACTIVE_POSITION"},409):reply(response);
+    if(duplicate)return reply({error:"DUPLICATE_RECORD",do_code:duplicateCode,duplicate_count:duplicateCount},409);
+    if(legacyRenameRequiresUpdate)return reply({error:"LOCATION_RENAME_REQUIRES_APP_UPDATE"},409);
+    if(clearing)return reply({error:"SHEET_CLEAR_PENDING"},409);
+    return conflict?reply({error:"CONFLICT_OR_INACTIVE_POSITION"},409):reply(response);
   }catch(error){
     const msg=error instanceof Error?error.message:"INVALID_REQUEST";
     return reply({error:/^INVALID_/.test(msg)?msg:"OBPP_REQUEST_FAILED"},/^INVALID_/.test(msg)?400:500);

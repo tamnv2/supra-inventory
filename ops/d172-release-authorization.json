@@ -3,7 +3,7 @@
   "change_id": "D172",
   "owner_reference": "OWNER_EXPLICIT_D172_20261022_GITHUB_OTA_AND_COMPLETE_APP_DEPLOY",
   "status": "OWNER_EXPLICIT_DEPLOY_APPROVED",
-  "approved_source_sha": "7f90c17e8d5305be4c9294bbb917343804e536c3",
+  "approved_source_sha": "dba850e473176fe4466f61a7efdd5474a5bd6a4e",
   "approved_components": [
     "worker",
     "android"
@@ -737,5 +737,68 @@
       "tests/d172-e014-obpp-sheet-contract.test.mjs",
       "tests/d172-e038-qr-draft-note-dedupe.test.mjs"
     ]
+  },
+  "e065_obpp_delete_sync_location_release": {
+    "change_id": "D172",
+    "checkpoint": "D172-E065",
+    "status": "OWNER_EXPLICIT_DEPLOY_APPROVED",
+    "owner_reference": "OWNER_20261228_D172_E065_DELETE_SYNC_LOCATION",
+    "owner_directive": "Tiến hành xử lí riêng nhánh phục vụ app bắn rớt để không ảnh hưởng tới code các nghiệp vụ nhánh khác. Sau khi done pass code thì push và public phát hành !",
+    "approved_components": [
+      "worker",
+      "android"
+    ],
+    "baseline_main": "7af6eac3072d1ff3870b75ca466e74e4884d3cf1",
+    "reviewed_source_sha": "dba850e473176fe4466f61a7efdd5474a5bd6a4e",
+    "reviewed_pr": 1073,
+    "app_package": "cd.cc.supra.obpp1291",
+    "ota_channel": "obpp1291-latest",
+    "target_signed_tag": "obpp1291-v13",
+    "only_existing_registered_worker": true,
+    "registered_sheet_columns_unchanged": true,
+    "core_authoritative": true,
+    "google_sheet_one_way_mirror": true,
+    "new_provider_resources": false,
+    "web_agent_inventory_android_mutation": false,
+    "firebase_rules_mutation": false,
+    "stable_mutation": false,
+    "production_data_reset": false,
+    "production_synthetic_records": false,
+    "field_pass": false,
+    "owner_pass": false,
+    "d172_lifecycle": "PENDING_HOLD",
+    "release_merge_subject_prefix": "D172-E065_RELEASE:",
+    "gate_mode": "EXACT_REVIEWED_SOURCE_PLUS_RELEASE_METADATA_ONLY_DESCENDANTS__NO_RUNTIME_TEST_TOOL_WORKFLOW_DRIFT",
+    "source_paths": [
+      ".github/workflows/d172-obpp1291-android.yml",
+      ".github/workflows/d172-obpp1291-backend.yml",
+      ".github/workflows/deploy-beta.yml",
+      ".github/workflows/release-obpp1291.yml",
+      "docs/OWNER_DECISIONS.md",
+      "docs/specs/OBPP1291_FALLEN_GOODS.md",
+      "obpp1291/android/app/src/main/java/cd/cc/supra/obpp1291/MainActivity.kt",
+      "obpp1291/android/app/src/main/java/cd/cc/supra/obpp1291/ObppHistoryStore.kt",
+      "ops/authority-manifest.json",
+      "ops/change-continuity/D172.json",
+      "ops/current-context.json",
+      "ops/project-state.json",
+      "service/src/obpp1291-core.ts",
+      "service/src/obpp1291-sheets.ts",
+      "tests/d172-e014-obpp-sheet-contract.test.mjs",
+      "tests/d172-e043-unique-do-preflight.test.mjs",
+      "tests/d172-e053-do-confirm-history-search.test.mjs",
+      "tests/d172-e065-delete-sync-location.test.mjs",
+      "tools/d172_release_gate.py"
+    ],
+    "required_ci": {
+      "d172_backend": 52319137512,
+      "d172_android": 52319137150,
+      "shared_d173_e123": 52319136884,
+      "authority": 52319137228,
+      "state": 52319137413,
+      "relay_ci": 52319137558
+    },
+    "objective": "OWNER_APPROVED_ISOLATED_OBPP1291_CLEAR_ALL_PROGRESS_FENCE_BATCHED_SYNC_LOCATION_CASCADE_DUPLICATE_WARNING",
+    "release_sequence": "EXACT_SOURCE_B2_CI__RELEASE_METADATA_RECORD_PREFLIGHT__PROTECTED_MERGE_D172-E065_RELEASE__EXISTING_WORKER_HEALTH__SIGNED_V13_APK_CHANNEL_READBACK__FIELD_OWNER_SEPARATE"
   }
 }

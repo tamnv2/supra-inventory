@@ -12,14 +12,17 @@ test("D172-E053 duplicate DO stays blocked unless an explicit true boolean is su
   assert.match(core, /"CREATE_DUPLICATE_CONFIRMED"/);
   assert.match(core, /"EDIT_DUPLICATE_CONFIRMED"/);
   assert.match(core, /state\.storage\.transactionSync\(\(\)=>\{/);
-  assert.match(core, /if\(!conflict && !duplicate\)writeResult\(state,op,response\)/);
+  assert.match(core, /if\(!conflict && !duplicate && !clearing && !legacyRenameRequiresUpdate\)writeResult\(state,op,response\)/);
+  assert.match(core, /duplicate_count:duplicateCount/);
 });
 
-test("D172-E053 duplicate modal sends opt-in only after confirmation, with preserved operation id", () => {
+test("D172-E053/E065 duplicate modal shows historical count and sends opt-in only after confirmation", () => {
   assert.match(app, /private fun saveRecord\(confirmedDuplicate: Boolean = false\)/);
-  assert.match(app, /setTitle\("DO đã tồn tại"\)/);
+  assert.match(app, /setTitle\("DO " \+ doNo \+ " đã từng ghi nhận rớt : " \+ count \+ " lần\?"\)/);
+  assert.match(app, /setMessage\("Hãy thông báo ngay cho chuyên viên để xử lí\."\)/);
   assert.match(app, /setNegativeButton\("Bỏ qua", null\)/);
-  assert.match(app, /setPositiveButton\("Xác nhận"\) \{ _, _ -> saveRecord\(true\) \}/);
+  assert.match(app, /setPositiveButton\("Ghi nhận rớt"\) \{ _, _ -> saveRecord\(true\) \}/);
+  assert.match(app, /err\.optInt\("duplicate_count", 1\)/);
   assert.match(app, /if \(confirmedDuplicate\) json\.put\("allow_duplicate_do", true\)/);
   assert.ok(app.indexOf("val key = json.toString()") < app.indexOf('json.put("allow_duplicate_do", true)'));
   assert.match(app, /json\.put\("operation_id", pendingSaveId\)/);
