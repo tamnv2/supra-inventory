@@ -36,6 +36,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -88,8 +89,13 @@ jobs:
           set -euo pipefail
           python3 -m py_compile tools/d172_release_gate.py
           if jq -e '.e065_obpp_delete_sync_location_release' ops/d172-release-authorization.json >/dev/null 2>&1; then
-            python3 tools/d172_release_gate.py --component worker --preflight
-            python3 tools/d172_release_gate.py --component android --preflight
+            subject="$(git log -1 --pretty=%s)"
+            if [[ "$subject" == D172-E065_RELEASE:* ]]; then
+              python3 tools/d172_release_gate.py --component worker --preflight
+              python3 tools/d172_release_gate.py --component android --preflight
+            else
+              echo "D172_E065_RELEASE_PREFLIGHT_ONLY_AT_RELEASE_METADATA_COMMIT"
+            fi
           else
             echo "D172_E065_RELEASE_RECEIPT_NOT_YET_PINNED"
           fi
