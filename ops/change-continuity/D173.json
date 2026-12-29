@@ -3,16 +3,16 @@
  "project_key": "supra-inventory",
  "source_repo": "tamnv2/supra-inventory",
  "change_id": "D173",
- "working_branch": "chore/unblock-future-upgrades-and-prune-workflows",
- "pr": 1054,
+ "working_branch": "feat/d173-e551-vps-hy1-confirm",
+ "pr": 1078,
  "accepted_base": "D171_LIMITED_OWNER_PASS",
  "last_checkpoint": {
-  "id": "D173-E550",
-  "date_vn": "2026-12-20",
-  "summary": "Pruned 18 obsolete workflows and replaced the four per-release hardcoded upgrade traps with Owner-gated dynamic routes; control-plane only, no live deploy.",
-  "status": "CONTROL_PLANE_ONLY_PR_OPEN__OWNER_GATED_DYNAMIC_ROUTES__NO_AUTO_MERGE__NO_LIVE_DEPLOY__D172_HOLD__STABLE_OWNER_GATED",
-  "branch": "chore/unblock-future-upgrades-and-prune-workflows",
-  "pr": 1054,
+  "id": "D173-E551",
+  "date_vn": "2026-12-29",
+  "summary": "Agent 198 VPS-only HY1 serial PickList confirmation or default Website; D126 remains for all other users. Owner reports WMS permission. Owner approved Agent198 Beta OTA via exact main SHA dispatch. Owner will test after publication.",
+  "status": "AGENT198_OTA_APPROVED__CI_AND_DISPATCH_REQUIRED__FIELD_PENDING",
+  "branch": "feat/d173-e551-vps-hy1-confirm",
+  "pr": 1078,
   "field_pass": false,
   "owner_pass": false
  },
@@ -12550,6 +12550,23 @@
    ],
    "next_action": "Verify exact-head PR checks, then merge only with explicit Owner approval; no live deployment follows from this change.",
    "evidence": "tools/release_authorization.py; tools/pda_manager_generic_release_gate.py; tools/d173_clean_upgrade_routes_test.py; tests/d173-clean-upgrade-routes.test.mjs"
+  },
+  {
+   "id": "D173-E551",
+   "date_vn": "2026-12-29",
+   "kind": "OWNER_COMMAND",
+   "owner_approval": true,
+   "topic": "Agent 198 VPS-only HY1 serial PickList confirmation or default Website; D126 remains for all other users. Owner reports WMS permission. Owner approved Agent198 Beta OTA via exact main SHA dispatch. Owner will test after publication.",
+   "status": "AGENT198_OTA_APPROVED__CI_AND_DISPATCH_REQUIRED__FIELD_PENDING",
+   "facts": [
+    "Base 65b69296664f59d43230a152a513e2b15ca83c92; PR1033 merged and relay-agent-v197 published. No new release or acceptance.",
+    "Operator-entered HY1 text in memory only. Existing WMS host. Single-code POST behind PRIMARY, no automatic retry on unknown response. SKU grants unchanged.",
+    "Initial 857ccb3, PR1078: Windows run 52564369185 built v198, 17 offline checks passed. E141/E149 startup failed. E541/E175 earlier version scopes require separate v198 checks. Authority, state and isolation passed. Follow-up 58c6791: E551 Windows integrated build/startup, E141, E541, Authority, Continuity and isolation succeeded. E175 production preflight denied and D146 old schedule markers mismatched. Retain v197 schedule checks, prove rejection of unrelated release grants and compare historical failures with exact base. Local extended schema tests 21/21. No real WMS call or field test. Verify HA, timing, session expiry, mixed fleet and result schema before release.",
+    "81562a85 run 52565862726: 21 offline checks, build and startup passed. Four historical failures D169, E084, E149, E192 retained. Owner subsequently authorizes Agent198 Beta OTA and moves live testing after release. Require exact protected merge, version/hash readback, unchanged Host14 and v197 rollback. FIELD and OWNER pending.",
+    "Preflight run 52568006781 exposed stale dispatch markers for prior search, dashboard, Host12 and operational layout. Match v198 against incident recovery, Host14, event-driven sync and current UI. Local D126 script passed. Retain dispatch and PR checks."
+   ],
+   "next_action": "Recheck PR gates, dispatch exact merge SHA, verify tag and channel. Owner field test after OTA.",
+   "evidence": "relay-agent/Hy1PicklistClient.cs; relay-agent/D173E551Hy1Queue.cs; tests/Hy1Offline.cs"
   }
  ],
  "resume": {

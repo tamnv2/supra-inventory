@@ -1125,3 +1125,12 @@ Tất cả màn hình đang hiển thị mã SKU hợp lệ cho Picker (lịch s
 ## D168-E043 — Android Reporter xác nhận giờ nghỉ (vc109)
 
 Popup Reporter/Admin phải có lời nhắc và **hai lựa chọn hiển thị đồng thời** (RadioGroup) cho đúng period Worker `LUNCH` hoặc `DINNER`. LUNCH: `11:00–11:30` = EARLY, `11:30–12:00` = LATE. DINNER: `18:00–18:30` = EARLY, `18:30–19:00` = LATE. Ban đầu không lựa chọn (không tự chọn EARLY); chỉ cho submit sau khi chọn; báo lỗi và bật lại nút khi thất bại. Không dùng AlertDialog message cùng single-choice list do một số PDA Android 11 ẩn danh sách. Dữ liệu, role, thời điểm 10:55/17:55, server CAS first-writer, Web edit và fallback LATE không thay đổi. Không thêm quota/service calls.
+
+## D173-E551 — HY1 PickList / 2026-12-29
+
+Owner confirms WMS integration permission. This is a scoped Agent198 exception to D126 for the authenticated Windows Agent VPS account. Website remains the default. Owner authorizes protected merge and Agent198 Beta OTA only via workflow_dispatch with exact main SHA. No provider changes, automated live order tests, Stable promotion or wider credential use.
+
+- Only VPS may select API on the Confirm toolbar. Parse pasted cURL as data, never execute or persist it. Require HY1 and a successful read against the registered host. Re-enter on failure or logout. Do not forward session data to logs, cloud or another process.
+- Preserve Website and SKU behavior. Use a single API lane, resolve exact PL from complete data, return choices for ambiguous suffixes. No batch POST. Check PRIMARY and generation immediately before each confirmation. A success requires a positive WMS business response.
+- Repeat successes use a two-minute full-code cache from v45. Fourth confirmed miss or fourth repeated rejected input in 60 seconds uses existing 5/30/60 minute lock escalation. Technical failures and ambiguity do not count. Pre-submit API failure allows ready Website standby to take over. Unknown POST results must never be treated as safe retries.
+- Retain CI, Host14 and SHA-256 release readback with v197 rollback. Owner defers field testing until after OTA. Then verify current authorized HY1 contract, Windows UI, expiry, replay protection across process loss, failover including ACK loss, and load within existing deadlines. No FIELD or OWNER PASS inferred.

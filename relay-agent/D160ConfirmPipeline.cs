@@ -59,6 +59,7 @@ namespace SupraInventoryRelayAgent
             }
 
             var appSession = SnapshotSession();
+            if (_apiMode) return ApiQueue(works, appSession, terminalCallback);
             foreach (var work in works)
             {
                 var rate = _firestoreRateLimiter.Check(appSession, work.RateIdentity, work.PickerUserId);

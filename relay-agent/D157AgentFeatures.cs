@@ -112,7 +112,7 @@ namespace SupraInventoryRelayAgent
 
         private void TickD157SessionHealth()
         {
-            if (!HasAgentSession() || _supraBrowser == null || !HasReadyConfirmBrowser()) return;
+            if (_apiMode || !HasAgentSession() || _supraBrowser == null || !HasReadyConfirmBrowser()) return;
             if (Interlocked.CompareExchange(ref _d157SessionValidationRunning, 0L, 0L) != 0L) return;
             if (Interlocked.CompareExchange(ref _manualPicklistOperationRunning, 0, 0) != 0) return;
             if (Interlocked.CompareExchange(ref _readinessRefreshRunning, 0L, 0L) != 0L) return;
@@ -181,6 +181,7 @@ namespace SupraInventoryRelayAgent
 
         private bool ProbeD157TargetWmsForTakeover()
         {
+            if (_apiMode) return ApiReady();
             if (_supraBrowser == null || !HasReadyConfirmBrowser()) return false;
             if (Interlocked.CompareExchange(ref _manualPicklistOperationRunning, 0, 0) != 0) return false;
             if (Interlocked.CompareExchange(ref _d157SessionValidationRunning, 1L, 0L) != 0L) return false;

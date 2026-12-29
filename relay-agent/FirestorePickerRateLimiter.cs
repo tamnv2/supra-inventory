@@ -77,7 +77,7 @@ namespace SupraInventoryRelayAgent
             AgentSession session,
             string pickerUid,
             string pickerUserId,
-            string requestId)
+            string requestId, int threshold = 3, bool repeatedRejection = false)
         {
             for (var attempt = 0; attempt < 5; attempt++)
             {
@@ -109,7 +109,7 @@ namespace SupraInventoryRelayAgent
                 state.UpdatedAtMs = now;
 
                 var newlyLocked = false;
-                if (state.StrikeCount >= 3)
+                if (repeatedRejection || state.StrikeCount >= threshold)
                 {
                     state.LockLevel = Math.Min(3, Math.Max(0, state.LockLevel) + 1);
                     var minutes = LockMinutesForLevel(state.LockLevel);

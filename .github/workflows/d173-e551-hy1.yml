@@ -1,0 +1,58 @@
+name: D173 E551 Agent HY1 offline verification
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'relay-agent/**'
+      - 'tests/Hy1Offline.cs'
+      - '.github/workflows/d173-e551-hy1.yml'
+permissions:
+  contents: read
+concurrency:
+  group: hy1-source-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  verify-hy1:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '8.0.x'
+      - name: Offline HY1 validation without WMS access
+        shell: pwsh
+        run: |
+          $compiler = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          & $compiler /nologo /r:System.Web.Extensions.dll /out:hy1-test.exe relay-agent\Hy1PicklistClient.cs tests\Hy1Offline.cs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\hy1-test.exe
+      - name: Build the integrated Agent
+        run: dotnet build relay-agent/SupraInventoryRelayAgent.csproj -c Release --nologo
+      - name: Exercise the actual Windows startup and report safe diagnostics
+        shell: pwsh
+        run: |
+          $exe=(Resolve-Path 'relay-agent/bin/Release/net48/Agent Auto Confirm Pick Pack.exe').Path
+          if ((Get-Item $exe).VersionInfo.FileMinorPart -ne 198) { throw 'Unexpected file version' }
+          $p=Start-Process -FilePath $exe -ArgumentList '--startup-smoke' -PassThru -WindowStyle Hidden
+          if (!$p.WaitForExit(45000)) { $p.Kill(); throw 'Startup timeout' }
+          $log=Join-Path $env:LOCALAPPDATA 'Agent Auto Confirm Pick Pack\RelayPoc\Logs\agent-complete.log'
+          if (Test-Path $log) {
+            Get-Content $log | Select-String 'STARTUP_SMOKE|SIDEBAR_SMOKE|VISUAL_SMOKE|FATAL startup|HISTORY_SMOKE' | Select-Object -Last 15
+          }
+          if ($p.ExitCode -ne 0) { throw "Startup failed $($p.ExitCode)" }
+  compare-contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python3 tools/d173_e551_source_review.py --compare
