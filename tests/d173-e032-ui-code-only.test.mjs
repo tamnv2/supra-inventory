@@ -82,10 +82,13 @@ test('Tabler role-preserving collapsible sidebar restored after E043 Web UI roll
   const e214=JSON.parse(read('ops/d173-e214-web-release-authorization.json'));
   const authorizedE214=e214.owner_code_approved === true && e214.owner_production_release_approved === true &&
     e214.web_target_version === '3.3.9' && e214.d172_pending_hold === true && e214.stable_mutation === false;
-  assert.equal(pkg.version, authorizedE214 ? '3.3.9' : authorizedE210 ? '3.3.8' : authorizedE209 ? '3.3.7' : authorizedE185 ? '3.3.6' : authorizedE175 ? '3.3.5' : grant.log_protocol_approved && grant.web_mutation ? '3.3.4' : '3.3.3');
+  const e294=JSON.parse(read('ops/d173-e294-web3323-rollback-authorization.json'));
+  const authorizedE294=e294.owner_code_approved === true && e294.owner_production_release_approved === true &&
+    e294.web_target_version === '3.3.23' && e294.d172_pending_hold === true && e294.stable_mutation === false;
+  assert.equal(pkg.version, authorizedE294 ? '3.3.23' : authorizedE214 ? '3.3.9' : authorizedE210 ? '3.3.8' : authorizedE209 ? '3.3.7' : authorizedE185 ? '3.3.6' : authorizedE175 ? '3.3.5' : grant.log_protocol_approved && grant.web_mutation ? '3.3.4' : '3.3.3');
   assert.match(ui,/d173-tabler-sidebar/);
   assert.match(ui,/canAccessSection/);
-  assert.match(ui,/localStorage\.setItem\("d173:sidebar-compact"/);
+  assert.match(ui, authorizedE294 ? /data-shell-generation="legacy-direct-transplant"/ : /localStorage\.setItem\("d173:sidebar-compact"/);
   assert.match(ui,/import "@tabler\/core\/dist\/css\/tabler\.min\.css"/);
   assert.match(css,/@media \(max-width: 780px\)/);
 });

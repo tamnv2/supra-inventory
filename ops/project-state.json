@@ -17126,5 +17126,28 @@
     "d172": "INDEPENDENT_HOLD",
     "stable": "OWNER_GATED",
     "ota": "ALL_OPTIONAL_PENDING"
+  },
+  "parallel_pda_pack8_g5": {
+    "date_vn": "2026-12-29",
+    "branch": "feat/pack8-g2-pda-backend",
+    "pr": 1077,
+    "base_main_sha": "f71b99293ad4748eb59d4c751548041c00779dd1",
+    "client_pr": "tamnv2/supra-pda-launcher#84",
+    "target_apk_version": "0.4.23",
+    "target_apk_version_code": 423,
+    "target_manager_version": "1.0.28",
+    "scope": "PACK8 PDA Launcher log delivery v1, B2 crash-safe realtime picker revoke fence, and notice unread_count projection (Worker-only; no D172/OBPP/Agent/Web/Stable mutation)",
+    "local_verification": "153/153 PDA/log/alarm/D172 isolation tests PASS, tsc --noEmit PASS, live G2->G4 pack6_g3c_backend_wire_contract PASS",
+    "code_ready": true,
+    "ci": "PENDING_EXACT_NEW_HEAD",
+    "ui_status": "UI_OWNER_PENDING",
+    "field_pass": false,
+    "field_status": "FIELD_PENDING",
+    "release": "HOLD_PENDING_OWNER_APPROVAL__RELEASE_GATE_SCOPE_PROPOSAL_PENDING",
+    "production_deployed": false,
+    "owner_pass": false,
+    "d172": "INDEPENDENT_HOLD",
+    "stable": "OWNER_GATED",
+    "ota": "ALL_OPTIONAL_PENDING_NOT_ACTIVATED"
   }
 }
