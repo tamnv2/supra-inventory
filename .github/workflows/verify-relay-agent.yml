@@ -122,6 +122,7 @@ on:
 permissions:
   contents: write
   actions: read
+  pull-requests: read
 
 jobs:
   relay-agent:
@@ -432,6 +433,7 @@ jobs:
       - name: D173 E096 FIELD repair sidebar version and day/month progress
         if: github.event_name == 'pull_request' && github.head_ref == 'fix/d173-e096-sidebar-version-progress-bars-20261028'
         shell: pwsh
+        run: |
           python tools/d173_e096_sidebar_progress_test.py
           if ($LASTEXITCODE -ne 0) { throw 'E096_PROGRESS_SIDEBAR_SOURCE_REGRESSION' }
 
@@ -3972,7 +3974,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           OWNER_CONFIRMATION: ${{ inputs.agent_release_confirmation }}
-        run: |
         run: |
           if ((Get-Content relay-agent/VERSION -Raw).Trim() -eq '198') {
             python3 tools/release_authorization.py --component agent --version 198
