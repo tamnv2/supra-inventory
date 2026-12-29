@@ -5,6 +5,10 @@ const MAX_CONTENT_CHARS = 192_000;
 const VALID_SOURCE = new Set(["WEB", "ANDROID"]);
 const VALID_SEVERITY = new Set(["INFO", "ERROR"]);
 const LOCAL_ID_RE = /^local_[a-f0-9]{32}$/;
+const LAUNCHER_BUNDLE_ID_RE = /^(?:[a-f0-9]{32}|[a-f0-9]{64})$/;
+const GENERIC_BUNDLE_ID_RE = /^[a-f0-9]{32,64}$/;
+const LAUNCHER_FILENAME_RE = /^(?:scheduled|manual|error|crash)_android_launcher-/i;
+const LAUNCHER_ROW_SQL = "(source = 'ANDROID' AND (filename LIKE 'scheduled_android_launcher-%' OR filename LIKE 'error_android_launcher-%' OR filename LIKE 'crash_android_launcher-%' OR filename LIKE 'manual_android_launcher-%'))";
 const FILENAME_RE = /^(scheduled|manual|error|crash|logout|support)_(web|android)_[A-Za-z0-9._-]+_[0-9]{8}_[0-9]{6}(?:_[a-f0-9]{12})?\.json$/;
 
 function response(payload: unknown, status = 200): Response {
@@ -30,7 +34,18 @@ function severityOf(value: unknown): "INFO" | "ERROR" | null {
 
 function prune(state: DurableObjectState): void {
   const cutoff = new Date(Date.now() - RETENTION_DAYS * 86_400_000).toISOString();
-  state.storage.sql.exec("DELETE FROM runtime_log_buffer WHERE received_at < ?", cutoff);
+  // Preserve original retention for non-Launcher Web/Inventory logs.
+  state.storage.sql.exec(`DELETE FROM runtime_log_buffer WHERE NOT ${LAUNCHER_ROW_SQL} AND received_at < ?`, cutoff);
+  // For Launcher logs: NEVER prune pending or partial receipts (require non-empty drive_file_id AND drive_synced_at),
+  // and expire synced backlog receipts based on drive_synced_at rather than old received_at.
+  state.storage.sql.exec(
+    `DELETE FROM runtime_log_buffer
+      WHERE ${LAUNCHER_ROW_SQL}
+        AND drive_file_id IS NOT NULL AND drive_file_id <> ''
+        AND drive_synced_at IS NOT NULL AND drive_synced_at <> ''
+        AND drive_synced_at < ?`,
+    cutoff,
+  );
 }
 
 export function initializeRuntimeLogSchema(state: DurableObjectState): void {
@@ -123,7 +138,7 @@ export function readPendingRuntimeLogArchives(state: DurableObjectState, limitRa
     `SELECT log_id, filename, source, severity, generated_at, received_at,
             size_bytes, content_text, drive_file_id, drive_synced_at, last_drive_error, updated_at
        FROM runtime_log_buffer
-      WHERE drive_file_id IS NULL
+      WHERE (drive_file_id IS NULL OR drive_file_id = '' OR drive_synced_at IS NULL OR drive_synced_at = '')
         AND (last_drive_error IS NULL OR updated_at <= ?)
       ORDER BY CASE WHEN last_drive_error IS NULL THEN 0 ELSE 1 END ASC,
                updated_at ASC, received_at ASC, log_id ASC
@@ -316,6 +331,8 @@ export async function handleRuntimeLogCoreRequest(
     const content = String(body.content || "");
     const bundleId = String(body.bundle_id || "").trim().toLowerCase();
 
+    const isLauncherUpload = source === "ANDROID" && LAUNCHER_FILENAME_RE.test(filename);
+    const bundleRe = isLauncherUpload ? LAUNCHER_BUNDLE_ID_RE : GENERIC_BUNDLE_ID_RE;
     if (
       !FILENAME_RE.test(filename) ||
       !source ||
@@ -324,7 +341,7 @@ export async function handleRuntimeLogCoreRequest(
       !Number.isFinite(Date.parse(receivedAt)) ||
       !content ||
       content.length > MAX_CONTENT_CHARS ||
-      (bundleId && !/^[a-f0-9]{32,64}$/.test(bundleId))
+      (bundleId && !bundleRe.test(bundleId))
     ) {
       return response({ error: "INVALID_RUNTIME_LOG" }, 400);
     }
@@ -644,7 +661,7 @@ export async function handleRuntimeLogCoreRequest(
     const bundleId = String(url.searchParams.get("bundle_id") || "").trim().toLowerCase();
     const deviceKey = String(url.searchParams.get("device_key") || "").trim().toLowerCase();
     const contentSha256 = String(url.searchParams.get("content_sha256") || "").trim().toLowerCase();
-    if (!/^[a-f0-9]{32,64}$/.test(bundleId) || !/^[a-f0-9]{64}$/.test(deviceKey)
+    if (!LAUNCHER_BUNDLE_ID_RE.test(bundleId) || !/^[a-f0-9]{64}$/.test(deviceKey)
         || (contentSha256 && !/^[a-f0-9]{64}$/.test(contentSha256))) {
       return response({ error: "INVALID_LAUNCHER_ARCHIVE_RECEIPT" }, 400);
     }
@@ -652,7 +669,7 @@ export async function handleRuntimeLogCoreRequest(
       "SELECT drive_file_id, drive_synced_at, content_text FROM runtime_log_buffer WHERE bundle_id = ? LIMIT 1",
       bundleId,
     ).toArray()[0];
-    if (!row) return response({ status: "NOT_FOUND", archived: false, content_verified: false }, 404);
+    if (!row) return response({ status: "NOT_FOUND", archived: false, content_verified: false, client_hash_supplied: Boolean(contentSha256), stored_hash_present: false, content_hash_state: "NOT_FOUND", drive_evidence: "NOT_FOUND" }, 404);
     let storedHash = "";
     try {
       const log = JSON.parse(String(row.content_text || "")) as Record<string, unknown>;
@@ -661,28 +678,44 @@ export async function handleRuntimeLogCoreRequest(
       if (String(log.actor && typeof log.actor === "object"
           ? (log.actor as Record<string, unknown>).user_id : "") !== "launcher-system"
           || String(device.device_key || "").toLowerCase() !== deviceKey) {
-        return response({ status: "NOT_FOUND", archived: false, content_verified: false }, 404);
+        return response({ status: "NOT_FOUND", archived: false, content_verified: false, client_hash_supplied: Boolean(contentSha256), stored_hash_present: false, content_hash_state: "NOT_FOUND", drive_evidence: "NOT_FOUND" }, 404);
       }
       const payload = log.payload && typeof log.payload === "object"
         ? log.payload as Record<string, unknown> : {};
       storedHash = String(payload.content_sha256 || "").trim().toLowerCase();
     } catch {
-      return response({ status: "NOT_FOUND", archived: false, content_verified: false }, 404);
+      return response({ status: "NOT_FOUND", archived: false, content_verified: false, client_hash_supplied: Boolean(contentSha256), stored_hash_present: false, content_hash_state: "NOT_FOUND", drive_evidence: "NOT_FOUND" }, 404);
     }
-    if (contentSha256 && storedHash && storedHash !== contentSha256) {
+    const archived = Boolean(String(row.drive_file_id || "").trim() && String(row.drive_synced_at || "").trim());
+    const clientHashSupplied = Boolean(contentSha256);
+    const storedHashPresent = Boolean(storedHash);
+    const driveEvidence = archived ? "DRIVE_SYNCED" : "PENDING";
+    if (clientHashSupplied && storedHashPresent && storedHash !== contentSha256) {
       return response({
         status: "CONFLICT",
         archived: false,
         content_verified: false,
+        client_hash_supplied: true,
+        stored_hash_present: true,
+        content_hash_state: "MISMATCH",
+        drive_evidence: driveEvidence,
         error: "LAUNCHER_LOG_CONTENT_MISMATCH",
       }, 409);
     }
-    const archived = Boolean(row.drive_file_id && row.drive_synced_at);
-    const contentVerified = Boolean(contentSha256 && storedHash && storedHash === contentSha256);
+    const contentVerified = clientHashSupplied && storedHashPresent && storedHash === contentSha256;
+    const contentHashState = !storedHashPresent
+      ? "MISSING_STORED_HASH"
+      : !clientHashSupplied
+        ? "UNCHECKED_CLIENT_HASH"
+        : "MATCHED";
     return response({
       status: archived ? "DRIVE_SYNCED" : "BUFFERED",
       archived,
       content_verified: contentVerified,
+      client_hash_supplied: clientHashSupplied,
+      stored_hash_present: storedHashPresent,
+      content_hash_state: contentHashState,
+      drive_evidence: driveEvidence,
     });
   }
 

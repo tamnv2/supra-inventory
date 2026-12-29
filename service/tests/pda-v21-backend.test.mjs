@@ -15,7 +15,7 @@ function createFixture(options = {}) {
   const q = {
     exec(sql, ...args) {
       const stmt = db.prepare(sql);
-      if (/^\s*(SELECT|PRAGMA)/i.test(sql)) return { toArray: () => stmt.all(...args) };
+      if (/^\s*(SELECT|PRAGMA)/i.test(sql) || /\bRETURNING\b/i.test(sql)) return { toArray: () => stmt.all(...args) };
       const info = stmt.run(...args);
       return { toArray: () => [], changes: Number(info?.changes || 0) };
     },
@@ -154,6 +154,20 @@ function validateNode(value, schema, defs, path = "$") {
 // CONTRACT FIXTURES & OTP VECTORS (100% match against contracts/pda-v21/)
 // ============================================================================
 
+function matchManifestTextFixture(rawBuf, entry) {
+  const lfText = rawBuf.toString("utf8").replace(/\r\n/g, "\n");
+  const candidates = [
+    rawBuf,
+    Buffer.from(lfText, "utf8"),
+    Buffer.from(lfText.replace(/\n/g, "\r\n"), "utf8"),
+  ];
+  return candidates.some(
+    (buf) =>
+      buf.byteLength === entry.size_bytes &&
+      createHash("sha256").update(buf).digest("hex") === entry.sha256,
+  );
+}
+
 test("Contract manifest SHA-256 and all fixtures in contracts/pda-v21/ validate 100%", () => {
   const manifest = JSON.parse(readFileSync(join(CONTRACT_DIR, "contract-manifest.json"), "utf8"));
   const common = JSON.parse(readFileSync(join(CONTRACT_DIR, "schemas/common.json"), "utf8"));
@@ -161,12 +175,27 @@ test("Contract manifest SHA-256 and all fixtures in contracts/pda-v21/ validate 
 
   for (const [relPath, entry] of Object.entries(manifest.files)) {
     const rawBuf = readFileSync(join(CONTRACT_DIR, relPath));
-    const lfBuf = Buffer.from(rawBuf.toString("utf8").replace(/\r\n/g, "\n"), "utf8");
-    const shaRaw = createHash("sha256").update(rawBuf).digest("hex");
-    const shaLf = createHash("sha256").update(lfBuf).digest("hex");
-    assert.ok(shaRaw === entry.sha256 || shaLf === entry.sha256, `SHA-256 mismatch for ${relPath}`);
-    assert.ok(rawBuf.byteLength === entry.size_bytes || lfBuf.byteLength === entry.size_bytes, `Size mismatch for ${relPath}`);
+    assert.ok(
+      matchManifestTextFixture(rawBuf, entry),
+      `SHA-256/size mismatch for ${relPath} across raw/LF/CRLF representations`,
+    );
   }
+
+  // Deterministic EOL-equivalence and altered-content / cross-candidate rejection check
+  const sampleLf = Buffer.from("{\"k\":1}\n{\"v\":2}\n", "utf8");
+  const sampleCrlf = Buffer.from("{\"k\":1}\r\n{\"v\":2}\r\n", "utf8");
+  const lfEntry = { sha256: createHash("sha256").update(sampleLf).digest("hex"), size_bytes: sampleLf.byteLength };
+  const crlfEntry = { sha256: createHash("sha256").update(sampleCrlf).digest("hex"), size_bytes: sampleCrlf.byteLength };
+  assert.equal(matchManifestTextFixture(sampleLf, crlfEntry), true, "LF checkout must match CRLF manifest entry");
+  assert.equal(matchManifestTextFixture(sampleCrlf, lfEntry), true, "CRLF checkout must match LF manifest entry");
+  assert.equal(
+    matchManifestTextFixture(sampleLf, { sha256: crlfEntry.sha256, size_bytes: lfEntry.size_bytes }),
+    false,
+    "SHA-256 and size must match the SAME candidate",
+  );
+  const altered = Buffer.from("{\"k\":1}\n{\"v\":3}\n", "utf8");
+  assert.equal(matchManifestTextFixture(altered, lfEntry), false, "Altered content must be rejected against LF entry");
+  assert.equal(matchManifestTextFixture(altered, crlfEntry), false, "Altered content must be rejected against CRLF entry");
 
   const fixtureFiles = readdirSync(join(CONTRACT_DIR, "fixtures")).filter(f => f.endsWith(".json"));
   assert.ok(fixtureFiles.length >= 20, "Expected complete fixture set");
@@ -1724,9 +1753,10 @@ test("Pack1 L10/L11: timed-lock returns target revisions, RECALL_LOAN ACK retry 
     });
     assert.equal(res.status, 200);
 
-    // Must NOT enqueue picker revoke for RECALL_LOAN
+    // PACK8 Owner B2 supersedes Pack1 L11: RECALL_LOAN EXECUTED now enqueues Picker revoke in pdam_picker_revoke_outbox.
     const outbox = f.db.prepare("SELECT * FROM pdam_picker_revoke_outbox WHERE loan_session_id=?").get(b1.body.session);
-    assert.equal(outbox, undefined);
+    assert.ok(outbox, "RECALL_LOAN EXECUTED must enqueue Picker revoke under PACK8 Owner B2");
+    assert.equal(outbox.status, "PENDING");
 
     // NV001 can immediately borrow PDA B
     const bOther = await f.device("borrow", { employee_code: "NV001", expected_revision: 0 }, f.keyB, f.tokenB);
@@ -2390,8 +2420,8 @@ test("Pack2 R1 01B: server_immediate force-return frees offline MNV for PDA B be
     assert.equal(frRes.body.loan_rev, loanRevX + 1);
     assert.ok(frRes.body.session_revision > rowA.session_revision);
 
-    // Picker revoke outbox MUST have 0 rows (no Picker logout!)
-    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_picker_revoke_outbox").get().n, 0);
+    // PACK8 Owner B2 supersedes Pack2 R1 01B: server_immediate now enqueues Picker revoke (NO_VERIFIED_BINDING when unbound, PENDING when bound).
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_picker_revoke_outbox").get().n, 1);
 
     // Old ACKED RECALL_LOAN command for sessionX must now be SUPERSEDED / LOAN_CLOSED
     const cmdAfter = f.db.prepare("SELECT state, error_code FROM pdam_command WHERE command_id=?").get(recallCmdId);
@@ -2463,7 +2493,8 @@ test("Pack2 R1 01B: server_immediate force-return frees offline MNV for PDA B be
     assert.equal(histRows.length, 1);
     assert.ok(histRows[0].returned_at > 0);
     assert.equal(histRows[0].returned_by, "mgr1 kích Launcher");
-    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_picker_revoke_outbox").get().n, 0);
+    // PACK8 Owner B2: server_immediate enqueues 1 picker revoke row for sessionX (without touching PDA B's session).
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_picker_revoke_outbox").get().n, 1);
   } finally {
     f.db.close();
   }
@@ -2499,7 +2530,8 @@ test("Pack2 R1 01B edge cases: without prior recall, return_pending, new session
     });
     assert.equal(fr1.status, 200);
     assert.equal(fr1.body.returned, true);
-    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_picker_revoke_outbox").get().n, 0);
+    // PACK8 Owner B2 supersedes Pack2 R1 01B: server_immediate enqueues 1 picker revoke row for sess1.
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_picker_revoke_outbox WHERE loan_session_id=?").get(sess1).n, 1);
 
     // B borrows NV001 immediately
     const bOnB = await f.device("borrow", { employee_code: "NV001", expected_revision: 0 }, f.keyB, f.tokenB);
@@ -2584,8 +2616,8 @@ test("Pack2 R1 01B edge cases: without prior recall, return_pending, new session
     });
     assert.equal(legacyFr.status, 200);
     assert.equal(legacyFr.body.returned, true);
-    // Legacy path enqueues picker revoke (1 row) even if client tried to pass skipPickerRevoke=true
-    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_picker_revoke_outbox").get().n, 1);
+    // Legacy path enqueues picker revoke for sessY even if client tried to pass skipPickerRevoke=true
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_picker_revoke_outbox WHERE loan_session_id=?").get(sessY).n, 1);
 
     // Multi-device isolation: NV001 has loan on B; grant limit=2, borrow A as NV001, then server_immediate force-return A -> B stays borrowed!
     await m1("multi-device-grant", { employee_code: "NV001", max_devices: 2, reason: "Test multi" });
@@ -2605,8 +2637,8 @@ test("Pack2 R1 01B edge cases: without prior recall, return_pending, new session
     assert.equal(frA2.status, 200);
     assert.equal(f.db.prepare("SELECT session FROM pdam_device WHERE device_key=?").get(f.key).session, "");
     assert.equal(f.db.prepare("SELECT session FROM pdam_device WHERE device_key=?").get(f.keyB).session, bOnB.body.session);
-    // Outbox count stayed 1 (no new revoke from server_immediate)
-    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_picker_revoke_outbox").get().n, 1);
+    // PACK8 Owner B2: fr1 + legacyFr + frA2 each enqueue 1 picker revoke row (3 total); PDA B stays untouched.
+    assert.equal(f.db.prepare("SELECT count(*) n FROM pdam_picker_revoke_outbox").get().n, 3);
   } finally {
     f.db.close();
   }

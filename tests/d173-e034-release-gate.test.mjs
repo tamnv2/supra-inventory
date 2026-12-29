@@ -54,6 +54,9 @@ test('E034/E036 immutable history retained while E038 prepares Agent144',()=>{
   const e185 = JSON.parse(r("ops/d173-e185-release-authorization.json"));
   const e185WebApproved = e185.owner_code_approved === true && e185.owner_protected_release_approved === true &&
     e185.web_target_version === "3.3.6" && e185.android_mutation === false && e185.stable_mutation === false;
-  assert.match(r('web/src/web-version.ts'), e185WebApproved ? /WEB_VERSION = "3\.3\.6"/ : e175Approved&&e175.web_target_version==='3.3.5'?/WEB_VERSION = "3\.3\.5"/:logApproved?/WEB_VERSION = "3\.3\.4"/:e123Approved?/WEB_VERSION = "3\.3\.3"/:/WEB_VERSION = "3\.3\.2"/);
+  const e294 = JSON.parse(r("ops/d173-e294-web3323-rollback-authorization.json"));
+  const e294WebApproved = e294.owner_code_approved === true && e294.owner_production_release_approved === true &&
+    e294.web_target_version === "3.3.23" && e294.d172_pending_hold === true && e294.stable_mutation === false;
+  assert.match(r('web/src/web-version.ts'), e294WebApproved ? /WEB_VERSION = "3\.3\.23"/ : e185WebApproved ? /WEB_VERSION = "3\.3\.6"/ : e175Approved&&e175.web_target_version==='3.3.5'?/WEB_VERSION = "3\.3\.5"/:logApproved?/WEB_VERSION = "3\.3\.4"/:e123Approved?/WEB_VERSION = "3\.3\.3"/:/WEB_VERSION = "3\.3\.2"/);
  assert.match(r('service/wrangler.beta.toml'),/name = "supra-inventory-beta"/);
 });

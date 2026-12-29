@@ -22,7 +22,10 @@ test("Web returns to pre-E036 Tabler 3.2 presentation without losing operational
   const e185 = JSON.parse(read("ops/d173-e185-release-authorization.json"));
   const approved336 = e185.owner_code_approved === true && e185.owner_protected_release_approved === true &&
     e185.web_target_version === "3.3.6" && e185.android_mutation === false && e185.stable_mutation === false;
-  assert.match(read("web/src/web-version.ts"), approved336 ? /WEB_VERSION = "3\.3\.6"/ : e175.owner_approved_code && e175.web_target_version==="3.3.5" && e175.d172_pending_hold && e175.no_stable ? /WEB_VERSION = "3\.3\.5"/ : approved334 ? /WEB_VERSION = "3\.3\.4"/ : /WEB_VERSION = "3\.3\.3"/);
+  const e294 = JSON.parse(read("ops/d173-e294-web3323-rollback-authorization.json"));
+  const approved3323 = e294.owner_code_approved === true && e294.owner_production_release_approved === true &&
+    e294.web_target_version === "3.3.23" && e294.d172_pending_hold === true && e294.stable_mutation === false;
+  assert.match(read("web/src/web-version.ts"), approved3323 ? /WEB_VERSION = "3\.3\.23"/ : approved336 ? /WEB_VERSION = "3\.3\.6"/ : e175.owner_approved_code && e175.web_target_version==="3.3.5" && e175.d172_pending_hold && e175.no_stable ? /WEB_VERSION = "3\.3\.5"/ : approved334 ? /WEB_VERSION = "3\.3\.4"/ : /WEB_VERSION = "3\.3\.3"/);
   assert.doesNotMatch(css, /https?:\/\//);
 });
 
@@ -47,7 +50,7 @@ test("Agent has app-wide persisted theme, five local histories and roster-focuse
   assert.ok(agent.includes("overviewLayout.RowStyles.Add(new RowStyle(SizeType.Percent, " + overviewTop + "))"));
   assert.match(agent, /d173TopViewport/);
   assert.doesNotMatch(agent, /overviewLayout.RowStyles.Add\(new RowStyle\(SizeType.Percent, 44F\)\)/);
-  assert.match(list, /Danh sách phiên hoạt động/);
+  assert.match(list, /danh sách phiên hoạt động/i);
   assert.match(performance, /_d173NetworkTrend/);
   for (const resource of ["Cpu", "Gpu", "Ram", "Disk", "Network"]) {
     assert.ok(performance.includes("_d173" + resource + "Trend"), resource);

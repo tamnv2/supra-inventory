@@ -323,7 +323,15 @@ test("Pack2 B: real DO SQLite buffer handles auto->manual/post-OTA/unverified-cl
     env,
   );
   assert.equal(st1.status, 200);
-  assert.deepEqual(await st1.json(), { status: "BUFFERED", archived: false, content_verified: false });
+  assert.deepEqual(await st1.json(), {
+    status: "BUFFERED",
+    archived: false,
+    content_verified: false,
+    client_hash_supplied: false,
+    stored_hash_present: false,
+    content_hash_state: "MISSING_STORED_HASH",
+    drive_evidence: "PENDING",
+  });
 
   // 2. Direct upsert replay with manual reason, manual window, post-OTA 0.4.15, different generated_at -> idempotent 200 (NOT 409!)
   const replayEnvelope = {
@@ -395,7 +403,15 @@ test("Pack2 B: real DO SQLite buffer handles auto->manual/post-OTA/unverified-cl
     env,
   );
   assert.equal(st2.status, 200);
-  assert.deepEqual(await st2.json(), { status: "DRIVE_SYNCED", archived: true, content_verified: false });
+  assert.deepEqual(await st2.json(), {
+    status: "DRIVE_SYNCED",
+    archived: true,
+    content_verified: false,
+    client_hash_supplied: false,
+    stored_hash_present: false,
+    content_hash_state: "MISSING_STORED_HASH",
+    drive_evidence: "DRIVE_SYNCED",
+  });
 
   // 5. Non-Launcher WEB log integrity is NOT relaxed
   const webBundle = "9".repeat(32);
@@ -513,7 +529,15 @@ test("Pack2 B: real DO SQLite buffer handles auto->manual/post-OTA/unverified-cl
     env3,
   );
   assert.equal(stMatch.status, 200);
-  assert.deepEqual(await stMatch.json(), { status: "DRIVE_SYNCED", archived: true, content_verified: true });
+  assert.deepEqual(await stMatch.json(), {
+    status: "DRIVE_SYNCED",
+    archived: true,
+    content_verified: true,
+    client_hash_supplied: true,
+    stored_hash_present: true,
+    content_hash_state: "MATCHED",
+    drive_evidence: "DRIVE_SYNCED",
+  });
 
   const stMismatch = await handleLauncherDiagnosticLog(
     new Request(`https://inventory.supra.cc.cd/api/pda/launcher/logs/status?device_key=${dev3}&bundle_id=${bundle3}&content_sha256=${hashB}`),

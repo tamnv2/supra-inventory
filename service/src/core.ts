@@ -20,7 +20,8 @@ import { handleSystemResetCoreRequest } from "./system-reset-core";
 import { handleAuthRecoveryCoreRequest } from "./auth-recovery-core";
 import { handleRuntimeLogCoreRequest, initializeRuntimeLogSchema } from "./runtime-logs-core";
 import { handlePdaRegistryCoreRequest } from "./pda-registry-core";
-import { handlePdaManagerRelay, handlePdaManagerSocketClose, handlePdaManagerSocketMessage, resolveManagerLogin } from "./pda-manager-relay";
+import { handlePdaManagerRelay, handlePdaManagerSocketClose, handlePdaManagerSocketMessage, processDuePickerRevokes, resolveManagerLogin, type PickerRevokeRuntimeHooks } from "./pda-manager-relay";
+import { publishPickerShiftCutoffRevocation } from "./firestore-projection";
 import { handleLauncherPasswordCoreRequest } from "./launcher-password-core";
 import { handlePrivilegedAuthCoreRequest } from "./privileged-auth-core";
 import { handleOperationalV2CoreRequest, initializeOperationalV2Schema, operationalV2Readiness } from "./operational-v2-core";
@@ -751,6 +752,11 @@ export class InventoryCore {
     // on downstream realtime/FCM availability. Delivery is best-effort after the
     // committed transition, matching the notification contract.
     const effects = processOperationalDeadlines(this.state);
+    try {
+      await processDuePickerRevokes(this.state, this.pickerRevokeHooks(), 10);
+    } catch {
+      // Picker revoke failure must never abort operational deadline delivery or alarm rescheduling.
+    }
     await scheduleNextOperationalAlarm(this.state);
 
     for (const effect of effects) {
@@ -800,6 +806,37 @@ export class InventoryCore {
         // Background provider failure must not retry an already-committed alarm.
       }
     }
+  }
+
+  private pickerRevokeHooks(): PickerRevokeRuntimeHooks {
+    const canPublishFence = Boolean(this.env.GOOGLE_RUNTIME_SA_JSON && this.env.FIREBASE_PROJECT_ID);
+    return {
+      publishFence: canPublishFence
+        ? (input) => publishPickerShiftCutoffRevocation(this.env, {
+          user_id: input.user_id,
+          firebase_uid: input.firebase_uid,
+          revoked_generation: input.revoked_generation,
+          kicked_at_ms: input.kicked_at_ms,
+        })
+        : undefined,
+      closeAndroidRealtime: async (userId, sessionGeneration) => {
+        await handleReadModelCoreRequest(
+          this.state,
+          new Request("https://inventory-core.internal/realtime/close-user", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              user_id: userId,
+              client_type: "ANDROID",
+              reason: "session-kicked",
+              session_generation: sessionGeneration,
+            }),
+          }),
+          async () => {},
+        );
+      },
+      scheduleAlarm: () => scheduleNextOperationalAlarm(this.state),
+    };
   }
 
   private pruneAuditRetentionIfDue(): void {
@@ -2695,7 +2732,7 @@ export class InventoryCore {
     const obppResponse = await handleObppCoreRequest(this.state, request);
     if (obppResponse) return obppResponse;
 
-    const pdaManagerRelay = await handlePdaManagerRelay(this.state, request);
+    const pdaManagerRelay = await handlePdaManagerRelay(this.state, request, this.pickerRevokeHooks());
     if (pdaManagerRelay) return pdaManagerRelay;
 
     const pdaRegistry = await handlePdaRegistryCoreRequest(this.state, request);
