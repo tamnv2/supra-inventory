@@ -36,7 +36,7 @@ jobs:
         shell: pwsh
         run: |
           $exe=(Resolve-Path 'relay-agent/bin/Release/net48/Agent Auto Confirm Pick Pack.exe').Path
-          if ((Get-Item $exe).VersionInfo.FileMinorPart -ne 199) { throw 'Unexpected file version' }
+          if ((Get-Item $exe).VersionInfo.FileMinorPart -ne 200) { throw 'Unexpected file version' }
           $p=Start-Process -FilePath $exe -ArgumentList '--startup-smoke' -PassThru -WindowStyle Hidden
           if (!$p.WaitForExit(45000)) { $p.Kill(); throw 'Startup timeout' }
           $log=Join-Path $env:LOCALAPPDATA 'Agent Auto Confirm Pick Pack\RelayPoc\Logs\agent-complete.log'

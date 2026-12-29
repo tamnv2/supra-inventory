@@ -47,14 +47,14 @@
  },
  "current_governance_work": {
   "checkpoint_id": "D173-E551",
-  "pr": 1080,
-  "branch": "fix/d173-e551-hy1-session-199",
-  "status": "AGENT199_BETA_OTA_VERIFIED__FIELD_OWNER_PENDING",
+  "pr": 1082,
+  "branch": "fix/d173-e551-hy1-auth-200",
+  "status": "AGENT200_BETA_OTA_APPROVED__CI_REQUIRED__FIELD_PENDING",
   "owner_code_approved": true,
   "owner_release_approved": true,
   "field_pass": false,
   "owner_pass": false,
-  "scope": "Agent199 repairs v198 HY1 field failure. Accept curl --url and positional HTTPS. Validate one record, distinguish HTTP, timeout and payload errors. Owner authorizes Agent-only Beta OTA. Live retest pending."
+  "scope": "Agent200 fixes v199 FIELD FAIL. Owner approves the registered read-only HY1 warehouse zones GET to validate VPS sessions independently of pending Picklists and Agent-only Beta OTA after CI."
  },
  "web3311_release_candidate": {
   "change_id": "D173-E223",

@@ -16,6 +16,7 @@ namespace SupraInventoryRelayAgent
     internal sealed class Hy1PicklistClient : IDisposable
     {
         const string Root = "https://api-supra.winmart.vn/sft3-hy1";
+        const string SessionPath = "/api/v1/warehouse/zones";
         const string ListPath = "/api/v1/autopp/pickListConfirms";
         const string PostPath = ListPath + "/confirmSkipItem";
         readonly Dictionary<string,string> fields = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
@@ -58,7 +59,31 @@ namespace SupraInventoryRelayAgent
             return codes.Where(x=>x.EndsWith(suffix,StringComparison.Ordinal)).Distinct().ToList();
         }
 
-        internal void Validate() { int? total=null; ReadPage(1,ref total,1); }
+        // Authentication is determined by the protected GET, never by the number of pending orders.
+        internal static void CheckSession(Dictionary<string,object> response)
+        {
+            var root=Map(response);
+            CheckEnvelope(root);
+            if (!root.ContainsKey("Status") && !root.ContainsKey("Success"))
+                throw new Failure("HY1 AUTH · WMS chưa xác nhận phiên.");
+            object data;
+            if (root.TryGetValue("Data",out data) && data is Dictionary<string,object>)
+                CheckEnvelope(Map(data));
+            var zones=data as IList;
+            if (zones!=null)
+                foreach (var zone in zones.OfType<Dictionary<string,object>>())
+                {
+                    object site;
+                    if (Map(zone).TryGetValue("WarehouseCode",out site) && !object.Equals(site,"HY1"))
+                        throw new Failure("HY1 SITE · Phản hồi chứa khu vực khác kho HY1.");
+                }
+        }
+
+        internal void Validate()
+        {
+            try { CheckSession(Send(SessionPath,"",null,null,true)); }
+            catch (InvalidDataException) { throw new Failure("HY1 AUTH · Phản hồi xác thực không hợp lệ."); }
+        }
 
         // Only fixed diagnostics can reach the UI. Never display a server body, URL or exception text.
         internal sealed class Failure : IOException
@@ -81,7 +106,7 @@ namespace SupraInventoryRelayAgent
             switch (code)
             {
                 case 401: detail="WMS từ chối phiên. Hãy lấy phiên mới."; break;
-                case 403: detail="WMS từ chối truy cập Picklist. Kiểm tra quyền HY1."; break;
+                case 403: detail="WMS từ chối truy cập. Kiểm tra quyền HY1."; break;
                 case 407: detail="Proxy yêu cầu xác thực."; break;
                 case 429: detail="WMS giới hạn yêu cầu. Vui lòng chờ."; break;
                 default: detail=code>=500 ? "Máy chủ WMS báo lỗi." : "WMS không chấp nhận yêu cầu."; break;
@@ -110,7 +135,7 @@ namespace SupraInventoryRelayAgent
             foreach (var key in new[]{"Status","Success"})
                 if (map.TryGetValue(key,out value) && !true.Equals(value) &&
                     !string.Equals(value as string,"true",StringComparison.OrdinalIgnoreCase))
-                    throw new Failure("HY1 STATUS · WMS không báo thành công khi đọc Picklist.");
+                    throw new Failure("HY1 STATUS · WMS không báo thành công.");
             if (map.TryGetValue("Error",out value) && value!=null && !false.Equals(value) && !object.Equals(value,""))
                 throw new InvalidDataException();
         }
@@ -183,16 +208,16 @@ namespace SupraInventoryRelayAgent
             return codes;
         }
 
-        List<string> ReadPage(int page,ref int? total,int size=100)
+        List<string> ReadPage(int page,ref int? total)
         {
+            const int size=100;
             var filter = new { WarehouseCode="HY1", WarehouseSiteId="", ClientCode="WIN", FromDate="", ToDate="", Content="", Employee="", IsAllowSkipped="" };
             string query = "?filter=" + Uri.EscapeDataString(json.Serialize(filter)) + "&page=" + page +
                 "&limit="+size+"&PageIndex=" + page + "&RecordsPerPage="+size+"&regionCode=null&sort=" +
                 Uri.EscapeDataString(json.Serialize(new {CreatedDate="desc"}));
-            var response=Send(ListPath,query,null,null,size==1);
+            var response=Send(ListPath,query,null);
             var rows=DecodePage(response);
-            // A server may impose a minimum page size. Only the probe can accept a larger validated page.
-            if (size!=1 || rows.Count<=1) CheckTotal(response,page,rows.Count,ref total,size);
+            CheckTotal(response,page,rows.Count,ref total,size);
             return rows;
         }
 
@@ -235,7 +260,7 @@ namespace SupraInventoryRelayAgent
             request.KeepAlive = false;
             request.Timeout = request.ReadWriteTimeout = probe ? 15000 : 4000;
             request.AutomaticDecompression=DecompressionMethods.GZip | DecompressionMethods.Deflate;
-            request.UserAgent="SUPRA-Agent/199";
+            request.UserAgent="SUPRA-Agent/200";
             request.Accept = "application/json, text/plain, */*";
             request.ContentType = "application/json";
             request.Referer = "https://wms-supra.winmart.vn/";

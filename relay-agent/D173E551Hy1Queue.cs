@@ -106,6 +106,7 @@ namespace SupraInventoryRelayAgent
             List<string> all;
             try { all=client.Lookup(()=>ApiCurrent(client) && D160CanStartMutation(work)); }
             catch (OperationCanceledException) { return ApiCurrent(client) ? Result("REQUEST_EXPIRED") : Defer(); }
+            catch (System.IO.InvalidDataException) { return Result("WMS_DATA_UNAVAILABLE"); }
             catch (Exception error) { ApiDown(client,error); return Defer(); }
             var matches=Hy1PicklistClient.Matches(all,work.Suffix);
             if (matches.Count>1)
@@ -203,6 +204,7 @@ namespace SupraInventoryRelayAgent
                         result.Matches.Count>0 ? "FOUND" : "NOT_FOUND";
                     return result;
                 }
+                catch (System.IO.InvalidDataException) { throw new InvalidOperationException("Dữ liệu Picklist chưa khả dụng."); }
                 catch (Exception error) { ApiDown(client,error); throw new InvalidOperationException("Không tra cứu được API HY1."); }
             }
         }
@@ -216,7 +218,11 @@ namespace SupraInventoryRelayAgent
                 if (ApiDone(code)) return "ALREADY_CONFIRMED";
                 try
                 {
-                    if (!client.Lookup(()=>ApiCurrent(client)).Contains(code)) return "NOT_FOUND";
+                    List<string> codes;
+                    try { codes=client.Lookup(()=>ApiCurrent(client)); }
+                    catch (System.IO.InvalidDataException) { return "WMS_DATA_UNAVAILABLE"; }
+                    if (codes.Count==0) return "WMS_DATA_UNAVAILABLE";
+                    if (!codes.Contains(code)) return "NOT_FOUND";
                     return ApiPost(client,code,actor,()=>ApiCurrent(client));
                 }
                 catch (Exception error) { ApiDown(client,error); return "WMS_CONFIRM_RESPONSE_MISSING"; }
