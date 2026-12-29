@@ -4,7 +4,7 @@
  "source_repo": "tamnv2/supra-inventory",
  "change_id": "D173",
  "working_branch": "feat/d173-e551-vps-hy1-confirm",
- "pr": null,
+ "pr": 1078,
  "accepted_base": "D171_LIMITED_OWNER_PASS",
  "last_checkpoint": {
   "id": "D173-E551",
@@ -12,7 +12,7 @@
   "summary": "Agent 198 VPS-only HY1 serial PickList confirmation or default Website; D126 remains for all other users. Owner reports WMS permission. Code and CI only, no live operation.",
   "status": "CODE_REVIEW__CI_AND_FIELD_PENDING__NO_RELEASE",
   "branch": "feat/d173-e551-vps-hy1-confirm",
-  "pr": null,
+  "pr": 1078,
   "field_pass": false,
   "owner_pass": false
  },
@@ -12560,8 +12560,8 @@
    "status": "CODE_REVIEW__CI_AND_FIELD_PENDING__NO_RELEASE",
    "facts": [
     "Base 65b69296664f59d43230a152a513e2b15ca83c92; PR1033 merged and relay-agent-v197 published. No new release or acceptance.",
-    "Operator-entered HY1 text in memory only. Existing WMS host. Single-code POST behind PRIMARY, no automatic retry on unknown response. Separate weekly operations and SKU grants unchanged.",
-    "Local offline checks cover input, HY1 and ambiguous resolution. No real WMS call or field test. Verify HA, timing, session expiry, mixed fleet and result schema before release."
+    "Operator-entered HY1 text in memory only. Existing WMS host. Single-code POST behind PRIMARY, no automatic retry on unknown response. SKU grants unchanged.",
+    "Initial 857ccb3, PR1078: Windows run 52564369185 built v198, 17 offline checks passed. E141/E149 startup failed. E541/E175 earlier version scopes require separate v198 checks. Authority, state and isolation passed. Additional historical failures remain under review. No real WMS call or field test. Verify HA, timing, session expiry, mixed fleet and result schema before release."
    ],
    "next_action": "Review exact CI, then controlled field validation and separate release decision.",
    "evidence": "relay-agent/Hy1PicklistClient.cs; relay-agent/D173E551Hy1Queue.cs; tests/Hy1Offline.cs"

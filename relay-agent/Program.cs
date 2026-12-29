@@ -1267,10 +1267,7 @@ namespace SupraInventoryRelayAgent
             _wmsWebToolbar.Controls.Add(_wmsWebToolbarTitle);
             _wmsWebToolbar.Resize += (s, e) => LayoutE143WebToolbar();
             webTabLayout.Controls.Add(_wmsWebToolbar, 0, 0);
-            var contentHost = new Panel { Dock=DockStyle.Fill, Margin=Padding.Empty };
-            contentHost.Controls.Add(_wmsWebViewport);
-            contentHost.Controls.Add(_apiPage);
-            webTabLayout.Controls.Add(contentHost, 0, 1);
+            webTabLayout.Controls.Add(_wmsWebViewport, 0, 1);
             _wmsWebTab.Controls.Add(webTabLayout);
             _wmsWebViewport.Resize += (s, e) => SizeEmbeddedWmsViewport();
             _mainTabs.TabPages.Add(_wmsWebTab);
@@ -1567,7 +1564,6 @@ namespace SupraInventoryRelayAgent
             _wmsWebToolbar.Controls.Add(_wmsLogout);
             E141InitWebMonitorButton();
             InitE196BrowserSessionButton();
-            InitHy1Mode();
             LayoutE143WebToolbar();
             _wmsTest.SetBounds(162, 110, 108, 30);
             _wmsTest.Text = "Kiểm tra";
@@ -4129,6 +4125,7 @@ namespace SupraInventoryRelayAgent
                     E141RecordRole(role);
                     Ui(() =>
                     {
+                        if (_apiMode) RenderApi();
                         var roleText = role == FirestoreAgentRole.PRIMARY
                             ? "PRIMARY"
                             : (role == FirestoreAgentRole.NEXT_A

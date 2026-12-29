@@ -37,9 +37,20 @@ namespace SupraInventoryRelayAgent
                 if (_bindingMode) return;
                 if (!IsHy1Operator() || !ApiIdle() || (_confirmMode.SelectedIndex==1 && _supraBrowser!=null && _supraBrowser.IsDesktopSelected())) { ShowApiBusy(); return; }
                 ResetApi(_confirmMode.SelectedIndex == 1);
-                if (!_apiMode) ActivateEmbeddedWmsTab();
+                if (!_apiMode) { ActivateEmbeddedWmsTab(); Task.Run(()=>EnsureD128BrowserReadyPath()); }
             };
             _wmsWebToolbar.Controls.Add(_confirmMode);
+            var layout=(TableLayoutPanel)_wmsWebViewport.Parent;
+            var host=new Panel { Dock=DockStyle.Fill, Margin=Padding.Empty };
+            layout.SuspendLayout();
+            try
+            {
+                layout.Controls.Remove(_wmsWebViewport);
+                host.Controls.Add(_wmsWebViewport);
+                host.Controls.Add(_apiPage);
+                layout.Controls.Add(host,0,1);
+            }
+            finally { layout.ResumeLayout(true); }
             var group = new TableLayoutPanel { ColumnCount=1, RowCount=3, Width=470, Height=166 };
             group.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             foreach (int height in new[]{74,36,56}) group.RowStyles.Add(new RowStyle(SizeType.Absolute,height));
@@ -109,7 +120,12 @@ namespace SupraInventoryRelayAgent
         void RenderApi()
         {
             bool allowed=IsHy1Operator();
-            if (!allowed && _apiMode)
+            if (_confirmMode.Items.Count==0)
+            {
+                if (!allowed || !(_wmsWebViewport.Parent is TableLayoutPanel)) return;
+                InitHy1Mode();
+            }
+            if (!allowed && (_apiMode || _hy1!=null))
             {
                 DropApi();
                 _apiMode=false;
@@ -152,8 +168,11 @@ namespace SupraInventoryRelayAgent
                     if (epoch!=_apiEpoch || !IsHy1Operator()) throw new OperationCanceledException();
                     next.Validate();
                 } });
-                if (epoch!=_apiEpoch || !_apiMode || !IsHy1Operator()) return;
-                _hy1=next;
+                lock (_sessionLock)
+                {
+                    if (epoch!=_apiEpoch || !_apiMode || !IsHy1Operator()) return;
+                    _hy1=next;
+                }
                 next=null;
                 _apiMessage="Phiên API HY1 hợp lệ.";
             }

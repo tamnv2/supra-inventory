@@ -47,7 +47,7 @@
  },
  "current_governance_work": {
   "checkpoint_id": "D173-E551",
-  "pr": null,
+  "pr": 1078,
   "branch": "feat/d173-e551-vps-hy1-confirm",
   "status": "CODE_REVIEW__CI_AND_FIELD_PENDING__NO_RELEASE",
   "owner_code_approved": true,

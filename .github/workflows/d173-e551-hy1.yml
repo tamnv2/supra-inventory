@@ -32,3 +32,15 @@ jobs:
           & .\hy1-test.exe
       - name: Build the integrated Agent
         run: dotnet build relay-agent/SupraInventoryRelayAgent.csproj -c Release --nologo
+      - name: Exercise the actual Windows startup and report safe diagnostics
+        shell: pwsh
+        run: |
+          $exe=(Resolve-Path 'relay-agent/bin/Release/net48/Agent Auto Confirm Pick Pack.exe').Path
+          if ((Get-Item $exe).VersionInfo.FileMinorPart -ne 198) { throw 'Unexpected file version' }
+          $p=Start-Process -FilePath $exe -ArgumentList '--startup-smoke' -PassThru -WindowStyle Hidden
+          if (!$p.WaitForExit(45000)) { $p.Kill(); throw 'Startup timeout' }
+          $log=Join-Path $env:LOCALAPPDATA 'Agent Auto Confirm Pick Pack\RelayPoc\Logs\agent-complete.log'
+          if (Test-Path $log) {
+            Get-Content $log | Select-String 'STARTUP_SMOKE|SIDEBAR_SMOKE|VISUAL_SMOKE|FATAL startup|HISTORY_SMOKE' | Select-Object -Last 15
+          }
+          if ($p.ExitCode -ne 0) { throw "Startup failed $($p.ExitCode)" }
