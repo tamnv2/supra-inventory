@@ -507,7 +507,7 @@
    "stable": "OWNER_GATED",
    "owner_command": "2026-11-10_YEU_CAU_PHAT_HANH"
   },
-  "working_pr_lifecycle": "AGENT199_BETA_OTA_APPROVED__CI_REQUIRED__FIELD_PENDING",
+  "working_pr_lifecycle": "AGENT199_BETA_OTA_VERIFIED__FIELD_OWNER_PENDING",
   "cleanup_branch": "chore/d173-e540-cancellation-receipt",
   "agent_lite": {
    "branch": "feat/d173-e541-agent-lite",

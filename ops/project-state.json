@@ -1,12 +1,13 @@
 {
   "d173_e551_hy1": {
    "summary": "Agent199 repairs v198 HY1 field failure. Accept curl --url and positional HTTPS. Validate one record, distinguish HTTP, timeout and payload errors. Owner authorizes Agent-only Beta OTA. Live retest pending.",
-   "status": "AGENT199_BETA_OTA_APPROVED__CI_REQUIRED__FIELD_PENDING",
+   "status": "AGENT199_BETA_OTA_VERIFIED__FIELD_OWNER_PENDING",
    "pr": 1080,
    "branch": "fix/d173-e551-hy1-session-199",
    "owner_code_approved": true,
    "owner_release_approved": true,
    "target_version": 199,
+   "beta_ota": {"run": 52573724659, "source": "fa0eaf99cd34599cd52f96b22578c37ee420e361", "tag": "relay-agent-v199", "sha256": "834c037d4fcb6f85c0d65babef36a7e19681b40a8b204a8a83d0b1e43d8ae507", "host_build": 14},
    "prior_beta_ota": {"run": 52569237028, "source": "77abef31229a6ca9b530c7179ca9c9f67bd81d8f", "tag": "relay-agent-v198", "sha256": "6abbea3e9286accd44cdb22bc0212e92074f81a2448ac4cb4fb94e805dbffe57", "host_build": 14},
    "base": "d672837f16e87efd8a31d0dc078b86b1ae1b12f4",
    "owner_pass": false,
@@ -8142,7 +8143,7 @@
     "write_not_available": "CHECKPOINT_NOT_SAVED__DO_NOT_CLAIM_DURABLE",
     "working_pr": 1080,
     "active_working_branch": "fix/d173-e551-hy1-session-199",
-    "working_pr_lifecycle": "AGENT199_BETA_OTA_APPROVED__CI_REQUIRED__FIELD_PENDING",
+    "working_pr_lifecycle": "AGENT199_BETA_OTA_VERIFIED__FIELD_OWNER_PENDING",
     "cleanup_branch": "chore/d173-e540-cancellation-receipt"
   },
   "d167_web_visual_layout_20261012": {
