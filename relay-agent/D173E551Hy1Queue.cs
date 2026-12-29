@@ -41,11 +41,20 @@ namespace SupraInventoryRelayAgent
         {
             if (ApiDone(code)) return "ALREADY_CONFIRMED";
             if (_apiUncertain.Contains(code)) return "WMS_CONFIRM_RESPONSE_MISSING";
-            if (!ApiCurrent(client) || !FirestoreVpsReclaim.IsVps(actor) || !fresh() ||
+            var leader=_leaderCoordinator;
+            var generation=leader==null ? "" : leader.Generation;
+            if (string.IsNullOrEmpty(generation) || !ApiCurrent(client) || !FirestoreVpsReclaim.IsVps(actor) || !fresh() ||
                 _leaderCoordinator==null || !_leaderCoordinator.VerifyPrimaryBeforeMutation(actor) ||
                 !ApiCurrent(client) || !fresh()) return "PRIMARY_GENERATION_CHANGED";
             _apiUncertain.Add(code);
-            var result=client.Confirm(code);
+            string result;
+            try { result=client.Confirm(code,()=>ApiCurrent(client) && fresh() &&
+                ReferenceEquals(leader,_leaderCoordinator) && leader.IsLeader && leader.Generation==generation); }
+            catch (OperationCanceledException)
+            {
+                _apiUncertain.Remove(code);
+                return fresh() ? "PRIMARY_GENERATION_CHANGED" : "REQUEST_EXPIRED";
+            }
             if (result=="CONFIRMED") _apiDone[code]=DateTime.UtcNow.AddMinutes(2);
             _apiUncertain.Remove(code);
             return result;
@@ -132,6 +141,7 @@ namespace SupraInventoryRelayAgent
                 // Close this job before relinquishing PRIMARY. Never replay an indeterminate POST.
                 var unknown=Result("WMS_CONFIRM_RESPONSE_MISSING",1);
                 try { if (ack!=null) ack(work.RequestId,unknown); }
+                catch { Log("HY1 uncertain ACK pending"); }
                 finally { ApiDown(client); }
                 return unknown;
             }

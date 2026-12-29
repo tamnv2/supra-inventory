@@ -40,7 +40,9 @@ allowed = set([
     "tools/d173_e551_source_review.py",
     ".github/workflows/d173-e541-agent-lite-native.yml",
     ".github/workflows/d173-e541-agent-lite.yml",
-    "tests/d173-e175-unified-network.test.mjs"
+    "tests/d173-e175-unified-network.test.mjs",
+    ".github/workflows/d173-e175-source.yml",
+    ".github/workflows/verify-relay-agent.yml"
 ])
 changed = set(git("diff", "--no-renames", "--name-only", pr["base"]["sha"], "HEAD").splitlines())
 require(changed == allowed, "scope: " + str(sorted(changed ^ allowed)))
@@ -51,3 +53,25 @@ require(read("relay-agent/VERSION").strip()=="198" and "AgentBuild = 198;" in re
 require("VerifyPrimaryBeforeMutation" in read("relay-agent/D173E551Hy1Queue.cs") and
         "FirestoreVpsReclaim.IsVps" in read("relay-agent/D173E551Hy1Mode.cs"), "identity/fence")
 print("E551_SOURCE_SCOPE_PASS_NO_RELEASE")
+
+if "--compare" in __import__("sys").argv:
+    import tempfile
+    from d173_e541_baseline_failure_review import COMMANDS, signature
+    base = pr["base"]["sha"]
+    with tempfile.TemporaryDirectory() as temp:
+        tree = pathlib.Path(temp) / "base"
+        git("worktree", "add", "--detach", str(tree), base)
+        try:
+            for name in ("D169 Agent Web Tab Canary Guard", "D173 E084 Agent153 Usage/Sidebar safety",
+                         "D173 E192 Agent187 protected release"):
+                command = COMMANDS[name]
+                old, new = signature(command, tree), signature(command, pathlib.Path.cwd())
+                require(old == new and not old.get("unclassified"), "changed failure: " + name)
+                print(name, "INHERITED_FAIL" if old["status"] else "BOTH_PASS")
+            p = ".github/workflows/verify-d173-e149-agent170.yml"
+            require(read(p) == (tree / p).read_text(encoding="utf-8"), "E149 changed")
+            require("Unapproved version for E149/E152" in read(p) and
+                    all(('"$version" = "' + v + '"') not in read(p) for v in ["197","198"]), "E149 scope")
+            print("E149 historical allowlist excludes v197 and v198. No release.")
+        finally:
+            git("worktree","remove","--force",str(tree))

@@ -42,6 +42,12 @@ class Hy1Offline
         Assert(Hy1PicklistClient.Matches(list,"10123")[0]=="PL10123");
         Assert(Hy1PicklistClient.Matches(list,"124").Count==0);
         Invalid(()=>Hy1PicklistClient.Matches(list,"12"));
+        int? total=null;
+        Hy1PicklistClient.CheckTotal(Page(@"{""TotalCount"":101}"),1,100,ref total);
+        Assert(total==101);
+        Invalid(()=>Hy1PicklistClient.CheckTotal(Page(@"{""TotalCount"":101}"),2,0,ref total));
+        Invalid(()=>Hy1PicklistClient.CheckTotal(Page(@"{""TotalCount"":102}"),2,2,ref total));
+        Invalid(()=>Hy1PicklistClient.DecodePage(Page(@"{""Status"":true,""Data"":{""Other"":[]}}")));
         Console.WriteLine("HY1 offline cases passed: "+checks);
     }
 }

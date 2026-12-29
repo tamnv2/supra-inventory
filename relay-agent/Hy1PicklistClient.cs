@@ -57,7 +57,29 @@ namespace SupraInventoryRelayAgent
             return codes.Where(x=>x.EndsWith(suffix,StringComparison.Ordinal)).Distinct().ToList();
         }
 
-        internal void Validate() { ReadPage(1); }
+        internal void Validate() { int? total=null; ReadPage(1,ref total); }
+
+        internal static void CheckTotal(Dictionary<string,object> response, int page, int count, ref int? total)
+        {
+            object data;
+            response.TryGetValue("Data",out data);
+            foreach (var map in new[]{response, data as Dictionary<string,object>})
+            {
+                if (map==null) continue;
+                foreach (var field in map)
+                {
+                    var key=field.Key.Replace("_","").ToLowerInvariant();
+                    if (key!="total" && key!="totalcount" && key!="totalrecords" &&
+                        key!="recordcount" && key!="recordscount") continue;
+                    int value;
+                    if (!int.TryParse(Convert.ToString(field.Value),out value) || value<0 ||
+                        (total.HasValue && total.Value!=value)) throw new InvalidDataException();
+                    total=value;
+                }
+            }
+            if (total.HasValue && count!=Math.Min(100,total.Value-100*(page-1)))
+                throw new InvalidDataException();
+        }
 
         internal static List<string> DecodePage(Dictionary<string,object> response)
         {
@@ -67,7 +89,8 @@ namespace SupraInventoryRelayAgent
             var envelope = data as Dictionary<string,object>;
             if (envelope != null)
             {
-                var arrays = envelope.Values.OfType<IList>().ToList();
+                var arrays = envelope.Where(x => Regex.IsMatch(x.Key,@"\A(items|records|rows|results?|list|data)\z",RegexOptions.IgnoreCase))
+                    .Select(x=>x.Value).OfType<IList>().ToList();
                 if (arrays.Count != 1) throw new InvalidDataException();
                 data = arrays[0];
             }
@@ -87,34 +110,38 @@ namespace SupraInventoryRelayAgent
             return codes;
         }
 
-        List<string> ReadPage(int page)
+        List<string> ReadPage(int page,ref int? total)
         {
             var filter = new { WarehouseCode="HY1", WarehouseSiteId="", ClientCode="WIN", FromDate="", ToDate="", Content="", Employee="", IsAllowSkipped="" };
             string query = "?filter=" + Uri.EscapeDataString(json.Serialize(filter)) + "&page=" + page +
                 "&limit=100&PageIndex=" + page + "&RecordsPerPage=100&regionCode=null&sort=" +
                 Uri.EscapeDataString(json.Serialize(new {CreatedDate="desc"}));
-            return DecodePage(Send(ListPath,query,null));
+            var response=Send(ListPath,query,null);
+            var rows=DecodePage(response);
+            CheckTotal(response,page,rows.Count,ref total);
+            return rows;
         }
 
         internal List<string> Lookup(Func<bool> current)
         {
             var all = new HashSet<string>(StringComparer.Ordinal);
+            int? total=null;
             for (int page=1; page<=25; page++)
             {
                 if (!current()) throw new OperationCanceledException();
-                var rows = ReadPage(page);
+                var rows = ReadPage(page,ref total);
                 foreach (var code in rows) if (!all.Add(code)) throw new InvalidDataException();
-                if (rows.Count < 100) return all.OrderBy(x=>x,StringComparer.Ordinal).ToList();
+                if (rows.Count < 100 || total==all.Count) return all.OrderBy(x=>x,StringComparer.Ordinal).ToList();
             }
             throw new InvalidDataException(); // partial data must never resolve an ambiguous suffix
         }
 
-        internal string Confirm(string code)
+        internal string Confirm(string code, Func<bool> current)
         {
             if (!Regex.IsMatch(code ?? "",@"\APL[0-9]{5,20}\z")) throw new FormatException();
             var body = json.Serialize(new { PickListCodes=new[]{code}, IsAllowSkipped=true,
                 RemainSkip=1, WarehouseCode="HY1", EnableDCSite=false });
-            var result = Send(PostPath,"",body);
+            var result = Send(PostPath,"",body,current);
             object status;
             if (result == null || !result.TryGetValue("Status",out status) || !(status is bool))
                 throw new InvalidDataException();
@@ -122,7 +149,7 @@ namespace SupraInventoryRelayAgent
         }
 
         long nextCall;
-        Dictionary<string,object> Send(string path, string query, string body)
+        Dictionary<string,object> Send(string path, string query, string body, Func<bool> current=null)
         {
             // Every caller holds the Agent's single lane, including manual confirmations.
             var delay = nextCall - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -149,6 +176,7 @@ namespace SupraInventoryRelayAgent
             {
                 if (body != null)
                 {
+                    if (current==null || !current()) throw new OperationCanceledException();
                     var bytes = Encoding.UTF8.GetBytes(body);
                     request.ContentLength = bytes.Length;
                     using (var stream = request.GetRequestStream()) stream.Write(bytes,0,bytes.Length);
