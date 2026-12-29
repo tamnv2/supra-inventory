@@ -3,16 +3,16 @@
  "project_key": "supra-inventory",
  "source_repo": "tamnv2/supra-inventory",
  "change_id": "D173",
- "working_branch": "feat/d173-e551-vps-hy1-confirm",
- "pr": 1078,
+ "working_branch": "fix/d173-e551-hy1-session-199",
+ "pr": 1080,
  "accepted_base": "D171_LIMITED_OWNER_PASS",
  "last_checkpoint": {
   "id": "D173-E551",
-  "date_vn": "2026-12-29",
-  "summary": "Agent 198 VPS-only HY1 serial PickList confirmation or default Website; D126 remains for all other users. Owner reports WMS permission. Owner approved Agent198 Beta OTA via exact main SHA dispatch. Owner will test after publication.",
-  "status": "AGENT198_BETA_OTA_VERIFIED__FIELD_OWNER_PENDING",
-  "branch": "feat/d173-e551-vps-hy1-confirm",
-  "pr": 1078,
+  "date_vn": "2026-12-30",
+  "summary": "Agent199 repairs v198 HY1 field failure. Accept curl --url and positional HTTPS. Validate one record, distinguish HTTP, timeout and payload errors. Owner authorizes Agent-only Beta OTA. Live retest pending.",
+  "status": "AGENT199_BETA_OTA_APPROVED__CI_REQUIRED__FIELD_PENDING",
+  "branch": "fix/d173-e551-hy1-session-199",
+  "pr": 1080,
   "field_pass": false,
   "owner_pass": false
  },
@@ -12556,17 +12556,18 @@
    "date_vn": "2026-12-29",
    "kind": "OWNER_COMMAND",
    "owner_approval": true,
-   "topic": "Agent 198 VPS-only HY1 serial PickList confirmation or default Website; D126 remains for all other users. Owner reports WMS permission. Owner approved Agent198 Beta OTA via exact main SHA dispatch. Owner will test after publication.",
-   "status": "AGENT198_BETA_OTA_VERIFIED__FIELD_OWNER_PENDING",
+   "topic": "Agent199 repairs v198 HY1 field failure. Accept curl --url and positional HTTPS. Validate one record, distinguish HTTP, timeout and payload errors. Owner authorizes Agent-only Beta OTA. Live retest pending.",
+   "status": "AGENT199_BETA_OTA_APPROVED__CI_REQUIRED__FIELD_PENDING",
    "facts": [
     "Base 65b69296664f59d43230a152a513e2b15ca83c92; PR1033 merged and relay-agent-v197 published. No new release or acceptance.",
     "Operator-entered HY1 text in memory only. Existing WMS host. Single-code POST behind PRIMARY, no automatic retry on unknown response. SKU grants unchanged.",
     "Initial 857ccb3, PR1078: Windows run 52564369185 built v198, 17 offline checks passed. E141/E149 startup failed. E541/E175 earlier version scopes require separate v198 checks. Authority, state and isolation passed. Follow-up 58c6791: E551 Windows integrated build/startup, E141, E541, Authority, Continuity and isolation succeeded. E175 production preflight denied and D146 old schedule markers mismatched. Retain v197 schedule checks, prove rejection of unrelated release grants and compare historical failures with exact base. Local extended schema tests 21/21. No real WMS call or field test. Verify HA, timing, session expiry, mixed fleet and result schema before release.",
     "81562a85 run 52565862726: 21 offline checks, build and startup passed. Four historical failures D169, E084, E149, E192 retained. Owner subsequently authorizes Agent198 Beta OTA and moves live testing after release. Require exact protected merge, version/hash readback, unchanged Host14 and v197 rollback. FIELD and OWNER pending.",
     "Preflight run 52568006781 exposed stale dispatch markers for prior search, dashboard, Host12 and operational layout. Match v198 against incident recovery, Host14, event-driven sync and current UI. Local D126 script passed. Retain dispatch and PR checks.",
-    "PR1078 head f2362d76fa8031e41611b2caddb9307481923a97 Windows 52568728200 and HY1 52568729554 PASS. 22 success, 27 skipped, four inherited failures as above. Merge 77abef31229a6ca9b530c7179ca9c9f67bd81d8f. Dispatch 52569237028 succeeded. relay-agent-v198 release 502720044 and inventory-channel EXE 8970752 bytes SHA256 6abbea3e9286accd44cdb22bc0212e92074f81a2448ac4cb4fb94e805dbffe57. Tag, manifest, payload and checksum read back. Host14 unchanged. No Stable change, field or Owner acceptance."
+    "PR1078 head f2362d76fa8031e41611b2caddb9307481923a97 Windows 52568728200 and HY1 52568729554 PASS. 22 success, 27 skipped, four inherited failures as above. Merge 77abef31229a6ca9b530c7179ca9c9f67bd81d8f. Dispatch 52569237028 succeeded. relay-agent-v198 release 502720044 and inventory-channel EXE 8970752 bytes SHA256 6abbea3e9286accd44cdb22bc0212e92074f81a2448ac4cb4fb94e805dbffe57. Tag, manifest, payload and checksum read back. Host14 unchanged. No Stable change, field or Owner acceptance.",
+    "2026-12-30 Owner FIELD FAIL v198. Confirmed --url parse failure. Generic error after positional parse on VPS. No server trace, actual cause unverified. PR1080 repairs parsing, request compatibility, validation and diagnostics. Local 39 offline checks passed. Prior v198 retained for rollback."
    ],
-   "next_action": "Owner field test after Beta OTA. Website remains default. Check HY1, mixed-agent failover and ambiguous results before acceptance.",
+   "next_action": "Verify PR1080 exact CI, merge, dispatch Agent199 OTA, verify tag/channel. Owner retest on VPS.",
    "evidence": "relay-agent/Hy1PicklistClient.cs; relay-agent/D173E551Hy1Queue.cs; tests/Hy1Offline.cs"
   }
  ],

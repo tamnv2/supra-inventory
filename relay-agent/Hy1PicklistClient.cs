@@ -21,13 +21,13 @@ namespace SupraInventoryRelayAgent
         readonly Dictionary<string,string> fields = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
         readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 1048576, RecursionLimit = 32 };
         static readonly string[] Required = { "Authorization","Token","APISID","SID","SCID","USID" };
-        static readonly string[] Allowed = Required.Concat(new[]{"AppID","Warehouse","X-Geo-Region"}).ToArray();
+        static readonly string[] Allowed = Required.Concat(new[]{"AppID","Warehouse","X-Geo-Region","User-Agent"}).ToArray();
         static readonly Regex Header = new Regex(@"(?:^|\s)(?:-H|--header)\s+'([^:'\s]+):[ \t]*([^'\r\n]*)'", RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(200));
         internal static Hy1PicklistClient Parse(string raw)
         {
             if (string.IsNullOrWhiteSpace(raw) || raw.Length > 32768) throw new FormatException();
             var input = raw.Replace("\\\r\n"," ").Replace("\\\n"," ").Trim();
-            var first = Regex.Match(input, @"^curl\s+'(https://[^'\s]+)'(?:\s|$)", RegexOptions.CultureInvariant);
+            var first = Regex.Match(input, @"^curl\s+(?:--url(?:\s+|=))?'(https://[^'\s]+)'(?:\s|$)", RegexOptions.CultureInvariant);
             Uri uri;
             if (!first.Success || !Uri.TryCreate(first.Groups[1].Value, UriKind.Absolute, out uri)
                 || uri.Scheme != "https" || !uri.IsDefaultPort || uri.Host != "api-supra.winmart.vn"
@@ -47,6 +47,7 @@ namespace SupraInventoryRelayAgent
                 !c.fields["USID"].StartsWith("hy1",StringComparison.OrdinalIgnoreCase) ||
                 (c.fields.ContainsKey("Warehouse") && !string.Equals(c.fields["Warehouse"],"HY1",StringComparison.OrdinalIgnoreCase)))
                 throw new FormatException();
+            if (!c.fields.ContainsKey("AppID")) c.fields["AppID"]="unknown";
             c.fields["Warehouse"] = "HY1";
             return c;
         }
@@ -57,11 +58,67 @@ namespace SupraInventoryRelayAgent
             return codes.Where(x=>x.EndsWith(suffix,StringComparison.Ordinal)).Distinct().ToList();
         }
 
-        internal void Validate() { int? total=null; ReadPage(1,ref total); }
+        internal void Validate() { int? total=null; ReadPage(1,ref total,1); }
 
-        internal static void CheckTotal(Dictionary<string,object> response, int page, int count, ref int? total)
+        // Only fixed diagnostics can reach the UI. Never display a server body, URL or exception text.
+        internal sealed class Failure : IOException
+        {
+            internal Failure(string detail) : base(detail) {}
+        }
+
+        internal static string Describe(Exception error)
+        {
+            if (error is Failure) return error.Message;
+            if (error is InvalidDataException) return "HY1 DATA · Dữ liệu Picklist thiếu hoặc không đúng cấu trúc.";
+            if (error is FormatException) return "HY1 CURL · Kiểm tra định dạng, kho và các trường phiên.";
+            if (error is IOException) return "HY1 IO · Không đọc được phản hồi WMS.";
+            return "HY1 CLIENT · Không hoàn tất được yêu cầu.";
+        }
+
+        internal static Failure HttpError(int code)
+        {
+            string detail;
+            switch (code)
+            {
+                case 401: detail="WMS từ chối phiên. Hãy lấy phiên mới."; break;
+                case 403: detail="WMS từ chối truy cập Picklist. Kiểm tra quyền HY1."; break;
+                case 407: detail="Proxy yêu cầu xác thực."; break;
+                case 429: detail="WMS giới hạn yêu cầu. Vui lòng chờ."; break;
+                default: detail=code>=500 ? "Máy chủ WMS báo lỗi." : "WMS không chấp nhận yêu cầu."; break;
+            }
+            return new Failure("HY1 HTTP "+code+" · "+detail);
+        }
+
+        static Dictionary<string,object> Map(object value)
+        {
+            var source=value as Dictionary<string,object>;
+            if (source==null) throw new InvalidDataException();
+            var result=new Dictionary<string,object>(StringComparer.OrdinalIgnoreCase);
+            foreach (var pair in source)
+            {
+                if (result.ContainsKey(pair.Key)) throw new InvalidDataException();
+                result.Add(pair.Key,pair.Value);
+            }
+            return result;
+        }
+
+        static void CheckEnvelope(Dictionary<string,object> map)
+        {
+            object value;
+            if (map.TryGetValue("WarehouseCode",out value) && !object.Equals(value,"HY1"))
+                throw new Failure("HY1 SITE · Dữ liệu trả về không thuộc kho HY1.");
+            foreach (var key in new[]{"Status","Success"})
+                if (map.TryGetValue(key,out value) && !true.Equals(value) &&
+                    !string.Equals(value as string,"true",StringComparison.OrdinalIgnoreCase))
+                    throw new Failure("HY1 STATUS · WMS không báo thành công khi đọc Picklist.");
+            if (map.TryGetValue("Error",out value) && value!=null && !false.Equals(value) && !object.Equals(value,""))
+                throw new InvalidDataException();
+        }
+
+        internal static void CheckTotal(Dictionary<string,object> response, int page, int count, ref int? total, int size=100)
         {
             object data;
+            response=Map(response);
             response.TryGetValue("Data",out data);
             foreach (var map in new[]{response, data as Dictionary<string,object>})
             {
@@ -77,18 +134,21 @@ namespace SupraInventoryRelayAgent
                     total=value;
                 }
             }
-            if (total.HasValue && count!=Math.Min(100,total.Value-100*(page-1)))
+            if (total.HasValue && count!=Math.Min(size,total.Value-size*(page-1)))
                 throw new InvalidDataException();
         }
 
         internal static List<string> DecodePage(Dictionary<string,object> response)
         {
-            object status, data;
-            if (response == null || !response.TryGetValue("Status",out status) || !true.Equals(status) ||
-                !response.TryGetValue("Data",out data)) throw new InvalidDataException();
+            var root=Map(response);
+            CheckEnvelope(root);
+            object data;
+            if (!root.TryGetValue("Data",out data)) data=root;
             var envelope = data as Dictionary<string,object>;
             if (envelope != null)
             {
+                envelope=Map(envelope);
+                CheckEnvelope(envelope);
                 var arrays = envelope.Where(x => Regex.IsMatch(x.Key,@"\A(items|records|rows|results?|list|data)\z",RegexOptions.IgnoreCase))
                     .Select(x=>x.Value).OfType<IList>().ToList();
                 if (arrays.Count != 1) throw new InvalidDataException();
@@ -99,26 +159,32 @@ namespace SupraInventoryRelayAgent
             var codes = new List<string>();
             foreach (var item in rows)
             {
-                var row = item as Dictionary<string,object>;
+                var row = Map(item);
                 object code, site;
                 if (row == null || !row.TryGetValue("PickListCode",out code) ||
-                    !Regex.IsMatch(code as string ?? "",@"\APL[0-9]{5,20}\z") ||
+                    !Regex.IsMatch((code as string ?? "").Trim().ToUpperInvariant(),@"\APL[0-9]{5,20}\z") ||
                     (row.TryGetValue("WarehouseCode",out site) && !object.Equals(site,"HY1")))
                     throw new InvalidDataException();
-                codes.Add((string)code);
+                codes.Add(((string)code).Trim().ToUpperInvariant());
+            }
+            if (codes.Count==0 && !root.ContainsKey("Status") && !root.ContainsKey("Success"))
+            {
+                int? total=null;
+                CheckTotal(root,1,0,ref total);
+                if (total!=0) throw new InvalidDataException();
             }
             return codes;
         }
 
-        List<string> ReadPage(int page,ref int? total)
+        List<string> ReadPage(int page,ref int? total,int size=100)
         {
             var filter = new { WarehouseCode="HY1", WarehouseSiteId="", ClientCode="WIN", FromDate="", ToDate="", Content="", Employee="", IsAllowSkipped="" };
             string query = "?filter=" + Uri.EscapeDataString(json.Serialize(filter)) + "&page=" + page +
-                "&limit=100&PageIndex=" + page + "&RecordsPerPage=100&regionCode=null&sort=" +
+                "&limit="+size+"&PageIndex=" + page + "&RecordsPerPage="+size+"&regionCode=null&sort=" +
                 Uri.EscapeDataString(json.Serialize(new {CreatedDate="desc"}));
-            var response=Send(ListPath,query,null);
+            var response=Send(ListPath,query,null,null,size==1);
             var rows=DecodePage(response);
-            CheckTotal(response,page,rows.Count,ref total);
+            CheckTotal(response,page,rows.Count,ref total,size);
             return rows;
         }
 
@@ -149,7 +215,7 @@ namespace SupraInventoryRelayAgent
         }
 
         long nextCall;
-        Dictionary<string,object> Send(string path, string query, string body, Func<bool> current=null)
+        Dictionary<string,object> Send(string path, string query, string body, Func<bool> current=null, bool probe=false)
         {
             // Every caller holds the Agent's single lane, including manual confirmations.
             var delay = nextCall - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -159,15 +225,21 @@ namespace SupraInventoryRelayAgent
             request.Method = body == null ? "GET" : "POST";
             request.AllowAutoRedirect = false;
             request.KeepAlive = false;
-            request.Timeout = request.ReadWriteTimeout = 4000;
-            request.Accept = "application/json";
+            request.Timeout = request.ReadWriteTimeout = probe ? 15000 : 4000;
+            request.AutomaticDecompression=DecompressionMethods.GZip | DecompressionMethods.Deflate;
+            request.UserAgent="SUPRA-Agent/199";
+            request.Accept = "application/json, text/plain, */*";
             request.ContentType = "application/json";
             request.Referer = "https://wms-supra.winmart.vn/";
             request.Headers["Origin"] = "https://wms-supra.winmart.vn";
             lock(fields)
             {
                 if (fields.Count == 0) throw new ObjectDisposedException("HY1");
-                foreach (var field in fields) request.Headers[field.Key] = field.Value;
+                foreach (var field in fields)
+                {
+                    if (field.Key=="User-Agent") request.UserAgent=field.Value;
+                    else request.Headers[field.Key] = field.Value;
+                }
             }
             var signature = CreateSignature(path);
             request.Headers["X-Signature"] = signature.Item1;
@@ -183,7 +255,8 @@ namespace SupraInventoryRelayAgent
                 }
                 using (var response = (HttpWebResponse)request.GetResponse())
                 {
-                    if ((int)response.StatusCode != 200 || response.ContentLength > 1048576)
+                    if ((int)response.StatusCode != 200) throw HttpError((int)response.StatusCode);
+                    if (response.ContentLength > 1048576)
                         throw new InvalidDataException();
                     using (var reader = new StreamReader(response.GetResponseStream(),Encoding.UTF8))
                     {
@@ -195,14 +268,21 @@ namespace SupraInventoryRelayAgent
                             if (content.Length+n > 1048576) throw new InvalidDataException();
                             content.Append(buffer,0,n);
                         }
-                        return json.DeserializeObject(content.ToString()) as Dictionary<string,object>;
+                        try { return Map(json.DeserializeObject(content.ToString())); }
+                        catch (ArgumentException) { throw new Failure("HY1 JSON · WMS trả về nội dung không phải JSON hợp lệ."); }
+                        catch (InvalidOperationException) { throw new Failure("HY1 JSON · Không đọc được JSON từ WMS."); }
                     }
                 }
             }
             catch (WebException e)
             {
-                if (e.Response != null) e.Response.Dispose();
-                throw new IOException("HY1_HTTP");
+                using (var response=e.Response as HttpWebResponse)
+                    if (response!=null) throw HttpError((int)response.StatusCode);
+                if (e.Status==WebExceptionStatus.Timeout) throw new Failure("HY1 TIMEOUT · WMS phản hồi quá chậm.");
+                if (e.Status==WebExceptionStatus.NameResolutionFailure) throw new Failure("HY1 DNS · Không phân giải được tên máy chủ WMS.");
+                if (e.Status==WebExceptionStatus.SecureChannelFailure || e.Status==WebExceptionStatus.TrustFailure)
+                    throw new Failure("HY1 TLS · Không thiết lập được kết nối bảo mật.");
+                throw new Failure("HY1 NET · "+e.Status.ToString());
             }
         }
 
