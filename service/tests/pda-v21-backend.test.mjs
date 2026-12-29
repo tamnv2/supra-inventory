@@ -154,6 +154,20 @@ function validateNode(value, schema, defs, path = "$") {
 // CONTRACT FIXTURES & OTP VECTORS (100% match against contracts/pda-v21/)
 // ============================================================================
 
+function matchManifestTextFixture(rawBuf, entry) {
+  const lfText = rawBuf.toString("utf8").replace(/\r\n/g, "\n");
+  const candidates = [
+    rawBuf,
+    Buffer.from(lfText, "utf8"),
+    Buffer.from(lfText.replace(/\n/g, "\r\n"), "utf8"),
+  ];
+  return candidates.some(
+    (buf) =>
+      buf.byteLength === entry.size_bytes &&
+      createHash("sha256").update(buf).digest("hex") === entry.sha256,
+  );
+}
+
 test("Contract manifest SHA-256 and all fixtures in contracts/pda-v21/ validate 100%", () => {
   const manifest = JSON.parse(readFileSync(join(CONTRACT_DIR, "contract-manifest.json"), "utf8"));
   const common = JSON.parse(readFileSync(join(CONTRACT_DIR, "schemas/common.json"), "utf8"));
@@ -161,12 +175,27 @@ test("Contract manifest SHA-256 and all fixtures in contracts/pda-v21/ validate 
 
   for (const [relPath, entry] of Object.entries(manifest.files)) {
     const rawBuf = readFileSync(join(CONTRACT_DIR, relPath));
-    const lfBuf = Buffer.from(rawBuf.toString("utf8").replace(/\r\n/g, "\n"), "utf8");
-    const shaRaw = createHash("sha256").update(rawBuf).digest("hex");
-    const shaLf = createHash("sha256").update(lfBuf).digest("hex");
-    assert.ok(shaRaw === entry.sha256 || shaLf === entry.sha256, `SHA-256 mismatch for ${relPath}`);
-    assert.ok(rawBuf.byteLength === entry.size_bytes || lfBuf.byteLength === entry.size_bytes, `Size mismatch for ${relPath}`);
+    assert.ok(
+      matchManifestTextFixture(rawBuf, entry),
+      `SHA-256/size mismatch for ${relPath} across raw/LF/CRLF representations`,
+    );
   }
+
+  // Deterministic EOL-equivalence and altered-content / cross-candidate rejection check
+  const sampleLf = Buffer.from("{\"k\":1}\n{\"v\":2}\n", "utf8");
+  const sampleCrlf = Buffer.from("{\"k\":1}\r\n{\"v\":2}\r\n", "utf8");
+  const lfEntry = { sha256: createHash("sha256").update(sampleLf).digest("hex"), size_bytes: sampleLf.byteLength };
+  const crlfEntry = { sha256: createHash("sha256").update(sampleCrlf).digest("hex"), size_bytes: sampleCrlf.byteLength };
+  assert.equal(matchManifestTextFixture(sampleLf, crlfEntry), true, "LF checkout must match CRLF manifest entry");
+  assert.equal(matchManifestTextFixture(sampleCrlf, lfEntry), true, "CRLF checkout must match LF manifest entry");
+  assert.equal(
+    matchManifestTextFixture(sampleLf, { sha256: crlfEntry.sha256, size_bytes: lfEntry.size_bytes }),
+    false,
+    "SHA-256 and size must match the SAME candidate",
+  );
+  const altered = Buffer.from("{\"k\":1}\n{\"v\":3}\n", "utf8");
+  assert.equal(matchManifestTextFixture(altered, lfEntry), false, "Altered content must be rejected against LF entry");
+  assert.equal(matchManifestTextFixture(altered, crlfEntry), false, "Altered content must be rejected against CRLF entry");
 
   const fixtureFiles = readdirSync(join(CONTRACT_DIR, "fixtures")).filter(f => f.endsWith(".json"));
   assert.ok(fixtureFiles.length >= 20, "Expected complete fixture set");

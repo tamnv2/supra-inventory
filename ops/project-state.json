@@ -17143,7 +17143,7 @@
     "ui_status": "UI_OWNER_PENDING",
     "field_pass": false,
     "field_status": "FIELD_PENDING",
-    "release": "HOLD_PENDING_OWNER_APPROVAL__RELEASE_GATE_SCOPE_PROPOSAL_PENDING",
+    "release": "CODE_CANDIDATE__PACK8_GATE_SCOPED_PR1077__NO_MERGE_DEPLOY_RELEASE",
     "production_deployed": false,
     "owner_pass": false,
     "d172": "INDEPENDENT_HOLD",
