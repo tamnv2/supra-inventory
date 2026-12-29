@@ -20,11 +20,11 @@ namespace SupraInventoryRelayAgent
             return client!=null && ReferenceEquals(client,_hy1) && ApiReady();
         }
 
-        void ApiDown(Hy1PicklistClient client)
+        void ApiDown(Hy1PicklistClient client, Exception error=null)
         {
             if (client==null || Interlocked.CompareExchange(ref _hy1,null,client)!=client) return;
             client.Dispose();
-            _apiMessage="API HY1 không khả dụng. Kiểm tra mạng hoặc nhập lại phiên.";
+            _apiMessage=error==null ? "HY1 POST · Chưa rõ kết quả. Kiểm tra WMS trước khi gửi lại." : Hy1PicklistClient.Describe(error);
             Log("HY1 unavailable; session discarded; HA refresh requested");
             ApiChanged();
         }
@@ -106,7 +106,7 @@ namespace SupraInventoryRelayAgent
             List<string> all;
             try { all=client.Lookup(()=>ApiCurrent(client) && D160CanStartMutation(work)); }
             catch (OperationCanceledException) { return ApiCurrent(client) ? Result("REQUEST_EXPIRED") : Defer(); }
-            catch { ApiDown(client); return Defer(); }
+            catch (Exception error) { ApiDown(client,error); return Defer(); }
             var matches=Hy1PicklistClient.Matches(all,work.Suffix);
             if (matches.Count>1)
             {
@@ -203,7 +203,7 @@ namespace SupraInventoryRelayAgent
                         result.Matches.Count>0 ? "FOUND" : "NOT_FOUND";
                     return result;
                 }
-                catch { ApiDown(client); throw new InvalidOperationException("Không tra cứu được API HY1."); }
+                catch (Exception error) { ApiDown(client,error); throw new InvalidOperationException("Không tra cứu được API HY1."); }
             }
         }
 
@@ -219,7 +219,7 @@ namespace SupraInventoryRelayAgent
                     if (!client.Lookup(()=>ApiCurrent(client)).Contains(code)) return "NOT_FOUND";
                     return ApiPost(client,code,actor,()=>ApiCurrent(client));
                 }
-                catch { ApiDown(client); return "WMS_CONFIRM_RESPONSE_MISSING"; }
+                catch (Exception error) { ApiDown(client,error); return "WMS_CONFIRM_RESPONSE_MISSING"; }
             }
         }
     }

@@ -495,14 +495,14 @@
       "url": "https://api-supra.winmart.vn",
       "exposure": "public_corporate_hostname",
       "allowed_probe": "E551_VPS_HY1_VALIDATE_BY_LIST_GET_ONLY",
-      "guard": "D126_EXCEPT_E551_VPS_HY1_AGENT198_OTA__D167_STANDALONE_OWNER_APPROVED_TEST_READ_ONLY_SKU_NAME_EXPORT_EXCEPTION",
+      "guard": "D126_EXCEPT_E551_VPS_HY1_AGENT199_OTA__D167_STANDALONE_OWNER_APPROVED_TEST_READ_ONLY_SKU_NAME_EXPORT_EXCEPTION",
       "allowed_lookup": "E551_VPS_HY1_PICKLIST_GET_ONLY",
       "allowed_confirmation": "E551_VPS_HY1_PRIMARY_SINGLE_EXACT_PL_ONLY",
       "confirmation_contract": "E551_VPS_OPT_IN_ONLY__D126_OTHERWISE",
       "allowed_stock_lookup": "FORBIDDEN_D126",
       "allowed_stock_export": "D167_ISOLATED_STANDALONE_TEST_EXE_READ_ONLY_SKU_NAME_EXPORT_ONLY__NO_AGENT_WORKER_OR_DAILY_AUTOMATION",
       "stock_scope_guard": "D126_NORMAL_RUNTIME_MANUAL_FILE_ONLY__D167_SEPARATE_TEST_EXE_READ_ONLY_EXPORT_OWNER_APPROVED",
-      "status": "D126_EXCEPT_E551_VPS_HY1_AGENT198_OTA__D167_ONE_OFF_ISOLATED_SKU_TEST_EXCEPTION__NO_PERSISTED_WMS_SECRETS",
+      "status": "D126_EXCEPT_E551_VPS_HY1_AGENT199_OTA__D167_ONE_OFF_ISOLATED_SKU_TEST_EXCEPTION__NO_PERSISTED_WMS_SECRETS",
       "d167_owner_future_scope": "READ_ONLY_SKU_EXPORT_VIA_MAIN_PRIMARY_AGENT_MANAGED_BROWSER_ONLY__NO_DIRECT_PICKLIST_API__NO_ACTIVE_RUNTIME_GRANT"
     },
     {
@@ -785,7 +785,7 @@
     "Office-network fallback/provider research outside the explicit Owner-approved D146 Agent logs and D168 E018 existing Beta Agent local WLAN routing. No new firewall bypass, bridging/proxy service, unknown WLAN profile or unregistered resource mutation.",
     "all offline business modes, offline report/mutation outboxes, direct-to-Sheet fallback, or alternate offline transaction paths",
     "except E551 VPS local explicit HY1 input in RAM for authorized same-host PickList API only (no persistence, logging, browser capture, shell execution or cross-process forwarding), all persistent, external, logged, cross-process, replayed or general-purpose use of Supra/WMS cookies, passwords, headers, tokens, signatures or authentication; ONLY D167 Owner 2026-10-12 allows transient allowlisted WMS API request headers in RAM of current authorized PRIMARY Agent solely for same-session direct signed read-only Bin Inventory export GET, without altering Confirm tab, no other WMS API",
-    "except E551 (VPS HY1 Agent198 only, registered list GET and PRIMARY single exact confirmSkipItem POST), all direct WMS/API PickList lookup or confirmation and all project-driven WMS mutation outside D126 semantic browser-UI automation of the registered Confirm PickList page",
+    "except E551 (VPS HY1 Agent199 only, registered list GET and PRIMARY single exact confirmSkipItem POST), all direct WMS/API PickList lookup or confirmation and all project-driven WMS mutation outside D126 semantic browser-UI automation of the registered Confirm PickList page",
     "all WMS/Tồn Bin-derived autonomous SKU master synchronization under D126 EXCEPT Owner D167 PRIMARY three-slot signed GET read-only Bin Inventory export sourced from its current authenticated managed WMS browser, with ephemeral in-process auth only, no WMS mutation, and CODE ONLY until separate Owner deploy"
   ],
   "d167_owner_approved_scope_2026_10_11": {

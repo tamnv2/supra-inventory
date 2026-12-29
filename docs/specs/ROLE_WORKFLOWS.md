@@ -1134,3 +1134,7 @@ Owner confirms WMS integration permission. This is a scoped Agent198 exception t
 - Preserve Website and SKU behavior. Use a single API lane, resolve exact PL from complete data, return choices for ambiguous suffixes. No batch POST. Check PRIMARY and generation immediately before each confirmation. A success requires a positive WMS business response.
 - Repeat successes use a two-minute full-code cache from v45. Fourth confirmed miss or fourth repeated rejected input in 60 seconds uses existing 5/30/60 minute lock escalation. Technical failures and ambiguity do not count. Pre-submit API failure allows ready Website standby to take over. Unknown POST results must never be treated as safe retries.
 - Retain CI, Host14 and SHA-256 release readback with v197 rollback. Owner defers field testing until after OTA. Then verify current authorized HY1 contract, Windows UI, expiry, replay protection across process loss, failover including ACK loss, and load within existing deadlines. No FIELD or OWNER PASS inferred.
+
+## D173-E551 — Agent199 / 2026-12-30
+
+Agent199 repairs v198 HY1 field failure. Accept curl --url and positional HTTPS. Validate one record, distinguish HTTP, timeout and payload errors. Owner authorizes Agent-only Beta OTA. Live retest pending. No new endpoint, no session persistence. Retain VPS and HY1 checks, single exact confirmation, Host14 and v198 rollback. Do not infer the cause of a masked server error without field evidence.

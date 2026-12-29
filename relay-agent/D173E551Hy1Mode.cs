@@ -176,8 +176,7 @@ namespace SupraInventoryRelayAgent
                 next=null;
                 _apiMessage="Phiên API HY1 hợp lệ.";
             }
-            catch (FormatException) { _apiMessage="Phiên HY1 không hợp lệ. Hãy dán lại cURL (bash)."; }
-            catch { _apiMessage="Không xác thực được HY1. Kiểm tra mạng và nhập lại phiên."; }
+            catch (Exception error) { _apiMessage=Hy1PicklistClient.Describe(error); }
             finally
             {
                 if (next!=null) next.Dispose();
