@@ -230,6 +230,7 @@ function init(s:DurableObjectState){
   if(!hasColumn(s,"pdam_notice_target","display_surface"))q.exec("ALTER TABLE pdam_notice_target ADD COLUMN display_surface TEXT NOT NULL DEFAULT ''");
   if(!hasColumn(s,"pdam_notice_target","display_updated_at"))q.exec("ALTER TABLE pdam_notice_target ADD COLUMN display_updated_at INTEGER NOT NULL DEFAULT 0");
   q.exec("CREATE INDEX IF NOT EXISTS pdam_notice_device ON pdam_notice_target(device_key,dismissed_at)");
+  if(!hasColumn(s,"pdam_device","session_synced_revision"))q.exec("ALTER TABLE pdam_device ADD COLUMN session_synced_revision INTEGER NOT NULL DEFAULT 0");
   // PACK 6 G3: Shared shift per (canonical MNV, Vietnam business date), session link, audit, and permission report.
   q.exec("CREATE TABLE IF NOT EXISTS pdam_employee_shift(employee_key TEXT NOT NULL,employee_code TEXT NOT NULL,business_date TEXT NOT NULL,shift_code TEXT NOT NULL CHECK(shift_code IN ('CA_1','CA_2','CA_HC')),shift_revision INTEGER NOT NULL DEFAULT 1,source TEXT NOT NULL DEFAULT 'LAUNCHER',updated_by TEXT NOT NULL DEFAULT '',updated_at INTEGER NOT NULL,created_at INTEGER NOT NULL,PRIMARY KEY(employee_key,business_date))");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_loan_session_shift(session_id TEXT PRIMARY KEY,device_key TEXT NOT NULL,employee_key TEXT NOT NULL,employee_code TEXT NOT NULL,business_date TEXT NOT NULL DEFAULT '',shift_status TEXT NOT NULL DEFAULT 'UNASSIGNED',time_verified INTEGER NOT NULL DEFAULT 1,continued_from_previous_day INTEGER NOT NULL DEFAULT 0,started_at INTEGER NOT NULL,ended_at INTEGER NOT NULL DEFAULT 0,end_time_verified INTEGER NOT NULL DEFAULT 0,source TEXT NOT NULL DEFAULT 'ONLINE',created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL)");
@@ -316,6 +317,7 @@ function init(s:DurableObjectState){
   if(!hasColumn(s,"pdam_picker_revoke_outbox","android_session_generation"))q.exec("ALTER TABLE pdam_picker_revoke_outbox ADD COLUMN android_session_generation INTEGER NOT NULL DEFAULT 0");
   if(!hasColumn(s,"pdam_picker_revoke_outbox","launcher_revoked"))q.exec("ALTER TABLE pdam_picker_revoke_outbox ADD COLUMN launcher_revoked INTEGER NOT NULL DEFAULT 1");
   if(!hasColumn(s,"pdam_picker_revoke_outbox","revoked_generation"))q.exec("ALTER TABLE pdam_picker_revoke_outbox ADD COLUMN revoked_generation INTEGER NOT NULL DEFAULT 0");
+  if(!hasColumn(s,"pdam_picker_revoke_outbox","next_attempt_at"))q.exec("ALTER TABLE pdam_picker_revoke_outbox ADD COLUMN next_attempt_at INTEGER NOT NULL DEFAULT 0");
   q.exec("CREATE INDEX IF NOT EXISTS pdam_picker_revoke_outbox_pending ON pdam_picker_revoke_outbox(status,created_at)");
   q.exec("CREATE UNIQUE INDEX IF NOT EXISTS pdam_picker_revoke_outbox_idem ON pdam_picker_revoke_outbox(idempotency_key) WHERE idempotency_key<>''");
   q.exec("CREATE TABLE IF NOT EXISTS pdam_loan_session_binding(loan_session_id TEXT PRIMARY KEY,device_key TEXT NOT NULL,employee_code TEXT NOT NULL,user_id TEXT NOT NULL,firebase_uid TEXT NOT NULL,android_session_device_id TEXT NOT NULL,android_session_generation INTEGER NOT NULL,bound_at INTEGER NOT NULL,verified INTEGER NOT NULL DEFAULT 1)");
@@ -1105,6 +1107,38 @@ function computeNoticeDisplayStatus(t:Row,expiresAt:number,now:number):string{
   if(Number(t.sent_at)>0)return "DELIVERED_UNREPORTED";
   return "QUEUED_UNSENT";
 }
+function deviceNoticeSummary(s:DurableObjectState,key:string,now:number){
+  const rows=s.storage.sql.exec<Row>(
+    "SELECT t.message_id,t.sent_at,t.fallback_notified_at,t.displayed_at,t.dismissed_at,t.revoked_at,t.revoked_ack_at,t.display_state,m.created_at,m.expires_at FROM pdam_notice_target t JOIN pdam_notice m ON m.message_id=t.message_id WHERE t.device_key=? AND t.dismissed_at=0 AND t.revoked_at=0 AND m.expires_at>? ORDER BY m.created_at DESC,m.message_id DESC LIMIT 20",
+    key,now,
+  ).toArray();
+  const latest=rows[0];
+  return {
+    unread_count:rows.length,
+    latest_unread_message_id:latest?str(latest.message_id):null,
+    latest_unread_created_at:latest?Number(latest.created_at||0):0,
+    latest_unread_expires_at:latest?Number(latest.expires_at||0):0,
+    latest_unread_status:latest?computeNoticeDisplayStatus(latest,Number(latest.expires_at||0),now):null,
+    unread_message_ids:rows.map(r=>str(r.message_id)),
+  };
+}
+function pickerRevokeSummaryForSession(s:DurableObjectState,key:string,sessionId:string){
+  if(!sessionId)return null;
+  const row=first(s,"SELECT outbox_id,idempotency_key,status,attempts,last_error,dispatched_at FROM pdam_picker_revoke_outbox WHERE device_key=? AND loan_session_id=? ORDER BY created_at DESC,outbox_id DESC LIMIT 1",key,sessionId);
+  if(row){
+    return {
+      outbox_id:str(row.outbox_id),
+      idempotency_key:str(row.idempotency_key),
+      status:str(row.status),
+      attempts:Number(row.attempts||0),
+      last_error:str(row.last_error),
+      dispatched_at:Number(row.dispatched_at||0),
+    };
+  }
+  const enabled=Number(first(s,"SELECT enabled FROM pdam_picker_revoke_config WHERE id=1")?.enabled??1)===1;
+  if(!enabled)return {outbox_id:"",idempotency_key:"",status:"DISABLED",attempts:0,last_error:"PICKER_REVOKE_DISABLED",dispatched_at:0};
+  return null;
+}
 function safeDevice(s:DurableObjectState,r:Row,otaTarget?:OtaTargetMeta){
   const {credential_hash:_secret,apps_json,last_returned_session:_returned,last_discarded_session:_discarded,reported_lock_level:_repLock,capability_updated_at:_capAt,...safe}=r;
   const lock=timedLock(s,str(r.device_key));
@@ -1144,7 +1178,13 @@ function safeDevice(s:DurableObjectState,r:Row,otaTarget?:OtaTargetMeta){
   const lockStatus=timedLockEffectiveStatus(lock,lockNow);
   const lockIndef=lockActive.active&&lockActive.mode==="INDEFINITE";
   const loc=locateRow(s,str(r.device_key));
-  return {...safe,...otpMeta,...deviceShiftView(s,r),permission_report:devicePermissionReportView(s,r),...(canon?{asset_id:str(canon.asset_id),asset_state:canonState,exterior:canonExt,asset_revision:canonRev,canonical_review_required:canonReview,department_loan_state:deptState,department_loan_rev:deptRev}:{}),...(computedOtaOutdated!==undefined?{ota_outdated:computedOtaOutdated}:{}),device_policy_revision:Number(r.device_policy_revision||0),package_deny:pkgDeny,launcher_mode:capMode,enforcement_health:capHealth,lock_level:capReportedLock||deviceLockLevel(s,str(r.device_key)),home_verified:capHome,guard_connected:capGuard,launcher_capabilities:{reported:capUpdatedAt>0,launcher_mode:capMode,enforcement_health:capHealth,lock_level:capReportedLock,home_verified:capHome,guard_connected:capGuard,updated_at:capUpdatedAt},device_info:{android_version:str(info.android_version),launcher_version:effectiveLauncherVersion,owner:owner?(Number(owner.owner_present)===1?"Có":"Không"):""},broken:cond.broken,damaged:cond.damaged,condition_state:cond.condition_state,condition_label:conditionLabel(cond.condition_state),status,status_label:statusLabel(status),review_required:effectiveReview,legacy_review_required:legacyReview,...(reviewMismatch?{review_source_mismatch:true}:{}),lifecycle:deviceLifecycle(s,r),...connectivityFor(s,r),...(screenView?{screen_presence:screenView}:{}),charging:Number(r.charging||0)===1,charging_at:Number(r.charging_at||0),session_revision:Number(r.session_revision||0),...(repairView?{repair_v2:repairView}:{}),...(telemetry?{telemetry_v1:{battery_pct:Number(telemetry.battery_pct),charging:Number(telemetry.charging)===1,battery_at:Number(telemetry.battery_at),contact_at:Number(telemetry.contact_at)}}:{}),delete_supported:!!first(s,"SELECT device_key FROM pdam_delete_cap WHERE device_key=?",str(r.device_key)),delete_pending:!!deleteRequest(s,str(r.device_key)),reapproval_pending:!!reapproval(s,str(r.device_key)),reapproval_supported:!!first(s,"SELECT device_key FROM pdam_reapproval_cap WHERE device_key=?",str(r.device_key)),apps:JSON.parse(str(apps_json)||"[]"),timed_lock_supported:!!lock,timed_lock_v2_supported:Number(lock?.supports_v2||0)===1,lock_revision:Number(lock?.revision||0),lock_until_ms:lockActive.active?(lockActive.mode==="INDEFINITE"?0:lockActive.until_ms):Number(lock?.until_ms||0),lock_received_revision:Number(lock?.received_revision||0),lock_applied_revision:Number(lock?.applied_revision||0),lock_mode:lockActive.active?lockActive.mode:(str(lock?.mode)||"TIMED"),lock_desired_state:lockActive.active?"LOCKED":(str(lock?.desired_state)||"UNLOCKED"),lock_status:lockStatus,lock_duration_ms:Number(lock?.duration_ms||0),lock_queued_at:Number(lock?.queued_at||0),lock_expires_at:Number(lock?.expires_at||0),lock_received_at:lockActive.active?lockActive.received_at:Number(lock?.received_at||0),lock_reason:str(lock?.reason),lock_indefinite_active:lockIndef,lock_active:lockActive.active,lock_active_revision:lockActive.active?lockActive.revision:0,lock_active_mode:lockActive.active?lockActive.mode:"NONE",lock_active_until_ms:lockActive.active?lockActive.until_ms:0,lock_active_received_at:lockActive.active?lockActive.received_at:0,lock_active_applied_revision:lockActive.active?lockActive.applied_revision:0,lock_command_status:lockCmdStatus,lock_command_mode:str(lock?.mode)||"NONE",lock_command_desired_state:str(lock?.desired_state)||"UNLOCKED",lock_command_reason:str(lock?.reason),locate_supported:Number(loc?.supports_v1||0)===1,locate_revision:Number(loc?.revision||0),locate_desired_state:str(loc?.desired_state)||"IDLE",locate_status:str(loc?.status)||"IDLE",locate_queued_at:Number(loc?.queued_at||0),locate_received_revision:Number(loc?.received_revision||0),locate_started_at:Number(loc?.started_at||0),locate_ended_at:Number(loc?.ended_at||0),locate_reason:str(loc?.reason)};
+  const lastReturnedSession=str(r.last_returned_session);
+  const sessRev=Number(r.session_revision||0);
+  const sessSyncedRev=Number(r.session_synced_revision||0);
+  const deviceSynced=!str(r.session)&&sessRev>0&&Boolean(lastReturnedSession)?sessSyncedRev>=sessRev:true;
+  const pickerRevoke=!str(r.session)&&Boolean(lastReturnedSession)?pickerRevokeSummaryForSession(s,str(r.device_key),lastReturnedSession):null;
+  const noticeSummary=deviceNoticeSummary(s,str(r.device_key),lockNow);
+  return {...safe,...otpMeta,...deviceShiftView(s,r),permission_report:devicePermissionReportView(s,r),notice_summary:noticeSummary,device_synced:deviceSynced,session_synced_revision:sessSyncedRev,...(pickerRevoke?{picker_revoke_status:pickerRevoke.status,picker_revoke:pickerRevoke}:{}),...(canon?{asset_id:str(canon.asset_id),asset_state:canonState,exterior:canonExt,asset_revision:canonRev,canonical_review_required:canonReview,department_loan_state:deptState,department_loan_rev:deptRev}:{}),...(computedOtaOutdated!==undefined?{ota_outdated:computedOtaOutdated}:{}),device_policy_revision:Number(r.device_policy_revision||0),package_deny:pkgDeny,launcher_mode:capMode,enforcement_health:capHealth,lock_level:capReportedLock||deviceLockLevel(s,str(r.device_key)),home_verified:capHome,guard_connected:capGuard,launcher_capabilities:{reported:capUpdatedAt>0,launcher_mode:capMode,enforcement_health:capHealth,lock_level:capReportedLock,home_verified:capHome,guard_connected:capGuard,updated_at:capUpdatedAt},device_info:{android_version:str(info.android_version),launcher_version:effectiveLauncherVersion,owner:owner?(Number(owner.owner_present)===1?"Có":"Không"):""},broken:cond.broken,damaged:cond.damaged,condition_state:cond.condition_state,condition_label:conditionLabel(cond.condition_state),status,status_label:statusLabel(status),review_required:effectiveReview,legacy_review_required:legacyReview,...(reviewMismatch?{review_source_mismatch:true}:{}),lifecycle:deviceLifecycle(s,r),...connectivityFor(s,r),...(screenView?{screen_presence:screenView}:{}),charging:Number(r.charging||0)===1,charging_at:Number(r.charging_at||0),session_revision:sessRev,...(repairView?{repair_v2:repairView}:{}),...(telemetry?{telemetry_v1:{battery_pct:Number(telemetry.battery_pct),charging:Number(telemetry.charging)===1,battery_at:Number(telemetry.battery_at),contact_at:Number(telemetry.contact_at)}}:{}),delete_supported:!!first(s,"SELECT device_key FROM pdam_delete_cap WHERE device_key=?",str(r.device_key)),delete_pending:!!deleteRequest(s,str(r.device_key)),reapproval_pending:!!reapproval(s,str(r.device_key)),reapproval_supported:!!first(s,"SELECT device_key FROM pdam_reapproval_cap WHERE device_key=?",str(r.device_key)),apps:JSON.parse(str(apps_json)||"[]"),timed_lock_supported:!!lock,timed_lock_v2_supported:Number(lock?.supports_v2||0)===1,lock_revision:Number(lock?.revision||0),lock_until_ms:lockActive.active?(lockActive.mode==="INDEFINITE"?0:lockActive.until_ms):Number(lock?.until_ms||0),lock_received_revision:Number(lock?.received_revision||0),lock_applied_revision:Number(lock?.applied_revision||0),lock_mode:lockActive.active?lockActive.mode:(str(lock?.mode)||"TIMED"),lock_desired_state:lockActive.active?"LOCKED":(str(lock?.desired_state)||"UNLOCKED"),lock_status:lockStatus,lock_duration_ms:Number(lock?.duration_ms||0),lock_queued_at:Number(lock?.queued_at||0),lock_expires_at:Number(lock?.expires_at||0),lock_received_at:lockActive.active?lockActive.received_at:Number(lock?.received_at||0),lock_reason:str(lock?.reason),lock_indefinite_active:lockIndef,lock_active:lockActive.active,lock_active_revision:lockActive.active?lockActive.revision:0,lock_active_mode:lockActive.active?lockActive.mode:"NONE",lock_active_until_ms:lockActive.active?lockActive.until_ms:0,lock_active_received_at:lockActive.active?lockActive.received_at:0,lock_active_applied_revision:lockActive.active?lockActive.applied_revision:0,lock_command_status:lockCmdStatus,lock_command_mode:str(lock?.mode)||"NONE",lock_command_desired_state:str(lock?.desired_state)||"UNLOCKED",lock_command_reason:str(lock?.reason),locate_supported:Number(loc?.supports_v1||0)===1,locate_revision:Number(loc?.revision||0),locate_desired_state:str(loc?.desired_state)||"IDLE",locate_status:str(loc?.status)||"IDLE",locate_queued_at:Number(loc?.queued_at||0),locate_received_revision:Number(loc?.received_revision||0),locate_started_at:Number(loc?.started_at||0),locate_ended_at:Number(loc?.ended_at||0),locate_reason:str(loc?.reason)};
 }
 function deviceLockLevel(s:DurableObjectState,key:string):string{
   const row=first(s,"SELECT lock_level FROM pdam_device_lock WHERE device_key=?",key);
@@ -1719,11 +1759,9 @@ function commandAckAction(s:DurableObjectState,d:Row,b:Body):Result{
   if(finalState==="EXECUTED"&&str(row.command_type)==="RECALL_LOAN"){
     const fresh=device(s,key);
     if(fresh&&str(fresh.session)&&str(fresh.session)===str(row.expected_loan_session_id)&&Number(fresh.loan_rev)===Number(row.expected_revision)){
-      let cmdSource="";
-      try{cmdSource=str((JSON.parse(str(row.payload_json)||"{}") as Body).source);}catch{}
-      const skipPickerRevoke=cmdSource==="admin-command-send"||cmdSource==="admin-batch-recall";
-      const loanRev=addLoanEvent(s,fresh,true,Math.max(now,Number(fresh.borrowed_at)),str(row.reason)||"recall command executed","RECALL_LOAN",returnedByLabel("manager",str(row.actor)),skipPickerRevoke),sessionRev=Number(fresh.session_revision||0)+1,stateRev=bump(s);
-      s.storage.sql.exec("UPDATE pdam_device SET last_returned_session=session,session='',employee='',full_name='',contractor='',borrowed_at=0,return_pending=0,return_requested_by='',loan_rev=?,session_revision=?,state_rev=? WHERE device_key=?",loanRev,sessionRev,stateRev,key);
+      // PACK8 Owner B2: Manager and Launcher MNV exit both enqueue Báo hàng 1291 picker revoke.
+      const loanRev=addLoanEvent(s,fresh,true,Math.max(now,Number(fresh.borrowed_at)),str(row.reason)||"recall command executed","RECALL_LOAN",returnedByLabel("manager",str(row.actor)),false),sessionRev=Number(fresh.session_revision||0)+1,stateRev=bump(s);
+      s.storage.sql.exec("UPDATE pdam_device SET last_returned_session=session,session='',employee='',full_name='',contractor='',borrowed_at=0,return_pending=0,return_requested_by='',loan_rev=?,session_revision=?,session_synced_revision=?,state_rev=? WHERE device_key=?",loanRev,sessionRev,sessionRev,stateRev,key);
       const repair=maintenanceRow(s,key);
       if(repair&&repairIntent(s,repair)&&str(repair.status)==="REQUESTED")s.storage.sql.exec("UPDATE pdam_owner_maintenance SET loan_rev=?,updated_at=? WHERE request_id=?",loanRev,now,str(repair.request_id));
     }
@@ -2100,90 +2138,233 @@ function dispatchPickerRevokes(s:DurableObjectState,limit=50,options:Body={}){
     return {updated:true,outbox_id:outboxId,status:outcome,idempotency_key:str(row.idempotency_key)};
   }
   const fenceDeferred=options.fence_deferred===true;
-  const rows=s.storage.sql.exec<Row>("SELECT * FROM pdam_picker_revoke_outbox WHERE status IN ('PENDING','FAILED_RETRYABLE') ORDER BY created_at,outbox_id LIMIT ?",limit).toArray();
+  const nowMs=typeof options.now_ms==="number"&&Number.isFinite(options.now_ms)?Math.trunc(options.now_ms):Date.now();
+  const respectBackoff=options.respect_backoff===true;
+  const rows=respectBackoff
+    ?s.storage.sql.exec<Row>("SELECT * FROM pdam_picker_revoke_outbox WHERE status IN ('PENDING','FAILED_RETRYABLE') AND (next_attempt_at=0 OR next_attempt_at<=?) ORDER BY CASE WHEN next_attempt_at>0 THEN next_attempt_at ELSE created_at END,created_at,outbox_id LIMIT ?",nowMs,limit).toArray()
+    :s.storage.sql.exec<Row>("SELECT * FROM pdam_picker_revoke_outbox WHERE status IN ('PENDING','FAILED_RETRYABLE') ORDER BY created_at,outbox_id LIMIT ?",limit).toArray();
   const results:Body[]=[];
-  const mark=(id:string,status:string,err:string,extra?:{revoked_generation?:number;dispatched_at?:number})=>{
+  const mark=(id:string,deviceKey:string,status:string,err:string,extra?:{revoked_generation?:number;dispatched_at?:number;next_attempt_at?:number})=>{
     if(!PICKER_REVOKE_STATUSES.has(status))throw new Error("INVALID_OUTBOX_STATUS");
     s.storage.sql.exec(
-      "UPDATE pdam_picker_revoke_outbox SET status=?,last_error=?,attempts=attempts+1,revoked_generation=COALESCE(?,revoked_generation),dispatched_at=COALESCE(?,dispatched_at) WHERE outbox_id=?",
-      status,err,extra?.revoked_generation??null,extra?.dispatched_at??null,id,
+      "UPDATE pdam_picker_revoke_outbox SET status=?,last_error=?,attempts=attempts+1,revoked_generation=COALESCE(?,revoked_generation),dispatched_at=COALESCE(?,dispatched_at),next_attempt_at=COALESCE(?,next_attempt_at) WHERE outbox_id=?",
+      status,err,extra?.revoked_generation??null,extra?.dispatched_at??null,extra?.next_attempt_at??null,id,
     );
+    if(keyRe.test(deviceKey))s.storage.sql.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),deviceKey);
   };
+  const MAX_PICKER_REVOKE_ATTEMPTS=10;
   for(const row of rows){
-    const outboxId=str(row.outbox_id),idemKey=str(row.idempotency_key);
+    const outboxId=str(row.outbox_id),idemKey=str(row.idempotency_key),rowDeviceKey=str(row.device_key);
+    if(str(row.status)==="FAILED_RETRYABLE"&&Number(row.attempts||0)>=MAX_PICKER_REVOKE_ATTEMPTS){
+      mark(outboxId,rowDeviceKey,"FAILED_PERMANENT","MAX_RETRIES_EXCEEDED",{next_attempt_at:0});
+      results.push({outbox_id:outboxId,idempotency_key:idemKey,status:"FAILED_PERMANENT",reason:"MAX_RETRIES_EXCEEDED"});
+      continue;
+    }
     const boundUserId=str(row.user_id),boundUid=str(row.firebase_uid),boundDevId=str(row.android_session_device_id),boundGen=Number(row.android_session_generation||0);
     // 1. Original Launcher loan session must be validly revoked.
-    const dev=device(s,str(row.device_key));
+    const dev=device(s,rowDeviceKey);
     if(Number(row.launcher_revoked)!==1||(dev&&str(dev.session)===str(row.loan_session_id))){
-      mark(outboxId,"FAILED_PERMANENT","LAUNCHER_SESSION_STILL_ACTIVE");
+      mark(outboxId,rowDeviceKey,"FAILED_PERMANENT","LAUNCHER_SESSION_STILL_ACTIVE",{next_attempt_at:0});
       results.push({outbox_id:outboxId,idempotency_key:idemKey,status:"FAILED_PERMANENT",reason:"LAUNCHER_SESSION_STILL_ACTIVE"});
+      continue;
+    }
+    // 1b. Guard reborrow on same device/employee even if android_session_generation has not bumped yet,
+    // and guard against any newer verified binding for the same Picker + Android device.
+    const activeNewerLoanOnDevice=Boolean(dev&&str(dev.session)&&str(dev.session)!==str(row.loan_session_id)&&normalizeEmployeeCodeString(dev.employee)===normalizeEmployeeCodeString(row.employee_code));
+    const newerBinding=boundUserId&&boundDevId?first(
+      s,
+      "SELECT loan_session_id FROM pdam_loan_session_binding WHERE user_id=? AND android_session_device_id=? AND verified=1 AND loan_session_id<>? AND bound_at>=? LIMIT 1",
+      boundUserId,boundDevId,str(row.loan_session_id),Number(row.loan_ended_at||0),
+    ):undefined;
+    if(activeNewerLoanOnDevice||newerBinding){
+      mark(outboxId,rowDeviceKey,"SKIPPED_NEWER_SESSION","ACTIVE_NEWER_LOAN_SESSION",{next_attempt_at:0});
+      results.push({outbox_id:outboxId,idempotency_key:idemKey,status:"SKIPPED_NEWER_SESSION",reason:"ACTIVE_NEWER_LOAN_SESSION"});
       continue;
     }
     // 2. Verified Session Binding tuple is mandatory; never fall back to MNV or force_current.
     if(!boundUserId||!boundUid||!boundDevId||boundGen<1){
-      mark(outboxId,"NO_VERIFIED_BINDING","NO_VERIFIED_BINDING");
+      mark(outboxId,rowDeviceKey,"NO_VERIFIED_BINDING","NO_VERIFIED_BINDING",{next_attempt_at:0});
       results.push({outbox_id:outboxId,idempotency_key:idemKey,status:"NO_VERIFIED_BINDING"});
       continue;
     }
     // 3. Guard against ambiguous Picker identity (never LIMIT 1).
     const identity=resolveUniquePickerIdentity(s,str(row.employee_code));
     if(identity.kind==="AMBIGUOUS_IDENTITY"){
-      mark(outboxId,"AMBIGUOUS_IDENTITY","AMBIGUOUS_IDENTITY");
+      mark(outboxId,rowDeviceKey,"AMBIGUOUS_IDENTITY","AMBIGUOUS_IDENTITY",{next_attempt_at:0});
       results.push({outbox_id:outboxId,idempotency_key:idemKey,status:"AMBIGUOUS_IDENTITY"});
       continue;
     }
     // 4. Simultaneous 4-field binding check: user_id, firebase_uid, android_session_generation, android_session_device_id.
     const user=first(s,"SELECT user_id,firebase_uid,status,role,role_override,android_session_generation,android_session_device_id FROM users WHERE user_id=? AND firebase_uid=?",boundUserId,boundUid);
     if(!user){
-      mark(outboxId,"NO_ACTIVE_SESSION","USER_NOT_FOUND");
+      mark(outboxId,rowDeviceKey,"NO_ACTIVE_SESSION","USER_NOT_FOUND",{next_attempt_at:0});
       results.push({outbox_id:outboxId,idempotency_key:idemKey,status:"NO_ACTIVE_SESSION"});
       continue;
     }
     const role=str(user.role),override=str(user.role_override);
     if(str(user.status)!=="ACTIVE"||role!=="PICKER"||(override&&override!=="PICKER")){
-      mark(outboxId,"FAILED_PERMANENT","PICKER_NOT_ACTIVE");
+      mark(outboxId,rowDeviceKey,"FAILED_PERMANENT","PICKER_NOT_ACTIVE",{next_attempt_at:0});
       results.push({outbox_id:outboxId,idempotency_key:idemKey,status:"FAILED_PERMANENT",reason:"PICKER_NOT_ACTIVE"});
       continue;
     }
     const currentGen=Number(user.android_session_generation||0),currentDevId=str(user.android_session_device_id);
     if(!currentDevId||currentGen<1){
-      mark(outboxId,"NO_ACTIVE_SESSION","NO_ACTIVE_ANDROID_SESSION");
+      mark(outboxId,rowDeviceKey,"NO_ACTIVE_SESSION","NO_ACTIVE_ANDROID_SESSION",{next_attempt_at:0});
       results.push({outbox_id:outboxId,idempotency_key:idemKey,status:"NO_ACTIVE_SESSION"});
       continue;
     }
     if(currentGen!==boundGen||currentDevId!==boundDevId){
       // Never revoke a newer session or another PDA (e.g. PDA B) regardless of offline clock!
-      mark(outboxId,"SKIPPED_NEWER_SESSION","SESSION_BINDING_MISMATCH");
+      mark(outboxId,rowDeviceKey,"SKIPPED_NEWER_SESSION","SESSION_BINDING_MISMATCH",{next_attempt_at:0});
       results.push({outbox_id:outboxId,idempotency_key:idemKey,status:"SKIPPED_NEWER_SESSION"});
       continue;
     }
-    // 5. Strict CAS revocation on the exact bound 4-tuple.
+    // 5. Strict CAS revocation on the exact bound 4-tuple using Cloudflare DO-safe UPDATE ... RETURNING.
+    let revokedGen=boundGen+1;
     try{
-      const changed=s.storage.sql.exec(
-        "UPDATE users SET android_session_generation=android_session_generation+1,android_session_device_id=NULL,android_session_started_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE user_id=? AND firebase_uid=? AND android_session_generation=? AND android_session_device_id=?",
+      const updated=s.storage.sql.exec<Row>(
+        "UPDATE users SET android_session_generation=android_session_generation+1,android_session_device_id=NULL,android_session_started_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE user_id=? AND firebase_uid=? AND android_session_generation=? AND android_session_device_id=? RETURNING android_session_generation",
         boundUserId,boundUid,boundGen,boundDevId,
-      );
-      const casChanged=Number((changed as {changes?:number}).changes||0);
-      if(casChanged!==1){
-        mark(outboxId,"SKIPPED_NEWER_SESSION","SESSION_FENCE_CHANGED");
+      ).toArray();
+      if(updated.length!==1){
+        mark(outboxId,rowDeviceKey,"SKIPPED_NEWER_SESSION","SESSION_FENCE_CHANGED",{next_attempt_at:0});
         results.push({outbox_id:outboxId,idempotency_key:idemKey,status:"SKIPPED_NEWER_SESSION"});
         continue;
       }
+      revokedGen=Number(updated[0]?.android_session_generation||boundGen+1);
       try{s.storage.sql.exec("UPDATE fcm_devices SET enabled=0,updated_at=CURRENT_TIMESTAMP WHERE user_id=? AND platform='ANDROID'",boundUserId);}catch{/* optional table */}
       try{s.storage.sql.exec("DELETE FROM presence_sessions WHERE user_id=? AND client_type='ANDROID'",boundUserId);}catch{/* optional table */}
     }catch{
-      mark(outboxId,"FAILED_RETRYABLE","SESSION_REVOKE_ERROR");
-      results.push({outbox_id:outboxId,idempotency_key:idemKey,status:"FAILED_RETRYABLE"});
+      const nextRetryAt=nowMs+pickerRevokeBackoffMs(Number(row.attempts||0)+1);
+      mark(outboxId,rowDeviceKey,"FAILED_RETRYABLE","SESSION_REVOKE_ERROR",{next_attempt_at:nextRetryAt});
+      results.push({outbox_id:outboxId,idempotency_key:idemKey,status:"FAILED_RETRYABLE",next_attempt_at:nextRetryAt});
       continue;
     }
-    const now=Date.now(),revokedGen=boundGen+1;
     // Transition DO_REVOKED -> FENCE_PENDING (if deferred) or COMPLETED.
-    mark(outboxId,"DO_REVOKED","",{revoked_generation:revokedGen,dispatched_at:now});
+    mark(outboxId,rowDeviceKey,"DO_REVOKED","",{revoked_generation:revokedGen,dispatched_at:nowMs,next_attempt_at:fenceDeferred?nowMs:0});
     const finalStatus=fenceDeferred?"FENCE_PENDING":"COMPLETED";
     s.storage.sql.exec("UPDATE pdam_picker_revoke_outbox SET status=? WHERE outbox_id=?",finalStatus,outboxId);
-    results.push({outbox_id:outboxId,idempotency_key:idemKey,status:finalStatus,generation:boundGen,revoked_generation:revokedGen,user_id:boundUserId,firebase_uid:boundUid,android_session_device_id:boundDevId});
+    results.push({outbox_id:outboxId,idempotency_key:idemKey,device_key:rowDeviceKey,status:finalStatus,generation:boundGen,revoked_generation:revokedGen,user_id:boundUserId,firebase_uid:boundUid,android_session_device_id:boundDevId});
   }
   return {processed:rows.length,results};
+}
+const MAX_PICKER_REVOKE_ATTEMPTS=10;
+export type PickerRevokeRuntimeHooks={
+  publishFence?:(input:{user_id:string;firebase_uid:string;revoked_generation:number;kicked_at_ms:number;issued_by_user_id:string;issued_by_agent_instance_id:string})=>Promise<void>;
+  closeAndroidRealtime?:(userId:string,revokedSessionGeneration:number)=>Promise<void>;
+  scheduleAlarm?:()=>Promise<void>;
+  now?:()=>number;
+  jitterMs?:(attempt:number)=>number;
+};
+function pickerRevokeBackoffMs(attempt:number,jitterFn?:(attempt:number)=>number):number{
+  const base=Math.min(15*60_000,5_000*Math.pow(2,Math.max(0,attempt-1)));
+  const rawJitter=jitterFn?jitterFn(attempt):Math.floor(Math.random()*1500);
+  const jitter=Math.max(0,Math.min(2000,Math.trunc(Number.isFinite(rawJitter)?rawJitter:0)));
+  return base+jitter;
+}
+function hasOutboxTable(s:DurableObjectState):boolean{
+  try{return Boolean(first(s,"SELECT name FROM sqlite_master WHERE type='table' AND name='pdam_picker_revoke_outbox'"));}
+  catch{return false;}
+}
+export function nextPickerRevokeAlarmMs(s:DurableObjectState):number|null{
+  if(!hasOutboxTable(s))return null;
+  const row=first(s,"SELECT MIN(CASE WHEN next_attempt_at>0 THEN next_attempt_at ELSE created_at END) AS next_at FROM pdam_picker_revoke_outbox WHERE status IN ('PENDING','FENCE_PENDING','FAILED_RETRYABLE')");
+  const nextAt=Number(row?.next_at||0);
+  return Number.isFinite(nextAt)&&nextAt>0?nextAt:null;
+}
+function hasDuePickerRevokeWork(s:DurableObjectState,nowMs:number):boolean{
+  if(!hasOutboxTable(s))return false;
+  return Boolean(first(s,"SELECT 1 FROM pdam_picker_revoke_outbox WHERE status IN ('PENDING','FENCE_PENDING','FAILED_RETRYABLE') AND (next_attempt_at=0 OR next_attempt_at<=?) LIMIT 1",nowMs));
+}
+export async function processDuePickerRevokes(s:DurableObjectState,hooks:PickerRevokeRuntimeHooks={},limit=10):Promise<{processed:number;fence_completed:number;fence_deferred:number;fence_failed:number}>{
+  init(s);
+  const now=hooks.now?hooks.now():Date.now();
+  const safeLimit=Math.max(1,Math.min(25,Math.trunc(limit||10)));
+  let mutated=false;
+  const fenceTargets:Array<{outbox_id:string;device_key:string;user_id:string;firebase_uid:string;android_session_generation:number;revoked_generation:number;attempts:number}>=[];
+  const phase1=s.storage.transactionSync(()=>{
+    // Step 1a: Transition due PENDING/FAILED_RETRYABLE rows via strict SQLite CAS into FENCE_PENDING.
+    const claimed=dispatchPickerRevokes(s,safeLimit,{fence_deferred:true,now_ms:now,respect_backoff:true});
+    const claimedCount=Number("processed" in claimed?claimed.processed:0);
+    if(claimedCount>0)mutated=true;
+    // Step 1b: Recover any due FENCE_PENDING rows (including rows stranded by a prior crash/network fault).
+    const dueFence=s.storage.sql.exec<Row>(
+      "SELECT outbox_id,device_key,user_id,firebase_uid,android_session_generation,revoked_generation,attempts FROM pdam_picker_revoke_outbox WHERE status='FENCE_PENDING' AND (next_attempt_at=0 OR next_attempt_at<=?) ORDER BY CASE WHEN next_attempt_at>0 THEN next_attempt_at ELSE created_at END,outbox_id LIMIT ?",
+      now,safeLimit,
+    ).toArray();
+    for(const row of dueFence){
+      const outboxId=str(row.outbox_id),devKey=str(row.device_key),attempts=Number(row.attempts||0);
+      if(attempts>=MAX_PICKER_REVOKE_ATTEMPTS){
+        s.storage.sql.exec("UPDATE pdam_picker_revoke_outbox SET status='FAILED_PERMANENT',last_error='FENCE_RETRIES_EXCEEDED',next_attempt_at=0 WHERE outbox_id=?",outboxId);
+        if(keyRe.test(devKey))s.storage.sql.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),devKey);
+        mutated=true;
+        continue;
+      }
+      fenceTargets.push({outbox_id:outboxId,device_key:devKey,user_id:str(row.user_id),firebase_uid:str(row.firebase_uid),android_session_generation:Number(row.android_session_generation||0),revoked_generation:Number(row.revoked_generation||0),attempts});
+    }
+    return claimedCount;
+  });
+  // Persist durable alarm wakeup BEFORE awaiting any external Firestore/WS I/O so a crash/eviction mid-I/O never strands FENCE_PENDING rows.
+  if(hooks.scheduleAlarm&&(fenceTargets.length>0||nextPickerRevokeAlarmMs(s)!==null)){
+    try{await hooks.scheduleAlarm();}catch{/* durable outbox remains for next trigger */}
+  }
+  let fenceCompleted=0,fenceDeferred=0,fenceFailed=0;
+  // Step 2: Deliver external Báo hàng 1291 generation fence + close ANDROID WS OUTSIDE transactionSync.
+  for(const target of fenceTargets){
+    const attemptNow=hooks.now?hooks.now():Date.now();
+    if(!hooks.publishFence){
+      const nextAttempts=target.attempts+1;
+      const terminal=nextAttempts>=MAX_PICKER_REVOKE_ATTEMPTS;
+      const nextAt=terminal?0:attemptNow+pickerRevokeBackoffMs(nextAttempts,hooks.jitterMs);
+      s.storage.transactionSync(()=>{
+        s.storage.sql.exec(
+          "UPDATE pdam_picker_revoke_outbox SET status=?,last_error='FENCE_PUBLISHER_NOT_CONFIGURED',attempts=?,next_attempt_at=? WHERE outbox_id=? AND status='FENCE_PENDING'",
+          terminal?"FAILED_PERMANENT":"FENCE_PENDING",nextAttempts,nextAt,target.outbox_id,
+        );
+        if(keyRe.test(target.device_key))s.storage.sql.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),target.device_key);
+      });
+      if(terminal)fenceFailed++;else fenceDeferred++;
+      mutated=true;
+      continue;
+    }
+    try{
+      await hooks.publishFence({
+        user_id:target.user_id,
+        firebase_uid:target.firebase_uid,
+        revoked_generation:Math.max(1,target.revoked_generation),
+        kicked_at_ms:attemptNow,
+        issued_by_user_id:"pda-manager-relay",
+        issued_by_agent_instance_id:"pda-manager-relay",
+      });
+      if(hooks.closeAndroidRealtime&&target.android_session_generation>0){
+        try{await hooks.closeAndroidRealtime(target.user_id,target.android_session_generation);}catch{/* best-effort WS close */}
+      }
+      s.storage.transactionSync(()=>{
+        s.storage.sql.exec("UPDATE pdam_picker_revoke_outbox SET status='COMPLETED',last_error='',dispatched_at=?,next_attempt_at=0 WHERE outbox_id=? AND status='FENCE_PENDING'",attemptNow,target.outbox_id);
+        if(keyRe.test(target.device_key))s.storage.sql.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),target.device_key);
+      });
+      fenceCompleted++;mutated=true;
+    }catch(error){
+      const nextAttempts=target.attempts+1;
+      const errCode=str(error instanceof Error?error.message:"FENCE_PUBLISH_FAILED").slice(0,180)||"FENCE_PUBLISH_FAILED";
+      const terminal=nextAttempts>=MAX_PICKER_REVOKE_ATTEMPTS;
+      const nextAt=terminal?0:attemptNow+pickerRevokeBackoffMs(nextAttempts,hooks.jitterMs);
+      s.storage.transactionSync(()=>{
+        s.storage.sql.exec(
+          "UPDATE pdam_picker_revoke_outbox SET status=?,last_error=?,attempts=?,next_attempt_at=? WHERE outbox_id=? AND status='FENCE_PENDING'",
+          terminal?"FAILED_PERMANENT":"FENCE_PENDING",terminal?"FENCE_RETRIES_EXCEEDED":errCode,nextAttempts,nextAt,target.outbox_id,
+        );
+        if(keyRe.test(target.device_key))s.storage.sql.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),target.device_key);
+      });
+      if(terminal)fenceFailed++;else fenceDeferred++;
+      mutated=true;
+    }
+  }
+  if(mutated)notifyPda(s,"pdam:manager");
+  if(hooks.scheduleAlarm&&(mutated||nextPickerRevokeAlarmMs(s)!==null)){
+    try{await hooks.scheduleAlarm();}catch{/* durable outbox remains for next trigger */}
+  }
+  return {processed:phase1,fence_completed:fenceCompleted,fence_deferred:fenceDeferred,fence_failed:fenceFailed};
 }
 function historyFloor(s:DurableObjectState):number{
   const oldest=first(s,"SELECT min(seq) AS n FROM pdam_events")?.n;
@@ -2864,10 +3045,11 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
         return fail(409,"NO_ACTIVE_LOAN");
       }
       if(str(d.session)!==expectedSession||Number(d.loan_rev)!==expectedLoanRev||Number(d.state_rev)!==expectedStateRev)return fail(409,"PDA_STATE_CHANGED");
-      // Backend exclusively decides skipPickerRevoke=true for server_immediate; never trust client flags.
-      const closed=closeLoanImmediatelyOnServer(s,d,actor,pre.reason,"FORCED_RETURN",true,"force-return:"+pre.key,"SERVER_IMMEDIATE_FORCE_RETURN");
-      const result=ok({device_key:key,mode:"server_immediate",returned:true,server_closed:true,device_synced:false,closed_session:closed.closedSession,closed_employee:closed.closedEmployee,loan_rev:closed.loanRev,session_revision:closed.sessionRev,reason:pre.reason,state_rev:closed.stateRev});
-      auditAdmin(s,actor,"force-return-immediate",key,str(d.serial),pre.reason,expectedStateRev,closed.stateRev,pre.key,{mode:"server_immediate",closed_session:closed.closedSession,closed_employee:closed.closedEmployee,expected_loan_rev:expectedLoanRev,loan_rev:closed.loanRev,session_revision:closed.sessionRev,skip_picker_revoke:true});
+      // PACK8 Owner B2: server_immediate closes on Service AND enqueues Báo hàng 1291 picker revoke; never trust client skip flags.
+      const closed=closeLoanImmediatelyOnServer(s,d,actor,pre.reason,"FORCED_RETURN",false,"force-return:"+pre.key,"SERVER_IMMEDIATE_FORCE_RETURN");
+      const pickerRevoke=pickerRevokeSummaryForSession(s,key,closed.closedSession)||{outbox_id:"",idempotency_key:"",status:"NO_VERIFIED_BINDING",attempts:0,last_error:"",dispatched_at:0};
+      const result=ok({device_key:key,mode:"server_immediate",returned:true,server_closed:true,device_synced:false,closed_session:closed.closedSession,closed_employee:closed.closedEmployee,loan_rev:closed.loanRev,session_revision:closed.sessionRev,picker_revoke_status:pickerRevoke.status,picker_revoke:pickerRevoke,reason:pre.reason,state_rev:closed.stateRev});
+      auditAdmin(s,actor,"force-return-immediate",key,str(d.serial),pre.reason,expectedStateRev,closed.stateRev,pre.key,{mode:"server_immediate",closed_session:closed.closedSession,closed_employee:closed.closedEmployee,expected_loan_rev:expectedLoanRev,loan_rev:closed.loanRev,session_revision:closed.sessionRev,skip_picker_revoke:false,picker_revoke_status:pickerRevoke.status,picker_revoke_outbox_id:pickerRevoke.outbox_id});
       storeIdempotent(s,actor,operation,b,pre.key,result);return result;
     }
     if(int(b.expected_revision)!==Number(d.state_rev))return fail(409,"PDA_STATE_CHANGED");
@@ -3432,7 +3614,8 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       revokedNow++;
     }
     if(revokedNow>0){
-      bump(s);
+      const rev=bump(s);
+      for(const dk of selectedKeys)q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",rev,dk);
       auditAdmin(s,actor,"notice-revoke",selectedKeys.length===1?selectedKeys[0]:"batch",messageId,reason,0,revokedNow,idemRaw,{message_id:messageId,target_count:selectedKeys.length,revoked_now:revokedNow,already_revoked:alreadyRevoked});
     }
     const freshTargets=q.exec<Row>("SELECT device_key,sent_at,fallback_notified_at,displayed_at,dismissed_at,revoked_at,revoked_by,revoke_reason,revoked_ack_at,revoke_revision,display_state,display_reason,display_surface,display_updated_at FROM pdam_notice_target WHERE message_id=? ORDER BY device_key",messageId).toArray();
@@ -3489,7 +3672,8 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     const expires=now+ttl*60_000;
     q.exec("INSERT INTO pdam_notice VALUES(?,?,?,?,?,?,?)",messageId,actor,message,encoded,ttl,now,expires);
     for(const target of targets)q.exec("INSERT INTO pdam_notice_target(message_id,device_key) VALUES(?,?)",messageId,target);
-    bump(s);
+    const rev=bump(s);
+    for(const target of targets)q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",rev,target);
     return ok({message_id:messageId,accepted:targets.length,expires_at:expires,duplicate:false});
   }
   if(operation==="timed-lock"){
@@ -4563,7 +4747,7 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
       const ackAt=Number(target.revoked_ack_at)>0?Number(target.revoked_ack_at):now;
       if(Number(target.revoked_ack_at)===0){
         q.exec("UPDATE pdam_notice_target SET revoked_ack_at=? WHERE message_id=? AND device_key=?",ackAt,id,key);
-        bump(s);
+        q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
       }
       return ok({message_id:id,status:"revoked_ack",revoked_ack_at:ackAt,dismissed:Number(target.dismissed_at)>0});
     }
@@ -4574,7 +4758,7 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
       if(stage==="dismissed"&&(Number(target.displayed_at)>0||Number(target.fallback_notified_at)>0)){
         const ackAt=Number(target.revoked_ack_at)>0?Number(target.revoked_ack_at):now;
         q.exec("UPDATE pdam_notice_target SET dismissed_at=?,revoked_ack_at=?,display_state='DISMISSED',display_updated_at=? WHERE message_id=? AND device_key=?",now,ackAt,now,id,key);
-        bump(s);
+        q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
         return ok({message_id:id,status:"dismissed",display_status:"DISMISSED",revoked:true,revoked_ack_at:ackAt});
       }
       return ok({message_id:id,status:"revoked",display_status:Number(target.revoked_ack_at)>0?"REVOKED_CONFIRMED":"REVOKED_PENDING",revoked:true});
@@ -4586,7 +4770,7 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
       const nextSurface=metaCheck.surface||str(target.display_surface);
       if(str(target.display_state)!=="DEFERRED_BLOCKED"||nextReason!==str(target.display_reason)||nextSurface!==str(target.display_surface)){
         q.exec("UPDATE pdam_notice_target SET display_state='DEFERRED_BLOCKED',display_reason=?,display_surface=?,display_updated_at=? WHERE message_id=? AND device_key=?",nextReason,nextSurface,now,id,key);
-        bump(s);
+        q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
       }
       return ok({message_id:id,status:"deferred",display_status:"DEFERRED_BLOCKED",reason:nextReason,surface:nextSurface});
     }
@@ -4600,7 +4784,8 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
     if(stage==="fallback_notified")q.exec("UPDATE pdam_notice_target SET fallback_notified_at=? WHERE message_id=? AND device_key=?",now,id,key);
     else if(stage==="displayed")q.exec("UPDATE pdam_notice_target SET displayed_at=?,display_state='DISPLAYED',display_reason=?,display_surface=?,display_updated_at=? WHERE message_id=? AND device_key=?",now,metaCheck.reason||str(target.display_reason),metaCheck.surface||str(target.display_surface),now,id,key);
     else q.exec("UPDATE pdam_notice_target SET dismissed_at=?,display_state='DISMISSED',display_updated_at=? WHERE message_id=? AND device_key=?",now,now,id,key);
-    bump(s);return ok({message_id:id,status:stage,display_status:stage==="displayed"?"DISPLAYED":stage==="dismissed"?"DISMISSED":"FALLBACK_NOTIFIED"});
+    q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
+    return ok({message_id:id,status:stage,display_status:stage==="displayed"?"DISPLAYED":stage==="dismissed"?"DISMISSED":"FALLBACK_NOTIFIED"});
   }
   if(operation==="sync"){
     let owner_maintenance:unknown=undefined;
@@ -4876,6 +5061,17 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
       if(pr.status!==200)return pr;
     }
     const session_link_qa=b.session_link_qa_v1===true?qaView(qaLink(s,key)):undefined;
+    if(b.session_ack_revision!==undefined&&b.closed_session_ack!==undefined){
+      const curDev=device(s,key)||d;
+      const ackRev=int(b.session_ack_revision);
+      const curSessRev=Number(curDev.session_revision||0);
+      const curSyncedRev=Number(curDev.session_synced_revision||0);
+      const closedAck=typeof b.closed_session_ack==="string"?b.closed_session_ack.trim():"";
+      const lastClosed=str(curDev.last_returned_session);
+      if(!str(curDev.session)&&Boolean(closedAck)&&Boolean(lastClosed)&&closedAck===lastClosed&&ackRev>0&&ackRev===curSessRev&&ackRev>curSyncedRev){
+        q.exec("UPDATE pdam_device SET session_synced_revision=?,state_rev=? WHERE device_key=?",ackRev,bump(s),key);
+      }
+    }
     const fresh=device(s,key)||d,cond=condition(s,key),otpMeta=otpKeyMeta(s,key);
     const journalPending=b.journal_pending===true,commands=deviceCommands(s,key,Date.now(),journalPending),status=displayStatus(s,fresh);
     let canonAsset=canonicalAsset(s,str(fresh.serial));
@@ -4898,7 +5094,7 @@ function deviceAction(s:DurableObjectState,operation:string,b:Body,d:Row):Result
     return ok({session_link_qa,owner_maintenance,timed_lock,locate,notices,revoked_notices,apk_jobs,commands,deferred_commands:journalPending&&commands.length===0,employee_codes,fleet_version,fleet_secret,...otpMeta,server_now_ms:Date.now(),device_key:key,serial:str(d.serial),loan_rev:current,session:str(d.session),employee_code:str(d.employee),full_name:str(d.full_name),contractor:str(d.contractor),
       shift_v1:true,permission_report_v1:true,notice_display_v1:true,...deviceShiftView(s,fresh),
       return_pending:Number(d.return_pending)===1,conflict_session:str(d.conflict_session),conflict_discard:Number(d.conflict_discard)===1,policy_rev:revision,device_policy_revision:Number(fresh.device_policy_revision||0),global_policy_revision:Number(meta(s).global_policy_revision||0),package_deny,policy,
-      broken:cond.broken,damaged:cond.damaged,condition_state:cond.condition_state,condition_label:conditionLabel(cond.condition_state),review_required:cond.review_required,status,status_label:statusLabel(status),lifecycle:deviceLifecycle(s,fresh),session_revision:Number(fresh.session_revision||0),charging:Number(fresh.charging||0)===1,charging_at:Number(fresh.charging_at||0),...connectivityFor(s,fresh),charge_result,session_link_allowed:!!qaPickerUser(s,str(d.employee)),
+      broken:cond.broken,damaged:cond.damaged,condition_state:cond.condition_state,condition_label:conditionLabel(cond.condition_state),review_required:cond.review_required,status,status_label:statusLabel(status),lifecycle:deviceLifecycle(s,fresh),session_revision:Number(fresh.session_revision||0),session_synced_revision:Number(fresh.session_synced_revision||0),last_returned_session:str(fresh.last_returned_session),charging:Number(fresh.charging||0)===1,charging_at:Number(fresh.charging_at||0),...connectivityFor(s,fresh),charge_result,session_link_allowed:!!qaPickerUser(s,str(d.employee)),
       asset_state:devAssetState,department_loan_state:devDeptState,department_loan_rev:devDeptRev,borrow_blocked:borrowBlocked,
       policy_sent_rev:nextSent,policy_received_rev:received,policy_applied_rev:applied});
   }
@@ -5373,7 +5569,7 @@ async function pdaSocket(s:DurableObjectState,request:Request,kind:string):Promi
   try{server.send('{"type":"connected"}');}catch{/* peer may close */}
   return new Response(null,{status:101,webSocket:client});
 }
-export async function handlePdaManagerRelay(s:DurableObjectState,request:Request):Promise<Response|null>{
+export async function handlePdaManagerRelay(s:DurableObjectState,request:Request,runtimeHooks?:PickerRevokeRuntimeHooks):Promise<Response|null>{
   const path=new URL(request.url).pathname;
   const match=/^\/pda-manager\/v1\/(admin|device|auth|setup)\/([a-z-]+(?:\/[a-z-]+)?)$/.exec(path);
   if(!match)return null;
@@ -5665,6 +5861,9 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
       else if(op==="rotate-fleet-key"){notifyPda(s,"pdam:manager");notifyPda(s,"pdam:device");}
       else if(op==="maintenance-request")notifyCommit(s,before,result,"pdam:device:"+str(b.device_key),true);
       else notifyCommit(s,before,result,str(b.device_key)?"pdam:device:"+str(b.device_key):undefined);
+      if(runtimeHooks&&hasDuePickerRevokeWork(s,runtimeHooks.now?runtimeHooks.now():Date.now())){
+        try{await processDuePickerRevokes(s,runtimeHooks,10);}catch{/* never roll back committed MNV close */}
+      }
     }
     return reply(result);
   }
@@ -5739,6 +5938,9 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
     for(const k of aKeys)if(keyRe.test(k))notifyPda(s,"pdam:device:"+k);
   }else{
     notifyCommit(s,before,result,undefined,match[2]==="maintenance-result");
+  }
+  if(result.status===200&&runtimeHooks&&hasDuePickerRevokeWork(s,runtimeHooks.now?runtimeHooks.now():Date.now())){
+    try{await processDuePickerRevokes(s,runtimeHooks,10);}catch{/* never roll back committed device exit */}
   }
   return reply(result);
 }

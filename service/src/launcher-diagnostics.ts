@@ -12,7 +12,9 @@ interface LauncherDiagnosticEnv {
 
 const CORE_NAME = "inventory-core";
 const DEVICE_KEY_RE = /^[a-f0-9]{64}$/;
+const BUNDLE_ID_RE = /^(?:[a-f0-9]{32}|[a-f0-9]{64})$/;
 const BOUNDARY_RE = /^launcher:[a-f0-9]{12,64}:\d{4}-\d{2}-\d{2}(?::[a-z0-9._-]{1,24})?$/;
+const MAX_LAUNCHER_EVENTS = 180;
 const MAX_BODY_CHARS = 160_000;
 const LAUNCHER_SENSITIVE_KEY = /authorization|bearer|token|password|passwd|otp|pin|passcode|totp|secret|private|credential|api.?key|refresh|cookie|signing|keystore|employee|full_name|display_name|contractor|mnv|imei|meid|serial|ssid|bssid|ip_address/i;
 const lastUploadByDevice = new Map<string, number>();
@@ -82,15 +84,20 @@ function resolveLauncherArchiveMeta(payload: Record<string, unknown>, receivedAt
   return { archiveDateVn: rawDate, eventTimeUnverified: false };
 }
 
-function json(payload: unknown, status = 200): Response {
+function json(payload: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
   return new Response(JSON.stringify(payload, null, 2), {
     status,
     headers: {
       "content-type": "application/json; charset=utf-8",
       "cache-control": "no-store",
       "x-content-type-options": "nosniff",
+      ...(extraHeaders || {}),
     },
   });
+}
+
+function rawTrim(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
 }
 
 function text(value: unknown, max = 300): string {
@@ -126,7 +133,7 @@ async function processLauncherDiagnosticLog(
     const deviceKey = String(url.searchParams.get("device_key") || "").trim().toLowerCase();
     const bundleId = String(url.searchParams.get("bundle_id") || "").trim().toLowerCase();
     const contentSha256 = String(url.searchParams.get("content_sha256") || "").trim().toLowerCase();
-    if (!DEVICE_KEY_RE.test(deviceKey) || !/^[a-f0-9]{32,64}$/.test(bundleId)
+    if (!DEVICE_KEY_RE.test(deviceKey) || !BUNDLE_ID_RE.test(bundleId)
         || (contentSha256 && !/^[a-f0-9]{64}$/.test(contentSha256))) {
       return json({ error: "INVALID_LAUNCHER_RECEIPT_QUERY" }, 400);
     }
@@ -136,23 +143,83 @@ async function processLauncherDiagnosticLog(
     const core = env.INVENTORY_CORE.get(env.INVENTORY_CORE.idFromName(CORE_NAME));
     const query = `device_key=${encodeURIComponent(deviceKey)}&bundle_id=${encodeURIComponent(bundleId)}`
       + (contentSha256 ? `&content_sha256=${encodeURIComponent(contentSha256)}` : "");
-    const result = await core.fetch(
-      `https://inventory-core.internal/runtime-logs/launcher-archive-status?${query}`,
-    );
-    const receipt = await result.json() as { status?: string; archived?: boolean; content_verified?: boolean; error?: string };
+    let result: Response;
+    try {
+      result = await core.fetch(
+        `https://inventory-core.internal/runtime-logs/launcher-archive-status?${query}`,
+      );
+    } catch {
+      return json({
+        status: "UNAVAILABLE",
+        archived: false,
+        content_verified: false,
+        error: "LAUNCHER_LOG_STATUS_UNAVAILABLE",
+        retryable: true,
+      }, 503);
+    }
+    if (result.status === 404) {
+      return json({
+        status: "NOT_FOUND",
+        archived: false,
+        content_verified: false,
+        client_hash_supplied: Boolean(contentSha256),
+        stored_hash_present: false,
+        content_hash_state: "NOT_FOUND",
+        drive_evidence: "NOT_FOUND",
+      }, 404);
+    }
+    let receipt: {
+      status?: string;
+      archived?: boolean;
+      content_verified?: boolean;
+      client_hash_supplied?: boolean;
+      stored_hash_present?: boolean;
+      content_hash_state?: string;
+      drive_evidence?: string;
+      error?: string;
+    };
+    try {
+      receipt = await result.json() as typeof receipt;
+    } catch {
+      return json({
+        status: "UNAVAILABLE",
+        archived: false,
+        content_verified: false,
+        error: "LAUNCHER_LOG_STATUS_UNAVAILABLE",
+        retryable: true,
+      }, 503);
+    }
     if (result.status === 409) {
       return json({
         status: "CONFLICT",
         archived: false,
         content_verified: false,
+        client_hash_supplied: Boolean(contentSha256),
+        stored_hash_present: receipt.stored_hash_present === true,
+        content_hash_state: String(receipt.content_hash_state || "MISMATCH"),
+        drive_evidence: String(receipt.drive_evidence || "PENDING"),
         error: String(receipt.error || "LAUNCHER_LOG_CONTENT_MISMATCH"),
       }, 409);
     }
+    if (!result.ok) {
+      return json({
+        status: "UNAVAILABLE",
+        archived: false,
+        content_verified: false,
+        error: String(receipt.error || "LAUNCHER_LOG_STATUS_UNAVAILABLE"),
+        retryable: true,
+      }, 503);
+    }
+    const archived = receipt.archived === true;
     return json({
-      status: result.ok ? (receipt.archived === true ? "DRIVE_SYNCED" : "BUFFERED") : "NOT_FOUND",
-      archived: result.ok && receipt.archived === true,
-      content_verified: result.ok && receipt.content_verified === true,
-    }, result.status === 404 ? 404 : result.ok ? 200 : 503);
+      status: archived ? "DRIVE_SYNCED" : "BUFFERED",
+      archived,
+      content_verified: receipt.content_verified === true,
+      client_hash_supplied: Boolean(contentSha256),
+      stored_hash_present: receipt.stored_hash_present === true,
+      content_hash_state: String(receipt.content_hash_state || "UNCHECKED_CLIENT_HASH"),
+      drive_evidence: String(receipt.drive_evidence || (archived ? "DRIVE_SYNCED" : "PENDING")),
+    }, 200);
   }
   if (request.method !== "POST" || url.pathname !== "/api/pda/launcher/logs") return null;
 
@@ -185,17 +252,25 @@ async function processLauncherDiagnosticLog(
 
   const device = record(input.device);
   const payload = record(input.payload);
-  const deviceKey = text(device.device_key, 64).toLowerCase();
-  const packageName = text(device.package, 120);
-  const boundaryId = text(input.boundary_id, 180);
+  // Validate raw trimmed identity and digest lengths BEFORE any slicing so 65+ char inputs are rejected.
+  const deviceKey = rawTrim(device.device_key).toLowerCase();
+  const packageName = rawTrim(device.package);
+  const boundaryId = rawTrim(input.boundary_id);
   const generatedAt = text(input.generated_at, 80);
-  const contentSha256 = text(input.content_sha256, 64).toLowerCase();
+  const rawBundlePresent = input.bundle_id !== undefined && input.bundle_id !== null && String(input.bundle_id).trim() !== "";
+  const bundleId = rawTrim(input.bundle_id).toLowerCase();
+  const rawContentShaPresent = input.content_sha256 !== undefined && input.content_sha256 !== null && String(input.content_sha256).trim() !== "";
+  const contentSha256 = rawTrim(input.content_sha256).toLowerCase();
 
   if (!DEVICE_KEY_RE.test(deviceKey)
       || packageName !== "vn.supra.pdalauncher"
       || !BOUNDARY_RE.test(boundaryId)
-      || (contentSha256 && !/^[a-f0-9]{64}$/.test(contentSha256))) {
+      || (rawBundlePresent && !BUNDLE_ID_RE.test(bundleId))
+      || (rawContentShaPresent && !/^[a-f0-9]{64}$/.test(contentSha256))) {
     return json({ error: "INVALID_LAUNCHER_LOG_IDENTITY" }, 400);
+  }
+  if (Array.isArray(payload.events) && payload.events.length > MAX_LAUNCHER_EVENTS) {
+    return json({ error: "LAUNCHER_LOG_TOO_MANY_EVENTS", max_events: MAX_LAUNCHER_EVENTS }, 400);
   }
 
   if (!(await isRegisteredDevice(env, deviceKey))) {
@@ -204,7 +279,14 @@ async function processLauncherDiagnosticLog(
 
   const now = Date.now();
   const previous = lastUploadByDevice.get(deviceKey) || 0;
-  if (now - previous < 30_000) return json({ error: "LAUNCHER_LOG_RATE_LIMITED" }, 429);
+  if (now - previous < 30_000) {
+    const retryAfterSeconds = Math.max(1, Math.ceil((30_000 - (now - previous)) / 1000));
+    return json(
+      { error: "LAUNCHER_LOG_RATE_LIMITED", retry_after_seconds: retryAfterSeconds },
+      429,
+      { "retry-after": String(retryAfterSeconds) },
+    );
+  }
   lastUploadByDevice.set(deviceKey, now);
   if (lastUploadByDevice.size > 512) {
     const cutoff = now - 12 * 60 * 60_000;
@@ -233,7 +315,7 @@ async function processLauncherDiagnosticLog(
         severity: text(input.severity, 16).toUpperCase() === "ERROR" ? "ERROR" : "INFO",
         reason: scrubLauncherString(text(input.reason, 120)) || "launcher_daily_diagnostic",
         generated_at: eventTimeUnverified ? new Date(now).toISOString() : generatedAt,
-        bundle_id: text(input.bundle_id, 64),
+        bundle_id: bundleId,
         boundary_id: boundaryId,
         trace_id: scrubLauncherString(text(input.trace_id, 180)),
         device: {
@@ -276,6 +358,8 @@ async function processLauncherDiagnosticLog(
       status: archived ? "DRIVE_SYNCED" : "BUFFERED",
       archived,
       archive_status: String(result.archive_status || "DEFERRED"),
+      ...(bundleId ? { bundle_id: bundleId } : {}),
+      drive_evidence: archived ? "DRIVE_SYNCED" : "PENDING",
     }, archived ? 200 : 202);
   } catch (error) {
     const msg = error instanceof Error ? error.message : "";

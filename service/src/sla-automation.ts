@@ -1,5 +1,6 @@
 import { mealAdjustedDeadline, dueMealDefaults, dueMealPrompts, nextMealPromptMs } from "./meal-break-core";
 import { processD167OverdueReminders, processD167DayClose, nextD167OverdueAlarmMs } from "./d167-overdue-core";
+import { nextPickerRevokeAlarmMs } from "./pda-manager-relay";
 
 type SqlRow = Record<string, SqlStorageValue>;
 
@@ -859,6 +860,8 @@ export async function scheduleNextOperationalAlarm(state: DurableObjectState): P
   if (nextPrompt != null) candidates.push(nextPrompt);
   const nextOverdue = nextD167OverdueAlarmMs(state);
   if (nextOverdue != null) candidates.push(nextOverdue);
+  const nextPickerRevoke = nextPickerRevokeAlarmMs(state);
+  if (nextPickerRevoke != null) candidates.push(nextPickerRevoke);
   if (!candidates.length) {
     await state.storage.deleteAlarm();
     return;
