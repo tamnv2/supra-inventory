@@ -144,6 +144,13 @@ namespace SupraInventoryRelayAgent
             CheckEnvelope(root);
             object data;
             if (!root.TryGetValue("Data",out data)) data=root;
+            if (data==null)
+            {
+                int? emptyTotal=null;
+                CheckTotal(root,1,0,ref emptyTotal);
+                if (emptyTotal!=0) throw new InvalidDataException();
+                return new List<string>();
+            }
             var envelope = data as Dictionary<string,object>;
             if (envelope != null)
             {
@@ -184,7 +191,8 @@ namespace SupraInventoryRelayAgent
                 Uri.EscapeDataString(json.Serialize(new {CreatedDate="desc"}));
             var response=Send(ListPath,query,null,null,size==1);
             var rows=DecodePage(response);
-            CheckTotal(response,page,rows.Count,ref total,size);
+            // A server may impose a minimum page size. Only the probe can accept a larger validated page.
+            if (size!=1 || rows.Count<=1) CheckTotal(response,page,rows.Count,ref total,size);
             return rows;
         }
 

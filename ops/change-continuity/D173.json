@@ -12553,7 +12553,7 @@
   },
   {
    "id": "D173-E551",
-   "date_vn": "2026-12-29",
+   "date_vn": "2026-12-30",
    "kind": "OWNER_COMMAND",
    "owner_approval": true,
    "topic": "Agent199 repairs v198 HY1 field failure. Accept curl --url and positional HTTPS. Validate one record, distinguish HTTP, timeout and payload errors. Owner authorizes Agent-only Beta OTA. Live retest pending.",
@@ -12565,7 +12565,7 @@
     "81562a85 run 52565862726: 21 offline checks, build and startup passed. Four historical failures D169, E084, E149, E192 retained. Owner subsequently authorizes Agent198 Beta OTA and moves live testing after release. Require exact protected merge, version/hash readback, unchanged Host14 and v197 rollback. FIELD and OWNER pending.",
     "Preflight run 52568006781 exposed stale dispatch markers for prior search, dashboard, Host12 and operational layout. Match v198 against incident recovery, Host14, event-driven sync and current UI. Local D126 script passed. Retain dispatch and PR checks.",
     "PR1078 head f2362d76fa8031e41611b2caddb9307481923a97 Windows 52568728200 and HY1 52568729554 PASS. 22 success, 27 skipped, four inherited failures as above. Merge 77abef31229a6ca9b530c7179ca9c9f67bd81d8f. Dispatch 52569237028 succeeded. relay-agent-v198 release 502720044 and inventory-channel EXE 8970752 bytes SHA256 6abbea3e9286accd44cdb22bc0212e92074f81a2448ac4cb4fb94e805dbffe57. Tag, manifest, payload and checksum read back. Host14 unchanged. No Stable change, field or Owner acceptance.",
-    "2026-12-30 Owner FIELD FAIL v198. Confirmed --url parse failure. Generic error after positional parse on VPS. No server trace, actual cause unverified. PR1080 repairs parsing, request compatibility, validation and diagnostics. Local 39 offline checks passed. Prior v198 retained for rollback."
+    "2026-12-30 Owner FIELD FAIL v198. Confirmed --url parse failure. Generic error after positional parse on VPS. No server trace, actual cause unverified. PR1080 repairs parsing, request compatibility, validation and diagnostics. Initial af30f47 continuity guard found stale entry date. Align checkpoint and entry. Preserve v198 spec and include empty list cases. Local 42 offline checks passed. Prior v198 retained for rollback."
    ],
    "next_action": "Verify PR1080 exact CI, merge, dispatch Agent199 OTA, verify tag/channel. Owner retest on VPS.",
    "evidence": "relay-agent/Hy1PicklistClient.cs; relay-agent/D173E551Hy1Queue.cs; tests/Hy1Offline.cs"

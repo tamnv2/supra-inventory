@@ -68,6 +68,9 @@ class Hy1Offline
         foreach(int code in new[]{401,403,407,429,500})
             Assert(Hy1PicklistClient.Describe(Hy1PicklistClient.HttpError(code)).Contains(code.ToString()));
         Assert(!Hy1PicklistClient.Describe(new Exception("private")).Contains("private"));
+        Assert(Hy1PicklistClient.DecodePage(Page(@"{""Status"":true,""Data"":null,""TotalRecords"":0}")).Count==0);
+        Invalid(()=>Hy1PicklistClient.DecodePage(Page(@"{""Status"":true,""Data"":null}")));
+        Invalid(()=>Hy1PicklistClient.DecodePage(Page(@"{""Status"":false,""Data"":null,""TotalRecords"":0}")));
         Console.WriteLine("HY1 offline cases passed: "+checks);
     }
 }
