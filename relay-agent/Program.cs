@@ -1054,6 +1054,7 @@ namespace SupraInventoryRelayAgent
                 _trayMonitorTimer.Stop();
                 _logUploadTimer.Stop();
                 _afterHoursTimer.Stop();
+                DropApi();
                 try { if (_supraBrowser != null) _supraBrowser.Dispose(); } catch { }
                 _tray.Visible = false;
             };
@@ -1266,7 +1267,10 @@ namespace SupraInventoryRelayAgent
             _wmsWebToolbar.Controls.Add(_wmsWebToolbarTitle);
             _wmsWebToolbar.Resize += (s, e) => LayoutE143WebToolbar();
             webTabLayout.Controls.Add(_wmsWebToolbar, 0, 0);
-            webTabLayout.Controls.Add(_wmsWebViewport, 0, 1);
+            var contentHost = new Panel { Dock=DockStyle.Fill, Margin=Padding.Empty };
+            contentHost.Controls.Add(_wmsWebViewport);
+            contentHost.Controls.Add(_apiPage);
+            webTabLayout.Controls.Add(contentHost, 0, 1);
             _wmsWebTab.Controls.Add(webTabLayout);
             _wmsWebViewport.Resize += (s, e) => SizeEmbeddedWmsViewport();
             _mainTabs.TabPages.Add(_wmsWebTab);
@@ -1563,6 +1567,7 @@ namespace SupraInventoryRelayAgent
             _wmsWebToolbar.Controls.Add(_wmsLogout);
             E141InitWebMonitorButton();
             InitE196BrowserSessionButton();
+            InitHy1Mode();
             LayoutE143WebToolbar();
             _wmsTest.SetBounds(162, 110, 108, 30);
             _wmsTest.Text = "Kiểm tra";
@@ -3195,16 +3200,18 @@ namespace SupraInventoryRelayAgent
 
         private bool D173E140IsWebLoginRequired()
         {
-            return _d173E140WebLoginRequired;
+            return !_apiMode && _d173E140WebLoginRequired;
         }
 
         private bool D173E140IsWebUnavailable()
         {
+            if (_apiMode) return !ApiReady();
             return _d173E140WebUnavailable || _e278ConfirmDegraded;
         }
 
         private bool HasReadyConfirmBrowser()
         {
+            if (_apiMode) return ApiReady();
             return _supraBrowserReady && !_e278ConfirmDegraded &&
                    Interlocked.CompareExchange(ref _browserStorageMigrationRunning, 0, 0) == 0 &&
                    Interlocked.CompareExchange(ref _e196BrowserResetRunning, 0, 0) == 0;
@@ -3377,7 +3384,8 @@ namespace SupraInventoryRelayAgent
             _e196ClearBrowserSession.Enabled = authenticated && !desktopMode &&
                 Interlocked.CompareExchange(ref _e196BrowserResetRunning, 0, 0) == 0;
             E141RefreshMonitorUi();
-            if (agentMode && ready && _mainTabs.SelectedTab == _wmsWebTab)
+            RenderApi();
+            if (!_apiMode && agentMode && ready && _mainTabs.SelectedTab == _wmsWebTab)
                 D173E196ScheduleVisualProbe("DOM_READY");
             UpdateD129PicklistReadinessUi();
             UpdateD150PrimaryTakeoverButton();
@@ -3690,7 +3698,7 @@ namespace SupraInventoryRelayAgent
                 if (!HasReadyConfirmBrowser())
                     throw new InvalidOperationException("Web Confirm chưa sẵn sàng. Hãy mở Trình duyệt Agent hoặc Trình duyệt Desktop và đăng nhập Supra.");
 
-                var result = _supraBrowser.SearchMany(queries, true);
+                var result = _apiMode ? ManualApiSearch(queries) : _supraBrowser.SearchMany(queries, true);
                 MarkD157WmsProof();
                 Ui(() => RecordD173LocalAgentActivity("Tìm kiếm PickList"));
                 // E103: reuse the same DOM scan's exact full-PL candidate list.
@@ -3900,7 +3908,10 @@ namespace SupraInventoryRelayAgent
                     try
                     {
                         var suffix = code.Substring(2);
-                        var lookup = _supraBrowser.SearchMany(new[] { suffix }, true, false, false);
+                        if (_apiMode) status=ManualApiConfirm(code,appSession);
+                    else
+                    {
+                    var lookup = _supraBrowser.SearchMany(new[] { suffix }, true, false, false);
                         List<string> candidates;
                         if (!lookup.Candidates.TryGetValue(suffix, out candidates) || candidates == null)
                             candidates = new List<string>();
@@ -3920,6 +3931,7 @@ namespace SupraInventoryRelayAgent
                                 _supraBrowser.VerifyExactAlreadyConfirmedReadOnly(code, suffix))
                                 status = "ALREADY_CONFIRMED";
                         }
+                    }
                     }
                     catch (Exception ex)
                     {
@@ -4184,7 +4196,7 @@ namespace SupraInventoryRelayAgent
         private void EnsureD128BrowserReadyPath()
         {
             if (Interlocked.CompareExchange(ref _e196BrowserResetRunning, 0, 0) != 0) return;
-            if (_supraBrowser == null || _supraBrowser.IsDesktopSelected()) return;
+            if (_apiMode || _supraBrowser == null || _supraBrowser.IsDesktopSelected()) return;
             if (_autoAgentBrowserSuppressedByUser) return;
             if (!AgentBrowserBundle.SnapshotStatus().Ready) return;
             if (!string.Equals(_supraBrowserState, "NOT_OPEN", StringComparison.Ordinal))
@@ -4215,8 +4227,7 @@ namespace SupraInventoryRelayAgent
                     _supraBrowserState == "NOT_OPEN" ||
                     _supraBrowserState == "DASHBOARD_ACCESS_FAILED" ||
                     _supraBrowserState == "CONFIRM_RETRY_EXHAUSTED";
-                E278ObserveWebHealth(state);
-                E141ObserveWeb(state);
+                if (!_apiMode) { E278ObserveWebHealth(state); E141ObserveWeb(state); }
                 Ui(() =>
                 {
                     UpdateD129SupraUi(state);
@@ -4225,7 +4236,7 @@ namespace SupraInventoryRelayAgent
                         // E149: re-parent even after a previously attached Host was
                         // replaced while the old placeholder stayed invisible.
                         SizeEmbeddedWmsViewport();
-                        if (state.LoginMarkerDetected && HasAgentSession() &&
+                        if (!_apiMode && state.LoginMarkerDetected && HasAgentSession() &&
                             !_d173E149WmsLoginPromptShown)
                         {
                             _d173E149WmsLoginPromptShown = true;
@@ -4414,11 +4425,17 @@ namespace SupraInventoryRelayAgent
             var resetWidth = measure(_e196ClearBrowserSession);
             var protectWidth = measure(_wmsLogout);
             var monitorWidth = monitor ? measure(_e141WebMonitorButton) : 0;
-            var total = resetWidth + protectWidth + (monitor ? monitorWidth + gap : 0) + gap;
+            var modeWidth = IsHy1Operator() ? 112 : 0;
+            var total = modeWidth + resetWidth + protectWidth + (monitor ? monitorWidth + gap : 0) + gap;
             // Keep all actions on a single row; no overlapping anchors at HD/HD+.
             var x = Math.Max(4, width - 12 - total);
             SetD173BoundsIfChanged(_e196ClearBrowserSession, x, 6, resetWidth, 31);
             x += resetWidth + gap;
+            if (modeWidth > 0)
+            {
+                SetD173BoundsIfChanged(_confirmMode,x,8,modeWidth-gap,29);
+                x += modeWidth;
+            }
             if (monitor)
             {
                 SetD173BoundsIfChanged(_e141WebMonitorButton, x, 6, monitorWidth, 31);
@@ -4433,6 +4450,7 @@ namespace SupraInventoryRelayAgent
 
         private void SizeEmbeddedWmsViewport()
         {
+            if (_apiMode) return;
             if (_supraBrowser == null ||
                 !_supraBrowser.IsAgentOwnedMode() || !_supraBrowser.HasActiveBrowser())
                 return;
@@ -4464,6 +4482,7 @@ namespace SupraInventoryRelayAgent
 
         private void ActivateEmbeddedWmsTab()
         {
+            if (_apiMode) { RenderApi(); return; }
             if (_mainTabs.SelectedTab != _wmsWebTab) return;
             _wmsWebEmpty.Text = "Đang kết nối trình duyệt Agent vào cửa sổ...";
             _wmsWebEmpty.Visible = true;
@@ -4665,6 +4684,7 @@ namespace SupraInventoryRelayAgent
             {
                 ClearStoredSession();
                 lock (_sessionLock) _session = null;
+            DropApi(); _apiMode=false; Ui(() => { _apiText.Clear(); _apiText.ClearUndo(); RenderApi(); });
                 Ui(() =>
                 {
                     _identity.Text = "Agent: cần đăng nhập quản trị";
@@ -5011,6 +5031,7 @@ namespace SupraInventoryRelayAgent
             try { StopD134AgentSync(); } catch { }
             try { if (releasing != null) _agentSessionGate.Release(releasing, _agentInstanceId); } catch { }
             lock (_sessionLock) _session = null;
+            DropApi(); _apiMode=false; Ui(() => { _apiText.Clear(); _apiText.ClearUndo(); RenderApi(); });
             ResetD173LocalAgentActivity();
             ClearStoredSession();
             AgentRuntimeGuard.MarkPlannedExit();
@@ -5500,6 +5521,7 @@ namespace SupraInventoryRelayAgent
 
         private bool ProbeSupraBrowserForTakeover()
         {
+            if (_apiMode) return ApiReady();
             // Preserve the accepted v90 automatic failover latency path. D157 real-F5
             // proof is injected separately and is used only for operator-targeted handoff.
             try
@@ -5669,6 +5691,7 @@ namespace SupraInventoryRelayAgent
             try { StopListening(); } catch { }
             try { StopD134AgentSync(); } catch { }
             lock (_sessionLock) _session = null;
+            DropApi(); _apiMode=false; Ui(() => { _apiText.Clear(); _apiText.ClearUndo(); RenderApi(); });
             ClearStoredSession();
             try { if (File.Exists(ExitVerifierFile)) File.Delete(ExitVerifierFile); } catch { }
             Ui(() =>

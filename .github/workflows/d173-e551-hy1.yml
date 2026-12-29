@@ -1,0 +1,34 @@
+name: D173 E551 Agent HY1 offline verification
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'relay-agent/**'
+      - 'tests/Hy1Offline.cs'
+      - '.github/workflows/d173-e551-hy1.yml'
+permissions:
+  contents: read
+concurrency:
+  group: hy1-source-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  verify-hy1:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '8.0.x'
+      - name: Offline HY1 validation without WMS access
+        shell: pwsh
+        run: |
+          $compiler = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          & $compiler /nologo /r:System.Web.Extensions.dll /out:hy1-test.exe relay-agent\Hy1PicklistClient.cs tests\Hy1Offline.cs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\hy1-test.exe
+      - name: Build the integrated Agent
+        run: dotnet build relay-agent/SupraInventoryRelayAgent.csproj -c Release --nologo

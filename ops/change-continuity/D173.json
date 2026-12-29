@@ -3,16 +3,16 @@
  "project_key": "supra-inventory",
  "source_repo": "tamnv2/supra-inventory",
  "change_id": "D173",
- "working_branch": "chore/unblock-future-upgrades-and-prune-workflows",
- "pr": 1054,
+ "working_branch": "feat/d173-e551-vps-hy1-confirm",
+ "pr": null,
  "accepted_base": "D171_LIMITED_OWNER_PASS",
  "last_checkpoint": {
-  "id": "D173-E550",
-  "date_vn": "2026-12-20",
-  "summary": "Pruned 18 obsolete workflows and replaced the four per-release hardcoded upgrade traps with Owner-gated dynamic routes; control-plane only, no live deploy.",
-  "status": "CONTROL_PLANE_ONLY_PR_OPEN__OWNER_GATED_DYNAMIC_ROUTES__NO_AUTO_MERGE__NO_LIVE_DEPLOY__D172_HOLD__STABLE_OWNER_GATED",
-  "branch": "chore/unblock-future-upgrades-and-prune-workflows",
-  "pr": 1054,
+  "id": "D173-E551",
+  "date_vn": "2026-12-29",
+  "summary": "Agent 198 VPS-only HY1 serial PickList confirmation or default Website; D126 remains for all other users. Owner reports WMS permission. Code and CI only, no live operation.",
+  "status": "CODE_REVIEW__CI_AND_FIELD_PENDING__NO_RELEASE",
+  "branch": "feat/d173-e551-vps-hy1-confirm",
+  "pr": null,
   "field_pass": false,
   "owner_pass": false
  },
@@ -12550,6 +12550,21 @@
    ],
    "next_action": "Verify exact-head PR checks, then merge only with explicit Owner approval; no live deployment follows from this change.",
    "evidence": "tools/release_authorization.py; tools/pda_manager_generic_release_gate.py; tools/d173_clean_upgrade_routes_test.py; tests/d173-clean-upgrade-routes.test.mjs"
+  },
+  {
+   "id": "D173-E551",
+   "date_vn": "2026-12-29",
+   "kind": "OWNER_COMMAND",
+   "owner_approval": true,
+   "topic": "Agent 198 VPS-only HY1 serial PickList confirmation or default Website; D126 remains for all other users. Owner reports WMS permission. Code and CI only, no live operation.",
+   "status": "CODE_REVIEW__CI_AND_FIELD_PENDING__NO_RELEASE",
+   "facts": [
+    "Base 65b69296664f59d43230a152a513e2b15ca83c92; PR1033 merged and relay-agent-v197 published. No new release or acceptance.",
+    "Operator-entered HY1 text in memory only. Existing WMS host. Single-code POST behind PRIMARY, no automatic retry on unknown response. Separate weekly operations and SKU grants unchanged.",
+    "Local offline checks cover input, HY1 and ambiguous resolution. No real WMS call or field test. Verify HA, timing, session expiry, mixed fleet and result schema before release."
+   ],
+   "next_action": "Review exact CI, then controlled field validation and separate release decision.",
+   "evidence": "relay-agent/Hy1PicklistClient.cs; relay-agent/D173E551Hy1Queue.cs; tests/Hy1Offline.cs"
   }
  ],
  "resume": {

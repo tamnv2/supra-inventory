@@ -5685,3 +5685,12 @@ Approved D172-only scope: (1) clear-all Ghi nhận Rớt with 2-step app confirm
 Owner reported field error `Service lỗi HTTP 500 [OBPP_REQUEST_FAILED]` after updating Android OBPP to `v13` (`1.0.13`) and explicitly approved code and Worker-only deployment: “Ok chốt chạy code và triển khai”.
 
 Root cause: Production `InventoryCore` SQLite satisfied `service/src/core.ts::isExistingSchemaReady()` and skipped `initializeObppSchema()`, leaving `obpp_delete_ops` and `obpp_outbox.op_id` absent after D172-E065 deployment. Approved isolated fix adds an in-module `ensureObppSchema()` + read-only `isObppSchemaReady()` + RAM `WeakSet` guard inside `service/src/obpp1291-core.ts` only (no edit to shared `service/src/core.ts`, no D173/PDA/Web/Agent/Stable change, no new provider resource/secret, no data reset, signed Android `obpp1291-v13` unchanged). Requires exact-head CI, Worker-only `D172-E066_WORKER_ONLY:` release gate denying Android publication, and live Worker health/status readback. FIELD/OWNER PASS remains false; D172 remains PENDING/HOLD.
+
+## D173-E551 — HY1 PickList / 2026-12-29
+
+Owner confirms WMS integration permission. This is a code-only scoped exception to D126 for the authenticated Windows Agent VPS account. Website remains the default. No release, provider configuration, real orders, or wider credential use is authorized by this change.
+
+- Only VPS may select API on the Confirm toolbar. Parse pasted cURL as data, never execute or persist it. Require HY1 and a successful read against the registered host. Re-enter on failure or logout. Do not forward session data to logs, cloud or another process.
+- Preserve Website and SKU behavior. Use a single API lane, resolve exact PL from complete data, return choices for ambiguous suffixes. No batch POST. Check PRIMARY and generation immediately before each confirmation. A success requires a positive WMS business response.
+- Repeat successes use a two-minute full-code cache from v45. Fourth confirmed miss or fourth repeated rejected input in 60 seconds uses existing 5/30/60 minute lock escalation. Technical failures and ambiguity do not count. Pre-submit API failure allows ready Website standby to take over. Unknown POST results must never be treated as safe retries.
+- Before release verify current authorized HY1 contract, Windows UI, expiry, replay protection across process loss, failover including ACK loss, load within existing deadlines, signed distribution and rollback. No FIELD or OWNER PASS inferred.

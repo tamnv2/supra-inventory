@@ -31,7 +31,7 @@
  "project_key": "supra-inventory",
  "repository": "tamnv2/supra-inventory",
  "snapshot_kind": "DERIVED_READ_OPTIMIZED_INDEX__VERIFY_AGAINST_LIVE_GITHUB",
- "as_of_vn": "2026-12-20",
+ "as_of_vn": "2026-12-29",
  "accepted_base_change_id": "D171",
  "active_change_id": "D173",
  "pending_web_rollback": {
@@ -46,15 +46,15 @@
   "release_run_id": 44900247227
  },
  "current_governance_work": {
-  "checkpoint_id": "D173-E550",
-  "pr": 1054,
-  "branch": "chore/unblock-future-upgrades-and-prune-workflows",
-  "status": "PR_OPEN__CONTROL_PLANE_ONLY__OWNER_GATED_DYNAMIC_RELEASE_ROUTES__NO_AUTO_MERGE__NO_LIVE_DEPLOY__D172_HOLD__STABLE_OWNER_GATED",
+  "checkpoint_id": "D173-E551",
+  "pr": null,
+  "branch": "feat/d173-e551-vps-hy1-confirm",
+  "status": "CODE_REVIEW__CI_AND_FIELD_PENDING__NO_RELEASE",
   "owner_code_approved": true,
   "owner_release_approved": false,
   "field_pass": false,
   "owner_pass": false,
-  "scope": "Owner-authorized cleanup: prune 18 obsolete workflows and replace the four per-release hardcoded upgrade traps with Owner-gated dynamic routes. Control-plane only; no application code, no auto-merge, no live deployment."
+  "scope": "Agent 198 VPS-only HY1 serial PickList confirmation or default Website; D126 remains for all other users. Owner reports WMS permission. Code and CI only, no live operation."
  },
  "web3311_release_candidate": {
   "change_id": "D173-E223",
