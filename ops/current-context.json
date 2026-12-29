@@ -49,12 +49,12 @@
   "checkpoint_id": "D173-E551",
   "pr": 1078,
   "branch": "feat/d173-e551-vps-hy1-confirm",
-  "status": "CODE_REVIEW__CI_AND_FIELD_PENDING__NO_RELEASE",
+  "status": "AGENT198_OTA_APPROVED__CI_AND_DISPATCH_REQUIRED__FIELD_PENDING",
   "owner_code_approved": true,
-  "owner_release_approved": false,
+  "owner_release_approved": true,
   "field_pass": false,
   "owner_pass": false,
-  "scope": "Agent 198 VPS-only HY1 serial PickList confirmation or default Website; D126 remains for all other users. Owner reports WMS permission. Code and CI only, no live operation."
+  "scope": "Agent 198 VPS-only HY1 serial PickList confirmation or default Website; D126 remains for all other users. Owner reports WMS permission. Owner approved Agent198 Beta OTA via exact main SHA dispatch. Owner will test after publication."
  },
  "web3311_release_candidate": {
   "change_id": "D173-E223",

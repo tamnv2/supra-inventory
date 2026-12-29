@@ -5688,9 +5688,9 @@ Root cause: Production `InventoryCore` SQLite satisfied `service/src/core.ts::is
 
 ## D173-E551 — HY1 PickList / 2026-12-29
 
-Owner confirms WMS integration permission. This is a code-only scoped exception to D126 for the authenticated Windows Agent VPS account. Website remains the default. No release, provider configuration, real orders, or wider credential use is authorized by this change.
+Owner confirms WMS integration permission. This is a scoped Agent198 exception to D126 for the authenticated Windows Agent VPS account. Website remains the default. Owner authorizes protected merge and Agent198 Beta OTA only via workflow_dispatch with exact main SHA. No provider changes, automated live order tests, Stable promotion or wider credential use.
 
 - Only VPS may select API on the Confirm toolbar. Parse pasted cURL as data, never execute or persist it. Require HY1 and a successful read against the registered host. Re-enter on failure or logout. Do not forward session data to logs, cloud or another process.
 - Preserve Website and SKU behavior. Use a single API lane, resolve exact PL from complete data, return choices for ambiguous suffixes. No batch POST. Check PRIMARY and generation immediately before each confirmation. A success requires a positive WMS business response.
 - Repeat successes use a two-minute full-code cache from v45. Fourth confirmed miss or fourth repeated rejected input in 60 seconds uses existing 5/30/60 minute lock escalation. Technical failures and ambiguity do not count. Pre-submit API failure allows ready Website standby to take over. Unknown POST results must never be treated as safe retries.
-- Before release verify current authorized HY1 contract, Windows UI, expiry, replay protection across process loss, failover including ACK loss, load within existing deadlines, signed distribution and rollback. No FIELD or OWNER PASS inferred.
+- Retain CI, Host14 and SHA-256 release readback with v197 rollback. Owner defers field testing until after OTA. Then verify current authorized HY1 contract, Windows UI, expiry, replay protection across process loss, failover including ACK loss, and load within existing deadlines. No FIELD or OWNER PASS inferred.

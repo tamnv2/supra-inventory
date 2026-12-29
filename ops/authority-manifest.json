@@ -261,7 +261,7 @@
   ],
   "active_working_change_id": "D173",
   "active_working_pr": 1078,
-  "ref_rule": "E551_CODE_ONLY__NO_AUTO_MERGE__NO_LIVE_DEPLOY",
+  "ref_rule": "E551_AGENT198_BETA_ONLY__PROTECTED_PR__EXACT_MAIN_DISPATCH",
   "freshness": "2026_12_29_E551",
   "conflict_rule": "E126_OWNER_DOCS_BACKLOG_ONLY__NO_CODE_OR_RELEASE__E125_AGENT165_TECH_PASS_UNCHANGED__D172_HOLD__STABLE_OWNER_GATED",
   "d172_isolated_exception": {
@@ -507,7 +507,7 @@
    "stable": "OWNER_GATED",
    "owner_command": "2026-11-10_YEU_CAU_PHAT_HANH"
   },
-  "working_pr_lifecycle": "CODE_REVIEW__CI_AND_FIELD_PENDING__NO_RELEASE",
+  "working_pr_lifecycle": "AGENT198_OTA_APPROVED__CI_AND_DISPATCH_REQUIRED__FIELD_PENDING",
   "cleanup_branch": "chore/d173-e540-cancellation-receipt",
   "agent_lite": {
    "branch": "feat/d173-e541-agent-lite",

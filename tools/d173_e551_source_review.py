@@ -48,7 +48,7 @@ changed = set(git("diff", "--no-renames", "--name-only", pr["base"]["sha"], "HEA
 require(changed == allowed, "scope: " + str(sorted(changed ^ allowed)))
 state = json.loads(read("ops/project-state.json"))["d173_e551_hy1"]
 require(state["pr"] == 1078 and state["owner_code_approved"] is True and
-        state["owner_release_approved"] is False and state["target_version"] == 198, "authorization")
+        state["owner_release_approved"] is True and state["owner_pass"] is False and state["field_pass"] is False and state["target_version"] == 198, "authorization")
 require(read("relay-agent/VERSION").strip()=="198" and "AgentBuild = 198;" in read("relay-agent/AgentConfig.cs"), "version")
 require("VerifyPrimaryBeforeMutation" in read("relay-agent/D173E551Hy1Queue.cs") and
         "FirestoreVpsReclaim.IsVps" in read("relay-agent/D173E551Hy1Mode.cs"), "identity/fence")

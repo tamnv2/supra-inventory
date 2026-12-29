@@ -1,11 +1,11 @@
 {
   "d173_e551_hy1": {
-   "summary": "Agent 198 VPS-only HY1 serial PickList confirmation or default Website; D126 remains for all other users. Owner reports WMS permission. Code and CI only, no live operation.",
-   "status": "CODE_REVIEW__CI_AND_FIELD_PENDING__NO_RELEASE",
+   "summary": "Agent 198 VPS-only HY1 serial PickList confirmation or default Website; D126 remains for all other users. Owner reports WMS permission. Owner approved Agent198 Beta OTA via exact main SHA dispatch. Owner will test after publication.",
+   "status": "AGENT198_OTA_APPROVED__CI_AND_DISPATCH_REQUIRED__FIELD_PENDING",
    "pr": 1078,
    "branch": "feat/d173-e551-vps-hy1-confirm",
    "owner_code_approved": true,
-   "owner_release_approved": false,
+   "owner_release_approved": true,
    "target_version": 198,
    "base": "65b69296664f59d43230a152a513e2b15ca83c92",
    "owner_pass": false,
@@ -8136,12 +8136,12 @@
     "checkpoint_date_vn": "2026-12-29",
     "capture_policy": "AGGREGATE_ALL_MATERIAL_FACTS_IN_ATOMIC_BATCH__VERIFY_READBACK__NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
-    "owner_release_gate": "E551_CODE_ONLY_NO_DEPLOY",
+    "owner_release_gate": "E551_AGENT198_BETA_OTA_OWNER_APPROVED_EXACT_SHA",
     "repo_not_available": "REPO_NOT_VERIFIED__NO_INFERRED_STATUS_OR_MUTATION",
     "write_not_available": "CHECKPOINT_NOT_SAVED__DO_NOT_CLAIM_DURABLE",
     "working_pr": 1078,
     "active_working_branch": "feat/d173-e551-vps-hy1-confirm",
-    "working_pr_lifecycle": "CODE_REVIEW__CI_AND_FIELD_PENDING__NO_RELEASE",
+    "working_pr_lifecycle": "AGENT198_OTA_APPROVED__CI_AND_DISPATCH_REQUIRED__FIELD_PENDING",
     "cleanup_branch": "chore/d173-e540-cancellation-receipt"
   },
   "d167_web_visual_layout_20261012": {
