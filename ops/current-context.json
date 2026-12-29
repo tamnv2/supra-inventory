@@ -49,7 +49,7 @@
   "checkpoint_id": "D173-E551",
   "pr": 1078,
   "branch": "feat/d173-e551-vps-hy1-confirm",
-  "status": "AGENT198_OTA_APPROVED__CI_AND_DISPATCH_REQUIRED__FIELD_PENDING",
+  "status": "AGENT198_BETA_OTA_VERIFIED__FIELD_OWNER_PENDING",
   "owner_code_approved": true,
   "owner_release_approved": true,
   "field_pass": false,
