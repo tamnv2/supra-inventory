@@ -1138,3 +1138,7 @@ Owner confirms WMS integration permission. This is a scoped Agent198 exception t
 ## D173-E551 — Agent199 / 2026-12-30
 
 Agent199 repairs v198 HY1 field failure. Accept curl --url and positional HTTPS. Validate one record, distinguish HTTP, timeout and payload errors. Owner authorizes Agent-only Beta OTA. Live retest pending. No new endpoint, no session persistence. Retain VPS and HY1 checks, single exact confirmation, Host14 and v198 rollback. Do not infer the cause of a masked server error without field evidence.
+
+## D173-E551 — Agent200 / 2026-12-30
+
+Agent200 fixes v199 FIELD FAIL. Owner approves the registered read-only HY1 warehouse zones GET to validate VPS sessions independently of pending Picklists and Agent-only Beta OTA after CI. This supersedes list-based login. A successful WMS status is required. No order or zone rows required. Check Picklist data only for actual work. Empty or malformed lists cannot authorize a POST or increment Picker lock counts. Keep Host14 and rollback to v199. FIELD and Owner acceptance pending.

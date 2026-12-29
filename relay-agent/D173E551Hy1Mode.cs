@@ -157,7 +157,7 @@ namespace SupraInventoryRelayAgent
             if (!_apiMode || !IsHy1Operator() || _apiChecking || _hy1!=null) return;
             var epoch=Interlocked.Increment(ref _apiEpoch);
             _apiChecking=true;
-            _apiMessage="Đang kiểm tra phiên HY1…";
+            _apiMessage="Đang xác thực phiên HY1 với WMS…";
             RenderApi();
             Hy1PicklistClient next=null;
             try
@@ -174,7 +174,7 @@ namespace SupraInventoryRelayAgent
                     _hy1=next;
                 }
                 next=null;
-                _apiMessage="Phiên API HY1 hợp lệ.";
+                _apiMessage="Phiên API HY1 hợp lệ. Không cần có Picklist để đăng nhập.";
             }
             catch (Exception error) { _apiMessage=Hy1PicklistClient.Describe(error); }
             finally

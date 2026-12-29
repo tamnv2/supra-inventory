@@ -71,6 +71,25 @@ class Hy1Offline
         Assert(Hy1PicklistClient.DecodePage(Page(@"{""Status"":true,""Data"":null,""TotalRecords"":0}")).Count==0);
         Invalid(()=>Hy1PicklistClient.DecodePage(Page(@"{""Status"":true,""Data"":null}")));
         Invalid(()=>Hy1PicklistClient.DecodePage(Page(@"{""Status"":false,""Data"":null,""TotalRecords"":0}")));
+        Hy1PicklistClient.CheckSession(Page(@"{""Status"":true}")); checks++;
+        Hy1PicklistClient.CheckSession(Page(@"{""Status"":true,""Data"":null}")); checks++;
+        Hy1PicklistClient.CheckSession(Page(@"{""Status"":true,""Data"":[]}")); checks++;
+        Hy1PicklistClient.CheckSession(Page(@"{""success"":true,""Data"":{}}")); checks++;
+        Hy1PicklistClient.CheckSession(Page(@"{""Status"":true,""Data"":[{""ZoneCode"":""Z1""}]}")); checks++;
+        Hy1PicklistClient.CheckSession(Page(@"{""Status"":true,""Data"":{""Items"":[]}}")); checks++;
+        Hy1PicklistClient.CheckSession(Page(@"{""Status"":""true"",""WarehouseCode"":""HY1""}")); checks++;
+        Invalid(()=>Hy1PicklistClient.CheckSession(Page(@"{}")));
+        Invalid(()=>Hy1PicklistClient.CheckSession(Page(@"{""Status"":false}")));
+        Invalid(()=>Hy1PicklistClient.CheckSession(Page(@"{""Success"":false,""Data"":[]}")));
+        Invalid(()=>Hy1PicklistClient.CheckSession(Page(@"{""Status"":true,""Success"":false}")));
+        Invalid(()=>Hy1PicklistClient.CheckSession(Page(@"{""Status"":true,""Error"":""denied""}")));
+        Invalid(()=>Hy1PicklistClient.CheckSession(Page(@"{""Status"":true,""WarehouseCode"":""HY2""}")));
+        Invalid(()=>Hy1PicklistClient.CheckSession(Page(@"{""Status"":true,""Data"":{""WarehouseCode"":""HY2""}}")));
+        Invalid(()=>Hy1PicklistClient.CheckSession(Page(@"{""Status"":true,""Data"":{""Success"":false}}")));
+        Invalid(()=>Hy1PicklistClient.CheckSession(Page(@"{""Data"":[]}")));
+        Invalid(()=>Hy1PicklistClient.CheckSession(Page(@"{""Status"":1}")));
+        Invalid(()=>Hy1PicklistClient.CheckSession(Page(@"{""Status"":true,""Data"":[{""WarehouseCode"":""HY2""}]}")));
+        Invalid(()=>Hy1PicklistClient.CheckSession(null));
         Console.WriteLine("HY1 offline cases passed: "+checks);
     }
 }

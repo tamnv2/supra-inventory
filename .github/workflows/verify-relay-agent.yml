@@ -532,7 +532,7 @@ jobs:
         run: python tools/d165_rtdb_ha_regression.py
 
       - name: D126 browser UI confirmation and protected regression guard
-        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.head_ref == 'fix/d173-e551-hy1-session-199')
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.head_ref == 'fix/d173-e551-hy1-auth-200')
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -604,7 +604,7 @@ jobs:
             'ProcessFirestoreConfirmationsD160',
             'D160_12S_MUTATION_FENCE',
             'WMS_DATA_UNAVAILABLE',
-            $(if ($releaseVersion -in @('198','199')) { 'SearchManyWithIncidentRecovery(eligible.Select(work => work.Suffix),' } else { 'SearchMany(eligible.Select(work => work.Suffix), true, false, false)' }),
+            $(if ($releaseVersion -in @('198','199','200')) { 'SearchManyWithIncidentRecovery(eligible.Select(work => work.Suffix),' } else { 'SearchMany(eligible.Select(work => work.Suffix), true, false, false)' }),
             'MaxConcurrentJobs',
             'EmitD160TerminalOutcomes',
             'D160_12S_MUTATION_FENCE'
@@ -1148,7 +1148,7 @@ jobs:
             'WmsAppDashboardPath = "/sft3/app/dashboard"',
             'DashboardArrowPath',
             'BuildDashboardAccessClickScript',
-            $(if ((Get-Content relay-agent/VERSION -Raw).Trim() -in @('173','174','175','176','177','178','179','180','181','182','183','184','185','198','199')) { 'D173_E161 DASHBOARD_SELECT' } else { 'HY1_SFT3_SMALLEST_CARD' }),
+            $(if ((Get-Content relay-agent/VERSION -Raw).Trim() -in @('173','174','175','176','177','178','179','180','181','182','183','184','185','198','199','200')) { 'D173_E161 DASHBOARD_SELECT' } else { 'HY1_SFT3_SMALLEST_CARD' }),
             'chosen.button.click()',
             'dashboard_access=',
             'popup_semantics=preserve',
@@ -1171,7 +1171,7 @@ jobs:
           # E150 Host13 is Owner-approved; historical Host12 remains an
           # exact immutable release, but the latest signed bundle must advance.
           $agentBuildForHost = (Get-Content relay-agent/VERSION -Raw).Trim()
-          $requiredOwnedHost = if ($agentBuildForHost -in @('185','198','199')) { 'RequiredHostBuild = 14' } elseif ($agentBuildForHost -eq '170' -or $agentBuildForHost -eq '171' -or $agentBuildForHost -eq '172' -or $agentBuildForHost -eq '173' -or $agentBuildForHost -in @('174','175','176','177','178','179','180','181','182','183','184','185','185')) { 'RequiredHostBuild = 13' } else { 'RequiredHostBuild = 12' }
+          $requiredOwnedHost = if ($agentBuildForHost -in @('185','198','199','200')) { 'RequiredHostBuild = 14' } elseif ($agentBuildForHost -eq '170' -or $agentBuildForHost -eq '171' -or $agentBuildForHost -eq '172' -or $agentBuildForHost -eq '173' -or $agentBuildForHost -in @('174','175','176','177','178','179','180','181','182','183','184','185','185')) { 'RequiredHostBuild = 13' } else { 'RequiredHostBuild = 12' }
           foreach ($marker in @(
             $requiredOwnedHost,
             'RequiredHostArch = "x64"',
@@ -1487,7 +1487,7 @@ jobs:
           if (-not $ops.Contains('_agentRequestMetrics') -or
               (-not $ops.Contains('Picker đang hoạt động trên PDA') -and
                -not $ops.Contains('Danh sách phiên hoạt động') -and
-               -not ($releaseVersion -in @('198','199') -and $ops.Contains('_pickerOnlineGrid.ReadOnly = true') -and
+               -not ($releaseVersion -in @('198','199','200') -and $ops.Contains('_pickerOnlineGrid.ReadOnly = true') -and
                      $ops.Contains('_pickerOnlineStatus.Text') -and $ops.Contains('danh sách phiên hoạt động')))) {
             throw "D124/D120 operational UI regression."
           }
@@ -1626,7 +1626,7 @@ jobs:
           }
           # E150 preserves the former healthy-listener 10m fallback but
           # recovers disconnected followers in 2m; versioned regression.
-          $deepSyncChecks = if ((Get-Content relay-agent/VERSION -Raw).Trim() -in @('170','171','172','173','174','175','176','177','178','179','180','181','182','183','184','185','198','199')) {
+          $deepSyncChecks = if ((Get-Content relay-agent/VERSION -Raw).Trim() -in @('170','171','172','173','174','175','176','177','178','179','180','181','182','183','184','185','198','199','200')) {
             @('var backupMinutes = listenerHealthy ? 10 : 2',
               'deep_exact_read=PASS recovery=EVENT_DRIVEN_LISTENER_OR_BACKUP')
           } else {
@@ -1675,7 +1675,7 @@ jobs:
           }
           foreach ($marker in @(
             'ApplyManualPicklistCriticalLayout',
-            $(if ((Get-Content relay-agent/VERSION -Raw).Trim() -in @('178','179','180','181','182','183','184','185','198','199')) { 'ScrollBars.None' } else { 'ScrollBars.Both' }),
+            $(if ((Get-Content relay-agent/VERSION -Raw).Trim() -in @('178','179','180','181','182','183','184','185','198','199','200')) { 'ScrollBars.None' } else { 'ScrollBars.Both' }),
             'UseColumnTextForButtonValue = false',
             'HeaderText = "Trạng thái"',
             'Rows.Add(code, "Xác nhận", "Sẵn sàng xác nhận")',
@@ -1699,7 +1699,7 @@ jobs:
           }
           foreach ($marker in @(
             'LayoutManualPicklistCard',
-            $(if ((Get-Content relay-agent/VERSION -Raw).Trim() -in @('178','179','180','181','182','183','184','185','198','199')) { 'directCard.MinimumSize = Size.Empty' } else { 'directCard.MinimumSize = new Size(0, 180)' }),
+            $(if ((Get-Content relay-agent/VERSION -Raw).Trim() -in @('178','179','180','181','182','183','184','185','198','199','200')) { 'directCard.MinimumSize = Size.Empty' } else { 'directCard.MinimumSize = new Size(0, 180)' }),
             'Math.Max(58, statusTop - gridTop - gap)'
           )) {
             if (-not $program.Contains($marker)) { throw "D137 normal-window PickList height guard missing: $marker" }
@@ -1819,7 +1819,7 @@ jobs:
           # E140 no longer persists the previous full-PickList guard.
           # A delivered final click must remain verify-only (never replay).
           foreach ($marker in @(
-            $(if ((Get-Content relay-agent/VERSION -Raw).Trim() -in @('173','174','175','176','177','178','179','180','181','182','183','184','185','198','199')) { 'if (browser.FinalClicked &&' } else { 'browser.FinalClicked && targets.Count == 1' }),
+            $(if ((Get-Content relay-agent/VERSION -Raw).Trim() -in @('173','174','175','176','177','178','179','180','181','182','183','184','185','198','199','200')) { 'if (browser.FinalClicked &&' } else { 'browser.FinalClicked && targets.Count == 1' }),
             'VerifyExactAlreadyConfirmedReadOnly',
             'BROWSER_DOM+E140_EXACT_SAME_ROW_CHECKBOX',
             'BROWSER_DOM+E140_NO_PERSISTENT_GUARD'
@@ -1912,9 +1912,9 @@ jobs:
             if (-not $browserBundle.Contains($marker) -and -not $program.Contains($marker)) { throw "D127 v67 browser progress marker missing: $marker" }
           }
           foreach ($marker in @(
-            $(if ((Get-Content relay-agent/VERSION -Raw).Trim() -in @('182','183','184','185','198','199')) { 'D173E182FitAgentHeader(host) + 6' } else { 'const int panelTop = 163' }),
+            $(if ((Get-Content relay-agent/VERSION -Raw).Trim() -in @('182','183','184','185','198','199','200')) { 'D173E182FitAgentHeader(host) + 6' } else { 'const int panelTop = 163' }),
             'const int panelHeight = 88','_afterHoursPanel.BringToFront()',
-            $(if ($releaseVersion -in @('198','199')) { '_browserBundleDownload.Text = "Tải Web Agent"' } else { 'Tải trình duyệt Agent' }),'Mở trình duyệt Agent','Mở trình duyệt Desktop')) {
+            $(if ($releaseVersion -in @('198','199','200')) { '_browserBundleDownload.Text = "Tải Web Agent"' } else { 'Tải trình duyệt Agent' }),'Mở trình duyệt Agent','Mở trình duyệt Desktop')) {
             if (-not $program.Contains($marker)) { throw "D127 v67 UI layout marker missing: $marker" }
           }
           if ($browser.Contains('fallback=system_browser') -or $browser.Contains('fallback=armed')) {
@@ -2017,8 +2017,8 @@ jobs:
             'TotalBytesWritten',
             'SCHEDULE_BOUNDARY=',
             'ShouldRunScheduledOrRetry',
-            $(if ((Get-Content relay-agent/VERSION -Raw).Trim() -in @('174','175','176','177','178','179','180','181','182','183','184','185','185','197','198','199')) { 'DeliverySlots' } else { 'new TimeSpan(13, 15, 0)' }),
-            $(if ((Get-Content relay-agent/VERSION -Raw).Trim() -in @('174','175','176','177','178','179','180','181','182','183','184','185','185','197','198','199')) { '{ 0, 600, 800, 1000' } else { 'new TimeSpan(21, 15, 0)' }),
+            $(if ((Get-Content relay-agent/VERSION -Raw).Trim() -in @('174','175','176','177','178','179','180','181','182','183','184','185','185','197','198','199','200')) { 'DeliverySlots' } else { 'new TimeSpan(13, 15, 0)' }),
+            $(if ((Get-Content relay-agent/VERSION -Raw).Trim() -in @('174','175','176','177','178','179','180','181','182','183','184','185','185','197','198','199','200')) { '{ 0, 600, 800, 1000' } else { 'new TimeSpan(21, 15, 0)' }),
             'FloorToLogMillisecond',
             'untilLocalExclusive',
             'at < untilLocalExclusive',
@@ -3701,7 +3701,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = "Stop"
-          if ((Get-Content relay-agent/VERSION -Raw).Trim() -eq '199') {
+          if ((Get-Content relay-agent/VERSION -Raw).Trim() -eq '200') {
             Write-Host 'E551 requires immutable Host14 readback in Agent publication step'
             return
           }
@@ -3977,17 +3977,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           OWNER_CONFIRMATION: ${{ inputs.agent_release_confirmation }}
         run: |
-          if ((Get-Content relay-agent/VERSION -Raw).Trim() -eq '199') {
-            python3 tools/release_authorization.py --component agent --version 199
-            if ($LASTEXITCODE -ne 0) { throw 'Agent199 dispatch denied' }
+          if ((Get-Content relay-agent/VERSION -Raw).Trim() -eq '200') {
+            python3 tools/release_authorization.py --component agent --version 200
+            if ($LASTEXITCODE -ne 0) { throw 'Agent200 dispatch denied' }
             $repo = $env:GITHUB_REPOSITORY
-            $pr = gh api "repos/$repo/pulls/1080" | ConvertFrom-Json
+            $pr = gh api "repos/$repo/pulls/1082" | ConvertFrom-Json
             $live = gh api "repos/$repo/branches/main" --jq '.commit.sha'
             $state = (Get-Content ops/project-state.json -Raw | ConvertFrom-Json).d173_e551_hy1
             if (!$pr.merged -or $pr.merge_commit_sha -ne $env:GITHUB_SHA -or $live -ne $env:GITHUB_SHA -or
-                $pr.head.sha -ne (git rev-parse HEAD^2) -or (git rev-parse HEAD^1) -ne 'd672837f16e87efd8a31d0dc078b86b1ae1b12f4' -or
+                $pr.head.sha -ne (git rev-parse HEAD^2) -or (git rev-parse HEAD^1) -ne '22f10885b26aa8da2646647362e80a9b6b10d4f0' -or
                 (git rev-parse 'HEAD^{tree}') -ne (git rev-parse 'HEAD^2^{tree}') -or
-                $state.owner_release_approved -ne $true -or $state.target_version -ne 199) { throw 'E551 merge drift' }
+                $state.owner_release_approved -ne $true -or $state.target_version -ne 200) { throw 'E551 merge drift' }
             $runs = (gh api "repos/$repo/actions/runs?head_sha=$($pr.head.sha)&event=pull_request&per_page=100" | ConvertFrom-Json).workflow_runs
             foreach ($wf in @('authority-guard','project-state-guard','d173-d172-isolation','d173-e551-hy1','verify-relay-agent','d173-e541-agent-lite-native','d173-e175-source','d173-e141-agent-source')) {
               $latest = $runs | Where-Object { $_.path -eq ".github/workflows/$wf.yml" } | Sort-Object id -Descending | Select-Object -First 1
@@ -3999,25 +3999,25 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Previous Agent OTA manifest unavailable' }
             $previous = Get-Content (Join-Path $dir 'agent-latest.json') -Raw | ConvertFrom-Json
             $browserHost = Get-Content (Join-Path $dir 'agent-browser-latest.json') -Raw | ConvertFrom-Json
-            if ($previous.tag -ne 'relay-agent-v198' -or $previous.sha256 -ne '6abbea3e9286accd44cdb22bc0212e92074f81a2448ac4cb4fb94e805dbffe57' -or [int]$browserHost.host_build -ne 14) { throw 'Expected v198/Host14 baseline drift' }
+            if ($previous.tag -ne 'relay-agent-v199' -or $previous.sha256 -ne '834c037d4fcb6f85c0d65babef36a7e19681b40a8b204a8a83d0b1e43d8ae507' -or [int]$browserHost.host_build -ne 14) { throw 'Expected v199/Host14 baseline drift' }
             $oldExe = Join-Path $dir 'Agent.Auto.Confirm.Pick.Pack.exe'
-            if ((Get-FileHash $oldExe -Algorithm SHA256).Hash.ToLowerInvariant() -ne $previous.sha256 -or (Get-Content "$oldExe.sha256" -Raw).Trim() -ne $previous.sha256) { throw 'v198 rollback package mismatch' }
+            if ((Get-FileHash $oldExe -Algorithm SHA256).Hash.ToLowerInvariant() -ne $previous.sha256 -or (Get-Content "$oldExe.sha256" -Raw).Trim() -ne $previous.sha256) { throw 'v199 rollback package mismatch' }
             $oldHostDigest = (Get-FileHash (Join-Path $dir 'agent-browser-latest.json') -Algorithm SHA256).Hash.ToLowerInvariant()
             if ($oldHostDigest -ne 'ab75e07f48cd076ded0de314167262288783bde3416ea021f107aa932341d1d1') { throw 'Host14 manifest drift' }
             $tags = @(gh release list --repo $env:GITHUB_REPOSITORY --limit 400 --json tagName --jq '.[].tagName')
-            if ($LASTEXITCODE -ne 0 -or $tags -contains 'relay-agent-v199') { throw 'Tag v199 exists or index unavailable' }
+            if ($LASTEXITCODE -ne 0 -or $tags -contains 'relay-agent-v200') { throw 'Tag v200 exists or index unavailable' }
             $asset = gh api "repos/$repo/releases/tags/inventory-channel" --jq '.assets[] | select(.name=="Agent.WebView2.FixedRuntime.x64.zip") | .digest'
             if ($LASTEXITCODE -ne 0 -or $asset -ne 'sha256:f7f758131e025eb367b4e97bda59d4bf7f5506fcc703bf862d000daf25d45af2') { throw 'Host14 payload drift' }
             Copy-Item 'relay-agent/dist/Agent Auto Confirm Pick Pack.exe' 'relay-agent/dist/Agent.Auto.Confirm.Pick.Pack.exe'
             Copy-Item 'relay-agent/dist/Agent Auto Confirm Pick Pack.exe.sha256' 'relay-agent/dist/Agent.Auto.Confirm.Pick.Pack.exe.sha256'
-            if ((Get-Item 'relay-agent/dist/Agent.Auto.Confirm.Pick.Pack.exe').VersionInfo.FileMinorPart -ne 199) { throw 'EXE version drift' }
-            $tag = 'relay-agent-v199'
+            if ((Get-Item 'relay-agent/dist/Agent.Auto.Confirm.Pick.Pack.exe').VersionInfo.FileMinorPart -ne 200) { throw 'EXE version drift' }
+            $tag = 'relay-agent-v200'
             $base = 'relay-agent/dist'
             $exe = "$base/Agent.Auto.Confirm.Pick.Pack.exe"
             $checksum = "$exe.sha256"
             $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
             if ((Get-Content $checksum -Raw).Trim().Split(' ')[0].ToLowerInvariant() -ne $sha) { throw 'Local hash mismatch' }
-            gh release create $tag "$exe#Agent.Auto.Confirm.Pick.Pack.exe" "$checksum#Agent.Auto.Confirm.Pick.Pack.exe.sha256" --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Agent Auto Confirm Pick Pack v199' --notes 'D173-E551: HY1 cURL --url support, scoped validation and actionable WMS errors. Host14, PDA, Web, D172 and technical Stable unchanged. FIELD pending.' --prerelease
+            gh release create $tag "$exe#Agent.Auto.Confirm.Pick.Pack.exe" "$checksum#Agent.Auto.Confirm.Pick.Pack.exe.sha256" --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Agent Auto Confirm Pick Pack v200' --notes 'D173-E551: independent HY1 warehouse session check without pending Picklists. Host14, PDA, Web, D172 and technical Stable unchanged. FIELD pending.' --prerelease
             if ($LASTEXITCODE -ne 0) { throw 'Release tag publish failed' }
             $tagCommit = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '.object.sha'
             if ($LASTEXITCODE -ne 0 -or $tagCommit -ne $env:GITHUB_SHA) { throw 'Tag source SHA mismatch' }
@@ -4030,13 +4030,13 @@ jobs:
             if ($actual -ne $sha -or $remoteText -ne $sha) { throw 'Tag SHA mismatch; OTA unchanged' }
             $manifest = [ordered]@{
               schema_version = 1; channel = 'beta'; tag = $tag
-              name = 'Agent Auto Confirm Pick Pack v199'
+              name = 'Agent Auto Confirm Pick Pack v200'
               published_at = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
               source = $env:GITHUB_SHA
               asset_name = 'Agent.Auto.Confirm.Pick.Pack.exe'
               size_bytes = (Get-Item (Join-Path $check 'Agent.Auto.Confirm.Pick.Pack.exe')).Length
               sha256 = $sha
-              release_notes = @('Agent199: HY1 session repair and existing PRIMARY/HA; Host14 unchanged. FIELD pending.')
+              release_notes = @('Agent200: HY1 sign-in independent of Picklist availability and existing PRIMARY/HA; Host14 unchanged. FIELD pending.')
             } | ConvertTo-Json -Compress
             $manifest | Set-Content "$base/agent-latest.json" -Encoding utf8
             try {
@@ -4065,10 +4065,10 @@ jobs:
               $restore = Join-Path $env:RUNNER_TEMP 'e551-rollback-readback'
               New-Item -ItemType Directory -Force $restore | Out-Null
               gh release download inventory-channel --repo $env:GITHUB_REPOSITORY --pattern 'Agent.Auto.Confirm.Pick.Pack.exe' --pattern 'agent-latest.json' --dir $restore
-              if ($LASTEXITCODE -ne 0 -or (Get-FileHash (Join-Path $restore 'Agent.Auto.Confirm.Pick.Pack.exe') -Algorithm SHA256).Hash.ToLowerInvariant() -ne '6abbea3e9286accd44cdb22bc0212e92074f81a2448ac4cb4fb94e805dbffe57' -or (Get-Content (Join-Path $restore 'agent-latest.json') -Raw | ConvertFrom-Json).tag -ne 'relay-agent-v198') { throw 'E551 rollback readback failed; urgent recovery required' }
-              throw 'E551 v199 channel switch failed; v198 rollback verified'
+              if ($LASTEXITCODE -ne 0 -or (Get-FileHash (Join-Path $restore 'Agent.Auto.Confirm.Pick.Pack.exe') -Algorithm SHA256).Hash.ToLowerInvariant() -ne '834c037d4fcb6f85c0d65babef36a7e19681b40a8b204a8a83d0b1e43d8ae507' -or (Get-Content (Join-Path $restore 'agent-latest.json') -Raw | ConvertFrom-Json).tag -ne 'relay-agent-v199') { throw 'E551 rollback readback failed; urgent recovery required' }
+              throw 'E551 v200 channel switch failed; v199 rollback verified'
             }
-            Write-Host "E551_AGENT199_OTA_TECH_PASS sha256=$sha FIELD_OWNER_PENDING"
+            Write-Host "E551_AGENT200_OTA_TECH_PASS sha256=$sha FIELD_OWNER_PENDING"
             return
           }
           if ((git log -1 --format=%s) -like 'D173-E153_AGENT171_ONLY_RELEASE:*' -or
