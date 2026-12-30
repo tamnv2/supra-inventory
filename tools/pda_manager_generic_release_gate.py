@@ -26,7 +26,7 @@ TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-from pda_manager_manual_asset_ci_scope import PACK8_FILES, PACK8_FLOOR, PACK8_RUNTIME  # noqa: E402
+from pda_manager_manual_asset_ci_scope import PACK8_FILES, PACK8_FLOOR, PACK8_RUNTIME, STATE_REV_HOTFIX_FILES, STATE_REV_HOTFIX_FLOOR, STATE_REV_HOTFIX_PR, STATE_REV_HOTFIX_RUNTIME  # noqa: E402
 
 REPO = "tamnv2/supra-inventory"
 MARKER = "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE:"
@@ -38,6 +38,7 @@ OWNER_CONFIRM_RE = re.compile(r"^CONFIRM OWNER (?P<sha>[0-9a-f]{40})(?: .*)?$")
 PACK8_PR = 1077
 PACK8_BRANCH = PACK8_RUNTIME
 PACK8_EXACT_FILES = frozenset(PACK8_FILES)
+STATE_REV_HOTFIX_EXACT_FILES = frozenset(STATE_REV_HOTFIX_FILES)
 
 # A PDA upgrade may touch the relay sources, its tests and control-plane state
 # only. Anything else needs its own reviewed change, so it is refused here.
@@ -105,6 +106,14 @@ def validate_changed_files(pr_number, head_ref, changed):
         if extra or missing:
             fail("PACK8 release exact file set mismatch: extra=" + repr(extra)[:200] + " missing=" + repr(missing)[:200])
         return
+    if pr_number == STATE_REV_HOTFIX_PR:
+        if head_ref != STATE_REV_HOTFIX_RUNTIME:
+            fail("state_rev hotfix release exception requires exact branch " + STATE_REV_HOTFIX_RUNTIME)
+        extra = sorted(changed_set - STATE_REV_HOTFIX_EXACT_FILES)
+        missing = sorted(STATE_REV_HOTFIX_EXACT_FILES - changed_set)
+        if extra or missing:
+            fail("state_rev hotfix exact file set mismatch: extra=" + repr(extra)[:200] + " missing=" + repr(missing)[:200])
+        return
     if changed_set - {p for p in changed_set if p.startswith(ALLOWED_PREFIXES)}:
         fail("PDA release touches non-PDA source: " + repr(sorted(changed_set))[:400])
 
@@ -138,6 +147,8 @@ def validate_pr_release(repo, event, confirmation, pr, head, parents, changed,
     head_ref = pr.get("head", {}).get("ref", "")
     if pr_number == PACK8_PR and not pack8_floor_is_ancestor:
         fail("PACK8 baseline floor is not an ancestor of baseline")
+    if pr_number == STATE_REV_HOTFIX_PR and not pack8_floor_is_ancestor:
+        fail("state_rev hotfix baseline floor is not an ancestor of baseline")
     validate_changed_files(pr_number, head_ref, changed)
     return pr_number, source, baseline, head
 
@@ -165,7 +176,7 @@ def release_context():
         fail("merge parents")
     baseline, source = parents[1], parents[2]
     baseline_is_ancestor = git("merge-base", baseline, head) == baseline
-    pack8_floor_is_ancestor = (git("merge-base", PACK8_FLOOR, baseline) == PACK8_FLOOR) if pr_number == PACK8_PR else True
+    pack8_floor_is_ancestor = (git("merge-base", PACK8_FLOOR, baseline) == PACK8_FLOOR) if pr_number == PACK8_PR else ((git("merge-base", STATE_REV_HOTFIX_FLOOR, baseline) == STATE_REV_HOTFIX_FLOOR) if pr_number == STATE_REV_HOTFIX_PR else True)
     changed = set(git("diff", "--name-only", baseline, source).splitlines())
     return validate_pr_release(
         os.environ.get("GITHUB_REPOSITORY"),

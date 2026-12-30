@@ -173,6 +173,11 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'PDA manual asset exact source scope denied' }
             $expected = 197
           }
+          if ($env:GITHUB_HEAD_REF -eq 'fix/pda-notice-unique-state-rev') {
+            python tools/pda_manager_manual_asset_ci_scope.py --preflight
+            if ($LASTEXITCODE -ne 0) { throw 'PDA state_rev hotfix exact source scope denied' }
+            $expected = 200
+          }
           if ($env:GITHUB_HEAD_REF -eq 'docs/d173-e543-agent195-search-stall-field-intake') {
             python tools/d173_e543_source_review.py
             if ($LASTEXITCODE -ne 0) { throw 'E543 exact source scope denied' }

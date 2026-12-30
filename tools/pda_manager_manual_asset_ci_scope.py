@@ -50,6 +50,24 @@ PACK8_FILES = {
     ".github/workflows/d173-e541-agent-lite-native.yml",
 }
 
+STATE_REV_HOTFIX_RUNTIME = "fix/pda-notice-unique-state-rev"
+STATE_REV_HOTFIX_PR = 1084
+STATE_REV_HOTFIX_FLOOR = "53eaa5d612cfc22e5162c756095b093058adf87a"
+STATE_REV_HOTFIX_FILES = {
+    "service/src/pda-manager-relay.ts",
+    "service/tests/pda-manager-relay.test.mjs",
+    "ops/project-state.json",
+    "tools/pda_manager_manual_asset_ci_scope.py",
+    "tools/pda_manager_generic_release_gate.py",
+    "tools/d173_e097_startup_regression.mjs",
+    ".github/workflows/pda-manager-relay-ci.yml",
+    ".github/workflows/d173-e055-usage.yml",
+    ".github/workflows/d173-e127-source.yml",
+    ".github/workflows/d173-e175-source.yml",
+    ".github/workflows/d173-e541-agent-lite.yml",
+    ".github/workflows/d173-e541-agent-lite-native.yml",
+}
+
 def require(ok, why):
     if not ok:
         raise SystemExit("PDAM_MANUAL_ASSET_CI_DENIED: " + why)
@@ -75,6 +93,9 @@ def validate(event, repository, pr, ref, files):
     elif ref == PACK8_RUNTIME:
         require(pr["number"] == 1077, "exact PACK8 runtime PR")
         require(files == PACK8_FILES, "PACK8 allowlist mismatch: " + repr(sorted(files ^ PACK8_FILES)))
+    elif ref == STATE_REV_HOTFIX_RUNTIME:
+        require(pr["number"] == STATE_REV_HOTFIX_PR, "exact state_rev hotfix PR")
+        require(files == STATE_REV_HOTFIX_FILES, "state_rev hotfix allowlist mismatch: " + repr(sorted(files ^ STATE_REV_HOTFIX_FILES)))
     else:
         require(False, "unapproved candidate")
 
@@ -86,7 +107,7 @@ def preflight():
     p = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["pull_request"]
     base, source = p["base"]["sha"], p["head"]["sha"]
     require(all(re.fullmatch(r"[0-9a-f]{40}", x) for x in (base, source)), "exact SHAs")
-    floor = PACK8_FLOOR if ref == PACK8_RUNTIME else (DAMAGED_FLOOR if ref in (DAMAGED_RUNTIME,DAMAGED_CONTROL) else FLOOR)
+    floor = STATE_REV_HOTFIX_FLOOR if ref == STATE_REV_HOTFIX_RUNTIME else (PACK8_FLOOR if ref == PACK8_RUNTIME else (DAMAGED_FLOOR if ref in (DAMAGED_RUNTIME,DAMAGED_CONTROL) else FLOOR))
     require(git("merge-base", floor, base) == floor, "baseline ancestry")
     require(git("merge-base", base, source) == base, "candidate must incorporate exact base")
     checked_out = git("rev-parse", "HEAD")
@@ -97,8 +118,9 @@ def preflight():
     # Candidate cannot alter native Agent source; retain real current baseline
     # version validation rather than the stale Agent196 campaign version.
     project = git("show", base + ":relay-agent/SupraInventoryRelayAgent.csproj")
-    require("<FileVersion>0.197.0.0</FileVersion>" in project, "unexpected Agent baseline")
-    receipt = {"scope":"PACK8_PDA_BACKEND_RUNTIME" if ref == PACK8_RUNTIME else "PDA_MANUAL_ASSET_RUNTIME" if ref == RUNTIME else "PDA_DAMAGED_LIFECYCLE_RUNTIME" if ref == DAMAGED_RUNTIME else "CONTROL_PLANE_ONLY",
+    expected_version = "<FileVersion>0.200.0.0</FileVersion>" if ref == STATE_REV_HOTFIX_RUNTIME else "<FileVersion>0.197.0.0</FileVersion>"
+    require(expected_version in project, "unexpected Agent baseline")
+    receipt = {"scope":"PDA_NOTICE_STATE_REV_HOTFIX" if ref == STATE_REV_HOTFIX_RUNTIME else "PACK8_PDA_BACKEND_RUNTIME" if ref == PACK8_RUNTIME else "PDA_MANUAL_ASSET_RUNTIME" if ref == RUNTIME else "PDA_DAMAGED_LIFECYCLE_RUNTIME" if ref == DAMAGED_RUNTIME else "CONTROL_PLANE_ONLY",
                "branch":ref,"pr":p["number"],"base":base,"head":source,"release_authorization":False}
     Path("pda-manager-source-review.json").write_text(json.dumps(receipt, indent=2)+"\n")
     print("PDAM_MANUAL_ASSET_CI_SCOPE_PASS__NO_RELEASE_PERMISSION", source)
@@ -112,7 +134,11 @@ def self_test():
     validate("pull_request",REPO,fake(DAMAGED_RUNTIME,1058),DAMAGED_RUNTIME,DAMAGED_RUNTIME_FILES)
     validate("pull_request",REPO,fake(DAMAGED_CONTROL,9999),DAMAGED_CONTROL,DAMAGED_CONTROL_FILES)
     validate("pull_request",REPO,fake(PACK8_RUNTIME,1077),PACK8_RUNTIME,PACK8_FILES)
+    validate("pull_request",REPO,fake(STATE_REV_HOTFIX_RUNTIME,STATE_REV_HOTFIX_PR),STATE_REV_HOTFIX_RUNTIME,STATE_REV_HOTFIX_FILES)
     for args in [
+        ("pull_request",REPO,fake(STATE_REV_HOTFIX_RUNTIME,1083),STATE_REV_HOTFIX_RUNTIME,STATE_REV_HOTFIX_FILES),
+        ("pull_request",REPO,fake(STATE_REV_HOTFIX_RUNTIME,STATE_REV_HOTFIX_PR),STATE_REV_HOTFIX_RUNTIME,STATE_REV_HOTFIX_FILES|{"service/src/obpp1291-core.ts"}),
+        ("pull_request",REPO,fake(STATE_REV_HOTFIX_RUNTIME,STATE_REV_HOTFIX_PR),STATE_REV_HOTFIX_RUNTIME,STATE_REV_HOTFIX_FILES|{".github/workflows/deploy-beta.yml"}),
         ("pull_request",REPO,fake(PACK8_RUNTIME,1076),PACK8_RUNTIME,PACK8_FILES),
         ("pull_request",REPO,fake(PACK8_RUNTIME,1077),PACK8_RUNTIME,PACK8_FILES|{"service/src/obpp1291-core.ts"}),
         ("pull_request",REPO,fake(PACK8_RUNTIME,1077),PACK8_RUNTIME,PACK8_FILES|{".github/workflows/deploy-beta.yml"}),
