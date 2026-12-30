@@ -13,7 +13,7 @@
   },
   "d173_e551_hy1": {
    "summary": "Agent203 repairs stale HY1 PRIMARY status, grants exact admin/tamnv2/vps Agent operators API/Website choice, and improves VPS OTP delivery with a secret-backed one-use time code as an optional Agent-only recovery credential. Owner approves scoped Worker and Agent Beta OTA after CI; no predictable HHmm bypass.",
-   "status": "AGENT203_AGENT_WORKER_APPROVED__CI_REQUIRED__FIELD_PENDING",
+   "status": "AGENT203_BETA_WORKER_AND_OTA_VERIFIED__FIELD_OWNER_PENDING",
    "pr": 1089,
    "branch": "fix/d173-e551-agent203-vps-auth",
    "owner_code_approved": true,
@@ -22,6 +22,8 @@
    "target_version": 203,
    "totp_setup": "OPTIONAL_OWNER_SECRET_ENROLLMENT_PENDING__FAIL_CLOSED",
    "prior_worker_source": "424b4c8c197708a9e8ea6b1b8c707bddf5a7d11e",
+   "beta_ota": {"run":52748196416,"source":"aeb635b4a35f505948fd8d4cc394fe72dca42efd","tag":"relay-agent-v203","sha256":"fc5fe38d86166bcfc32312e991cd6a02d4acf70f205477278448e42a2daad447","host_build":14},
+   "worker_receipt": {"run":52747874068,"source":"aeb635b4a35f505948fd8d4cc394fe72dca42efd","prior_source":"424b4c8c197708a9e8ea6b1b8c707bddf5a7d11e","health":"PASS","totp_setup":"OWNER_SECRET_ENROLLMENT_PENDING"},
    "prior_beta_ota": {"run":52739548181,"source":"9627ebeeaa9ac9a6af0a7f2a56877da2c151d3ea","tag":"relay-agent-v202","sha256":"f3a387201f8c95d7a292ae57790e1d1635ba405b35d0fe39c491d71dcd1a6481","host_build":14},
    "v201_beta_ota": {"run":52665070734,"source":"862af807d77c56882984c0fea325f90ee47c60d9","tag":"relay-agent-v201","sha256":"a4d0d8327d84ca5727ba1a81b7723b5705c260ba5efa15d4ebd456d44324978b","host_build":14},
    "v200_beta_ota": {"run": 52628205238, "source": "b59005fc3fbad01c507634a7e20e015d4019de7c", "tag": "relay-agent-v200", "sha256": "467f48d553f8a6083789dd395d1e745792f140e1ca52f76087eddded2ad3e857", "host_build": 14},

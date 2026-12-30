@@ -49,7 +49,7 @@
   "checkpoint_id": "D173-E551",
   "pr": 1089,
   "branch": "fix/d173-e551-agent203-vps-auth",
-  "status": "AGENT203_AGENT_WORKER_APPROVED__CI_REQUIRED__FIELD_PENDING",
+  "status": "AGENT203_BETA_WORKER_AND_OTA_VERIFIED__FIELD_OWNER_PENDING",
   "owner_code_approved": true,
   "owner_release_approved": true,
   "field_pass": false,
