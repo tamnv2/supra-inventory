@@ -213,7 +213,7 @@ jobs:
             [[ "$(git rev-parse HEAD^1)" == "f36df74d83accde3231e3be81bc597912cdf0330" && "$(git rev-parse HEAD^2)" == "$head" && "$(git rev-parse HEAD^{tree})" == "$(git rev-parse HEAD^2^{tree})" ]] || { echo 'E551 merged source drift'; exit 1; }
             jq -e '.d173_e551_hy1 | .pr==1089 and .target_version==203 and .owner_worker_approved==true and .owner_release_approved==true and .field_pass==false' ops/project-state.json >/dev/null
             runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$head&event=pull_request&per_page=100")"
-            for wf in authority-guard project-state-guard d173-d172-isolation d173-e551-hy1 verify-relay-agent d173-e541-agent-lite-native d173-e175-source d173-e141-agent-source; do
+            for wf in authority-guard project-state-guard d173-d172-isolation d173-e551-hy1 verify-relay-agent d173-e541-agent-lite-native d173-e175-source d173-e141-agent-source d173-e127-source d173-e109-do-optimization pda-manager-relay-ci d173-email-sender-guard; do
               jq -e --arg path ".github/workflows/$wf.yml" '[.workflow_runs[] | select(.path==$path)] | sort_by(.id) | last | .conclusion=="success"' <<<"$runs" >/dev/null || { echo "E551 CI denied $wf"; exit 1; }
             done
             echo E551_VPS_AUTH_EXACT_OWNER_GATE_PASS

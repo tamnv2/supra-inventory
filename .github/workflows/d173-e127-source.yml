@@ -40,7 +40,16 @@ jobs:
           node --test tests/d172-*.test.mjs
       - name: Source exact scope and release fail closed until CI receipt
         run: |
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$GITHUB_HEAD_REF" = "docs/d173-e140-picklist-confirm-guard-forensics-20261105" ]; then
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$GITHUB_HEAD_REF" = "fix/d173-e551-agent203-vps-auth" ]; then
+            set +e
+            denial="$(python3 tools/d173_e127_release_gate.py --component worker --preflight 2>&1)"
+            result=$?
+            set -e
+            test "$result" -ne 0
+            printf '%s\n' "$denial" | grep -q 'D173_E127_WORKER_RELEASE_DENIED:EXTRA_SOURCE_PATHS'
+            python3 tools/d173_e551_source_review.py --ci-merge
+            echo "E551_E127_HISTORICAL_GRANT_DENIED__D172_REGRESSION_PASS"
+          elif [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$GITHUB_HEAD_REF" = "docs/d173-e140-picklist-confirm-guard-forensics-20261105" ]; then
             # E140 is a separately Owner-approved multi-component source PR.
             # Its exact-event authorization is validated in a fail-closed
             # preflight. The historical E127 single-component release gate remains

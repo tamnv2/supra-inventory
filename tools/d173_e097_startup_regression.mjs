@@ -479,6 +479,14 @@ if (process.env.GITHUB_EVENT_NAME === "pull_request" &&
     execFileSync("python3",[process.env.GITHUB_HEAD_REF==="feat/pda-relay-simple-enrollment-042"?"tools/pda_manager_042_release_gate.py":"tools/pda_manager_release_gate.py","--preflight"],{stdio:"pipe"});
   }
   console.log("PDAM_STARTUP_RUNTIME_PASS__HISTORIC_E097_RELEASE_DENIED");
+} else if (process.env.GITHUB_EVENT_NAME === "pull_request" && process.env.GITHUB_HEAD_REF === "fix/d173-e551-agent203-vps-auth") {
+  // All preceding runtime assertions remain mandatory; scope does not inherit the old Worker grant.
+  const denied = spawnSync("python3", ["tools/d173_e097_release_gate.py", "--component", "worker", "--preflight"], {encoding:"utf8"});
+  assert.equal(denied.error, undefined);
+  assert.notEqual(denied.status, 0, "E551 cannot inherit E097 Worker grant");
+  assert.match(denied.stderr, /D173_E097_WORKER_RELEASE_DENIED:\s*BUSINESS_OR_D172_DRIFT/);
+  execFileSync("python3", ["tools/d173_e551_source_review.py", "--ci-merge"], {stdio:"pipe"});
+  console.log("E551_SQLITE_STARTUP_RUNTIME_PASS__OLD_WORKER_GRANT_DENIED");
 } else {
   execFileSync("python3", ["tools/d173_e097_release_gate.py", "--component", "worker", "--preflight"], { stdio: "pipe" });
 }

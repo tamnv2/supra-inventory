@@ -15,7 +15,13 @@ event = json.loads(read(os.environ["GITHUB_EVENT_PATH"]))
 pr = event["pull_request"]
 require(pr["number"] == 1089 and pr["head"]["ref"] == "fix/d173-e551-agent203-vps-auth" and
         pr["head"]["repo"]["full_name"] == "tamnv2/supra-inventory" and pr["base"]["ref"] == "main", "PR")
-require(pr["base"]["sha"] == "f36df74d83accde3231e3be81bc597912cdf0330" and git("rev-parse", "HEAD") == pr["head"]["sha"], "base/head")
+require(pr["base"]["sha"] == "f36df74d83accde3231e3be81bc597912cdf0330", "base")
+head = git("rev-parse", "HEAD")
+if head != pr["head"]["sha"]:
+    require("--ci-merge" in __import__("sys").argv and os.environ.get("GITHUB_EVENT_NAME") == "pull_request" and
+            git("rev-parse","HEAD^1") == pr["base"]["sha"] and git("rev-parse","HEAD^2") == pr["head"]["sha"] and
+            git("rev-parse","HEAD^{tree}") == git("rev-parse","HEAD^2^{tree}"), "CI synthetic merge source")
+
 allowed = set([
     ".github/workflows/d173-e175-source.yml",
     ".github/workflows/d173-e541-agent-lite-native.yml",
@@ -48,6 +54,10 @@ allowed = set([
     "tests/d169-vps-otp-only.test.mjs",
     "tests/d173-e175-unified-network.test.mjs",
     "tests/vps-totp-offline.test.mjs",
+    "tests/d173-no-reply-otp.test.mjs",
+    ".github/workflows/d173-e127-source.yml",
+    ".github/workflows/pda-manager-relay-ci.yml",
+    "tools/d173_e097_startup_regression.mjs",
     "tools/d173_e551_source_review.py"
 ])
 changed = set(git("diff", "--no-renames", "--name-only", pr["base"]["sha"], "HEAD").splitlines())

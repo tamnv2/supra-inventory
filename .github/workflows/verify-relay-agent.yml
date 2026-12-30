@@ -3989,7 +3989,7 @@ jobs:
                 (git rev-parse 'HEAD^{tree}') -ne (git rev-parse 'HEAD^2^{tree}') -or
                 $state.owner_release_approved -ne $true -or $state.target_version -ne 203) { throw 'E551 merge drift' }
             $runs = (gh api "repos/$repo/actions/runs?head_sha=$($pr.head.sha)&event=pull_request&per_page=100" | ConvertFrom-Json).workflow_runs
-            foreach ($wf in @('authority-guard','project-state-guard','d173-d172-isolation','d173-e551-hy1','verify-relay-agent','d173-e541-agent-lite-native','d173-e175-source','d173-e141-agent-source')) {
+            foreach ($wf in @('authority-guard','project-state-guard','d173-d172-isolation','d173-e551-hy1','verify-relay-agent','d173-e541-agent-lite-native','d173-e175-source','d173-e141-agent-source','d173-e127-source','d173-e109-do-optimization','pda-manager-relay-ci','d173-email-sender-guard')) {
               $latest = $runs | Where-Object { $_.path -eq ".github/workflows/$wf.yml" } | Sort-Object id -Descending | Select-Object -First 1
               if (!$latest -or $latest.conclusion -ne 'success') { throw "E551 CI denied $wf" }
             }
