@@ -47,7 +47,7 @@ jobs:
         run: node --test tests/d173-e541-agent-lite-auth.test.mjs tests/d173-e541-agent-lite-relay.test.mjs tests/d173-e541-agent-lite-core.test.mjs
       - name: Exact E541 source scope only (no release authorization)
         run: |
-          if [ "$GITHUB_HEAD_REF" = "fix/d173-e551-hy1-cache-201" ]; then
+          if [ "$GITHUB_HEAD_REF" = "fix/d173-e551-hy1-recovery-202" ]; then
             python3 tools/d173_e551_source_review.py
             set +e
             denial="$(python3 tools/d173_e541_source_guard.py 2>&1)"

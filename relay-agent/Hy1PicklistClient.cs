@@ -79,16 +79,22 @@ namespace SupraInventoryRelayAgent
                 }
         }
 
-        internal void Validate()
+        internal void Validate(int timeoutMs=15000)
         {
-            try { CheckSession(Send(SessionPath,"",null,null,true)); }
-            catch (InvalidDataException) { throw new Failure("HY1 AUTH · Phản hồi xác thực không hợp lệ."); }
+            try { CheckSession(Send(SessionPath,"",null,null,true,timeoutMs)); }
+            catch (InvalidDataException) { throw new Failure("HY1 AUTH · Phản hồi xác thực không hợp lệ.","AUTH_RESPONSE"); }
         }
+
+        internal readonly Hy1SessionRecovery Recovery=new Hy1SessionRecovery();
+        readonly Hy1Cooldown cooldown=new Hy1Cooldown();
 
         // Only fixed diagnostics can reach the UI. Never display a server body, URL or exception text.
         internal sealed class Failure : IOException
         {
-            internal Failure(string detail) : base(detail) {}
+            internal readonly string Kind;
+            internal readonly int HttpCode;
+            internal Failure(string detail,string kind="RESPONSE",int httpCode=0) : base(detail)
+            { Kind=kind; HttpCode=httpCode; }
         }
 
         internal static string Describe(Exception error)
@@ -105,13 +111,13 @@ namespace SupraInventoryRelayAgent
             string detail;
             switch (code)
             {
-                case 401: detail="WMS từ chối phiên. Hãy lấy phiên mới."; break;
+                case 401: detail="WMS từ chối xác thực. Kiểm tra lại phiên HY1."; break;
                 case 403: detail="WMS từ chối truy cập. Kiểm tra quyền HY1."; break;
                 case 407: detail="Proxy yêu cầu xác thực."; break;
                 case 429: detail="WMS giới hạn yêu cầu. Vui lòng chờ."; break;
                 default: detail=code>=500 ? "Máy chủ WMS báo lỗi." : "WMS không chấp nhận yêu cầu."; break;
             }
-            return new Failure("HY1 HTTP "+code+" · "+detail);
+            return new Failure("HY1 HTTP "+code+" · "+detail,"HTTP",code);
         }
 
         static Dictionary<string,object> Map(object value)
@@ -217,13 +223,13 @@ namespace SupraInventoryRelayAgent
                 Content="", Employee="", IsAllowSkipped="" });
         }
 
-        List<string> ReadPage(int page,ref int? total,string filter)
+        List<string> ReadPage(int page,ref int? total,string filter,Func<bool> current,Func<int> remaining)
         {
             const int size=100;
             string query = "?filter=" + Uri.EscapeDataString(filter) + "&page=" + page +
                 "&limit="+size+"&PageIndex=" + page + "&RecordsPerPage="+size+"&regionCode=null&sort=" +
                 Uri.EscapeDataString(json.Serialize(new {CreatedDate="desc"}));
-            var response=Send(ListPath,query,null);
+            var response=Send(ListPath,query,null,current,false,Hy1SessionRecovery.RequestTimeout(remaining));
             var rows=DecodePage(response);
             CheckPageMetadata(response,page,size);
             CheckTotal(response,page,rows.Count,ref total,size);
@@ -247,21 +253,21 @@ namespace SupraInventoryRelayAgent
 
         readonly Hy1Snapshot snapshot=new Hy1Snapshot();
 
-        internal List<string> Lookup(Func<bool> current,bool refresh=false)
+        internal List<string> Lookup(Func<bool> current,bool refresh=false,Func<int> remaining=null)
         {
             if (!current()) throw new OperationCanceledException();
             var now=DateTimeOffset.UtcNow;
-            return snapshot.Read(ListFilter(now),now,refresh,()=>ReadAll(current,ListFilter(now)));
+            return snapshot.Read(ListFilter(now),now,refresh,()=>ReadAll(current,ListFilter(now),remaining));
         }
 
-        List<string> ReadAll(Func<bool> current,string filter)
+        List<string> ReadAll(Func<bool> current,string filter,Func<int> remaining)
         {
             var all = new HashSet<string>(StringComparer.Ordinal);
             int? total=null;
             for (int page=1; page<=25; page++)
             {
                 if (!current()) throw new OperationCanceledException();
-                var rows = ReadPage(page,ref total,filter);
+                var rows = ReadPage(page,ref total,filter,current,remaining);
                 if (!current()) throw new OperationCanceledException();
                 foreach (var code in rows) if (!all.Add(code)) throw new InvalidDataException();
                 if (rows.Count < 100 || total==all.Count) return all.OrderBy(x=>x,StringComparer.Ordinal).ToList();
@@ -269,12 +275,12 @@ namespace SupraInventoryRelayAgent
             throw new InvalidDataException(); // partial data must never resolve an ambiguous suffix
         }
 
-        internal string Confirm(string code, Func<bool> current)
+        internal string Confirm(string code, Func<bool> current,int timeoutMs=12000)
         {
             if (!Regex.IsMatch(code ?? "",@"\APL[0-9]{5,20}\z")) throw new FormatException();
             var body = json.Serialize(new { PickListCodes=new[]{code}, IsAllowSkipped=true,
                 RemainSkip=1, WarehouseCode="HY1", EnableDCSite=false });
-            var result = Send(PostPath,"",body,current);
+            var result = Send(PostPath,"",body,current,false,timeoutMs);
             return ConfirmResult(result);
         }
 
@@ -289,9 +295,11 @@ namespace SupraInventoryRelayAgent
         }
 
         long nextCall;
-        Dictionary<string,object> Send(string path, string query, string body, Func<bool> current=null, bool probe=false)
+        Dictionary<string,object> Send(string path, string query, string body, Func<bool> current=null, bool probe=false,int timeoutMs=10000)
         {
             // Every caller holds the Agent's single lane, including manual confirmations.
+            if (cooldown.Blocked(DateTimeOffset.UtcNow)) throw HttpError(429);
+            if (timeoutMs<1000) throw new Failure("HY1 TIMEOUT · Hết ngân sách xử lý yêu cầu.","BUDGET");
             var delay = nextCall - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             if (delay > 0) Thread.Sleep((int)Math.Min(250L,delay));
             nextCall = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+250;
@@ -299,9 +307,9 @@ namespace SupraInventoryRelayAgent
             request.Method = body == null ? "GET" : "POST";
             request.AllowAutoRedirect = false;
             request.KeepAlive = false;
-            request.Timeout = request.ReadWriteTimeout = probe ? 15000 : 4000;
+            request.Timeout = request.ReadWriteTimeout = timeoutMs;
             request.AutomaticDecompression=DecompressionMethods.GZip | DecompressionMethods.Deflate;
-            request.UserAgent="SUPRA-Agent/201";
+            request.UserAgent="SUPRA-Agent/202";
             request.Accept = "application/json, text/plain, */*";
             request.ContentType = "application/json";
             request.Referer = "https://wms-supra.winmart.vn/";
@@ -320,9 +328,10 @@ namespace SupraInventoryRelayAgent
             request.Headers["X-Signature-Nonce"] = signature.Item2;
             try
             {
+                if (current!=null && !current()) throw new OperationCanceledException();
                 if (body != null)
                 {
-                    if (current==null || !current()) throw new OperationCanceledException();
+                    if (current==null) throw new OperationCanceledException();
                     var bytes = Encoding.UTF8.GetBytes(body);
                     request.ContentLength = bytes.Length;
                     using (var stream = request.GetRequestStream()) stream.Write(bytes,0,bytes.Length);
@@ -351,13 +360,25 @@ namespace SupraInventoryRelayAgent
             catch (WebException e)
             {
                 using (var response=e.Response as HttpWebResponse)
-                    if (response!=null) throw HttpError((int)response.StatusCode);
-                if (e.Status==WebExceptionStatus.Timeout) throw new Failure("HY1 TIMEOUT · WMS phản hồi quá chậm.");
-                if (e.Status==WebExceptionStatus.NameResolutionFailure) throw new Failure("HY1 DNS · Không phân giải được tên máy chủ WMS.");
+                    if (response!=null)
+                    {
+                        var code=(int)response.StatusCode;
+                        if (code==429) cooldown.Set(response.Headers["Retry-After"],DateTimeOffset.UtcNow);
+                        throw HttpError(code);
+                    }
+                if (e.Status==WebExceptionStatus.Timeout) throw new Failure("HY1 TIMEOUT · WMS phản hồi quá chậm.","TIMEOUT");
+                if (e.Status==WebExceptionStatus.NameResolutionFailure) throw new Failure("HY1 DNS · Không phân giải được tên máy chủ WMS.","NETWORK");
                 if (e.Status==WebExceptionStatus.SecureChannelFailure || e.Status==WebExceptionStatus.TrustFailure)
-                    throw new Failure("HY1 TLS · Không thiết lập được kết nối bảo mật.");
-                throw new Failure("HY1 NET · "+e.Status.ToString());
+                    throw new Failure("HY1 TLS · Không thiết lập được kết nối bảo mật.","TLS");
+                throw new Failure("HY1 NET · "+e.Status.ToString(),
+                    e.Status==WebExceptionStatus.ConnectFailure || e.Status==WebExceptionStatus.ConnectionClosed ||
+                    e.Status==WebExceptionStatus.ReceiveFailure || e.Status==WebExceptionStatus.SendFailure ? "NETWORK" : "TRANSPORT");
             }
+        }
+
+        internal void CheckCanSend()
+        {
+            if (cooldown.Blocked(DateTimeOffset.UtcNow)) throw HttpError(429);
         }
 
         public void Dispose() { lock(fields) fields.Clear(); snapshot.Clear(); }
@@ -385,6 +406,64 @@ namespace SupraInventoryRelayAgent
             var output = new char[length];
             for (var i = 0; i < length; i++) output[i] = alphabet[bytes[i] % alphabet.Length];
             return new string(output);
+        }
+    }
+
+    // Only an explicit authentication rejection followed by an independent 401
+    // from the registered zones GET is evidence to change mode and discard a session.
+    internal sealed class Hy1SessionRecovery
+    {
+        internal bool Suspected { get; private set; }
+        internal bool Expired { get; private set; }
+        DateTimeOffset probeAfter=DateTimeOffset.MinValue;
+        internal bool CanProbe(DateTimeOffset now) { return now>=probeAfter; }
+        internal void DelayProbe(DateTimeOffset now) { probeAfter=now.AddSeconds(10); }
+        internal static bool Unauthorized(Exception error)
+        { var f=error as Hy1PicklistClient.Failure; return f!=null && f.HttpCode==401; }
+        internal static bool RetryRead(Exception error)
+        {
+            var f=error as Hy1PicklistClient.Failure;
+            return f!=null && (f.Kind=="TIMEOUT" || f.Kind=="NETWORK" ||
+                f.HttpCode==500 || f.HttpCode==502 || f.HttpCode==503 || f.HttpCode==504);
+        }
+        internal static int RequestTimeout(Func<int> remaining,int max=10000)
+        { return remaining==null ? max : Math.Min(max,Math.Max(0,remaining())); }
+        internal static string Diagnostic(Exception error)
+        {
+            var f=error as Hy1PicklistClient.Failure;
+            return f!=null ? "kind="+f.Kind+" http="+f.HttpCode :
+                error is InvalidDataException ? "kind=DATA http=0" : "kind="+error.GetType().Name+" http=0";
+        }
+        internal void Observe(Exception error) { if (Unauthorized(error)) Suspected=true; }
+        internal bool Probe(Action validate)
+        {
+            if (Expired) return true;
+            if (!Suspected) return false;
+            try { validate(); Suspected=false; return false; }
+            catch (Exception error)
+            {
+                if (Unauthorized(error)) Expired=true;
+                else throw;
+                return Expired;
+            }
+        }
+    }
+
+    // Respect Retry-After (seconds or HTTP-date). No sleeping or background polling.
+    internal sealed class Hy1Cooldown
+    {
+        DateTimeOffset until=DateTimeOffset.MinValue;
+        internal bool Blocked(DateTimeOffset now) { return now<until; }
+        internal void Set(string retryAfter,DateTimeOffset now)
+        {
+            long seconds;
+            DateTimeOffset date;
+            if (long.TryParse(retryAfter,out seconds) && seconds>=0)
+                date=now.AddSeconds(Math.Min(seconds,(long)(DateTimeOffset.MaxValue-now).TotalSeconds-1));
+            else if (!DateTimeOffset.TryParse(retryAfter,System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AssumeUniversal,out date)) date=now.AddSeconds(30);
+            if (date<=now) date=now.AddSeconds(1);
+            if (date>until) until=date;
         }
     }
 

@@ -690,7 +690,7 @@ namespace SupraInventoryRelayAgent
             return true;
         }
 
-        private bool IsRecentTerminalRequest(string requestId)
+        internal bool IsRecentTerminalRequest(string requestId)
         {
             if (string.IsNullOrWhiteSpace(requestId)) return false;
             var now = NowMs();
