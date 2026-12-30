@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { decodeVpsTotpSecret, vpsTotpAt, matchVpsTotp, consumeVpsTotp, retryVpsOtpMail } from "../service/src/vps-totp.ts";
+import { decodeVpsTotpSecret, vpsTotpAt, matchVpsTotp, retryVpsOtpMail } from "../service/src/vps-totp.ts";
+import { consumeVpsTotp } from "../service/src/privileged-auth-core.ts";
 const read=(name)=>readFileSync(new URL("../"+name,import.meta.url),"utf8");
 const sample=decodeVpsTotpSecret("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"); // RFC public test vector
 test("RFC 6238 test vector, correct and adjacent clock steps, malformed secret and wrong code",async()=>{

@@ -1,4 +1,16 @@
-import { consumeVpsTotp, type VpsTotpState } from "./vps-totp";
+export interface VpsTotpState { last_step: number; failures: number; blocked_until_ms: number }
+export function consumeVpsTotp(previous: VpsTotpState | null, step: number | null, nowMs: number) {
+  const state: VpsTotpState = previous ? {...previous} : {last_step:-1, failures:0, blocked_until_ms:0};
+  if (state.blocked_until_ms > nowMs) return {state, valid:false, retry_after_seconds:Math.ceil((state.blocked_until_ms-nowMs)/1000)};
+  const current = Math.floor(nowMs / 30000);
+  if (step !== null && Number.isSafeInteger(step) && Math.abs(current-step)<=1 && step>state.last_step) {
+    state.last_step=step; state.failures=0; state.blocked_until_ms=0;
+    return {state,valid:true,retry_after_seconds:0};
+  }
+  state.failures++;
+  if (state.failures>=5) {state.failures=0; state.blocked_until_ms=nowMs+300000;}
+  return {state,valid:false,retry_after_seconds:state.blocked_until_ms>nowMs ? 300 : 0};
+}
 
 interface ConfigRow extends Record<string, SqlStorageValue> {
   key: string;
