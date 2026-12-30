@@ -40,11 +40,11 @@ test("overview remains balanced with network status and refresh on Agent card", 
     candidate197?.live_prior_release?.host_build === 14;
   if (version === "197") assert.ok(scoped197, "v197 requires separate E543 Owner source scope");
   const hy1 = JSON.parse(read("ops/project-state.json")).d173_e551_hy1;
-  const scoped201 = version === "201" && hy1?.pr === 1085 && hy1?.target_version === 201 &&
+  const scoped202 = version === "202" && hy1?.pr === 1087 && hy1?.target_version === 202 &&
     hy1?.owner_code_approved === true && hy1?.owner_release_approved === true && hy1?.field_pass === false && hy1?.owner_pass === false &&
-    hy1?.base === "424b4c8c197708a9e8ea6b1b8c707bddf5a7d11e";
-  if (version === "201") assert.ok(scoped201, "E551 requires bounded source approval");
-  if (owner195 || compat196 || scoped197 || scoped201) {
+    hy1?.base === "2d3af674b068e5c821040ca2be428817688111fe";
+  if (version === "202") assert.ok(scoped202, "E551 requires bounded source approval");
+  if (owner195 || compat196 || scoped197 || scoped202) {
     const top = read("relay-agent/D173E179OverviewNoScroll.cs");
     assert.ok(agent.includes("InstallD173E179NoScrollTop("));
     assert.ok(agent.includes("RowStyle(SizeType.Percent, 40F)") && agent.includes("RowStyle(SizeType.Percent, 60F)"));

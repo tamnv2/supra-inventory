@@ -3208,6 +3208,11 @@ namespace SupraInventoryRelayAgent
         private bool HasReadyConfirmBrowser()
         {
             if (_apiMode) return ApiReady();
+            return HasReadyLocalConfirmBrowser();
+        }
+
+        private bool HasReadyLocalConfirmBrowser()
+        {
             return _supraBrowserReady && !_e278ConfirmDegraded &&
                    Interlocked.CompareExchange(ref _browserStorageMigrationRunning, 0, 0) == 0 &&
                    Interlocked.CompareExchange(ref _e196BrowserResetRunning, 0, 0) == 0;
@@ -3917,6 +3922,8 @@ namespace SupraInventoryRelayAgent
                         else if (lookup.UnselectableFragments.Contains(suffix))
                             status = lookup.AlreadyConfirmedFragments.Contains(suffix)
                                 ? "ALREADY_CONFIRMED" : "PICKLIST_NOT_READY";
+                        else if (ApiUncertainCode(code))
+                            status = "WMS_CONFIRM_RESPONSE_MISSING";
                         else
                         {
                             // Preserve WMS role/generation check; this path is
@@ -4190,10 +4197,10 @@ namespace SupraInventoryRelayAgent
             });
         }
 
-        private void EnsureD128BrowserReadyPath()
+        private void EnsureD128BrowserReadyPath(bool verifiedApiExpiry=false)
         {
             if (Interlocked.CompareExchange(ref _e196BrowserResetRunning, 0, 0) != 0) return;
-            if (_apiMode || _supraBrowser == null || _supraBrowser.IsDesktopSelected()) return;
+            if ((_apiMode && !verifiedApiExpiry) || _supraBrowser == null || _supraBrowser.IsDesktopSelected()) return;
             if (_autoAgentBrowserSuppressedByUser) return;
             if (!AgentBrowserBundle.SnapshotStatus().Ready) return;
             if (!string.Equals(_supraBrowserState, "NOT_OPEN", StringComparison.Ordinal))

@@ -381,6 +381,13 @@ namespace SupraInventoryRelayAgent
                 .GroupBy(item => item.Code, StringComparer.OrdinalIgnoreCase))
             {
                 var works = group.Select(item => item.Work).ToList();
+                if (ApiUncertainCode(group.Key))
+                {
+                    foreach (var work in works)
+                        outcomes[work.RequestId] = D160Outcome(work,"WMS_CONFIRM_RESPONSE_MISSING",
+                            "HY1_UNCERTAIN_NO_REPLAY","BROWSER_DOM",group.Key,searchMs,1);
+                    continue;
+                }
                 if (works.Any(work => !D160CanStartMutation(work)))
                 {
                     foreach (var work in works)

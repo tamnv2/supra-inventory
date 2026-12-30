@@ -9,7 +9,8 @@ using System.Web.Script.Serialization;
 namespace SupraInventoryRelayAgent
 {
     // D173-E278: business-confirm readiness is not equivalent to WMS DOM login.
-    // All network mail work is incident-driven, off the PDA/HA/UI threads.
+    // Incident-driven: ordinary Web mail stays asynchronous; verified API expiry reports
+    // once before relinquishing PRIMARY, on the serialized confirmation worker.
     internal sealed partial class AgentForm
     {
         private readonly object _e278IncidentGate = new object();
@@ -25,6 +26,8 @@ namespace SupraInventoryRelayAgent
         private long _e278FirstConfirmedHealthyMs;
         private long _e278LastRearmAttemptMs;
         private string _e278IncidentId = Guid.NewGuid().ToString("N");
+        private volatile bool _e278ApiExpiryPending;
+        private volatile bool _e278ApiExpiryLocalWeb;
 
         private static long E278NowMs()
         {
@@ -145,7 +148,9 @@ namespace SupraInventoryRelayAgent
             else _e278LoginFirstMs = 0;
             // No background polling: retry at most three times on existing health updates.
             // The Worker global claim suppresses duplicate sends even if an HTTP response is lost.
-            if (_e278ConfirmDegraded && !_e278IncidentReported)
+            if (_e278ApiExpiryPending && !_e278IncidentReported)
+                E278AlertPrimary("SESSION_EXPIRED",_e278ApiExpiryLocalWeb ? "NOT_TRANSFERRED" : null);
+            else if (_e278ConfirmDegraded && !_e278IncidentReported)
                 E278AlertPrimary("WEB_CONFIRM_UNAVAILABLE");
             E278MaybeRearm();
         }
@@ -160,7 +165,24 @@ namespace SupraInventoryRelayAgent
             }
         }
 
-        private void E278AlertPrimary(string reason)
+        private void E278ApiConfirmed()
+        {
+            lock (_e278IncidentGate)
+            {
+                if (!_e278IncidentReported) return;
+                if (_e278FirstConfirmedHealthyMs==0) _e278FirstConfirmedHealthyMs=E278NowMs();
+            }
+            E278MaybeRearm();
+        }
+
+        private void E278AlertApiExpiry(bool localWeb)
+        {
+            _e278ApiExpiryLocalWeb=localWeb;
+            _e278ApiExpiryPending=true;
+            E278AlertPrimary("SESSION_EXPIRED",localWeb ? "NOT_TRANSFERRED" : null,true);
+        }
+
+        private void E278AlertPrimary(string reason,string standbyOverride=null,bool beforeTransfer=false)
         {
             var coordinator = _leaderCoordinator;
             if (coordinator == null || !coordinator.IsLeader) return;
@@ -176,20 +198,25 @@ namespace SupraInventoryRelayAgent
                 _e278FirstConfirmedHealthyMs = 0;
                 incidentId = _e278IncidentId;
                 generation = coordinator.Generation;
-                standby = E278HasReadyStandby() ? "NOT_TRANSFERRED" : "NO_READY_STANDBY";
+                standby = standbyOverride ?? (E278HasReadyStandby() ? "NOT_TRANSFERRED" : "NO_READY_STANDBY");
             }
             if (string.IsNullOrWhiteSpace(generation))
             {
                 lock (_e278IncidentGate) _e278IncidentReported = false;
                 return;
             }
-            Task.Run(() =>
+            Action report=() =>
             {
-                if (E278PostIncident("FAILED", incidentId, generation, reason, standby, 0L)) return;
+                if (E278PostIncident("FAILED", incidentId, generation, reason, standby, 0L))
+                {
+                    if (reason=="SESSION_EXPIRED") _e278ApiExpiryPending=false;
+                    return;
+                }
                 lock (_e278IncidentGate)
                     if (string.Equals(_e278IncidentId, incidentId, StringComparison.Ordinal))
                         _e278IncidentReported = false;
-            });
+            };
+            if (beforeTransfer) report(); else Task.Run(report);
         }
 
         private void E278MaybeRearm()
@@ -218,6 +245,7 @@ namespace SupraInventoryRelayAgent
                     if (_e278IncidentId != incidentId) return;
                     _e278RearmReported = true;
                     _e278IncidentReported = false;
+                    _e278ApiExpiryPending = false;
                     _e278IncidentId = Guid.NewGuid().ToString("N");
                     _e278AlertAttempts = 0;
                     _e278LastAlertAttemptMs = 0;

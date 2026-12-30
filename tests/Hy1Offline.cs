@@ -141,6 +141,37 @@ class Hy1Offline
         Assert(window.Seen("picker1","rejected","PL0000000123","five",t.AddSeconds(62)));
         window.Reset("picker1","rejected","PL0000000123");
         Assert(window.Count("picker1","rejected","PL0000000123",t.AddSeconds(62))==0);
+        var recovery=new Hy1SessionRecovery();
+        var timeout=new Hy1PicklistClient.Failure("private","TIMEOUT");
+        var net=new Hy1PicklistClient.Failure("private","NETWORK");
+        foreach(var err in new Exception[]{timeout,net,Hy1PicklistClient.HttpError(403),Hy1PicklistClient.HttpError(407),Hy1PicklistClient.HttpError(429),Hy1PicklistClient.HttpError(503),new InvalidDataException()})
+        { recovery.Observe(err); Assert(!recovery.Suspected && !recovery.Expired); }
+        Assert(!recovery.Probe(()=>{throw new Exception("must not probe");}));
+        recovery.Observe(Hy1PicklistClient.HttpError(401));
+        Assert(recovery.Suspected && !recovery.Expired);
+        try { recovery.Probe(()=>{throw timeout;}); throw new Exception("must not swallow timeout"); }
+        catch(Hy1PicklistClient.Failure) { Assert(recovery.Suspected && !recovery.Expired); }
+        try { recovery.Probe(()=>{throw Hy1PicklistClient.HttpError(403);}); throw new Exception("must not swallow 403"); }
+        catch(Hy1PicklistClient.Failure) { Assert(!recovery.Expired); }
+        Assert(!recovery.Probe(()=>{}) && !recovery.Suspected && !recovery.Expired);
+        recovery.Observe(Hy1PicklistClient.HttpError(401));
+        recovery.DelayProbe(before);
+        Assert(!recovery.CanProbe(before.AddSeconds(9)) && recovery.CanProbe(before.AddSeconds(10)));
+        Assert(recovery.Probe(()=>{throw Hy1PicklistClient.HttpError(401);}) && recovery.Expired);
+        Assert(Hy1SessionRecovery.RetryRead(timeout) && Hy1SessionRecovery.RetryRead(net));
+        foreach(int http in new[]{500,502,503,504}) Assert(Hy1SessionRecovery.RetryRead(Hy1PicklistClient.HttpError(http)));
+        foreach(int http in new[]{401,403,407,429,501}) Assert(!Hy1SessionRecovery.RetryRead(Hy1PicklistClient.HttpError(http)));
+        Assert(!Hy1SessionRecovery.RetryRead(new InvalidDataException()));
+        Assert(Hy1SessionRecovery.RequestTimeout(()=>25000)==10000 && Hy1SessionRecovery.RequestTimeout(()=>800)==800 && Hy1SessionRecovery.RequestTimeout(()=>-1)==0);
+        Assert(!Hy1SessionRecovery.Diagnostic(timeout).Contains("private"));
+        var cooldown=new Hy1Cooldown();
+        Assert(!cooldown.Blocked(before));
+        cooldown.Set("60",before);
+        Assert(cooldown.Blocked(before.AddSeconds(59)) && !cooldown.Blocked(before.AddSeconds(60)));
+        cooldown.Set(before.AddMinutes(2).ToString("r"),before);
+        Assert(cooldown.Blocked(before.AddSeconds(119)) && !cooldown.Blocked(before.AddSeconds(120)));
+        cooldown.Set(null,before.AddMinutes(3));
+        Assert(cooldown.Blocked(before.AddSeconds(209)) && !cooldown.Blocked(before.AddSeconds(210)));
         Console.WriteLine("HY1 offline cases passed: "+checks);
     }
 }

@@ -22,6 +22,14 @@ namespace SupraInventoryRelayAgent
         int _apiEpoch;
         bool _bindingMode;
         string _apiMessage = "Dán phiên HY1 từ Copy as cURL (bash)";
+        volatile string _apiWarning = "";
+        void SetApiWarning(string warning)
+        {
+            warning=warning ?? "";
+            if (string.Equals(_apiWarning,warning,StringComparison.Ordinal)) return;
+            _apiWarning=warning;
+            Ui(()=>RenderApi());
+        }
         bool IsHy1Operator()
         {
             lock (_sessionLock) return HasAgentSession() && FirestoreVpsReclaim.IsVps(_session);
@@ -109,6 +117,7 @@ namespace SupraInventoryRelayAgent
             _apiText.Clear();
             _apiText.ClearUndo();
             _apiMessage="Dán phiên HY1 từ Copy as cURL (bash)";
+            _apiWarning="";
             ApiChanged();
         }
         void ApiChanged()
@@ -143,13 +152,14 @@ namespace SupraInventoryRelayAgent
             if (!_apiMode) return;
             _wmsCapture.Enabled=_wmsDesktop.Enabled=_wmsTest.Enabled=false;
             bool ready=ApiReady();
-            _apiState.Text=ready ? "API HY1 hợp lệ\r\n" + (_leaderCoordinator!=null && _leaderCoordinator.IsLeader
-                ? "Đang xử lý yêu cầu từ Picker" : "Đang chờ quyền PRIMARY") : _apiMessage;
-            _apiState.ForeColor=ready ? D173Sample2Colors(D173IsDarkThemeActive()).Success : _apiPage.ForeColor;
+            _apiState.Text=ready ? (_apiWarning.Length>0 ? "API HY1 · "+_apiWarning :
+                "API HY1 hợp lệ\r\n" + (_leaderCoordinator!=null && _leaderCoordinator.IsLeader
+                ? "Đang xử lý yêu cầu từ Picker" : "Đang chờ quyền PRIMARY")) : _apiMessage;
+            _apiState.ForeColor=ready && _apiWarning.Length==0 ? D173Sample2Colors(D173IsDarkThemeActive()).Success : _apiPage.ForeColor;
             _apiText.Visible=_apiPaste.Visible=_apiApply.Visible=!ready;
             _apiText.Enabled=_apiPaste.Enabled=_apiApply.Enabled=!_apiChecking;
             _apiClear.Visible=ready;
-            _supraCardTitle.Text=ready ? "Supra | API HY1 hợp lệ" : "Supra | Chờ phiên API HY1";
+            _supraCardTitle.Text=ready ? (_apiWarning.Length>0 ? "Supra | API HY1 đang khôi phục" : "Supra | API HY1 hợp lệ") : "Supra | Chờ phiên API HY1";
             _supraCardTitle.ForeColor=ready ? D173Sample2Colors(D173IsDarkThemeActive()).Success : D173Sample2Colors(D173IsDarkThemeActive()).Error;
         }
         async void CheckApi()
@@ -178,6 +188,7 @@ namespace SupraInventoryRelayAgent
                     _hy1=next;
                 }
                 next=null;
+                _apiWarning="";
                 _apiMessage="Phiên API HY1 hợp lệ. Không cần có Picklist để đăng nhập.";
             }
             catch (Exception error) { _apiMessage=Hy1PicklistClient.Describe(error); }

@@ -1,4 +1,4 @@
-"""Scope-only verification for Agent v200. No release authority."""
+"""Scope-only verification for Agent v202. No release authority."""
 import json, os, pathlib, subprocess
 
 def read(p):
@@ -13,9 +13,9 @@ def git(*args):
 
 event = json.loads(read(os.environ["GITHUB_EVENT_PATH"]))
 pr = event["pull_request"]
-require(pr["number"] == 1085 and pr["head"]["ref"] == "fix/d173-e551-hy1-cache-201" and
+require(pr["number"] == 1087 and pr["head"]["ref"] == "fix/d173-e551-hy1-recovery-202" and
         pr["head"]["repo"]["full_name"] == "tamnv2/supra-inventory" and pr["base"]["ref"] == "main", "PR")
-require(pr["base"]["sha"] == "424b4c8c197708a9e8ea6b1b8c707bddf5a7d11e" and git("rev-parse", "HEAD") == pr["head"]["sha"], "base/head")
+require(pr["base"]["sha"] == "2d3af674b068e5c821040ca2be428817688111fe" and git("rev-parse", "HEAD") == pr["head"]["sha"], "base/head")
 allowed = set([
     ".github/workflows/d173-e175-source.yml",
     ".github/workflows/d173-e541-agent-lite-native.yml",
@@ -31,10 +31,13 @@ allowed = set([
     "ops/project-state.json",
     "ops/resource-registry.json",
     "relay-agent/AgentConfig.cs",
+    "relay-agent/D160ConfirmPipeline.cs",
+    "relay-agent/D173E278ConfirmIncident.cs",
     "relay-agent/D173E551Hy1Mode.cs",
     "relay-agent/D173E551Hy1Queue.cs",
+    "relay-agent/FirestoreConfirmationTransport.cs",
     "relay-agent/Hy1PicklistClient.cs",
-    "relay-agent/FirestorePickerRateLimiter.cs",
+    "relay-agent/Program.cs",
     "relay-agent/SupraInventoryRelayAgent.csproj",
     "relay-agent/VERSION",
     "tests/Hy1Offline.cs",
@@ -44,22 +47,29 @@ allowed = set([
 changed = set(git("diff", "--no-renames", "--name-only", pr["base"]["sha"], "HEAD").splitlines())
 require(changed == allowed, "scope: " + str(sorted(changed ^ allowed)))
 state = json.loads(read("ops/project-state.json"))["d173_e551_hy1"]
-require(state["pr"] == 1085 and state["owner_code_approved"] is True and
-        state["owner_release_approved"] is True and state["owner_pass"] is False and state["field_pass"] is False and state["target_version"] == 201, "authorization")
-require(read("relay-agent/VERSION").strip()=="201" and "AgentBuild = 201;" in read("relay-agent/AgentConfig.cs"), "version")
+require(state["pr"] == 1087 and state["owner_code_approved"] is True and
+        state["owner_release_approved"] is True and state["owner_pass"] is False and state["field_pass"] is False and state["target_version"] == 202, "authorization")
+require(read("relay-agent/VERSION").strip()=="202" and "AgentBuild = 202;" in read("relay-agent/AgentConfig.cs"), "version")
 require("VerifyPrimaryBeforeMutation" in read("relay-agent/D173E551Hy1Queue.cs") and
         "FirestoreVpsReclaim.IsVps" in read("relay-agent/D173E551Hy1Mode.cs"), "identity/fence")
 client = read("relay-agent/Hy1PicklistClient.cs")
-validate = client.split("internal void Validate()", 1)[1].split("internal sealed class Failure", 1)[0]
+validate = client.split("internal void Validate(int timeoutMs=15000)", 1)[1].split("internal sealed class Failure", 1)[0]
 require('const string SessionPath = "/api/v1/warehouse/zones";' in client and
-        'CheckSession(Send(SessionPath,"",null,null,true))' in validate and
+        'CheckSession(Send(SessionPath,"",null,null,true,timeoutMs))' in validate and
         all(x not in validate for x in ("ReadPage(", "DecodePage(", "ListPath", "PostPath")), "independent session")
 require("E551_VPS_HY1_VALIDATE_BY_ZONES_GET_ONLY" in read("ops/project-scope.json"), "probe scope")
 require("day.AddDays(-7)" in client and "now.ToOffset(TimeSpan.FromHours(7))" in client and
         "Hy1Snapshot" in client and "expires=now.AddSeconds(30)" in client, "confirmed filter and bounded snapshot")
 queue = read("relay-agent/D173E551Hy1Queue.cs")
-require("client.Lookup(current,true)" in queue and "ResetApiMisses" in queue and
+require("client.Lookup(current,true,remaining)" in queue and "ResetApiMisses" in queue and
         'Count(picker,"rejected",code,at)>=2' in queue and 'Note(picker,"done",code,work.RequestId,at)>=3' in queue, "refresh and spam guard")
+require("f.HttpCode==401" in client and "if (Unauthorized(error)) Expired=true" in client and
+        "if (!Suspected) return false;" in client and "RetryRead(error)" in queue and
+        'response.Headers["Retry-After"]' in client, "verified expiry and transient recovery")
+require("ApiDown(" not in queue and "if (!ApiCurrent(client) || !client.Recovery.Expired) return;" in queue and
+        queue.index("EnsureD128BrowserReadyPath(true)") < queue.index("E278AlertApiExpiry(localReady)") < queue.index("_apiMode=false") and
+        "ApiUnknownAckSafe()" in queue and "IsRecentTerminalRequest(pair.Key)" in queue and
+        "if (_apiUncertain.Contains(code))" in queue, "local first and uncertain mutation fences")
 print("E551_SOURCE_SCOPE_PASS_NO_RELEASE")
 
 if "--compare" in __import__("sys").argv:
@@ -79,7 +89,7 @@ if "--compare" in __import__("sys").argv:
             p = ".github/workflows/verify-d173-e149-agent170.yml"
             require(read(p) == (tree / p).read_text(encoding="utf-8"), "E149 changed")
             require("Unapproved version for E149/E152" in read(p) and
-                    all(('"$version" = "' + v + '"') not in read(p) for v in ["199","200","201"]), "E149 scope")
-            print("E149 historical allowlist excludes v199 through v201. No release.")
+                    all(('"$version" = "' + v + '"') not in read(p) for v in ["199","200","201","202"]), "E149 scope")
+            print("E149 historical allowlist excludes v199 through v202. No release.")
         finally:
             git("worktree","remove","--force",str(tree))
