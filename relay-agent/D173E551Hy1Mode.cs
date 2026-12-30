@@ -30,9 +30,13 @@ namespace SupraInventoryRelayAgent
             _apiWarning=warning;
             Ui(()=>RenderApi());
         }
+        static bool IsHy1Operator(AgentSession actor)
+        {
+            return FirestoreVpsReclaim.IsVps(actor) || FirestoreVpsReclaim.IsOwner(actor);
+        }
         bool IsHy1Operator()
         {
-            lock (_sessionLock) return HasAgentSession() && FirestoreVpsReclaim.IsVps(_session);
+            lock (_sessionLock) return HasAgentSession() && IsHy1Operator(_session);
         }
         bool ApiReady() { return _apiMode && IsHy1Operator() && _hy1 != null; }
 
@@ -150,15 +154,26 @@ namespace SupraInventoryRelayAgent
             _wmsWebViewport.Visible=!_apiMode;
             _apiPage.Visible=_apiMode;
             if (!_apiMode) return;
-            _wmsCapture.Enabled=_wmsDesktop.Enabled=_wmsTest.Enabled=false;
+            _wmsCapture.Enabled=_wmsDesktop.Enabled=_wmsTest.Enabled=_wmsLogout.Enabled=_e196ClearBrowserSession.Enabled=false;
             bool ready=ApiReady();
-            _apiState.Text=ready ? (_apiWarning.Length>0 ? "API HY1 · "+_apiWarning :
-                "API HY1 hợp lệ\r\n" + (_leaderCoordinator!=null && _leaderCoordinator.IsLeader
-                ? "Đang xử lý yêu cầu từ Picker" : "Đang chờ quyền PRIMARY")) : _apiMessage;
-            _apiState.ForeColor=ready && _apiWarning.Length==0 ? D173Sample2Colors(D173IsDarkThemeActive()).Success : _apiPage.ForeColor;
+            RenderApiStatus();
             _apiText.Visible=_apiPaste.Visible=_apiApply.Visible=!ready;
             _apiText.Enabled=_apiPaste.Enabled=_apiApply.Enabled=!_apiChecking;
             _apiClear.Visible=ready;
+        }
+
+        // Refresh from the same local HA authority as the Agent header, regardless
+        // of hidden WebView state. No additional poll or promotion.
+        void RenderApiStatus()
+        {
+            if (!_apiMode) return;
+            bool ready=ApiReady();
+            var coordinator=_leaderCoordinator;
+            var role=Hy1UiStatus.Role(coordinator!=null,coordinator!=null && coordinator.IsLeader,
+                coordinator!=null && coordinator.IsTransportHealthy,coordinator!=null && coordinator.CanPollBusiness);
+            _apiState.Text=ready ? (_apiWarning.Length>0 ? "API HY1 · "+_apiWarning :
+                "API HY1 hợp lệ")+"\r\n"+role : _apiMessage;
+            _apiState.ForeColor=ready && _apiWarning.Length==0 ? D173Sample2Colors(D173IsDarkThemeActive()).Success : _apiPage.ForeColor;
             _supraCardTitle.Text=ready ? (_apiWarning.Length>0 ? "Supra | API HY1 đang khôi phục" : "Supra | API HY1 hợp lệ") : "Supra | Chờ phiên API HY1";
             _supraCardTitle.ForeColor=ready ? D173Sample2Colors(D173IsDarkThemeActive()).Success : D173Sample2Colors(D173IsDarkThemeActive()).Error;
         }

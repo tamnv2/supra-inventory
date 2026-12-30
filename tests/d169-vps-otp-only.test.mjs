@@ -20,10 +20,12 @@ test("VPS is protected only when the existing real base/effective role is a perm
   assert.match(worker, /user.base_role === "PICKPACK_ADMIN" && user.role === "PICKPACK_ADMIN"/);
 });
 
-test("VPS never takes the predictable time-only emergency path, including reauthentication", () => {
+test("VPS never takes the predictable time-only emergency path; Agent backup requires a dedicated secret", () => {
   assert.match(auth, /privilegedLoginName\(user\) !== "vps" && isEmergencyPrivilegedProof\(value\)/);
   assert.match(auth, /verifyCurrentAuthenticationProof[\s\S]*?verifyPrivilegedProof\(env, user, proof, true\)/);
-  assert.match(worker, /privilegedAgentReauth[\s\S]*?verifyPrivilegedProof\(env, user, String\(body.proof \|\| ""\), true\)/);
+  assert.match(worker, /privilegedAgentReauth[\s\S]*?verifyPrivilegedAgentProof\(env, user, String\(body.proof \|\| ""\)\)/);
+  assert.match(auth, /decodeVpsTotpSecret\(env.VPS_TOTP_SECRET\)/);
+  assert.match(auth, /privileged-auth\/vps-totp-consume/);
   assert.match(auth, /if \(!\/\^\\d\{4\}\$\/\.test\(value\)\) return/);
 });
 
@@ -38,7 +40,7 @@ test("Every account has independently tracked single-use OTP; email remains the 
 test("Agent and Office fallback gateway allow VPS, without changing admin-exclusive features", () => {
   assert.match(agent, /login == "admin" \|\| login == "tamnv2" \|\| login == "vps"/);
   assert.equal((gateway.match(/\^\(admin\|tamnv2\|vps\)\$/g) || []).length, 2);
-  assert.match(agentUi, /VPS chỉ dùng mã một lần/);
+  assert.match(agentUi, /VPS dùng mã email hoặc mã xác thực theo thời gian/);
   // E109 fuses this live Agent check with the diagnostic read in InventoryCore.
   // Assert the exact route delegation AND the restricted Core branch, rather
   // than accepting an unrelated allowlist somewhere in the Worker source.

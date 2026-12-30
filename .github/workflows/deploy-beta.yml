@@ -40,6 +40,10 @@ on:
       - "tools/d173_e170_release_gate.py"
   workflow_dispatch:
     inputs:
+      e551_vps_otp_confirmation:
+        description: 'CONFIRM OWNER <exact main merge SHA> for E551 VPS OTP Worker only'
+        required: false
+        type: string
       pda_backend_v1_confirmation:
         description: 'DUYET PDA BACKEND V1 WORKER ONLY <exact merge SHA>'
         required: false
@@ -155,6 +159,8 @@ jobs:
         if: github.event_name != 'pull_request'
         shell: bash
         env:
+          E551_VPS_OTP_CONFIRMATION: ${{ inputs.e551_vps_otp_confirmation }}
+          GH_TOKEN: ${{ github.token }}
           PDAM_GENERIC_CONFIRMATION: ${{ inputs.pda_generic_confirmation }}
           RELEASE_MARKER: ${{ inputs.release_marker }}
           OWNER_CONFIRMATION: ${{ inputs.owner_confirmation }}
@@ -198,7 +204,20 @@ jobs:
           if [[ -n "${PDAM_1030_SOURCE:-}${PDAM_1030_CONFIRMATION:-}" && "$subject" != "D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE: 1030 "* ]]; then
             echo 'PDAM_1030_PRODUCTION_DENIED: wrong release marker'; exit 1
           fi
-          if [[ -n "${PDAM_GENERIC_CONFIRMATION:-}" ]]; then
+          if [[ -n "${E551_VPS_OTP_CONFIRMATION:-}" ]]; then
+            [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$GITHUB_REF" == "refs/heads/main" && "$E551_VPS_OTP_CONFIRMATION" == "CONFIRM OWNER $GITHUB_SHA" ]] || { echo 'E551 exact Owner dispatch denied'; exit 1; }
+            [[ "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq '.commit.sha')" == "$GITHUB_SHA" ]] || { echo 'E551 main drift'; exit 1; }
+            pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/1089")"
+            head="$(jq -r '.head.sha' <<<"$pr")"
+            jq -e --arg sha "$GITHUB_SHA" '.merged==true and .merge_commit_sha==$sha and .head.ref=="fix/d173-e551-agent203-vps-auth" and .base.ref=="main"' <<<"$pr" >/dev/null
+            [[ "$(git rev-parse HEAD^1)" == "f36df74d83accde3231e3be81bc597912cdf0330" && "$(git rev-parse HEAD^2)" == "$head" && "$(git rev-parse HEAD^{tree})" == "$(git rev-parse HEAD^2^{tree})" ]] || { echo 'E551 merged source drift'; exit 1; }
+            jq -e '.d173_e551_hy1 | .pr==1089 and .target_version==203 and .owner_worker_approved==true and .owner_release_approved==true and .field_pass==false' ops/project-state.json >/dev/null
+            runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$head&event=pull_request&per_page=100")"
+            for wf in authority-guard project-state-guard d173-d172-isolation d173-e551-hy1 verify-relay-agent d173-e541-agent-lite-native d173-e175-source d173-e141-agent-source; do
+              jq -e --arg path ".github/workflows/$wf.yml" '[.workflow_runs[] | select(.path==$path)] | sort_by(.id) | last | .conclusion=="success"' <<<"$runs" >/dev/null || { echo "E551 CI denied $wf"; exit 1; }
+            done
+            echo E551_VPS_AUTH_EXACT_OWNER_GATE_PASS
+          elif [[ -n "${PDAM_GENERIC_CONFIRMATION:-}" ]]; then
             # Dynamic PDA route: workflow_dispatch ONLY with the Owner's exact
             # 40-char SHA confirmation. Push commit markers are forbidden.
             if [[ "${GITHUB_EVENT_NAME:-}" != "workflow_dispatch" ]]; then
@@ -982,6 +1001,19 @@ jobs:
           jq -e --arg expected "$expected" '.status=="ok" and .environment=="beta" and .source_commit==$expected and .storage.ok==true and (.missing_bindings|length)==0' <<<"$health" >/dev/null
           echo 'PDAM_EXISTING_PRODUCTION_BASE_READBACK_PASS'
 
+      - name: E551 live Worker scope preflight
+        if: github.event_name == 'workflow_dispatch' && inputs.e551_vps_otp_confirmation != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          health="$(curl -fsS --connect-timeout 10 --max-time 25 https://inventory.supra.cc.cd/health)"
+          live_sha="$(jq -er 'select(.status=="ok" and .environment=="beta" and .storage.ok==true) | .source_commit' <<<"$health")"
+          [[ "$live_sha" == "424b4c8c197708a9e8ea6b1b8c707bddf5a7d11e" ]] || { echo 'E551 live Worker source drift'; exit 1; }
+          expected="$(printf '%s\n' service/src/index.ts service/src/privileged-auth-core.ts service/src/privileged-auth.ts service/src/vps-totp.ts | sort)"
+          changed="$(git diff --name-only "$live_sha" HEAD -- service/ web/ android/ obpp1291/ firebase/ functions/ pda-management/ relay-agent-webview2-host/ ops/apps-script/ | sort)"
+          [[ "$expected" == "$changed" ]] || { echo 'E551 Worker or shared resource scope drift'; exit 1; }
+          echo E551_LIVE_WORKER_SCOPE_PASS
+
       - name: Deploy Beta Worker, Web assets and Durable Object
         working-directory: service
         env:
@@ -1080,7 +1112,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID }}
         run: npx --yes wrangler@4 secret list --config wrangler.beta.toml | jq -e 'any(.[]; .name=="D166_CF_READ_TOKEN")' >/dev/null
       - name: D166 install Worker read-only secret after Beta health PASS
-        if: "!(startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E541_AGENT196_RUNTIME_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E542_LITE_CORE_RUNTIME_RELEASE:') || (github.event_name == 'workflow_dispatch' && (inputs.pda_044_confirmation != '' || inputs.pda_1030_confirmation != '' || inputs.pda_1031_confirmation != '' || inputs.pda_1032_confirmation != '' || inputs.pda_1036_confirmation != '' || inputs.pda_1037_confirmation != '' || inputs.pda_1040_confirmation != '' || inputs.pda_backend_v1_confirmation != '')))"
+        if: "(github.event_name != 'workflow_dispatch' || inputs.e551_vps_otp_confirmation == '') && !(startsWith(github.event.head_commit.message, 'D173_PDA_MANAGER_RELAY_PRODUCTION_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E541_AGENT196_RUNTIME_RELEASE:') || startsWith(github.event.head_commit.message, 'D173-E542_LITE_CORE_RUNTIME_RELEASE:') || (github.event_name == 'workflow_dispatch' && (inputs.pda_044_confirmation != '' || inputs.pda_1030_confirmation != '' || inputs.pda_1031_confirmation != '' || inputs.pda_1032_confirmation != '' || inputs.pda_1036_confirmation != '' || inputs.pda_1037_confirmation != '' || inputs.pda_1040_confirmation != '' || inputs.pda_backend_v1_confirmation != '')))"
         working-directory: service
         shell: bash
         env:
@@ -1360,6 +1392,18 @@ jobs:
             echo "::error::D169 VPS first OTP not issued; HTTP ${status:-000}. Verify existing account and role via authorized Admin UI."
             exit 1
           fi
+
+      - name: E551 verified VPS auth Worker release
+        if: github.event_name == 'workflow_dispatch' && inputs.e551_vps_otp_confirmation != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          health="$(curl -fsS --connect-timeout 10 --max-time 25 https://inventory.supra.cc.cd/health)"
+          jq -e --arg sha "$GITHUB_SHA" '.status=="ok" and .environment=="beta" and .source_commit==$sha and .storage.ok==true' <<<"$health" >/dev/null
+          tmp="$(mktemp)"; trap 'rm -f "$tmp"' EXIT
+          code="$(curl -sS --max-time 15 -o "$tmp" -w '%{http_code}' -X POST https://inventory.supra.cc.cd/api/auth/privileged-agent-login -H 'content-type: application/json' --data '{"username":"__ci_probe__","password":"invalid"}')"
+          [[ "$code" == "401" ]] && jq -e '.error=="INVALID_CREDENTIALS"' "$tmp" >/dev/null
+          echo E551_AGENT203_VPS_AUTH_WORKER_TECH_PASS
 
       - name: Verify Beta Google OAuth start
         env:

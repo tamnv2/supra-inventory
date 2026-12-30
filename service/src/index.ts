@@ -38,6 +38,7 @@ import {
   privilegedLoginName,
   sendPrivilegedOneTimeCode,
   verifyPrivilegedProof,
+  verifyPrivilegedAgentProof,
   verifyCurrentAuthenticationProof,
 } from "./privileged-auth";
 import { latestAgentAppRelease, latestAgentBrowserBundle, latestLauncherRelease, latestPdaAppRelease, redirectLatestAgentBrowserBundle, redirectLatestAgentBrowserChecksum, redirectLatestAgentChecksum, redirectLatestAgentExe, redirectLatestLauncherApk, redirectLatestLauncherChecksum, redirectLatestPdaApk, redirectPublicPdaApk, redirectLatestPdaChecksum } from "./app-tools";
@@ -76,6 +77,7 @@ interface Env {
   GOOGLE_DRIVE_OAUTH_REDIRECT_URI?: string;
   GOOGLE_DRIVE_OAUTH_REFRESH_TOKEN?: string;
   ROOT_BOOTSTRAP_PASSWORD?: string;
+  VPS_TOTP_SECRET?: string;
   PICKER_DEFAULT_PASSWORD?: string;
   ARCHIVE_SHEET_ID?: string;
   PDA_REGISTRY_SHEET_ID?: string;
@@ -410,7 +412,7 @@ async function privilegedAgentLogin(request: Request, env: Env): Promise<Respons
 
   try {
     user = await retirePrivilegedStaticPassword(env, user);
-    const verified = await verifyPrivilegedProof(env, user, proof, true);
+    const verified = await verifyPrivilegedAgentProof(env, user, proof);
     if (!verified.valid) return json({ error: "INVALID_CREDENTIALS" }, 401);
     const uid = await ensureFirebaseUid(env, user);
     const customToken = await createFirebaseCustomToken(env.GOOGLE_RUNTIME_SA_JSON, uid, {
@@ -426,7 +428,7 @@ async function privilegedAgentLogin(request: Request, env: Env): Promise<Respons
       method: "PUT", headers: { "content-type": "application/json" },
       body: JSON.stringify({ user_id: user.user_id, channel: "AGENT" }),
     });
-    return json({ ...session, user: publicUser(user), session_channel: "AGENT" });
+    return json({ ...session, user: publicUser(user), session_channel: "AGENT", mode:verified.mode, next_code_sent:verified.next_code_sent });
   } catch (error) {
     if (error instanceof PrivilegedAuthError) return privilegedAuthErrorResponse(error);
     return json({ error: "INVALID_CREDENTIALS" }, 401);
@@ -455,9 +457,9 @@ async function privilegedAgentReauth(request: Request, env: Env): Promise<Respon
   let body: { proof?: string } = {};
   try { body = (await request.json()) as typeof body; } catch { return json({ error: "INVALID_JSON" }, 400); }
   try {
-    const verified = await verifyPrivilegedProof(env, user, String(body.proof || ""), true);
+    const verified = await verifyPrivilegedAgentProof(env, user, String(body.proof || ""));
     if (!verified.valid) return json({ error: "CURRENT_PASSWORD_INVALID", message: "Mã xác thực không hợp lệ." }, 403);
-    return json({ status: "verified", mode: verified.mode });
+    return json({ status: "verified", mode: verified.mode, next_code_sent:verified.next_code_sent });
   } catch (error) {
     return privilegedAuthErrorResponse(error);
   }

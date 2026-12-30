@@ -172,6 +172,11 @@ class Hy1Offline
         Assert(cooldown.Blocked(before.AddSeconds(119)) && !cooldown.Blocked(before.AddSeconds(120)));
         cooldown.Set(null,before.AddMinutes(3));
         Assert(cooldown.Blocked(before.AddSeconds(209)) && !cooldown.Blocked(before.AddSeconds(210)));
+        Assert(Hy1UiStatus.Role(false,false,false,false).Contains("khởi tạo"));
+        Assert(Hy1UiStatus.Role(true,false,true,false).Contains("chờ quyền PRIMARY"));
+        Assert(Hy1UiStatus.Role(true,true,true,true).Contains("Đang xử lý"));
+        Assert(Hy1UiStatus.Role(true,true,false,true).Contains("PRIMARY") && !Hy1UiStatus.Role(true,true,false,true).Contains("chờ quyền"));
+        Assert(Hy1UiStatus.Role(true,true,true,false).Contains("Tạm dừng"));
         Console.WriteLine("HY1 offline cases passed: "+checks);
     }
 }

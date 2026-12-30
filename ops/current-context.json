@@ -47,14 +47,14 @@
  },
  "current_governance_work": {
   "checkpoint_id": "D173-E551",
-  "pr": 1087,
-  "branch": "fix/d173-e551-hy1-recovery-202",
-  "status": "AGENT202_BETA_OTA_VERIFIED__FIELD_OWNER_PENDING",
+  "pr": 1089,
+  "branch": "fix/d173-e551-agent203-vps-auth",
+  "status": "AGENT203_AGENT_WORKER_APPROVED__CI_REQUIRED__FIELD_PENDING",
   "owner_code_approved": true,
   "owner_release_approved": true,
   "field_pass": false,
   "owner_pass": false,
-  "scope": "Agent202 repairs v201 FIELD FAIL: preserve HY1 sessions on transient errors, confirm expiry by operation 401 and registered zones GET 401, prioritize local VPS Website before existing HA, report through the existing PRIMARY incident route, and Agent-only Beta OTA after CI."
+  "scope": "Agent203 repairs stale HY1 PRIMARY status, grants exact admin/tamnv2/vps Agent operators API/Website choice, and improves VPS OTP delivery with a secret-backed one-use time code as an optional Agent-only recovery credential. Owner approves scoped Worker and Agent Beta OTA after CI; no predictable HHmm bypass."
  },
  "web3311_release_candidate": {
   "change_id": "D173-E223",

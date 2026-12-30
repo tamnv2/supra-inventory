@@ -13,16 +13,18 @@ def git(*args):
 
 event = json.loads(read(os.environ["GITHUB_EVENT_PATH"]))
 pr = event["pull_request"]
-require(pr["number"] == 1087 and pr["head"]["ref"] == "fix/d173-e551-hy1-recovery-202" and
+require(pr["number"] == 1089 and pr["head"]["ref"] == "fix/d173-e551-agent203-vps-auth" and
         pr["head"]["repo"]["full_name"] == "tamnv2/supra-inventory" and pr["base"]["ref"] == "main", "PR")
-require(pr["base"]["sha"] == "2d3af674b068e5c821040ca2be428817688111fe" and git("rev-parse", "HEAD") == pr["head"]["sha"], "base/head")
+require(pr["base"]["sha"] == "f36df74d83accde3231e3be81bc597912cdf0330" and git("rev-parse", "HEAD") == pr["head"]["sha"], "base/head")
 allowed = set([
     ".github/workflows/d173-e175-source.yml",
     ".github/workflows/d173-e541-agent-lite-native.yml",
     ".github/workflows/d173-e541-agent-lite.yml",
     ".github/workflows/d173-e551-hy1.yml",
+    ".github/workflows/deploy-beta.yml",
     ".github/workflows/verify-relay-agent.yml",
     "docs/OWNER_DECISIONS.md",
+    "docs/specs/AUTH_RBAC.md",
     "docs/specs/ROLE_WORKFLOWS.md",
     "ops/authority-manifest.json",
     "ops/change-continuity/D173.json",
@@ -31,33 +33,37 @@ allowed = set([
     "ops/project-state.json",
     "ops/resource-registry.json",
     "relay-agent/AgentConfig.cs",
-    "relay-agent/D160ConfirmPipeline.cs",
-    "relay-agent/D173E278ConfirmIncident.cs",
+    "relay-agent/D165PrivilegedAuth.cs",
     "relay-agent/D173E551Hy1Mode.cs",
     "relay-agent/D173E551Hy1Queue.cs",
-    "relay-agent/FirestoreConfirmationTransport.cs",
     "relay-agent/Hy1PicklistClient.cs",
     "relay-agent/Program.cs",
     "relay-agent/SupraInventoryRelayAgent.csproj",
     "relay-agent/VERSION",
+    "service/src/index.ts",
+    "service/src/privileged-auth-core.ts",
+    "service/src/privileged-auth.ts",
+    "service/src/vps-totp.ts",
     "tests/Hy1Offline.cs",
+    "tests/d169-vps-otp-only.test.mjs",
     "tests/d173-e175-unified-network.test.mjs",
+    "tests/vps-totp-offline.test.mjs",
     "tools/d173_e551_source_review.py"
 ])
 changed = set(git("diff", "--no-renames", "--name-only", pr["base"]["sha"], "HEAD").splitlines())
 require(changed == allowed, "scope: " + str(sorted(changed ^ allowed)))
 state = json.loads(read("ops/project-state.json"))["d173_e551_hy1"]
-require(state["pr"] == 1087 and state["owner_code_approved"] is True and
-        state["owner_release_approved"] is True and state["owner_pass"] is False and state["field_pass"] is False and state["target_version"] == 202, "authorization")
-require(read("relay-agent/VERSION").strip()=="202" and "AgentBuild = 202;" in read("relay-agent/AgentConfig.cs"), "version")
+require(state["pr"] == 1089 and state["owner_code_approved"] is True and
+        state["owner_release_approved"] is True and state["owner_worker_approved"] is True and state["owner_pass"] is False and state["field_pass"] is False and state["target_version"] == 203, "authorization")
+require(read("relay-agent/VERSION").strip()=="203" and "AgentBuild = 203;" in read("relay-agent/AgentConfig.cs"), "version")
 require("VerifyPrimaryBeforeMutation" in read("relay-agent/D173E551Hy1Queue.cs") and
-        "FirestoreVpsReclaim.IsVps" in read("relay-agent/D173E551Hy1Mode.cs"), "identity/fence")
+        "FirestoreVpsReclaim.IsVps(actor) || FirestoreVpsReclaim.IsOwner(actor)" in read("relay-agent/D173E551Hy1Mode.cs"), "identity/fence")
 client = read("relay-agent/Hy1PicklistClient.cs")
 validate = client.split("internal void Validate(int timeoutMs=15000)", 1)[1].split("internal sealed class Failure", 1)[0]
 require('const string SessionPath = "/api/v1/warehouse/zones";' in client and
         'CheckSession(Send(SessionPath,"",null,null,true,timeoutMs))' in validate and
         all(x not in validate for x in ("ReadPage(", "DecodePage(", "ListPath", "PostPath")), "independent session")
-require("E551_VPS_HY1_VALIDATE_BY_ZONES_GET_ONLY" in read("ops/project-scope.json"), "probe scope")
+require("E551_NAMED_OPERATORS_HY1_VALIDATE_BY_ZONES_GET_ONLY" in read("ops/project-scope.json"), "probe scope")
 require("day.AddDays(-7)" in client and "now.ToOffset(TimeSpan.FromHours(7))" in client and
         "Hy1Snapshot" in client and "expires=now.AddSeconds(30)" in client, "confirmed filter and bounded snapshot")
 queue = read("relay-agent/D173E551Hy1Queue.cs")
@@ -70,6 +76,15 @@ require("ApiDown(" not in queue and "if (!ApiCurrent(client) || !client.Recovery
         queue.index("EnsureD128BrowserReadyPath(true)") < queue.index("E278AlertApiExpiry(localReady)") < queue.index("_apiMode=false") and
         "ApiUnknownAckSafe()" in queue and "IsRecentTerminalRequest(pair.Key)" in queue and
         "if (_apiUncertain.Contains(code))" in queue, "local first and uncertain mutation fences")
+require(queue.count("IsHy1Operator(actor)") == 2 and "FirestoreVpsReclaim.IsVps(actor)" not in queue, "named operator mutation/read gate")
+require("RenderApiStatus()" in read("relay-agent/Program.cs") and "Hy1UiStatus.Role" in read("relay-agent/D173E551Hy1Mode.cs"), "same-coordinator status")
+auth = read("service/src/privileged-auth.ts")
+worker = read("service/src/index.ts")
+require('privilegedLoginName(user) !== "vps" && isEmergencyPrivilegedProof(value)' in auth and
+        "decodeVpsTotpSecret(env.VPS_TOTP_SECRET)" in auth and "privileged-auth/vps-totp-consume" in auth and
+        worker.count("await verifyPrivilegedAgentProof(") == 2, "secret-backed exact Agent-only TOTP")
+require("next_code_sent:verified.next_code_sent" in worker and "retryVpsOtpMail(error)" in auth and
+        'stored.correlation_id' in auth and "D165ReportNextOtp" in read("relay-agent/D165PrivilegedAuth.cs"), "OTP delivery transparency")
 print("E551_SOURCE_SCOPE_PASS_NO_RELEASE")
 
 if "--compare" in __import__("sys").argv:
@@ -89,7 +104,7 @@ if "--compare" in __import__("sys").argv:
             p = ".github/workflows/verify-d173-e149-agent170.yml"
             require(read(p) == (tree / p).read_text(encoding="utf-8"), "E149 changed")
             require("Unapproved version for E149/E152" in read(p) and
-                    all(('"$version" = "' + v + '"') not in read(p) for v in ["199","200","201","202"]), "E149 scope")
+                    all(('"$version" = "' + v + '"') not in read(p) for v in ["199","200","201","202","203"]), "E149 scope")
             print("E149 historical allowlist excludes v199 through v202. No release.")
         finally:
             git("worktree","remove","--force",str(tree))

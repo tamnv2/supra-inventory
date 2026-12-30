@@ -183,10 +183,10 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'E543 exact source scope denied' }
             $expected = 197
           }
-          if ($env:GITHUB_HEAD_REF -eq 'fix/d173-e551-hy1-recovery-202') {
+          if ($env:GITHUB_HEAD_REF -eq 'fix/d173-e551-agent203-vps-auth') {
             python tools/d173_e551_source_review.py
             if ($LASTEXITCODE -ne 0) { throw 'E551 exact source scope denied' }
-            $expected = 202
+            $expected = 203
           }
           if ($info.FileMinorPart -ne $expected) { throw 'Agent file version mismatch' }
           foreach ($arg in @('--startup-smoke','--d173-sku-base-units-self-test','--d167-sku-schedule-self-test','--d167-sku-cdp-replay-self-test','--e100-roster-self-test','--e103-activity-self-test','--d140-sync-safety-self-test','--e541-lite-transport-self-test','--d134-grpc-native-self-test')) {
