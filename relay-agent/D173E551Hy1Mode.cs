@@ -167,6 +167,10 @@ namespace SupraInventoryRelayAgent
                 await Task.Run(() => { lock(_apiLane) {
                     if (epoch!=_apiEpoch || !IsHy1Operator()) throw new OperationCanceledException();
                     next.Validate();
+                    // Best effort only: the authenticated session remains valid with no pending Picklists
+                    // or a temporarily unavailable list. First queued work can retry.
+                    try { next.Lookup(()=>epoch==_apiEpoch && IsHy1Operator()); }
+                    catch (Exception) { Log("HY1 initial snapshot unavailable; on-demand retry"); }
                 } });
                 lock (_sessionLock)
                 {

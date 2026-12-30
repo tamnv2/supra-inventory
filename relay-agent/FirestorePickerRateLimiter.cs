@@ -138,6 +138,29 @@ namespace SupraInventoryRelayAgent
             throw new InvalidOperationException("Không cập nhật được bộ đếm chống spam sau nhiều lần cạnh tranh.");
         }
 
+        // API: break the consecutive not-found streak without resetting escalation or unlocking.
+        internal PickerRateDecision ResetApiMisses(AgentSession session, string pickerUid)
+        {
+            for (var attempt=0; attempt<5; attempt++)
+            {
+                var read=ReadCached(session,pickerUid,attempt>0);
+                var state=Clone(read.Value);
+                if (state==null || state.LockedUntilMs>NowMs() || state.StrikeCount==0)
+                    return Decision(state,false);
+                NormalizeExpiredEscalation(state,NowMs());
+                state.StrikeCount=0;
+                state.StrikeWindowStartedMs=0;
+                state.UpdatedAtMs=NowMs();
+                if (WriteConditional(session,pickerUid,state,read))
+                {
+                    SetCache(pickerUid,new ReadResult { Exists=true, Value=Clone(state), UpdateTime="" });
+                    return Decision(state,false);
+                }
+                Invalidate(pickerUid);
+            }
+            throw new InvalidOperationException("Không đặt lại được bộ đếm API.");
+        }
+
         internal void ClearFound(AgentSession session, string pickerUid)
         {
             var read = ReadCached(session, pickerUid);

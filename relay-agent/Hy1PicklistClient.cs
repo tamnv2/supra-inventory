@@ -208,27 +208,61 @@ namespace SupraInventoryRelayAgent
             return codes;
         }
 
-        List<string> ReadPage(int page,ref int? total)
+        internal static string ListFilter(DateTimeOffset now)
+        {
+            var day=now.ToOffset(TimeSpan.FromHours(7)).Date;
+            return new JavaScriptSerializer().Serialize(new { WarehouseCode="HY1", WarehouseSiteId="", ClientCode="WIN",
+                FromDate=day.AddDays(-7).ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture),
+                ToDate=day.ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture),
+                Content="", Employee="", IsAllowSkipped="" });
+        }
+
+        List<string> ReadPage(int page,ref int? total,string filter)
         {
             const int size=100;
-            var filter = new { WarehouseCode="HY1", WarehouseSiteId="", ClientCode="WIN", FromDate="", ToDate="", Content="", Employee="", IsAllowSkipped="" };
-            string query = "?filter=" + Uri.EscapeDataString(json.Serialize(filter)) + "&page=" + page +
+            string query = "?filter=" + Uri.EscapeDataString(filter) + "&page=" + page +
                 "&limit="+size+"&PageIndex=" + page + "&RecordsPerPage="+size+"&regionCode=null&sort=" +
                 Uri.EscapeDataString(json.Serialize(new {CreatedDate="desc"}));
             var response=Send(ListPath,query,null);
             var rows=DecodePage(response);
+            CheckPageMetadata(response,page,size);
             CheckTotal(response,page,rows.Count,ref total,size);
             return rows;
         }
 
-        internal List<string> Lookup(Func<bool> current)
+        internal static void CheckPageMetadata(Dictionary<string,object> response,int page,int limit)
+        {
+            object data;
+            if (!Map(response).TryGetValue("Data",out data) || !(data is Dictionary<string,object>)) return;
+            var envelope=Map(data);
+            foreach (var pair in new[]{Tuple.Create("Page",page),Tuple.Create("Limit",limit)})
+            {
+                object value;
+                int parsed;
+                if (envelope.TryGetValue(pair.Item1,out value) &&
+                    (!int.TryParse(Convert.ToString(value),out parsed) || parsed!=pair.Item2))
+                    throw new InvalidDataException();
+            }
+        }
+
+        readonly Hy1Snapshot snapshot=new Hy1Snapshot();
+
+        internal List<string> Lookup(Func<bool> current,bool refresh=false)
+        {
+            if (!current()) throw new OperationCanceledException();
+            var now=DateTimeOffset.UtcNow;
+            return snapshot.Read(ListFilter(now),now,refresh,()=>ReadAll(current,ListFilter(now)));
+        }
+
+        List<string> ReadAll(Func<bool> current,string filter)
         {
             var all = new HashSet<string>(StringComparer.Ordinal);
             int? total=null;
             for (int page=1; page<=25; page++)
             {
                 if (!current()) throw new OperationCanceledException();
-                var rows = ReadPage(page,ref total);
+                var rows = ReadPage(page,ref total,filter);
+                if (!current()) throw new OperationCanceledException();
                 foreach (var code in rows) if (!all.Add(code)) throw new InvalidDataException();
                 if (rows.Count < 100 || total==all.Count) return all.OrderBy(x=>x,StringComparer.Ordinal).ToList();
             }
@@ -241,10 +275,17 @@ namespace SupraInventoryRelayAgent
             var body = json.Serialize(new { PickListCodes=new[]{code}, IsAllowSkipped=true,
                 RemainSkip=1, WarehouseCode="HY1", EnableDCSite=false });
             var result = Send(PostPath,"",body,current);
+            return ConfirmResult(result);
+        }
+
+        internal static string ConfirmResult(Dictionary<string,object> result)
+        {
             object status;
-            if (result == null || !result.TryGetValue("Status",out status) || !(status is bool))
+            if (result == null || !Map(result).TryGetValue("Status",out status) || !(status is bool))
                 throw new InvalidDataException();
-            return (bool)status ? "CONFIRMED" : "CONFIRM_REJECTED";
+            if (!(bool)status) return "CONFIRM_REJECTED";
+            CheckEnvelope(Map(result));
+            return "CONFIRMED";
         }
 
         long nextCall;
@@ -260,7 +301,7 @@ namespace SupraInventoryRelayAgent
             request.KeepAlive = false;
             request.Timeout = request.ReadWriteTimeout = probe ? 15000 : 4000;
             request.AutomaticDecompression=DecompressionMethods.GZip | DecompressionMethods.Deflate;
-            request.UserAgent="SUPRA-Agent/200";
+            request.UserAgent="SUPRA-Agent/201";
             request.Accept = "application/json, text/plain, */*";
             request.ContentType = "application/json";
             request.Referer = "https://wms-supra.winmart.vn/";
@@ -319,7 +360,7 @@ namespace SupraInventoryRelayAgent
             }
         }
 
-        public void Dispose() { lock(fields) fields.Clear(); }
+        public void Dispose() { lock(fields) fields.Clear(); snapshot.Clear(); }
 
         private static Tuple<string, string> CreateSignature(string signPath)
         {
@@ -346,4 +387,73 @@ namespace SupraInventoryRelayAgent
             return new string(output);
         }
     }
+
+    // Sessions own their snapshot. Never publish a partial page sequence or reuse it after refresh failure.
+    internal sealed class Hy1Snapshot
+    {
+        readonly object gate=new object();
+        List<string> codes;
+        string filter;
+        DateTimeOffset expires;
+        bool disposed;
+
+        internal List<string> Read(string key,DateTimeOffset now,bool refresh,Func<List<string>> fetch)
+        {
+            lock(gate)
+            {
+                if (disposed) throw new ObjectDisposedException("HY1 snapshot");
+                if (!refresh && codes!=null && filter==key && now<expires) return new List<string>(codes);
+                codes=null;
+            }
+            var complete=fetch(); // existing Agent lane serializes reads
+            if (complete==null) throw new InvalidDataException();
+            lock(gate)
+            {
+                if (disposed) throw new ObjectDisposedException("HY1 snapshot");
+                codes=new List<string>(complete);
+                filter=key;
+                expires=now.AddSeconds(30);
+                return new List<string>(codes);
+            }
+        }
+
+        internal void Clear() { lock(gate) { disposed=true; codes=null; filter=null; } }
+    }
+
+    // Distinct submission IDs within a sliding minute; a transport replay is not another strike.
+    internal sealed class Hy1AttemptWindow
+    {
+        readonly Dictionary<Tuple<string,string,string>,List<Tuple<string,DateTime>>> attempts=
+            new Dictionary<Tuple<string,string,string>,List<Tuple<string,DateTime>>>();
+
+        List<Tuple<string,DateTime>> Get(string picker,string kind,string code,DateTime now)
+        {
+            foreach (var pair in attempts.ToArray())
+            {
+                pair.Value.RemoveAll(x=>x.Item2<=now);
+                if (pair.Value.Count==0) attempts.Remove(pair.Key);
+            }
+            var key=Tuple.Create(picker,kind,code);
+            List<Tuple<string,DateTime>> list;
+            if (!attempts.TryGetValue(key,out list)) attempts[key]=list=new List<Tuple<string,DateTime>>();
+            return list;
+        }
+
+        internal bool Seen(string picker,string kind,string code,string id,DateTime now)
+        { return Get(picker,kind,code,now).Any(x=>x.Item1==id); }
+
+        internal int Count(string picker,string kind,string code,DateTime now)
+        { return Get(picker,kind,code,now).Count; }
+
+        internal int Note(string picker,string kind,string code,string id,DateTime now)
+        {
+            var list=Get(picker,kind,code,now);
+            if (!list.Any(x=>x.Item1==id)) list.Add(Tuple.Create(id,now.AddSeconds(60)));
+            return list.Count;
+        }
+
+        internal void Reset(string picker,string kind,string code)
+        { attempts.Remove(Tuple.Create(picker,kind,code)); }
+    }
+
 }

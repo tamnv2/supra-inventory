@@ -12,8 +12,7 @@ namespace SupraInventoryRelayAgent
         // Only full PL keys are proof of success. A short suffix is never proof.
         readonly Dictionary<string,DateTime> _apiDone = new Dictionary<string,DateTime>();
         readonly HashSet<string> _apiUncertain = new HashSet<string>();
-        readonly Dictionary<Tuple<string,string>,List<Tuple<string,DateTime>>> _apiRepeats =
-            new Dictionary<Tuple<string,string>,List<Tuple<string,DateTime>>>();
+        readonly Hy1AttemptWindow _apiAttempts = new Hy1AttemptWindow();
 
         bool ApiCurrent(Hy1PicklistClient client)
         {
@@ -30,11 +29,25 @@ namespace SupraInventoryRelayAgent
         }
 
 
-        bool ApiDone(string code)
+        void PruneApiDone()
         {
             var now=DateTime.UtcNow;
             foreach (var key in _apiDone.Where(x=>x.Value<=now).Select(x=>x.Key).ToArray()) _apiDone.Remove(key);
+        }
+
+        bool ApiDone(string code)
+        {
+            PruneApiDone();
             return _apiDone.ContainsKey(code);
+        }
+
+        List<string> ApiCodes(Hy1PicklistClient client,Func<bool> current,IEnumerable<string> terms)
+        {
+            PruneApiDone();
+            var all=client.Lookup(current).Union(_apiDone.Keys).ToList();
+            if (terms.Any(term=>Hy1PicklistClient.Matches(all,term).Count==0))
+                all=client.Lookup(current,true).Union(_apiDone.Keys).ToList();
+            return all;
         }
 
         string ApiPost(Hy1PicklistClient client,string code,AgentSession actor,Func<bool> fresh)
@@ -60,30 +73,6 @@ namespace SupraInventoryRelayAgent
             return result;
         }
 
-        bool ApiRepeat(FirestoreConfirmationWorkItem work)
-        {
-            var now=DateTime.UtcNow;
-            foreach (var pair in _apiRepeats.ToArray())
-            {
-                pair.Value.RemoveAll(item=>item.Item2<=now);
-                if (pair.Value.Count==0) _apiRepeats.Remove(pair.Key);
-            }
-            var key=Tuple.Create(work.RateIdentity,work.Suffix);
-            List<Tuple<string,DateTime>> attempts;
-            if (!_apiRepeats.TryGetValue(key,out attempts)) return false;
-            return attempts.Count>=3 && attempts.All(x=>x.Item1!=work.RequestId);
-        }
-
-        void NoteRejected(FirestoreConfirmationWorkItem work)
-        {
-            var key=Tuple.Create(work.RateIdentity,work.Suffix);
-            List<Tuple<string,DateTime>> attempts;
-            if (!_apiRepeats.TryGetValue(key,out attempts))
-                _apiRepeats[key]=attempts=new List<Tuple<string,DateTime>>();
-            if (!attempts.Any(x=>x.Item1==work.RequestId))
-                attempts.Add(Tuple.Create(work.RequestId,DateTime.UtcNow.AddMinutes(1)));
-        }
-
         FirestoreConfirmationOutcome ApiWork(FirestoreConfirmationWorkItem work, AgentSession actor, Action<string,FirestoreConfirmationOutcome> ack)
         {
             var watch=Stopwatch.StartNew();
@@ -103,12 +92,22 @@ namespace SupraInventoryRelayAgent
             var rate=_firestoreRateLimiter.Check(actor,work.RateIdentity,work.PickerUserId);
             if (rate.IsLocked) { var locked=Result("PICKER_LOCKED"); locked.Rate=rate; return locked; }
             if (!D160CanStartMutation(work)) return Result("REQUEST_EXPIRED");
+            if (_apiAttempts.Seen(work.RateIdentity,"miss","",work.RequestId,DateTime.UtcNow))
+            {
+                var replay=Result("NOT_FOUND");
+                replay.Rate=rate;
+                return replay;
+            }
             List<string> all;
-            try { all=client.Lookup(()=>ApiCurrent(client) && D160CanStartMutation(work)); }
+            try { all=ApiCodes(client,()=>ApiCurrent(client) && D160CanStartMutation(work),new[]{work.Suffix}); }
             catch (OperationCanceledException) { return ApiCurrent(client) ? Result("REQUEST_EXPIRED") : Defer(); }
             catch (System.IO.InvalidDataException) { return Result("WMS_DATA_UNAVAILABLE"); }
             catch (Exception error) { ApiDown(client,error); return Defer(); }
             var matches=Hy1PicklistClient.Matches(all,work.Suffix);
+            if (!ApiCurrent(client) || !D160CanStartMutation(work)) return Result("REQUEST_EXPIRED");
+            if (matches.Count>0)
+                rate=_firestoreRateLimiter.ResetApiMisses(actor,work.RateIdentity);
+            if (rate.IsLocked) { var locked=Result("PICKER_LOCKED"); locked.Rate=rate; return locked; }
             if (matches.Count>1)
             {
                 var ambiguous=Result("AMBIGUOUS_PICKLIST",matches.Count);
@@ -117,22 +116,38 @@ namespace SupraInventoryRelayAgent
             }
             if (matches.Count==0)
             {
-                if (all.Count==0) return Result("WMS_DATA_UNAVAILABLE");
-                rate=_firestoreRateLimiter.RecordNotFound(actor,work.RateIdentity,work.PickerUserId,work.RequestId,4);
+                var now=DateTime.UtcNow;
+                if (!_apiAttempts.Seen(work.RateIdentity,"miss","",work.RequestId,now))
+                {
+                    rate=_firestoreRateLimiter.RecordNotFound(actor,work.RateIdentity,work.PickerUserId,work.RequestId,3);
+                    _apiAttempts.Note(work.RateIdentity,"miss","",work.RequestId,now);
+                }
                 var miss=Result(rate.IsLocked ? "PICKER_LOCKED" : "NOT_FOUND");
                 miss.Rate=rate;
                 return miss;
             }
             code=matches[0];
-            if (ApiDone(code)) return Result("ALREADY_CONFIRMED",1);
-            if (_apiUncertain.Contains(code)) return Result("WMS_CONFIRM_RESPONSE_MISSING",1);
-            if (ApiRepeat(work))
+            var picker=work.RateIdentity;
+            var at=DateTime.UtcNow;
+            FirestoreConfirmationOutcome LockRepeat(string fallback)
             {
-                rate=_firestoreRateLimiter.RecordNotFound(actor,work.RateIdentity,work.PickerUserId,work.RequestId,4,true);
-                var locked=Result(rate.IsLocked ? "PICKER_LOCKED" : "CONFIRM_REJECTED",1);
-                locked.Rate=rate;
-                return locked;
+                var decision=_firestoreRateLimiter.RecordNotFound(actor,picker,work.PickerUserId,work.RequestId,3,true);
+                var outcome=Result(decision.IsLocked ? "PICKER_LOCKED" : fallback,1);
+                outcome.Rate=decision;
+                return outcome;
             }
+            if (ApiDone(code))
+            {
+                if (_apiAttempts.Seen(picker,"original",code,work.RequestId,at)) return Result("ALREADY_CONFIRMED",1);
+                if (_apiAttempts.Note(picker,"done",code,work.RequestId,at)>=3)
+                    return LockRepeat("ALREADY_CONFIRMED");
+                return Result("ALREADY_CONFIRMED",1);
+            }
+            if (_apiUncertain.Contains(code)) return Result("WMS_CONFIRM_RESPONSE_MISSING",1);
+            if (_apiAttempts.Seen(picker,"rejected",code,work.RequestId,at)) return Result("CONFIRM_REJECTED",1);
+            // Two failures plus a third identical submission: block before sending a third POST.
+            if (_apiAttempts.Count(picker,"rejected",code,at)>=2)
+                return LockRepeat("CONFIRM_REJECTED");
             if (!D160CanStartMutation(work)) return Result("REQUEST_EXPIRED");
             string status;
             try { status=ApiPost(client,code,actor,()=>D160CanStartMutation(work)); }
@@ -152,12 +167,14 @@ namespace SupraInventoryRelayAgent
                 stale.ShouldAck=false;
                 return stale;
             }
-            if (status=="CONFIRM_REJECTED") NoteRejected(work);
-            if (status=="CONFIRMED" || status=="ALREADY_CONFIRMED")
+            if (status=="CONFIRM_REJECTED")
+                _apiAttempts.Note(picker,"rejected",code,work.RequestId,DateTime.UtcNow);
+            if (status=="CONFIRMED")
             {
-                _apiRepeats.Remove(Tuple.Create(work.RateIdentity,work.Suffix));
-                try { _firestoreRateLimiter.ClearFound(actor,work.RateIdentity); }
-                catch { Log("HY1 rate reset unavailable"); }
+                _apiAttempts.Reset(picker,"rejected",code);
+                // An ACK replay of the original successful request is not a repeated submission.
+                _apiAttempts.Note(picker,"original",code,work.RequestId,DateTime.UtcNow);
+                _apiAttempts.Reset(picker,"done",code);
             }
             return Result(status,1);
         }
@@ -190,9 +207,10 @@ namespace SupraInventoryRelayAgent
                 if (!ApiCurrent(client)) throw new InvalidOperationException("Cần phiên HY1 hợp lệ.");
                 try
                 {
-                    var codes=client.Lookup(()=>ApiCurrent(client));
+                    var requested=terms.ToList();
+                    var codes=ApiCodes(client,()=>ApiCurrent(client),requested);
                     var result=new SupraBrowserSearchResult { PicklistCodeCount=codes.Count };
-                    foreach (var term in terms)
+                    foreach (var term in requested)
                     {
                         var hits=Hy1PicklistClient.Matches(codes,term);
                         result.Candidates[term]=hits;
@@ -219,9 +237,8 @@ namespace SupraInventoryRelayAgent
                 try
                 {
                     List<string> codes;
-                    try { codes=client.Lookup(()=>ApiCurrent(client)); }
+                    try { codes=ApiCodes(client,()=>ApiCurrent(client),new[]{code.Substring(2)}); }
                     catch (System.IO.InvalidDataException) { return "WMS_DATA_UNAVAILABLE"; }
-                    if (codes.Count==0) return "WMS_DATA_UNAVAILABLE";
                     if (!codes.Contains(code)) return "NOT_FOUND";
                     return ApiPost(client,code,actor,()=>ApiCurrent(client));
                 }
