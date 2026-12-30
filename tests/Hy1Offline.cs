@@ -90,6 +90,57 @@ class Hy1Offline
         Invalid(()=>Hy1PicklistClient.CheckSession(Page(@"{""Status"":1}")));
         Invalid(()=>Hy1PicklistClient.CheckSession(Page(@"{""Status"":true,""Data"":[{""WarehouseCode"":""HY2""}]}")));
         Invalid(()=>Hy1PicklistClient.CheckSession(null));
+        var before=new DateTimeOffset(2026,1,1,16,59,59,TimeSpan.Zero);
+        var after=before.AddSeconds(1);
+        var filter=Page(Hy1PicklistClient.ListFilter(before));
+        Assert((string)filter["FromDate"]=="2025-12-25" && (string)filter["ToDate"]=="2026-01-01");
+        filter=Page(Hy1PicklistClient.ListFilter(after));
+        Assert((string)filter["FromDate"]=="2025-12-26" && (string)filter["ToDate"]=="2026-01-02");
+        Assert((string)filter["WarehouseCode"]=="HY1" && (string)filter["ClientCode"]=="WIN" && (string)filter["WarehouseSiteId"]=="");
+        var actualShape=Page(@"{""Status"":true,""Data"":{""Rows"":[{""WarehouseSiteId"":""1291"",""PickListCode"":""PL0000000123"",""Status"":""PickingAfterPacked"",""RemainSkip"":1},{""PickListCode"":""PL0000001123""}],""Total"":2,""Page"":1,""Limit"":100}}");
+        var actualCodes=Hy1PicklistClient.DecodePage(actualShape);
+        total=null;
+        Hy1PicklistClient.CheckTotal(actualShape,1,actualCodes.Count,ref total);
+        Hy1PicklistClient.CheckPageMetadata(actualShape,1,100);
+        Assert(total==2 && actualCodes.Count==2 && Hy1PicklistClient.Matches(actualCodes,"123").Count==2);
+        Invalid(()=>Hy1PicklistClient.CheckPageMetadata(actualShape,2,100));
+        Invalid(()=>Hy1PicklistClient.CheckPageMetadata(actualShape,1,10));
+        var empty=Page(@"{""Status"":true,""Data"":{""Rows"":[],""Total"":0,""Page"":1,""Limit"":100}}");
+        total=null;
+        Hy1PicklistClient.CheckTotal(empty,1,Hy1PicklistClient.DecodePage(empty).Count,ref total);
+        Assert(total==0);
+        Assert(Hy1PicklistClient.ConfirmResult(Page(@"{""Status"":true,""Data"":{}}"))=="CONFIRMED");
+        Assert(Hy1PicklistClient.ConfirmResult(Page(@"{""Status"":false,""Data"":{}}"))=="CONFIRM_REJECTED");
+        Invalid(()=>Hy1PicklistClient.ConfirmResult(Page(@"{""Status"":true,""Error"":""denied""}")));
+        Invalid(()=>Hy1PicklistClient.ConfirmResult(Page(@"{""Data"":{}}")));
+        var snap=new Hy1Snapshot();
+        int reads=0;
+        Func<List<string>> fetch=()=>{reads++;return new List<string>(actualCodes);};
+        var first=snap.Read("day1",before,false,fetch);
+        first.Clear();
+        Assert(snap.Read("day1",before.AddSeconds(1),false,fetch).Count==2 && reads==1);
+        Assert(snap.Read("day1",before.AddSeconds(2),true,fetch).Count==2 && reads==2);
+        Assert(snap.Read("day1",before.AddSeconds(32),false,fetch).Count==2 && reads==3);
+        Assert(snap.Read("day2",after,false,fetch).Count==2 && reads==4);
+        Invalid(()=>snap.Read("day2",after,true,()=>{throw new InvalidDataException();}));
+        Assert(snap.Read("day2",after,false,fetch).Count==2 && reads==5);
+        snap.Clear();
+        try { snap.Read("day2",after,false,fetch); throw new Exception("disposed snapshot"); }
+        catch (ObjectDisposedException) { checks++; }
+        var window=new Hy1AttemptWindow();
+        var t=before.UtcDateTime;
+        Assert(window.Note("picker1","done","PL0000000123","one",t)==1);
+        Assert(window.Note("picker1","done","PL0000000123","one",t.AddSeconds(1))==1);
+        Assert(window.Note("picker1","done","PL0000000123","two",t.AddSeconds(20))==2);
+        Assert(window.Note("picker1","done","PL0000000123","three",t.AddSeconds(59))==3);
+        Assert(window.Count("picker1","done","PL0000000123",t.AddSeconds(60))==2);
+        Assert(window.Count("picker2","done","PL0000000123",t.AddSeconds(61))==0);
+        Assert(window.Count("picker1","rejected","PL0000000123",t.AddSeconds(61))==0);
+        Assert(window.Note("picker1","rejected","PL0000000123","four",t.AddSeconds(61))==1);
+        Assert(window.Note("picker1","rejected","PL0000000123","five",t.AddSeconds(62))==2);
+        Assert(window.Seen("picker1","rejected","PL0000000123","five",t.AddSeconds(62)));
+        window.Reset("picker1","rejected","PL0000000123");
+        Assert(window.Count("picker1","rejected","PL0000000123",t.AddSeconds(62))==0);
         Console.WriteLine("HY1 offline cases passed: "+checks);
     }
 }
