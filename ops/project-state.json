@@ -13,12 +13,13 @@
   },
   "d173_e551_hy1": {
    "summary": "Agent202 repairs v201 FIELD FAIL: preserve HY1 sessions on transient errors, confirm expiry by operation 401 and registered zones GET 401, prioritize local VPS Website before existing HA, report through the existing PRIMARY incident route, and Agent-only Beta OTA after CI.",
-   "status": "AGENT202_BETA_OTA_APPROVED__CI_REQUIRED__FIELD_PENDING",
+   "status": "AGENT202_BETA_OTA_VERIFIED__FIELD_OWNER_PENDING",
    "pr": 1087,
    "branch": "fix/d173-e551-hy1-recovery-202",
    "owner_code_approved": true,
    "owner_release_approved": true,
    "target_version": 202,
+   "beta_ota": {"run":52739548181,"source":"9627ebeeaa9ac9a6af0a7f2a56877da2c151d3ea","tag":"relay-agent-v202","sha256":"f3a387201f8c95d7a292ae57790e1d1635ba405b35d0fe39c491d71dcd1a6481","host_build":14},
    "prior_beta_ota": {"run":52665070734,"source":"862af807d77c56882984c0fea325f90ee47c60d9","tag":"relay-agent-v201","sha256":"a4d0d8327d84ca5727ba1a81b7723b5705c260ba5efa15d4ebd456d44324978b","host_build":14},
    "v200_beta_ota": {"run": 52628205238, "source": "b59005fc3fbad01c507634a7e20e015d4019de7c", "tag": "relay-agent-v200", "sha256": "467f48d553f8a6083789dd395d1e745792f140e1ca52f76087eddded2ad3e857", "host_build": 14},
    "v199_beta_ota": {"run": 52573724659, "source": "fa0eaf99cd34599cd52f96b22578c37ee420e361", "tag": "relay-agent-v199", "sha256": "834c037d4fcb6f85c0d65babef36a7e19681b40a8b204a8a83d0b1e43d8ae507", "host_build": 14},
@@ -8157,7 +8158,7 @@
     "write_not_available": "CHECKPOINT_NOT_SAVED__DO_NOT_CLAIM_DURABLE",
     "working_pr": 1087,
     "active_working_branch": "fix/d173-e551-hy1-recovery-202",
-    "working_pr_lifecycle": "AGENT202_BETA_OTA_APPROVED__CI_REQUIRED__FIELD_PENDING",
+    "working_pr_lifecycle": "AGENT202_BETA_OTA_VERIFIED__FIELD_OWNER_PENDING",
     "cleanup_branch": "chore/d173-e540-cancellation-receipt"
   },
   "d167_web_visual_layout_20261012": {
