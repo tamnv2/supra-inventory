@@ -1,4 +1,16 @@
 {
+  "parallel_pda_notice_state_rev_hotfix": {
+    "date_vn": "2026-12-30",
+    "pr": 1084,
+    "branch": "fix/pda-notice-unique-state-rev",
+    "base_main_sha": "53eaa5d612cfc22e5162c756095b093058adf87a",
+    "scope": "PDA_NOTICE_UNIQUE_STATE_REV_HOTFIX_AND_SELF_HEAL",
+    "root_cause": "Commit 692faa7dc (PR #1077) hoisted const rev=bump(s) outside the device loop in notice-send and notice-revoke, assigning identical state_rev to multiple devices and causing Manager Store::save_device_page() to reject sync pages with LocalStorage error.",
+    "fix": "Call bump(s) per device inside notice-send and notice-revoke loops; add idempotent repairDuplicateStateRevs(s) in init(s) to heal existing duplicate state_rev rows across pdam_device, pdam_device_deleted, and pdam_manual_projection.",
+    "local_tests": "PASS_84_OF_84",
+    "d172": "INDEPENDENT_HOLD",
+    "stable": "OWNER_GATED"
+  },
   "d173_e551_hy1": {
    "summary": "Agent200 fixes v199 FIELD FAIL. Owner approves the registered read-only HY1 warehouse zones GET to validate VPS sessions independently of pending Picklists and Agent-only Beta OTA after CI.",
    "status": "AGENT200_BETA_OTA_VERIFIED__FIELD_OWNER_PENDING",

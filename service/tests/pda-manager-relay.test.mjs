@@ -2500,3 +2500,65 @@ test("PACK3 A: explicit empty observed_loan_session_id settles stale SENT/ACKED 
     assert.equal(afterY.body.session,borrowed.body.session);assert.equal(afterY.body.loan_rev,27);
   }finally{f.db.close();}
 });
+
+test("notice-send/revoke assign strictly unique increasing state_rev per device and init self-heals legacy duplicates",async()=>{
+  const f=fixture();
+  try{
+    const keyC="c".repeat(64),keyDel="d".repeat(64);
+    f.db.prepare("INSERT INTO app_config VALUES(?,?)").run("pda_registry:"+keyC,JSON.stringify({serial_normalized:"SYNTHETIC-c",model:"TEST"}));
+    assert.equal((await f.a("register")).status,200);
+    assert.equal((await f.a("enroll",{device_key:f.key,credential_hash:f.hash})).status,200);
+    assert.equal((await f.a("enroll",{device_key:f.other,credential_hash:f.hash})).status,200);
+    assert.equal((await f.a("enroll",{device_key:keyC,credential_hash:f.hash})).status,200);
+
+    const assertStrictlyIncreasing=(devices,cursor)=>{
+      let prev=cursor;
+      for(const d of devices){
+        assert.equal(typeof d.state_rev,"number");
+        assert.ok(d.state_rev>prev,`expected state_rev ${d.state_rev} > ${prev} for ${d.device_key}`);
+        prev=d.state_rev;
+      }
+      return prev;
+    };
+
+    const s0=await f.a("sync",{state_cursor:0,policy_rev:-1,delete_v1:true});
+    assert.equal(s0.status,200);
+    let cursor=assertStrictlyIncreasing(s0.body.devices,0);
+
+    const mid="11111111-1111-4111-8111-111111111199";
+    assert.equal((await f.a("notice-send",{message_id:mid,text:"Multi-device notice",device_keys:[f.key,f.other,keyC],ttl_minutes:30})).status,200);
+    const sSend=await f.a("sync",{state_cursor:cursor,policy_rev:s0.body.policy_rev,delete_v1:true});
+    assert.equal(sSend.status,200);
+    assert.equal(sSend.body.devices.length,3);
+    cursor=assertStrictlyIncreasing(sSend.body.devices,cursor);
+
+    assert.equal((await f.a("notice-revoke",{message_id:mid,reason:"Multi-device revoke"})).status,200);
+    const sRev=await f.a("sync",{state_cursor:cursor,policy_rev:sSend.body.policy_rev,delete_v1:true});
+    assert.equal(sRev.status,200);
+    assert.equal(sRev.body.devices.length,3);
+    cursor=assertStrictlyIncreasing(sRev.body.devices,cursor);
+
+    // Simulate pre-fix production corruption: 3 live devices + 1 deleted tombstone sharing the same state_rev.
+    const dupRev=cursor+1;
+    f.db.prepare("UPDATE pdam_meta SET state_rev=? WHERE id=1").run(dupRev);
+    f.db.prepare("UPDATE pdam_device SET state_rev=? WHERE device_key IN (?,?,?)").run(dupRev,f.key,f.other,keyC);
+    f.db.prepare("INSERT INTO pdam_device_deleted(device_key,state_rev,session_revision) VALUES(?,?,1)").run(keyDel,dupRev);
+
+    // Cold-boot a fresh DurableObjectState wrapper sharing the same SQLite DB.
+    const freshState={getWebSockets:()=>[],storage:f.state.storage};
+    const rHeal=await handlePdaManagerRelay(
+      freshState,
+      new Request("https://inventory-core.internal/pda-manager/v1/admin/sync",{
+        method:"POST",
+        headers:{"content-type":"application/json","x-pdam-actor":"operator-a"},
+        body:JSON.stringify({client_id:f.admin1,state_cursor:cursor,policy_rev:sRev.body.policy_rev,delete_v1:true}),
+      }),
+    );
+    assert.equal(rHeal.status,200);
+    const healed=await rHeal.json();
+    assert.equal(healed.devices.length,4);
+    const healedCursor=assertStrictlyIncreasing(healed.devices,cursor);
+    assert.equal(healed.state_cursor,healedCursor);
+    assert.ok(healed.state_cursor>=dupRev+3);
+  }finally{f.db.close();}
+});
