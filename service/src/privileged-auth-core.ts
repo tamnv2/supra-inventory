@@ -1,3 +1,17 @@
+export interface VpsTotpState { last_step: number; failures: number; blocked_until_ms: number }
+export function consumeVpsTotp(previous: VpsTotpState | null, step: number | null, nowMs: number) {
+  const state: VpsTotpState = previous ? {...previous} : {last_step:-1, failures:0, blocked_until_ms:0};
+  if (state.blocked_until_ms > nowMs) return {state, valid:false, retry_after_seconds:Math.ceil((state.blocked_until_ms-nowMs)/1000)};
+  const current = Math.floor(nowMs / 30000);
+  if (step !== null && Number.isSafeInteger(step) && Math.abs(current-step)<=1 && step>state.last_step) {
+    state.last_step=step; state.failures=0; state.blocked_until_ms=0;
+    return {state,valid:true,retry_after_seconds:0};
+  }
+  state.failures++;
+  if (state.failures>=5) {state.failures=0; state.blocked_until_ms=nowMs+300000;}
+  return {state,valid:false,retry_after_seconds:state.blocked_until_ms>nowMs ? 300 : 0};
+}
+
 interface ConfigRow extends Record<string, SqlStorageValue> {
   key: string;
   value_json: string;
@@ -14,6 +28,7 @@ interface PrivilegedOtpState {
 }
 
 const KEY_PREFIX = "privileged_auth:otp:";
+const VPS_TOTP_PREFIX = "privileged_auth:vps_totp:";
 const ISSUE_COOLDOWN_MS = 60 * 1000;
 const MAX_FAILURES = 5;
 const ATTEMPT_BLOCK_MS = 5 * 60 * 1000;
@@ -81,6 +96,33 @@ export async function handlePrivilegedAuthCoreRequest(
   const url = new URL(request.url);
   const nowMs = Date.now();
 
+  // This path is internal to the existing InventoryCore. Only the Worker
+  // calls it after exact active VPS/Agent-role verification and secret-backed HMAC.
+  if (request.method === "POST" && url.pathname === "/privileged-auth/vps-totp-consume") {
+    let body: { user_id?: string; step?: number | null } = {};
+    try { body = (await request.json()) as typeof body; } catch { return response({error:"invalid_json"},400); }
+    const userId = String(body.user_id || "").trim();
+    if (!userId || userId.length > 200 || (body.step !== null && !Number.isSafeInteger(body.step))) return response({error:"invalid_input"},400);
+    const key = VPS_TOTP_PREFIX + userId;
+    const row = state.storage.sql.exec<ConfigRow>("SELECT key, value_json FROM app_config WHERE key = ? LIMIT 1",key).toArray()[0];
+    let previous: VpsTotpState | null = null;
+    if (row) {
+      try { previous=JSON.parse(String(row.value_json)) as VpsTotpState; }
+      catch { return response({error:"state_invalid"},503); }
+      if (!previous || !Number.isSafeInteger(previous.last_step) || previous.last_step < -1 ||
+          !Number.isSafeInteger(previous.failures) || previous.failures<0 || previous.failures>=5 ||
+          !Number.isSafeInteger(previous.blocked_until_ms) || previous.blocked_until_ms<0) return response({error:"state_invalid"},503);
+    }
+    const result=consumeVpsTotp(previous,body.step === null ? null : Number(body.step),nowMs);
+    if (previous && previous.blocked_until_ms>nowMs) return response({valid:false,retry_after_seconds:result.retry_after_seconds},429);
+    state.storage.sql.exec(
+      `INSERT INTO app_config (key, value_json, updated_at, updated_by) VALUES (?, ?, ?, 'system:e551-vps-totp')
+       ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at, updated_by=excluded.updated_by`,
+      key, JSON.stringify(result.state), new Date(nowMs).toISOString());
+    return response({valid:result.valid,retry_after_seconds:result.retry_after_seconds},
+      result.valid ? 200 : result.retry_after_seconds>0 ? 429 : 401);
+  }
+
   if (request.method === "POST" && url.pathname === "/privileged-auth/issue") {
     let body: { user_id?: string; code_hash?: string; bypass_cooldown?: boolean } = {};
     try { body = (await request.json()) as typeof body; }
@@ -118,12 +160,13 @@ export async function handlePrivilegedAuthCoreRequest(
   }
 
   if (request.method === "POST" && url.pathname === "/privileged-auth/cancel") {
-    let body: { user_id?: string; revision?: number } = {};
+    let body: { user_id?: string; revision?: number; correlation_id?: string } = {};
     try { body = (await request.json()) as typeof body; }
     catch { return response({ error: "invalid_json" }, 400); }
     const userId = String(body.user_id || "").trim();
     const current = readState(state, userId);
-    if (current && Number(body.revision || 0) === current.revision) deleteState(state, userId);
+    if (current && Number(body.revision || 0) === current.revision &&
+        String(body.correlation_id || "") === current.correlation_id) deleteState(state, userId);
     return response({ status: "cancelled" });
   }
 

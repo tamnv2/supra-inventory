@@ -1,6 +1,7 @@
 import { verifyPassword } from "./auth";
 import { sendProjectEmail, type GoogleMailEnv, type ProjectEmailReceipt } from "./google-mail";
 import { PROJECT_ADMIN_EMAIL } from "./launcher-password";
+import { decodeVpsTotpSecret, matchVpsTotp, retryVpsOtpMail } from "./vps-totp";
 
 export interface PrivilegedAuthUser {
   user_id: string;
@@ -14,6 +15,7 @@ export interface PrivilegedAuthUser {
 
 export interface PrivilegedAuthEnv extends GoogleMailEnv {
   INVENTORY_CORE: DurableObjectNamespace;
+  VPS_TOTP_SECRET?: string;
 }
 
 export class PrivilegedAuthError extends Error {
@@ -126,12 +128,12 @@ async function issueCodeState(
   };
 }
 
-async function cancelIssuedCode(env: PrivilegedAuthEnv, user: PrivilegedAuthUser, revision: number): Promise<void> {
+async function cancelIssuedCode(env: PrivilegedAuthEnv, user: PrivilegedAuthUser, revision: number, correlationId: string): Promise<void> {
   try {
     await core(env).fetch("https://inventory-core.internal/privileged-auth/cancel", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ user_id: user.user_id, revision }),
+      body: JSON.stringify({ user_id: user.user_id, revision, correlation_id: correlationId }),
     });
   } catch {
     // Best effort. A failed email invalidates only the unsent challenge revision.
@@ -150,7 +152,7 @@ export async function sendPrivilegedOneTimeCode(
   const code = randomFourDigits();
   const stored = await issueCodeState(env, user, code, bypassCooldown);
   let delivery:{channel:string;status:string;provider_message_id:string};
-  try {
+  const deliver = async () => {
     const receipt: ProjectEmailReceipt = {};
     await sendProjectEmail(
       env,
@@ -168,9 +170,19 @@ export async function sendPrivilegedOneTimeCode(
       receipt,
     );
     if(!receipt.delivery) throw new Error("PROJECT_MAIL_RECEIPT_MISSING");
-    delivery={channel:receipt.delivery.channel,status:receipt.delivery.status,provider_message_id:receipt.delivery.provider_message_id};
+    return {channel:receipt.delivery.channel,status:receipt.delivery.status,provider_message_id:receipt.delivery.provider_message_id};
+  };
+  try {
+    try { delivery=await deliver(); }
+    catch (error) {
+      if (username !== "vps" || !bypassCooldown || !retryVpsOtpMail(error)) throw error;
+      // Same stored challenge: a lost provider acknowledgement cannot create two
+      // different valid codes. At most one retry for a temporary delivery error.
+      await new Promise<void>(resolve=>setTimeout(resolve,300));
+      delivery=await deliver();
+    }
   } catch (error) {
-    await cancelIssuedCode(env, user, stored.revision);
+    await cancelIssuedCode(env, user, stored.revision, stored.correlation_id);
     throw new PrivilegedAuthError(
       "PRIVILEGED_CODE_EMAIL_FAILED",
       503,
@@ -219,11 +231,36 @@ export async function verifyPrivilegedProof(
       await sendPrivilegedOneTimeCode(env, user, true);
       nextCodeSent = true;
     } catch {
-      // Current proof was valid and consumed. A temporary next-mail failure does
-      // not turn the completed authentication into a false negative.
+      // Current proof was valid and consumed. Do not silently claim the next mail.
+      if (privilegedLoginName(user)==="vps") console.warn("E551_VPS_NEXT_OTP_DELIVERY_UNCONFIRMED");
+      // A failed next mail does not invalidate completed authentication.
     }
   }
   return { valid: true, mode: "OTP", next_code_sent: nextCodeSent };
+}
+
+// Only the two Agent login/local reauth paths call this wrapper. All other
+// callers retain the original OTP/password/legacy emergency policy.
+export async function verifyPrivilegedAgentProof(
+  env: PrivilegedAuthEnv, user: PrivilegedAuthUser, proof: string,
+): Promise<{valid:boolean;mode:"OTP"|"EMERGENCY"|"TOTP"|"NONE";next_code_sent?:boolean}> {
+  const value=String(proof || "").trim();
+  if (!isPrivilegedOneTimeUser(user)) return {valid:false,mode:"NONE"};
+  if (privilegedLoginName(user)!=="vps" || !/^\d{6}$/.test(value)) return verifyPrivilegedProof(env,user,proof,true);
+  const secret=decodeVpsTotpSecret(env.VPS_TOTP_SECRET);
+  if (!secret) return {valid:false,mode:"NONE"};
+  let step:number|null;
+  try { step=await matchVpsTotp(secret,value); }
+  finally { secret.fill(0); }
+  const reply=await core(env).fetch("https://inventory-core.internal/privileged-auth/vps-totp-consume",{
+    method:"POST", headers:{"content-type":"application/json"},
+    body:JSON.stringify({user_id:user.user_id,step})
+  });
+  const payload=await reply.json() as {valid?:boolean;retry_after_seconds?:number};
+  if (reply.status===429) throw new PrivilegedAuthError("PRIVILEGED_AUTH_RATE_LIMITED",429,
+    "Nhập sai hoặc dùng lại mã xác thực. Vui lòng thử lại sau.",Number(payload.retry_after_seconds || 0));
+  if (!reply.ok || payload.valid!==true) return {valid:false,mode:"NONE"};
+  return {valid:true,mode:"TOTP"};
 }
 
 export async function verifyCurrentAuthenticationProof(

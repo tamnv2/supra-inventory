@@ -402,13 +402,13 @@
       "status": "D165_EXISTING_DEPLOYMENT_IN_PLACE_PASS__REST_VERSION_AND_SAFE_LIVE_HANDLER_PROBE__RUN_37554446509__FIELD_PENDING",
       "source_path": "ops/apps-script/agent-log-gateway",
       "execute_as": "OWNER",
-      "access_policy": "PUBLIC_WEB_APP_TRANSPORT__D165_ADMIN_TAMNV2_PLUS_D169_VPS_EXACT_ACTIVE_OPERATOR_OTP_ONLY_CODE_REQUEST_OR_LOGIN__AUTH_AND_RBAC_WORKER_AUTHORITATIVE__OTHER_ACTIONS_FIREBASE_ID_TOKEN",
+      "access_policy": "PUBLIC_WEB_APP_TRANSPORT__D165_ADMIN_TAMNV2_PLUS_D169_VPS_EXACT_ACTIVE_OPERATOR_OTP_OR_E551_SECRET_TOTP_AGENT_LOGIN_LOCAL_REAUTH__AUTH_AND_RBAC_WORKER_AUTHORITATIVE__OTHER_ACTIONS_FIREBASE_ID_TOKEN",
       "drive_target": "SCRIPT_FILE_MOVED_TO_EXISTING_SCOPED_INVENTORY_ROOT__LOG_UPLOAD_TARGET_REMAINS_EXISTING_INVENTORY_BETA_LOGS_FOLDER",
       "secret_policy": "EXISTING_SCRIPT_PROPERTIES_RETAINED__FIREBASE_WEB_API_KEY_BETA_AND_BETA_LOG_FOLDER_ID_VALUES_NEVER_COMMITTED_OR_LOGGED",
       "guard": "D165_BETA_EXISTING_GATEWAY_REUSE__EXACT_SCRIPT_AND_DEPLOYMENT_VERSION_READBACK__NO_NEW_SCRIPT_OR_DEPLOYMENT__SAFE_HANDLER_PROBE__NO_WMS_OR_STABLE_DEPENDENCY",
       "monitoring_target": "GCP_PROJECT_supra-inventory-beta__FIRESTORE_DEFAULT_DATABASE__FCM_AND_AUTH_CONSUMED_API__PICKER_ALERT_CLOUD_RUN_SERVICE",
       "migration": "PASS__D161_MAIN_E128DEB__RUN_37193309206__IDEMPOTENT_EXISTING_URL_REDEPLOY__AUTHENTICATED_MONITORING_PROOF__D159_ALREADY_RETIRED_AND_ABSENT",
-      "webapp_manifest": "ACCESS_ANYONE_ANONYMOUS__EXECUTE_AS_USER_DEPLOYING__PREAUTH_D165_ADMIN_TAMNV2_PLUS_D169_ROLE_GATED_VPS_OTP_ONLY__OTHER_ACTIONS_FIREBASE_AUTH_REQUIRED"
+      "webapp_manifest": "ACCESS_ANYONE_ANONYMOUS__EXECUTE_AS_USER_DEPLOYING__PREAUTH_D165_ADMIN_TAMNV2_PLUS_D169_ROLE_GATED_VPS_OTP_OR_E551_AGENT_TOTP__OTHER_ACTIONS_FIREBASE_AUTH_REQUIRED"
     },
     {
       "key": "apps-script-firestore-usage-beta-d159",
@@ -494,16 +494,16 @@
       "name": "api-supra.winmart.vn",
       "url": "https://api-supra.winmart.vn",
       "exposure": "public_corporate_hostname",
-      "allowed_probe": "E551_VPS_HY1_VALIDATE_BY_ZONES_GET_ONLY",
-      "guard": "D126_EXCEPT_E551_VPS_HY1_AGENT202_OTA__D167_STANDALONE_OWNER_APPROVED_TEST_READ_ONLY_SKU_NAME_EXPORT_EXCEPTION",
-      "allowed_lookup": "E551_VPS_HY1_PICKLIST_GET_ONLY",
-      "allowed_confirmation": "E551_VPS_HY1_PRIMARY_SINGLE_EXACT_PL_ONLY",
-      "confirmation_contract": "E551_VPS_OPT_IN_ONLY__D126_OTHERWISE",
+      "allowed_probe": "E551_NAMED_OPERATORS_HY1_VALIDATE_BY_ZONES_GET_ONLY",
+      "guard": "D126_EXCEPT_E551_NAMED_OPERATORS_HY1_AGENT203_OTA__D167_STANDALONE_OWNER_APPROVED_TEST_READ_ONLY_SKU_NAME_EXPORT_EXCEPTION",
+      "allowed_lookup": "E551_NAMED_OPERATORS_HY1_PICKLIST_GET_ONLY",
+      "allowed_confirmation": "E551_NAMED_OPERATORS_HY1_PRIMARY_SINGLE_EXACT_PL_ONLY",
+      "confirmation_contract": "E551_ADMIN_TAMNV2_VPS_EXACT_OPERATOR_OPT_IN_ONLY__D126_OTHERWISE",
       "session_recovery": "E551_TWO_EXPLICIT_401S__ZONES_GET_RECHECK__KEEP_RAM_ON_TRANSIENT__LOCAL_WEBSITE_FIRST__EXISTING_PRIMARY_INCIDENT_ROUTE",
       "allowed_stock_lookup": "FORBIDDEN_D126",
       "allowed_stock_export": "D167_ISOLATED_STANDALONE_TEST_EXE_READ_ONLY_SKU_NAME_EXPORT_ONLY__NO_AGENT_WORKER_OR_DAILY_AUTOMATION",
       "stock_scope_guard": "D126_NORMAL_RUNTIME_MANUAL_FILE_ONLY__D167_SEPARATE_TEST_EXE_READ_ONLY_EXPORT_OWNER_APPROVED",
-      "status": "D126_EXCEPT_E551_VPS_HY1_AGENT202_OTA__D167_ONE_OFF_ISOLATED_SKU_TEST_EXCEPTION__NO_PERSISTED_WMS_SECRETS",
+      "status": "D126_EXCEPT_E551_NAMED_OPERATORS_HY1_AGENT203_OTA__D167_ONE_OFF_ISOLATED_SKU_TEST_EXCEPTION__NO_PERSISTED_WMS_SECRETS",
       "d167_owner_future_scope": "READ_ONLY_SKU_EXPORT_VIA_MAIN_PRIMARY_AGENT_MANAGED_BROWSER_ONLY__NO_DIRECT_PICKLIST_API__NO_ACTIVE_RUNTIME_GRANT"
     },
     {
@@ -690,6 +690,12 @@
   ],
   "secret_references": [
     {
+      "name": "VPS_TOTP_SECRET",
+      "storage": "Existing Beta Cloudflare Worker secret; owner provisioned 160-bit random Base32, optional",
+      "scope": "E551_VPS_ACTIVE_AGENT_LOGIN_LOCAL_REAUTH_ONLY__DISABLED_IF_ABSENT__NO_PUBLIC_ENDPOINT__ONE_USE_RATE_LIMITED",
+      "value_in_repo": false
+    },
+    {
       "name": "GOOGLE_RUNTIME_SA_JSON",
       "storage": "Cloudflare Worker secret",
       "value_in_repo": false
@@ -785,8 +791,8 @@
     "stock quantity management",
     "Office-network fallback/provider research outside the explicit Owner-approved D146 Agent logs and D168 E018 existing Beta Agent local WLAN routing. No new firewall bypass, bridging/proxy service, unknown WLAN profile or unregistered resource mutation.",
     "all offline business modes, offline report/mutation outboxes, direct-to-Sheet fallback, or alternate offline transaction paths",
-    "except E551 VPS local explicit HY1 input in RAM for authorized same-host warehouse zones GET for validation and PickList API only (no persistence, logging, browser capture, shell execution or cross-process forwarding), all persistent, external, logged, cross-process, replayed or general-purpose use of Supra/WMS cookies, passwords, headers, tokens, signatures or authentication; ONLY D167 Owner 2026-10-12 allows transient allowlisted WMS API request headers in RAM of current authorized PRIMARY Agent solely for same-session direct signed read-only Bin Inventory export GET, without altering Confirm tab, no other WMS API",
-    "except E551 (VPS HY1 Agent202 only, registered zones GET for sign-in, list GET and PRIMARY single exact confirmSkipItem POST), all direct WMS/API PickList lookup or confirmation and all project-driven WMS mutation outside D126 semantic browser-UI automation of the registered Confirm PickList page",
+    "except E551 exact ADMIN/PICKPACK_ADMIN admin/tamnv2/vps Agent local explicit HY1 input in RAM for authorized same-host warehouse zones GET for validation and PickList API only (no persistence, logging, browser capture, shell execution or cross-process forwarding), all persistent, external, logged, cross-process, replayed or general-purpose use of Supra/WMS cookies, passwords, headers, tokens, signatures or authentication; ONLY D167 Owner 2026-10-12 allows transient allowlisted WMS API request headers in RAM of current authorized PRIMARY Agent solely for same-session direct signed read-only Bin Inventory export GET, without altering Confirm tab, no other WMS API",
+    "except E551 (exact admin/tamnv2/vps Agent203 HY1 only, registered zones GET for sign-in, list GET and PRIMARY single exact confirmSkipItem POST), all direct WMS/API PickList lookup or confirmation and all project-driven WMS mutation outside D126 semantic browser-UI automation of the registered Confirm PickList page",
     "all WMS/Tồn Bin-derived autonomous SKU master synchronization under D126 EXCEPT Owner D167 PRIMARY three-slot signed GET read-only Bin Inventory export sourced from its current authenticated managed WMS browser, with ephemeral in-process auth only, no WMS mutation, and CODE ONLY until separate Owner deploy"
   ],
   "d167_owner_approved_scope_2026_10_11": {

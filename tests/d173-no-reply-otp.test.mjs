@@ -54,7 +54,7 @@ test("D173: current 4-digit privileged OTP subject, recipient and full body rema
   assert.match(privileged, /Mã có hiệu lực cho tới lần sử dụng thành công, không tự hết hạn theo thời gian/);
   assert.match(privileged, /Không chuyển tiếp email này cho người không có quyền/);
   assert.match(privileged, /\.join\("\\r\\n"\)/);
-  assert.match(privileged, /await cancelIssuedCode\(env, user, stored\.revision\)/);
+  assert.match(privileged, /await cancelIssuedCode\(env, user, stored\.revision, stored\.correlation_id\)/);
 });
 
 test("D173 E005: Launcher daily/reset title and existing body stay caller-owned", () => {

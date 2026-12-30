@@ -3,16 +3,16 @@
  "project_key": "supra-inventory",
  "source_repo": "tamnv2/supra-inventory",
  "change_id": "D173",
- "working_branch": "fix/d173-e551-hy1-recovery-202",
- "pr": 1087,
+ "working_branch": "fix/d173-e551-agent203-vps-auth",
+ "pr": 1089,
  "accepted_base": "D171_LIMITED_OWNER_PASS",
  "last_checkpoint": {
   "id": "D173-E551",
   "date_vn": "2026-12-30",
-  "summary": "Agent202 repairs v201 FIELD FAIL: preserve HY1 sessions on transient errors, confirm expiry by operation 401 and registered zones GET 401, prioritize local VPS Website before existing HA, report through the existing PRIMARY incident route, and Agent-only Beta OTA after CI.",
-  "status": "AGENT202_BETA_OTA_VERIFIED__FIELD_OWNER_PENDING",
-  "branch": "fix/d173-e551-hy1-recovery-202",
-  "pr": 1087,
+  "summary": "Agent203 repairs stale HY1 PRIMARY status, grants exact admin/tamnv2/vps Agent operators API/Website choice, and improves VPS OTP delivery with a secret-backed one-use time code as an optional Agent-only recovery credential. Owner approves scoped Worker and Agent Beta OTA after CI; no predictable HHmm bypass.",
+  "status": "AGENT203_AGENT_WORKER_APPROVED__CI_REQUIRED__FIELD_PENDING",
+  "branch": "fix/d173-e551-agent203-vps-auth",
+  "pr": 1089,
   "field_pass": false,
   "owner_pass": false
  },
@@ -12556,8 +12556,8 @@
    "date_vn": "2026-12-30",
    "kind": "OWNER_COMMAND",
    "owner_approval": true,
-   "topic": "Agent202 repairs v201 FIELD FAIL: preserve HY1 sessions on transient errors, confirm expiry by operation 401 and registered zones GET 401, prioritize local VPS Website before existing HA, report through the existing PRIMARY incident route, and Agent-only Beta OTA after CI.",
-   "status": "AGENT202_BETA_OTA_VERIFIED__FIELD_OWNER_PENDING",
+   "topic": "Agent203 repairs stale HY1 PRIMARY status, grants exact admin/tamnv2/vps Agent operators API/Website choice, and improves VPS OTP delivery with a secret-backed one-use time code as an optional Agent-only recovery credential. Owner approves scoped Worker and Agent Beta OTA after CI; no predictable HHmm bypass.",
+   "status": "AGENT203_AGENT_WORKER_APPROVED__CI_REQUIRED__FIELD_PENDING",
    "facts": [
     "Base 65b69296664f59d43230a152a513e2b15ca83c92; PR1033 merged and relay-agent-v197 published. No new release or acceptance.",
     "Operator-entered HY1 text in memory only. Existing WMS host. Single-code POST behind PRIMARY, no automatic retry on unknown response. SKU grants unchanged.",
@@ -12572,7 +12572,10 @@
     "2026-12-30 Owner reports v200 lookup data unavailable despite available Website list. Sanitized provided structure Status=true/Data.Rows/Total/Page/Limit and posted single-code success envelope; v200 empty FromDate/ToDate differs from Website. Owner approves v201 with 7-day VN filter, 100/page complete RAM snapshot (30s), refresh once on miss, exact ambiguity resolution, sequential POST, and three distinct attempts in 60s with existing escalation. No live WMS requests or real identifiers stored. Local 90 offline checks passed. Base 424b4c8c197708a9e8ea6b1b8c707bddf5a7d11e.",
     "PR1085 head 484c5c32d636f9adcd0579c0c15e9f7f90c0d83c. Agent201 Windows verification 52664053008, HY1 90 cases, integrated startup and same-base comparison 52664052683 PASS; authority, continuity, D172, E541, E175, E141 PASS. 21 success, 27 skipped, four inherited failures D169, E084, E149, E192. Merge 862af807d77c56882984c0fea325f90ee47c60d9. Dispatch 52665070734 PASS; release 503337853 relay-agent-v201, inventory-channel EXE 8978432 bytes SHA256 a4d0d8327d84ca5727ba1a81b7723b5705c260ba5efa15d4ebd456d44324978b. Tag and channel asset digests match; workflow readback E551_AGENT201_OTA_TECH_PASS confirms manifest/checksum, Host14 manifest and payload unchanged. No Stable change. No live WMS mutation; FIELD and OWNER pending.",
     "2026-12-30 Owner reports apparent premature expiry and slow API responses. Sanitized Agent v201 log shows 200 successful API confirmations followed by 118 WMS_SESSION_REQUIRED results; first failure close to previous four-second timeout. Exact upstream status not in old diagnostic; timeout hypothesis, not proven session expiry. Website works after manual switch. Owner approves v202 exact bounded recovery and Agent-only Beta OTA. Local 121 offline checks passed without WMS access. Base 2d3af674b068e5c821040ca2be428817688111fe.",
-    "PR1087 head 9a7c5aa151c36fe5644d13a10a554f9855d6f52d. Agent202 Windows verification 52738576614, HY1 121 offline cases, integrated build/startup and same-base comparison 52738576664 PASS; authority, continuity, D172, E541, E175, E141 PASS. 22 success, 27 skipped, four inherited failures D169, E084, E149, E192. Merge 9627ebeeaa9ac9a6af0a7f2a56877da2c151d3ea. Dispatch 52739548181 PASS, release 503824883 relay-agent-v202, inventory-channel EXE 8985088 bytes SHA256 f3a387201f8c95d7a292ae57790e1d1635ba405b35d0fe39c491d71dcd1a6481. Tag and channel asset digests match; workflow readback E551_AGENT202_OTA_TECH_PASS confirms manifest/checksum, Host14 manifest and payload unchanged. Stable unchanged. No live WMS mutation or real email test; FIELD and OWNER pending."
+    "PR1087 head 9a7c5aa151c36fe5644d13a10a554f9855d6f52d. Agent202 Windows verification 52738576614, HY1 121 offline cases, integrated build/startup and same-base comparison 52738576664 PASS; authority, continuity, D172, E541, E175, E141 PASS. 22 success, 27 skipped, four inherited failures D169, E084, E149, E192. Merge 9627ebeeaa9ac9a6af0a7f2a56877da2c151d3ea. Dispatch 52739548181 PASS, release 503824883 relay-agent-v202, inventory-channel EXE 8985088 bytes SHA256 f3a387201f8c95d7a292ae57790e1d1635ba405b35d0fe39c491d71dcd1a6481. Tag and channel asset digests match; workflow readback E551_AGENT202_OTA_TECH_PASS confirms manifest/checksum, Host14 manifest and payload unchanged. Stable unchanged. No live WMS mutation or real email test; FIELD and OWNER pending.",
+    "2026-12-30 v202 FIELD report: sole PRIMARY still shows waiting; exact v202 live log unavailable, identified role display dependent on browser redraw/role callback and changed to local coordinator status refreshed on existing header. Owner reports exit OTP accepted but replacement mail not observed. Source proves verify consumes current OTP, attempts replacement, silently drops delivery failure status at Worker response; exact provider cause not verified. Owner approves exact admin/tamnv2/vps HY1 opt-in, secure secret-backed time-based VPS recovery instead of predictable HHmm, scoped existing Beta Worker and Agent203 OTA after gates. Prior Worker dispatch 52660692887 live source expected 424b4c8c197708a9e8ea6b1b8c707bddf5a7d11e; main diff through v202 touches no service/web/D172/PDA source. Offline HY1 126 checks and TOTP synthetic tests passed. Dedicated optional secret setup remains Owner-side; no secret value or WMS data stored. Base f36df74d83accde3231e3be81bc597912cdf0330.",
+    "PR1089 head 4c82ca8d3ff19cd2ce27e03ba27bb4d30bced0dd: actual Worker+Core TOTP tests passed, CI OTP sender assertion needed additional correlation_id to bind cancellation to the same challenge. Three historical shared Worker/PDA preflights denied E551 scope; preserve all actual runtime regressions, require old grants to deny and exact new source-only proof. Existing four unrelated historical failures retained; no release yet.",
+    "PR1089 c4a37ff1ae606843e1a5c1fce2bcfa5971ddeaff: E127/109 and Email Service Sender PASS (52746941886/52746940541/52746941673), exact protected source and PDA historic grants denied; PDA direct Node24 import surfaced extensionless dependency in privileged-auth-core. Move pure replay helper into its consuming module and preserve actual PDA and auth tests; use actual default release command for 1037/1040 rather than unsupported flag."
    ],
    "next_action": "Owner retest VPS HY1 sign-in, pending-list fetch, suffix match/ambiguity, confirmation and repeat lock; use sanitized diagnostics only if field fails.",
    "evidence": "relay-agent/Hy1PicklistClient.cs; relay-agent/D173E551Hy1Queue.cs; tests/Hy1Offline.cs"

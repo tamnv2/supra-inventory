@@ -2869,7 +2869,7 @@ namespace SupraInventoryRelayAgent
 
             if (!VerifyCurrentAgentPasswordForAction(
                     "Tắt SUPRA Inventory Agent",
-                    "Nhập mật khẩu xác nhận để tắt Agent. admin/tamnv2 dùng mã một lần hoặc mật khẩu khẩn cấp; VPS chỉ dùng mã một lần.",
+                    "Nhập mật khẩu xác nhận để tắt Agent. admin/tamnv2 dùng mã một lần hoặc mật khẩu khẩn cấp; VPS dùng mã email hoặc mã xác thực theo thời gian.",
                     "Tắt Agent",
                     "Mật khẩu xác nhận không đúng. Agent vẫn tiếp tục chạy."))
                 return;
@@ -3231,6 +3231,7 @@ namespace SupraInventoryRelayAgent
                 return;
             }
 
+            if (_apiMode) RenderApiStatus();
             AgentSession session = null;
             try { session = SnapshotSession(); } catch { }
             if (session == null)
@@ -3299,6 +3300,14 @@ namespace SupraInventoryRelayAgent
             if (InvokeRequired)
             {
                 BeginInvoke(new Action<SupraBrowserState>(UpdateD129SupraUi), state);
+                return;
+            }
+
+            if (_apiMode)
+            {
+                RenderApi();
+                UpdateD129PicklistReadinessUi();
+                UpdateD150PrimaryTakeoverButton();
                 return;
             }
 
@@ -4125,6 +4134,7 @@ namespace SupraInventoryRelayAgent
                 Log,
                 (role, primaryId) =>
                 {
+                    Ui(() => { if (_apiMode) RenderApiStatus(); });
                     ApplyD140AgentSyncRole(role);
                     if (role == FirestoreAgentRole.PRIMARY)
                         _d167SkuCoordinator.OnPrimaryOrWmsReady();
@@ -5004,7 +5014,7 @@ namespace SupraInventoryRelayAgent
         {
             if (!VerifyCurrentAgentPasswordForAction(
                 "Đăng xuất Agent",
-                "Nhập mật khẩu xác nhận. admin/tamnv2 dùng mã một lần hoặc mật khẩu khẩn cấp; VPS chỉ dùng mã một lần.",
+                "Nhập mật khẩu xác nhận. admin/tamnv2 dùng mã một lần hoặc mật khẩu khẩn cấp; VPS dùng mã email hoặc mã xác thực theo thời gian.",
                 "Đăng xuất",
                 "Mật khẩu xác nhận không đúng. Phiên Agent vẫn được giữ nguyên."))
                 return;

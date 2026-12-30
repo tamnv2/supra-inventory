@@ -309,7 +309,7 @@ namespace SupraInventoryRelayAgent
             request.KeepAlive = false;
             request.Timeout = request.ReadWriteTimeout = timeoutMs;
             request.AutomaticDecompression=DecompressionMethods.GZip | DecompressionMethods.Deflate;
-            request.UserAgent="SUPRA-Agent/202";
+            request.UserAgent="SUPRA-Agent/203";
             request.Accept = "application/json, text/plain, */*";
             request.ContentType = "application/json";
             request.Referer = "https://wms-supra.winmart.vn/";
@@ -411,6 +411,17 @@ namespace SupraInventoryRelayAgent
 
     // Only an explicit authentication rejection followed by an independent 401
     // from the registered zones GET is evidence to change mode and discard a session.
+    internal static class Hy1UiStatus
+    {
+        internal static string Role(bool coordinated,bool primary,bool healthy,bool canPoll)
+        {
+            if (!coordinated) return "Đang khởi tạo điều phối Agent";
+            if (!primary) return "Đang chờ quyền PRIMARY";
+            if (!canPoll) return "PRIMARY · Tạm dừng nhận yêu cầu";
+            return healthy ? "PRIMARY · Đang xử lý yêu cầu từ Picker" : "PRIMARY · Đang kết nối Relay";
+        }
+    }
+
     internal sealed class Hy1SessionRecovery
     {
         internal bool Suspected { get; private set; }

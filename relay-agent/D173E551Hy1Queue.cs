@@ -153,7 +153,7 @@ namespace SupraInventoryRelayAgent
             if (_apiUncertain.Contains(code)) return "WMS_CONFIRM_RESPONSE_MISSING";
             var leader=_leaderCoordinator;
             var generation=leader==null ? "" : leader.Generation;
-            if (string.IsNullOrEmpty(generation) || !ApiCurrent(client) || !FirestoreVpsReclaim.IsVps(actor) || !fresh() ||
+            if (string.IsNullOrEmpty(generation) || !ApiCurrent(client) || !IsHy1Operator(actor) || !fresh() ||
                 _leaderCoordinator==null || !_leaderCoordinator.VerifyPrimaryBeforeMutation(actor) ||
                 !ApiCurrent(client) || !fresh()) return "PRIMARY_GENERATION_CHANGED";
             client.CheckCanSend();
@@ -188,7 +188,7 @@ namespace SupraInventoryRelayAgent
                 outcome.ShouldAck=!((!_apiMode && HasReadyLocalConfirmBrowser()) || E278HasReadyStandby());
                 return outcome;
             }
-            if (!ApiCurrent(client) || !FirestoreVpsReclaim.IsVps(actor)) return Defer();
+            if (!ApiCurrent(client) || !IsHy1Operator(actor)) return Defer();
             if (_apiUnknownRequests.ContainsKey(work.RequestId)) return Result("WMS_CONFIRM_RESPONSE_MISSING",1);
             var rate=_firestoreRateLimiter.Check(actor,work.RateIdentity,work.PickerUserId);
             if (rate.IsLocked) { var locked=Result("PICKER_LOCKED"); locked.Rate=rate; return locked; }

@@ -5,6 +5,11 @@ on:
     paths:
       - 'relay-agent/**'
       - 'tests/Hy1Offline.cs'
+      - 'service/src/privileged-auth*.ts'
+      - 'service/src/vps-totp.ts'
+      - 'service/src/index.ts'
+      - 'tests/vps-totp-offline.test.mjs'
+      - 'tests/d169-vps-otp-only.test.mjs'
       - '.github/workflows/d173-e551-hy1.yml'
 permissions:
   contents: read
@@ -36,7 +41,7 @@ jobs:
         shell: pwsh
         run: |
           $exe=(Resolve-Path 'relay-agent/bin/Release/net48/Agent Auto Confirm Pick Pack.exe').Path
-          if ((Get-Item $exe).VersionInfo.FileMinorPart -ne 202) { throw 'Unexpected file version' }
+          if ((Get-Item $exe).VersionInfo.FileMinorPart -ne 203) { throw 'Unexpected file version' }
           $p=Start-Process -FilePath $exe -ArgumentList '--startup-smoke' -PassThru -WindowStyle Hidden
           if (!$p.WaitForExit(45000)) { $p.Kill(); throw 'Startup timeout' }
           $log=Join-Path $env:LOCALAPPDATA 'Agent Auto Confirm Pick Pack\RelayPoc\Logs\agent-complete.log'
@@ -56,3 +61,18 @@ jobs:
         with:
           node-version: '22'
       - run: python3 tools/d173_e551_source_review.py --compare
+
+  verify-vps-auth:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --prefix service --no-package-lock
+      - run: npm --prefix service run typecheck
+      - run: node --experimental-strip-types --test tests/vps-totp-offline.test.mjs tests/d169-vps-otp-only.test.mjs tests/d173-no-reply-otp.test.mjs

@@ -28,7 +28,7 @@ namespace SupraInventoryRelayAgent
             string url,
             Dictionary<string, object> payload,
             string bearerToken,
-            out int status)
+            out int status,int timeoutMs=10000)
         {
             status = 0;
             try
@@ -38,8 +38,9 @@ namespace SupraInventoryRelayAgent
                 request.Accept = "application/json";
                 request.ContentType = "application/json; charset=utf-8";
                 request.UserAgent = "SUPRA-Inventory-Agent/D165";
-                request.Timeout = 10000;
-                request.ReadWriteTimeout = 10000;
+                // Allow the Worker to complete the bounded OTP rotation attempt.
+                request.Timeout = timeoutMs;
+                request.ReadWriteTimeout = timeoutMs;
                 request.KeepAlive = false;
                 if (!string.IsNullOrWhiteSpace(bearerToken))
                     request.Headers[HttpRequestHeader.Authorization] = "Bearer " + bearerToken;
@@ -84,7 +85,7 @@ namespace SupraInventoryRelayAgent
         private Dictionary<string, object> D165PostThroughGateway(
             string action,
             Dictionary<string, object> fields,
-            out int status)
+            out int status,int timeoutMs=10000)
         {
             if (!D165GatewayConfigured()) throw new InvalidOperationException("Agent Operations Gateway chưa sẵn sàng.");
             var payload = new Dictionary<string, object>(StringComparer.Ordinal)
@@ -95,7 +96,7 @@ namespace SupraInventoryRelayAgent
             {
                 foreach (var row in fields) payload[row.Key] = row.Value;
             }
-            return D165PostJson(AgentConfig.AgentLogGatewayUrl, payload, "", out status);
+            return D165PostJson(AgentConfig.AgentLogGatewayUrl, payload, "", out status,timeoutMs);
         }
 
         private Dictionary<string, object> D165GatewayFirst(
@@ -108,6 +109,11 @@ namespace SupraInventoryRelayAgent
             // D165: use the same authoritative Worker login verifier as Web.
             // Office can block Cloudflare; fall back to the existing scoped Apps
             // Script relay on TRANSPORT failures only, never on HTTP auth denial.
+            object username;
+            var vps=fields!=null && fields.TryGetValue("username",out username) &&
+                string.Equals(Convert.ToString(username),"vps",StringComparison.OrdinalIgnoreCase);
+            if (action=="privileged_agent_reauth") vps=FirestoreVpsReclaim.IsVps(SnapshotSession());
+            var timeoutMs=vps ? 25000 : 10000;
             Exception directError = null;
             try
             {
@@ -115,13 +121,18 @@ namespace SupraInventoryRelayAgent
                     AgentConfig.ApiBaseUrl.TrimEnd('/') + workerPath,
                     fields,
                     bearerToken,
-                    out status);
+                    out status,timeoutMs);
                 AgentDiagnostics.Write("D165 PRIVILEGED_AUTH route=WORKER result=HTTP_" + status);
                 return direct;
             }
             catch (Exception ex)
             {
                 directError = ex;
+                var web=ex as WebException;
+                if (vps && action!="request_privileged_auth_code" && web!=null &&
+                    (web.Status==WebExceptionStatus.Timeout || web.Status==WebExceptionStatus.ReceiveFailure ||
+                     web.Status==WebExceptionStatus.ConnectionClosed || web.Status==WebExceptionStatus.SendFailure))
+                    throw new InvalidOperationException("Chưa rõ kết quả xác thực VPS. Không tự gửi lại mã một lần đã có thể được sử dụng; hãy kiểm tra email hoặc lấy mã mới.");
                 AgentDiagnostics.Write("D165 PRIVILEGED_AUTH route=WORKER transport=FAIL type=" + ex.GetType().Name);
             }
 
@@ -130,7 +141,7 @@ namespace SupraInventoryRelayAgent
             {
                 var gatewayFields = new Dictionary<string, object>(fields ?? new Dictionary<string, object>());
                 if (!string.IsNullOrWhiteSpace(bearerToken)) gatewayFields["id_token"] = bearerToken;
-                var gateway = D165PostThroughGateway(action, gatewayFields, out status);
+                var gateway = D165PostThroughGateway(action, gatewayFields, out status,timeoutMs);
                 object workerStatus;
                 if (gateway.TryGetValue("worker_status", out workerStatus))
                 {
@@ -197,6 +208,18 @@ namespace SupraInventoryRelayAgent
             }
         }
 
+        private void D165ReportNextOtp(Dictionary<string,object> root,string login)
+        {
+            if (!string.Equals(CleanAgentUsername(login), "vps", StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(MapString(root,"mode"),"OTP",StringComparison.OrdinalIgnoreCase)) return;
+            object raw;
+            if (!root.TryGetValue("next_code_sent",out raw) || !object.Equals(raw,false)) return;
+            Log("D165 VPS_OTP next_delivery=UNCONFIRMED");
+            UiSync(()=>MessageBox.Show(this,
+                "Mã email vừa nhập đã được sử dụng, nhưng chưa gửi được mã mới. Hãy bấm Gửi mã một lần ở màn hình đăng nhập hoặc dùng mã xác thực dự phòng đã thiết lập.",
+                "Cảnh báo gửi mã VPS",MessageBoxButtons.OK,MessageBoxIcon.Warning));
+        }
+
         private AgentSession D165PrivilegedAgentLogin(string username, string proof)
         {
             var normalizedLogin = CleanAgentUsername(username).Trim().ToLowerInvariant();
@@ -238,6 +261,7 @@ namespace SupraInventoryRelayAgent
                 string.IsNullOrWhiteSpace(refreshToken))
                 throw new InvalidOperationException("Phiên Agent đặc quyền không hợp lệ.");
 
+            D165ReportNextOtp(root,normalizedLogin);
             return new AgentSession
             {
                 IdToken = idToken,
@@ -266,6 +290,7 @@ namespace SupraInventoryRelayAgent
                      string.Equals(MapString(root, "status"), "verified", StringComparison.OrdinalIgnoreCase);
             object gatewayOk;
             if (root.TryGetValue("ok", out gatewayOk)) ok = ok && Convert.ToBoolean(gatewayOk);
+            if (ok) D165ReportNextOtp(root,session.LoginName);
             return ok;
         }
     }
