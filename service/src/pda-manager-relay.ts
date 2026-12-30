@@ -450,7 +450,29 @@ function init(s:DurableObjectState){
       q.exec("INSERT INTO pdam_damaged_lifecycle_migration VALUES(1)");
     }
   });
+  s.storage.transactionSync(()=>{repairDuplicateStateRevs(s);});
   ready.add(s);
+}
+function repairDuplicateStateRevs(s:DurableObjectState):number{
+  const q=s.storage.sql;
+  const entries:[string,string,number][]=[];
+  for(const r of q.exec<Row>("SELECT device_key,state_rev FROM pdam_device").toArray())entries.push(["pdam_device",str(r.device_key),Number(r.state_rev)]);
+  for(const r of q.exec<Row>("SELECT device_key,state_rev FROM pdam_device_deleted").toArray())entries.push(["pdam_device_deleted",str(r.device_key),Number(r.state_rev)]);
+  for(const r of q.exec<Row>("SELECT snapshot_key,state_rev FROM pdam_manual_projection").toArray())entries.push(["pdam_manual_projection",str(r.snapshot_key),Number(r.state_rev)]);
+  const maxRev=entries.reduce((m,e)=>Math.max(m,e[2]),Number(meta(s).state_rev));
+  if(maxRev>Number(meta(s).state_rev))q.exec("UPDATE pdam_meta SET state_rev=? WHERE id=1",maxRev);
+  const seen=new Set<number>();
+  let repaired=0;
+  entries.sort((a,b)=>a[2]-b[2]||a[0].localeCompare(b[0])||a[1].localeCompare(b[1]));
+  for(const [table,key,rev] of entries){
+    if(!seen.has(rev)){seen.add(rev);continue;}
+    const next=bump(s);
+    if(table==="pdam_device")q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",next,key);
+    else if(table==="pdam_device_deleted")q.exec("UPDATE pdam_device_deleted SET state_rev=? WHERE device_key=?",next,key);
+    else q.exec("UPDATE pdam_manual_projection SET state_rev=? WHERE snapshot_key=?",next,key);
+    repaired++;
+  }
+  return repaired;
 }
 function first(s:DurableObjectState,sql:string,...args:SqlStorageValue[]):Row|undefined{
   return s.storage.sql.exec<Row>(sql,...args).toArray()[0];
@@ -3614,8 +3636,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       revokedNow++;
     }
     if(revokedNow>0){
-      const rev=bump(s);
-      for(const dk of selectedKeys)q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",rev,dk);
+      for(const dk of selectedKeys)q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),dk);
       auditAdmin(s,actor,"notice-revoke",selectedKeys.length===1?selectedKeys[0]:"batch",messageId,reason,0,revokedNow,idemRaw,{message_id:messageId,target_count:selectedKeys.length,revoked_now:revokedNow,already_revoked:alreadyRevoked});
     }
     const freshTargets=q.exec<Row>("SELECT device_key,sent_at,fallback_notified_at,displayed_at,dismissed_at,revoked_at,revoked_by,revoke_reason,revoked_ack_at,revoke_revision,display_state,display_reason,display_surface,display_updated_at FROM pdam_notice_target WHERE message_id=? ORDER BY device_key",messageId).toArray();
@@ -3672,8 +3693,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     const expires=now+ttl*60_000;
     q.exec("INSERT INTO pdam_notice VALUES(?,?,?,?,?,?,?)",messageId,actor,message,encoded,ttl,now,expires);
     for(const target of targets)q.exec("INSERT INTO pdam_notice_target(message_id,device_key) VALUES(?,?)",messageId,target);
-    const rev=bump(s);
-    for(const target of targets)q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",rev,target);
+    for(const target of targets)q.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),target);
     return ok({message_id:messageId,accepted:targets.length,expires_at:expires,duplicate:false});
   }
   if(operation==="timed-lock"){
