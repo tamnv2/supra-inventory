@@ -135,7 +135,7 @@ object AndroidSupportLogResponder {
                     bundleId = bundleId, boundaryId = boundaryId, traceId = boundaryId,
                     originUserId = originUserId,
                 )
-                if (response.optString("archive_status") != "DRIVE_SYNCED") {
+                if (!ArchiveReceipt.isTerminal(response, bundleId, sha256Hex(payload.toString()))) {
                     remaining.put(item)
                     blocked = true
                 }
@@ -180,7 +180,7 @@ object AndroidSupportLogResponder {
                     traceId = "android:scheduled:$suffix",
                     originUserId = origin,
                 )
-                if (reply.optString("archive_status") == "DRIVE_SYNCED") {
+                if (ArchiveReceipt.isTerminal(reply, bundleId, sha256Hex(sealed.toString()))) {
                     prefs.edit().remove(key).remove(deviceKey).commit()
                     if (origin == session.userId) {
                         val through = sealed.optJSONObject("journal")?.optLong("last_sequence", 0L) ?: 0L
@@ -252,7 +252,7 @@ object AndroidSupportLogResponder {
                 boundaryId = "android:scheduled:$slot",
                 traceId = "android:scheduled:$slot",
             )
-            if (result.optString("archive_status") == "DRIVE_SYNCED") {
+            if (ArchiveReceipt.isTerminal(result, bundleId, sha256Hex(payload.toString()))) {
                 if (through > 0L) pruneJournalThrough(prefs, session.userId, through)
                 prefs.edit().remove(savedKey).remove(deviceKey).apply()
                 true
@@ -316,10 +316,10 @@ object AndroidSupportLogResponder {
                 boundaryId = "support:$requestId",
                 traceId = traceId,
             )
-            if (response.optString("archive_status") == "DRIVE_SYNCED" && through > 0L) {
+            if (ArchiveReceipt.isTerminal(response, bundleId, sha256Hex(payload.toString())) && through > 0L) {
                 pruneJournalThrough(prefs, session.userId, through)
             }
-            response.optString("archive_status") == "DRIVE_SYNCED"
+            ArchiveReceipt.isTerminal(response, bundleId, sha256Hex(payload.toString()))
         } catch (_: Exception) {
             false
         }

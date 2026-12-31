@@ -223,6 +223,10 @@ export class InventoryCore {
       "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('schema_meta','users')",
     ).toArray().length === 2;
     if (seedReady) this.seedContractorCatalog();
+    // Runtime-log schema evolves independently of the base schema version. Existing
+    // InventoryCore instances must receive additive R2 capability/audit tables before
+    // the E097 fast path returns; this initializer is idempotent and never drops rows.
+    if (this.hasColumn("runtime_log_buffer", "log_id")) initializeRuntimeLogSchema(this.state);
     this.startupPhase = "schema_readiness";
     // E305: upgrade an existing D173 stage before the unchanged E097 fast-path.
     // A fresh database (or missing stage) continues through the complete initializer.

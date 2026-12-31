@@ -1,15 +1,22 @@
 type SqlRow = Record<string, SqlStorageValue>;
 
-const RETENTION_DAYS = 90;
+const ERROR_RETENTION_DAYS = 90;
+const INFO_RETENTION_DAYS = 30;
 const MAX_CONTENT_CHARS = 192_000;
-const VALID_SOURCE = new Set(["WEB", "ANDROID"]);
+const MAX_AGENT_CONTENT_CHARS = 4_000_000;
+const ROOT_R2_MAX_RECORDS = 2_000;
+const ROOT_R2_MAX_TTL_MS = 15 * 60_000;
+// ROOT read filters are intentionally broader than the current ingestion set so an
+// approved AGENT/LAUNCHER route can use the same immutable archive contract later.
+const ROOT_R2_SOURCE = new Set(["WEB", "ANDROID", "AGENT", "LAUNCHER", "MANAGER"]);
+const VALID_SOURCE = new Set(["WEB", "ANDROID", "AGENT"]);
 const VALID_SEVERITY = new Set(["INFO", "ERROR"]);
 const LOCAL_ID_RE = /^local_[a-f0-9]{32}$/;
 const LAUNCHER_BUNDLE_ID_RE = /^(?:[a-f0-9]{32}|[a-f0-9]{64})$/;
 const GENERIC_BUNDLE_ID_RE = /^[a-f0-9]{32,64}$/;
 const LAUNCHER_FILENAME_RE = /^(?:scheduled|manual|error|crash)_android_launcher-/i;
 const LAUNCHER_ROW_SQL = "(source = 'ANDROID' AND (filename LIKE 'scheduled_android_launcher-%' OR filename LIKE 'error_android_launcher-%' OR filename LIKE 'crash_android_launcher-%' OR filename LIKE 'manual_android_launcher-%'))";
-const FILENAME_RE = /^(scheduled|manual|error|crash|logout|support)_(web|android)_[A-Za-z0-9._-]+_[0-9]{8}_[0-9]{6}(?:_[a-f0-9]{12})?\.json$/;
+const FILENAME_RE = /^(scheduled|manual|error|crash|logout|support|agent)_(web|android|agent)_[A-Za-z0-9._-]+_[0-9]{8}_[0-9]{6}(?:_[a-f0-9]{12})?\.json$/;
 
 function response(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload, null, 2), {
@@ -22,9 +29,9 @@ function response(payload: unknown, status = 200): Response {
   });
 }
 
-function sourceOf(value: unknown): "WEB" | "ANDROID" | null {
+function sourceOf(value: unknown): "WEB" | "ANDROID" | "AGENT" | null {
   const source = String(value || "").trim().toUpperCase();
-  return VALID_SOURCE.has(source) ? source as "WEB" | "ANDROID" : null;
+  return VALID_SOURCE.has(source) ? source as "WEB" | "ANDROID" | "AGENT" : null;
 }
 
 function severityOf(value: unknown): "INFO" | "ERROR" | null {
@@ -32,19 +39,39 @@ function severityOf(value: unknown): "INFO" | "ERROR" | null {
   return VALID_SEVERITY.has(severity) ? severity as "INFO" | "ERROR" : null;
 }
 
+function actorIdFromContent(content: string): string {
+  try {
+    const envelope = JSON.parse(content) as { actor?: { user_id?: unknown } };
+    return String(envelope.actor?.user_id || "").trim().slice(0, 128);
+  } catch {
+    return "";
+  }
+}
+
+function rootR2Query(url: URL): { from: string; to: string; source: string; limit: number; offset: number } | null {
+  const fromMs = Date.parse(String(url.searchParams.get("from") || ""));
+  const toMs = Date.parse(String(url.searchParams.get("to") || ""));
+  const source = String(url.searchParams.get("source") || "").trim().toUpperCase();
+  const limitRaw = Number(url.searchParams.get("limit") || 200);
+  const offsetRaw = Number(url.searchParams.get("cursor") || 0);
+  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs < fromMs || toMs - fromMs > 31 * 86_400_000 ||
+      (source && !ROOT_R2_SOURCE.has(source)) || !Number.isInteger(limitRaw) || limitRaw < 1 || limitRaw > 200 ||
+      !Number.isInteger(offsetRaw) || offsetRaw < 0 || offsetRaw > ROOT_R2_MAX_RECORDS) return null;
+  return { from: new Date(fromMs).toISOString(), to: new Date(toMs).toISOString(), source, limit: limitRaw, offset: offsetRaw };
+}
+
 function prune(state: DurableObjectState): void {
-  const cutoff = new Date(Date.now() - RETENTION_DAYS * 86_400_000).toISOString();
-  // Preserve original retention for non-Launcher Web/Inventory logs.
-  state.storage.sql.exec(`DELETE FROM runtime_log_buffer WHERE NOT ${LAUNCHER_ROW_SQL} AND received_at < ?`, cutoff);
-  // For Launcher logs: NEVER prune pending or partial receipts (require non-empty drive_file_id AND drive_synced_at),
-  // and expire synced backlog receipts based on drive_synced_at rather than old received_at.
+  // R2 retention is a two-phase Worker operation: verify and delete the object
+  // first, then remove this row. InventoryCore never drops the only R2 index.
+  // Legacy Drive rows remain readable until their original archive retention window.
+  const errorCutoff = new Date(Date.now() - ERROR_RETENTION_DAYS * 86_400_000).toISOString();
   state.storage.sql.exec(
     `DELETE FROM runtime_log_buffer
       WHERE ${LAUNCHER_ROW_SQL}
         AND drive_file_id IS NOT NULL AND drive_file_id <> ''
         AND drive_synced_at IS NOT NULL AND drive_synced_at <> ''
         AND drive_synced_at < ?`,
-    cutoff,
+    errorCutoff,
   );
 }
 
@@ -119,9 +146,55 @@ export function initializeRuntimeLogSchema(state: DurableObjectState): void {
     )
   `);
   state.storage.sql.exec("INSERT OR IGNORE INTO launcher_log_ingress_monitor(id) VALUES (1)");
+  state.storage.sql.exec(`
+    CREATE TABLE IF NOT EXISTS r2_log_read_capability (
+      capability_id TEXT PRIMARY KEY, token_sha256 TEXT NOT NULL UNIQUE, actor_id TEXT NOT NULL,
+      expires_at TEXT NOT NULL, revoked_at TEXT, revoke_reason TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )`,
+  );
+  state.storage.sql.exec(`
+    CREATE TABLE IF NOT EXISTS r2_log_read_audit (
+      audit_id TEXT PRIMARY KEY, export_id TEXT NOT NULL, capability_id TEXT NOT NULL, actor_id TEXT NOT NULL,
+      action TEXT NOT NULL, query_fingerprint TEXT NOT NULL, record_count INTEGER NOT NULL, byte_count INTEGER NOT NULL,
+      created_at TEXT NOT NULL
+    )`,
+  );
+  state.storage.sql.exec(`
+    CREATE TABLE IF NOT EXISTS r2_log_read_export (
+      export_id TEXT PRIMARY KEY, capability_id TEXT NOT NULL, actor_id TEXT NOT NULL, manifest_json TEXT NOT NULL,
+      expires_at TEXT NOT NULL, revoked_at TEXT, revoke_reason TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )`,
+  );
+  state.storage.sql.exec(`
+    CREATE TABLE IF NOT EXISTS r2_log_read_export_chunk (
+      export_id TEXT NOT NULL, chunk_index INTEGER NOT NULL, records_json TEXT NOT NULL,
+      PRIMARY KEY(export_id, chunk_index)
+    )`,
+  );
   const columns = state.storage.sql.exec<{ name: string }>("PRAGMA table_info(runtime_log_buffer)").toArray();
   if (!columns.some((row) => row.name === "bundle_id")) {
     state.storage.sql.exec("ALTER TABLE runtime_log_buffer ADD COLUMN bundle_id TEXT");
+  }
+  const r2Columns: Array<[string, string]> = [
+    ["r2_object_key", "TEXT"],
+    ["r2_sha256", "TEXT"],
+    ["r2_archived_at", "TEXT"],
+    ["r2_compressed_sha256", "TEXT"],
+    ["r2_state", "TEXT NOT NULL DEFAULT 'PENDING'"],
+    ["r2_error", "TEXT"],
+    ["r2_client_content_sha256", "TEXT"],
+    ["r2_actor_id", "TEXT"],
+    ["r2_attempt_count", "INTEGER NOT NULL DEFAULT 0"],
+    ["r2_next_retry_at", "TEXT"],
+    ["r2_last_attempt_at", "TEXT"],
+    // Explicit hold is the default-safe legal/incident override. Only a future
+    // audited Core operation may set it; candidate selection always excludes it.
+    ["r2_retention_hold", "INTEGER NOT NULL DEFAULT 0"],
+  ];
+  for (const [name, definition] of r2Columns) {
+    if (!columns.some((row) => row.name === name)) {
+      state.storage.sql.exec(`ALTER TABLE runtime_log_buffer ADD COLUMN ${name} ${definition}`);
+    }
   }
   state.storage.sql.exec(
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_runtime_log_buffer_bundle_id ON runtime_log_buffer(bundle_id) WHERE bundle_id IS NOT NULL AND bundle_id <> ''",
@@ -139,6 +212,9 @@ export function readPendingRuntimeLogArchives(state: DurableObjectState, limitRa
             size_bytes, content_text, drive_file_id, drive_synced_at, last_drive_error, updated_at
        FROM runtime_log_buffer
       WHERE (drive_file_id IS NULL OR drive_file_id = '' OR drive_synced_at IS NULL OR drive_synced_at = '')
+        -- A v2 receipt client must be reconciled through R2 only, never silently
+        -- downgraded to the legacy Drive/OAuth maintenance path.
+        AND (r2_client_content_sha256 IS NULL OR r2_client_content_sha256 = '')
         AND (last_drive_error IS NULL OR updated_at <= ?)
       ORDER BY CASE WHEN last_drive_error IS NULL THEN 0 ELSE 1 END ASC,
                updated_at ASC, received_at ASC, log_id ASC
@@ -316,6 +392,7 @@ export async function handleRuntimeLogCoreRequest(
       received_at?: unknown;
       content?: unknown;
       bundle_id?: unknown;
+      client_content_sha256?: unknown;
     } = {};
     try {
       body = await request.json() as typeof body;
@@ -330,6 +407,8 @@ export async function handleRuntimeLogCoreRequest(
     const receivedAt = String(body.received_at || "").trim();
     const content = String(body.content || "");
     const bundleId = String(body.bundle_id || "").trim().toLowerCase();
+    const clientContentSha256 = String(body.client_content_sha256 || "").trim().toLowerCase();
+    const actorId = actorIdFromContent(content);
 
     const isLauncherUpload = source === "ANDROID" && LAUNCHER_FILENAME_RE.test(filename);
     const bundleRe = isLauncherUpload ? LAUNCHER_BUNDLE_ID_RE : GENERIC_BUNDLE_ID_RE;
@@ -340,7 +419,8 @@ export async function handleRuntimeLogCoreRequest(
       !Number.isFinite(Date.parse(generatedAt)) ||
       !Number.isFinite(Date.parse(receivedAt)) ||
       !content ||
-      content.length > MAX_CONTENT_CHARS ||
+      content.length > (source === "AGENT" ? MAX_AGENT_CONTENT_CHARS : MAX_CONTENT_CHARS) ||
+      (clientContentSha256 && !/^[a-f0-9]{64}$/.test(clientContentSha256)) ||
       (bundleId && !bundleRe.test(bundleId))
     ) {
       return response({ error: "INVALID_RUNTIME_LOG" }, 400);
@@ -349,10 +429,13 @@ export async function handleRuntimeLogCoreRequest(
     prune(state);
     if (bundleId) {
       const existing = state.storage.sql.exec<SqlRow>(
-        "SELECT log_id, filename, source, severity, generated_at, received_at, size_bytes, drive_file_id, drive_synced_at, content_text FROM runtime_log_buffer WHERE bundle_id = ? LIMIT 1",
+        "SELECT log_id, filename, source, severity, generated_at, received_at, size_bytes, drive_file_id, drive_synced_at, content_text, r2_client_content_sha256, r2_actor_id FROM runtime_log_buffer WHERE bundle_id = ? LIMIT 1",
         bundleId,
       ).toArray()[0];
       if (existing) {
+        if (String(existing.r2_client_content_sha256 || "") !== clientContentSha256 || String(existing.r2_actor_id || "") !== actorId) {
+          return response({ error: "RUNTIME_LOG_BUNDLE_IDENTITY_CONFLICT" }, 409);
+        }
         if (String(existing.content_text || "") !== content) {
           // The envelope's received_at is regenerated on a retry. Compare
           // the actual log contents and immutable identity without that
@@ -454,8 +537,8 @@ export async function handleRuntimeLogCoreRequest(
     state.storage.sql.exec(
       `INSERT INTO runtime_log_buffer (
          log_id, filename, source, severity, generated_at, received_at,
-         size_bytes, content_text, bundle_id, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+         size_bytes, content_text, bundle_id, r2_client_content_sha256, r2_actor_id, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
        ON CONFLICT(filename) DO UPDATE SET
          source = excluded.source,
          severity = excluded.severity,
@@ -473,14 +556,128 @@ export async function handleRuntimeLogCoreRequest(
       new TextEncoder().encode(content).byteLength,
       content,
       bundleId || null,
+      clientContentSha256 || null,
+      actorId || null,
     );
     const row = state.storage.sql.exec<SqlRow>(
       `SELECT log_id, filename, source, severity, generated_at, received_at,
-              size_bytes, drive_file_id, drive_synced_at
+              size_bytes, drive_file_id, drive_synced_at, r2_object_key, r2_sha256, r2_archived_at, r2_state
          FROM runtime_log_buffer WHERE filename = ? LIMIT 1`,
       filename,
     ).toArray()[0];
     return response({ status: "buffered", file: row || null });
+  }
+
+  if (request.method === "POST" && url.pathname === "/runtime-logs/mark-r2") {
+    const body = await request.json().catch(() => ({})) as { log_id?: unknown; object_key?: unknown; sha256?: unknown; compressed_sha256?: unknown; source?: unknown; actor_id?: unknown; bundle_id?: unknown; client_content_sha256?: unknown };
+    const logId = String(body.log_id || "").trim();
+    const objectKey = String(body.object_key || "").trim();
+    const sha256 = String(body.sha256 || "").trim().toLowerCase();
+    const compressedSha256 = String(body.compressed_sha256 || "").trim().toLowerCase();
+    const source = sourceOf(body.source);
+    const actorId = String(body.actor_id || "").trim();
+    const bundleId = String(body.bundle_id || "").trim().toLowerCase();
+    const clientContentSha256 = String(body.client_content_sha256 || "").trim().toLowerCase();
+    const expectedKey = source && bundleId ? `v2/${source}/${bundleId}.json.gz` : "";
+    if (!LOCAL_ID_RE.test(logId) || !source || !actorId || actorId.length > 128 || !GENERIC_BUNDLE_ID_RE.test(bundleId) || !/^[a-f0-9]{64}$/.test(clientContentSha256) || objectKey !== expectedKey || !/^[a-f0-9]{64}$/.test(sha256) || !/^[a-f0-9]{64}$/.test(compressedSha256)) {
+      return response({ error: "INVALID_R2_ARCHIVE_RECEIPT" }, 400);
+    }
+    const row = state.storage.sql.exec<SqlRow>(`SELECT source, bundle_id, r2_actor_id, r2_client_content_sha256, r2_object_key, r2_sha256, r2_compressed_sha256, r2_state FROM runtime_log_buffer WHERE log_id = ? LIMIT 1`, logId).toArray()[0];
+    if (!row) return response({ error: "R2_LOG_NOT_FOUND" }, 404);
+    if (String(row.source) !== source || String(row.bundle_id || "") !== bundleId || String(row.r2_actor_id || "") !== actorId || String(row.r2_client_content_sha256 || "") !== clientContentSha256) {
+      return response({ error: "R2_ARCHIVE_IDENTITY_CONFLICT" }, 409);
+    }
+    if (String(row.r2_state) === "ARCHIVE_SYNCED") {
+      const exact = String(row.r2_object_key || "") === objectKey && String(row.r2_sha256 || "") === sha256 && String(row.r2_compressed_sha256 || "") === compressedSha256;
+      return response({ status: exact ? "archived" : "conflict", committed: exact, idempotent_replay: exact }, exact ? 200 : 409);
+    }
+    state.storage.sql.exec(`UPDATE runtime_log_buffer SET r2_object_key = ?, r2_sha256 = ?, r2_compressed_sha256 = ?, r2_state = 'ARCHIVE_SYNCED', r2_error = NULL, r2_archived_at = CURRENT_TIMESTAMP, r2_last_attempt_at = CURRENT_TIMESTAMP, r2_next_retry_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE log_id = ?`, objectKey, sha256, compressedSha256, logId);
+    return response({ status: "archived", committed: true, idempotent_replay: false });
+  }
+
+  if (request.method === "POST" && url.pathname === "/runtime-logs/mark-r2-failed") {
+    const body = await request.json().catch(() => ({})) as { log_id?: unknown; error?: unknown };
+    const logId = String(body.log_id || "").trim();
+    const error = String(body.error || "R2_ARCHIVE_FAILED").slice(0, 160);
+    if (!LOCAL_ID_RE.test(logId)) return response({ error: "INVALID_RUNTIME_LOG_ID" }, 400);
+    const row = state.storage.sql.exec<SqlRow>("SELECT r2_attempt_count FROM runtime_log_buffer WHERE log_id = ? LIMIT 1", logId).toArray()[0];
+    if (!row) return response({ error: "R2_LOG_NOT_FOUND" }, 404);
+    const attempts = Math.min(12, Number(row.r2_attempt_count || 0) + 1);
+    const delayMs = Math.min(60 * 60_000, 60_000 * 2 ** Math.min(6, attempts - 1));
+    const retryAt = new Date(Date.now() + delayMs).toISOString();
+    state.storage.sql.exec(`UPDATE runtime_log_buffer SET r2_state = 'RETRYABLE', r2_error = ?, r2_attempt_count = ?, r2_last_attempt_at = CURRENT_TIMESTAMP, r2_next_retry_at = ?, updated_at = CURRENT_TIMESTAMP WHERE log_id = ?`, error, attempts, retryAt, logId);
+    return response({ status: "retryable", attempt_count: attempts, next_retry_at: retryAt });
+  }
+
+  // Internal Worker reconciler input only. It never invokes Drive/OAuth and includes
+  // the original sealed content plus every immutable receipt identity field.
+  if (request.method === "GET" && url.pathname === "/runtime-logs/r2-retry-candidates") {
+    const limitRaw = Number(url.searchParams.get("limit") || 20);
+    const limit = Math.max(1, Math.min(50, Number.isFinite(limitRaw) ? Math.trunc(limitRaw) : 20));
+    const now = new Date().toISOString();
+    const rows = state.storage.sql.exec<SqlRow>(
+      `SELECT log_id, content_text, source, r2_actor_id, bundle_id, r2_client_content_sha256, r2_attempt_count, r2_next_retry_at
+         FROM runtime_log_buffer
+        WHERE (r2_state = 'PENDING' OR r2_state = 'RETRYABLE')
+          AND (r2_next_retry_at IS NULL OR r2_next_retry_at = '' OR r2_next_retry_at <= ?)
+          AND r2_actor_id IS NOT NULL AND r2_actor_id <> ''
+          AND bundle_id IS NOT NULL AND bundle_id <> ''
+          AND r2_client_content_sha256 IS NOT NULL AND r2_client_content_sha256 <> ''
+        ORDER BY CASE WHEN r2_state = 'PENDING' THEN 0 ELSE 1 END ASC,
+                 r2_next_retry_at ASC, received_at ASC, log_id ASC
+        LIMIT ?`,
+      now, limit,
+    ).toArray();
+    return response({
+      items: rows.map((row) => ({
+        log_id: row.log_id, content: row.content_text, source: row.source,
+        actor_id: row.r2_actor_id, bundle_id: row.bundle_id,
+        client_content_sha256: row.r2_client_content_sha256,
+        attempt_count: Number(row.r2_attempt_count || 0), next_retry_at: row.r2_next_retry_at || null,
+      })),
+      count: rows.length, authority: "INVENTORY_CORE_R2_RETRY",
+    });
+  }
+
+  if (request.method === "GET" && url.pathname === "/runtime-logs/r2-retention-candidates") {
+    const nowRaw = String(url.searchParams.get("now") || new Date().toISOString());
+    const nowMs = Date.parse(nowRaw);
+    if (!Number.isFinite(nowMs)) return response({ error: "INVALID_R2_RETENTION_NOW" }, 400);
+    const infoCutoff = new Date(nowMs - INFO_RETENTION_DAYS * 86_400_000).toISOString();
+    const errorCutoff = new Date(nowMs - ERROR_RETENTION_DAYS * 86_400_000).toISOString();
+    const rows = state.storage.sql.exec<SqlRow>(
+      `SELECT log_id, source, severity, r2_object_key, r2_sha256, r2_archived_at
+         FROM runtime_log_buffer
+        WHERE r2_state = 'ARCHIVE_SYNCED' AND r2_retention_hold = 0
+          AND ((severity = 'INFO' AND r2_archived_at < ?) OR (severity = 'ERROR' AND r2_archived_at < ?))
+        ORDER BY r2_archived_at ASC, log_id ASC LIMIT 50`,
+      infoCutoff, errorCutoff,
+    ).toArray();
+    return response({ items: rows.map((row) => ({
+      log_id: row.log_id, source: row.source, severity: row.severity,
+      object_key: row.r2_object_key, sha256: row.r2_sha256, archived_at: row.r2_archived_at,
+      retention_days: String(row.severity) === 'ERROR' ? ERROR_RETENTION_DAYS : INFO_RETENTION_DAYS,
+    })), policy: { info_days: INFO_RETENTION_DAYS, error_days: ERROR_RETENTION_DAYS }, });
+  }
+
+  if (request.method === "POST" && url.pathname === "/runtime-logs/r2-retention-deleted") {
+    const body = await request.json().catch(() => ({})) as { log_id?: unknown; object_key?: unknown; sha256?: unknown };
+    const logId = String(body.log_id || "").trim();
+    const objectKey = String(body.object_key || "").trim();
+    const sha256 = String(body.sha256 || "").trim().toLowerCase();
+    if (!LOCAL_ID_RE.test(logId) || !/^v2\/[A-Z]+\/[a-f0-9]{32,64}\.json\.gz$/.test(objectKey) || !/^[a-f0-9]{64}$/.test(sha256)) return response({ error: "INVALID_R2_RETENTION_RECEIPT" }, 400);
+    const affected = state.storage.sql.exec<{ log_id: string }>(`DELETE FROM runtime_log_buffer WHERE log_id = ? AND r2_state = 'ARCHIVE_SYNCED' AND r2_retention_hold = 0 AND r2_object_key = ? AND r2_sha256 = ? RETURNING log_id`, logId, objectKey, sha256).toArray();
+    return response({ deleted: affected.length === 1 }, affected.length === 1 ? 200 : 409);
+  }
+
+  if (request.method === "GET" && url.pathname === "/runtime-logs/r2-export") {
+    const source = String(url.searchParams.get("source") || "").trim().toUpperCase();
+    const from = String(url.searchParams.get("from") || "");
+    const to = String(url.searchParams.get("to") || "");
+    const start = Date.parse(from), end = Date.parse(to);
+    if (!VALID_SOURCE.has(source) || !Number.isFinite(start) || !Number.isFinite(end) || end <= start || end - start > 31 * 86_400_000) return response({ error: "INVALID_R2_EXPORT_RANGE" }, 400);
+    const rows = state.storage.sql.exec<SqlRow>(`SELECT filename, r2_object_key, r2_sha256, size_bytes FROM runtime_log_buffer WHERE source = ? AND received_at >= ? AND received_at < ? AND r2_state = 'ARCHIVE_SYNCED' ORDER BY received_at ASC LIMIT 100`, source, new Date(start).toISOString(), new Date(end).toISOString()).toArray();
+    return response({ items: rows.map((row) => ({ filename: row.filename, object_key: row.r2_object_key, sha256: row.r2_sha256, size_bytes: Number(row.size_bytes || 0) })), limited: rows.length === 100 });
   }
 
   // D166: manual, ROOT-gated Worker diagnostics. Only aggregated Launcher
@@ -750,7 +947,7 @@ export async function handleRuntimeLogCoreRequest(
     const to = toValue ? new Date(parsedTo).toISOString() : new Date(Date.now() + 86_400_000).toISOString();
     const rows = state.storage.sql.exec<SqlRow>(
       `SELECT log_id, filename, source, severity, generated_at, received_at,
-              size_bytes, drive_file_id, drive_synced_at
+              size_bytes, drive_file_id, drive_synced_at, r2_object_key, r2_sha256, r2_archived_at, r2_state
          FROM runtime_log_buffer
         WHERE source = ? AND received_at >= ? AND received_at < ?
         ORDER BY received_at DESC, log_id DESC
@@ -766,11 +963,11 @@ export async function handleRuntimeLogCoreRequest(
         id: row.log_id,
         name: row.filename,
         created_at: row.received_at,
-        modified_at: row.drive_synced_at || row.received_at,
+        modified_at: row.r2_archived_at || row.drive_synced_at || row.received_at,
         size: Number(row.size_bytes || 0),
         severity: row.severity,
         source: row.source,
-        archive_status: row.drive_file_id ? "DRIVE_SYNCED" : "LOCAL_BUFFER",
+        archive_status: row.r2_archived_at ? "ARCHIVE_SYNCED" : row.drive_file_id ? "DRIVE_SYNCED" : "LOCAL_BUFFER",
       })),
       count: visible.length,
       next_page_token: hasMore ? `local:${offset + limit}` : null,
@@ -783,7 +980,7 @@ export async function handleRuntimeLogCoreRequest(
     if (!LOCAL_ID_RE.test(logId)) return response({ error: "INVALID_RUNTIME_LOG_ID" }, 400);
     const row = state.storage.sql.exec<SqlRow>(
       `SELECT log_id, filename, source, severity, generated_at, received_at,
-              size_bytes, content_text, drive_file_id, drive_synced_at
+              size_bytes, content_text, drive_file_id, drive_synced_at, r2_object_key, r2_sha256, r2_archived_at, r2_state
          FROM runtime_log_buffer WHERE log_id = ? LIMIT 1`,
       logId,
     ).toArray()[0];
@@ -802,7 +999,8 @@ export async function handleRuntimeLogCoreRequest(
         size: Number(row.size_bytes || 0),
       },
       content,
-      archive_status: row.drive_file_id ? "DRIVE_SYNCED" : "LOCAL_BUFFER",
+      archive_status: row.r2_archived_at ? "ARCHIVE_SYNCED" : row.drive_file_id ? "DRIVE_SYNCED" : "LOCAL_BUFFER",
+      r2: row.r2_archived_at ? { object_key: row.r2_object_key, sha256: row.r2_sha256, stored_at: row.r2_archived_at, state: row.r2_state } : null,
     });
   }
 
@@ -837,6 +1035,79 @@ export async function handleRuntimeLogCoreRequest(
       ).toArray();
     }
     return response({ status: "marked", committed: affected.length === 1 }, affected.length === 1 ? 200 : 404);
+  }
+
+  if (request.method === "POST" && url.pathname === "/runtime-logs/root-r2/capability") {
+    const body = await request.json().catch(() => ({})) as { capability_id?: unknown; token_sha256?: unknown; actor_id?: unknown; expires_at?: unknown };
+    const capabilityId = String(body.capability_id || "").trim();
+    const tokenHash = String(body.token_sha256 || "").trim().toLowerCase();
+    const actorId = String(body.actor_id || "").trim();
+    const expiresMs = Date.parse(String(body.expires_at || ""));
+    if (!/^[A-Za-z0-9-]{8,128}$/.test(capabilityId) || !/^[a-f0-9]{64}$/.test(tokenHash) || !actorId || actorId.length > 128 || !Number.isFinite(expiresMs) || expiresMs <= Date.now() || expiresMs > Date.now() + 15 * 60_000) return response({ error: "INVALID_R2_CAPABILITY" }, 400);
+    state.storage.sql.exec("INSERT INTO r2_log_read_capability(capability_id,token_sha256,actor_id,expires_at) VALUES(?,?,?,?)", capabilityId, tokenHash, actorId, new Date(expiresMs).toISOString());
+    return response({ capability_id: capabilityId, expires_at: new Date(expiresMs).toISOString() }, 201);
+  }
+
+  if (request.method === "POST" && url.pathname === "/runtime-logs/root-r2/validate") {
+    const body = await request.json().catch(() => ({})) as { token_sha256?: unknown };
+    const tokenHash = String(body.token_sha256 || "").trim().toLowerCase();
+    if (!/^[a-f0-9]{64}$/.test(tokenHash)) return response({ error: "R2_CAPABILITY_FORBIDDEN" }, 403);
+    const row = state.storage.sql.exec<SqlRow>("SELECT capability_id,actor_id,expires_at FROM r2_log_read_capability WHERE token_sha256=? AND revoked_at IS NULL AND expires_at > ? LIMIT 1", tokenHash, new Date().toISOString()).toArray()[0];
+    if (!row) return response({ error: "R2_CAPABILITY_FORBIDDEN" }, 403);
+    return response({ capability_id: row.capability_id, actor_id: row.actor_id, expires_at: row.expires_at });
+  }
+
+  if (request.method === "POST" && /^\/runtime-logs\/root-r2\/capability\/[A-Za-z0-9-]{8,128}\/revoke$/.test(url.pathname)) {
+    const capabilityId = url.pathname.split("/")[4]; const body = await request.json().catch(() => ({})) as { actor_id?: unknown; reason?: unknown }; const actorId = String(body.actor_id || ""); const reason = String(body.reason || "").trim();
+    if (!actorId || !reason || reason.length > 240) return response({ error: "INVALID_R2_REVOKE" }, 400);
+    const changed = state.storage.sql.exec<SqlRow>("UPDATE r2_log_read_capability SET revoked_at=CURRENT_TIMESTAMP,revoke_reason=? WHERE capability_id=? AND actor_id=? AND revoked_at IS NULL RETURNING capability_id", reason, capabilityId, actorId).toArray();
+    return response({ revoked: changed.length === 1 }, changed.length === 1 ? 200 : 404);
+  }
+
+  if (request.method === "POST" && url.pathname === "/runtime-logs/root-r2/audit") {
+    const body = await request.json().catch(() => ({})) as { export_id?: unknown; capability_id?: unknown; actor_id?: unknown; action?: unknown; query_fingerprint?: unknown; record_count?: unknown; byte_count?: unknown };
+    const action = String(body.action || ""); const capabilityId = String(body.capability_id || ""); const actorId = String(body.actor_id || ""); const exportId = String(body.export_id || ""); const records = Number(body.record_count || 0); const bytes = Number(body.byte_count || 0);
+    if (!/^(LIST|READ|EXPORT|EXPORT_BLOCKED|REVOKE)$/.test(action) || !/^[A-Za-z0-9-]{8,128}$/.test(capabilityId) || !actorId || !/^[A-Za-z0-9-]{8,128}$/.test(exportId) || !Number.isInteger(records) || records < 0 || records > ROOT_R2_MAX_RECORDS || !Number.isSafeInteger(bytes) || bytes < 0) return response({ error: "INVALID_R2_AUDIT" }, 400);
+    state.storage.sql.exec("INSERT INTO r2_log_read_audit(audit_id,export_id,capability_id,actor_id,action,query_fingerprint,record_count,byte_count,created_at) VALUES(?,?,?,?,?,?,?,?,?)", crypto.randomUUID(), exportId, capabilityId, actorId, action, String(body.query_fingerprint || "").slice(0, 2048), records, bytes, new Date().toISOString());
+    return response({ recorded: true }, 201);
+  }
+
+  if (request.method === "GET" && url.pathname === "/runtime-logs/root-r2/records") {
+    const query = rootR2Query(url); if (!query) return response({ error: "INVALID_R2_QUERY" }, 400);
+    const rows = state.storage.sql.exec<SqlRow>("SELECT log_id,filename,source,severity,generated_at,received_at,size_bytes,r2_object_key,r2_sha256 FROM runtime_log_buffer WHERE r2_state='ARCHIVE_SYNCED' AND received_at >= ? AND received_at < ? AND (?='' OR source=?) ORDER BY received_at DESC,log_id DESC LIMIT ? OFFSET ?", query.from, query.to, query.source, query.source, query.limit + 1, query.offset).toArray();
+    const visible = rows.slice(0, query.limit);
+    return response({ records: visible.map(row => ({ id: row.log_id, name: row.filename, source: row.source, severity: row.severity, generated_at: row.generated_at, received_at: row.received_at, content_size_bytes: Number(row.size_bytes || 0), content_sha256: row.r2_sha256, object_key: row.r2_object_key })), cursor: rows.length > query.limit ? String(query.offset + query.limit) : null });
+  }
+
+  if (request.method === "GET" && /^\/runtime-logs\/root-r2\/records\/[a-z0-9_]+$/.test(url.pathname)) {
+    const logId = url.pathname.split("/").pop() || ""; if (!LOCAL_ID_RE.test(logId)) return response({ error: "INVALID_RUNTIME_LOG_ID" }, 400);
+    const row = state.storage.sql.exec<SqlRow>("SELECT log_id,filename,source,severity,generated_at,received_at,size_bytes,r2_object_key,r2_sha256 FROM runtime_log_buffer WHERE log_id=? AND r2_state='ARCHIVE_SYNCED' LIMIT 1", logId).toArray()[0];
+    return row ? response({ record: { id: row.log_id, name: row.filename, source: row.source, severity: row.severity, generated_at: row.generated_at, received_at: row.received_at, content_size_bytes: Number(row.size_bytes || 0), content_sha256: row.r2_sha256, object_key: row.r2_object_key } }) : response({ error: "R2_LOG_NOT_FOUND" }, 404);
+  }
+
+  if (request.method === "POST" && url.pathname === "/runtime-logs/root-r2/export") {
+    const body = await request.json().catch(() => ({})) as { export_id?: unknown; capability_id?: unknown; actor_id?: unknown; expires_at?: unknown; manifest?: unknown; chunks?: unknown };
+    const exportId = String(body.export_id || ""); const capabilityId = String(body.capability_id || ""); const actorId = String(body.actor_id || ""); const expiresMs = Date.parse(String(body.expires_at || "")); const chunks = Array.isArray(body.chunks) ? body.chunks : [];
+    if (!/^[A-Za-z0-9-]{8,128}$/.test(exportId) || !/^[A-Za-z0-9-]{8,128}$/.test(capabilityId) || !actorId || !Number.isFinite(expiresMs) || expiresMs <= Date.now() || chunks.length > 64) return response({ error: "INVALID_R2_EXPORT" }, 400);
+    state.storage.transactionSync(() => { state.storage.sql.exec("INSERT INTO r2_log_read_export(export_id,capability_id,actor_id,manifest_json,expires_at) VALUES(?,?,?,?,?)", exportId, capabilityId, actorId, JSON.stringify(body.manifest || {}), new Date(expiresMs).toISOString()); for (let index = 0; index < chunks.length; index += 1) state.storage.sql.exec("INSERT INTO r2_log_read_export_chunk(export_id,chunk_index,records_json) VALUES(?,?,?)", exportId, index, JSON.stringify(chunks[index])); });
+    return response({ export_id: exportId, chunks: chunks.length }, 201);
+  }
+
+  if (request.method === "POST" && /^\/runtime-logs\/root-r2\/export\/[A-Za-z0-9-]{8,128}\/revoke$/.test(url.pathname)) {
+    const exportId = url.pathname.split("/")[4]; const body = await request.json().catch(() => ({})) as { actor_id?: unknown; reason?: unknown }; const actorId = String(body.actor_id || ""); const reason = String(body.reason || "").trim();
+    if (!actorId || !reason || reason.length > 240) return response({ error: "INVALID_R2_REVOKE" }, 400);
+    const changed = state.storage.sql.exec<SqlRow>("UPDATE r2_log_read_export SET revoked_at=CURRENT_TIMESTAMP,revoke_reason=? WHERE export_id=? AND actor_id=? AND revoked_at IS NULL RETURNING export_id", reason, exportId, actorId).toArray();
+    return response({ revoked: changed.length === 1 }, changed.length === 1 ? 200 : 404);
+  }
+
+  if (request.method === "GET" && /^\/runtime-logs\/root-r2\/export\/[A-Za-z0-9-]{8,128}(?:\/chunk\/\d+)?$/.test(url.pathname)) {
+    const parts = url.pathname.split("/"); const exportId = parts[4]; const capabilityId = String(url.searchParams.get("capability_id") || ""); const actorId = String(url.searchParams.get("actor_id") || "");
+    const exportRow = state.storage.sql.exec<SqlRow>("SELECT manifest_json FROM r2_log_read_export WHERE export_id=? AND capability_id=? AND actor_id=? AND revoked_at IS NULL AND expires_at > ? LIMIT 1", exportId, capabilityId, actorId, new Date().toISOString()).toArray()[0];
+    if (!exportRow) return response({ error: "R2_EXPORT_FORBIDDEN" }, 403);
+    if (parts.length === 5) return response({ export_id: exportId, manifest: JSON.parse(String(exportRow.manifest_json)) });
+    const index = Number(parts[6]); if (!Number.isInteger(index) || index < 0) return response({ error: "INVALID_R2_EXPORT_CHUNK" }, 400);
+    const chunk = state.storage.sql.exec<SqlRow>("SELECT records_json FROM r2_log_read_export_chunk WHERE export_id=? AND chunk_index=? LIMIT 1", exportId, index).toArray()[0];
+    return chunk ? response({ export_id: exportId, chunk_index: index, records: JSON.parse(String(chunk.records_json)) }) : response({ error: "R2_EXPORT_CHUNK_NOT_FOUND" }, 404);
   }
 
   return response({ error: "not_found" }, 404);

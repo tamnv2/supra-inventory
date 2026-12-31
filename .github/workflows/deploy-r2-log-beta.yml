@@ -1,0 +1,82 @@
+name: Deploy Private R2 Log Archive Beta
+
+on:
+  workflow_dispatch:
+    inputs:
+      owner_confirmation:
+        description: "DUYET SUPRA R2 LOG BETA <exact protected main SHA>"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: supra-inventory-private-r2-log-beta
+  cancel-in-progress: false
+
+jobs:
+  deploy-private-r2-log-beta:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: beta
+    env:
+      R2_OWNER_CONFIRMATION: ${{ inputs.owner_confirmation }}
+      CF_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN_INVENTORY_BETA }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Owner authorization and exact source gate
+        run: python3 tools/r2_log_beta_release_gate.py
+      - name: Cloudflare token and private bucket preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "${CF_ACCOUNT_ID:-}" =~ ^[0-9a-fA-F]{32}$ ]] || { echo "::error::Invalid Cloudflare account ID"; exit 1; }
+          [ -n "${CLOUDFLARE_API_TOKEN:-}" ] || { echo "::error::Missing Beta Cloudflare token"; exit 1; }
+          verify="$(curl --fail-with-body --silent --show-error --max-time 20 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/tokens/verify" || true)"
+          if [ "$(jq -r '.success // false' <<<"$verify")" != true ]; then
+            verify="$(curl --fail-with-body --silent --show-error --max-time 20 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/user/tokens/verify" || true)"
+          fi
+          jq -e '.success == true and .result.status == "active"' <<<"$verify" >/dev/null || { echo "::error::Cloudflare token is not active"; exit 1; }
+          bucket="$(jq -er '.bucket_name' ops/r2-log-beta-release-authorization.json)"
+          status="$(curl --silent --show-error --max-time 20 -o bucket.json -w '%{http_code}' -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/r2/buckets/$bucket" || true)"
+          if [ "$status" = 404 ]; then
+            curl --fail-with-body --silent --show-error --max-time 30 -X PUT -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/r2/buckets/$bucket" > bucket.json
+            echo "Private R2 bucket created"
+          elif [ "$status" != 200 ]; then
+            echo "::error::R2 bucket preflight failed: HTTP $status"; exit 1
+          else
+            echo "Private R2 bucket already exists"
+          fi
+          curl --fail-with-body --silent --show-error --max-time 20 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/r2/buckets/$bucket" > bucket.json
+          jq -e --arg bucket "$bucket" '.success == true and .result.name == $bucket' bucket.json >/dev/null
+          rm -f bucket.json
+      - name: Verify source binds only registered private bucket
+        run: |
+          python3 - <<'PY'
+          import json, tomllib
+          auth = json.load(open('ops/r2-log-beta-release-authorization.json', encoding='utf-8'))
+          config = tomllib.load(open('service/wrangler.beta.toml', 'rb'))
+          matches = [entry for entry in config.get('r2_buckets', []) if entry.get('binding') == auth['binding'] and entry.get('bucket_name') == auth['bucket_name']]
+          assert len(matches) == 1, 'registered R2 binding missing or ambiguous in wrangler.beta.toml'
+          assert all(entry.get('bucket_name') == auth['bucket_name'] for entry in matches), 'unregistered R2 bucket binding'
+          print('R2_PRIVATE_BINDING_SOURCE_PASS')
+          PY
+      - name: Deploy existing Beta Worker with private R2 binding
+        working-directory: service
+        run: npx --yes wrangler@4 deploy --config wrangler.beta.toml --keep-vars --var "SOURCE_COMMIT:${GITHUB_SHA}"
+      - name: Read back Worker and private bucket
+        shell: bash
+        run: |
+          set -euo pipefail
+          bucket="$(jq -er '.bucket_name' ops/r2-log-beta-release-authorization.json)"
+          curl --fail-with-body --silent --show-error --max-time 20 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/r2/buckets/$bucket" | jq -e --arg bucket "$bucket" '.success == true and .result.name == $bucket' >/dev/null
+          health="$(curl --fail-with-body --silent --show-error --connect-timeout 10 --max-time 25 https://inventory.supra.cc.cd/health)"
+          jq -e --arg sha "$GITHUB_SHA" '.status == "ok" and .environment == "beta" and .source_commit == $sha and .storage.ok == true and (.missing_bindings | length) == 0' <<<"$health" >/dev/null
+          echo "R2_PRIVATE_BETA_WORKER_AND_HEALTH_READBACK_PASS"

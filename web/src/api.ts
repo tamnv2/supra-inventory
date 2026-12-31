@@ -606,6 +606,44 @@ export interface RuntimeLogDetail {
   content: unknown;
 }
 
+export interface RootR2LogRecord {
+  log_id: string;
+  filename: string;
+  source: "WEB" | "ANDROID" | "AGENT" | "LAUNCHER" | "MANAGER";
+  severity: "INFO" | "ERROR";
+  generated_at: string;
+  received_at: string;
+  content_size_bytes: number;
+  content_sha256: string;
+}
+
+export interface RootR2LogList { records: RootR2LogRecord[]; cursor: string | null; }
+
+let rootR2Capability: { token: string; expiresAt: number } | null = null;
+
+async function rootR2AuthorizedFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  if (!rootR2Capability || rootR2Capability.expiresAt <= Date.now() + 30_000) {
+    const issued = await readJson<{ capability: string; expires_at: string }>(await authorizedFetch("/api/root/r2-logs/capability", { method: "POST" }));
+    const expiresAt = Date.parse(issued.expires_at);
+    if (!/^[a-f0-9]{64}$/i.test(issued.capability) || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw new Error("R2_CAPABILITY_INVALID");
+    rootR2Capability = { token: issued.capability, expiresAt };
+  }
+  const headers = new Headers(init.headers);
+  headers.set("x-supra-log-capability", rootR2Capability.token);
+  return authorizedFetch(path, { ...init, headers });
+}
+
+export async function getRootR2Logs(from: string, to: string, source = ""): Promise<RootR2LogList> {
+  const params = new URLSearchParams({ from, to, limit: "100" });
+  if (source) params.set("source", source);
+  return readJson(await rootR2AuthorizedFetch(`/api/root/r2-logs?${params.toString()}`, { cache: "no-store" }));
+}
+
+export async function getRootR2LogRecord(logId: string): Promise<unknown> {
+  if (!/^local_[a-f0-9]{32}$/.test(logId)) throw new Error("INVALID_R2_LOG_ID");
+  return readJson(await rootR2AuthorizedFetch(`/api/root/r2-logs/${encodeURIComponent(logId)}`, { cache: "no-store" }));
+}
+
 export type SystemResetScope =
   | "PICKER_ACCOUNTS"
   | "REPORTER_ACCOUNTS"
@@ -1391,11 +1429,19 @@ export async function uploadRuntimeLog(payload: {
   device: Record<string, unknown>;
   payload: unknown;
   bundle_id?: string;
+  content_sha256?: string;
+  receipt_capabilities?: string[];
   boundary_id?: string;
   trace_id?: string;
 }): Promise<{
   status: string;
   archive_status?: "DRIVE_SYNCED" | "CORE_STAGED" | "DEFERRED";
+  receipt_version?: number;
+  durable?: boolean;
+  bundle_id?: string;
+  content_sha256?: string;
+  receipt_id?: string;
+  stored_at?: string;
   file?: { id?: string; name?: string; created_at?: string; size?: number };
 }> {
   return readJson(await authorizedFetch("/api/logs/upload", {

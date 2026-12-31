@@ -45,6 +45,8 @@ import {
   getPdaAppRelease,
   getRuntimeLogDetail,
   getRuntimeLogs,
+  getRootR2LogRecord,
+  getRootR2Logs,
   getLauncherLogDiagnostics,
   getSystemResetPreview,
   requestSystemResetChallenge,
@@ -104,6 +106,7 @@ import {
   type PdaAppRelease,
   type RuntimeLogDetail,
   type RuntimeLogItem,
+  type RootR2LogRecord,
   type LauncherLogDiagnostics,
   type SystemStatusSnapshot,
   type SystemResetPreview,
@@ -530,7 +533,7 @@ let systemStatus: SystemStatusSnapshot | null = null;
 let systemResetPreview: SystemResetPreview | null = null;
 let systemResetChallenge: { id: string; expiresAt: string; emailHint: string } | null = null;
 let systemResetSelected = new Set<SystemResetScope>();
-let logView: "WEB" | "ANDROID" | "AUDIT" = "WEB";
+let logView: "WEB" | "ANDROID" | "AUDIT" | "R2" = "WEB";
 let logDays = 30;
 let logFrom = dateDaysAgo(6);
 let logTo = dateDaysAgo(0);
@@ -538,6 +541,9 @@ let runtimeLogSource: "WEB" | "ANDROID" = "WEB";
 let runtimeLogs: RuntimeLogItem[] = [];
 let runtimeLogDetail: RuntimeLogDetail | null = null;
 let launcherLogDiagnostics: LauncherLogDiagnostics | null = null;
+let rootR2Logs: RootR2LogRecord[] = [];
+let rootR2LogDetail: unknown | null = null;
+let rootR2LogStatus = "Chưa tải kho lưu trữ R2.";
 const RUNTIME_LOG_PAGE_SIZE = 50;
 let runtimeLogPageTokens: string[] = [""];
 let runtimeLogPageIndex = 0;
@@ -2862,6 +2868,7 @@ function logSectionLabel(section: unknown): string {
 function renderRuntimeLogSummary(): string {
   if (!runtimeLogDetail) return `<div class="ops-empty">Chưa chọn nhật ký.</div>`;
   const content = systemObj(runtimeLogDetail.content);
+  const receipt = systemObj(content.archive_receipt || content.receipt);
   const payload = systemObj(content.payload);
   const browser = systemObj(payload.browser);
   const connection = systemObj(browser.connection);
@@ -2884,6 +2891,9 @@ function renderRuntimeLogSummary(): string {
   const realtimeEvents = recentEvents.filter((item) => String(item.category || "").toUpperCase() === "REALTIME");
   const sourceLabel = logSourceLabel(content.source || runtimeLogSource);
   const severity = String(content.severity || "").toUpperCase() === "ERROR" ? "Có lỗi" : "Bình thường";
+  const receiptStatus = Number(receipt.receipt_version) === 2
+    ? (receipt.status === "ARCHIVE_SYNCED" && receipt.durable === true ? "Đã lưu bền vững (R2)" : "Chờ xác nhận R2")
+    : content.archive_status === "DRIVE_SYNCED" ? "Đã lưu Drive (tương thích)" : "Chưa có xác nhận lưu trữ";
   const syncState = String(realtime.state || "").toLowerCase() === "connected"
     ? "Đã kết nối"
     : String(realtime.state || "").toLowerCase() === "offline"
@@ -2916,6 +2926,7 @@ function renderRuntimeLogSummary(): string {
       <div><span>Nguồn</span><b>${esc(sourceLabel)}</b></div>
       <div><span>Thời điểm</span><b>${esc(fmt(String(content.generated_at || runtimeLogDetail.file.created_at || "")))}</b></div>
       <div><span>Tình trạng</span><b>${esc(severity)}</b></div>
+      <div><span>Lưu trữ</span><b>${esc(receiptStatus)}</b></div>
       <div><span>Thiết bị</span><b>${esc(String(device.label || device.platform || "—"))}</b></div>
       <div><span>Trang đang mở</span><b>${esc(logSectionLabel(state.section))}</b></div>
       <div><span>Kết nối mạng</span><b>${esc(networkState)}</b></div>
@@ -2974,19 +2985,29 @@ function renderLogs(): string {
   const auditPageFrom = auditTotal ? auditOffset + 1 : 0;
   const auditPageTo = Math.min(auditTotal, auditOffset + auditRows.length);
   const auditActive = logView === "AUDIT";
+  const rootR2Active = logView === "R2";
   return `<section class="ops-route logs-workspace">
     <div class="business-page-head">${!auditActive ? `<div class="user-row-actions"><button class="secondary" id="send-web-log">Gửi log Web ngay</button><button class="secondary" id="download-support-log">Tải log Web xuống</button></div>` : ""}</div>
     <div class="workspace-tabs" role="tablist" aria-label="Nguồn nhật ký">
       <button type="button" class="workspace-tab ${logView === "WEB" ? "active" : ""}" data-log-view="WEB">Log Web</button>
       <button type="button" class="workspace-tab ${logView === "ANDROID" ? "active" : ""}" data-log-view="ANDROID">Log Android</button>
+      ${profile?.role === "ROOT" && profile?.base_role === "ROOT" ? `<button type="button" class="workspace-tab ${rootR2Active ? "active" : ""}" data-log-view="R2">Kho R2 riêng</button>` : ""}
       <button type="button" class="workspace-tab ${logView === "AUDIT" ? "active" : ""}" data-log-view="AUDIT">Lịch sử thao tác</button>
     </div>
     <form id="log-date-range" class="toolbar log-retention-window" aria-label="Khoảng nhật ký">
       <label>Từ ngày<input type="date" name="from" value="${esc(logFrom)}" max="${esc(dateDaysAgo(0))}" required /></label>
       <label>Đến ngày<input type="date" name="to" value="${esc(logTo)}" max="${esc(dateDaysAgo(0))}" required /></label>
       <button class="secondary" type="submit">Áp dụng</button>
-      <span class="muted">Nhật ký lưu tối đa 90 ngày</span>
+      <span class="muted">${rootR2Active ? "R2 chỉ truy vấn tối đa 31 ngày" : "Nhật ký lưu tối đa 90 ngày"}</span>
     </form>
+    ${rootR2Active ? `
+      <article class="ops-panel" aria-labelledby="root-r2-log-title">
+        <div class="ops-panel-title"><div><h3 id="root-r2-log-title">Kho log R2 riêng</h3><p>Quyền đọc ngắn hạn, gắn với phiên ROOT. Không hiển thị khoá đối tượng hay mã quyền.</p></div><button type="button" class="secondary" id="refresh-root-r2-logs">Tải lại</button></div>
+        <p class="muted" role="status" aria-live="polite">${esc(rootR2LogStatus)}</p>
+        <div class="log-list">${rootR2Logs.length ? rootR2Logs.map((item) => `<button type="button" class="log-row" data-root-r2-log="${esc(item.log_id)}"><span class="log-severity ${item.severity === "ERROR" ? "error" : "info"}">${item.severity === "ERROR" ? "Lỗi" : "Thông tin"}</span><div><strong>${esc(item.source)} · ${esc(item.filename)}</strong><small>${esc(fmt(item.received_at))} · ${Math.max(1, Math.round(item.content_size_bytes / 1024))} KB</small></div></button>`).join("") : `<div class="ops-empty">Chưa có log R2 trong khoảng đã chọn.</div>`}</div>
+        <pre class="log-content">${rootR2LogDetail ? esc(JSON.stringify(rootR2LogDetail, null, 2)) : "Chọn một log để xem nội dung đã xác minh."}</pre>
+      </article>
+    ` : ""}
     ${!auditActive && logView === "ANDROID" && profile?.role === "ROOT" && profile?.base_role === "ROOT" ? `
       <article class="ops-panel">
         <div class="ops-panel-title"><div><h3>Kiểm tra log Launcher trên Service</h3></div>
@@ -4454,6 +4475,18 @@ async function loadLogs(): Promise<void> {
   if (!roleManage()) return;
   const generation = sessionViewGeneration;
   const userId = profile?.user_id || "";
+  if (logView === "R2") {
+    if (profile?.role !== "ROOT" || profile?.base_role !== "ROOT") return;
+    rootR2LogStatus = "Đang tải danh sách R2 đã xác minh…";
+    markWebUpdateReceived();
+    const range = apiRange(logFrom, logTo);
+    const result = await getRootR2Logs(range.from, range.to);
+    if (generation !== sessionViewGeneration || userId !== (profile?.user_id || "")) return;
+    rootR2Logs = result.records;
+    rootR2LogStatus = `Đã tải ${result.records.length} log R2 đã xác minh.`;
+    markWebUpdateReceived();
+    return;
+  }
   if (logView === "AUDIT") {
     const result = await getAdminAuditHistory({
       role: auditRole,
@@ -5086,10 +5119,10 @@ function bindSection(): void {
   }));
   document.querySelectorAll<HTMLButtonElement>("[data-log-view]").forEach((button) => button.addEventListener("click", () => {
     const raw = String(button.dataset.logView || "WEB").toUpperCase();
-    const next: "WEB" | "ANDROID" | "AUDIT" = raw === "ANDROID" ? "ANDROID" : raw === "AUDIT" ? "AUDIT" : "WEB";
+    const next: "WEB" | "ANDROID" | "AUDIT" | "R2" = raw === "ANDROID" ? "ANDROID" : raw === "AUDIT" ? "AUDIT" : raw === "R2" ? "R2" : "WEB";
     if (next === logView) return;
     logView = next;
-    if (next !== "AUDIT") runtimeLogSource = next;
+    if (next === "WEB" || next === "ANDROID") runtimeLogSource = next;
     runtimeLogDetail = null;
     runtimeLogPageTokens = [""];
     runtimeLogPageIndex = 0;
@@ -5102,6 +5135,18 @@ function bindSection(): void {
     if (!fileId) return;
     void run(async () => {
       runtimeLogDetail = await getRuntimeLogDetail(fileId);
+      markWebUpdateReceived();
+    });
+  }));
+  document.querySelector<HTMLButtonElement>("#refresh-root-r2-logs")?.addEventListener("click", () => void run(loadLogs));
+  document.querySelectorAll<HTMLButtonElement>("[data-root-r2-log]").forEach((button) => button.addEventListener("click", () => {
+    const logId = String(button.dataset.rootR2Log || "");
+    if (!logId) return;
+    void run(async () => {
+      rootR2LogStatus = "Đang xác minh và tải log R2…";
+      markWebUpdateReceived();
+      rootR2LogDetail = await getRootR2LogRecord(logId);
+      rootR2LogStatus = "Đã tải log R2 đã xác minh.";
       markWebUpdateReceived();
     });
   }));

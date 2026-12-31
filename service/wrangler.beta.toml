@@ -25,6 +25,10 @@ class_name = "InventoryCore"
 type = "durable-object"
 storage = "sqlite"
 
+[[r2_buckets]]
+binding = "R2_LOG_ARCHIVE"
+bucket_name = "supra-inventory-runtime-logs-r2"
+
 [assets]
 directory = "../web/dist"
 binding = "ASSETS"

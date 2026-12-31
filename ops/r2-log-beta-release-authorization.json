@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "authorization_id": "SUPRA_R2_LOG_BETA_20270101",
+  "owner_release_approved": true,
+  "release_marker": "DUYET SUPRA R2 LOG BETA ",
+  "source_sha_policy": "workflow_dispatch confirmation must end with the exact checked-out protected main SHA",
+  "scope": "CREATE_OR_REUSE_ONLY_THE_REGISTERED_PRIVATE_BETA_R2_LOG_ARCHIVE_AND_DEPLOY_EXISTING_BETA_WORKER",
+  "resource_key": "r2-log-archive-beta",
+  "bucket_name": "supra-inventory-runtime-logs-r2",
+  "worker_name": "supra-inventory-beta",
+  "binding": "R2_LOG_ARCHIVE",
+  "bucket_visibility": "PRIVATE_ONLY",
+  "public_domain_allowed": false,
+  "r2_dev_allowed": false,
+  "bucket_listing_allowed": false,
+  "stable_mutation": false,
+  "d172_business_mutation": false,
+  "field_pass": false,
+  "owner_pass": false
+}

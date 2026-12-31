@@ -5,6 +5,7 @@ interface RuntimeLogsEnv {
   GOOGLE_DRIVE_OAUTH_REFRESH_TOKEN?: string;
   LOGS_FOLDER_ID?: string;
   LAUNCHER_LOGS_FOLDER_ID?: string;
+  R2_LOG_ARCHIVE?: R2Bucket;
 }
 
 export type RuntimeLogActor = {
@@ -14,7 +15,7 @@ export type RuntimeLogActor = {
   role: string;
 };
 
-export type RuntimeLogSource = "WEB" | "ANDROID";
+export type RuntimeLogSource = "WEB" | "ANDROID" | "AGENT";
 export type RuntimeLogSeverity = "INFO" | "ERROR";
 
 type RuntimeLogBody = {
@@ -25,6 +26,10 @@ type RuntimeLogBody = {
   device?: Record<string, unknown>;
   payload?: unknown;
   bundle_id?: string;
+  // R2 is an explicit capability rollout. Clients that omit this stay on the
+  // legacy receipt path until their v2 parser is present.
+  receipt_capabilities?: unknown;
+  content_sha256?: string;
   boundary_id?: string;
   trace_id?: string;
   // Client-asserted original owner for immutable logs forwarded by a later
@@ -291,6 +296,143 @@ async function sha256Hex(value: string): Promise<string> {
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+async function sha256Bytes(value: Uint8Array): Promise<string> {
+  const copy = new Uint8Array(value.byteLength);
+  copy.set(value);
+  const digest = await crypto.subtle.digest("SHA-256", copy.buffer as ArrayBuffer);
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function archiveRuntimeLogToR2(env: RuntimeLogsEnv, file: Record<string, unknown>, source: RuntimeLogSource, actorId: string, bundleId: string, clientContentSha256: string, content: string): Promise<{ objectKey: string; sha256: string; compressedSha256: string } | null> {
+  if (!env.R2_LOG_ARCHIVE) return null;
+  const logId = String(file.log_id || "");
+  const objectKey = `v2/${source}/${bundleId}.json.gz`;
+  const sha256 = await sha256Hex(content);
+  const compressed = new Uint8Array(await new Response(new Blob([content]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer());
+  const compressedSha256 = await sha256Bytes(compressed);
+  let object = await env.R2_LOG_ARCHIVE.head(objectKey);
+  if (!object) {
+    await env.R2_LOG_ARCHIVE.put(objectKey, compressed, { onlyIf: { etagDoesNotMatch: "*" }, httpMetadata: { contentType: "application/json", contentEncoding: "gzip" }, customMetadata: { schema_version: "2", sha256, compressed_sha256: compressedSha256, bundle_id: bundleId } });
+    object = await env.R2_LOG_ARCHIVE.head(objectKey);
+  }
+  if (!object || object.customMetadata?.sha256 !== sha256 || object.customMetadata?.compressed_sha256 !== compressedSha256) throw new Error("R2_ARCHIVE_IDENTITY_CONFLICT");
+  const readback = await env.R2_LOG_ARCHIVE.get(objectKey);
+  if (!readback) throw new Error("R2_ARCHIVE_READBACK_MISSING");
+  const inflated = await new Response(readback.body.pipeThrough(new DecompressionStream("gzip"))).text();
+  if (await sha256Hex(inflated) !== sha256) throw new Error("R2_ARCHIVE_READBACK_HASH_MISMATCH");
+  const marked = await core(env).fetch("https://inventory-core.internal/runtime-logs/mark-r2", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      log_id: logId, object_key: objectKey, sha256, compressed_sha256: compressedSha256,
+      source, actor_id: actorId, bundle_id: bundleId, client_content_sha256: clientContentSha256,
+    }),
+  });
+  if (!marked.ok) throw new Error("R2_ARCHIVE_RECEIPT_FAILED");
+  return { objectKey, sha256, compressedSha256 };
+}
+
+async function markR2Retryable(env: RuntimeLogsEnv, logId: string, error: unknown): Promise<void> {
+  if (!/^local_[a-f0-9]{32}$/.test(logId)) return;
+  const code = error instanceof Error ? error.message : "R2_ARCHIVE_FAILED";
+  await core(env).fetch("https://inventory-core.internal/runtime-logs/mark-r2-failed", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ log_id: logId, error: code.slice(0, 160) }),
+  }).catch(() => undefined);
+}
+
+type R2RetryCandidate = {
+  log_id?: unknown;
+  content?: unknown;
+  source?: unknown;
+  actor_id?: unknown;
+  bundle_id?: unknown;
+  client_content_sha256?: unknown;
+};
+
+/** Reconcile only the R2-capable receipt stream. This never reads Drive or
+ * OAuth state, and Core alone controls which due, actor-bound rows are exposed. */
+export async function reconcileR2RuntimeLogArchives(
+  env: RuntimeLogsEnv,
+  limit = 20,
+): Promise<{ pending: number; synced: number; failed: number }> {
+  if (!env.INVENTORY_CORE || !env.R2_LOG_ARCHIVE) return { pending: 0, synced: 0, failed: 0 };
+  const bounded = Math.max(1, Math.min(50, Math.trunc(limit || 20)));
+  const response = await core(env).fetch(`https://inventory-core.internal/runtime-logs/r2-retry-candidates?limit=${bounded}`);
+  if (!response.ok) throw new Error(`R2_RETRY_CANDIDATES_FAILED:${response.status}`);
+  const payload = await response.json() as { items?: R2RetryCandidate[] };
+  const items = Array.isArray(payload.items) ? payload.items : [];
+  let synced = 0;
+  let failed = 0;
+  for (const item of items) {
+    const logId = String(item.log_id || "");
+    const source = String(item.source || "");
+    const actorId = String(item.actor_id || "");
+    const bundleId = String(item.bundle_id || "");
+    const clientContentSha256 = String(item.client_content_sha256 || "");
+    const content = String(item.content || "");
+    if (!/^local_[a-f0-9]{32}$/.test(logId) || !/^(?:WEB|ANDROID|AGENT)$/.test(source) || !actorId
+      || !/^[a-f0-9]{32,64}$/.test(bundleId) || !/^[a-f0-9]{64}$/.test(clientContentSha256) || !content) {
+      await markR2Retryable(env, logId, "R2_RETRY_CANDIDATE_INVALID");
+      failed += 1;
+      continue;
+    }
+    try {
+      const result = await archiveRuntimeLogToR2(env, { log_id: logId }, source as RuntimeLogSource, actorId, bundleId, clientContentSha256, content);
+      if (!result) throw new Error("R2_ARCHIVE_NOT_CONFIGURED");
+      synced += 1;
+    } catch (error) {
+      await markR2Retryable(env, logId, error);
+      failed += 1;
+    }
+  }
+  return { pending: items.length, synced, failed };
+}
+
+type R2RetentionCandidate = { log_id?: unknown; object_key?: unknown; sha256?: unknown };
+
+/** Retention remains a two-phase R2-only action. The Core candidate is already
+ * terminal, policy-eligible and not held. Delete R2 first, then acknowledge the
+ * exact identity to Core. A repeat after a successful delete is idempotent. */
+export async function reconcileR2RuntimeLogRetention(
+  env: RuntimeLogsEnv,
+  now = new Date().toISOString(),
+): Promise<{ candidates: number; deleted: number; failed: number }> {
+  if (!env.INVENTORY_CORE || !env.R2_LOG_ARCHIVE) return { candidates: 0, deleted: 0, failed: 0 };
+  const candidatesResponse = await core(env).fetch(
+    `https://inventory-core.internal/runtime-logs/r2-retention-candidates?now=${encodeURIComponent(now)}`,
+  );
+  if (!candidatesResponse.ok) throw new Error(`R2_RETENTION_CANDIDATES_FAILED:${candidatesResponse.status}`);
+  const payload = await candidatesResponse.json() as { items?: R2RetentionCandidate[] };
+  const items = Array.isArray(payload.items) ? payload.items : [];
+  let deleted = 0;
+  let failed = 0;
+  for (const item of items) {
+    const logId = String(item.log_id || "");
+    const objectKey = String(item.object_key || "");
+    const sha256 = String(item.sha256 || "").toLowerCase();
+    if (!/^local_[a-f0-9]{32}$/.test(logId) || !/^v2\/[A-Z]+\/[a-f0-9]{32,64}\.json\.gz$/.test(objectKey) || !/^[a-f0-9]{64}$/.test(sha256)) {
+      failed += 1;
+      continue;
+    }
+    try {
+      const head = await env.R2_LOG_ARCHIVE.head(objectKey);
+      // A missing object is a safe idempotent repeat only after Core has selected
+      // this exact expired identity. A present object must prove the same payload.
+      if (head && head.customMetadata?.sha256 !== sha256) throw new Error("R2_RETENTION_IDENTITY_CONFLICT");
+      if (head) await env.R2_LOG_ARCHIVE.delete(objectKey);
+      const receipt = await core(env).fetch("https://inventory-core.internal/runtime-logs/r2-retention-deleted", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ log_id: logId, object_key: objectKey, sha256 }),
+      });
+      if (!receipt.ok) throw new Error(`R2_RETENTION_RECEIPT_FAILED:${receipt.status}`);
+      deleted += 1;
+    } catch {
+      failed += 1;
+    }
+  }
+  return { candidates: items.length, deleted, failed };
+}
+
 async function archiveIdentityFromEnvelope(content: string, fallbackLogId: string): Promise<{
   archiveId: string;
   bundleId: string;
@@ -436,7 +578,8 @@ function sanitize(value: unknown, depth = 0): unknown {
 }
 
 function normalizeSource(value: unknown): RuntimeLogSource {
-  return String(value || "").toUpperCase() === "ANDROID" ? "ANDROID" : "WEB";
+  const source = String(value || "").toUpperCase();
+  return source === "ANDROID" || source === "AGENT" ? source : "WEB";
 }
 
 function normalizeSeverity(value: unknown): RuntimeLogSeverity {
@@ -726,6 +869,8 @@ function logEnvelope(actor: RuntimeLogActor, body: RuntimeLogBody): {
   bundleId: string;
   boundaryId: string;
   traceId: string;
+  clientContentSha256: string;
+  archiveReceiptV2: boolean;
 } {
   const source = normalizeSource(body.source);
   const severity = normalizeSeverity(body.severity);
@@ -743,6 +888,10 @@ function logEnvelope(actor: RuntimeLogActor, body: RuntimeLogBody): {
   const boundaryId = /^[A-Za-z0-9._:-]{1,180}$/.test(suppliedBoundaryId) ? suppliedBoundaryId : "";
   const suppliedTraceId = String(body.trace_id || "").trim();
   const traceId = /^[A-Za-z0-9._:-]{1,180}$/.test(suppliedTraceId) ? suppliedTraceId : "";
+  const clientContentSha256 = String(body.content_sha256 || "").trim().toLowerCase();
+  const archiveReceiptV2 = Array.isArray(body.receipt_capabilities)
+    && body.receipt_capabilities.includes("archive_receipt_v2")
+    && /^[a-f0-9]{64}$/.test(clientContentSha256);
 
   const kind = runtimeLogKind(body.reason, severity);
   const filename = `${kind}_${source.toLowerCase()}_${deviceSlug}_${vietnamStamp(generatedAt)}_${bundleId.slice(0, 12)}.json`;
@@ -795,7 +944,7 @@ function logEnvelope(actor: RuntimeLogActor, body: RuntimeLogBody): {
       content = JSON.stringify(envelope, null, 2);
     }
   }
-  return { source, severity, filename, generatedAt, receivedAt, content, bundleId, boundaryId, traceId };
+  return { source, severity, filename, generatedAt, receivedAt, content, bundleId, boundaryId, traceId, clientContentSha256, archiveReceiptV2 };
 }
 
 // Shared Launcher archive date resolution so initial Drive upload and
@@ -840,8 +989,12 @@ export async function uploadRuntimeLog(
   actor: RuntimeLogActor,
   body: RuntimeLogBody,
 ): Promise<Record<string, unknown>> {
-  const { source, severity, filename, generatedAt, receivedAt, content, bundleId, boundaryId, traceId } = logEnvelope(actor, body);
-
+  const { source, severity, filename, generatedAt, receivedAt, content, bundleId, boundaryId, traceId, clientContentSha256, archiveReceiptV2 } = logEnvelope(actor, body);
+  // The client hash attests its exact pre-sanitization payload; the archived envelope
+  // has separate server raw/compressed hashes after redaction.
+  if (archiveReceiptV2 && await sha256Hex(JSON.stringify(body.payload ?? null)) !== clientContentSha256) {
+    throw new Error("RUNTIME_LOG_CONTENT_HASH_MISMATCH");
+  }
   // D144 authority: persist the sanitized support log in InventoryCore first.
   // Google Drive is archive-only. A revoked user OAuth token must never make
   // Web Nhật ký unreadable or make Android support-log upload fail.
@@ -856,6 +1009,7 @@ export async function uploadRuntimeLog(
       received_at: receivedAt,
       content,
       bundle_id: bundleId,
+      client_content_sha256: clientContentSha256 || null,
     }),
   });
   const buffered = await bufferedResponse.json() as {
@@ -869,6 +1023,17 @@ export async function uploadRuntimeLog(
 
   const localFile = buffered.file;
   const localId = String(localFile.log_id || "");
+  if (archiveReceiptV2) {
+    try {
+      if (!env.R2_LOG_ARCHIVE) throw new Error("R2_LOG_ARCHIVE_NOT_CONFIGURED");
+      const r2Archive = await archiveRuntimeLogToR2(env, localFile, source, actor.user_id, bundleId, clientContentSha256, content);
+      if (r2Archive) return { receipt_version: 2, status: "ARCHIVE_SYNCED", durable: true, bundle_id: bundleId, content_sha256: clientContentSha256, receipt_id: localId, stored_at: receivedAt };
+      throw new Error("R2_LOG_ARCHIVE_NOT_CONFIGURED");
+    } catch (error) {
+      await markR2Retryable(env, localId, error);
+      return { receipt_version: 2, status: "BUFFERED", durable: false, bundle_id: bundleId, content_sha256: clientContentSha256, receipt_id: localId, stored_at: receivedAt };
+    }
+  }
   if (buffered.idempotent_replay && localFile.drive_file_id && localFile.drive_synced_at) {
     return {
       status: "buffered_and_archived",
@@ -1023,6 +1188,80 @@ export async function uploadRuntimeLog(
       },
       archive_status: "DEFERRED",
     };
+  }
+}
+
+type AgentRuntimeLogBody = {
+  bundle_id?: unknown;
+  source?: unknown;
+  kind?: unknown;
+  filename?: unknown;
+  content?: unknown;
+  content_sha256?: unknown;
+  first_at_ms?: unknown;
+  last_at_ms?: unknown;
+  receipt_capabilities?: unknown;
+};
+
+const MAX_AGENT_LOG_CONTENT_CHARS = 3_500_000;
+
+function scrubAgentLogContent(value: string): string {
+  return value.slice(0, MAX_AGENT_LOG_CONTENT_CHARS)
+    .replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?-----END [^-]*PRIVATE KEY-----/gi, "[REDACTED_PRIVATE_KEY]")
+    .replace(/Bearer\s+[A-Za-z0-9._~+\/-]{16,}/gi, "Bearer [REDACTED]")
+    .replace(/eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}/g, "[REDACTED_JWT]");
+}
+
+/** Agent log ingestion is intentionally separate from browser/PDA payload handling.
+ * The Agent seals text locally, sends an actor-authenticated hash of that exact text,
+ * and the Worker archives a redacted server envelope without the generic 192k truncation. */
+export async function uploadAgentRuntimeLog(
+  env: RuntimeLogsEnv,
+  actor: RuntimeLogActor,
+  rawBody: AgentRuntimeLogBody,
+): Promise<Record<string, unknown>> {
+  const bundleId = String(rawBody.bundle_id || "").trim().toLowerCase();
+  const source = String(rawBody.source || "").trim().toUpperCase();
+  const kind = String(rawBody.kind || "").trim().toLowerCase();
+  const originalFilename = String(rawBody.filename || "").trim();
+  const content = typeof rawBody.content === "string" ? rawBody.content : "";
+  const contentSha256 = String(rawBody.content_sha256 || "").trim().toLowerCase();
+  const firstAtMs = Number(rawBody.first_at_ms);
+  const lastAtMs = Number(rawBody.last_at_ms);
+  const supportsV2 = Array.isArray(rawBody.receipt_capabilities) && rawBody.receipt_capabilities.includes("archive_receipt_v2");
+  if (source !== "AGENT" || !/^[a-f0-9]{32,64}$/.test(bundleId) || !/^(?:session|crash|scheduled|manual|error)$/.test(kind)
+      || !originalFilename || originalFilename.length > 180 || !content || content.length > MAX_AGENT_LOG_CONTENT_CHARS
+      || !/^[a-f0-9]{64}$/.test(contentSha256) || !Number.isSafeInteger(firstAtMs) || !Number.isSafeInteger(lastAtMs)
+      || firstAtMs <= 0 || lastAtMs < firstAtMs || !supportsV2) {
+    throw new Error("INVALID_AGENT_RUNTIME_LOG");
+  }
+  if (await sha256Hex(content) !== contentSha256) throw new Error("AGENT_RUNTIME_LOG_CONTENT_HASH_MISMATCH");
+  const generatedAt = new Date(lastAtMs).toISOString();
+  const receivedAt = new Date().toISOString();
+  const filename = `agent_agent_${safeSlug(actor.user_id, "agent")}_${vietnamStamp(generatedAt)}_${bundleId.slice(0, 12)}.json`;
+  const envelope = {
+    format: "supra-inventory-agent-runtime-log-v3", schema_version: 3, bundle_id: bundleId,
+    generated_at: generatedAt, received_at: receivedAt, source: "AGENT", severity: kind === "crash" || kind === "error" ? "ERROR" : "INFO",
+    reason: `agent_${kind}`, actor: { user_id: scrubText(actor.user_id), employee_code: actor.employee_code ? scrubText(actor.employee_code) : null, display_name: scrubText(actor.display_name), role: scrubText(actor.role) },
+    agent: { original_filename: safeSlug(originalFilename, "agent.log"), first_at_ms: firstAtMs, last_at_ms: lastAtMs, client_content_sha256: contentSha256 },
+    payload: { text: scrubAgentLogContent(content) }, redaction: { sensitive_values: "REDACTED", max_file_chars: MAX_AGENT_LOG_CONTENT_CHARS },
+  };
+  const archiveContent = JSON.stringify(envelope, null, 2);
+  const bufferedResponse = await core(env).fetch("https://inventory-core.internal/runtime-logs/upsert", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ filename, source: "AGENT", severity: envelope.severity, generated_at: generatedAt, received_at: receivedAt, content: archiveContent, bundle_id: bundleId, client_content_sha256: contentSha256 }),
+  });
+  const buffered = await bufferedResponse.json() as { error?: string; file?: Record<string, unknown> | null };
+  if (!bufferedResponse.ok || !buffered.file) throw new Error(`AGENT_LOGS_BUFFER_FAILED:${buffered.error || bufferedResponse.status}`);
+  const localId = String(buffered.file.log_id || "");
+  try {
+    if (!env.R2_LOG_ARCHIVE) throw new Error("R2_LOG_ARCHIVE_NOT_CONFIGURED");
+    const archived = await archiveRuntimeLogToR2(env, buffered.file, "AGENT", actor.user_id, bundleId, contentSha256, archiveContent);
+    if (!archived) throw new Error("R2_LOG_ARCHIVE_NOT_CONFIGURED");
+    return { receipt_version: 2, status: "ARCHIVE_SYNCED", durable: true, bundle_id: bundleId, content_sha256: contentSha256, receipt_id: localId, stored_at: receivedAt };
+  } catch (error) {
+    await markR2Retryable(env, localId, error);
+    return { receipt_version: 2, status: "BUFFERED", durable: false, bundle_id: bundleId, content_sha256: contentSha256, error: error instanceof Error ? error.message : "R2_ARCHIVE_FAILED" };
   }
 }
 
@@ -1285,6 +1524,17 @@ export async function readRuntimeLog(env: RuntimeLogsEnv, fileId: string): Promi
     );
     const payload = await response.json() as Record<string, unknown>;
     if (!response.ok) throw new Error(`LOGS_BUFFER_READ_FAILED:${String(payload.error || response.status)}`);
+    const r2 = payload.r2 && typeof payload.r2 === "object" ? payload.r2 as Record<string, unknown> : null;
+    const objectKey = String(r2?.object_key || "");
+    const expectedSha256 = String(r2?.sha256 || "");
+    if (env.R2_LOG_ARCHIVE && /^v2\/[A-Z]+\/[a-f0-9]{32,64}\.json\.gz$/.test(objectKey) && /^[a-f0-9]{64}$/.test(expectedSha256)) {
+      const object = await env.R2_LOG_ARCHIVE.get(objectKey);
+      if (!object) throw new Error("R2_ARCHIVE_READBACK_MISSING");
+      const raw = await new Response(object.body.pipeThrough(new DecompressionStream("gzip"))).text();
+      if (await sha256Hex(raw) !== expectedSha256) throw new Error("R2_ARCHIVE_READBACK_HASH_MISMATCH");
+      let content: unknown; try { content = JSON.parse(raw); } catch { content = { raw: scrubText(raw) }; }
+      return { file: payload.file, content: sanitize(content), archive_status: "ARCHIVE_SYNCED", r2: { sha256: expectedSha256, stored_at: r2?.stored_at } };
+    }
     return payload;
   }
 

@@ -1,4 +1,4 @@
-import { retryBufferedRuntimeLogArchives, type PendingRuntimeLogArchive } from "./runtime-logs";
+import { reconcileR2RuntimeLogArchives, reconcileR2RuntimeLogRetention, retryBufferedRuntimeLogArchives, type PendingRuntimeLogArchive } from "./runtime-logs";
 import { retryIncompleteHrSnapshotIfDue, type HrSyncState } from "./hr-event-sync";
 
 type MaintenanceEnv = Parameters<typeof retryBufferedRuntimeLogArchives>[0] & Parameters<typeof retryIncompleteHrSnapshotIfDue>[0];
@@ -24,6 +24,10 @@ export async function runD173ScheduledMaintenance(env: MaintenanceEnv, drainLogA
       ? retryBufferedRuntimeLogArchives(env, 20, logs).catch(error =>
           console.error("runtime_log_drive_retry_failed", error instanceof Error ? error.message : "unknown"))
       : Promise.resolve(),
+    reconcileR2RuntimeLogArchives(env, 20).catch(error =>
+      console.error("runtime_log_r2_retry_failed", error instanceof Error ? error.message : "unknown")),
+    reconcileR2RuntimeLogRetention(env).catch(error =>
+      console.error("runtime_log_r2_retention_failed", error instanceof Error ? error.message : "unknown")),
     retryIncompleteHrSnapshotIfDue(env, hr).catch(error =>
       console.error("hr_incomplete_recheck_failed", error instanceof Error ? error.message : "unknown")),
   ]);

@@ -3,6 +3,16 @@ import { WEB_VERSION } from "./web-version";
 
 type Severity = "INFO" | "ERROR";
 type SnapshotProvider = () => Record<string, unknown>;
+
+function terminalArchiveReceipt(result: Record<string, unknown>, bundleId: string, contentSha256: string): boolean {
+  if (Number(result.receipt_version) === 2) {
+    const storedAt = typeof result.stored_at === "string" ? Date.parse(result.stored_at) : NaN;
+    return result.status === "ARCHIVE_SYNCED" && result.durable === true && result.bundle_id === bundleId &&
+      result.content_sha256 === contentSha256 && typeof result.receipt_id === "string" &&
+      result.receipt_id.trim().length > 0 && Number.isFinite(storedAt);
+  }
+  return false;
+}
 type RuntimeEvent = {
   at: string;
   sequence?: number;
@@ -616,12 +626,16 @@ async function send(
     );
     const journal = ensureJournal();
     const archivedThrough = journal?.events[journal.events.length - 1]?.sequence ?? null;
+    const runtimeContent = { ...(options.sealedPayload || runtimePayload(reason)), extra: sanitize(extra) };
+    const contentSha256 = await sha256Hex(JSON.stringify(runtimeContent));
     const result = await uploadRuntimeLog({
       source: "WEB",
       severity,
       reason,
       generated_at: generatedAt,
       bundle_id: bundleId,
+      content_sha256: contentSha256,
+      receipt_capabilities: ["archive_receipt_v2"],
       boundary_id: stableBoundary,
       trace_id: options.traceId || "",
       device: {
@@ -630,15 +644,9 @@ async function send(
         platform: navigator.platform || "",
         user_agent: navigator.userAgent,
       },
-      payload: {
-        ...(options.sealedPayload || runtimePayload(reason)),
-        extra: sanitize(extra),
-      },
+      payload: runtimeContent,
     });
-    if (result.archive_status === "DRIVE_SYNCED" ||
-        (reason.startsWith("scheduled_") && result.archive_status === "CORE_STAGED")) {
-      // E165: scheduled Web bundles have a durable Service/InventoryCore receipt.
-      // The Worker will archive them to Drive on its separate 30-minute drainer.
+    if (terminalArchiveReceipt(result, bundleId, contentSha256)) {
       markJournalDriveSynced(archivedThrough);
       try { localStorage.removeItem(PENDING_ERROR_KEY); } catch { /* local-only */ }
       return true;

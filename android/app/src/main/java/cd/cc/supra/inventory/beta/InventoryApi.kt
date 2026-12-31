@@ -437,9 +437,15 @@ class InventoryApi(
             .put("boundary_id", boundaryId)
             .put("trace_id", traceId)
             .put("origin_user_id", originUserId.takeIf { it.isNotBlank() })
+            .put("content_sha256", sha256Hex(payload.toString()))
+            .put("receipt_capabilities", JSONArray().put("archive_receipt_v2"))
             .put("device", device)
             .put("payload", payload),
     )
+
+    private fun sha256Hex(value: String): String = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(value.toByteArray(StandardCharsets.UTF_8))
+        .joinToString("") { byte -> "%02x".format(byte) }
 
     fun createRealtimeTicket(): String {
         val payload = request("POST", "/api/realtime/ticket", JSONObject().put("client_type", "ANDROID").put("app_version", "vc${BuildConfig.VERSION_CODE}"))
