@@ -15,16 +15,16 @@ function sql(source,clause){
 }
 const db=new DatabaseSync(":memory:");
 db.exec("CREATE TABLE report_batches(batch_id TEXT PRIMARY KEY,version INT,status TEXT,first_report_at TEXT);");
-db.exec("CREATE TABLE batch_summaries(batch_id TEXT PRIMARY KEY,ack_target_count INT,acknowledged_count INT);");
+db.exec("CREATE TABLE batch_summaries(batch_id TEXT PRIMARY KEY,ack_target_count INT,acknowledged_count INT,displayed_count INT);");
 db.exec("CREATE TABLE result_acknowledgements(batch_id TEXT,batch_version INT,target_user_id TEXT,acknowledged_at TEXT,displayed_at TEXT);");
 db.exec("CREATE INDEX idx_ack_version ON result_acknowledgements(batch_id,batch_version);");
 const b=db.prepare("INSERT INTO report_batches VALUES(?,?,?,?)");
-const s=db.prepare("INSERT INTO batch_summaries VALUES(?,?,?)");
+const s=db.prepare("INSERT INTO batch_summaries VALUES(?,?,?,?)");
 const a=db.prepare("INSERT INTO result_acknowledgements VALUES(?,?,?,?,?)");
-b.run("a",1,"HAS_STOCK","2026-11-02T10:00:00Z");s.run("a",2,1);
-b.run("b",2,"SKIP_ALLOWED","2026-11-02T12:00:00Z");s.run("b",1,1);
-b.run("c",3,"CLOSED","2026-11-01T12:00:00Z");s.run("c",0,0);
-b.run("d",1,"PENDING","2026-11-02T09:00:00Z");s.run("d",1,1);
+b.run("a",1,"HAS_STOCK","2026-11-02T10:00:00Z");s.run("a",2,1,1);
+b.run("b",2,"SKIP_ALLOWED","2026-11-02T12:00:00Z");s.run("b",1,1,1);
+b.run("c",3,"CLOSED","2026-11-01T12:00:00Z");s.run("c",0,0,0);
+b.run("d",1,"PENDING","2026-11-02T09:00:00Z");s.run("d",1,1,0);
 b.run("e",1,"HAS_STOCK","2026-10-25T00:00:00Z");
 for(const values of [[
   "a",1,"p1","ack","display"],["a",1,"p2",null,null],["a",1,"p1","ack","display"],

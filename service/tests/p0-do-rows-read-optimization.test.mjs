@@ -381,7 +381,7 @@ test("Step 3/5 (3): searchSkus keeps 3-digit suffix, exact SKU, product name, pa
   let skuSelects = 0;
   let countSelects = 0;
   const state = createSqliteState(db, (sql) => {
-    if (/SELECT\s+s\.sku/i.test(sql)) skuSelects++;
+    if (/SELECT\s+sku_master\.sku/i.test(sql)) skuSelects++;
     if (/SELECT\s+COUNT\(\*\)\s+AS\s+total\s+FROM\s+sku_master/i.test(sql)) countSelects++;
   });
   try {

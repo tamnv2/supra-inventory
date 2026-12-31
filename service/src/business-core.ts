@@ -388,19 +388,19 @@ function searchSkus(state: DurableObjectState, url: URL): BusinessResult {
     "SELECT last_full_day FROM d167_sku_meta WHERE id=1 LIMIT 1",
   ).toArray())?.last_full_day != null;
   const joinSql = hasFullDay
-    ? "INNER JOIN d167_sku_active a ON a.sku = s.sku AND a.active = 1"
-    : "LEFT JOIN d167_sku_active a ON a.sku = s.sku AND a.active = 1";
-  const where = query ? "WHERE (s.sku LIKE ? OR s.product_name LIKE ?)" : "";
+    ? "INNER JOIN d167_sku_active a ON a.sku=sku_master.sku AND a.active=1"
+    : "LEFT JOIN d167_sku_active a ON a.sku=sku_master.sku AND a.active=1";
+  const where = query ? "WHERE (sku_master.sku LIKE ? OR sku_master.product_name LIKE ?)" : "";
   const args: SqlStorageValue[] = query ? [`%${query}%`, `%${query}%`] : [];
   // Fetch limit + 1 to skip the redundant full-table COUNT(*) scan whenever this page
   // proves the exact total (covers virtually all suffix/exact/name searches).
   const fetched = state.storage.sql
     .exec<SkuRow>(
-      `SELECT s.sku, s.product_name, s.source_hash, s.created_at, s.updated_at, a.area
-         FROM sku_master s
+      `SELECT sku_master.sku, sku_master.product_name, sku_master.source_hash, sku_master.created_at, sku_master.updated_at, a.area
+         FROM sku_master
          ${joinSql}
          ${where}
-        ORDER BY s.sku ASC
+        ORDER BY sku_master.sku ASC
         LIMIT ? OFFSET ?`,
       ...args,
       limit + 1,
@@ -412,7 +412,7 @@ function searchSkus(state: DurableObjectState, url: URL): BusinessResult {
   const total = !hasMore && (rows.length > 0 || offset === 0)
     ? offset + rows.length
     : Number(firstRow(state.storage.sql.exec<SqlRow>(
-        `SELECT COUNT(*) AS total FROM sku_master s ${joinSql} ${where}`,
+        `SELECT COUNT(*) AS total FROM sku_master ${joinSql} ${where}`,
         ...args,
       ).toArray())?.total || 0);
   return {
