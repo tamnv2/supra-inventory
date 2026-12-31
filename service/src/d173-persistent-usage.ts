@@ -1,12 +1,10 @@
 /**
  * D173-E049: persistent, aggregate-only InventoryCore execution counters.
- * Each recorded event is committed in the existing DO SQLite database before
- * returning. No raw SQL, arguments, paths, request bodies, SKU, names, IDs,
- * session material, credentials or network/provider calls are retained.
- *
- * Cost: one additional SQLite upsert/row write per recorded event. This is
- * intentionally explicit; a RAM-only checkpoint would lose recent data on
- * an unplanned DO restart and would not satisfy the Owner durability requirement.
+ * Events are buffered per DO instance in memory and flushed in batched SQLite
+ * UPSERTs (within a transactionSync when available) on threshold, elapsed time,
+ * or synchronously before any diagnostic snapshot read. No raw SQL, arguments,
+ * paths, request bodies, SKU, names, IDs, session material, credentials or
+ * network/provider calls are retained.
  */
 export type D173MetricKind = "SQL" | "ROUTE";
 
@@ -25,10 +23,22 @@ export type D173PersistedMetric = {
   unavailable_cursor_samples: number;
 };
 
+type D173PendingEntry = D173PersistedMetric;
+
+type D173StateBuffer = {
+  entries: Map<string, D173PendingEntry>;
+  pendingIncrements: number;
+  lastFlushAtMs: number;
+};
+
 const RETENTION_DAYS = 35;
 const DEFAULT_SNAPSHOT_HOURS = 36;
 const MAX_SNAPSHOT_HOURS = RETENTION_DAYS * 24;
+const FLUSH_INCREMENT_THRESHOLD = 64;
+const FLUSH_INTERVAL_MS = 30_000;
+const MAX_PENDING_BUCKETS = 256;
 const persistenceFailures = new WeakMap<DurableObjectState, number>();
+const pendingBuffers = new WeakMap<DurableObjectState, D173StateBuffer>();
 
 export function initializeD173MetricsTable(state: DurableObjectState): void {
   state.storage.sql.exec(`
@@ -56,6 +66,59 @@ export function initializeD173MetricsTable(state: DurableObjectState): void {
   );
 }
 
+export function flushD173PendingMetrics(
+  state: DurableObjectState,
+  now = Date.now(),
+): boolean {
+  const buf = pendingBuffers.get(state);
+  if (!buf || buf.entries.size === 0) {
+    if (buf) buf.lastFlushAtMs = now;
+    return true;
+  }
+  const batch = [...buf.entries.values()];
+  buf.entries.clear();
+  buf.pendingIncrements = 0;
+  buf.lastFlushAtMs = now;
+  const writeBatch = () => {
+    for (const item of batch) {
+      state.storage.sql.exec(`
+        INSERT INTO d173_usage_counters (
+          hour_utc, metric_kind, metric_id, method,
+          executions, rows_read, rows_written, max_rows_read,
+          max_rows_written, latency_ms, max_latency_ms,
+          unavailable_cursor_samples
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(hour_utc, metric_kind, metric_id, method) DO UPDATE SET
+          executions = executions + excluded.executions,
+          rows_read = rows_read + excluded.rows_read,
+          rows_written = rows_written + excluded.rows_written,
+          max_rows_read = MAX(max_rows_read, excluded.max_rows_read),
+          max_rows_written = MAX(max_rows_written, excluded.max_rows_written),
+          latency_ms = latency_ms + excluded.latency_ms,
+          max_latency_ms = MAX(max_latency_ms, excluded.max_latency_ms),
+          unavailable_cursor_samples = unavailable_cursor_samples + excluded.unavailable_cursor_samples
+      `,
+      item.hour_utc, item.metric_kind, item.metric_id, item.method,
+      item.executions, item.rows_read, item.rows_written,
+      item.max_rows_read, item.max_rows_written,
+      item.latency_ms, item.max_latency_ms,
+      item.unavailable_cursor_samples);
+    }
+  };
+  try {
+    if (typeof state.storage.transactionSync === "function") {
+      state.storage.transactionSync(writeBatch);
+    } else {
+      writeBatch();
+    }
+    return true;
+  } catch {
+    // A broken diagnostic table must NEVER abort a business transaction.
+    persistenceFailures.set(state, (persistenceFailures.get(state) || 0) + 1);
+    return false;
+  }
+}
+
 export function recordD173PersistedMetric(
   state: DurableObjectState,
   kind: D173MetricKind,
@@ -75,31 +138,50 @@ export function recordD173PersistedMetric(
   const read = Math.max(0, Math.floor(Number.isFinite(rowsRead) ? rowsRead : 0));
   const written = Math.max(0, Math.floor(Number.isFinite(rowsWritten) ? rowsWritten : 0));
   const latency = Math.max(0, Math.floor(Number.isFinite(elapsedMs) ? elapsedMs : 0));
-  try {
-    state.storage.sql.exec(`
-      INSERT INTO d173_usage_counters (
-        hour_utc, metric_kind, metric_id, method,
-        executions, rows_read, rows_written, max_rows_read,
-        max_rows_written, latency_ms, max_latency_ms,
-        unavailable_cursor_samples
-      ) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(hour_utc, metric_kind, metric_id, method) DO UPDATE SET
-        executions = executions + 1,
-        rows_read = rows_read + excluded.rows_read,
-        rows_written = rows_written + excluded.rows_written,
-        max_rows_read = MAX(max_rows_read, excluded.max_rows_read),
-        max_rows_written = MAX(max_rows_written, excluded.max_rows_written),
-        latency_ms = latency_ms + excluded.latency_ms,
-        max_latency_ms = MAX(max_latency_ms, excluded.max_latency_ms),
-        unavailable_cursor_samples = unavailable_cursor_samples + excluded.unavailable_cursor_samples
-    `, hour, kind, metricId, method, read, written, read, written, latency, latency,
-       Math.max(0, unavailable));
-    return true;
-  } catch {
-    // A broken diagnostic table must NEVER abort a business transaction.
-    persistenceFailures.set(state, (persistenceFailures.get(state) || 0) + 1);
-    return false;
+  const unavail = Math.max(0, Math.floor(Number.isFinite(unavailable) ? unavailable : 0));
+
+  let buf = pendingBuffers.get(state);
+  if (!buf) {
+    buf = { entries: new Map(), pendingIncrements: 0, lastFlushAtMs: now };
+    pendingBuffers.set(state, buf);
   }
+  const key = hour + "|" + kind + "|" + metricId + "|" + method;
+  const existing = buf.entries.get(key);
+  if (existing) {
+    existing.executions += 1;
+    existing.rows_read += read;
+    existing.rows_written += written;
+    if (read > existing.max_rows_read) existing.max_rows_read = read;
+    if (written > existing.max_rows_written) existing.max_rows_written = written;
+    existing.latency_ms += latency;
+    if (latency > existing.max_latency_ms) existing.max_latency_ms = latency;
+    existing.unavailable_cursor_samples += unavail;
+  } else {
+    buf.entries.set(key, {
+      hour_utc: hour,
+      metric_kind: kind,
+      metric_id: metricId,
+      method,
+      executions: 1,
+      rows_read: read,
+      rows_written: written,
+      max_rows_read: read,
+      max_rows_written: written,
+      latency_ms: latency,
+      max_latency_ms: latency,
+      unavailable_cursor_samples: unavail,
+    });
+  }
+  buf.pendingIncrements += 1;
+
+  if (
+    buf.pendingIncrements >= FLUSH_INCREMENT_THRESHOLD ||
+    now - buf.lastFlushAtMs >= FLUSH_INTERVAL_MS ||
+    buf.entries.size >= MAX_PENDING_BUCKETS
+  ) {
+    return flushD173PendingMetrics(state, now);
+  }
+  return true;
 }
 
 export function snapshotD173PersistentMetrics(
@@ -109,6 +191,7 @@ export function snapshotD173PersistentMetrics(
 ): { coverage: string; durable: boolean; retention_days: number;
      snapshot_hours: number; persistence_failures_current_isolate: number;
      telemetry_row_writes_estimate: number; rows: D173PersistedMetric[] } {
+  flushD173PendingMetrics(state);
   const hours = Math.max(1, Math.min(MAX_SNAPSHOT_HOURS,
     Number.isFinite(windowHours) ? Math.floor(windowHours) : DEFAULT_SNAPSHOT_HOURS));
   const cutoff = new Date(Date.now() - hours * 3600000).toISOString().slice(0, 13) + ":00:00Z";

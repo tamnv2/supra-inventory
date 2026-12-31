@@ -381,33 +381,46 @@ function searchSkus(state: DurableObjectState, url: URL): BusinessResult {
   const query = String(url.searchParams.get("query") || "").trim();
   const limit = normalizeLimit(url.searchParams.get("limit"), 100);
   const offset = normalizeOffset(url.searchParams.get("offset"));
-  const activePredicate = "(SELECT last_full_day FROM d167_sku_meta WHERE id=1) IS NULL OR EXISTS (SELECT 1 FROM d167_sku_active d WHERE d.sku=sku_master.sku AND d.active=1)";
-  const where = query ? `WHERE (sku LIKE ? OR product_name LIKE ?) AND (${activePredicate})` : `WHERE (${activePredicate})`;
+  // Hoist metadata flag once per request and replace correlated EXISTS/area subqueries
+  // with a 1-to-1 JOIN on d167_sku_active(sku PK). Keeps exact 3-digit suffix (%123),
+  // prefix/exact SKU, and product_name matching without FTS5.
+  const hasFullDay = firstRow(state.storage.sql.exec<SqlRow>(
+    "SELECT last_full_day FROM d167_sku_meta WHERE id=1 LIMIT 1",
+  ).toArray())?.last_full_day != null;
+  const joinSql = hasFullDay
+    ? "INNER JOIN d167_sku_active a ON a.sku=sku_master.sku AND a.active=1"
+    : "LEFT JOIN d167_sku_active a ON a.sku=sku_master.sku AND a.active=1";
+  const where = query ? "WHERE (sku_master.sku LIKE ? OR sku_master.product_name LIKE ?)" : "";
   const args: SqlStorageValue[] = query ? [`%${query}%`, `%${query}%`] : [];
-  const totalRow = firstRow(state.storage.sql.exec<SqlRow>(
-    `SELECT COUNT(*) AS total FROM sku_master ${where}`,
-    ...args,
-  ).toArray()) || {};
-  const rows = state.storage.sql
+  // Fetch limit + 1 to skip the redundant full-table COUNT(*) scan whenever this page
+  // proves the exact total (covers virtually all suffix/exact/name searches).
+  const fetched = state.storage.sql
     .exec<SkuRow>(
-      `SELECT sku, product_name, source_hash, created_at, updated_at,
-              (SELECT a.area FROM d167_sku_active a
-                WHERE a.sku=sku_master.sku AND a.active=1 LIMIT 1) AS area
+      `SELECT sku_master.sku, sku_master.product_name, sku_master.source_hash, sku_master.created_at, sku_master.updated_at, a.area
          FROM sku_master
+         ${joinSql}
          ${where}
-        ORDER BY sku ASC
+        ORDER BY sku_master.sku ASC
         LIMIT ? OFFSET ?`,
       ...args,
-      limit,
+      limit + 1,
       offset,
     )
     .toArray();
+  const hasMore = fetched.length > limit;
+  const rows = hasMore ? fetched.slice(0, limit) : fetched;
+  const total = !hasMore && (rows.length > 0 || offset === 0)
+    ? offset + rows.length
+    : Number(firstRow(state.storage.sql.exec<SqlRow>(
+        `SELECT COUNT(*) AS total FROM sku_master ${joinSql} ${where}`,
+        ...args,
+      ).toArray())?.total || 0);
   return {
     status: 200,
     payload: {
       items: rows,
       count: rows.length,
-      total: Number(totalRow.total || 0),
+      total,
       query,
       limit,
       offset,

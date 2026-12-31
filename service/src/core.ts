@@ -15,7 +15,7 @@ import { handleArchiveCoreRequest } from "./archive-core";
 import { handleSystemMetricsCoreRequest } from "./system-metrics-core";
 import { recordD167DoRequest, snapshotD167DoRequests } from "./d167-route-usage";
 import { d166SqlUsageSnapshot } from "./d166-sql-usage";
-import { initializeD173MetricsTable } from "./d173-persistent-usage";
+import { flushD173PendingMetrics, initializeD173MetricsTable } from "./d173-persistent-usage";
 import { handleSystemResetCoreRequest } from "./system-reset-core";
 import { handleAuthRecoveryCoreRequest } from "./auth-recovery-core";
 import { handleRuntimeLogCoreRequest, initializeRuntimeLogSchema } from "./runtime-logs-core";
@@ -1414,6 +1414,7 @@ export class InventoryCore {
           !Number.isFinite(startMs) || endMs - startMs !== 86_400_000 ||
           startMs < Date.now() - 35 * 86_400_000 || endMs > Date.now() + 60_000)
         return response({error:"INVALID_DIAGNOSTIC_WINDOW"},400);
+      flushD173PendingMetrics(this.state);
       const hourly = this.state.storage.sql.exec<{
         hour_utc:string; metric_kind:string; metric_id:string; method:string;
         executions:number; rows_read:number; rows_written:number; latency_ms:number;
