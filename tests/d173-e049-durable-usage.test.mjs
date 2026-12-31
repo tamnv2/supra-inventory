@@ -9,7 +9,7 @@ test('E049 aggregate-only DO SQLite survives isolate restart and bounds retentio
  assert.match(m,/CREATE TABLE IF NOT EXISTS d173_usage_counters/);
  assert.match(m,/PRIMARY KEY \(hour_utc, metric_kind, metric_id, method\)/);
  assert.match(m,/ON CONFLICT\(hour_utc, metric_kind, metric_id, method\) DO UPDATE SET/);
- assert.match(m,/executions = executions \+ 1/);
+ assert.match(m,/executions = executions \+ excluded\.executions/);
  assert.match(m,/const RETENTION_DAYS = 35/);
  assert.match(m,/DELETE FROM d173_usage_counters WHERE hour_utc < \?/);
  assert.match(core,/initializeD173MetricsTable\(this.state\)/);

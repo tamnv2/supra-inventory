@@ -3013,12 +3013,8 @@ export default {
         if(manager){
           const token=readBearerToken(request)||"";
           if(!/^[a-f0-9]{64}$/.test(token))return json({error:"PDA_MANAGER_AUTH_REQUIRED"},401);
-          const checked=await coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/auth/check",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({token})});
-          if(!checked.ok)return checked;
-          const {actor}=await checked.json() as {actor:string};
-          const user=await getUserById(env,actor);if(!pdamEligible(user))return json({error:"PDA_MANAGER_OPERATOR_REQUIRED"},403);
-          const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(token))),x=>x.toString(16).padStart(2,"0")).join("");
-          headers.set("x-pdam-actor",user.user_id);headers.set("x-pdam-socket-auth",hash);
+          // P0-2: single DO turn validates bearer session, active role, and upgrades WS.
+          headers.set("x-pdam-bearer",token);
         }else{
           const key=request.headers.get("x-pda-device-key")||"",token=request.headers.get("x-pda-device-token")||"";
           if(!/^[a-f0-9]{64}$/.test(key)||! /^[a-f0-9]{64}$/.test(token))return json({error:"DEVICE_CREDENTIAL_REQUIRED"},401);
@@ -3103,19 +3099,8 @@ export default {
         if(pdamAdmin){
           const token=readBearerToken(request)||"";
           if(!/^[a-f0-9]{64}$/.test(token))return json({error:"PDA_MANAGER_AUTH_REQUIRED"},401);
-          const checked=await coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/auth/check",{
-            method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({token})});
-          if(!checked.ok)return checked;
-          const {actor}=await checked.json() as {actor:string};
-          const operator=await getUserById(env,actor);
-          if(!pdamEligible(operator))return json({error:"PDA_MANAGER_OPERATOR_REQUIRED"},403);
-          if((pdamAdmin[1]==="rotate-fleet-key"||pdamAdmin[1]==="publish-manual-assets")&&privilegedLoginName(operator)!=="tamnv2")return json({error:"OWNER_REQUIRED"},403);
-          if(pdamAdmin[1]==="delete-device"||pdamAdmin[1]==="soft-delete"||pdamAdmin[1].startsWith("launcher-")||pdamAdmin[1].startsWith("maintenance-")||pdamAdmin[1].startsWith("apk-")){
-            if(privilegedLoginName(operator)!=="tamnv2")return json({error:"OWNER_REQUIRED"},403);
-            const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(token))),x=>x.toString(16).padStart(2,"0")).join("");
-            headers.set("x-pdam-maintenance-auth",hash);
-          }
-          headers.set("x-pdam-actor",operator.user_id);
+          // P0-2: single DO turn validates bearer session, role/owner, and executes the admin route.
+          headers.set("x-pdam-bearer",token);
         }else{
           const key=request.headers.get("x-pda-device-key")||"";
           const token=request.headers.get("x-pda-device-token")||"";

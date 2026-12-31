@@ -91,7 +91,43 @@ const ready=new WeakSet<DurableObjectState>();
 const MAX_PENDING_EVENTS=10000;
 const WS_SCHEMA_VERSION=2;
 const WS_ZOMBIE_MS=120_000;
+const WS_EXPIRES_MS=30*60_000;
 const WS_SWEEP_INTERVAL_MS=30_000;
+const PDAM_SPECIAL_LOGINS=new Set(["root","admin","tamnv2","vps"]);
+function isOwnerAdminOp(op:string):boolean{
+  return op==="rotate-fleet-key"||op==="publish-manual-assets"||op==="delete-device"||op==="soft-delete"||op.startsWith("launcher-")||op.startsWith("maintenance-")||op.startsWith("apk-");
+}
+function needsMaintenanceAuthOp(op:string):boolean{
+  return op==="delete-device"||op==="soft-delete"||op.startsWith("launcher-")||op.startsWith("maintenance-")||op.startsWith("apk-");
+}
+function resolveActorFromSession(
+  s:DurableObjectState,
+  tokenHash:string,
+  op?:string,
+):{ok:true;actor:string;expiresAt:number}|{ok:false;result:Result}{
+  const session=keyRe.test(tokenHash)
+    ?first(s,"SELECT actor,expires_at FROM pdam_auth_session WHERE token_hash=?",tokenHash)
+    :undefined;
+  if(!session||Number(session.expires_at)<=Date.now()){
+    return {ok:false,result:fail(401,"PDA_MANAGER_SESSION_EXPIRED")};
+  }
+  const actorId=str(session.actor);
+  const userRow=first(s,"SELECT user_id,employee_code,status,role,role_override FROM users WHERE user_id=? LIMIT 1",actorId);
+  if(!userRow)return {ok:false,result:fail(403,"PDA_MANAGER_OPERATOR_REQUIRED")};
+  const baseRole=str(userRow.role),override=str(userRow.role_override);
+  const effRole=baseRole==="ROOT"&&["PICKER","REPORTER","ADMIN","PICKPACK_ADMIN"].includes(override)?override:baseRole;
+  if(!pdaManagerRoleAllowed({status:str(userRow.status),role:effRole,base_role:baseRole})){
+    return {ok:false,result:fail(403,"PDA_MANAGER_OPERATOR_REQUIRED")};
+  }
+  if(op&&isOwnerAdminOp(op)){
+    const employee=str(userRow.employee_code).trim().toLowerCase();
+    const id=str(userRow.user_id).trim().toLowerCase();
+    const tail=id.includes(":")?(id.split(":").pop()||""):"";
+    const login=[employee,id,tail].find(v=>PDAM_SPECIAL_LOGINS.has(v))||"";
+    if(login!=="tamnv2")return {ok:false,result:fail(403,"OWNER_REQUIRED")};
+  }
+  return {ok:true,actor:actorId,expiresAt:Number(session.expires_at)};
+}
 const COMMAND_STATES=["QUEUED","SENT","ACKED","EXECUTED","FAILED","EXPIRED","SUPERSEDED"] as const;
 const PROTECTED_PACKAGES=new Set(["vn.supra.pdalauncher","vn.supra.inventory","com.supra.inventory","cd.cc.supra.inventory.beta","com.android.systemui","com.android.settings","com.android.providers.settings","com.android.phone","com.android.packageinstaller","com.google.android.packageinstaller","android"]);
 type CommandState=typeof COMMAND_STATES[number];
@@ -656,6 +692,10 @@ function displayStatus(s:DurableObjectState,d:Row):DisplayStatus{
 function conditionLabel(state:ConditionState):string{return CONDITION_LABELS[state]||state;}
 function statusLabel(status:DisplayStatus):string{return DISPLAY_STATUS_LABELS[status]||status;}
 const CONNECTIVITY_OFFLINE_MS=5*60*1000;
+const LAST_SYNC_DB_REFRESH_MS=120_000;
+type LastSyncCacheEntry={persistedAt:number;observedAt:number};
+const lastSyncCache=new WeakMap<DurableObjectState,Map<string,LastSyncCacheEntry>>();
+const screenStateCache=new WeakMap<DurableObjectState,Map<string,ScreenRecord>>();
 function deviceWsOnline(s:DurableObjectState,key:string,now=Date.now()):boolean{
   for(const ws of allPdaSockets(s)){
     const a=socketAttachment(ws);
@@ -672,7 +712,9 @@ function deviceWsOnline(s:DurableObjectState,key:string,now=Date.now()):boolean{
   return false;
 }
 function connectivityFor(s:DurableObjectState,d:Row,now=Date.now()):{connectivity:"ONLINE"|"OFFLINE";online:boolean;ws_online:boolean;last_sync_at:number;offline_after_ms:number}{
-  const last=Number(d.last_sync_at||0),wsOnline=deviceWsOnline(s,str(d.device_key),now);
+  const key=str(d.device_key),dbLast=Number(d.last_sync_at||0),cached=lastSyncCache.get(s)?.get(key);
+  const last=cached&&cached.persistedAt===dbLast&&cached.observedAt>dbLast?Math.max(dbLast,cached.observedAt):dbLast;
+  const wsOnline=deviceWsOnline(s,key,now);
   const httpOnline=last>0&&now-last<=CONNECTIVITY_OFFLINE_MS,online=wsOnline||httpOnline;
   return {connectivity:online?"ONLINE":"OFFLINE",online,ws_online:wsOnline,last_sync_at:last,offline_after_ms:wsOnline?WS_ZOMBIE_MS:CONNECTIVITY_OFFLINE_MS};
 }
@@ -725,6 +767,7 @@ function computeScreenPresence(rec:ScreenRecord,now:number):ScreenPresenceView{
 }
 function readScreenRecord(s:DurableObjectState,key:string,credentialHash:string):ScreenRecord|null{
   const row=first(s,"SELECT device_key,credential_hash,session_id,seq,interactive,was_online_before_off,last_active_at,off_since_at,offline_at,updated_at FROM pdam_screen_state WHERE device_key=?",key);
+  const dbUpdatedAt=row?Number(row.updated_at||0):0;
   let best:ScreenRecord|null=null;
   if(row&&(!credentialHash||equal(str(row.credential_hash),credentialHash))){
     best={
@@ -732,9 +775,15 @@ function readScreenRecord(s:DurableObjectState,key:string,credentialHash:string)
       seq:Number(row.seq||0),interactive:Number(row.interactive||0),
       was_online_before_off:Number(row.was_online_before_off||0),
       last_active_at:Number(row.last_active_at||0),off_since_at:Number(row.off_since_at||0),
-      offline_at:Number(row.offline_at||0),updated_at:Number(row.updated_at||0),
-      db_written_at:Number(row.updated_at||0),
+      offline_at:Number(row.offline_at||0),updated_at:dbUpdatedAt,
+      db_written_at:dbUpdatedAt,
     };
+  }
+  const cached=screenStateCache.get(s)?.get(key);
+  if(cached&&cached.db_written_at===dbUpdatedAt&&(!credentialHash||equal(cached.credential_hash,credentialHash))){
+    if(!best||(cached.session_id===best.session_id?cached.seq>=best.seq&&cached.updated_at>=best.updated_at:cached.updated_at>=best.updated_at)){
+      best={...cached,db_written_at:best?.db_written_at??cached.db_written_at};
+    }
   }
   for(const ws of allPdaSockets(s)){
     const a=socketAttachment(ws);
@@ -801,7 +850,7 @@ function applyScreenSignal(
   }
   const nextView=computeScreenPresence(next,now);
   const stateFlipped=!prev||Number(prev.interactive)!==next.interactive||prev.session_id!==next.session_id||prevOnline!==nextView.online;
-  const needDbWrite=stateFlipped||!sourceAttachment||(now-Number(next.db_written_at||0)>=SCREEN_DB_REFRESH_MS);
+  const needDbWrite=stateFlipped||(now-Number(next.db_written_at||0)>=SCREEN_DB_REFRESH_MS);
   if(needDbWrite){
     s.storage.sql.exec(
       "INSERT INTO pdam_screen_state(device_key,credential_hash,session_id,seq,interactive,was_online_before_off,last_active_at,off_since_at,offline_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(device_key) DO UPDATE SET credential_hash=excluded.credential_hash,session_id=excluded.session_id,seq=excluded.seq,interactive=excluded.interactive,was_online_before_off=excluded.was_online_before_off,last_active_at=excluded.last_active_at,off_since_at=excluded.off_since_at,offline_at=excluded.offline_at,updated_at=excluded.updated_at",
@@ -817,6 +866,10 @@ function applyScreenSignal(
   }
   if(sourceAttachment){
     sourceAttachment.screen_state=next;
+  }else{
+    let cache=screenStateCache.get(s);
+    if(!cache){cache=new Map();screenStateCache.set(s,cache);}
+    cache.set(key,next);
   }
   return {accepted:true,view:nextView,db_written:needDbWrite,emitted};
 }
@@ -1216,25 +1269,224 @@ function deviceLocked(s:DurableObjectState,key:string,now=Date.now()):boolean{
   if(isTimedLockActive(s,key,now))return true;
   return ["FULL_DO","LIMITED_OVERLAY"].includes(deviceLockLevel(s,key));
 }
-function fleetStats(s:DurableObjectState){
-  const now=Date.now();
+type FleetSnapshotContext={
+  now:number;
+  deviceRows:Row[];
+  deviceTruncated:boolean;
+  deviceByKey:Map<string,Row>;
+  conditionByKey:Map<string,Row>;
+  assetRows:Row[];
+  assetByDeviceKey:Map<string,Row>;
+  reapprovalSet:Set<string>;
+  deleteRequestSet:Set<string>;
+  maintenanceByKey:Map<string,Row>;
+  repairIntentSet:Set<string>;
+  timedLockByKey:Map<string,Row>;
+  deviceLockLevelByKey:Map<string,string>;
+  screenByKey:Map<string,Row>;
+  deviceSocketsByKey:Map<string,Array<{a:Record<string,unknown>;ws:WebSocket}>>;
+  revokedCredSet:Set<string>;
+  pendingCredSet:Set<string>;
+  wsGenByKey:Map<string,number>;
+  registryVersionByKey:Map<string,string>;
+  registryLoaded:boolean;
+};
+function buildFleetSnapshotContext(s:DurableObjectState,now=Date.now()):FleetSnapshotContext{
+  const q=s.storage.sql;
+  const rawDevices=q.exec<Row>("SELECT * FROM pdam_device ORDER BY device_key LIMIT 10001").toArray();
+  const deviceTruncated=rawDevices.length>10000;
+  const deviceByKey=new Map<string,Row>();
+  for(const r of rawDevices)deviceByKey.set(str(r.device_key),r);
+  const conditionByKey=new Map<string,Row>();
+  for(const r of q.exec<Row>("SELECT device_key,broken,damaged,condition_state,review_required FROM pdam_condition").toArray()){
+    conditionByKey.set(str(r.device_key),r);
+  }
+  const assetRows=q.exec<Row>("SELECT * FROM pdam_asset ORDER BY asset_id").toArray();
+  const assetByDeviceKey=new Map<string,Row>();
+  for(const r of assetRows){
+    const dk=str(r.device_key);
+    if(dk&&!assetByDeviceKey.has(dk))assetByDeviceKey.set(dk,r);
+  }
+  const reapprovalSet=new Set<string>();
+  for(const r of q.exec<Row>("SELECT device_key FROM pdam_reapproval").toArray())reapprovalSet.add(str(r.device_key));
+  const deleteRequestSet=new Set<string>();
+  for(const r of q.exec<Row>("SELECT device_key FROM pdam_delete_request").toArray())deleteRequestSet.add(str(r.device_key));
+  const maintenanceByKey=new Map<string,Row>();
+  for(const r of q.exec<Row>("SELECT device_key,request_id,status,created_at FROM pdam_owner_maintenance ORDER BY device_key ASC,created_at DESC,request_id DESC").toArray()){
+    const dk=str(r.device_key);
+    if(!maintenanceByKey.has(dk))maintenanceByKey.set(dk,r);
+  }
+  const repairIntentSet=new Set<string>();
+  for(const r of q.exec<Row>("SELECT request_id,device_key FROM pdam_repair_intent").toArray()){
+    repairIntentSet.add(str(r.request_id)+"|"+str(r.device_key));
+  }
+  const timedLockByKey=new Map<string,Row>();
+  for(const r of q.exec<Row>("SELECT * FROM pdam_timed_lock").toArray())timedLockByKey.set(str(r.device_key),r);
+  const deviceLockLevelByKey=new Map<string,string>();
+  for(const r of q.exec<Row>("SELECT device_key,lock_level FROM pdam_device_lock").toArray()){
+    deviceLockLevelByKey.set(str(r.device_key),str(r.lock_level)||"UNLOCKED");
+  }
+  const screenByKey=new Map<string,Row>();
+  for(const r of q.exec<Row>("SELECT device_key,credential_hash,session_id,seq,interactive,was_online_before_off,last_active_at,off_since_at,offline_at,updated_at FROM pdam_screen_state").toArray()){
+    screenByKey.set(str(r.device_key),r);
+  }
+  const deviceSocketsByKey=new Map<string,Array<{a:Record<string,unknown>;ws:WebSocket}>>();
+  for(const ws of allPdaSockets(s)){
+    const a=socketAttachment(ws);
+    if(!a||a.pdam!==true||str(a.role)!=="device")continue;
+    const dk=str(a.device_key);
+    if(!dk)continue;
+    let list=deviceSocketsByKey.get(dk);
+    if(!list){list=[];deviceSocketsByKey.set(dk,list);}
+    list.push({a,ws});
+  }
+  const revokedCredSet=new Set<string>();
+  const pendingCredSet=new Set<string>();
+  const wsGenByKey=new Map<string,number>();
+  if(deviceSocketsByKey.size>0){
+    for(const r of q.exec<Row>("SELECT credential_hash FROM pdam_delete_receipt").toArray())revokedCredSet.add(str(r.credential_hash));
+    for(const r of q.exec<Row>("SELECT device_key,credential_hash FROM pdam_pending_device WHERE expires_at>?",now).toArray()){
+      pendingCredSet.add(str(r.device_key)+"|"+str(r.credential_hash));
+    }
+    for(const r of q.exec<Row>("SELECT device_key,connection_generation FROM pdam_ws_state").toArray()){
+      wsGenByKey.set(str(r.device_key),Number(r.connection_generation||0));
+    }
+  }
+  return {
+    now,deviceRows:rawDevices,deviceTruncated,deviceByKey,conditionByKey,assetRows,assetByDeviceKey,
+    reapprovalSet,deleteRequestSet,maintenanceByKey,repairIntentSet,timedLockByKey,deviceLockLevelByKey,
+    screenByKey,deviceSocketsByKey,revokedCredSet,pendingCredSet,wsGenByKey,
+    registryVersionByKey:new Map<string,string>(),registryLoaded:false,
+  };
+}
+function ctxCondition(ctx:FleetSnapshotContext,key:string):{broken:boolean;damaged:boolean;condition_state:ConditionState;review_required:boolean}{
+  const row=ctx.conditionByKey.get(key);
+  const broken=Number(row?.broken||0)===1,damaged=Number(row?.damaged||0)===1;
+  const state=normalizeConditionState(row?.condition_state)||deriveConditionState(broken,damaged);
+  return {broken,damaged,condition_state:state,review_required:Number(row?.review_required||0)===1};
+}
+function ctxPendingRepair(ctx:FleetSnapshotContext,key:string):boolean{
+  const repair=ctx.maintenanceByKey.get(key);
+  if(!repair)return false;
+  return ctx.repairIntentSet.has(str(repair.request_id)+"|"+key)&&!["CANCELLED","EXPIRED","REENROLLED"].includes(str(repair.status));
+}
+function ctxDeviceLocked(ctx:FleetSnapshotContext,key:string,now:number):boolean{
+  if(activeLockSnapshot(ctx.timedLockByKey.get(key),now).active)return true;
+  const level=ctx.deviceLockLevelByKey.get(key)||"UNLOCKED";
+  return ["FULL_DO","LIMITED_OVERLAY"].includes(level);
+}
+function ctxDisplayStatus(ctx:FleetSnapshotContext,d:Row):DisplayStatus{
+  const key=str(d.device_key);
+  if(ctx.reapprovalSet.has(key)||ctx.deleteRequestSet.has(key))return "PENDING_APPROVAL";
+  if(ctxPendingRepair(ctx,key))return "IN_REPAIR";
+  if(ctxCondition(ctx,key).condition_state==="DAMAGED")return "DAMAGED";
+  if(str(d.session)||Number(d.return_pending)===1)return "IN_USE";
+  return "AVAILABLE";
+}
+function ctxConnectivityFor(s:DurableObjectState,ctx:FleetSnapshotContext,d:Row,now:number):{connectivity:"ONLINE"|"OFFLINE";online:boolean;ws_online:boolean;last_sync_at:number;offline_after_ms:number}{
+  const key=str(d.device_key),dbLast=Number(d.last_sync_at||0),cached=lastSyncCache.get(s)?.get(key);
+  const last=cached&&cached.persistedAt===dbLast&&cached.observedAt>dbLast?Math.max(dbLast,cached.observedAt):dbLast;
+  let wsOnline=false;
+  const list=ctx.deviceSocketsByKey.get(key);
+  if(list){
+    for(const {a,ws} of list){
+      const hash=str(a.credential_hash);
+      if(!keyRe.test(hash)||ctx.revokedCredSet.has(hash))continue;
+      const maint=ctx.maintenanceByKey.get(key);
+      if(maint&&str(maint.status)==="REVOKE_PASS"&&ctx.repairIntentSet.has(str(maint.request_id)+"|"+key))continue;
+      const dev=ctx.deviceByKey.get(key);
+      const credValid=dev?equal(hash,str(dev.credential_hash)):ctx.pendingCredSet.has(key+"|"+hash);
+      if(!credValid)continue;
+      const gen=Number(a.connection_generation||0);
+      const latestGen=ctx.wsGenByKey.get(key)||0;
+      if(gen<=0||latestGen!==gen)continue;
+      let auto=0;
+      try{
+        const ts=typeof s.getWebSocketAutoResponseTimestamp==="function"?s.getWebSocketAutoResponseTimestamp(ws):null;
+        if(ts)auto=ts instanceof Date?ts.getTime():Number(ts);
+      }catch{/* older runtime without timestamp */}
+      const wsLast=Math.max(Number(a.connected_at||0),Number(a.last_message_at||0),auto);
+      if(!wsLast||now-wsLast<=WS_ZOMBIE_MS){wsOnline=true;break;}
+    }
+  }
+  const httpOnline=last>0&&now-last<=CONNECTIVITY_OFFLINE_MS,online=wsOnline||httpOnline;
+  return {connectivity:online?"ONLINE":"OFFLINE",online,ws_online:wsOnline,last_sync_at:last,offline_after_ms:wsOnline?WS_ZOMBIE_MS:CONNECTIVITY_OFFLINE_MS};
+}
+function ctxScreenPresenceFor(s:DurableObjectState,ctx:FleetSnapshotContext,d:Row,now:number):ScreenPresenceView|null{
+  const key=str(d.device_key),credentialHash=str(d.credential_hash);
+  const row=ctx.screenByKey.get(key);
+  const dbUpdatedAt=row?Number(row.updated_at||0):0;
+  let best:ScreenRecord|null=null;
+  if(row&&(!credentialHash||equal(str(row.credential_hash),credentialHash))){
+    best={
+      device_key:key,credential_hash:str(row.credential_hash),session_id:str(row.session_id),
+      seq:Number(row.seq||0),interactive:Number(row.interactive||0),
+      was_online_before_off:Number(row.was_online_before_off||0),
+      last_active_at:Number(row.last_active_at||0),off_since_at:Number(row.off_since_at||0),
+      offline_at:Number(row.offline_at||0),updated_at:dbUpdatedAt,
+      db_written_at:dbUpdatedAt,
+    };
+  }
+  const cached=screenStateCache.get(s)?.get(key);
+  if(cached&&cached.db_written_at===dbUpdatedAt&&(!credentialHash||equal(cached.credential_hash,credentialHash))){
+    if(!best||(cached.session_id===best.session_id?cached.seq>=best.seq&&cached.updated_at>=best.updated_at:cached.updated_at>=best.updated_at)){
+      best={...cached,db_written_at:best?.db_written_at??cached.db_written_at};
+    }
+  }
+  const list=ctx.deviceSocketsByKey.get(key);
+  if(list){
+    for(const {a} of list){
+      if(!socketActive(a))continue;
+      if(credentialHash&&!equal(str(a.credential_hash),credentialHash))continue;
+      const sc=a.screen_state as ScreenRecord|undefined;
+      if(!sc||typeof sc!=="object")continue;
+      if(!best||(sc.session_id===best.session_id?sc.seq>=best.seq&&sc.updated_at>=best.updated_at:sc.updated_at>=best.updated_at)){
+        best={...sc,db_written_at:best?.db_written_at??sc.db_written_at};
+      }
+    }
+  }
+  return best?computeScreenPresence(best,now):null;
+}
+function fleetStats(s:DurableObjectState,ctx?:FleetSnapshotContext){
+  const now=ctx?ctx.now:Date.now();
   const stats={total:0,available:0,damaged:0,pending_repair:0,broken:0,borrowed:0,pending_approval:0,locked:0};
-  const rows=s.storage.sql.exec<Row>("SELECT d.*,COALESCE(c.broken,0) AS broken,COALESCE(c.damaged,0) AS damaged,a.asset_state AS canon_state,COALESCE(a.department_loan_state,'NONE') AS dept_state FROM pdam_device d LEFT JOIN pdam_condition c ON c.device_key=d.device_key LEFT JOIN pdam_asset a ON a.device_key=d.device_key").toArray();
-  for(const row of rows){
-    const key=str(row.device_key),pending=!!reapproval(s,key)||!!deleteRequest(s,key);
-    const repair=maintenanceRow(s,key),intent=repair?repairIntent(s,repair):undefined;
-    const pendingRepair=!!intent&&!!repair&&!["CANCELLED","EXPIRED","REENROLLED"].includes(str(repair.status));
-    const locked=deviceLocked(s,key,now);
-    const borrowed=!!str(row.session)||Number(row.return_pending)===1;
-    const deptLent=!borrowed&&(str(row.dept_state)!=="NONE"||str(row.canon_state)==="LENT_OUT");
-    stats.total++;
-    if(pending)stats.pending_approval++;
-    if(Number(row.damaged)===1)stats.damaged++;
-    if(Number(row.broken)===1)stats.broken++;
-    if(pendingRepair)stats.pending_repair++;
-    if(borrowed)stats.borrowed++;
-    if(locked)stats.locked++;
-    if(!pending&&!borrowed&&!deptLent&&!str(row.conflict_session)&&Number(row.broken)!==1&&Number(row.damaged)!==1&&!pendingRepair&&!locked)stats.available++;
+  if(ctx&&!ctx.deviceTruncated){
+    for(const row of ctx.deviceRows){
+      const key=str(row.device_key),pending=ctx.reapprovalSet.has(key)||ctx.deleteRequestSet.has(key);
+      const pendingRepair=ctxPendingRepair(ctx,key);
+      const locked=ctxDeviceLocked(ctx,key,now);
+      const borrowed=!!str(row.session)||Number(row.return_pending)===1;
+      const condRow=ctx.conditionByKey.get(key),assetRow=ctx.assetByDeviceKey.get(key);
+      const brokenVal=Number(condRow?.broken||0),damagedVal=Number(condRow?.damaged||0);
+      const deptState=str(assetRow?.department_loan_state)||"NONE",canonState=str(assetRow?.asset_state);
+      const deptLent=!borrowed&&(deptState!=="NONE"||canonState==="LENT_OUT");
+      stats.total++;
+      if(pending)stats.pending_approval++;
+      if(damagedVal===1)stats.damaged++;
+      if(brokenVal===1)stats.broken++;
+      if(pendingRepair)stats.pending_repair++;
+      if(borrowed)stats.borrowed++;
+      if(locked)stats.locked++;
+      if(!pending&&!borrowed&&!deptLent&&!str(row.conflict_session)&&brokenVal!==1&&damagedVal!==1&&!pendingRepair&&!locked)stats.available++;
+    }
+  }else{
+    const rows=s.storage.sql.exec<Row>("SELECT d.*,COALESCE(c.broken,0) AS broken,COALESCE(c.damaged,0) AS damaged,a.asset_state AS canon_state,COALESCE(a.department_loan_state,'NONE') AS dept_state FROM pdam_device d LEFT JOIN pdam_condition c ON c.device_key=d.device_key LEFT JOIN pdam_asset a ON a.device_key=d.device_key").toArray();
+    for(const row of rows){
+      const key=str(row.device_key),pending=!!reapproval(s,key)||!!deleteRequest(s,key);
+      const repair=maintenanceRow(s,key),intent=repair?repairIntent(s,repair):undefined;
+      const pendingRepair=!!intent&&!!repair&&!["CANCELLED","EXPIRED","REENROLLED"].includes(str(repair.status));
+      const locked=deviceLocked(s,key,now);
+      const borrowed=!!str(row.session)||Number(row.return_pending)===1;
+      const deptLent=!borrowed&&(str(row.dept_state)!=="NONE"||str(row.canon_state)==="LENT_OUT");
+      stats.total++;
+      if(pending)stats.pending_approval++;
+      if(Number(row.damaged)===1)stats.damaged++;
+      if(Number(row.broken)===1)stats.broken++;
+      if(pendingRepair)stats.pending_repair++;
+      if(borrowed)stats.borrowed++;
+      if(locked)stats.locked++;
+      if(!pending&&!borrowed&&!deptLent&&!str(row.conflict_session)&&Number(row.broken)!==1&&Number(row.damaged)!==1&&!pendingRepair&&!locked)stats.available++;
+    }
   }
   const manual=s.storage.sql.exec<Row>("SELECT a.broken,a.damaged,c.asset_state,c.exterior FROM pdam_manual_asset a JOIN pdam_manual_projection p ON p.serial=a.serial LEFT JOIN pdam_asset c ON c.serial=a.serial WHERE p.retired=0 AND a.merged_at=0").toArray();
   for(const row of manual){
@@ -1253,16 +1505,23 @@ function fleetStats(s:DurableObjectState){
 }
 // Contract V2 KPI: mutually exclusive status buckets. PENDING_APPROVAL,
 // connectivity, lock and screen-broken remain separate counters.
-function fleetKpiV2(s:DurableObjectState,now=Date.now()){
-  const rows=s.storage.sql.exec<Row>("SELECT * FROM pdam_device ORDER BY device_key LIMIT 10001").toArray();
+function fleetKpiV2(s:DurableObjectState,now=Date.now(),ctx?:FleetSnapshotContext){
+  const rows=ctx?ctx.deviceRows:s.storage.sql.exec<Row>("SELECT * FROM pdam_device ORDER BY device_key LIMIT 10001").toArray();
   const counts:Record<DisplayStatus,number>={PENDING_APPROVAL:0,AVAILABLE:0,IN_USE:0,DAMAGED:0,IN_REPAIR:0};
   let online=0,offline=0,locked=0,screenBroken=0;
   for(const row of rows.slice(0,10000)){
     const key=str(row.device_key);
-    counts[displayStatus(s,row)]++;
-    if(connectivityFor(s,row,now).online)online++;else offline++;
-    if(deviceLocked(s,key,now))locked++;
-    if(condition(s,key).condition_state==="SCREEN_BROKEN")screenBroken++;
+    if(ctx){
+      counts[ctxDisplayStatus(ctx,row)]++;
+      if(ctxConnectivityFor(s,ctx,row,now).online)online++;else offline++;
+      if(ctxDeviceLocked(ctx,key,now))locked++;
+      if(ctxCondition(ctx,key).condition_state==="SCREEN_BROKEN")screenBroken++;
+    }else{
+      counts[displayStatus(s,row)]++;
+      if(connectivityFor(s,row,now).online)online++;else offline++;
+      if(deviceLocked(s,key,now))locked++;
+      if(condition(s,key).condition_state==="SCREEN_BROKEN")screenBroken++;
+    }
   }
   const total=counts.AVAILABLE+counts.IN_USE+counts.DAMAGED+counts.IN_REPAIR;
   return {as_of:now,total,available:counts.AVAILABLE,in_use:counts.IN_USE,damaged:counts.DAMAGED,in_repair:counts.IN_REPAIR,pending_approval:counts.PENDING_APPROVAL,online,offline,locked,screen_broken:screenBroken,truncated:rows.length>10000,formula:"total = available + in_use + damaged + in_repair",labels:{condition:CONDITION_LABELS,status:DISPLAY_STATUS_LABELS}};
@@ -1290,8 +1549,18 @@ function updateTelemetry(s:DurableObjectState,d:Row,b:Body,now:number){
   s.storage.sql.exec("UPDATE pdam_device SET state_rev=? WHERE device_key=?",bump(s),key);
 }
 function serialKey(value:unknown):string{return str(value).trim().normalize("NFKC").toUpperCase().replace(/[^A-Z0-9]/g,"");}
-function touchLastSync(s:DurableObjectState,key:string,now=Date.now()):number{
-  s.storage.sql.exec("UPDATE pdam_device SET last_sync_at=? WHERE device_key=?",now,key);
+function touchLastSync(s:DurableObjectState,key:string,now=Date.now(),dbLastSyncAt?:number):number{
+  let cache=lastSyncCache.get(s);
+  if(!cache){cache=new Map();lastSyncCache.set(s,cache);}
+  const cached=cache.get(key);
+  const dbLast=dbLastSyncAt!==undefined?dbLastSyncAt:(cached?cached.persistedAt:0);
+  const mustPersist=!cached||dbLast!==cached.persistedAt||dbLast<=0||now<cached.persistedAt||(now-cached.persistedAt>=LAST_SYNC_DB_REFRESH_MS);
+  if(mustPersist){
+    s.storage.sql.exec("UPDATE pdam_device SET last_sync_at=? WHERE device_key=?",now,key);
+    cache.set(key,{persistedAt:now,observedAt:now});
+  }else{
+    cache.set(key,{persistedAt:cached.persistedAt,observedAt:Math.max(cached.observedAt,now)});
+  }
   return now;
 }
 function manualAsset(s:DurableObjectState,serial:string){return first(s,"SELECT * FROM pdam_manual_asset WHERE serial=?",serial);}
@@ -1340,8 +1609,8 @@ function reviewRequiredAssets(s:DurableObjectState,now=Date.now(),snapshotRevisi
   const rows=s.storage.sql.exec<Row>("SELECT * FROM pdam_asset WHERE review_required=1 ORDER BY updated_at DESC,serial ASC LIMIT 500").toArray();
   return {snapshot_revision:snapshotRevision,server_now_ms:now,count:rows.length,assets:rows.map(canonicalAssetView)};
 }
-function canonicalKpi(s:DurableObjectState,now=Date.now(),snapshotRevision=Number(meta(s).state_rev),otaTarget?:OtaTargetMeta){
-  const rows=s.storage.sql.exec<Row>("SELECT * FROM pdam_asset ORDER BY asset_id").toArray();
+function canonicalKpi(s:DurableObjectState,now=Date.now(),snapshotRevision=Number(meta(s).state_rev),otaTarget?:OtaTargetMeta,ctx?:FleetSnapshotContext){
+  const rows=ctx?ctx.assetRows:s.storage.sql.exec<Row>("SELECT * FROM pdam_asset ORDER BY asset_id").toArray();
   const verifiedOtaVersion=otaTarget?.status==="verified"&&otaTarget.version?otaTarget.version:null;
   const counts={total:rows.length,available:0,in_use:0,damaged_at_dc:0,sent_for_repair:0,idle:0,unavailable:0,launcher_locked:0,ota_outdated:0,review_required:0,department_lent_out:0,department_lent_out_pending:0};
   for(const r of rows){
@@ -1356,12 +1625,24 @@ function canonicalKpi(s:DurableObjectState,now=Date.now(),snapshotRevision=Numbe
     // Manual assets count in total/available/idle (or unavailable), NEVER in launcher_locked or ota_outdated.
     if(state==="AVAILABLE"&&!str(r.loan_session_id))counts.idle++;
     if(enrolled&&state!=="AVAILABLE")counts.launcher_locked++;
-    if(enrolled&&verifiedOtaVersion&&!reapproval(s,dk)&&!deleteRequest(s,dk)){
-      const dev=device(s,dk);
+    const isPending=ctx?(ctx.reapprovalSet.has(dk)||ctx.deleteRequestSet.has(dk)):(!!reapproval(s,dk)||!!deleteRequest(s,dk));
+    if(enrolled&&verifiedOtaVersion&&!isPending){
+      const dev=ctx?ctx.deviceByKey.get(dk):device(s,dk);
       let ver=str(dev?.launcher_version);
       if(!ver){
-        const reg=first(s,"SELECT value_json FROM app_config WHERE key=?","pda_registry:"+dk);
-        if(reg){try{ver=str((JSON.parse(str(reg.value_json)) as Body).launcher_version);}catch{/* ignore */}}
+        if(ctx){
+          if(!ctx.registryLoaded){
+            ctx.registryLoaded=true;
+            for(const reg of s.storage.sql.exec<Row>("SELECT key,value_json FROM app_config WHERE key LIKE 'pda_registry:%'").toArray()){
+              const regKey=str(reg.key).slice("pda_registry:".length);
+              try{ctx.registryVersionByKey.set(regKey,str((JSON.parse(str(reg.value_json)) as Body).launcher_version));}catch{/* ignore */}
+            }
+          }
+          ver=ctx.registryVersionByKey.get(dk)||"";
+        }else{
+          const reg=first(s,"SELECT value_json FROM app_config WHERE key=?","pda_registry:"+dk);
+          if(reg){try{ver=str((JSON.parse(str(reg.value_json)) as Body).launcher_version);}catch{/* ignore */}}
+        }
       }
       if(isLauncherVersionUpToDate(ver,verifiedOtaVersion)!=="up_to_date")counts.ota_outdated++;
     }
@@ -1589,16 +1870,17 @@ function processChargeEvents(s:DurableObjectState,d:Row,raw:unknown,now:number):
   }
   return ok({accepted,duplicates,charging:latestCharging,charging_at:latestTime,last_sync_at:now,state_rev:revision});
 }
-function connectivitySummary(s:DurableObjectState,now=Date.now()){
-  const rows=s.storage.sql.exec<Row>("SELECT device_key,credential_hash,last_sync_at,charging FROM pdam_device ORDER BY device_key LIMIT 2001").toArray();
+function connectivitySummary(s:DurableObjectState,now=Date.now(),ctx?:FleetSnapshotContext){
+  const rows=ctx?ctx.deviceRows.slice(0,2001):s.storage.sql.exec<Row>("SELECT device_key,credential_hash,last_sync_at,charging FROM pdam_device ORDER BY device_key LIMIT 2001").toArray();
   const truncated=rows.length>2000,devices=rows.slice(0,2000).map(r=>{
-    const screenView=screenPresenceFor(s,r,now);
-    return {device_key:str(r.device_key),charging:Number(r.charging||0)===1,...connectivityFor(s,r,now),...(screenView?{screen_presence:screenView}:{})};
+    const screenView=ctx?ctxScreenPresenceFor(s,ctx,r,now):screenPresenceFor(s,r,now);
+    const conn=ctx?ctxConnectivityFor(s,ctx,r,now):connectivityFor(s,r,now);
+    return {device_key:str(r.device_key),charging:Number(r.charging||0)===1,...conn,...(screenView?{screen_presence:screenView}:{})};
   });
   return {as_of:now,threshold_ms:CONNECTIVITY_OFFLINE_MS,online:devices.filter(d=>d.online).length,offline:devices.filter(d=>!d.online).length,truncated,devices};
 }
-function policyExceptionSummary(s:DurableObjectState){
-  const total=Number(first(s,"SELECT COUNT(*) AS n FROM pdam_device")?.n||0);
+function policyExceptionSummary(s:DurableObjectState,ctx?:FleetSnapshotContext){
+  const total=ctx&&!ctx.deviceTruncated?ctx.deviceRows.length:Number(first(s,"SELECT COUNT(*) AS n FROM pdam_device")?.n||0);
   const rows=s.storage.sql.exec<Row>("SELECT device_key,COUNT(*) AS n FROM pdam_policy WHERE device_key<>'' GROUP BY device_key ORDER BY device_key").toArray();
   return {total_devices:total,exception_devices:rows.length,exceptions:rows.map(r=>({device_key:str(r.device_key),count:Number(r.n)}))};
 }
@@ -3466,13 +3748,16 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
     if(policy&&policy.length>10000)return fail(503,"MANAGER_POLICY_TOO_LARGE");
     const archiveCursor=int(b.archive_cursor),archiveSession=str(b.archive_after_session);
     const archive=archiveCursor>=0&&archiveSession.length<=128?q.exec<Row>("SELECT * FROM pdam_history_archive WHERE revision>? OR (revision=? AND session>?) ORDER BY revision,session LIMIT 100",archiveCursor,archiveCursor,archiveSession).toArray():undefined;
-    const snapshotRevision=Number(meta(s).state_rev),snapshotAt=Date.now(),stats=fleetStats(s);
+    const snapshotRevision=Number(meta(s).state_rev),snapshotAt=Date.now();
+    const fleetCtx=buildFleetSnapshotContext(s,snapshotAt);
+    const stats=fleetStats(s,fleetCtx);
+    const manualCounts=first(s,"SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN merged_at=0 THEN 1 ELSE 0 END),0) AS unmerged FROM pdam_manual_asset")||{};
     return ok({archive,events:events.map(e=>({seq:Number(e.seq),event:JSON.parse(str(e.payload))})),
       devices,state_cursor:devices.length?Number(devices[devices.length-1].state_rev):snapshotRevision,
       snapshot_revision:snapshotRevision,server_now_ms:snapshotAt,
       policy_rev,global_policy_revision:Number(meta(s).global_policy_revision||0),global_package_deny:ownPackageDeny(s,""),policy,history_floor:after,history_gap:ack<floor,more:events.length===100||devices.length===100||archive?.length===100,
-      stats,kpi_snapshot:{as_of:snapshotAt,revision:snapshotRevision,values:stats},kpi_v2:fleetKpiV2(s,snapshotAt),socket_sweep:sweepSockets(s,snapshotAt),
-      connectivity:connectivitySummary(s,snapshotAt),policy_exceptions:policyExceptionSummary(s),kpi_v21:canonicalKpi(s,snapshotAt,snapshotRevision,effectiveOtaTarget),
+      stats,kpi_snapshot:{as_of:snapshotAt,revision:snapshotRevision,values:stats},kpi_v2:fleetKpiV2(s,snapshotAt,fleetCtx),socket_sweep:sweepSockets(s,snapshotAt,false,fleetCtx),
+      connectivity:connectivitySummary(s,snapshotAt,fleetCtx),policy_exceptions:policyExceptionSummary(s,fleetCtx),kpi_v21:canonicalKpi(s,snapshotAt,snapshotRevision,effectiveOtaTarget,fleetCtx),
       ota_target:effectiveOtaTarget??{status:"unverified",version:null,version_code:null,release_tag:null,sha256:null,fetched_at:snapshotAt,stale:true},
       delete_modes:["normal","emergency"],
       force_return_modes:["launcher_recall","server_immediate"],
@@ -3486,7 +3771,7 @@ function admin(s:DurableObjectState,operation:string,b:Body,actor:string,authHas
       shift_codes:[...SHIFT_CODES],
       permission_report_v1:true,
       notice_display_v1:true,
-      manual_assets:{unmerged:Number(first(s,"SELECT COUNT(*) AS n FROM pdam_manual_asset WHERE merged_at=0")?.n||0),total:Number(first(s,"SELECT COUNT(*) AS n FROM pdam_manual_asset")?.n||0)}});
+      manual_assets:{unmerged:Number(manualCounts.unmerged||0),total:Number(manualCounts.total||0)}});
   }
   if(operation==="ack"){
     const seq=int(b.seq);
@@ -5425,7 +5710,7 @@ function emitManagerEvent(s:DurableObjectState,payload:Body):number{
   }
   return sent;
 }
-function sweepSockets(s:DurableObjectState,now=Date.now(),force=false){
+function sweepSockets(s:DurableObjectState,now=Date.now(),force=false,ctx?:FleetSnapshotContext){
   const last=wsMetaNumber(s,"sweep_at");
   if(!force&&last>0&&now-last<WS_SWEEP_INTERVAL_MS)return {throttled:true,checked:0,closed:0,closed_keys:[],at:now,threshold_ms:WS_ZOMBIE_MS,interval_ms:WS_SWEEP_INTERVAL_MS};
   setWsMeta(s,"sweep_at",now);
@@ -5439,10 +5724,28 @@ function sweepSockets(s:DurableObjectState,now=Date.now(),force=false){
       const ts=typeof s.getWebSocketAutoResponseTimestamp==="function"?s.getWebSocketAutoResponseTimestamp(ws):null;
       if(ts)auto=ts instanceof Date?ts.getTime():Number(ts);
     }catch{/* older runtime without timestamp */}
-    const lastSeen=Math.max(connected,lastMessage,auto);
+    let lastSeen=Math.max(connected,lastMessage,auto);
+    let thresholdMs=WS_ZOMBIE_MS;
+    // P0-3: old APKs send RFC 6455 Ping frames (0x9) that do not update the
+    // Worker text auto-response timestamp (auto === 0). Match CONNECTIVITY_OFFLINE_MS
+    // and include observed HTTP sync so live devices are not zombie-killed at 120s.
+    if(str(a.role)==="device"&&auto===0){
+      thresholdMs=CONNECTIVITY_OFFLINE_MS;
+      const devKey=str(a.device_key);
+      if(keyRe.test(devKey)){
+        const cachedSync=lastSyncCache.get(s)?.get(devKey);
+        const dbSync=ctx
+          ?Number(ctx.deviceByKey.get(devKey)?.last_sync_at||0)
+          :Number(first(s,"SELECT last_sync_at FROM pdam_device WHERE device_key=?",devKey)?.last_sync_at||0);
+        const effectiveSync=cachedSync&&cachedSync.persistedAt===dbSync&&cachedSync.observedAt>dbSync
+          ?Math.max(dbSync,cachedSync.observedAt)
+          :dbSync;
+        if(effectiveSync>lastSeen)lastSeen=effectiveSync;
+      }
+    }
     if(!lastSeen)continue;
     checked++;
-    if(now-lastSeen>WS_ZOMBIE_MS){
+    if(now-lastSeen>thresholdMs){
       try{ws.close(1001,"zombie");}catch{/* already gone */}
       closed++;closed_keys.push(str(a.device_key)||"manager");
     }
@@ -5563,12 +5866,21 @@ function notifyCommit(s:DurableObjectState,before:number,result:Result,tag?:stri
 async function pdaSocket(s:DurableObjectState,request:Request,kind:string):Promise<Response>{
   if(request.method!=="GET"||request.headers.get("Upgrade")?.toLowerCase()!=="websocket")return reply(fail(426,"WEBSOCKET_REQUIRED"));
   init(s);
-  let tags:string[],expires=Date.now()+10*60_000,deviceKey="",credentialHash="";
+  let tags:string[],expires=Date.now()+WS_EXPIRES_MS,deviceKey="",credentialHash="";
   if(kind==="admin"){
-    const hash=request.headers.get("x-pdam-socket-auth")||"",actor=request.headers.get("x-pdam-actor")||"";
-    const session=keyRe.test(hash)?first(s,"SELECT actor,expires_at FROM pdam_auth_session WHERE token_hash=?",hash):undefined;
-    if(!session||str(session.actor)!==actor||Number(session.expires_at)<=Date.now())return reply(fail(401,"PDA_MANAGER_AUTH_REQUIRED"));
-    tags=["pdam:manager"];expires=Math.min(expires,Number(session.expires_at));credentialHash=hash;
+    const bearer=request.headers.get("x-pdam-bearer")||"";
+    if(bearer){
+      if(!keyRe.test(bearer))return reply(fail(401,"PDA_MANAGER_AUTH_REQUIRED"));
+      const hash=await digestHex(bearer);
+      const auth=resolveActorFromSession(s,hash);
+      if(!auth.ok)return reply(auth.result);
+      tags=["pdam:manager"];expires=Math.min(expires,auth.expiresAt);credentialHash=hash;
+    }else{
+      const hash=request.headers.get("x-pdam-socket-auth")||"",actor=request.headers.get("x-pdam-actor")||"";
+      const session=keyRe.test(hash)?first(s,"SELECT actor,expires_at FROM pdam_auth_session WHERE token_hash=?",hash):undefined;
+      if(!session||str(session.actor)!==actor||Number(session.expires_at)<=Date.now())return reply(fail(401,"PDA_MANAGER_AUTH_REQUIRED"));
+      tags=["pdam:manager"];expires=Math.min(expires,Number(session.expires_at));credentialHash=hash;
+    }
   }else{
     const key=request.headers.get("x-pdam-device")||"",token=request.headers.get("x-pdam-token")||"";
     if(!keyRe.test(key)||!keyRe.test(token))return reply(fail(401,"DEVICE_CREDENTIAL_REQUIRED"));
@@ -5819,17 +6131,29 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
     }));
   }
   if(match[1]==="admin"){
-    if(!actor)return reply(fail(401,"ADMIN_REQUIRED"));
     init(s);
-    const before=Number(meta(s).state_rev),op=match[2];
+    const op=match[2],bearer=request.headers.get("x-pdam-bearer")||"";
+    let effectiveActor=actor;
+    let maintenanceAuth=request.headers.get("x-pdam-maintenance-auth")||"";
+    if(bearer){
+      if(!keyRe.test(bearer))return reply(fail(401,"PDA_MANAGER_AUTH_REQUIRED"));
+      const authHash=await digestHex(bearer);
+      const auth=resolveActorFromSession(s,authHash,op);
+      if(!auth.ok)return reply(auth.result);
+      effectiveActor=auth.actor;
+      maintenanceAuth=needsMaintenanceAuthOp(op)?authHash:"";
+    }else if(!effectiveActor){
+      return reply(fail(401,"ADMIN_REQUIRED"));
+    }
+    const before=Number(meta(s).state_rev);
     let result:Result;
     const otaTarget=op==="sync"?parseOtaTargetHeader(request.headers.get("x-pdam-ota-target")):undefined;
     try{
       result=op==="policy/batch"
-        ? policyBatchAdmin(s,b,actor)
+        ? policyBatchAdmin(s,b,effectiveActor)
         : s.storage.transactionSync(()=>{
             finalizeLegacyDeletes(s);
-            const result=admin(s,op,b,actor,request.headers.get("x-pdam-maintenance-auth")||"",otaTarget);
+            const result=admin(s,op,b,effectiveActor,maintenanceAuth,otaTarget);
             return result;
           });
     }catch(error){
@@ -5911,7 +6235,7 @@ export async function handlePdaManagerRelay(s:DurableObjectState,request:Request
     }
     // Contact time is informational and never bumps state_rev by itself, so the
     // Manager delta cursor and immutable loan events remain stable.
-    touchLastSync(s,key,Date.now());
+    touchLastSync(s,key,Date.now(),Number(d.last_sync_at||0));
     const reset=reapproval(s,key);
     if(reset){
       if(match[2]!=="sync"||b.reapproval_v1!==true)return fail(409,"PDA_REAPPROVAL_PENDING");

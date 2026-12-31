@@ -1877,7 +1877,7 @@ test("V2 WebSocket attachment, battery flush, device_disconnecting and throttled
     globalThis.Response=class{constructor(body,init){this.body=body;this.status=init?.status||200;this.webSocket=init?.webSocket;}async json(){return JSON.parse(this.body);}async text(){return String(this.body);}};
     const adminToken="f".repeat(64),adminHash=createHash("sha256").update(adminToken).digest("hex"),now=Date.now();
     f.db.prepare("INSERT INTO pdam_auth_session(token_hash,actor,expires_at) VALUES(?,?,?)").run(adminHash,"operator-a",now+600000);
-    const zombie=fakeSocket({pdam:true,expires:now+600000,schema_version:2,role:"device",device_key:f.key,connected_at:now-200000,last_message_at:now-200000},["pdam:device","pdam:device:"+f.key]);
+    const zombie=fakeSocket({pdam:true,expires:now+600000,schema_version:2,role:"device",device_key:f.key,connected_at:now-310000,last_message_at:now-310000},["pdam:device","pdam:device:"+f.key]);
     const legacy=fakeSocket({pdam:true,expires:now+600000},["pdam:device"]);
     const freshAuto=fakeSocket({pdam:true,expires:now+600000,schema_version:2,role:"device",device_key:f.key,connected_at:now-200000,last_message_at:now-200000},["pdam:device"],new Date(now-1000));
     const oldAuto=fakeSocket({pdam:true,expires:now+600000,schema_version:2,role:"device",device_key:f.key,connected_at:now-200000,last_message_at:now-200000},["pdam:device"],new Date(now-200000));

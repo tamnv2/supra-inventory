@@ -20,14 +20,15 @@ with tempfile.TemporaryDirectory() as work:
     db = sqlite3.connect(path)
     db.execute(schema.group(1))
     db.commit()
-    def record(kind, metric, method, read, write, latency, unavailable=0):
-        db.execute(upsert.group(1), (hour, kind, metric, method, read, write,
+    def record(kind, metric, method, read, write, latency, unavailable=0, executions=1):
+        db.execute(upsert.group(1), (hour, kind, metric, method, executions, read, write,
                                     read, write, latency, latency, unavailable))
         db.commit()
     record("SQL", "REPORTER_QUEUE_PAGE", "", 23, 0, 12)
     record("SQL", "REPORTER_QUEUE_PAGE", "", 42, 1, 21)
     record("ROUTE", "REPORTER_QUEUE", "GET", 0, 0, 38)
     record("ROUTE", "REPORTER_QUEUE", "GET", 0, 0, 11)
+    record("ROUTE", "REPORTER_QUEUE", "GET", 0, 0, 15, executions=3)
     db.close()  # simulates DO isolate and in-memory state being discarded
     db = sqlite3.connect(path)
     sql = db.execute(
@@ -38,14 +39,14 @@ with tempfile.TemporaryDirectory() as work:
         "SELECT executions,latency_ms,max_latency_ms FROM d173_usage_counters "
         "WHERE metric_kind='ROUTE' AND metric_id='REPORTER_QUEUE'").fetchone()
     assert sql == (2, 65, 1, 42, 1, 33, 21), sql
-    assert route == (2, 49, 38), route
+    assert route == (5, 64, 38), route
     try:
-        db.execute(upsert.group(1), (hour, "ROUTE", "INVALID", "GET", 0, 0, 0, 0, 0, 0, 0))
+        db.execute(upsert.group(1), (hour, "ROUTE", "INVALID", "GET", 1, 0, 0, 0, 0, 0, 0, 0))
     except sqlite3.Error:
         raise AssertionError("E049 upsert SQL malformed")
     # Reject invalid kind at SQLite schema guard.
     try:
-        db.execute(upsert.group(1), (hour, "OTHER", "OTHER", "GET", 0, 0, 0, 0, 0, 0, 0))
+        db.execute(upsert.group(1), (hour, "OTHER", "OTHER", "GET", 1, 0, 0, 0, 0, 0, 0, 0))
         raise AssertionError("schema accepted unknown metric kind")
     except sqlite3.IntegrityError:
         pass

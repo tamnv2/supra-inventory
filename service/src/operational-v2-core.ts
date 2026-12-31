@@ -142,17 +142,28 @@ export function realtimeStreamMetadata(state: DurableObjectState): {
   };
 }
 
+const DISPLAYED_COUNT_BACKFILL_KEY = "batch_summaries_displayed_count_backfill_v1";
+
 export function operationalV2Readiness(state: DurableObjectState): {
   ready: boolean;
   schema_version: number;
   expected_schema_version: number;
 } {
   const schemaVersion = storedOperationalSchemaVersion(state);
+  const displayedBackfilled = Boolean(
+    first(
+      state.storage.sql
+        .exec<SqlRow>("SELECT value FROM schema_meta WHERE key = ? LIMIT 1", DISPLAYED_COUNT_BACKFILL_KEY)
+        .toArray(),
+    )?.value,
+  );
   const ready =
     schemaVersion >= OPERATIONAL_V2_SCHEMA_VERSION &&
+    displayedBackfilled &&
     hasColumn(state, "report_batches", "version") &&
     hasColumn(state, "report_batches", "previous_batch_id") &&
     hasColumn(state, "report_batches", "last_report_at") &&
+    hasColumn(state, "batch_summaries", "displayed_count") &&
     hasSqlObject(state, "table", "realtime_events") &&
     hasSqlObject(state, "table", "result_acknowledgements") &&
     hasSqlObject(state, "table", "result_event_snapshots") &&
@@ -162,6 +173,7 @@ export function operationalV2Readiness(state: DurableObjectState): {
     hasSqlObject(state, "trigger", "trg_d165_summary_ticket_update") &&
     hasSqlObject(state, "trigger", "trg_d165_summary_ack_insert") &&
     hasSqlObject(state, "trigger", "trg_d165_summary_acknowledged") &&
+    hasSqlObject(state, "trigger", "trg_d165_summary_displayed") &&
     slaAutomationReadiness(state) &&
     Boolean(readRealtimeStreamEpoch(state)) &&
     hasSqlObject(state, "trigger", "trg_v2_report_event_stream") &&
@@ -255,9 +267,10 @@ export function currentBatchSnapshot(state: DurableObjectState, batchId: string)
                    FROM result_acknowledgements a
                   WHERE a.batch_id = b.batch_id AND a.batch_version = b.version
                     AND a.acknowledged_at IS NOT NULL)) AS acknowledged_count,
-              (SELECT COUNT(DISTINCT a.target_user_id) FROM result_acknowledgements a
-                WHERE a.batch_id = b.batch_id AND a.batch_version = b.version
-                  AND (a.displayed_at IS NOT NULL OR a.acknowledged_at IS NOT NULL)) AS displayed_count
+              COALESCE(s.displayed_count,
+                (SELECT COUNT(DISTINCT a.target_user_id) FROM result_acknowledgements a
+                  WHERE a.batch_id = b.batch_id AND a.batch_version = b.version
+                    AND (a.displayed_at IS NOT NULL OR a.acknowledged_at IS NOT NULL))) AS displayed_count
          FROM report_batches b
          LEFT JOIN batch_summaries s ON s.batch_id = b.batch_id
          LEFT JOIN report_batches p ON p.batch_id = b.previous_batch_id
@@ -397,6 +410,7 @@ export function initializeOperationalV2Schema(state: DurableObjectState): void {
       overdue_picker_count INTEGER NOT NULL DEFAULT 0,
       ack_target_count INTEGER NOT NULL DEFAULT 0,
       acknowledged_count INTEGER NOT NULL DEFAULT 0,
+      displayed_count INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY (batch_id) REFERENCES report_batches(batch_id) ON DELETE CASCADE
     );
@@ -464,7 +478,14 @@ export function initializeOperationalV2Schema(state: DurableObjectState): void {
       ON notification_delivery_attempts(event_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_notification_delivery_device
       ON notification_delivery_attempts(device_id, created_at);
+  `);
 
+  // Ensure displayed_count exists on legacy batch_summaries before triggers reference it.
+  if (!hasColumn(state, "batch_summaries", "displayed_count")) {
+    sql.exec("ALTER TABLE batch_summaries ADD COLUMN displayed_count INTEGER NOT NULL DEFAULT 0");
+  }
+
+  sql.exec(`
     DROP TRIGGER IF EXISTS trg_d165_summary_batch_seed;
     CREATE TRIGGER trg_d165_summary_batch_seed
       AFTER INSERT ON report_batches
@@ -545,6 +566,12 @@ export function initializeOperationalV2Schema(state: DurableObjectState): void {
                 WHERE a.batch_id = NEW.batch_id AND a.batch_version = NEW.version
                   AND a.acknowledged_at IS NOT NULL
              ),
+             displayed_count = (
+               SELECT COUNT(DISTINCT a.target_user_id)
+                 FROM result_acknowledgements a
+                WHERE a.batch_id = NEW.batch_id AND a.batch_version = NEW.version
+                  AND (a.displayed_at IS NOT NULL OR a.acknowledged_at IS NOT NULL)
+             ),
              updated_at = NEW.updated_at
        WHERE batch_id = NEW.batch_id;
     END;
@@ -560,6 +587,15 @@ export function initializeOperationalV2Schema(state: DurableObjectState): void {
          SET ack_target_count = ack_target_count + 1,
              acknowledged_count = acknowledged_count +
                CASE WHEN NEW.acknowledged_at IS NOT NULL THEN 1 ELSE 0 END,
+             displayed_count = CASE
+               WHEN NEW.displayed_at IS NOT NULL OR NEW.acknowledged_at IS NOT NULL THEN (
+                 SELECT COUNT(DISTINCT a.target_user_id)
+                   FROM result_acknowledgements a
+                  WHERE a.batch_id = NEW.batch_id AND a.batch_version = NEW.batch_version
+                    AND (a.displayed_at IS NOT NULL OR a.acknowledged_at IS NOT NULL)
+               )
+               ELSE displayed_count
+             END,
              updated_at = NEW.updated_at
        WHERE batch_id = NEW.batch_id;
     END;
@@ -573,6 +609,25 @@ export function initializeOperationalV2Schema(state: DurableObjectState): void {
     BEGIN
       UPDATE batch_summaries
          SET acknowledged_count = MIN(ack_target_count, acknowledged_count + 1),
+             updated_at = NEW.updated_at
+       WHERE batch_id = NEW.batch_id;
+    END;
+
+    DROP TRIGGER IF EXISTS trg_d165_summary_displayed;
+    CREATE TRIGGER trg_d165_summary_displayed
+      AFTER UPDATE OF displayed_at, acknowledged_at ON result_acknowledgements
+      WHEN OLD.displayed_at IS NULL
+       AND OLD.acknowledged_at IS NULL
+       AND (NEW.displayed_at IS NOT NULL OR NEW.acknowledged_at IS NOT NULL)
+       AND NEW.batch_version = (SELECT version FROM report_batches WHERE batch_id = NEW.batch_id)
+    BEGIN
+      UPDATE batch_summaries
+         SET displayed_count = (
+               SELECT COUNT(DISTINCT a.target_user_id)
+                 FROM result_acknowledgements a
+                WHERE a.batch_id = NEW.batch_id AND a.batch_version = NEW.batch_version
+                  AND (a.displayed_at IS NOT NULL OR a.acknowledged_at IS NOT NULL)
+             ),
              updated_at = NEW.updated_at
        WHERE batch_id = NEW.batch_id;
     END;
@@ -741,7 +796,7 @@ export function initializeOperationalV2Schema(state: DurableObjectState): void {
   sql.exec(`
     INSERT INTO batch_summaries (
       batch_id, total_ticket_count, waiting_picker_count, overdue_picker_count,
-      ack_target_count, acknowledged_count, updated_at
+      ack_target_count, acknowledged_count, displayed_count, updated_at
     )
     SELECT b.batch_id,
            (SELECT COUNT(*) FROM report_tickets t WHERE t.batch_id = b.batch_id),
@@ -753,6 +808,9 @@ export function initializeOperationalV2Schema(state: DurableObjectState): void {
              WHERE a.batch_id = b.batch_id AND a.batch_version = b.version),
            (SELECT COUNT(DISTINCT a.target_user_id) FROM result_acknowledgements a
              WHERE a.batch_id = b.batch_id AND a.batch_version = b.version AND a.acknowledged_at IS NOT NULL),
+           (SELECT COUNT(DISTINCT a.target_user_id) FROM result_acknowledgements a
+             WHERE a.batch_id = b.batch_id AND a.batch_version = b.version
+               AND (a.displayed_at IS NOT NULL OR a.acknowledged_at IS NOT NULL)),
            b.updated_at
       FROM report_batches b
      WHERE 1
@@ -762,10 +820,17 @@ export function initializeOperationalV2Schema(state: DurableObjectState): void {
       overdue_picker_count = excluded.overdue_picker_count,
       ack_target_count = excluded.ack_target_count,
       acknowledged_count = excluded.acknowledged_count,
+      displayed_count = excluded.displayed_count,
       updated_at = excluded.updated_at;
     DELETE FROM batch_summaries
      WHERE batch_id NOT IN (SELECT batch_id FROM report_batches);
   `);
+  sql.exec(
+    `INSERT INTO schema_meta (key, value, updated_at)
+     VALUES (?, '1', CURRENT_TIMESTAMP)
+     ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = CURRENT_TIMESTAMP`,
+    DISPLAYED_COUNT_BACKFILL_KEY,
+  );
 
   backfillResultEventSnapshots(state);
   ensureRealtimeStreamEpoch(state);
@@ -1073,9 +1138,10 @@ function reporterRecent(state: DurableObjectState, url: URL, capture?: D173ViewC
                  FROM result_acknowledgements a
                 WHERE a.batch_id = b.batch_id AND a.batch_version = b.version
                   AND a.acknowledged_at IS NOT NULL)) AS acknowledged_count,
-            (SELECT COUNT(DISTINCT a.target_user_id) FROM result_acknowledgements a
+            COALESCE(s.displayed_count,
+              (SELECT COUNT(DISTINCT a.target_user_id) FROM result_acknowledgements a
                 WHERE a.batch_id = b.batch_id AND a.batch_version = b.version
-                  AND (a.displayed_at IS NOT NULL OR a.acknowledged_at IS NOT NULL)) AS displayed_count`;
+                  AND (a.displayed_at IS NOT NULL OR a.acknowledged_at IS NOT NULL))) AS displayed_count`;
 
   const rows = d166MeasuredSqlRows<SqlRow>(state, "RECENT_RESULTS_PAGE",
     `${pageSql}
@@ -1198,12 +1264,12 @@ function reporterRecent(state: DurableObjectState, url: URL, capture?: D173ViewC
              WHERE x.batch_id = b.batch_id AND x.batch_version = b.version
                AND x.acknowledged_at IS NOT NULL)
          )), 0) AS acknowledged_count,
-         COALESCE(SUM(
+         COALESCE(SUM(COALESCE(s.displayed_count,
            (SELECT COUNT(DISTINCT x.target_user_id)
               FROM result_acknowledgements x
              WHERE x.batch_id = b.batch_id AND x.batch_version = b.version
                AND (x.displayed_at IS NOT NULL OR x.acknowledged_at IS NOT NULL))
-         ), 0) AS displayed_count
+         )), 0) AS displayed_count
        FROM report_batches b
        LEFT JOIN batch_summaries s ON s.batch_id = b.batch_id
        WHERE ${summaryClause}`,
