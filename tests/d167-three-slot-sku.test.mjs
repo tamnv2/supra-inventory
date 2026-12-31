@@ -701,7 +701,10 @@ test("D168 local-first log delivery honors Owner daily and logout boundaries", a
   assert.match(program,/ShouldRunScheduledOrRetry\(\)/);
   assert.match(web,/SLOT_RETRY_MS/);
   assert.doesNotMatch(web,/immediateError\(/);
-  assert.match(web,/result\.archive_status === "DRIVE_SYNCED"/);
+  // R2 v2 keeps local state until the exact durable receipt validates.
+  assert.match(web,/terminalArchiveReceipt\(result, bundleId, contentSha256\)/);
+  assert.match(web,/result\.status === "ARCHIVE_SYNCED"/);
+  assert.match(web,/result\.durable === true/);
   assert.match(android,/pending_logout_queue_v3/);
   assert.doesNotMatch(android,/lastImmediateRuntimeLogAt/);
   assert.match(global,/180_001L/);
