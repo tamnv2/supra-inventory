@@ -17267,8 +17267,8 @@
     "risk_and_next_action": "The existing Manager sender must retain only its caller-provided PDA Manager session bearer and delete spool files only on a complete terminal receipt. Await exact-head PR CI and protected review; do not merge, dispatch, deploy, issue credentials, or claim client OTA/field/Owner PASS."
   },
   "d173_r2_log_step2_20270101": {
-    "summary": "Owner Step 2/3 R2 log integration: R2-only Beta Worker deployed at 58824bbd; Launcher/Manager PR #88 merged at d3fde4e with main CI PASS; Agent v204 and Android vc129 release gates being repaired in PR #1100; Launcher 0.4.24 field-test dispatch blocked by owner identity gate; migration, ZIP, six-source field evidence, and OTA pending.",
-    "status": "BETA_DEPLOYED__LAUNCHER_PR88_AND_CI_PASS__AGENT_ANDROID_RELEASE_GATE_REPAIR_PR1100__MIGRATION_ZIP_SIX_SOURCE_OTA_PENDING",
+    "summary": "Owner Step 2/3 R2 log integration: R2-only Beta Worker at 58824bbd; Launcher/Manager PR #88 merged d3fde4e with main CI PASS; Agent v204 and Android vc129 dispatches failed on R2 release-path defects (missing dispatch playwright-core, stale Picker/Reporter release-notes guard) and fixes are prepared; Launcher 0.4.24 field-test is Owner-identity blocked (actor tamnv2supra != tamnv2); ROOT Web ZIP export code passes local test/typecheck/build but is not merged or deployed; migration, CLI live test, six-source evidence and OTA pending.",
+    "status": "BETA_DEPLOYED__LAUNCHER_PR88_CI_PASS__AGENT_ANDROID_DISPATCH_FAILED_RELEASE_PATH_FIX__ROOT_WEB_ZIP_CODE_TESTED_NOT_DEPLOYED__LAUNCHER_FIELD_OWNER_IDENTITY_BLOCK__MIGRATION_SIX_SOURCE_OTA_PENDING",
     "owner_authorized": true,
     "report": "docs/D173_R2_LOG_STEP2_R2_ONLY_20270101.md",
     "source_prs": {
@@ -17308,16 +17308,20 @@
       "launcher_safety_guard": "PASS after v2 assertion update",
       "manager_rust_local": "BLOCKED: MSVC cl D8050 building ring v0.17.14; manager-core CI required",
       "launcher_full_debug_unit": "132/132 PASS (21 classes)",
-      "manager_ci": "manager-core pending; local Rust blocked by host MSVC D8050"
+      "manager_ci": "manager-core PASS in main CI 53130270437; local Rust blocked by host MSVC D8050",
+      "inventory_r2_suites": "32/32 PASS incl. R2 ZIP export 2/2 on 37a42806 + ZIP branch",
+      "inventory_web_typecheck": "RC 0 after ZIP export changes",
+      "inventory_web_build": "PASS (Vite 7.3.8; 148 modules) using workspace temp; local esbuild temp removal quirk documented",
+      "owner_identity_gate": "Launcher field-test blocked: actor tamnv2supra != OWNER_LOGIN tamnv2; no weakening applied"
     },
-    "deploy": "PENDING",
+    "deploy": "BETA_R2_DEPLOYED_58824BBD__ROOT_WEB_ZIP_REDEPLOY_PENDING",
     "migration": "PENDING_OFFICIAL_ROOT_CAPABILITY",
     "six_source_evidence": "PENDING_REAL_UPLOADS_AND_CLASSIFICATION",
     "releases": {
-      "agent": "DISPATCH_FAILED_RELEASE_GATE_REPAIR_IN_PR1100",
-      "android": "DISPATCH_FAILED_VERSION_GATE_REPAIR_IN_PR1100",
-      "launcher": "PR88_MERGED_MAIN_CI_PASS__FIELD_TEST_PREFLIGHT_OWNER_IDENTITY_REQUIRED",
-      "manager": "PR88_MERGED__PENDING_UI_GATE_AND_COMBINED_RELEASE"
+      "agent": "DISPATCH_FAILED_MISSING_PLAYWRIGHT_CORE_IN_WORKFLOW_DISPATCH__FIX_PREPARED",
+      "android": "DISPATCH_FAILED_VC129_NOTES_PICKER_GUARD__FIX_PREPARED",
+      "launcher": "PR88_MERGED_MAIN_CI_PASS__FIELD_TEST_BLOCKED_OWNER_ACTOR_MISMATCH",
+      "manager": "PR88_MERGED__BLOCKED_WITH_LAUNCHER_FIELD_TEST_OWNER_ACTION"
     },
     "field_pass": false,
     "owner_pass": false,
@@ -17362,7 +17366,45 @@
       "android_previous": 128,
       "notes": "no Agent or Android release published yet; workflow_dispatch routes require exact Owner-confirmed main SHA"
     },
-    "zip_cli": "PENDING_SHORT_LIVED_READ_CAPABILITY",
+    "release_path_fix": {
+      "branch": "fix/r2-client-release-dispatch-20270101",
+      "agent_run": 53132322122,
+      "agent_failure": "Publish Agent-owned Fixed WebView2 step required playwright-core but only the push-only resolve step installed it",
+      "android_run": 53132326589,
+      "android_failure": "vc129 release notes lacked Picker/Reporter marker required by d171-e074 regression test",
+      "fixes": [
+        "install CI-only playwright-core@1.55.0 before workflow_dispatch WebView2 resolve",
+        "append truthful vc129 Picker/Reporter stability note"
+      ],
+      "status": "LOCAL_FIX_PREPARED__PR_PENDING"
+    },
+    "launcher_release": {
+      "combined_workflow": "release.yml",
+      "run_id": 53131185471,
+      "result": "PREFLIGHT_FAILED",
+      "failure": "OWNER_IDENTITY_REQUIRED: GITHUB_ACTOR tamnv2supra is not OWNER_LOGIN tamnv2",
+      "head": "d3fde4e217f16d8d7c1c3d7f603f97601a1a33a7",
+      "main_ci_run": 53130270437,
+      "main_ci_result": "SUCCESS",
+      "field_test_published": false,
+      "note": "Do not weaken the owner-identity gate; Owner must dispatch or explicitly authorize a scoped identity change"
+    },
+    "root_web_zip_export": {
+      "branch": "feat/r2-root-zip-export-20270101",
+      "status": "CODE_TESTED_NOT_MERGED_NOT_DEPLOYED",
+      "files": [
+        "web/src/zip-export.ts",
+        "web/src/operational-app.ts",
+        "web/src/api.ts",
+        "service/src/index.ts",
+        "service/src/runtime-logs-core.ts",
+        "tests/r2-log-export-zip.test.mjs"
+      ],
+      "behavior": "ROOT R2 log panel gets source/severity filters and one-action all-page server export (max 2000 records/10MB), local stored ZIP with manifest.json, summary.json and chunk-N.json, per-record SHA-256/size checks, fail-closed partial warning, and export revoke after download",
+      "limits": "R2 index has no device/app_version/shift fields; 10MB/2000-record/15-minute bounds; 31-day window",
+      "tests": "R2 suites 32/32 PASS; new ZIP/UI test 2/2 PASS; web/service tsc RC0; Vite build PASS; ZIP extraction with Expand-Archive verified locally"
+    },
+    "zip_cli": "ROOT_WEB_EXPORT_CODE_TESTED_NOT_DEPLOYED__CLI_LIVE_CAPABILITY_TEST_PENDING",
     "stable_mutation": false,
     "d172_mutation": false,
     "no_secrets_requested": true
