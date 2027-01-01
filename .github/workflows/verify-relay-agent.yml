@@ -972,12 +972,14 @@ jobs:
             if (-not $agentLogBridge.Contains($marker) -and -not $program.Contains($marker)) { throw "D160 repair log lifecycle guard missing: $marker" }
           }
           foreach ($marker in @(
-            '"schema_version", 2',
-            'drive_synced',
-            'DRIVE_CONFIRMATION_MISSING',
-            'Agent-Auto-Confirm-Pick-Pack/D161'
+            'archive_receipt_v2',
+            'UploadWorkerR2',
+            'TerminalR2Receipt',
+            'ARCHIVE_SYNCED',
+            'content_sha256',
+            'R2_RECEIPT_MISMATCH'
           )) {
-            if (-not $agentLogBridge.Contains($marker)) { throw "D161 Agent Drive-confirmed prune guard missing: $marker" }
+            if (-not $agentLogBridge.Contains($marker)) { throw "Agent R2 terminal-receipt prune guard missing: $marker" }
           }
           foreach ($marker in @(
             "D161-GW-v2",
@@ -1646,7 +1648,7 @@ jobs:
             'TryQueueErrorSnapshot',
             'TryQueueCrashSnapshot',
             'SCHEDULE_BOUNDARY=',
-            'DRIVE_CONFIRMATION_MISSING',
+            'R2_RECEIPT_MISMATCH',
             'BLOCKED_INVALID_PENDING_METADATA'
           )) {
             if (-not $agentLogBridge.Contains($marker)) { throw "D168 local-first log regression: $marker" }
@@ -2024,7 +2026,7 @@ jobs:
             'at < untilLocalExclusive',
             'SealLogoutAndFlush',
             'agent-log-pending',
-            'DRIVE_CONFIRMATION_MISSING',
+            'R2_RECEIPT_MISMATCH',
             'Keep failed sealed data on disk; bound timed retry to once per 15 minutes.'
           )) {
             if (-not ($program.Contains($marker) -or $bridge.Contains($marker) -or $rules.Contains($marker))) {
@@ -2038,7 +2040,11 @@ jobs:
             throw "D158 size checkpoint must count new log bytes since the previous seal, not total rotated-file size."
           }
           if ($rules -notmatch "DIRECT_PENDING") { throw "D146 Firestore rules must allow DIRECT_PENDING Agent log parts." }
-          Write-Host "D146 Agent Google-first logs / protected text input guard PASS"
+          Write-Host "D146 Agent durable R2 logs / protected text input guard PASS"
+
+      - name: Verify Agent R2 terminal receipt contract
+        shell: pwsh
+        run: node --test tests/r2-archive-receipt-clients.test.mjs
 
       - name: Build lightweight Windows Agent
         shell: pwsh
