@@ -2953,6 +2953,9 @@ export default {
           const to = String(body.to || "");
           const source = String(body.source || "").trim().toUpperCase();
           const severity = String(body.severity || "").trim().toUpperCase();
+          const deviceAlias = String(body.device_alias || "").trim();
+          const appVersion = String(body.app_version || "").trim();
+          const shiftCode = String(body.shift_code || "").trim();
           if (!from || !to) return json({ error: "INVALID_R2_EXPORT_QUERY" }, 400);
           const records: Record<string, unknown>[] = [];
           let cursor = "";
@@ -2960,6 +2963,9 @@ export default {
             const params = new URLSearchParams({ from, to, limit: "200" });
             if (source) params.set("source", source);
             if (severity) params.set("severity", severity);
+            if (deviceAlias) params.set("device_alias", deviceAlias);
+            if (appVersion) params.set("app_version", appVersion);
+            if (shiftCode) params.set("shift_code", shiftCode);
             if (cursor) params.set("cursor", cursor);
             const page = await coreJson<{ records: Record<string, unknown>[]; cursor: string | null }>(env, "/runtime-logs/root-r2/records?" + params.toString());
             const pageRecords = Array.isArray(page.records) ? page.records : [];
@@ -2984,9 +2990,9 @@ export default {
           if (chunk.length) chunks.push(chunk);
           const exportId = crypto.randomUUID();
           const expiresAt = new Date(Date.now() + ROOT_LOG_LIMITS.maxCapabilityTtlMs).toISOString();
-          const manifest = { version: 2, export_id: exportId, generated_at: new Date().toISOString(), timezone: "Asia/Ho_Chi_Minh", query: { from, to, source, severity }, expires_at: expiresAt, selected_records: records.map(r2LogPublicRecord), chunk_count: chunks.length, content_bytes: total, complete: true, failures: [] as string[] };
+          const manifest = { version: 2, export_id: exportId, generated_at: new Date().toISOString(), timezone: "Asia/Ho_Chi_Minh", query: { from, to, source, severity, device_alias: deviceAlias, app_version: appVersion, shift_code: shiftCode }, expires_at: expiresAt, selected_records: records.map(r2LogPublicRecord), chunk_count: chunks.length, content_bytes: total, complete: true, failures: [] as string[] };
           await coreJson(env, "/runtime-logs/root-r2/export", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ export_id: exportId, capability_id: capability.capability_id, actor_id: capability.actor_id, expires_at: expiresAt, manifest, chunks }) });
-          await auditRootR2Log(env, capability, "EXPORT", exportId, JSON.stringify({ from, to, source, severity }), records.length, total);
+          await auditRootR2Log(env, capability, "EXPORT", exportId, JSON.stringify({ from, to, source, severity, device_alias: deviceAlias, app_version: appVersion, shift_code: shiftCode }), records.length, total);
           return json({ ...manifest, manifest_url: "/api/root/r2-logs/export/" + exportId, chunk_url_template: "/api/root/r2-logs/export/" + exportId + "/chunk/{index}" }, 201);
         } catch (error) { if (error instanceof Response) return error; return json({ error: error instanceof Error ? error.message : "R2_EXPORT_FAILED" }, 502); }
       }

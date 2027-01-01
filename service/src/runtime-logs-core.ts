@@ -69,17 +69,78 @@ function actorIdFromContent(content: string): string {
   }
 }
 
-function rootR2Query(url: URL): { from: string; to: string; source: string; severity: string; limit: number; offset: number } | null {
+const RUNTIME_LOG_METADATA_UNKNOWN = "UNKNOWN";
+const RUNTIME_LOG_VERSION_RE = /^[A-Za-z0-9._+~-]{1,80}$/;
+const RUNTIME_LOG_SHIFT_RE = /^[A-Za-z0-9._:-]{1,32}$/;
+
+function metadataRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+function metadataField(value: unknown, pattern: RegExp): string {
+  if (typeof value !== "string") return "";
+  const text = value.trim();
+  return text && pattern.test(text) ? text : "";
+}
+
+function metadataVersionCode(value: unknown): string {
+  const code = Number(value);
+  return Number.isSafeInteger(code) && code > 0 && code <= 4_294_967_295 ? `vc${code}` : "";
+}
+
+// These fields are an index for ROOT filtering only. Capture only explicit sender
+// metadata: never parse free-form events, and never store the raw device identifier.
+// Existing rows and senders that omit a field remain UNKNOWN.
+async function runtimeLogMetadata(content: string, source: "WEB" | "ANDROID" | "AGENT" | "MANAGER"): Promise<{ deviceAlias: string; appVersion: string; shiftCode: string }> {
+  let envelope: Record<string, unknown> = {};
+  try { envelope = metadataRecord(JSON.parse(content)); } catch { /* sealed content is still valid text */ }
+  const device = metadataRecord(envelope.device);
+  const payload = metadataRecord(envelope.payload);
+  const agent = metadataRecord(envelope.agent);
+  const rawDevice = [device.device_key, device.device_id, device.id, device.deviceId]
+    .find((value) => typeof value === "string" && value.trim()) as string | undefined;
+  const deviceAlias = rawDevice
+    ? await sha256Text(`${source}|${rawDevice.trim()}`)
+    : RUNTIME_LOG_METADATA_UNKNOWN;
+  const appVersion = metadataField(envelope.app_version, RUNTIME_LOG_VERSION_RE)
+    || metadataField(envelope.client_version, RUNTIME_LOG_VERSION_RE)
+    || metadataField(device.app_version, RUNTIME_LOG_VERSION_RE)
+    || metadataField(device.version_name, RUNTIME_LOG_VERSION_RE)
+    || metadataField(device.version, RUNTIME_LOG_VERSION_RE)
+    || (source === "WEB" ? metadataField(payload.web_version, RUNTIME_LOG_VERSION_RE) : "")
+    || (source === "AGENT" ? metadataField(agent.app_version, RUNTIME_LOG_VERSION_RE) : "")
+    || metadataVersionCode(device.version_code)
+    || metadataVersionCode(envelope.version_code)
+    || RUNTIME_LOG_METADATA_UNKNOWN;
+  const shiftCode = (metadataField(envelope.shift_code, RUNTIME_LOG_SHIFT_RE)
+    || metadataField(envelope.shift, RUNTIME_LOG_SHIFT_RE)
+    || metadataField(device.shift_code, RUNTIME_LOG_SHIFT_RE)
+    || metadataField(device.shift, RUNTIME_LOG_SHIFT_RE)
+    || metadataField(payload.shift_code, RUNTIME_LOG_SHIFT_RE)
+    || metadataField(payload.shift, RUNTIME_LOG_SHIFT_RE)
+    || RUNTIME_LOG_METADATA_UNKNOWN)
+    .toUpperCase();
+  return { deviceAlias, appVersion, shiftCode };
+}
+
+function rootR2Query(url: URL): { from: string; to: string; source: string; severity: string; deviceAlias: string; appVersion: string; shiftCode: string; limit: number; offset: number } | null {
   const fromMs = Date.parse(String(url.searchParams.get("from") || ""));
   const toMs = Date.parse(String(url.searchParams.get("to") || ""));
   const source = String(url.searchParams.get("source") || "").trim().toUpperCase();
   const severity = String(url.searchParams.get("severity") || "").trim().toUpperCase();
+  const deviceAliasRaw = String(url.searchParams.get("device_alias") || "").trim();
+  const appVersionRaw = String(url.searchParams.get("app_version") || "").trim();
+  const deviceAlias = deviceAliasRaw.toUpperCase() === "UNKNOWN" ? "UNKNOWN" : deviceAliasRaw.toLowerCase();
+  const appVersion = appVersionRaw.toUpperCase() === "UNKNOWN" ? "UNKNOWN" : appVersionRaw;
+  const shiftCode = String(url.searchParams.get("shift_code") || "").trim().toUpperCase();
   const limitRaw = Number(url.searchParams.get("limit") || 200);
   const offsetRaw = Number(url.searchParams.get("cursor") || 0);
   if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs < fromMs || toMs - fromMs > 31 * 86_400_000 ||
       (source && !ROOT_R2_SOURCE.has(source)) || (severity && !VALID_SEVERITY.has(severity)) || !Number.isInteger(limitRaw) || limitRaw < 1 || limitRaw > 200 ||
+      (appVersion && !RUNTIME_LOG_VERSION_RE.test(appVersion)) || (shiftCode && !RUNTIME_LOG_SHIFT_RE.test(shiftCode)) ||
+      (deviceAlias && !/^[A-Za-z0-9._:+-]{1,160}$/.test(deviceAlias)) ||
       !Number.isInteger(offsetRaw) || offsetRaw < 0 || offsetRaw > ROOT_R2_MAX_RECORDS) return null;
-  return { from: new Date(fromMs).toISOString(), to: new Date(toMs).toISOString(), source, severity, limit: limitRaw, offset: offsetRaw };
+  return { from: new Date(fromMs).toISOString(), to: new Date(toMs).toISOString(), source, severity, deviceAlias, appVersion, shiftCode, limit: limitRaw, offset: offsetRaw };
 }
 
 function prune(state: DurableObjectState): void {
@@ -102,7 +163,7 @@ export function initializeRuntimeLogSchema(state: DurableObjectState): void {
     CREATE TABLE IF NOT EXISTS runtime_log_buffer (
       log_id TEXT PRIMARY KEY,
       filename TEXT NOT NULL UNIQUE,
-      source TEXT NOT NULL CHECK (source IN ('WEB','ANDROID')),
+      source TEXT NOT NULL CHECK (source IN ('WEB','ANDROID','AGENT','MANAGER')),
       severity TEXT NOT NULL CHECK (severity IN ('INFO','ERROR')),
       generated_at TEXT NOT NULL,
       received_at TEXT NOT NULL,
@@ -232,15 +293,62 @@ export function initializeRuntimeLogSchema(state: DurableObjectState): void {
     // Explicit hold is the default-safe legal/incident override. Only a future
     // audited Core operation may set it; candidate selection always excludes it.
     ["r2_retention_hold", "INTEGER NOT NULL DEFAULT 0"],
+    // ROOT-side metadata index. Values are explicit sender facts or UNKNOWN;
+    // old rows and older senders adopt UNKNOWN without rewriting sealed content.
+    ["device_alias", "TEXT NOT NULL DEFAULT 'UNKNOWN'"],
+    ["app_version", "TEXT NOT NULL DEFAULT 'UNKNOWN'"],
+    ["shift_code", "TEXT NOT NULL DEFAULT 'UNKNOWN'"],
   ];
   for (const [name, definition] of r2Columns) {
     if (!columns.some((row) => row.name === name)) {
       state.storage.sql.exec(`ALTER TABLE runtime_log_buffer ADD COLUMN ${name} ${definition}`);
     }
   }
+  // The original source CHECK only allowed WEB/ANDROID. AGENT and MANAGER
+  // uploads therefore threw SQLITE_CONSTRAINT_CHECK before they could be
+  // archived. SQLite cannot alter a CHECK constraint, so rebuild the table
+  // once, preserving every row and index. New databases already use the
+  // widened constraint and skip this path.
+  widenRuntimeLogSourceConstraint(state);
   state.storage.sql.exec(
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_runtime_log_buffer_bundle_id ON runtime_log_buffer(bundle_id) WHERE bundle_id IS NOT NULL AND bundle_id <> ''",
   );
+}
+
+function widenRuntimeLogSourceConstraint(state: DurableObjectState): void {
+  const tableSql = String(state.storage.sql.exec<{ sql: string }>(
+    "SELECT sql FROM sqlite_master WHERE type='table' AND name='runtime_log_buffer' LIMIT 1",
+  ).toArray()[0]?.sql || "");
+  const legacyCheck = /\bsource\s+IN\s*\(\s*'WEB'\s*,\s*'ANDROID'\s*\)/i;
+  if (!legacyCheck.test(tableSql)) return;
+  const newTableSql = tableSql
+    .replace(/\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:["`\[]?)runtime_log_buffer(?:["`\]]?)/i, "CREATE TABLE runtime_log_buffer_source_tmp")
+    .replace(legacyCheck, "source IN ('WEB','ANDROID','AGENT','MANAGER')");
+  if (newTableSql === tableSql || !/source\s+IN\s*\(\s*'WEB'\s*,\s*'ANDROID'\s*,\s*'AGENT'\s*,\s*'MANAGER'\s*\)/i.test(newTableSql)) {
+    throw new Error("RUNTIME_LOG_SOURCE_MIGRATION_UNSUPPORTED");
+  }
+  const indexSql = state.storage.sql.exec<{ sql: string }>(
+    "SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name='runtime_log_buffer' AND sql IS NOT NULL",
+  ).toArray().map((row) => row.sql);
+  const migrate = () => {
+    state.storage.sql.exec("DROP TABLE IF EXISTS runtime_log_buffer_source_tmp");
+    state.storage.sql.exec("ALTER TABLE runtime_log_buffer RENAME TO runtime_log_buffer_legacy_source");
+    state.storage.sql.exec(newTableSql);
+    const columns = state.storage.sql.exec<{ name: string }>(
+      "PRAGMA table_info(runtime_log_buffer_source_tmp)",
+    ).toArray().map((row) => row.name);
+    if (!columns.includes("log_id") || !columns.includes("source") || !columns.includes("content_text")) {
+      throw new Error("RUNTIME_LOG_SOURCE_MIGRATION_INVALID");
+    }
+    const quoted = columns.map((name) => `"${name.replaceAll('"', '""')}"`).join(",");
+    state.storage.sql.exec(`INSERT INTO runtime_log_buffer_source_tmp (${quoted}) SELECT ${quoted} FROM runtime_log_buffer_legacy_source`);
+    state.storage.sql.exec("DROP TABLE runtime_log_buffer_legacy_source");
+    state.storage.sql.exec("ALTER TABLE runtime_log_buffer_source_tmp RENAME TO runtime_log_buffer");
+    for (const sql of indexSql) state.storage.sql.exec(sql);
+  };
+  const storage = state.storage as DurableObjectStorage & { transactionSync?: (callback: () => void) => void };
+  if (typeof storage.transactionSync === "function") storage.transactionSync(migrate);
+  else migrate();
 }
 
 /** Same bounded pending selection for legacy reads and a combined maintenance turn.
@@ -748,13 +856,15 @@ export async function handleRuntimeLogCoreRequest(
         });
       }
     }
+    const metadata = await runtimeLogMetadata(content, source);
     const logId = "local_" + crypto.randomUUID().replaceAll("-", "");
     state.storage.sql.exec(
       `INSERT INTO runtime_log_buffer (
          log_id, filename, source, severity, generated_at, received_at,
          size_bytes, content_text, bundle_id, r2_client_content_sha256, r2_actor_id,
-         r2_client_hash_verified, r2_verified_content_sha256, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+         r2_client_hash_verified, r2_verified_content_sha256, device_alias, app_version, shift_code,
+         created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
        ON CONFLICT(filename) DO UPDATE SET
          source = excluded.source,
          severity = excluded.severity,
@@ -762,6 +872,9 @@ export async function handleRuntimeLogCoreRequest(
          received_at = excluded.received_at,
          size_bytes = excluded.size_bytes,
          content_text = excluded.content_text,
+         device_alias = excluded.device_alias,
+         app_version = excluded.app_version,
+         shift_code = excluded.shift_code,
          updated_at = CURRENT_TIMESTAMP`,
       logId,
       filename,
@@ -776,6 +889,9 @@ export async function handleRuntimeLogCoreRequest(
       actorId || null,
       incomingHashVerified && clientContentSha256 ? 1 : 0,
       incomingHashVerified && clientContentSha256 ? clientContentSha256 : null,
+      metadata.deviceAlias,
+      metadata.appVersion,
+      metadata.shiftCode,
     );
     const row = state.storage.sql.exec<SqlRow>(
       `SELECT log_id, filename, source, severity, generated_at, received_at,
@@ -1324,15 +1440,15 @@ export async function handleRuntimeLogCoreRequest(
 
   if (request.method === "GET" && url.pathname === "/runtime-logs/root-r2/records") {
     const query = rootR2Query(url); if (!query) return response({ error: "INVALID_R2_QUERY" }, 400);
-    const rows = state.storage.sql.exec<SqlRow>("SELECT log_id,filename,source,severity,generated_at,received_at,size_bytes,r2_object_key,r2_sha256 FROM runtime_log_buffer WHERE r2_state='ARCHIVE_SYNCED' AND received_at >= ? AND received_at < ? AND (?='' OR source=?) AND (?='' OR severity=?) ORDER BY received_at DESC,log_id DESC LIMIT ? OFFSET ?", query.from, query.to, query.source, query.source, query.severity, query.severity, query.limit + 1, query.offset).toArray();
+    const rows = state.storage.sql.exec<SqlRow>("SELECT log_id,filename,source,severity,generated_at,received_at,size_bytes,r2_object_key,r2_sha256,device_alias,app_version,shift_code FROM runtime_log_buffer WHERE r2_state='ARCHIVE_SYNCED' AND received_at >= ? AND received_at < ? AND (?='' OR source=?) AND (?='' OR severity=?) AND (?='' OR COALESCE(device_alias,'UNKNOWN')=?) AND (?='' OR COALESCE(app_version,'UNKNOWN')=?) AND (?='' OR COALESCE(shift_code,'UNKNOWN')=?) ORDER BY received_at DESC,log_id DESC LIMIT ? OFFSET ?", query.from, query.to, query.source, query.source, query.severity, query.severity, query.deviceAlias, query.deviceAlias, query.appVersion, query.appVersion, query.shiftCode, query.shiftCode, query.limit + 1, query.offset).toArray();
     const visible = rows.slice(0, query.limit);
-    return response({ records: visible.map(row => ({ id: row.log_id, name: row.filename, source: row.source, severity: row.severity, generated_at: row.generated_at, received_at: row.received_at, content_size_bytes: Number(row.size_bytes || 0), content_sha256: row.r2_sha256, object_key: row.r2_object_key })), cursor: rows.length > query.limit ? String(query.offset + query.limit) : null });
+    return response({ records: visible.map(row => ({ id: row.log_id, name: row.filename, source: row.source, severity: row.severity, generated_at: row.generated_at, received_at: row.received_at, content_size_bytes: Number(row.size_bytes || 0), content_sha256: row.r2_sha256, object_key: row.r2_object_key, device_alias: row.device_alias, app_version: row.app_version, shift_code: row.shift_code })), cursor: rows.length > query.limit ? String(query.offset + query.limit) : null });
   }
 
   if (request.method === "GET" && /^\/runtime-logs\/root-r2\/records\/[a-z0-9_]+$/.test(url.pathname)) {
     const logId = url.pathname.split("/").pop() || ""; if (!LOCAL_ID_RE.test(logId)) return response({ error: "INVALID_RUNTIME_LOG_ID" }, 400);
-    const row = state.storage.sql.exec<SqlRow>("SELECT log_id,filename,source,severity,generated_at,received_at,size_bytes,r2_object_key,r2_sha256 FROM runtime_log_buffer WHERE log_id=? AND r2_state='ARCHIVE_SYNCED' LIMIT 1", logId).toArray()[0];
-    return row ? response({ record: { id: row.log_id, name: row.filename, source: row.source, severity: row.severity, generated_at: row.generated_at, received_at: row.received_at, content_size_bytes: Number(row.size_bytes || 0), content_sha256: row.r2_sha256, object_key: row.r2_object_key } }) : response({ error: "R2_LOG_NOT_FOUND" }, 404);
+    const row = state.storage.sql.exec<SqlRow>("SELECT log_id,filename,source,severity,generated_at,received_at,size_bytes,r2_object_key,r2_sha256,device_alias,app_version,shift_code FROM runtime_log_buffer WHERE log_id=? AND r2_state='ARCHIVE_SYNCED' LIMIT 1", logId).toArray()[0];
+    return row ? response({ record: { id: row.log_id, name: row.filename, source: row.source, severity: row.severity, generated_at: row.generated_at, received_at: row.received_at, content_size_bytes: Number(row.size_bytes || 0), content_sha256: row.r2_sha256, object_key: row.r2_object_key, device_alias: row.device_alias, app_version: row.app_version, shift_code: row.shift_code } }) : response({ error: "R2_LOG_NOT_FOUND" }, 404);
   }
 
   if (request.method === "POST" && url.pathname === "/runtime-logs/root-r2/export") {

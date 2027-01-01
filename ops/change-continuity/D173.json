@@ -3,16 +3,16 @@
  "project_key": "supra-inventory",
  "source_repo": "tamnv2/supra-inventory",
  "change_id": "D173",
- "working_branch": "docs/r2-step2-final-state-20270101",
- "pr": 1089,
+  "working_branch": "docs/r2-step2-final-state-20270101",
+  "pr": 1089,
  "accepted_base": "D171_LIMITED_OWNER_PASS",
  "last_checkpoint": {
-  "id": "D173-E562",
-  "date_vn": "2027-01-01",
-  "summary": "ROOT R2 ZIP export merged in PR #1102 and Beta Worker deployed from main 4759a199; live source/health/UI marker verified. Agent v204 and Android vc129 released. Launcher field release remains Owner-identity blocked; live ZIP, migration, CLI, six-source and field PASS pending; Agent EXE not Authenticode-signed.",
-  "status": "ROOT_WEB_ZIP_MERGED_AND_DEPLOYED__AGENT_V204_ANDROID_VC129_RELEASED__LAUNCHER_MANAGER_OWNER_BLOCKED__LIVE_ZIP_MIGRATION_CLI_SIX_SOURCE_FIELD_PENDING",
-  "branch": "docs/r2-step2-final-state-20270101",
-  "pr": null,
+    "id": "D173-E563",
+    "date_vn": "2027-01-01",
+    "summary": "R2 follow-up PRs #1104 (inventory) and #89 (launcher Manager app_version) are open. They fix the AGENT/MANAGER source SQL CHECK, add device_alias/app_version/shift_code to the ROOT metadata index and filters across Core/Worker/UI/ZIP/CLI, correct the Web R2 record key mapping, and send Manager app_version. Local tests/typecheck/build pass; CI and live ROOT verification pending. Owner-identity and ROOT-login blockers unchanged.",
+    "status": "PRS_OPEN__R2_SOURCE_CHECK_AND_METADATA__CI_PENDING__LIVE_ROOT_AND_LAUNCHER_OWNER_BLOCKED",
+    "branch": "fix/r2-log-source-check-20270101",
+  "pr": 1104,
   "field_pass": false,
   "owner_pass": false
  },
@@ -12774,8 +12774,26 @@
    ],
    "report": "docs/D173_R2_LOG_STEP2_R2_ONLY_20270101.md",
    "next_action": "Owner dispatches Launcher 0.4.24 field-test with actor tamnv2 (or explicitly authorizes a scoped identity change), performs real ROOT R2 browser ZIP and CLI checks without sharing capabilities, records six-source evidence and FIELD PASS, then final ALL/REQUIRED OTA and ROOT policy readback; Owner decides Agent EXE Authenticode capability.",
-   "evidence": "PR #1102; main 4759a199c1b1ec2570292de2fa00ebb0a1aba346; deploy run 53134167408; Worker version 22684309-3a54-48b6-b7ef-b14d0a9f5d8d; health 2027-01-01T11:49:54Z; Agent v204 and Android vc129 releases; live asset index-dReYQjVK.js."
-  }
+    "evidence": "PR #1102; main 4759a199c1b1ec2570292de2fa00ebb0a1aba346; deploy run 53134167408; Worker version 22684309-3a54-48b6-b7ef-b14d0a9f5d8d; health 2027-01-01T11:49:54Z; Agent v204 and Android vc129 releases; live asset index-dReYQjVK.js."
+   },
+   {
+    "id": "D173-E563",
+    "date_vn": "2027-01-01",
+    "kind": "TECHNICAL_FINDING",
+    "topic": "R2 runtime-log source CHECK and ROOT metadata index follow-up; PRs open, local tests pass, CI and live ROOT verification pending",
+    "status": "PRS_OPEN__R2_SOURCE_CHECK_AND_METADATA__CI_PENDING__LIVE_ROOT_AND_LAUNCHER_OWNER_BLOCKED",
+    "owner_approval": true,
+    "facts": [
+     "Real node:sqlite reproduction found WEB and ANDROID uploads returned 200 but AGENT and MANAGER failed with 'CHECK constraint failed: source IN (\"WEB\",\"ANDROID\")'. The routes and sourceOf already accepted all four sources; only runtime_log_buffer initialization was stale. initializeRuntimeLogSchema now creates the widened CHECK for new databases and rebuilds a legacy table once inside a transaction, preserving rows and indexes and remaining idempotent. service/tests/r2-log-source-check.test.mjs covers fresh DB, legacy rebuild, and metadata.",
+     "ROOT R2 index now stores device_alias, app_version and shift_code with NOT NULL DEFAULT UNKNOWN. device_alias is SHA-256 of source plus a raw device identifier already present in the sealed envelope and is never the raw value. app_version and shift_code are captured only from explicit sender fields (Web payload.web_version, Android/Launcher device version, Agent agent.app_version when present, Manager app_version, optional top-level fields). No free-form event parsing, no shift-rule changes, and old rows remain UNKNOWN. Manager 1.0.29 (still unreleased) now sends its Cargo version; Worker copies optional app_version/shift_code into the sealed envelope; Agent baseline was not changed per E539.",
+     "Core root-r2 records and Worker list/export now accept and return device_alias, app_version and shift_code filters; Web adds three filter inputs, displays the fields, passes them into ZIP export and includes them in manifest/summary; CLI exposes -Severity, -DeviceAlias, -AppVersion and -Shift. A real integration mismatch was also fixed: the Core/API record keys are id/name, but the Web consumed log_id/filename, which would have made the browser ZIP manifest lookup fail. Web now uses id/name.",
+     "Local verification: root R2 Node suites 32/32 PASS including the updated ZIP/UI markers; affected service tests 21/21 PASS including source/metadata 3/3; service and web tsc --noEmit RC0; Vite production build PASS (148 modules) with a workspace temp directory after the host esbuild temp-removal quirk. Launcher Manager cargo test also passed locally with RUSTFLAGS=-C debuginfo=0 to work around the known host MSVC D8050: lib 162 passed/2 ignored, bin 173 passed, PACK6 24 passed/1 ignored, v21 10 passed, 0 failed; ignored tests are not claimed. These are local test results, not PR CI, deployment or field evidence.",
+     "Inventory PR #1104 and launcher PR #89 are open; exact-head CI is pending. No merge, Beta deploy, client release, ROOT live query/ZIP/migration/CLI, six-source evidence, field PASS, Owner PASS, Stable change or D172 mutation was performed in this checkpoint. Launcher 0.4.24 / Manager 1.0.29 remain Owner-identity blocked (actor tamnv2supra vs required tamnv2); Agent EXE remains Authenticode NotSigned; no secrets were requested or read."
+    ],
+    "report": "docs/D173_R2_LOG_STEP2_R2_ONLY_20270101.md",
+    "next_action": "Wait for exact-head mandatory CI on inventory PR #1104 and launcher PR #89, repair failures, then use the guarded Beta deployment only after gates; live ROOT ZIP/migration/CLI remains Owner-session gated, Launcher/Manager release requires Owner actor tamnv2, and Agent EXE Authenticode needs an Owner decision.",
+    "evidence": "Inventory PR #1104 https://github.com/tamnv2/supra-inventory/pull/1104, branch fix/r2-log-source-check-20270101, base 17ad8b6e08dec3de6f07f4c84590ff5771a900ec; launcher PR #89 https://github.com/tamnv2/supra-pda-launcher/pull/89, branch fix/manager-r2-log-metadata-20270101, base d3fde4e217f16d8d7c1c3d7f603f97601a1a33a7; service/tests/r2-log-source-check.test.mjs; tests/r2-log-export-zip.test.mjs; tests/r2-log-readonly.test.mjs; local typecheck/build/cargo logs."
+   }
  ],
  "resume": {
   "approved": [

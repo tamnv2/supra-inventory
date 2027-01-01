@@ -32,6 +32,10 @@ type RuntimeLogBody = {
   content_sha256?: string;
   boundary_id?: string;
   trace_id?: string;
+  // Optional explicit sender facts for the ROOT R2 metadata index. Never
+  // inferred from log text; missing values are indexed as UNKNOWN by Core.
+  app_version?: string;
+  shift_code?: string;
   // Client-asserted original owner for immutable logs forwarded by a later
   // authenticated session on the same PDA. Never grants source-owner authority.
   origin_user_id?: string;
@@ -617,6 +621,8 @@ function logEnvelope(actor: RuntimeLogActor, body: RuntimeLogBody): {
   const boundaryId = /^[A-Za-z0-9._:-]{1,180}$/.test(suppliedBoundaryId) ? suppliedBoundaryId : "";
   const suppliedTraceId = String(body.trace_id || "").trim();
   const traceId = /^[A-Za-z0-9._:-]{1,180}$/.test(suppliedTraceId) ? suppliedTraceId : "";
+  const appVersion = String(body.app_version || "").trim().slice(0, 80);
+  const shiftCode = String(body.shift_code || "").trim().slice(0, 32);
   const clientContentSha256 = String(body.content_sha256 || "").trim().toLowerCase();
   const archiveReceiptV2 = Array.isArray(body.receipt_capabilities)
     && body.receipt_capabilities.includes("archive_receipt_v2")
@@ -649,6 +655,8 @@ function logEnvelope(actor: RuntimeLogActor, body: RuntimeLogBody): {
       display_name: scrubText(actor.display_name),
       role: scrubText(actor.role),
     },
+    ...(appVersion ? { app_version: scrubText(appVersion) } : {}),
+    ...(shiftCode ? { shift_code: scrubText(shiftCode) } : {}),
     device,
     payload: sanitize(body.payload),
     redaction: {
