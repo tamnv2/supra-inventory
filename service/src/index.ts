@@ -28,6 +28,7 @@ import { archiveStatus, runArchive } from "./archive";
 import { validateHrSheetSource } from "./hr-source";
 import { ROOT_LOG_LIMITS } from "./r2-log-readonly";
 import { listRuntimeLogs, readRuntimeLog, uploadRuntimeLog, uploadAgentRuntimeLog, probeLauncherArchiveFolder, resolveRuntimeLogDayForAgent, collectD173AgentDriveEvidence } from "./runtime-logs";
+import { readBoundedJsonBody } from "./runtime-log-payload";
 import { collectSystemStatus } from "./system-status";
 import { handleSystemResetApi } from "./system-reset";
 import { sendProjectEmail } from "./google-mail";
@@ -2830,11 +2831,16 @@ export default {
       }
 
       if (request.method === "POST" && url.pathname === "/api/logs/upload") {
-        let body: Record<string, unknown> = {};
-        try { body = (await request.json()) as Record<string, unknown>; } catch { body = {}; }
+        // A v2 client seals its own payload bytes, so the digest can only be
+        // re-checked against the payload member that actually arrived. The body
+        // is therefore read exactly once, as text, and kept for verification
+        // instead of being re-serialised from the parsed object.
+        const read = await readBoundedJsonBody(request);
+        if (read.tooLarge) return json({ error: "LOG_TOO_LARGE" }, 413);
+        const body = read.body;
         const user = await requireRuntimeLogUser(request, env, body);
         try {
-          return json(await uploadRuntimeLog(env, user, body));
+          return json(await uploadRuntimeLog(env, user, body, false, read.rawBodyText));
         } catch (error) {
           return json({ error: "LOG_UPLOAD_FAILED", message: error instanceof Error ? error.message : "log_upload_failed" }, 502);
         }

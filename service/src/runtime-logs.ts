@@ -1,3 +1,5 @@
+import { sha256Hex, verifySealedPayloadHash } from "./runtime-log-payload";
+
 interface RuntimeLogsEnv {
   INVENTORY_CORE?: DurableObjectNamespace;
   GOOGLE_DRIVE_OAUTH_CLIENT_ID?: string;
@@ -293,11 +295,6 @@ export async function probeRuntimeLogArchiveDestination(env: RuntimeLogsEnv): Pr
   } catch {
     return { oauth: "AVAILABLE", root: root.status, canonical_day: "CORE_CHECK_UNAVAILABLE", archive_date: archiveDate };
   }
-}
-
-async function sha256Hex(value: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 async function sha256Bytes(value: Uint8Array): Promise<string> {
@@ -729,16 +726,23 @@ export async function uploadRuntimeLog(
   actor: RuntimeLogActor,
   body: RuntimeLogBody,
   clientPayloadHashVerified = false,
+  rawBodyText: string | null = null,
 ): Promise<Record<string, unknown>> {
   const { source, severity, filename, generatedAt, receivedAt, content, bundleId, boundaryId, traceId, clientContentSha256, archiveReceiptV2 } = logEnvelope(actor, body);
-  // The client hash attests its exact pre-sanitization payload. The archived
-  // envelope keeps separate server raw/compressed hashes after redaction.
-  if (archiveReceiptV2 && !clientPayloadHashVerified
-      && await sha256Hex(JSON.stringify(body.payload ?? null)) !== clientContentSha256) {
-    throw new Error("RUNTIME_LOG_CONTENT_HASH_MISMATCH");
+  // The client hash attests its exact pre-sanitization payload bytes, and each
+  // source seals a different JSON text for the same value. The declaration is
+  // therefore checked against the payload member exactly as it arrived as well
+  // as against the parsed value's canonical text; a server re-serialisation on
+  // its own can never reproduce a Báo hàng org.json hash. The archived envelope
+  // keeps separate server raw/compressed hashes after redaction.
+  let payloadHashMatched = clientPayloadHashVerified;
+  if (archiveReceiptV2 && !payloadHashMatched) {
+    const verdict = await verifySealedPayloadHash(rawBodyText, body.payload ?? null, clientContentSha256);
+    if (verdict === "AMBIGUOUS") throw new Error("RUNTIME_LOG_PAYLOAD_MEMBER_AMBIGUOUS");
+    if (verdict === "MISMATCH") throw new Error("RUNTIME_LOG_CONTENT_HASH_MISMATCH");
+    payloadHashMatched = verdict === "RAW_MEMBER" || verdict === "CANONICAL_JSON";
   }
-  const payloadHashVerified = Boolean(archiveReceiptV2 && clientContentSha256
-    && (clientPayloadHashVerified || await sha256Hex(JSON.stringify(body.payload ?? null)) === clientContentSha256));
+  const payloadHashVerified = Boolean(archiveReceiptV2 && clientContentSha256 && payloadHashMatched);
   // Every intake gets an immutable R2 identity hash: the client-declared hash
   // when present (Launcher v1 keeps its opaque file hash for status lookup),
   // otherwise the server hash of the sealed envelope so non-v2 clients can be
@@ -841,7 +845,12 @@ export async function uploadAgentRuntimeLog(
   const firstAtMs = Number(rawBody.first_at_ms);
   const lastAtMs = Number(rawBody.last_at_ms);
   const supportsV2 = Array.isArray(rawBody.receipt_capabilities) && rawBody.receipt_capabilities.includes("archive_receipt_v2");
-  if (source !== "AGENT" || !/^[a-f0-9]{32,64}$/.test(bundleId) || !/^(?:session|crash|scheduled|manual|error)$/.test(kind)
+  // relay-agent/AgentLogUploadBridge.cs seals "checkpoint" at every schedule
+  // boundary and "recovery" after an unclean previous run, and NormalizeKind
+  // maps any other label to "checkpoint". Both are real Agent intakes: the
+  // Worker used to reject them, so a sealed bundle sat at the head of the
+  // 24-bundle spool and every later Agent log failed with HTTP 400 too.
+  if (source !== "AGENT" || !/^[a-f0-9]{32,64}$/.test(bundleId) || !/^(?:session|crash|scheduled|manual|error|checkpoint|recovery)$/.test(kind)
       || !originalFilename || originalFilename.length > 180 || !content || content.length > MAX_AGENT_LOG_CONTENT_CHARS
       || !/^[a-f0-9]{64}$/.test(contentSha256) || !Number.isSafeInteger(firstAtMs) || !Number.isSafeInteger(lastAtMs)
       || firstAtMs <= 0 || lastAtMs < firstAtMs || !supportsV2) {

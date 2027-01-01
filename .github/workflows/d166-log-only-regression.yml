@@ -43,6 +43,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Verify Worker runtime log upload contract
+        working-directory: service
+        run: node --no-warnings --test tests/r2-log-upload-contract.test.mjs
       - name: Verify Web TypeScript
         working-directory: web
         run: |
