@@ -2947,17 +2947,46 @@ export default {
 
       if (request.method === "POST" && url.pathname === "/api/root/r2-logs/export") {
         try {
-          const capability = await validateRootR2Capability(env, request); const body = await request.json().catch(() => ({})) as Record<string, unknown>;
-          const params = new URLSearchParams({ from: String(body.from || ""), to: String(body.to || ""), ...(body.source ? { source: String(body.source) } : {}), limit: "200" });
-          const page = await coreJson<{ records: Record<string, unknown>[] }>(env, "/runtime-logs/root-r2/records?" + params); const records = Array.isArray(page.records) ? page.records : [];
-          const chunks: Record<string, unknown>[][] = []; let chunk: Record<string, unknown>[] = []; let chunkBytes = 0; let total = 0;
-          // Verify each object now, but persist only Core-owned metadata. Chunk reads resolve again
-          // after revocation checks, so this never builds an export ZIP or full export in memory.
-          for (const record of records) { const bytes = await r2LogObjectBody(env, record); if (total + bytes.byteLength > ROOT_LOG_LIMITS.maxExportBytes) throw new Error("EXPORT_BYTE_LIMIT"); if (chunk.length && chunkBytes + bytes.byteLength > ROOT_LOG_LIMITS.maxChunkBytes) { chunks.push(chunk); chunk = []; chunkBytes = 0; } chunk.push(record); chunkBytes += bytes.byteLength; total += bytes.byteLength; }
-          if (chunk.length) chunks.push(chunk); const exportId = crypto.randomUUID(); const expiresAt = new Date(Date.now() + ROOT_LOG_LIMITS.maxCapabilityTtlMs).toISOString();
-          const manifest = { version: 2, export_id: exportId, expires_at: expiresAt, selected_records: records.map(r2LogPublicRecord), chunk_count: chunks.length, content_bytes: total };
+          const capability = await validateRootR2Capability(env, request);
+          const body = await request.json().catch(() => ({})) as Record<string, unknown>;
+          const from = String(body.from || "");
+          const to = String(body.to || "");
+          const source = String(body.source || "").trim().toUpperCase();
+          const severity = String(body.severity || "").trim().toUpperCase();
+          if (!from || !to) return json({ error: "INVALID_R2_EXPORT_QUERY" }, 400);
+          const records: Record<string, unknown>[] = [];
+          let cursor = "";
+          for (let pageNo = 0; pageNo < 10; pageNo += 1) {
+            const params = new URLSearchParams({ from, to, limit: "200" });
+            if (source) params.set("source", source);
+            if (severity) params.set("severity", severity);
+            if (cursor) params.set("cursor", cursor);
+            const page = await coreJson<{ records: Record<string, unknown>[]; cursor: string | null }>(env, "/runtime-logs/root-r2/records?" + params.toString());
+            const pageRecords = Array.isArray(page.records) ? page.records : [];
+            records.push(...pageRecords);
+            if (records.length > ROOT_LOG_LIMITS.maxRecords) throw new Error("EXPORT_RECORD_LIMIT");
+            if (!page.cursor) { cursor = ""; break; }
+            cursor = String(page.cursor);
+            if (pageNo === 9) throw new Error("EXPORT_RECORD_LIMIT");
+          }
+          const chunks: Record<string, unknown>[][] = [];
+          let chunk: Record<string, unknown>[] = [];
+          let chunkBytes = 0;
+          let total = 0;
+          // Verify every object now, but persist only Core-owned metadata. Chunk reads resolve
+          // again after revocation checks, so this never builds an export ZIP or full export in memory.
+          for (const record of records) {
+            const bytes = await r2LogObjectBody(env, record);
+            if (total + bytes.byteLength > ROOT_LOG_LIMITS.maxExportBytes) throw new Error("EXPORT_BYTE_LIMIT");
+            if (chunk.length && chunkBytes + bytes.byteLength > ROOT_LOG_LIMITS.maxChunkBytes) { chunks.push(chunk); chunk = []; chunkBytes = 0; }
+            chunk.push(record); chunkBytes += bytes.byteLength; total += bytes.byteLength;
+          }
+          if (chunk.length) chunks.push(chunk);
+          const exportId = crypto.randomUUID();
+          const expiresAt = new Date(Date.now() + ROOT_LOG_LIMITS.maxCapabilityTtlMs).toISOString();
+          const manifest = { version: 2, export_id: exportId, generated_at: new Date().toISOString(), timezone: "Asia/Ho_Chi_Minh", query: { from, to, source, severity }, expires_at: expiresAt, selected_records: records.map(r2LogPublicRecord), chunk_count: chunks.length, content_bytes: total, complete: true, failures: [] as string[] };
           await coreJson(env, "/runtime-logs/root-r2/export", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ export_id: exportId, capability_id: capability.capability_id, actor_id: capability.actor_id, expires_at: expiresAt, manifest, chunks }) });
-          await auditRootR2Log(env, capability, "EXPORT", exportId, params.toString(), records.length, total);
+          await auditRootR2Log(env, capability, "EXPORT", exportId, JSON.stringify({ from, to, source, severity }), records.length, total);
           return json({ ...manifest, manifest_url: "/api/root/r2-logs/export/" + exportId, chunk_url_template: "/api/root/r2-logs/export/" + exportId + "/chunk/{index}" }, 201);
         } catch (error) { if (error instanceof Response) return error; return json({ error: error instanceof Error ? error.message : "R2_EXPORT_FAILED" }, 502); }
       }

@@ -18,6 +18,7 @@ import "./d173-tabler.css";
 import "./d173-overview.css";
 import { firebaseReady } from "./firebase";
 import QRCode from "qrcode";
+import { createZip, encodeJson, sha256HexBytes, sha256HexText, type ZipFile } from "./zip-export";
 import {
   applyHrPickerSync,
   applyHrWebInput,
@@ -47,6 +48,9 @@ import {
   getRuntimeLogs,
   getRootR2LogRecord,
   getRootR2Logs,
+  createRootR2LogExport,
+  getRootR2LogExportChunk,
+  revokeRootR2LogExport,
   getLauncherLogDiagnostics,
   getSystemResetPreview,
   requestSystemResetChallenge,
@@ -544,6 +548,9 @@ let launcherLogDiagnostics: LauncherLogDiagnostics | null = null;
 let rootR2Logs: RootR2LogRecord[] = [];
 let rootR2LogDetail: unknown | null = null;
 let rootR2LogStatus = "Chưa tải kho lưu trữ R2.";
+let rootR2SourceFilter = "";
+let rootR2SeverityFilter = "";
+let rootR2ExportStatus = "Chưa xuất ZIP.";
 const RUNTIME_LOG_PAGE_SIZE = 50;
 let runtimeLogPageTokens: string[] = [""];
 let runtimeLogPageIndex = 0;
@@ -774,6 +781,24 @@ function apiRange(from: string, to: string): { from: string; to: string } {
   const b = new Date(`${to}T00:00:00+07:00`);
   if (Number.isNaN(a.getTime()) || Number.isNaN(b.getTime()) || a > b) throw new Error("Khoảng ngày không hợp lệ.");
   return { from: a.toISOString(), to: new Date(b.getTime() + 86_400_000).toISOString() };
+}
+
+function rootR2ExportRange(): { from: string; to: string } {
+  const range = apiRange(logFrom, logTo);
+  if (Date.parse(range.to) - Date.parse(range.from) > 31 * 86_400_000) throw new Error("Kho R2 chỉ cho phép cửa sổ tối đa 31 ngày.");
+  return range;
+}
+
+function downloadZipBytes(bytes: Uint8Array, filename: string): void {
+  const blob = new Blob([bytes.slice()], { type: "application/zip" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function ensureToastRoot(): HTMLElement {
@@ -3002,8 +3027,16 @@ function renderLogs(): string {
     </form>
     ${rootR2Active ? `
       <article class="ops-panel" aria-labelledby="root-r2-log-title">
-        <div class="ops-panel-title"><div><h3 id="root-r2-log-title">Kho log R2 riêng</h3><p>Quyền đọc ngắn hạn, gắn với phiên ROOT. Không hiển thị khoá đối tượng hay mã quyền.</p></div><button type="button" class="secondary" id="refresh-root-r2-logs">Tải lại</button></div>
+        <div class="ops-panel-title"><div><h3 id="root-r2-log-title">Kho log R2 riêng</h3><p>Quyền đọc ngắn hạn, gắn với phiên ROOT. Không hiển thị khoá đối tượng hay mã quyền.</p></div><div class="user-row-actions"><button type="button" class="secondary" id="refresh-root-r2-logs">Tải lại</button><button type="button" class="secondary" id="export-root-r2-logs">Tải ZIP R2</button></div></div>
+        <div class="toolbar" aria-label="Bộ lọc xuất R2">
+          <label>Nguồn<select id="root-r2-source-filter"><option value="">Tất cả nguồn</option>${["WEB", "ANDROID", "AGENT", "LAUNCHER", "MANAGER"].map((value) => `<option value="${value}" ${rootR2SourceFilter === value ? "selected" : ""}>${value}</option>`).join("")}</select></label>
+          <label>Mức độ<select id="root-r2-severity-filter"><option value="">Tất cả mức độ</option><option value="INFO" ${rootR2SeverityFilter === "INFO" ? "selected" : ""}>Thông tin</option><option value="ERROR" ${rootR2SeverityFilter === "ERROR" ? "selected" : ""}>Lỗi</option></select></label>
+        </div>
         <p class="muted" role="status" aria-live="polite">${esc(rootR2LogStatus)}</p>
+        <p class="muted" role="status" aria-live="polite">${esc(rootR2ExportStatus)}</p>
+        <p class="muted">Xuất ZIP theo ngày Việt Nam, nguồn, mức độ; tối đa 2.000 log/10 MB, quyền 15 phút.</p>
+        <p class="muted">ZIP có manifest, summary, chunk; tạo tại trình duyệt, thu hồi sau tải.</p>
+        <p class="muted">Chỉ mục R2 chưa có trường thiết bị, phiên bản hay ca.</p>
         <div class="log-list">${rootR2Logs.length ? rootR2Logs.map((item) => `<button type="button" class="log-row" data-root-r2-log="${esc(item.log_id)}"><span class="log-severity ${item.severity === "ERROR" ? "error" : "info"}">${item.severity === "ERROR" ? "Lỗi" : "Thông tin"}</span><div><strong>${esc(item.source)} · ${esc(item.filename)}</strong><small>${esc(fmt(item.received_at))} · ${Math.max(1, Math.round(item.content_size_bytes / 1024))} KB</small></div></button>`).join("") : `<div class="ops-empty">Chưa có log R2 trong khoảng đã chọn.</div>`}</div>
         <pre class="log-content">${rootR2LogDetail ? esc(JSON.stringify(rootR2LogDetail, null, 2)) : "Chọn một log để xem nội dung đã xác minh."}</pre>
       </article>
@@ -4479,11 +4512,11 @@ async function loadLogs(): Promise<void> {
     if (profile?.role !== "ROOT" || profile?.base_role !== "ROOT") return;
     rootR2LogStatus = "Đang tải danh sách R2 đã xác minh…";
     markWebUpdateReceived();
-    const range = apiRange(logFrom, logTo);
-    const result = await getRootR2Logs(range.from, range.to);
+    const range = rootR2ExportRange();
+    const result = await getRootR2Logs(range.from, range.to, rootR2SourceFilter, rootR2SeverityFilter);
     if (generation !== sessionViewGeneration || userId !== (profile?.user_id || "")) return;
     rootR2Logs = result.records;
-    rootR2LogStatus = `Đã tải ${result.records.length} log R2 đã xác minh.`;
+    rootR2LogStatus = `Đã tải ${result.records.length} log R2 đã xác minh (tối đa 100 trong danh sách).`;
     markWebUpdateReceived();
     return;
   }
@@ -5139,6 +5172,131 @@ function bindSection(): void {
     });
   }));
   document.querySelector<HTMLButtonElement>("#refresh-root-r2-logs")?.addEventListener("click", () => void run(loadLogs));
+  document.querySelector<HTMLSelectElement>("#root-r2-source-filter")?.addEventListener("change", (event) => {
+    rootR2SourceFilter = (event.currentTarget as HTMLSelectElement).value;
+    rootR2LogDetail = null;
+    void run(loadLogs);
+  });
+  document.querySelector<HTMLSelectElement>("#root-r2-severity-filter")?.addEventListener("change", (event) => {
+    rootR2SeverityFilter = (event.currentTarget as HTMLSelectElement).value;
+    rootR2LogDetail = null;
+    void run(loadLogs);
+  });
+  document.querySelector<HTMLButtonElement>("#export-root-r2-logs")?.addEventListener("click", () => void run(async () => {
+    if (profile?.role !== "ROOT" || profile?.base_role !== "ROOT") throw new Error("Chỉ ROOT được xuất ZIP R2.");
+    const range = rootR2ExportRange();
+    let exportId = "";
+    let revokeWarning = "";
+    rootR2ExportStatus = "Đang lập kế hoạch xuất ZIP R2…";
+    markWebUpdateReceived();
+    try {
+      const manifest = await createRootR2LogExport({
+        from: range.from,
+        to: range.to,
+        ...(rootR2SourceFilter ? { source: rootR2SourceFilter } : {}),
+        ...(rootR2SeverityFilter ? { severity: rootR2SeverityFilter } : {}),
+      });
+      exportId = manifest.export_id;
+      if (manifest.complete === false || (manifest.failures?.length ?? 0) > 0) {
+        throw new Error(`Bản xuất R2 chưa đầy đủ: ${manifest.failures?.join(", ") || "máy chủ đánh dấu partial"}`);
+      }
+      if (manifest.version !== 2 || !Array.isArray(manifest.selected_records)) throw new Error("Hợp đồng manifest xuất R2 không hợp lệ.");
+      const metadata = new Map(manifest.selected_records.map((record) => [record.log_id, record]));
+      const chunkFiles: ZipFile[] = [];
+      const summaryBySource: Record<string, number> = {};
+      const summaryBySeverity: Record<string, number> = {};
+      const fileSummaries: Array<{ name: string; records: number; bytes: number; sha256: string }> = [];
+      let exportedRecords = 0;
+      let exportedBytes = 0;
+      for (let index = 0; index < manifest.chunk_count; index += 1) {
+        rootR2ExportStatus = `Đang tải phần ${index + 1}/${manifest.chunk_count}…`;
+        markWebUpdateReceived();
+        const chunk = await getRootR2LogExportChunk(manifest.export_id, index);
+        if (!Array.isArray(chunk.records)) throw new Error("Phần xuất R2 không hợp lệ.");
+        const rows: Array<Record<string, unknown>> = [];
+        for (const item of chunk.records) {
+          if (typeof item.body !== "string") throw new Error("Nội dung log R2 không phải văn bản UTF-8.");
+          const record = metadata.get(item.id);
+          if (!record) throw new Error("Có log trong phần xuất không nằm trong manifest.");
+          const bodyBytes = new TextEncoder().encode(item.body);
+          if (bodyBytes.byteLength !== record.content_size_bytes) throw new Error(`Sai kích thước log ${record.log_id}.`);
+          if (await sha256HexText(item.body) !== record.content_sha256.toLowerCase()) throw new Error(`Sai SHA-256 log ${record.log_id}.`);
+          exportedRecords += 1;
+          exportedBytes += bodyBytes.byteLength;
+          summaryBySource[record.source] = (summaryBySource[record.source] || 0) + 1;
+          summaryBySeverity[record.severity] = (summaryBySeverity[record.severity] || 0) + 1;
+          rows.push({ ...record, body: item.body });
+        }
+        const data = encodeJson({ chunk_index: index, records: rows });
+        const sha256 = await sha256HexBytes(data);
+        chunkFiles.push({ name: `chunk-${index}.json`, data });
+        fileSummaries.push({ name: `chunk-${index}.json`, records: rows.length, bytes: data.byteLength, sha256 });
+      }
+      if (exportedRecords !== manifest.selected_records.length || exportedBytes !== manifest.content_bytes) throw new Error("Sai số lượng hoặc dung lượng log so với manifest.");
+      const generatedAt = new Date().toISOString();
+      const exportWarnings = [
+        "Chỉ mục R2 hiện chỉ có ngày, nguồn và mức độ; chưa có trường thiết bị, phiên bản ứng dụng hay ca.",
+        "ZIP được tạo cục bộ tại trình duyệt; liên kết xuất bị thu hồi sau khi tải.",
+      ];
+      const manifestFile = encodeJson({
+        ...manifest,
+        complete: true,
+        failures: [],
+        warnings: exportWarnings,
+        exported_at: generatedAt,
+        exported_by: "ROOT_WEB",
+        generator: "supra-inventory web R2 log export",
+        files: fileSummaries,
+        hash_algorithm: "SHA-256",
+        body_encoding: "utf-8",
+      });
+      const manifestSha256 = await sha256HexBytes(manifestFile);
+      const summaryFile = encodeJson({
+        version: 2,
+        export_id: manifest.export_id,
+        generated_at: generatedAt,
+        timezone: "Asia/Ho_Chi_Minh",
+        query: manifest.query || { from: range.from, to: range.to, source: rootR2SourceFilter, severity: rootR2SeverityFilter },
+        selected_records: manifest.selected_records.length,
+        exported_records: exportedRecords,
+        content_bytes: exportedBytes,
+        chunk_count: manifest.chunk_count,
+        by_source: summaryBySource,
+        by_severity: summaryBySeverity,
+        complete: true,
+        failures: [],
+        warnings: exportWarnings,
+        manifest_sha256: manifestSha256,
+        files: fileSummaries,
+      });
+      const zip = createZip([
+        { name: "manifest.json", data: manifestFile },
+        { name: "summary.json", data: summaryFile },
+        ...chunkFiles,
+      ]);
+      const safeFrom = logFrom.replaceAll("-", "");
+      const safeTo = logTo.replaceAll("-", "");
+      downloadZipBytes(zip, `supra-r2-logs-${safeFrom}-${safeTo}-${manifest.export_id.slice(0, 8)}.zip`);
+      rootR2ExportStatus = `Đã tạo ZIP ${exportedRecords} log, ${exportedBytes} byte, ${manifest.chunk_count} phần; manifest/summary và SHA-256 từng log đã được kiểm tra.`;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Không tạo được ZIP R2.";
+      rootR2ExportStatus = `Không tạo được ZIP đầy đủ: ${message}`;
+      throw error;
+    } finally {
+      if (exportId) {
+        try {
+          const revoked = await revokeRootR2LogExport(exportId, "ROOT_WEB_ZIP_DOWNLOADED");
+          if (revoked.revoked === false) revokeWarning = "Máy chủ báo liên kết xuất chưa bị thu hồi.";
+        } catch (error) {
+          revokeWarning = `Chưa thu hồi được liên kết xuất: ${error instanceof Error ? error.message : "lỗi không xác định"}.`;
+        }
+      }
+      if (revokeWarning) {
+        rootR2ExportStatus = `${rootR2ExportStatus} ${revokeWarning}`;
+      }
+      markWebUpdateReceived();
+    }
+  }));
   document.querySelectorAll<HTMLButtonElement>("[data-root-r2-log]").forEach((button) => button.addEventListener("click", () => {
     const logId = String(button.dataset.rootR2Log || "");
     if (!logId) return;
@@ -5158,6 +5316,10 @@ function bindSection(): void {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) ||
       from > to || to > dateDaysAgo(0) || Date.parse(to) - Date.parse(from) > 365 * 86_400_000) {
       setNotice("warning", "Chọn ngày bắt đầu/kết thúc hợp lệ, không vượt quá hôm nay.");
+      return;
+    }
+    if (logView === "R2" && Date.parse(to) - Date.parse(from) + 86_400_000 > 31 * 86_400_000) {
+      setNotice("warning", "Kho R2 chỉ cho phép tối đa 31 ngày.");
       return;
     }
     logFrom = from; logTo = to;
