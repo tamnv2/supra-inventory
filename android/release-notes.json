@@ -1,8 +1,7 @@
 {
   "schema_version": 1,
   "release_notes": [
-    "vc128: Gửi bù log còn tồn trên cùng PDA khi đăng nhập tài khoản mới; vẫn lưu đúng nguồn log ban đầu.",
-    "vc128: Bảo vệ log bằng Android Keystore, chống gửi trùng và khôi phục sau mất mạng, tắt máy.",
-    "vc128: Giữ nghiệp vụ Picker, Reporter và các luồng xác nhận không thay đổi."
+    "vc129: Log chẩn đoán được lưu trữ riêng tư trên Cloudflare R2 thay vì Google Drive; không thay đổi nghiệp vụ Báo hàng.",
+    "vc129: Tương thích phản hồi lưu trữ v2, giữ log khi chưa xác minh và chỉ xóa sau khi xác nhận đã lưu."
   ]
 }

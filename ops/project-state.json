@@ -12,26 +12,68 @@
     "stable": "OWNER_GATED"
   },
   "d173_e551_hy1": {
-   "summary": "Agent203 repairs stale HY1 PRIMARY status, grants exact admin/tamnv2/vps Agent operators API/Website choice, and improves VPS OTP delivery with a secret-backed one-use time code as an optional Agent-only recovery credential. Owner approves scoped Worker and Agent Beta OTA after CI; no predictable HHmm bypass.",
-   "status": "AGENT203_BETA_WORKER_AND_OTA_VERIFIED__FIELD_OWNER_PENDING",
-   "pr": 1089,
-   "branch": "fix/d173-e551-agent203-vps-auth",
-   "owner_code_approved": true,
-   "owner_release_approved": true,
-   "owner_worker_approved": true,
-   "target_version": 203,
-   "totp_setup": "OPTIONAL_OWNER_SECRET_ENROLLMENT_PENDING__FAIL_CLOSED",
-   "prior_worker_source": "424b4c8c197708a9e8ea6b1b8c707bddf5a7d11e",
-   "beta_ota": {"run":52748196416,"source":"aeb635b4a35f505948fd8d4cc394fe72dca42efd","tag":"relay-agent-v203","sha256":"fc5fe38d86166bcfc32312e991cd6a02d4acf70f205477278448e42a2daad447","host_build":14},
-   "worker_receipt": {"run":52747874068,"source":"aeb635b4a35f505948fd8d4cc394fe72dca42efd","prior_source":"424b4c8c197708a9e8ea6b1b8c707bddf5a7d11e","health":"PASS","totp_setup":"OWNER_SECRET_ENROLLMENT_PENDING"},
-   "prior_beta_ota": {"run":52739548181,"source":"9627ebeeaa9ac9a6af0a7f2a56877da2c151d3ea","tag":"relay-agent-v202","sha256":"f3a387201f8c95d7a292ae57790e1d1635ba405b35d0fe39c491d71dcd1a6481","host_build":14},
-   "v201_beta_ota": {"run":52665070734,"source":"862af807d77c56882984c0fea325f90ee47c60d9","tag":"relay-agent-v201","sha256":"a4d0d8327d84ca5727ba1a81b7723b5705c260ba5efa15d4ebd456d44324978b","host_build":14},
-   "v200_beta_ota": {"run": 52628205238, "source": "b59005fc3fbad01c507634a7e20e015d4019de7c", "tag": "relay-agent-v200", "sha256": "467f48d553f8a6083789dd395d1e745792f140e1ca52f76087eddded2ad3e857", "host_build": 14},
-   "v199_beta_ota": {"run": 52573724659, "source": "fa0eaf99cd34599cd52f96b22578c37ee420e361", "tag": "relay-agent-v199", "sha256": "834c037d4fcb6f85c0d65babef36a7e19681b40a8b204a8a83d0b1e43d8ae507", "host_build": 14},
-   "v198_beta_ota": {"run": 52569237028, "source": "77abef31229a6ca9b530c7179ca9c9f67bd81d8f", "tag": "relay-agent-v198", "sha256": "6abbea3e9286accd44cdb22bc0212e92074f81a2448ac4cb4fb94e805dbffe57", "host_build": 14},
-   "base": "f36df74d83accde3231e3be81bc597912cdf0330",
-   "owner_pass": false,
-   "field_pass": false
+    "summary": "Agent203 repairs stale HY1 PRIMARY status, grants exact admin/tamnv2/vps Agent operators API/Website choice, and improves VPS OTP delivery with a secret-backed one-use time code as an optional Agent-only recovery credential. Owner approves scoped Worker and Agent Beta OTA after CI; no predictable HHmm bypass.",
+    "status": "AGENT203_BETA_WORKER_AND_OTA_VERIFIED__FIELD_OWNER_PENDING",
+    "pr": 1089,
+    "branch": "fix/d173-e551-agent203-vps-auth",
+    "owner_code_approved": true,
+    "owner_release_approved": true,
+    "owner_worker_approved": true,
+    "target_version": 203,
+    "totp_setup": "OPTIONAL_OWNER_SECRET_ENROLLMENT_PENDING__FAIL_CLOSED",
+    "prior_worker_source": "424b4c8c197708a9e8ea6b1b8c707bddf5a7d11e",
+    "beta_ota": {
+      "run": 52748196416,
+      "source": "aeb635b4a35f505948fd8d4cc394fe72dca42efd",
+      "tag": "relay-agent-v203",
+      "sha256": "fc5fe38d86166bcfc32312e991cd6a02d4acf70f205477278448e42a2daad447",
+      "host_build": 14
+    },
+    "worker_receipt": {
+      "run": 52747874068,
+      "source": "aeb635b4a35f505948fd8d4cc394fe72dca42efd",
+      "prior_source": "424b4c8c197708a9e8ea6b1b8c707bddf5a7d11e",
+      "health": "PASS",
+      "totp_setup": "OWNER_SECRET_ENROLLMENT_PENDING"
+    },
+    "prior_beta_ota": {
+      "run": 52739548181,
+      "source": "9627ebeeaa9ac9a6af0a7f2a56877da2c151d3ea",
+      "tag": "relay-agent-v202",
+      "sha256": "f3a387201f8c95d7a292ae57790e1d1635ba405b35d0fe39c491d71dcd1a6481",
+      "host_build": 14
+    },
+    "v201_beta_ota": {
+      "run": 52665070734,
+      "source": "862af807d77c56882984c0fea325f90ee47c60d9",
+      "tag": "relay-agent-v201",
+      "sha256": "a4d0d8327d84ca5727ba1a81b7723b5705c260ba5efa15d4ebd456d44324978b",
+      "host_build": 14
+    },
+    "v200_beta_ota": {
+      "run": 52628205238,
+      "source": "b59005fc3fbad01c507634a7e20e015d4019de7c",
+      "tag": "relay-agent-v200",
+      "sha256": "467f48d553f8a6083789dd395d1e745792f140e1ca52f76087eddded2ad3e857",
+      "host_build": 14
+    },
+    "v199_beta_ota": {
+      "run": 52573724659,
+      "source": "fa0eaf99cd34599cd52f96b22578c37ee420e361",
+      "tag": "relay-agent-v199",
+      "sha256": "834c037d4fcb6f85c0d65babef36a7e19681b40a8b204a8a83d0b1e43d8ae507",
+      "host_build": 14
+    },
+    "v198_beta_ota": {
+      "run": 52569237028,
+      "source": "77abef31229a6ca9b530c7179ca9c9f67bd81d8f",
+      "tag": "relay-agent-v198",
+      "sha256": "6abbea3e9286accd44cdb22bc0212e92074f81a2448ac4cb4fb94e805dbffe57",
+      "host_build": 14
+    },
+    "base": "f36df74d83accde3231e3be81bc597912cdf0330",
+    "owner_pass": false,
+    "field_pass": false
   },
   "parallel_pda_v21_backend": {
     "date_vn": "2026-12-24",
@@ -17225,63 +17267,104 @@
     "risk_and_next_action": "The existing Manager sender must retain only its caller-provided PDA Manager session bearer and delete spool files only on a complete terminal receipt. Await exact-head PR CI and protected review; do not merge, dispatch, deploy, issue credentials, or claim client OTA/field/Owner PASS."
   },
   "d173_r2_log_step2_20270101": {
-   "summary": "Owner Step 2/3 R2 log integration: R2-only Beta Worker path, Launcher/Manager receipt-v2 clients, v1 compatibility, historical Drive writers removed; source/docs checkpoint pending final CI, deploy, migration, six-source evidence, and four-app OTA.",
-   "status": "SOURCE_CANDIDATE_LOCAL_TEST_PASS__CHECKPOINT_COMMIT__EXACT_HEAD_CI_AND_DEPLOY_PENDING",
-   "owner_authorized": true,
-   "report": "docs/D173_R2_LOG_STEP2_R2_ONLY_20270101.md",
-   "source_prs": {
-    "inventory": {
-     "number": 1098,
-     "branch": "fix/r2-step2-integration-20270101",
-     "source_commit": "f0df645f253779bd1890192080d4f0e9d09b520e"
+    "summary": "Owner Step 2/3 R2 log integration: R2-only Beta Worker deployed at 58824bbd; Launcher/Manager receipt-v2 clients in PR #88; Agent v204 and Android vc129 release inputs prepared; migration, ZIP/CLI, six-source field evidence, and OTA pending.",
+    "status": "BETA_DEPLOYED__LAUNCHER_CI_PARTIAL__CLIENT_VERSION_BUMPS_PREPARED__MIGRATION_ZIP_SIX_SOURCE_AND_OTA_PENDING",
+    "owner_authorized": true,
+    "report": "docs/D173_R2_LOG_STEP2_R2_ONLY_20270101.md",
+    "source_prs": {
+      "inventory": {
+        "number": 1098,
+        "branch": "fix/r2-step2-integration-20270101",
+        "source_commit": "f0df645f253779bd1890192080d4f0e9d09b520e"
+      },
+      "launcher": {
+        "number": 88,
+        "branch": "fix/r2-step2-integration-20270101",
+        "head": "20536c7a323d7ed4f6e932dd457d7d9cc9b2e0f8",
+        "supersedes": [
+          86,
+          87
+        ],
+        "ci_at_20536c7": {
+          "build": "PASS",
+          "managed_emulators": "4/4 PASS",
+          "manager_core": "in progress at checkpoint"
+        }
+      }
     },
-    "launcher": {
-     "number": 88,
-     "branch": "fix/r2-step2-integration-20270101",
-     "head": "20536c7a323d7ed4f6e932dd457d7d9cc9b2e0f8",
-     "supersedes": [
-      86,
-      87
-     ]
-    }
-   },
-   "baseline_live_beta": {
-    "source_commit": "3e127b59ea74e484ac7277a2a497be235f97bc16",
-    "health_http": 200,
-    "environment": "beta",
-    "storage_schema": 17,
-    "operational_v2_schema": 7,
-    "observed_at_utc": "2027-01-01T10:59:21Z"
-   },
-   "tests": {
-    "inventory_node": "155/155 PASS",
-    "inventory_typecheck": "RC 0",
-    "inventory_guards": "secret guard, snapshot/command/background regressions, daily-usage 10/10 PASS",
-    "launcher_focused_junit": "13/13 PASS (12 queue + 1 HTTP boundary)",
-    "launcher_safety_guard": "PASS after v2 assertion update",
-    "manager_rust_local": "BLOCKED: MSVC cl D8050 building ring v0.17.14; manager-core CI required"
-   },
-   "deploy": "PENDING",
-   "migration": "PENDING",
-   "six_source_evidence": "PENDING",
-   "releases": {
-    "agent": "PENDING",
-    "manager": "PENDING",
-    "launcher": "PENDING",
-    "bao_hang": "PENDING"
-   },
-   "field_pass": false,
-   "owner_pass": false,
-   "stable": "OWNER_GATED",
-   "d172": "INDEPENDENT_HOLD",
-   "historical_guard_failures": [
-    "E551 compare-contracts",
-    "PDA relay exact PR",
-    "E175 source-and-d172",
-    "E127 code-only",
-    "scoped-auth",
-    "code-only-contracts",
-    "native-agent196"
-   ]
+    "baseline_live_beta": {
+      "source_commit": "3e127b59ea74e484ac7277a2a497be235f97bc16",
+      "health_http": 200,
+      "environment": "beta",
+      "storage_schema": 17,
+      "operational_v2_schema": 7,
+      "observed_at_utc": "2027-01-01T10:59:21Z"
+    },
+    "tests": {
+      "inventory_node": "155/155 PASS",
+      "inventory_typecheck": "RC 0",
+      "inventory_guards": "secret guard, snapshot/command/background regressions, daily-usage 10/10 PASS",
+      "launcher_focused_junit": "13/13 PASS (12 queue + 1 HTTP boundary)",
+      "launcher_safety_guard": "PASS after v2 assertion update",
+      "manager_rust_local": "BLOCKED: MSVC cl D8050 building ring v0.17.14; manager-core CI required",
+      "launcher_full_debug_unit": "132/132 PASS (21 classes)",
+      "manager_ci": "manager-core pending; local Rust blocked by host MSVC D8050"
+    },
+    "deploy": "PENDING",
+    "migration": "PENDING_OFFICIAL_ROOT_CAPABILITY",
+    "six_source_evidence": "PENDING_REAL_UPLOADS_AND_CLASSIFICATION",
+    "releases": {
+      "agent": "PENDING_DISPATCH",
+      "android": "PENDING_DISPATCH",
+      "launcher": "PENDING_PR_MERGE_AND_FIELD_GATE",
+      "manager": "PENDING_PR_MERGE_AND_UI_GATE"
+    },
+    "field_pass": false,
+    "owner_pass": false,
+    "stable": "OWNER_GATED",
+    "d172": "INDEPENDENT_HOLD",
+    "historical_guard_failures": [
+      "E551 compare-contracts",
+      "PDA relay exact PR",
+      "E175 source-and-d172",
+      "E127 code-only",
+      "scoped-auth",
+      "code-only-contracts",
+      "native-agent196"
+    ],
+    "inventory_merge": {
+      "pr": 1098,
+      "main_sha": "58824bbd6beb3b6283dda2e759e0a96e404b94a0",
+      "source_sha": "f0df645f253779bd1890192080d4f0e9d09b520e",
+      "docs_sha": "fb5cc9aa7af95af71ce3f780bd69646a184b478e"
+    },
+    "beta_deploy": {
+      "run_id": 53129219673,
+      "workflow": "deploy-r2-log-beta.yml",
+      "source_sha": "58824bbd6beb3b6283dda2e759e0a96e404b94a0",
+      "result": "SUCCESS",
+      "worker_version_id": "3be1f963-e3f6-4373-8afb-f6dd76dde4f9",
+      "health_http": 200,
+      "health_source_commit": "58824bbd6beb3b6283dda2e759e0a96e404b94a0",
+      "health_observed_at_utc": "2027-01-01T11:04:14Z",
+      "storage_schema": 17,
+      "operational_v2_schema": 7,
+      "missing_bindings": [],
+      "r2_binding": "R2_LOG_ARCHIVE",
+      "r2_bucket": "supra-inventory-runtime-logs-r2",
+      "r2_private": true
+    },
+    "client_release_preparation": {
+      "branch": "chore/r2-client-release-20270101",
+      "agent_version": 204,
+      "agent_previous": 203,
+      "android_version_code": 129,
+      "android_previous": 128,
+      "notes": "no Agent or Android release published yet; workflow_dispatch routes require exact Owner-confirmed main SHA"
+    },
+    "zip_cli": "PENDING_SHORT_LIVED_READ_CAPABILITY",
+    "stable_mutation": false,
+    "d172_mutation": false,
+    "no_secrets_requested": true
   }
 }
