@@ -1,5 +1,7 @@
 type SqlRow = Record<string, SqlStorageValue>;
 
+type RuntimeLogMigrationEnv = { R2_LOG_ARCHIVE?: R2Bucket };
+
 const ERROR_RETENTION_DAYS = 90;
 const INFO_RETENTION_DAYS = 30;
 const MAX_CONTENT_CHARS = 192_000;
@@ -27,6 +29,25 @@ function response(payload: unknown, status = 200): Response {
       "x-content-type-options": "nosniff",
     },
   });
+}
+
+async function sha256Text(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function sha256Bytes(value: Uint8Array): Promise<string> {
+  const copy = new Uint8Array(value.byteLength);
+  copy.set(value);
+  const digest = await crypto.subtle.digest("SHA-256", copy.buffer as ArrayBuffer);
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+const R2_MIGRATION_STATES = ["MIGRATED_VERIFIED", "ALREADY_VERIFIED", "DUPLICATE_SAME_ID_HASH", "MISSING_PAYLOAD", "PARTIAL_RECEIPT", "CONFLICT", "QUARANTINED", "PENDING"] as const;
+
+function migrationCapability(value: unknown): string {
+  const hash = String(value || "").toLowerCase();
+  return /^[a-f0-9]{64}$/.test(hash) ? hash : "";
 }
 
 function sourceOf(value: unknown): "WEB" | "ANDROID" | "AGENT" | null {
@@ -171,6 +192,24 @@ export function initializeRuntimeLogSchema(state: DurableObjectState): void {
       PRIMARY KEY(export_id, chunk_index)
     )`,
   );
+  state.storage.sql.exec(`
+    CREATE TABLE IF NOT EXISTS r2_log_migration_run (
+      run_id TEXT PRIMARY KEY, actor_id TEXT NOT NULL, actor_uid TEXT NOT NULL, request_id TEXT NOT NULL,
+      capability_sha256 TEXT NOT NULL, source TEXT NOT NULL, from_at TEXT NOT NULL, to_at TEXT NOT NULL,
+      requested_count INTEGER NOT NULL, selected_count INTEGER NOT NULL, selection_sha256 TEXT NOT NULL,
+      state TEXT NOT NULL DEFAULT 'PREPARED', expires_at TEXT NOT NULL, next_ordinal INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, completed_at TEXT,
+      UNIQUE(actor_id, request_id)
+    )
+  `);
+  state.storage.sql.exec(`
+    CREATE TABLE IF NOT EXISTS r2_log_migration_item (
+      run_id TEXT NOT NULL, ordinal INTEGER NOT NULL, log_id TEXT NOT NULL, source_sha256 TEXT NOT NULL,
+      r2_key TEXT NOT NULL, gzip_sha256 TEXT, state TEXT NOT NULL DEFAULT 'PENDING', attempts INTEGER NOT NULL DEFAULT 0,
+      error_code TEXT, verified_at TEXT, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY(run_id, ordinal), UNIQUE(run_id, log_id)
+    )
+  `);
   const columns = state.storage.sql.exec<{ name: string }>("PRAGMA table_info(runtime_log_buffer)").toArray();
   if (!columns.some((row) => row.name === "bundle_id")) {
     state.storage.sql.exec("ALTER TABLE runtime_log_buffer ADD COLUMN bundle_id TEXT");
@@ -239,15 +278,159 @@ export function readPendingRuntimeLogArchives(state: DurableObjectState, limitRa
   };
 }
 
+function migrationSummary(state: DurableObjectState, runId: string): Record<string, unknown> {
+  const run = state.storage.sql.exec<SqlRow>(
+    "SELECT run_id,state,selected_count,next_ordinal,expires_at FROM r2_log_migration_run WHERE run_id=? LIMIT 1", runId,
+  ).toArray()[0];
+  if (!run) return { error: "MIGRATION_RUN_NOT_FOUND" };
+  const counts: Record<string, number> = Object.fromEntries(R2_MIGRATION_STATES.map((name) => [name, 0]));
+  for (const row of state.storage.sql.exec<SqlRow>("SELECT state,COUNT(*) AS count FROM r2_log_migration_item WHERE run_id=? GROUP BY state", runId).toArray()) {
+    const count = Number(row.count || 0); const name = String(row.state || "");
+    if (name === "VERIFIED") counts.MIGRATED_VERIFIED += count;
+    else if (name === "ALREADY_VERIFIED") counts.ALREADY_VERIFIED += count;
+    else if (name === "CONFLICT") counts.CONFLICT += count;
+    else if (name === "QUARANTINED") counts.QUARANTINED += count;
+    else if (name === "MISSING_PAYLOAD") counts.MISSING_PAYLOAD += count;
+    else counts.PENDING += count;
+  }
+  return { run_id: run.run_id, state: run.state, selected_count: Number(run.selected_count), next_ordinal: Number(run.next_ordinal), expires_at: run.expires_at, counts };
+}
+
+async function verifyMigrationObject(bucket: R2Bucket, key: string, sourceSha256: string, expectedGzip?: string): Promise<{ gzip_sha256: string } | null> {
+  const object = await bucket.get(key);
+  if (!object || object.customMetadata?.source_sha256 !== sourceSha256) return null;
+  try {
+    const compressed = new Uint8Array(await object.arrayBuffer());
+    const gzipSha256 = await sha256Bytes(compressed);
+    if ((expectedGzip && gzipSha256 !== expectedGzip) || object.customMetadata?.gzip_sha256 !== gzipSha256) return null;
+    const body = new Uint8Array(await new Response(new Blob([compressed]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
+    return (await sha256Bytes(body)) === sourceSha256 ? { gzip_sha256: gzipSha256 } : null;
+  } catch { return null; }
+}
+
 export async function handleRuntimeLogCoreRequest(
   state: DurableObjectState,
   request: Request,
+  env: RuntimeLogMigrationEnv = {},
 ): Promise<Response | null> {
   const url = new URL(request.url);
   if (!url.pathname.startsWith("/runtime-logs/")) return null;
 
   // D166: only same InventoryCore executes these atomically. Caller
   // authorization is enforced by Worker; do not expose this internal path.
+  if (url.pathname === "/runtime-logs/r2-migration/runs" && request.method === "POST") {
+    const body = await request.json().catch(() => ({})) as Record<string, unknown>;
+    const actorId = String(body.actor_id || "").trim(); const actorUid = String(body.actor_uid || "").trim();
+    const requestId = String(body.request_id || "").trim(); const source = String(body.source || "").trim().toUpperCase();
+    const fromMs = Date.parse(String(body.from || "")); const toMs = Date.parse(String(body.to || ""));
+    const canarySize = Number(body.canary_size); const finalRemainder = body.final_remainder === true; const capabilitySha256 = migrationCapability(body.capability_sha256);
+    if (!actorId || !actorUid || actorId.length > 128 || actorUid.length > 256 || !/^[A-Za-z0-9-]{8,128}$/.test(requestId) ||
+        !["WEB", "ANDROID"].includes(source) || !Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs <= fromMs || toMs - fromMs > 31 * 86_400_000 ||
+        !Number.isInteger(canarySize) || canarySize < 1 || canarySize > 100 || (!finalRemainder && canarySize < 25) || !capabilitySha256) return response({ error: "INVALID_R2_MIGRATION_REQUEST" }, 400);
+    const duplicate = state.storage.sql.exec<SqlRow>(
+      "SELECT run_id FROM r2_log_migration_run WHERE actor_id=? AND request_id=? LIMIT 1", actorId, requestId,
+    ).toArray()[0];
+    if (duplicate) return response({ error: "MIGRATION_REQUEST_REPLAY", run_id: duplicate.run_id }, 409);
+    // Retention-held and previously verified records are never eligible. A sub-25
+    // batch must prove there is no additional eligible record in the selected window.
+    const rows = state.storage.sql.exec<SqlRow>(
+      `SELECT buffer.log_id,buffer.content_text FROM runtime_log_buffer AS buffer
+        WHERE buffer.source=? AND buffer.received_at>=? AND buffer.received_at<?
+          AND buffer.r2_retention_hold=0 AND buffer.content_text IS NOT NULL AND buffer.content_text<>''
+          AND NOT EXISTS (SELECT 1 FROM r2_log_migration_item AS prior WHERE prior.log_id=buffer.log_id)
+        ORDER BY buffer.received_at,buffer.log_id LIMIT ?`,
+      source, new Date(fromMs).toISOString(), new Date(toMs).toISOString(), canarySize + 1,
+    ).toArray();
+    const hasMore = rows.length > canarySize; const selected = rows.slice(0, canarySize);
+    if (selected.length !== canarySize || (finalRemainder && (hasMore || canarySize >= 25))) return response({ error: finalRemainder ? "MIGRATION_FINAL_REMAINDER_UNAVAILABLE" : "MIGRATION_CANARY_UNAVAILABLE", available: selected.length, has_more: hasMore }, 409);
+    const runId = crypto.randomUUID(); const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
+    const prepared = await Promise.all(selected.map(async (row, ordinal) => {
+      const logId = String(row.log_id); const sourceSha256 = await sha256Text(String(row.content_text));
+      return { ordinal, logId, sourceSha256, r2Key: `migration/v1/${source}/${logId}/${sourceSha256}.json.gz` };
+    }));
+    const selectionSha256 = await sha256Text(prepared.map((item) => `${item.logId}:${item.sourceSha256}`).join("\n"));
+    state.storage.transactionSync(() => {
+      state.storage.sql.exec(
+        "INSERT INTO r2_log_migration_run(run_id,actor_id,actor_uid,request_id,capability_sha256,source,from_at,to_at,requested_count,selected_count,selection_sha256,state,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        runId, actorId, actorUid, requestId, capabilitySha256, source, new Date(fromMs).toISOString(), new Date(toMs).toISOString(), canarySize, prepared.length, selectionSha256, "PREPARED", expiresAt,
+      );
+      for (const item of prepared) state.storage.sql.exec(
+        "INSERT INTO r2_log_migration_item(run_id,ordinal,log_id,source_sha256,r2_key) VALUES(?,?,?,?,?)",
+        runId, item.ordinal, item.logId, item.sourceSha256, item.r2Key,
+      );
+    });
+    return response({ run_id: runId, selected_count: prepared.length, selection_sha256: selectionSha256, expires_at: expiresAt, state: "PREPARED" }, 201);
+  }
+
+  if (/^\/runtime-logs\/r2-migration\/runs\/[a-f0-9-]{36}$/.test(url.pathname) && request.method === "GET") {
+    const runId = url.pathname.split("/").pop() || ""; const actorId = String(url.searchParams.get("actor_id") || "");
+    const actorUid = String(url.searchParams.get("actor_uid") || ""); const capabilitySha256 = migrationCapability(url.searchParams.get("capability_sha256"));
+    const run = state.storage.sql.exec<SqlRow>(
+      "SELECT run_id,expires_at FROM r2_log_migration_run WHERE run_id=? AND actor_id=? AND actor_uid=? AND capability_sha256=? AND state<>'REVOKED' LIMIT 1",
+      runId, actorId, actorUid, capabilitySha256,
+    ).toArray()[0];
+    if (run && Date.parse(String(run.expires_at)) <= Date.now()) {
+      state.storage.sql.exec("UPDATE r2_log_migration_run SET state='EXPIRED',updated_at=CURRENT_TIMESTAMP WHERE run_id=? AND state<>'COMPLETED'", runId);
+      return response({ error: "R2_MIGRATION_EXPIRED" }, 410);
+    }
+    return run ? response(migrationSummary(state, runId)) : response({ error: "R2_MIGRATION_FORBIDDEN" }, 403);
+  }
+
+  if (/^\/runtime-logs\/r2-migration\/runs\/[a-f0-9-]{36}\/revoke$/.test(url.pathname) && request.method === "POST") {
+    const runId = url.pathname.split("/")[4]; const body = await request.json().catch(() => ({})) as Record<string, unknown>;
+    const changed = state.storage.sql.exec<SqlRow>(
+      "UPDATE r2_log_migration_run SET state='REVOKED',updated_at=CURRENT_TIMESTAMP WHERE run_id=? AND actor_id=? AND actor_uid=? AND capability_sha256=? AND state NOT IN ('COMPLETED','REVOKED') RETURNING run_id",
+      runId, String(body.actor_id || ""), String(body.actor_uid || ""), migrationCapability(body.capability_sha256),
+    ).toArray();
+    return response({ revoked: changed.length === 1 }, changed.length === 1 ? 200 : 404);
+  }
+
+  if (/^\/runtime-logs\/r2-migration\/runs\/[a-f0-9-]{36}\/execute$/.test(url.pathname) && request.method === "POST") {
+    const runId = url.pathname.split("/")[4]; const body = await request.json().catch(() => ({})) as Record<string, unknown>;
+    const actorId = String(body.actor_id || ""); const actorUid = String(body.actor_uid || ""); const capabilitySha256 = migrationCapability(body.capability_sha256);
+    const requestedSteps = Number(body.max_steps); const maxSteps = Number.isInteger(requestedSteps) ? Math.max(1, Math.min(100, requestedSteps)) : 25;
+    const run = state.storage.sql.exec<SqlRow>(
+      "SELECT source,state,selected_count,expires_at FROM r2_log_migration_run WHERE run_id=? AND actor_id=? AND actor_uid=? AND capability_sha256=? AND state<>'REVOKED' LIMIT 1",
+      runId, actorId, actorUid, capabilitySha256,
+    ).toArray()[0];
+    if (!run) return response({ error: "R2_MIGRATION_FORBIDDEN" }, 403);
+    if (Date.parse(String(run.expires_at)) <= Date.now()) {
+      state.storage.sql.exec("UPDATE r2_log_migration_run SET state='EXPIRED',updated_at=CURRENT_TIMESTAMP WHERE run_id=? AND state<>'COMPLETED'", runId);
+      return response({ error: "R2_MIGRATION_EXPIRED" }, 410);
+    }
+    if (!env.R2_LOG_ARCHIVE) return response({ error: "R2_MIGRATION_UNAVAILABLE" }, 503);
+    const items = state.storage.sql.exec<SqlRow>(
+      "SELECT ordinal,log_id,source_sha256,r2_key,gzip_sha256,state FROM r2_log_migration_item WHERE run_id=? AND state IN ('PENDING','PARTIAL_RECEIPT') ORDER BY ordinal LIMIT ?", runId, maxSteps,
+    ).toArray();
+    let processed = 0;
+    for (const item of items) {
+      processed += 1; const logId = String(item.log_id); const sourceSha256 = String(item.source_sha256); const key = String(item.r2_key);
+      const source = state.storage.sql.exec<SqlRow>("SELECT content_text FROM runtime_log_buffer WHERE log_id=? LIMIT 1", logId).toArray()[0];
+      const content = String(source?.content_text || "");
+      if (!content) { state.storage.sql.exec("UPDATE r2_log_migration_item SET state='MISSING_PAYLOAD',error_code='MISSING_PAYLOAD',attempts=attempts+1,updated_at=CURRENT_TIMESTAMP WHERE run_id=? AND ordinal=?", runId, item.ordinal); continue; }
+      if (await sha256Text(content) !== sourceSha256) { state.storage.sql.exec("UPDATE r2_log_migration_item SET state='QUARANTINED',error_code='SOURCE_CHANGED',attempts=attempts+1,updated_at=CURRENT_TIMESTAMP WHERE run_id=? AND ordinal=?", runId, item.ordinal); continue; }
+      const prior = await verifyMigrationObject(env.R2_LOG_ARCHIVE, key, sourceSha256, String(item.gzip_sha256 || "") || undefined);
+      if (prior) { state.storage.sql.exec("UPDATE r2_log_migration_item SET state='ALREADY_VERIFIED',gzip_sha256=?,error_code=NULL,verified_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE run_id=? AND ordinal=?", prior.gzip_sha256, runId, item.ordinal); continue; }
+      if (await env.R2_LOG_ARCHIVE.head(key)) { state.storage.sql.exec("UPDATE r2_log_migration_item SET state='CONFLICT',error_code='R2_OBJECT_CONFLICT',attempts=attempts+1,updated_at=CURRENT_TIMESTAMP WHERE run_id=? AND ordinal=?", runId, item.ordinal); continue; }
+      try {
+        const compressed = new Uint8Array(await new Response(new Blob([content]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer());
+        const gzipSha256 = await sha256Bytes(compressed);
+        await env.R2_LOG_ARCHIVE.put(key, compressed, { onlyIf: { etagDoesNotMatch: "*" }, httpMetadata: { contentType: "application/json", contentEncoding: "gzip" }, customMetadata: { source_sha256: sourceSha256, gzip_sha256: gzipSha256, log_id: logId, run_id: runId } });
+        const verified = await verifyMigrationObject(env.R2_LOG_ARCHIVE, key, sourceSha256, gzipSha256);
+        if (!verified) throw new Error("R2_READBACK_MISMATCH");
+        state.storage.sql.exec("UPDATE r2_log_migration_item SET state='VERIFIED',gzip_sha256=?,error_code=NULL,attempts=attempts+1,verified_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE run_id=? AND ordinal=?", verified.gzip_sha256, runId, item.ordinal);
+      } catch {
+        const recovered = await verifyMigrationObject(env.R2_LOG_ARCHIVE, key, sourceSha256);
+        if (recovered) state.storage.sql.exec("UPDATE r2_log_migration_item SET state='ALREADY_VERIFIED',gzip_sha256=?,error_code=NULL,attempts=attempts+1,verified_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE run_id=? AND ordinal=?", recovered.gzip_sha256, runId, item.ordinal);
+        else state.storage.sql.exec("UPDATE r2_log_migration_item SET state='PARTIAL_RECEIPT',error_code='PARTIAL_RECEIPT',attempts=attempts+1,updated_at=CURRENT_TIMESTAMP WHERE run_id=? AND ordinal=?", runId, item.ordinal);
+      }
+    }
+    const remaining = state.storage.sql.exec<SqlRow>("SELECT COUNT(*) AS count FROM r2_log_migration_item WHERE run_id=? AND state NOT IN ('VERIFIED','ALREADY_VERIFIED')", runId).toArray()[0];
+    const terminal = Number(remaining?.count || 0) === 0;
+    state.storage.sql.exec("UPDATE r2_log_migration_run SET state=?,next_ordinal=COALESCE((SELECT MIN(ordinal) FROM r2_log_migration_item WHERE run_id=? AND state NOT IN ('VERIFIED','ALREADY_VERIFIED')), selected_count),updated_at=CURRENT_TIMESTAMP,completed_at=CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE NULL END WHERE run_id=?", terminal ? "COMPLETED" : "PARTIAL", runId, terminal ? 1 : 0, runId);
+    return response({ ...migrationSummary(state, runId), processed });
+  }
+
   if (url.pathname.startsWith("/runtime-logs/day-folder")) {
     const body = request.method === "POST"
       ? await request.json().catch(() => ({})) as Record<string, unknown>

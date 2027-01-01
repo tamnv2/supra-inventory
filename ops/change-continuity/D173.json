@@ -7,12 +7,12 @@
  "pr": 1089,
  "accepted_base": "D171_LIMITED_OWNER_PASS",
  "last_checkpoint": {
-  "id": "D173-E551",
-  "date_vn": "2026-12-30",
-  "summary": "Agent203 repairs stale HY1 PRIMARY status, grants exact admin/tamnv2/vps Agent operators API/Website choice, and improves VPS OTP delivery with a secret-backed one-use time code as an optional Agent-only recovery credential. Owner approves scoped Worker and Agent Beta OTA after CI; no predictable HHmm bypass.",
-  "status": "AGENT203_AGENT_WORKER_APPROVED__CI_REQUIRED__FIELD_PENDING",
-  "branch": "fix/d173-e551-agent203-vps-auth",
-  "pr": 1089,
+  "id": "D173-E552",
+  "date_vn": "2027-01-01",
+  "summary": "Private R2 runtime-log Core migration executor source candidate with separate ROOT proof/capability, immutable bounded canary ledger, resume-safe idempotency, R2 gzip readback hashes, and no Drive/source deletion path.",
+  "status": "SOURCE_CANDIDATE_LOCAL_TEST_PASS__CI_PENDING__NO_DEPLOY_OR_MIGRATION",
+  "branch": "feat/r2-core-migration-executor-20270101",
+  "pr": null,
   "field_pass": false,
   "owner_pass": false
  },
@@ -12580,6 +12580,30 @@
    ],
    "next_action": "Owner field-test PRIMARY UI, three named operators, actual VPS mail receipt and optional TOTP after secret enrollment; preserve v202 rollback, no new release or accepted base promotion.",
    "evidence": "relay-agent/Hy1PicklistClient.cs; relay-agent/D173E551Hy1Queue.cs; tests/Hy1Offline.cs"
+  },
+  {
+   "id": "D173-E552",
+   "date_vn": "2027-01-01",
+   "kind": "TECHNICAL_FINDING",
+   "topic": "Private Beta R2 runtime-log Core migration executor source candidate",
+   "status": "OWNER_STEP2_AUTHORIZED__RETENTION_SAFE_FINAL_REMAINDER_IMPLEMENTED__PR1093_REFRESHED_CI_PENDING__DEPLOY_NOT_YET_DISPATCHED",
+   "owner_approval": true,
+   "facts": [
+    "The candidate adds a distinct ROOT r2-logs:migrate capability after current-authentication proof. It is actor and Firebase-UID bound, expires after ten minutes, and is not interchangeable with the ROOT read capability.",
+    "InventoryCore persists an immutable canary selection and per-item ledger before any R2 write. Standard runs select 25-100 WEB or ANDROID buffered records over at most 31 days. A smaller final remainder is accepted only when its bounded query proves no additional eligible record exists in the same window. Each run writes collision-safely, then reads and decompresses R2 bytes to verify both compressed and source hashes.",
+    "The executor never calls Drive, never imports Drive data, and never deletes or modifies runtime_log_buffer source payloads. It reports partial, conflict, missing-payload and quarantine states for a later authorized repair.",
+    "Local functional SQLite/R2-double test passed. R2 receipt/client and Core-only planner contracts passed 11/11, D172 shared-login regression passed 3/3, and project-state, continuity, D173-isolation, diff checks, and service TypeScript typecheck passed using the existing sibling dependency tree. No deployment, bucket creation, cloud request, migration run, or traffic claim occurred.",
+    "PR1093 exact head f2bfd850b7d411ed415f33a28ee9d1bad2d107f4 reached terminal CI on 2027-01-01. The R2-relevant authority, continuity, source-sql-auth-and-d172, source-contract, web-service, compatibility, scope-and-types, D172 shared checks, and focused client/Android/Agent contract checks passed. Seven legacy workflow scopes failed before or outside executor-specific assertions: E175 scope denied the R2 paths, E541 and E551 denied the branch, PDA relay denied the exact PR, E127 rejected extra source paths, E109 rejected non-E109 worker drift, and the historical Agent196 file-version assertion failed after a successful native build.",
+    "Owner Step 2/3 authorization on 2027-01-01 permits completing the executor and one fresh guarded R2 Beta deployment retry after protected-main integration. The executor now excludes r2_retention_hold records and previously verified identities. Its focused SQLite/R2-double test proves a 25-record standard run skips a held row and only then permits the one-record exhausted final remainder. Focused R2 tests pass 13/13, service typecheck passes, D172 shared-login regression passes 3/3, and isolation/project-state/continuity guards pass."
+   ],
+   "alternatives": [
+    "Do not replace the direct R2 executor with the existing offline planner: the planner remains read-only and the executor remains separately capability-gated."
+   ],
+   "open_questions": [
+    "The PR refresh must retain required authority and continuity checks. Historical branch-specific guard failures are documented separately and are not required by the protected-main ruleset. The one R2 workflow dispatch remains unused after original run 53060875523; it must be issued only after this exact source is integrated to main and fresh run history proves no other retry is active."
+   ],
+   "next_action": "Commit, refresh PR1093 CI, and merge the exact reviewed executor head after required protected-main checks pass. Immediately before the one permitted deployment retry, record DISPATCH_INTENT with the current main SHA and exact existing run history, then dispatch deploy-r2-log-beta.yml once. Do not use a generic deployment, a rerun, public R2 endpoint, Drive import, or source deletion.",
+   "evidence": "PR1093; prior exact head f2bfd850b7d411ed415f33a28ee9d1bad2d107f4; original deploy run 53060875523; service/src/runtime-logs-core.ts; service/src/index.ts; service/tests/r2-core-migration-executor.test.mjs; tests/r2-core-migration-executor.test.mjs; local focused R2 tests 13/13, D172 3/3, typecheck and guards recorded in this branch"
   }
  ],
  "resume": {
@@ -12666,7 +12690,8 @@
    "D173-E542 official Agent Lite 1.0.0 RELEASE PASS, publication PR1021/main 6cffaa2c, run48984611891, exact EXE and independent OTA readback PASS; field/usage/owner pending."
   ],
   "in_progress": [
-   "E542 post-release physical direct Internet / mixed fleet and authenticated Usage verification, Owner acceptance pending."
+   "E542 post-release physical direct Internet / mixed fleet and authenticated Usage verification, Owner acceptance pending.",
+   "D173-E552 private R2 Core migration executor source-only PR, exact-head CI and protected review pending. No deployment or migration may start."
   ],
   "pending_approval": [
    "E165 2h log cadence 06/08/10/12/14/16/18/20/22/00; Web-to-Service buffered delivery and Service automatic Drive archive; NO LOG CODE until Owner chooses.",
@@ -12680,13 +12705,15 @@
    "D173-E126: Owner approved backlog documentation only. Separate explicit CODE and later RELEASE instruction required; no production/Worker/Android mutation under PR833.",
    "E140 P0–P3 mitigation and implementation/release approval NOT requested or granted; exact WMS result verification required before any guard release.",
    "E158 Agent172: owner has NOT authorized code/CI/release; retain Owner's listed defects only, exclude unsolicited feature suggestions. No release until explicit order.",
-   "D173-E174 proposed full 10-slot log queue/ACK redesign for Android/Agent/Web/Service needs owner review before separate runtime release."
+   "D173-E174 proposed full 10-slot log queue/ACK redesign for Android/Agent/Web/Service needs owner review before separate runtime release.",
+   "D173-E552 deployment, R2 bucket creation/readback, any migration run, Drive import, and source-record deletion require applicable protected gates and separately authorized runtime action."
   ],
   "blocked": [
    "No remaining technical publication blocker for scoped Core 1.0.0; field/usage/Owner acceptance not yet verified."
   ],
   "next_actions": [
-   "Owner verifies official Agent Lite 1.0.0 on intended devices and records FIELD/Usage outcome; repair same D173 if FAIL."
+   "Owner verifies official Agent Lite 1.0.0 on intended devices and records FIELD/Usage outcome; repair same D173 if FAIL.",
+   "Open the D173-E552 source-only PR, verify exact-head CI and protected review; do not merge or deploy."
   ],
   "release_boundary": "E542_OWNER_APPROVED_LITE_SCOPED_ROLLOUT__NO_INCOMPLETE_RELEASE__D172_HOLD__STABLE_OWNER_GATED",
   "pending": []
