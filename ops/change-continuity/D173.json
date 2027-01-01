@@ -7,11 +7,11 @@
   "pr": 1089,
  "accepted_base": "D171_LIMITED_OWNER_PASS",
  "last_checkpoint": {
-    "id": "D173-E563",
+    "id": "D173-E564",
     "date_vn": "2027-01-01",
-    "summary": "R2 follow-up PRs #1104 (inventory) and #89 (launcher Manager app_version) are open. They fix the AGENT/MANAGER source SQL CHECK, add device_alias/app_version/shift_code to the ROOT metadata index and filters across Core/Worker/UI/ZIP/CLI, correct the Web R2 record key mapping, and send Manager app_version. Local tests/typecheck/build pass; CI and live ROOT verification pending. Owner-identity and ROOT-login blockers unchanged.",
-    "status": "PRS_OPEN__R2_SOURCE_CHECK_AND_METADATA__CI_PENDING__LIVE_ROOT_AND_LAUNCHER_OWNER_BLOCKED",
-    "branch": "fix/r2-log-source-check-20270101",
+    "summary": "R2 source CHECK and metadata index PR #1104 merged into main c0bdb527 and the Beta Worker was redeployed; required checks and live health/Web markers passed. Launcher Manager app_version PR #89 merged into launcher main 80a00484 and the launcher main CI passed. Live ROOT ZIP/migration/CLI, authenticated AGENT/MANAGER upload, six-source, field PASS and Launcher/Manager release remain pending; no Stable or D172 change.",
+    "status": "R2_SOURCE_CHECK_AND_METADATA_MERGED__BETA_DEPLOYED__LAUNCHER_METADATA_MERGED__LIVE_ROOT_FIELD_RELEASE_PENDING",
+    "branch": "docs/r2-source-check-deploy-evidence-20270101",
   "pr": 1104,
   "field_pass": false,
   "owner_pass": false
@@ -12793,8 +12793,25 @@
     "report": "docs/D173_R2_LOG_STEP2_R2_ONLY_20270101.md",
     "next_action": "Wait for exact-head mandatory CI on inventory PR #1104 and launcher PR #89, repair failures, then use the guarded Beta deployment only after gates; live ROOT ZIP/migration/CLI remains Owner-session gated, Launcher/Manager release requires Owner actor tamnv2, and Agent EXE Authenticode needs an Owner decision.",
     "evidence": "Inventory PR #1104 https://github.com/tamnv2/supra-inventory/pull/1104, branch fix/r2-log-source-check-20270101, base 17ad8b6e08dec3de6f07f4c84590ff5771a900ec; launcher PR #89 https://github.com/tamnv2/supra-pda-launcher/pull/89, branch fix/manager-r2-log-metadata-20270101, base d3fde4e217f16d8d7c1c3d7f603f97601a1a33a7; service/tests/r2-log-source-check.test.mjs; tests/r2-log-export-zip.test.mjs; tests/r2-log-readonly.test.mjs; local typecheck/build/cargo logs."
-   }
- ],
+    },
+    {
+     "id": "D173-E564",
+     "date_vn": "2027-01-01",
+     "kind": "TECHNICAL_FINDING",
+     "topic": "R2 source CHECK and ROOT metadata index merged and Beta redeployed; Launcher Manager app_version metadata merged; live ROOT and field evidence pending",
+     "status": "R2_SOURCE_CHECK_AND_METADATA_MERGED__BETA_DEPLOYED__LAUNCHER_METADATA_MERGED__LIVE_ROOT_FIELD_RELEASE_PENDING",
+     "owner_approval": true,
+     "facts": [
+      "Inventory PR #1104 at head f4935107 merged at 2027-01-01T14:53:22Z into main c0bdb527d505188ddddf56eb4f52c051354c3910. Exact-head CI had 29 passing checks, 9 historical failures and 53 skipped, with no pending checks. Passing checks included authority, continuity, web-service, scope-and-types, meal-guard, source-contract, compatibility, D172 isolation, D166 log-only/usage, legacy UI, Android contracts/native and support guards. The 9 failures were code-only, code-only-contracts, compare-contracts, native-agent196, relay, scoped-auth, source-and-d172, ui-source and verify-hy1, the same historical exact-branch/older-prefix failures recorded for PR #1102; none of them is a required gate and none was hidden or bypassed.",
+      "Guarded Beta deploy run 53154753937 succeeded from main c0bdb527 using the exact Owner confirmation, with Worker version 1c308677-4105-4e65-bb30-3241407369fa. Independent /health at 2027-01-01T14:55:30Z returned HTTP 200, beta, source_commit c0bdb527, storage schema 17/expected 17, operational v2 schema 7/expected 7, missing_bindings [], root_password_initialized false. The deployed Web asset /assets/index-D3N-GgGi.js contains the root-r2 device, app-version and shift filter markers, and an unauthenticated POST to /api/root/r2-logs/capability returned HTTP 401.",
+      "Launcher PR #89 at head 91f7c41 merged at 2027-01-01T14:58:08Z into launcher main 80a00484f2e5863e1b79ce6bfb21d630ff912c47. PR CI run 53154144704 passed all six checks: build, manager-core (9m18s) and four managed-emulator jobs; post-merge launcher main CI run 53155237550 also passed all six jobs. The Manager sender now includes its Cargo package app_version in the R2 envelope; no Launcher/Manager APK or EXE was built, signed or released.",
+      "No live ROOT session, capability, Core migration count, authenticated AGENT or MANAGER upload, real browser ZIP download, six-source installed-device proof, field PASS, Owner PASS, Stable change or D172 mutation occurred. Launcher 0.4.24 / Manager 1.0.29 remain Owner-identity blocked (actor tamnv2supra vs required tamnv2); Agent v204 EXE remains Authenticode NotSigned. No secrets were requested, printed, read from browser storage or written."
+     ],
+     "report": "docs/D173_R2_LOG_STEP2_R2_ONLY_20270101.md",
+     "next_action": "Owner dispatches the Launcher 0.4.24 field-test with actor tamnv2 (or explicitly authorizes a scoped identity change), performs the real ROOT capability/session checks for migration counts, browser ZIP, CLI and authenticated AGENT/MANAGER upload without sharing tokens, and records six-source and field evidence. No launcher/manager release or REQUIRED/ALL rollout before the Owner gate; Agent EXE Authenticode needs an Owner decision.",
+     "evidence": "PR #1104; inventory main c0bdb527d505188ddddf56eb4f52c051354c3910; deploy run 53154753937; Worker version 1c308677-4105-4e65-bb30-3241407369fa; health 2027-01-01T14:55:30Z; Web asset index-D3N-GgGi.js; PR #89; launcher main 80a00484f2e5863e1b79ce6bfb21d630ff912c47; launcher PR CI 53154144704; post-merge launcher CI 53155237550."
+    }
+  ],
  "resume": {
   "approved": [
    "E165 Owner 08/11: implement/release Agent174 no tray-induced WebView2 restart; Agent usage 00-24 with no 00-06 sync; GitHub 05:30 read-only business-day usage.",
