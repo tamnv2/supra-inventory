@@ -7,11 +7,11 @@
   "pr": 1089,
  "accepted_base": "D171_LIMITED_OWNER_PASS",
  "last_checkpoint": {
-    "id": "D173-E566",
+    "id": "D173-E567",
     "date_vn": "2027-01-01",
-    "summary": "PR #1106 merged into main 06789064 and the guarded Beta deploy run 53167888243 published Worker version 0b556c36-6502-4049-a98a-534ca9981404 whose independent /health returns source_commit 06789064 with schema 17/17, operational v2 7/7 and no missing bindings, so Beta now accepts an authentic FIELD_PENDING_OWNER receipt. Launcher v0.4.24 publication, the ROOT ALL/REQUIRED OTA policy, live resolver proof against a real receipt, six-source field evidence, device installation and Owner acceptance remain pending.",
-    "status": "MERGED_MAIN_06789064__BETA_WORKER_DEPLOYED_RUN_53167888243__LAUNCHER_0_4_24_AND_ROOT_POLICY_OWNER_BLOCKED",
-    "branch": "docs/pr1106-merge-deploy-receipt-20270101",
+    "summary": "The R2 retry guard was rejecting MANAGER bundles, so Manager runtime logs could never be archived once they entered the retry stream. A one-line in-scope fix widens the guard to every declared RuntimeLogSource and a regression test now derives coverage from the type itself. Local tests 19/19 pass and typecheck is RC 0; the fix is not yet merged or deployed.",
+    "status": "CODE_READY__R2_RETRY_MANAGER_SOURCE_FIX__TESTS_19_OF_19_PASS__NOT_MERGED_NOT_DEPLOYED",
+    "branch": "fix/r2-retry-manager-source-20270101",
   "pr": 1106,
   "field_pass": false,
   "owner_pass": false
@@ -12846,6 +12846,23 @@
      ],
      "evidence": "merge 06789064b0d7ea49a22d74581b3b9f3e8a40b842; PR head 85e5fe7b82cdc32cb143014545aab6f18ae97332; deploy run 53167888243; Worker version 0b556c36-6502-4049-a98a-534ca9981404; health 2027-01-01T16:46Z source_commit 06789064; launcher gate tools/launcher_release_owner_gate.py OWNER_LOGIN=tamnv2.",
      "next_action": "Owner (or an explicitly owner-authorized session) runs one workflow_dispatch of launcher release.yml with version 0.4.24, rollout_scope ALL, empty rollout_models and rollout_device_keys, rollout_update_mode REQUIRED, field_confirmation POST_RELEASE_REVIEW 0.4.24 and owner_confirmation DUYET 0.4.24 ALL REQUIRED; after the signed release exists, ROOT applies the ALL/REQUIRED policy for 0.4.24 and reads it back. D172 independent HOLD, Stable OWNER-GATED."
+    },
+    {
+     "id": "D173-E567",
+     "date_vn": "2027-01-01",
+     "kind": "TECHNICAL_FINDING",
+     "topic": "R2 retry guard rejected MANAGER bundles so Manager logs could never be archived from the retry stream; one-line in-scope fix plus source-coverage regression test",
+     "status": "CODE_READY__R2_RETRY_MANAGER_SOURCE_FIX__TESTS_19_OF_19_PASS__NOT_MERGED_NOT_DEPLOYED",
+     "owner_approval": true,
+     "facts": [
+      "Found while verifying the R2 log path: service/src/runtime-logs.ts rejected MANAGER retry candidates. The source guard in reconcileR2RuntimeLogArchives only accepted WEB, ANDROID or AGENT while the same file already declares RuntimeLogSource = WEB | ANDROID | AGENT | MANAGER, the Core CHECK constraint was widened to accept MANAGER, and sourceOf maps MANAGER explicitly. Any Manager bundle entering the R2 retry stream was therefore marked R2_RETRY_CANDIDATE_INVALID and could never be archived, which is a silent log-loss path once R2 is degraded and the synchronous upload falls back to retry.",
+      "Fix is one line in scope: the alternative list becomes WEB|ANDROID|AGENT|MANAGER. Nothing else in the reconciliation contract changed: bundle id, actor id, client content sha256 and non-empty content are still required, and R2 archive plus Core receipt ordering is untouched.",
+      "Regression test added in tests/r2-reconciler.test.mjs: it derives the declared RuntimeLogSource members from the type and asserts the retry guard accepts every one of them, so a future source can never be silently dropped again, and it asserts MANAGER explicitly.",
+      "Local verification: node --test over tests/r2-reconciler, tests/r2-archive-receipt-clients, service/tests/r2-log-source-check and service/tests/launcher-diagnostics-regression = 19 tests, 19 pass, 0 fail, 0 skipped. service tsc --noEmit RC 0.",
+      "Not done in this checkpoint: this fix is not yet merged, not deployed to Beta and not verified against a live Manager upload; no Manager EXE release is claimed. Beta still runs Worker version 0b556c36-6502-4049-a98a-534ca9981404 from main 06789064 until a further guarded deploy."
+     ],
+     "evidence": "service/src/runtime-logs.ts retry candidate guard in reconcileR2RuntimeLogArchives; RuntimeLogSource declaration line 18; sourceOf line 465; tests/r2-reconciler.test.mjs; local test log and typecheck log under %LOCALAPPDATA%\\SupraStep2\\pr1106-ota-r2\\logs.",
+     "next_action": "Open the PR, pass required authority and continuity, merge, redeploy the Beta Worker through deploy-r2-log-beta.yml with the new exact main SHA, then prove a Manager upload archives to R2 with a receipt. D172 independent HOLD, Stable OWNER-GATED."
     }
   ],
  "resume": {

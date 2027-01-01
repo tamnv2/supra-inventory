@@ -17547,5 +17547,18 @@
     "post_merge_ci": "MAIN_06789064_PUSH_CI_12_WORKFLOWS_NO_FAILURE__PR_REQUIRED_AUTHORITY_AND_CONTINUITY_PASS_AT_85E5FE7B",
     "blocked_by": "LAUNCHER_RELEASE_DISPATCH_REQUIRES_GITHUB_ACTOR_TAMNV2__ROOT_OTA_POLICY_REQUIRES_AUTHENTICATED_ROOT_BEARER__NO_BROWSER_OR_ROOT_CAPABILITY_IN_SESSION",
     "live_resolver_proof": "PENDING__v0.4.24_FIELD_PENDING_OWNER_RECEIPT_DOES_NOT_EXIST_YET_SO_ONLY_LOCAL_AND_DEPLOYED_SOURCE_EVIDENCE_EXISTS"
+  },
+  "r2_retry_manager_source_fix_20270101": {
+    "date_vn": "2027-01-01",
+    "branch": "fix/r2-retry-manager-source-20270101",
+    "base_main_sha": "6ffc06ce79027868f5910684e83bbdcff6356624",
+    "defect": "reconcileR2RuntimeLogArchives only accepted WEB|ANDROID|AGENT retry candidates while RuntimeLogSource, the Core CHECK constraint and sourceOf already include MANAGER, so Manager bundles were marked R2_RETRY_CANDIDATE_INVALID and never archived",
+    "fix": "source guard widened to WEB|ANDROID|AGENT|MANAGER; every other candidate requirement and the R2 archive plus Core receipt ordering unchanged",
+    "test": "tests/r2-reconciler.test.mjs derives the declared sources from RuntimeLogSource and asserts the retry guard accepts each of them and MANAGER explicitly; 19/19 PASS with three related R2 suites; service tsc --noEmit RC 0",
+    "status": "CODE_READY__NOT_MERGED_NOT_DEPLOYED",
+    "field_pass": false,
+    "owner_pass": false,
+    "d172": "INDEPENDENT_HOLD",
+    "stable": "OWNER_GATED"
   }
 }

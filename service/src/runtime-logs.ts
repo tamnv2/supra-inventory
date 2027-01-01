@@ -374,7 +374,10 @@ export async function reconcileR2RuntimeLogArchives(
     const bundleId = String(item.bundle_id || "");
     const clientContentSha256 = String(item.client_content_sha256 || "");
     const content = String(item.content || "");
-    if (!/^local_[a-f0-9]{32}$/.test(logId) || !/^(?:WEB|ANDROID|AGENT)$/.test(source) || !actorId
+    // Every declared RuntimeLogSource must survive this retry guard. Manager
+    // bundles were rejected here while the same enum, Core CHECK constraint and
+    // sourceOf mapping already accepted MANAGER, so they could never reach R2.
+    if (!/^local_[a-f0-9]{32}$/.test(logId) || !/^(?:WEB|ANDROID|AGENT|MANAGER)$/.test(source) || !actorId
       || !/^[a-f0-9]{32,64}$/.test(bundleId) || !/^[a-f0-9]{64}$/.test(clientContentSha256) || !content) {
       await markR2Retryable(env, logId, "R2_RETRY_CANDIDATE_INVALID");
       failed += 1;
