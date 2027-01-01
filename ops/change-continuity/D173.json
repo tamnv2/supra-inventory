@@ -12687,7 +12687,7 @@
   {
    "id": "D173-E558",
    "date_vn": "2027-01-01",
-   "kind": "BETA_DEPLOY_AND_CLIENT_RELEASE_PREP",
+   "kind": "TECHNICAL_FINDING",
    "topic": "R2-only Beta Worker deployment at 58824bbd; Launcher PR #88 CI progress; Agent v204 / Android vc129 release inputs",
    "status": "BETA_WORKER_DEPLOYED__LAUNCHER_MANAGER_CORE_PENDING__CLIENT_RELEASES_NOT_PUBLISHED",
    "owner_approval": true,
@@ -12699,7 +12699,9 @@
     "Pending and not claimed: Launcher #88 merge and manager-core completion; Agent v204 and Android vc129 dispatch; Launcher 0.4.24 signed candidate needs Owner FIELD PASS/FIELD TEST gate; Manager 1.0.29 needs UI PASS gate; migration/ZIP/CLI need short-lived owner capability; six-source installed-device proof, field PASS, Owner PASS, Stable, D172 remain untouched.",
     "No secrets were requested, read from browser storage, or written."
    ],
-   "report": "docs/D173_R2_LOG_STEP2_R2_ONLY_20270101.md"
+   "report": "docs/D173_R2_LOG_STEP2_R2_ONLY_20270101.md",
+   "next_action": "Wait for Launcher PR #88 manager-core then merge it; verify PR #1099 required checks; dispatch Agent v204 and Android vc129 with exact merge-SHA Owner confirmations, collect release readback; prepare signed Launcher/Manager field-test candidate and request Owner FIELD PASS/UI PASS; migration/ZIP/CLI/six-source remain Owner-capability or field work.",
+   "evidence": "Inventory main 58824bbd6beb3b6283dda2e759e0a96e404b94a0; Beta deploy run 53129219673 SUCCESS; Worker version 3be1f963-e3f6-4373-8afb-f6dd76dde4f9; live health at 2027-01-01T11:04:14Z; Launcher PR #88 at 20536c7; inventory PR #1099 head 81832077b2f53f157ae43f2d83daf69bfc568df3."
   }
  ],
  "resume": {
