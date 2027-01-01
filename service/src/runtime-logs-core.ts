@@ -323,21 +323,28 @@ export async function handleRuntimeLogCoreRequest(
     const actorId = String(body.actor_id || "").trim(); const actorUid = String(body.actor_uid || "").trim();
     const requestId = String(body.request_id || "").trim(); const source = String(body.source || "").trim().toUpperCase();
     const fromMs = Date.parse(String(body.from || "")); const toMs = Date.parse(String(body.to || ""));
-    const canarySize = Number(body.canary_size); const capabilitySha256 = migrationCapability(body.capability_sha256);
+    const canarySize = Number(body.canary_size); const finalRemainder = body.final_remainder === true; const capabilitySha256 = migrationCapability(body.capability_sha256);
     if (!actorId || !actorUid || actorId.length > 128 || actorUid.length > 256 || !/^[A-Za-z0-9-]{8,128}$/.test(requestId) ||
         !["WEB", "ANDROID"].includes(source) || !Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs <= fromMs || toMs - fromMs > 31 * 86_400_000 ||
-        !Number.isInteger(canarySize) || canarySize < 25 || canarySize > 100 || !capabilitySha256) return response({ error: "INVALID_R2_MIGRATION_REQUEST" }, 400);
+        !Number.isInteger(canarySize) || canarySize < 1 || canarySize > 100 || (!finalRemainder && canarySize < 25) || !capabilitySha256) return response({ error: "INVALID_R2_MIGRATION_REQUEST" }, 400);
     const duplicate = state.storage.sql.exec<SqlRow>(
       "SELECT run_id FROM r2_log_migration_run WHERE actor_id=? AND request_id=? LIMIT 1", actorId, requestId,
     ).toArray()[0];
     if (duplicate) return response({ error: "MIGRATION_REQUEST_REPLAY", run_id: duplicate.run_id }, 409);
+    // Retention-held and previously verified records are never eligible. A sub-25
+    // batch must prove there is no additional eligible record in the selected window.
     const rows = state.storage.sql.exec<SqlRow>(
-      "SELECT log_id,content_text FROM runtime_log_buffer WHERE source=? AND received_at>=? AND received_at<? ORDER BY received_at,log_id LIMIT ?",
-      source, new Date(fromMs).toISOString(), new Date(toMs).toISOString(), canarySize,
+      `SELECT buffer.log_id,buffer.content_text FROM runtime_log_buffer AS buffer
+        WHERE buffer.source=? AND buffer.received_at>=? AND buffer.received_at<?
+          AND buffer.r2_retention_hold=0 AND buffer.content_text IS NOT NULL AND buffer.content_text<>''
+          AND NOT EXISTS (SELECT 1 FROM r2_log_migration_item AS prior WHERE prior.log_id=buffer.log_id)
+        ORDER BY buffer.received_at,buffer.log_id LIMIT ?`,
+      source, new Date(fromMs).toISOString(), new Date(toMs).toISOString(), canarySize + 1,
     ).toArray();
-    if (rows.length !== canarySize || rows.some((row) => !String(row.content_text || ""))) return response({ error: "MIGRATION_CANARY_UNAVAILABLE", available: rows.filter((row) => Boolean(String(row.content_text || ""))).length }, 409);
+    const hasMore = rows.length > canarySize; const selected = rows.slice(0, canarySize);
+    if (selected.length !== canarySize || (finalRemainder && (hasMore || canarySize >= 25))) return response({ error: finalRemainder ? "MIGRATION_FINAL_REMAINDER_UNAVAILABLE" : "MIGRATION_CANARY_UNAVAILABLE", available: selected.length, has_more: hasMore }, 409);
     const runId = crypto.randomUUID(); const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
-    const prepared = await Promise.all(rows.map(async (row, ordinal) => {
+    const prepared = await Promise.all(selected.map(async (row, ordinal) => {
       const logId = String(row.log_id); const sourceSha256 = await sha256Text(String(row.content_text));
       return { ordinal, logId, sourceSha256, r2Key: `migration/v1/${source}/${logId}/${sourceSha256}.json.gz` };
     }));

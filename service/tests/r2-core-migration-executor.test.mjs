@@ -57,3 +57,23 @@ test("Core migration bounds selection, verifies R2 bytes, and resumes idempotent
   assert.equal(rerun.status, 200); assert.equal(f.puts, 25);
   assert.equal(sha256(JSON.stringify({ ordinal: 0 })).length, 64);
 });
+
+test("Core migration excludes retention holds and allows only an exhausted final remainder", async () => {
+  const f = fixture(); const received = new Date().toISOString(); const capability = "b".repeat(64);
+  for (let ordinal = 0; ordinal < 27; ordinal += 1) f.db.prepare("INSERT INTO runtime_log_buffer(log_id,filename,source,severity,generated_at,received_at,size_bytes,content_text,r2_retention_hold) VALUES(?,?,?,?,?,?,?,?,?)").run(
+    `held_${ordinal.toString(16).padStart(33, "0")}`, `scheduled_web_20270101_${String(ordinal).padStart(6, "0")}.json`, "WEB", "INFO", received, received, 12, JSON.stringify({ ordinal }), ordinal === 0 ? 1 : 0,
+  );
+  const from = new Date(Date.now() - 60_000).toISOString(); const to = new Date(Date.now() + 60_000).toISOString();
+  const standard = await request(f.state, { R2_LOG_ARCHIVE: f.bucket }, "/runtime-logs/r2-migration/runs", { actor_id: "root-user", actor_uid: "firebase-root", request_id: "request-held-25", capability_sha256: capability, source: "WEB", from, to, canary_size: 25 });
+  assert.equal(standard.status, 201); const first = await standard.json();
+  const migrated = await request(f.state, { R2_LOG_ARCHIVE: f.bucket }, `/runtime-logs/r2-migration/runs/${first.run_id}/execute`, { actor_id: "root-user", actor_uid: "firebase-root", capability_sha256: capability, max_steps: 100 });
+  assert.equal(migrated.status, 200); assert.equal(f.objects.size, 25);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM r2_log_migration_item WHERE run_id=?").get(first.run_id).count, 25);
+  const badFinal = await request(f.state, { R2_LOG_ARCHIVE: f.bucket }, "/runtime-logs/r2-migration/runs", { actor_id: "root-user", actor_uid: "firebase-root", request_id: "request-underfloor", capability_sha256: capability, source: "WEB", from, to, canary_size: 1 });
+  assert.equal(badFinal.status, 400);
+  const final = await request(f.state, { R2_LOG_ARCHIVE: f.bucket }, "/runtime-logs/r2-migration/runs", { actor_id: "root-user", actor_uid: "firebase-root", request_id: "request-final-one", capability_sha256: capability, source: "WEB", from, to, canary_size: 1, final_remainder: true });
+  assert.equal(final.status, 201); const last = await final.json();
+  const completed = await request(f.state, { R2_LOG_ARCHIVE: f.bucket }, `/runtime-logs/r2-migration/runs/${last.run_id}/execute`, { actor_id: "root-user", actor_uid: "firebase-root", capability_sha256: capability, max_steps: 1 });
+  assert.equal(completed.status, 200); assert.equal(f.objects.size, 26);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM runtime_log_buffer WHERE r2_retention_hold=1").get().count, 1);
+});
