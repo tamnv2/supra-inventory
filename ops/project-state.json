@@ -17267,8 +17267,8 @@
     "risk_and_next_action": "The existing Manager sender must retain only its caller-provided PDA Manager session bearer and delete spool files only on a complete terminal receipt. Await exact-head PR CI and protected review; do not merge, dispatch, deploy, issue credentials, or claim client OTA/field/Owner PASS."
   },
   "d173_r2_log_step2_20270101": {
-    "summary": "Owner Step 2/3 R2 log integration: Agent v204 and Android vc129 Beta releases published from main 1ee0209e (runs 53133092594 and 53133095761); Launcher/Manager field/UI release remains Owner-identity/UI-gate blocked; ROOT Web ZIP export code is locally tested and PR open; R2-only Beta Worker is still at 58824bbd with ZIP redeploy pending; migration, CLI live capability, six-source evidence and field/Owner PASS pending. Agent EXE is not Authenticode-signed (same as v203) and is disclosed as a limitation.",
-    "status": "AGENT_V204_AND_ANDROID_VC129_RELEASED_MAIN_1EE0209E__LAUNCHER_MANAGER_FIELD_UI_OWNER_BLOCKED__ROOT_WEB_ZIP_CODE_TESTED_PR_OPEN__BETA_WORKER_58824BBD_REDEPLOY_PENDING__MIGRATION_CLI_SIX_SOURCE_OTA_PENDING",
+    "summary": "Owner Step 2/3 R2 log integration: PR #1102 merged and Beta Worker deployed from main 4759a199 (run 53134167408, Worker version 22684309-3a54-48b6-b7ef-b14d0a9f5d8d; live health matches source, storage 17/17 and operational v2 7/7, no missing bindings); ROOT R2 UI now contains the export button. Agent v204 and Android vc129 released from main 1ee0209e. Launcher/Manager field release remains Owner-identity blocked; live ROOT browser ZIP/unzip, migration counts, CLI live capability, six-source evidence and field/Owner PASS remain pending. Agent EXE is not Authenticode-signed (same as v203).",
+    "status": "ROOT_WEB_ZIP_MERGED_PR1102_AND_DEPLOYED_BETA_RUN_53134167408__AGENT_V204_ANDROID_VC129_RELEASED__LAUNCHER_MANAGER_FIELD_UI_OWNER_BLOCKED__LIVE_ZIP_MIGRATION_CLI_SIX_SOURCE_FIELD_PENDING__AGENT_EXE_NOT_AUTHENTICODE_SIGNED",
     "owner_authorized": true,
     "report": "docs/D173_R2_LOG_STEP2_R2_ONLY_20270101.md",
     "source_prs": {
@@ -17315,9 +17315,13 @@
       "owner_identity_gate": "Launcher field-test blocked: actor tamnv2supra != OWNER_LOGIN tamnv2; no weakening applied",
       "agent_webview2_resolver_local": "PASS with playwright-core 1.55.0; resolved Microsoft.WebView2.FixedVersionRuntime.159.0.4402.78.x64.cab",
       "agent_release_checks": "tag/asset/channel sha256 and file version 0.204.0.0 verified; Authenticode NotSigned (v203 also NotSigned)",
-      "android_release_checks": "apksigner v2 PASS; signer cert SHA-256 cd428e9a816eb5ba2f10d4ef4d1d415a3d04cdc2f88362be7a316290c3a3992b; package cd.cc.supra.inventory.beta vc129/0.2.0-beta.129; label 1291 Báo hàng; channel manifest verified"
+      "android_release_checks": "apksigner v2 PASS; signer cert SHA-256 cd428e9a816eb5ba2f10d4ef4d1d415a3d04cdc2f88362be7a316290c3a3992b; package cd.cc.supra.inventory.beta vc129/0.2.0-beta.129; label 1291 Báo hàng; channel manifest verified",
+      "root_zip_pr_ci": "PR #1102 required authority+continuity PASS; web-service PASS on afe40e31 after fixing the initial long static copy failure; historical non-required guards fail",
+      "root_zip_beta_deploy": "deploy-r2-log-beta run 53134167408 SUCCESS; Worker version 22684309-3a54-48b6-b7ef-b14d0a9f5d8d; R2_PRIVATE_BETA_WORKER_AND_HEALTH_READBACK_PASS",
+      "root_zip_live_health": "2027-01-01T11:49:54Z HTTP 200 beta source 4759a199 storage 17 expected 17 operational v2 7 expected 7 missing [] root_password_initialized false",
+      "root_zip_live_ui_marker": "deployed /assets/index-dReYQjVK.js contains export-root-r2-logs; unauthenticated capability POST HTTP 401"
     },
-    "deploy": "BETA_R2_DEPLOYED_58824BBD__ROOT_WEB_ZIP_REDEPLOY_PENDING",
+    "deploy": "BETA_R2_DEPLOYED_4759A199_RUN_53134167408__ROOT_WEB_ZIP_LIVE",
     "migration": "PENDING_OFFICIAL_ROOT_CAPABILITY",
     "six_source_evidence": "PENDING_REAL_UPLOADS_AND_CLASSIFICATION",
     "releases": {
@@ -17346,6 +17350,28 @@
       "docs_sha": "fb5cc9aa7af95af71ce3f780bd69646a184b478e"
     },
     "beta_deploy": {
+      "run_id": 53134167408,
+      "workflow": "deploy-r2-log-beta.yml",
+      "source_sha": "4759a199c1b1ec2570292de2fa00ebb0a1aba346",
+      "result": "SUCCESS",
+      "worker_version_id": "22684309-3a54-48b6-b7ef-b14d0a9f5d8d",
+      "health_http": 200,
+      "health_source_commit": "4759a199c1b1ec2570292de2fa00ebb0a1aba346",
+      "health_observed_at_utc": "2027-01-01T11:49:54Z",
+      "storage_schema": 17,
+      "operational_v2_schema": 7,
+      "missing_bindings": [],
+      "root_password_initialized": false,
+      "live_ui_asset": "/assets/index-dReYQjVK.js",
+      "live_ui_export_marker": true,
+      "unauthenticated_capability_http": 401,
+      "r2_binding": "R2_LOG_ARCHIVE",
+      "r2_bucket": "supra-inventory-runtime-logs-r2",
+      "r2_private": true,
+      "previous_run_id": 53129219673,
+      "previous_worker_version_id": "3be1f963-e3f6-4373-8afb-f6dd76dde4f9"
+    },
+    "beta_deploy_previous": {
       "run_id": 53129219673,
       "workflow": "deploy-r2-log-beta.yml",
       "source_sha": "58824bbd6beb3b6283dda2e759e0a96e404b94a0",
@@ -17394,7 +17420,7 @@
     },
     "root_web_zip_export": {
       "branch": "feat/r2-root-zip-export-20270101",
-      "status": "CODE_TESTED_PR_OPEN_NOT_MERGED_NOT_DEPLOYED",
+      "status": "MERGED_PR1102_MAIN_4759A199__DEPLOYED_BETA_RUN_53134167408__LIVE_ROOT_ZIP_TEST_PENDING",
       "files": [
         "web/src/zip-export.ts",
         "web/src/operational-app.ts",
@@ -17405,7 +17431,7 @@
       ],
       "behavior": "ROOT R2 log panel gets source/severity filters and one-action all-page server export (max 2000 records/10MB), local stored ZIP with manifest.json, summary.json and chunk-N.json, per-record SHA-256/size checks, fail-closed partial warning, and export revoke after download",
       "limits": "R2 index has no device/app_version/shift fields; 10MB/2000-record/15-minute bounds; 31-day window",
-      "tests": "R2 suites 32/32 PASS; new ZIP/UI test 2/2 PASS; web/service tsc RC0; Vite build PASS; ZIP extraction with Expand-Archive verified locally"
+      "tests": "R2 suites 32/32 PASS; web/service tsc RC0; Vite build PASS; local ZIP extraction PASS; d167 Web UX long-copy guard 4/4 PASS after splitting the R2 note into 3 concise paragraphs; PR #1102 authority+continuity+web-service PASS; required live ROOT ZIP/unzip still pending"
     },
     "agent_release": {
       "run_id": 53133092594,
@@ -17434,7 +17460,16 @@
       "signing": "APK Signature Scheme v2 verified with apksigner; 1 signer RSA 4096; certificate SHA-256 cd428e9a816eb5ba2f10d4ef4d1d415a3d04cdc2f88362be7a316290c3a3992b",
       "channel": "inventory-channel/pda-latest.json tag=beta-vc129 source=1ee0209e sha256=e25fc8511a7cd34d39d956b968beb0f24910957ab169e7e376241ca1a4a13821"
     },
-    "zip_cli": "ROOT_WEB_EXPORT_CODE_TESTED_NOT_DEPLOYED__CLI_LIVE_CAPABILITY_TEST_PENDING",
+    "root_zip_merge": {
+      "pr": 1102,
+      "branch": "feat/r2-root-zip-export-20270101",
+      "head": "afe40e3154f59a03fa0deeb30919d38cbf548a21",
+      "main_sha": "4759a199c1b1ec2570292de2fa00ebb0a1aba346",
+      "merged_at": "2027-01-01T11:48:07Z",
+      "required_ci": "authority+continuity PASS",
+      "merged": true
+    },
+    "zip_cli": "ROOT_WEB_ZIP_MERGED_AND_DEPLOYED__CLI_LIVE_CAPABILITY_TEST_PENDING",
     "stable_mutation": false,
     "d172_mutation": false,
     "no_secrets_requested": true

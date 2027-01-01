@@ -3,15 +3,15 @@
  "project_key": "supra-inventory",
  "source_repo": "tamnv2/supra-inventory",
  "change_id": "D173",
- "working_branch": "feat/r2-root-zip-export-20270101",
+ "working_branch": "docs/r2-step2-final-state-20270101",
  "pr": 1089,
  "accepted_base": "D171_LIMITED_OWNER_PASS",
  "last_checkpoint": {
-  "id": "D173-E561",
+  "id": "D173-E562",
   "date_vn": "2027-01-01",
-  "summary": "Agent v204 and Android vc129 released from main 1ee0209e; ROOT Web ZIP export code is tested and pending merge/deploy; Launcher field release remains Owner-identity blocked; migration, CLI, six-source and field evidence pending.",
-  "status": "AGENT_V204_AND_ANDROID_VC129_RELEASED__ROOT_WEB_ZIP_PR_PENDING__LAUNCHER_MANAGER_OWNER_BLOCKED",
-  "branch": "feat/r2-root-zip-export-20270101",
+  "summary": "ROOT R2 ZIP export merged in PR #1102 and Beta Worker deployed from main 4759a199; live source/health/UI marker verified. Agent v204 and Android vc129 released. Launcher field release remains Owner-identity blocked; live ZIP, migration, CLI, six-source and field PASS pending; Agent EXE not Authenticode-signed.",
+  "status": "ROOT_WEB_ZIP_MERGED_AND_DEPLOYED__AGENT_V204_ANDROID_VC129_RELEASED__LAUNCHER_MANAGER_OWNER_BLOCKED__LIVE_ZIP_MIGRATION_CLI_SIX_SOURCE_FIELD_PENDING",
+  "branch": "docs/r2-step2-final-state-20270101",
   "pr": null,
   "field_pass": false,
   "owner_pass": false
@@ -12757,6 +12757,24 @@
    "report": "docs/D173_R2_LOG_STEP2_R2_ONLY_20270101.md",
    "next_action": "Merge ZIP PR after required checks, deploy Beta with exact source-pinned release marker, verify health and ROOT ZIP browser behavior when Owner capability is available; request Owner Launcher field dispatch and signing-capability decision for Agent EXE.",
    "evidence": "main 1ee0209e48579a0422746114f673416ec9af3e22; runs 53133092594, 53133095761, 53131185471; tags relay-agent-v204, beta-vc129; inventory-channel manifests; local apksigner and ZIP tests; branch feat/r2-root-zip-export-20270101."
+  },
+  {
+   "id": "D173-E562",
+   "date_vn": "2027-01-01",
+   "kind": "TECHNICAL_FINDING",
+   "topic": "ROOT Web R2 ZIP export merged and Beta deployed from main 4759a199; live source, health and UI marker verified; client releases recorded; live ROOT ZIP/CLI view still Owner-gated",
+   "status": "ROOT_WEB_ZIP_MERGED_AND_DEPLOYED__AGENT_V204_ANDROID_VC129_RELEASED__LAUNCHER_MANAGER_OWNER_BLOCKED__LIVE_ZIP_MIGRATION_CLI_SIX_SOURCE_FIELD_PENDING",
+   "owner_approval": true,
+   "facts": [
+    "PR #1102 (feat/r2-root-zip-export-20270101, head afe40e3154f59a03fa0deeb30919d38cbf548a21) merged to main 4759a199c1b1ec2570292de2fa00ebb0a1aba346 at 2027-01-01T11:48:07Z. Required authority and continuity passed. The first web-service run failed the D167 Web UX long-static-copy guard; the R2 note was split into three concise paragraphs (under 90 characters each) in afe40e31, after which web-service, scope-and-types and meal-guard passed. Historical non-required guards still fail and are not hidden.",
+    "Beta Worker deploy run 53134167408 succeeded from main 4759a199 with exact Owner marker DUYET SUPRA R2 LOG BETA 4759a199c1b1ec2570292de2fa00ebb0a1aba346; current Worker version 22684309-3a54-48b6-b7ef-b14d0a9f5d8d. Live /health at 2027-01-01T11:49:54Z returned HTTP 200, beta, source_commit 4759a199, storage schema 17/expected 17, operational v2 schema 7/expected 7, missing_bindings [], root_password_initialized false.",
+    "The live Web asset /assets/index-dReYQjVK.js contains the export-root-r2-logs button marker; the new export note text is present. An unauthenticated POST to /api/root/r2-logs/capability returned HTTP 401, confirming the ROOT capability route remains gated. This is a deployment/UI-marker check only; no ROOT session, capability, real browser ZIP download, unzip/hash comparison, or migration count was possible.",
+    "Agent v204 (relay-agent-v204, run 53133092594) and Android vc129 (beta-vc129, run 53133095761) were released from main 1ee0209e per E561. Android APK signing was locally verified; Agent EXE remains Authenticode NotSigned exactly like v203, with no signing certificate in the workflow. Launcher 0.4.24 / Manager 1.0.29 still have no signed artifact because the Owner-identity gate requires actor tamnv2 while the authenticated actor is tamnv2supra.",
+    "Remaining Owner-gated evidence: live ROOT R2 browser ZIP/download/unzip/hash, eligible Core migration with counts, AI CLI live capability test, six-source Agent/Manager/Launcher/Báo hàng/Web/Worker evidence, Launcher/Manager UI/field release and REQUIRED/ALL rollout, real FIELD PASS text, Owner PASS, Inventory ROOT policy apply/readback. No Stable or D172 mutation occurred; no secrets were requested or read."
+   ],
+   "report": "docs/D173_R2_LOG_STEP2_R2_ONLY_20270101.md",
+   "next_action": "Owner dispatches Launcher 0.4.24 field-test with actor tamnv2 (or explicitly authorizes a scoped identity change), performs real ROOT R2 browser ZIP and CLI checks without sharing capabilities, records six-source evidence and FIELD PASS, then final ALL/REQUIRED OTA and ROOT policy readback; Owner decides Agent EXE Authenticode capability.",
+   "evidence": "PR #1102; main 4759a199c1b1ec2570292de2fa00ebb0a1aba346; deploy run 53134167408; Worker version 22684309-3a54-48b6-b7ef-b14d0a9f5d8d; health 2027-01-01T11:49:54Z; Agent v204 and Android vc129 releases; live asset index-dReYQjVK.js."
   }
  ],
  "resume": {
