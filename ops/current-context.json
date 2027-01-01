@@ -455,17 +455,20 @@
   "exe_sha256": "599b6d3b1202b6b38116beb800b449a3943bf647f6c417206de60a8af28f41a3"
  },
  "current_step2_work": {
-  "checkpoint": "D173-E565",
+  "checkpoint": "D173-E566",
   "state_block": "parallel_pda_ota_post_release_review_20270101",
   "inventory_pr": 1106,
   "inventory_branch": "fix/ota-target-post-release-review-20270101",
   "scope": "Launcher OTA resolver accepts authentic Owner post-release acceptance as FIELD_PENDING_OWNER with no verification weakened and no OTA activation",
   "owner_decision": "Pre-release FIELD PASS is no longer a precondition for Launcher publication; acceptance happens after publication and OTA ALL REQUIRED is ordered for the whole approved Beta audience",
-  "status": "PR_OPEN__RESOLVER_AND_GUARDS_VERIFIED_LOCAL__MERGE_BETA_DEPLOY_AND_0_4_24_RELEASE_PENDING",
+  "status": "MERGED_MAIN_06789064__BETA_WORKER_DEPLOYED__LAUNCHER_0_4_24_AND_ROOT_POLICY_OWNER_BLOCKED",
   "release_pending_owner_identity": "tools/launcher_release_owner_gate.py requires GITHUB_ACTOR=tamnv2; the agent identity is tamnv2supra and the gate was not weakened",
   "field_pass": false,
   "owner_pass": false,
   "d172": "INDEPENDENT_HOLD",
-  "stable": "OWNER_GATED"
+  "stable": "OWNER_GATED",
+  "merge_commit": "06789064b0d7ea49a22d74581b3b9f3e8a40b842",
+  "beta_deploy_run": 53167888243,
+  "beta_worker_version": "0b556c36-6502-4049-a98a-534ca9981404"
  }
 }
