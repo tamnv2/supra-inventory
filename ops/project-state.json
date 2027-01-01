@@ -17604,5 +17604,64 @@
       "client release",
       "device acceptance"
     ]
+  },
+  "d173_e570_r2_log_upload_deploy": {
+    "recorded_at_vn": "2027-01-02",
+    "merge": {
+      "pr": 1110,
+      "merge_commit": "ab42a56d3e2a89484670b813585393316578cead",
+      "merged_at": "2027-01-01T17:32:59Z"
+    },
+    "beta_deploy": {
+      "run": 53173964532,
+      "worker_source_commit": "ab42a56d3e2a89484670b813585393316578cead",
+      "environment": "beta",
+      "schema": "17/17",
+      "operational_v2": "7/7",
+      "missing_bindings": []
+    },
+    "release_verified_readonly": {
+      "launcher_run": 53171862657,
+      "tag": "v0.4.24",
+      "tag_commit": "6f23f7362ad36198f8d83a358c77611bf3bbf0bd",
+      "apk": {
+        "version_name": "0.4.24",
+        "version_code": 424,
+        "package": "vn.supra.pdalauncher",
+        "sha256": "0b967bd3d14bcad3f31f3f4148e4a387dcab1b18d084e9da1797835794e49bc7",
+        "size": 519047,
+        "apksigner": "v1+v2 verified"
+      },
+      "manager": {
+        "version": "1.0.29",
+        "sha256": "433a7ebe29345ff43b93cf8327d51babc148d5db19a4a45558bf16f7238944d9",
+        "size": 23195648,
+        "authenticode": "NotSigned same as 1.0.28, hash+size is the current standard"
+      },
+      "receipt": {
+        "scope": "ALL",
+        "required": true,
+        "field_status": "FIELD_PENDING_OWNER",
+        "rollout_enabled": false,
+        "policy_id": "owner-v0-4-24-all"
+      },
+      "binding_check": "OWNER_APPROVAL_RECEIPT_BINDING_PASS"
+    },
+    "ota": {
+      "active": false,
+      "manifest_version": "0.3.25",
+      "policy_revision": 0,
+      "policy_id": "foundation"
+    },
+    "owner_action_required": [
+      "ROOT GET /api/admin/launcher/update-policies then PUT the existing rules plus owner-v0-4-24-all (required and enabled true) and read back",
+      "ROOT live check of R2 log list/detail, ZIP export over a VN date range, tools/r2-log-readonly.ps1 on the same set, and the Core to R2 migration canary"
+    ],
+    "not_claimed": [
+      "physical device acceptance",
+      "FIELD PASS",
+      "OWNER PASS",
+      "live authenticated ingestion smoke test"
+    ]
   }
 }

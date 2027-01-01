@@ -7,12 +7,12 @@
   "pr": 1089,
  "accepted_base": "D171_LIMITED_OWNER_PASS",
  "last_checkpoint": {
-    "id": "D173-E569",
+    "id": "D173-E570",
     "date_vn": "2027-01-02",
-    "summary": "Both live runtime-log upload breaks are reproduced at source level and fixed server-side without a client release. Báo hàng vc129 seals sha256(payload.toString()) of an org.json JSONObject while the Worker re-serialised the parsed payload with JSON.stringify, so a valid upload failed with RUNTIME_LOG_CONTENT_HASH_MISMATCH and 502 LOG_UPLOAD_FAILED; the Worker now verifies the payload member bytes that actually arrived, through a bounded position-aware scan of the single body read, and still accepts the canonical form for Web and server-sealed payloads. Agent v204 seals kind checkpoint and kind recovery while the Worker whitelist only allowed session|crash|scheduled|manual|error, so the spool head returned HTTP 400 and blocked every later bundle; checkpoint and recovery are now accepted as AGENT intakes with their own reasons. Local evidence: 10 new subtests against the real Core router and an in-memory private R2 plus 183/183 service tests and a clean typecheck, and the PR 1110 required authority and continuity checks pass. Launcher 0.4.24 publication, the ROOT ALL/REQUIRED policy, migration, ROOT ZIP/CLI and Owner acceptance remain pending, and vc129/v204 stay the installed builds.",
-    "status": "CODE_READY_LOCAL_TESTS_PASS__VC129_ANDROID_HASH_AND_V204_AGENT_KIND_FIXED_SERVER_SIDE_PENDING_PR_1110_BETA_DEPLOY",
-    "branch": "fix/r2-log-upload-contract-20270101",
-  "pr": 1110,
+    "summary": "PR #1110 is merged and live on Beta: guarded run 53173964532 deployed main ab42a56d, and /health reports exactly that source_commit with schema 17/17, operational v2 7/7 and no missing bindings, so the vc129 Báo hàng payload-hash fix and the v204 Agent checkpoint/recovery fix are serving without a client release. The Owner v0.4.24 release from launcher main 6f23f736 was verified read-only: APK 0b967bd3 (versionCode 424, v1+v2 signed) and Manager 1.0.29 EXE 433a7ebe match their .sha256 assets and the published receipts, and the Manager EXE carries the same NotSigned Authenticode state as 1.0.28, which is the current hash-and-size release standard. OTA remains inactive with the manifest still on the pinned foundation v0.3.25 and policy_revision 0. Remaining work is one Owner ROOT action - read the current policy revision and rules, then PUT owner-v0-4-24-all with required and enabled true and read it back - followed by live ROOT ZIP, CLI and migration checks where this agent has no session. vc129 and v204 stay the installed builds and physical acceptance remains with the Owner.",
+    "status": "BETA_LIVE_AB42A56D__VC129_HASH_AND_V204_KIND_FIXED__RELEASE_V0_4_24_VERIFIED__OTA_POLICY_AND_ROOT_EXPORT_OWNER_ACTION",
+    "branch": "docs/r2-log-upload-contract-deploy-20270102",
+  "pr": 1111,
   "field_pass": false,
   "owner_pass": false
  },
@@ -12899,6 +12899,27 @@
     ],
     "next_action": "Open the scoped PR, let required CI pass on the exact head SHA, merge, then deploy Beta through the Owner-gated R2 log workflow with the exact main SHA and read back health, receipt and R2.",
     "evidence": "service/src/runtime-log-payload.ts, service/src/runtime-logs.ts, service/src/index.ts, service/tests/r2-log-upload-contract.test.mjs, .github/workflows/d166-log-only-regression.yml"
+  },
+  {
+    "id": "D173-E570",
+    "date_vn": "2027-01-02",
+    "kind": "STATUS",
+    "topic": "vc129 Android hash and v204 Agent kind fixes merged and live on Beta; Owner v0.4.24/1.0.29 release verified read-only; ROOT-only OTA policy and log export remain Owner-action",
+    "status": "BETA_MAIN_AB42A56D_RUN_53173964532__RELEASE_V0_4_24_VERIFIED__ROOT_POLICY_AND_ZIP_CLI_OWNER_ACTION_REQUIRED",
+    "owner_approval": true,
+    "facts": [
+      "PR #1110 merged into protected main at 2027-01-01T17:32:59Z, merge commit ab42a56d3e2a89484670b813585393316578cead. Required authority and continuity checks passed on the exact head adf43489, and log-only-source passed running the new service/tests/r2-log-upload-contract.test.mjs. The other failing jobs on that PR (relay, scoped-auth, code-only, code-only-contracts, native-agent196, verify-hy1, compare-contracts, source-and-d172) are the chronic non-required set of this workstream: every previous run of pda-manager-relay-ci.yml and d173-e541-agent-lite.yml failed, including on merged branches, and code-only/code-only-contracts/source-and-d172 already failed on PR #1108.",
+      "Guarded Beta deploy run 53173964532 succeeded from main ab42a56d with the exact marker DUYET SUPRA R2 LOG BETA plus that 40-character SHA; gate, Web Beta build, private bucket preflight, source binding check, Worker deploy and readback all passed. Independent /health returns source_commit ab42a56d3e2a89484670b813585393316578cead, environment beta, storage ok 17/17, operational v2 ready 7/7 and missing_bindings [], so Beta now runs the fixed upload contract.",
+      "Post-merge main push CI on ab42a56d: Repo Authority Guard success, Project State Guard success, D166 Log Only Regression success (including the new contract test), plus the remaining main guards success or intentionally skipped.",
+      "Owner release read-only verification: run 53171862657 (preflight, manager, release) completed success; tag v0.4.24 points at launcher main 6f23f7362ad36198f8d83a358c77611bf3bbf0bd. APK SUPRA-PDA-Launcher-v0.4.24.apk is 519047 bytes, sha256 0b967bd3d14bcad3f31f3f4148e4a387dcab1b18d084e9da1797835794e49bc7 matching both the .sha256 asset and launcher-rollout-receipt.json, package vn.supra.pdalauncher, versionCode 424, versionName 0.4.24, verified with apksigner v1 and v2 by signer CN=SUPRA PDA Launcher (cert SHA-256 c8b2c6881f10c825252c65fa7498d653e632416033bebaa0d4d3d1c839a3c374, RSA 4096). EXE SUPRA-PDA-Manager-v1.0.29.exe is 23195648 bytes, sha256 433a7ebe29345ff43b93cf8327d51babc148d5db19a4a45558bf16f7238944d9 matching the .sha256 asset and manager-ota.json.",
+      "Authenticode state of the Manager EXE is NotSigned, identical to the previously released 1.0.28; the Manager updater verifies size and SHA-256 rather than an Authenticode signature per docs/OWNER_RELEASE_SCOPE_POLICY.md, so this is the current release standard and not a regression introduced by 1.0.29. No asset was replaced and no workflow was dispatched for Launcher or Manager.",
+      "launcher-rollout-receipt.json is schema supra.launcher.owner_receipt.v1, version 0.4.24, version_code 424, scope ALL, target_count 0, scope_sha256 ca5a4e9171813f9d040324761c8510a7009dc6d521fa549de7610fbd29c0a017, required true, policy_id owner-v0-4-24-all, approved_by tamnv2, approval_run 53171862657, rollout_enabled false and field_status FIELD_PENDING_OWNER. The ALL/REQUIRED rule that would consume it was recomputed offline and satisfies every condition of verifyLauncherOwnerApproval, so the policy write is only waiting on a ROOT session.",
+      "OTA is not active and was not enabled: /downloads/launcher/manifest still resolves to the pinned foundation v0.3.25, version_code 325, sha256 94863de689bc92d4c365ed41d43f67d52d42e620ca531622287fbb913cf1a27b, required false, policy_id foundation, policy_revision 0. GitHub Release publication is therefore reported as separate from OTA activation.",
+      "R2 retry recovery was independently exercised for the MANAGER source from #1108: a transient R2 put failure produced a BUFFERED receipt with r2_state RETRYABLE and attempt 1, and the reconciler then converged to ARCHIVE_SYNCED on v2/MANAGER/<bundle>.json.gz with exactly one object and no duplicate on a second pass.",
+      "ROOT-only surfaces were verified at source level but not exercised live because this agent has no ROOT session: web/src/operational-app.ts exposes a real ZIP export button that builds the archive client-side, revokes the capability afterwards and reports chunk counts, tools/r2-log-readonly.ps1 exists with a short-lived r2-logs:read capability, and R2 retention is a two-phase R2-only sweep with the approved 30/90 day policy constants. root_password_initialized is false and this agent must not initialize or reset it."
+    ],
+    "next_action": "Owner performs the single ROOT action: read GET /api/admin/launcher/update-policies for the current revision and existing rules including the v0.3.25 foundation pin, then PUT the same rules plus owner-v0-4-24-all with required and enabled true, and read back. Owner then opens the ROOT R2 log view to confirm list/detail, ZIP download over a date range, the CLI on the same set, and the Core to R2 migration canary.",
+    "evidence": "runs 53173485936 (authority), 53173485893 (continuity), 53173485800 (log-only-source), 53173964532 (Beta deploy); launcher run 53171862657; release v0.4.24 assets and receipt; /health and /downloads/launcher/manifest readbacks"
   }],
  "resume": {
   "approved": [
