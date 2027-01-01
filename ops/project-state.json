@@ -1398,7 +1398,7 @@
     "canonical_manifest": "ops/authority-manifest.json",
     "verified_date": "2026-09-18"
   },
-  "last_updated": "2026-12-29",
+  "last_updated": "2027-01-01",
   "owner_ui_review": {
     "status": "D115_TECHNICAL_RUNTIME_RELEASE_PASS__OA035_FIELD_READY",
     "phase": "D115_OWNER_FIELD_REVIEW",
@@ -17505,5 +17505,22 @@
     "stable_mutation": false,
     "d172_mutation": false,
     "no_secrets_requested": true
+  },
+  "parallel_pda_ota_post_release_review_20270101": {
+    "date_vn": "2027-01-01",
+    "pr": 1106,
+    "branch": "fix/ota-target-post-release-review-20270101",
+    "head_verified": "cbd201a9163705c9d16b23930b55cafce3a5af15",
+    "base_main_sha": "0c3204e1d540ea87c5433ebeeab93783d225fa69",
+    "scope": "LAUNCHER_OTA_RESOLVER_ACCEPTS_AUTHENTIC_OWNER_POST_RELEASE_ACCEPTANCE_AS_FIELD_PENDING_OWNER__NO_VERIFICATION_WEAKENED__NO_OTA_ACTIVATION",
+    "owner_decision": "OWNER_2027_01_01 removes the pre-release FIELD PASS requirement for Launcher, authorizes the official process change for acceptance after publication, and orders OTA ALL REQUIRED for the whole approved Beta audience; the Owner performs device acceptance afterwards. Bounded to this step 2/3 update round.",
+    "implementation": "service/src/pda-manager-ota-target.ts adds ACCEPTED_FIELD_STATUSES = FIELD_PASS, FIELD_PENDING, FIELD_PENDING_OWNER and replaces the two-value field_status comparison with membership. All other resolver guarantees are unchanged: draft/prerelease exclusion, OFFICIAL_TAG_RE, duplicate-tag rejection, pagination completeness, unique APK/sha256/receipt assets, APK size bound, receipt schema supra.launcher.owner_receipt.v1, approved_by tamnv2, version and version_code equality with the highest official tag, sha256 format, GitHub asset digest agreement and checksum-file content/path agreement. Nothing maps FIELD_PENDING_OWNER to FIELD_PASS and no other status can satisfy the resolver.",
+    "local_verification": "service/tests/pda-manager-hotfix-1023.test.mjs 10/10 PASS at head cbd201a9 including the new D173-E564 case (FIELD_PENDING_OWNER served for 0.4.24/424; 'FIELD PASS', 'field_pending_owner', 'FIELD_TEST', empty and 'FIELD_PENDING_OWNERS' rejected as unverified; legacy OPTIONAL FIELD_PENDING still served). service tsc --noEmit RC 0. tools/project_state_guard.py PASS and tools/change_continuity_guard.py PASS locally.",
+    "pre_existing_failures": "At head cbd201a9 the only required red check was continuity (state-update coupling), repaired by this same PR. source-and-d172 (D173_E097_WORKER_RELEASE_DENIED: BUSINESS_OR_D172_DRIFT) and code-only-contracts (E175 overview 40F/60F assertion) were reproduced identically in a detached worktree at the untouched base 0c3204e1, so they are historical: relay-agent/VERSION is 204 while the E175 test covers only 179-186 and the 195/196/197/203 baselines. Neither is required; no version, UI or assertion was changed to hide them.",
+    "release_and_deploy": "PENDING__required checks at the new head, merge, Beta Worker deploy and Launcher 0.4.24 ALL REQUIRED release are recorded only after they actually occur",
+    "field_pass": false,
+    "owner_pass": false,
+    "d172": "INDEPENDENT_HOLD__SHARED_WORKER_REGRESSION_REQUIRED",
+    "stable": "OWNER_GATED"
   }
 }

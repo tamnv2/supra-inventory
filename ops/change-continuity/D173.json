@@ -7,12 +7,12 @@
   "pr": 1089,
  "accepted_base": "D171_LIMITED_OWNER_PASS",
  "last_checkpoint": {
-    "id": "D173-E564",
+    "id": "D173-E565",
     "date_vn": "2027-01-01",
-    "summary": "R2 source CHECK and metadata index PR #1104 merged into main c0bdb527 and the Beta Worker was redeployed; required checks and live health/Web markers passed. Launcher Manager app_version PR #89 merged into launcher main 80a00484 and the launcher main CI passed. Live ROOT ZIP/migration/CLI, authenticated AGENT/MANAGER upload, six-source, field PASS and Launcher/Manager release remain pending; no Stable or D172 change.",
-    "status": "R2_SOURCE_CHECK_AND_METADATA_MERGED__BETA_DEPLOYED__LAUNCHER_METADATA_MERGED__LIVE_ROOT_FIELD_RELEASE_PENDING",
-    "branch": "docs/r2-source-check-deploy-evidence-20270101",
-  "pr": 1104,
+    "summary": "Canonical state is coupled to PR #1106 in the same change set: the Launcher OTA resolver now accepts authentically approved Owner post-release acceptance as FIELD_PENDING_OWNER without weakening receipt, checksum, version or target verification; the required continuity check is repaired and the E097/E175 red checks are proven pre-existing at base. Merge, Beta deploy, Launcher 0.4.24 ALL REQUIRED and Owner device acceptance remain pending.",
+    "status": "PR1106_CONTINUITY_COUPLING_FIXED__RESOLVER_TESTS_PASS__MERGE_DEPLOY_AND_OTA_PENDING",
+    "branch": "fix/ota-target-post-release-review-20270101",
+  "pr": 1106,
   "field_pass": false,
   "owner_pass": false
  },
@@ -12810,6 +12810,24 @@
      "report": "docs/D173_R2_LOG_STEP2_R2_ONLY_20270101.md",
      "next_action": "Owner dispatches the Launcher 0.4.24 field-test with actor tamnv2 (or explicitly authorizes a scoped identity change), performs the real ROOT capability/session checks for migration counts, browser ZIP, CLI and authenticated AGENT/MANAGER upload without sharing tokens, and records six-source and field evidence. No launcher/manager release or REQUIRED/ALL rollout before the Owner gate; Agent EXE Authenticode needs an Owner decision.",
      "evidence": "PR #1104; inventory main c0bdb527d505188ddddf56eb4f52c051354c3910; deploy run 53154753937; Worker version 1c308677-4105-4e65-bb30-3241407369fa; health 2027-01-01T14:55:30Z; Web asset index-D3N-GgGi.js; PR #89; launcher main 80a00484f2e5863e1b79ce6bfb21d630ff912c47; launcher PR CI 53154144704; post-merge launcher CI 53155237550."
+    },
+    {
+     "id": "D173-E565",
+     "date_vn": "2027-01-01",
+     "kind": "TECHNICAL_FINDING",
+     "topic": "Launcher OTA resolver accepts authentic Owner post-release acceptance (FIELD_PENDING_OWNER) and canonical state is coupled in the same PR; merge, Beta deploy and the 0.4.24 ALL REQUIRED release remain pending",
+     "status": "PR1106_CONTINUITY_COUPLING_FIXED__RESOLVER_TESTS_PASS__MERGE_DEPLOY_AND_OTA_PENDING",
+     "owner_approval": true,
+     "facts": [
+      "Owner decision this round: the mandatory FIELD PASS precondition for Launcher publication is removed, the official process is explicitly authorized to change so acceptance happens after publication, and OTA ALL REQUIRED is ordered for the entire already-approved Beta audience with the Owner performing device acceptance afterwards. The permission is bounded to this step 2/3 update round and authorizes no other release round; the Owner-identity gate and every other guard remain intact.",
+      "PR #1106 on branch fix/ota-target-post-release-review-20270101 is still OPEN at head cbd201a9163705c9d16b23930b55cafce3a5af15 on base 0c3204e1d540ea87c5433ebeeab93783d225fa69. The diff is limited to service/src/pda-manager-ota-target.ts and service/tests/pda-manager-hotfix-1023.test.mjs: a new ACCEPTED_FIELD_STATUSES set (FIELD_PASS, FIELD_PENDING, FIELD_PENDING_OWNER) replaces the previous two-value comparison. Receipt schema supra.launcher.owner_receipt.v1, approved_by tamnv2, version and version_code equality with the highest official tag, sha256 format, GitHub asset digest agreement, checksum-file content and path agreement, draft/prerelease exclusion, duplicate-tag rejection, pagination completeness and anti-downgrade behaviour are all untouched.",
+      "Root cause of the required continuity failure at that head is proven from job 164620951241 of run 53160890657: the change set touched service/ without ops/project-state.json, so the coupling step exited 1, while authority passed in run 53160890595. This checkpoint adds canonical state block parallel_pda_ota_post_release_review_20270101 and this journal entry inside the same PR, which is the guard-required remedy. No guard, workflow, check or assertion was modified or bypassed.",
+      "The other two red checks at the same head are historical and unrelated to this diff. tools/d173_e097_release_gate.py --component worker --preflight prints D173_E097_WORKER_RELEASE_DENIED: BUSINESS_OR_D172_DRIFT and tests/d173-e175-unified-network.test.mjs fails assertion 2 on RowStyle(SizeType.Percent, 60F); both were reproduced in a detached worktree at the untouched base 0c3204e1 with identical output, and relay-agent/VERSION is 204 while the E175 test only grants that layout to versions 179-186 or the 195/196/197/203 Owner baselines. Neither is a required gate, so no version was downgraded, no UI was changed outside scope and no assertion was relaxed; both stay recorded as historical open failures.",
+      "Local verification at head cbd201a9: node --test service/tests/pda-manager-hotfix-1023.test.mjs 10/10 PASS, including the new D173-E564 case which serves FIELD_PENDING_OWNER for 0.4.24 with version_code 424, rejects 'FIELD PASS', 'field_pending_owner', 'FIELD_TEST', the empty string and 'FIELD_PENDING_OWNERS' as unverified, and still serves legacy OPTIONAL FIELD_PENDING. service tsc --noEmit returns RC 0. tools/project_state_guard.py and tools/change_continuity_guard.py both PASS locally after this update.",
+      "Merge, Beta Worker deployment, Launcher 0.4.24 ALL REQUIRED publication, ROOT OTA policy readback and Owner device acceptance are NOT performed in this checkpoint and are not claimed. Launcher publication still requires GITHUB_ACTOR=tamnv2 because tools/launcher_release_owner_gate.py rejects any other actor; that identity gate was deliberately left intact and no allowlist entry or substitute approver was added."
+     ],
+     "evidence": "GitHub PR #1106 head cbd201a9163705c9d16b23930b55cafce3a5af15; runs 53160890657 job 164620951241 (continuity), 53160890671 job 164620951340 (E097), 53160890954 job 164620951866 (E175); run 53160890595 (authority PASS); local logs in %LOCALAPPDATA%\\SupraStep2\\pr1106-ota-r2\\logs; base reproduction in a detached worktree at 0c3204e1d540ea87c5433ebeeab93783d225fa69.",
+     "next_action": "Push this state and journal coupling to PR #1106, confirm continuity and authority pass at the new head, merge on protected main, deploy the Beta Worker through deploy-r2-log-beta.yml using the exact main SHA confirmation, then publish Launcher 0.4.24 ALL REQUIRED when the Owner identity is available and read the ROOT OTA policy back. D172 independent HOLD, Stable OWNER-GATED."
     }
   ],
  "resume": {
