@@ -12637,6 +12637,22 @@
    ],
    "next_action": "Complete and protect-merge the scoped Launcher/Manager receipt-v2 repairs with tests before any client OTA. Then use a current authenticated ROOT session through the official capability flow to perform bounded R2 write/read and Core-only migration canary/readback; do not request or handle browser bearer tokens.",
    "evidence": "deploy run 53070252607; job 164335828048; main b76167fb11645e4cd60fbe9ee8faff64221d3651; Worker version 0272b917-2780-4781-aee4-d04a491cf8d6; deploy-r2-log-beta.yml; local focused R2 tests 13/13"
+  },
+  {
+   "id": "D173-E555",
+   "date_vn": "2027-01-01",
+   "kind": "TECHNICAL_FINDING",
+   "topic": "Manager R2 receipt-v2 service contract source candidate",
+   "status": "SOURCE_CANDIDATE_REBASED_ON_MAIN__LOCAL_TEST_PASS__EXACT_HEAD_CI_PENDING__NO_DEPLOY",
+   "owner_approval": false,
+   "facts": [
+    "PR1097 source adds POST /api/pda-manager/runtime-logs. It accepts only the existing 64-hex PDA Manager bearer, validates it through InventoryCore pda-manager/v1/auth/check, resolves the authenticated active manager-eligible actor, and does not accept Firebase identity or create, change, or persist credentials.",
+    "MANAGER is admitted to the existing RuntimeLog/Core source validation and uses the existing content hash, bundle identity, Core buffering, R2 write/readback, idempotency, and retry controls. A terminal receipt is emitted only after R2 readback and Core marking, with archived and content_verified evidence for sender spool deletion.",
+    "The first PR1097 CI run failed the continuity coupling because the meaningful service change did not update ops/project-state.json. This checkpoint and the paired canonical state entry repair that omission. The source was rebased on main faa7a50aa4d4af07e9b38e2eddff3f578d17fc69; no deployment, workflow dispatch, R2 migration, client release, credential mutation, D172/OBPP change, Stable change, field PASS, or Owner PASS occurred.",
+    "Focused local validation passed: node --test tests/r2-archive-receipt-clients.test.mjs tests/r2-core-state.test.mjs (13/13) and git diff --check. Local service typecheck is unavailable because this clean worktree has no installed tsc dependency."
+   ],
+   "next_action": "Push the rebased checkpointed PR1097, verify exact-head source/continuity/D172 guards and focused tests, then await protected review. Do not merge or deploy.",
+   "evidence": "PR1097; original source commit 898b5bdd8db39b023b84d37f9e75e29ae3249cb0; rebased source commit 0bc92cb2377bc8aa1b9b149ddb9a737467155527; failed continuity run 53071669125; focused tests 13/13"
   }
  ],
  "resume": {

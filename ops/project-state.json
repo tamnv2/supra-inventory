@@ -17205,5 +17205,23 @@
     "owner_pass": false,
     "d172": "INDEPENDENT_HOLD__SHARED_WORKER_REGRESSION_REQUIRED",
     "stable": "OWNER_GATED"
+  },
+  "r2_manager_receipt_contract_20270101": {
+    "date_vn": "2027-01-01",
+    "pr": 1097,
+    "branch": "fix/r2-manager-contract-20270101",
+    "base_main_sha": "faa7a50aa4d4af07e9b38e2eddff3f578d17fc69",
+    "source_head_before_continuity_checkpoint": "0bc92cb2377bc8aa1b9b149ddb9a737467155527",
+    "scope": "SOURCE_ONLY_MANAGER_R2_RECEIPT_V2_CONTRACT",
+    "implementation": "POST /api/pda-manager/runtime-logs accepts only an existing PDA Manager session bearer, validates it through InventoryCore, resolves an active manager-eligible actor, and records MANAGER source through the existing buffered R2 receipt-v2/idempotency/retry path. Terminal receipts add archived and content_verified only after R2 readback and Core marking.",
+    "local_verification": "R2_ARCHIVE_RECEIPT_CLIENTS_AND_CORE_STATE_13_OF_13_PASS__GIT_DIFF_CHECK_PASS",
+    "ci": "PR1097_REBASED_ON_MAIN_FAA7A50__EXACT_HEAD_CI_PENDING",
+    "release": "SOURCE_CANDIDATE_ONLY__NO_MERGE_DEPLOY_DISPATCH_OR_CLIENT_RELEASE",
+    "production_deployed": false,
+    "field_pass": false,
+    "owner_pass": false,
+    "d172": "INDEPENDENT_HOLD__NO_OBPP_CHANGE",
+    "stable": "OWNER_GATED",
+    "risk_and_next_action": "The existing Manager sender must retain only its caller-provided PDA Manager session bearer and delete spool files only on a complete terminal receipt. Await exact-head PR CI and protected review; do not merge, dispatch, deploy, issue credentials, or claim client OTA/field/Owner PASS."
   }
 }
