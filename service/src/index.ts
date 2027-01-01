@@ -223,6 +223,12 @@ async function coreJson<T>(env: Env, path: string, init?: RequestInit): Promise<
   return payload;
 }
 
+async function migrationCoreJson(env: Env, path: string, init?: RequestInit): Promise<{ status: number; payload: Record<string, unknown> }> {
+  const response = await coreStub(env).fetch(`https://inventory-core.internal${path}`, init);
+  const payload = await response.json().catch(() => ({})) as Record<string, unknown>;
+  return { status: response.status, payload };
+}
+
 async function r2LogTokenHash(token: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
@@ -2860,6 +2866,65 @@ export default {
           await coreJson(env, "/runtime-logs/root-r2/capability", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ capability_id: capabilityId, token_sha256: await r2LogTokenHash(token), actor_id: operator.user_id, expires_at: expiresAt }) });
           return json({ capability: token, capability_id: capabilityId, expires_at: expiresAt, scope: "r2-logs:read" }, 201);
         } catch { return json({ error: "R2_CAPABILITY_ISSUE_FAILED" }, 503); }
+      }
+
+      // This write authority is deliberately separate from r2-logs:read. A ROOT
+      // operator must prove current authentication before receiving its short-lived cap.
+      if (request.method === "POST" && url.pathname === "/api/root/r2-log-migration/runs") {
+        const operator = await requireUser(request, env, ["ROOT"]);
+        if (operator.base_role !== "ROOT" || !operator.firebase_uid) return json({ error: "ROOT_REQUIRED" }, 403);
+        const body = await request.json().catch(() => ({})) as Record<string, unknown>;
+        const proofText = String(body.current_authentication_proof || "");
+        if (!proofText || proofText.length > 128) return json({ error: "CURRENT_AUTHENTICATION_REQUIRED" }, 403);
+        const proof = await verifyCurrentAuthenticationProof(env, operator, proofText);
+        if (!proof.valid) return json({ error: "CURRENT_AUTHENTICATION_INVALID" }, 403);
+        const tokenBytes = new Uint8Array(32); crypto.getRandomValues(tokenBytes);
+        const capability = Array.from(tokenBytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+        try {
+          const run = await migrationCoreJson(env, "/runtime-logs/r2-migration/runs", {
+            method: "POST", headers: { "content-type": "application/json" },
+            body: JSON.stringify({ ...body, actor_id: operator.user_id, actor_uid: operator.firebase_uid, capability_sha256: await r2LogTokenHash(capability) }),
+          });
+          if (run.status !== 201) return json(run.payload, run.status);
+          return json({ ...run.payload, capability, scope: "r2-logs:migrate" }, 201);
+        } catch { return json({ error: "R2_MIGRATION_PREPARE_FAILED" }, 503); }
+      }
+
+      if (/^\/api\/root\/r2-log-migration\/runs\/[a-f0-9-]{36}$/.test(url.pathname) && request.method === "GET") {
+        const operator = await requireUser(request, env, ["ROOT"]);
+        const capability = r2LogCapabilityToken(request);
+        if (operator.base_role !== "ROOT" || !operator.firebase_uid || !capability || capability.length > 8192) return json({ error: "R2_MIGRATION_CAPABILITY_REQUIRED" }, 403);
+        try {
+          const runId = url.pathname.split("/").pop() || "";
+          const run = await migrationCoreJson(env, `/runtime-logs/r2-migration/runs/${encodeURIComponent(runId)}?actor_id=${encodeURIComponent(operator.user_id)}&actor_uid=${encodeURIComponent(operator.firebase_uid)}&capability_sha256=${encodeURIComponent(await r2LogTokenHash(capability))}`);
+          return json(run.payload, run.status);
+        } catch { return json({ error: "R2_MIGRATION_STATUS_FAILED" }, 503); }
+      }
+
+      if (/^\/api\/root\/r2-log-migration\/runs\/[a-f0-9-]{36}\/execute$/.test(url.pathname) && request.method === "POST") {
+        const operator = await requireUser(request, env, ["ROOT"]);
+        const capability = r2LogCapabilityToken(request);
+        if (operator.base_role !== "ROOT" || !operator.firebase_uid || !capability || capability.length > 8192) return json({ error: "R2_MIGRATION_CAPABILITY_REQUIRED" }, 403);
+        const body = await request.json().catch(() => ({})) as Record<string, unknown>;
+        try {
+          const runId = url.pathname.split("/")[5];
+          const run = await migrationCoreJson(env, `/runtime-logs/r2-migration/runs/${encodeURIComponent(runId)}/execute`, {
+            method: "POST", headers: { "content-type": "application/json" },
+            body: JSON.stringify({ actor_id: operator.user_id, actor_uid: operator.firebase_uid, capability_sha256: await r2LogTokenHash(capability), max_steps: body.max_steps }),
+          });
+          return json(run.payload, run.status);
+        } catch { return json({ error: "R2_MIGRATION_EXECUTE_FAILED" }, 503); }
+      }
+
+      if (/^\/api\/root\/r2-log-migration\/runs\/[a-f0-9-]{36}\/revoke$/.test(url.pathname) && request.method === "POST") {
+        const operator = await requireUser(request, env, ["ROOT"]);
+        const capability = r2LogCapabilityToken(request);
+        if (operator.base_role !== "ROOT" || !operator.firebase_uid || !capability || capability.length > 8192) return json({ error: "R2_MIGRATION_CAPABILITY_REQUIRED" }, 403);
+        try {
+          const runId = url.pathname.split("/")[5];
+          const run = await migrationCoreJson(env, `/runtime-logs/r2-migration/runs/${encodeURIComponent(runId)}/revoke`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ actor_id: operator.user_id, actor_uid: operator.firebase_uid, capability_sha256: await r2LogTokenHash(capability) }) });
+          return json(run.payload, run.status);
+        } catch { return json({ error: "R2_MIGRATION_REVOKE_FAILED" }, 503); }
       }
 
       if (request.method === "GET" && url.pathname === "/api/root/r2-logs") {

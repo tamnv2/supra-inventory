@@ -52,6 +52,7 @@ interface CoreEnv {
   PROJECT_KEY: string;
   FIREBASE_PROJECT_ID: string;
   GOOGLE_RUNTIME_SA_JSON?: string;
+  R2_LOG_ARCHIVE?: R2Bucket;
   D173_COMMAND_TRANSPORT_DISABLED?: string;
 }
 
@@ -2725,7 +2726,7 @@ export class InventoryCore {
     const systemMetrics = await handleSystemMetricsCoreRequest(this.state, request);
     if (systemMetrics) return systemMetrics;
 
-    const runtimeLogs = await handleRuntimeLogCoreRequest(this.state, request);
+    const runtimeLogs = await handleRuntimeLogCoreRequest(this.state, request, this.env);
     if (runtimeLogs) return runtimeLogs;
 
     const privilegedAuth = await handlePrivilegedAuthCoreRequest(this.state, request);
