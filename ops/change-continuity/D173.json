@@ -7,11 +7,11 @@
  "pr": 1089,
  "accepted_base": "D171_LIMITED_OWNER_PASS",
  "last_checkpoint": {
-  "id": "D173-E552",
+  "id": "D173-E559",
   "date_vn": "2027-01-01",
-  "summary": "Private R2 runtime-log Core migration executor source candidate with separate ROOT proof/capability, immutable bounded canary ledger, resume-safe idempotency, R2 gzip readback hashes, and no Drive/source deletion path.",
-  "status": "SOURCE_CANDIDATE_LOCAL_TEST_PASS__CI_PENDING__NO_DEPLOY_OR_MIGRATION",
-  "branch": "feat/r2-core-migration-executor-20270101",
+  "summary": "R2-only Beta Worker at 58824bbd and client release inputs merged; stale Agent/Android release-gate workflow defects repaired and rehearsal pending.",
+  "status": "RELEASE_GATES_REPAIRED__MERGE_AND_DISPATCH_PENDING",
+  "branch": "fix/r2-release-gates-20270101",
   "pr": null,
   "field_pass": false,
   "owner_pass": false
@@ -12702,6 +12702,23 @@
    "report": "docs/D173_R2_LOG_STEP2_R2_ONLY_20270101.md",
    "next_action": "Wait for Launcher PR #88 manager-core then merge it; verify PR #1099 required checks; dispatch Agent v204 and Android vc129 with exact merge-SHA Owner confirmations, collect release readback; prepare signed Launcher/Manager field-test candidate and request Owner FIELD PASS/UI PASS; migration/ZIP/CLI/six-source remain Owner-capability or field work.",
    "evidence": "Inventory main 58824bbd6beb3b6283dda2e759e0a96e404b94a0; Beta deploy run 53129219673 SUCCESS; Worker version 3be1f963-e3f6-4373-8afb-f6dd76dde4f9; live health at 2027-01-01T11:04:14Z; Launcher PR #88 at 20536c7; inventory PR #1099 head 81832077b2f53f157ae43f2d83daf69bfc568df3."
+  },
+  {
+   "id": "D173-E559",
+   "date_vn": "2027-01-01",
+   "kind": "TECHNICAL_FINDING",
+   "topic": "R2 client release dispatch exposed stale Action workflow guards; exact Head fixes prepared",
+   "status": "RELEASE_GATES_REPAIRED__MERGE_AND_DISPATCH_PENDING__NO_CLIENT_RELEASE_CLAIM",
+   "owner_approval": true,
+   "facts": [
+    "Agent release workflow dispatch on main 7f7d391 failed D126 because historically retained Drive markers were obsolete after the R2-only archive merge; the guard was updated to assert the R2 terminal receipt and fail-closed legacy gateway markers, with local PowerShell reproduction PASS.",
+    "Android release workflow dispatch on main 7f7d391 failed before version computation because APP_VERSION_CODE was unset; the monotonic version/signing step was moved before the owner authorization gate without changing release policy.",
+    "No Agent v204 or Android v129 release was published by those failed runs; no field or Owner PASS is inferred.",
+    "No secrets were requested, read from browser storage, or written."
+   ],
+   "report": "docs/D173_R2_LOG_STEP2_R2_ONLY_20270101.md",
+   "next_action": "Review and merge the workflow-gate repair, then re-dispatch Agent v204 and Android vc129 with exact new main SHA confirmations and verify release readbacks.",
+   "evidence": "Failed runs 53130426915 and 53130442533; local D126 guard reproduction PASS; branch fix/r2-release-gates-20270101."
   }
  ],
  "resume": {

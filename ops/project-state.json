@@ -17267,8 +17267,8 @@
     "risk_and_next_action": "The existing Manager sender must retain only its caller-provided PDA Manager session bearer and delete spool files only on a complete terminal receipt. Await exact-head PR CI and protected review; do not merge, dispatch, deploy, issue credentials, or claim client OTA/field/Owner PASS."
   },
   "d173_r2_log_step2_20270101": {
-    "summary": "Owner Step 2/3 R2 log integration: R2-only Beta Worker deployed at 58824bbd; Launcher/Manager receipt-v2 clients in PR #88; Agent v204 and Android vc129 release inputs prepared; migration, ZIP/CLI, six-source field evidence, and OTA pending.",
-    "status": "BETA_DEPLOYED__LAUNCHER_CI_PARTIAL__CLIENT_VERSION_BUMPS_PREPARED__MIGRATION_ZIP_SIX_SOURCE_AND_OTA_PENDING",
+    "summary": "Owner Step 2/3 R2 log integration: R2-only Beta Worker deployed at 58824bbd; Launcher/Manager PR #88 merged at d3fde4e with main CI PASS; Agent v204 and Android vc129 release gates being repaired in PR #1100; Launcher 0.4.24 field-test dispatch blocked by owner identity gate; migration, ZIP, six-source field evidence, and OTA pending.",
+    "status": "BETA_DEPLOYED__LAUNCHER_PR88_AND_CI_PASS__AGENT_ANDROID_RELEASE_GATE_REPAIR_PR1100__MIGRATION_ZIP_SIX_SOURCE_OTA_PENDING",
     "owner_authorized": true,
     "report": "docs/D173_R2_LOG_STEP2_R2_ONLY_20270101.md",
     "source_prs": {
@@ -17314,10 +17314,10 @@
     "migration": "PENDING_OFFICIAL_ROOT_CAPABILITY",
     "six_source_evidence": "PENDING_REAL_UPLOADS_AND_CLASSIFICATION",
     "releases": {
-      "agent": "PENDING_DISPATCH",
-      "android": "PENDING_DISPATCH",
-      "launcher": "PENDING_PR_MERGE_AND_FIELD_GATE",
-      "manager": "PENDING_PR_MERGE_AND_UI_GATE"
+      "agent": "DISPATCH_FAILED_RELEASE_GATE_REPAIR_IN_PR1100",
+      "android": "DISPATCH_FAILED_VERSION_GATE_REPAIR_IN_PR1100",
+      "launcher": "PR88_MERGED_MAIN_CI_PASS__FIELD_TEST_PREFLIGHT_OWNER_IDENTITY_REQUIRED",
+      "manager": "PR88_MERGED__PENDING_UI_GATE_AND_COMBINED_RELEASE"
     },
     "field_pass": false,
     "owner_pass": false,

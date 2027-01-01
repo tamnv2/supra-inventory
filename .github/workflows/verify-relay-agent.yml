@@ -964,7 +964,7 @@ jobs:
             'SCHEDULE_BOUNDARY=',
             'TryQueueBoundarySnapshot',
             'PruneUploadedThrough',
-            'drive_confirmed=true',
+            'TerminalR2Receipt',
             'PendingBoundary(path, "first_at_ms")',
             'OrderBy(item => item.FirstAtMs <= 0 ? 0L : item.FirstAtMs)',
             'BLOCKED_INVALID_PENDING_METADATA'
@@ -987,10 +987,10 @@ jobs:
             "resolveDailyLogFolder_",
             "LOG_DAY_CANONICAL_AUTHORITY_MISMATCH",
             "Asia/Ho_Chi_Minh",
-            "drive_synced: true",
-            "archive_date: daily.date_key"
+            "R2_AGENT_LOG_GATEWAY_UPGRADE_REQUIRED",
+            "CONTENT_HASH_MISMATCH"
           )) {
-            if (-not $agentLogGateway.Contains($marker)) { throw "D161 Agent daily Drive archive guard missing: $marker" }
+            if (-not $agentLogGateway.Contains($marker)) { throw "Agent R2 fail-closed legacy gateway guard missing: $marker" }
           }
           foreach ($marker in @('DataHydrated','confirm_data_hydration=RECOVERY_F5','picklistCodeCount','final_confirm_settled_current_agent')) {
             if (-not $browser.Contains($marker)) { throw "D160 repair WMS hydration guard missing: $marker" }

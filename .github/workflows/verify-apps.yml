@@ -91,6 +91,30 @@ jobs:
           echo "Android signed release required=$required"
       # D169-E059: an unchanged APK on an Agent/Rules-only push must not
       # request a new Android release grant. Changed Android remains gated.
+      - name: Prepare monotonic Beta version and signing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          latest="$(gh release list --limit 100 --json tagName --jq '[.[].tagName | select(test("^beta-vc[0-9]+$")) | capture("^beta-vc(?<n>[0-9]+)$").n | tonumber] | max // 0')"
+          next=$((latest + 1))
+          echo "APP_VERSION_CODE=$next" >> "$GITHUB_ENV"
+          echo "APP_VERSION_NAME=0.2.0-beta.$next" >> "$GITHUB_ENV"
+          echo "Latest published Beta versionCode=$latest; next versionCode=$next"
+          if [ -n "${BETA_KEYSTORE_B64:-}" ] && [ -n "${BETA_KEYSTORE_PASSWORD:-}" ] && [ -n "${BETA_KEY_ALIAS:-}" ] && [ -n "${BETA_KEY_PASSWORD:-}" ]; then
+            key_path="$RUNNER_TEMP/supra-inventory-beta.jks"
+            printf '%s' "$BETA_KEYSTORE_B64" | base64 --decode > "$key_path"
+            keytool -list -keystore "$key_path" -storepass "$BETA_KEYSTORE_PASSWORD" -alias "$BETA_KEY_ALIAS" >/dev/null
+            signer_sha="$(keytool -exportcert -keystore "$key_path" -storepass "$BETA_KEYSTORE_PASSWORD" -alias "$BETA_KEY_ALIAS" | sha256sum | awk '{print $1}')"
+            [ "${#signer_sha}" -eq 64 ] || { echo "Unable to derive Beta signer fingerprint"; exit 1; }
+            echo "BETA_KEYSTORE_PATH=$key_path" >> "$GITHUB_ENV"
+            echo "BETA_SIGNER_SHA256=$signer_sha" >> "$GITHUB_ENV"
+            echo "SIGNING_READY=true" >> "$GITHUB_ENV"
+            echo "Fixed Beta signing key PASS"
+          else
+            echo "SIGNING_READY=false" >> "$GITHUB_ENV"
+            echo "Beta signing secrets are not configured; building debug artifact only. Auto-update release publishing will stay disabled."
+          fi
       - name: Owner release authorization for changed Android only
         id: android_owner_release_gate
         if: github.event_name != 'pull_request' && env.ANDROID_RELEASE_REQUIRED == 'true'
@@ -176,30 +200,6 @@ jobs:
           [ -n "${FIREBASE_API_KEY_BETA:-}" ] || { echo "FIREBASE_WEB_API_KEY_BETA is missing from Beta variable/secret scope"; exit 1; }
           [ "${#FIREBASE_API_KEY_BETA}" -ge 20 ] || { echo "FIREBASE_WEB_API_KEY_BETA looks invalid"; exit 1; }
           echo "Firebase config presence PASS"
-      - name: Prepare monotonic Beta version and signing
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          latest="$(gh release list --limit 100 --json tagName --jq '[.[].tagName | select(test("^beta-vc[0-9]+$")) | capture("^beta-vc(?<n>[0-9]+)$").n | tonumber] | max // 0')"
-          next=$((latest + 1))
-          echo "APP_VERSION_CODE=$next" >> "$GITHUB_ENV"
-          echo "APP_VERSION_NAME=0.2.0-beta.$next" >> "$GITHUB_ENV"
-          echo "Latest published Beta versionCode=$latest; next versionCode=$next"
-          if [ -n "${BETA_KEYSTORE_B64:-}" ] && [ -n "${BETA_KEYSTORE_PASSWORD:-}" ] && [ -n "${BETA_KEY_ALIAS:-}" ] && [ -n "${BETA_KEY_PASSWORD:-}" ]; then
-            key_path="$RUNNER_TEMP/supra-inventory-beta.jks"
-            printf '%s' "$BETA_KEYSTORE_B64" | base64 --decode > "$key_path"
-            keytool -list -keystore "$key_path" -storepass "$BETA_KEYSTORE_PASSWORD" -alias "$BETA_KEY_ALIAS" >/dev/null
-            signer_sha="$(keytool -exportcert -keystore "$key_path" -storepass "$BETA_KEYSTORE_PASSWORD" -alias "$BETA_KEY_ALIAS" | sha256sum | awk '{print $1}')"
-            [ "${#signer_sha}" -eq 64 ] || { echo "Unable to derive Beta signer fingerprint"; exit 1; }
-            echo "BETA_KEYSTORE_PATH=$key_path" >> "$GITHUB_ENV"
-            echo "BETA_SIGNER_SHA256=$signer_sha" >> "$GITHUB_ENV"
-            echo "SIGNING_READY=true" >> "$GITHUB_ENV"
-            echo "Fixed Beta signing key PASS"
-          else
-            echo "SIGNING_READY=false" >> "$GITHUB_ENV"
-            echo "Beta signing secrets are not configured; building debug artifact only. Auto-update release publishing will stay disabled."
-          fi
       - name: D134 Firestore session-generation, kick, call and confirmation guard
         shell: bash
         run: |
