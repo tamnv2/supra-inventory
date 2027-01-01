@@ -12653,6 +12653,20 @@
    ],
    "next_action": "Push the rebased checkpointed PR1097, verify exact-head source/continuity/D172 guards and focused tests, then await protected review. Do not merge or deploy.",
    "evidence": "PR1097; original source commit 898b5bdd8db39b023b84d37f9e75e29ae3249cb0; rebased source commit 0bc92cb2377bc8aa1b9b149ddb9a737467155527; failed continuity run 53071669125; focused tests 13/13"
+  },
+  {
+   "id": "D173-E556",
+   "date_vn": "2027-01-01",
+   "kind": "TECHNICAL_FINDING",
+   "topic": "Manager R2 upload error response sanitization",
+   "status": "SOURCE_REPAIR_LOCAL_TEST_PASS__EXACT_HEAD_CI_PENDING__NO_DEPLOY",
+   "owner_approval": false,
+   "facts": [
+    "Review found the new Manager upload route returned the caught exception message in its public 502 response. The route now returns only the stable MANAGER_RUNTIME_LOG_UPLOAD_FAILED code, without exception text, while preserving the same 502 status and all authentication, actor binding, receipt, idempotency, and retry behavior.",
+    "The focused receipt/Core test suite passed 13/13 and project-state, continuity, and D173 isolation guards passed. No deployment, workflow dispatch, credential mutation, D172/OBPP change, Stable change, client release, field PASS, or Owner PASS occurred."
+   ],
+   "next_action": "Push the repaired PR1097 head, verify exact-head CI and protected review, and do not merge or deploy.",
+   "evidence": "PR1097; service/src/index.ts; tests/r2-archive-receipt-clients.test.mjs; local focused tests 13/13; local guard pass"
   }
  ],
  "resume": {

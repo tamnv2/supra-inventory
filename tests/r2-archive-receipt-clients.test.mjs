@@ -46,6 +46,8 @@ test("Manager R2 ingestion authenticates the existing Manager session and fails 
     'source||"").toUpperCase()!=="MANAGER"',
     "raw.length>192_000",
   ]) assert.ok(handler.includes(required), required);
+  assert.ok(handler.includes('json({error:"MANAGER_RUNTIME_LOG_UPLOAD_FAILED"},502)'));
+  assert.ok(!handler.includes("error instanceof Error"));
   assert.ok(logs.includes('"MANAGER"'));
   assert.ok(core.includes('["WEB", "ANDROID", "AGENT", "MANAGER"]'));
 });

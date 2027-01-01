@@ -3192,7 +3192,7 @@ export default {
         const operator=await getUserById(env,String(actor||""));
         if(!pdamEligible(operator))return json({error:"PDA_MANAGER_OPERATOR_REQUIRED"},403);
         try{return json(await uploadRuntimeLog(env,{user_id:operator.user_id,employee_code:operator.employee_code,display_name:operator.display_name,role:operator.role},body));}
-        catch(error){return json({error:"MANAGER_RUNTIME_LOG_UPLOAD_FAILED",message:error instanceof Error?error.message:"upload_failed"},502);}
+        catch{return json({error:"MANAGER_RUNTIME_LOG_UPLOAD_FAILED"},502);}
       }
       if(url.pathname==="/api/pda-manager/events"||url.pathname==="/api/pda/manager/v1/events"){
         if(request.method!=="GET"||request.headers.get("Upgrade")?.toLowerCase()!=="websocket")return json({error:"WEBSOCKET_REQUIRED"},426);
