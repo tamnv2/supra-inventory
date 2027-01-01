@@ -7,11 +7,11 @@
   "pr": 1089,
  "accepted_base": "D171_LIMITED_OWNER_PASS",
  "last_checkpoint": {
-    "id": "D173-E565",
+    "id": "D173-E566",
     "date_vn": "2027-01-01",
-    "summary": "Canonical state is coupled to PR #1106 in the same change set: the Launcher OTA resolver now accepts authentically approved Owner post-release acceptance as FIELD_PENDING_OWNER without weakening receipt, checksum, version or target verification; the required continuity check is repaired and the E097/E175 red checks are proven pre-existing at base. Merge, Beta deploy, Launcher 0.4.24 ALL REQUIRED and Owner device acceptance remain pending.",
-    "status": "PR1106_CONTINUITY_COUPLING_FIXED__RESOLVER_TESTS_PASS__MERGE_DEPLOY_AND_OTA_PENDING",
-    "branch": "fix/ota-target-post-release-review-20270101",
+    "summary": "PR #1106 merged into main 06789064 and the guarded Beta deploy run 53167888243 published Worker version 0b556c36-6502-4049-a98a-534ca9981404 whose independent /health returns source_commit 06789064 with schema 17/17, operational v2 7/7 and no missing bindings, so Beta now accepts an authentic FIELD_PENDING_OWNER receipt. Launcher v0.4.24 publication, the ROOT ALL/REQUIRED OTA policy, live resolver proof against a real receipt, six-source field evidence, device installation and Owner acceptance remain pending.",
+    "status": "MERGED_MAIN_06789064__BETA_WORKER_DEPLOYED_RUN_53167888243__LAUNCHER_0_4_24_AND_ROOT_POLICY_OWNER_BLOCKED",
+    "branch": "docs/pr1106-merge-deploy-receipt-20270101",
   "pr": 1106,
   "field_pass": false,
   "owner_pass": false
@@ -12828,6 +12828,24 @@
      ],
      "evidence": "GitHub PR #1106 head cbd201a9163705c9d16b23930b55cafce3a5af15; runs 53160890657 job 164620951241 (continuity), 53160890671 job 164620951340 (E097), 53160890954 job 164620951866 (E175); run 53160890595 (authority PASS); local logs in %LOCALAPPDATA%\\SupraStep2\\pr1106-ota-r2\\logs; base reproduction in a detached worktree at 0c3204e1d540ea87c5433ebeeab93783d225fa69.",
      "next_action": "Push this state and journal coupling to PR #1106, confirm continuity and authority pass at the new head, merge on protected main, deploy the Beta Worker through deploy-r2-log-beta.yml using the exact main SHA confirmation, then publish Launcher 0.4.24 ALL REQUIRED when the Owner identity is available and read the ROOT OTA policy back. D172 independent HOLD, Stable OWNER-GATED."
+    },
+    {
+     "id": "D173-E566",
+     "date_vn": "2027-01-01",
+     "kind": "STATUS",
+     "topic": "PR #1106 merged and the Beta Worker serving the post-release-acceptance OTA resolver is live; Launcher 0.4.24 publication, ROOT OTA policy and field acceptance remain Owner-identity blocked",
+     "status": "MERGED_MAIN_06789064__BETA_WORKER_DEPLOYED_RUN_53167888243__LAUNCHER_0_4_24_AND_ROOT_POLICY_OWNER_BLOCKED",
+     "owner_approval": true,
+     "facts": [
+      "PR #1106 merged into main at 2027-01-01T16:41:11Z with merge commit 06789064b0d7ea49a22d74581b3b9f3e8a40b842 from head 85e5fe7b82cdc32cb143014545aab6f18ae97332; base was 0c3204e1. The diff stayed inside scope: service/src/pda-manager-ota-target.ts, service/tests/pda-manager-hotfix-1023.test.mjs, ops/project-state.json, ops/change-continuity/D173.json and ops/current-context.json.",
+      "Required checks at head 85e5fe7b both passed: authority SUCCESS and continuity SUCCESS. The earlier head cbd201a9 failed continuity only because the change set touched service/ without ops/project-state.json; commit ad302c92 coupled the canonical state, and commit 85e5fe7b refreshed the derived ops/current-context.json after authority correctly rejected a state newer than that index. Neither guard, workflow nor check was edited.",
+      "Post-merge push CI on main 06789064 ran 12 workflows and all completed without failure, including Repo Authority Guard and Project State Guard.",
+      "Guarded Beta deploy run 53167888243 succeeded from main 06789064 using the exact Owner confirmation DUYET SUPRA R2 LOG BETA followed by that 40-character SHA. Log markers: R2_BETA_RELEASE_GATE_PASS supra-inventory-runtime-logs-r2 R2_LOG_ARCHIVE 06789064..., R2_PRIVATE_BINDING_SOURCE_PASS, Deployed supra-inventory-beta with Current Version ID 0b556c36-6502-4049-a98a-534ca9981404, R2_PRIVATE_BETA_WORKER_AND_HEALTH_READBACK_PASS.",
+      "Independent /health readback at 2027-01-01T16:46Z returned HTTP 200 with status ok, environment beta, source_commit 06789064b0d7ea49a22d74581b3b9f3e8a40b842, storage ok, sqlite schema 17 of 17, operational v2 schema 7 of 7 and missing_bindings []. The Beta Worker therefore now serves the resolver that accepts an authentic FIELD_PENDING_OWNER receipt.",
+      "Not done and not claimed: Launcher v0.4.24 was not published. tools/launcher_release_owner_gate.py still requires GITHUB_ACTOR=tamnv2 and the only authenticated agent identity is tamnv2supra, so the single authorised workflow_dispatch cannot be performed by the agent; the gate was not weakened and no allowlist entry, fake approver or substitute reviewer was added. The ROOT OTA policy for 0.4.24 ALL REQUIRED was not applied because /api/admin/launcher/update-policies requires an authenticated ROOT bearer and this session has no browser or ROOT capability; no capability was requested through chat. Live resolver behaviour against a real FIELD_PENDING_OWNER release is therefore still unproven, and no device installation, six-source field evidence or Owner acceptance exists."
+     ],
+     "evidence": "merge 06789064b0d7ea49a22d74581b3b9f3e8a40b842; PR head 85e5fe7b82cdc32cb143014545aab6f18ae97332; deploy run 53167888243; Worker version 0b556c36-6502-4049-a98a-534ca9981404; health 2027-01-01T16:46Z source_commit 06789064; launcher gate tools/launcher_release_owner_gate.py OWNER_LOGIN=tamnv2.",
+     "next_action": "Owner (or an explicitly owner-authorized session) runs one workflow_dispatch of launcher release.yml with version 0.4.24, rollout_scope ALL, empty rollout_models and rollout_device_keys, rollout_update_mode REQUIRED, field_confirmation POST_RELEASE_REVIEW 0.4.24 and owner_confirmation DUYET 0.4.24 ALL REQUIRED; after the signed release exists, ROOT applies the ALL/REQUIRED policy for 0.4.24 and reads it back. D172 independent HOLD, Stable OWNER-GATED."
     }
   ],
  "resume": {
