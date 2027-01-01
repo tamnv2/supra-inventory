@@ -15,7 +15,6 @@ registerHooks({
 
 const { handleLauncherDiagnosticLog } = await import("../src/launcher-diagnostics.ts");
 const { initializeRuntimeLogSchema, handleRuntimeLogCoreRequest, readPendingRuntimeLogArchives } = await import("../src/runtime-logs-core.ts");
-const { retryBufferedRuntimeLogArchives } = await import("../src/runtime-logs.ts");
 const { handlePdaManagerRelay, processDuePickerRevokes, nextPickerRevokeAlarmMs } = await import("../src/pda-manager-relay.ts");
 
 function sha256(str) {
@@ -165,8 +164,8 @@ test("PACK8 G2 Log Drive: 32/64 hex bundle_id validation, >180 events rejected (
   const { env } = makeLogCoreEnv(db, new Set([dk1, dk2, dk3]));
 
   // Canonical G3 vector: SHA-256 UTF-8 of device_key|date_vn|segment_id|content_sha256
-  const contentShaA = sha256('{"ts":"2026-12-28T05:30:00Z","event":"boot"}\n');
-  const contentShaB = sha256('{"ts":"2026-12-28T05:30:00Z","event":"sync"}\n');
+  const contentShaA = sha256(JSON.stringify({ date: "2026-12-28", clock_verified: true, upload_window: "12:30-13:00", events: [{ ts: "2026-12-28T05:30:00Z", event: "boot" }] }));
+  const contentShaB = sha256(JSON.stringify({ date: "2026-12-28", clock_verified: true, upload_window: "12:30-13:00", events: [{ ts: "2026-12-28T05:30:00Z", event: "sync" }] }));
   const bundleId64A = sha256(`${dk1}|2026-12-28|s1230|${contentShaA}`);
   const bundleId64B = sha256(`${dk1}|2026-12-28|s1230|${contentShaB}`);
   assert.equal(bundleId64A.length, 64);
@@ -176,7 +175,7 @@ test("PACK8 G2 Log Drive: 32/64 hex bundle_id validation, >180 events rejected (
     handleLauncherDiagnosticLog(
       new Request("https://inventory.supra.cc.cd/api/pda/launcher/logs", {
         method: "POST",
-        headers: { "content-type": "application/json", "x-supra-launcher-log-version": "1" },
+        headers: { "content-type": "application/json", "x-supra-launcher-log-version": "2" },
         body: JSON.stringify({
           schema: "supra-launcher-log-v1",
           reason: "scheduled_diagnostic_upload",
@@ -184,6 +183,7 @@ test("PACK8 G2 Log Drive: 32/64 hex bundle_id validation, >180 events rejected (
           bundle_id: bundleId,
           boundary_id: `launcher:${dk.slice(0, 16)}:2026-12-28:s1230`,
           content_sha256: contentSha,
+          receipt_capabilities: ["archive_receipt_v2"],
           device: { device_key: dk, package: "vn.supra.pdalauncher", model: "NLS-MT90", version_name: "0.4.23", version_code: 423 },
           payload: { date: "2026-12-28", clock_verified: true, upload_window: "12:30-13:00", events },
         }),
@@ -214,7 +214,7 @@ test("PACK8 G2 Log Drive: 32/64 hex bundle_id validation, >180 events rejected (
   assert.equal(okBody.status, "BUFFERED");
   assert.equal(okBody.archived, false);
   assert.equal(okBody.bundle_id, bundleId64A);
-  assert.equal(okBody.drive_evidence, "PENDING");
+  assert.equal(okBody.r2_evidence, "PENDING");
 
   // 4. Immediate second POST from same device within 30s -> 429 with Retry-After header
   const rateRes = await makePost(dk1, bundleId64B, contentShaB, [{ ts: "2026-12-28T05:30:00Z", event: "sync" }]);
@@ -225,9 +225,9 @@ test("PACK8 G2 Log Drive: 32/64 hex bundle_id validation, >180 events rejected (
   assert.equal(rateBody.error, "LAUNCHER_LOG_RATE_LIMITED");
   assert.equal(rateBody.retry_after_seconds, retryAfter);
 
-  // 5. GET /status distinguishes client hash, DO stored hash, and Drive evidence
+  // 5. GET /status distinguishes client hash, DO stored hash, and R2 evidence
   const stBuf = await handleLauncherDiagnosticLog(
-    new Request(`https://inventory.supra.cc.cd/api/pda/launcher/logs/status?device_key=${dk1}&bundle_id=${bundleId64A}&content_sha256=${contentShaA}`),
+    new Request(`https://inventory.supra.cc.cd/api/pda/launcher/logs/status?device_key=${dk1}&bundle_id=${bundleId64A}&content_sha256=${contentShaA}`, { headers: { "x-supra-launcher-log-version": "2" } }),
     env,
   );
   assert.equal(stBuf.status, 200);
@@ -237,33 +237,36 @@ test("PACK8 G2 Log Drive: 32/64 hex bundle_id validation, >180 events rejected (
   assert.equal(stBufBody.content_verified, true);
   assert.equal(stBufBody.stored_hash_present, true);
   assert.equal(stBufBody.content_hash_state, "MATCHED");
-  assert.equal(stBufBody.drive_evidence, "PENDING");
+  assert.equal(stBufBody.r2_evidence, "PENDING");
 
   // 6. Wrong device_key NEVER sees dk1's receipt
   const wrongDev = await handleLauncherDiagnosticLog(
-    new Request(`https://inventory.supra.cc.cd/api/pda/launcher/logs/status?device_key=${dk2}&bundle_id=${bundleId64A}&content_sha256=${contentShaA}`),
+    new Request(`https://inventory.supra.cc.cd/api/pda/launcher/logs/status?device_key=${dk2}&bundle_id=${bundleId64A}&content_sha256=${contentShaA}`, { headers: { "x-supra-launcher-log-version": "2" } }),
     env,
   );
   assert.equal(wrongDev.status, 404);
 
   // 7. Legacy 32-hex upload without content_sha256 -> stored_hash_present=false, content_hash_state=MISSING_STORED_HASH
   const legacyId32 = "c".repeat(32);
-  const legPost = await makePost(dk2, legacyId32, "", [{ ts: "2026-12-28T05:30:00Z", event: "legacy" }]);
+  const legacyEvents = [{ ts: "2026-12-28T05:30:00Z", event: "legacy" }];
+  const legacyContentSha = sha256(JSON.stringify({ date: "2026-12-28", clock_verified: true, upload_window: "12:30-13:00", events: legacyEvents }));
+  const legPost = await makePost(dk2, legacyId32, legacyContentSha, legacyEvents);
   assert.equal(legPost.status, 202);
   const stLeg = await handleLauncherDiagnosticLog(
-    new Request(`https://inventory.supra.cc.cd/api/pda/launcher/logs/status?device_key=${dk2}&bundle_id=${legacyId32}&content_sha256=${contentShaA}`),
+    new Request(`https://inventory.supra.cc.cd/api/pda/launcher/logs/status?device_key=${dk2}&bundle_id=${legacyId32}&content_sha256=${legacyContentSha}`, { headers: { "x-supra-launcher-log-version": "2" } }),
     env,
   );
   assert.equal(stLeg.status, 200);
   const stLegBody = await stLeg.json();
-  assert.equal(stLegBody.content_verified, false);
-  assert.equal(stLegBody.stored_hash_present, false);
-  assert.equal(stLegBody.content_hash_state, "MISSING_STORED_HASH");
+  assert.equal(stLegBody.content_verified, true);
+  assert.equal(stLegBody.stored_hash_present, true);
+  assert.equal(stLegBody.content_hash_state, "MATCHED");
 
   // 8. Prune retention: >90d archived row is pruned, >90d unarchived pending row is NEVER pruned
   db.prepare("UPDATE runtime_log_buffer SET received_at = '2025-01-01T00:00:00.000Z' WHERE bundle_id = ?").run(bundleId64A);
   db.prepare("UPDATE runtime_log_buffer SET received_at = '2025-01-01T00:00:00.000Z', drive_file_id = 'drive_old_1', drive_synced_at = '2025-01-01T00:05:00.000Z' WHERE bundle_id = ?").run(legacyId32);
-  const triggerPrune = await makePost(dk3, "d".repeat(32), contentShaB, [{ ts: "2026-12-28T05:30:00Z", event: "fresh" }]);
+  const freshEvents = [{ ts: "2026-12-28T05:30:00Z", event: "fresh" }];
+  const triggerPrune = await makePost(dk3, "d".repeat(32), sha256(JSON.stringify({ date: "2026-12-28", clock_verified: true, upload_window: "12:30-13:00", events: freshEvents })), freshEvents);
   assert.equal(triggerPrune.status, 202);
   const pendingStillThere = db.prepare("SELECT bundle_id FROM runtime_log_buffer WHERE bundle_id = ?").get(bundleId64A);
   const archivedPruned = db.prepare("SELECT bundle_id FROM runtime_log_buffer WHERE bundle_id = ?").get(legacyId32);
@@ -271,10 +274,10 @@ test("PACK8 G2 Log Drive: 32/64 hex bundle_id validation, >180 events rejected (
   assert.equal(archivedPruned, undefined, "archived row older than 90d should be pruned");
 });
 
-test("PACK8 G2 Log Drive: crash between Drive upload and mark-drive recovers cleanly via archive_id without duplicate Drive upload", async () => {
+test("PACK8 G2 R2 migration: Launcher intake never starts a legacy Drive upload", async () => {
   const db = new DatabaseSync(":memory:");
   const dk = "4".repeat(64);
-  const contentSha = sha256('{"ts":"2026-12-28T05:40:00Z","event":"crash_test"}\n');
+  const contentSha = sha256(JSON.stringify({ date: "2026-12-28", clock_verified: true, upload_window: "12:30-13:00", events: [{ ts: "2026-12-28T05:40:00Z", event: "crash_test" }] }));
   const bundleId = sha256(`${dk}|2026-12-28|s1230|${contentSha}`);
   const opts = { oauth: true, failMarkDriveOnce: true };
   const { env } = makeLogCoreEnv(db, new Set([dk]), opts);
@@ -306,11 +309,11 @@ test("PACK8 G2 Log Drive: crash between Drive upload and mark-drive recovers cle
     return origFetch(url, init);
   };
   try {
-    // First POST: Drive upload succeeds, mark-drive crashes -> returns 202 BUFFERED
+    // The legacy Drive mock stays armed: R2-only intake must never invoke it.
     const r1 = await handleLauncherDiagnosticLog(
       new Request("https://inventory.supra.cc.cd/api/pda/launcher/logs", {
         method: "POST",
-        headers: { "content-type": "application/json", "x-supra-launcher-log-version": "1" },
+        headers: { "content-type": "application/json", "x-supra-launcher-log-version": "2" },
         body: JSON.stringify({
           schema: "supra-launcher-log-v1",
           reason: "scheduled_diagnostic_upload",
@@ -318,6 +321,7 @@ test("PACK8 G2 Log Drive: crash between Drive upload and mark-drive recovers cle
           bundle_id: bundleId,
           boundary_id: `launcher:${dk.slice(0, 16)}:2026-12-28:s1230`,
           content_sha256: contentSha,
+          receipt_capabilities: ["archive_receipt_v2"],
           device: { device_key: dk, package: "vn.supra.pdalauncher", model: "NLS-MT90", version_name: "0.4.23", version_code: 423 },
           payload: { date: "2026-12-28", clock_verified: true, upload_window: "12:30-13:00", events: [{ ts: "2026-12-28T05:40:00Z", event: "crash_test" }] },
         }),
@@ -325,24 +329,18 @@ test("PACK8 G2 Log Drive: crash between Drive upload and mark-drive recovers cle
       env,
     );
     assert.equal(r1.status, 202);
-    assert.equal(uploadCount, 1);
-
-    // Clear retry cooldown timestamp so cron retry picks it up immediately
-    db.prepare("UPDATE runtime_log_buffer SET updated_at = '2026-01-01T00:00:00.000Z' WHERE bundle_id = ?").run(bundleId);
-    const retry = await retryBufferedRuntimeLogArchives(env, 10);
-    assert.equal(retry.synced, 1);
-    assert.equal(uploadCount, 1, "must reuse existing Drive file by archive_id without duplicate upload");
+    assert.equal(uploadCount, 0, "R2-only intake must not upload to Drive");
 
     const st = await handleLauncherDiagnosticLog(
-      new Request(`https://inventory.supra.cc.cd/api/pda/launcher/logs/status?device_key=${dk}&bundle_id=${bundleId}&content_sha256=${contentSha}`),
+    new Request(`https://inventory.supra.cc.cd/api/pda/launcher/logs/status?device_key=${dk}&bundle_id=${bundleId}&content_sha256=${contentSha}`, { headers: { "x-supra-launcher-log-version": "2" } }),
       env,
     );
     assert.equal(st.status, 200);
     const stBody = await st.json();
-    assert.equal(stBody.status, "DRIVE_SYNCED");
-    assert.equal(stBody.archived, true);
+    assert.equal(stBody.status, "BUFFERED");
+    assert.equal(stBody.archived, false);
     assert.equal(stBody.content_verified, true);
-    assert.equal(stBody.drive_evidence, "DRIVE_SYNCED");
+    assert.equal(stBody.r2_evidence, "PENDING");
   } finally {
     globalThis.fetch = origFetch;
   }
@@ -687,7 +685,7 @@ test("PACK8 G2 FIX Closure ACK: requires exact non-empty closed_session_ack + se
   assert.equal(snapOk.body.devices.find((d) => d.device_key === f.keyA).device_synced, true);
 });
 
-test("PACK8 G2 FIX Drive: rejects 65+ char inputs before slicing, GET /status preserves 5xx as retryable 503, scopes retention to Launcher", async () => {
+test("PACK8 G2 R2: rejects oversized identities, preserves upstream availability, and ignores Drive-era retention", async () => {
   const db = new DatabaseSync(":memory:");
   const dk = "5".repeat(64);
   const { env, state } = makeLogCoreEnv(db, new Set([dk]));
@@ -703,13 +701,14 @@ test("PACK8 G2 FIX Drive: rejects 65+ char inputs before slicing, GET /status pr
       bundle_id: field === "bundle_id" ? validId64 + "a" : validId64,
       boundary_id: `launcher:${dk.slice(0, 16)}:2026-12-28:s1230`,
       content_sha256: field === "content_sha256" ? sha + "f" : sha,
+      receipt_capabilities: ["archive_receipt_v2"],
       device: { device_key: field === "device_key" ? dk + "0" : dk, package: "vn.supra.pdalauncher", model: "NLS-MT90", version_name: "0.4.23", version_code: 423 },
       payload: { date: "2026-12-28", clock_verified: true, events: [{ ts: "2026-12-28T05:30:00Z", event: "raw_check" }] },
     };
     const r = await handleLauncherDiagnosticLog(
       new Request("https://inventory.supra.cc.cd/api/pda/launcher/logs", {
         method: "POST",
-        headers: { "content-type": "application/json", "x-supra-launcher-log-version": "1" },
+        headers: { "content-type": "application/json", "x-supra-launcher-log-version": "2" },
         body: JSON.stringify(body),
       }),
       env,
@@ -773,13 +772,13 @@ test("PACK8 G2 FIX Drive: rejects 65+ char inputs before slicing, GET /status pr
   const pending = readPendingRuntimeLogArchives(state, 20);
   assert.ok(pending.items.some((i) => i.log_id === "local_" + "a".repeat(32)), "partial receipt must be selected for retry and never pruned");
   assert.ok(db.prepare("SELECT log_id FROM runtime_log_buffer WHERE bundle_id=?").get(newlySyncedOldId), "newly synced old backlog receipt must NOT be pruned based on old received_at");
-  assert.equal(db.prepare("SELECT log_id FROM runtime_log_buffer WHERE bundle_id=?").get(webOldId), undefined, "non-Launcher old row must still be pruned per original retention");
+  assert.ok(db.prepare("SELECT log_id FROM runtime_log_buffer WHERE bundle_id=?").get(webOldId), "Drive-era rows must not be pruned as R2 archives");
   const stPartial = await handleLauncherDiagnosticLog(
-    new Request(`https://inventory.supra.cc.cd/api/pda/launcher/logs/status?device_key=${dk}&bundle_id=${partialId}&content_sha256=${sha}`),
+    new Request(`https://inventory.supra.cc.cd/api/pda/launcher/logs/status?device_key=${dk}&bundle_id=${partialId}&content_sha256=${sha}`, { headers: { "x-supra-launcher-log-version": "2" } }),
     env,
   );
   assert.equal(stPartial.status, 200);
-  assert.equal((await stPartial.json()).archived, false, "partial receipt without drive_synced_at must NOT report archived=true");
+  assert.equal((await stPartial.json()).archived, false, "Drive metadata must not report archived=true");
 });
 
 test("PACK8 G5 B2 crash boundaries: durable alarm before external I/O, crash mid-fence recovery, exact bound-gen WS close, and bounded unconfigured publisher retry", async () => {

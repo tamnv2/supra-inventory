@@ -92,9 +92,14 @@ test("D173-E127: canonical day lookup is read-only, lease owns insertion", () =>
 });
 
 test("D173-E127: existing log retention and failure receipts remain guarded", () => {
-  assert.match(service, /archive_status: "DEFERRED"/);
-  assert.match(service, /archive_status: "DRIVE_SYNCED"/);
-  assert.match(service, /retryBufferedRuntimeLogArchives/);
+  // R2 migration: legacy Drive writers are removed and active archive state is
+  // CORE_STAGED/PENDING or ARCHIVE_SYNCED from the R2 reconciler only.
+  assert.match(service, /archive_status: "CORE_STAGED"/);
+  assert.match(service, /reconcileR2RuntimeLogArchives/);
+  assert.doesNotMatch(service, /archive_status: "DRIVE_SYNCED"/);
+  for (const removed of ["ensureLauncherLogsDestination", "markDriveState", "archiveBufferedJson", "retryBufferedRuntimeLogArchives", "uploadAgentRuntimeLogText"]) {
+    assert.ok(!service.includes(removed + "("), "legacy Drive writer must stay removed: " + removed);
+  }
   // The Agent now fails closed on the exact Worker R2 receipt. It must retain
   // its local spool on any non-terminal or mismatched response.
   assert.match(agent, /R2_RECEIPT_MISMATCH/);
@@ -105,42 +110,18 @@ test("D173-E127: existing log retention and failure receipts remain guarded", ()
   assert.match(coreSource, /\/runtime-logs\/archive-diagnostics/);
 });
 
-function receiptHarness(reply, rejects = false) {
-  const parsed = ts.createSourceFile("runtime-logs.ts", service, ts.ScriptTarget.Latest, true);
-  const fn = parsed.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === "markDriveState");
-  assert.ok(fn, "archive receipt function exists");
-  const js = ts.transpileModule(fn.getText(parsed), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
-  }).outputText;
-  let calls = 0;
-  const fetch = async () => {
-    calls++;
-    if (rejects) throw new Error("core_unavailable");
-    return { ok: reply.ok, status: reply.status || 200, json: async () => reply.body };
-  };
-  const run = vm.runInNewContext(js + "\nmarkDriveState;", { core: () => ({ fetch }), JSON });
-  return { run: () => run({}, "local_12345678901234567890123456789012", "drive_file_test_123456"),
-    get calls() { return calls; } };
-}
-
-test("D173-E127: Drive state does not silently swallow an InventoryCore network failure", async () => {
-  const h = receiptHarness({}, true);
-  await assert.rejects(() => h.run(), /core_unavailable/);
-  assert.equal(h.calls, 1);
-});
-
-test("D173-E127: Drive state refuses HTTP errors or an uncommitted row", async () => {
-  const http = receiptHarness({ ok: false, status: 503, body: { error: "UNAVAILABLE" } });
-  await assert.rejects(() => http.run(), /LOGS_MARK_DRIVE_HTTP_503/);
-  const missing = receiptHarness({ ok: true, body: { status: "marked", committed: false } });
-  await assert.rejects(() => missing.run(), /LOGS_MARK_DRIVE_UNCONFIRMED/);
-});
-
-test("D173-E127: Google archive is acknowledged only after SQLite RETURNING confirms exactly one row", async () => {
-  const ok = receiptHarness({ ok: true, body: { status: "marked", committed: true } });
-  await assert.doesNotReject(() => ok.run());
+test("D173-E127: R2 failure receipts are bounded and never rewrite another row", () => {
+  // A failed archive is recorded as RETRYABLE by Core with a bounded attempt
+  // count/backoff; R2 identity conflicts and retention deletion are committed
+  // only through exact SQL predicates with RETURNING.
+  assert.match(service, /function markR2Retryable\(/);
+  assert.match(service, /runtime-logs\/mark-r2-failed/);
+  assert.match(coreSource, /R2_ARCHIVE_IDENTITY_CONFLICT/);
+  assert.match(coreSource, /SET r2_state = 'RETRYABLE'/);
+  assert.match(coreSource, /r2_attempt_count/);
+  assert.match(coreSource, /r2_next_retry_at/);
   assert.match(coreSource, /WHERE log_id = \? RETURNING log_id/);
-  assert.match(coreSource, /committed: affected\.length === 1/);
+  assert.match(coreSource, /deleted: affected\.length === 1/);
 });
 
 test("D173-E127: Agent manual and scheduled logs refresh an expiring Firebase token before Apps Script", () => {

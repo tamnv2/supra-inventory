@@ -12667,6 +12667,22 @@
    ],
    "next_action": "Push the repaired PR1097 head, verify exact-head CI and protected review, and do not merge or deploy.",
    "evidence": "PR1097; service/src/index.ts; tests/r2-archive-receipt-clients.test.mjs; local focused tests 13/13; local guard pass"
+  },
+  {
+   "id": "D173-E557",
+   "date_vn": "2027-01-01",
+   "kind": "TECHNICAL_FINDING",
+   "topic": "Owner Step 2/3 R2-only runtime-log integration, receipt-v2 clients, and exact-head checkpoint",
+   "status": "SOURCE_CANDIDATE_LOCAL_TEST_PASS__CHECKPOINT_COMMIT__EXACT_HEAD_CI_AND_DEPLOY_PENDING",
+   "owner_approval": true,
+   "facts": [
+    "Inventory PR #1098 and Launcher/Manager PR #88 integrate the R2-only Worker path (Drive runtime-log writers removed, Agent gateway fail-closed), v1/v2 launcher compatibility, Manager receipt-v2 delivery, and shared contracts. Launcher PR #88 supersedes #86/#87 once the combined tree passes.",
+    "Local evidence: inventory focused Node 155/155 PASS, tsc RC0, secret/regression guards PASS; launcher focused Gradle 13/13 PASS including the real uploadFile/HTTP boundary, and the captured Java request passes through the real Worker handler into R2. Manager local Rust build is blocked by host MSVC cl D8050 on ring; manager-core CI is required.",
+    "Inventory PR #1098 continuity failed on the source commit because project-state was not yet updated; this checkpoint adds the canonical state/report and journal entry. Legacy exact-branch guards fail for the new branch and are not required by the protected-main ruleset.",
+    "Baseline live Beta health at 3e127b59ea74e484ac7277a2a497be235f97bc16 was read on 2027-01-01T10:59:21Z (HTTP 200, storage schema 17, no missing bindings). No deployment, migration, release/OTA, six-source field proof, field PASS, Owner PASS, Stable, or D172 change occurred in this checkpoint."
+   ],
+   "next_action": "Push this checkpoint commit, verify exact-head CI for PR #1098 and PR #88, merge after protected gates, then dispatch the guarded Beta deploy with the exact required confirmation and collect independent health/readback before migration, six-source evidence, and four-app releases.",
+   "evidence": "inventory PR1098; launcher PR88; inventory source f0df645f253779bd1890192080d4f0e9d09b520e; launcher head 20536c7a323d7ed4f6e932dd457d7d9cc9b2e0f8; docs/D173_R2_LOG_STEP2_R2_ONLY_20270101.md; live health source_commit 3e127b59ea74e484ac7277a2a497be235f97bc16"
   }
  ],
  "resume": {

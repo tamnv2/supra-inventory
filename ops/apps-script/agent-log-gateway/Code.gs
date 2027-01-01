@@ -182,43 +182,9 @@ function doPost(e) {
     if (sha256Hex_(rawPayload) !== contentHash) throw new Error('CONTENT_HASH_MISMATCH');
     const payload = sanitize_(rawPayload);
 
-    const props = PropertiesService.getScriptProperties();
-    const folderId = String(props.getProperty('BETA_LOG_FOLDER_ID') || '');
-    if (!folderId) throw new Error('MISSING_LOG_FOLDER_ID');
-    const rootFolder = DriveApp.getFolderById(folderId);
-    const key = 'B_' + bundleId;
-    const lock = LockService.getScriptLock();
-    lock.waitLock(15000);
-    try {
-      const daily = resolveDailyLogFolder_(rootFolder, new Date(), idToken);
-      const folder = daily.folder;
-      const known = props.getProperty(key);
-      if (known) {
-        const parsed = JSON.parse(known);
-        return json_({ ok: true, existing: true, drive_synced: true, archive_date: daily.date_key, file_id: String(parsed.file_id || '') });
-      }
-
-      const deterministicName = fileName.replace(/\.log$/, '_' + bundleId.substring(0, 12) + '.log');
-      const existing = folder.getFilesByName(deterministicName);
-      if (existing.hasNext()) {
-        const file = existing.next();
-        props.setProperty(key, JSON.stringify({ file_id: file.getId(), at_ms: Date.now() }));
-        pruneIndex_(props);
-        return json_({ ok: true, existing: true, drive_synced: true, archive_date: daily.date_key, file_id: file.getId() });
-      }
-
-      const file = folder.createFile(deterministicName, payload, MimeType.PLAIN_TEXT);
-      props.setProperty(key, JSON.stringify({
-        file_id: file.getId(),
-        at_ms: Date.now(),
-        uid: auth.uid,
-        app_user_id: auth.app_user_id
-      }));
-      pruneIndex_(props);
-      return json_({ ok: true, existing: false, drive_synced: true, archive_date: daily.date_key, file_id: file.getId() });
-    } finally {
-      lock.releaseLock();
-    }
+    // This legacy gateway cannot prove the authenticated Worker R2 receipt.
+    // Fail closed so the Agent preserves its local spool for the R2 endpoint.
+    throw new Error('R2_AGENT_LOG_GATEWAY_UPGRADE_REQUIRED');
   } catch (err) {
     return json_({ ok: false, error: safeError_(err) });
   }

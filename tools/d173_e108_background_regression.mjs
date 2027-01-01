@@ -113,18 +113,17 @@ assert.equal(denied.status, 403);
 let maintenanceCalls = [], planResponse = { runtime_logs: { ok: true, items: [] }, hr_sync: { ok: false } };
 const worker = load("service/src/d173-background-worker.ts", {
   "./runtime-logs": {
-    async retryBufferedRuntimeLogArchives(_env, _limit, prefetched) { maintenanceCalls.push(["logs", prefetched]); },
-    async reconcileR2RuntimeLogArchives() { maintenanceCalls.push(["r2-archive"]); },
+    async reconcileR2RuntimeLogArchives(_env, limit) { maintenanceCalls.push(["r2-archive", limit]); },
     async reconcileR2RuntimeLogRetention() { maintenanceCalls.push(["r2-retention"]); },
   },
   "./hr-event-sync": { async retryIncompleteHrSnapshotIfDue(_env, prefetched) { maintenanceCalls.push(["hr", prefetched]); } },
 });
 const maintenanceEnv = { INVENTORY_CORE: { idFromName: () => "one", get: () => ({ fetch: async () => json(planResponse) }) } };
 await worker.runD173ScheduledMaintenance(maintenanceEnv);
-assert.equal(maintenanceCalls.length, 4); assert.equal(maintenanceCalls[0][1].items.length, 0); assert.equal(maintenanceCalls[1][0], "r2-archive"); assert.equal(maintenanceCalls[2][0], "r2-retention"); assert.equal(maintenanceCalls[3][1], undefined);
+assert.equal(maintenanceCalls.length, 3); assert.equal(maintenanceCalls[0][0], "r2-archive"); assert.equal(maintenanceCalls[0][1], 20); assert.equal(maintenanceCalls[1][0], "r2-retention"); assert.equal(maintenanceCalls[2][0], "hr"); assert.equal(maintenanceCalls[2][1], undefined);
 maintenanceCalls = []; maintenanceEnv.INVENTORY_CORE.get = () => ({ fetch: async () => { throw Error("storage unavailable"); } });
 await worker.runD173ScheduledMaintenance(maintenanceEnv);
-assert.equal(maintenanceCalls.length, 4); assert.equal(maintenanceCalls[0][1], undefined); assert.equal(maintenanceCalls[1][0], "r2-archive"); assert.equal(maintenanceCalls[2][0], "r2-retention"); assert.equal(maintenanceCalls[3][1], undefined);
+assert.equal(maintenanceCalls.length, 3); assert.equal(maintenanceCalls[0][0], "r2-archive"); assert.equal(maintenanceCalls[0][1], 20); assert.equal(maintenanceCalls[1][0], "r2-retention"); assert.equal(maintenanceCalls[2][0], "hr"); assert.equal(maintenanceCalls[2][1], undefined);
 
 // Exercise the real legacy reader and combined reader with a maximal ordinary
 // 20-log batch. The combined path must not construct/parse a second JSON body.

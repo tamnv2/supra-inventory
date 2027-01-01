@@ -97,6 +97,11 @@ function json(payload: unknown, status = 200, extraHeaders?: Record<string, stri
   });
 }
 
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
 function rawTrim(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
@@ -131,6 +136,10 @@ async function processLauncherDiagnosticLog(
   const url = new URL(request.url);
   if (request.method === "GET" && url.pathname === "/api/pda/launcher/logs/status") {
     if (env.APP_ENV !== "beta") return json({ error: "NOT_FOUND" }, 404);
+    // Header v2 asks for the strict archive_receipt_v2 proof. Missing or v1
+    // headers keep the honest legacy v1 envelope so an installed v0.4.23
+    // client can never delete its local bundle on a false receipt.
+    const statusVersion = request.headers.get("x-supra-launcher-log-version") === "2" ? "2" : "1";
     const deviceKey = String(url.searchParams.get("device_key") || "").trim().toLowerCase();
     const bundleId = String(url.searchParams.get("bundle_id") || "").trim().toLowerCase();
     const contentSha256 = String(url.searchParams.get("content_sha256") || "").trim().toLowerCase();
@@ -166,7 +175,7 @@ async function processLauncherDiagnosticLog(
         client_hash_supplied: Boolean(contentSha256),
         stored_hash_present: false,
         content_hash_state: "NOT_FOUND",
-        drive_evidence: "NOT_FOUND",
+        r2_evidence: "NOT_FOUND",
       }, 404);
     }
     let receipt: {
@@ -176,7 +185,13 @@ async function processLauncherDiagnosticLog(
       client_hash_supplied?: boolean;
       stored_hash_present?: boolean;
       content_hash_state?: string;
-      drive_evidence?: string;
+      receipt_version?: number;
+      durable?: boolean;
+      bundle_id?: string;
+      content_sha256?: string;
+      receipt_id?: string;
+      stored_at?: string;
+      r2_evidence?: string;
       error?: string;
     };
     try {
@@ -198,7 +213,7 @@ async function processLauncherDiagnosticLog(
         client_hash_supplied: Boolean(contentSha256),
         stored_hash_present: receipt.stored_hash_present === true,
         content_hash_state: String(receipt.content_hash_state || "MISMATCH"),
-        drive_evidence: String(receipt.drive_evidence || "PENDING"),
+        r2_evidence: String(receipt.r2_evidence || "PENDING"),
         error: String(receipt.error || "LAUNCHER_LOG_CONTENT_MISMATCH"),
       }, 409);
     }
@@ -211,23 +226,47 @@ async function processLauncherDiagnosticLog(
         retryable: true,
       }, 503);
     }
+    if (statusVersion === "1") {
+      return json({
+        status: "BUFFERED",
+        archived: receipt.archived === true,
+        // A v1 client hash is a file-hash declaration, not a server-verified
+        // payload hash. Never claim verification and never invite deletion.
+        content_verified: false,
+        client_hash_supplied: Boolean(contentSha256),
+        stored_hash_present: receipt.stored_hash_present === true,
+        content_hash_state: "UNCHECKED_CLIENT_HASH",
+        r2_evidence: String(receipt.r2_evidence || (receipt.archived === true ? "ARCHIVE_SYNCED" : "PENDING")),
+      }, 200);
+    }
+    const r2Terminal = receipt.receipt_version === 2 && receipt.status === "ARCHIVE_SYNCED"
+      && receipt.durable === true && receipt.archived === true && receipt.content_verified === true
+      && receipt.bundle_id === bundleId && receipt.content_sha256 === contentSha256
+      && typeof receipt.receipt_id === "string" && receipt.receipt_id.length > 0
+      && typeof receipt.stored_at === "string" && Number.isFinite(Date.parse(receipt.stored_at));
+    if (r2Terminal) return json({
+      receipt_version: 2, status: "ARCHIVE_SYNCED", durable: true, archived: true, content_verified: true,
+      bundle_id: bundleId, content_sha256: contentSha256, receipt_id: receipt.receipt_id, stored_at: receipt.stored_at,
+    }, 200);
     const archived = receipt.archived === true;
     return json({
-      status: archived ? "DRIVE_SYNCED" : "BUFFERED",
+      status: "BUFFERED",
       archived,
       content_verified: receipt.content_verified === true,
       client_hash_supplied: Boolean(contentSha256),
       stored_hash_present: receipt.stored_hash_present === true,
       content_hash_state: String(receipt.content_hash_state || "UNCHECKED_CLIENT_HASH"),
-      drive_evidence: String(receipt.drive_evidence || (archived ? "DRIVE_SYNCED" : "PENDING")),
+      r2_evidence: String(receipt.r2_evidence || (archived ? "ARCHIVE_SYNCED" : "PENDING")),
     }, 200);
   }
   if (request.method !== "POST" || url.pathname !== "/api/pda/launcher/logs") return null;
 
   if (env.APP_ENV !== "beta") return json({ error: "NOT_FOUND" }, 404);
-  if (request.headers.get("x-supra-launcher-log-version") !== "1") {
+  const logVersion = request.headers.get("x-supra-launcher-log-version");
+  if (logVersion !== "1" && logVersion !== "2") {
     return json({ error: "LAUNCHER_LOG_HEADER_REQUIRED" }, 400);
   }
+  const receiptV2 = logVersion === "2";
 
   const declaredLength = Number(request.headers.get("content-length") || "0");
   if (declaredLength > MAX_BODY_CHARS) return json({ error: "LAUNCHER_LOG_TOO_LARGE" }, 413);
@@ -266,13 +305,25 @@ async function processLauncherDiagnosticLog(
   if (!DEVICE_KEY_RE.test(deviceKey)
       || packageName !== "vn.supra.pdalauncher"
       || !BOUNDARY_RE.test(boundaryId)
-      || (rawBundlePresent && !BUNDLE_ID_RE.test(bundleId))
-      || (rawContentShaPresent && !/^[a-f0-9]{64}$/.test(contentSha256))) {
-    return json({ error: "INVALID_LAUNCHER_LOG_IDENTITY" }, 400);
-  }
+      || !rawBundlePresent || !BUNDLE_ID_RE.test(bundleId)
+      || !rawContentShaPresent || !/^[a-f0-9]{64}$/.test(contentSha256)) {
+   return json({ error: "INVALID_LAUNCHER_LOG_IDENTITY" }, 400);
+ }
   if (Array.isArray(payload.events) && payload.events.length > MAX_LAUNCHER_EVENTS) {
     return json({ error: "LAUNCHER_LOG_TOO_MANY_EVENTS", max_events: MAX_LAUNCHER_EVENTS }, 400);
   }
+ const declaresReceiptV2 = Array.isArray(input.receipt_capabilities)
+   && input.receipt_capabilities.includes("archive_receipt_v2");
+ if (receiptV2) {
+   // Strict v2: the capability and the payload hash must both match.
+   if (!declaresReceiptV2) return json({ error: "LAUNCHER_LOG_RECEIPT_V2_CAPABILITY_REQUIRED" }, 400);
+   if (await sha256Hex(JSON.stringify(input.payload ?? null)) !== contentSha256) {
+     return json({ error: "LAUNCHER_LOG_CONTENT_HASH_MISMATCH" }, 400);
+   }
+ } else if (declaresReceiptV2) {
+   // Contradictory version/capability is never silently downgraded.
+   return json({ error: "LAUNCHER_LOG_VERSION_CAPABILITY_CONFLICT" }, 400);
+ }
 
   if (!(await isRegisteredDevice(env, deviceKey))) {
     return json({ error: "PDA_NOT_REGISTERED" }, 403);
@@ -301,10 +352,8 @@ async function processLauncherDiagnosticLog(
   const { archiveDateVn, eventTimeUnverified } = resolveLauncherArchiveMeta(payload, now);
 
   try {
-    // Use an independent root folder for Launcher; preserve Inventory logs root.
-    if (!env.LAUNCHER_LOGS_FOLDER_ID) return json({ error: "LAUNCHER_LOG_FOLDER_NOT_CONFIGURED" }, 503);
-    const result = await uploadRuntimeLog(
-      { ...env, LOGS_FOLDER_ID: env.LAUNCHER_LOGS_FOLDER_ID },
+   const result = await uploadRuntimeLog(
+      env,
       {
         user_id: "launcher-system",
         employee_code: null,
@@ -318,7 +367,9 @@ async function processLauncherDiagnosticLog(
         generated_at: eventTimeUnverified ? new Date(now).toISOString() : generatedAt,
         bundle_id: bundleId,
         content_sha256: contentSha256,
-        receipt_capabilities: ["archive_receipt_v2"],
+        // Real v0.4.23 uploads describe content_sha256 over raw JSONL bytes;
+        // only a v2 header may claim archive_receipt_v2.
+        receipt_capabilities: receiptV2 ? ["archive_receipt_v2"] : [],
         boundary_id: boundaryId,
         trace_id: scrubLauncherString(text(input.trace_id, 180)),
         device: {
@@ -352,11 +403,24 @@ async function processLauncherDiagnosticLog(
             network_identifiers: "NO_SSID_BSSID_IP",
           },
         },
-      },
+      }, receiptV2,
     );
+    if (!receiptV2) {
+      return json({
+        status: "BUFFERED",
+        archived: false,
+        durable: true,
+        archive_status: String(result.archive_status || "CORE_STAGED"),
+        bundle_id: bundleId,
+        content_sha256: contentSha256,
+        r2_evidence: "PENDING",
+      }, 202);
+    }
     const r2Terminal = result.receipt_version === 2
       && result.status === "ARCHIVE_SYNCED"
       && result.durable === true
+      && result.archived === true
+      && result.content_verified === true
       && result.bundle_id === bundleId
       && result.content_sha256 === contentSha256
       && typeof result.receipt_id === "string" && result.receipt_id.length > 0
@@ -369,19 +433,20 @@ async function processLauncherDiagnosticLog(
         archived: true, content_verified: true,
       }, 200);
     }
-    // A 202 only acknowledges a non-terminal buffer. Legacy Drive receipts stay
-    // compatible, but an R2 receipt is never relabelled as DRIVE_SYNCED.
-    const archived = result.archive_status === "DRIVE_SYNCED";
     return json({
-      status: archived ? "DRIVE_SYNCED" : "BUFFERED",
-      archived,
-      archive_status: String(result.archive_status || "DEFERRED"),
-      ...(bundleId ? { bundle_id: bundleId } : {}),
-      drive_evidence: archived ? "DRIVE_SYNCED" : "PENDING",
-    }, archived ? 200 : 202);
+      status: "BUFFERED",
+      archived: false,
+      durable: result.durable === true,
+      content_verified: result.content_verified === true,
+      archive_status: String(result.archive_status || "PENDING"),
+      bundle_id: bundleId,
+      content_sha256: contentSha256,
+      r2_evidence: "PENDING",
+    }, 202);
   } catch (error) {
     const msg = error instanceof Error ? error.message : "";
-    if (msg === "LOGS_BUFFER_FAILED:RUNTIME_LOG_BUNDLE_ID_CONFLICT") {
+    if (msg === "LOGS_BUFFER_FAILED:RUNTIME_LOG_BUNDLE_ID_CONFLICT"
+        || msg === "LOGS_BUFFER_FAILED:RUNTIME_LOG_BUNDLE_IDENTITY_CONFLICT") {
       return json({ error: "LAUNCHER_LOG_BUNDLE_CONFLICT" }, 409);
     }
     if (msg === "LOGS_BUFFER_FAILED:INVALID_RUNTIME_LOG") {

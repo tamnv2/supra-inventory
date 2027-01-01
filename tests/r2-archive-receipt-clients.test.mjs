@@ -55,25 +55,35 @@ test("Manager R2 ingestion authenticates the existing Manager session and fails 
 test("Manager terminal receipt proves the verified R2 archive before spool deletion", () => {
   const logs = read("service/src/runtime-logs.ts");
   const terminal = logs.slice(logs.indexOf("if (archiveReceiptV2)"), logs.indexOf("if (buffered.idempotent_replay"));
-  for (const field of ["receipt_version: 2", 'status: "ARCHIVE_SYNCED"', "durable: true", "archived: true", "content_verified: true", "bundle_id: bundleId", "content_sha256: clientContentSha256", "receipt_id: localId", "stored_at: receivedAt"]) assert.ok(terminal.includes(field), field);
+  for (const field of ["receipt_version: 2", 'status: "ARCHIVE_SYNCED"', "durable: true", "archived: true", "content_verified: true", "bundle_id: bundleId", "content_sha256: clientContentSha256", "receipt_id: localId", "stored_at: sealedReceivedAt"]) assert.ok(terminal.includes(field), field);
 });
 
-test("R2 capable clients request receipts while legacy Agent Gateway remains Drive-only", () => {
+test("R2 capable clients request receipts and legacy Agent Gateway fails closed", () => {
   const api = read("android/app/src/main/java/cd/cc/supra/inventory/beta/InventoryApi.kt");
   const agent = read("relay-agent/AgentLogUploadBridge.cs");
   const webApi = read("web/src/api.ts");
   const web = read("web/src/runtime-logger.ts");
+  const launcher = read("service/src/launcher-diagnostics.ts");
   const gateway = read("ops/apps-script/agent-log-gateway/Code.gs");
   for (const source of [api, web]) assert.match(source, /archive_receipt_v2/);
   assert.match(agent, /api\/agent\/logs\/upload/);
   assert.match(agent, /HttpRequestHeader.Authorization/);
   assert.match(webApi, /receipt_capabilities/);
-  // The Apps Script Agent path is intentionally excluded from R2 cutover until
-  // an authenticated Worker route is available. It may prove a real Drive write,
-  // but must never masquerade as an ARCHIVE_SYNCED v2 receipt.
-  assert.match(gateway, /drive_synced: true/);
+  assert.match(gateway, /R2_AGENT_LOG_GATEWAY_UPGRADE_REQUIRED/);
+  const uploadAction = gateway.slice(gateway.indexOf("if (action !== 'upload_agent_log')"), gateway.indexOf('function resolveDailyLogFolder_'));
+  assert.doesNotMatch(uploadAction, /DriveApp|createFile|drive_synced: true/);
   assert.doesNotMatch(gateway, /receipt_version:\s*2/);
   assert.doesNotMatch(gateway, /ARCHIVE_SYNCED/);
+  const launcherPost = launcher.slice(launcher.indexOf("if (request.method !== \"POST\""));
+  assert.doesNotMatch(launcherPost, /DRIVE_SYNCED|drive_evidence/);
+});
+
+test("active runtime maintenance never schedules a Drive archive writer", () => {
+  const scheduler = read("service/src/d173-background-worker.ts");
+  const index = read("service/src/index.ts");
+  assert.match(scheduler, /reconcileR2RuntimeLogArchives/);
+  assert.doesNotMatch(scheduler, /retryBufferedRuntimeLogArchives/);
+  assert.doesNotMatch(index, /ensureLauncherLogsDestination(env)|drainAgentLogUploads(env)/);
 });
 
 test("v2 receipts fail closed when the submitted client payload hash is wrong", () => {

@@ -27,8 +27,8 @@ test("Android schedule and immutable bundle responder share ten VN slots", () =>
   assert.match(reply,/if \(!slot\.matches\(Regex/);
   assert.match(work,/10L \* 60_000L/);
   assert.match(work,/WorkManager/);
-  assert.match(reply,/archive_status/);
-  assert.match(reply,/DRIVE_SYNCED/);
+  assert.match(reply,/ArchiveReceipt\.isTerminal/);
+  assert.match(source("android/app/src/main/java/cd/cc/supra/inventory/beta/ArchiveReceipt.kt"),/ARCHIVE_SYNCED/);
   assert.match(reply,/savedPayload/);
 });
 
@@ -38,25 +38,25 @@ test("Web acknowledges scheduled logs only after durable Service/Core write, not
   for(const slot of [0,360,480,600,720,840,960,1080,1200,1320]) assert.ok(web.includes(String(slot)));
   assert.match(web,/SLOT_PREFIX\s*=\s*"supra_inventory_web_log_slot_v3/);
   assert.match(web,/10 \* 60_000/);
-  assert.match(web,/result.archive_status === "CORE_STAGED"/);
+  assert.match(web,/terminalArchiveReceipt\(result, bundleId, contentSha256\)/);
   const persist = service.indexOf('runtime-logs/upsert');
-  const ack = service.indexOf('archive_status: "CORE_STAGED"');
-  assert.ok(persist>=0 && ack>persist);
-  assert.match(service,/source === "WEB".*scheduled_/);
-  assert.match(service,/FILE_ID_RE.test\(env.LOGS_FOLDER_ID\)/);
-  assert.match(service,/retryBufferedRuntimeLogArchives/);
+  const r2Receipt = service.indexOf('receipt_version: 2');
+  assert.ok(persist >= 0 && r2Receipt > persist);
+  assert.match(service,/reconcileR2RuntimeLogArchives/);
+  assert.doesNotMatch(service,/archive_status: "DRIVE_SYNCED"/);
 });
 
 test("Service log archive piggybacks existing five-minute cron at thirty-minute boundaries", () => {
   const worker = source("service/src/index.ts");
   const scheduler = source("service/src/d173-background-worker.ts");
   assert.match(worker,/controller.cron === "\*\/5 \* \* \* \*"/);
-  assert.match(worker,/logDrainTime\.getUTCMinutes\(\) % 30 === 0/);
+  assert.match(worker,/ctx\.waitUntil\(runD173ScheduledMaintenance\(env\)\)/);
+  assert.doesNotMatch(worker,/logDrainTime/);
   assert.match(worker,/vnTime\.getUTCMinutes\(\) === 0/);
   assert.match(worker,/vnTime\.getUTCHours\(\) >= 6/);
   assert.match(worker,/drainObppSheets\(env\)/); // D172 independent cron remains intact
-  assert.match(scheduler,/retryBufferedRuntimeLogArchives\(env, 20, logs\)/);
-  assert.match(scheduler,/drainLogArchive/);
+  assert.match(scheduler,/reconcileR2RuntimeLogArchives\(env, 20\)/);
+  assert.doesNotMatch(scheduler,/retryBufferedRuntimeLogArchives|drainLogArchive/);
 });
 
 test("daily report runs 05:30 VN and retains explicit missing-logs uncertainty", () => {

@@ -222,6 +222,8 @@ export function initializeRuntimeLogSchema(state: DurableObjectState): void {
     ["r2_state", "TEXT NOT NULL DEFAULT 'PENDING'"],
     ["r2_error", "TEXT"],
     ["r2_client_content_sha256", "TEXT"],
+    ["r2_client_hash_verified", "INTEGER NOT NULL DEFAULT 0"],
+    ["r2_verified_content_sha256", "TEXT"],
     ["r2_actor_id", "TEXT"],
     ["r2_attempt_count", "INTEGER NOT NULL DEFAULT 0"],
     ["r2_next_retry_at", "TEXT"],
@@ -576,6 +578,7 @@ export async function handleRuntimeLogCoreRequest(
       content?: unknown;
       bundle_id?: unknown;
       client_content_sha256?: unknown;
+      client_payload_hash_verified?: unknown;
     } = {};
     try {
       body = await request.json() as typeof body;
@@ -591,6 +594,7 @@ export async function handleRuntimeLogCoreRequest(
     const content = String(body.content || "");
     const bundleId = String(body.bundle_id || "").trim().toLowerCase();
     const clientContentSha256 = String(body.client_content_sha256 || "").trim().toLowerCase();
+    const incomingHashVerified = body.client_payload_hash_verified === true;
     const actorId = actorIdFromContent(content);
 
     const isLauncherUpload = source === "ANDROID" && LAUNCHER_FILENAME_RE.test(filename);
@@ -612,11 +616,24 @@ export async function handleRuntimeLogCoreRequest(
     prune(state);
     if (bundleId) {
       const existing = state.storage.sql.exec<SqlRow>(
-        "SELECT log_id, filename, source, severity, generated_at, received_at, size_bytes, drive_file_id, drive_synced_at, content_text, r2_client_content_sha256, r2_actor_id FROM runtime_log_buffer WHERE bundle_id = ? LIMIT 1",
+        "SELECT log_id, filename, source, severity, generated_at, received_at, size_bytes, drive_file_id, drive_synced_at, content_text, r2_client_content_sha256, r2_actor_id, r2_client_hash_verified, r2_verified_content_sha256 FROM runtime_log_buffer WHERE bundle_id = ? LIMIT 1",
         bundleId,
       ).toArray()[0];
       if (existing) {
-        if (String(existing.r2_client_content_sha256 || "") !== clientContentSha256 || String(existing.r2_actor_id || "") !== actorId) {
+        const storedClientHash = String(existing.r2_client_content_sha256 || "");
+        const storedVerified = Number(existing.r2_client_hash_verified || 0) === 1;
+        const verifiedAlias = String(existing.r2_verified_content_sha256 || "");
+        if (String(existing.r2_actor_id || "") !== actorId) {
+          return response({ error: "RUNTIME_LOG_BUNDLE_IDENTITY_CONFLICT" }, 409);
+        }
+        // A legacy v1 upload cannot prove its client hash. The first
+        // server-verified v2 payload for the same immutable bundle may bind a
+        // verified hash alias without rewriting the sealed record. Once a hash
+        // is verified, any other declared hash stays a conflict.
+        const hashAccepted = storedClientHash === clientContentSha256
+          || (verifiedAlias !== "" && verifiedAlias === clientContentSha256)
+          || (incomingHashVerified && !storedVerified);
+        if (!hashAccepted) {
           return response({ error: "RUNTIME_LOG_BUNDLE_IDENTITY_CONFLICT" }, 409);
         }
         if (String(existing.content_text || "") !== content) {
@@ -656,7 +673,8 @@ export async function handleRuntimeLogCoreRequest(
                 String(prevPayload?.date || "") === String(incPayload?.date || "");
               const prevContentHash = String(prevPayload?.content_sha256 || "").toLowerCase();
               const incContentHash = String(incPayload?.content_sha256 || "").toLowerCase();
-              const contentHashOk = !prevContentHash || !incContentHash || prevContentHash === incContentHash;
+              const contentHashOk = !prevContentHash || !incContentHash || prevContentHash === incContentHash
+                || incomingHashVerified;
               sameImmutablePayload =
                 sameIdentity &&
                 contentHashOk &&
@@ -712,16 +730,30 @@ export async function handleRuntimeLogCoreRequest(
             return response({ error: "RUNTIME_LOG_BUNDLE_ID_CONFLICT" }, 409);
           }
         }
-        const { content_text: _content, ...file } = existing;
-        return response({ status: "buffered", idempotent_replay: true, file });
+        if (incomingHashVerified && !storedVerified) {
+          state.storage.sql.exec(
+            "UPDATE runtime_log_buffer SET r2_client_hash_verified = 1, r2_verified_content_sha256 = ?, updated_at = CURRENT_TIMESTAMP WHERE log_id = ? AND (r2_client_hash_verified IS NULL OR r2_client_hash_verified = 0)",
+            clientContentSha256,
+            String(existing.log_id || ""),
+          );
+        }
+        const { content_text: sealedContent, ...file } = existing;
+        return response({
+          status: "buffered",
+          idempotent_replay: true,
+          file,
+          content: String(sealedContent || ""),
+          r2_client_content_sha256: storedClientHash || clientContentSha256,
+        });
       }
     }
     const logId = "local_" + crypto.randomUUID().replaceAll("-", "");
     state.storage.sql.exec(
       `INSERT INTO runtime_log_buffer (
          log_id, filename, source, severity, generated_at, received_at,
-         size_bytes, content_text, bundle_id, r2_client_content_sha256, r2_actor_id, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+         size_bytes, content_text, bundle_id, r2_client_content_sha256, r2_actor_id,
+         r2_client_hash_verified, r2_verified_content_sha256, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
        ON CONFLICT(filename) DO UPDATE SET
          source = excluded.source,
          severity = excluded.severity,
@@ -741,6 +773,8 @@ export async function handleRuntimeLogCoreRequest(
       bundleId || null,
       clientContentSha256 || null,
       actorId || null,
+      incomingHashVerified && clientContentSha256 ? 1 : 0,
+      incomingHashVerified && clientContentSha256 ? clientContentSha256 : null,
     );
     const row = state.storage.sql.exec<SqlRow>(
       `SELECT log_id, filename, source, severity, generated_at, received_at,
@@ -748,7 +782,12 @@ export async function handleRuntimeLogCoreRequest(
          FROM runtime_log_buffer WHERE filename = ? LIMIT 1`,
       filename,
     ).toArray()[0];
-    return response({ status: "buffered", file: row || null });
+    return response({
+      status: "buffered",
+      file: row || null,
+      content,
+      r2_client_content_sha256: clientContentSha256 || null,
+    });
   }
 
   if (request.method === "POST" && url.pathname === "/runtime-logs/mark-r2") {
@@ -1046,10 +1085,10 @@ export async function handleRuntimeLogCoreRequest(
       return response({ error: "INVALID_LAUNCHER_ARCHIVE_RECEIPT" }, 400);
     }
     const row = state.storage.sql.exec<SqlRow>(
-      "SELECT drive_file_id, drive_synced_at, content_text FROM runtime_log_buffer WHERE bundle_id = ? LIMIT 1",
+      "SELECT log_id, content_text, r2_client_content_sha256, r2_client_hash_verified, r2_verified_content_sha256, r2_object_key, r2_sha256, r2_archived_at, r2_state FROM runtime_log_buffer WHERE bundle_id = ? LIMIT 1",
       bundleId,
     ).toArray()[0];
-    if (!row) return response({ status: "NOT_FOUND", archived: false, content_verified: false, client_hash_supplied: Boolean(contentSha256), stored_hash_present: false, content_hash_state: "NOT_FOUND", drive_evidence: "NOT_FOUND" }, 404);
+    if (!row) return response({ status: "NOT_FOUND", archived: false, content_verified: false, client_hash_supplied: Boolean(contentSha256), stored_hash_present: false, content_hash_state: "NOT_FOUND", r2_evidence: "NOT_FOUND" }, 404);
     let storedHash = "";
     try {
       const log = JSON.parse(String(row.content_text || "")) as Record<string, unknown>;
@@ -1058,19 +1097,26 @@ export async function handleRuntimeLogCoreRequest(
       if (String(log.actor && typeof log.actor === "object"
           ? (log.actor as Record<string, unknown>).user_id : "") !== "launcher-system"
           || String(device.device_key || "").toLowerCase() !== deviceKey) {
-        return response({ status: "NOT_FOUND", archived: false, content_verified: false, client_hash_supplied: Boolean(contentSha256), stored_hash_present: false, content_hash_state: "NOT_FOUND", drive_evidence: "NOT_FOUND" }, 404);
+        return response({ status: "NOT_FOUND", archived: false, content_verified: false, client_hash_supplied: Boolean(contentSha256), stored_hash_present: false, content_hash_state: "NOT_FOUND", r2_evidence: "NOT_FOUND" }, 404);
       }
       const payload = log.payload && typeof log.payload === "object"
         ? log.payload as Record<string, unknown> : {};
-      storedHash = String(payload.content_sha256 || "").trim().toLowerCase();
+      storedHash = String(row.r2_client_content_sha256 || payload.content_sha256 || "").trim().toLowerCase();
     } catch {
-      return response({ status: "NOT_FOUND", archived: false, content_verified: false, client_hash_supplied: Boolean(contentSha256), stored_hash_present: false, content_hash_state: "NOT_FOUND", drive_evidence: "NOT_FOUND" }, 404);
+      return response({ status: "NOT_FOUND", archived: false, content_verified: false, client_hash_supplied: Boolean(contentSha256), stored_hash_present: false, content_hash_state: "NOT_FOUND", r2_evidence: "NOT_FOUND" }, 404);
     }
-    const archived = Boolean(String(row.drive_file_id || "").trim() && String(row.drive_synced_at || "").trim());
+    const archived = String(row.r2_state || "") === "ARCHIVE_SYNCED" && Boolean(
+      String(row.r2_object_key || "").trim() && /^[a-f0-9]{64}$/.test(String(row.r2_sha256 || ""))
+        && String(row.r2_archived_at || "").trim(),
+    );
     const clientHashSupplied = Boolean(contentSha256);
     const storedHashPresent = Boolean(storedHash);
-    const driveEvidence = archived ? "DRIVE_SYNCED" : "PENDING";
-    if (clientHashSupplied && storedHashPresent && storedHash !== contentSha256) {
+    const storedVerified = Number(row.r2_client_hash_verified || 0) === 1;
+    const verifiedAlias = String(row.r2_verified_content_sha256 || "").trim().toLowerCase();
+    const hashMatches = contentSha256 !== "" && (storedHash === contentSha256
+      || (storedVerified && verifiedAlias !== "" && verifiedAlias === contentSha256));
+    const r2Evidence = archived ? "ARCHIVE_SYNCED" : "PENDING";
+    if (clientHashSupplied && storedHashPresent && !hashMatches) {
       return response({
         status: "CONFLICT",
         archived: false,
@@ -1078,24 +1124,44 @@ export async function handleRuntimeLogCoreRequest(
         client_hash_supplied: true,
         stored_hash_present: true,
         content_hash_state: "MISMATCH",
-        drive_evidence: driveEvidence,
+        r2_evidence: r2Evidence,
         error: "LAUNCHER_LOG_CONTENT_MISMATCH",
       }, 409);
     }
-    const contentVerified = clientHashSupplied && storedHashPresent && storedHash === contentSha256;
+    // content_verified means the server itself verified the v2 client payload
+    // hash. A legacy v1 hash is only a client declaration and must never be
+    // reported as verified merely because it equals the stored declaration.
+    const verificationHash = storedVerified ? (verifiedAlias || storedHash) : "";
+    const contentVerified = contentSha256 !== "" && verificationHash !== ""
+      && contentSha256 === verificationHash;
     const contentHashState = !storedHashPresent
       ? "MISSING_STORED_HASH"
       : !clientHashSupplied
         ? "UNCHECKED_CLIENT_HASH"
-        : "MATCHED";
+        : contentVerified
+          ? "MATCHED"
+          : hashMatches
+            ? "UNCHECKED_CLIENT_HASH"
+          : "MISMATCH";
+    const rawStoredAt = String(row.r2_archived_at || "").trim();
+    const storedAt = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(rawStoredAt)
+      ? `${rawStoredAt.replace(" ", "T")}Z`
+      : Number.isFinite(Date.parse(rawStoredAt)) ? new Date(rawStoredAt).toISOString() : "";
+    if (archived && contentVerified && storedAt) {
+      return response({
+        receipt_version: 2, status: "ARCHIVE_SYNCED", durable: true, archived: true, content_verified: true,
+        bundle_id: bundleId, content_sha256: contentSha256, receipt_id: String(row.log_id),
+        stored_at: storedAt, r2_evidence: "ARCHIVE_SYNCED",
+      });
+    }
     return response({
-      status: archived ? "DRIVE_SYNCED" : "BUFFERED",
+      status: "BUFFERED",
       archived,
       content_verified: contentVerified,
       client_hash_supplied: clientHashSupplied,
       stored_hash_present: storedHashPresent,
       content_hash_state: contentHashState,
-      drive_evidence: driveEvidence,
+      r2_evidence: r2Evidence,
     });
   }
 
