@@ -11,14 +11,14 @@ const ROOT_R2_MAX_TTL_MS = 15 * 60_000;
 // ROOT read filters are intentionally broader than the current ingestion set so an
 // approved AGENT/LAUNCHER route can use the same immutable archive contract later.
 const ROOT_R2_SOURCE = new Set(["WEB", "ANDROID", "AGENT", "LAUNCHER", "MANAGER"]);
-const VALID_SOURCE = new Set(["WEB", "ANDROID", "AGENT"]);
+const VALID_SOURCE = new Set(["WEB", "ANDROID", "AGENT", "MANAGER"]);
 const VALID_SEVERITY = new Set(["INFO", "ERROR"]);
 const LOCAL_ID_RE = /^local_[a-f0-9]{32}$/;
 const LAUNCHER_BUNDLE_ID_RE = /^(?:[a-f0-9]{32}|[a-f0-9]{64})$/;
 const GENERIC_BUNDLE_ID_RE = /^[a-f0-9]{32,64}$/;
 const LAUNCHER_FILENAME_RE = /^(?:scheduled|manual|error|crash)_android_launcher-/i;
 const LAUNCHER_ROW_SQL = "(source = 'ANDROID' AND (filename LIKE 'scheduled_android_launcher-%' OR filename LIKE 'error_android_launcher-%' OR filename LIKE 'crash_android_launcher-%' OR filename LIKE 'manual_android_launcher-%'))";
-const FILENAME_RE = /^(scheduled|manual|error|crash|logout|support|agent)_(web|android|agent)_[A-Za-z0-9._-]+_[0-9]{8}_[0-9]{6}(?:_[a-f0-9]{12})?\.json$/;
+const FILENAME_RE = /^(scheduled|manual|error|crash|logout|support|agent)_(web|android|agent|manager)_[A-Za-z0-9._-]+_[0-9]{8}_[0-9]{6}(?:_[a-f0-9]{12})?\.json$/;
 
 function response(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload, null, 2), {
@@ -50,9 +50,9 @@ function migrationCapability(value: unknown): string {
   return /^[a-f0-9]{64}$/.test(hash) ? hash : "";
 }
 
-function sourceOf(value: unknown): "WEB" | "ANDROID" | "AGENT" | null {
+function sourceOf(value: unknown): "WEB" | "ANDROID" | "AGENT" | "MANAGER" | null {
   const source = String(value || "").trim().toUpperCase();
-  return VALID_SOURCE.has(source) ? source as "WEB" | "ANDROID" | "AGENT" : null;
+  return VALID_SOURCE.has(source) ? source as "WEB" | "ANDROID" | "AGENT" | "MANAGER" : null;
 }
 
 function severityOf(value: unknown): "INFO" | "ERROR" | null {
