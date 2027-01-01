@@ -10,6 +10,14 @@ const MAX_PAGES = 10;
 const MAX_RECEIPT_BYTES = 64 * 1024;
 const MAX_CHECKSUM_BYTES = 4 * 1024;
 const MAX_APK_BYTES = 128 * 1024 * 1024;
+// Owner-accepted publication states for a launcher-rollout receipt.
+// FIELD_PENDING_OWNER = Owner authorized publishing and accepts on real
+// hardware afterwards (D173-E564); the receipt stays honest.
+const ACCEPTED_FIELD_STATUSES: ReadonlySet<string> = new Set([
+  "FIELD_PASS",
+  "FIELD_PENDING",
+  "FIELD_PENDING_OWNER",
+]);
 
 export interface OtaTargetMeta {
   status: "verified" | "unverified";
@@ -222,7 +230,7 @@ async function fetchLatestOfficialLauncher(
   if (receipt.version !== highest.version) throw new Error("RECEIPT_VERSION_MISMATCH");
   if (receipt.version_code !== highest.code) throw new Error("RECEIPT_VERSION_CODE_MISMATCH");
   const fieldStatus = String(receipt.field_status || "");
-  if (fieldStatus !== "FIELD_PASS" && fieldStatus !== "FIELD_PENDING") {
+  if (!ACCEPTED_FIELD_STATUSES.has(fieldStatus)) {
     throw new Error("RECEIPT_FIELD_STATUS_INVALID");
   }
   const hash = typeof receipt.sha256 === "string" ? receipt.sha256.trim().toLowerCase() : "";

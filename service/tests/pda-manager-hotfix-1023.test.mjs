@@ -912,3 +912,59 @@ test("P0 regression: Cloudflare workerd per-request I/O isolation — timeout ne
   assert.equal(r5.version, "0.4.19");
   assert.equal(r5.stale, false);
 });
+
+test("D173-E564: launcher receipt FIELD_PENDING_OWNER is served, unknown statuses are not", async () => {
+  const mod = await import("../src/pda-manager-ota-target.ts");
+  const ROOT = "https://github.com/tamnv2/supra-pda-launcher/releases/download/";
+  const sha = "e".repeat(64);
+  const tag = "v0.4.24";
+  const release = () => ({
+    tag_name: tag,
+    draft: false,
+    prerelease: false,
+    assets: [
+      { name: `SUPRA-PDA-Launcher-${tag}.apk`, size: 428256, state: "uploaded", browser_download_url: `${ROOT}${tag}/SUPRA-PDA-Launcher-${tag}.apk`, digest: `sha256:${sha}` },
+      { name: `SUPRA-PDA-Launcher-${tag}.apk.sha256`, size: 102, state: "uploaded", browser_download_url: `${ROOT}${tag}/SUPRA-PDA-Launcher-${tag}.apk.sha256` },
+      { name: "launcher-rollout-receipt.json", size: 585, state: "uploaded", browser_download_url: `${ROOT}${tag}/launcher-rollout-receipt.json` },
+    ],
+  });
+  const fetchFor = (fieldStatus, required) => async (url) => {
+    const u = String(url);
+    if (u.includes("releases?per_page=100&page=1")) return new Response(JSON.stringify([release()]), { status: 200 });
+    if (u === `${ROOT}${tag}/launcher-rollout-receipt.json`) {
+      return new Response(JSON.stringify({
+        schema: "supra.launcher.owner_receipt.v1",
+        approved_by: "tamnv2",
+        version: "0.4.24",
+        version_code: 424,
+        scope: "ALL",
+        required,
+        field_status: fieldStatus,
+        sha256: sha,
+      }), { status: 200 });
+    }
+    if (u === `${ROOT}${tag}/SUPRA-PDA-Launcher-${tag}.apk.sha256`) return new Response(`${sha}  SUPRA-PDA-Launcher-${tag}.apk\n`, { status: 200 });
+    return new Response("not found", { status: 404 });
+  };
+
+  mod.resetOfficialLauncherOtaCacheForTests();
+  const accepted = await mod.resolveOfficialLauncherOtaTarget({ fetchImpl: fetchFor("FIELD_PENDING_OWNER", true), now: () => 2_000_000 });
+  assert.equal(accepted.status, "verified", "post-release Owner acceptance must be served");
+  assert.equal(accepted.version, "0.4.24");
+  assert.equal(accepted.version_code, 424);
+  assert.equal(accepted.release_tag, tag);
+
+  for (const bad of ["FIELD PASS", "field_pending_owner", "FIELD_TEST", "", "FIELD_PENDING_OWNERS"]) {
+    mod.resetOfficialLauncherOtaCacheForTests();
+    const rejected = await mod.resolveOfficialLauncherOtaTarget({ fetchImpl: fetchFor(bad, true), now: () => 2_000_001 });
+    assert.equal(rejected.status, "unverified", `status ${JSON.stringify(bad)} must be rejected`);
+    assert.equal(rejected.version, null);
+  }
+
+  // Legacy OPTIONAL FIELD_PENDING keeps working unchanged.
+  mod.resetOfficialLauncherOtaCacheForTests();
+  const legacy = await mod.resolveOfficialLauncherOtaTarget({ fetchImpl: fetchFor("FIELD_PENDING", false), now: () => 2_000_002 });
+  assert.equal(legacy.status, "verified");
+  assert.equal(legacy.version, "0.4.24");
+});
+
