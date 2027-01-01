@@ -3034,7 +3034,9 @@ function renderLogs(): string {
         </div>
         <p class="muted" role="status" aria-live="polite">${esc(rootR2LogStatus)}</p>
         <p class="muted" role="status" aria-live="polite">${esc(rootR2ExportStatus)}</p>
-        <p class="muted">Tải ZIP dùng ngày Việt Nam, nguồn và mức độ; xuất đủ mọi trang tối đa 2.000 log/10 MB, quyền xuất 15 phút. ZIP gồm manifest.json, summary.json và các chunk-*.json, được tạo tại trình duyệt; liên kết xuất bị thu hồi sau khi tải. Chỉ mục R2 hiện chưa có trường thiết bị, phiên bản hay ca.</p>
+        <p class="muted">Xuất ZIP theo ngày Việt Nam, nguồn, mức độ; tối đa 2.000 log/10 MB, quyền 15 phút.</p>
+        <p class="muted">ZIP có manifest, summary, chunk; tạo tại trình duyệt, thu hồi sau tải.</p>
+        <p class="muted">Chỉ mục R2 chưa có trường thiết bị, phiên bản hay ca.</p>
         <div class="log-list">${rootR2Logs.length ? rootR2Logs.map((item) => `<button type="button" class="log-row" data-root-r2-log="${esc(item.log_id)}"><span class="log-severity ${item.severity === "ERROR" ? "error" : "info"}">${item.severity === "ERROR" ? "Lỗi" : "Thông tin"}</span><div><strong>${esc(item.source)} · ${esc(item.filename)}</strong><small>${esc(fmt(item.received_at))} · ${Math.max(1, Math.round(item.content_size_bytes / 1024))} KB</small></div></button>`).join("") : `<div class="ops-empty">Chưa có log R2 trong khoảng đã chọn.</div>`}</div>
         <pre class="log-content">${rootR2LogDetail ? esc(JSON.stringify(rootR2LogDetail, null, 2)) : "Chọn một log để xem nội dung đã xác minh."}</pre>
       </article>
