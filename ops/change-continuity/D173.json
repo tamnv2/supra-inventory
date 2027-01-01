@@ -3,15 +3,15 @@
  "project_key": "supra-inventory",
  "source_repo": "tamnv2/supra-inventory",
  "change_id": "D173",
- "working_branch": "fix/r2-client-release-dispatch-20270101",
+ "working_branch": "feat/r2-root-zip-export-20270101",
  "pr": 1089,
  "accepted_base": "D171_LIMITED_OWNER_PASS",
  "last_checkpoint": {
-  "id": "D173-E560",
+  "id": "D173-E561",
   "date_vn": "2027-01-01",
-  "summary": "Release dispatches exposed dispatch-only WebView2 dependency and vc129 notes guard defects; ROOT Web ZIP export code is locally tested but not merged/deployed; Launcher field release is owner-identity blocked.",
-  "status": "ZIP_CODE_TESTED__RELEASE_DISPATCHES_FAILED_AND_FIX_PREPARED__LAUNCHER_OWNER_IDENTITY_BLOCKED",
-  "branch": "fix/r2-client-release-dispatch-20270101",
+  "summary": "Agent v204 and Android vc129 released from main 1ee0209e; ROOT Web ZIP export code is tested and pending merge/deploy; Launcher field release remains Owner-identity blocked; migration, CLI, six-source and field evidence pending.",
+  "status": "AGENT_V204_AND_ANDROID_VC129_RELEASED__ROOT_WEB_ZIP_PR_PENDING__LAUNCHER_MANAGER_OWNER_BLOCKED",
+  "branch": "feat/r2-root-zip-export-20270101",
   "pr": null,
   "field_pass": false,
   "owner_pass": false
@@ -12738,6 +12738,25 @@
    "report": "docs/D173_R2_LOG_STEP2_R2_ONLY_20270101.md",
    "next_action": "Push/merge the release dispatch fix, then re-dispatch Agent v204 and Android vc129 with the new exact main SHA; merge/deploy ROOT ZIP export after required checks; request Owner Launcher field dispatch/authorization and Owner ROOT capability work without weakening gates.",
    "evidence": "Runs 53132322122, 53132326589, 53131185471, 53130270437; main 37a42806fee395e960b965d388e3b361a7a763cf; local R2 suites 32/32, ZIP/UI test 2/2; branch feat/r2-root-zip-export-20270101."
+  },
+  {
+   "id": "D173-E561",
+   "date_vn": "2027-01-01",
+   "kind": "TECHNICAL_FINDING",
+   "topic": "Agent v204 and Android vc129 released from main 1ee0209e; ROOT Web ZIP export prepared for deployment; Launcher field release still Owner-identity blocked",
+   "status": "AGENT_V204_AND_ANDROID_VC129_RELEASED__ROOT_WEB_ZIP_PR_PENDING__LAUNCHER_MANAGER_OWNER_BLOCKED__MIGRATION_SIX_SOURCE_FIELD_PENDING",
+   "owner_approval": true,
+   "facts": [
+    "Release-path fix PR #1101 merged to main 1ee0209e48579a0422746114f673416ec9af3e22. Agent workflow run 53133092594 and Android workflow run 53133095761 both succeeded from that exact SHA.",
+    "Agent v204 published as tag relay-agent-v204 (https://github.com/tamnv2/supra-inventory/releases/tag/relay-agent-v204): Agent.Auto.Confirm.Pick.Pack.exe size 8985088, SHA-256 fb820d8192810f4c03c15f24ce9e9afa7ccef80999b2eecb1edcfe297979d8bd, matching the asset checksum and inventory-channel/agent-latest.json; file version 0.204.0.0. The EXE has no Authenticode signature (Get-AuthenticodeSignature reports NotSigned); the prior v203 release is also NotSigned and the workflow has no signing certificate. This is disclosed as a signed-EXE limitation, not claimed as signedExe PASS.",
+    "Android vc129 published as tag beta-vc129 (https://github.com/tamnv2/supra-inventory/releases/tag/beta-vc129): supra-inventory-beta.apk size 20138522, SHA-256 e25fc8511a7cd34d39d956b968beb0f24910957ab169e7e376241ca1a4a13821, matching the asset checksum and inventory-channel/pda-latest.json. Local apksigner verified APK Signature Scheme v2 with one RSA-4096 signer, certificate SHA-256 cd428e9a816eb5ba2f10d4ef4d1d415a3d04cdc2f88362be7a316290c3a3992b; package cd.cc.supra.inventory.beta, versionCode 129, versionName 0.2.0-beta.129, label 1291 Báo hàng.",
+    "Launcher combined release run 53131185471 remains blocked before preflight with OWNER_IDENTITY_REQUIRED: authenticated actor tamnv2supra is not OWNER_LOGIN tamnv2. No signed 0.4.24 Launcher APK or Manager 1.0.29 EXE exists. The owner-identity gate was not weakened.",
+    "ROOT Web ZIP export code (branch feat/r2-root-zip-export-20270101) is locally tested and pending PR/deploy: Worker export follows all Core pages within 2000 records/10MB, severity filter added, Web panel adds source/severity filters and a ZIP button that verifies every record size/SHA-256, builds manifest.json, summary.json and chunk-*.json, revokes after download, and warns about unavailable device/app-version/shift fields. R2 suites 32/32 PASS; web and service typecheck RC0; Vite build PASS; local ZIP extraction PASS; delayed object-URL revocation added after review.",
+    "The Beta Worker still serves source 58824bbd; ZIP/UI redeploy is pending until the ZIP PR merges. No live ROOT capability, migration run, browser ZIP download, AI CLI capability test, six-source installed-device proof, field PASS, Owner PASS or Stable/D172 change occurred. No secrets were requested, read from browser storage, or written."
+   ],
+   "report": "docs/D173_R2_LOG_STEP2_R2_ONLY_20270101.md",
+   "next_action": "Merge ZIP PR after required checks, deploy Beta with exact source-pinned release marker, verify health and ROOT ZIP browser behavior when Owner capability is available; request Owner Launcher field dispatch and signing-capability decision for Agent EXE.",
+   "evidence": "main 1ee0209e48579a0422746114f673416ec9af3e22; runs 53133092594, 53133095761, 53131185471; tags relay-agent-v204, beta-vc129; inventory-channel manifests; local apksigner and ZIP tests; branch feat/r2-root-zip-export-20270101."
   }
  ],
  "resume": {

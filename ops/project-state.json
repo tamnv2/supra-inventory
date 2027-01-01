@@ -17267,8 +17267,8 @@
     "risk_and_next_action": "The existing Manager sender must retain only its caller-provided PDA Manager session bearer and delete spool files only on a complete terminal receipt. Await exact-head PR CI and protected review; do not merge, dispatch, deploy, issue credentials, or claim client OTA/field/Owner PASS."
   },
   "d173_r2_log_step2_20270101": {
-    "summary": "Owner Step 2/3 R2 log integration: R2-only Beta Worker at 58824bbd; Launcher/Manager PR #88 merged d3fde4e with main CI PASS; Agent v204 and Android vc129 dispatches failed on R2 release-path defects (missing dispatch playwright-core, stale Picker/Reporter release-notes guard) and fixes are prepared; Launcher 0.4.24 field-test is Owner-identity blocked (actor tamnv2supra != tamnv2); ROOT Web ZIP export code passes local test/typecheck/build but is not merged or deployed; migration, CLI live test, six-source evidence and OTA pending.",
-    "status": "BETA_DEPLOYED__LAUNCHER_PR88_CI_PASS__AGENT_ANDROID_DISPATCH_FAILED_RELEASE_PATH_FIX__ROOT_WEB_ZIP_CODE_TESTED_NOT_DEPLOYED__LAUNCHER_FIELD_OWNER_IDENTITY_BLOCK__MIGRATION_SIX_SOURCE_OTA_PENDING",
+    "summary": "Owner Step 2/3 R2 log integration: Agent v204 and Android vc129 Beta releases published from main 1ee0209e (runs 53133092594 and 53133095761); Launcher/Manager field/UI release remains Owner-identity/UI-gate blocked; ROOT Web ZIP export code is locally tested and PR open; R2-only Beta Worker is still at 58824bbd with ZIP redeploy pending; migration, CLI live capability, six-source evidence and field/Owner PASS pending. Agent EXE is not Authenticode-signed (same as v203) and is disclosed as a limitation.",
+    "status": "AGENT_V204_AND_ANDROID_VC129_RELEASED_MAIN_1EE0209E__LAUNCHER_MANAGER_FIELD_UI_OWNER_BLOCKED__ROOT_WEB_ZIP_CODE_TESTED_PR_OPEN__BETA_WORKER_58824BBD_REDEPLOY_PENDING__MIGRATION_CLI_SIX_SOURCE_OTA_PENDING",
     "owner_authorized": true,
     "report": "docs/D173_R2_LOG_STEP2_R2_ONLY_20270101.md",
     "source_prs": {
@@ -17312,16 +17312,19 @@
       "inventory_r2_suites": "32/32 PASS incl. R2 ZIP export 2/2 on 37a42806 + ZIP branch",
       "inventory_web_typecheck": "RC 0 after ZIP export changes",
       "inventory_web_build": "PASS (Vite 7.3.8; 148 modules) using workspace temp; local esbuild temp removal quirk documented",
-      "owner_identity_gate": "Launcher field-test blocked: actor tamnv2supra != OWNER_LOGIN tamnv2; no weakening applied"
+      "owner_identity_gate": "Launcher field-test blocked: actor tamnv2supra != OWNER_LOGIN tamnv2; no weakening applied",
+      "agent_webview2_resolver_local": "PASS with playwright-core 1.55.0; resolved Microsoft.WebView2.FixedVersionRuntime.159.0.4402.78.x64.cab",
+      "agent_release_checks": "tag/asset/channel sha256 and file version 0.204.0.0 verified; Authenticode NotSigned (v203 also NotSigned)",
+      "android_release_checks": "apksigner v2 PASS; signer cert SHA-256 cd428e9a816eb5ba2f10d4ef4d1d415a3d04cdc2f88362be7a316290c3a3992b; package cd.cc.supra.inventory.beta vc129/0.2.0-beta.129; label 1291 Báo hàng; channel manifest verified"
     },
     "deploy": "BETA_R2_DEPLOYED_58824BBD__ROOT_WEB_ZIP_REDEPLOY_PENDING",
     "migration": "PENDING_OFFICIAL_ROOT_CAPABILITY",
     "six_source_evidence": "PENDING_REAL_UPLOADS_AND_CLASSIFICATION",
     "releases": {
-      "agent": "DISPATCH_FAILED_MISSING_PLAYWRIGHT_CORE_IN_WORKFLOW_DISPATCH__FIX_PREPARED",
-      "android": "DISPATCH_FAILED_VC129_NOTES_PICKER_GUARD__FIX_PREPARED",
+      "agent": "RELEASED_RELAY_AGENT_V204_RUN_53133092594__AUTHENTICODE_NOT_SIGNED_BASELINE_LIMITATION",
+      "android": "RELEASED_BETA_VC129_RUN_53133095761__APK_SIGNED_V2_VERIFIED",
       "launcher": "PR88_MERGED_MAIN_CI_PASS__FIELD_TEST_BLOCKED_OWNER_ACTOR_MISMATCH",
-      "manager": "PR88_MERGED__BLOCKED_WITH_LAUNCHER_FIELD_TEST_OWNER_ACTION"
+      "manager": "PENDING_WITH_LAUNCHER_FIELD_UI_GATE__NO_RELEASE_ARTIFACT"
     },
     "field_pass": false,
     "owner_pass": false,
@@ -17364,7 +17367,7 @@
       "agent_previous": 203,
       "android_version_code": 129,
       "android_previous": 128,
-      "notes": "no Agent or Android release published yet; workflow_dispatch routes require exact Owner-confirmed main SHA"
+      "notes": "Agent v204 and Android vc129 published via workflow_dispatch on main 1ee0209e; Launcher 0.4.24 and Manager 1.0.29 remain unpublished pending Owner field-test dispatch/UI gate"
     },
     "release_path_fix": {
       "branch": "fix/r2-client-release-dispatch-20270101",
@@ -17376,7 +17379,7 @@
         "install CI-only playwright-core@1.55.0 before workflow_dispatch WebView2 resolve",
         "append truthful vc129 Picker/Reporter stability note"
       ],
-      "status": "LOCAL_FIX_PREPARED__PR_PENDING"
+      "status": "MERGED_PR1101_MAIN_1EE0209E__AGENT_AND_ANDROID_RELEASES_PUBLISHED"
     },
     "launcher_release": {
       "combined_workflow": "release.yml",
@@ -17391,7 +17394,7 @@
     },
     "root_web_zip_export": {
       "branch": "feat/r2-root-zip-export-20270101",
-      "status": "CODE_TESTED_NOT_MERGED_NOT_DEPLOYED",
+      "status": "CODE_TESTED_PR_OPEN_NOT_MERGED_NOT_DEPLOYED",
       "files": [
         "web/src/zip-export.ts",
         "web/src/operational-app.ts",
@@ -17403,6 +17406,33 @@
       "behavior": "ROOT R2 log panel gets source/severity filters and one-action all-page server export (max 2000 records/10MB), local stored ZIP with manifest.json, summary.json and chunk-N.json, per-record SHA-256/size checks, fail-closed partial warning, and export revoke after download",
       "limits": "R2 index has no device/app_version/shift fields; 10MB/2000-record/15-minute bounds; 31-day window",
       "tests": "R2 suites 32/32 PASS; new ZIP/UI test 2/2 PASS; web/service tsc RC0; Vite build PASS; ZIP extraction with Expand-Archive verified locally"
+    },
+    "agent_release": {
+      "run_id": 53133092594,
+      "tag": "relay-agent-v204",
+      "url": "https://github.com/tamnv2/supra-inventory/releases/tag/relay-agent-v204",
+      "asset": "Agent.Auto.Confirm.Pick.Pack.exe",
+      "sha256": "fb820d8192810f4c03c15f24ce9e9afa7ccef80999b2eecb1edcfe297979d8bd",
+      "size_bytes": 8985088,
+      "file_version": "0.204.0.0",
+      "product_version": "1.0.0+1ee0209e48579a0422746114f673416ec9af3e22",
+      "channel": "inventory-channel/agent-latest.json tag=relay-agent-v204 source=1ee0209e sha256=fb820d8192810f4c03c15f24ce9e9afa7ccef80999b2eecb1edcfe297979d8bd",
+      "authenticode": "NotSigned; v203 baseline also NotSigned; no signing certificate configured in the Agent workflow",
+      "limitation": "Task asks for signed EXE; EXE is owner-gated and hash-verified but has no Authenticode signature; signing certificate/Owner authorization is required before claiming signed-EXE PASS"
+    },
+    "android_release": {
+      "run_id": 53133095761,
+      "tag": "beta-vc129",
+      "url": "https://github.com/tamnv2/supra-inventory/releases/tag/beta-vc129",
+      "asset": "supra-inventory-beta.apk",
+      "sha256": "e25fc8511a7cd34d39d956b968beb0f24910957ab169e7e376241ca1a4a13821",
+      "size_bytes": 20138522,
+      "package": "cd.cc.supra.inventory.beta",
+      "version_code": 129,
+      "version_name": "0.2.0-beta.129",
+      "label": "1291 Báo hàng",
+      "signing": "APK Signature Scheme v2 verified with apksigner; 1 signer RSA 4096; certificate SHA-256 cd428e9a816eb5ba2f10d4ef4d1d415a3d04cdc2f88362be7a316290c3a3992b",
+      "channel": "inventory-channel/pda-latest.json tag=beta-vc129 source=1ee0209e sha256=e25fc8511a7cd34d39d956b968beb0f24910957ab169e7e376241ca1a4a13821"
     },
     "zip_cli": "ROOT_WEB_EXPORT_CODE_TESTED_NOT_DEPLOYED__CLI_LIVE_CAPABILITY_TEST_PENDING",
     "stable_mutation": false,
