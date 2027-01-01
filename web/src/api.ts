@@ -633,15 +633,73 @@ async function rootR2AuthorizedFetch(path: string, init: RequestInit = {}): Prom
   return authorizedFetch(path, { ...init, headers });
 }
 
-export async function getRootR2Logs(from: string, to: string, source = ""): Promise<RootR2LogList> {
+export async function getRootR2Logs(from: string, to: string, source = "", severity = ""): Promise<RootR2LogList> {
   const params = new URLSearchParams({ from, to, limit: "100" });
   if (source) params.set("source", source);
+  if (severity) params.set("severity", severity);
   return readJson(await rootR2AuthorizedFetch(`/api/root/r2-logs?${params.toString()}`, { cache: "no-store" }));
 }
 
 export async function getRootR2LogRecord(logId: string): Promise<unknown> {
   if (!/^local_[a-f0-9]{32}$/.test(logId)) throw new Error("INVALID_R2_LOG_ID");
   return readJson(await rootR2AuthorizedFetch(`/api/root/r2-logs/${encodeURIComponent(logId)}`, { cache: "no-store" }));
+}
+
+export interface RootR2LogExportQuery {
+  from: string;
+  to: string;
+  source?: string;
+  severity?: string;
+}
+
+export interface RootR2LogExportManifest {
+  version: 2;
+  export_id: string;
+  generated_at?: string;
+  timezone?: string;
+  query?: RootR2LogExportQuery;
+  expires_at: string;
+  selected_records: RootR2LogRecord[];
+  chunk_count: number;
+  content_bytes: number;
+  complete?: boolean;
+  failures?: string[];
+  manifest_url: string;
+  chunk_url_template: string;
+}
+
+export interface RootR2LogExportChunk {
+  records: Array<{ id: string; body: string }>;
+}
+
+function rootR2ExportId(exportId: string): string {
+  if (!/^[A-Za-z0-9-]{8,128}$/.test(exportId)) throw new Error("INVALID_R2_EXPORT_ID");
+  return encodeURIComponent(exportId);
+}
+
+export async function createRootR2LogExport(input: RootR2LogExportQuery): Promise<RootR2LogExportManifest> {
+  return readJson(await rootR2AuthorizedFetch("/api/root/r2-logs/export", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(input),
+    cache: "no-store",
+  }));
+}
+
+export async function getRootR2LogExportChunk(exportId: string, index: number): Promise<RootR2LogExportChunk> {
+  if (!Number.isInteger(index) || index < 0 || index > 64) throw new Error("INVALID_R2_EXPORT_CHUNK");
+  return readJson(await rootR2AuthorizedFetch(`/api/root/r2-logs/export/${rootR2ExportId(exportId)}/chunk/${index}`, { cache: "no-store" }));
+}
+
+export async function revokeRootR2LogExport(exportId: string, reason: string): Promise<{ revoked?: boolean }> {
+  const cleanReason = reason.trim().slice(0, 240);
+  if (!cleanReason) throw new Error("INVALID_R2_REVOKE");
+  return readJson(await rootR2AuthorizedFetch(`/api/root/r2-logs/export/${rootR2ExportId(exportId)}/revoke`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ reason: cleanReason }),
+    cache: "no-store",
+  }));
 }
 
 export type SystemResetScope =

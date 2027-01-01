@@ -69,16 +69,17 @@ function actorIdFromContent(content: string): string {
   }
 }
 
-function rootR2Query(url: URL): { from: string; to: string; source: string; limit: number; offset: number } | null {
+function rootR2Query(url: URL): { from: string; to: string; source: string; severity: string; limit: number; offset: number } | null {
   const fromMs = Date.parse(String(url.searchParams.get("from") || ""));
   const toMs = Date.parse(String(url.searchParams.get("to") || ""));
   const source = String(url.searchParams.get("source") || "").trim().toUpperCase();
+  const severity = String(url.searchParams.get("severity") || "").trim().toUpperCase();
   const limitRaw = Number(url.searchParams.get("limit") || 200);
   const offsetRaw = Number(url.searchParams.get("cursor") || 0);
   if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs < fromMs || toMs - fromMs > 31 * 86_400_000 ||
-      (source && !ROOT_R2_SOURCE.has(source)) || !Number.isInteger(limitRaw) || limitRaw < 1 || limitRaw > 200 ||
+      (source && !ROOT_R2_SOURCE.has(source)) || (severity && !VALID_SEVERITY.has(severity)) || !Number.isInteger(limitRaw) || limitRaw < 1 || limitRaw > 200 ||
       !Number.isInteger(offsetRaw) || offsetRaw < 0 || offsetRaw > ROOT_R2_MAX_RECORDS) return null;
-  return { from: new Date(fromMs).toISOString(), to: new Date(toMs).toISOString(), source, limit: limitRaw, offset: offsetRaw };
+  return { from: new Date(fromMs).toISOString(), to: new Date(toMs).toISOString(), source, severity, limit: limitRaw, offset: offsetRaw };
 }
 
 function prune(state: DurableObjectState): void {
@@ -1323,7 +1324,7 @@ export async function handleRuntimeLogCoreRequest(
 
   if (request.method === "GET" && url.pathname === "/runtime-logs/root-r2/records") {
     const query = rootR2Query(url); if (!query) return response({ error: "INVALID_R2_QUERY" }, 400);
-    const rows = state.storage.sql.exec<SqlRow>("SELECT log_id,filename,source,severity,generated_at,received_at,size_bytes,r2_object_key,r2_sha256 FROM runtime_log_buffer WHERE r2_state='ARCHIVE_SYNCED' AND received_at >= ? AND received_at < ? AND (?='' OR source=?) ORDER BY received_at DESC,log_id DESC LIMIT ? OFFSET ?", query.from, query.to, query.source, query.source, query.limit + 1, query.offset).toArray();
+    const rows = state.storage.sql.exec<SqlRow>("SELECT log_id,filename,source,severity,generated_at,received_at,size_bytes,r2_object_key,r2_sha256 FROM runtime_log_buffer WHERE r2_state='ARCHIVE_SYNCED' AND received_at >= ? AND received_at < ? AND (?='' OR source=?) AND (?='' OR severity=?) ORDER BY received_at DESC,log_id DESC LIMIT ? OFFSET ?", query.from, query.to, query.source, query.source, query.severity, query.severity, query.limit + 1, query.offset).toArray();
     const visible = rows.slice(0, query.limit);
     return response({ records: visible.map(row => ({ id: row.log_id, name: row.filename, source: row.source, severity: row.severity, generated_at: row.generated_at, received_at: row.received_at, content_size_bytes: Number(row.size_bytes || 0), content_sha256: row.r2_sha256, object_key: row.r2_object_key })), cursor: rows.length > query.limit ? String(query.offset + query.limit) : null });
   }
