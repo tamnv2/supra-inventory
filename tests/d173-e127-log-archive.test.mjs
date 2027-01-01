@@ -95,7 +95,11 @@ test("D173-E127: existing log retention and failure receipts remain guarded", ()
   assert.match(service, /archive_status: "DEFERRED"/);
   assert.match(service, /archive_status: "DRIVE_SYNCED"/);
   assert.match(service, /retryBufferedRuntimeLogArchives/);
-  assert.match(agent, /GATEWAY_REJECTED/);
+  // The Agent now fails closed on the exact Worker R2 receipt. It must retain
+  // its local spool on any non-terminal or mismatched response.
+  assert.match(agent, /R2_RECEIPT_MISMATCH/);
+  assert.match(agent, /TerminalR2Receipt/);
+  assert.match(agent, /ARCHIVE_SYNCED/);
   assert.match(agent, /File\.Delete\(path\)/);
   assert.match(service, /probeRuntimeLogArchiveDestination/);
   assert.match(coreSource, /\/runtime-logs\/archive-diagnostics/);

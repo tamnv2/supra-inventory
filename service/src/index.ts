@@ -26,7 +26,8 @@ import { handleNotificationApi } from "./notification-api";
 import { handleUserManagementApi } from "./user-management-api";
 import { archiveStatus, runArchive } from "./archive";
 import { validateHrSheetSource } from "./hr-source";
-import { listRuntimeLogs, readRuntimeLog, uploadRuntimeLog, probeLauncherArchiveFolder, ensureLauncherLogsDestination, resolveRuntimeLogDayForAgent, collectD173AgentDriveEvidence } from "./runtime-logs";
+import { ROOT_LOG_LIMITS } from "./r2-log-readonly";
+import { listRuntimeLogs, readRuntimeLog, uploadRuntimeLog, uploadAgentRuntimeLog, uploadAgentRuntimeLogText, probeLauncherArchiveFolder, ensureLauncherLogsDestination, resolveRuntimeLogDayForAgent, collectD173AgentDriveEvidence } from "./runtime-logs";
 import { drainAgentLogUploads } from "./agent-log-drain";
 import { collectSystemStatus } from "./system-status";
 import { handleSystemResetApi } from "./system-reset";
@@ -85,6 +86,7 @@ interface Env {
   RETENTION_DAYS?: string;
   LOGS_FOLDER_ID?: string;
   LAUNCHER_LOGS_FOLDER_ID?: string;
+  R2_LOG_ARCHIVE?: R2Bucket;
   ARCHIVE_FOLDER_ID?: string;
   EXPORTS_FOLDER_ID?: string;
   SOURCE_COMMIT?: string;
@@ -219,6 +221,43 @@ async function coreJson<T>(env: Env, path: string, init?: RequestInit): Promise<
   const payload = (await response.json()) as T;
   if (!response.ok) throw new Error(`core_http_${response.status}`);
   return payload;
+}
+
+async function r2LogTokenHash(token: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function r2LogCapabilityToken(request: Request): string {
+  return String(request.headers.get("x-supra-log-capability") || "").trim();
+}
+
+function r2LogPublicRecord(record: Record<string, unknown>): Record<string, unknown> {
+  const { object_key: _objectKey, ...publicRecord } = record;
+  return publicRecord;
+}
+
+async function r2LogObjectBody(env: Env, record: Record<string, unknown>): Promise<Uint8Array> {
+  const objectKey = String(record.object_key || ""); const expected = String(record.content_sha256 || "").toLowerCase();
+  if (!env.R2_LOG_ARCHIVE || !/^v2\/[A-Z]+\/[a-f0-9]{32,64}\.json\.gz$/.test(objectKey) || !/^[a-f0-9]{64}$/.test(expected)) throw new Error("R2_OBJECT_UNAVAILABLE");
+  const object = await env.R2_LOG_ARCHIVE.get(objectKey); if (!object) throw new Error("R2_OBJECT_UNAVAILABLE");
+  const body = new Uint8Array(await new Response(object.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
+  const actual = await r2LogTokenHash(new TextDecoder().decode(body));
+  if (actual !== expected) throw new Error("R2_OBJECT_INTEGRITY_FAILED");
+  return body;
+}
+
+async function validateRootR2Capability(env: Env, request: Request): Promise<{ capability_id: string; actor_id: string; expires_at: string }> {
+  const operator = await requireUser(request, env, ["ROOT"]);
+  if (operator.base_role !== "ROOT") throw new Response(JSON.stringify({ error: "ROOT_REQUIRED" }), { status: 403, headers: { "content-type": "application/json" } });
+  const token = r2LogCapabilityToken(request); if (!token || token.length > 8192) throw new Response(JSON.stringify({ error: "CAPABILITY_REQUIRED" }), { status: 401, headers: { "content-type": "application/json" } });
+  const result = await coreJson<{ capability_id: string; actor_id: string; expires_at: string }>(env, "/runtime-logs/root-r2/validate", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token_sha256: await r2LogTokenHash(token) }) });
+  if (result.actor_id !== operator.user_id) throw new Response(JSON.stringify({ error: "CAPABILITY_ACTOR_MISMATCH" }), { status: 403, headers: { "content-type": "application/json" } });
+  return result;
+}
+
+async function auditRootR2Log(env: Env, capability: { capability_id: string; actor_id: string }, action: string, exportId: string, fingerprint: string, records: number, bytes: number): Promise<void> {
+  await coreJson(env, "/runtime-logs/root-r2/audit", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ export_id: exportId, capability_id: capability.capability_id, actor_id: capability.actor_id, action, query_fingerprint: fingerprint, record_count: records, byte_count: bytes }) });
 }
 
 type AndroidOperatingWindowPayload = {
@@ -2258,6 +2297,16 @@ export default {
           source: "INVENTORY_CORE_CANONICAL_DAY" });
       }
 
+      if (request.method === "POST" && url.pathname === "/api/agent/logs/upload") {
+        const user = await requireAgentUser(request, env, ["ADMIN", "PICKPACK_ADMIN"]);
+        try {
+          const body = await request.json() as Record<string, unknown>;
+          return json(await uploadAgentRuntimeLog(env, user, body));
+        } catch (error) {
+          return json({ error: error instanceof Error ? error.message : "AGENT_R2_UPLOAD_FAILED" }, 400);
+        }
+      }
+
       if (request.method === "GET" && url.pathname === "/api/agent/usage") {
         return json({ error: "USAGE_RETIRED_D136" }, 410);
       }
@@ -2800,6 +2849,63 @@ export default {
           return json({ error: "LAUNCHER_LOG_DIAGNOSTICS_UNAVAILABLE" }, 503);
         }
       }
+
+      if (request.method === "POST" && url.pathname === "/api/root/r2-logs/capability") {
+        const operator = await requireUser(request, env, ["ROOT"]);
+        if (operator.base_role !== "ROOT") return json({ error: "ROOT_REQUIRED" }, 403);
+        const tokenBytes = new Uint8Array(32); crypto.getRandomValues(tokenBytes);
+        const token = Array.from(tokenBytes, byte => byte.toString(16).padStart(2, "0")).join("");
+        const capabilityId = crypto.randomUUID(); const expiresAt = new Date(Date.now() + ROOT_LOG_LIMITS.maxCapabilityTtlMs).toISOString();
+        try {
+          await coreJson(env, "/runtime-logs/root-r2/capability", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ capability_id: capabilityId, token_sha256: await r2LogTokenHash(token), actor_id: operator.user_id, expires_at: expiresAt }) });
+          return json({ capability: token, capability_id: capabilityId, expires_at: expiresAt, scope: "r2-logs:read" }, 201);
+        } catch { return json({ error: "R2_CAPABILITY_ISSUE_FAILED" }, 503); }
+      }
+
+      if (request.method === "GET" && url.pathname === "/api/root/r2-logs") {
+        try {
+          const capability = await validateRootR2Capability(env, request); const query = url.search;
+          const page = await coreJson<{ records: Record<string, unknown>[]; cursor: string | null }>(env, "/runtime-logs/root-r2/records" + query);
+          const records = Array.isArray(page.records) ? page.records : []; const bytes = records.reduce((sum, row) => sum + Number(row.content_size_bytes || 0), 0);
+          await auditRootR2Log(env, capability, "LIST", crypto.randomUUID(), query, records.length, bytes);
+          return json({ records: records.map(r2LogPublicRecord), cursor: page.cursor || null });
+        } catch (error) { if (error instanceof Response) return error; return json({ error: "R2_LOG_LIST_FAILED" }, 502); }
+      }
+
+      if (request.method === "GET" && /^\/api\/root\/r2-logs\/local_[a-f0-9]{32}$/.test(url.pathname)) {
+        try {
+          const capability = await validateRootR2Capability(env, request); const recordId = url.pathname.split("/").pop() || "";
+          const lookup = await coreJson<{ record: Record<string, unknown> }>(env, "/runtime-logs/root-r2/records/" + encodeURIComponent(recordId)); const body = await r2LogObjectBody(env, lookup.record);
+          await auditRootR2Log(env, capability, "READ", crypto.randomUUID(), recordId, 1, body.byteLength);
+          return new Response(body.buffer as ArrayBuffer, { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
+        } catch (error) { if (error instanceof Response) return error; return json({ error: error instanceof Error ? error.message : "R2_LOG_READ_FAILED" }, 502); }
+      }
+
+      if (request.method === "POST" && url.pathname === "/api/root/r2-logs/export") {
+        try {
+          const capability = await validateRootR2Capability(env, request); const body = await request.json().catch(() => ({})) as Record<string, unknown>;
+          const params = new URLSearchParams({ from: String(body.from || ""), to: String(body.to || ""), ...(body.source ? { source: String(body.source) } : {}), limit: "200" });
+          const page = await coreJson<{ records: Record<string, unknown>[] }>(env, "/runtime-logs/root-r2/records?" + params); const records = Array.isArray(page.records) ? page.records : [];
+          const chunks: Record<string, unknown>[][] = []; let chunk: Record<string, unknown>[] = []; let chunkBytes = 0; let total = 0;
+          // Verify each object now, but persist only Core-owned metadata. Chunk reads resolve again
+          // after revocation checks, so this never builds an export ZIP or full export in memory.
+          for (const record of records) { const bytes = await r2LogObjectBody(env, record); if (total + bytes.byteLength > ROOT_LOG_LIMITS.maxExportBytes) throw new Error("EXPORT_BYTE_LIMIT"); if (chunk.length && chunkBytes + bytes.byteLength > ROOT_LOG_LIMITS.maxChunkBytes) { chunks.push(chunk); chunk = []; chunkBytes = 0; } chunk.push(record); chunkBytes += bytes.byteLength; total += bytes.byteLength; }
+          if (chunk.length) chunks.push(chunk); const exportId = crypto.randomUUID(); const expiresAt = new Date(Date.now() + ROOT_LOG_LIMITS.maxCapabilityTtlMs).toISOString();
+          const manifest = { version: 2, export_id: exportId, expires_at: expiresAt, selected_records: records.map(r2LogPublicRecord), chunk_count: chunks.length, content_bytes: total };
+          await coreJson(env, "/runtime-logs/root-r2/export", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ export_id: exportId, capability_id: capability.capability_id, actor_id: capability.actor_id, expires_at: expiresAt, manifest, chunks }) });
+          await auditRootR2Log(env, capability, "EXPORT", exportId, params.toString(), records.length, total);
+          return json({ ...manifest, manifest_url: "/api/root/r2-logs/export/" + exportId, chunk_url_template: "/api/root/r2-logs/export/" + exportId + "/chunk/{index}" }, 201);
+        } catch (error) { if (error instanceof Response) return error; return json({ error: error instanceof Error ? error.message : "R2_EXPORT_FAILED" }, 502); }
+      }
+
+      if (request.method === "GET" && /^\/api\/root\/r2-logs\/export\/[A-Za-z0-9-]{8,128}(?:\/chunk\/\d+)?$/.test(url.pathname)) {
+        try { const capability = await validateRootR2Capability(env, request); const path = url.pathname.replace("/api/root/r2-logs", "/runtime-logs/root-r2"); const response = await coreStub(env).fetch("https://inventory-core.internal" + path + "?capability_id=" + encodeURIComponent(capability.capability_id) + "&actor_id=" + encodeURIComponent(capability.actor_id)); if (!response.ok) return new Response(response.body, { status: response.status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } }); const payload = await response.json() as { records?: Record<string, unknown>[] }; if (!url.pathname.includes("/chunk/")) return json(payload); const records = Array.isArray(payload.records) ? payload.records : []; const output = []; for (const record of records) output.push({ id: record.id, body: new TextDecoder().decode(await r2LogObjectBody(env, record)) }); return json({ records: output }); } catch (error) { if (error instanceof Response) return error; return json({ error: error instanceof Error ? error.message : "R2_EXPORT_READ_FAILED" }, 502); }
+      }
+
+      if (request.method === "POST" && /^\/api\/root\/r2-logs\/export\/[A-Za-z0-9-]{8,128}\/revoke$/.test(url.pathname)) {
+        try { const capability = await validateRootR2Capability(env, request); const body = await request.json().catch(() => ({})) as { reason?: unknown }; const reason = String(body.reason || "").trim(); const exportId = url.pathname.split("/")[5]; if (!reason || reason.length > 240) return json({ error: "INVALID_R2_REVOKE" }, 400); const result = await coreJson<{ revoked: boolean }>(env, "/runtime-logs/root-r2/export/" + encodeURIComponent(exportId) + "/revoke", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ actor_id: capability.actor_id, reason }) }); await auditRootR2Log(env, capability, "REVOKE", exportId, "", 0, 0); return json(result); } catch (error) { if (error instanceof Response) return error; return json({ error: "R2_EXPORT_REVOKE_FAILED" }, 502); }
+      }
+
       if (request.method === "GET" && url.pathname === "/api/admin/logs") {
         await requireUser(request, env, ["ADMIN", "ROOT"]);
         try {

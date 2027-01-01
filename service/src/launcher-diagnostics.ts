@@ -8,6 +8,7 @@ interface LauncherDiagnosticEnv {
   GOOGLE_DRIVE_OAUTH_REFRESH_TOKEN?: string;
   LOGS_FOLDER_ID?: string;
   LAUNCHER_LOGS_FOLDER_ID?: string;
+  R2_LOG_ARCHIVE?: R2Bucket;
 }
 
 const CORE_NAME = "inventory-core";
@@ -316,6 +317,8 @@ async function processLauncherDiagnosticLog(
         reason: scrubLauncherString(text(input.reason, 120)) || "launcher_daily_diagnostic",
         generated_at: eventTimeUnverified ? new Date(now).toISOString() : generatedAt,
         bundle_id: bundleId,
+        content_sha256: contentSha256,
+        receipt_capabilities: ["archive_receipt_v2"],
         boundary_id: boundaryId,
         trace_id: scrubLauncherString(text(input.trace_id, 180)),
         device: {
@@ -351,8 +354,23 @@ async function processLauncherDiagnosticLog(
         },
       },
     );
-    // A 202 only acknowledges the Durable Object buffer, NOT Drive.
-    // Launcher must retain its local JSONL until DRIVE_SYNCED is confirmed.
+    const r2Terminal = result.receipt_version === 2
+      && result.status === "ARCHIVE_SYNCED"
+      && result.durable === true
+      && result.bundle_id === bundleId
+      && result.content_sha256 === contentSha256
+      && typeof result.receipt_id === "string" && result.receipt_id.length > 0
+      && typeof result.stored_at === "string" && Number.isFinite(Date.parse(result.stored_at));
+    if (r2Terminal) {
+      return json({
+        receipt_version: 2, status: "ARCHIVE_SYNCED", durable: true,
+        bundle_id: bundleId, content_sha256: contentSha256,
+        receipt_id: result.receipt_id, stored_at: result.stored_at,
+        archived: true, content_verified: true,
+      }, 200);
+    }
+    // A 202 only acknowledges a non-terminal buffer. Legacy Drive receipts stay
+    // compatible, but an R2 receipt is never relabelled as DRIVE_SYNCED.
     const archived = result.archive_status === "DRIVE_SYNCED";
     return json({
       status: archived ? "DRIVE_SYNCED" : "BUFFERED",

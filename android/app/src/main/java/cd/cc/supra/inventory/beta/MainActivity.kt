@@ -1267,13 +1267,18 @@ class MainActivity : Activity() {
             val archiveStatus = response.optString("archive_status", "DEFERRED")
             // A later user may deliver a previous user's immutable log.
             // Never prune the current user's journal using someone else's sequence.
-            if (archiveStatus == "DRIVE_SYNCED" &&
+            val terminalReceipt = ArchiveReceipt.isTerminal(
+                response,
+                identity.bundleId,
+                ArchiveReceipt.contentSha256(payload),
+            )
+            if (terminalReceipt &&
                 (reason != "session_end_logout" ||
                     payload.optString("session_end_user_id", "") == api.session?.userId))
                 pruneAndroidPersistentJournal(payload)
             AndroidLogSendResult(
-                accepted = true,
-                archiveStatus = archiveStatus,
+                accepted = terminalReceipt,
+                archiveStatus = if (terminalReceipt) archiveStatus else "PENDING_RECEIPT",
             )
         } catch (error: Exception) {
             val safe = sanitizeDiagnosticText(error.message ?: "unknown")

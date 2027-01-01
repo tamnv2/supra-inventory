@@ -103,7 +103,10 @@ test("D171 two slots stay integrated with official Web312 and Android WorkManage
     assert.match(log,/new TimeSpan\(21, 15, 0\)/);
     assert.match(worker,/listOf\("1315", "2115"\)/);
   }
-  assert.match(log, /ConfirmFallbackDriveSynced/);
+  assert.match(log, /TerminalR2Receipt/);
+  assert.match(log, /ARCHIVE_SYNCED/);
+  assert.match(log, /content_sha256/);
+  assert.doesNotMatch(log, /AppsScript|Firestore.*fallback/);
 });
 
 

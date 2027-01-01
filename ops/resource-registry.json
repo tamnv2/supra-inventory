@@ -26,7 +26,20 @@
     "beta_sqlite_schema_version": 17,
     "beta_operational_v2_extension_schema_runtime": 5,
     "beta_operational_v2_extension_schema_source_target": 5,
-    "beta_sqlite_schema_source_target": 17
+    "beta_sqlite_schema_source_target": 17,
+    "r2_log_archive_beta": {
+      "resource_key": "r2-log-archive-beta",
+      "bucket_name": "supra-inventory-runtime-logs-r2",
+      "worker_name": "supra-inventory-beta",
+      "binding": "R2_LOG_ARCHIVE",
+      "visibility": "PRIVATE_ONLY",
+      "provisioning": "OWNER_APPROVED_GUARDED_IDEMPOTENT_CREATE_OR_READBACK_ONLY",
+      "public_domain": "FORBIDDEN",
+      "r2_dev": "FORBIDDEN",
+      "bucket_listing": "FORBIDDEN",
+      "stable": "OWNER_GATED_UNTOUCHED",
+      "authorization": "ops/r2-log-beta-release-authorization.json"
+    }
   },
   "network_scope": {
     "picker_reporter": "PDA_ONLY_ON_PDA_NETWORK_WITH_INTERNET",

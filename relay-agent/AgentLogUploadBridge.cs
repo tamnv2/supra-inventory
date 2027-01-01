@@ -15,7 +15,7 @@ namespace SupraInventoryRelayAgent
 {
     internal sealed class AgentLogUploadBridge
     {
-        private const int MaxChunkChars = 320000;
+        private const int PendingSchemaVersion = 3;
         private const long DirtyCheckpointMs = 6L * 60L * 60L * 1000L;
         private const long SizeCheckpointBytes = 2L * 1024L * 1024L;
         private readonly JavaScriptSerializer _json = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
@@ -27,8 +27,6 @@ namespace SupraInventoryRelayAgent
         private readonly Action<string> _log;
         private readonly object _sealGate = new object();
         private readonly object _errorGate = new object();
-        private readonly HashSet<string> _firestoreStagedBundles =
-            new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, ErrorBurstState> _errorBursts =
             new Dictionary<string, ErrorBurstState>(StringComparer.Ordinal);
         private readonly DateTime _processStartedLocal = DateTime.Now;
@@ -73,6 +71,7 @@ namespace SupraInventoryRelayAgent
             _pendingDir = Path.Combine(root, "agent-log-pending");
             _cleanExitFile = Path.Combine(root, "agent-log-clean-exit.marker");
             try { Directory.CreateDirectory(_pendingDir); } catch { }
+            MigratePendingV2ToV3();
             if (ReadCheckpoint() == DateTime.MinValue) WriteCheckpoint(FloorToLogMillisecond(_processStartedLocal));
             _lastSealWrittenBytes = AgentDiagnostics.TotalBytesWritten;
         }
@@ -216,49 +215,6 @@ namespace SupraInventoryRelayAgent
             }
         }
 
-        internal void ConfirmFallbackDriveSynced(string uploadId, string agentInstanceId)
-        {
-            var safeUpload = (uploadId ?? "").Trim();
-            if (safeUpload.Length < 12 || safeUpload.Length > 64) return;
-            if (!string.Equals((agentInstanceId ?? "").Trim(), _instanceId, StringComparison.Ordinal)) return;
-
-            try
-            {
-                Directory.CreateDirectory(_pendingDir);
-                var matches = Directory.GetFiles(_pendingDir, safeUpload + "*.json")
-                    .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
-                    .ToArray();
-                foreach (var path in matches)
-                {
-                    var raw = File.ReadAllText(path, Encoding.UTF8);
-                    var bundle = _json.DeserializeObject(raw) as Dictionary<string, object>;
-                    var bundleId = Value(bundle, "bundle_id");
-                    if (string.IsNullOrWhiteSpace(bundleId) ||
-                        !bundleId.StartsWith(safeUpload, StringComparison.OrdinalIgnoreCase))
-                        continue;
-
-                    var uploadedThroughMs = LongValue(bundle, "last_at_ms");
-                    File.Delete(path);
-                    lock (_sealGate) _firestoreStagedBundles.Remove(bundleId);
-                    if (uploadedThroughMs > 0)
-                    {
-                        var cutoff = DateTimeOffset.FromUnixTimeMilliseconds(uploadedThroughMs).LocalDateTime;
-                        var removed = AgentDiagnostics.PruneUploadedThrough(cutoff);
-                        _lastUploadSuccessLocal = DateTime.Now;
-                        _lastSealWrittenBytes = AgentDiagnostics.TotalBytesWritten;
-                        _log("AGENT LOG local_prune=PASS drive_confirmed=true transport=FIRESTORE_FALLBACK removed_lines=" +
-                             removed.ToString(CultureInfo.InvariantCulture));
-                    }
-                    _log("AGENT LOG fallback_receipt=DRIVE_SYNCED upload=" + Short(safeUpload));
-                    break;
-                }
-            }
-            catch (Exception ex)
-            {
-                _log("AGENT LOG fallback_receipt=DEFER type=" + ex.GetType().Name);
-            }
-        }
-
         internal string StatusSummary()
         {
             var pending = 0;
@@ -273,7 +229,7 @@ namespace SupraInventoryRelayAgent
                 : _lastUploadSuccessLocal.ToString("HH:mm:ss dd/MM", CultureInfo.GetCultureInfo("vi-VN"));
             return "File: agent-complete.log · gói chờ: " +
                 pending.ToString(CultureInfo.InvariantCulture) +
-                " · gửi Drive gần nhất: " + last;
+                " · gửi R2 gần nhất: " + last;
         }
 
         internal void TryQueueCrashSnapshot(string crashType)
@@ -407,7 +363,7 @@ namespace SupraInventoryRelayAgent
                 {
                     var payload = new Dictionary<string, object>
                     {
-                        { "schema_version", 2 },
+                        { "schema_version", PendingSchemaVersion },
                         { "bundle_id", bundleId },
                         { "source", "AGENT" },
                         { "kind", normalizedKind },
@@ -416,7 +372,7 @@ namespace SupraInventoryRelayAgent
                         { "agent_instance_id", _instanceId },
                         { "first_at_ms", firstMs },
                         { "last_at_ms", lastMs },
-                        { "content_hash", contentHash },
+                        { "content_sha256", contentHash },
                         { "content", content }
                     };
                     var temp = pendingPath + ".tmp";
@@ -472,9 +428,6 @@ namespace SupraInventoryRelayAgent
             }
             catch { return; }
 
-            // A Firestore staged write is NOT a Drive receipt. Keep one bounded
-            // retry timer open so a recovered Gateway can archive pending data.
-            bool fallbackReceiptPending = false;
             foreach (var path in files)
             {
                 try
@@ -483,38 +436,14 @@ namespace SupraInventoryRelayAgent
                     var bundle = _json.DeserializeObject(raw) as Dictionary<string, object>;
                     var firstMs = LongValue(bundle, "first_at_ms");
                     var lastMs = LongValue(bundle, "last_at_ms");
-                    if (bundle == null || firstMs <= 0 || lastMs <= 0 || lastMs < firstMs)
+                    if (!ValidV3Bundle(bundle) || firstMs <= 0 || lastMs <= 0 || lastMs < firstMs)
                     {
                         RegisterUploadFailure();
                         _log("AGENT LOG upload=BLOCKED_INVALID_PENDING_METADATA retry_after=" +
                              _nextUploadAttemptUtc.ToString("O", CultureInfo.InvariantCulture));
                         break;
                     }
-                    var gateway = GatewayEnabled();
-                    if (!gateway)
-                    {
-                        var bundleId = Value(bundle, "bundle_id");
-                        var staged = false;
-                        lock (_sealGate) staged = _firestoreStagedBundles.Contains(bundleId);
-                        if (!staged)
-                        {
-                            if (!UploadLegacyFirestore(session, bundle))
-                            {
-                                RegisterUploadFailure();
-                                break;
-                            }
-                            lock (_sealGate) _firestoreStagedBundles.Add(bundleId);
-                            _log("AGENT LOG upload=STAGED transport=FIRESTORE_D157_FALLBACK drive_confirmed=false bundle=" +
-                                 Short(bundleId));
-                        }
-                        // Firestore acceptance is staging only. Keep the local pending
-                        // bundle until the existing handoff listener receives a
-                        // DRIVE_SYNCED receipt from Google Function/Worker.
-                        fallbackReceiptPending = true;
-                        continue;
-                    }
-
-                    if (!UploadGateway(session, bundle))
+                    if (!UploadWorkerR2(session, bundle))
                     {
                         RegisterUploadFailure();
                         break;
@@ -531,7 +460,7 @@ namespace SupraInventoryRelayAgent
                             var removed = AgentDiagnostics.PruneUploadedThrough(cutoff);
                             _lastUploadSuccessLocal = DateTime.Now;
                             _lastSealWrittenBytes = AgentDiagnostics.TotalBytesWritten;
-                            _log("AGENT LOG local_prune=PASS drive_confirmed=true removed_lines=" +
+                            _log("AGENT LOG local_prune=PASS r2_receipt=true removed_lines=" +
                                  removed.ToString(CultureInfo.InvariantCulture));
                         }
                     }
@@ -539,27 +468,18 @@ namespace SupraInventoryRelayAgent
                     {
                         _log("AGENT LOG local_prune=DEFER type=" + pruneEx.GetType().Name);
                     }
-                    _log("AGENT LOG upload=PASS transport=GOOGLE_APPS_SCRIPT bundle=" +
+                    _log("AGENT LOG upload=PASS transport=WORKER_R2 bundle=" +
                          Short(Value(bundle, "bundle_id")));
                 }
                 catch (Exception ex)
                 {
                     RegisterUploadFailure();
-                    _log("AGENT LOG upload=DEFER transport=" +
-                         (GatewayEnabled() ? "GOOGLE_APPS_SCRIPT" : "FIRESTORE_D157_FALLBACK") +
+                    _log("AGENT LOG upload=DEFER transport=WORKER_R2" +
                          " type=" + ex.GetType().Name +
                          " detail=" + AgentDiagnostics.Sanitize(ex.Message) +
                          " retry_after=" + _nextUploadAttemptUtc.ToString("O", CultureInfo.InvariantCulture));
                     break;
                 }
-            }
-            if (fallbackReceiptPending && _nextUploadAttemptUtc == DateTime.MinValue)
-            {
-                // Staging cannot authorize pruning. Recheck only on next local
-                // scheduled 15-minute retry, bounded by the existing slot cap.
-                RegisterUploadFailure();
-                _log("AGENT LOG fallback_receipt=PENDING retry_after=" +
-                     _nextUploadAttemptUtc.ToString("O", CultureInfo.InvariantCulture));
             }
             }
             finally { Interlocked.Exchange(ref _uploadInFlight,0); }
@@ -572,41 +492,38 @@ namespace SupraInventoryRelayAgent
             _nextUploadAttemptUtc=DateTime.UtcNow.AddMinutes(15);
         }
 
-        private bool UploadGateway(AgentSession session, Dictionary<string, object> bundle)
+        private bool UploadWorkerR2(AgentSession session, Dictionary<string, object> bundle)
         {
-            var url = (AgentConfig.AgentLogGatewayUrl ?? "").Trim();
+            var url = AgentConfig.ApiBaseUrl.TrimEnd('/') + "/api/agent/logs/upload";
             Uri parsed;
             if (!Uri.TryCreate(url, UriKind.Absolute, out parsed) ||
                 !string.Equals(parsed.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
             {
-                _log("AGENT LOG upload=DEFER reason=GATEWAY_URL_NOT_CONFIGURED");
+                _log("AGENT LOG upload=DEFER reason=WORKER_URL_NOT_CONFIGURED");
                 return false;
             }
 
             var body = new Dictionary<string, object>
             {
-                { "action", "upload_agent_log" },
-                { "id_token", session.IdToken ?? "" },
                 { "bundle_id", Value(bundle, "bundle_id") },
                 { "source", "AGENT" },
                 { "kind", Value(bundle, "kind") },
-                { "file_name", Value(bundle, "file_name") },
-                { "machine", Value(bundle, "machine") },
-                { "agent_instance_id", Value(bundle, "agent_instance_id") },
+                { "filename", Value(bundle, "file_name") },
+                { "content", Value(bundle, "content") },
+                { "content_sha256", Value(bundle, "content_sha256") },
                 { "first_at_ms", LongValue(bundle, "first_at_ms") },
                 { "last_at_ms", LongValue(bundle, "last_at_ms") },
-                { "content_hash", Value(bundle, "content_hash") },
-                { "payload", Value(bundle, "content") }
+                { "receipt_capabilities", new[] { "archive_receipt_v2" } }
             };
             var bytes = Encoding.UTF8.GetBytes(_json.Serialize(body));
             var request = (HttpWebRequest)WebRequest.Create(parsed);
             request.Method = "POST";
             request.ContentType = "application/json; charset=utf-8";
-            request.UserAgent = "Agent-Auto-Confirm-Pick-Pack/D161";
-            // Apps Script may wait up to 15s for its Drive lock before writing.
-            request.Timeout = 35000;
-            request.ReadWriteTimeout = 35000;
-            request.AllowAutoRedirect = true;
+            request.UserAgent = "Agent-Auto-Confirm-Pick-Pack/R2";
+            request.Headers[HttpRequestHeader.Authorization] = "Bearer " + session.IdToken;
+            request.Timeout = 15000;
+            request.ReadWriteTimeout = 15000;
+            request.AllowAutoRedirect = false;
             request.ContentLength = bytes.Length;
             using (var stream = request.GetRequestStream())
                 stream.Write(bytes, 0, bytes.Length);
@@ -616,94 +533,83 @@ namespace SupraInventoryRelayAgent
                 var text = reader.ReadToEnd();
                 if ((int)response.StatusCode < 200 || (int)response.StatusCode >= 300)
                 {
-                    _log("AGENT LOG upload=DEFER reason=GATEWAY_HTTP_" +
+                    _log("AGENT LOG upload=DEFER reason=WORKER_HTTP_" +
                          ((int)response.StatusCode).ToString(CultureInfo.InvariantCulture));
                     return false;
                 }
                 var result = _json.DeserializeObject(text) as Dictionary<string, object>;
-                object ok;
-                object driveSynced;
-                var accepted = result != null &&
-                    result.TryGetValue("ok", out ok) &&
-                    Convert.ToBoolean(ok);
-                var confirmed = accepted &&
-                    result.TryGetValue("drive_synced", out driveSynced) &&
-                    Convert.ToBoolean(driveSynced);
-                if (!accepted)
+                if (!TerminalR2Receipt(result, bundle))
                 {
-                    // Apps Script returns HTTP 200 even for {ok:false}.
-                    // Record an allowlisted diagnostic code, never raw response,
-                    // identity, credentials, machine name or log payload.
-                    var reason = Value(result, "error");
-                    if (!Regex.IsMatch(reason, @"^[A-Z][A-Z0-9_]{2,95}$"))
-                        reason = "GATEWAY_REJECTED";
-                    _log("AGENT LOG upload=DEFER reason=" + reason);
+                    _log("AGENT LOG upload=DEFER reason=R2_RECEIPT_MISMATCH");
+                    return false;
                 }
-                else if (!confirmed)
-                    _log("AGENT LOG upload=DEFER reason=DRIVE_CONFIRMATION_MISSING");
-                return confirmed;
+                return true;
             }
         }
 
-        private bool UploadLegacyFirestore(AgentSession session, Dictionary<string, object> bundle)
+        private static bool TerminalR2Receipt(Dictionary<string, object> receipt, Dictionary<string, object> bundle)
         {
-            var safe = AgentDiagnostics.SanitizeBundle(Value(bundle, "content"));
-            if (string.IsNullOrWhiteSpace(safe)) return true;
+            if (receipt == null || bundle == null) return false;
+            object version;
+            object durable;
+            long receiptVersion;
+            if (!receipt.TryGetValue("receipt_version", out version) ||
+                !long.TryParse(Convert.ToString(version, CultureInfo.InvariantCulture), NumberStyles.Integer, CultureInfo.InvariantCulture, out receiptVersion) ||
+                receiptVersion != 2 || !receipt.TryGetValue("durable", out durable) || !Convert.ToBoolean(durable))
+                return false;
+            return string.Equals(Value(receipt, "status"), "ARCHIVE_SYNCED", StringComparison.Ordinal) &&
+                   string.Equals(Value(receipt, "bundle_id"), Value(bundle, "bundle_id"), StringComparison.Ordinal) &&
+                   string.Equals(Value(receipt, "content_sha256"), Value(bundle, "content_sha256"), StringComparison.OrdinalIgnoreCase) &&
+                   !string.IsNullOrWhiteSpace(Value(receipt, "receipt_id")) &&
+                   !string.IsNullOrWhiteSpace(Value(receipt, "stored_at"));
+        }
 
-            var bundleId = Value(bundle, "bundle_id");
-            var uploadId = string.IsNullOrWhiteSpace(bundleId)
-                ? Guid.NewGuid().ToString("N")
-                : bundleId.Substring(0, Math.Min(32, bundleId.Length));
-            var chunks = Split(safe, MaxChunkChars);
-            var kind = Value(bundle, "kind");
-            var filename = Value(bundle, "file_name");
-            var generatedAtMs = LongValue(bundle, "last_at_ms");
-            var crash = string.Equals(kind, "crash", StringComparison.OrdinalIgnoreCase);
-
-            for (var index = 0; index < chunks.Count; index++)
+        private void MigratePendingV2ToV3()
+        {
+            try
             {
-                var docId = uploadId + "-" + index.ToString("D3", CultureInfo.InvariantCulture);
-                var fields = new Dictionary<string, object>
+                if (!Directory.Exists(_pendingDir)) return;
+                foreach (var path in Directory.GetFiles(_pendingDir, "*.json"))
                 {
-                    { "upload_id", StringField(uploadId) },
-                    { "part_index", IntField(index) },
-                    { "part_count", IntField(chunks.Count) },
-                    { "status", StringField(index == chunks.Count - 1 ? "DIRECT_PENDING" : "DIRECT_PART") },
-                    { "source", StringField("AGENT") },
-                    { "admin_user_id", StringField(session.AppUserId ?? "") },
-                    { "agent_instance_id", StringField(_instanceId) },
-                    { "machine", StringField(Environment.MachineName) },
-                    { "generated_at_ms", IntField(generatedAtMs) },
-                    { "crash", BoolField(crash) },
-                    { "filename", StringField(filename) },
-                    { "content", StringField(chunks[index]) }
-                };
-
-                var firestoreUrl = AgentConfig.FirestoreDocumentsBaseUrl.TrimEnd('/') +
-                                   "/relay_agent_log_uploads/" + Uri.EscapeDataString(docId);
-                FirestoreHttpTransport.SendJson(
-                    "PATCH",
-                    firestoreUrl,
-                    session.IdToken,
-                    _json.Serialize(new Dictionary<string, object> { { "fields", fields } }),
-                    "Agent-Auto-Confirm-Pick-Pack/D158",
-                    10000,
-                    false,
-                    _log,
-                    "AGENT_LOG_UPLOAD");
+                    try
+                    {
+                        var bundle = _json.DeserializeObject(File.ReadAllText(path, Encoding.UTF8)) as Dictionary<string, object>;
+                        if (LongValue(bundle, "schema_version") != 2 || !ValidV2Bundle(bundle)) continue;
+                        bundle["schema_version"] = PendingSchemaVersion;
+                        bundle["content_sha256"] = Value(bundle, "content_hash");
+                        bundle.Remove("content_hash");
+                        var temp = path + ".v3.tmp";
+                        File.WriteAllText(temp, _json.Serialize(bundle), Encoding.UTF8);
+                        File.Replace(temp, path, null);
+                    }
+                    catch { /* Preserve malformed or mismatching v2 files for diagnosis. */ }
+                }
             }
-            return true;
+            catch { }
         }
 
-        private bool GatewayEnabled()
+        private static bool ValidV2Bundle(Dictionary<string, object> bundle)
         {
-            var value = (AgentConfig.AgentLogGatewayUrl ?? "").Trim();
-            Uri uri;
-            return value.Length > 0 &&
-                   value.IndexOf("__", StringComparison.Ordinal) < 0 &&
-                   Uri.TryCreate(value, UriKind.Absolute, out uri) &&
-                   string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
+            return bundle != null &&
+                   !string.IsNullOrWhiteSpace(Value(bundle, "bundle_id")) &&
+                   !string.IsNullOrWhiteSpace(Value(bundle, "source")) &&
+                   !string.IsNullOrWhiteSpace(Value(bundle, "kind")) &&
+                   !string.IsNullOrWhiteSpace(Value(bundle, "file_name")) &&
+                   LongValue(bundle, "first_at_ms") > 0 &&
+                   LongValue(bundle, "last_at_ms") >= LongValue(bundle, "first_at_ms") &&
+                   string.Equals(Value(bundle, "content_hash"), Sha256Hex(Value(bundle, "content")), StringComparison.OrdinalIgnoreCase);
         }
+
+        private static bool ValidV3Bundle(Dictionary<string, object> bundle)
+        {
+            return bundle != null && LongValue(bundle, "schema_version") == PendingSchemaVersion &&
+                   !string.IsNullOrWhiteSpace(Value(bundle, "bundle_id")) &&
+                   !string.IsNullOrWhiteSpace(Value(bundle, "source")) &&
+                   !string.IsNullOrWhiteSpace(Value(bundle, "kind")) &&
+                   !string.IsNullOrWhiteSpace(Value(bundle, "file_name")) &&
+                   string.Equals(Value(bundle, "content_sha256"), Sha256Hex(Value(bundle, "content")), StringComparison.OrdinalIgnoreCase);
+        }
+
 
         private AgentSession SafeSession()
         {
@@ -737,7 +643,7 @@ namespace SupraInventoryRelayAgent
                 upper.Contains("FIRESTORE CONFIRM POLL=PASS") ||
                 upper.Contains("D157 FAST_PATH LISTEN=CONNECTED") ||
                 upper.Contains("FIRESTORE ACK PASS") ||
-                upper.Contains("AGENT LOG UPLOAD=PASS TRANSPORT=GOOGLE_APPS_SCRIPT");
+                    upper.Contains("AGENT LOG UPLOAD=PASS TRANSPORT=WORKER_R2");
             if (!recovered) return;
 
             var closed = false;
@@ -824,19 +730,6 @@ namespace SupraInventoryRelayAgent
             return new DateTime(ticks, value.Kind);
         }
 
-        private static List<string> Split(string value, int size)
-        {
-            var result = new List<string>();
-            if (string.IsNullOrEmpty(value))
-            {
-                result.Add("");
-                return result;
-            }
-            for (var offset = 0; offset < value.Length; offset += size)
-                result.Add(value.Substring(offset, Math.Min(size, value.Length - offset)));
-            return result;
-        }
-
         private static string Sha256Hex(string value)
         {
             using (var sha = SHA256.Create())
@@ -875,19 +768,5 @@ namespace SupraInventoryRelayAgent
             return next.Length <= 12 ? next : next.Substring(0, 12);
         }
 
-        private static Dictionary<string, object> StringField(string value)
-        {
-            return new Dictionary<string, object> { { "stringValue", value ?? "" } };
-        }
-
-        private static Dictionary<string, object> IntField(long value)
-        {
-            return new Dictionary<string, object> { { "integerValue", value.ToString(CultureInfo.InvariantCulture) } };
-        }
-
-        private static Dictionary<string, object> BoolField(bool value)
-        {
-            return new Dictionary<string, object> { { "booleanValue", value } };
-        }
     }
 }

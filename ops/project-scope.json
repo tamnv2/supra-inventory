@@ -152,6 +152,19 @@
       }
     },
     {
+      "key": "r2-log-archive-beta",
+      "provider": "Cloudflare",
+      "kind": "r2_bucket",
+      "environment": "beta",
+      "name": "supra-inventory-runtime-logs-r2",
+      "id_source": "cloudflare_r2_bucket_name_after_guarded_create_or_readback",
+      "binding": "R2_LOG_ARCHIVE",
+      "exposure": "private_resource_identifier",
+      "guard": "OWNER_APPROVED_SUPRA_R2_LOG_BETA_20270101__PRIVATE_ONLY__NO_PUBLIC_DOMAIN_R2_DEV_OR_LISTING",
+      "authorization": "ops/r2-log-beta-release-authorization.json",
+      "worker_binding_key": "worker-beta"
+    },
+    {
       "key": "worker-stable",
       "provider": "Cloudflare",
       "kind": "worker",
