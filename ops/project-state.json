@@ -17517,7 +17517,7 @@
     "implementation": "service/src/pda-manager-ota-target.ts adds ACCEPTED_FIELD_STATUSES = FIELD_PASS, FIELD_PENDING, FIELD_PENDING_OWNER and replaces the two-value field_status comparison with membership. All other resolver guarantees are unchanged: draft/prerelease exclusion, OFFICIAL_TAG_RE, duplicate-tag rejection, pagination completeness, unique APK/sha256/receipt assets, APK size bound, receipt schema supra.launcher.owner_receipt.v1, approved_by tamnv2, version and version_code equality with the highest official tag, sha256 format, GitHub asset digest agreement and checksum-file content/path agreement. Nothing maps FIELD_PENDING_OWNER to FIELD_PASS and no other status can satisfy the resolver.",
     "local_verification": "service/tests/pda-manager-hotfix-1023.test.mjs 10/10 PASS at head cbd201a9 including the new D173-E564 case (FIELD_PENDING_OWNER served for 0.4.24/424; 'FIELD PASS', 'field_pending_owner', 'FIELD_TEST', empty and 'FIELD_PENDING_OWNERS' rejected as unverified; legacy OPTIONAL FIELD_PENDING still served). service tsc --noEmit RC 0. tools/project_state_guard.py PASS and tools/change_continuity_guard.py PASS locally.",
     "pre_existing_failures": "At head cbd201a9 the only required red check was continuity (state-update coupling), repaired by this same PR. source-and-d172 (D173_E097_WORKER_RELEASE_DENIED: BUSINESS_OR_D172_DRIFT) and code-only-contracts (E175 overview 40F/60F assertion) were reproduced identically in a detached worktree at the untouched base 0c3204e1, so they are historical: relay-agent/VERSION is 204 while the E175 test covers only 179-186 and the 195/196/197/203 baselines. Neither is required; no version, UI or assertion was changed to hide them.",
-    "release_and_deploy": "MERGE_AND_BETA_DEPLOY_PASS__LAUNCHER_0_4_24_PUBLICATION_PENDING_OWNER_IDENTITY__ROOT_ALL_REQUIRED_POLICY_PENDING_ROOT_SESSION",
+    "release_and_deploy": "BETA_DEPLOY_BDDCF2E9_PASS__LAUNCHER_PROCESS_MERGED__DISPATCH_PENDING_OWNER_IDENTITY__ROOT_ALL_REQUIRED_POLICY_PENDING_ROOT_SESSION",
     "field_pass": false,
     "owner_pass": false,
     "d172": "INDEPENDENT_HOLD__SHARED_WORKER_REGRESSION_REQUIRED",
@@ -17525,28 +17525,37 @@
     "merge_commit": "06789064b0d7ea49a22d74581b3b9f3e8a40b842",
     "merged_head": "85e5fe7b82cdc32cb143014545aab6f18ae97332",
     "beta_deploy": {
-      "run": 53167888243,
+      "run": 53168775785,
       "workflow": "deploy-r2-log-beta.yml",
-      "sha": "06789064b0d7ea49a22d74581b3b9f3e8a40b842",
+      "sha": "bddcf2e9bb29abfb08f7cfc28fee7207e2aff955",
       "worker_name": "supra-inventory-beta",
-      "worker_version": "0b556c36-6502-4049-a98a-534ca9981404",
-      "gate_markers": [
-        "R2_BETA_RELEASE_GATE_PASS",
-        "R2_PRIVATE_BINDING_SOURCE_PASS",
-        "R2_PRIVATE_BETA_WORKER_AND_HEALTH_READBACK_PASS"
-      ],
+      "worker_version": "6430939b-a2ac-4e3d-b791-04ff79ff4bcb",
       "health_http": 200,
-      "health_source_commit": "06789064b0d7ea49a22d74581b3b9f3e8a40b842",
+      "health_source_commit": "bddcf2e9bb29abfb08f7cfc28fee7207e2aff955",
       "health_environment": "beta",
       "sqlite_schema": "17/17",
       "operational_v2_schema": "7/7",
       "missing_bindings": [],
-      "observed_at_utc": "2027-01-01T16:46:00Z",
-      "result": "SUCCESS"
+      "observed_at_utc": "2027-01-01T16:52:00Z",
+      "result": "SUCCESS",
+      "supersedes_deploy_run": 53167888243
     },
     "post_merge_ci": "MAIN_06789064_PUSH_CI_12_WORKFLOWS_NO_FAILURE__PR_REQUIRED_AUTHORITY_AND_CONTINUITY_PASS_AT_85E5FE7B",
     "blocked_by": "LAUNCHER_RELEASE_DISPATCH_REQUIRES_GITHUB_ACTOR_TAMNV2__ROOT_OTA_POLICY_REQUIRES_AUTHENTICATED_ROOT_BEARER__NO_BROWSER_OR_ROOT_CAPABILITY_IN_SESSION",
-    "live_resolver_proof": "PENDING__v0.4.24_FIELD_PENDING_OWNER_RECEIPT_DOES_NOT_EXIST_YET_SO_ONLY_LOCAL_AND_DEPLOYED_SOURCE_EVIDENCE_EXISTS"
+    "live_resolver_proof": "PENDING__v0.4.24_FIELD_PENDING_OWNER_RECEIPT_DOES_NOT_EXIST_YET_SO_ONLY_LOCAL_AND_DEPLOYED_SOURCE_EVIDENCE_EXISTS",
+    "launcher_process_change": {
+      "pr": 91,
+      "head": "704256d4345034f93fb6e7aec6eeae67984bfedd",
+      "merged_main": "6f23f7362ad36198f8d83a358c77611bf3bbf0bd",
+      "merged_at": "2027-01-01T16:50:19Z",
+      "push_ci_run": 53168663160,
+      "push_ci": "6_OF_6_REQUIRED_JOBS_SUCCESS",
+      "release_version_txt": "0.4.24",
+      "manager_cargo_version": "1.0.29",
+      "publication_status": "POST_RELEASE_REVIEW_<version>_RETURNS_FIELD_PENDING_OWNER_FOR_REQUIRED_AND_OPTIONAL",
+      "owner_identity_gate": "UNCHANGED__OWNER_IDENTITY_REQUIRED__OWNER_LOGIN_TAMNV2",
+      "rollout_enabled": false
+    }
   },
   "r2_retry_manager_source_fix_20270101": {
     "date_vn": "2027-01-01",

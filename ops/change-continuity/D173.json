@@ -7,11 +7,11 @@
   "pr": 1089,
  "accepted_base": "D171_LIMITED_OWNER_PASS",
  "last_checkpoint": {
-    "id": "D173-E567",
+    "id": "D173-E568",
     "date_vn": "2027-01-01",
-    "summary": "The R2 retry guard was rejecting MANAGER bundles, so Manager runtime logs could never be archived once they entered the retry stream. A one-line in-scope fix widens the guard to every declared RuntimeLogSource and a regression test now derives coverage from the type itself. Local tests 19/19 pass and typecheck is RC 0; the fix is not yet merged or deployed.",
-    "status": "CODE_READY__R2_RETRY_MANAGER_SOURCE_FIX__TESTS_19_OF_19_PASS__NOT_MERGED_NOT_DEPLOYED",
-    "branch": "fix/r2-retry-manager-source-20270101",
+    "summary": "Inventory main bddcf2e9 deployed to Beta as Worker 6430939b-a2ac-4e3d-b791-04ff79ff4bcb carrying both the post-release-acceptance OTA resolver and the MANAGER retry-source fix, with independent health showing source_commit bddcf2e9, schema 17/17, operational v2 7/7 and no missing bindings. Launcher PR #91 merged the official process change so POST_RELEASE_REVIEW yields the honest FIELD_PENDING_OWNER state with REQUIRED allowed, and launcher main 6f23f736 passed all six required CI jobs. Launcher 0.4.24 publication, the ROOT ALL/REQUIRED policy, live resolver proof, migration, ROOT ZIP/CLI, six-source field evidence and Owner acceptance remain pending.",
+    "status": "BETA_MAIN_BDDCF2E9_WORKER_6430939B__LAUNCHER_GATE_MERGED_6F23F736_CI_6_OF_6__PUBLICATION_AND_ROOT_POLICY_OWNER_BLOCKED",
+    "branch": "docs/r2-manager-fix-and-launcher-gate-receipt-20270101",
   "pr": 1106,
   "field_pass": false,
   "owner_pass": false
@@ -12863,6 +12863,24 @@
      ],
      "evidence": "service/src/runtime-logs.ts retry candidate guard in reconcileR2RuntimeLogArchives; RuntimeLogSource declaration line 18; sourceOf line 465; tests/r2-reconciler.test.mjs; local test log and typecheck log under %LOCALAPPDATA%\\SupraStep2\\pr1106-ota-r2\\logs.",
      "next_action": "Open the PR, pass required authority and continuity, merge, redeploy the Beta Worker through deploy-r2-log-beta.yml with the new exact main SHA, then prove a Manager upload archives to R2 with a receipt. D172 independent HOLD, Stable OWNER-GATED."
+    },
+    {
+     "id": "D173-E568",
+     "date_vn": "2027-01-01",
+     "kind": "STATUS",
+     "topic": "MANAGER retry fix deployed to Beta and the Launcher release process now supports post-release Owner acceptance; publication and ROOT policy remain Owner-identity blocked",
+     "status": "BETA_MAIN_BDDCF2E9_WORKER_6430939B__LAUNCHER_GATE_MERGED_6F23F736_CI_6_OF_6__PUBLICATION_AND_ROOT_POLICY_OWNER_BLOCKED",
+     "owner_approval": true,
+     "facts": [
+      "PR #1108 merged into main at 2027-01-01T16:48:54Z, merge commit bddcf2e9bb29abfb08f7cfc28fee7207e2aff955, after required authority and continuity passed; the post-merge push CI on that main SHA completed 13 workflows with no failure.",
+      "Guarded Beta deploy run 53168775785 succeeded from main bddcf2e9 with the exact Owner confirmation, publishing Worker version 6430939b-a2ac-4e3d-b791-04ff79ff4bcb. Independent /health returns HTTP 200 with status ok, environment beta, source_commit bddcf2e9, sqlite schema 17/17, operational v2 schema 7/7 and missing_bindings []. Beta therefore now contains both the post-release-acceptance OTA resolver and the MANAGER retry-source fix.",
+      "Launcher side process change is merged: launcher PR #91 (head 704256d4345034f93fb6e7aec6eeae67984bfedd) merged at 2027-01-01T16:50:19Z into launcher main 6f23f7362ad36198f8d83a358c77611bf3bbf0bd. tools/launcher_release_owner_gate.py publication_status now evaluates the branch POST_RELEASE_REVIEW <version> FIRST and returns FIELD_PENDING_OWNER for both REQUIRED and OPTIONAL; the receipt finaliser accepts FIELD_PENDING_OWNER including required=true; release.yml accepts the same confirmation in preflight, in the stamping step and in the published field_status assertion. release/version.txt is 0.4.24 and manager/Cargo.toml is 1.0.29 on that main.",
+      "Launcher post-merge push CI run 53168663160 on 6f23f736 completed with all six required jobs success (build, manager-core, managed-emulator 29/403, 29/405, 30/403, 30/405), so tools/verify_release_ci.py will find the exact-main passing run when the release is dispatched.",
+      "The Owner identity gate was NOT weakened: OWNER_IDENTITY_REQUIRED with OWNER_LOGIN=tamnv2 is still the first check, rollout_enabled stays false in the receipt, FOUNDATION_CODE stays 325 and the exact DUYET <version> <scope> <mode> confirmation is still mandatory. Launcher publication therefore still cannot be performed by this session because the only authenticated identity is tamnv2supra.",
+      "Still not done and not claimed: no Launcher v0.4.24 release, no signed APK, no manager-ota.json, no ROOT ALL/REQUIRED policy, no live resolver proof against a real FIELD_PENDING_OWNER receipt, no R2 migration run, no real ROOT browser ZIP or CLI capability test, no six-source field evidence, no device installation and no Owner acceptance."
+     ],
+     "evidence": "inventory main bddcf2e9bb29abfb08f7cfc28fee7207e2aff955; deploy run 53168775785; Worker 6430939b-a2ac-4e3d-b791-04ff79ff4bcb; launcher PR #91; launcher main 6f23f7362ad36198f8d83a358c77611bf3bbf0bd; launcher push CI 53168663160; health 2027-01-01T16:52Z.",
+     "next_action": "Owner runs one workflow_dispatch of launcher release.yml on main 6f23f736 with version 0.4.24, rollout_scope ALL, empty models/device_keys, rollout_update_mode REQUIRED, field_confirmation POST_RELEASE_REVIEW 0.4.24, owner_confirmation DUYET 0.4.24 ALL REQUIRED; then ROOT applies the matching ALL/REQUIRED policy and reads it back. D172 independent HOLD, Stable OWNER-GATED."
     }
   ],
  "resume": {
