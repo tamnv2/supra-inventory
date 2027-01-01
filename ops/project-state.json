@@ -17569,5 +17569,40 @@
     "owner_pass": false,
     "d172": "INDEPENDENT_HOLD",
     "stable": "OWNER_GATED"
+  },
+  "d173_e569_r2_log_upload_contract": {
+    "recorded_at_vn": "2027-01-02",
+    "technical_status": "CODE_READY_LOCAL_TESTS_PASS",
+    "release_status": "OWNER_GATED_NOT_DEPLOYED",
+    "field_status": "FIELD_PENDING_OWNER",
+    "defects": [
+      {
+        "source": "ANDROID",
+        "client": "Báo hàng vc129",
+        "route": "POST /api/logs/upload",
+        "error": "RUNTIME_LOG_CONTENT_HASH_MISMATCH",
+        "cause": "client seals org.json payload text, Worker re-serialised with JSON.stringify",
+        "fix": "verify the payload member bytes received in the request"
+      },
+      {
+        "source": "AGENT",
+        "client": "Agent v204",
+        "route": "POST /api/agent/logs/upload",
+        "error": "HTTP 400 INVALID_AGENT_RUNTIME_LOG",
+        "cause": "Worker kind whitelist omitted checkpoint and recovery",
+        "fix": "accept checkpoint and recovery, keep the existing kinds"
+      }
+    ],
+    "evidence": {
+      "service_tests": "tests/r2-log-upload-contract.test.mjs",
+      "suite": "183 pass / 0 fail",
+      "typecheck": "pass"
+    },
+    "not_claimed": [
+      "beta deploy",
+      "ota",
+      "client release",
+      "device acceptance"
+    ]
   }
 }

@@ -7,12 +7,12 @@
   "pr": 1089,
  "accepted_base": "D171_LIMITED_OWNER_PASS",
  "last_checkpoint": {
-    "id": "D173-E568",
-    "date_vn": "2027-01-01",
-    "summary": "Inventory main bddcf2e9 deployed to Beta as Worker 6430939b-a2ac-4e3d-b791-04ff79ff4bcb carrying both the post-release-acceptance OTA resolver and the MANAGER retry-source fix, with independent health showing source_commit bddcf2e9, schema 17/17, operational v2 7/7 and no missing bindings. Launcher PR #91 merged the official process change so POST_RELEASE_REVIEW yields the honest FIELD_PENDING_OWNER state with REQUIRED allowed, and launcher main 6f23f736 passed all six required CI jobs. Launcher 0.4.24 publication, the ROOT ALL/REQUIRED policy, live resolver proof, migration, ROOT ZIP/CLI, six-source field evidence and Owner acceptance remain pending.",
-    "status": "BETA_MAIN_BDDCF2E9_WORKER_6430939B__LAUNCHER_GATE_MERGED_6F23F736_CI_6_OF_6__PUBLICATION_AND_ROOT_POLICY_OWNER_BLOCKED",
-    "branch": "docs/r2-manager-fix-and-launcher-gate-receipt-20270101",
-  "pr": 1106,
+    "id": "D173-E569",
+    "date_vn": "2027-01-02",
+    "summary": "Both live runtime-log upload breaks are reproduced at source level and fixed server-side without a client release. Báo hàng vc129 seals sha256(payload.toString()) of an org.json JSONObject while the Worker re-serialised the parsed payload with JSON.stringify, so a valid upload failed with RUNTIME_LOG_CONTENT_HASH_MISMATCH and 502 LOG_UPLOAD_FAILED; the Worker now verifies the payload member bytes that actually arrived, through a bounded position-aware scan of the single body read, and still accepts the canonical form for Web and server-sealed payloads. Agent v204 seals kind checkpoint and kind recovery while the Worker whitelist only allowed session|crash|scheduled|manual|error, so the spool head returned HTTP 400 and blocked every later bundle; checkpoint and recovery are now accepted as AGENT intakes with their own reasons. Local evidence: 10 new subtests against the real Core router and an in-memory private R2 plus 183/183 service tests and a clean typecheck, and the PR 1110 required authority and continuity checks pass. Launcher 0.4.24 publication, the ROOT ALL/REQUIRED policy, migration, ROOT ZIP/CLI and Owner acceptance remain pending, and vc129/v204 stay the installed builds.",
+    "status": "CODE_READY_LOCAL_TESTS_PASS__VC129_ANDROID_HASH_AND_V204_AGENT_KIND_FIXED_SERVER_SIDE_PENDING_PR_1110_BETA_DEPLOY",
+    "branch": "fix/r2-log-upload-contract-20270101",
+  "pr": 1110,
   "field_pass": false,
   "owner_pass": false
  },
@@ -12881,8 +12881,25 @@
      ],
      "evidence": "inventory main bddcf2e9bb29abfb08f7cfc28fee7207e2aff955; deploy run 53168775785; Worker 6430939b-a2ac-4e3d-b791-04ff79ff4bcb; launcher PR #91; launcher main 6f23f7362ad36198f8d83a358c77611bf3bbf0bd; launcher push CI 53168663160; health 2027-01-01T16:52Z.",
      "next_action": "Owner runs one workflow_dispatch of launcher release.yml on main 6f23f736 with version 0.4.24, rollout_scope ALL, empty models/device_keys, rollout_update_mode REQUIRED, field_confirmation POST_RELEASE_REVIEW 0.4.24, owner_confirmation DUYET 0.4.24 ALL REQUIRED; then ROOT applies the matching ALL/REQUIRED policy and reads it back. D172 independent HOLD, Stable OWNER-GATED."
-    }
-  ],
+    },
+  {
+    "id": "D173-E569",
+    "date_vn": "2027-01-02",
+    "kind": "TEST",
+    "topic": "Reproduce and fix the two live runtime-log upload contract breaks behind the vc129 and v204 delivery failures, without a client release",
+    "status": "CODE_READY_LOCAL_TESTS_PASS_FOR_OWNER_GATED_BETA_DEPLOY",
+    "owner_approval": true,
+    "facts": [
+      "Reproduced Báo hàng vc129 POST /api/logs/upload RUNTIME_LOG_CONTENT_HASH_MISMATCH at source level: Android ArchiveReceipt.contentSha256 and InventoryApi.uploadRuntimeLog seal sha256(payload.toString()) of an org.json JSONObject and embed that exact text in the envelope, while service/src/runtime-logs.ts compared it against sha256(JSON.stringify(body.payload)) after request.json(). The two texts of the same value differ by the escaped slash byte, so a valid upload failed closed and index.ts answered 502 LOG_UPLOAD_FAILED.",
+      "Reproduced Agent v204 POST /api/agent/logs/upload HTTP 400 at source level: relay-agent/AgentLogUploadBridge.cs SealFromCheckpoint seals kind checkpoint at every schedule boundary and kind recovery after an unclean run, and NormalizeKind maps any other label to checkpoint, while the Worker kind whitelist only allowed session|crash|scheduled|manual|error. The first sealed bundle therefore blocked the head of the 24-bundle spool and every later Agent log failed with the same 400.",
+      "Fix A1: new service/src/runtime-log-payload.ts locates the payload member inside the request text already received with a bounded position-aware scanner (single read, no regex, duplicate member refused) and verifies the client digest against those exact UTF-8 bytes; the JSON.stringify form stays accepted for Web and for server-sealed payloads. The hash check is not relaxed, no request flag is trusted, and a mismatch still fails closed before any durable write.",
+      "Fix A2: the Agent kind whitelist now accepts checkpoint and recovery and keeps scheduled, session, crash, manual and error. Agent intakes stay source AGENT with reason agent_checkpoint / agent_recovery and INFO severity, so they are never confused with the Worker WEB checkpoint source; Core has no kind constraint, so no data migration is required.",
+      "Local evidence: service/tests/r2-log-upload-contract.test.mjs (10 subtests) drives a real Request through readBoundedJsonBody into uploadRuntimeLog against the real Core router on in-memory SQLite and an in-memory private R2, covering the Android escaped-slash fixture, both real representations, vietnamese/emoji/backslash/quote/CRLF/tab/number/null/key-order/nested/empty payloads, a wrong 64-hex hash, a duplicate payload member, oversize and non-object bodies, retry convergence, the Agent checkpoint-recovery-manual-scheduled-session-crash-error sequence and the fail-closed negatives. Whole service suite: 183 tests, 183 pass, 0 fail; service typecheck clean.",
+      "Not claimed: no Beta deploy, no OTA, no client version bump and no device acceptance happened here. vc129 and v204 remain the installed builds and this repair is server-side only."
+    ],
+    "next_action": "Open the scoped PR, let required CI pass on the exact head SHA, merge, then deploy Beta through the Owner-gated R2 log workflow with the exact main SHA and read back health, receipt and R2.",
+    "evidence": "service/src/runtime-log-payload.ts, service/src/runtime-logs.ts, service/src/index.ts, service/tests/r2-log-upload-contract.test.mjs, .github/workflows/d166-log-only-regression.yml"
+  }],
  "resume": {
   "approved": [
    "E165 Owner 08/11: implement/release Agent174 no tray-induced WebView2 restart; Agent usage 00-24 with no 00-06 sync; GitHub 05:30 read-only business-day usage.",
