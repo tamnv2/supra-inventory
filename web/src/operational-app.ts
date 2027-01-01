@@ -550,6 +550,9 @@ let rootR2LogDetail: unknown | null = null;
 let rootR2LogStatus = "Chưa tải kho lưu trữ R2.";
 let rootR2SourceFilter = "";
 let rootR2SeverityFilter = "";
+let rootR2DeviceFilter = "";
+let rootR2AppVersionFilter = "";
+let rootR2ShiftFilter = "";
 let rootR2ExportStatus = "Chưa xuất ZIP.";
 const RUNTIME_LOG_PAGE_SIZE = 50;
 let runtimeLogPageTokens: string[] = [""];
@@ -3032,12 +3035,18 @@ function renderLogs(): string {
           <label>Nguồn<select id="root-r2-source-filter"><option value="">Tất cả nguồn</option>${["WEB", "ANDROID", "AGENT", "LAUNCHER", "MANAGER"].map((value) => `<option value="${value}" ${rootR2SourceFilter === value ? "selected" : ""}>${value}</option>`).join("")}</select></label>
           <label>Mức độ<select id="root-r2-severity-filter"><option value="">Tất cả mức độ</option><option value="INFO" ${rootR2SeverityFilter === "INFO" ? "selected" : ""}>Thông tin</option><option value="ERROR" ${rootR2SeverityFilter === "ERROR" ? "selected" : ""}>Lỗi</option></select></label>
         </div>
+        <form id="root-r2-metadata-filters" class="toolbar" aria-label="Bộ lọc metadata R2">
+          <label>Thiết bị<input id="root-r2-device-filter" name="device_alias" type="search" value="${esc(rootR2DeviceFilter)}" placeholder="Alias thiết bị" maxlength="160" autocomplete="off" /></label>
+          <label>Phiên bản<input id="root-r2-app-version-filter" name="app_version" type="search" value="${esc(rootR2AppVersionFilter)}" placeholder="VD 0.4.24" maxlength="80" autocomplete="off" /></label>
+          <label>Ca<input id="root-r2-shift-filter" name="shift_code" type="search" value="${esc(rootR2ShiftFilter)}" placeholder="VD CA_1" maxlength="32" autocomplete="off" /></label>
+          <button class="secondary" type="submit">Lọc metadata</button>
+        </form>
         <p class="muted" role="status" aria-live="polite">${esc(rootR2LogStatus)}</p>
         <p class="muted" role="status" aria-live="polite">${esc(rootR2ExportStatus)}</p>
         <p class="muted">Xuất ZIP theo ngày Việt Nam, nguồn, mức độ; tối đa 2.000 log/10 MB, quyền 15 phút.</p>
         <p class="muted">ZIP có manifest, summary, chunk; tạo tại trình duyệt, thu hồi sau tải.</p>
-        <p class="muted">Chỉ mục R2 chưa có trường thiết bị, phiên bản hay ca.</p>
-        <div class="log-list">${rootR2Logs.length ? rootR2Logs.map((item) => `<button type="button" class="log-row" data-root-r2-log="${esc(item.log_id)}"><span class="log-severity ${item.severity === "ERROR" ? "error" : "info"}">${item.severity === "ERROR" ? "Lỗi" : "Thông tin"}</span><div><strong>${esc(item.source)} · ${esc(item.filename)}</strong><small>${esc(fmt(item.received_at))} · ${Math.max(1, Math.round(item.content_size_bytes / 1024))} KB</small></div></button>`).join("") : `<div class="ops-empty">Chưa có log R2 trong khoảng đã chọn.</div>`}</div>
+        <p class="muted">Log thiếu metadata hiển thị UNKNOWN; không suy đoán.</p>
+        <div class="log-list">${rootR2Logs.length ? rootR2Logs.map((item) => `<button type="button" class="log-row" data-root-r2-log="${esc(item.id)}"><span class="log-severity ${item.severity === "ERROR" ? "error" : "info"}">${item.severity === "ERROR" ? "Lỗi" : "Thông tin"}</span><div><strong>${esc(item.source)} · ${esc(item.name)}</strong><small>${esc(fmt(item.received_at))} · ${Math.max(1, Math.round(item.content_size_bytes / 1024))} KB</small><small>Thiết bị ${esc(item.device_alias)} · Phiên bản ${esc(item.app_version)} · Ca ${esc(item.shift_code)}</small></div></button>`).join("") : `<div class="ops-empty">Chưa có log R2 trong khoảng đã chọn.</div>`}</div>
         <pre class="log-content">${rootR2LogDetail ? esc(JSON.stringify(rootR2LogDetail, null, 2)) : "Chọn một log để xem nội dung đã xác minh."}</pre>
       </article>
     ` : ""}
@@ -4513,7 +4522,7 @@ async function loadLogs(): Promise<void> {
     rootR2LogStatus = "Đang tải danh sách R2 đã xác minh…";
     markWebUpdateReceived();
     const range = rootR2ExportRange();
-    const result = await getRootR2Logs(range.from, range.to, rootR2SourceFilter, rootR2SeverityFilter);
+    const result = await getRootR2Logs(range.from, range.to, rootR2SourceFilter, rootR2SeverityFilter, rootR2DeviceFilter, rootR2AppVersionFilter, rootR2ShiftFilter);
     if (generation !== sessionViewGeneration || userId !== (profile?.user_id || "")) return;
     rootR2Logs = result.records;
     rootR2LogStatus = `Đã tải ${result.records.length} log R2 đã xác minh (tối đa 100 trong danh sách).`;
@@ -5182,6 +5191,17 @@ function bindSection(): void {
     rootR2LogDetail = null;
     void run(loadLogs);
   });
+  document.querySelector<HTMLFormElement>("#root-r2-metadata-filters")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const form = event.currentTarget as HTMLFormElement;
+    const deviceAlias = String(new FormData(form).get("device_alias") || "").trim();
+    const appVersion = String(new FormData(form).get("app_version") || "").trim();
+    rootR2DeviceFilter = deviceAlias.toUpperCase() === "UNKNOWN" ? "UNKNOWN" : deviceAlias.toLowerCase();
+    rootR2AppVersionFilter = appVersion.toUpperCase() === "UNKNOWN" ? "UNKNOWN" : appVersion;
+    rootR2ShiftFilter = String(new FormData(form).get("shift_code") || "").trim().toUpperCase();
+    rootR2LogDetail = null;
+    void run(loadLogs);
+  });
   document.querySelector<HTMLButtonElement>("#export-root-r2-logs")?.addEventListener("click", () => void run(async () => {
     if (profile?.role !== "ROOT" || profile?.base_role !== "ROOT") throw new Error("Chỉ ROOT được xuất ZIP R2.");
     const range = rootR2ExportRange();
@@ -5195,13 +5215,16 @@ function bindSection(): void {
         to: range.to,
         ...(rootR2SourceFilter ? { source: rootR2SourceFilter } : {}),
         ...(rootR2SeverityFilter ? { severity: rootR2SeverityFilter } : {}),
+        ...(rootR2DeviceFilter ? { device_alias: rootR2DeviceFilter } : {}),
+        ...(rootR2AppVersionFilter ? { app_version: rootR2AppVersionFilter } : {}),
+        ...(rootR2ShiftFilter ? { shift_code: rootR2ShiftFilter } : {}),
       });
       exportId = manifest.export_id;
       if (manifest.complete === false || (manifest.failures?.length ?? 0) > 0) {
         throw new Error(`Bản xuất R2 chưa đầy đủ: ${manifest.failures?.join(", ") || "máy chủ đánh dấu partial"}`);
       }
       if (manifest.version !== 2 || !Array.isArray(manifest.selected_records)) throw new Error("Hợp đồng manifest xuất R2 không hợp lệ.");
-      const metadata = new Map(manifest.selected_records.map((record) => [record.log_id, record]));
+      const metadata = new Map(manifest.selected_records.map((record) => [record.id, record]));
       const chunkFiles: ZipFile[] = [];
       const summaryBySource: Record<string, number> = {};
       const summaryBySeverity: Record<string, number> = {};
@@ -5219,8 +5242,8 @@ function bindSection(): void {
           const record = metadata.get(item.id);
           if (!record) throw new Error("Có log trong phần xuất không nằm trong manifest.");
           const bodyBytes = new TextEncoder().encode(item.body);
-          if (bodyBytes.byteLength !== record.content_size_bytes) throw new Error(`Sai kích thước log ${record.log_id}.`);
-          if (await sha256HexText(item.body) !== record.content_sha256.toLowerCase()) throw new Error(`Sai SHA-256 log ${record.log_id}.`);
+          if (bodyBytes.byteLength !== record.content_size_bytes) throw new Error(`Sai kích thước log ${record.id}.`);
+          if (await sha256HexText(item.body) !== record.content_sha256.toLowerCase()) throw new Error(`Sai SHA-256 log ${record.id}.`);
           exportedRecords += 1;
           exportedBytes += bodyBytes.byteLength;
           summaryBySource[record.source] = (summaryBySource[record.source] || 0) + 1;
@@ -5235,7 +5258,7 @@ function bindSection(): void {
       if (exportedRecords !== manifest.selected_records.length || exportedBytes !== manifest.content_bytes) throw new Error("Sai số lượng hoặc dung lượng log so với manifest.");
       const generatedAt = new Date().toISOString();
       const exportWarnings = [
-        "Chỉ mục R2 hiện chỉ có ngày, nguồn và mức độ; chưa có trường thiết bị, phiên bản ứng dụng hay ca.",
+        "Log thiếu metadata được ghi UNKNOWN; không suy đoán từ nội dung.",
         "ZIP được tạo cục bộ tại trình duyệt; liên kết xuất bị thu hồi sau khi tải.",
       ];
       const manifestFile = encodeJson({
@@ -5256,7 +5279,7 @@ function bindSection(): void {
         export_id: manifest.export_id,
         generated_at: generatedAt,
         timezone: "Asia/Ho_Chi_Minh",
-        query: manifest.query || { from: range.from, to: range.to, source: rootR2SourceFilter, severity: rootR2SeverityFilter },
+        query: manifest.query || { from: range.from, to: range.to, source: rootR2SourceFilter, severity: rootR2SeverityFilter, device_alias: rootR2DeviceFilter, app_version: rootR2AppVersionFilter, shift_code: rootR2ShiftFilter },
         selected_records: manifest.selected_records.length,
         exported_records: exportedRecords,
         content_bytes: exportedBytes,

@@ -49,13 +49,25 @@ test("ROOT R2 ZIP export is wired through server pagination, filters, hash check
   const app = read("web/src/operational-app.ts");
   assert.match(core, /severity && !VALID_SEVERITY\.has\(severity\)/);
   assert.match(core, /\(\?='' OR severity=\?\)/);
+  assert.match(core, /device_alias,app_version,shift_code/);
+  assert.match(core, /COALESCE\(device_alias,'UNKNOWN'\)=\?/);
+  assert.match(core, /COALESCE\(app_version,'UNKNOWN'\)=\?/);
+  assert.match(core, /COALESCE\(shift_code,'UNKNOWN'\)=\?/);
   assert.match(worker, /for \(let pageNo = 0; pageNo < 10; pageNo \+= 1\)/);
   assert.match(worker, /params\.set\("severity", severity\)/);
+  assert.match(worker, /params\.set\("device_alias", deviceAlias\)/);
+  assert.match(worker, /params\.set\("app_version", appVersion\)/);
+  assert.match(worker, /params\.set\("shift_code", shiftCode\)/);
   assert.match(worker, /complete: true, failures: \[\] as string\[\]/);
   assert.match(worker, /EXPORT_RECORD_LIMIT/);
   assert.match(api, /export async function createRootR2LogExport/);
   assert.match(api, /export async function getRootR2LogExportChunk/);
   assert.match(api, /export async function revokeRootR2LogExport/);
+  assert.match(api, /params\.set\("device_alias", deviceAlias\)/);
+  assert.match(api, /device_alias\?: string/);
+  assert.match(api, /export interface RootR2LogRecord \{[\s\S]*?\bid: string;[\s\S]*?\bname: string;/);
+  assert.match(app, /metadata\.get\(item\.id\)/);
+  assert.doesNotMatch(app, /item\.log_id/);
   for (const marker of [
     "id=\"export-root-r2-logs\"",
     "createZip([",
@@ -66,6 +78,18 @@ test("ROOT R2 ZIP export is wired through server pagination, filters, hash check
     "revokeRootR2LogExport(exportId",
     "rootR2SourceFilter",
     "rootR2SeverityFilter",
+    "root-r2-device-filter",
+    "root-r2-app-version-filter",
+    "root-r2-shift-filter",
+    "rootR2DeviceFilter",
+    "rootR2AppVersionFilter",
+    "rootR2ShiftFilter",
+    "device_alias: rootR2DeviceFilter",
+    "app_version: rootR2AppVersionFilter",
+    "shift_code: rootR2ShiftFilter",
+    "item.device_alias",
+    "item.app_version",
+    "item.shift_code",
     "Bản xuất R2 chưa đầy đủ",
     "Sai số lượng hoặc dung lượng log so với manifest.",
     "downloadZipBytes(zip",

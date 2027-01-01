@@ -607,14 +607,17 @@ export interface RuntimeLogDetail {
 }
 
 export interface RootR2LogRecord {
-  log_id: string;
-  filename: string;
+  id: string;
+  name: string;
   source: "WEB" | "ANDROID" | "AGENT" | "LAUNCHER" | "MANAGER";
   severity: "INFO" | "ERROR";
   generated_at: string;
   received_at: string;
   content_size_bytes: number;
   content_sha256: string;
+  device_alias: string;
+  app_version: string;
+  shift_code: string;
 }
 
 export interface RootR2LogList { records: RootR2LogRecord[]; cursor: string | null; }
@@ -633,10 +636,13 @@ async function rootR2AuthorizedFetch(path: string, init: RequestInit = {}): Prom
   return authorizedFetch(path, { ...init, headers });
 }
 
-export async function getRootR2Logs(from: string, to: string, source = "", severity = ""): Promise<RootR2LogList> {
+export async function getRootR2Logs(from: string, to: string, source = "", severity = "", deviceAlias = "", appVersion = "", shiftCode = ""): Promise<RootR2LogList> {
   const params = new URLSearchParams({ from, to, limit: "100" });
   if (source) params.set("source", source);
   if (severity) params.set("severity", severity);
+  if (deviceAlias) params.set("device_alias", deviceAlias);
+  if (appVersion) params.set("app_version", appVersion);
+  if (shiftCode) params.set("shift_code", shiftCode);
   return readJson(await rootR2AuthorizedFetch(`/api/root/r2-logs?${params.toString()}`, { cache: "no-store" }));
 }
 
@@ -650,6 +656,9 @@ export interface RootR2LogExportQuery {
   to: string;
   source?: string;
   severity?: string;
+  device_alias?: string;
+  app_version?: string;
+  shift_code?: string;
 }
 
 export interface RootR2LogExportManifest {
