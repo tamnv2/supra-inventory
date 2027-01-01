@@ -2,6 +2,7 @@
   "schema_version": 1,
   "release_notes": [
     "vc129: Log chẩn đoán được lưu trữ riêng tư trên Cloudflare R2 thay vì Google Drive; không thay đổi nghiệp vụ Báo hàng.",
-    "vc129: Tương thích phản hồi lưu trữ v2, giữ log khi chưa xác minh và chỉ xóa sau khi xác nhận đã lưu."
+    "vc129: Tương thích phản hồi lưu trữ v2, giữ log khi chưa xác minh và chỉ xóa sau khi xác nhận đã lưu.",
+    "vc129: Giữ ổn định Picker/Reporter và các bản sửa vận hành đã phát hành."
   ]
 }

@@ -3,15 +3,15 @@
  "project_key": "supra-inventory",
  "source_repo": "tamnv2/supra-inventory",
  "change_id": "D173",
- "working_branch": "fix/d173-e551-agent203-vps-auth",
+ "working_branch": "fix/r2-client-release-dispatch-20270101",
  "pr": 1089,
  "accepted_base": "D171_LIMITED_OWNER_PASS",
  "last_checkpoint": {
-  "id": "D173-E559",
+  "id": "D173-E560",
   "date_vn": "2027-01-01",
-  "summary": "R2-only Beta Worker at 58824bbd and client release inputs merged; stale Agent/Android release-gate workflow defects repaired and rehearsal pending.",
-  "status": "RELEASE_GATES_REPAIRED__MERGE_AND_DISPATCH_PENDING",
-  "branch": "fix/r2-release-gates-20270101",
+  "summary": "Release dispatches exposed dispatch-only WebView2 dependency and vc129 notes guard defects; ROOT Web ZIP export code is locally tested but not merged/deployed; Launcher field release is owner-identity blocked.",
+  "status": "ZIP_CODE_TESTED__RELEASE_DISPATCHES_FAILED_AND_FIX_PREPARED__LAUNCHER_OWNER_IDENTITY_BLOCKED",
+  "branch": "fix/r2-client-release-dispatch-20270101",
   "pr": null,
   "field_pass": false,
   "owner_pass": false
@@ -12719,6 +12719,25 @@
    "report": "docs/D173_R2_LOG_STEP2_R2_ONLY_20270101.md",
    "next_action": "Review and merge the workflow-gate repair, then re-dispatch Agent v204 and Android vc129 with exact new main SHA confirmations and verify release readbacks.",
    "evidence": "Failed runs 53130426915 and 53130442533; local D126 guard reproduction PASS; branch fix/r2-release-gates-20270101."
+  },
+  {
+   "id": "D173-E560",
+   "date_vn": "2027-01-01",
+   "kind": "TECHNICAL_FINDING",
+   "topic": "R2 client release dispatches failed on release-path defects; ROOT Web ZIP export implemented and locally tested; Launcher field dispatch Owner-identity blocked",
+   "status": "ZIP_CODE_TESTED__RELEASE_DISPATCHES_FAILED_AND_FIX_PREPARED__LAUNCHER_OWNER_IDENTITY_BLOCKED__NO_RELEASE_DEPLOY_OR_FIELD_PASS",
+   "owner_approval": true,
+   "facts": [
+    "Inventory PR #1100 merged into main 37a42806fee395e960b965d388e3b361a7a763cf at 2027-01-01T11:30:37Z after required authority/continuity PASS.",
+    "Agent release dispatch run 53132322122 on 37a42806 failed in the workflow_dispatch Publish Agent-owned Fixed WebView2 step: tools/d127_resolve_webview2_fixed.js requires playwright-core, but only the push-only Resolve step installed it. No Agent v204 release was published.",
+    "Android release dispatch run 53132326589 on 37a42806 failed historical test tests/d171-e074-vc117-android-regression.test.mjs because vc129 release notes had no Picker/Reporter marker. No Android vc129 release was published.",
+    "Launcher combined release run 53131185471 failed preflight with OWNER_IDENTITY_REQUIRED because the authenticated GitHub actor is tamnv2supra while launcher_release_owner_gate.py requires OWNER_LOGIN tamnv2. Launcher PR #88 is merged at d3fde4e217f16d8d7c1c3d7f603f97601a1a33a7 and main CI run 53130270437 PASS; no signed 0.4.24 field-test artifact exists. The owner-identity gate was not weakened.",
+    "ROOT Web R2 ZIP export is implemented on feat/r2-root-zip-export-20270101: server export now follows Core cursor pages up to the 2000-record/10MB bounds and supports severity; the ROOT log panel adds source/severity filters and a button that fetches all chunks, verifies each body size and SHA-256, builds a local ZIP with manifest.json, summary.json and chunk-*.json, warns/fails closed on partial data, and revokes the export after download. R2 test suites 32/32 PASS, new ZIP/UI test 2/2 PASS, web/service typecheck RC0, Vite build PASS, and Expand-Archive extraction verified locally.",
+    "The R2 index has no device/app_version/shift columns; the UI lists these as unavailable instead of inventing server filters. Live browser export, real ROOT capability, migration, CLI live test and six-source installed-device evidence remain unproven. No secrets were requested, read from browser storage, or written."
+   ],
+   "report": "docs/D173_R2_LOG_STEP2_R2_ONLY_20270101.md",
+   "next_action": "Push/merge the release dispatch fix, then re-dispatch Agent v204 and Android vc129 with the new exact main SHA; merge/deploy ROOT ZIP export after required checks; request Owner Launcher field dispatch/authorization and Owner ROOT capability work without weakening gates.",
+   "evidence": "Runs 53132322122, 53132326589, 53131185471, 53130270437; main 37a42806fee395e960b965d388e3b361a7a763cf; local R2 suites 32/32, ZIP/UI test 2/2; branch feat/r2-root-zip-export-20270101."
   }
  ],
  "resume": {
