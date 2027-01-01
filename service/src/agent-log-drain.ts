@@ -1,5 +1,4 @@
 import { getServiceAccountAccessToken } from "./hr-source";
-import { uploadAgentRuntimeLogText } from "./runtime-logs";
 
 interface AgentLogDrainEnv {
   FIREBASE_PROJECT_ID: string;
@@ -151,10 +150,11 @@ export async function drainAgentLogUploads(env: AgentLogDrainEnv): Promise<{
     if (group.some((part, index) => part.index !== index || part.count !== expected || part.filename !== group[0].filename)) continue;
 
     complete += 1;
-    const content = group.map((part) => part.content).join("");
-    await uploadAgentRuntimeLogText(env, group[0].filename, content);
-    uploaded += 1;
-    deletedParts += await deleteRefs(access.accessToken, group.map((part) => part.ref));
+    // These are legacy Firestore parts and do not carry the authenticated v2
+    // actor/receipt material required for an R2 archive. Keep them intact for
+    // explicit migration rather than writing a new runtime log to Drive or
+    // deleting the only replayable source.
+    void group;
   }
 
   return {

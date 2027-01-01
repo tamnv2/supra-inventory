@@ -209,7 +209,7 @@ test("Contract manifest SHA-256 and all fixtures in contracts/pda-v21/ validate 
     const schema = JSON.parse(readFileSync(join(CONTRACT_DIR, "schemas", `${endpoint}.json`), "utf8"));
     if (variant === "request") {
       validateNode(data, schema.request, defs, `${file}`);
-    } else if (variant === "success" || variant === "apply_success" || variant === "replay") {
+    } else if (variant === "success" || variant === "apply_success" || variant === "replay" || variant === "buffered") {
       validateNode(data, schema.response, defs, `${file}`);
     } else {
       assert.equal(data.ok, false, `${file}: error fixture must have ok=false`);

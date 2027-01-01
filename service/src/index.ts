@@ -27,8 +27,7 @@ import { handleUserManagementApi } from "./user-management-api";
 import { archiveStatus, runArchive } from "./archive";
 import { validateHrSheetSource } from "./hr-source";
 import { ROOT_LOG_LIMITS } from "./r2-log-readonly";
-import { listRuntimeLogs, readRuntimeLog, uploadRuntimeLog, uploadAgentRuntimeLog, uploadAgentRuntimeLogText, probeLauncherArchiveFolder, ensureLauncherLogsDestination, resolveRuntimeLogDayForAgent, collectD173AgentDriveEvidence } from "./runtime-logs";
-import { drainAgentLogUploads } from "./agent-log-drain";
+import { listRuntimeLogs, readRuntimeLog, uploadRuntimeLog, uploadAgentRuntimeLog, probeLauncherArchiveFolder, resolveRuntimeLogDayForAgent, collectD173AgentDriveEvidence } from "./runtime-logs";
 import { collectSystemStatus } from "./system-status";
 import { handleSystemResetApi } from "./system-reset";
 import { sendProjectEmail } from "./google-mail";
@@ -3537,16 +3536,10 @@ export default {
           await drainObppSheets(env);
         }
       })().catch(() => console.error("obpp_sheet_reconcile_unavailable")));
-      ctx.waitUntil(ensureLauncherLogsDestination(env));
-      ctx.waitUntil(drainAgentLogUploads(env).then(() => undefined).catch((error) =>
-        console.error("agent_log_drain_failed", error instanceof Error ? error.message : "unknown")));
-      // E165: reuse the registered five-minute trigger; archive buffered Web
-      // logs only every 30 minutes while preserving the HR maintenance tick.
-      const logDrainTime = new Date(controller.scheduledTime);
-      // Existing 5-minute cron; archive pending bundles every 30 minutes.
-      // The reporting cutoff at 05:00 does not create extra client uploads.
-      ctx.waitUntil(runD173ScheduledMaintenance(env,
-        logDrainTime.getUTCMinutes() % 30 === 0));
+      // Existing five-minute trigger: R2 archive reconciliation and retention
+      // run on every tick; HR maintenance keeps its original cadence. No Drive
+      // log retry or OAuth refresh is scheduled any more.
+      ctx.waitUntil(runD173ScheduledMaintenance(env));
       // E146: only exact VN 14:00/22:00 slot and bounded retry ticks.
       // No new Cron trigger; no scan or Firestore write outside the slot.
       const pickerShiftTick = new Date(controller.scheduledTime);
@@ -3579,22 +3572,26 @@ export default {
         ctx.waitUntil((async () => {
           const raw = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("WEB_SERVER|" + boundary));
           const bundleId = Array.from(new Uint8Array(raw), b => b.toString(16).padStart(2, "0")).join("");
+          const payload = {
+            format: "d171-server-checkpoint-v1",
+            slot_vn: slot, day_vn: vnDay,
+            source: "SERVER_ONLY_NO_BROWSER_SESSION",
+            server_archive_drainer: "FIVE_MINUTE_EXISTING_CRON",
+            browser_local_logs: "SEPARATE_NEXT_ONLINE_SESSION",
+            provider_usage: "NOT_BILLED_USAGE_DO_NOT_INFER",
+          };
+          const payloadRaw = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(payload)));
+          const contentSha256 = Array.from(new Uint8Array(payloadRaw), b => b.toString(16).padStart(2, "0")).join("");
           await uploadRuntimeLog(env, {
             user_id: "web-server", employee_code: null,
             display_name: "Inventory Worker Scheduler", role: "SYSTEM",
           }, {
             source: "WEB", severity: "INFO", reason: `scheduled_${vnDay}-${slot}`,
             generated_at: tick.toISOString(), bundle_id: bundleId,
+            content_sha256: contentSha256, receipt_capabilities: ["archive_receipt_v2"],
             boundary_id: boundary, trace_id: boundary,
             device: {device_id: "inventory-worker", platform: "cloudflare-cron"},
-            payload: {
-              format: "d171-server-checkpoint-v1",
-              slot_vn: slot, day_vn: vnDay,
-              source: "SERVER_ONLY_NO_BROWSER_SESSION",
-              server_archive_drainer: "THIRTY_MINUTE_EXISTING_CRON",
-              browser_local_logs: "SEPARATE_NEXT_ONLINE_SESSION",
-              provider_usage: "NOT_BILLED_USAGE_DO_NOT_INFER",
-            },
+            payload,
           });
         })().catch(error => console.error("d171_server_log_checkpoint_failed",
           error instanceof Error ? error.name : "ERROR")));

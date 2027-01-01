@@ -433,127 +433,6 @@ export async function reconcileR2RuntimeLogRetention(
   return { candidates: items.length, deleted, failed };
 }
 
-async function archiveIdentityFromEnvelope(content: string, fallbackLogId: string): Promise<{
-  archiveId: string;
-  bundleId: string;
-  boundaryId: string;
-}> {
-  let bundleId = "";
-  let boundaryId = "";
-  let source = "";
-  let actorId = "";
-  let deviceId = "";
-  try {
-    const parsed = JSON.parse(content) as Record<string, unknown>;
-    const rawBundle = String(parsed.bundle_id || "").trim().toLowerCase();
-    if (/^[a-f0-9]{32,64}$/.test(rawBundle)) bundleId = rawBundle;
-    const rawBoundary = String(parsed.boundary_id || "").trim();
-    if (/^[A-Za-z0-9._:-]{1,180}$/.test(rawBoundary)) boundaryId = rawBoundary;
-    source = String(parsed.source || "").trim().toUpperCase();
-    const actor = parsed.actor && typeof parsed.actor === "object" ? parsed.actor as Record<string, unknown> : {};
-    const device = parsed.device && typeof parsed.device === "object" ? parsed.device as Record<string, unknown> : {};
-    actorId = String(actor.user_id || "").trim();
-    deviceId = String(device.device_id || device.id || device.model || device.label || "").trim();
-  } catch {
-    // Legacy payloads use local buffer identity only.
-  }
-  const logicalBoundary = boundaryId
-    ? await sha256Hex(`${source}|${actorId}|${deviceId}|${boundaryId}`)
-    : "";
-  return {
-    archiveId: bundleId
-      ? `bundle:${bundleId}`
-      : logicalBoundary
-        ? `boundary:${logicalBoundary}`
-        : `runtime:${fallbackLogId}`,
-    bundleId,
-    boundaryId,
-  };
-}
-
-async function findArchivedByIdentity(
-  folderId: string,
-  token: string,
-  archiveId: string,
-): Promise<Record<string, unknown> | null> {
-  const query = [
-    `'${driveQueryEscape(folderId)}' in parents`,
-    "trashed = false",
-    `appProperties has { key='archive_id' and value='${driveQueryEscape(archiveId)}' }`,
-  ].join(" and ");
-  const params = new URLSearchParams({
-    q: query,
-    orderBy: "createdTime desc",
-    pageSize: "1",
-    spaces: "drive",
-    fields: "files(id,name,createdTime,size,appProperties)",
-  });
-  const response = await fetch(`https://www.googleapis.com/drive/v3/files?${params.toString()}`, {
-    headers: { authorization: `Bearer ${token}`, accept: "application/json" },
-  });
-  if (!response.ok) throw new Error(`LOGS_ARCHIVE_IDENTITY_LOOKUP_FAILED:${response.status}`);
-  const payload = await response.json() as { files?: Array<Record<string, unknown>> };
-  return payload.files?.[0] || null;
-}
-
-async function findArchivedByFilename(
-  folderId: string,
-  token: string,
-  filename: string,
-): Promise<Record<string, unknown> | null> {
-  const query = [
-    `'${driveQueryEscape(folderId)}' in parents`,
-    "trashed = false",
-    `name = '${driveQueryEscape(filename)}'`,
-  ].join(" and ");
-  const params = new URLSearchParams({
-    q: query,
-    orderBy: "createdTime desc",
-    pageSize: "1",
-    spaces: "drive",
-    fields: "files(id,name,createdTime,size,appProperties)",
-  });
-  const response = await fetch(`https://www.googleapis.com/drive/v3/files?${params.toString()}`, {
-    headers: { authorization: `Bearer ${token}`, accept: "application/json" },
-  });
-  if (!response.ok) throw new Error(`LOGS_FILENAME_LOOKUP_FAILED:${response.status}`);
-  const payload = await response.json() as { files?: Array<Record<string, unknown>> };
-  return payload.files?.[0] || null;
-}
-
-async function maybeCleanupRuntimeLogs(env: RuntimeLogsEnv, token: string): Promise<void> {
-  const now = Date.now();
-  if (now < nextRetentionSweepAt) return;
-  nextRetentionSweepAt = now + RETENTION_SWEEP_INTERVAL_MS;
-  if (!env.LOGS_FOLDER_ID || !FILE_ID_RE.test(env.LOGS_FOLDER_ID)) return;
-
-  const cutoff = new Date(now - RUNTIME_LOG_RETENTION_DAYS * 86_400_000).toISOString();
-  const params = new URLSearchParams({
-    q: `'${env.LOGS_FOLDER_ID}' in parents and trashed = false and createdTime < '${cutoff}'`,
-    orderBy: "createdTime asc",
-    pageSize: "100",
-    spaces: "drive",
-    fields: "files(id,name,createdTime)",
-  });
-  const response = await fetch(`https://www.googleapis.com/drive/v3/files?${params.toString()}`, {
-    headers: { authorization: `Bearer ${token}`, accept: "application/json" },
-  });
-  if (!response.ok) throw new Error(`LOGS_RETENTION_LIST_FAILED:${response.status}`);
-  const payload = await response.json() as { files?: Array<{ id?: string }> };
-  for (const file of payload.files || []) {
-    const id = String(file.id || "");
-    if (!FILE_ID_RE.test(id)) continue;
-    const deletion = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(id)}`, {
-      method: "DELETE",
-      headers: { authorization: `Bearer ${token}` },
-    });
-    if (!deletion.ok && deletion.status !== 404) {
-      throw new Error(`LOGS_RETENTION_DELETE_FAILED:${deletion.status}`);
-    }
-  }
-}
-
-
 function scrubText(value: string): string {
   let next = value.slice(0, 2_000);
   next = next.replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?-----END [^-]*PRIVATE KEY-----/gi, "[REDACTED_PRIVATE_KEY]");
@@ -709,156 +588,6 @@ async function launcherFolderFromCore(env: RuntimeLogsEnv): Promise<string> {
   return launcherManagedFolderCache.id;
 }
 
-/**
- * Repair the manually-created Drive folder 404 without broadening OAuth scopes.
- * Provision inside the existing authorized Google user's My Drive root, then
- * persist one canonical ID in InventoryCore before changing archive targets.
- * Only run from the existing 5-minute scheduled maintenance.
- */
-export async function ensureLauncherLogsDestination(env: RuntimeLogsEnv): Promise<void> {
-  if (!env.INVENTORY_CORE || Date.now() < launcherProvisionNextAttemptAt) return;
-  let claimNonce = "";
-  try {
-    if (await launcherFolderFromCore(env)) {
-      launcherProvisionNextAttemptAt = Date.now() + 6 * 60 * 60_000;
-      return;
-    }
-    const lease = await core(env).fetch("https://inventory-core.internal/runtime-logs/launcher-folder/lease", {
-      method: "POST",
-    });
-    if (!lease.ok) throw new Error("LAUNCHER_FOLDER_LEASE_FAILED");
-    const claim = await lease.json() as { acquired?: boolean; nonce?: string; folder_id?: string };
-    if (!claim.acquired || !claim.nonce) {
-      launcherProvisionNextAttemptAt = Date.now() + 5 * 60_000;
-      return;
-    }
-    claimNonce = claim.nonce;
-    const token = await refreshGoogleAccessToken(env);
-    const query = new URLSearchParams({
-      q: `name = '${driveQueryEscape(MANAGED_LAUNCHER_FOLDER_NAME)}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`,
-      spaces: "drive",
-      orderBy: "createdTime asc",
-      pageSize: "10",
-      fields: "files(id,name,mimeType,createdTime,capabilities/canAddChildren)",
-    });
-    const listed = await fetch(`https://www.googleapis.com/drive/v3/files?${query}`, {
-      headers: { authorization: `Bearer ${token}`, accept: "application/json" },
-    });
-    if (!listed.ok) throw new Error(`LAUNCHER_FOLDER_LIST_HTTP_${listed.status}`);
-    const candidates = await listed.json() as { files?: Array<{ id?: string; capabilities?: {canAddChildren?: boolean} }> };
-    let folderId = (candidates.files || []).find(f => FILE_ID_RE.test(String(f.id || ""))
-      && f.capabilities?.canAddChildren === true)?.id || "";
-    if (!folderId) {
-      const created = await fetch("https://www.googleapis.com/drive/v3/files?fields=id,mimeType,capabilities/canAddChildren", {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${token}`,
-          "content-type": "application/json; charset=utf-8",
-        },
-        // No parents: OAuth-created folder is visible and writable with drive.file
-        // while the existing manually-created folder remains untouched.
-        body: JSON.stringify({
-          name: MANAGED_LAUNCHER_FOLDER_NAME,
-          mimeType: "application/vnd.google-apps.folder",
-          appProperties: { project: "supra-inventory", scope: "launcher-logs-beta", created_by: "worker-oauth" },
-        }),
-      });
-      const data = await created.json().catch(() => ({})) as { id?: string };
-      if (!created.ok || !FILE_ID_RE.test(String(data.id || ""))) {
-        throw new Error(`LAUNCHER_FOLDER_CREATE_HTTP_${created.status}`);
-      }
-      folderId = String(data.id);
-    }
-    // A real write+read-back proves the Worker can archive child files.
-    // Clearly NOT an actual PDA log, so it does not pollute Launcher counters.
-    const body = JSON.stringify({
-      type: "launcher_service_drive_transport_probe",
-      generated_at: new Date().toISOString(),
-      note: "Worker-to-Drive connectivity proof only; NOT a PDA diagnostic log",
-    });
-    const boundary = "launcher_archive_check_" + crypto.randomUUID().replaceAll("-", "");
-    const metadata = JSON.stringify({
-      name: "_SERVICE_ARCHIVE_CHECK.json", parents: [folderId], mimeType: "application/json",
-      appProperties: { kind: "launcher-service-archive-check" },
-    });
-    const multipart = [
-      `--${boundary}`, "Content-Type: application/json; charset=UTF-8", "",
-      metadata, `--${boundary}`, "Content-Type: application/json; charset=UTF-8", "",
-      body, `--${boundary}--`, "",
-    ].join("\r\n");
-    const uploaded = await fetch(
-      "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,parents",
-      {
-        method: "POST",
-        headers: { authorization: `Bearer ${token}`, "content-type": `multipart/related; boundary=${boundary}` },
-        body: multipart,
-      },
-    );
-    const archive = await uploaded.json().catch(() => ({})) as {id?: string; parents?: string[]};
-    if (!uploaded.ok || !archive.id || !(archive.parents || []).includes(folderId)) {
-      throw new Error(`LAUNCHER_FOLDER_ARCHIVE_CHECK_HTTP_${uploaded.status}`);
-    }
-    const confirmed = await fetch(
-      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(archive.id)}?fields=id,parents`,
-      { headers: { authorization: `Bearer ${token}` } },
-    );
-    if (!confirmed.ok) throw new Error(`LAUNCHER_FOLDER_VERIFY_HTTP_${confirmed.status}`);
-    const verified = await confirmed.json() as { id?: string; parents?: string[] };
-    if (verified.id !== archive.id || !(verified.parents || []).includes(folderId)) {
-      throw new Error("LAUNCHER_FOLDER_ARCHIVE_READBACK_MISMATCH");
-    }
-    const commit = await core(env).fetch("https://inventory-core.internal/runtime-logs/launcher-folder/commit", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ nonce: claim.nonce, folder_id: folderId }),
-    });
-    if (!commit.ok) throw new Error(`LAUNCHER_FOLDER_COMMIT_HTTP_${commit.status}`);
-    launcherManagedFolderCache = { id: folderId, expiresAt: Date.now() + 10 * 60_000 };
-    launcherProvisionNextAttemptAt = Date.now() + 6 * 60 * 60_000;
-    console.log("launcher_drive_folder_recovery=PASS smoke_archive=VERIFIED");
-  } catch (error) {
-    launcherProvisionNextAttemptAt = Date.now() + 5 * 60_000;
-    const raw = error instanceof Error ? error.message : "unknown";
-    const safe = /^LAUNCHER_FOLDER_[A-Z_]+(?:_HTTP_[0-9]{3})?$/.test(raw)
-      ? raw : "LAUNCHER_FOLDER_UNEXPECTED_FAILURE";
-    if (claimNonce) {
-      await core(env).fetch("https://inventory-core.internal/runtime-logs/launcher-folder/failure", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ nonce: claimNonce, error: safe }),
-      }).catch(() => undefined);
-    }
-    console.error("launcher_drive_folder_recovery=FAILED", safe);
-  }
-}
-
-function archiveErrorCode(error: unknown): string {
-  const raw = error instanceof Error ? error.message : "drive_sync_failed";
-  return scrubText(raw).slice(0, 300);
-}
-
-async function markDriveState(
-  env: RuntimeLogsEnv,
-  logId: string,
-  driveFileId = "",
-  error = "",
-): Promise<void> {
-  if (!logId) throw new Error("LOGS_MARK_DRIVE_ID_MISSING");
-  await core(env).fetch("https://inventory-core.internal/runtime-logs/mark-drive", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      log_id: logId,
-      drive_file_id: driveFileId,
-      error,
-    }),
-  }).then(async (response) => {
-    if (!response.ok) throw new Error("LOGS_MARK_DRIVE_HTTP_" + response.status);
-    const result = await response.json() as { status?: string; committed?: boolean };
-    if (result.status !== "marked" || result.committed !== true) throw new Error("LOGS_MARK_DRIVE_UNCONFIRMED");
-  });
-}
-
 function logEnvelope(actor: RuntimeLogActor, body: RuntimeLogBody): {
   source: RuntimeLogSource;
   severity: RuntimeLogSeverity;
@@ -988,16 +717,22 @@ export async function uploadRuntimeLog(
   env: RuntimeLogsEnv,
   actor: RuntimeLogActor,
   body: RuntimeLogBody,
+  clientPayloadHashVerified = false,
 ): Promise<Record<string, unknown>> {
   const { source, severity, filename, generatedAt, receivedAt, content, bundleId, boundaryId, traceId, clientContentSha256, archiveReceiptV2 } = logEnvelope(actor, body);
-  // The client hash attests its exact pre-sanitization payload; the archived envelope
-  // has separate server raw/compressed hashes after redaction.
-  if (archiveReceiptV2 && await sha256Hex(JSON.stringify(body.payload ?? null)) !== clientContentSha256) {
+  // The client hash attests its exact pre-sanitization payload. The archived
+  // envelope keeps separate server raw/compressed hashes after redaction.
+  if (archiveReceiptV2 && !clientPayloadHashVerified
+      && await sha256Hex(JSON.stringify(body.payload ?? null)) !== clientContentSha256) {
     throw new Error("RUNTIME_LOG_CONTENT_HASH_MISMATCH");
   }
-  // D144 authority: persist the sanitized support log in InventoryCore first.
-  // Google Drive is archive-only. A revoked user OAuth token must never make
-  // Web Nhật ký unreadable or make Android support-log upload fail.
+  const payloadHashVerified = Boolean(archiveReceiptV2 && clientContentSha256
+    && (clientPayloadHashVerified || await sha256Hex(JSON.stringify(body.payload ?? null)) === clientContentSha256));
+  // Every intake gets an immutable R2 identity hash: the client-declared hash
+  // when present (Launcher v1 keeps its opaque file hash for status lookup),
+  // otherwise the server hash of the sealed envelope so non-v2 clients can be
+  // reconciled to R2 without ever writing another log to Drive.
+  const r2IdentitySha = clientContentSha256 || await sha256Hex(content);
   const bufferedResponse = await core(env).fetch("https://inventory-core.internal/runtime-logs/upsert", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -1009,12 +744,15 @@ export async function uploadRuntimeLog(
       received_at: receivedAt,
       content,
       bundle_id: bundleId,
-      client_content_sha256: clientContentSha256 || null,
+      client_content_sha256: r2IdentitySha,
+      client_payload_hash_verified: payloadHashVerified,
     }),
   });
   const buffered = await bufferedResponse.json() as {
     error?: string;
     idempotent_replay?: boolean;
+    content?: string;
+    r2_client_content_sha256?: string;
     file?: Record<string, unknown> | null;
   };
   if (!bufferedResponse.ok || !buffered.file) {
@@ -1023,174 +761,37 @@ export async function uploadRuntimeLog(
 
   const localFile = buffered.file;
   const localId = String(localFile.log_id || "");
+  // The first sealed record is authoritative. Retries archive the exact
+  // stored bytes instead of regenerating received_at or another envelope field.
+  const sealedContent = typeof buffered.content === "string" && buffered.content ? buffered.content : content;
+  const sealedReceivedAt = String(localFile.received_at || receivedAt);
+  const sealedIdentitySha = String(buffered.r2_client_content_sha256 || r2IdentitySha);
   if (archiveReceiptV2) {
     try {
       if (!env.R2_LOG_ARCHIVE) throw new Error("R2_LOG_ARCHIVE_NOT_CONFIGURED");
-      const r2Archive = await archiveRuntimeLogToR2(env, localFile, source, actor.user_id, bundleId, clientContentSha256, content);
-      if (r2Archive) return { receipt_version: 2, status: "ARCHIVE_SYNCED", durable: true, archived: true, content_verified: true, bundle_id: bundleId, content_sha256: clientContentSha256, receipt_id: localId, stored_at: receivedAt };
-      throw new Error("R2_LOG_ARCHIVE_NOT_CONFIGURED");
+      const r2Archive = await archiveRuntimeLogToR2(env, localFile, source, actor.user_id, bundleId, sealedIdentitySha, sealedContent);
+      if (!r2Archive) throw new Error("R2_LOG_ARCHIVE_NOT_CONFIGURED");
+      return {
+        receipt_version: 2, status: "ARCHIVE_SYNCED", durable: true, archived: true, content_verified: true,
+        bundle_id: bundleId, content_sha256: clientContentSha256, receipt_id: localId, stored_at: sealedReceivedAt,
+      };
     } catch (error) {
       await markR2Retryable(env, localId, error);
-      return { receipt_version: 2, status: "BUFFERED", durable: false, bundle_id: bundleId, content_sha256: clientContentSha256, receipt_id: localId, stored_at: receivedAt };
-    }
-  }
-  if (buffered.idempotent_replay && localFile.drive_file_id && localFile.drive_synced_at) {
-    return {
-      status: "buffered_and_archived",
-      source,
-      severity,
-      idempotent_replay: true,
-      file: {
-        id: localId,
-        name: String(localFile.filename || filename),
-        created_at: String(localFile.received_at || receivedAt),
-        size: Number(localFile.size_bytes || content.length),
-      },
-      archive_status: "DRIVE_SYNCED",
-    };
-  }
-  // E165: the Service is the durable owner of scheduled Web logs. Do not hold
-  // the browser open while performing OAuth/Drive I/O; its local journal may be
-  // acknowledged after InventoryCore has committed the immutable bundle.
-  // Non-scheduled/manual support logs retain the direct Drive-confirmed path.
-  if (source === "WEB" && String(body.reason || "").startsWith("scheduled_") &&
-      env.LOGS_FOLDER_ID && FILE_ID_RE.test(env.LOGS_FOLDER_ID)) {
-    return {
-      status: "buffered", source, severity,
-      file: { id: localId, name: filename, created_at: receivedAt,
-              size: Number(localFile.size_bytes || content.length) },
-      archive_status: "CORE_STAGED",
-    };
-  }
-  if (!env.LOGS_FOLDER_ID || !FILE_ID_RE.test(env.LOGS_FOLDER_ID)) {
-    await markDriveState(env, localId, "", "LOGS_FOLDER_NOT_CONFIGURED");
-    return {
-      status: "buffered",
-      source,
-      severity,
-      file: {
-        id: localId,
-        name: filename,
-        created_at: receivedAt,
-        size: Number(localFile.size_bytes || content.length),
-      },
-      archive_status: "DEFERRED",
-    };
-  }
-
-  try {
-    const token = await refreshGoogleAccessToken(env);
-    const effectiveFolder = actor.user_id === "launcher-system"
-      ? ((await launcherFolderFromCore(env)) || env.LOGS_FOLDER_ID)
-      : env.LOGS_FOLDER_ID;
-    const archiveEnv = { ...env, LOGS_FOLDER_ID: effectiveFolder };
-    await maybeCleanupRuntimeLogs(archiveEnv, token).catch(() => undefined);
-
-    // PDA Launcher runs two device-local daily windows. Both initial upload
-    // and deferred backfill resolve the daily folder through the same helper.
-    const archiveTimestamp = actor.user_id === "launcher-system"
-      ? resolveLauncherArchiveTimestamp(
-          body.payload && typeof body.payload === "object" ? body.payload as Record<string, unknown> : undefined,
-          generatedAt,
-          receivedAt,
-        )
-      : new Date(generatedAt);
-    const daily = await resolveRuntimeLogDailyFolder(archiveEnv, token, archiveTimestamp);
-    const logicalBoundary = boundaryId
-      ? await sha256Hex(`${source}|${actor.user_id}|${String((sanitize(body.device || {}) as Record<string, unknown>).device_id || "")}|${boundaryId}`)
-      : "";
-    const archiveId = `bundle:${bundleId}`;
-    const existing = await findArchivedByIdentity(daily.id, token, archiveId);
-    if (existing?.id) {
-      await markDriveState(env, localId, String(existing.id));
       return {
-        status: "buffered_and_archived",
-        source,
-        severity,
-        file: {
-          id: localId,
-          name: filename,
-          created_at: receivedAt,
-          size: Number(localFile.size_bytes || content.length),
-        },
-        archive_status: "DRIVE_SYNCED",
-        archive_date: daily.dateKey,
+        receipt_version: 2, status: "BUFFERED", durable: false, archived: false, content_verified: false,
+        bundle_id: bundleId, content_sha256: clientContentSha256, receipt_id: localId, stored_at: sealedReceivedAt,
       };
     }
-
-    const boundary = `supra_inventory_${crypto.randomUUID().replaceAll("-", "")}`;
-    const metadata = JSON.stringify({
-      name: filename,
-      parents: [daily.id],
-      mimeType: "application/json",
-      appProperties: {
-        project: "supra-inventory",
-        source,
-        severity,
-        archive_id: archiveId,
-        archive_date: daily.dateKey,
-        bundle_id: bundleId || "legacy",
-        boundary_id_hash: logicalBoundary || "none",
-        trace_id: traceId ? safeSlug(traceId, "trace") : "none",
-      },
-    });
-    const multipart = [
-      `--${boundary}`,
-      "Content-Type: application/json; charset=UTF-8",
-      "",
-      metadata,
-      `--${boundary}`,
-      "Content-Type: application/json; charset=UTF-8",
-      "",
-      content,
-      `--${boundary}--`,
-      "",
-    ].join("\r\n");
-
-    const response = await fetch(
-      "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,createdTime,modifiedTime,size",
-      {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${token}`,
-          "content-type": `multipart/related; boundary=${boundary}`,
-        },
-        body: multipart,
-      },
-    );
-    const payload = (await response.json()) as Record<string, unknown>;
-    if (!response.ok || !payload.id) throw new Error(`LOGS_DRIVE_UPLOAD_FAILED:${response.status}`);
-    await markDriveState(env, localId, String(payload.id));
-    return {
-      status: "buffered_and_archived",
-      source,
-      severity,
-      file: {
-        id: localId,
-        name: filename,
-        created_at: receivedAt,
-        size: Number(localFile.size_bytes || content.length),
-      },
-      archive_status: "DRIVE_SYNCED",
-      archive_date: daily.dateKey,
-    };
-  } catch (error) {
-    await markDriveState(env, localId, "", archiveErrorCode(error));
-    return {
-      status: "buffered",
-      source,
-      severity,
-      file: {
-        id: localId,
-        name: filename,
-        created_at: receivedAt,
-        size: Number(localFile.size_bytes || content.length),
-      },
-      archive_status: "DEFERRED",
-    };
   }
+  // Non-v2 clients stay in the durable InventoryCore buffer and are archived
+  // by the R2 reconciler. No legacy Drive write path remains.
+  return {
+    status: "buffered", source, severity,
+    file: { id: localId, name: filename, created_at: sealedReceivedAt, size: Number(localFile.size_bytes || sealedContent.length) },
+    archive_status: "CORE_STAGED",
+    durable: true,
+  };
 }
-
 type AgentRuntimeLogBody = {
   bundle_id?: unknown;
   source?: unknown;
@@ -1249,230 +850,40 @@ export async function uploadAgentRuntimeLog(
   const archiveContent = JSON.stringify(envelope, null, 2);
   const bufferedResponse = await core(env).fetch("https://inventory-core.internal/runtime-logs/upsert", {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ filename, source: "AGENT", severity: envelope.severity, generated_at: generatedAt, received_at: receivedAt, content: archiveContent, bundle_id: bundleId, client_content_sha256: contentSha256 }),
+    body: JSON.stringify({
+      filename, source: "AGENT", severity: envelope.severity,
+      generated_at: generatedAt, received_at: receivedAt, content: archiveContent,
+      bundle_id: bundleId, client_content_sha256: contentSha256,
+      client_payload_hash_verified: true,
+    }),
   });
-  const buffered = await bufferedResponse.json() as { error?: string; file?: Record<string, unknown> | null };
+  const buffered = await bufferedResponse.json() as {
+    error?: string; file?: Record<string, unknown> | null;
+    content?: string; r2_client_content_sha256?: string;
+  };
   if (!bufferedResponse.ok || !buffered.file) throw new Error(`AGENT_LOGS_BUFFER_FAILED:${buffered.error || bufferedResponse.status}`);
   const localId = String(buffered.file.log_id || "");
+  const sealedContent = typeof buffered.content === "string" && buffered.content ? buffered.content : archiveContent;
+  const sealedReceivedAt = String(buffered.file.received_at || receivedAt);
+  const sealedIdentitySha = String(buffered.r2_client_content_sha256 || contentSha256);
   try {
     if (!env.R2_LOG_ARCHIVE) throw new Error("R2_LOG_ARCHIVE_NOT_CONFIGURED");
-    const archived = await archiveRuntimeLogToR2(env, buffered.file, "AGENT", actor.user_id, bundleId, contentSha256, archiveContent);
+    const archived = await archiveRuntimeLogToR2(env, buffered.file, "AGENT", actor.user_id, bundleId, sealedIdentitySha, sealedContent);
     if (!archived) throw new Error("R2_LOG_ARCHIVE_NOT_CONFIGURED");
-    return { receipt_version: 2, status: "ARCHIVE_SYNCED", durable: true, bundle_id: bundleId, content_sha256: contentSha256, receipt_id: localId, stored_at: receivedAt };
+    return {
+      receipt_version: 2, status: "ARCHIVE_SYNCED", durable: true, archived: true, content_verified: true,
+      bundle_id: bundleId, content_sha256: contentSha256, receipt_id: localId, stored_at: sealedReceivedAt,
+    };
   } catch (error) {
     await markR2Retryable(env, localId, error);
-    return { receipt_version: 2, status: "BUFFERED", durable: false, bundle_id: bundleId, content_sha256: contentSha256, error: error instanceof Error ? error.message : "R2_ARCHIVE_FAILED" };
-  }
-}
-
-
-export type PendingRuntimeLogArchive = {
-  log_id?: string;
-  filename?: string;
-  source?: string;
-  severity?: string;
-  content?: string;
-};
-
-async function archiveBufferedJson(
-  env: RuntimeLogsEnv,
-  token: string,
-  item: PendingRuntimeLogArchive,
-): Promise<string> {
-  if (!env.LOGS_FOLDER_ID || !FILE_ID_RE.test(env.LOGS_FOLDER_ID)) throw new Error("LOGS_FOLDER_NOT_CONFIGURED");
-  const logId = String(item.log_id || "");
-  const filename = String(item.filename || "");
-  const source = normalizeSource(item.source);
-  const severity = normalizeSeverity(item.severity);
-  const content = String(item.content || "");
-  if (!/^local_[a-f0-9]{32}$/.test(logId) || !filename || !content) throw new Error("INVALID_BUFFERED_RUNTIME_LOG");
-
-  // Retain the dedicated Launcher destination even when Drive archival was
-  // deferred and the server retries hours or days after initial reception.
-  const isLauncher = /^(?:scheduled|error|crash|manual)_android_launcher-/i.test(filename);
-  if (isLauncher && !env.LAUNCHER_LOGS_FOLDER_ID) throw new Error("LAUNCHER_LOG_FOLDER_NOT_CONFIGURED");
-  const destination = isLauncher
-    ? { ...env, LOGS_FOLDER_ID: (await launcherFolderFromCore(env)) || env.LAUNCHER_LOGS_FOLDER_ID }
-    : env;
-  let sourceDate = new Date();
-  try {
-    const parsed = JSON.parse(content) as {
-      generated_at?: string;
-      received_at?: string;
-      actor?: {user_id?: string};
-      payload?: Record<string, unknown>;
+    return {
+      receipt_version: 2, status: "BUFFERED", durable: false, archived: false, content_verified: false,
+      bundle_id: bundleId, content_sha256: contentSha256, receipt_id: localId, stored_at: sealedReceivedAt,
+      error: error instanceof Error ? error.message : "R2_ARCHIVE_FAILED",
     };
-    if (parsed.actor?.user_id === "launcher-system" || isLauncher) {
-      sourceDate = resolveLauncherArchiveTimestamp(parsed.payload, parsed.generated_at, parsed.received_at);
-    } else if (parsed.generated_at && Number.isFinite(Date.parse(parsed.generated_at))) {
-      sourceDate = new Date(parsed.generated_at);
-    }
-  } catch { /* Reconcile legacy malformed headers under current day. */ }
-  const daily = await resolveRuntimeLogDailyFolder(destination, token, sourceDate);
-  const identity = await archiveIdentityFromEnvelope(content, logId);
-  const archiveId = identity.archiveId;
-  const existing = await findArchivedByIdentity(daily.id, token, archiveId);
-  const existingId = String(existing?.id || "");
-  if (existingId) return existingId;
-
-  const boundary = `supra_runtime_retry_${crypto.randomUUID().replaceAll("-", "")}`;
-  const metadata = JSON.stringify({
-    name: filename,
-    parents: [daily.id],
-    mimeType: "application/json",
-    appProperties: {
-      project: "supra-inventory",
-      source,
-      severity,
-      archive_id: archiveId,
-      archive_date: daily.dateKey,
-      bundle_id: identity.bundleId || "legacy",
-      boundary_id_hash: identity.boundaryId ? await sha256Hex(identity.boundaryId) : "none",
-    },
-  });
-  const multipart = [
-    `--${boundary}`,
-    "Content-Type: application/json; charset=UTF-8",
-    "",
-    metadata,
-    `--${boundary}`,
-    "Content-Type: application/json; charset=UTF-8",
-    "",
-    content,
-    `--${boundary}--`,
-    "",
-  ].join("\r\n");
-  const response = await fetch(
-    "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,createdTime,modifiedTime,size",
-    {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${token}`,
-        "content-type": `multipart/related; boundary=${boundary}`,
-      },
-      body: multipart,
-    },
-  );
-  const payload = (await response.json()) as { id?: string };
-  if (!response.ok || !payload.id) throw new Error(`LOGS_DRIVE_RETRY_UPLOAD_FAILED:${response.status}`);
-  return payload.id;
+  }
 }
 
-export async function retryBufferedRuntimeLogArchives(
-  env: RuntimeLogsEnv,
-  limit = 20,
-  prefetched?: { items: PendingRuntimeLogArchive[] },
-): Promise<{ pending: number; synced: number; failed: number }> {
-  if (!env.INVENTORY_CORE || !env.LOGS_FOLDER_ID || !FILE_ID_RE.test(env.LOGS_FOLDER_ID)) {
-    return { pending: 0, synced: 0, failed: 0 };
-  }
-  let items: PendingRuntimeLogArchive[];
-  if (prefetched) {
-    items = prefetched.items;
-  } else {
-    const pendingResponse = await core(env).fetch(
-      `https://inventory-core.internal/runtime-logs/pending-drive?limit=${Math.max(1, Math.min(50, Math.trunc(limit || 20)))}`,
-    );
-    const pendingPayload = await pendingResponse.json() as { items?: PendingRuntimeLogArchive[] };
-    if (!pendingResponse.ok) throw new Error(`LOGS_PENDING_READ_FAILED:${pendingResponse.status}`);
-    items = Array.isArray(pendingPayload.items) ? pendingPayload.items : [];
-  }
-  if (!items.length) return { pending: 0, synced: 0, failed: 0 };
-
-  let token: string;
-  try {
-    token = await refreshGoogleAccessToken(env);
-  } catch (error) {
-    const code = archiveErrorCode(error);
-    await Promise.all(items.map((item) => markDriveState(env, String(item.log_id || ""), "", code)));
-    return { pending: items.length, synced: 0, failed: items.length };
-  }
-
-  await maybeCleanupRuntimeLogs(env, token).catch(() => undefined);
-  let synced = 0;
-  let failed = 0;
-  for (const item of items) {
-    const logId = String(item.log_id || "");
-    try {
-      const driveId = await archiveBufferedJson(env, token, item);
-      await markDriveState(env, logId, driveId);
-      synced += 1;
-    } catch (error) {
-      await markDriveState(env, logId, "", archiveErrorCode(error));
-      failed += 1;
-    }
-  }
-  return { pending: items.length, synced, failed };
-}
-
-export async function uploadAgentRuntimeLogText(
-  env: RuntimeLogsEnv,
-  filenameValue: string,
-  contentValue: string,
-): Promise<Record<string, unknown>> {
-  if (!env.LOGS_FOLDER_ID || !FILE_ID_RE.test(env.LOGS_FOLDER_ID)) throw new Error("LOGS_FOLDER_NOT_CONFIGURED");
-  const filename = String(filenameValue || "")
-    .replace(/[^A-Za-z0-9._-]+/g, "-")
-    .slice(0, 140);
-  if (!filename || !/^(?:agent_|scheduled_agent_|error_agent_|crash_agent_)[A-Za-z0-9._-]+_[0-9]{8}_[0-9]{6}\.log$/.test(filename)) {
-    throw new Error("INVALID_AGENT_LOG_FILENAME");
-  }
-
-  let content = String(contentValue || "");
-  if (content.length > 8_000_000) content = content.slice(content.length - 8_000_000);
-  content = content
-    .replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?-----END [^-]*PRIVATE KEY-----/gi, "[REDACTED_PRIVATE_KEY]")
-    .replace(/Bearer\s+[A-Za-z0-9._~+\/-]{16,}/gi, "Bearer [REDACTED]")
-    .replace(/eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}/g, "[REDACTED_JWT]");
-
-  const token = await refreshGoogleAccessToken(env);
-  await maybeCleanupRuntimeLogs(env, token).catch(() => undefined);
-  const daily = await resolveRuntimeLogDailyFolder(env, token);
-  const archiveId = `agent:${await sha256Hex(filename + "\n" + content)}`;
-  const existing = await findArchivedByIdentity(daily.id, token, archiveId)
-    || await findArchivedByFilename(daily.id, token, filename);
-  if (existing) return { status: "already_uploaded", archive_status: "DRIVE_SYNCED", file: existing, archive_date: daily.dateKey };
-
-  const boundary = `supra_agent_log_${crypto.randomUUID().replaceAll("-", "")}`;
-  const metadata = JSON.stringify({
-    name: filename,
-    parents: [daily.id],
-    mimeType: "text/plain",
-    appProperties: {
-      project: "supra-inventory",
-      source: "AGENT",
-      severity: /^(?:crash_|error_)/.test(filename) ? "ERROR" : "INFO",
-      archive_id: archiveId,
-      archive_date: daily.dateKey,
-    },
-  });
-  const multipart = [
-    `--${boundary}`,
-    "Content-Type: application/json; charset=UTF-8",
-    "",
-    metadata,
-    `--${boundary}`,
-    "Content-Type: text/plain; charset=UTF-8",
-    "",
-    content,
-    `--${boundary}--`,
-    "",
-  ].join("\r\n");
-  const response = await fetch(
-    "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,createdTime,modifiedTime,size",
-    {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${token}`,
-        "content-type": `multipart/related; boundary=${boundary}`,
-      },
-      body: multipart,
-    },
-  );
-  const payload = (await response.json()) as Record<string, unknown>;
-  if (!response.ok) throw new Error(`AGENT_LOGS_DRIVE_UPLOAD_FAILED:${response.status}`);
-  return { status: "uploaded", archive_status: "DRIVE_SYNCED", file: payload, archive_date: daily.dateKey };
-}
 
 export async function listRuntimeLogs(
   env: RuntimeLogsEnv,
