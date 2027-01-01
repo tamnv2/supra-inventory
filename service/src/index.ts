@@ -3178,6 +3178,22 @@ export default {
             method:"POST",headers:{"content-type":"application/json","x-pdam-actor":user.user_id},body:JSON.stringify({remember:body.remember===true,auth_channel:isPrivilegedOneTimeUser(user)?"email_otp":"password"})});
         }catch(error){return privilegedAuthErrorResponse(error);}
       }
+      if(request.method==="POST"&&url.pathname==="/api/pda-manager/runtime-logs"){
+        const token=readBearerToken(request)||"";
+        if(!/^[a-f0-9]{64}$/.test(token))return json({error:"PDA_MANAGER_AUTH_REQUIRED"},401);
+        const raw=await request.text();
+        if(raw.length>192_000)return json({error:"PAYLOAD_TOO_LARGE"},413);
+        let body:Record<string,unknown>;
+        try{body=JSON.parse(raw) as Record<string,unknown>;}catch{return json({error:"INVALID_JSON"},400);}
+        if(!body||Array.isArray(body)||String(body.source||"").toUpperCase()!=="MANAGER")return json({error:"INVALID_MANAGER_RUNTIME_LOG"},400);
+        const checked=await coreStub(env).fetch("https://inventory-core.internal/pda-manager/v1/auth/check",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({token})});
+        if(!checked.ok)return checked;
+        const {actor}=await checked.json() as {actor?:unknown};
+        const operator=await getUserById(env,String(actor||""));
+        if(!pdamEligible(operator))return json({error:"PDA_MANAGER_OPERATOR_REQUIRED"},403);
+        try{return json(await uploadRuntimeLog(env,{user_id:operator.user_id,employee_code:operator.employee_code,display_name:operator.display_name,role:operator.role},body));}
+        catch(error){return json({error:"MANAGER_RUNTIME_LOG_UPLOAD_FAILED",message:error instanceof Error?error.message:"upload_failed"},502);}
+      }
       if(url.pathname==="/api/pda-manager/events"||url.pathname==="/api/pda/manager/v1/events"){
         if(request.method!=="GET"||request.headers.get("Upgrade")?.toLowerCase()!=="websocket")return json({error:"WEBSOCKET_REQUIRED"},426);
         const manager=url.pathname==="/api/pda-manager/events",headers=new Headers({"Upgrade":"websocket"});

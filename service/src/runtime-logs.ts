@@ -15,7 +15,7 @@ export type RuntimeLogActor = {
   role: string;
 };
 
-export type RuntimeLogSource = "WEB" | "ANDROID" | "AGENT";
+export type RuntimeLogSource = "WEB" | "ANDROID" | "AGENT" | "MANAGER";
 export type RuntimeLogSeverity = "INFO" | "ERROR";
 
 type RuntimeLogBody = {
@@ -579,7 +579,7 @@ function sanitize(value: unknown, depth = 0): unknown {
 
 function normalizeSource(value: unknown): RuntimeLogSource {
   const source = String(value || "").toUpperCase();
-  return source === "ANDROID" || source === "AGENT" ? source : "WEB";
+  return source === "ANDROID" || source === "AGENT" || source === "MANAGER" ? source : "WEB";
 }
 
 function normalizeSeverity(value: unknown): RuntimeLogSeverity {
@@ -1027,7 +1027,7 @@ export async function uploadRuntimeLog(
     try {
       if (!env.R2_LOG_ARCHIVE) throw new Error("R2_LOG_ARCHIVE_NOT_CONFIGURED");
       const r2Archive = await archiveRuntimeLogToR2(env, localFile, source, actor.user_id, bundleId, clientContentSha256, content);
-      if (r2Archive) return { receipt_version: 2, status: "ARCHIVE_SYNCED", durable: true, bundle_id: bundleId, content_sha256: clientContentSha256, receipt_id: localId, stored_at: receivedAt };
+      if (r2Archive) return { receipt_version: 2, status: "ARCHIVE_SYNCED", durable: true, archived: true, content_verified: true, bundle_id: bundleId, content_sha256: clientContentSha256, receipt_id: localId, stored_at: receivedAt };
       throw new Error("R2_LOG_ARCHIVE_NOT_CONFIGURED");
     } catch (error) {
       await markR2Retryable(env, localId, error);

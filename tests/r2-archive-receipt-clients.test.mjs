@@ -30,6 +30,32 @@ test("R2 clients require a complete terminal receipt before pruning", () => {
   assert.equal(android.includes('archive_status") == "DRIVE_SYNCED"'), false);
 });
 
+test("Manager R2 ingestion authenticates the existing Manager session and fails closed", () => {
+  const service = read("service/src/index.ts");
+  const logs = read("service/src/runtime-logs.ts");
+  const core = read("service/src/runtime-logs-core.ts");
+  const start = service.indexOf('url.pathname==="/api/pda-manager/runtime-logs"');
+  const end = service.indexOf('url.pathname==="/api/pda-manager/events"', start);
+  const handler = service.slice(start, end);
+  assert.ok(start >= 0 && end > start);
+  assert.ok(handler.includes("readBearerToken(request)"));
+  for (const required of [
+    "pda-manager/v1/auth/check",
+    "getUserById(env,String(actor",
+    "pdamEligible(operator)",
+    'source||"").toUpperCase()!=="MANAGER"',
+    "raw.length>192_000",
+  ]) assert.ok(handler.includes(required), required);
+  assert.ok(logs.includes('"MANAGER"'));
+  assert.ok(core.includes('["WEB", "ANDROID", "AGENT", "MANAGER"]'));
+});
+
+test("Manager terminal receipt proves the verified R2 archive before spool deletion", () => {
+  const logs = read("service/src/runtime-logs.ts");
+  const terminal = logs.slice(logs.indexOf("if (archiveReceiptV2)"), logs.indexOf("if (buffered.idempotent_replay"));
+  for (const field of ["receipt_version: 2", 'status: "ARCHIVE_SYNCED"', "durable: true", "archived: true", "content_verified: true", "bundle_id: bundleId", "content_sha256: clientContentSha256", "receipt_id: localId", "stored_at: receivedAt"]) assert.ok(terminal.includes(field), field);
+});
+
 test("R2 capable clients request receipts while legacy Agent Gateway remains Drive-only", () => {
   const api = read("android/app/src/main/java/cd/cc/supra/inventory/beta/InventoryApi.kt");
   const agent = read("relay-agent/AgentLogUploadBridge.cs");
