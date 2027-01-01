@@ -309,7 +309,7 @@ namespace SupraInventoryRelayAgent
             request.KeepAlive = false;
             request.Timeout = request.ReadWriteTimeout = timeoutMs;
             request.AutomaticDecompression=DecompressionMethods.GZip | DecompressionMethods.Deflate;
-            request.UserAgent="SUPRA-Agent/203";
+            request.UserAgent="SUPRA-Agent/204";
             request.Accept = "application/json, text/plain, */*";
             request.ContentType = "application/json";
             request.Referer = "https://wms-supra.winmart.vn/";

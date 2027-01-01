@@ -604,7 +604,7 @@ jobs:
             'ProcessFirestoreConfirmationsD160',
             'D160_12S_MUTATION_FENCE',
             'WMS_DATA_UNAVAILABLE',
-            $(if ($releaseVersion -in @('198','199','200','201','202','203')) { 'SearchManyWithIncidentRecovery(eligible.Select(work => work.Suffix),' } else { 'SearchMany(eligible.Select(work => work.Suffix), true, false, false)' }),
+            $(if ($releaseVersion -in @('198','199','200','201','202','203','204')) { 'SearchManyWithIncidentRecovery(eligible.Select(work => work.Suffix),' } else { 'SearchMany(eligible.Select(work => work.Suffix), true, false, false)' }),
             'MaxConcurrentJobs',
             'EmitD160TerminalOutcomes',
             'D160_12S_MUTATION_FENCE'
@@ -1150,7 +1150,7 @@ jobs:
             'WmsAppDashboardPath = "/sft3/app/dashboard"',
             'DashboardArrowPath',
             'BuildDashboardAccessClickScript',
-            $(if ((Get-Content relay-agent/VERSION -Raw).Trim() -in @('173','174','175','176','177','178','179','180','181','182','183','184','185','198','199','200','201','202','203')) { 'D173_E161 DASHBOARD_SELECT' } else { 'HY1_SFT3_SMALLEST_CARD' }),
+            $(if ((Get-Content relay-agent/VERSION -Raw).Trim() -in @('173','174','175','176','177','178','179','180','181','182','183','184','185','198','199','200','201','202','203','204')) { 'D173_E161 DASHBOARD_SELECT' } else { 'HY1_SFT3_SMALLEST_CARD' }),
             'chosen.button.click()',
             'dashboard_access=',
             'popup_semantics=preserve',
@@ -1173,7 +1173,7 @@ jobs:
           # E150 Host13 is Owner-approved; historical Host12 remains an
           # exact immutable release, but the latest signed bundle must advance.
           $agentBuildForHost = (Get-Content relay-agent/VERSION -Raw).Trim()
-          $requiredOwnedHost = if ($agentBuildForHost -in @('185','198','199','200','201','202','203')) { 'RequiredHostBuild = 14' } elseif ($agentBuildForHost -eq '170' -or $agentBuildForHost -eq '171' -or $agentBuildForHost -eq '172' -or $agentBuildForHost -eq '173' -or $agentBuildForHost -in @('174','175','176','177','178','179','180','181','182','183','184','185','185')) { 'RequiredHostBuild = 13' } else { 'RequiredHostBuild = 12' }
+          $requiredOwnedHost = if ($agentBuildForHost -in @('185','198','199','200','201','202','203','204')) { 'RequiredHostBuild = 14' } elseif ($agentBuildForHost -eq '170' -or $agentBuildForHost -eq '171' -or $agentBuildForHost -eq '172' -or $agentBuildForHost -eq '173' -or $agentBuildForHost -in @('174','175','176','177','178','179','180','181','182','183','184','185','185')) { 'RequiredHostBuild = 13' } else { 'RequiredHostBuild = 12' }
           foreach ($marker in @(
             $requiredOwnedHost,
             'RequiredHostArch = "x64"',
@@ -1489,7 +1489,7 @@ jobs:
           if (-not $ops.Contains('_agentRequestMetrics') -or
               (-not $ops.Contains('Picker đang hoạt động trên PDA') -and
                -not $ops.Contains('Danh sách phiên hoạt động') -and
-               -not ($releaseVersion -in @('198','199','200','201','202','203') -and $ops.Contains('_pickerOnlineGrid.ReadOnly = true') -and
+               -not ($releaseVersion -in @('198','199','200','201','202','203','204') -and $ops.Contains('_pickerOnlineGrid.ReadOnly = true') -and
                      $ops.Contains('_pickerOnlineStatus.Text') -and $ops.Contains('danh sách phiên hoạt động')))) {
             throw "D124/D120 operational UI regression."
           }
@@ -1628,7 +1628,7 @@ jobs:
           }
           # E150 preserves the former healthy-listener 10m fallback but
           # recovers disconnected followers in 2m; versioned regression.
-          $deepSyncChecks = if ((Get-Content relay-agent/VERSION -Raw).Trim() -in @('170','171','172','173','174','175','176','177','178','179','180','181','182','183','184','185','198','199','200','201','202','203')) {
+          $deepSyncChecks = if ((Get-Content relay-agent/VERSION -Raw).Trim() -in @('170','171','172','173','174','175','176','177','178','179','180','181','182','183','184','185','198','199','200','201','202','203','204')) {
             @('var backupMinutes = listenerHealthy ? 10 : 2',
               'deep_exact_read=PASS recovery=EVENT_DRIVEN_LISTENER_OR_BACKUP')
           } else {
@@ -1677,7 +1677,7 @@ jobs:
           }
           foreach ($marker in @(
             'ApplyManualPicklistCriticalLayout',
-            $(if ((Get-Content relay-agent/VERSION -Raw).Trim() -in @('178','179','180','181','182','183','184','185','198','199','200','201','202','203')) { 'ScrollBars.None' } else { 'ScrollBars.Both' }),
+            $(if ((Get-Content relay-agent/VERSION -Raw).Trim() -in @('178','179','180','181','182','183','184','185','198','199','200','201','202','203','204')) { 'ScrollBars.None' } else { 'ScrollBars.Both' }),
             'UseColumnTextForButtonValue = false',
             'HeaderText = "Trạng thái"',
             'Rows.Add(code, "Xác nhận", "Sẵn sàng xác nhận")',
@@ -1701,7 +1701,7 @@ jobs:
           }
           foreach ($marker in @(
             'LayoutManualPicklistCard',
-            $(if ((Get-Content relay-agent/VERSION -Raw).Trim() -in @('178','179','180','181','182','183','184','185','198','199','200','201','202','203')) { 'directCard.MinimumSize = Size.Empty' } else { 'directCard.MinimumSize = new Size(0, 180)' }),
+            $(if ((Get-Content relay-agent/VERSION -Raw).Trim() -in @('178','179','180','181','182','183','184','185','198','199','200','201','202','203','204')) { 'directCard.MinimumSize = Size.Empty' } else { 'directCard.MinimumSize = new Size(0, 180)' }),
             'Math.Max(58, statusTop - gridTop - gap)'
           )) {
             if (-not $program.Contains($marker)) { throw "D137 normal-window PickList height guard missing: $marker" }
@@ -1821,7 +1821,7 @@ jobs:
           # E140 no longer persists the previous full-PickList guard.
           # A delivered final click must remain verify-only (never replay).
           foreach ($marker in @(
-            $(if ((Get-Content relay-agent/VERSION -Raw).Trim() -in @('173','174','175','176','177','178','179','180','181','182','183','184','185','198','199','200','201','202','203')) { 'if (browser.FinalClicked &&' } else { 'browser.FinalClicked && targets.Count == 1' }),
+            $(if ((Get-Content relay-agent/VERSION -Raw).Trim() -in @('173','174','175','176','177','178','179','180','181','182','183','184','185','198','199','200','201','202','203','204')) { 'if (browser.FinalClicked &&' } else { 'browser.FinalClicked && targets.Count == 1' }),
             'VerifyExactAlreadyConfirmedReadOnly',
             'BROWSER_DOM+E140_EXACT_SAME_ROW_CHECKBOX',
             'BROWSER_DOM+E140_NO_PERSISTENT_GUARD'
@@ -1914,9 +1914,9 @@ jobs:
             if (-not $browserBundle.Contains($marker) -and -not $program.Contains($marker)) { throw "D127 v67 browser progress marker missing: $marker" }
           }
           foreach ($marker in @(
-            $(if ((Get-Content relay-agent/VERSION -Raw).Trim() -in @('182','183','184','185','198','199','200','201','202','203')) { 'D173E182FitAgentHeader(host) + 6' } else { 'const int panelTop = 163' }),
+            $(if ((Get-Content relay-agent/VERSION -Raw).Trim() -in @('182','183','184','185','198','199','200','201','202','203','204')) { 'D173E182FitAgentHeader(host) + 6' } else { 'const int panelTop = 163' }),
             'const int panelHeight = 88','_afterHoursPanel.BringToFront()',
-            $(if ($releaseVersion -in @('198','199','200','201','202','203')) { '_browserBundleDownload.Text = "Tải Web Agent"' } else { 'Tải trình duyệt Agent' }),'Mở trình duyệt Agent','Mở trình duyệt Desktop')) {
+            $(if ($releaseVersion -in @('198','199','200','201','202','203','204')) { '_browserBundleDownload.Text = "Tải Web Agent"' } else { 'Tải trình duyệt Agent' }),'Mở trình duyệt Agent','Mở trình duyệt Desktop')) {
             if (-not $program.Contains($marker)) { throw "D127 v67 UI layout marker missing: $marker" }
           }
           if ($browser.Contains('fallback=system_browser') -or $browser.Contains('fallback=armed')) {
@@ -2019,8 +2019,8 @@ jobs:
             'TotalBytesWritten',
             'SCHEDULE_BOUNDARY=',
             'ShouldRunScheduledOrRetry',
-            $(if ((Get-Content relay-agent/VERSION -Raw).Trim() -in @('174','175','176','177','178','179','180','181','182','183','184','185','185','197','198','199','200','201','202','203')) { 'DeliverySlots' } else { 'new TimeSpan(13, 15, 0)' }),
-            $(if ((Get-Content relay-agent/VERSION -Raw).Trim() -in @('174','175','176','177','178','179','180','181','182','183','184','185','185','197','198','199','200','201','202','203')) { '{ 0, 600, 800, 1000' } else { 'new TimeSpan(21, 15, 0)' }),
+            $(if ((Get-Content relay-agent/VERSION -Raw).Trim() -in @('174','175','176','177','178','179','180','181','182','183','184','185','185','197','198','199','200','201','202','203','204')) { 'DeliverySlots' } else { 'new TimeSpan(13, 15, 0)' }),
+            $(if ((Get-Content relay-agent/VERSION -Raw).Trim() -in @('174','175','176','177','178','179','180','181','182','183','184','185','185','197','198','199','200','201','202','203','204')) { '{ 0, 600, 800, 1000' } else { 'new TimeSpan(21, 15, 0)' }),
             'FloorToLogMillisecond',
             'untilLocalExclusive',
             'at < untilLocalExclusive',
@@ -4280,7 +4280,13 @@ jobs:
             if ($version -eq '185') {
               $agentNotes = 'D173-E187 Agent185: Host14 cross-process WebView2 presentation sync on embedded popup and resize, preserves WMS session and locked input. DOM load is not visual FIELD proof.'
             }
-            if ($version -eq '183') {
+            if ($version -eq '204') {
+            $agentChangeNotes = @(
+              'Agent204: gui log chan doan qua Worker vao Cloudflare R2 rieng tu; khong ghi Google Drive.',
+              'Giu nguyen nghiep vu WMS/HA, Host14, Worker/Web/Android/D172; FIELD/OWNER pending.'
+            )
+          }
+          if ($version -eq '183') {
               $agentNotes = 'D173-E183 Agent183: consistent Agent UI margins and one-shot WMS WebView2 viewport WM_SIZE/paint wake on tab/unlock. DOM readiness not visual proof. Host13 and existing WMS session unchanged. FIELD pending.'
             }
             if ($version -eq '182') {

@@ -12683,6 +12683,23 @@
    ],
    "next_action": "Push this checkpoint commit, verify exact-head CI for PR #1098 and PR #88, merge after protected gates, then dispatch the guarded Beta deploy with the exact required confirmation and collect independent health/readback before migration, six-source evidence, and four-app releases.",
    "evidence": "inventory PR1098; launcher PR88; inventory source f0df645f253779bd1890192080d4f0e9d09b520e; launcher head 20536c7a323d7ed4f6e932dd457d7d9cc9b2e0f8; docs/D173_R2_LOG_STEP2_R2_ONLY_20270101.md; live health source_commit 3e127b59ea74e484ac7277a2a497be235f97bc16"
+  },
+  {
+   "id": "D173-E558",
+   "date_vn": "2027-01-01",
+   "kind": "BETA_DEPLOY_AND_CLIENT_RELEASE_PREP",
+   "topic": "R2-only Beta Worker deployment at 58824bbd; Launcher PR #88 CI progress; Agent v204 / Android vc129 release inputs",
+   "status": "BETA_WORKER_DEPLOYED__LAUNCHER_MANAGER_CORE_PENDING__CLIENT_RELEASES_NOT_PUBLISHED",
+   "owner_approval": true,
+   "facts": [
+    "Inventory PR #1098 merged 2027-01-01T11:01:57Z into main 58824bbd6beb3b6283dda2e759e0a96e404b94a0; required authority and continuity checks passed. Historical exact-branch/exact-scope guards failed and are recorded, not bypassed.",
+    "Beta deploy workflow deploy-r2-log-beta.yml dispatched with exact Owner confirmation; run 53129219673 SUCCESS, Worker version 3be1f963-e3f6-4373-8afb-f6dd76dde4f9. Live health at 2027-01-01T11:04:14Z returned HTTP 200, source_commit=58824bbd, storage schema 17, operational v2 schema 7, missing_bindings empty; R2_LOG_ARCHIVE is private bucket supra-inventory-runtime-logs-r2.",
+    "Launcher/Manager PR #88 at 20536c7: build PASS and 4/4 managed emulator jobs PASS; manager-core still in progress at checkpoint. Local full :app:testDebugUnitTest 132/132 PASS.",
+    "Release inputs prepared on main: Agent VERSION/AgentBuild/assembly-file version/HY1 User-Agent 203->204 and verify-relay-agent version allowlists extended; Android release notes updated for dynamically computed vc129 (R2-only diagnostic log storage). No client release or OTA has been published.",
+    "Pending and not claimed: Launcher #88 merge and manager-core completion; Agent v204 and Android vc129 dispatch; Launcher 0.4.24 signed candidate needs Owner FIELD PASS/FIELD TEST gate; Manager 1.0.29 needs UI PASS gate; migration/ZIP/CLI need short-lived owner capability; six-source installed-device proof, field PASS, Owner PASS, Stable, D172 remain untouched.",
+    "No secrets were requested, read from browser storage, or written."
+   ],
+   "report": "docs/D173_R2_LOG_STEP2_R2_ONLY_20270101.md"
   }
  ],
  "resume": {
