@@ -31,7 +31,7 @@
  "project_key": "supra-inventory",
  "repository": "tamnv2/supra-inventory",
  "snapshot_kind": "DERIVED_READ_OPTIMIZED_INDEX__VERIFY_AGAINST_LIVE_GITHUB",
- "as_of_vn": "2026-12-29",
+ "as_of_vn": "2027-01-01",
  "accepted_base_change_id": "D171",
  "active_change_id": "D173",
  "pending_web_rollback": {
@@ -453,5 +453,19 @@
   "publication_run_id": 48984611891,
   "tag": "agent-lite-v1.0.0",
   "exe_sha256": "599b6d3b1202b6b38116beb800b449a3943bf647f6c417206de60a8af28f41a3"
+ },
+ "current_step2_work": {
+  "checkpoint": "D173-E565",
+  "state_block": "parallel_pda_ota_post_release_review_20270101",
+  "inventory_pr": 1106,
+  "inventory_branch": "fix/ota-target-post-release-review-20270101",
+  "scope": "Launcher OTA resolver accepts authentic Owner post-release acceptance as FIELD_PENDING_OWNER with no verification weakened and no OTA activation",
+  "owner_decision": "Pre-release FIELD PASS is no longer a precondition for Launcher publication; acceptance happens after publication and OTA ALL REQUIRED is ordered for the whole approved Beta audience",
+  "status": "PR_OPEN__RESOLVER_AND_GUARDS_VERIFIED_LOCAL__MERGE_BETA_DEPLOY_AND_0_4_24_RELEASE_PENDING",
+  "release_pending_owner_identity": "tools/launcher_release_owner_gate.py requires GITHUB_ACTOR=tamnv2; the agent identity is tamnv2supra and the gate was not weakened",
+  "field_pass": false,
+  "owner_pass": false,
+  "d172": "INDEPENDENT_HOLD",
+  "stable": "OWNER_GATED"
  }
 }
