@@ -12604,6 +12604,22 @@
    ],
    "next_action": "Commit, refresh PR1093 CI, and merge the exact reviewed executor head after required protected-main checks pass. Immediately before the one permitted deployment retry, record DISPATCH_INTENT with the current main SHA and exact existing run history, then dispatch deploy-r2-log-beta.yml once. Do not use a generic deployment, a rerun, public R2 endpoint, Drive import, or source deletion.",
    "evidence": "PR1093; prior exact head f2bfd850b7d411ed415f33a28ee9d1bad2d107f4; original deploy run 53060875523; service/src/runtime-logs-core.ts; service/src/index.ts; service/tests/r2-core-migration-executor.test.mjs; tests/r2-core-migration-executor.test.mjs; local focused R2 tests 13/13, D172 3/3, typecheck and guards recorded in this branch"
+  },
+  {
+   "id": "D173-E553",
+   "date_vn": "2027-01-01",
+   "kind": "TECHNICAL_FINDING",
+   "topic": "Private Beta R2 deployment retry failure and source-only Web build repair",
+   "status": "RETRY_USED__NO_WORKER_DEPLOYED__SOURCE_ONLY_REPAIR_PENDING_PROTECTED_PR",
+   "owner_approval": true,
+   "facts": [
+    "Protected main merged PR1093 at e2976f23201345e05d7702dd43ecf293b208e674. The one Owner-authorized fresh deploy-r2-log-beta.yml retry, run 53066811858, passed checkout, Node setup, exact Owner/source gate, active Cloudflare token and private bucket preflight, and registered R2_LOG_ARCHIVE binding verification.",
+    "Run 53066811858 stopped at Wrangler before Worker deployment/readback because service/wrangler.beta.toml requires the Web artifact and web/dist was absent. No successful Worker deployment, health readback, live authenticated R2 write, migration, client OTA, field PASS, or Owner PASS is claimed.",
+    "The source-only repair adds the existing Beta workflow Firebase Web config presence gate, Web dependency installation, and configured Web build immediately after the Owner/source gate, before any Cloudflare preflight or Wrangler command. It retains manual main-only dispatch, exact Owner confirmation, private bucket controls, exact binding verification, and final readback gates.",
+    "The one permitted retry is consumed. No deploy-r2-log-beta.yml dispatch, rerun, direct Wrangler deployment, migration, client release, public R2 surface, Drive import, or source-record deletion is authorized by this repair."
+   ],
+   "next_action": "Validate and merge the source-only workflow repair through a protected PR. Await a new explicit Owner authorization before any future Worker/R2 workflow dispatch; only a later successful deployment can unblock health verification, eligible Core migration, and release gates.",
+   "evidence": "main e2976f23201345e05d7702dd43ecf293b208e674; deploy run 53060875523 original failure; deploy retry 53066811858; .github/workflows/deploy-r2-log-beta.yml"
   }
  ],
  "resume": {
