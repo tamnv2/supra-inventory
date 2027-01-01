@@ -470,5 +470,11 @@
   "merge_commit": "06789064b0d7ea49a22d74581b3b9f3e8a40b842",
   "beta_deploy_run": 53167888243,
   "beta_worker_version": "0b556c36-6502-4049-a98a-534ca9981404"
+ },
+ "r2_retry_manager_source_fix": {
+  "branch": "fix/r2-retry-manager-source-20270101",
+  "checkpoint": "D173-E567",
+  "status": "CODE_READY__NOT_MERGED_NOT_DEPLOYED",
+  "defect": "MANAGER rejected by the R2 retry candidate guard, so Manager logs could never be archived from the retry stream"
  }
 }
