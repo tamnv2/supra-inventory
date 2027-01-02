@@ -521,6 +521,7 @@ export interface AdminAuditPage {
   total: number;
   limit: number;
   offset: number;
+  cursor?: string | null;
   role: string;
   query: string;
 }
@@ -647,6 +648,20 @@ export async function getRootR2Logs(from: string, to: string, source = "", sever
   return readJson(await rootR2AuthorizedFetch(`/api/root/r2-logs?${params.toString()}`, { cache: "no-store" }));
 }
 
+export interface RootR2LogBounds { earliest: string | null; latest: string | null; }
+
+// Earliest/latest stored record for the selected filters, resolved by the Core's
+// index so the UI's "Tất cả" starts at real data instead of 1970 or 90 days ago.
+export async function getRootR2LogBounds(source = "", severity = "", deviceAlias = "", appVersion = "", shiftCode = ""): Promise<RootR2LogBounds> {
+  const params = new URLSearchParams();
+  if (source) params.set("source", source);
+  if (severity) params.set("severity", severity);
+  if (deviceAlias) params.set("device_alias", deviceAlias);
+  if (appVersion) params.set("app_version", appVersion);
+  if (shiftCode) params.set("shift_code", shiftCode);
+  return readJson(await rootR2AuthorizedFetch(`/api/root/r2-logs/bounds?${params.toString()}`, { cache: "no-store" }));
+}
+
 export async function getRootR2LogRecord(logId: string): Promise<unknown> {
   if (!/^local_[a-f0-9]{32}$/.test(logId)) throw new Error("INVALID_R2_LOG_ID");
   return readJson(await rootR2AuthorizedFetch(`/api/root/r2-logs/${encodeURIComponent(logId)}`, { cache: "no-store" }));
@@ -660,6 +675,7 @@ export interface RootR2LogExportQuery {
   device_alias?: string;
   app_version?: string;
   shift_code?: string;
+  cursor?: string;
 }
 
 export interface RootR2LogExportManifest {
@@ -673,6 +689,7 @@ export interface RootR2LogExportManifest {
   chunk_count: number;
   content_bytes: number;
   complete?: boolean;
+  next_cursor?: string | null;
   failures?: string[];
   manifest_url: string;
   chunk_url_template: string;
@@ -1604,6 +1621,7 @@ export async function getAdminAuditHistory(options: {
   query?: string;
   limit?: number;
   offset?: number;
+  cursor?: string;
   days?: number;
   from?: string;
   to?: string;
@@ -1614,6 +1632,7 @@ export async function getAdminAuditHistory(options: {
   });
   if (options.role) params.set("role", options.role);
   if (options.query) params.set("query", options.query);
+  if (options.cursor) params.set("cursor", options.cursor);
   if (options.from && options.to) { params.set("from", options.from); params.set("to", options.to); }
   else params.set("days", String([30, 60, 90].includes(Number(options.days)) ? Number(options.days) : 30));
   return readJson(await authorizedFetch(`/api/admin/audit-history?${params.toString()}`));

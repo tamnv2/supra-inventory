@@ -1287,7 +1287,7 @@ export class InventoryCore {
         "reporting-detail": { path: "/business/admin/reporting-detail", params: ["from", "to", "status", "query", "limit", "offset", "batch_id"] },
         reports: { path: "/business/admin/reports", params: ["limit", "status"] },
         "dashboard-preference": { path: "/business/admin/dashboard-preference", params: [] },
-        "audit-history": { path: "/business/admin/audit-history", manager: true, params: ["role", "query", "limit", "offset"] },
+        "audit-history": { path: "/business/admin/audit-history", manager: true, params: ["role", "query", "from", "to", "limit", "offset", "cursor"] },
         "operational-insights": { path: "/operational/admin/insights", params: ["from", "to"] },
         sla: { path: "/operational/sla", manager: true, params: [] },
         "alert-window": { path: "/notifications/alert-window/reconcile", params: [] },

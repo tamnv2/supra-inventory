@@ -9,10 +9,16 @@ param(
   [switch]$UseAiGrant,
   [string]$AiTokenEnvVar = "SUPRA_AI_LOG_TOKEN",
   [string]$From, [string]$To, [string]$Source, [string]$Severity, [string]$RecordId, [string]$ExportId, [string]$Reason, [string]$OutFile,
-  [string]$DeviceAlias, [string]$AppVersion, [string]$Shift, [int]$Limit = 200
+  [string]$DeviceAlias, [string]$AppVersion, [string]$Shift, [int]$Limit = 200,
+  # -Cursor continues a list without re-reading earlier pages (and resumes a
+  # ROOT export that returned complete=false). -AllPages walks list pages until
+  # the service has no next cursor or the AI record budget is reached.
+  [string]$Cursor, [switch]$AllPages, [int]$MaxPages = 5000
 )
 $ErrorActionPreference = 'Stop'
 if ($BaseUrl -notmatch '^https://') { throw 'BaseUrl must use HTTPS.' }
+if ($AllPages -and $MaxPages -lt 1) { throw 'MaxPages must be at least 1.' }
+if ($AllPages -and ($Limit -lt 1 -or $Limit -gt 200)) { throw 'Limit must be between 1 and 200 when -AllPages is used.' }
 $root = $BaseUrl.TrimEnd("/")
 function Read-AiGrantToken {
   $value = [Environment]::GetEnvironmentVariable($AiTokenEnvVar, "Process")
@@ -35,9 +41,112 @@ if ($UseAiGrant) {
   $headers = @{ 'X-Supra-Log-Capability' = $Capability; Accept = 'application/json' }
   $scope = "$root/api/root/r2-logs"
 }
+function Write-Utf8JsonFile([string]$Path, $Value) {
+  # UTF-8 without BOM works in Windows PowerShell 5.1 as well as PowerShell 7.
+  $encoding = New-Object System.Text.UTF8Encoding($false)
+  $fullPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+  [System.IO.File]::WriteAllText($fullPath, ($Value | ConvertTo-Json -Depth 20), $encoding)
+}
+function Get-JournalListUri([string]$cursorValue, [int]$pageLimit) {
+  $uri = "$scope`?from=$([uri]::EscapeDataString($From))&to=$([uri]::EscapeDataString($To))"
+  if ($Source) { $uri += "&source=$([uri]::EscapeDataString($Source))" }
+  if ($Severity) { $uri += "&severity=$([uri]::EscapeDataString($Severity))" }
+  if ($DeviceAlias) { $uri += "&device_alias=$([uri]::EscapeDataString($DeviceAlias))" }
+  if ($AppVersion) { $uri += "&app_version=$([uri]::EscapeDataString($AppVersion))" }
+  if ($Shift) { $uri += "&shift_code=$([uri]::EscapeDataString($Shift))" }
+  if ($pageLimit -gt 0) { $uri += "&limit=$pageLimit" }
+  if ($cursorValue) { $uri += "&cursor=$([uri]::EscapeDataString($cursorValue))" }
+  return $uri
+}
+function Get-JournalListAllPages([string]$startCursor) {
+  $records = New-Object 'System.Collections.Generic.List[object]'
+  $seen = New-Object 'System.Collections.Generic.HashSet[string]'
+  if ($startCursor) { [void]$seen.Add($startCursor) }
+  $nextCursor = $startCursor
+  $pageLimit = $Limit
+  $pageCount = 0
+  $complete = $false
+  $budgetExhausted = $false
+  $pageInfo = [ordered]@{}
+  while ($true) {
+    $uri = Get-JournalListUri $nextCursor $pageLimit
+    $page = $null
+    $retried = $false
+    while ($true) {
+      try {
+        $page = Invoke-RestMethod -Method Get -Uri $uri -Headers $headers
+        break
+      } catch {
+        # A grant may allow less than the requested page. Retry once at the
+        # remaining grant budget; never request more than the grant allows.
+        $payload = $null
+        if ($_.ErrorDetails -and $_.ErrorDetails.Message) {
+          try { $payload = $_.ErrorDetails.Message | ConvertFrom-Json } catch { $payload = $null }
+        }
+        if ($UseAiGrant -and -not $retried -and $payload -and $payload.error -eq 'AI_GRANT_BUDGET_EXHAUSTED' -and $null -ne $payload.max_records -and $null -ne $payload.used_records) {
+          $remaining = [int]$payload.max_records - [int]$payload.used_records
+          if ($remaining -gt 0 -and $remaining -lt $pageLimit) {
+            $pageLimit = $remaining
+            $uri = Get-JournalListUri $nextCursor $pageLimit
+            $retried = $true
+            continue
+          }
+        }
+        throw
+      }
+    }
+    $pageCount++
+    if ($null -ne $page.records) { foreach ($record in @($page.records)) { [void]$records.Add($record) } }
+    $pageInfo = [ordered]@{}
+    foreach ($property in $page.PSObject.Properties) {
+      if ($property.Name -ne 'records' -and $property.Name -ne 'cursor') { $pageInfo[$property.Name] = $property.Value }
+    }
+    $following = ''
+    if ($null -ne $page.cursor) { $following = [string]$page.cursor }
+    if (-not $following) { $complete = $true; $nextCursor = ''; break }
+    if ($seen.Contains($following)) { throw 'The service returned a cursor that was already seen; stopping instead of looping forever.' }
+    [void]$seen.Add($following)
+    $nextCursor = $following
+    if ($UseAiGrant -and $null -ne $page.max_records -and $null -ne $page.used_records) {
+      $remaining = [int]$page.max_records - [int]$page.used_records
+      if ($remaining -le 0) { $budgetExhausted = $true; break }
+      if ($remaining -lt $pageLimit) { $pageLimit = $remaining }
+    }
+    if ($pageCount -ge $MaxPages) { throw "Reached MaxPages ($MaxPages) with a next cursor still returned; increase -MaxPages to continue." }
+  }
+  $pageInfo['records'] = $records.ToArray()
+  if ($complete) { $pageInfo['cursor'] = $null } else { $pageInfo['cursor'] = $nextCursor }
+  $pageInfo['pages'] = $pageCount
+  $pageInfo['complete'] = $complete
+  if ($UseAiGrant) { $pageInfo['budget_exhausted'] = $budgetExhausted }
+  return [pscustomobject]$pageInfo
+}
 switch ($Action) {
-  'list' { if (-not $From -or -not $To) { throw 'From and To are required.' }; $uri = "$scope`?from=$([uri]::EscapeDataString($From))&to=$([uri]::EscapeDataString($To))"; if ($Source) { $uri += "&source=$([uri]::EscapeDataString($Source))" }; if ($Severity) { $uri += "&severity=$([uri]::EscapeDataString($Severity))" }; if ($DeviceAlias) { $uri += "&device_alias=$([uri]::EscapeDataString($DeviceAlias))" }; if ($AppVersion) { $uri += "&app_version=$([uri]::EscapeDataString($AppVersion))" }; if ($Shift) { $uri += "&shift_code=$([uri]::EscapeDataString($Shift))" }; if ($Limit -gt 0) { $uri += "&limit=$Limit" }; Invoke-RestMethod -Method Get -Uri $uri -Headers $headers }
+  'list' {
+    if (-not $From -or -not $To) { throw 'From and To are required.' }
+    if ($AllPages) { Get-JournalListAllPages $Cursor } else { Invoke-RestMethod -Method Get -Uri (Get-JournalListUri $Cursor $Limit) -Headers $headers }
+  }
   'read' { if (-not $RecordId) { throw 'RecordId is required.' }; Invoke-RestMethod -Method Get -Uri "$scope/$([uri]::EscapeDataString($RecordId))" -Headers $headers }
-  'export' { if (-not $From -or -not $To -or -not $OutFile) { throw 'From, To and OutFile are required.' }; $payload = @{ from = $From; to = $To }; if ($Source) { $payload.source = $Source }; if ($Severity) { $payload.severity = $Severity }; if ($DeviceAlias) { $payload.device_alias = $DeviceAlias }; if ($AppVersion) { $payload.app_version = $AppVersion }; if ($Shift) { $payload.shift_code = $Shift }; $plan = Invoke-RestMethod -Method Post -Uri "$scope/export" -Headers $headers -ContentType 'application/json' -Body ($payload | ConvertTo-Json -Compress); $plan | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $OutFile -Encoding utf8NoBOM; for ($index = 0; $index -lt [int]$plan.chunk_count; $index++) { $chunk = Invoke-RestMethod -Method Get -Uri "$scope/export/$($plan.export_id)/chunk/$index" -Headers $headers; $chunk | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath "$OutFile.chunk-$index.json" -Encoding utf8NoBOM }; Get-Item -LiteralPath $OutFile }
+  'export' {
+    if (-not $From -or -not $To -or -not $OutFile) { throw 'From, To and OutFile are required.' }
+    if ($UseAiGrant -and $Cursor) { throw 'An AI export cannot take a continuation cursor; the service bounds every AI export to the grant.' }
+    $payload = @{ from = $From; to = $To }
+    if ($Source) { $payload.source = $Source }
+    if ($Severity) { $payload.severity = $Severity }
+    if ($DeviceAlias) { $payload.device_alias = $DeviceAlias }
+    if ($AppVersion) { $payload.app_version = $AppVersion }
+    if ($Shift) { $payload.shift_code = $Shift }
+    if ($Cursor) { $payload.cursor = $Cursor }
+    $plan = Invoke-RestMethod -Method Post -Uri "$scope/export" -Headers $headers -ContentType 'application/json' -Body ($payload | ConvertTo-Json -Compress)
+    Write-Utf8JsonFile $OutFile $plan
+    for ($index = 0; $index -lt [int]$plan.chunk_count; $index++) {
+      $chunk = Invoke-RestMethod -Method Get -Uri "$scope/export/$($plan.export_id)/chunk/$index" -Headers $headers
+      Write-Utf8JsonFile "$OutFile.chunk-$index.json" $chunk
+    }
+    if ($null -ne $plan.complete -and $plan.complete -eq $false) {
+      throw "Export is incomplete (complete=false). Saved plan and chunks are only this segment; rerun with -Cursor '$($plan.next_cursor)' to continue."
+    }
+    Get-Item -LiteralPath $OutFile
+  }
   'revoke' { if (-not $ExportId -or -not $Reason) { throw 'ExportId and Reason are required.' }; Invoke-RestMethod -Method Post -Uri "$scope/export/$([uri]::EscapeDataString($ExportId))/revoke" -Headers $headers -ContentType 'application/json' -Body (@{ reason = $Reason } | ConvertTo-Json) }
 }

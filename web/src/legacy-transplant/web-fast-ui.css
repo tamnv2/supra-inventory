@@ -715,6 +715,10 @@ body[data-role="PICKER"] .topbar .header-product h1 {
 }
 
 @media (max-width: 560px) {
+  .topbar .header-user {
+    flex-wrap: wrap;
+  }
+
   .topbar .company-name {
     font-size: 9px !important;
   }
@@ -1847,6 +1851,7 @@ body[data-theme="dark"] select option {
   color: #344054;
   text-align: left;
 }
+.log-row { flex: 0 0 auto; }
 .log-row:hover { background: #f8fafc; }
 .log-row.selected { border-color: #9fc4e2; background: #eaf3fb; }
 .log-row > div { min-width: 0; }

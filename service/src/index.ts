@@ -254,6 +254,15 @@ function r2LogPublicRecord(record: Record<string, unknown>): Record<string, unkn
   return publicRecord;
 }
 
+// Export continuation uses the same stable (received_at, log_id) position as the
+// journal list. A call still caps at ROOT_LOG_LIMITS.maxRecords / maxExportBytes;
+// when it truncates, next_cursor points after the last record actually included.
+function r2LogKeysetCursor(record: Record<string, unknown> | undefined): string | null {
+  const id = String(record?.id || "");
+  const ms = Date.parse(String(record?.received_at || ""));
+  return Number.isFinite(ms) && /^local_[a-f0-9]{32}$/.test(id) ? `k1:${ms}:${id}` : null;
+}
+
 async function r2LogObjectBody(env: Env, record: Record<string, unknown>): Promise<Uint8Array> {
   const objectKey = String(record.object_key || ""); const expected = String(record.content_sha256 || "").toLowerCase();
   if (!env.R2_LOG_ARCHIVE || !/^v2\/[A-Z]+\/[a-f0-9]{32,64}\.json\.gz$/.test(objectKey) || !/^[a-f0-9]{64}$/.test(expected)) throw new Error("R2_OBJECT_UNAVAILABLE");
@@ -2994,19 +3003,39 @@ export default {
         if (!from || !to || !source) return json({ error: "INVALID_R2_EXPORT_QUERY" }, 400);
         const records: Record<string, unknown>[] = [];
         let cursor = "";
+        let maxRecords = 0;
+        let usedRecords = 0;
         for (let pageNo = 0; pageNo < 10; pageNo += 1) {
-          const pageQuery: Record<string, string> = { from, to, source, limit: "200" };
+          if (maxRecords > 0 && usedRecords >= maxRecords) return json({ error: "AI_GRANT_BUDGET_EXHAUSTED", used_records: usedRecords, max_records: maxRecords }, 403);
+          const pageLimit = maxRecords > 0 ? Math.min(200, maxRecords - usedRecords) : 200;
+          const pageQuery: Record<string, string> = { from, to, source, limit: String(pageLimit) };
           if (cursor) pageQuery.cursor = cursor;
-          const page = await coreStatusJson(env, "/runtime-logs/root-r2/ai-read", {
+          let page = await coreStatusJson(env, "/runtime-logs/root-r2/ai-read", {
             method: "POST", headers: { "content-type": "application/json" },
             body: JSON.stringify({ ...pageQuery, token_sha256: tokenHash }),
           });
+          // A grant can legitimately allow fewer than one full page. The Core refuses
+          // a page whose requested limit exceeds the remaining budget, so retry the
+          // first page at the granted remainder instead of rejecting every export of
+          // a small grant. The budget itself is never widened.
+          if (page.status === 403 && page.payload.error === "AI_GRANT_BUDGET_EXHAUSTED" && pageNo === 0 && !records.length) {
+            const retryLimit = Number(page.payload.max_records || 0) - Number(page.payload.used_records || 0);
+            if (Number.isInteger(retryLimit) && retryLimit > 0 && retryLimit < pageLimit) {
+              page = await coreStatusJson(env, "/runtime-logs/root-r2/ai-read", {
+                method: "POST", headers: { "content-type": "application/json" },
+                body: JSON.stringify({ ...pageQuery, limit: String(Math.min(200, retryLimit)), token_sha256: tokenHash }),
+              });
+            }
+          }
           if (page.status !== 200) return json(page.payload, page.status);
           const pageRecords = Array.isArray(page.payload.records) ? page.payload.records as Record<string, unknown>[] : [];
           records.push(...pageRecords);
+          maxRecords = Number(page.payload.max_records || 0);
+          usedRecords = Number(page.payload.used_records || 0);
           const next = String(page.payload.cursor || "");
           if (!next) { cursor = ""; break; }
           cursor = next;
+          if (maxRecords > 0 && usedRecords >= maxRecords) return json({ error: "AI_GRANT_BUDGET_EXHAUSTED", used_records: usedRecords, max_records: maxRecords }, 403);
           if (pageNo === 9) return json({ error: "AI_GRANT_EXPORT_TOO_LARGE" }, 409);
         }
         const chunks: Record<string, unknown>[][] = []; let chunk: Record<string, unknown>[] = []; let chunkBytes = 0; let total = 0;
@@ -3104,6 +3133,17 @@ export default {
         } catch { return json({ error: "R2_MIGRATION_REVOKE_FAILED" }, 503); }
       }
 
+      if (request.method === "GET" && url.pathname === "/api/root/r2-logs/bounds") {
+        try {
+          // Bounds are a read of the same ROOT-only archive, resolved through the
+          // Core index; the UI uses the earliest hit to start its "Tất cả" walk.
+          const capability = await validateRootR2Capability(env, request);
+          const bounds = await coreJson<{ earliest: string | null; latest: string | null }>(env, "/runtime-logs/root-r2/bounds" + url.search);
+          await auditRootR2Log(env, capability, "LIST", crypto.randomUUID(), url.search, 0, 0);
+          return json({ earliest: bounds.earliest || null, latest: bounds.latest || null });
+        } catch (error) { if (error instanceof Response) return error; return json({ error: "R2_LOG_BOUNDS_FAILED" }, 502); }
+      }
+
       if (request.method === "GET" && url.pathname === "/api/root/r2-logs") {
         try {
           const capability = await validateRootR2Capability(env, request); const query = url.search;
@@ -3134,11 +3174,16 @@ export default {
           const deviceAlias = String(body.device_alias || "").trim();
           const appVersion = String(body.app_version || "").trim();
           const shiftCode = String(body.shift_code || "").trim();
+          const incomingCursor = String(body.cursor || "").trim();
+          if (incomingCursor.length > 160) return json({ error: "INVALID_R2_EXPORT_QUERY" }, 400);
           if (!from || !to) return json({ error: "INVALID_R2_EXPORT_QUERY" }, 400);
           const records: Record<string, unknown>[] = [];
-          let cursor = "";
-          for (let pageNo = 0; pageNo < 10; pageNo += 1) {
-            const params = new URLSearchParams({ from, to, limit: "200" });
+          let cursor = incomingCursor;
+          let nextCursor: string | null = null;
+          for (let pageNo = 0; records.length < ROOT_LOG_LIMITS.maxRecords; pageNo += 1) {
+            if (pageNo >= 200) throw new Error("EXPORT_RECORD_LIMIT");
+            const remaining = ROOT_LOG_LIMITS.maxRecords - records.length;
+            const params = new URLSearchParams({ from, to, limit: String(Math.min(200, remaining)) });
             if (source) params.set("source", source);
             if (severity) params.set("severity", severity);
             if (deviceAlias) params.set("device_alias", deviceAlias);
@@ -3151,26 +3196,31 @@ export default {
             if (records.length > ROOT_LOG_LIMITS.maxRecords) throw new Error("EXPORT_RECORD_LIMIT");
             if (!page.cursor) { cursor = ""; break; }
             cursor = String(page.cursor);
-            if (pageNo === 9) throw new Error("EXPORT_RECORD_LIMIT");
+            if (records.length >= ROOT_LOG_LIMITS.maxRecords) { nextCursor = cursor; break; }
           }
           const chunks: Record<string, unknown>[][] = [];
           let chunk: Record<string, unknown>[] = [];
           let chunkBytes = 0;
           let total = 0;
+          const included: Record<string, unknown>[] = [];
           // Verify every object now, but persist only Core-owned metadata. Chunk reads resolve
           // again after revocation checks, so this never builds an export ZIP or full export in memory.
           for (const record of records) {
             const bytes = await r2LogObjectBody(env, record);
-            if (total + bytes.byteLength > ROOT_LOG_LIMITS.maxExportBytes) throw new Error("EXPORT_BYTE_LIMIT");
+            if (total + bytes.byteLength > ROOT_LOG_LIMITS.maxExportBytes) {
+              if (!included.length) throw new Error("EXPORT_BYTE_LIMIT");
+              nextCursor = r2LogKeysetCursor(included[included.length - 1]);
+              break;
+            }
             if (chunk.length && chunkBytes + bytes.byteLength > ROOT_LOG_LIMITS.maxChunkBytes) { chunks.push(chunk); chunk = []; chunkBytes = 0; }
-            chunk.push(record); chunkBytes += bytes.byteLength; total += bytes.byteLength;
+            chunk.push(record); included.push(record); chunkBytes += bytes.byteLength; total += bytes.byteLength;
           }
           if (chunk.length) chunks.push(chunk);
           const exportId = crypto.randomUUID();
           const expiresAt = new Date(Date.now() + ROOT_LOG_LIMITS.maxCapabilityTtlMs).toISOString();
-          const manifest = { version: 2, export_id: exportId, generated_at: new Date().toISOString(), timezone: "Asia/Ho_Chi_Minh", query: { from, to, source, severity, device_alias: deviceAlias, app_version: appVersion, shift_code: shiftCode }, expires_at: expiresAt, selected_records: records.map(r2LogPublicRecord), chunk_count: chunks.length, content_bytes: total, complete: true, failures: [] as string[] };
+          const manifest = { version: 2, export_id: exportId, generated_at: new Date().toISOString(), timezone: "Asia/Ho_Chi_Minh", query: { from, to, source, severity, device_alias: deviceAlias, app_version: appVersion, shift_code: shiftCode, cursor: incomingCursor }, expires_at: expiresAt, selected_records: included.map(r2LogPublicRecord), chunk_count: chunks.length, content_bytes: total, complete: nextCursor === null, next_cursor: nextCursor, failures: [] as string[] };
           await coreJson(env, "/runtime-logs/root-r2/export", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ export_id: exportId, capability_id: capability.capability_id, actor_id: capability.actor_id, expires_at: expiresAt, manifest, chunks }) });
-          await auditRootR2Log(env, capability, "EXPORT", exportId, JSON.stringify({ from, to, source, severity, device_alias: deviceAlias, app_version: appVersion, shift_code: shiftCode }), records.length, total);
+          await auditRootR2Log(env, capability, "EXPORT", exportId, JSON.stringify({ from, to, source, severity, device_alias: deviceAlias, app_version: appVersion, shift_code: shiftCode, cursor: incomingCursor }), included.length, total);
           return json({ ...manifest, manifest_url: "/api/root/r2-logs/export/" + exportId, chunk_url_template: "/api/root/r2-logs/export/" + exportId + "/chunk/{index}" }, 201);
         } catch (error) { if (error instanceof Response) return error; return json({ error: error instanceof Error ? error.message : "R2_EXPORT_FAILED" }, 502); }
       }

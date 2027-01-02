@@ -1571,8 +1571,10 @@ function adminAuditHistory(state: DurableObjectState, url: URL): BusinessResult 
   const to = String(url.searchParams.get("to") || "");
   const fromMs = Date.parse(from);
   const toMs = Date.parse(to);
-  if ((from || to) && (!from || !to || !Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs >= toMs ||
-     toMs - fromMs > 366 * 86_400_000)) {
+  // No artificial history cap here: the caller's exact [from, to) range is one
+  // indexed query on audit_log(created_at), so "Tất cả" can reach every retained
+  // audit row without widening any role permission.
+  if ((from || to) && (!from || !to || !Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs >= toMs)) {
     return { status: 400, payload: { error: "INVALID_AUDIT_DATE_RANGE" } };
   }
   const limit = normalizeReportingLimit(url.searchParams.get("limit"));
@@ -1599,19 +1601,39 @@ function adminAuditHistory(state: DurableObjectState, url: URL): BusinessResult 
     args.push(like, like, like, like, like, like);
   }
   const clause = where.join(" AND ");
+  // Optional stable position for the export walk: newest first by (created_at,
+  // audit_id). Offset paging stays available and keeps its existing 100,000
+  // ceiling; a k1 cursor does not raise any page limit, it only names the last
+  // row so equal timestamps are never skipped and new rows cannot shift pages.
+  const cursorRaw = String(url.searchParams.get("cursor") || "").trim();
+  let auditCursor: { createdAt: string; auditId: string } | null = null;
+  if (cursorRaw) {
+    const cursorMatch = /^k1:(\d{1,16}):([0-9a-fA-F-]{36})$/.exec(cursorRaw);
+    const cursorMs = cursorMatch ? Number(cursorMatch[1]) : NaN;
+    if (!cursorMatch || !Number.isFinite(cursorMs) || cursorMs < 0 || cursorMs > 8_640_000_000_000_000) return { status: 400, payload: { error: "INVALID_AUDIT_CURSOR" } };
+    auditCursor = { createdAt: new Date(cursorMs).toISOString(), auditId: cursorMatch[2] };
+  }
   const totalRow = firstRow(state.storage.sql.exec<SqlRow>(
     "SELECT COUNT(*) AS total FROM audit_log a LEFT JOIN users u ON u.user_id = a.actor_user_id WHERE " + clause,
     ...args,
   ).toArray()) || {};
+  const cursorClause = auditCursor ? " AND (a.created_at < ? OR (a.created_at = ? AND a.audit_id < ?))" : "";
+  const cursorArgs = auditCursor ? [auditCursor.createdAt, auditCursor.createdAt, auditCursor.auditId] : [];
   const rows = state.storage.sql.exec<SqlRow>(
     "SELECT a.audit_id, a.actor_user_id, a.actor_employee_code, " +
     roleExpr + " AS actor_role, " +
     nameExpr + " AS actor_display_name, " +
     "a.action, a.target_type, a.target_id, a.metadata_json, a.created_at " +
     "FROM audit_log a LEFT JOIN users u ON u.user_id = a.actor_user_id " +
-    "WHERE " + clause + " ORDER BY a.created_at DESC, a.audit_id DESC LIMIT ? OFFSET ?",
-    ...args, limit, offset,
-  ).toArray().map((row) => ({
+    "WHERE " + clause + cursorClause + " ORDER BY a.created_at DESC, a.audit_id DESC LIMIT ? OFFSET ?",
+    ...args, ...cursorArgs, limit + 1, auditCursor ? 0 : offset,
+  ).toArray();
+  const visibleRows = rows.slice(0, limit);
+  const lastVisible = visibleRows[visibleRows.length - 1];
+  const nextAuditCursor = rows.length > limit && lastVisible && Number.isFinite(Date.parse(String(lastVisible.created_at || "")))
+    ? `k1:${Date.parse(String(lastVisible.created_at))}:${String(lastVisible.audit_id || "")}`
+    : null;
+  const items = visibleRows.map((row) => ({
     audit_id: String(row.audit_id || ""),
     actor_user_id: String(row.actor_user_id || ""),
     actor_employee_code: row.actor_employee_code == null ? null : String(row.actor_employee_code),
@@ -1626,11 +1648,12 @@ function adminAuditHistory(state: DurableObjectState, url: URL): BusinessResult 
   return {
     status: 200,
     payload: {
-      items: rows,
-      count: rows.length,
+      items,
+      count: items.length,
       total: Number(totalRow.total || 0),
       limit,
-      offset,
+      offset: auditCursor ? 0 : offset,
+      cursor: nextAuditCursor,
       role,
       query,
       days,
