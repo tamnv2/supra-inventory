@@ -46,15 +46,15 @@
   "release_run_id": 44900247227
  },
  "current_governance_work": {
-  "checkpoint_id": "D173-E573",
-  "pr": 1120,
-  "branch": "feat/gd1-journal-web-zip-ai-20270102",
-  "status": "GD1_PR1120_CODE_READY_LOCAL_A_C_PASS__CI_PENDING__BETA_PENDING__D3_OWNER_ROOTH_PENDING",
+  "checkpoint_id": "D173-E574",
+  "pr": 1121,
+  "branch": "docs/gd1-beta-live-20270102",
+  "status": "GD1_D1_D2_PASS_BETA_LIVE_DD7F8C88__D3_OWNER_PENDING",
   "owner_code_approved": true,
   "owner_release_approved": true,
   "field_pass": false,
   "owner_pass": false,
-  "scope": "SUPRA-02 GD1 journal Web/API/CLI, ZIP export and AI log-read access; tests/build, branch->PR->CI->merge and Inventory Beta deploy only after gates. No EXE/APK/OTA, Stable, D172, real-data migration, role/policy/business changes, 429/send schedule/usage/Manager, GD2. D3 real ROOT Beta acceptance remains pending."
+  "scope": "SUPRA-02 GD1 journal Web/API/CLI, ZIP export and AI log-read access. D1/D2 PASS: PR #1120 merged dd7f8c88, official Beta deploy run 53263591054 success, source/bundle readback PASS. D3 real ROOT Beta acceptance remains OWNER_PENDING. No further GĐ1 code. Excludes EXE/APK/OTA, Stable, D172, real-data migration, role/policy/business changes, 429/send schedule/usage/Manager, GD2."
  },
  "web3311_release_candidate": {
   "change_id": "D173-E223",
@@ -164,7 +164,7 @@
   "AGENT193_OWNER_APPROVED_MERGE",
   "AGENT193_RELEASE_PASS_BEFORE_TAG_CHANNEL_READBACK"
  ],
- "main_source_at_reconciliation": "bf27d2e822c4a58be63122ea24a43fb31cbf025d",
+ "main_source_at_reconciliation": "dd7f8c88be9b462c3ad9cfccef594ae3957db8ac",
  "active_implementation": {
   "id": "D173-E208",
   "source_main_sha": "7cb0037af96d57e650bdad371d9b7ffa663f185e",

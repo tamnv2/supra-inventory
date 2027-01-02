@@ -3,20 +3,20 @@
  "project_key": "supra-inventory",
  "source_repo": "tamnv2/supra-inventory",
  "change_id": "D173",
-  "working_branch": "feat/gd1-journal-web-zip-ai-20270102",
-  "pr": 1120,
+  "working_branch": "docs/gd1-beta-live-20270102",
+  "pr": 1121,
  "accepted_base": "D171_LIMITED_OWNER_PASS",
 "last_checkpoint": {
-    "id": "D173-E573",
+    "id": "D173-E574",
     "date_vn": "2027-01-02",
-    "summary": "SUPRA-02 GD1 code is ready on PR #1120 on base bf27d2e: Worker AI grant export budget/continuation and audit range/cursor, Web seven-tab ZIP/AI one-time-token and snapshot fixes, CLI paging, UTF-8 and export continuation. Local A 193/193, B 192/192 and C 88/88 passed, with repository journal regression 53/53. Required CI, merge, official Beta deploy and D3 live ROOT acceptance remain pending.",
-    "status": "PR1120_CODE_READY_LOCAL_A_C_PASS__CI_PENDING__BETA_PENDING__D3_OWNER_ROOTH_PENDING",
-    "branch": "feat/gd1-journal-web-zip-ai-20270102",
-    "pr": 1120,
+    "summary": "SUPRA-02 GD1 D1/D2 PASS: PR #1120 merged as dd7f8c88 and official Beta deploy run 53263591054 succeeded with exact-source readback; local A 193/193, B 192/192 and C 88/88 evidence is complete. The live Beta bundle and routes carry the GĐ1 code. D3 remains OWNER_PENDING pending a real ROOT Beta session and seven-tab/ZIP/AI acceptance; no real AI key was created. Docs/state PR #1121 records E574; no further GĐ1 code is pending.",
+    "status": "D1_D2_PASS_BETA_LIVE_DD7F8C88__D3_OWNER_PENDING",
+    "branch": "docs/gd1-beta-live-20270102",
+    "pr": 1121,
     "field_pass": false,
     "owner_pass": false
   },
- "deployment_gate": "E573_GD1_PR1120_OWNER_AUTHORIZED_CI_MERGE_BETA__D3_ROOTH_PENDING__D172_HOLD__STABLE_OWNER_GATED",
+ "deployment_gate": "E574_GD1_D1_D2_PASS_BETA_LIVE_DD7F8C88__D3_OWNER_PENDING__D172_HOLD__STABLE_OWNER_GATED",
  "entries": [
   {
    "id": "D173-E001",
@@ -12987,8 +12987,30 @@
     "pr": 1120,
     "field_pass": false,
     "owner_pass": false
+  },
+  {
+    "id": "D173-E574",
+    "date_vn": "2027-01-02",
+    "kind": "STATUS",
+    "topic": "SUPRA-02 GD1 PR #1120 merged, Beta live at dd7f8c88, D3 Owner ROOT pending",
+    "status": "D1_D2_PASS_BETA_LIVE_DD7F8C88__D3_OWNER_PENDING",
+    "owner_approval": true,
+    "facts": [
+      "D1 PASS: PR #1120 reached required CI on head 855b1cc6 after the E573 ops/project-state.json coupling fix resolved the initial head 852efd7d continuity failure; final authority and continuity passed. The final PR head also passed web-service, log-only-source, scope-and-types, check, source-only, source-contract, compatibility, source-check, safe-read-only-source, d166-worker-usage, meal-guard, verify-vps-auth, agent-schedule, android-debug-contracts, firestore-rules-emulator, rtdb-security, agent-native, android-native and firestore-transaction-integration. PR #1120 merged as dd7f8c88be9b462c3ad9cfccef594ae3957db8ac at 2027-01-02T07:01:33Z; main push authority and continuity also passed.",
+      "Ten non-required jobs remain failed with the known set already documented before GD1: code-only, code-only-contracts, compare-contracts, native-agent196, relay, scoped-auth, source-and-d172, source-sql-auth-and-d172, ui-source and verify-hy1. They are not required checks and are not new GD1 regressions; required and scoped GD1 jobs are green.",
+      "D2 PASS: no gate, marker, allowlist or authorization file was edited. The official deploy-r2-log-beta.yml workflow was dispatched from main with the recorded Owner marker and exact merged SHA. Run 53263591054 completed success at dd7f8c88; the 'Read back Worker and private bucket' step passed. Pre-deploy baseline was /health source_commit bf27d2e, bundle index-BavSXIz1.js without the new markers, and /api/root/r2-logs/bounds 404. Post-deploy independent readback: /health status ok, environment beta, storage ok, missing_bindings empty, source_commit dd7f8c88; served bundle index-BMIEBTtF.js contains /api/root/r2-logs/bounds, next_cursor and the audit ZIP note; /api/ai/r2-logs, /api/root/r2-logs/ai-grants and /api/root/r2-logs/bounds return 401 without auth.",
+      "Local evidence before the code commit: A 193/193, B 192/192 including 14 ZIPs (Python checked=14 failed=0 skipped=0), C 88/88; repository journal 53/53, service group 26 pass/0 fail plus Worker lifecycle 4/4 with --experimental-transform-types; Web/service typecheck and Web build PASS. No product code changed after head 852efd7d. tests/d173-e034-release-gate.test.mjs:53 fails identically on clean base bf27d2e and was not touched.",
+      "D3 remains OWNER_PENDING: no live ROOT Beta session is available to this agent and no real AI key was created. Owner action is to open the Beta journal with ROOT, verify seven tabs at 1366x768 and 390x844, ZIP six data tabs with missing/extra/duplicate/wrong-hash=0, and AI/CLI readback. FIELD and OWNER PASS are not claimed.",
+      "Docs/state PR #1121 on branch docs/gd1-beta-live-20270102 records E574 and the release receipt on base dd7f8c88; it changes no product/runtime code. No EXE/APK/OTA, Stable, D172, real-data migration, role/policy/business changes, 429/quiet hours/schedule/usage/Manager or GD2 action was taken. Stop after GD1."
+    ],
+    "next_action": "Owner opens the Beta journal with a real ROOT session, verifies seven tabs at 1366x768 and 390x844, ZIP six data tabs and AI/CLI; if no ROOT session is available D3 remains OWNER_PENDING. No further GD1 code is pending.",
+    "evidence": "PR #1120 and #1121; deploy run 53263591054; Owner-local GD1 evidence and post-deploy readback outside repo; docs/R2_JOURNAL_7TABS_20270102.md",
+    "branch": "docs/gd1-beta-live-20270102",
+    "pr": 1121,
+    "field_pass": false,
+    "owner_pass": false
   }],
- "resume": {
+  "resume": {
   "approved": [
    "E573 Owner authorizes SUPRA-02 GD1 Web/API/CLI journal, ZIP and AI log-read access, tests/build, branch->PR->CI->merge and Inventory Beta deploy through the official workflow after gates; excludes EXE/APK/OTA, Stable, D172, real-data migration, role/policy/business changes, 429/send schedule/usage/Manager, GD2.",
    "E165 Owner 08/11: implement/release Agent174 no tray-induced WebView2 restart; Agent usage 00-24 with no 00-06 sync; GitHub 05:30 read-only business-day usage.",
@@ -13070,14 +13092,15 @@
    "D173-E291 PR993 working frontend candidate Web3.3.25: exact PickPack Office CSS source copied; all 19 Inventory legacy CSS imports removed; new sidebar/topbar/login and D173 CSS adaptation; real Inventory handlers preserved at source level.",
    "D173-E292 exact source c4490a2d Web build + Chromium real app 6/6 + D172 isolation/regression PASS; separate authority/state guard pass; four scoped CI runs pinned in auth.",
    "D173-E293 2026-11-21 Production Web3.3.25 exact main b566f532, push Worker/Web run 44893780330 attempt1 SUCCESS; live official domain GET/health HTTP200 source match, SQLite17/17 operational7/7, Auth/API/OAuth/PDA smoke PASS; FIELD/OWNER pending.",
-   "D173-E542 official Agent Lite 1.0.0 RELEASE PASS, publication PR1021/main 6cffaa2c, run48984611891, exact EXE and independent OTA readback PASS; field/usage/owner pending."
+   "D173-E542 official Agent Lite 1.0.0 RELEASE PASS, publication PR1021/main 6cffaa2c, run48984611891, exact EXE and independent OTA readback PASS; field/usage/owner pending.",
+   "D173-E574 SUPRA-02 GD1 D1/D2 PASS: PR #1120 merged dd7f8c88, official Beta deploy run 53263591054 success, source/bundle readback PASS; D3 ROOT Beta acceptance OWNER_PENDING."
   ],
   "in_progress": [
-   "D173-E573 SUPRA-02 GD1: PR #1120 open on base bf27d2e; authority/continuity and related CI, merge and Beta deploy pending.",
-   "D3 real ROOT Beta acceptance awaits a live ROOT session; local A-C evidence is complete."
+   "D173-E574 SUPRA-02 GD1: D1/D2 PASS, Beta live at dd7f8c88; D3 Owner ROOT Beta acceptance remains OWNER_PENDING.",
+   "Docs/state PR #1121 records the release and D3 pending; no further GD1 code is pending."
   ],
   "pending_approval": [
-   "E573 GD1 field/Owner acceptance remains pending; the Owner Beta deploy authorization is only for the gated official workflow, not FIELD or OWNER PASS.",
+   "E574 D3 Owner ROOT Beta acceptance remains pending; no FIELD or OWNER PASS is inferred.",
    "E165 2h log cadence 06/08/10/12/14/16/18/20/22/00; Web-to-Service buffered delivery and Service automatic Drive archive; NO LOG CODE until Owner chooses.",
    "Any E109 production/main merge/Worker-Web-APK/OTA/provider update requires a later explicit Owner release instruction.",
    "E108 P1-P4 integrated Cloudflare DO optimization design; no selected application implementation or deployment approval.",
@@ -13094,14 +13117,13 @@
   ],
   "blocked": [
    "No live ROOT Beta session is available to this agent and no real AI key may be created; D3 remains OWNER_PENDING until the Owner performs the ROOT acceptance or provides an authorized path.",
-   "PR #1120 required CI and merge/Beta deployment are not yet complete; no technical code blocker is known."
+   "No technical code blocker is known; D1/D2 are PASS."
   ],
   "next_actions": [
-   "Wait for PR #1120 required authority/continuity and related CI; fix only in-scope failures, then merge after green.",
-   "Dispatch official deploy-r2-log-beta.yml from main with the recorded Owner marker and exact merged SHA; verify /health source_commit, served Web assets and AI/CLI endpoint readback.",
-   "Owner opens the Beta journal with ROOT and verifies seven tabs at 1366x768 and 390x844, ZIP six data tabs and AI/CLI; otherwise record D3 OWNER_PENDING."
+   "Owner opens the Beta journal with a real ROOT session and verifies seven tabs at 1366x768 and 390x844, ZIP six data tabs with missing/extra/duplicate/wrong-hash=0, and AI/CLI.",
+   "If the Owner has no ROOT session, keep D3 OWNER_PENDING and stop GD1; no further source or deploy action is pending."
   ],
-  "release_boundary": "E573_GD1_PR1120_OWNER_AUTHORIZED_CI_MERGE_BETA__D3_ROOTH_PENDING__D172_HOLD__STABLE_OWNER_GATED",
+  "release_boundary": "E574_GD1_D1_D2_PASS_BETA_LIVE_DD7F8C88__D3_OWNER_PENDING__D172_HOLD__STABLE_OWNER_GATED",
   "pending": []
  },
  "d173_e089": {
