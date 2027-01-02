@@ -88,7 +88,13 @@ test("active runtime maintenance never schedules a Drive archive writer", () => 
 
 test("v2 receipts fail closed when the submitted client payload hash is wrong", () => {
   const service = read("service/src/runtime-logs.ts");
-  assert.match(service, /sha256Hex\(JSON\.stringify\(body\.payload \?\? null\)\) !== clientContentSha256/);
+  // #1110 replaced the canonical-JSON-only comparison with a sealed-payload
+  // verifier that also accepts the raw member bytes the client actually sealed.
+  // The requirement did not change: a wrong hash must still fail closed.
+  assert.match(service, /verifySealedPayloadHash\(rawBodyText, body\.payload \?\? null, clientContentSha256\)/);
+  assert.match(service, /if \(verdict === "MISMATCH"\) throw new Error\("RUNTIME_LOG_CONTENT_HASH_MISMATCH"\)/);
+  assert.match(service, /if \(verdict === "AMBIGUOUS"\) throw new Error\("RUNTIME_LOG_PAYLOAD_MEMBER_AMBIGUOUS"\)/);
+  assert.match(service, /payloadHashMatched = verdict === "RAW_MEMBER" \|\| verdict === "CANONICAL_JSON"/);
   assert.match(service, /RUNTIME_LOG_CONTENT_HASH_MISMATCH/);
 });
 

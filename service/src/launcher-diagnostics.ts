@@ -1,4 +1,5 @@
 import { uploadRuntimeLog } from "./runtime-logs";
+import { createUploadLimiter, WORKER_DEVICE_LIMITER, type UploadLimiterTicket } from "./log-upload-limiter";
 
 interface LauncherDiagnosticEnv {
   APP_ENV: string;
@@ -18,7 +19,7 @@ const BOUNDARY_RE = /^launcher:[a-f0-9]{12,64}:\d{4}-\d{2}-\d{2}(?::[a-z0-9._-]{
 const MAX_LAUNCHER_EVENTS = 180;
 const MAX_BODY_CHARS = 160_000;
 const LAUNCHER_SENSITIVE_KEY = /authorization|bearer|token|password|passwd|otp|pin|passcode|totp|secret|private|credential|api.?key|refresh|cookie|signing|keystore|employee|full_name|display_name|contractor|mnv|imei|meid|serial|ssid|bssid|ip_address/i;
-const lastUploadByDevice = new Map<string, number>();
+const launcherUploadLimiter = createUploadLimiter(30_000);
 
 function vietnamDateKey(date = new Date()): string {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -330,27 +331,27 @@ async function processLauncherDiagnosticLog(
   }
 
   const now = Date.now();
-  const previous = lastUploadByDevice.get(deviceKey) || 0;
-  if (now - previous < 30_000) {
-    const retryAfterSeconds = Math.max(1, Math.ceil((30_000 - (now - previous)) / 1000));
+  // Reserve while the upload runs; arm the window only once it really completed.
+  // A failed attempt must not answer the honest retry with 429.
+  const decision = launcherUploadLimiter.begin(deviceKey, now);
+  if (!decision.allowed) {
     return json(
-      { error: "LAUNCHER_LOG_RATE_LIMITED", retry_after_seconds: retryAfterSeconds },
+      {
+        error: "LAUNCHER_LOG_RATE_LIMITED",
+        source: WORKER_DEVICE_LIMITER,
+        retry_after_seconds: decision.retryAfterSeconds,
+      },
       429,
-      { "retry-after": String(retryAfterSeconds) },
+      { "retry-after": String(decision.retryAfterSeconds) },
     );
   }
-  lastUploadByDevice.set(deviceKey, now);
-  if (lastUploadByDevice.size > 512) {
-    const cutoff = now - 12 * 60 * 60_000;
-    for (const [key, seenAt] of lastUploadByDevice) {
-      if (seenAt < cutoff) lastUploadByDevice.delete(key);
-    }
-  }
+  const uploadTicket = decision.ticket as UploadLimiterTicket;
 
   const events = (Array.isArray(payload.events) ? payload.events.slice(0, 180) : []).map((ev) => sanitizeLauncherValue(ev));
   const summary = sanitizeLauncherValue(record(payload.summary)) as Record<string, unknown>;
   const { archiveDateVn, eventTimeUnverified } = resolveLauncherArchiveMeta(payload, now);
 
+  let uploaded = false;
   try {
    const result = await uploadRuntimeLog(
       env,
@@ -405,6 +406,7 @@ async function processLauncherDiagnosticLog(
         },
       }, receiptV2,
     );
+    uploaded = true;
     if (!receiptV2) {
       return json({
         status: "BUFFERED",
@@ -456,6 +458,9 @@ async function processLauncherDiagnosticLog(
       return json({ error: "LAUNCHER_LOG_BUFFER_UNAVAILABLE" }, 503);
     }
     return json({ error: "LAUNCHER_LOG_UPLOAD_FAILED" }, 502);
+  } finally {
+    if (uploaded) launcherUploadLimiter.complete(uploadTicket, Date.now());
+    else launcherUploadLimiter.abort(uploadTicket);
   }
 }
 
