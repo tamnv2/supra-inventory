@@ -8214,18 +8214,18 @@
     "protocol": "docs/CHANGE_CONTINUITY_PROTOCOL.md",
     "current_change_id": "D173",
     "journal": "ops/change-continuity/D173.json",
-    "working_branch": "docs/gd1-beta-live-20270102",
-    "pr": 1121,
-    "latest_checkpoint_id": "D173-E574",
+    "working_branch": "fix/gd1-d41-journal-ui-20270102",
+    "pr": 1122,
+    "latest_checkpoint_id": "D173-E575",
     "checkpoint_date_vn": "2027-01-02",
     "capture_policy": "AGGREGATE_ALL_MATERIAL_FACTS_IN_ATOMIC_BATCH__VERIFY_READBACK__NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
-    "owner_release_gate": "E574_GD1_D1_D2_PASS_BETA_LIVE_DD7F8C88__D3_OWNER_PENDING__D172_HOLD__STABLE_OWNER_GATED",
+    "owner_release_gate": "E575_GD1_D41_JOURNAL_UI_PR1122__LOCAL_PASS__BETA_PENDING__D42_DEFERRED",
     "repo_not_available": "REPO_NOT_VERIFIED__NO_INFERRED_STATUS_OR_MUTATION",
     "write_not_available": "CHECKPOINT_NOT_SAVED__DO_NOT_CLAIM_DURABLE",
-    "working_pr": 1121,
-    "active_working_branch": "docs/gd1-beta-live-20270102",
-    "working_pr_lifecycle": "GD1_D1_D2_PASS_BETA_LIVE_DD7F8C88__D3_OWNER_PENDING",
+    "working_pr": 1122,
+    "active_working_branch": "fix/gd1-d41-journal-ui-20270102",
+    "working_pr_lifecycle": "GD1_D41_PR1122_LOCAL_PASS_90_OF_90__CI_PENDING__BETA_PENDING__D42_DEFERRED",
     "cleanup_branch": "chore/d173-e540-cancellation-receipt"
   },
   "d167_web_visual_layout_20261012": {
@@ -17759,5 +17759,32 @@
       "owner_action": "Open Beta as ROOT; verify 7 tabs at 1366x768 and 390x844; ZIP 6 data tabs with missing/extra/dup/wrong-hash=0; AI/CLI readback"
     },
     "next_action": "Owner opens the Beta journal with a real ROOT session, verifies 7 tabs at 1366x768 and 390x844, ZIP six data tabs with missing/extra/duplicate/wrong-hash=0, and AI/CLI; otherwise D3 remains OWNER_PENDING. No further GĐ1 code is pending."
+  },
+  "gd1_d41_journal_ui_20270102": {
+    "pr": 1122,
+    "branch": "fix/gd1-d41-journal-ui-20270102",
+    "base_sha": "23e4d2716531856c39c84546e4a89e3b9a086d6a",
+    "scope": "D4.1 Journal UI layout, 7-tab stability, 3 date modes on 6 tabs, compact filters/status, audit dedup, AI grant checkbox grid and 2-line name/ID, mobile non-sticky tabs and back button",
+    "status": "LOCAL_PASS_90_OF_90__BETA_PENDING__OWNER_PENDING",
+    "local_verification": {
+      "typecheck": "PASS",
+      "web_build": "PASS",
+      "journal_unit_tests": "PASS",
+      "git_diff_check": "PASS",
+      "playwright_before": "34/58 FAIL",
+      "playwright_after": "90/90 PASS (7 tabs x 1366x768 and 390x844, fake data)"
+    },
+    "deferred_to_d42": [
+      "received_at vs generated_at delta",
+      "Worker labeled Trình duyệt (journalSourceBadge unchanged)",
+      "UNKNOWN metadata source"
+    ],
+    "not_claimed": [
+      "D3 full Owner acceptance",
+      "GD1 full acceptance",
+      "D4.2 issues fixed",
+      "real ROOT Beta UI check complete",
+      "EXE/APK/OTA, Stable, D172, 429, usage, GD2"
+    ]
   }
 }
