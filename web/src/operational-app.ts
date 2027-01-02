@@ -3483,7 +3483,7 @@ function renderLogs(): string {
             </tr>`;
             }).join("") : `<tr><td colspan="9" class="ops-empty">Chưa cấp quyền AI đọc log nào.</td></tr>`}
           </tbody></table></div>
-          <p class="muted ai-grant-note">Khóa AI chỉ đọc R2 đã che (không gồm Log thao tác); khóa cũ giữ nguyên giới hạn gốc; thu hồi và thay khóa áp cả bản xuất.</p>
+          <p class="muted ai-grant-note">Chỉ đọc 5 nguồn R2 đã che, trừ Log thao tác; giữ hạn khóa cũ; thu hồi/thay áp bản xuất.</p>
         ` : `<p class="notice danger">Chỉ ROOT thực được xem quản trị quyền AI đọc log.</p>`}
       </article>
     ` : ""}

@@ -927,6 +927,8 @@ export class ApiError extends Error {
     public readonly status: number,
     public readonly code: string,
     message: string,
+    public readonly retryAfterHeader: string | null = null,
+    public readonly retryAfterSeconds: number | null = null,
   ) {
     super(message);
     this.name = "ApiError";
@@ -971,7 +973,18 @@ export async function readJson<T>(response: Response): Promise<T> {
   }
   if (intent && payload && typeof payload === "object") settleIntent(intent, response.status);
   if (!response.ok) {
-    throw new ApiError(response.status, String(payload.error || `HTTP_${response.status}`), payload.message || payload.error || `HTTP ${response.status}`);
+    const retryAfterHeader = response.headers.get("retry-after");
+    const rawRetryAfterSeconds = (payload as { retry_after_seconds?: unknown }).retry_after_seconds;
+    const retryAfterSeconds = typeof rawRetryAfterSeconds === "number" && Number.isFinite(rawRetryAfterSeconds)
+      ? rawRetryAfterSeconds
+      : null;
+    throw new ApiError(
+      response.status,
+      String(payload.error || `HTTP_${response.status}`),
+      payload.message || payload.error || `HTTP ${response.status}`,
+      retryAfterHeader,
+      retryAfterSeconds,
+    );
   }
   return payload;
 }

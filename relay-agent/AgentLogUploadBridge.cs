@@ -33,6 +33,8 @@ namespace SupraInventoryRelayAgent
         private readonly DateTime _processStartedLocal = DateTime.Now;
         private long _lastSealWrittenBytes;
         private DateTime _nextUploadAttemptUtc = DateTime.MinValue;
+        internal Func<DateTime> UtcNowProvider = () => DateTime.UtcNow;
+        internal Func<AgentSession, Dictionary<string, object>, UploadAttempt> TransportOverride = null;
         private int _uploadInFlight;
         private int _uploadFailureStreak;
         private DateTime _lastUploadSuccessLocal = DateTime.MinValue;
@@ -62,7 +64,31 @@ namespace SupraInventoryRelayAgent
         // re-armed once for the next VN 05:00 normal turn, with no retry inside the
         // window. Everything else in this class (durable sealing, ACK/receipt
         // handling, pruning and local log viewing) keeps working as before.
-        private enum UploadAttempt { Sent, Failed, QuietHoursDeferred, RateLimited }
+        internal enum UploadAttempt { Sent, Failed, QuietHoursDeferred, RateLimited }
+
+        private DateTime UtcNow()
+        {
+            return UtcNowProvider != null ? UtcNowProvider() : DateTime.UtcNow;
+        }
+
+        private bool IsRetryStateOrTempFile(string path)
+        {
+            var name = Path.GetFileName(path);
+            if (string.IsNullOrEmpty(name)) return true;
+            if (string.Equals(name, "retry-state.json", StringComparison.OrdinalIgnoreCase)) return true;
+            if (name.StartsWith("retry-state.json.", StringComparison.OrdinalIgnoreCase) &&
+                name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)) return true;
+            if (name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
+        private string[] ListPendingBundleFiles()
+        {
+            if (!Directory.Exists(_pendingDir)) return new string[0];
+            return Directory.GetFiles(_pendingDir, "*.json")
+                .Where(path => !IsRetryStateOrTempFile(path))
+                .ToArray();
+        }
 
         internal AgentLogUploadBridge(
             Func<AgentSession> sessionProvider,
@@ -126,7 +152,7 @@ namespace SupraInventoryRelayAgent
             if (!string.Equals(_lastScheduledSlot, slot, StringComparison.Ordinal)) return true;
             return _scheduledRetryAttempts < MaxTimedAttemptsPerSlot &&
                    _nextUploadAttemptUtc != DateTime.MinValue &&
-                   DateTime.UtcNow >= _nextUploadAttemptUtc;
+                   UtcNow() >= _nextUploadAttemptUtc;
         }
 
         internal void TryQueueScheduledSnapshot()
@@ -142,9 +168,13 @@ namespace SupraInventoryRelayAgent
                 {
                     _lastScheduledSlot = slot;
                     _scheduledRetryAttempts = 0;
-                    _uploadFailureStreak = 0;
-                    _nextUploadAttemptUtc = DateTime.MinValue;
                     SealFromCheckpoint("checkpoint", "SCHEDULE_BOUNDARY=" + slot.Substring(9));
+                    if (_nextUploadAttemptUtc != DateTime.MinValue && UtcNow() < _nextUploadAttemptUtc)
+                    {
+                        _log("AGENT LOG scheduled=" + slot + " attempt=0 transport=DEFERRED_RATE_LIMIT" +
+                            " next_retry=" + _nextUploadAttemptUtc.ToString("O", CultureInfo.InvariantCulture));
+                        return;
+                    }
                 }
                 else _scheduledRetryAttempts++;
                 var session = SafeSession();
@@ -167,7 +197,7 @@ namespace SupraInventoryRelayAgent
         {
             return _scheduledRetryAttempts < MaxTimedAttemptsPerSlot &&
                 _nextUploadAttemptUtc != DateTime.MinValue &&
-                DateTime.UtcNow >= _nextUploadAttemptUtc;
+                UtcNow() >= _nextUploadAttemptUtc;
         }
 
         internal void TryQueueManualSnapshot()
@@ -243,7 +273,7 @@ namespace SupraInventoryRelayAgent
             try
             {
                 if (Directory.Exists(_pendingDir))
-                    pending = Directory.GetFiles(_pendingDir, "*.json").Length;
+                    pending = ListPendingBundleFiles().Length;
             }
             catch { }
             var last = _lastUploadSuccessLocal == DateTime.MinValue
@@ -426,7 +456,7 @@ namespace SupraInventoryRelayAgent
         private void TryFlushPending(AgentSession session)
         {
             if (!UsableSession(session)) return;
-            if (_nextUploadAttemptUtc != DateTime.MinValue && DateTime.UtcNow < _nextUploadAttemptUtc) return;
+            if (_nextUploadAttemptUtc != DateTime.MinValue && UtcNow() < _nextUploadAttemptUtc) return;
             if (Interlocked.CompareExchange(ref _uploadInFlight,1,0)!=0) return;
             try
             {
@@ -435,7 +465,7 @@ namespace SupraInventoryRelayAgent
             try
             {
                 Directory.CreateDirectory(_pendingDir);
-                files = Directory.GetFiles(_pendingDir, "*.json")
+                files = ListPendingBundleFiles()
                     .Select(path => new
                     {
                         Path = path,
@@ -571,9 +601,17 @@ namespace SupraInventoryRelayAgent
             return targetUtc;
         }
 
+        private void SetNextUploadAttemptNotEarlierThan(DateTime candidateUtc)
+        {
+            var clamped = ClampOutOfQuietHours(candidateUtc);
+            if (_nextUploadAttemptUtc == DateTime.MinValue || clamped > _nextUploadAttemptUtc)
+                _nextUploadAttemptUtc = clamped;
+        }
+
         private DateTime ParseRateLimitRetryUtc(HttpWebResponse response, string responseText, int streak, DateTime utcNow)
         {
             var bestUtc = DateTime.MinValue;
+            var maxSafeUtc = DateTime.MaxValue.AddDays(-1);
             if (response != null)
             {
                 var header = response.Headers["Retry-After"];
@@ -584,15 +622,16 @@ namespace SupraInventoryRelayAgent
                     DateTime parsedDate;
                     if (long.TryParse(header, NumberStyles.Integer, CultureInfo.InvariantCulture, out seconds) && seconds > 0)
                     {
-                        var candidate = utcNow.AddSeconds(Math.Min(21600, seconds));
+                        var maxAddSeconds = Math.Max(0.0, (maxSafeUtc - utcNow).TotalSeconds);
+                        var safeSeconds = Math.Min((double)seconds, maxAddSeconds);
+                        var candidate = utcNow.AddSeconds(safeSeconds);
                         if (candidate > bestUtc) bestUtc = candidate;
                     }
                     else if (DateTime.TryParse(header, CultureInfo.InvariantCulture,
                                  DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out parsedDate) &&
                              parsedDate > utcNow)
                     {
-                        var capped = utcNow.AddHours(6);
-                        var candidate = parsedDate > capped ? capped : parsedDate;
+                        var candidate = parsedDate > maxSafeUtc ? maxSafeUtc : parsedDate;
                         if (candidate > bestUtc) bestUtc = candidate;
                     }
                 }
@@ -608,13 +647,17 @@ namespace SupraInventoryRelayAgent
                         long.TryParse(Convert.ToString(raw, CultureInfo.InvariantCulture), NumberStyles.Integer, CultureInfo.InvariantCulture, out bodySeconds) &&
                         bodySeconds > 0)
                     {
-                        var candidate = utcNow.AddSeconds(Math.Min(21600, bodySeconds));
+                        var maxAddSeconds = Math.Max(0.0, (maxSafeUtc - utcNow).TotalSeconds);
+                        var safeSeconds = Math.Min((double)bodySeconds, maxAddSeconds);
+                        var candidate = utcNow.AddSeconds(safeSeconds);
                         if (candidate > bestUtc) bestUtc = candidate;
                     }
                 }
                 catch { }
             }
             if (bestUtc <= utcNow) bestUtc = ComputeBackoffUtc(streak, utcNow);
+            if (_nextUploadAttemptUtc != DateTime.MinValue && _nextUploadAttemptUtc > bestUtc)
+                bestUtc = _nextUploadAttemptUtc;
             return ClampOutOfQuietHours(bestUtc);
         }
 
@@ -622,14 +665,14 @@ namespace SupraInventoryRelayAgent
         {
             // Keep failed sealed data on disk; capped exponential backoff with jitter.
             _uploadFailureStreak = Math.Min(8, _uploadFailureStreak + 1);
-            _nextUploadAttemptUtc = ComputeBackoffUtc(_uploadFailureStreak, DateTime.UtcNow);
+            SetNextUploadAttemptNotEarlierThan(ComputeBackoffUtc(_uploadFailureStreak, UtcNow()));
             SaveRetryState();
         }
 
         private void RegisterRateLimit(HttpWebResponse response, string responseText)
         {
             _uploadFailureStreak = Math.Min(8, _uploadFailureStreak + 1);
-            _nextUploadAttemptUtc = ParseRateLimitRetryUtc(response, responseText, _uploadFailureStreak, DateTime.UtcNow);
+            SetNextUploadAttemptNotEarlierThan(ParseRateLimitRetryUtc(response, responseText, _uploadFailureStreak, UtcNow()));
             SaveRetryState();
             _log("AGENT LOG upload=DEFER reason=HTTP_429 next_retry=" +
                  _nextUploadAttemptUtc.ToString("O", CultureInfo.InvariantCulture));
@@ -641,7 +684,7 @@ namespace SupraInventoryRelayAgent
         {
             var vnZone = TimeZoneInfo.FindSystemTimeZoneById("SE Asia Standard Time");
             var vnOpen = TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(openUtc, DateTimeKind.Utc), vnZone);
-            _nextUploadAttemptUtc = NextStaggeredMorningSlotUtc(vnOpen, _instanceId);
+            SetNextUploadAttemptNotEarlierThan(NextStaggeredMorningSlotUtc(vnOpen, _instanceId));
             SaveRetryState();
             _log("AGENT LOG upload=DEFER reason=QUIET_HOURS_VN_0000_0500 next_retry=" +
                  _nextUploadAttemptUtc.ToString("O", CultureInfo.InvariantCulture));
@@ -658,6 +701,7 @@ namespace SupraInventoryRelayAgent
                 DeferQuietHours(quietOpenUtc);
                 return UploadAttempt.QuietHoursDeferred;
             }
+            if (TransportOverride != null) return TransportOverride(session, bundle);
 
             var url = AgentConfig.ApiBaseUrl.TrimEnd('/') + "/api/agent/logs/upload";
             Uri parsed;
@@ -762,7 +806,7 @@ namespace SupraInventoryRelayAgent
             try
             {
                 if (!Directory.Exists(_pendingDir)) return;
-                foreach (var path in Directory.GetFiles(_pendingDir, "*.json"))
+                foreach (var path in ListPendingBundleFiles())
                 {
                     try
                     {

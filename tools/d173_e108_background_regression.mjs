@@ -130,7 +130,8 @@ assert.equal(maintenanceCalls.length, 3); assert.equal(maintenanceCalls[0][0], "
 let encodedBodies = 0;
 class CountedResponse extends Response { constructor(...args) { super(...args); encodedBodies++; } }
 class FixedDate extends Date { static now() { return 1793491200000; } }
-const runtimeCore = load("service/src/runtime-logs-core.ts", {}, { Response: CountedResponse, Date: FixedDate });
+const r2AiGrant = load("service/src/r2-ai-grant.ts", {}, { Date: FixedDate });
+const runtimeCore = load("service/src/runtime-logs-core.ts", { "./r2-ai-grant": r2AiGrant }, { Response: CountedResponse, Date: FixedDate });
 const longContent = "x".repeat(192_000);
 const rows = Array.from({ length: 20 }, (_, i) => ({ log_id: "local_" + String(i).padStart(32, "0"),
   filename: "fixture" + i, source: "ANDROID", severity: "INFO", generated_at: "2026-11-01T00:00:00Z",
