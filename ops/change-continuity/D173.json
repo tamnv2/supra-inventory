@@ -7,11 +7,11 @@
   "pr": 1089,
  "accepted_base": "D171_LIMITED_OWNER_PASS",
  "last_checkpoint": {
-    "id": "D173-E571",
+    "id": "D173-E572",
     "date_vn": "2027-01-02",
-    "summary": "PR #1112 carries the R2 journal seven tabs, restores the ROOT-only R2 read baseline the head had widened, makes the list page across every window of the chosen range, splits an over-cap window for the ZIP instead of reporting it missing, and adds the server-backed AI log-read grant with a scoped AI read API and CLI mode. Local typecheck, build and the new behaviour tests pass; the only red local test also fails on base b416607e. Merge and the guarded Beta redeploy remain.",
-    "status": "PR1112_CODE_READY__ROOT_BASELINE_RESTORED__JOURNAL_PAGING_AND_ZIP_FIXED__AI_GRANT_ADDED__NOT_MERGED",
-    "branch": "feat/journal-r2-7tabs-20270102",
+    "summary": "PR #1112 is merged as main 3f5d79aa and Beta is live at that SHA through deploy run 53230816246: the R2 journal now shows seven tabs with the ROOT-only read baseline, pages across every window of the chosen range, splits an over-cap window for the ZIP, and exposes a server-backed AI log-read grant with a scoped AI API and CLI mode. Live /health, the served bundle and the new 401 AI routes were read back. Device acceptance, a live ROOT session and the remaining quiet-hours and 429 scope are still open.",
+    "status": "BETA_LIVE_3F5D79AA__RUN_53230816246_READBACK_PASS__ROOT_ONLY_READ__AI_GRANT_ADMIN_LIVE",
+    "branch": "docs/journal-7tabs-beta-live-20270102",
   "pr": 1112,
   "field_pass": false,
   "owner_pass": false
@@ -12941,6 +12941,27 @@
     "next_action": "Merge PR #1112 when required authority and continuity pass on the new head, then redeploy Beta with the official deploy-r2-log-beta.yml dispatch using the recorded Owner marker plus the exact main SHA, and verify /health source_commit and the referenced JS asset.",
     "evidence": "docs/R2_JOURNAL_7TABS_20270102.md, ops/project-state.json#r2_journal_7tabs, service/src/r2-ai-grant.ts, service/src/runtime-logs-core.ts, service/src/index.ts, web/src/journal-range.ts, web/src/operational-app.ts, web/src/api.ts, tools/r2-log-readonly.ps1, tests/r2-journal-paging.test.mjs, tests/r2-ai-grant.test.mjs",
     "branch": "feat/journal-r2-7tabs-20270102",
+    "pr": 1112,
+    "field_pass": false,
+    "owner_pass": false
+  },
+  {
+    "id": "D173-E572",
+    "date_vn": "2027-01-02",
+    "kind": "STATUS",
+    "topic": "R2 journal seven tabs merged in PR #1112 and live on Beta at main 3f5d79aa",
+    "status": "BETA_LIVE_3F5D79AA__RUN_53230816246_READBACK_PASS__ROOT_ONLY_READ__AI_GRANT_ADMIN_LIVE",
+    "owner_approval": true,
+    "facts": [
+      "PR #1112 merged into protected main as 3f5d79aa8f07452b88769dfa0bbe64e1d811be12 after authority and continuity passed on head 91e500b6, together with web-service, log-only-source, scope-and-types, check, source-only and source-contract.",
+      "Beta was released through the official deploy-r2-log-beta.yml dispatch with the recorded Owner marker plus the exact main SHA. Run 53230570046 deployed the same source but its readback step read health before the new version was serving; the idempotent re-dispatch 53230816246 finished success with step 11 Read back Worker and private bucket passing. No gate, marker or allowlist was edited.",
+      "Live verification: /health returns status ok, environment beta, source_commit 3f5d79aa8f07452b88769dfa0bbe64e1d811be12, schema 17/17, operational_v2 7/7 and empty missing_bindings; the HTML references assets/index-DcBZ2nST.js; that bundle contains export-journal-logs, refresh-journal-logs, journal-prev, journal-next, journal-ai-title and the ai-grant admin, and no longer contains export-root-r2-logs or root-r2-log-title; GET /api/ai/r2-logs returns 401 AI_LOG_TOKEN_REQUIRED and GET /api/root/r2-logs/ai-grants returns 401 AUTH_REQUIRED.",
+      "The R2 read is ROOT-only again on the live Worker: the ADMIN widening in head 1dfdcc68 was reverted before merge. AI reads use the separate scoped grant, never the ROOT session capability.",
+      "Not claimed: no device or Owner acceptance, no live ROOT session, so the seven tabs, a real AI key and a real over-31-day ZIP were not exercised against Beta data. Quiet hours 00:00-05:00 for the other clients, HTTP 429 for the remaining senders and the Manager four-hour schedule outside PR #92 remain open."
+    ],
+    "next_action": "Owner opens the live journal on Beta with a real ROOT session, checks the seven tabs, issues one scoped AI key, and returns any field defect; the remaining quiet-hours and 429 scope is unchanged.",
+    "evidence": "docs/R2_JOURNAL_7TABS_BETA_LIVE_20270102.md, ops/project-state.json#r2_journal_7tabs, run 53230816246, merge 3f5d79aa",
+    "branch": "docs/journal-7tabs-beta-live-20270102",
     "pr": 1112,
     "field_pass": false,
     "owner_pass": false
