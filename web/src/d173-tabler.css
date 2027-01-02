@@ -538,3 +538,400 @@ body[data-theme="dark"] .d173-tabler-shell .d173-page-content :is(.report-worksp
 .d173-tabler-shell .d173-page-content .users-workspace .users-filter-form .ops-form-actions {
   padding: 0 !important;
 }
+
+/* D4.1: Scoped Journal UI (.logs-workspace) layout, filters, audit and AI grants.
+   Zero global CSS changes; strictly inside .logs-workspace. */
+.d173-tabler-shell .d173-page-content .logs-workspace [hidden] {
+  display: none !important;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace > .workspace-tabs {
+  margin-bottom: 0 !important;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .journal-top-bar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 10px;
+  background: var(--pro-surface, #fff);
+  border: 1px solid var(--pro-border, #dce4eb);
+  border-radius: var(--d173-ui-panel-radius, 4px);
+}
+.d173-tabler-shell .d173-page-content .logs-workspace #log-date-range.log-retention-window {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  flex: 1 1 520px;
+  min-width: 0;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace #log-date-range > label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  min-width: 132px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--pro-muted, #475467);
+}
+.d173-tabler-shell .d173-page-content .logs-workspace #log-date-range :is(select, input[type="date"], button),
+.d173-tabler-shell .d173-page-content .logs-workspace .journal-web-actions button,
+.d173-tabler-shell .d173-page-content .logs-workspace .journal-filter-bar :is(select, input, button) {
+  box-sizing: border-box;
+  height: 34px;
+  min-height: 34px;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace #log-date-range > .journal-date-hint {
+  font-size: 11px;
+  line-height: 34px;
+  padding: 0 2px;
+  white-space: nowrap;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .journal-web-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .journal-filter-bar {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  margin: 0 !important;
+  padding: 8px 10px;
+  background: var(--pro-surface, #fff);
+  border: 1px solid var(--pro-border, #dce4eb);
+  border-radius: var(--d173-ui-panel-radius, 4px);
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .journal-filter-bar > label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  flex: 1 1 140px;
+  min-width: 120px;
+  max-width: 210px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--pro-muted, #475467);
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .journal-filter-bar .journal-filter-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .journal-status-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 14px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  background: var(--pro-surface, #fff);
+  border: 1px solid var(--pro-border, #dce4eb);
+  border-radius: var(--d173-ui-panel-radius, 4px);
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .logs-layout {
+  display: grid;
+  grid-template-columns: minmax(330px, 0.85fr) minmax(440px, 1.15fr);
+  gap: 8px;
+  align-items: start;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .log-list-panel,
+.d173-tabler-shell .d173-page-content .logs-workspace .log-detail-panel {
+  min-width: 0;
+  padding: 10px 12px !important;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .log-list {
+  max-height: 600px;
+  overflow-y: auto;
+  gap: 5px;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .log-detail-filename {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 1px solid var(--pro-border, #dce4eb);
+  border-radius: 4px;
+  background: var(--pro-bg, #f8fafc);
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .log-detail-filename > span {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--pro-muted, #667085);
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .log-detail-filename > code,
+.d173-tabler-shell .d173-page-content .logs-workspace .log-wrap-anywhere {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  font-size: 11.5px;
+  white-space: normal;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .log-content {
+  max-height: 360px;
+  overflow: auto;
+  font-size: 11.5px;
+  line-height: 1.45;
+  margin: 0;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .journal-back-btn {
+  display: none;
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* Audit tab */
+.d173-tabler-shell .d173-page-content .logs-workspace .audit-history-panel {
+  padding: 10px 12px !important;
+  min-width: 0;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .audit-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .audit-head-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .audit-head-actions button,
+.d173-tabler-shell .d173-page-content .logs-workspace .audit-filter-row :is(select, input, button) {
+  box-sizing: border-box;
+  height: 34px;
+  min-height: 34px;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .audit-controls-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 8px;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .audit-filter-row {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex: 1 1 420px;
+  min-width: 0;
+  margin: 0;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .audit-filter-row > label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  min-width: 120px;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .audit-filter-row > label.audit-query-field {
+  flex: 1 1 220px;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .audit-export-status {
+  font-size: 11.5px;
+  line-height: 34px;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .audit-actor-code {
+  display: block;
+  font-size: 11px;
+  color: var(--pro-muted, #667085);
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .audit-table,
+.d173-tabler-shell .d173-page-content .logs-workspace .ai-grants-table {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .ai-grants-table table {
+  width: 100%;
+  font-size: 11px;
+  table-layout: auto;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .ai-grants-table :is(th, td) {
+  padding: 5px 6px !important;
+  vertical-align: top;
+  white-space: normal;
+}
+
+/* AI grants tab */
+.d173-tabler-shell .d173-page-content .logs-workspace .ai-grants-panel {
+  padding: 10px 12px !important;
+  min-width: 0;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .ai-grant-form {
+  gap: 8px 10px;
+  margin-bottom: 10px;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .ai-grant-sources {
+  border: 1px solid var(--pro-border, #dce4eb);
+  border-radius: var(--d173-ui-control-radius, 4px);
+  padding: 8px 10px;
+  margin: 0;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .ai-grant-sources > legend {
+  float: none;
+  width: auto;
+  padding: 0 4px;
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--pro-text, #142033);
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .ai-grant-sources-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+  gap: 6px 12px;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .ai-grant-source-option {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  gap: 7px !important;
+  margin: 0 !important;
+  padding: 5px 8px;
+  min-height: 32px;
+  border: 1px solid var(--pro-border, #dce4eb);
+  border-radius: var(--d173-ui-control-radius, 4px);
+  background: var(--pro-bg, #f8fafc);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.25;
+  cursor: pointer;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .ai-grant-source-option > input[type="checkbox"] {
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  min-height: 15px;
+  margin: 0 !important;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .ai-grant-source-option > span {
+  min-width: 0;
+  line-height: 1.25;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .ai-grant-submit-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 0 !important;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .ai-grant-name-cell {
+  min-width: 145px;
+  max-width: 175px;
+  vertical-align: top;
+  white-space: normal !important;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .ai-grant-label {
+  display: block;
+  font-size: 12px;
+  line-height: 1.3;
+  margin-bottom: 2px;
+  white-space: normal !important;
+  overflow-wrap: anywhere;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .ai-grant-id {
+  display: block;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  line-height: 1.3;
+  color: var(--pro-muted, #667085);
+  white-space: normal !important;
+  overflow-wrap: anywhere;
+  word-break: break-all !important;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .ai-grant-sources-cell {
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 1.35;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .ai-grant-use-count {
+  display: block;
+  font-size: 10.5px;
+  color: var(--pro-muted, #667085);
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .ai-grant-actions-cell {
+  white-space: nowrap;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .ai-grant-actions-cell button {
+  min-height: 26px;
+  padding: 2px 7px;
+  font-size: 11px;
+  white-space: nowrap;
+  margin-right: 3px;
+  margin-bottom: 3px;
+}
+.d173-tabler-shell .d173-page-content .logs-workspace .ai-grant-note {
+  margin: 8px 0 0;
+  font-size: 11.5px;
+}
+
+/* Dark theme adjustments scoped to .logs-workspace */
+body[data-theme="dark"] .d173-tabler-shell .d173-page-content .logs-workspace :is(.journal-top-bar, .journal-filter-bar, .journal-status-bar) {
+  background: #111827 !important;
+  border-color: #263244 !important;
+}
+body[data-theme="dark"] .d173-tabler-shell .d173-page-content .logs-workspace :is(.log-detail-filename, .ai-grant-source-option) {
+  background: #0f172a !important;
+  border-color: #263244 !important;
+  color: #dbe5f0 !important;
+}
+body[data-theme="dark"] .d173-tabler-shell .d173-page-content .logs-workspace .ai-grant-sources > legend {
+  color: #dbe5f0 !important;
+}
+
+/* Narrow viewports */
+@media (max-width: 900px) {
+  .d173-tabler-shell .d173-page-content .logs-workspace > .workspace-tabs {
+    position: static !important;
+  }
+  .d173-tabler-shell .d173-page-content .logs-workspace .logs-layout {
+    grid-template-columns: 1fr;
+  }
+  .d173-tabler-shell .d173-page-content .logs-workspace .journal-back-btn {
+    display: inline-flex;
+  }
+  .d173-tabler-shell .d173-page-content .logs-workspace .journal-filter-bar > label {
+    max-width: none;
+    flex: 1 1 140px;
+  }
+  .d173-tabler-shell .d173-page-content .logs-workspace .journal-filter-bar .journal-filter-actions {
+    margin-left: 0;
+    width: 100%;
+  }
+  .d173-tabler-shell .d173-page-content .logs-workspace .journal-web-actions {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+  .d173-tabler-shell .d173-page-content .logs-workspace .ai-grant-sources-grid {
+    grid-template-columns: 1fr;
+  }
+  .d173-tabler-shell .d173-page-content .logs-workspace .audit-head-actions {
+    width: 100%;
+  }
+}
