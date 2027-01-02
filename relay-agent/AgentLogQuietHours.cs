@@ -107,6 +107,16 @@ namespace SupraInventoryRelayAgent
             // A request that passed the gate at 23:59:59 finishes and its ACK is
             // applied: the gate is a start-only decision, taken exactly once.
             if (!ShouldStartRequest(before, out next)) return false;
+
+            // GD2: deferred quiet-hours traffic must merge into the staggered
+            // 06:00 VN slot (never burst simultaneously at 05:00:00 VN).
+            var morningA = AgentLogUploadBridge.NextStaggeredMorningSlotUtc(midnight, "agent-a");
+            var morningB = AgentLogUploadBridge.NextStaggeredMorningSlotUtc(midnight, "agent-b");
+            var vn0600Utc = D167SkuSchedule.VNLocalToUtc(day.AddHours(6));
+            var vn0610Utc = D167SkuSchedule.VNLocalToUtc(day.AddHours(6).AddMinutes(10));
+            if (morningA < vn0600Utc || morningA > vn0610Utc) return false;
+            if (morningB < vn0600Utc || morningB > vn0610Utc) return false;
+            if (morningA == morningB) return false;
             return true;
         }
     }

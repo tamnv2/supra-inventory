@@ -24,6 +24,7 @@ namespace SupraInventoryRelayAgent
         private readonly string _checkpointFile;
         private readonly string _pendingDir;
         private readonly string _cleanExitFile;
+        private readonly string _retryStateFile;
         private readonly Action<string> _log;
         private readonly object _sealGate = new object();
         private readonly object _errorGate = new object();
@@ -61,7 +62,7 @@ namespace SupraInventoryRelayAgent
         // re-armed once for the next VN 05:00 normal turn, with no retry inside the
         // window. Everything else in this class (durable sealing, ACK/receipt
         // handling, pruning and local log viewing) keeps working as before.
-        private enum UploadAttempt { Sent, Failed, QuietHoursDeferred }
+        private enum UploadAttempt { Sent, Failed, QuietHoursDeferred, RateLimited }
 
         internal AgentLogUploadBridge(
             Func<AgentSession> sessionProvider,
@@ -77,30 +78,44 @@ namespace SupraInventoryRelayAgent
             if (string.IsNullOrWhiteSpace(root)) root = AppDomain.CurrentDomain.BaseDirectory;
             _pendingDir = Path.Combine(root, "agent-log-pending");
             _cleanExitFile = Path.Combine(root, "agent-log-clean-exit.marker");
+            _retryStateFile = Path.Combine(_pendingDir, "retry-state.json");
             try { Directory.CreateDirectory(_pendingDir); } catch { }
+            LoadRetryState();
             MigratePendingV2ToV3();
             if (ReadCheckpoint() == DateTime.MinValue) WriteCheckpoint(FloorToLogMillisecond(_processStartedLocal));
             _lastSealWrittenBytes = AgentDiagnostics.TotalBytesWritten;
         }
 
-        // E165/E167 Owner-approved fixed VN log slots: midnight, then 06-22 every 2h.
-        // This schedule is independent of the 05:00-to-05:00 report window.
+        // Owner R3 / GD2: fixed VN log slots 06-22 every 2h (00:00 removed so quiet
+        // hours 00:00-05:00 never arm a midnight slot or burst all agents at 05:00).
         // Deterministic 0-10m stagger and durable retries preserve unsent evidence.
         private static readonly int[] DeliverySlots =
-            { 0, 600, 800, 1000, 1200, 1400, 1600, 1800, 2000, 2200 };
+            { 600, 800, 1000, 1200, 1400, 1600, 1800, 2000, 2200 };
+        internal static int SlotStaggerSeconds(string slotId, string instanceId)
+        {
+            uint hash = 2166136261;
+            foreach (var ch in (slotId ?? "") + "|" + (instanceId ?? "")) { hash ^= ch; hash *= 16777619; }
+            return (int)(hash % 601);
+        }
+        internal static DateTime NextStaggeredMorningSlotUtc(DateTime vnClock, string instanceId)
+        {
+            var day = vnClock.Date;
+            var slotId = day.ToString("yyyyMMdd", CultureInfo.InvariantCulture) + "-0600";
+            var nominal = day.AddHours(6).AddSeconds(SlotStaggerSeconds(slotId, instanceId));
+            return D167SkuSchedule.VNLocalToUtc(nominal);
+        }
         private string DueSlot(DateTime now)
         {
             var current=now.Hour*100+now.Minute;
-            var slot=0;
+            if (current < DeliverySlots[0]) return "";
+            var slot = DeliverySlots[0];
             foreach(var candidate in DeliverySlots)
                 if(candidate<=current)slot=candidate;
             var day=now.Date;
             var id=day.ToString("yyyyMMdd",CultureInfo.InvariantCulture)+"-"+
                 slot.ToString("0000",CultureInfo.InvariantCulture);
-            uint hash=2166136261;
-            foreach(var ch in id+"|"+_instanceId){hash^=ch;hash*=16777619;}
             var nominal=day.AddHours(slot/100).AddMinutes(slot%100);
-            return now<nominal.AddSeconds((int)(hash%601))?"":id;
+            return now<nominal.AddSeconds(SlotStaggerSeconds(id,_instanceId))?"":id;
         }
 
         internal bool ShouldRunScheduledOrRetry()
@@ -411,6 +426,7 @@ namespace SupraInventoryRelayAgent
         private void TryFlushPending(AgentSession session)
         {
             if (!UsableSession(session)) return;
+            if (_nextUploadAttemptUtc != DateTime.MinValue && DateTime.UtcNow < _nextUploadAttemptUtc) return;
             if (Interlocked.CompareExchange(ref _uploadInFlight,1,0)!=0) return;
             try
             {
@@ -453,7 +469,7 @@ namespace SupraInventoryRelayAgent
                     // Owner R3 gate: one decision per individual request, so a batch
                     // stops starting NEW requests at 00:00 VN and keeps the rest spooled.
                     var attempt = UploadWorkerR2(session, bundle);
-                    if (attempt == UploadAttempt.QuietHoursDeferred) break;
+                    if (attempt == UploadAttempt.QuietHoursDeferred || attempt == UploadAttempt.RateLimited) break;
                     if (attempt != UploadAttempt.Sent)
                     {
                         RegisterUploadFailure();
@@ -461,6 +477,7 @@ namespace SupraInventoryRelayAgent
                     }
                     _uploadFailureStreak = 0;
                     _nextUploadAttemptUtc = DateTime.MinValue;
+                    SaveRetryState();
                     File.Delete(path);
                     try
                     {
@@ -496,21 +513,138 @@ namespace SupraInventoryRelayAgent
             finally { Interlocked.Exchange(ref _uploadInFlight,0); }
         }
 
-        private void RegisterUploadFailure()
+        private void LoadRetryState()
         {
-            // Keep failed sealed data on disk; bound timed retry to once per 15 minutes.
-            _uploadFailureStreak=Math.Min(8,_uploadFailureStreak+1);
-            _nextUploadAttemptUtc=DateTime.UtcNow.AddMinutes(15);
+            try
+            {
+                if (string.IsNullOrWhiteSpace(_retryStateFile) || !File.Exists(_retryStateFile)) return;
+                var map = _json.DeserializeObject(File.ReadAllText(_retryStateFile, Encoding.UTF8)) as Dictionary<string, object>;
+                if (map == null) return;
+                DateTime parsed;
+                if (DateTime.TryParse(Value(map, "next_upload_attempt_utc"), CultureInfo.InvariantCulture,
+                        DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out parsed))
+                {
+                    _nextUploadAttemptUtc = parsed;
+                }
+                _uploadFailureStreak = (int)Math.Max(0, Math.Min(8, LongValue(map, "failure_streak")));
+            }
+            catch { }
         }
 
-        // Owner R3: quiet hours are a deferral, not a failure. The sealed bundle
-        // stays on disk and the next attempt is armed once at VN 05:00, so nothing
-        // re-arms inside the window and no busy loop starts.
+        private void SaveRetryState()
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(_retryStateFile)) return;
+                Directory.CreateDirectory(_pendingDir);
+                var payload = new Dictionary<string, object>
+                {
+                    { "next_upload_attempt_utc", _nextUploadAttemptUtc == DateTime.MinValue ? "" : _nextUploadAttemptUtc.ToString("O", CultureInfo.InvariantCulture) },
+                    { "failure_streak", _uploadFailureStreak }
+                };
+                var temp = _retryStateFile + ".tmp";
+                File.WriteAllText(temp, _json.Serialize(payload), Encoding.UTF8);
+                if (File.Exists(_retryStateFile)) File.Replace(temp, _retryStateFile, null);
+                else File.Move(temp, _retryStateFile);
+            }
+            catch { }
+        }
+
+        private DateTime ComputeBackoffUtc(int streak, DateTime utcNow)
+        {
+            var minutes = Math.Min(360, 15 * (1 << Math.Max(0, Math.Min(5, streak - 1))));
+            var baseMs = minutes * 60.0 * 1000.0;
+            var spread = baseMs * 0.2;
+            uint hash = 2166136261;
+            foreach (var ch in _instanceId + "|" + streak.ToString(CultureInfo.InvariantCulture)) { hash ^= ch; hash *= 16777619; }
+            var jitterMs = ((hash % 10001) / 10000.0) * (spread * 2.0) - spread;
+            var targetUtc = utcNow.AddMilliseconds(Math.Max(1000.0, baseMs + jitterMs));
+            return ClampOutOfQuietHours(targetUtc);
+        }
+
+        private DateTime ClampOutOfQuietHours(DateTime targetUtc)
+        {
+            var vnZone = TimeZoneInfo.FindSystemTimeZoneById("SE Asia Standard Time");
+            var vnTarget = TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(targetUtc, DateTimeKind.Utc), vnZone);
+            if (AgentLogQuietHours.IsBlocked(vnTarget))
+                return NextStaggeredMorningSlotUtc(vnTarget, _instanceId);
+            return targetUtc;
+        }
+
+        private DateTime ParseRateLimitRetryUtc(HttpWebResponse response, string responseText, int streak, DateTime utcNow)
+        {
+            var bestUtc = DateTime.MinValue;
+            if (response != null)
+            {
+                var header = response.Headers["Retry-After"];
+                if (!string.IsNullOrWhiteSpace(header))
+                {
+                    header = header.Trim();
+                    long seconds;
+                    DateTime parsedDate;
+                    if (long.TryParse(header, NumberStyles.Integer, CultureInfo.InvariantCulture, out seconds) && seconds > 0)
+                    {
+                        var candidate = utcNow.AddSeconds(Math.Min(21600, seconds));
+                        if (candidate > bestUtc) bestUtc = candidate;
+                    }
+                    else if (DateTime.TryParse(header, CultureInfo.InvariantCulture,
+                                 DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out parsedDate) &&
+                             parsedDate > utcNow)
+                    {
+                        var capped = utcNow.AddHours(6);
+                        var candidate = parsedDate > capped ? capped : parsedDate;
+                        if (candidate > bestUtc) bestUtc = candidate;
+                    }
+                }
+            }
+            if (!string.IsNullOrWhiteSpace(responseText))
+            {
+                try
+                {
+                    var obj = _json.DeserializeObject(responseText) as Dictionary<string, object>;
+                    object raw;
+                    long bodySeconds;
+                    if (obj != null && obj.TryGetValue("retry_after_seconds", out raw) &&
+                        long.TryParse(Convert.ToString(raw, CultureInfo.InvariantCulture), NumberStyles.Integer, CultureInfo.InvariantCulture, out bodySeconds) &&
+                        bodySeconds > 0)
+                    {
+                        var candidate = utcNow.AddSeconds(Math.Min(21600, bodySeconds));
+                        if (candidate > bestUtc) bestUtc = candidate;
+                    }
+                }
+                catch { }
+            }
+            if (bestUtc <= utcNow) bestUtc = ComputeBackoffUtc(streak, utcNow);
+            return ClampOutOfQuietHours(bestUtc);
+        }
+
+        private void RegisterUploadFailure()
+        {
+            // Keep failed sealed data on disk; capped exponential backoff with jitter.
+            _uploadFailureStreak = Math.Min(8, _uploadFailureStreak + 1);
+            _nextUploadAttemptUtc = ComputeBackoffUtc(_uploadFailureStreak, DateTime.UtcNow);
+            SaveRetryState();
+        }
+
+        private void RegisterRateLimit(HttpWebResponse response, string responseText)
+        {
+            _uploadFailureStreak = Math.Min(8, _uploadFailureStreak + 1);
+            _nextUploadAttemptUtc = ParseRateLimitRetryUtc(response, responseText, _uploadFailureStreak, DateTime.UtcNow);
+            SaveRetryState();
+            _log("AGENT LOG upload=DEFER reason=HTTP_429 next_retry=" +
+                 _nextUploadAttemptUtc.ToString("O", CultureInfo.InvariantCulture));
+        }
+
+        // Owner R3 / GD2: quiet hours are a deferral, not a failure. Never arm a
+        // fleet-wide 05:00:00 spike; merge into the next staggered 06:00 VN slot.
         private void DeferQuietHours(DateTime openUtc)
         {
-            _nextUploadAttemptUtc = openUtc;
+            var vnZone = TimeZoneInfo.FindSystemTimeZoneById("SE Asia Standard Time");
+            var vnOpen = TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(openUtc, DateTimeKind.Utc), vnZone);
+            _nextUploadAttemptUtc = NextStaggeredMorningSlotUtc(vnOpen, _instanceId);
+            SaveRetryState();
             _log("AGENT LOG upload=DEFER reason=QUIET_HOURS_VN_0000_0500 next_retry=" +
-                 openUtc.ToString("O", CultureInfo.InvariantCulture));
+                 _nextUploadAttemptUtc.ToString("O", CultureInfo.InvariantCulture));
         }
 
         private UploadAttempt UploadWorkerR2(AgentSession session, Dictionary<string, object> bundle)
@@ -558,24 +692,51 @@ namespace SupraInventoryRelayAgent
             request.ContentLength = bytes.Length;
             using (var stream = request.GetRequestStream())
                 stream.Write(bytes, 0, bytes.Length);
-            using (var response = (HttpWebResponse)request.GetResponse())
-            using (var reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
+            try
             {
-                var text = reader.ReadToEnd();
-                if ((int)response.StatusCode < 200 || (int)response.StatusCode >= 300)
+                using (var response = (HttpWebResponse)request.GetResponse())
+                using (var reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
                 {
-                    _log("AGENT LOG upload=DEFER reason=WORKER_HTTP_" +
-                         ((int)response.StatusCode).ToString(CultureInfo.InvariantCulture));
-                    return UploadAttempt.Failed;
+                    var text = reader.ReadToEnd();
+                    if ((int)response.StatusCode == 429)
+                    {
+                        RegisterRateLimit(response, text);
+                        return UploadAttempt.RateLimited;
+                    }
+                    if ((int)response.StatusCode < 200 || (int)response.StatusCode >= 300)
+                    {
+                        _log("AGENT LOG upload=DEFER reason=WORKER_HTTP_" +
+                             ((int)response.StatusCode).ToString(CultureInfo.InvariantCulture));
+                        return UploadAttempt.Failed;
+                    }
+                    var result = _json.DeserializeObject(text) as Dictionary<string, object>;
+                    if (!TerminalR2Receipt(result, bundle))
+                    {
+                        _log("AGENT LOG upload=DEFER reason=R2_RECEIPT_MISMATCH");
+                        return UploadAttempt.Failed;
+                    }
+                    // A request already past the gate finishes here and its ACK is applied.
+                    return UploadAttempt.Sent;
                 }
-                var result = _json.DeserializeObject(text) as Dictionary<string, object>;
-                if (!TerminalR2Receipt(result, bundle))
+            }
+            catch (WebException wex)
+            {
+                var errResp = wex.Response as HttpWebResponse;
+                if (errResp != null && (int)errResp.StatusCode == 429)
                 {
-                    _log("AGENT LOG upload=DEFER reason=R2_RECEIPT_MISMATCH");
-                    return UploadAttempt.Failed;
+                    var errText = "";
+                    try
+                    {
+                        using (var errStream = errResp.GetResponseStream())
+                        if (errStream != null)
+                            using (var errReader = new StreamReader(errStream, Encoding.UTF8))
+                                errText = errReader.ReadToEnd();
+                    }
+                    catch { }
+                    RegisterRateLimit(errResp, errText);
+                    return UploadAttempt.RateLimited;
                 }
-                // A request already past the gate finishes here and its ACK is applied.
-                return UploadAttempt.Sent;
+                throw;
             }
         }
 

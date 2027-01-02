@@ -497,32 +497,17 @@ export const agentLogUploadWritten = onDocumentWritten(`${AGENT_LOG_COLLECTION}/
   });
   if (!claimed) return;
 
-  const content = rows.map((row) => String(row.data.content || "")).join("");
-  try {
-    const driveFileId = await uploadAgentLogDirectToDrive(filename, content, uploadId);
-    const agentInstanceId = String(rows[0]?.data.agent_instance_id || "").trim();
-    const batch = db.batch();
-    for (const row of rows) batch.delete(row.ref);
-    await batch.commit();
-    if (agentInstanceId) {
-      await db.doc("relay_poc_coordination/primary_handoff").set({
-        log_drive_synced_upload_id: uploadId,
-        log_drive_synced_agent_instance_id: agentInstanceId,
-        log_drive_synced_at_ms: Date.now(),
-      }, { merge: true });
-    }
-    console.info("agent_log_google_direct_pass", { upload_id: uploadId, parts: expected, drive_file: Boolean(driveFileId) });
-  } catch (error) {
-    const code = safeCode(error);
-    const batch = db.batch();
-    for (const row of rows) {
-      batch.update(row.ref, {
-        status: "WORKER_FALLBACK",
-        direct_error_code: code,
-        direct_failed_at: FieldValue.serverTimestamp(),
-      });
-    }
-    await batch.commit();
-    console.error("agent_log_google_direct_deferred", code);
+  // GD2 Drive retirement: automatic Agent log uploads to Google Drive are disabled.
+  // Keep final-part commit gating and preserve all original Firestore chunks intact
+  // with status DRIVE_RETIRED_PRESERVED (no Drive API call, no document deletion).
+  const batch = db.batch();
+  for (const row of rows) {
+    batch.update(row.ref, {
+      status: "DRIVE_RETIRED_PRESERVED",
+      direct_error_code: "DRIVE_LOG_WRITE_RETIRED_GD2",
+      direct_retired_at: FieldValue.serverTimestamp(),
+    });
   }
+  await batch.commit();
+  console.info("agent_log_google_direct_retired", { upload_id: uploadId, parts: expected });
 });
