@@ -51,7 +51,7 @@ jobs:
 
       - name: Assemble test APKs
         env:
-          FIREBASE_API_KEY_BETA: ${{ vars.FIREBASE_WEB_API_KEY_BETA }}
+          FIREBASE_API_KEY_BETA: ${{ vars.FIREBASE_WEB_API_KEY_BETA || secrets.FIREBASE_WEB_API_KEY_BETA }}
         run: |
           set -euo pipefail
           rm -rf android/dist-test && mkdir -p android/dist-test
@@ -82,6 +82,13 @@ jobs:
           grep -q "minSdkVersion:'30'" <<<"$info"
           echo "TEST_APK_IDENTITY_PASS vc=1300 name=0.2.0-r3test minSdk=30"
           "${bt}apksigner" verify --print-certs "$apk" | sed -n '1,4p'
+          # Fail closed on an unusable build without ever printing the key value.
+          build_config="$(find android/app/build/generated -name BuildConfig.java | head -1)"
+          [ -n "$build_config" ] || { echo "::error::BuildConfig.java not found"; exit 1; }
+          if grep -q 'FIREBASE_API_KEY = "";' "$build_config"; then
+            echo "::error::FIREBASE_API_KEY is empty; the test APK cannot reach Firebase"; exit 1
+          fi
+          echo "FIREBASE_API_KEY_PRESENT=true (value not printed)"
 
       - name: Upload test APK artifact
         uses: actions/upload-artifact@v4
