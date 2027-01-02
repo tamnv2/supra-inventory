@@ -1,4 +1,18 @@
 {
+  "gd2_journal_log_core": {
+    "date_vn": "2027-01-02",
+    "pr": 1123,
+    "branch": "feat/gd2-journal-log-core-20270102",
+    "base_main_sha": "bf22b8641e1f1094d5c208d5a20af3f910715e76",
+    "scope": "GD2_EFFECTIVE_TIME_FULL_R2_AI_GRANT_AGENT_QUIET_429_DRIVE_RETIREMENT",
+    "fix": "Use valid generated_at in Asia/Ho_Chi_Minh with explicit RECEIVED_AT_FALLBACK and INVALID_BOTH notices; separate received_at snapshot cutoff as_of and stable (effective_at, log_id) cursor; classify web_origin reliably; remove device/app_version/shift filters on 5 R2 tabs; add FULL_R2_HISTORY AI grant while keeping legacy SCOPED fail-closed; remove Agent 00:00 slot and defer quiet hours to staggered 06:00 VN slot with persisted Retry-After/429 backoff; protect R2/hold/quarantined rows in prune; retire functions DIRECT_PENDING Drive upload to DRIVE_RETIRED_PRESERVED.",
+    "local_tests": "69_OF_69_TARGETED_PASS__PLAYWRIGHT_UI_30_OF_30_PASS__AGENT_CS_9_OF_9_PASS__SERVICE_WEB_TYPECHECK_VITE_BUILD_PASS__AUTHORITY_CONTINUITY_GUARD_PASS",
+    "client_release": "NOT_RELEASED__PR1119_AND_PR94_HELD_DRAFT_TEST_ONLY",
+    "status": "PR_OPEN_VERIFYING_CI",
+    "owner_pass": false,
+    "d172": "INDEPENDENT_HOLD",
+    "stable": "OWNER_GATED"
+  },
   "r2_journal_7tabs": {
     "date_vn": "2027-01-02",
     "pr": 1112,

@@ -499,7 +499,7 @@ export const agentLogUploadWritten = onDocumentWritten(`${AGENT_LOG_COLLECTION}/
 
   // GD2 Drive retirement: automatic Agent log uploads to Google Drive are disabled.
   // Keep final-part commit gating and preserve all original Firestore chunks intact
-  // with status DRIVE_RETIRED_PRESERVED (no Drive API call, no document deletion).
+  // with status DRIVE_RETIRED_PRESERVED (replaces legacy WORKER_FALLBACK; no Drive call).
   const batch = db.batch();
   for (const row of rows) {
     batch.update(row.ref, {
