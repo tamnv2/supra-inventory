@@ -582,9 +582,7 @@ let rootR2LogDetail: unknown | null = null;
 let rootR2LogStatus = "Chưa tải kho lưu trữ R2.";
 let rootR2SourceFilter = "";
 let rootR2SeverityFilter = "";
-let rootR2DeviceFilter = "";
-let rootR2AppVersionFilter = "";
-let rootR2ShiftFilter = "";
+let rootR2AnomalousTimeCount = 0;
 let rootR2ExportStatus = "Chưa xuất ZIP.";
 let rootR2LogSelected: RootR2LogRecord | null = null;
 let rootR2Pages: JournalPage[] = [{ window: 0, cursor: "" }];
@@ -854,16 +852,15 @@ function journalActiveView(): LogView {
 }
 
 // One immutable query for a list load or a whole export pass. The range instant,
-// the source and every filter are read exactly once here, so a filter change in
-// the middle of an export can never mix two different queries into one ZIP.
+// received_at snapshot cutoff (asOf), source and severity filter are captured
+// once here so pagination and ZIP export stay on the exact same dataset.
 type JournalQuery = {
   from: string;
   to: string;
   source: JournalSource;
   severity: string;
-  device: string;
-  appVersion: string;
-  shift: string;
+  asOf: string;
+  anomalousTimeCount: number;
 };
 
 function journalSnapshot(source: JournalSource, range = journalRange()): JournalQuery {
@@ -872,18 +869,17 @@ function journalSnapshot(source: JournalSource, range = journalRange()): Journal
     to: range.to,
     source,
     severity: rootR2SeverityFilter,
-    device: rootR2DeviceFilter,
-    appVersion: rootR2AppVersionFilter,
-    shift: rootR2ShiftFilter,
+    asOf: "",
+    anomalousTimeCount: 0,
   };
 }
 
 type JournalFrozen = { view: LogView; from: string; to: string; query: JournalQuery | null };
 
 // Freezes one browse pass. List, previous/next, audit paging and export all reuse
-// this object instead of reading Date.now() or the live filters again. "All" asks
-// the index for the earliest matching record so the walk never starts from 1970
-// and never scans the bucket. Any tab/filter/date apply clears the freeze.
+// this object instead of reading Date.now() or live filters again. For the 5 R2
+// tabs, bounds resolve both the server received_at snapshot cutoff (asOf) and the
+// real earliest/latest effective_at in the index for "Tất cả".
 async function freezeJournalView(view: LogView): Promise<JournalFrozen> {
   if (journalFrozen?.view === view) return journalFrozen;
   const generation = journalLoadGeneration;
@@ -892,36 +888,39 @@ async function freezeJournalView(view: LogView): Promise<JournalFrozen> {
   const query = view === "AUDIT" || view === "AI" ? null : journalSnapshot(view, range);
   let from = query?.from ?? range.from;
   let to = query?.to ?? range.to;
-  if (query && mode === "ALL") {
-    const bounds = await getRootR2LogBounds(query.source, query.severity, query.device, query.appVersion, query.shift);
+  if (query) {
+    const bounds = await getRootR2LogBounds(query.source, query.severity);
     if (generation !== journalLoadGeneration || mode !== logDateMode) throw new Error("Bộ lọc đã thay đổi trong lúc tải; hãy tải lại.");
-    const earliestMs = Date.parse(bounds.earliest || "");
-    const latestMs = Date.parse(bounds.latest || "");
-    query.from = Number.isFinite(earliestMs) && earliestMs < Date.parse(query.to) ? new Date(earliestMs).toISOString() : query.to;
-    // "All" must include every stored row, even one stamped ahead of this browser's
-    // clock; the upper bound is exclusive, so the latest row needs one more ms.
-    if (Number.isFinite(latestMs) && latestMs >= Date.parse(query.to)) {
-      to = new Date(latestMs + 1).toISOString();
-      query.to = to;
+    query.asOf = bounds.snapshot_at || new Date().toISOString();
+    query.anomalousTimeCount = Number(bounds.anomalous_time_count || 0);
+    rootR2AnomalousTimeCount = query.anomalousTimeCount;
+    if (mode === "ALL") {
+      const earliestMs = Date.parse(bounds.earliest || "");
+      const latestMs = Date.parse(bounds.latest || "");
+      query.from = Number.isFinite(earliestMs) && earliestMs < Date.parse(query.to) ? new Date(earliestMs).toISOString() : query.to;
+      // "All" must include every stored row with valid effective_at; upper bound
+      // is exclusive so the latest row needs +1 ms.
+      if (Number.isFinite(latestMs) && latestMs >= Date.parse(query.to)) {
+        to = new Date(latestMs + 1).toISOString();
+        query.to = to;
+      }
+      from = query.from;
     }
-    from = query.from;
   }
   if (journalFrozen?.view === view) return journalFrozen;
   journalFrozen = { view, from, to, query };
   return journalFrozen;
 }
 
-// Enumerates one window through the stable (received_at, log_id) cursor until the
-// server reports the end. The per-page limit and the offset ceiling are unchanged;
-// the walk no longer stops at an arbitrary offset. A repeated cursor is treated as
-// an incomplete listing so the ZIP can never claim it covered the window.
+// Enumerates one window through the stable (effective_at, log_id) cursor with
+// the frozen received_at snapshot cutoff (asOf) until the server reports the end.
 async function listJournalWindow(range: { from: string; to: string }, query: JournalQuery): Promise<{ records: RootR2LogRecord[]; complete: boolean }> {
   const seen = new Map<string, RootR2LogRecord>();
   const seenCursors = new Set<string>();
   let cursor = "";
   for (;;) {
     const result = await getRootR2Logs(range.from, range.to, query.source, query.severity,
-      query.device, query.appVersion, query.shift, cursor, JOURNAL_LIST_LIMIT);
+      "", "", "", cursor, JOURNAL_LIST_LIMIT, query.asOf);
     for (const record of result.records) seen.set(record.id, record);
     const next = result.cursor || "";
     if (!next) return { records: [...seen.values()], complete: true };
@@ -1065,6 +1064,7 @@ function resetJournalViewState(): void {
   rootR2CursorIndex = 0;
   rootR2NextPage = null;
   rootR2WindowCount = 1;
+  rootR2AnomalousTimeCount = 0;
   rootR2ExportStatus = "Chưa xuất ZIP.";
   auditRows = [];
   auditTotal = 0;
@@ -3298,32 +3298,46 @@ function auditTargetLabel(row: AdminAuditItem): string {
 }
 
 // WEB carries two writers: the browser session and the Worker scheduler
-// checkpoint. The checkpoint is uploaded with the inventory-worker device id,
-// so the label is read from metadata and never inferred from content.
+// checkpoint. Server-computed web_origin distinguishes them reliably even
+// though device_alias is SHA-256 hashed; never misclassify Worker as Browser.
 function journalSourceBadge(source: JournalSource, record: RootR2LogRecord): string {
   if (source !== "WEB") return "";
-  const alias = String(record.device_alias || "").toUpperCase();
-  if (!alias || alias === "UNKNOWN") return `<span class="badge">Không rõ nguồn</span>`;
-  return alias.includes("INVENTORY-WORKER")
-    ? `<span class="badge">Worker checkpoint</span>`
-    : `<span class="badge">Trình duyệt</span>`;
+  if (record.web_origin === "WORKER_CHECKPOINT" || /^scheduled_web_inventory-worker_/i.test(String(record.name || ""))) {
+    return `<span class="badge">Worker checkpoint</span>`;
+  }
+  if (record.web_origin === "BROWSER") return `<span class="badge">Trình duyệt</span>`;
+  return `<span class="badge">Web</span>`;
+}
+
+function journalEffectiveTimeText(record: RootR2LogRecord): string {
+  const effective = record.effective_at ?? (record.generated_at || record.received_at || null);
+  return effective ? fmt(effective) : "Thiếu thời gian hợp lệ";
+}
+
+function journalTimeFallbackNotice(record: RootR2LogRecord): string {
+  if (record.effective_time_source === "RECEIVED_AT_FALLBACK") {
+    return `<span class="badge warning">Dùng ngày nhận do thiếu thời gian tạo hợp lệ</span>`;
+  }
+  if (record.effective_time_source === "INVALID_BOTH" || record.time_anomaly) {
+    return `<span class="badge danger">Dữ liệu bất thường: thiếu thời gian tạo và nhận hợp lệ</span>`;
+  }
+  return "";
 }
 
 function renderJournalDetail(): string {
   if (!rootR2LogSelected) return `<div class="ops-empty">Chọn một bản ghi để xem tóm tắt và nội dung.</div>`;
   const record = rootR2LogSelected;
   const body = rootR2LogDetail === null ? "" : JSON.stringify(rootR2LogDetail, null, 2);
+  const timeNotice = journalTimeFallbackNotice(record);
   return `<div class="log-detail-summary">
     <div class="log-detail-filename"><span>Tên file</span><code tabindex="0" title="${esc(record.name)}">${esc(record.name)}</code></div>
+    ${timeNotice ? `<div class="notice warning">${timeNotice}</div>` : ""}
     <div class="system-facts diagnostic-facts">
       <div><span>Nguồn</span><b>${esc(record.source)}</b></div>
       <div><span>Mức độ</span><b>${esc(record.severity)}</b></div>
-      <div><span>Giờ Việt Nam</span><b>${esc(fmt(record.generated_at || record.received_at))}</b></div>
-      <div><span>Đã nhận</span><b>${esc(fmt(record.received_at))}</b></div>
+      <div><span>Thời gian tạo (VN)</span><b>${record.effective_time_source === "RECEIVED_AT_FALLBACK" ? "Thiếu / không hợp lệ" : esc(journalEffectiveTimeText(record))}</b></div>
+      <div><span>Đã nhận</span><b>${record.received_at ? esc(fmt(record.received_at)) : "Thiếu / không hợp lệ"}</b></div>
       <div><span>Dung lượng</span><b>${esc(fmtBytes(record.content_size_bytes))}</b></div>
-      <div><span>Thiết bị</span><b>${esc(record.device_alias || "UNKNOWN")}</b></div>
-      <div><span>Phiên bản</span><b>${esc(record.app_version || "UNKNOWN")}</b></div>
-      <div><span>Ca</span><b>${esc(record.shift_code || "UNKNOWN")}</b></div>
       <div><span>Mã bản ghi</span><b class="log-wrap-anywhere" tabindex="0">${esc(record.id)}</b></div>
       <div><span>SHA-256</span><b class="log-wrap-anywhere" tabindex="0">${esc(record.content_sha256)}</b></div>
     </div>
@@ -3371,23 +3385,19 @@ function renderLogs(): string {
     ${sourceActive ? `
       <div class="toolbar journal-filter-bar" aria-label="Bộ lọc nhật ký">
         <label>Mức độ<select id="journal-severity-filter"><option value="">Tất cả mức độ</option><option value="INFO" ${rootR2SeverityFilter === "INFO" ? "selected" : ""}>Thông tin</option><option value="ERROR" ${rootR2SeverityFilter === "ERROR" ? "selected" : ""}>Lỗi</option></select></label>
-        <label>Thiết bị<input id="journal-device-filter" type="search" value="${esc(rootR2DeviceFilter)}" placeholder="Alias / UNKNOWN" title="Nhập alias thiết bị hoặc UNKNOWN để lọc" maxlength="160" autocomplete="off" /></label>
-        <label>Phiên bản<input id="journal-app-version-filter" type="search" value="${esc(rootR2AppVersionFilter)}" placeholder="VD: vc129" maxlength="80" autocomplete="off" /></label>
-        <label>Ca<input id="journal-shift-filter" type="search" value="${esc(rootR2ShiftFilter)}" placeholder="VD: CA_1" maxlength="32" autocomplete="off" /></label>
         <div class="journal-filter-actions">
-          <button type="button" class="secondary" id="journal-apply-filters">Lọc</button>
           <button type="button" class="secondary" id="refresh-journal-logs">Tải lại</button>
           <button type="button" class="secondary" id="export-journal-logs">Tải toàn bộ kết quả (ZIP)</button>
         </div>
       </div>
       <div class="journal-status-bar">
-        <span class="muted" role="status" aria-live="polite">${esc(rootR2LogStatus)}</span>
+        <span class="muted" role="status" aria-live="polite">${esc(rootR2LogStatus)}${rootR2AnomalousTimeCount > 0 ? ` · Cảnh báo: ${rootR2AnomalousTimeCount} bản ghi thiếu thời gian tạo và nhận hợp lệ.` : ""}</span>
         <span class="muted" role="status" aria-live="polite">ZIP: ${esc(rootR2ExportStatus)}</span>
       </div>
       <div class="logs-layout">
         <article class="ops-panel log-list-panel">
-          <div class="ops-panel-title"><div><h3>${esc(JOURNAL_TAB_LABEL[activeView])}</h3><p>Mới nhất trước · tối đa ${RUNTIME_LOG_PAGE_SIZE} bản ghi/trang · giờ Việt Nam</p></div></div>
-          <div class="log-list">${rootR2Logs.length ? rootR2Logs.map((item) => `<button type="button" class="log-row ${rootR2LogSelected?.id === item.id ? "selected" : ""}" data-root-r2-log="${esc(item.id)}" title="${esc(item.name)}"><span class="log-severity ${item.severity === "ERROR" ? "error" : "info"}">${item.severity === "ERROR" ? "Lỗi" : "Thông tin"}</span><div><strong>${esc(item.name)}</strong><small>${esc(fmt(item.generated_at || item.received_at))} · ${Math.max(1, Math.round(item.content_size_bytes / 1024))} KB</small><small>Thiết bị ${esc(item.device_alias || "UNKNOWN")} · Phiên bản ${esc(item.app_version || "UNKNOWN")} · Ca ${esc(item.shift_code || "UNKNOWN")}</small>${journalSourceBadge(activeView as JournalSource, item)}</div></button>`).join("") : `<div class="ops-empty">Chưa có bản ghi trong khoảng đã chọn.</div>`}</div>
+          <div class="ops-panel-title"><div><h3>${esc(JOURNAL_TAB_LABEL[activeView])}</h3><p>Mới nhất trước theo thời gian tạo · tối đa ${RUNTIME_LOG_PAGE_SIZE} bản ghi/trang · giờ Việt Nam</p></div></div>
+          <div class="log-list">${rootR2Logs.length ? rootR2Logs.map((item) => `<button type="button" class="log-row ${rootR2LogSelected?.id === item.id ? "selected" : ""}" data-root-r2-log="${esc(item.id)}" title="${esc(item.name)}"><span class="log-severity ${item.severity === "ERROR" ? "error" : "info"}">${item.severity === "ERROR" ? "Lỗi" : "Thông tin"}</span><div><strong>${esc(item.name)}</strong><small>${esc(journalEffectiveTimeText(item))} · ${Math.max(1, Math.round(item.content_size_bytes / 1024))} KB</small>${journalSourceBadge(activeView as JournalSource, item)}${journalTimeFallbackNotice(item)}</div></button>`).join("") : `<div class="ops-empty">Chưa có bản ghi trong khoảng đã chọn.</div>`}</div>
           <div class="user-pagination"><span>${rootR2WindowCount ? `Trang ${rootR2CursorIndex + 1} · đang hiển thị ${rootR2Logs.length} bản ghi · cửa sổ ${Math.min(rootR2WindowCount, (rootR2Pages[rootR2CursorIndex]?.window ?? 0) + 1)}/${rootR2WindowCount}` : "Không có cửa sổ dữ liệu"}</span><div><button class="secondary" id="journal-prev" ${rootR2CursorIndex <= 0 ? "disabled" : ""}>Trang trước</button><button class="secondary" id="journal-next" ${rootR2NextPage ? "" : "disabled"}>Trang sau</button></div></div>
         </article>
         <article class="ops-panel log-detail-panel">
@@ -3451,31 +3461,29 @@ function renderLogs(): string {
           <form id="ai-grant-form" class="ops-form-grid ai-grant-form">
             <label>Tên agent<input name="label" required maxlength="80" placeholder="VD: AI phân tích log Beta" /></label>
             <label>Hạn dùng (ngày)<input name="expires_in_days" type="number" min="1" max="30" value="7" required /></label>
-            <label>Giới hạn bản ghi<input name="max_records" type="number" min="1" max="200000" value="5000" required /></label>
-            <label>Giới hạn lần tải<input name="max_downloads" type="number" min="1" max="20" value="2" required /></label>
-            <label>Từ ngày dữ liệu<input name="data_from" type="date" required value="${esc(dateDaysAgo(30))}" /></label>
-            <label>Đến ngày dữ liệu<input name="data_to" type="date" required value="${esc(dateDaysAgo(0))}" /></label>
-            <fieldset class="span ai-grant-sources"><legend>Nguồn được đọc</legend>
-              <div class="ai-grant-sources-grid">
-                ${(["WEB", "ANDROID", "LAUNCHER", "AGENT", "MANAGER"] as JournalSource[]).map((source) => `<label class="ai-grant-source-option"><input type="checkbox" name="sources" value="${source}" ${source === "WEB" ? "checked" : ""}/><span>${esc(JOURNAL_TAB_LABEL[source])}</span></label>`).join("")}
-              </div>
-            </fieldset>
+            <div class="span ai-grant-scope-summary">
+              <strong>Chế độ quyền mới: Đọc toàn bộ lịch sử 5 nguồn R2</strong>
+              <p class="muted">Bao gồm đúng 5 nguồn R2 đã che: ${(["WEB", "ANDROID", "LAUNCHER", "AGENT", "MANAGER"] as JournalSource[]).map((source) => esc(JOURNAL_TAB_LABEL[source])).join(" · ")}. Đọc toàn bộ lịch sử còn lưu (kể cả log đến sau khi cấp trong thời hạn khóa), không giới hạn tổng bản ghi hay tổng lượt tải. Không gồm Log thao tác, không quyền ghi, không quyền ROOT và không truy cập trực tiếp bucket.</p>
+            </div>
             <div class="ops-form-actions span ai-grant-submit-row"><button type="submit" class="primary">Cấp khóa AI</button><span class="muted" role="status" aria-live="polite">${esc(aiGrantStatus)}</span></div>
           </form>
-          <div class="table-wrap ai-grants-table"><table><thead><tr><th>Tên / Mã quyền</th><th>Nguồn</th><th>Dữ liệu</th><th>Đã đọc</th><th>Tải</th><th>Hạn</th><th>Dùng gần nhất</th><th>Trạng thái</th><th>Thao tác</th></tr></thead><tbody>
-            ${aiGrants.length ? aiGrants.map((grant) => `<tr data-ai-grant="${esc(grant.grant_id)}">
+          <div class="table-wrap ai-grants-table"><table><thead><tr><th>Tên / Mã quyền</th><th>Nguồn</th><th>Phạm vi dữ liệu</th><th>Đã đọc</th><th>Tải</th><th>Hạn</th><th>Dùng gần nhất</th><th>Trạng thái</th><th>Thao tác</th></tr></thead><tbody>
+            ${aiGrants.length ? aiGrants.map((grant) => {
+              const isFull = grant.grant_mode === "FULL_R2_HISTORY" || grant.unlimited_history === true;
+              return `<tr data-ai-grant="${esc(grant.grant_id)}">
               <td class="ai-grant-name-cell"><strong class="ai-grant-label">${esc(grant.label)}</strong><small class="ai-grant-id" tabindex="0" title="${esc(grant.grant_id)}">${esc(grant.grant_id)}</small></td>
               <td class="ai-grant-sources-cell">${grant.sources.map((source) => esc(JOURNAL_TAB_LABEL[source as JournalSource] || source)).join("<br>")}</td>
-              <td><small>${esc(fmt(grant.data_from))} → ${esc(fmt(grant.data_to))}</small></td>
-              <td>${Number(grant.used_records).toLocaleString("vi-VN")} / ${Number(grant.max_records).toLocaleString("vi-VN")}</td>
-              <td>${Number(grant.used_downloads).toLocaleString("vi-VN")} / ${Number(grant.max_downloads).toLocaleString("vi-VN")}</td>
+              <td><small>${isFull ? "Toàn bộ lịch sử (5 nguồn R2)" : `${grant.data_from ? esc(fmt(grant.data_from)) : "—"} → ${grant.data_to ? esc(fmt(grant.data_to)) : "—"}`}</small></td>
+              <td>${isFull || grant.max_records == null ? `${Number(grant.used_records).toLocaleString("vi-VN")} (Không giới hạn)` : `${Number(grant.used_records).toLocaleString("vi-VN")} / ${Number(grant.max_records).toLocaleString("vi-VN")}`}</td>
+              <td>${isFull || grant.max_downloads == null ? `${Number(grant.used_downloads).toLocaleString("vi-VN")} (Không giới hạn)` : `${Number(grant.used_downloads).toLocaleString("vi-VN")} / ${Number(grant.max_downloads).toLocaleString("vi-VN")}`}</td>
               <td>${esc(fmt(grant.expires_at))}</td>
               <td>${grant.last_used_at ? esc(fmt(grant.last_used_at)) : "Chưa dùng"}${grant.use_count ? `<small class="ai-grant-use-count">${Number(grant.use_count)} lượt</small>` : ""}</td>
               <td><span class="badge">${esc(grant.status === "ACTIVE" ? "Đang hiệu lực" : grant.status === "REVOKED" ? "Đã thu hồi" : "Hết hạn")}</span></td>
               <td class="user-row-actions ai-grant-actions-cell">${grant.status === "ACTIVE" ? `<button type="button" class="secondary" data-ai-grant-rotate="${esc(grant.grant_id)}">Thay khóa</button><button type="button" class="danger" data-ai-grant-revoke="${esc(grant.grant_id)}">Thu hồi</button>` : `<button type="button" class="secondary" disabled>Hết hiệu lực</button>`}</td>
-            </tr>`).join("") : `<tr><td colspan="9" class="ops-empty">Chưa cấp quyền AI đọc log nào.</td></tr>`}
+            </tr>`;
+            }).join("") : `<tr><td colspan="9" class="ops-empty">Chưa cấp quyền AI đọc log nào.</td></tr>`}
           </tbody></table></div>
-          <p class="muted ai-grant-note">Khóa AI chỉ đọc R2 đã che, đúng nguồn và khoảng đã cấp; thu hồi áp cả bản xuất.</p>
+          <p class="muted ai-grant-note">Khóa AI chỉ đọc R2 đã che (không gồm Log thao tác); khóa cũ giữ nguyên giới hạn gốc; thu hồi và thay khóa áp cả bản xuất.</p>
         ` : `<p class="notice danger">Chỉ ROOT thực được xem quản trị quyền AI đọc log.</p>`}
       </article>
     ` : ""}
@@ -4935,7 +4943,7 @@ async function loadLogs(): Promise<void> {
     rootR2WindowCount = windows.length;
     const loaded = await journalLoadPage(rootR2Pages, rootR2CursorIndex, windows, (range, cursor) =>
       getRootR2Logs(range.from, range.to, query.source, query.severity,
-        query.device, query.appVersion, query.shift, cursor, RUNTIME_LOG_PAGE_SIZE));
+        "", "", "", cursor, RUNTIME_LOG_PAGE_SIZE, query.asOf));
     if (generation !== sessionViewGeneration || userId !== (profile?.user_id || "")) return;
     if (journalGeneration !== journalLoadGeneration || journalActiveView() !== view || query.source !== view) return;
     rootR2Logs = loaded.records;
@@ -5591,15 +5599,6 @@ function bindSection(): void {
     if (busy) journalReloadPending = true;
     else void run(loadLogs);
   });
-  document.querySelector<HTMLButtonElement>("#journal-apply-filters")?.addEventListener("click", () => {
-    const read = (id: string) => String(document.querySelector<HTMLInputElement>(id)?.value || "").trim();
-    rootR2DeviceFilter = read("#journal-device-filter");
-    rootR2AppVersionFilter = read("#journal-app-version-filter");
-    rootR2ShiftFilter = read("#journal-shift-filter").toUpperCase();
-    resetJournalViewState();
-    if (busy) journalReloadPending = true;
-    else void run(loadLogs);
-  });
   document.querySelector<HTMLButtonElement>("#refresh-journal-logs")?.addEventListener("click", () => {
     // A reload is a new browse pass: it takes a fresh "all" upper bound and starts
     // from the newest page instead of reusing the previous freeze.
@@ -5659,12 +5658,13 @@ function bindSection(): void {
     let missingRecords = 0;
     let exportedRecords = 0;
     let exportedBytes = 0;
+    let fallbackReceivedAtCount = 0;
     let chunkIndex = 0;
     let revokeWarning = "";
     // A window bigger than one export call is first split by time. If the time
     // floor is reached (or the window is unsplittable), the same window continues
-    // through the stable (received_at, log_id) export cursor: each call still keeps
-    // the 2,000-record / 10 MB cap, and next_cursor names the last included row.
+    // through the stable (effective_at, log_id) export cursor with the frozen
+    // received_at snapshot cutoff (asOf).
     const exportJournalWindow = async (window: { from: string; to: string }, label: string, depth: number): Promise<void> => {
       // A tab/filter/date change mid-export must stop the pass instead of mixing
       // two different queries into one archive.
@@ -5711,9 +5711,7 @@ function bindSection(): void {
           to: window.to,
           source: query.source,
           ...(query.severity ? { severity: query.severity } : {}),
-          ...(query.device ? { device_alias: query.device } : {}),
-          ...(query.appVersion ? { app_version: query.appVersion } : {}),
-          ...(query.shift ? { shift_code: query.shift } : {}),
+          ...(query.asOf ? { as_of: query.asOf } : {}),
           ...(exportCursor ? { cursor: exportCursor } : {}),
         });
         if (manifest.version !== 2 || !Array.isArray(manifest.selected_records)) throw new Error("Hợp đồng manifest xuất R2 không hợp lệ.");
@@ -5766,6 +5764,7 @@ function bindSection(): void {
             else windowExtra += 1;
             summaryBySource[record.source] = (summaryBySource[record.source] || 0) + 1;
             summaryBySeverity[record.severity] = (summaryBySeverity[record.severity] || 0) + 1;
+            if (record.effective_time_source === "RECEIVED_AT_FALLBACK") fallbackReceivedAtCount += 1;
             rows.push({ ...record, body: item.body });
           }
           const data = encodeJson({ window_from: window.from, window_to: window.to, records: rows });
@@ -5816,7 +5815,9 @@ function bindSection(): void {
       }
       const generatedAt = new Date().toISOString();
       const exportWarnings = [
-        "Log thiếu metadata được ghi UNKNOWN; không suy đoán từ nội dung.",
+        "Ngày nghiệp vụ tính theo thời điểm tạo gói log (generated_at) quy về Asia/Ho_Chi_Minh; chỉ dùng ngày nhận khi thiếu thời gian tạo hợp lệ.",
+        ...(fallbackReceivedAtCount > 0 ? [`Có ${fallbackReceivedAtCount} bản ghi dùng ngày nhận do thiếu thời gian tạo hợp lệ.`] : []),
+        ...(query.anomalousTimeCount > 0 ? [`Có ${query.anomalousTimeCount} bản ghi dữ liệu thời gian bất thường (thiếu cả thời gian tạo và nhận hợp lệ).`] : []),
         "ZIP được tạo cục bộ tại trình duyệt; liên kết xuất bị thu hồi sau khi tải.",
         "Cửa sổ ngày chia theo giới hạn 31 ngày của máy chủ; không cắt ở trang đầu.",
       ];
@@ -5826,7 +5827,11 @@ function bindSection(): void {
         export_ids: exportIds,
         generated_at: generatedAt,
         timezone: "Asia/Ho_Chi_Minh",
-        query: { from: query.from, to: query.to, source: query.source, severity: query.severity, device_alias: query.device, app_version: query.appVersion, shift_code: query.shift },
+        effective_time_rule: "GENERATED_AT_FALLBACK_RECEIVED_AT_VN",
+        snapshot_at: query.asOf,
+        fallback_received_at_count: fallbackReceivedAtCount,
+        anomalous_time_count: query.anomalousTimeCount,
+        query: { from: query.from, to: query.to, source: query.source, severity: query.severity, as_of: query.asOf },
         date_mode: dateMode,
         windows: perWindow,
         selected_records: exportedRecords + missingRecords,
@@ -5850,6 +5855,10 @@ function bindSection(): void {
         export_id: exportIds[0] || "",
         generated_at: generatedAt,
         timezone: "Asia/Ho_Chi_Minh",
+        effective_time_rule: "GENERATED_AT_FALLBACK_RECEIVED_AT_VN",
+        snapshot_at: query.asOf,
+        fallback_received_at_count: fallbackReceivedAtCount,
+        anomalous_time_count: query.anomalousTimeCount,
         date_mode: dateMode,
         source: query.source,
         exported_records: exportedRecords,
@@ -5894,23 +5903,18 @@ function bindSection(): void {
     event.preventDefault();
     const form = event.currentTarget as HTMLFormElement;
     const fields = new FormData(form);
-    const sources = fields.getAll("sources").map((value) => String(value).toUpperCase())
-      .filter((value): value is JournalSource => JOURNAL_SOURCES.includes(value as JournalSource));
     void run(async () => {
       aiGrantStatus = "Đang cấp khóa AI…";
       markWebUpdateReceived();
       const created = await createRootR2AiGrant({
         label: String(fields.get("label") || "").trim(),
-        sources,
-        data_from: apiRange(String(fields.get("data_from") || ""), String(fields.get("data_from") || "")).from,
-        data_to: apiRange(String(fields.get("data_to") || ""), String(fields.get("data_to") || "")).to,
-        max_records: Number(fields.get("max_records")),
-        max_downloads: Number(fields.get("max_downloads")),
+        grant_mode: "FULL_R2_HISTORY",
+        sources: [...JOURNAL_SOURCES],
         expires_in_days: Number(fields.get("expires_in_days")),
       });
       aiGrantOneTimeToken = String(created.token || "");
       aiGrantOneTimeLabel = created.label;
-      aiGrantStatus = "Đã cấp khóa AI. Khóa chỉ hiện một lần; máy chủ chỉ giữ giá trị kiểm chứng một chiều.";
+      aiGrantStatus = "Đã cấp khóa AI đọc toàn bộ lịch sử 5 nguồn R2. Khóa chỉ hiện một lần; máy chủ chỉ giữ giá trị kiểm chứng một chiều.";
       markWebUpdateReceived();
       await loadLogs();
     });

@@ -607,9 +607,12 @@ function logEnvelope(actor: RuntimeLogActor, body: RuntimeLogBody): {
 } {
   const source = normalizeSource(body.source);
   const severity = normalizeSeverity(body.severity);
-  const generatedAt = body.generated_at && Number.isFinite(Date.parse(body.generated_at))
-    ? new Date(body.generated_at).toISOString()
-    : new Date().toISOString();
+  const parsedGeneratedMs = typeof body.generated_at === "string" && body.generated_at.trim()
+    ? Date.parse(body.generated_at.trim())
+    : Number.NaN;
+  const generatedAt = Number.isFinite(parsedGeneratedMs)
+    ? new Date(parsedGeneratedMs).toISOString()
+    : "";
   const receivedAt = new Date().toISOString();
   const device = sanitize(body.device || {}) as Record<string, unknown>;
   const deviceSlug = safeSlug(device.device_id || device.id || device.model || device.label, source.toLowerCase());
@@ -629,7 +632,7 @@ function logEnvelope(actor: RuntimeLogActor, body: RuntimeLogBody): {
     && /^[a-f0-9]{64}$/.test(clientContentSha256);
 
   const kind = runtimeLogKind(body.reason, severity);
-  const filename = `${kind}_${source.toLowerCase()}_${deviceSlug}_${vietnamStamp(generatedAt)}_${bundleId.slice(0, 12)}.json`;
+  const filename = `${kind}_${source.toLowerCase()}_${deviceSlug}_${vietnamStamp(generatedAt || receivedAt)}_${bundleId.slice(0, 12)}.json`;
 
   const envelope: Record<string, unknown> = {
     format: "supra-inventory-runtime-log-v2",
@@ -637,7 +640,7 @@ function logEnvelope(actor: RuntimeLogActor, body: RuntimeLogBody): {
     bundle_id: bundleId || null,
     boundary_id: boundaryId || null,
     trace_id: traceId || null,
-    generated_at: generatedAt,
+    generated_at: generatedAt || null,
     received_at: receivedAt,
     source,
     severity,
