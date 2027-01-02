@@ -1,6 +1,7 @@
-# Nhật ký R2 làm nguồn chung — 7 tab (2027-01-02)
+# Nhật ký R2 làm nguồn chung — 7 tab (2027-01-02, bổ sung)
 
 Trạng thái: CODE READY, LOCAL VERIFIED. Không phải RELEASE/FIELD/OWNER PASS.
+PR #1112. Base main `b416607e47660765b688fd01add67aed475eab37`.
 
 ## Nguyên nhân đã xác minh từ mã nguồn
 
@@ -19,35 +20,68 @@ khoảng trắng lớn. Không phải CSS, không phải cache, không phải re
 - Nhánh legacy `logs-layout`/`renderRuntimeLogSummary` không còn render trong route Nhật ký.
 - Ba kiểu chọn ngày cho 6 tab dữ liệu: Một ngày / Khoảng ngày / Tất cả, mặc định hôm nay,
   biên ngày là 00:00–24:00 Asia/Ho_Chi_Minh (không phải mốc ca 05:00).
-- Một nút tải cho mỗi tab: chia cửa sổ 31 ngày, phân trang cursor đến hết, đối chiếu số bản ghi và byte
-  từng cửa sổ với manifest, gộp mọi phần vào một ZIP kèm manifest.json/summary.json và SHA-256 từng bản ghi.
-  Cửa sổ vượt 2.000 bản ghi được báo THIẾU, không cắt im lặng.
-- `web/src/journal-range.ts`: toán ngày/cửa sổ tách riêng để kiểm thử được.
+- **Danh sách duyệt hết phạm vi đã chọn** (bản trước chỉ duyệt trong cửa sổ 31 ngày mới nhất):
+  `journalPageWindows` xếp cửa sổ mới nhất trước, `journalLoadPage` tự đi qua cửa sổ rỗng nên bản ghi
+  trước/sau cửa sổ rỗng vẫn tới được; `journalNextPage` nối cursor trong cửa sổ rồi mới sang cửa sổ kế.
+- **ZIP lấy đủ thay vì báo thiếu**: một lần xuất bị chặn ở 2.000 bản ghi / 10 MB / offset cursor 2.000,
+  nên cửa sổ vượt hạn mức được chia đôi bằng `journalHalveWindow` và xuất từng phần; chỉ cửa sổ không
+  chia nhỏ hơn được (≤ 1 giờ) mới ghi THIẾU kèm số bản ghi/byte. Đối chiếu số bản ghi, byte và SHA-256
+  từng bản ghi với manifest; `listJournalWindow` trả `complete: false` khi cursor bị chặn ở trần offset.
+- `web/src/journal-range.ts`: toán ngày/cửa sổ/phân trang tách riêng để kiểm thử được.
+- `web/src/api.ts`, `service/src/index.ts`, `service/src/runtime-logs-core.ts`, `service/src/r2-ai-grant.ts`,
+  `tools/r2-log-readonly.ps1`, `tests/r2-journal-paging.test.mjs`, `tests/r2-ai-grant.test.mjs`.
 
-## Thay đổi quyền cần Owner xác nhận
+## Quyền — giữ baseline ROOT
 
-`validateRootR2Capability` và `POST /api/root/r2-logs/capability` trước đây chỉ cho ROOT.
-Nay cho ADMIN + ROOT, đúng bằng quyền đang có của `/api/admin/logs` (ADMIN, ROOT),
-để 6 tab giữ nguyên phạm vi người xem như trước và không mở log cho role mới.
-ROOT vẫn phải là ROOT thật (`base_role === "ROOT"`). Migration và scope `r2-logs:migrate` vẫn ROOT-only.
+- `validateRootR2Capability` và `POST /api/root/r2-logs/capability` trở lại **ROOT thật**: role `ROOT` và
+  `base_role === "ROOT"`. Bản head trước đã nới sang `["ADMIN","ROOT"]`; Owner chưa chấp thuận mở rộng đó,
+  nên đã khôi phục đúng baseline. `/api/admin/logs` giữ nguyên quyền ADMIN+ROOT hiện có và **không** là căn cứ
+  để mở kho R2.
+- UI chỉ hiện 5 tab nguồn R2 và tab AI cho ROOT thật; role khác chỉ thấy tab "Log thao tác" đúng quyền audit cũ.
+- AI đọc log đi qua cơ chế cấp riêng (mục 4), không dùng capability phiên Web ROOT.
+
+## Quyền AI đọc log (mục 4)
+
+- Bảng mới `r2_log_ai_grant` (CREATE TABLE IF NOT EXISTS, không đổi schema_version): mỗi dòng là một agent AI,
+  chỉ lưu **SHA-256 một chiều** của khóa, kèm nguồn, khoảng dữ liệu, hạn dùng, hạn mức bản ghi, hạn mức tải,
+  `last_used_at`, `use_count`, `revoked_at`, `rotated_at`.
+- API ROOT: `POST /api/root/r2-logs/ai-grant` (trả khóa **một lần**), `GET /api/root/r2-logs/ai-grants`,
+  `POST /api/root/r2-logs/ai-grant/{id}/revoke`, `POST /api/root/r2-logs/ai-grant/{id}/rotate`.
+- API AI: `GET /api/ai/r2-logs`, `GET /api/ai/r2-logs/{id}`, `POST /api/ai/r2-logs/export`,
+  `GET /api/ai/r2-logs/export/{id}[/chunk/{n}]` — xác thực bằng header `x-supra-ai-log-token`, không dùng phiên ROOT.
+- Chặn ở server (`service/src/r2-ai-grant.ts`): nguồn ngoài phạm vi, cửa sổ ngoài phạm vi, cửa sổ > 31 ngày,
+  vượt hạn mức bản ghi (cộng dồn), vượt hạn mức tải, grant hết hạn/thu hồi. Đổi ID không đọc chéo: ID ngoài
+  phạm vi trả 404 như ID không tồn tại. Thu hồi/thay khóa cũng thu hồi mọi bản xuất đã tạo.
+- Không cấp quyền ghi/xóa/migration/OTA/quản trị, không trả `object_key`, không tạo link công khai.
+- CLI `tools/r2-log-readonly.ps1`: thêm `-UseAiGrant`, đọc khóa từ biến môi trường `SUPRA_AI_LOG_TOKEN`
+  (hoặc nhập kín bằng `Read-Host -AsSecureString`), **không** nhận khóa qua tham số dòng lệnh.
 
 ## Kiểm chứng local
 
-- `web`: `tsc --noEmit` PASS, `vite build` PASS (148 module).
+- `web`: `tsc --noEmit` PASS, `vite build` PASS.
 - `service`: `tsc --noEmit` PASS.
-- `tests/r2-journal-7tabs.test.mjs` (mới): 4/4 PASS — biên ngày VN, độc lập timezone máy,
-  cửa sổ liền mạch không hở/không chồng, đúng 31 ngày = 1 cửa sổ, +1ms = 2 cửa sổ, và thứ tự 7 tab.
-- Toàn bộ `tests/*.test.mjs`: 0 lỗi mới so với base `b416607e` (base 79 lỗi tồn tại, nhánh 64).
+- `tests/r2-journal-paging.test.mjs` (mới) 7/7: cửa sổ mới nhất trước và liền mạch, cursor/next/stop,
+  duyệt qua cửa sổ rỗng không mất/không trùng bản ghi, dừng đúng khi tất cả rỗng, chia đôi liền mạch,
+  sàn chia 1 giờ, và kế hoạch chia 5.000 bản ghi thành các phần ≤ 2.000.
+- `tests/r2-ai-grant.test.mjs` (mới) 7/7: chuẩn hoá grant, từ chối nguồn rỗng/trùng/lạ, hạn > 30 ngày,
+  hết hạn, trạng thái REVOKED/EXPIRED/ACTIVE, cắt đúng cửa sổ, chặn nguồn ngoài phạm vi, hạn mức cộng dồn,
+  record ngoài phạm vi, và dạng public không lộ hash khóa/bucket key.
+- `tests/r2-log-readonly.test.mjs`, `tests/r2-journal-7tabs.test.mjs`, `tests/r2-log-export-zip.test.mjs`,
+  `tests/d167-web-layout.test.mjs`, `tests/d173-e032-ui-code-only.test.mjs`, `tests/d173-e036-unified-presentation.test.mjs`: PASS.
 
-## Còn thiếu
+## Còn thiếu / chưa kiểm
 
-- Tab 7 "Quyền AI đọc log" mới là khung UI; chưa có API cấp/thu hồi khóa, chưa có credential một chiều,
-  chưa có tools/r2-log-readonly.ps1 cập nhật. Không có khóa nào được cấp.
-- Giờ nghỉ 00:00–05:00 (mục 3), xử lý HTTP 429 (mục 5), Manager 4 giờ (mục 2) chưa nằm trong thay đổi này.
-- Không có ảnh UI chụp bằng dữ liệu giả: máy này không có công cụ trình duyệt headless.
+- Chưa có ảnh UI hai kích thước: máy này không có trình duyệt headless nên không chụp được; đã kiểm bằng
+  `tsc`, `vite build` và test hành vi của module thuần, không bằng test dò chuỗi thay thế giao diện.
+- Chưa thử được grant AI thật trên Beta: không tạo khóa thật khi kiểm thử và chưa có phiên ROOT live.
+- Giờ nghỉ 00:00–05:00 (mục 3), xử lý HTTP 429 (mục 5), Manager 4 giờ (mục 2) không nằm trong thay đổi này.
+- `tests/d173-e034-release-gate.test.mjs:53` đỏ **giống hệt trên base `b416607e`** (đã chạy lại trên worktree
+  main): không phải hồi quy của PR này, và không sửa gate lịch sử ngoài phạm vi.
 
 ## Rủi ro
 
 - `WEB` phân biệt Trình duyệt / Worker checkpoint bằng nhãn đọc từ `device_alias` chứa `inventory-worker`;
   bản ghi thiếu metadata hiển thị "Không rõ nguồn", không suy đoán từ nội dung.
-- Danh sách trên màn hình phân trang trong cửa sổ mới nhất; nút tải mới phủ toàn bộ cửa sổ.
+- Chia cửa sổ để xuất làm tăng số lần gọi API khi một khoảng có rất nhiều log; đã giới hạn độ sâu 12 và sàn 1 giờ.
+- Grant AI là quyền đọc dữ liệu log đã che; nếu ROOT cấp sai phạm vi thì phải thu hồi — thu hồi có hiệu lực ngay,
+  kể cả với bản xuất đã tạo.

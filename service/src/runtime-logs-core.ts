@@ -1,3 +1,4 @@
+import { AI_GRANT_MAX_TTL_MS, aiGrantCanDownload, aiGrantCanReadRecords, aiGrantInput, aiGrantPublic, aiGrantReadQuery, aiGrantRecordAllowed, aiGrantScope } from "./r2-ai-grant";
 type SqlRow = Record<string, SqlStorageValue>;
 
 type RuntimeLogMigrationEnv = { R2_LOG_ARCHIVE?: R2Bucket };
@@ -143,6 +144,15 @@ function rootR2Query(url: URL): { from: string; to: string; source: string; seve
   return { from: new Date(fromMs).toISOString(), to: new Date(toMs).toISOString(), source, severity, deviceAlias, appVersion, shiftCode, limit: limitRaw, offset: offsetRaw };
 }
 
+function aiGrantRow(state: DurableObjectState, tokenHash: string): SqlRow | undefined {
+  return state.storage.sql.exec<SqlRow>(
+    "SELECT * FROM r2_log_ai_grant WHERE token_sha256=? AND revoked_at IS NULL AND expires_at > ? LIMIT 1",
+    tokenHash, new Date().toISOString(),
+  ).toArray()[0];
+}
+
+
+
 function prune(state: DurableObjectState): void {
   // R2 retention is a two-phase Worker operation: verify and delete the object
   // first, then remove this row. InventoryCore never drops the only R2 index.
@@ -252,6 +262,20 @@ export function initializeRuntimeLogSchema(state: DurableObjectState): void {
     CREATE TABLE IF NOT EXISTS r2_log_read_export_chunk (
       export_id TEXT NOT NULL, chunk_index INTEGER NOT NULL, records_json TEXT NOT NULL,
       PRIMARY KEY(export_id, chunk_index)
+    )`,
+  );
+  // One row per named AI reader. Separate from r2_log_read_capability because an
+  // AI grant lives for days and carries its own source/window/budget scope; only a
+  // one-way token hash is stored and the plaintext is never persisted here.
+  state.storage.sql.exec(`
+    CREATE TABLE IF NOT EXISTS r2_log_ai_grant (
+      grant_id TEXT PRIMARY KEY, label TEXT NOT NULL, token_sha256 TEXT NOT NULL UNIQUE,
+      actor_id TEXT NOT NULL, sources_json TEXT NOT NULL, data_from TEXT NOT NULL, data_to TEXT NOT NULL,
+      max_records INTEGER NOT NULL, max_downloads INTEGER NOT NULL,
+      record_count INTEGER NOT NULL DEFAULT 0, download_count INTEGER NOT NULL DEFAULT 0,
+      expires_at TEXT NOT NULL, revoked_at TEXT, revoke_reason TEXT, rotated_at TEXT,
+      last_used_at TEXT, use_count INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     )`,
   );
   state.storage.sql.exec(`
@@ -1429,6 +1453,140 @@ export async function handleRuntimeLogCoreRequest(
     const changed = state.storage.sql.exec<SqlRow>("UPDATE r2_log_read_capability SET revoked_at=CURRENT_TIMESTAMP,revoke_reason=? WHERE capability_id=? AND actor_id=? AND revoked_at IS NULL RETURNING capability_id", reason, capabilityId, actorId).toArray();
     return response({ revoked: changed.length === 1 }, changed.length === 1 ? 200 : 404);
   }
+
+  if (request.method === "POST" && url.pathname === "/runtime-logs/root-r2/ai-grant") {
+    const body = await request.json().catch(() => ({})) as Record<string, unknown>;
+    const grant = aiGrantInput(body);
+    if (!grant) return response({ error: "INVALID_AI_GRANT" }, 400);
+    const duplicate = state.storage.sql.exec<SqlRow>("SELECT grant_id FROM r2_log_ai_grant WHERE token_sha256=? OR grant_id=? LIMIT 1", grant.tokenHash, grant.grantId).toArray()[0];
+    if (duplicate) return response({ error: "AI_GRANT_CONFLICT" }, 409);
+    state.storage.sql.exec(
+      "INSERT INTO r2_log_ai_grant(grant_id,label,token_sha256,actor_id,sources_json,data_from,data_to,max_records,max_downloads,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+      grant.grantId, grant.label, grant.tokenHash, grant.actorId, JSON.stringify(grant.sources), grant.dataFrom, grant.dataTo, grant.maxRecords, grant.maxDownloads, grant.expiresAt,
+    );
+    const created = state.storage.sql.exec<SqlRow>("SELECT * FROM r2_log_ai_grant WHERE grant_id=? LIMIT 1", grant.grantId).toArray()[0];
+    return response(aiGrantPublic(aiGrantScope(created)), 201);
+  }
+
+  if (request.method === "GET" && url.pathname === "/runtime-logs/root-r2/ai-grants") {
+    const rows = state.storage.sql.exec<SqlRow>("SELECT * FROM r2_log_ai_grant ORDER BY created_at DESC LIMIT 200").toArray();
+    return response({ grants: rows.map((row) => aiGrantPublic(aiGrantScope(row))) });
+  }
+
+  if (request.method === "POST" && /^\/runtime-logs\/root-r2\/ai-grant\/[A-Za-z0-9-]{8,128}\/(revoke|rotate)$/.test(url.pathname)) {
+    const parts = url.pathname.split("/"); const grantId = parts[4]; const action = parts[5];
+    const body = await request.json().catch(() => ({})) as Record<string, unknown>;
+    const actorId = String(body.actor_id || "").trim();
+    if (!actorId || actorId.length > 128) return response({ error: "INVALID_AI_GRANT_REQUEST" }, 403);
+    if (action === "revoke") {
+      const reason = String(body.reason || "").trim();
+      if (!reason || reason.length > 240) return response({ error: "INVALID_AI_GRANT_REVOKE" }, 400);
+      const changed = state.storage.sql.exec<SqlRow>("UPDATE r2_log_ai_grant SET revoked_at=CURRENT_TIMESTAMP,revoke_reason=? WHERE grant_id=? AND revoked_at IS NULL RETURNING grant_id", reason, grantId).toArray();
+      // An already-created export must stop working the moment its grant is revoked.
+      state.storage.sql.exec("UPDATE r2_log_read_export SET revoked_at=CURRENT_TIMESTAMP,revoke_reason=? WHERE capability_id=? AND revoked_at IS NULL", reason, grantId);
+      const revoked = changed.length === 1;
+      return response({ revoked, grant_id: grantId }, revoked ? 200 : 404);
+    }
+    const tokenHash = String(body.token_sha256 || "").trim().toLowerCase();
+    const expiresMs = Date.parse(String(body.expires_at || ""));
+    if (!/^[a-f0-9]{64}$/.test(tokenHash) || !Number.isFinite(expiresMs) || expiresMs <= Date.now() || expiresMs > Date.now() + AI_GRANT_MAX_TTL_MS) return response({ error: "INVALID_AI_GRANT_ROTATE" }, 400);
+    const holder = state.storage.sql.exec<SqlRow>("SELECT token_sha256 FROM r2_log_ai_grant WHERE token_sha256=? AND grant_id<>? LIMIT 1", tokenHash, grantId).toArray()[0];
+    if (holder) return response({ error: "AI_GRANT_TOKEN_CONFLICT" }, 409);
+    const changed = state.storage.sql.exec<SqlRow>(
+      "UPDATE r2_log_ai_grant SET token_sha256=?,expires_at=?,rotated_at=CURRENT_TIMESTAMP WHERE grant_id=? AND revoked_at IS NULL RETURNING grant_id",
+      tokenHash, new Date(expiresMs).toISOString(), grantId,
+    ).toArray();
+    if (changed.length !== 1) return response({ revoked: false, grant_id: grantId }, 404);
+    // Rotating the key also kills exports issued under the previous key.
+    state.storage.sql.exec("UPDATE r2_log_read_export SET revoked_at=CURRENT_TIMESTAMP,revoke_reason=? WHERE capability_id=? AND revoked_at IS NULL", "AI_GRANT_ROTATED", grantId);
+    const row = state.storage.sql.exec<SqlRow>("SELECT * FROM r2_log_ai_grant WHERE grant_id=? LIMIT 1", grantId).toArray()[0];
+    return response(aiGrantPublic(aiGrantScope(row)));
+  }
+
+  if (request.method === "POST" && url.pathname === "/runtime-logs/root-r2/ai-read") {
+    const body = await request.json().catch(() => ({})) as Record<string, unknown>;
+    const tokenHash = String(body.token_sha256 || "").trim().toLowerCase();
+    if (!/^[a-f0-9]{64}$/.test(tokenHash)) return response({ error: "AI_GRANT_FORBIDDEN" }, 403);
+    const row = aiGrantRow(state, tokenHash);
+    if (!row) return response({ error: "AI_GRANT_FORBIDDEN" }, 403);
+    const scope = aiGrantScope(row);
+    const clamped = aiGrantReadQuery(scope, body, { version: RUNTIME_LOG_VERSION_RE, shift: RUNTIME_LOG_SHIFT_RE });
+    if ("error" in clamped) return response({ error: clamped.error, data_from: scope.dataFrom, data_to: scope.dataTo, sources: scope.sources }, clamped.error.startsWith("AI_GRANT") ? 403 : 400);
+    const query = clamped.query;
+    // The record budget is cumulative for the life of the grant, so a reader can
+    // never widen its own access by paginating or by re-issuing its request.
+    if (!aiGrantCanReadRecords(scope, query.limit)) return response({ error: "AI_GRANT_BUDGET_EXHAUSTED", used_records: scope.recordCount, max_records: scope.maxRecords }, 403);
+    const rows = state.storage.sql.exec<SqlRow>(
+      "SELECT log_id,filename,source,severity,generated_at,received_at,size_bytes,r2_object_key,r2_sha256,device_alias,app_version,shift_code FROM runtime_log_buffer WHERE r2_state='ARCHIVE_SYNCED' AND received_at >= ? AND received_at < ? AND source=? AND (?='' OR severity=?) AND (?='' OR COALESCE(device_alias,'UNKNOWN')=?) AND (?='' OR COALESCE(app_version,'UNKNOWN')=?) AND (?='' OR COALESCE(shift_code,'UNKNOWN')=?) ORDER BY received_at DESC,log_id DESC LIMIT ? OFFSET ?",
+      query.from, query.to, query.source, query.severity, query.severity, query.deviceAlias, query.deviceAlias, query.appVersion, query.appVersion, query.shiftCode, query.shiftCode, query.limit + 1, query.offset,
+    ).toArray();
+    const visible = rows.slice(0, query.limit);
+    state.storage.sql.exec("UPDATE r2_log_ai_grant SET record_count=record_count+?,use_count=use_count+1,last_used_at=? WHERE grant_id=?", visible.length, new Date().toISOString(), scope.grantId);
+    return response({
+      grant_id: scope.grantId, label: scope.label, data_from: scope.dataFrom, data_to: scope.dataTo,
+      used_records: scope.recordCount + visible.length, max_records: scope.maxRecords,
+      records: visible.map((row) => ({ id: row.log_id, name: row.filename, source: row.source, severity: row.severity, generated_at: row.generated_at, received_at: row.received_at, content_size_bytes: Number(row.size_bytes || 0), content_sha256: row.r2_sha256, object_key: row.r2_object_key, device_alias: row.device_alias, app_version: row.app_version, shift_code: row.shift_code })),
+      cursor: rows.length > query.limit ? String(query.offset + query.limit) : null,
+    });
+  }
+
+  if (request.method === "POST" && url.pathname === "/runtime-logs/root-r2/ai-record") {
+    const body = await request.json().catch(() => ({})) as Record<string, unknown>;
+    const tokenHash = String(body.token_sha256 || "").trim().toLowerCase();
+    const logId = String(body.record_id || "").trim();
+    if (!/^[a-f0-9]{64}$/.test(tokenHash)) return response({ error: "AI_GRANT_FORBIDDEN" }, 403);
+    if (!LOCAL_ID_RE.test(logId)) return response({ error: "INVALID_RUNTIME_LOG_ID" }, 400);
+    const row = aiGrantRow(state, tokenHash);
+    if (!row) return response({ error: "AI_GRANT_FORBIDDEN" }, 403);
+    const scope = aiGrantScope(row);
+    const record = state.storage.sql.exec<SqlRow>("SELECT log_id,filename,source,severity,generated_at,received_at,size_bytes,r2_object_key,r2_sha256,device_alias,app_version,shift_code FROM runtime_log_buffer WHERE log_id=? AND r2_state='ARCHIVE_SYNCED' LIMIT 1", logId).toArray()[0];
+    // An out-of-scope id is indistinguishable from a missing one, so a reader
+    // cannot probe the archive by swapping ids.
+    if (!record || !aiGrantRecordAllowed(scope, record)) return response({ error: "R2_LOG_NOT_FOUND" }, 404);
+    if (!aiGrantCanReadRecords(scope, 1)) return response({ error: "AI_GRANT_BUDGET_EXHAUSTED", used_records: scope.recordCount, max_records: scope.maxRecords }, 403);
+    state.storage.sql.exec("UPDATE r2_log_ai_grant SET record_count=record_count+1,use_count=use_count+1,last_used_at=? WHERE grant_id=?", new Date().toISOString(), scope.grantId);
+    return response({ grant_id: scope.grantId, used_records: scope.recordCount + 1, max_records: scope.maxRecords, record: { id: record.log_id, name: record.filename, source: record.source, severity: record.severity, generated_at: record.generated_at, received_at: record.received_at, content_size_bytes: Number(record.size_bytes || 0), content_sha256: record.r2_sha256, object_key: record.r2_object_key, device_alias: record.device_alias, app_version: record.app_version, shift_code: record.shift_code } });
+  }
+
+
+  if (request.method === "POST" && url.pathname === "/runtime-logs/root-r2/ai-export") {
+    const body = await request.json().catch(() => ({})) as Record<string, unknown>;
+    const tokenHash = String(body.token_sha256 || "").trim().toLowerCase();
+    if (!/^[a-f0-9]{64}$/.test(tokenHash)) return response({ error: "AI_GRANT_FORBIDDEN" }, 403);
+    const row = aiGrantRow(state, tokenHash);
+    if (!row) return response({ error: "AI_GRANT_FORBIDDEN" }, 403);
+    const scope = aiGrantScope(row);
+    const source = String(body.source || "").trim().toUpperCase();
+    if (!scope.sources.includes(source)) return response({ error: "AI_GRANT_SOURCE_FORBIDDEN", sources: scope.sources }, 403);
+    if (!aiGrantCanDownload(scope)) return response({ error: "AI_GRANT_DOWNLOAD_QUOTA_EXHAUSTED", used_downloads: scope.downloadCount, max_downloads: scope.maxDownloads }, 403);
+    const exportId = String(body.export_id || ""); const expiresMs = Date.parse(String(body.expires_at || ""));
+    const chunks = Array.isArray(body.chunks) ? body.chunks : [];
+    const fromMs = Math.max(Date.parse(String(body.from || "")), Date.parse(scope.dataFrom));
+    const toMs = Math.min(Date.parse(String(body.to || "")), Date.parse(scope.dataTo));
+    if (!/^[A-Za-z0-9-]{8,128}$/.test(exportId) || !Number.isFinite(expiresMs) || expiresMs <= Date.now() || !Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs <= fromMs || chunks.length > 64) return response({ error: "INVALID_R2_EXPORT" }, 400);
+    state.storage.transactionSync(() => {
+      state.storage.sql.exec("INSERT INTO r2_log_read_export(export_id,capability_id,actor_id,manifest_json,expires_at) VALUES(?,?,?,?,?)", exportId, scope.grantId, scope.grantId, JSON.stringify(body.manifest || {}), new Date(expiresMs).toISOString());
+      for (let index = 0; index < chunks.length; index += 1) state.storage.sql.exec("INSERT INTO r2_log_read_export_chunk(export_id,chunk_index,records_json) VALUES(?,?,?)", exportId, index, JSON.stringify(chunks[index]));
+      state.storage.sql.exec("UPDATE r2_log_ai_grant SET download_count=download_count+1,use_count=use_count+1,last_used_at=? WHERE grant_id=?", new Date().toISOString(), scope.grantId);
+    });
+    return response({ grant_id: scope.grantId, export_id: exportId, chunks: chunks.length, used_downloads: scope.downloadCount + 1, max_downloads: scope.maxDownloads }, 201);
+  }
+
+  if (request.method === "GET" && /^\/runtime-logs\/root-r2\/ai-export\/[A-Za-z0-9-]{8,128}(?:\/chunk\/\d+)?$/.test(url.pathname)) {
+    const parts = url.pathname.split("/"); const exportId = parts[4];
+    const tokenHash = String(url.searchParams.get("token_sha256") || "").trim().toLowerCase();
+    if (!/^[a-f0-9]{64}$/.test(tokenHash)) return response({ error: "AI_GRANT_FORBIDDEN" }, 403);
+    const row = aiGrantRow(state, tokenHash);
+    if (!row) return response({ error: "AI_GRANT_FORBIDDEN" }, 403);
+    const scope = aiGrantScope(row);
+    const exportRow = state.storage.sql.exec<SqlRow>("SELECT manifest_json FROM r2_log_read_export WHERE export_id=? AND capability_id=? AND actor_id=? AND revoked_at IS NULL AND expires_at > ? LIMIT 1", exportId, scope.grantId, scope.grantId, new Date().toISOString()).toArray()[0];
+    if (!exportRow) return response({ error: "R2_EXPORT_FORBIDDEN" }, 403);
+    if (parts.length === 5) return response({ export_id: exportId, manifest: JSON.parse(String(exportRow.manifest_json)) });
+    const index = Number(parts[6]); if (!Number.isInteger(index) || index < 0) return response({ error: "INVALID_R2_EXPORT_CHUNK" }, 400);
+    const chunk = state.storage.sql.exec<SqlRow>("SELECT records_json FROM r2_log_read_export_chunk WHERE export_id=? AND chunk_index=? LIMIT 1", exportId, index).toArray()[0];
+    return chunk ? response({ export_id: exportId, chunk_index: index, records: JSON.parse(String(chunk.records_json)) }) : response({ error: "R2_EXPORT_CHUNK_NOT_FOUND" }, 404);
+  }
+
 
   if (request.method === "POST" && url.pathname === "/runtime-logs/root-r2/audit") {
     const body = await request.json().catch(() => ({})) as { export_id?: unknown; capability_id?: unknown; actor_id?: unknown; action?: unknown; query_fingerprint?: unknown; record_count?: unknown; byte_count?: unknown };

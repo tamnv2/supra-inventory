@@ -712,6 +712,75 @@ export async function revokeRootR2LogExport(exportId: string, reason: string): P
   }));
 }
 
+
+export type RootR2AiGrant = {
+  grant_id: string;
+  label: string;
+  sources: Array<"WEB" | "ANDROID" | "LAUNCHER" | "AGENT" | "MANAGER">;
+  data_from: string;
+  data_to: string;
+  max_records: number;
+  used_records: number;
+  max_downloads: number;
+  used_downloads: number;
+  expires_at: string;
+  status: "ACTIVE" | "EXPIRED" | "REVOKED";
+  last_used_at: string | null;
+  use_count: number;
+  created_at: string;
+  rotated_at?: string | null;
+  revoked_at?: string | null;
+  /** Present exactly once, on create and on rotate. The Web app never stores it. */
+  token?: string;
+  token_header?: string;
+  token_once?: boolean;
+};
+
+const AI_GRANT_ID = /^[A-Za-z0-9-]{8,128}$/;
+
+export async function createRootR2AiGrant(input: {
+  label: string;
+  sources: Array<"WEB" | "ANDROID" | "LAUNCHER" | "AGENT" | "MANAGER">;
+  data_from: string;
+  data_to: string;
+  max_records: number;
+  max_downloads: number;
+  expires_in_days: number;
+}): Promise<RootR2AiGrant> {
+  return readJson(await authorizedFetch("/api/root/r2-logs/ai-grant", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(input),
+    cache: "no-store",
+  }));
+}
+
+export async function listRootR2AiGrants(): Promise<{ grants: RootR2AiGrant[] }> {
+  return readJson(await authorizedFetch("/api/root/r2-logs/ai-grants", { cache: "no-store" }));
+}
+
+export async function revokeRootR2AiGrant(grantId: string, reason: string): Promise<{ revoked?: boolean }> {
+  if (!AI_GRANT_ID.test(grantId)) throw new Error("INVALID_AI_GRANT_ID");
+  const cleanReason = reason.trim().slice(0, 240);
+  if (!cleanReason) throw new Error("INVALID_AI_GRANT_REVOKE");
+  return readJson(await authorizedFetch("/api/root/r2-logs/ai-grant/" + encodeURIComponent(grantId) + "/revoke", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ reason: cleanReason }),
+    cache: "no-store",
+  }));
+}
+
+export async function rotateRootR2AiGrant(grantId: string, expiresInDays: number): Promise<RootR2AiGrant> {
+  if (!AI_GRANT_ID.test(grantId)) throw new Error("INVALID_AI_GRANT_ID");
+  return readJson(await authorizedFetch("/api/root/r2-logs/ai-grant/" + encodeURIComponent(grantId) + "/rotate", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ expires_in_days: expiresInDays }),
+    cache: "no-store",
+  }));
+}
+
 export type SystemResetScope =
   | "PICKER_ACCOUNTS"
   | "REPORTER_ACCOUNTS"

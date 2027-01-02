@@ -15,4 +15,28 @@ test("revoke validates input and audits successful revocation", async () => { co
 test("missing or altered payload blocks every chunk instead of silently skipping it", async () => { const { audit, capability } = fixture(); const store = { list: async () => ({ records: [record] }), read: async () => ({ decompressedBody: new TextEncoder().encode("altered") }) }; const result = await prepareRootR2LogExport(capability, store, audit, { from: "2027-01-01T00:00:00Z", to: "2027-01-02T00:00:00Z" }); assert.equal(result.manifest.complete, false); assert.match(result.manifest.failures[0], /R2_OBJECT_/); assert.deepEqual(result.chunks, []); });
 test("large export splits records into bounded chunks rather than a RAM ZIP", async () => { const { audit, capability } = fixture(); const body = new Uint8Array(1_100_000).fill(7); const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", body))].map((value) => value.toString(16).padStart(2, "0")).join(""); const records = [1, 2].map((id) => ({ ...record, id: `large-${id}`, contentSizeBytes: body.byteLength, contentSha256: hash, objectKey: `private/${id}` })); const store = { list: async () => ({ records }), read: async () => ({ decompressedBody: body }) }; const result = await prepareRootR2LogExport(capability, store, audit, { from: "2027-01-01T00:00:00Z", to: "2027-01-02T00:00:00Z" }); assert.equal(result.manifest.complete, true); assert.equal(result.chunks.length, 2); assert.ok(result.manifest.chunks.every((chunk) => chunk.contentBytes <= 2 * 1024 * 1024)); });
 
-test("CLI calls functional bounded Worker routes", () => { const cli = readFileSync(new URL("../tools/r2-log-readonly.ps1", import.meta.url), "utf8"); assert.doesNotMatch(cli, /R2_ROOT_API_UNAVAILABLE|\[switch\]\$Preview/); assert.match(cli, /Invoke-RestMethod -Method Post.*api\/root\/r2-logs\/export/); assert.match(cli, /chunk-\$index\.json/); assert.match(cli, /export\/.*\/revoke/); assert.match(cli, /\[string\]\$Severity/); assert.match(cli, /\[string\]\$DeviceAlias/); assert.match(cli, /\[string\]\$AppVersion/); assert.match(cli, /\[string\]\$Shift/); assert.match(cli, /device_alias=/); assert.match(cli, /app_version=/); assert.match(cli, /shift_code=/); });
+test("CLI calls functional bounded Worker routes for both the ROOT and AI scopes", () => {
+  const cli = readFileSync(new URL("../tools/r2-log-readonly.ps1", import.meta.url), "utf8");
+  assert.doesNotMatch(cli, /R2_ROOT_API_UNAVAILABLE|\[switch\]\$Preview/);
+  // Both scopes are addressable, and the export still happens through the bounded
+  // plan + chunk + revoke sequence instead of one unbounded download.
+  assert.match(cli, /\$scope = "\$root\/api\/root\/r2-logs"/);
+  assert.match(cli, /\$scope = "\$root\/api\/ai\/r2-logs"/);
+  assert.match(cli, /Invoke-RestMethod -Method Post -Uri "\$scope\/export"/);
+  assert.match(cli, /chunk-\$index\.json/);
+  assert.match(cli, /\$scope\/export\/\$\(\$plan\.export_id\)\/chunk\/\$index/);
+  assert.match(cli, /\$scope\/export\/\$\(\[uri\]::EscapeDataString\(\$ExportId\)\)\/revoke/);
+  // The AI key is never a command-line parameter: only the environment variable or
+  // a secure prompt may supply it, and it travels in its own header.
+  assert.doesNotMatch(cli, /\[string\]\$AiToken\b/);
+  assert.match(cli, /X-Supra-Ai-Log-Token/);
+  assert.match(cli, /SUPRA_AI_LOG_TOKEN/);
+  assert.match(cli, /Read-Host -AsSecureString/);
+  assert.match(cli, /\[string\]\$Severity/);
+  assert.match(cli, /\[string\]\$DeviceAlias/);
+  assert.match(cli, /\[string\]\$AppVersion/);
+  assert.match(cli, /\[string\]\$Shift/);
+  assert.match(cli, /device_alias=/);
+  assert.match(cli, /app_version=/);
+  assert.match(cli, /shift_code=/);
+});
