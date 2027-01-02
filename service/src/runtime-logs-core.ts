@@ -1,5 +1,22 @@
-import { AI_GRANT_MAX_TTL_MS, aiGrantCanDownload, aiGrantCanReadRecords, aiGrantInput, aiGrantPublic, aiGrantReadQuery, aiGrantRecordAllowed, aiGrantScope } from "./r2-ai-grant";
+import {
+  AI_GRANT_FULL_HISTORY_MODE,
+  AI_GRANT_MAX_TTL_MS,
+  AI_GRANT_READ_WINDOW_MS,
+  aiGrantCanDownload,
+  aiGrantCanReadRecords,
+  aiGrantInput,
+  aiGrantPublic,
+  aiGrantReadQuery,
+  aiGrantRecordAllowed,
+  aiGrantScope,
+  parseStrictTimestampMs,
+  resolveEffectiveTimestamp,
+} from "./r2-ai-grant";
 type SqlRow = Record<string, SqlStorageValue>;
+
+// Deterministic SHA-256 of "WEB|inventory-worker" (the Worker cron checkpoint
+// device_id) so WEB records can be distinguished reliably without reading content.
+const WEB_WORKER_CHECKPOINT_ALIAS = "d08e7db698d3000a56afb4125b3f0f8f0b6894e9b83f3dee3dca5eed2784c1c0";
 
 type RuntimeLogMigrationEnv = { R2_LOG_ARCHIVE?: R2Bucket };
 
@@ -133,14 +150,15 @@ async function runtimeLogMetadata(content: string, source: "WEB" | "ANDROID" | "
   return { deviceAlias, appVersion, shiftCode };
 }
 
-type RootR2Filters = { source: string; severity: string; deviceAlias: string; appVersion: string; shiftCode: string };
+type RootR2Filters = { source: string; severity: string; deviceAlias: string; appVersion: string; shiftCode: string; asOf: string };
 
-// Journal pages are ordered newest first by (received_at, log_id). Numeric cursor
-// values keep the original offset contract. k1 cursors carry the exact last row
-// so a page can continue after it even when thousands of rows share one timestamp
-// or the offset ceiling has been reached. The per-page limit and the offset
-// ceiling are unchanged; k1 adds a position, not a bigger page.
-type RootR2Cursor = { offset: number; after: { receivedAt: string; logId: string } | null };
+// Journal pages are ordered newest first by (effective_at, log_id), where
+// effective_at is valid generated_at or (only when missing/invalid) received_at.
+// Numeric cursor values keep the original offset contract. k1 cursors carry the
+// exact last row so a page can continue after it even when thousands of rows
+// share one timestamp or the offset ceiling has been reached. A separate as_of
+// (received_at <= as_of) snapshot cutoff excludes newly arriving records mid-walk.
+type RootR2Cursor = { offset: number; after: { effectiveAt: string; logId: string } | null };
 const ROOT_R2_KEY_CURSOR_RE = /^k1:(\d{1,16}):(local_[a-f0-9]{32})$/;
 function parseRootR2Cursor(raw: string, maxOffset = ROOT_R2_MAX_RECORDS): RootR2Cursor | null {
   const value = String(raw || "").trim();
@@ -153,17 +171,21 @@ function parseRootR2Cursor(raw: string, maxOffset = ROOT_R2_MAX_RECORDS): RootR2
   if (!match) return null;
   const ms = Number(match[1]);
   if (!Number.isFinite(ms) || ms < 0 || ms > 8_640_000_000_000_000) return null;
-  return { offset: 0, after: { receivedAt: new Date(ms).toISOString(), logId: match[2] } };
+  return { offset: 0, after: { effectiveAt: new Date(ms).toISOString(), logId: match[2] } };
 }
 function rootR2KeysetSql(cursor: RootR2Cursor): { sql: string; args: string[] } {
   if (!cursor.after) return { sql: "", args: [] };
-  return { sql: " AND (received_at < ? OR (received_at = ? AND log_id < ?))", args: [cursor.after.receivedAt, cursor.after.receivedAt, cursor.after.logId] };
+  return { sql: " AND (effective_at < ? OR (effective_at = ? AND log_id < ?))", args: [cursor.after.effectiveAt, cursor.after.effectiveAt, cursor.after.logId] };
+}
+function rootR2AsOfSql(asOf: string): { sql: string; args: string[] } {
+  if (!asOf) return { sql: "", args: [] };
+  return { sql: " AND received_at <= ?", args: [asOf] };
 }
 function rootR2NextCursor(row: SqlRow | undefined): string | null {
   if (!row) return null;
-  const ms = Date.parse(String(row.received_at || ""));
+  const ms = parseStrictTimestampMs(row.effective_at) ?? resolveEffectiveTimestamp(row.generated_at, row.received_at).effectiveMs;
   const logId = String(row.log_id || "");
-  return Number.isFinite(ms) && /^local_[a-f0-9]{32}$/.test(logId) ? `k1:${ms}:${logId}` : null;
+  return ms !== null && /^local_[a-f0-9]{32}$/.test(logId) ? `k1:${ms}:${logId}` : null;
 }
 
 function rootR2Filters(url: URL): RootR2Filters | null {
@@ -174,19 +196,26 @@ function rootR2Filters(url: URL): RootR2Filters | null {
   const deviceAlias = deviceAliasRaw.toUpperCase() === "UNKNOWN" ? "UNKNOWN" : deviceAliasRaw.toLowerCase();
   const appVersion = appVersionRaw.toUpperCase() === "UNKNOWN" ? "UNKNOWN" : appVersionRaw;
   const shiftCode = String(url.searchParams.get("shift_code") || "").trim().toUpperCase();
+  const asOfRaw = String(url.searchParams.get("as_of") || "").trim();
+  let asOf = "";
+  if (asOfRaw) {
+    const asOfMs = parseStrictTimestampMs(asOfRaw);
+    if (asOfMs === null) return null;
+    asOf = new Date(asOfMs).toISOString();
+  }
   if ((source && !ROOT_R2_SOURCE.has(source)) || (severity && !VALID_SEVERITY.has(severity)) ||
       (appVersion && !RUNTIME_LOG_VERSION_RE.test(appVersion)) || (shiftCode && !RUNTIME_LOG_SHIFT_RE.test(shiftCode)) ||
       (deviceAlias && !/^[A-Za-z0-9._:+-]{1,160}$/.test(deviceAlias))) return null;
-  return { source, severity, deviceAlias, appVersion, shiftCode };
+  return { source, severity, deviceAlias, appVersion, shiftCode, asOf };
 }
 
 function rootR2Query(url: URL): (RootR2Filters & { from: string; to: string; limit: number; cursor: RootR2Cursor }) | null {
-  const fromMs = Date.parse(String(url.searchParams.get("from") || ""));
-  const toMs = Date.parse(String(url.searchParams.get("to") || ""));
+  const fromMs = parseStrictTimestampMs(url.searchParams.get("from"));
+  const toMs = parseStrictTimestampMs(url.searchParams.get("to"));
   const filters = rootR2Filters(url);
   const limitRaw = Number(url.searchParams.get("limit") || 200);
   const cursor = parseRootR2Cursor(String(url.searchParams.get("cursor") || ""));
-  if (!filters || !Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs < fromMs || toMs - fromMs > 31 * 86_400_000 ||
+  if (!filters || fromMs === null || toMs === null || toMs < fromMs || toMs - fromMs > 31 * 86_400_000 ||
       !Number.isInteger(limitRaw) || limitRaw < 1 || limitRaw > 200 || !cursor) return null;
   return { ...filters, from: new Date(fromMs).toISOString(), to: new Date(toMs).toISOString(), limit: limitRaw, cursor };
 }
@@ -202,8 +231,99 @@ function rootR2SourceScope(source: string): { sql: string; args: string[] } | nu
   return ROOT_R2_SOURCE.has(source) ? { sql: " AND source=?", args: [source] } : null;
 }
 
+function rootR2SourcesListScope(sources: string[]): { sql: string; args: string[] } {
+  const clauses: string[] = [];
+  const args: string[] = [];
+  for (const s of sources) {
+    if (s === "LAUNCHER") clauses.push(LAUNCHER_ROW_SQL);
+    else if (s === "ANDROID") clauses.push(`(source='ANDROID' AND NOT ${LAUNCHER_ROW_SQL})`);
+    else if (ROOT_R2_SOURCE.has(s)) { clauses.push("source=?"); args.push(s); }
+  }
+  if (!clauses.length) return { sql: " AND 1=0", args: [] };
+  return { sql: ` AND (${clauses.join(" OR ")})`, args };
+}
+
 function rootR2RecordSource(row: SqlRow): string {
   return String(row.source) === "ANDROID" && LAUNCHER_FILENAME_RE.test(String(row.filename || "")) ? "LAUNCHER" : String(row.source);
+}
+
+function rootR2WebOrigin(row: SqlRow, logicalSource: string): "WORKER_CHECKPOINT" | "BROWSER" | "WEB" | null {
+  if (logicalSource !== "WEB") return null;
+  const actorId = String(row.r2_actor_id || "").trim();
+  const filename = String(row.filename || "");
+  const alias = String(row.device_alias || "").trim().toLowerCase();
+  if (actorId === "web-server" || alias === WEB_WORKER_CHECKPOINT_ALIAS || /^scheduled_web_inventory-worker_/i.test(filename)) {
+    return "WORKER_CHECKPOINT";
+  }
+  if ((alias && alias !== "unknown") || (actorId && actorId !== "web-server")) {
+    return "BROWSER";
+  }
+  return "WEB";
+}
+
+function rootR2FormatRecord(row: SqlRow): Record<string, unknown> {
+  const logicalSource = rootR2RecordSource(row);
+  const webOrigin = rootR2WebOrigin(row, logicalSource);
+  const resolved = resolveEffectiveTimestamp(row.generated_at, row.received_at);
+  return {
+    id: row.log_id,
+    name: row.filename,
+    source: logicalSource,
+    ...(webOrigin ? { web_origin: webOrigin } : {}),
+    severity: row.severity,
+    generated_at: row.generated_at,
+    received_at: row.received_at,
+    effective_at: resolved.effectiveAt,
+    effective_time_source: resolved.effectiveTimeSource,
+    time_fallback_reason: resolved.timeFallbackReason,
+    time_anomaly: resolved.timeAnomaly,
+    content_size_bytes: Number(row.size_bytes || 0),
+    content_sha256: row.r2_sha256,
+    object_key: row.r2_object_key,
+    device_alias: row.device_alias,
+    app_version: row.app_version,
+    shift_code: row.shift_code,
+  };
+}
+
+// Populates effective_at and effective_time_source for any legacy or directly
+// inserted rows whose effective_time_source is still empty. Steady-state queries
+// hit the empty partial index with zero writes.
+function backfillRuntimeLogEffectiveTime(state: DurableObjectState): void {
+  const storage = state.storage as DurableObjectStorage & { transactionSync?: (callback: () => void) => void };
+  for (let batch = 0; batch < 200; batch += 1) {
+    const pending = state.storage.sql.exec<SqlRow>(
+      "SELECT log_id, generated_at, received_at FROM runtime_log_buffer WHERE effective_time_source = '' LIMIT 500",
+    ).toArray();
+    if (!pending.length) return;
+    const apply = () => {
+      for (const row of pending) {
+        const resolved = resolveEffectiveTimestamp(row.generated_at, row.received_at);
+        state.storage.sql.exec(
+          "UPDATE runtime_log_buffer SET effective_at = ?, effective_time_source = ? WHERE log_id = ?",
+          resolved.effectiveAt, resolved.effectiveTimeSource, String(row.log_id || ""),
+        );
+      }
+    };
+    if (typeof storage.transactionSync === "function") storage.transactionSync(apply);
+    else apply();
+    if (pending.length < 500) return;
+  }
+}
+
+function countAnomalousTimeRows(
+  state: DurableObjectState,
+  sourceSql: string,
+  sourceArgs: string[],
+  filters: { severity: string; deviceAlias: string; appVersion: string; shiftCode: string },
+  asOfSql: string,
+  asOfArgs: string[],
+): number {
+  const row = state.storage.sql.exec<SqlRow>(
+    `SELECT COUNT(*) AS count FROM runtime_log_buffer WHERE r2_state='ARCHIVE_SYNCED' AND effective_time_source='INVALID_BOTH'${sourceSql}${asOfSql} AND (?='' OR severity=?) AND (?='' OR COALESCE(device_alias,'UNKNOWN')=?) AND (?='' OR COALESCE(app_version,'UNKNOWN')=?) AND (?='' OR COALESCE(shift_code,'UNKNOWN')=?)`,
+    ...sourceArgs, ...asOfArgs, filters.severity, filters.severity, filters.deviceAlias, filters.deviceAlias, filters.appVersion, filters.appVersion, filters.shiftCode, filters.shiftCode,
+  ).toArray()[0];
+  return Number(row?.count || 0);
 }
 
 function aiGrantRow(state: DurableObjectState, tokenHash: string): SqlRow | undefined {
@@ -217,15 +337,23 @@ function aiGrantRow(state: DurableObjectState, tokenHash: string): SqlRow | unde
 
 function prune(state: DurableObjectState): void {
   // R2 retention is a two-phase Worker operation: verify and delete the object
-  // first, then remove this row. InventoryCore never drops the only R2 index.
-  // Legacy Drive rows remain readable until their original archive retention window.
+  // first, then remove this row. InventoryCore never drops the only R2 index,
+  // nor any held, R2-archived/retryable, or quarantined migration row.
   const errorCutoff = new Date(Date.now() - ERROR_RETENTION_DAYS * 86_400_000).toISOString();
   state.storage.sql.exec(
     `DELETE FROM runtime_log_buffer
       WHERE ${LAUNCHER_ROW_SQL}
         AND drive_file_id IS NOT NULL AND drive_file_id <> ''
         AND drive_synced_at IS NOT NULL AND drive_synced_at <> ''
-        AND drive_synced_at < ?`,
+        AND drive_synced_at < ?
+        AND r2_retention_hold = 0
+        AND (r2_object_key IS NULL OR r2_object_key = '')
+        AND r2_state <> 'ARCHIVE_SYNCED'
+        AND NOT EXISTS (
+          SELECT 1 FROM r2_log_migration_item AS m
+           WHERE m.log_id = runtime_log_buffer.log_id
+             AND m.state IN ('QUARANTINED', 'PENDING', 'PARTIAL_RECEIPT', 'CONFLICT')
+        )`,
     errorCutoff,
   );
 }
@@ -327,19 +455,21 @@ export function initializeRuntimeLogSchema(state: DurableObjectState): void {
     )`,
   );
   // One row per named AI reader. Separate from r2_log_read_capability because an
-  // AI grant lives for days and carries its own source/window/budget scope; only a
-  // one-way token hash is stored and the plaintext is never persisted here.
+  // AI grant lives for days and carries its own mode/source/window/budget scope;
+  // only a one-way token hash is stored and plaintext is never persisted here.
   state.storage.sql.exec(`
     CREATE TABLE IF NOT EXISTS r2_log_ai_grant (
       grant_id TEXT PRIMARY KEY, label TEXT NOT NULL, token_sha256 TEXT NOT NULL UNIQUE,
-      actor_id TEXT NOT NULL, sources_json TEXT NOT NULL, data_from TEXT NOT NULL, data_to TEXT NOT NULL,
-      max_records INTEGER NOT NULL, max_downloads INTEGER NOT NULL,
+      actor_id TEXT NOT NULL, grant_mode TEXT NOT NULL DEFAULT 'SCOPED',
+      sources_json TEXT NOT NULL, data_from TEXT, data_to TEXT,
+      max_records INTEGER, max_downloads INTEGER,
       record_count INTEGER NOT NULL DEFAULT 0, download_count INTEGER NOT NULL DEFAULT 0,
       expires_at TEXT NOT NULL, revoked_at TEXT, revoke_reason TEXT, rotated_at TEXT,
       last_used_at TEXT, use_count INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     )`,
   );
+  migrateAiGrantSchema(state);
   state.storage.sql.exec(`
     CREATE TABLE IF NOT EXISTS r2_log_migration_run (
       run_id TEXT PRIMARY KEY, actor_id TEXT NOT NULL, actor_uid TEXT NOT NULL, request_id TEXT NOT NULL,
@@ -384,6 +514,10 @@ export function initializeRuntimeLogSchema(state: DurableObjectState): void {
     ["device_alias", "TEXT NOT NULL DEFAULT 'UNKNOWN'"],
     ["app_version", "TEXT NOT NULL DEFAULT 'UNKNOWN'"],
     ["shift_code", "TEXT NOT NULL DEFAULT 'UNKNOWN'"],
+    // Indexed business-time projection: valid generated_at, or received_at only
+    // when generated_at is missing/invalid; NULL when both are invalid.
+    ["effective_at", "TEXT"],
+    ["effective_time_source", "TEXT NOT NULL DEFAULT ''"],
   ];
   for (const [name, definition] of r2Columns) {
     if (!columns.some((row) => row.name === name)) {
@@ -396,9 +530,62 @@ export function initializeRuntimeLogSchema(state: DurableObjectState): void {
   // once, preserving every row and index. New databases already use the
   // widened constraint and skip this path.
   widenRuntimeLogSourceConstraint(state);
-  state.storage.sql.exec(
-    "CREATE UNIQUE INDEX IF NOT EXISTS idx_runtime_log_buffer_bundle_id ON runtime_log_buffer(bundle_id) WHERE bundle_id IS NOT NULL AND bundle_id <> ''",
-  );
+  state.storage.sql.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_runtime_log_buffer_bundle_id
+      ON runtime_log_buffer(bundle_id) WHERE bundle_id IS NOT NULL AND bundle_id <> '';
+    CREATE INDEX IF NOT EXISTS idx_runtime_log_buffer_r2_effective_source
+      ON runtime_log_buffer(r2_state, source, effective_at DESC, log_id DESC);
+    CREATE INDEX IF NOT EXISTS idx_runtime_log_buffer_r2_effective
+      ON runtime_log_buffer(r2_state, effective_at DESC, log_id DESC);
+    CREATE INDEX IF NOT EXISTS idx_runtime_log_buffer_effective_pending
+      ON runtime_log_buffer(log_id) WHERE effective_time_source = '';
+    CREATE INDEX IF NOT EXISTS idx_runtime_log_buffer_anomalous_time
+      ON runtime_log_buffer(r2_state, source, log_id) WHERE effective_time_source = 'INVALID_BOTH';
+  `);
+  backfillRuntimeLogEffectiveTime(state);
+}
+
+// Upgrades legacy r2_log_ai_grant tables (which had NOT NULL on data_from/data_to/
+// max_records/max_downloads and no grant_mode column) in-place, preserving every
+// existing row as SCOPED without altering its bounds or quotas.
+function migrateAiGrantSchema(state: DurableObjectState): void {
+  const cols = state.storage.sql.exec<{ name: string; notnull: number }>("PRAGMA table_info(r2_log_ai_grant)").toArray();
+  const hasMode = cols.some((c) => c.name === "grant_mode");
+  const hasNotNullBounds = cols.some((c) => (c.name === "data_from" || c.name === "max_records") && Number(c.notnull) === 1);
+  if (hasMode && !hasNotNullBounds) return;
+  const migrate = () => {
+    state.storage.sql.exec("DROP TABLE IF EXISTS r2_log_ai_grant_v2_tmp");
+    state.storage.sql.exec(`
+      CREATE TABLE r2_log_ai_grant_v2_tmp (
+        grant_id TEXT PRIMARY KEY, label TEXT NOT NULL, token_sha256 TEXT NOT NULL UNIQUE,
+        actor_id TEXT NOT NULL, grant_mode TEXT NOT NULL DEFAULT 'SCOPED',
+        sources_json TEXT NOT NULL, data_from TEXT, data_to TEXT,
+        max_records INTEGER, max_downloads INTEGER,
+        record_count INTEGER NOT NULL DEFAULT 0, download_count INTEGER NOT NULL DEFAULT 0,
+        expires_at TEXT NOT NULL, revoked_at TEXT, revoke_reason TEXT, rotated_at TEXT,
+        last_used_at TEXT, use_count INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
+    const modeExpr = hasMode ? "COALESCE(NULLIF(grant_mode,''),'SCOPED')" : "'SCOPED'";
+    state.storage.sql.exec(`
+      INSERT INTO r2_log_ai_grant_v2_tmp (
+        grant_id, label, token_sha256, actor_id, grant_mode, sources_json, data_from, data_to,
+        max_records, max_downloads, record_count, download_count, expires_at, revoked_at,
+        revoke_reason, rotated_at, last_used_at, use_count, created_at
+      )
+      SELECT
+        grant_id, label, token_sha256, actor_id, ${modeExpr}, sources_json, data_from, data_to,
+        max_records, max_downloads, record_count, download_count, expires_at, revoked_at,
+        revoke_reason, rotated_at, last_used_at, use_count, created_at
+      FROM r2_log_ai_grant
+    `);
+    state.storage.sql.exec("DROP TABLE r2_log_ai_grant");
+    state.storage.sql.exec("ALTER TABLE r2_log_ai_grant_v2_tmp RENAME TO r2_log_ai_grant");
+  };
+  const storage = state.storage as DurableObjectStorage & { transactionSync?: (callback: () => void) => void };
+  if (typeof storage.transactionSync === "function") storage.transactionSync(migrate);
+  else migrate();
 }
 
 function widenRuntimeLogSourceConstraint(state: DurableObjectState): void {
@@ -794,12 +981,14 @@ export async function handleRuntimeLogCoreRequest(
 
     const isLauncherUpload = source === "ANDROID" && LAUNCHER_FILENAME_RE.test(filename);
     const bundleRe = isLauncherUpload ? LAUNCHER_BUNDLE_ID_RE : GENERIC_BUNDLE_ID_RE;
+    const parsedGeneratedMs = generatedAt ? parseStrictTimestampMs(generatedAt) : null;
+    const parsedReceivedMs = parseStrictTimestampMs(receivedAt);
     if (
       !FILENAME_RE.test(filename) ||
       !source ||
       !severity ||
-      !Number.isFinite(Date.parse(generatedAt)) ||
-      !Number.isFinite(Date.parse(receivedAt)) ||
+      (generatedAt && parsedGeneratedMs === null) ||
+      parsedReceivedMs === null ||
       !content ||
       content.length > (source === "AGENT" ? MAX_AGENT_CONTENT_CHARS : MAX_CONTENT_CHARS) ||
       (clientContentSha256 && !/^[a-f0-9]{64}$/.test(clientContentSha256)) ||
@@ -943,19 +1132,25 @@ export async function handleRuntimeLogCoreRequest(
       }
     }
     const metadata = await runtimeLogMetadata(content, source);
+    const normalizedGeneratedAt = parsedGeneratedMs !== null ? new Date(parsedGeneratedMs).toISOString() : "";
+    const normalizedReceivedAt = new Date(parsedReceivedMs).toISOString();
+    const resolvedEffective = resolveEffectiveTimestamp(normalizedGeneratedAt, normalizedReceivedAt);
     const logId = "local_" + crypto.randomUUID().replaceAll("-", "");
     state.storage.sql.exec(
       `INSERT INTO runtime_log_buffer (
          log_id, filename, source, severity, generated_at, received_at,
+         effective_at, effective_time_source,
          size_bytes, content_text, bundle_id, r2_client_content_sha256, r2_actor_id,
          r2_client_hash_verified, r2_verified_content_sha256, device_alias, app_version, shift_code,
          created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
        ON CONFLICT(filename) DO UPDATE SET
          source = excluded.source,
          severity = excluded.severity,
          generated_at = excluded.generated_at,
          received_at = excluded.received_at,
+         effective_at = excluded.effective_at,
+         effective_time_source = excluded.effective_time_source,
          size_bytes = excluded.size_bytes,
          content_text = excluded.content_text,
          device_alias = excluded.device_alias,
@@ -966,8 +1161,10 @@ export async function handleRuntimeLogCoreRequest(
       filename,
       source,
       severity,
-      new Date(generatedAt).toISOString(),
-      new Date(receivedAt).toISOString(),
+      normalizedGeneratedAt,
+      normalizedReceivedAt,
+      resolvedEffective.effectiveAt,
+      resolvedEffective.effectiveTimeSource,
       new TextEncoder().encode(content).byteLength,
       content,
       bundleId || null,
@@ -1075,6 +1272,11 @@ export async function handleRuntimeLogCoreRequest(
          FROM runtime_log_buffer
         WHERE r2_state = 'ARCHIVE_SYNCED' AND r2_retention_hold = 0
           AND ((severity = 'INFO' AND r2_archived_at < ?) OR (severity = 'ERROR' AND r2_archived_at < ?))
+          AND NOT EXISTS (
+            SELECT 1 FROM r2_log_migration_item AS m
+             WHERE m.log_id = runtime_log_buffer.log_id
+               AND m.state IN ('QUARANTINED', 'PENDING', 'PARTIAL_RECEIPT', 'CONFLICT')
+          )
         ORDER BY r2_archived_at ASC, log_id ASC LIMIT 50`,
       infoCutoff, errorCutoff,
     ).toArray();
@@ -1524,11 +1726,11 @@ export async function handleRuntimeLogCoreRequest(
     if (duplicate) return response({ error: "AI_GRANT_CONFLICT" }, 409);
     state.storage.transactionSync(() => {
       state.storage.sql.exec(
-        "INSERT INTO r2_log_ai_grant(grant_id,label,token_sha256,actor_id,sources_json,data_from,data_to,max_records,max_downloads,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
-        grant.grantId, grant.label, grant.tokenHash, grant.actorId, JSON.stringify(grant.sources), grant.dataFrom, grant.dataTo, grant.maxRecords, grant.maxDownloads, grant.expiresAt,
+        "INSERT INTO r2_log_ai_grant(grant_id,label,token_sha256,actor_id,grant_mode,sources_json,data_from,data_to,max_records,max_downloads,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        grant.grantId, grant.label, grant.tokenHash, grant.actorId, grant.grantMode, JSON.stringify(grant.sources), grant.dataFrom, grant.dataTo, grant.maxRecords, grant.maxDownloads, grant.expiresAt,
       );
       auditAiGrant(state, grant.actorId, "AI_GRANT_CREATE", grant.grantId, {
-        label: grant.label, sources: grant.sources, data_from: grant.dataFrom, data_to: grant.dataTo,
+        label: grant.label, grant_mode: grant.grantMode, sources: grant.sources, data_from: grant.dataFrom, data_to: grant.dataTo,
         max_records: grant.maxRecords, max_downloads: grant.maxDownloads, expires_at: grant.expiresAt,
       });
     });
@@ -1560,8 +1762,8 @@ export async function handleRuntimeLogCoreRequest(
       return response({ revoked, grant_id: grantId }, revoked ? 200 : 404);
     }
     const tokenHash = String(body.token_sha256 || "").trim().toLowerCase();
-    const expiresMs = Date.parse(String(body.expires_at || ""));
-    if (!/^[a-f0-9]{64}$/.test(tokenHash) || !Number.isFinite(expiresMs) || expiresMs <= Date.now() || expiresMs > Date.now() + AI_GRANT_MAX_TTL_MS) return response({ error: "INVALID_AI_GRANT_ROTATE" }, 400);
+    const expiresMs = parseStrictTimestampMs(body.expires_at);
+    if (!/^[a-f0-9]{64}$/.test(tokenHash) || expiresMs === null || expiresMs <= Date.now() || expiresMs > Date.now() + AI_GRANT_MAX_TTL_MS) return response({ error: "INVALID_AI_GRANT_ROTATE" }, 400);
     const holder = state.storage.sql.exec<SqlRow>("SELECT token_sha256 FROM r2_log_ai_grant WHERE token_sha256=? AND grant_id<>? LIMIT 1", tokenHash, grantId).toArray()[0];
     if (holder) return response({ error: "AI_GRANT_TOKEN_CONFLICT" }, 409);
     let rotated = false;
@@ -1572,7 +1774,8 @@ export async function handleRuntimeLogCoreRequest(
       ).toArray();
       rotated = changed.length === 1;
       if (!rotated) return;
-      // Rotating the key also kills exports issued under the previous key.
+      // Rotating the key also kills exports issued under the previous key, while
+      // preserving grant_mode, sources, data bounds and budgets unchanged.
       state.storage.sql.exec("UPDATE r2_log_read_export SET revoked_at=CURRENT_TIMESTAMP,revoke_reason=? WHERE capability_id=? AND revoked_at IS NULL", "AI_GRANT_ROTATED", grantId);
       auditAiGrant(state, actorId, "AI_GRANT_ROTATE", grantId, { expires_at: new Date(expiresMs).toISOString() });
     });
@@ -1581,38 +1784,121 @@ export async function handleRuntimeLogCoreRequest(
     return response(aiGrantPublic(aiGrantScope(row)));
   }
 
-  if (request.method === "POST" && url.pathname === "/runtime-logs/root-r2/ai-read") {
+  if (request.method === "POST" && url.pathname === "/runtime-logs/root-r2/ai-bounds") {
+    backfillRuntimeLogEffectiveTime(state);
     const body = await request.json().catch(() => ({})) as Record<string, unknown>;
     const tokenHash = String(body.token_sha256 || "").trim().toLowerCase();
     if (!/^[a-f0-9]{64}$/.test(tokenHash)) return response({ error: "AI_GRANT_FORBIDDEN" }, 403);
     const row = aiGrantRow(state, tokenHash);
     if (!row) return response({ error: "AI_GRANT_FORBIDDEN" }, 403);
     const scope = aiGrantScope(row);
+    const full = scope.grantMode === AI_GRANT_FULL_HISTORY_MODE;
+    const requestedSource = String(body.source || "").trim().toUpperCase();
+    if (requestedSource && !scope.sources.includes(requestedSource)) {
+      return response({ error: "AI_GRANT_SOURCE_FORBIDDEN", sources: scope.sources }, 403);
+    }
+    const sourceScope = requestedSource ? rootR2SourceScope(requestedSource) : rootR2SourcesListScope(scope.sources);
+    if (!sourceScope) return response({ error: "INVALID_R2_QUERY" }, 400);
+    const severity = String(body.severity || "").trim().toUpperCase();
+    if (severity && !VALID_SEVERITY.has(severity)) return response({ error: "INVALID_AI_READ_QUERY" }, 400);
+    const deviceAliasRaw = String(body.device_alias || "").trim();
+    const deviceAlias = deviceAliasRaw.toUpperCase() === "UNKNOWN" ? "UNKNOWN" : deviceAliasRaw.toLowerCase();
+    if (deviceAlias && !/^[A-Za-z0-9._:+-]{1,160}$/.test(deviceAlias)) return response({ error: "INVALID_AI_READ_QUERY" }, 400);
+    const appVersion = String(body.app_version || "").trim();
+    const shiftCode = String(body.shift_code || "").trim().toUpperCase();
+    if ((appVersion && !RUNTIME_LOG_VERSION_RE.test(appVersion)) || (shiftCode && !RUNTIME_LOG_SHIFT_RE.test(shiftCode))) return response({ error: "INVALID_AI_READ_QUERY" }, 400);
+    const asOfRaw = String(body.as_of ?? "").trim();
+    let asOf = "";
+    if (asOfRaw) {
+      const asOfMs = parseStrictTimestampMs(asOfRaw);
+      if (asOfMs === null) return response({ error: "INVALID_AI_READ_QUERY" }, 400);
+      asOf = new Date(asOfMs).toISOString();
+    }
+    const asOfSql = rootR2AsOfSql(asOf);
+    let legacyWindowSql = "";
+    let legacyWindowArgs: string[] = [];
+    if (!full) {
+      if (!scope.dataFrom || !scope.dataTo) return response({ error: "AI_GRANT_WINDOW_FORBIDDEN" }, 403);
+      legacyWindowSql = " AND effective_at >= ? AND effective_at < ? AND received_at >= ? AND received_at < ?";
+      legacyWindowArgs = [scope.dataFrom, scope.dataTo, scope.dataFrom, scope.dataTo];
+    }
+    const bounds = state.storage.sql.exec<SqlRow>(
+      `SELECT MIN(CASE WHEN effective_at IS NOT NULL THEN effective_at END) AS earliest,
+              MAX(CASE WHEN effective_at IS NOT NULL THEN effective_at END) AS latest,
+              MAX(received_at) AS max_received_at,
+              SUM(CASE WHEN effective_time_source='INVALID_BOTH' THEN 1 ELSE 0 END) AS anomalous_time_count
+         FROM runtime_log_buffer
+        WHERE r2_state='ARCHIVE_SYNCED'${sourceScope.sql}${legacyWindowSql}${asOfSql.sql}
+          AND (?='' OR severity=?) AND (?='' OR COALESCE(device_alias,'UNKNOWN')=?)
+          AND (?='' OR COALESCE(app_version,'UNKNOWN')=?) AND (?='' OR COALESCE(shift_code,'UNKNOWN')=?)`,
+      ...sourceScope.args, ...legacyWindowArgs, ...asOfSql.args,
+      severity, severity, deviceAlias, deviceAlias, appVersion, appVersion, shiftCode, shiftCode,
+    ).toArray()[0];
+    const nowIso = new Date().toISOString();
+    const maxRec = bounds?.max_received_at ? String(bounds.max_received_at) : "";
+    const snapshotAt = asOf || (maxRec && maxRec > nowIso ? maxRec : nowIso);
+    return response({
+      grant_id: scope.grantId,
+      label: scope.label,
+      grant_mode: scope.grantMode,
+      sources: scope.sources,
+      earliest: bounds?.earliest || null,
+      latest: bounds?.latest || null,
+      snapshot_at: snapshotAt,
+      anomalous_time_count: Number(bounds?.anomalous_time_count || 0),
+    });
+  }
+
+  if (request.method === "POST" && url.pathname === "/runtime-logs/root-r2/ai-read") {
+    backfillRuntimeLogEffectiveTime(state);
+    const body = await request.json().catch(() => ({})) as Record<string, unknown>;
+    const tokenHash = String(body.token_sha256 || "").trim().toLowerCase();
+    if (!/^[a-f0-9]{64}$/.test(tokenHash)) return response({ error: "AI_GRANT_FORBIDDEN" }, 403);
+    const row = aiGrantRow(state, tokenHash);
+    if (!row) return response({ error: "AI_GRANT_FORBIDDEN" }, 403);
+    const scope = aiGrantScope(row);
+    const full = scope.grantMode === AI_GRANT_FULL_HISTORY_MODE;
     const clamped = aiGrantReadQuery(scope, body, { version: RUNTIME_LOG_VERSION_RE, shift: RUNTIME_LOG_SHIFT_RE });
-    if ("error" in clamped) return response({ error: clamped.error, data_from: scope.dataFrom, data_to: scope.dataTo, sources: scope.sources }, clamped.error.startsWith("AI_GRANT") ? 403 : 400);
+    if ("error" in clamped) return response({ error: clamped.error, grant_mode: scope.grantMode, data_from: scope.dataFrom, data_to: scope.dataTo, sources: scope.sources }, clamped.error.startsWith("AI_GRANT") ? 403 : 400);
     const query = clamped.query;
-    // The record budget is cumulative for the life of the grant, so a reader can
-    // never widen its own access by paginating or by re-issuing its request.
+    // Scoped grants enforce cumulative budgets; full-history grants count usage
+    // without a total record ceiling while keeping per-request page limits.
     if (!aiGrantCanReadRecords(scope, query.limit)) return response({ error: "AI_GRANT_BUDGET_EXHAUSTED", used_records: scope.recordCount, max_records: scope.maxRecords }, 403);
-    const sourceScope = rootR2SourceScope(query.source); if (!sourceScope) return response({ error: "INVALID_R2_QUERY" }, 400);
+    const sourceScope = query.source ? rootR2SourceScope(query.source) : rootR2SourcesListScope(scope.sources);
+    if (!sourceScope) return response({ error: "INVALID_R2_QUERY" }, 400);
     const aiCursor = query.cursor ? parseRootR2Cursor(query.cursor) : { offset: query.offset, after: null };
     if (!aiCursor) return response({ error: "INVALID_AI_READ_QUERY" }, 400);
     const aiKeyset = rootR2KeysetSql(aiCursor);
+    const asOfSql = rootR2AsOfSql(query.asOf);
+    let legacyReceivedSql = "";
+    let legacyReceivedArgs: string[] = [];
+    if (!full) {
+      if (!scope.dataFrom || !scope.dataTo) return response({ error: "AI_GRANT_WINDOW_FORBIDDEN" }, 403);
+      legacyReceivedSql = " AND received_at >= ? AND received_at < ?";
+      legacyReceivedArgs = [scope.dataFrom, scope.dataTo];
+    }
     const rows = state.storage.sql.exec<SqlRow>(
-      `SELECT log_id,filename,source,severity,generated_at,received_at,size_bytes,r2_object_key,r2_sha256,device_alias,app_version,shift_code FROM runtime_log_buffer WHERE r2_state='ARCHIVE_SYNCED' AND received_at >= ? AND received_at < ?${sourceScope.sql}${aiKeyset.sql} AND (?='' OR severity=?) AND (?='' OR COALESCE(device_alias,'UNKNOWN')=?) AND (?='' OR COALESCE(app_version,'UNKNOWN')=?) AND (?='' OR COALESCE(shift_code,'UNKNOWN')=?) ORDER BY received_at DESC,log_id DESC LIMIT ? OFFSET ?`,
-      query.from, query.to, ...sourceScope.args, ...aiKeyset.args, query.severity, query.severity, query.deviceAlias, query.deviceAlias, query.appVersion, query.appVersion, query.shiftCode, query.shiftCode, query.limit + 1, aiCursor.offset,
+      `SELECT log_id,filename,source,severity,generated_at,received_at,effective_at,effective_time_source,size_bytes,r2_object_key,r2_sha256,r2_actor_id,device_alias,app_version,shift_code FROM runtime_log_buffer WHERE r2_state='ARCHIVE_SYNCED' AND effective_at >= ? AND effective_at < ?${legacyReceivedSql}${sourceScope.sql}${asOfSql.sql}${aiKeyset.sql} AND (?='' OR severity=?) AND (?='' OR COALESCE(device_alias,'UNKNOWN')=?) AND (?='' OR COALESCE(app_version,'UNKNOWN')=?) AND (?='' OR COALESCE(shift_code,'UNKNOWN')=?) ORDER BY effective_at DESC,log_id DESC LIMIT ? OFFSET ?`,
+      query.from, query.to, ...legacyReceivedArgs, ...sourceScope.args, ...asOfSql.args, ...aiKeyset.args, query.severity, query.severity, query.deviceAlias, query.deviceAlias, query.appVersion, query.appVersion, query.shiftCode, query.shiftCode, query.limit + 1, aiCursor.offset,
     ).toArray();
     const visible = rows.slice(0, query.limit);
-    state.storage.sql.exec("UPDATE r2_log_ai_grant SET record_count=record_count+?,use_count=use_count+1,last_used_at=? WHERE grant_id=?", visible.length, new Date().toISOString(), scope.grantId);
+    const nowIso = new Date().toISOString();
+    state.storage.sql.exec("UPDATE r2_log_ai_grant SET record_count=record_count+?,use_count=use_count+1,last_used_at=? WHERE grant_id=?", visible.length, nowIso, scope.grantId);
+    const anomalousCount = countAnomalousTimeRows(state, sourceScope.sql, sourceScope.args, query, asOfSql.sql, asOfSql.args);
     return response({
-      grant_id: scope.grantId, label: scope.label, data_from: scope.dataFrom, data_to: scope.dataTo,
+      grant_id: scope.grantId, label: scope.label, grant_mode: scope.grantMode,
+      unlimited_history: full, unlimited_records: full,
+      data_from: scope.dataFrom, data_to: scope.dataTo,
       used_records: scope.recordCount + visible.length, max_records: scope.maxRecords,
-      records: visible.map((row) => ({ id: row.log_id, name: row.filename, source: rootR2RecordSource(row), severity: row.severity, generated_at: row.generated_at, received_at: row.received_at, content_size_bytes: Number(row.size_bytes || 0), content_sha256: row.r2_sha256, object_key: row.r2_object_key, device_alias: row.device_alias, app_version: row.app_version, shift_code: row.shift_code })),
+      snapshot_at: query.asOf || nowIso,
+      anomalous_time_count: anomalousCount,
+      records: visible.map(rootR2FormatRecord),
       cursor: rows.length > query.limit ? rootR2NextCursor(visible[visible.length - 1]) : null,
     });
   }
 
   if (request.method === "POST" && url.pathname === "/runtime-logs/root-r2/ai-record") {
+    backfillRuntimeLogEffectiveTime(state);
     const body = await request.json().catch(() => ({})) as Record<string, unknown>;
     const tokenHash = String(body.token_sha256 || "").trim().toLowerCase();
     const logId = String(body.record_id || "").trim();
@@ -1621,13 +1907,13 @@ export async function handleRuntimeLogCoreRequest(
     const row = aiGrantRow(state, tokenHash);
     if (!row) return response({ error: "AI_GRANT_FORBIDDEN" }, 403);
     const scope = aiGrantScope(row);
-    const record = state.storage.sql.exec<SqlRow>("SELECT log_id,filename,source,severity,generated_at,received_at,size_bytes,r2_object_key,r2_sha256,device_alias,app_version,shift_code FROM runtime_log_buffer WHERE log_id=? AND r2_state='ARCHIVE_SYNCED' LIMIT 1", logId).toArray()[0];
+    const record = state.storage.sql.exec<SqlRow>("SELECT log_id,filename,source,severity,generated_at,received_at,effective_at,effective_time_source,size_bytes,r2_object_key,r2_sha256,r2_actor_id,device_alias,app_version,shift_code FROM runtime_log_buffer WHERE log_id=? AND r2_state='ARCHIVE_SYNCED' LIMIT 1", logId).toArray()[0];
     // An out-of-scope id is indistinguishable from a missing one, so a reader
     // cannot probe the archive by swapping ids.
     if (!record || !aiGrantRecordAllowed(scope, { ...record, source: rootR2RecordSource(record) })) return response({ error: "R2_LOG_NOT_FOUND" }, 404);
     if (!aiGrantCanReadRecords(scope, 1)) return response({ error: "AI_GRANT_BUDGET_EXHAUSTED", used_records: scope.recordCount, max_records: scope.maxRecords }, 403);
     state.storage.sql.exec("UPDATE r2_log_ai_grant SET record_count=record_count+1,use_count=use_count+1,last_used_at=? WHERE grant_id=?", new Date().toISOString(), scope.grantId);
-    return response({ grant_id: scope.grantId, used_records: scope.recordCount + 1, max_records: scope.maxRecords, record: { id: record.log_id, name: record.filename, source: rootR2RecordSource(record), severity: record.severity, generated_at: record.generated_at, received_at: record.received_at, content_size_bytes: Number(record.size_bytes || 0), content_sha256: record.r2_sha256, object_key: record.r2_object_key, device_alias: record.device_alias, app_version: record.app_version, shift_code: record.shift_code } });
+    return response({ grant_id: scope.grantId, grant_mode: scope.grantMode, used_records: scope.recordCount + 1, max_records: scope.maxRecords, record: rootR2FormatRecord(record) });
   }
 
 
@@ -1638,20 +1924,35 @@ export async function handleRuntimeLogCoreRequest(
     const row = aiGrantRow(state, tokenHash);
     if (!row) return response({ error: "AI_GRANT_FORBIDDEN" }, 403);
     const scope = aiGrantScope(row);
+    const full = scope.grantMode === AI_GRANT_FULL_HISTORY_MODE;
     const source = String(body.source || "").trim().toUpperCase();
-    if (!scope.sources.includes(source)) return response({ error: "AI_GRANT_SOURCE_FORBIDDEN", sources: scope.sources }, 403);
+    if (source ? !scope.sources.includes(source) : (!full || !scope.sources.length)) {
+      return response({ error: "AI_GRANT_SOURCE_FORBIDDEN", sources: scope.sources }, 403);
+    }
     if (!aiGrantCanDownload(scope)) return response({ error: "AI_GRANT_DOWNLOAD_QUOTA_EXHAUSTED", used_downloads: scope.downloadCount, max_downloads: scope.maxDownloads }, 403);
-    const exportId = String(body.export_id || ""); const expiresMs = Date.parse(String(body.expires_at || ""));
+    const exportId = String(body.export_id || ""); const expiresMs = parseStrictTimestampMs(body.expires_at);
     const chunks = Array.isArray(body.chunks) ? body.chunks : [];
-    const fromMs = Math.max(Date.parse(String(body.from || "")), Date.parse(scope.dataFrom));
-    const toMs = Math.min(Date.parse(String(body.to || "")), Date.parse(scope.dataTo));
-    if (!/^[A-Za-z0-9-]{8,128}$/.test(exportId) || !Number.isFinite(expiresMs) || expiresMs <= Date.now() || !Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs <= fromMs || chunks.length > 64) return response({ error: "INVALID_R2_EXPORT" }, 400);
+    const reqFromMs = parseStrictTimestampMs(body.from);
+    const reqToMs = parseStrictTimestampMs(body.to);
+    if (reqFromMs === null || reqToMs === null || reqToMs <= reqFromMs || reqToMs - reqFromMs > AI_GRANT_READ_WINDOW_MS) {
+      return response({ error: "INVALID_R2_EXPORT" }, 400);
+    }
+    let fromMs = reqFromMs;
+    let toMs = reqToMs;
+    if (!full) {
+      const gFrom = parseStrictTimestampMs(scope.dataFrom);
+      const gTo = parseStrictTimestampMs(scope.dataTo);
+      if (gFrom === null || gTo === null) return response({ error: "AI_GRANT_WINDOW_FORBIDDEN" }, 403);
+      fromMs = Math.max(reqFromMs, gFrom);
+      toMs = Math.min(reqToMs, gTo);
+    }
+    if (!/^[A-Za-z0-9-]{8,128}$/.test(exportId) || expiresMs === null || expiresMs <= Date.now() || toMs <= fromMs || chunks.length > 64) return response({ error: "INVALID_R2_EXPORT" }, 400);
     state.storage.transactionSync(() => {
       state.storage.sql.exec("INSERT INTO r2_log_read_export(export_id,capability_id,actor_id,manifest_json,expires_at) VALUES(?,?,?,?,?)", exportId, scope.grantId, scope.grantId, JSON.stringify(body.manifest || {}), new Date(expiresMs).toISOString());
       for (let index = 0; index < chunks.length; index += 1) state.storage.sql.exec("INSERT INTO r2_log_read_export_chunk(export_id,chunk_index,records_json) VALUES(?,?,?)", exportId, index, JSON.stringify(chunks[index]));
       state.storage.sql.exec("UPDATE r2_log_ai_grant SET download_count=download_count+1,use_count=use_count+1,last_used_at=? WHERE grant_id=?", new Date().toISOString(), scope.grantId);
     });
-    return response({ grant_id: scope.grantId, export_id: exportId, chunks: chunks.length, used_downloads: scope.downloadCount + 1, max_downloads: scope.maxDownloads }, 201);
+    return response({ grant_id: scope.grantId, grant_mode: scope.grantMode, export_id: exportId, chunks: chunks.length, used_downloads: scope.downloadCount + 1, max_downloads: scope.maxDownloads }, 201);
   }
 
   if (request.method === "GET" && /^\/runtime-logs\/root-r2\/ai-export\/[A-Za-z0-9-]{8,128}(?:\/chunk\/\d+)?$/.test(url.pathname)) {
@@ -1679,28 +1980,53 @@ export async function handleRuntimeLogCoreRequest(
   }
 
   if (request.method === "GET" && url.pathname === "/runtime-logs/root-r2/bounds") {
+    backfillRuntimeLogEffectiveTime(state);
     const filters = rootR2Filters(url); const scope = filters ? rootR2SourceScope(filters.source) : null;
     if (!filters || !scope) return response({ error: "INVALID_R2_QUERY" }, 400);
+    const asOfSql = rootR2AsOfSql(filters.asOf);
     const row = state.storage.sql.exec<SqlRow>(
-      `SELECT MIN(received_at) AS earliest, MAX(received_at) AS latest FROM runtime_log_buffer WHERE r2_state='ARCHIVE_SYNCED'${scope.sql} AND (?='' OR severity=?) AND (?='' OR COALESCE(device_alias,'UNKNOWN')=?) AND (?='' OR COALESCE(app_version,'UNKNOWN')=?) AND (?='' OR COALESCE(shift_code,'UNKNOWN')=?)`,
-      ...scope.args, filters.severity, filters.severity, filters.deviceAlias, filters.deviceAlias, filters.appVersion, filters.appVersion, filters.shiftCode, filters.shiftCode,
+      `SELECT MIN(CASE WHEN effective_at IS NOT NULL THEN effective_at END) AS earliest,
+              MAX(CASE WHEN effective_at IS NOT NULL THEN effective_at END) AS latest,
+              MAX(received_at) AS max_received_at,
+              SUM(CASE WHEN effective_time_source='INVALID_BOTH' THEN 1 ELSE 0 END) AS anomalous_time_count
+         FROM runtime_log_buffer
+        WHERE r2_state='ARCHIVE_SYNCED'${scope.sql}${asOfSql.sql}
+          AND (?='' OR severity=?) AND (?='' OR COALESCE(device_alias,'UNKNOWN')=?)
+          AND (?='' OR COALESCE(app_version,'UNKNOWN')=?) AND (?='' OR COALESCE(shift_code,'UNKNOWN')=?)`,
+      ...scope.args, ...asOfSql.args, filters.severity, filters.severity, filters.deviceAlias, filters.deviceAlias, filters.appVersion, filters.appVersion, filters.shiftCode, filters.shiftCode,
     ).toArray()[0];
-    return response({ earliest: row?.earliest || null, latest: row?.latest || null });
+    const nowIso = new Date().toISOString();
+    const maxRec = row?.max_received_at ? String(row.max_received_at) : "";
+    return response({
+      earliest: row?.earliest || null,
+      latest: row?.latest || null,
+      snapshot_at: filters.asOf || (maxRec && maxRec > nowIso ? maxRec : nowIso),
+      anomalous_time_count: Number(row?.anomalous_time_count || 0),
+    });
   }
 
   if (request.method === "GET" && url.pathname === "/runtime-logs/root-r2/records") {
+    backfillRuntimeLogEffectiveTime(state);
     const query = rootR2Query(url); if (!query) return response({ error: "INVALID_R2_QUERY" }, 400);
     const scope = rootR2SourceScope(query.source); if (!scope) return response({ error: "INVALID_R2_QUERY" }, 400);
     const keyset = rootR2KeysetSql(query.cursor);
-    const rows = state.storage.sql.exec<SqlRow>(`SELECT log_id,filename,source,severity,generated_at,received_at,size_bytes,r2_object_key,r2_sha256,device_alias,app_version,shift_code FROM runtime_log_buffer WHERE r2_state='ARCHIVE_SYNCED' AND received_at >= ? AND received_at < ?${scope.sql}${keyset.sql} AND (?='' OR severity=?) AND (?='' OR COALESCE(device_alias,'UNKNOWN')=?) AND (?='' OR COALESCE(app_version,'UNKNOWN')=?) AND (?='' OR COALESCE(shift_code,'UNKNOWN')=?) ORDER BY received_at DESC,log_id DESC LIMIT ? OFFSET ?`, query.from, query.to, ...scope.args, ...keyset.args, query.severity, query.severity, query.deviceAlias, query.deviceAlias, query.appVersion, query.appVersion, query.shiftCode, query.shiftCode, query.limit + 1, query.cursor.offset).toArray();
+    const asOfSql = rootR2AsOfSql(query.asOf);
+    const rows = state.storage.sql.exec<SqlRow>(`SELECT log_id,filename,source,severity,generated_at,received_at,effective_at,effective_time_source,size_bytes,r2_object_key,r2_sha256,r2_actor_id,device_alias,app_version,shift_code FROM runtime_log_buffer WHERE r2_state='ARCHIVE_SYNCED' AND effective_at >= ? AND effective_at < ?${scope.sql}${asOfSql.sql}${keyset.sql} AND (?='' OR severity=?) AND (?='' OR COALESCE(device_alias,'UNKNOWN')=?) AND (?='' OR COALESCE(app_version,'UNKNOWN')=?) AND (?='' OR COALESCE(shift_code,'UNKNOWN')=?) ORDER BY effective_at DESC,log_id DESC LIMIT ? OFFSET ?`, query.from, query.to, ...scope.args, ...asOfSql.args, ...keyset.args, query.severity, query.severity, query.deviceAlias, query.deviceAlias, query.appVersion, query.appVersion, query.shiftCode, query.shiftCode, query.limit + 1, query.cursor.offset).toArray();
     const visible = rows.slice(0, query.limit);
-    return response({ records: visible.map(row => ({ id: row.log_id, name: row.filename, source: rootR2RecordSource(row), severity: row.severity, generated_at: row.generated_at, received_at: row.received_at, content_size_bytes: Number(row.size_bytes || 0), content_sha256: row.r2_sha256, object_key: row.r2_object_key, device_alias: row.device_alias, app_version: row.app_version, shift_code: row.shift_code })), cursor: rows.length > query.limit ? rootR2NextCursor(visible[visible.length - 1]) : null });
+    const anomalousCount = countAnomalousTimeRows(state, scope.sql, scope.args, query, asOfSql.sql, asOfSql.args);
+    return response({
+      records: visible.map(rootR2FormatRecord),
+      cursor: rows.length > query.limit ? rootR2NextCursor(visible[visible.length - 1]) : null,
+      snapshot_at: query.asOf || new Date().toISOString(),
+      anomalous_time_count: anomalousCount,
+    });
   }
 
   if (request.method === "GET" && /^\/runtime-logs\/root-r2\/records\/[a-z0-9_]+$/.test(url.pathname)) {
+    backfillRuntimeLogEffectiveTime(state);
     const logId = url.pathname.split("/").pop() || ""; if (!LOCAL_ID_RE.test(logId)) return response({ error: "INVALID_RUNTIME_LOG_ID" }, 400);
-    const row = state.storage.sql.exec<SqlRow>("SELECT log_id,filename,source,severity,generated_at,received_at,size_bytes,r2_object_key,r2_sha256,device_alias,app_version,shift_code FROM runtime_log_buffer WHERE log_id=? AND r2_state='ARCHIVE_SYNCED' LIMIT 1", logId).toArray()[0];
-    return row ? response({ record: { id: row.log_id, name: row.filename, source: rootR2RecordSource(row), severity: row.severity, generated_at: row.generated_at, received_at: row.received_at, content_size_bytes: Number(row.size_bytes || 0), content_sha256: row.r2_sha256, object_key: row.r2_object_key, device_alias: row.device_alias, app_version: row.app_version, shift_code: row.shift_code } }) : response({ error: "R2_LOG_NOT_FOUND" }, 404);
+    const row = state.storage.sql.exec<SqlRow>("SELECT log_id,filename,source,severity,generated_at,received_at,effective_at,effective_time_source,size_bytes,r2_object_key,r2_sha256,r2_actor_id,device_alias,app_version,shift_code FROM runtime_log_buffer WHERE log_id=? AND r2_state='ARCHIVE_SYNCED' LIMIT 1", logId).toArray()[0];
+    return row ? response({ record: rootR2FormatRecord(row) }) : response({ error: "R2_LOG_NOT_FOUND" }, 404);
   }
 
   if (request.method === "POST" && url.pathname === "/runtime-logs/root-r2/export") {

@@ -20,10 +20,10 @@ test("the range instant is taken once per query, never twice in one call", () =>
   const snapshot = slice("function journalSnapshot(", "type JournalFrozen");
   const rangeReads = snapshot.match(/journalRange\(\)/g) || [];
   assert.equal(rangeReads.length, 1, "journalSnapshot reads the clock exactly once");
-  for (const field of ["rootR2SeverityFilter", "rootR2DeviceFilter", "rootR2AppVersionFilter", "rootR2ShiftFilter"]) {
-    assert.match(snapshot, new RegExp(`severity|device|appVersion|shift`), `snapshot carries filters`);
-    assert.ok(snapshot.includes(field), `snapshot captures ${field} once`);
-  }
+  assert.ok(snapshot.includes("rootR2SeverityFilter"), "snapshot captures rootR2SeverityFilter once");
+  assert.ok(snapshot.includes("asOf"), "snapshot carries received_at cutoff asOf");
+  // GD2 Owner decision: device/app_version/shift filters removed from 5 R2 tabs with no hidden filters.
+  assert.doesNotMatch(app, /rootR2DeviceFilter|rootR2AppVersionFilter|rootR2ShiftFilter/);
 });
 
 test("the export pass reuses the snapshot instead of the live filter variables", () => {

@@ -81,18 +81,9 @@ test("ROOT R2 ZIP export is wired through server pagination, filters, hash check
     "const frozen = await freezeJournalView(exportView)",
     "const query = frozen.query",
     "rootR2SeverityFilter",
-    "journal-device-filter",
-    "journal-app-version-filter",
-    "journal-shift-filter",
-    "rootR2DeviceFilter",
-    "rootR2AppVersionFilter",
-    "rootR2ShiftFilter",
-    "device_alias: query.device",
-    "app_version: query.appVersion",
-    "shift_code: query.shift",
-    "item.device_alias",
-    "item.app_version",
-    "item.shift_code",
+    "as_of: query.asOf",
+    "effective_time_rule: \"GENERATED_AT_FALLBACK_RECEIVED_AT_VN\"",
+    "Dùng ngày nhận do thiếu thời gian tạo hợp lệ",
     "THIẾU:",
     "Sai số lượng hoặc dung lượng log so với manifest",
     "downloadZipBytes(zip",
@@ -101,6 +92,10 @@ test("ROOT R2 ZIP export is wired through server pagination, filters, hash check
     "manifest_sha256: manifestSha256",
   ]) {
     assert.ok(app.includes(marker), `missing UI export contract: ${marker}`);
+  }
+  // GD2 Owner decision: device/app_version/shift inputs and labels removed from Web UI (API/CLI retain compatibility).
+  for (const removed of ["journal-device-filter", "journal-app-version-filter", "journal-shift-filter"]) {
+    assert.equal(app.includes(removed), false, `removed Web UI filter must stay absent: ${removed}`);
   }
 });
 

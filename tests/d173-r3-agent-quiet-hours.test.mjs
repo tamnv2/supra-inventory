@@ -70,16 +70,16 @@ test("Every log-upload request start passes the gate immediately before the HTTP
 test("A blocked request stays durably spooled and re-arms at VN 05:00 without a busy retry", () => {
   const text = bridge();
   const defer = slice(text, "private void DeferQuietHours(", "private UploadAttempt UploadWorkerR2(");
-  assert.match(defer, /_nextUploadAttemptUtc = openUtc;/);
+  assert.match(defer, /SetNextUploadAttemptNotEarlierThan\(NextStaggeredMorningSlotUtc\(vnOpen, _instanceId\)\);/);
   assert.match(defer, /reason=QUIET_HOURS_VN_0000_0500/);
   assert.doesNotMatch(defer, /RegisterUploadFailure\(/);
   assert.doesNotMatch(defer, /File\.Delete\(/);
-  // The 15-minute failure re-arm stays intact but is unreachable for quiet hours.
-  assert.match(text, /_nextUploadAttemptUtc=DateTime\.UtcNow\.AddMinutes\(15\);/);
+  // Failure backoff uses capped exponential backoff with jitter, never shortened by quiet-hours defer.
+  assert.match(text, /SetNextUploadAttemptNotEarlierThan\(ComputeBackoffUtc\(_uploadFailureStreak, UtcNow\(\)\)\);/);
   // Durable spool is untouched: bundles are only deleted after a sent+ACKed request.
-  const loop = slice(text, "private void TryFlushPending(AgentSession session)", "private void RegisterUploadFailure()");
+  const loop = slice(text, "private void TryFlushPending(AgentSession session)", "private void LoadRetryState()");
   const gateCall = loop.indexOf("var attempt = UploadWorkerR2(session, bundle);");
-  const deferBreak = loop.indexOf("if (attempt == UploadAttempt.QuietHoursDeferred) break;");
+  const deferBreak = loop.indexOf("if (attempt == UploadAttempt.QuietHoursDeferred || attempt == UploadAttempt.RateLimited) break;");
   const failBranch = loop.indexOf("if (attempt != UploadAttempt.Sent)");
   assert.ok(gateCall >= 0, "per-request attempt missing from the batch loop");
   assert.ok(deferBreak > gateCall, "a deferred request must stop the batch instead of failing it");
@@ -95,7 +95,8 @@ test("Mid-batch blocking and already-ACKed records are covered by the native sel
   const text = quiet();
   assert.match(text, /var clocks = new\[\] \{ day\.AddSeconds\(-2\), before, midnight, day\.AddSeconds\(30\) \};/);
   assert.match(text, /if \(started != 2\) return false;/);
-  assert.match(text, /if \(!ShouldStartRequest\(before, out next\)\) return false;\s*return true;/);
+  assert.match(text, /if \(!ShouldStartRequest\(before, out next\)\) return false;/);
+  assert.match(text, /var morningA = AgentLogUploadBridge\.NextStaggeredMorningSlotUtc\(midnight, "agent-a"\);/);
   assert.match(source("relay-agent/Program.cs"), /--r3-quiet-hours-self-test/);
   assert.match(source("relay-agent/Program.cs"), /AgentLogQuietHours\.SelfTest\(\)/);
   const workflow = source(".github/workflows/verify-relay-agent.yml");

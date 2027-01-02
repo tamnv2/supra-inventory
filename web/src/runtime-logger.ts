@@ -1,5 +1,5 @@
-import { getSessionDiagnosticIdentity, hasSession, uploadRuntimeLog } from "./api";
-import { isLogQuietHour } from "./log-quiet-hours";
+import { ApiError, getSessionDiagnosticIdentity, hasSession, uploadRuntimeLog } from "./api";
+import { isLogQuietHour, nextLogWindowOpensAt } from "./log-quiet-hours";
 import { WEB_VERSION } from "./web-version";
 
 type Severity = "INFO" | "ERROR";
@@ -27,6 +27,9 @@ type RuntimeEvent = {
 const DEVICE_KEY = "supra_inventory_web_device_id_v1";
 const SLOT_PREFIX = "supra_inventory_web_log_slot_v3:";
 const SLOT_RETRY_MS = 15 * 60_000;
+const RATE_LIMIT_KEY_PREFIX = "supra_inventory_web_log_rate_limit_v1:";
+const MAX_BACKOFF_MS = 6 * 60 * 60_000;
+const MAX_SAFE_RETRY_AFTER_MS = 10 * 365 * 24 * 60 * 60_000;
 const MAX_SLOT_ATTEMPTS = 4;
 const PENDING_ERROR_KEY = "supra_inventory_web_pending_error_v1";
 const SUPPORT_REQUEST_PREFIX = "supra_inventory_web_support_request_v2:";
@@ -610,6 +613,83 @@ export function getWebRuntimeDiagnosticSnapshot(reason = "local_support"): Recor
   return sanitize(runtimePayload(reason)) as Record<string, unknown>;
 }
 
+function rateLimitStorageKey(): string {
+  return `${RATE_LIMIT_KEY_PREFIX}${journalSessionKey() || "default"}`;
+}
+
+function readRateLimitState(): { nextAttemptAtMs: number; failureStreak: number } {
+  try {
+    const raw = localStorage.getItem(rateLimitStorageKey());
+    if (!raw) return { nextAttemptAtMs: 0, failureStreak: 0 };
+    const parsed = JSON.parse(raw) as { next_attempt_at_ms?: unknown; failure_streak?: unknown };
+    const nextAttemptAtMs = Number(parsed?.next_attempt_at_ms || 0);
+    const failureStreak = Number(parsed?.failure_streak || 0);
+    return {
+      nextAttemptAtMs: Number.isFinite(nextAttemptAtMs) && nextAttemptAtMs > 0 ? nextAttemptAtMs : 0,
+      failureStreak: Number.isFinite(failureStreak) && failureStreak > 0 ? Math.min(8, Math.trunc(failureStreak)) : 0,
+    };
+  } catch {
+    return { nextAttemptAtMs: 0, failureStreak: 0 };
+  }
+}
+
+function saveRateLimitState(nextAttemptAtMs: number, failureStreak: number): void {
+  try {
+    localStorage.setItem(rateLimitStorageKey(), JSON.stringify({
+      next_attempt_at_ms: Math.max(0, Math.trunc(nextAttemptAtMs)),
+      failure_streak: Math.max(0, Math.min(8, Math.trunc(failureStreak))),
+    }));
+  } catch { /* best-effort */ }
+}
+
+function computeWebBackoffMs(streak: number, nowMs: number, seed: string): number {
+  const base = Math.min(MAX_BACKOFF_MS, SLOT_RETRY_MS * Math.pow(2, Math.max(0, Math.min(5, streak - 1))));
+  const spread = base * 0.2;
+  let hash = 2166136261;
+  const key = `${seed}|${streak}`;
+  for (let i = 0; i < key.length; i += 1) {
+    hash ^= key.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const jitter = (((hash >>> 0) % 10001) / 10000) * (spread * 2) - spread;
+  return nowMs + Math.max(1000, Math.round(base + jitter));
+}
+
+export function parseRateLimitRetryAtMs(
+  retryAfterHeader: string | null | undefined,
+  retryAfterSeconds: number | null | undefined,
+  existingUntilMs: number,
+  streak: number,
+  nowMs: number,
+  seed = "web",
+): number {
+  let best = 0;
+  const maxSafe = nowMs + MAX_SAFE_RETRY_AFTER_MS;
+  const consider = (candidate: number): void => {
+    if (Number.isFinite(candidate) && candidate > nowMs) {
+      const safe = Math.min(candidate, maxSafe);
+      if (safe > best) best = safe;
+    }
+  };
+  if (typeof retryAfterHeader === "string" && retryAfterHeader.trim().length > 0) {
+    const trimmed = retryAfterHeader.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const secs = Number(trimmed);
+      if (Number.isFinite(secs) && secs > 0) consider(nowMs + Math.min(secs * 1000, MAX_SAFE_RETRY_AFTER_MS));
+    } else {
+      const parsedDate = Date.parse(trimmed);
+      if (Number.isFinite(parsedDate) && parsedDate > nowMs) consider(parsedDate);
+    }
+  }
+  if (typeof retryAfterSeconds === "number" && Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0) {
+    consider(nowMs + Math.min(retryAfterSeconds * 1000, MAX_SAFE_RETRY_AFTER_MS));
+  }
+  if (best <= nowMs) best = computeWebBackoffMs(Math.max(1, streak), nowMs, seed);
+  if (Number.isFinite(existingUntilMs) && existingUntilMs > best) best = existingUntilMs;
+  const clamped = isLogQuietHour(best) ? nextLogWindowOpensAt(best).getTime() : best;
+  return Math.max(clamped, Number.isFinite(existingUntilMs) ? existingUntilMs : 0);
+}
+
 async function send(
   severity: Severity,
   reason: string,
@@ -630,6 +710,10 @@ async function send(
       name: "upload_deferred_quiet_hours",
       data: { reason },
     });
+    return false;
+  }
+  const activeLimit = readRateLimitState();
+  if (activeLimit.nextAttemptAtMs > Date.now()) {
     return false;
   }
   try {
@@ -663,12 +747,29 @@ async function send(
       payload: runtimeContent,
     });
     if (terminalArchiveReceipt(result, bundleId, contentSha256)) {
+      if (activeLimit.nextAttemptAtMs > 0 || activeLimit.failureStreak > 0) {
+        saveRateLimitState(0, 0);
+      }
       markJournalDriveSynced(archivedThrough);
       try { localStorage.removeItem(PENDING_ERROR_KEY); } catch { /* local-only */ }
       return true;
     }
     return false;
   } catch (error) {
+    if (error instanceof ApiError && error.status === 429) {
+      const nowMs = Date.now();
+      const prev = readRateLimitState();
+      const streak = Math.min(8, prev.failureStreak + 1);
+      const nextAt = parseRateLimitRetryAtMs(
+        error.retryAfterHeader,
+        error.retryAfterSeconds,
+        prev.nextAttemptAtMs,
+        streak,
+        nowMs,
+        deviceId(),
+      );
+      saveRateLimitState(nextAt, streak);
+    }
     pushEvent({
       at: new Date().toISOString(),
       level: "ERROR",
@@ -765,6 +866,7 @@ export async function maybeSendScheduledWebLog(): Promise<void> {
   // A turn suppressed by the quiet window is not an attempt: do not spend the
   // slot's retry budget or stamp :last before the funnel has admitted the send.
   if (isLogQuietHour(new Date())) return;
+  if (readRateLimitState().nextAttemptAtMs > Date.now()) return;
   scheduledSendInFlight = true;
   try {
     const slot = currentSlotKey();

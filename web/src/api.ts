@@ -611,9 +611,14 @@ export interface RootR2LogRecord {
   id: string;
   name: string;
   source: "WEB" | "ANDROID" | "AGENT" | "LAUNCHER" | "MANAGER";
+  web_origin?: "WORKER_CHECKPOINT" | "BROWSER" | "WEB" | null;
   severity: "INFO" | "ERROR";
   generated_at: string;
   received_at: string;
+  effective_at?: string | null;
+  effective_time_source?: "GENERATED_AT" | "RECEIVED_AT_FALLBACK" | "INVALID_BOTH";
+  time_fallback_reason?: string | null;
+  time_anomaly?: boolean;
   content_size_bytes: number;
   content_sha256: string;
   device_alias: string;
@@ -621,7 +626,12 @@ export interface RootR2LogRecord {
   shift_code: string;
 }
 
-export interface RootR2LogList { records: RootR2LogRecord[]; cursor: string | null; }
+export interface RootR2LogList {
+  records: RootR2LogRecord[];
+  cursor: string | null;
+  snapshot_at?: string;
+  anomalous_time_count?: number;
+}
 
 let rootR2Capability: { token: string; expiresAt: number } | null = null;
 
@@ -637,7 +647,7 @@ async function rootR2AuthorizedFetch(path: string, init: RequestInit = {}): Prom
   return authorizedFetch(path, { ...init, headers });
 }
 
-export async function getRootR2Logs(from: string, to: string, source = "", severity = "", deviceAlias = "", appVersion = "", shiftCode = "", cursor = "", limit = 100): Promise<RootR2LogList> {
+export async function getRootR2Logs(from: string, to: string, source = "", severity = "", deviceAlias = "", appVersion = "", shiftCode = "", cursor = "", limit = 100, asOf = ""): Promise<RootR2LogList> {
   const params = new URLSearchParams({ from, to, limit: String(limit) });
   if (cursor) params.set("cursor", cursor);
   if (source) params.set("source", source);
@@ -645,20 +655,27 @@ export async function getRootR2Logs(from: string, to: string, source = "", sever
   if (deviceAlias) params.set("device_alias", deviceAlias);
   if (appVersion) params.set("app_version", appVersion);
   if (shiftCode) params.set("shift_code", shiftCode);
+  if (asOf) params.set("as_of", asOf);
   return readJson(await rootR2AuthorizedFetch(`/api/root/r2-logs?${params.toString()}`, { cache: "no-store" }));
 }
 
-export interface RootR2LogBounds { earliest: string | null; latest: string | null; }
+export interface RootR2LogBounds {
+  earliest: string | null;
+  latest: string | null;
+  snapshot_at?: string;
+  anomalous_time_count?: number;
+}
 
-// Earliest/latest stored record for the selected filters, resolved by the Core's
-// index so the UI's "Tất cả" starts at real data instead of 1970 or 90 days ago.
-export async function getRootR2LogBounds(source = "", severity = "", deviceAlias = "", appVersion = "", shiftCode = ""): Promise<RootR2LogBounds> {
+// Earliest/latest stored record (by effective_at) for the selected filters,
+// plus server snapshot_at cutoff and anomalous_time_count.
+export async function getRootR2LogBounds(source = "", severity = "", deviceAlias = "", appVersion = "", shiftCode = "", asOf = ""): Promise<RootR2LogBounds> {
   const params = new URLSearchParams();
   if (source) params.set("source", source);
   if (severity) params.set("severity", severity);
   if (deviceAlias) params.set("device_alias", deviceAlias);
   if (appVersion) params.set("app_version", appVersion);
   if (shiftCode) params.set("shift_code", shiftCode);
+  if (asOf) params.set("as_of", asOf);
   return readJson(await rootR2AuthorizedFetch(`/api/root/r2-logs/bounds?${params.toString()}`, { cache: "no-store" }));
 }
 
@@ -676,6 +693,7 @@ export interface RootR2LogExportQuery {
   app_version?: string;
   shift_code?: string;
   cursor?: string;
+  as_of?: string;
 }
 
 export interface RootR2LogExportManifest {
@@ -683,6 +701,10 @@ export interface RootR2LogExportManifest {
   export_id: string;
   generated_at?: string;
   timezone?: string;
+  effective_time_rule?: string;
+  snapshot_at?: string;
+  fallback_received_at_count?: number;
+  anomalous_time_count?: number;
   query?: RootR2LogExportQuery;
   expires_at: string;
   selected_records: RootR2LogRecord[];
@@ -733,12 +755,16 @@ export async function revokeRootR2LogExport(exportId: string, reason: string): P
 export type RootR2AiGrant = {
   grant_id: string;
   label: string;
+  grant_mode?: "SCOPED" | "FULL_R2_HISTORY";
+  unlimited_history?: boolean;
+  unlimited_records?: boolean;
+  unlimited_downloads?: boolean;
   sources: Array<"WEB" | "ANDROID" | "LAUNCHER" | "AGENT" | "MANAGER">;
-  data_from: string;
-  data_to: string;
-  max_records: number;
+  data_from: string | null;
+  data_to: string | null;
+  max_records: number | null;
   used_records: number;
-  max_downloads: number;
+  max_downloads: number | null;
   used_downloads: number;
   expires_at: string;
   status: "ACTIVE" | "EXPIRED" | "REVOKED";
@@ -757,11 +783,12 @@ const AI_GRANT_ID = /^[A-Za-z0-9-]{8,128}$/;
 
 export async function createRootR2AiGrant(input: {
   label: string;
-  sources: Array<"WEB" | "ANDROID" | "LAUNCHER" | "AGENT" | "MANAGER">;
-  data_from: string;
-  data_to: string;
-  max_records: number;
-  max_downloads: number;
+  grant_mode?: "SCOPED" | "FULL_R2_HISTORY";
+  sources?: Array<"WEB" | "ANDROID" | "LAUNCHER" | "AGENT" | "MANAGER">;
+  data_from?: string | null;
+  data_to?: string | null;
+  max_records?: number | null;
+  max_downloads?: number | null;
   expires_in_days: number;
 }): Promise<RootR2AiGrant> {
   return readJson(await authorizedFetch("/api/root/r2-logs/ai-grant", {
@@ -900,6 +927,8 @@ export class ApiError extends Error {
     public readonly status: number,
     public readonly code: string,
     message: string,
+    public readonly retryAfterHeader: string | null = null,
+    public readonly retryAfterSeconds: number | null = null,
   ) {
     super(message);
     this.name = "ApiError";
@@ -944,7 +973,18 @@ export async function readJson<T>(response: Response): Promise<T> {
   }
   if (intent && payload && typeof payload === "object") settleIntent(intent, response.status);
   if (!response.ok) {
-    throw new ApiError(response.status, String(payload.error || `HTTP_${response.status}`), payload.message || payload.error || `HTTP ${response.status}`);
+    const retryAfterHeader = response.headers.get("retry-after");
+    const rawRetryAfterSeconds = (payload as { retry_after_seconds?: unknown }).retry_after_seconds;
+    const retryAfterSeconds = typeof rawRetryAfterSeconds === "number" && Number.isFinite(rawRetryAfterSeconds)
+      ? rawRetryAfterSeconds
+      : null;
+    throw new ApiError(
+      response.status,
+      String(payload.error || `HTTP_${response.status}`),
+      payload.message || payload.error || `HTTP ${response.status}`,
+      retryAfterHeader,
+      retryAfterSeconds,
+    );
   }
   return payload;
 }
