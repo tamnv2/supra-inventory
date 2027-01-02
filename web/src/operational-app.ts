@@ -3250,7 +3250,7 @@ function renderLogs(): string {
               <td class="user-row-actions">${grant.status === "ACTIVE" ? `<button type="button" class="secondary" data-ai-grant-rotate="${esc(grant.grant_id)}">Thay khóa</button><button type="button" class="danger" data-ai-grant-revoke="${esc(grant.grant_id)}">Thu hồi</button>` : `<button type="button" class="secondary" disabled>Hết hiệu lực</button>`}</td>
             </tr>`).join("") : `<tr><td colspan="9" class="ops-empty">Chưa cấp quyền AI đọc log nào.</td></tr>`}
           </tbody></table></div>
-          <p class="muted">Khóa AI chỉ đọc dữ liệu R2 đã che trong phạm vi đã cấp. Không cấp quyền ghi/xóa, audit nghiệp vụ, ROOT hay bucket key; hết hạn hoặc thu hồi có hiệu lực cả với bản xuất đã tạo.</p>
+          <p class="muted">Khóa AI chỉ đọc R2 đã che, đúng nguồn và khoảng đã cấp; thu hồi áp cả bản xuất.</p>
         ` : `<p class="notice danger">Chỉ ROOT thực được xem quản trị quyền AI đọc log.</p>`}
       </article>
     ` : ""}
