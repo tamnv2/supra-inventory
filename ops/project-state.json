@@ -17683,5 +17683,32 @@
       "OWNER PASS",
       "live authenticated ingestion smoke test"
     ]
+  },
+  "d173_r3_log_hardening_20270102": {
+    "schema_version": 1,
+    "change": "SUPRA 02 R3 (Owner order 2027-01-02)",
+    "scope": "journal Web/ZIP, device log limiter 429, quiet window 00:00-05:00 Asia/Ho_Chi_Minh",
+    "source_branch": "feat/journal-r3-close-20270102",
+    "base_sha": "3e39e41d244fe04e10ee51810638547989aa307b",
+    "code": {
+      "log_upload_limiter": "two-phase per-device limiter: in-flight reservation while the upload runs, window armed only on completion; a failed or slow upload no longer 429s the honest retry",
+      "limiter_429_identity": "WORKER_DEVICE_LIMITER plus Retry-After and retry_after_seconds on both client log routes",
+      "journal_snapshot": "one immutable query (range instant, source, four filters) per list load and per whole ZIP export; a mid-export change stops the pass and reports instead of writing a short archive",
+      "journal_stale_response": "journalLoadGeneration drops a response belonging to a tab or filter the operator already left",
+      "quiet_window": "00:00 inclusive to 05:00 exclusive Vietnam time; gate at the single Web send funnel, the scheduled sender does not spend its retry budget, and the Worker checkpoint cron no longer opens a 00:00 upload slot and resumes at 06:00"
+    },
+    "tests": {
+      "new_cases": 16,
+      "updated_stale_assertions": 2,
+      "updated_reason": "r2-archive-receipt-clients and r2-log-export-zip asserted implementation text replaced by #1110 and by this change; the required behaviour (fail-closed hash, server pagination, filters, hash checks, warnings) is unchanged and still asserted",
+      "local_result": "r2/r3 suite 62/62 pass, web typecheck pass, service typecheck pass"
+    },
+    "not_claimed": [
+      "use reduction attributed to this change",
+      "FIELD PASS",
+      "OWNER PASS",
+      "APK release of any kind (forbidden by this order)",
+      "ALL mode beyond the server retention floor (INFO 30 days, ERROR 90 days)"
+    ]
   }
 }
