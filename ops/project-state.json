@@ -17710,5 +17710,34 @@
       "APK release of any kind (forbidden by this order)",
       "ALL mode beyond the server retention floor (INFO 30 days, ERROR 90 days)"
     ]
+  },
+  "d173_r3_android_quiet_hours_20270102": {
+    "schema_version": 1,
+    "change": "SUPRA 02 R3 Android quiet window (Owner order 2027-01-02)",
+    "status": "TEST_ONLY_ARTIFACT_NOT_FOR_RELEASE",
+    "scope": "no NEW log-upload request is started between 00:00 inclusive and 05:00 exclusive Asia/Ho_Chi_Minh by the two Android clients; durable local recording and ACK application keep working and no other work is blocked",
+    "targets": {
+      "bao_hang_reporter": "tamnv2/supra-inventory android/app, branch feat/r3-android-quiet-hours-20270102, PR #1119, base 199dea380a719103adbd491bf53f5f1af0b93b21",
+      "launcher": "tamnv2/supra-pda-launcher app, branch feat/r3-android-quiet-hours-20270102, PR #94, base 6f23f7362ad36198f8d83a358c77611bf3bbf0bd"
+    },
+    "code": {
+      "predicate": "LogUploadQuietHours, one small pure class per app, explicit Asia/Ho_Chi_Minh and never the device default zone",
+      "gate": "last responsible moment before the HTTP request: InventoryApi.request() for POST /api/logs/upload, LauncherDiagnostics.uploadFile() for the launcher POST",
+      "worker": "the 0000 scheduled log slot starts no upload and seals no delivery snapshot; the next normal slot delivers once",
+      "not_gated": "durable local recording, receipt/ACK application for a request that already left, audit, log view/download, business traffic, WMS, order confirm, shift, OTP, pairing, kiosk"
+    },
+    "tests": {
+      "inventory": "11 new JVM cases, module suite 24/24 pass",
+      "launcher": "10 new JVM cases, module suite 142/142 pass",
+      "fail_before": "pre-change commit does not compile with the new tests (inventory 14 unresolved references, launcher 19 errors); with the predicate present but the gate call absent the gate cases fail (inventory 1/11, launcher 2/10)"
+    },
+    "not_claimed": [
+      "merge into main",
+      "version bump, tag, GitHub Release or APK publish",
+      "OTA manifest, update channel, version floor or rollout change",
+      "Stable change",
+      "FIELD PASS",
+      "OWNER PASS"
+    ]
   }
 }

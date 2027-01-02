@@ -1,0 +1,103 @@
+name: R3 Test-Only APK Build
+
+# TEST-ONLY build. Builds an installable test APK, hashes it and uploads it as a
+# private Actions artifact. The token is read-only and this file contains no
+# release, tag, channel, update-manifest or OTA step of any kind. It never
+# triggers verify-apps.yml, which publishes a release.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/r3-apk-test-build.yml"
+      - "android/app/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: r3-apk-test-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Distinct TEST identity: never collides with the published vc129 release line.
+  APP_VERSION_CODE: "1300"
+  APP_VERSION_NAME: "0.2.0-r3test"
+
+jobs:
+  test-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Guard the test version identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ "$APP_VERSION_CODE" = "1300" ] || { echo "::error::test versionCode must stay 1300"; exit 1; }
+          [ "$APP_VERSION_NAME" = "0.2.0-r3test" ] || { echo "::error::test versionName must stay 0.2.0-r3test"; exit 1; }
+          echo "TEST_VERSION_ONLY vc=$APP_VERSION_CODE name=$APP_VERSION_NAME"
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.6.0"
+
+      - name: Unit tests (no secrets required)
+        run: gradle -p android :app:testDebugUnitTest --no-daemon
+
+      - name: Assemble test APKs
+        env:
+          FIREBASE_API_KEY_BETA: ${{ vars.FIREBASE_WEB_API_KEY_BETA || secrets.FIREBASE_WEB_API_KEY_BETA }}
+        run: |
+          set -euo pipefail
+          rm -rf android/dist-test && mkdir -p android/dist-test
+          # No signing secrets are consumed by this test workflow, so the release
+          # variant stays unsigned and the debug variant is the installable APK.
+          gradle -p android :app:assembleRelease --no-daemon
+          gradle -p android :app:assembleDebug --no-daemon
+          cp android/app/build/outputs/apk/debug/app-debug.apk \
+             android/dist-test/supra-inventory-beta-r3test-debug.apk
+          for f in android/app/build/outputs/apk/release/*.apk; do
+            [ -f "$f" ] && cp "$f" android/dist-test/supra-inventory-beta-r3test-release-unsigned.apk
+          done
+          ( cd android/dist-test && sha256sum -- *.apk | tee SHA256SUMS.txt )
+          ls -l android/dist-test
+
+      - name: Verify test APK identity and signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          bt="$(ls -d "$sdk"/build-tools/*/ | sort -V | tail -1)"
+          apk=android/dist-test/supra-inventory-beta-r3test-debug.apk
+          info="$("${bt}aapt2" dump badging "$apk" | head -3)"
+          echo "$info"
+          grep -q "name='cd.cc.supra.inventory.beta'" <<<"$info"
+          grep -q "versionCode='1300'" <<<"$info"
+          grep -q "versionName='0.2.0-r3test'" <<<"$info"
+          grep -q "minSdkVersion:'30'" <<<"$info"
+          echo "TEST_APK_IDENTITY_PASS vc=1300 name=0.2.0-r3test minSdk=30"
+          "${bt}apksigner" verify --print-certs "$apk" | sed -n '1,4p'
+          # The quiet-hours predicate must be inside the shipped dex.
+          unzip -o -q "$apk" -d /tmp/r3dex 'classes*.dex'
+          for dex in /tmp/r3dex/classes*.dex; do
+            if strings "$dex" | grep -q 'LogUploadQuietHours'; then
+              echo "QUIET_HOURS_IN_DEX_PASS $(basename "$dex")"
+              exit 0
+            fi
+          done
+          echo "::error::LogUploadQuietHours missing from dex"; exit 1
+
+      - name: Upload test APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: supra-inventory-beta-r3test-apk
+          path: android/dist-test/
+          if-no-files-found: error
+          retention-days: 14
