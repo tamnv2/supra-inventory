@@ -1,4 +1,20 @@
 {
+  "gd24_web_429_fix": {
+    "date_vn": "2027-01-02",
+    "pr": 1124,
+    "branch": "fix/gd24-web-429-retry-after-20270102",
+    "base_main_sha": "98be7b1a9b8b78e6a27ebaded8869b46ee2584d9",
+    "scope": "WEB_429_RETRY_AFTER_PROPAGATION_AND_COOLDOWN_RACE_GUARDS",
+    "root_cause": "readJson dropped status=429 Retry-After on HTML/text/empty/unreadable bodies and threw TypeError on JSON null; runtime-logger send could clear a newer 429 cooldown on stale out-of-order ACK and did not re-check quiet hours or active 429 state after async sha256Hex awaits.",
+    "fix": "Capture Retry-After before reading/parsing in web/src/api.ts readJson, type-check payload across all 429 branches including unreadable streams without leaking raw body text, preserve UNKNOWN_MUTATION_OUTCOME/intent/401/non-429 behavior; restrict HTTP-date parsing, re-check session/quiet-hours/rate-limit right before uploadRuntimeLog, and guard stale ACK from clearing a newer 429 deadline in web/src/runtime-logger.ts.",
+    "local_tests": "GD23_GD24_RATE_LIMIT_9_OF_9_PASS__WEB_SERVICE_TSC_PASS__VITE_BUILD_PASS__AUTHORITY_STATE_CONTINUITY_SECRET_E108_GUARDS_PASS",
+    "client_release": "NOT_RELEASED__PR1119_AND_PR94_HELD_DRAFT_TEST_ONLY",
+    "functions_deploy": "NOT_DEPLOYED",
+    "status": "PR_OPEN_VERIFYING_CI",
+    "owner_pass": false,
+    "d172": "INDEPENDENT_HOLD",
+    "stable": "OWNER_GATED"
+  },
   "gd2_journal_log_core": {
     "date_vn": "2027-01-02",
     "pr": 1123,

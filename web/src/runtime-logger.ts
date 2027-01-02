@@ -655,6 +655,8 @@ function computeWebBackoffMs(streak: number, nowMs: number, seed: string): numbe
   return nowMs + Math.max(1000, Math.round(base + jitter));
 }
 
+const HTTP_DATE_RE = /^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT|(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \d{2}-(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{2} \d{2}:\d{2}:\d{2} GMT|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?: \d|\d{2}) \d{2}:\d{2}:\d{2} \d{4})$/i;
+
 export function parseRateLimitRetryAtMs(
   retryAfterHeader: string | null | undefined,
   retryAfterSeconds: number | null | undefined,
@@ -676,7 +678,7 @@ export function parseRateLimitRetryAtMs(
     if (/^\d+$/.test(trimmed)) {
       const secs = Number(trimmed);
       if (Number.isFinite(secs) && secs > 0) consider(nowMs + Math.min(secs * 1000, MAX_SAFE_RETRY_AFTER_MS));
-    } else {
+    } else if (HTTP_DATE_RE.test(trimmed)) {
       const parsedDate = Date.parse(trimmed);
       if (Number.isFinite(parsedDate) && parsedDate > nowMs) consider(parsedDate);
     }
@@ -712,8 +714,7 @@ async function send(
     });
     return false;
   }
-  const activeLimit = readRateLimitState();
-  if (activeLimit.nextAttemptAtMs > Date.now()) {
+  if (readRateLimitState().nextAttemptAtMs > Date.now()) {
     return false;
   }
   try {
@@ -728,6 +729,23 @@ async function send(
     const archivedThrough = journal?.events[journal.events.length - 1]?.sequence ?? null;
     const runtimeContent = { ...(options.sealedPayload || runtimePayload(reason)), extra: sanitize(extra) };
     const contentSha256 = await sha256Hex(JSON.stringify(runtimeContent));
+    // Re-check session, quiet hours, and rate-limit state right before HTTP
+    // dispatch in case midnight or a concurrent 429 occurred during awaits.
+    if (!hasSession()) return false;
+    if (isLogQuietHour(new Date())) {
+      pushEvent({
+        at: new Date().toISOString(),
+        level: "INFO",
+        category: "LOG",
+        name: "upload_deferred_quiet_hours",
+        data: { reason },
+      });
+      return false;
+    }
+    const limitBeforeUpload = readRateLimitState();
+    if (limitBeforeUpload.nextAttemptAtMs > Date.now()) {
+      return false;
+    }
     const result = await uploadRuntimeLog({
       source: "WEB",
       severity,
@@ -747,7 +765,13 @@ async function send(
       payload: runtimeContent,
     });
     if (terminalArchiveReceipt(result, bundleId, contentSha256)) {
-      if (activeLimit.nextAttemptAtMs > 0 || activeLimit.failureStreak > 0) {
+      const latestLimit = readRateLimitState();
+      if (
+        (latestLimit.nextAttemptAtMs > 0 || latestLimit.failureStreak > 0) &&
+        latestLimit.nextAttemptAtMs <= Date.now() &&
+        latestLimit.nextAttemptAtMs === limitBeforeUpload.nextAttemptAtMs &&
+        latestLimit.failureStreak === limitBeforeUpload.failureStreak
+      ) {
         saveRateLimitState(0, 0);
       }
       markJournalDriveSynced(archivedThrough);

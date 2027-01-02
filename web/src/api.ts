@@ -958,35 +958,79 @@ function saveSession(next: StoredSession | null): void {
 }
 
 export async function readJson<T>(response: Response): Promise<T> {
-  const text = await response.text();
-  let payload: (T & { error?: string; message?: string }) | null = null;
+  const retryAfterHeader = response.status === 429 ? response.headers.get("retry-after") : null;
+  const intent = responseIntents.get(response);
+  let text: string;
   try {
-    payload = JSON.parse(text) as T & { error?: string; message?: string };
+    text = await response.text();
+  } catch (error) {
+    if (intent) {
+      throw new ApiError(
+        response.status,
+        "UNKNOWN_MUTATION_OUTCOME",
+        "Chưa xác minh kết quả thao tác. Vui lòng thử lại chính thao tác vừa gửi.",
+        retryAfterHeader,
+      );
+    }
+    if (response.status === 429) {
+      throw new ApiError(429, "HTTP_429", "HTTP 429", retryAfterHeader, null);
+    }
+    throw error;
+  }
+  let payload: unknown = null;
+  try {
+    payload = JSON.parse(text);
   } catch {
     const type = response.headers.get("content-type") || "unknown";
-    if (responseIntents.has(response)) throw new ApiError(response.status, "UNKNOWN_MUTATION_OUTCOME", "Chưa xác minh kết quả thao tác. Vui lòng thử lại chính thao tác vừa gửi.");
-    throw new ApiError(response.status, "INVALID_API_RESPONSE", `API trả dữ liệu không hợp lệ (HTTP ${response.status}, ${type}).`);
+    if (intent) {
+      throw new ApiError(
+        response.status,
+        "UNKNOWN_MUTATION_OUTCOME",
+        "Chưa xác minh kết quả thao tác. Vui lòng thử lại chính thao tác vừa gửi.",
+        retryAfterHeader,
+      );
+    }
+    throw new ApiError(
+      response.status,
+      "INVALID_API_RESPONSE",
+      `API trả dữ liệu không hợp lệ (HTTP ${response.status}, ${type}).`,
+      retryAfterHeader,
+    );
   }
-  const intent = responseIntents.get(response);
-  if (intent && (!payload || typeof payload !== "object" || Array.isArray(payload) || Object.keys(payload).length === 0)) {
-    throw new ApiError(response.status, "UNKNOWN_MUTATION_OUTCOME", "Chưa xác minh kết quả thao tác. Vui lòng thử lại chính thao tác vừa gửi.");
+  const record = payload && typeof payload === "object" && !Array.isArray(payload)
+    ? payload as Record<string, unknown>
+    : null;
+  if (intent && (!record || Object.keys(record).length === 0)) {
+    throw new ApiError(
+      response.status,
+      "UNKNOWN_MUTATION_OUTCOME",
+      "Chưa xác minh kết quả thao tác. Vui lòng thử lại chính thao tác vừa gửi.",
+      retryAfterHeader,
+    );
   }
-  if (intent && payload && typeof payload === "object") settleIntent(intent, response.status);
+  if (intent && record) settleIntent(intent, response.status);
   if (!response.ok) {
-    const retryAfterHeader = response.headers.get("retry-after");
-    const rawRetryAfterSeconds = (payload as { retry_after_seconds?: unknown }).retry_after_seconds;
+    const rawRetryAfterSeconds = record ? record.retry_after_seconds : undefined;
     const retryAfterSeconds = typeof rawRetryAfterSeconds === "number" && Number.isFinite(rawRetryAfterSeconds)
       ? rawRetryAfterSeconds
       : null;
+    const errorCode = record && typeof record.error === "string" && record.error.trim().length > 0
+      ? record.error
+      : `HTTP_${response.status}`;
+    const errorMessage = record && typeof record.message === "string" && record.message.trim().length > 0
+      ? record.message
+      : record && typeof record.error === "string" && record.error.trim().length > 0
+        ? record.error
+        : `HTTP ${response.status}`;
     throw new ApiError(
       response.status,
-      String(payload.error || `HTTP_${response.status}`),
-      payload.message || payload.error || `HTTP ${response.status}`,
-      retryAfterHeader,
+      errorCode,
+      errorMessage,
+      retryAfterHeader ?? response.headers.get("retry-after"),
       retryAfterSeconds,
     );
   }
-  return payload;
+  return payload as T;
 }
 
 export function hasSession(): boolean {
