@@ -3314,6 +3314,7 @@ function renderJournalDetail(): string {
   const record = rootR2LogSelected;
   const body = rootR2LogDetail === null ? "" : JSON.stringify(rootR2LogDetail, null, 2);
   return `<div class="log-detail-summary">
+    <div class="log-detail-filename"><span>Tên file</span><code tabindex="0" title="${esc(record.name)}">${esc(record.name)}</code></div>
     <div class="system-facts diagnostic-facts">
       <div><span>Nguồn</span><b>${esc(record.source)}</b></div>
       <div><span>Mức độ</span><b>${esc(record.severity)}</b></div>
@@ -3323,8 +3324,8 @@ function renderJournalDetail(): string {
       <div><span>Thiết bị</span><b>${esc(record.device_alias || "UNKNOWN")}</b></div>
       <div><span>Phiên bản</span><b>${esc(record.app_version || "UNKNOWN")}</b></div>
       <div><span>Ca</span><b>${esc(record.shift_code || "UNKNOWN")}</b></div>
-      <div><span>Mã bản ghi</span><b>${esc(record.id)}</b></div>
-      <div><span>SHA-256</span><b>${esc(record.content_sha256)}</b></div>
+      <div><span>Mã bản ghi</span><b class="log-wrap-anywhere" tabindex="0">${esc(record.id)}</b></div>
+      <div><span>SHA-256</span><b class="log-wrap-anywhere" tabindex="0">${esc(record.content_sha256)}</b></div>
     </div>
     <section class="diagnostic-section"><h4>Nội dung bản ghi</h4>
       <pre class="log-content">${esc(body || "Đang tải nội dung…")}</pre>
@@ -3345,43 +3346,52 @@ function renderLogs(): string {
   const sourceActive = !auditActive && !aiActive;
   // The loaded pass owns the window count; rendering never reads the clock.
   const windowCount = rootR2WindowCount;
+  const dateHintText = logDateMode === "ALL"
+    ? "Tất cả = mọi bản ghi còn lưu"
+    : `00:00–24:00 giờ VN${activeView !== "AUDIT" && windowCount > 1 ? ` · ${windowCount} cửa sổ ${JOURNAL_MAX_WINDOW_MS / 86_400_000} ngày` : ""}`;
   return `<section class="ops-route logs-workspace">
-    <div class="business-page-head">${activeView === "WEB" ? `<div class="user-row-actions"><button class="secondary" id="send-web-log">Gửi log Web ngay</button><button class="secondary" id="download-support-log">Tải log Web xuống</button></div>` : ""}</div>
     <div class="workspace-tabs" role="tablist" aria-label="Nguồn nhật ký">
       ${visibleViews.map((view) => `<button type="button" class="workspace-tab ${activeView === view ? "active" : ""}" role="tab" aria-selected="${activeView === view}" data-log-view="${view}">${esc(JOURNAL_TAB_LABEL[view])}</button>`).join("")}
     </div>
-    ${activeView !== "AI" ? `<form id="log-date-range" class="toolbar log-retention-window" aria-label="Khoảng nhật ký">
-      <label>Kiểu chọn<select name="mode">
-        <option value="DAY" ${logDateMode === "DAY" ? "selected" : ""}>Một ngày</option>
-        <option value="RANGE" ${logDateMode === "RANGE" ? "selected" : ""}>Khoảng ngày</option>
-        <option value="ALL" ${logDateMode === "ALL" ? "selected" : ""}>Tất cả</option>
-      </select></label>
-      <label>Ngày<input type="date" name="day" value="${esc(logDay)}" max="${esc(dateDaysAgo(0))}" ${logDateMode === "DAY" ? "required" : "disabled"} /></label>
-      <label>Từ ngày<input type="date" name="from" value="${esc(logFrom)}" max="${esc(dateDaysAgo(0))}" ${logDateMode === "RANGE" ? "required" : "disabled"} /></label>
-      <label>Đến ngày<input type="date" name="to" value="${esc(logTo)}" max="${esc(dateDaysAgo(0))}" ${logDateMode === "RANGE" ? "required" : "disabled"} /></label>
-      <button class="secondary" type="submit">Áp dụng</button>
-      <span class="muted">${logDateMode === "ALL" ? "Tất cả = mọi bản ghi còn lưu" : "Ngày tính 00:00–24:00 giờ Việt Nam"}${logDateMode !== "ALL" && activeView !== "AUDIT" && windowCount > 1 ? ` · ${windowCount} cửa sổ ${JOURNAL_MAX_WINDOW_MS / 86_400_000} ngày` : ""}</span>
-    </form>` : ""}
+    ${activeView !== "AI" ? `<div class="journal-top-bar">
+      <form id="log-date-range" class="toolbar log-retention-window" aria-label="Khoảng nhật ký">
+        <label>Kiểu chọn<select name="mode">
+          <option value="DAY" ${logDateMode === "DAY" ? "selected" : ""}>Một ngày</option>
+          <option value="RANGE" ${logDateMode === "RANGE" ? "selected" : ""}>Khoảng ngày</option>
+          <option value="ALL" ${logDateMode === "ALL" ? "selected" : ""}>Tất cả</option>
+        </select></label>
+        <label data-date-field="day" ${logDateMode === "DAY" ? "" : "hidden"}>Ngày<input type="date" name="day" value="${esc(logDay)}" max="${esc(dateDaysAgo(0))}" ${logDateMode === "DAY" ? "required" : "disabled"} /></label>
+        <label data-date-field="from" ${logDateMode === "RANGE" ? "" : "hidden"}>Từ ngày<input type="date" name="from" value="${esc(logFrom)}" max="${esc(dateDaysAgo(0))}" ${logDateMode === "RANGE" ? "required" : "disabled"} /></label>
+        <label data-date-field="to" ${logDateMode === "RANGE" ? "" : "hidden"}>Đến ngày<input type="date" name="to" value="${esc(logTo)}" max="${esc(dateDaysAgo(0))}" ${logDateMode === "RANGE" ? "required" : "disabled"} /></label>
+        <button class="secondary" type="submit">Áp dụng</button>
+        <span class="muted journal-date-hint" data-date-hint>${esc(dateHintText)}</span>
+      </form>
+      ${activeView === "WEB" ? `<div class="journal-web-actions" aria-label="Log Web cục bộ"><button type="button" class="secondary" id="send-web-log">Gửi log Web ngay</button><button type="button" class="secondary" id="download-support-log">Tải log Web xuống</button></div>` : ""}
+    </div>` : ""}
     ${sourceActive ? `
-      <div class="toolbar" aria-label="Bộ lọc nhật ký">
+      <div class="toolbar journal-filter-bar" aria-label="Bộ lọc nhật ký">
         <label>Mức độ<select id="journal-severity-filter"><option value="">Tất cả mức độ</option><option value="INFO" ${rootR2SeverityFilter === "INFO" ? "selected" : ""}>Thông tin</option><option value="ERROR" ${rootR2SeverityFilter === "ERROR" ? "selected" : ""}>Lỗi</option></select></label>
-        <label>Thiết bị<input id="journal-device-filter" type="search" value="${esc(rootR2DeviceFilter)}" placeholder="Alias thiết bị hoặc UNKNOWN" maxlength="160" autocomplete="off" /></label>
-        <label>Phiên bản<input id="journal-app-version-filter" type="search" value="${esc(rootR2AppVersionFilter)}" placeholder="VD vc129" maxlength="80" autocomplete="off" /></label>
-        <label>Ca<input id="journal-shift-filter" type="search" value="${esc(rootR2ShiftFilter)}" placeholder="VD CA_1" maxlength="32" autocomplete="off" /></label>
-        <button type="button" class="secondary" id="journal-apply-filters">Lọc</button>
-        <button type="button" class="secondary" id="refresh-journal-logs">Tải lại</button>
-        <button type="button" class="secondary" id="export-journal-logs">Tải toàn bộ kết quả (ZIP)</button>
+        <label>Thiết bị<input id="journal-device-filter" type="search" value="${esc(rootR2DeviceFilter)}" placeholder="Alias / UNKNOWN" title="Nhập alias thiết bị hoặc UNKNOWN để lọc" maxlength="160" autocomplete="off" /></label>
+        <label>Phiên bản<input id="journal-app-version-filter" type="search" value="${esc(rootR2AppVersionFilter)}" placeholder="VD: vc129" maxlength="80" autocomplete="off" /></label>
+        <label>Ca<input id="journal-shift-filter" type="search" value="${esc(rootR2ShiftFilter)}" placeholder="VD: CA_1" maxlength="32" autocomplete="off" /></label>
+        <div class="journal-filter-actions">
+          <button type="button" class="secondary" id="journal-apply-filters">Lọc</button>
+          <button type="button" class="secondary" id="refresh-journal-logs">Tải lại</button>
+          <button type="button" class="secondary" id="export-journal-logs">Tải toàn bộ kết quả (ZIP)</button>
+        </div>
       </div>
-      <p class="muted" role="status" aria-live="polite">${esc(rootR2LogStatus)}</p>
-      <p class="muted" role="status" aria-live="polite">${esc(rootR2ExportStatus)}</p>
+      <div class="journal-status-bar">
+        <span class="muted" role="status" aria-live="polite">${esc(rootR2LogStatus)}</span>
+        <span class="muted" role="status" aria-live="polite">ZIP: ${esc(rootR2ExportStatus)}</span>
+      </div>
       <div class="logs-layout">
         <article class="ops-panel log-list-panel">
-          <div class="ops-panel-title"><div><h3>${esc(JOURNAL_TAB_LABEL[activeView])}</h3><p>Mới nhất trước · ${RUNTIME_LOG_PAGE_SIZE} bản ghi/trang · giờ Việt Nam</p></div></div>
-          <div class="log-list">${rootR2Logs.length ? rootR2Logs.map((item) => `<button type="button" class="log-row ${rootR2LogSelected?.id === item.id ? "selected" : ""}" data-root-r2-log="${esc(item.id)}"><span class="log-severity ${item.severity === "ERROR" ? "error" : "info"}">${item.severity === "ERROR" ? "Lỗi" : "Thông tin"}</span><div><strong>${esc(item.name)}</strong><small>${esc(fmt(item.generated_at || item.received_at))} · ${Math.max(1, Math.round(item.content_size_bytes / 1024))} KB</small><small>Thiết bị ${esc(item.device_alias || "UNKNOWN")} · Phiên bản ${esc(item.app_version || "UNKNOWN")} · Ca ${esc(item.shift_code || "UNKNOWN")}</small>${journalSourceBadge(activeView as JournalSource, item)}</div></button>`).join("") : `<div class="ops-empty">Chưa có bản ghi trong khoảng đã chọn.</div>`}</div>
-          <div class="user-pagination"><span>${rootR2WindowCount ? `Trang ${rootR2CursorIndex + 1} · cửa sổ ${Math.min(rootR2WindowCount, (rootR2Pages[rootR2CursorIndex]?.window ?? 0) + 1)}/${rootR2WindowCount}` : "Không có cửa sổ dữ liệu"}</span><div><button class="secondary" id="journal-prev" ${rootR2CursorIndex <= 0 ? "disabled" : ""}>Trang trước</button><button class="secondary" id="journal-next" ${rootR2NextPage ? "" : "disabled"}>Trang sau</button></div></div>
+          <div class="ops-panel-title"><div><h3>${esc(JOURNAL_TAB_LABEL[activeView])}</h3><p>Mới nhất trước · tối đa ${RUNTIME_LOG_PAGE_SIZE} bản ghi/trang · giờ Việt Nam</p></div></div>
+          <div class="log-list">${rootR2Logs.length ? rootR2Logs.map((item) => `<button type="button" class="log-row ${rootR2LogSelected?.id === item.id ? "selected" : ""}" data-root-r2-log="${esc(item.id)}" title="${esc(item.name)}"><span class="log-severity ${item.severity === "ERROR" ? "error" : "info"}">${item.severity === "ERROR" ? "Lỗi" : "Thông tin"}</span><div><strong>${esc(item.name)}</strong><small>${esc(fmt(item.generated_at || item.received_at))} · ${Math.max(1, Math.round(item.content_size_bytes / 1024))} KB</small><small>Thiết bị ${esc(item.device_alias || "UNKNOWN")} · Phiên bản ${esc(item.app_version || "UNKNOWN")} · Ca ${esc(item.shift_code || "UNKNOWN")}</small>${journalSourceBadge(activeView as JournalSource, item)}</div></button>`).join("") : `<div class="ops-empty">Chưa có bản ghi trong khoảng đã chọn.</div>`}</div>
+          <div class="user-pagination"><span>${rootR2WindowCount ? `Trang ${rootR2CursorIndex + 1} · đang hiển thị ${rootR2Logs.length} bản ghi · cửa sổ ${Math.min(rootR2WindowCount, (rootR2Pages[rootR2CursorIndex]?.window ?? 0) + 1)}/${rootR2WindowCount}` : "Không có cửa sổ dữ liệu"}</span><div><button class="secondary" id="journal-prev" ${rootR2CursorIndex <= 0 ? "disabled" : ""}>Trang trước</button><button class="secondary" id="journal-next" ${rootR2NextPage ? "" : "disabled"}>Trang sau</button></div></div>
         </article>
         <article class="ops-panel log-detail-panel">
-          <div class="ops-panel-title"><div><h3>Tóm tắt nhật ký</h3><p>Nội dung chỉ hiển thị sau khi xác minh SHA-256.</p></div></div>
+          <div class="ops-panel-title"><div><h3>Tóm tắt nhật ký</h3><p>Nội dung chỉ hiển thị sau khi xác minh SHA-256.</p></div>${rootR2LogSelected ? `<button type="button" class="secondary journal-back-btn" id="journal-back-to-list">← Danh sách</button>` : ""}</div>
           ${renderJournalDetail()}
         </article>
       </div>
@@ -3411,29 +3421,34 @@ function renderLogs(): string {
         ` : `<p class="muted">Chưa kiểm tra. Bấm “Kiểm tra service” để đọc trạng thái thực tế.</p>`}
       </article>` : ""}
     ${auditActive ? `
-      <div class="toolbar" aria-label="Xuất nhật ký thao tác">
-        <button type="button" class="secondary" id="export-journal-logs">Tải toàn bộ kết quả (ZIP)</button>
-      </div>
-      <p class="muted" role="status" aria-live="polite">${esc(rootR2ExportStatus)}</p>
       <article class="ops-panel audit-history-panel">
-        <div class="ops-panel-title"><div><h3>Lịch sử thao tác Admin / Reporter / Root</h3></div><span>${auditPageFrom}–${auditPageTo} / ${auditTotal.toLocaleString("vi-VN")}</span></div>
-        <div class="user-pagination audit-pagination-top"><span>Hiển thị ${auditPageFrom}–${auditPageTo}</span><div><button class="secondary" id="audit-prev" ${auditOffset <= 0 ? "disabled" : ""}>Trang trước</button><button class="secondary" id="audit-next" ${auditOffset + AUDIT_PAGE_SIZE >= auditTotal ? "disabled" : ""}>Trang sau</button></div></div>
-        <form id="audit-filter" class="report-filter-row audit-filter-row">
-          <label>Quyền<select name="role"><option value="">Tất cả</option>${["REPORTER","ADMIN","ROOT"].map((role) => `<option value="${role}" ${auditRole === role ? "selected" : ""}>${esc(businessRoleLabel(role))}</option>`).join("")}</select></label>
-          <label class="audit-query-field">Tìm kiếm<input name="query" value="${esc(auditQuery)}" placeholder="Người dùng / thao tác / đối tượng" /></label>
-          <button class="secondary">Áp dụng</button>
-        </form>
+        <div class="ops-panel-title audit-panel-head">
+          <div><h3>Lịch sử thao tác Admin / Reporter / Root</h3><span class="muted">Đang hiển thị ${auditPageFrom}–${auditPageTo} / ${auditTotal.toLocaleString("vi-VN")} bản ghi</span></div>
+          <div class="audit-head-actions">
+            <button type="button" class="secondary" id="export-journal-logs">Tải toàn bộ kết quả (ZIP)</button>
+            <button class="secondary" id="audit-prev" ${auditOffset <= 0 ? "disabled" : ""}>Trang trước</button>
+            <button class="secondary" id="audit-next" ${auditOffset + AUDIT_PAGE_SIZE >= auditTotal ? "disabled" : ""}>Trang sau</button>
+          </div>
+        </div>
+        <div class="audit-controls-row">
+          <form id="audit-filter" class="report-filter-row audit-filter-row">
+            <label>Quyền<select name="role"><option value="">Tất cả</option>${["REPORTER","ADMIN","ROOT"].map((role) => `<option value="${role}" ${auditRole === role ? "selected" : ""}>${esc(businessRoleLabel(role))}</option>`).join("")}</select></label>
+            <label class="audit-query-field">Tìm kiếm<input name="query" value="${esc(auditQuery)}" placeholder="Người dùng / thao tác / đối tượng" /></label>
+            <button class="secondary" type="submit">Áp dụng</button>
+          </form>
+          <span class="muted audit-export-status" role="status" aria-live="polite">ZIP: ${esc(rootR2ExportStatus)}</span>
+        </div>
         <div class="table-wrap audit-table"><table><thead><tr><th>Thời gian</th><th>Người thao tác</th><th>Quyền</th><th>Thao tác</th><th>Đối tượng / kết quả</th></tr></thead><tbody>
-          ${auditRows.length ? auditRows.map((row) => `<tr><td>${esc(fmt(row.created_at))}</td><td><strong>${esc(row.actor_display_name || row.actor_employee_code || row.actor_user_id)}</strong><small>${esc(row.actor_employee_code || row.actor_user_id)}</small></td><td><span class="badge">${esc(businessRoleLabel(row.actor_role))}</span></td><td>${esc(auditActionLabel(row.action))}</td><td>${esc(auditTargetLabel(row))}</td></tr>`).join("") : `<tr><td colspan="5" class="ops-empty">Chưa có thao tác phù hợp.</td></tr>`}
+          ${auditRows.length ? auditRows.map((row) => `<tr><td>${esc(fmt(row.created_at))}</td><td><strong>${esc(row.actor_display_name || row.actor_employee_code || row.actor_user_id)}</strong><small class="audit-actor-code">${esc(row.actor_employee_code || row.actor_user_id)}</small></td><td><span class="badge">${esc(businessRoleLabel(row.actor_role))}</span></td><td>${esc(auditActionLabel(row.action))}</td><td class="log-wrap-anywhere">${esc(auditTargetLabel(row))}</td></tr>`).join("") : `<tr><td colspan="5" class="ops-empty">Chưa có thao tác phù hợp.</td></tr>`}
         </tbody></table></div>
       </article>
     ` : ""}
     ${aiActive ? `
-      <article class="ops-panel" aria-labelledby="journal-ai-title">
+      <article class="ops-panel ai-grants-panel" aria-labelledby="journal-ai-title">
         <div class="ops-panel-title"><div><h3 id="journal-ai-title">Quyền AI đọc log</h3><p>Chỉ ROOT thật theo role và base_role đã lưu mới quản trị được quyền này.</p></div></div>
         ${rootActive ? `
           ${aiGrantOneTimeToken ? `<div class="notice success"><strong>Khóa AI của “${esc(aiGrantOneTimeLabel)}” chỉ hiển thị một lần.</strong><p>Lưu khóa vào kho bí mật của máy AI; không đưa vào URL, dòng lệnh, mã nguồn, ảnh hay log.</p><code id="ai-grant-token-value">${esc(aiGrantOneTimeToken)}</code><div class="user-row-actions"><button type="button" class="secondary" id="ai-grant-copy-token">Sao chép khóa</button><button type="button" class="secondary" id="ai-grant-dismiss-token">Đã lưu, ẩn khóa</button></div></div>` : ""}
-          <form id="ai-grant-form" class="ops-form-grid">
+          <form id="ai-grant-form" class="ops-form-grid ai-grant-form">
             <label>Tên agent<input name="label" required maxlength="80" placeholder="VD: AI phân tích log Beta" /></label>
             <label>Hạn dùng (ngày)<input name="expires_in_days" type="number" min="1" max="30" value="7" required /></label>
             <label>Giới hạn bản ghi<input name="max_records" type="number" min="1" max="200000" value="5000" required /></label>
@@ -3441,25 +3456,26 @@ function renderLogs(): string {
             <label>Từ ngày dữ liệu<input name="data_from" type="date" required value="${esc(dateDaysAgo(30))}" /></label>
             <label>Đến ngày dữ liệu<input name="data_to" type="date" required value="${esc(dateDaysAgo(0))}" /></label>
             <fieldset class="span ai-grant-sources"><legend>Nguồn được đọc</legend>
-              ${(["WEB", "ANDROID", "LAUNCHER", "AGENT", "MANAGER"] as JournalSource[]).map((source) => `<label><input type="checkbox" name="sources" value="${source}" ${source === "WEB" ? "checked" : ""}/> ${esc(JOURNAL_TAB_LABEL[source])}</label>`).join("")}
+              <div class="ai-grant-sources-grid">
+                ${(["WEB", "ANDROID", "LAUNCHER", "AGENT", "MANAGER"] as JournalSource[]).map((source) => `<label class="ai-grant-source-option"><input type="checkbox" name="sources" value="${source}" ${source === "WEB" ? "checked" : ""}/><span>${esc(JOURNAL_TAB_LABEL[source])}</span></label>`).join("")}
+              </div>
             </fieldset>
-            <div class="ops-form-actions span"><button type="submit" class="primary">Cấp khóa AI</button></div>
+            <div class="ops-form-actions span ai-grant-submit-row"><button type="submit" class="primary">Cấp khóa AI</button><span class="muted" role="status" aria-live="polite">${esc(aiGrantStatus)}</span></div>
           </form>
-          <p class="muted" role="status" aria-live="polite">${esc(aiGrantStatus)}</p>
-          <div class="table-wrap"><table><thead><tr><th>Tên</th><th>Nguồn</th><th>Dữ liệu</th><th>Đã đọc</th><th>Tải</th><th>Hạn</th><th>Dùng gần nhất</th><th>Trạng thái</th><th></th></tr></thead><tbody>
+          <div class="table-wrap ai-grants-table"><table><thead><tr><th>Tên / Mã quyền</th><th>Nguồn</th><th>Dữ liệu</th><th>Đã đọc</th><th>Tải</th><th>Hạn</th><th>Dùng gần nhất</th><th>Trạng thái</th><th>Thao tác</th></tr></thead><tbody>
             ${aiGrants.length ? aiGrants.map((grant) => `<tr data-ai-grant="${esc(grant.grant_id)}">
-              <td><strong>${esc(grant.label)}</strong><small>${esc(grant.grant_id)}</small></td>
-              <td>${grant.sources.map((source) => esc(JOURNAL_TAB_LABEL[source as JournalSource] || source)).join("<br>")}</td>
+              <td class="ai-grant-name-cell"><strong class="ai-grant-label">${esc(grant.label)}</strong><small class="ai-grant-id" tabindex="0" title="${esc(grant.grant_id)}">${esc(grant.grant_id)}</small></td>
+              <td class="ai-grant-sources-cell">${grant.sources.map((source) => esc(JOURNAL_TAB_LABEL[source as JournalSource] || source)).join("<br>")}</td>
               <td><small>${esc(fmt(grant.data_from))} → ${esc(fmt(grant.data_to))}</small></td>
               <td>${Number(grant.used_records).toLocaleString("vi-VN")} / ${Number(grant.max_records).toLocaleString("vi-VN")}</td>
               <td>${Number(grant.used_downloads).toLocaleString("vi-VN")} / ${Number(grant.max_downloads).toLocaleString("vi-VN")}</td>
               <td>${esc(fmt(grant.expires_at))}</td>
-              <td>${grant.last_used_at ? esc(fmt(grant.last_used_at)) : "Chưa dùng"}${grant.use_count ? `<small>${Number(grant.use_count)} lượt</small>` : ""}</td>
+              <td>${grant.last_used_at ? esc(fmt(grant.last_used_at)) : "Chưa dùng"}${grant.use_count ? `<small class="ai-grant-use-count">${Number(grant.use_count)} lượt</small>` : ""}</td>
               <td><span class="badge">${esc(grant.status === "ACTIVE" ? "Đang hiệu lực" : grant.status === "REVOKED" ? "Đã thu hồi" : "Hết hạn")}</span></td>
-              <td class="user-row-actions">${grant.status === "ACTIVE" ? `<button type="button" class="secondary" data-ai-grant-rotate="${esc(grant.grant_id)}">Thay khóa</button><button type="button" class="danger" data-ai-grant-revoke="${esc(grant.grant_id)}">Thu hồi</button>` : `<button type="button" class="secondary" disabled>Hết hiệu lực</button>`}</td>
+              <td class="user-row-actions ai-grant-actions-cell">${grant.status === "ACTIVE" ? `<button type="button" class="secondary" data-ai-grant-rotate="${esc(grant.grant_id)}">Thay khóa</button><button type="button" class="danger" data-ai-grant-revoke="${esc(grant.grant_id)}">Thu hồi</button>` : `<button type="button" class="secondary" disabled>Hết hiệu lực</button>`}</td>
             </tr>`).join("") : `<tr><td colspan="9" class="ops-empty">Chưa cấp quyền AI đọc log nào.</td></tr>`}
           </tbody></table></div>
-          <p class="muted">Khóa AI chỉ đọc R2 đã che, đúng nguồn và khoảng đã cấp; thu hồi áp cả bản xuất.</p>
+          <p class="muted ai-grant-note">Khóa AI chỉ đọc R2 đã che, đúng nguồn và khoảng đã cấp; thu hồi áp cả bản xuất.</p>
         ` : `<p class="notice danger">Chỉ ROOT thực được xem quản trị quyền AI đọc log.</p>`}
       </article>
     ` : ""}
@@ -4929,7 +4945,7 @@ async function loadLogs(): Promise<void> {
       markWebUpdateReceived();
       return;
     }
-    rootR2LogStatus = `Đã tải ${loaded.records.length} bản ghi đã xác minh · cửa sổ ${loaded.page.window + 1}/${windows.length}.`;
+    rootR2LogStatus = `Đang hiển thị ${loaded.records.length} bản ghi trên trang này (chưa phải tổng) · cửa sổ ${loaded.page.window + 1}/${windows.length}.`;
     if (rootR2LogSelected && !loaded.records.some((item) => item.id === rootR2LogSelected?.id)) {
       rootR2LogSelected = null;
       rootR2LogDetail = null;
@@ -5947,10 +5963,18 @@ function bindSection(): void {
       rootR2LogDetail = detail;
       rootR2LogStatus = "Đã tải bản ghi đã xác minh.";
       markWebUpdateReceived();
+      if (window.innerWidth <= 900) {
+        const detailPanel = document.querySelector<HTMLElement>(".log-detail-panel");
+        detailPanel?.scrollIntoView({ behavior: "smooth", block: "start" });
+        document.querySelector<HTMLButtonElement>("#journal-back-to-list")?.focus({ preventScroll: true });
+      }
     });
   }));
-  // Choosing a mode enables exactly the inputs that mode uses; otherwise a range
-  // could not be typed until an extra apply with the old fallback dates.
+  document.querySelector<HTMLButtonElement>("#journal-back-to-list")?.addEventListener("click", () => {
+    document.querySelector<HTMLElement>(".log-list-panel")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+  // Choosing a mode shows and enables strictly the inputs that mode uses without
+  // clearing entered dates or calling the API until submit.
   document.querySelector<HTMLFormElement>("#log-date-range")?.addEventListener("change", (event) => {
     const target = event.target as HTMLSelectElement | null;
     if (!target || target.name !== "mode") return;
@@ -5958,7 +5982,13 @@ function bindSection(): void {
     const mode = target.value;
     for (const [name, enabled] of [["day", mode === "DAY"], ["from", mode === "RANGE"], ["to", mode === "RANGE"]] as const) {
       const input = form.querySelector<HTMLInputElement>(`input[name="${name}"]`);
+      const label = form.querySelector<HTMLElement>(`[data-date-field="${name}"]`);
+      if (label) label.hidden = !enabled;
       if (input) { input.disabled = !enabled; input.required = enabled; }
+    }
+    const hint = form.querySelector<HTMLElement>("[data-date-hint]");
+    if (hint) {
+      hint.textContent = mode === "ALL" ? "Tất cả = mọi bản ghi còn lưu" : "00:00–24:00 giờ VN";
     }
   });
   document.querySelector<HTMLFormElement>("#log-date-range")?.addEventListener("submit", (event) => {
