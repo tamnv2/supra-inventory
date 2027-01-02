@@ -48,6 +48,9 @@ import {
   getRuntimeLogs,
   getRootR2LogRecord,
   getRootR2Logs,
+} from "./api";
+import { JOURNAL_MAX_WINDOW_MS, journalWindows } from "./journal-range";
+import {
   createRootR2LogExport,
   getRootR2LogExportChunk,
   revokeRootR2LogExport,
@@ -537,9 +540,29 @@ let systemStatus: SystemStatusSnapshot | null = null;
 let systemResetPreview: SystemResetPreview | null = null;
 let systemResetChallenge: { id: string; expiresAt: string; emailHint: string } | null = null;
 let systemResetSelected = new Set<SystemResetScope>();
-let logView: "WEB" | "ANDROID" | "AUDIT" | "R2" = "WEB";
+type JournalSource = "WEB" | "ANDROID" | "LAUNCHER" | "AGENT" | "MANAGER";
+type LogView = JournalSource | "AUDIT" | "AI";
+const JOURNAL_SOURCES: JournalSource[] = ["WEB", "ANDROID", "LAUNCHER", "AGENT", "MANAGER"];
+const JOURNAL_TAB_LABEL: Record<LogView, string> = {
+  WEB: "Log web inventory R2",
+  ANDROID: "Log apk báo hàng R2",
+  LAUNCHER: "Log apk launcher R2",
+  AGENT: "Log exe Agent báo hàng R2",
+  MANAGER: "Log exe Manager PDA R2",
+  AUDIT: "Log thao tác",
+  AI: "Quyền AI đọc log",
+};
+// One R2 query is capped at 31 days server-side, so a longer range is fetched as
+// consecutive windows that join to exactly [from, to) with no gap or overlap.
+const JOURNAL_RETENTION_DAYS = 90;
+// Server caps one R2 read at 2.000 records; a larger window is reported, never silently cut.
+const ROOT_R2_MAX_RECORDS = 2_000;
+const JOURNAL_MAX_PAGES = 50;
+let logView: LogView = "WEB";
+let logDateMode: "DAY" | "RANGE" | "ALL" = "DAY";
+let logDay = dateDaysAgo(0);
 let logDays = 30;
-let logFrom = dateDaysAgo(6);
+let logFrom = dateDaysAgo(0);
 let logTo = dateDaysAgo(0);
 let runtimeLogSource: "WEB" | "ANDROID" = "WEB";
 let runtimeLogs: RuntimeLogItem[] = [];
@@ -554,6 +577,10 @@ let rootR2DeviceFilter = "";
 let rootR2AppVersionFilter = "";
 let rootR2ShiftFilter = "";
 let rootR2ExportStatus = "Chưa xuất ZIP.";
+let rootR2LogSelected: RootR2LogRecord | null = null;
+let rootR2Cursors: string[] = [""];
+let rootR2CursorIndex = 0;
+let rootR2NextCursor = "";
 const RUNTIME_LOG_PAGE_SIZE = 50;
 let runtimeLogPageTokens: string[] = [""];
 let runtimeLogPageIndex = 0;
@@ -786,10 +813,50 @@ function apiRange(from: string, to: string): { from: string; to: string } {
   return { from: a.toISOString(), to: new Date(b.getTime() + 86_400_000).toISOString() };
 }
 
-function rootR2ExportRange(): { from: string; to: string } {
-  const range = apiRange(logFrom, logTo);
-  if (Date.parse(range.to) - Date.parse(range.from) > 31 * 86_400_000) throw new Error("Kho R2 chỉ cho phép cửa sổ tối đa 31 ngày.");
-  return range;
+// Calendar day in Asia/Ho_Chi_Minh: 00:00 inclusive to 00:00 next day exclusive.
+// This is a log-day, never the 05:00 shift boundary.
+function journalRange(): { from: string; to: string } {
+  if (logDateMode === "DAY") return apiRange(logDay, logDay);
+  if (logDateMode === "RANGE") return apiRange(logFrom, logTo);
+  const now = Date.now();
+  return {
+    from: new Date(now - JOURNAL_RETENTION_DAYS * 86_400_000).toISOString(),
+    to: new Date(now).toISOString(),
+  };
+}
+
+// The list view pages inside the newest window; the download covers every window.
+function journalListRange(): { from: string; to: string } {
+  const windows = journalWindows(journalRange().from, journalRange().to);
+  const last = windows[windows.length - 1];
+  if (!last) throw new Error("Khoảng ngày không hợp lệ.");
+  return last;
+}
+
+// Enumerates every matching record of one window so the ZIP can be compared
+// against the list instead of trusting a truncated export manifest.
+async function listAllJournalRecords(range: { from: string; to: string }, source: JournalSource): Promise<RootR2LogRecord[]> {
+  const seen = new Map<string, RootR2LogRecord>();
+  let cursor = "";
+  for (let page = 0; page < JOURNAL_MAX_PAGES; page += 1) {
+    const result = await getRootR2Logs(range.from, range.to, source, rootR2SeverityFilter,
+      rootR2DeviceFilter, rootR2AppVersionFilter, rootR2ShiftFilter, cursor, ROOT_R2_MAX_RECORDS);
+    for (const record of result.records) seen.set(record.id, record);
+    cursor = result.cursor || "";
+    if (!cursor) return [...seen.values()];
+  }
+  throw new Error(`Cửa sổ vượt ${JOURNAL_MAX_PAGES} trang; hãy thu hẹp khoảng ngày.`);
+}
+
+function resetJournalViewState(): void {
+  rootR2Logs = [];
+  rootR2LogSelected = null;
+  rootR2LogDetail = null;
+  rootR2Cursors = [""];
+  rootR2CursorIndex = 0;
+  rootR2NextCursor = "";
+  rootR2ExportStatus = "Chưa xuất ZIP.";
+  auditOffset = 0;
 }
 
 function downloadZipBytes(bytes: Uint8Array, filename: string): void {
@@ -3009,48 +3076,90 @@ function auditTargetLabel(row: AdminAuditItem): string {
   return target || "—";
 }
 
+// WEB carries two writers: the browser session and the Worker scheduler
+// checkpoint. The checkpoint is uploaded with the inventory-worker device id,
+// so the label is read from metadata and never inferred from content.
+function journalSourceBadge(source: JournalSource, record: RootR2LogRecord): string {
+  if (source !== "WEB") return "";
+  const alias = String(record.device_alias || "").toUpperCase();
+  if (!alias || alias === "UNKNOWN") return `<span class="badge">Không rõ nguồn</span>`;
+  return alias.includes("INVENTORY-WORKER")
+    ? `<span class="badge">Worker checkpoint</span>`
+    : `<span class="badge">Trình duyệt</span>`;
+}
+
+function renderJournalDetail(): string {
+  if (!rootR2LogSelected) return `<div class="ops-empty">Chọn một bản ghi để xem tóm tắt và nội dung.</div>`;
+  const record = rootR2LogSelected;
+  const body = rootR2LogDetail === null ? "" : JSON.stringify(rootR2LogDetail, null, 2);
+  return `<div class="log-detail-summary">
+    <div class="system-facts diagnostic-facts">
+      <div><span>Nguồn</span><b>${esc(record.source)}</b></div>
+      <div><span>Mức độ</span><b>${esc(record.severity)}</b></div>
+      <div><span>Giờ Việt Nam</span><b>${esc(fmt(record.generated_at || record.received_at))}</b></div>
+      <div><span>Đã nhận</span><b>${esc(fmt(record.received_at))}</b></div>
+      <div><span>Dung lượng</span><b>${esc(fmtBytes(record.content_size_bytes))}</b></div>
+      <div><span>Thiết bị</span><b>${esc(record.device_alias || "UNKNOWN")}</b></div>
+      <div><span>Phiên bản</span><b>${esc(record.app_version || "UNKNOWN")}</b></div>
+      <div><span>Ca</span><b>${esc(record.shift_code || "UNKNOWN")}</b></div>
+      <div><span>Mã bản ghi</span><b>${esc(record.id)}</b></div>
+      <div><span>SHA-256</span><b>${esc(record.content_sha256)}</b></div>
+    </div>
+    <section class="diagnostic-section"><h4>Nội dung bản ghi</h4>
+      <pre class="log-content">${esc(body || "Đang tải nội dung…")}</pre>
+    </section>
+  </div>`;
+}
+
 function renderLogs(): string {
   const auditPageFrom = auditTotal ? auditOffset + 1 : 0;
   const auditPageTo = Math.min(auditTotal, auditOffset + auditRows.length);
   const auditActive = logView === "AUDIT";
-  const rootR2Active = logView === "R2";
+  const aiActive = logView === "AI";
+  const sourceActive = !auditActive && !aiActive;
+  const windowCount = journalWindows(journalRange().from, journalRange().to).length;
   return `<section class="ops-route logs-workspace">
     <div class="business-page-head">${!auditActive ? `<div class="user-row-actions"><button class="secondary" id="send-web-log">Gửi log Web ngay</button><button class="secondary" id="download-support-log">Tải log Web xuống</button></div>` : ""}</div>
     <div class="workspace-tabs" role="tablist" aria-label="Nguồn nhật ký">
-      <button type="button" class="workspace-tab ${logView === "WEB" ? "active" : ""}" data-log-view="WEB">Log Web</button>
-      <button type="button" class="workspace-tab ${logView === "ANDROID" ? "active" : ""}" data-log-view="ANDROID">Log Android</button>
-      ${profile?.role === "ROOT" && profile?.base_role === "ROOT" ? `<button type="button" class="workspace-tab ${rootR2Active ? "active" : ""}" data-log-view="R2">Kho R2 riêng</button>` : ""}
-      <button type="button" class="workspace-tab ${logView === "AUDIT" ? "active" : ""}" data-log-view="AUDIT">Lịch sử thao tác</button>
+      ${(Object.keys(JOURNAL_TAB_LABEL) as LogView[]).map((view) => `<button type="button" class="workspace-tab ${logView === view ? "active" : ""}" role="tab" aria-selected="${logView === view}" data-log-view="${view}">${esc(JOURNAL_TAB_LABEL[view])}</button>`).join("")}
     </div>
     <form id="log-date-range" class="toolbar log-retention-window" aria-label="Khoảng nhật ký">
-      <label>Từ ngày<input type="date" name="from" value="${esc(logFrom)}" max="${esc(dateDaysAgo(0))}" required /></label>
-      <label>Đến ngày<input type="date" name="to" value="${esc(logTo)}" max="${esc(dateDaysAgo(0))}" required /></label>
+      <label>Kiểu chọn<select name="mode">
+        <option value="DAY" ${logDateMode === "DAY" ? "selected" : ""}>Một ngày</option>
+        <option value="RANGE" ${logDateMode === "RANGE" ? "selected" : ""}>Khoảng ngày</option>
+        <option value="ALL" ${logDateMode === "ALL" ? "selected" : ""}>Tất cả</option>
+      </select></label>
+      <label>Ngày<input type="date" name="day" value="${esc(logDay)}" max="${esc(dateDaysAgo(0))}" ${logDateMode === "DAY" ? "required" : "disabled"} /></label>
+      <label>Từ ngày<input type="date" name="from" value="${esc(logFrom)}" max="${esc(dateDaysAgo(0))}" ${logDateMode === "RANGE" ? "required" : "disabled"} /></label>
+      <label>Đến ngày<input type="date" name="to" value="${esc(logTo)}" max="${esc(dateDaysAgo(0))}" ${logDateMode === "RANGE" ? "required" : "disabled"} /></label>
       <button class="secondary" type="submit">Áp dụng</button>
-      <span class="muted">${rootR2Active ? "R2 chỉ truy vấn tối đa 31 ngày" : "Nhật ký lưu tối đa 90 ngày"}</span>
+      <span class="muted">${logDateMode === "ALL" ? `Tất cả = mọi bản ghi còn lưu trong ${JOURNAL_RETENTION_DAYS} ngày` : "Ngày tính 00:00–24:00 giờ Việt Nam"}${windowCount > 1 ? ` · ${windowCount} cửa sổ ${JOURNAL_MAX_WINDOW_MS / 86_400_000} ngày` : ""}</span>
     </form>
-    ${rootR2Active ? `
-      <article class="ops-panel" aria-labelledby="root-r2-log-title">
-        <div class="ops-panel-title"><div><h3 id="root-r2-log-title">Kho log R2 riêng</h3><p>Quyền đọc ngắn hạn, gắn với phiên ROOT. Không hiển thị khoá đối tượng hay mã quyền.</p></div><div class="user-row-actions"><button type="button" class="secondary" id="refresh-root-r2-logs">Tải lại</button><button type="button" class="secondary" id="export-root-r2-logs">Tải ZIP R2</button></div></div>
-        <div class="toolbar" aria-label="Bộ lọc xuất R2">
-          <label>Nguồn<select id="root-r2-source-filter"><option value="">Tất cả nguồn</option>${["WEB", "ANDROID", "AGENT", "LAUNCHER", "MANAGER"].map((value) => `<option value="${value}" ${rootR2SourceFilter === value ? "selected" : ""}>${value}</option>`).join("")}</select></label>
-          <label>Mức độ<select id="root-r2-severity-filter"><option value="">Tất cả mức độ</option><option value="INFO" ${rootR2SeverityFilter === "INFO" ? "selected" : ""}>Thông tin</option><option value="ERROR" ${rootR2SeverityFilter === "ERROR" ? "selected" : ""}>Lỗi</option></select></label>
-        </div>
-        <form id="root-r2-metadata-filters" class="toolbar" aria-label="Bộ lọc metadata R2">
-          <label>Thiết bị<input id="root-r2-device-filter" name="device_alias" type="search" value="${esc(rootR2DeviceFilter)}" placeholder="Alias thiết bị" maxlength="160" autocomplete="off" /></label>
-          <label>Phiên bản<input id="root-r2-app-version-filter" name="app_version" type="search" value="${esc(rootR2AppVersionFilter)}" placeholder="VD 0.4.24" maxlength="80" autocomplete="off" /></label>
-          <label>Ca<input id="root-r2-shift-filter" name="shift_code" type="search" value="${esc(rootR2ShiftFilter)}" placeholder="VD CA_1" maxlength="32" autocomplete="off" /></label>
-          <button class="secondary" type="submit">Lọc metadata</button>
-        </form>
-        <p class="muted" role="status" aria-live="polite">${esc(rootR2LogStatus)}</p>
-        <p class="muted" role="status" aria-live="polite">${esc(rootR2ExportStatus)}</p>
-        <p class="muted">Xuất ZIP theo ngày Việt Nam, nguồn, mức độ; tối đa 2.000 log/10 MB, quyền 15 phút.</p>
-        <p class="muted">ZIP có manifest, summary, chunk; tạo tại trình duyệt, thu hồi sau tải.</p>
-        <p class="muted">Log thiếu metadata hiển thị UNKNOWN; không suy đoán.</p>
-        <div class="log-list">${rootR2Logs.length ? rootR2Logs.map((item) => `<button type="button" class="log-row" data-root-r2-log="${esc(item.id)}"><span class="log-severity ${item.severity === "ERROR" ? "error" : "info"}">${item.severity === "ERROR" ? "Lỗi" : "Thông tin"}</span><div><strong>${esc(item.source)} · ${esc(item.name)}</strong><small>${esc(fmt(item.received_at))} · ${Math.max(1, Math.round(item.content_size_bytes / 1024))} KB</small><small>Thiết bị ${esc(item.device_alias)} · Phiên bản ${esc(item.app_version)} · Ca ${esc(item.shift_code)}</small></div></button>`).join("") : `<div class="ops-empty">Chưa có log R2 trong khoảng đã chọn.</div>`}</div>
-        <pre class="log-content">${rootR2LogDetail ? esc(JSON.stringify(rootR2LogDetail, null, 2)) : "Chọn một log để xem nội dung đã xác minh."}</pre>
-      </article>
+    ${sourceActive ? `
+      <div class="toolbar" aria-label="Bộ lọc nhật ký">
+        <label>Mức độ<select id="journal-severity-filter"><option value="">Tất cả mức độ</option><option value="INFO" ${rootR2SeverityFilter === "INFO" ? "selected" : ""}>Thông tin</option><option value="ERROR" ${rootR2SeverityFilter === "ERROR" ? "selected" : ""}>Lỗi</option></select></label>
+        <label>Thiết bị<input id="journal-device-filter" type="search" value="${esc(rootR2DeviceFilter)}" placeholder="Alias thiết bị hoặc UNKNOWN" maxlength="160" autocomplete="off" /></label>
+        <label>Phiên bản<input id="journal-app-version-filter" type="search" value="${esc(rootR2AppVersionFilter)}" placeholder="VD vc129" maxlength="80" autocomplete="off" /></label>
+        <label>Ca<input id="journal-shift-filter" type="search" value="${esc(rootR2ShiftFilter)}" placeholder="VD CA_1" maxlength="32" autocomplete="off" /></label>
+        <button type="button" class="secondary" id="journal-apply-filters">Lọc</button>
+        <button type="button" class="secondary" id="refresh-journal-logs">Tải lại</button>
+        <button type="button" class="secondary" id="export-journal-logs">Tải toàn bộ kết quả (ZIP)</button>
+      </div>
+      <p class="muted" role="status" aria-live="polite">${esc(rootR2LogStatus)}</p>
+      <p class="muted" role="status" aria-live="polite">${esc(rootR2ExportStatus)}</p>
+      <div class="logs-layout">
+        <article class="ops-panel log-list-panel">
+          <div class="ops-panel-title"><div><h3>${esc(JOURNAL_TAB_LABEL[logView])}</h3><p>Mới nhất trước · ${RUNTIME_LOG_PAGE_SIZE} bản ghi/trang · giờ Việt Nam</p></div></div>
+          <div class="log-list">${rootR2Logs.length ? rootR2Logs.map((item) => `<button type="button" class="log-row ${rootR2LogSelected?.id === item.id ? "selected" : ""}" data-root-r2-log="${esc(item.id)}"><span class="log-severity ${item.severity === "ERROR" ? "error" : "info"}">${item.severity === "ERROR" ? "Lỗi" : "Thông tin"}</span><div><strong>${esc(item.name)}</strong><small>${esc(fmt(item.generated_at || item.received_at))} · ${Math.max(1, Math.round(item.content_size_bytes / 1024))} KB</small><small>Thiết bị ${esc(item.device_alias || "UNKNOWN")} · Phiên bản ${esc(item.app_version || "UNKNOWN")} · Ca ${esc(item.shift_code || "UNKNOWN")}</small>${journalSourceBadge(logView as JournalSource, item)}</div></button>`).join("") : `<div class="ops-empty">Chưa có bản ghi trong khoảng đã chọn.</div>`}</div>
+          <div class="user-pagination"><span>Trang ${rootR2CursorIndex + 1}</span><div><button class="secondary" id="journal-prev" ${rootR2CursorIndex <= 0 ? "disabled" : ""}>Trang trước</button><button class="secondary" id="journal-next" ${rootR2NextCursor ? "" : "disabled"}>Trang sau</button></div></div>
+        </article>
+        <article class="ops-panel log-detail-panel">
+          <div class="ops-panel-title"><div><h3>Tóm tắt nhật ký</h3><p>Nội dung chỉ hiển thị sau khi xác minh SHA-256.</p></div></div>
+          ${renderJournalDetail()}
+        </article>
+      </div>
     ` : ""}
-    ${!auditActive && logView === "ANDROID" && profile?.role === "ROOT" && profile?.base_role === "ROOT" ? `
+    ${logView === "LAUNCHER" && profile?.role === "ROOT" && profile?.base_role === "ROOT" ? `
       <article class="ops-panel">
         <div class="ops-panel-title"><div><h3>Kiểm tra log Launcher trên Service</h3></div>
           <button type="button" class="secondary" id="check-launcher-logs">Kiểm tra service</button>
@@ -3087,19 +3196,15 @@ function renderLogs(): string {
           ${auditRows.length ? auditRows.map((row) => `<tr><td>${esc(fmt(row.created_at))}</td><td><strong>${esc(row.actor_display_name || row.actor_employee_code || row.actor_user_id)}</strong><small>${esc(row.actor_employee_code || row.actor_user_id)}</small></td><td><span class="badge">${esc(businessRoleLabel(row.actor_role))}</span></td><td>${esc(auditActionLabel(row.action))}</td><td>${esc(auditTargetLabel(row))}</td></tr>`).join("") : `<tr><td colspan="5" class="ops-empty">Chưa có thao tác phù hợp.</td></tr>`}
         </tbody></table></div>
       </article>
-    ` : `
-      <div class="logs-layout">
-        <article class="ops-panel log-list-panel">
-          <div class="ops-panel-title"><div><h3>Log ${runtimeLogSource === "WEB" ? "Web" : "Android"} gần đây</h3><p>Trang ${runtimeLogPageIndex + 1} · tối đa ${RUNTIME_LOG_PAGE_SIZE} log/trang trong ${logDays} ngày.</p></div></div>
-          <div class="log-list">${runtimeLogs.length ? runtimeLogs.map((item) => `<button type="button" class="log-row ${runtimeLogDetail?.file.id === item.id ? "selected" : ""}" data-log-file="${esc(item.id)}"><span class="log-severity ${item.severity === "ERROR" ? "error" : "info"}">${item.severity === "ERROR" ? "Lỗi" : "Định kỳ"}</span><div><strong>Nhật ký ${esc(logSourceLabel(item.source))}</strong><small>${esc(fmt(item.created_at))} · ${Math.max(1, Math.round(Number(item.size || 0) / 1024))} KB</small></div></button>`).join("") : `<div class="ops-empty">Chưa có log ${runtimeLogSource === "WEB" ? "Web" : "Android"}.</div>`}</div>
-          <div class="user-pagination"><span>Trang ${runtimeLogPageIndex + 1}</span><div><button class="secondary" id="runtime-log-prev" ${runtimeLogPageIndex <= 0 ? "disabled" : ""}>Trang trước</button><button class="secondary" id="runtime-log-next" ${runtimeLogNextPageToken ? "" : "disabled"}>Trang sau</button></div></div>
-        </article>
-        <article class="ops-panel log-detail-panel">
-          <div class="ops-panel-title"><div><h3>Tóm tắt nhật ký</h3></div></div>
-          ${renderRuntimeLogSummary()}
-        </article>
-      </div>
-    `}
+    ` : ""}
+    ${aiActive ? `
+      <article class="ops-panel" aria-labelledby="journal-ai-title">
+        <div class="ops-panel-title"><div><h3 id="journal-ai-title">Quyền AI đọc log</h3><p>Chỉ ROOT thật theo role và base_role đã lưu mới quản trị được quyền này.</p></div></div>
+        ${profile?.role === "ROOT" && profile?.base_role === "ROOT"
+          ? `<p class="notice warning">Quyền AI đọc log chưa phát hành; chưa cấp khóa và chưa chia sẻ dữ liệu log.</p>`
+          : `<p class="notice danger">Chỉ ROOT thực được xem quản trị quyền AI đọc log.</p>`}
+      </article>
+    ` : ""}
   </section>`;
 }
 
@@ -4517,15 +4622,22 @@ async function loadLogs(): Promise<void> {
   if (!roleManage()) return;
   const generation = sessionViewGeneration;
   const userId = profile?.user_id || "";
-  if (logView === "R2") {
-    if (profile?.role !== "ROOT" || profile?.base_role !== "ROOT") return;
-    rootR2LogStatus = "Đang tải danh sách R2 đã xác minh…";
+  if (logView === "AI") return;
+  if (JOURNAL_SOURCES.includes(logView as JournalSource)) {
+    rootR2LogStatus = "Đang tải danh sách đã xác minh…";
     markWebUpdateReceived();
-    const range = rootR2ExportRange();
-    const result = await getRootR2Logs(range.from, range.to, rootR2SourceFilter, rootR2SeverityFilter, rootR2DeviceFilter, rootR2AppVersionFilter, rootR2ShiftFilter);
+    const range = journalListRange();
+    const cursor = rootR2Cursors[rootR2CursorIndex] || "";
+    const result = await getRootR2Logs(range.from, range.to, logView as JournalSource, rootR2SeverityFilter,
+      rootR2DeviceFilter, rootR2AppVersionFilter, rootR2ShiftFilter, cursor, RUNTIME_LOG_PAGE_SIZE);
     if (generation !== sessionViewGeneration || userId !== (profile?.user_id || "")) return;
     rootR2Logs = result.records;
-    rootR2LogStatus = `Đã tải ${result.records.length} log R2 đã xác minh (tối đa 100 trong danh sách).`;
+    rootR2NextCursor = result.cursor || "";
+    rootR2LogStatus = `Đã tải ${result.records.length} bản ghi đã xác minh.`;
+    if (rootR2LogSelected && !result.records.some((item) => item.id === rootR2LogSelected?.id)) {
+      rootR2LogSelected = null;
+      rootR2LogDetail = null;
+    }
     markWebUpdateReceived();
     return;
   }
@@ -4549,15 +4661,6 @@ async function loadLogs(): Promise<void> {
     markWebUpdateReceived();
     return;
   }
-  runtimeLogSource = logView;
-  const pageToken = runtimeLogPageTokens[runtimeLogPageIndex] || "";
-  const result = await getRuntimeLogs(runtimeLogSource, RUNTIME_LOG_PAGE_SIZE, logDays, pageToken,
-    apiRange(logFrom, logTo).from, apiRange(logFrom, logTo).to);
-  if (generation !== sessionViewGeneration || userId !== (profile?.user_id || "")) return;
-  runtimeLogs = result.items;
-  runtimeLogNextPageToken = result.next_page_token || "";
-  if (runtimeLogDetail && !runtimeLogs.some((item) => item.id === runtimeLogDetail?.file.id)) runtimeLogDetail = null;
-  markWebUpdateReceived();
 }
 
 async function loadD167MealState(): Promise<void> {
@@ -5160,115 +5263,148 @@ function bindSection(): void {
     void submitD167Meal(period, choice);
   }));
   document.querySelectorAll<HTMLButtonElement>("[data-log-view]").forEach((button) => button.addEventListener("click", () => {
-    const raw = String(button.dataset.logView || "WEB").toUpperCase();
-    const next: "WEB" | "ANDROID" | "AUDIT" | "R2" = raw === "ANDROID" ? "ANDROID" : raw === "AUDIT" ? "AUDIT" : raw === "R2" ? "R2" : "WEB";
-    if (next === logView) return;
+    const next = String(button.dataset.logView || "WEB").toUpperCase() as LogView;
+    if (!(next in JOURNAL_TAB_LABEL) || next === logView) return;
     logView = next;
-    if (next === "WEB" || next === "ANDROID") runtimeLogSource = next;
-    runtimeLogDetail = null;
-    runtimeLogPageTokens = [""];
-    runtimeLogPageIndex = 0;
-    runtimeLogNextPageToken = "";
-    auditOffset = 0;
+    resetJournalViewState();
     void run(loadLogs);
   }));
-  document.querySelectorAll<HTMLButtonElement>("[data-log-file]").forEach((button) => button.addEventListener("click", () => {
-    const fileId = button.dataset.logFile || "";
-    if (!fileId) return;
-    void run(async () => {
-      runtimeLogDetail = await getRuntimeLogDetail(fileId);
-      markWebUpdateReceived();
-    });
-  }));
-  document.querySelector<HTMLButtonElement>("#refresh-root-r2-logs")?.addEventListener("click", () => void run(loadLogs));
-  document.querySelector<HTMLSelectElement>("#root-r2-source-filter")?.addEventListener("change", (event) => {
-    rootR2SourceFilter = (event.currentTarget as HTMLSelectElement).value;
-    rootR2LogDetail = null;
-    void run(loadLogs);
-  });
-  document.querySelector<HTMLSelectElement>("#root-r2-severity-filter")?.addEventListener("change", (event) => {
+  document.querySelector<HTMLSelectElement>("#journal-severity-filter")?.addEventListener("change", (event) => {
     rootR2SeverityFilter = (event.currentTarget as HTMLSelectElement).value;
+    resetJournalViewState();
+    void run(loadLogs);
+  });
+  document.querySelector<HTMLButtonElement>("#journal-apply-filters")?.addEventListener("click", () => {
+    const read = (id: string) => String(document.querySelector<HTMLInputElement>(id)?.value || "").trim();
+    rootR2DeviceFilter = read("#journal-device-filter");
+    rootR2AppVersionFilter = read("#journal-app-version-filter");
+    rootR2ShiftFilter = read("#journal-shift-filter").toUpperCase();
+    resetJournalViewState();
+    void run(loadLogs);
+  });
+  document.querySelector<HTMLButtonElement>("#refresh-journal-logs")?.addEventListener("click", () => void run(loadLogs));
+  document.querySelector<HTMLButtonElement>("#journal-prev")?.addEventListener("click", () => {
+    if (rootR2CursorIndex <= 0) return;
+    rootR2CursorIndex -= 1;
+    rootR2LogSelected = null;
     rootR2LogDetail = null;
     void run(loadLogs);
   });
-  document.querySelector<HTMLFormElement>("#root-r2-metadata-filters")?.addEventListener("submit", (event) => {
-    event.preventDefault();
-    const form = event.currentTarget as HTMLFormElement;
-    const deviceAlias = String(new FormData(form).get("device_alias") || "").trim();
-    const appVersion = String(new FormData(form).get("app_version") || "").trim();
-    rootR2DeviceFilter = deviceAlias.toUpperCase() === "UNKNOWN" ? "UNKNOWN" : deviceAlias.toLowerCase();
-    rootR2AppVersionFilter = appVersion.toUpperCase() === "UNKNOWN" ? "UNKNOWN" : appVersion;
-    rootR2ShiftFilter = String(new FormData(form).get("shift_code") || "").trim().toUpperCase();
+  document.querySelector<HTMLButtonElement>("#journal-next")?.addEventListener("click", () => {
+    if (!rootR2NextCursor) return;
+    rootR2Cursors[rootR2CursorIndex + 1] = rootR2NextCursor;
+    rootR2CursorIndex += 1;
+    rootR2LogSelected = null;
     rootR2LogDetail = null;
     void run(loadLogs);
   });
-  document.querySelector<HTMLButtonElement>("#export-root-r2-logs")?.addEventListener("click", () => void run(async () => {
-    if (profile?.role !== "ROOT" || profile?.base_role !== "ROOT") throw new Error("Chỉ ROOT được xuất ZIP R2.");
-    const range = rootR2ExportRange();
-    let exportId = "";
+  document.querySelector<HTMLButtonElement>("#export-journal-logs")?.addEventListener("click", () => void run(async () => {
+    const source = logView as JournalSource;
+    const windows = journalWindows(journalRange().from, journalRange().to);
+    if (!windows.length) throw new Error("Khoảng ngày không hợp lệ.");
+    const exportIds: string[] = [];
+    const chunkFiles: ZipFile[] = [];
+    const fileSummaries: Array<{ name: string; records: number; bytes: number; sha256: string }> = [];
+    const summaryBySource: Record<string, number> = {};
+    const summaryBySeverity: Record<string, number> = {};
+    const perWindow: Array<Record<string, unknown>> = [];
+    const missing: string[] = [];
+    let exportedRecords = 0;
+    let exportedBytes = 0;
+    let chunkIndex = 0;
     let revokeWarning = "";
-    rootR2ExportStatus = "Đang lập kế hoạch xuất ZIP R2…";
-    markWebUpdateReceived();
     try {
-      const manifest = await createRootR2LogExport({
-        from: range.from,
-        to: range.to,
-        ...(rootR2SourceFilter ? { source: rootR2SourceFilter } : {}),
-        ...(rootR2SeverityFilter ? { severity: rootR2SeverityFilter } : {}),
-        ...(rootR2DeviceFilter ? { device_alias: rootR2DeviceFilter } : {}),
-        ...(rootR2AppVersionFilter ? { app_version: rootR2AppVersionFilter } : {}),
-        ...(rootR2ShiftFilter ? { shift_code: rootR2ShiftFilter } : {}),
-      });
-      exportId = manifest.export_id;
-      if (manifest.complete === false || (manifest.failures?.length ?? 0) > 0) {
-        throw new Error(`Bản xuất R2 chưa đầy đủ: ${manifest.failures?.join(", ") || "máy chủ đánh dấu partial"}`);
-      }
-      if (manifest.version !== 2 || !Array.isArray(manifest.selected_records)) throw new Error("Hợp đồng manifest xuất R2 không hợp lệ.");
-      const metadata = new Map(manifest.selected_records.map((record) => [record.id, record]));
-      const chunkFiles: ZipFile[] = [];
-      const summaryBySource: Record<string, number> = {};
-      const summaryBySeverity: Record<string, number> = {};
-      const fileSummaries: Array<{ name: string; records: number; bytes: number; sha256: string }> = [];
-      let exportedRecords = 0;
-      let exportedBytes = 0;
-      for (let index = 0; index < manifest.chunk_count; index += 1) {
-        rootR2ExportStatus = `Đang tải phần ${index + 1}/${manifest.chunk_count}…`;
+      for (const [windowIndex, window] of windows.entries()) {
+        rootR2ExportStatus = `Cửa sổ ${windowIndex + 1}/${windows.length}: đang liệt kê toàn bộ bản ghi…`;
         markWebUpdateReceived();
-        const chunk = await getRootR2LogExportChunk(manifest.export_id, index);
-        if (!Array.isArray(chunk.records)) throw new Error("Phần xuất R2 không hợp lệ.");
-        const rows: Array<Record<string, unknown>> = [];
-        for (const item of chunk.records) {
-          if (typeof item.body !== "string") throw new Error("Nội dung log R2 không phải văn bản UTF-8.");
-          const record = metadata.get(item.id);
-          if (!record) throw new Error("Có log trong phần xuất không nằm trong manifest.");
-          const bodyBytes = new TextEncoder().encode(item.body);
-          if (bodyBytes.byteLength !== record.content_size_bytes) throw new Error(`Sai kích thước log ${record.id}.`);
-          if (await sha256HexText(item.body) !== record.content_sha256.toLowerCase()) throw new Error(`Sai SHA-256 log ${record.id}.`);
-          exportedRecords += 1;
-          exportedBytes += bodyBytes.byteLength;
-          summaryBySource[record.source] = (summaryBySource[record.source] || 0) + 1;
-          summaryBySeverity[record.severity] = (summaryBySeverity[record.severity] || 0) + 1;
-          rows.push({ ...record, body: item.body });
+        const listed = await listAllJournalRecords(window, source);
+        const manifest = await createRootR2LogExport({
+          from: window.from,
+          to: window.to,
+          source,
+          ...(rootR2SeverityFilter ? { severity: rootR2SeverityFilter } : {}),
+          ...(rootR2DeviceFilter ? { device_alias: rootR2DeviceFilter } : {}),
+          ...(rootR2AppVersionFilter ? { app_version: rootR2AppVersionFilter } : {}),
+          ...(rootR2ShiftFilter ? { shift_code: rootR2ShiftFilter } : {}),
+        });
+        exportIds.push(manifest.export_id);
+        if (manifest.version !== 2 || !Array.isArray(manifest.selected_records)) throw new Error("Hợp đồng manifest xuất R2 không hợp lệ.");
+        if (manifest.complete === false || (manifest.failures?.length ?? 0) > 0) {
+          missing.push(`cửa sổ ${windowIndex + 1}: ${manifest.failures?.join(", ") || "máy chủ đánh dấu partial"}`);
         }
-        const data = encodeJson({ chunk_index: index, records: rows });
-        const sha256 = await sha256HexBytes(data);
-        chunkFiles.push({ name: `chunk-${index}.json`, data });
-        fileSummaries.push({ name: `chunk-${index}.json`, records: rows.length, bytes: data.byteLength, sha256 });
+        const exportedIds = new Set(manifest.selected_records.map((record) => record.id));
+        const notExported = listed.filter((record) => !exportedIds.has(record.id));
+        if (notExported.length) {
+          missing.push(`cửa sổ ${windowIndex + 1}: thiếu ${notExported.length} bản ghi (giới hạn ${ROOT_R2_MAX_RECORDS} log/lần xuất)`);
+        }
+        const metadata = new Map(manifest.selected_records.map((record) => [record.id, record]));
+        let windowRecords = 0;
+        let windowBytes = 0;
+        for (let index = 0; index < manifest.chunk_count; index += 1) {
+          rootR2ExportStatus = `Cửa sổ ${windowIndex + 1}/${windows.length}: tải phần ${index + 1}/${manifest.chunk_count}…`;
+          markWebUpdateReceived();
+          const chunk = await getRootR2LogExportChunk(manifest.export_id, index);
+          if (!Array.isArray(chunk.records)) throw new Error("Phần xuất R2 không hợp lệ.");
+          const rows: Array<Record<string, unknown>> = [];
+          for (const item of chunk.records) {
+            if (typeof item.body !== "string") throw new Error("Nội dung log R2 không phải văn bản UTF-8.");
+            const record = metadata.get(item.id);
+            if (!record) throw new Error("Có log trong phần xuất không nằm trong manifest.");
+            const bodyBytes = new TextEncoder().encode(item.body);
+            if (bodyBytes.byteLength !== record.content_size_bytes) throw new Error(`Sai kích thước log ${record.id}.`);
+            if (await sha256HexText(item.body) !== record.content_sha256.toLowerCase()) throw new Error(`Sai SHA-256 log ${record.id}.`);
+            exportedRecords += 1;
+            exportedBytes += bodyBytes.byteLength;
+            windowRecords += 1;
+            windowBytes += bodyBytes.byteLength;
+            summaryBySource[record.source] = (summaryBySource[record.source] || 0) + 1;
+            summaryBySeverity[record.severity] = (summaryBySeverity[record.severity] || 0) + 1;
+            rows.push({ ...record, body: item.body });
+          }
+          const data = encodeJson({ window: windowIndex, window_from: window.from, window_to: window.to, records: rows });
+          const sha256 = await sha256HexBytes(data);
+          chunkFiles.push({ name: `chunk-${chunkIndex}.json`, data });
+          fileSummaries.push({ name: `chunk-${chunkIndex}.json`, records: rows.length, bytes: data.byteLength, sha256 });
+          chunkIndex += 1;
+        }
+        if (manifest.complete !== false &&
+          (windowRecords !== manifest.selected_records.length || windowBytes !== manifest.content_bytes)) {
+          throw new Error(`Sai số lượng hoặc dung lượng log so với manifest ở cửa sổ ${windowIndex + 1}.`);
+        }
+        perWindow.push({
+          window_from: window.from,
+          window_to: window.to,
+          listed_records: listed.length,
+          exported_records: manifest.selected_records.length,
+          content_bytes: manifest.content_bytes,
+          export_id: manifest.export_id,
+          complete: manifest.complete !== false && notExported.length === 0,
+        });
       }
-      if (exportedRecords !== manifest.selected_records.length || exportedBytes !== manifest.content_bytes) throw new Error("Sai số lượng hoặc dung lượng log so với manifest.");
       const generatedAt = new Date().toISOString();
       const exportWarnings = [
         "Log thiếu metadata được ghi UNKNOWN; không suy đoán từ nội dung.",
         "ZIP được tạo cục bộ tại trình duyệt; liên kết xuất bị thu hồi sau khi tải.",
+        "Cửa sổ ngày chia theo giới hạn 31 ngày của máy chủ; không cắt ở trang đầu.",
       ];
       const manifestFile = encodeJson({
-        ...manifest,
-        complete: true,
-        failures: [],
+        version: 2,
+        export_id: exportIds[0] || "",
+        export_ids: exportIds,
+        generated_at: generatedAt,
+        timezone: "Asia/Ho_Chi_Minh",
+        query: { from: journalRange().from, to: journalRange().to, source, severity: rootR2SeverityFilter, device_alias: rootR2DeviceFilter, app_version: rootR2AppVersionFilter, shift_code: rootR2ShiftFilter },
+        date_mode: logDateMode,
+        windows: perWindow,
+        selected_records: exportedRecords + missing.length,
+        exported_records: exportedRecords,
+        content_bytes: exportedBytes,
+        chunk_count: chunkFiles.length,
+        complete: missing.length === 0,
+        failures: missing,
         warnings: exportWarnings,
-        exported_at: generatedAt,
-        exported_by: "ROOT_WEB",
-        generator: "supra-inventory web R2 log export",
+        exported_by: profile?.role === "ROOT" ? "ROOT_WEB" : "ADMIN_WEB",
+        generator: "supra-inventory web journal export",
         files: fileSummaries,
         hash_algorithm: "SHA-256",
         body_encoding: "utf-8",
@@ -5276,18 +5412,18 @@ function bindSection(): void {
       const manifestSha256 = await sha256HexBytes(manifestFile);
       const summaryFile = encodeJson({
         version: 2,
-        export_id: manifest.export_id,
+        export_id: exportIds[0] || "",
         generated_at: generatedAt,
         timezone: "Asia/Ho_Chi_Minh",
-        query: manifest.query || { from: range.from, to: range.to, source: rootR2SourceFilter, severity: rootR2SeverityFilter, device_alias: rootR2DeviceFilter, app_version: rootR2AppVersionFilter, shift_code: rootR2ShiftFilter },
-        selected_records: manifest.selected_records.length,
+        date_mode: logDateMode,
+        source,
         exported_records: exportedRecords,
         content_bytes: exportedBytes,
-        chunk_count: manifest.chunk_count,
+        chunk_count: chunkFiles.length,
         by_source: summaryBySource,
         by_severity: summaryBySeverity,
-        complete: true,
-        failures: [],
+        complete: missing.length === 0,
+        failures: missing,
         warnings: exportWarnings,
         manifest_sha256: manifestSha256,
         files: fileSummaries,
@@ -5297,26 +5433,24 @@ function bindSection(): void {
         { name: "summary.json", data: summaryFile },
         ...chunkFiles,
       ]);
-      const safeFrom = logFrom.replaceAll("-", "");
-      const safeTo = logTo.replaceAll("-", "");
-      downloadZipBytes(zip, `supra-r2-logs-${safeFrom}-${safeTo}-${manifest.export_id.slice(0, 8)}.zip`);
-      rootR2ExportStatus = `Đã tạo ZIP ${exportedRecords} log, ${exportedBytes} byte, ${manifest.chunk_count} phần; manifest/summary và SHA-256 từng log đã được kiểm tra.`;
+      downloadZipBytes(zip, `supra-journal-${source.toLowerCase()}-${logDateMode.toLowerCase()}-${exportIds[0]?.slice(0, 8) || "export"}.zip`);
+      rootR2ExportStatus = missing.length
+        ? `Đã tải ${exportedRecords} bản ghi, ${exportedBytes} byte trong ${chunkFiles.length} phần, nhưng THIẾU: ${missing.join("; ")}.`
+        : `Đã tải đủ ${exportedRecords} bản ghi, ${exportedBytes} byte trong ${chunkFiles.length} phần qua ${windows.length} cửa sổ; manifest/summary và SHA-256 từng bản ghi đã kiểm tra.`;
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Không tạo được ZIP R2.";
+      const message = error instanceof Error ? error.message : "Không tạo được ZIP.";
       rootR2ExportStatus = `Không tạo được ZIP đầy đủ: ${message}`;
       throw error;
     } finally {
-      if (exportId) {
+      for (const exportId of exportIds) {
         try {
-          const revoked = await revokeRootR2LogExport(exportId, "ROOT_WEB_ZIP_DOWNLOADED");
+          const revoked = await revokeRootR2LogExport(exportId, "WEB_JOURNAL_ZIP_DOWNLOADED");
           if (revoked.revoked === false) revokeWarning = "Máy chủ báo liên kết xuất chưa bị thu hồi.";
         } catch (error) {
           revokeWarning = `Chưa thu hồi được liên kết xuất: ${error instanceof Error ? error.message : "lỗi không xác định"}.`;
         }
       }
-      if (revokeWarning) {
-        rootR2ExportStatus = `${rootR2ExportStatus} ${revokeWarning}`;
-      }
+      if (revokeWarning) rootR2ExportStatus = `${rootR2ExportStatus} ${revokeWarning}`;
       markWebUpdateReceived();
     }
   }));
@@ -5324,31 +5458,40 @@ function bindSection(): void {
     const logId = String(button.dataset.rootR2Log || "");
     if (!logId) return;
     void run(async () => {
-      rootR2LogStatus = "Đang xác minh và tải log R2…";
+      rootR2LogSelected = rootR2Logs.find((item) => item.id === logId) || null;
+      rootR2LogDetail = null;
+      rootR2LogStatus = "Đang xác minh và tải bản ghi…";
       markWebUpdateReceived();
       rootR2LogDetail = await getRootR2LogRecord(logId);
-      rootR2LogStatus = "Đã tải log R2 đã xác minh.";
+      rootR2LogStatus = "Đã tải bản ghi đã xác minh.";
       markWebUpdateReceived();
     });
   }));
   document.querySelector<HTMLFormElement>("#log-date-range")?.addEventListener("submit", (event) => {
     event.preventDefault();
     const fields = new FormData(event.currentTarget as HTMLFormElement);
-    const from = String(fields.get("from") || "");
-    const to = String(fields.get("to") || "");
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) ||
-      from > to || to > dateDaysAgo(0) || Date.parse(to) - Date.parse(from) > 365 * 86_400_000) {
-      setNotice("warning", "Chọn ngày bắt đầu/kết thúc hợp lệ, không vượt quá hôm nay.");
+    const mode = String(fields.get("mode") || "DAY");
+    const day = String(fields.get("day") || logDay);
+    const from = String(fields.get("from") || logFrom);
+    const to = String(fields.get("to") || logTo);
+    if (mode !== "DAY" && mode !== "RANGE" && mode !== "ALL") {
+      setNotice("warning", "Kiểu chọn ngày không hợp lệ.");
       return;
     }
-    if (logView === "R2" && Date.parse(to) - Date.parse(from) + 86_400_000 > 31 * 86_400_000) {
-      setNotice("warning", "Kho R2 chỉ cho phép tối đa 31 ngày.");
+    if (mode === "DAY" && (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day > dateDaysAgo(0))) {
+      setNotice("warning", "Chọn một ngày hợp lệ, không vượt quá hôm nay.");
       return;
     }
-    logFrom = from; logTo = to;
-    auditOffset = 0;
-    runtimeLogDetail = null;
-    runtimeLogPageTokens = [""]; runtimeLogPageIndex = 0; runtimeLogNextPageToken = "";
+    if (mode === "RANGE" && (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) ||
+      from > to || to > dateDaysAgo(0) || Date.parse(to) - Date.parse(from) > JOURNAL_RETENTION_DAYS * 86_400_000)) {
+      setNotice("warning", "Chọn khoảng ngày hợp lệ, không vượt quá hôm nay.");
+      return;
+    }
+    logDateMode = mode;
+    logDay = day;
+    logFrom = from;
+    logTo = to;
+    resetJournalViewState();
     void run(loadLogs);
   });
 
@@ -6435,9 +6578,10 @@ initWebRuntimeLogging(() => ({
     has_query: Boolean(reportQuery),
   },
   runtime_logs: {
-    source: runtimeLogSource,
-    loaded: runtimeLogs.length,
-    detail_open: Boolean(runtimeLogDetail),
+    source: logView,
+    date_mode: logDateMode,
+    loaded: rootR2Logs.length,
+    detail_open: Boolean(rootR2LogSelected),
   },
   current_notice: notice,
 }));

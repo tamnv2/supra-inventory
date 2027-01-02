@@ -636,8 +636,9 @@ async function rootR2AuthorizedFetch(path: string, init: RequestInit = {}): Prom
   return authorizedFetch(path, { ...init, headers });
 }
 
-export async function getRootR2Logs(from: string, to: string, source = "", severity = "", deviceAlias = "", appVersion = "", shiftCode = ""): Promise<RootR2LogList> {
-  const params = new URLSearchParams({ from, to, limit: "100" });
+export async function getRootR2Logs(from: string, to: string, source = "", severity = "", deviceAlias = "", appVersion = "", shiftCode = "", cursor = "", limit = 100): Promise<RootR2LogList> {
+  const params = new URLSearchParams({ from, to, limit: String(limit) });
+  if (cursor) params.set("cursor", cursor);
   if (source) params.set("source", source);
   if (severity) params.set("severity", severity);
   if (deviceAlias) params.set("device_alias", deviceAlias);

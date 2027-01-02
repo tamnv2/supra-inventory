@@ -254,8 +254,10 @@ async function r2LogObjectBody(env: Env, record: Record<string, unknown>): Promi
 }
 
 async function validateRootR2Capability(env: Env, request: Request): Promise<{ capability_id: string; actor_id: string; expires_at: string }> {
-  const operator = await requireUser(request, env, ["ROOT"]);
-  if (operator.base_role !== "ROOT") throw new Response(JSON.stringify({ error: "ROOT_REQUIRED" }), { status: 403, headers: { "content-type": "application/json" } });
+  // Journal read parity with /api/admin/logs: ADMIN and ROOT may read the archive
+  // that backs the log tabs. Only a genuine ROOT session passes the base_role gate.
+  const operator = await requireUser(request, env, ["ADMIN", "ROOT"]);
+  if (operator.role === "ROOT" && operator.base_role !== "ROOT") throw new Response(JSON.stringify({ error: "ROOT_REQUIRED" }), { status: 403, headers: { "content-type": "application/json" } });
   const token = r2LogCapabilityToken(request); if (!token || token.length > 8192) throw new Response(JSON.stringify({ error: "CAPABILITY_REQUIRED" }), { status: 401, headers: { "content-type": "application/json" } });
   const result = await coreJson<{ capability_id: string; actor_id: string; expires_at: string }>(env, "/runtime-logs/root-r2/validate", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token_sha256: await r2LogTokenHash(token) }) });
   if (result.actor_id !== operator.user_id) throw new Response(JSON.stringify({ error: "CAPABILITY_ACTOR_MISMATCH" }), { status: 403, headers: { "content-type": "application/json" } });
@@ -2862,8 +2864,8 @@ export default {
       }
 
       if (request.method === "POST" && url.pathname === "/api/root/r2-logs/capability") {
-        const operator = await requireUser(request, env, ["ROOT"]);
-        if (operator.base_role !== "ROOT") return json({ error: "ROOT_REQUIRED" }, 403);
+        const operator = await requireUser(request, env, ["ADMIN", "ROOT"]);
+        if (operator.role === "ROOT" && operator.base_role !== "ROOT") return json({ error: "ROOT_REQUIRED" }, 403);
         const tokenBytes = new Uint8Array(32); crypto.getRandomValues(tokenBytes);
         const token = Array.from(tokenBytes, byte => byte.toString(16).padStart(2, "0")).join("");
         const capabilityId = crypto.randomUUID(); const expiresAt = new Date(Date.now() + ROOT_LOG_LIMITS.maxCapabilityTtlMs).toISOString();

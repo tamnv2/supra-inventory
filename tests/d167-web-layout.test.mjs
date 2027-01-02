@@ -31,7 +31,7 @@ test("D167 logs and system reset preserve existing operations", () => {
   const reset=route('function renderSystemReset(): string {','function renderTools(): string {');
   assert.match(logs,/id="log-date-range" class="toolbar log-retention-window"/);
   assert.ok(logs.includes('name="from"') && logs.includes('name="to"'));
-  for(const token of ['send-web-log','download-support-log','runtime-log-prev','runtime-log-next']) assert.ok(logs.includes(token));
+  for(const token of ['send-web-log','download-support-log','journal-prev','journal-next']) assert.ok(logs.includes(token));
   for(const token of ['reset-select-all','reset-refresh-preview','reset-read-relay','reset-root-password','reset-request-code','reset-execute']) assert.ok(reset.includes(token));
   assert.ok(reset.includes('data-reset-scope="${item.scope}"'));
   assert.ok(css.includes('.reset-workspace') && css.includes('.logs-workspace') && css.includes('.users-workspace'));
