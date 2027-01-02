@@ -590,6 +590,10 @@ let rootR2Pages: JournalPage[] = [{ window: 0, cursor: "" }];
 let rootR2CursorIndex = 0;
 let rootR2NextPage: JournalPage | null = null;
 let rootR2WindowCount = 1;
+// One counter for the current journal query. Switching tab, source, date span or a
+// filter bumps it so a slower response from the previous query is dropped instead
+// of repainting the wrong list.
+let journalLoadGeneration = 0;
 let aiGrants: RootR2AiGrant[] = [];
 let aiGrantStatus = "Chưa tải danh sách quyền AI.";
 let aiGrantOneTimeToken = "";
@@ -838,16 +842,42 @@ function journalRange(): { from: string; to: string } {
   };
 }
 
+// One immutable query for a list load or a whole export pass. The range instant,
+// the source and every filter are read exactly once here, so a filter change in
+// the middle of an export can never mix two different queries into one ZIP.
+type JournalQuery = {
+  from: string;
+  to: string;
+  source: JournalSource;
+  severity: string;
+  device: string;
+  appVersion: string;
+  shift: string;
+};
+
+function journalSnapshot(source: JournalSource): JournalQuery {
+  const range = journalRange();
+  return {
+    from: range.from,
+    to: range.to,
+    source,
+    severity: rootR2SeverityFilter,
+    device: rootR2DeviceFilter,
+    appVersion: rootR2AppVersionFilter,
+    shift: rootR2ShiftFilter,
+  };
+}
+
 // Enumerates one window through the real page cap so the ZIP can be compared
 // against the list. `complete` is false when the server cursor is exhausted by
 // its offset ceiling, which is the signal to split the window instead of
 // reporting the rest as missing.
-async function listJournalWindow(range: { from: string; to: string }, source: JournalSource): Promise<{ records: RootR2LogRecord[]; complete: boolean }> {
+async function listJournalWindow(range: { from: string; to: string }, query: JournalQuery): Promise<{ records: RootR2LogRecord[]; complete: boolean }> {
   const seen = new Map<string, RootR2LogRecord>();
   let cursor = "";
   for (let page = 0; page < JOURNAL_MAX_PAGES; page += 1) {
-    const result = await getRootR2Logs(range.from, range.to, source, rootR2SeverityFilter,
-      rootR2DeviceFilter, rootR2AppVersionFilter, rootR2ShiftFilter, cursor, JOURNAL_LIST_LIMIT);
+    const result = await getRootR2Logs(range.from, range.to, query.source, query.severity,
+      query.device, query.appVersion, query.shift, cursor, JOURNAL_LIST_LIMIT);
     for (const record of result.records) seen.set(record.id, record);
     const next = result.cursor || "";
     if (!next) return { records: [...seen.values()], complete: true };
@@ -859,6 +889,7 @@ async function listJournalWindow(range: { from: string; to: string }, source: Jo
 }
 
 function resetJournalViewState(): void {
+  journalLoadGeneration += 1;
   rootR2Logs = [];
   rootR2LogSelected = null;
   rootR2LogDetail = null;
@@ -3139,7 +3170,9 @@ function renderLogs(): string {
   const auditActive = activeView === "AUDIT";
   const aiActive = activeView === "AI";
   const sourceActive = !auditActive && !aiActive;
-  const windowCount = journalWindows(journalRange().from, journalRange().to).length;
+  // One range read for the whole render so the header and the tab count agree.
+  const renderRange = journalRange();
+  const windowCount = journalWindows(renderRange.from, renderRange.to).length;
   return `<section class="ops-route logs-workspace">
     <div class="business-page-head">${!auditActive ? `<div class="user-row-actions"><button class="secondary" id="send-web-log">Gửi log Web ngay</button><button class="secondary" id="download-support-log">Tải log Web xuống</button></div>` : ""}</div>
     <div class="workspace-tabs" role="tablist" aria-label="Nguồn nhật ký">
@@ -4692,13 +4725,16 @@ async function loadLogs(): Promise<void> {
     if (!roleRealRoot()) throw new Error("Chỉ ROOT thực được đọc kho log R2.");
     rootR2LogStatus = "Đang tải danh sách đã xác minh…";
     markWebUpdateReceived();
-    const windows = journalPageWindows(journalRange().from, journalRange().to);
+    const journalGeneration = journalLoadGeneration;
+    const query = journalSnapshot(logView as JournalSource);
+    const windows = journalPageWindows(query.from, query.to);
     rootR2WindowCount = windows.length;
     if (!windows.length) throw new Error("Khoảng ngày không hợp lệ.");
     const loaded = await journalLoadPage(rootR2Pages, rootR2CursorIndex, windows, (range, cursor) =>
-      getRootR2Logs(range.from, range.to, logView as JournalSource, rootR2SeverityFilter,
-        rootR2DeviceFilter, rootR2AppVersionFilter, rootR2ShiftFilter, cursor, RUNTIME_LOG_PAGE_SIZE));
+      getRootR2Logs(range.from, range.to, query.source, query.severity,
+        query.device, query.appVersion, query.shift, cursor, RUNTIME_LOG_PAGE_SIZE));
     if (generation !== sessionViewGeneration || userId !== (profile?.user_id || "")) return;
+    if (journalGeneration !== journalLoadGeneration || query.source !== logView) return;
     rootR2Logs = loaded.records;
     rootR2NextPage = loaded.next;
     if (!loaded.page) {
@@ -5372,8 +5408,13 @@ function bindSection(): void {
     void run(loadLogs);
   });
   document.querySelector<HTMLButtonElement>("#export-journal-logs")?.addEventListener("click", () => void run(async () => {
-    const source = logView as JournalSource;
-    const windows = journalWindows(journalRange().from, journalRange().to);
+    // One snapshot for the whole export: range instant, source and every filter
+    // are read exactly once here and reused by the list pass, the server manifest
+    // and the ZIP's own manifest.
+    const query = journalSnapshot(logView as JournalSource);
+    const dateMode = logDateMode;
+    const exportGeneration = journalLoadGeneration;
+    const windows = journalWindows(query.from, query.to);
     if (!windows.length) throw new Error("Khoảng ngày không hợp lệ.");
     const exportIds: string[] = [];
     const chunkFiles: ZipFile[] = [];
@@ -5389,9 +5430,14 @@ function bindSection(): void {
     // A window bigger than one export call is halved and taken piece by piece;
     // only a window that cannot be halved further is reported as short.
     const exportJournalWindow = async (window: { from: string; to: string }, label: string, depth: number): Promise<void> => {
+      // A tab/filter/date change mid-export must stop the pass instead of mixing
+      // two different queries into one archive.
+      if (exportGeneration !== journalLoadGeneration) {
+        throw new Error("Bộ lọc hoặc nhật ký đã đổi giữa lượt xuất — đã dừng để ZIP không trộn hai bộ lọc.");
+      }
       rootR2ExportStatus = `${label}: đang liệt kê toàn bộ bản ghi…`;
       markWebUpdateReceived();
-      const { records: listed, complete: listedComplete } = await listJournalWindow(window, source);
+      const { records: listed, complete: listedComplete } = await listJournalWindow(window, query);
       const listedBytes = listed.reduce((sum, record) => sum + record.content_size_bytes, 0);
       if (!listedComplete || listed.length > ROOT_R2_MAX_RECORDS || listedBytes > ROOT_R2_MAX_EXPORT_BYTES) {
         const halves = depth < 12 ? journalHalveWindow(window) : null;
@@ -5407,11 +5453,11 @@ function bindSection(): void {
       const manifest = await createRootR2LogExport({
         from: window.from,
         to: window.to,
-        source,
-        ...(rootR2SeverityFilter ? { severity: rootR2SeverityFilter } : {}),
-        ...(rootR2DeviceFilter ? { device_alias: rootR2DeviceFilter } : {}),
-        ...(rootR2AppVersionFilter ? { app_version: rootR2AppVersionFilter } : {}),
-        ...(rootR2ShiftFilter ? { shift_code: rootR2ShiftFilter } : {}),
+        source: query.source,
+        ...(query.severity ? { severity: query.severity } : {}),
+        ...(query.device ? { device_alias: query.device } : {}),
+        ...(query.appVersion ? { app_version: query.appVersion } : {}),
+        ...(query.shift ? { shift_code: query.shift } : {}),
       });
       exportIds.push(manifest.export_id);
       if (manifest.version !== 2 || !Array.isArray(manifest.selected_records)) throw new Error("Hợp đồng manifest xuất R2 không hợp lệ.");
@@ -5482,8 +5528,8 @@ function bindSection(): void {
         export_ids: exportIds,
         generated_at: generatedAt,
         timezone: "Asia/Ho_Chi_Minh",
-        query: { from: journalRange().from, to: journalRange().to, source, severity: rootR2SeverityFilter, device_alias: rootR2DeviceFilter, app_version: rootR2AppVersionFilter, shift_code: rootR2ShiftFilter },
-        date_mode: logDateMode,
+        query: { from: query.from, to: query.to, source: query.source, severity: query.severity, device_alias: query.device, app_version: query.appVersion, shift_code: query.shift },
+        date_mode: dateMode,
         windows: perWindow,
         selected_records: exportedRecords + missing.length,
         exported_records: exportedRecords,
@@ -5504,8 +5550,8 @@ function bindSection(): void {
         export_id: exportIds[0] || "",
         generated_at: generatedAt,
         timezone: "Asia/Ho_Chi_Minh",
-        date_mode: logDateMode,
-        source,
+        date_mode: dateMode,
+        source: query.source,
         exported_records: exportedRecords,
         content_bytes: exportedBytes,
         chunk_count: chunkFiles.length,
@@ -5522,7 +5568,7 @@ function bindSection(): void {
         { name: "summary.json", data: summaryFile },
         ...chunkFiles,
       ]);
-      downloadZipBytes(zip, `supra-journal-${source.toLowerCase()}-${logDateMode.toLowerCase()}-${exportIds[0]?.slice(0, 8) || "export"}.zip`);
+      downloadZipBytes(zip, `supra-journal-${query.source.toLowerCase()}-${dateMode.toLowerCase()}-${exportIds[0]?.slice(0, 8) || "export"}.zip`);
       rootR2ExportStatus = missing.length
         ? `Đã tải ${exportedRecords} bản ghi, ${exportedBytes} byte trong ${chunkFiles.length} phần, nhưng THIẾU: ${missing.join("; ")}.`
         : `Đã tải đủ ${exportedRecords} bản ghi, ${exportedBytes} byte trong ${chunkFiles.length} phần qua ${windows.length} cửa sổ; manifest/summary và SHA-256 từng bản ghi đã kiểm tra.`;
