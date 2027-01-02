@@ -1,4 +1,5 @@
 import { uploadRuntimeLog } from "./runtime-logs";
+import { createUploadLimiter, WORKER_DEVICE_LIMITER, type UploadLimiterTicket } from "./log-upload-limiter";
 
 interface PdaManagementDiagnosticEnv {
   APP_ENV: string;
@@ -11,15 +12,16 @@ interface PdaManagementDiagnosticEnv {
 
 const DEVICE_HASH_RE = /^[a-f0-9]{64}$/;
 const MAX_BODY_CHARS = 190_000;
-const lastUploadByIdentity = new Map<string, number>();
+const pdaManagementUploadLimiter = createUploadLimiter(10_000);
 
-function json(payload: unknown, status = 200): Response {
+function json(payload: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(payload, null, 2), {
     status,
     headers: {
       "content-type": "application/json; charset=utf-8",
       "cache-control": "no-store",
       "x-content-type-options": "nosniff",
+      ...extraHeaders,
     },
   });
 }
@@ -84,17 +86,17 @@ export async function handlePdaManagementDiagnosticLog(
   const now = Date.now();
   const ip = text(request.headers.get("cf-connecting-ip") || "unknown", 80);
   const rateKey = ip + "|" + deviceHash + "|" + packageName;
-  const previous = lastUploadByIdentity.get(rateKey) || 0;
-  if (now - previous < 10_000) {
-    return json({ error: "PDA_MANAGEMENT_LOG_RATE_LIMITED" }, 429);
+  // Same two-phase rule as the Launcher route: reserve while uploading, arm the
+  // window only on completion, so a failed upload never 429s the honest retry.
+  const decision = pdaManagementUploadLimiter.begin(rateKey, now);
+  if (!decision.allowed) {
+    return json({
+      error: "PDA_MANAGEMENT_LOG_RATE_LIMITED",
+      source: WORKER_DEVICE_LIMITER,
+      retry_after_seconds: decision.retryAfterSeconds,
+    }, 429, { "retry-after": String(decision.retryAfterSeconds) });
   }
-  lastUploadByIdentity.set(rateKey, now);
-  if (lastUploadByIdentity.size > 512) {
-    const cutoff = now - 60 * 60_000;
-    for (const [key, seenAt] of lastUploadByIdentity) {
-      if (seenAt < cutoff) lastUploadByIdentity.delete(key);
-    }
-  }
+  const uploadTicket = decision.ticket as UploadLimiterTicket;
 
   const events = Array.isArray(payload.events) ? payload.events.slice(-800) : [];
   const reasonRaw = text(input.reason, 120).toLowerCase();
@@ -120,6 +122,7 @@ export async function handlePdaManagementDiagnosticLog(
     },
   };
 
+  let uploaded = false;
   try {
     const result = await uploadRuntimeLog(
       env,
@@ -152,11 +155,15 @@ export async function handlePdaManagementDiagnosticLog(
         payload: allowedPayload,
       },
     );
+    uploaded = true;
     return json({ status: "accepted", archive: result });
   } catch (error) {
     return json({
       error: "PDA_MANAGEMENT_LOG_UPLOAD_FAILED",
       message: error instanceof Error ? error.message : "upload_failed",
     }, 502);
+  } finally {
+    if (uploaded) pdaManagementUploadLimiter.complete(uploadTicket, Date.now());
+    else pdaManagementUploadLimiter.abort(uploadTicket);
   }
 }

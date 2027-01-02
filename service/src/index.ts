@@ -3773,9 +3773,12 @@ export default {
       // a server checkpoint is not proof a closed browser produced UI logs.
       const tick = new Date(controller.scheduledTime);
       const vnTime = new Date(tick.getTime() + 7 * 60 * 60_000);
-      // The checkpoint follows 00:00 and 06:00..22:00 VN. 30-minute cron
+      // The checkpoint owns 06:00..22:00 VN even hours only. 30-minute cron
       // drains existing outbox only; it must not create 48 idle logs/day.
-      if ((vnTime.getUTCHours() === 0 || (vnTime.getUTCHours() >= 6 && vnTime.getUTCHours() <= 22 && vnTime.getUTCHours() % 2 === 0)) && vnTime.getUTCMinutes() === 0) {
+      // R3 quiet window: no NEW log-upload request may start between 00:00 and
+      // 05:00 VN, so the old 00:00 slot is not replayed - the 06:00 turn is the
+      // first normal turn after the window and carries the same day boundary.
+      if ((vnTime.getUTCHours() >= 6 && vnTime.getUTCHours() <= 22 && vnTime.getUTCHours() % 2 === 0) && vnTime.getUTCMinutes() === 0) {
         const slot = String(vnTime.getUTCHours()).padStart(2, "0") +
           String(vnTime.getUTCMinutes()).padStart(2, "0");
         const vnDay = new Intl.DateTimeFormat("en-CA", {

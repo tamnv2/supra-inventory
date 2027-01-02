@@ -1,4 +1,5 @@
 import { getSessionDiagnosticIdentity, hasSession, uploadRuntimeLog } from "./api";
+import { isLogQuietHour } from "./log-quiet-hours";
 import { WEB_VERSION } from "./web-version";
 
 type Severity = "INFO" | "ERROR";
@@ -616,6 +617,21 @@ async function send(
   options: { boundaryId?: string; traceId?: string; generatedAt?: string; sealedPayload?: Record<string, unknown> } = {},
 ): Promise<boolean> {
   if (!hasSession()) return false;
+  // Owner quiet window, checked at the one funnel every Web log request passes
+  // through and immediately before the request is built, so a manual send,
+  // scheduled send, support request, retry, flush or unload cannot start a new
+  // upload between 00:00 and 05:00 Vietnam. The event is still recorded durably
+  // below and nothing is replayed individually after 05:00.
+  if (isLogQuietHour(new Date())) {
+    pushEvent({
+      at: new Date().toISOString(),
+      level: "INFO",
+      category: "LOG",
+      name: "upload_deferred_quiet_hours",
+      data: { reason },
+    });
+    return false;
+  }
   try {
     const identity = getSessionDiagnosticIdentity();
     const generatedAt = options.generatedAt || new Date().toISOString();
@@ -746,6 +762,9 @@ function recordRuntimeError(reason: string, detail: unknown): void {
 
 export async function maybeSendScheduledWebLog(): Promise<void> {
   if (!hasSession() || scheduledSendInFlight) return;
+  // A turn suppressed by the quiet window is not an attempt: do not spend the
+  // slot's retry budget or stamp :last before the funnel has admitted the send.
+  if (isLogQuietHour(new Date())) return;
   scheduledSendInFlight = true;
   try {
     const slot = currentSlotKey();
