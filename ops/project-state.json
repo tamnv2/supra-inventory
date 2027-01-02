@@ -1,4 +1,20 @@
 {
+  "r2_journal_7tabs": {
+    "date_vn": "2027-01-02",
+    "pr": 1112,
+    "branch": "feat/journal-r2-7tabs-20270102",
+    "base_main_sha": "b416607e47660765b688fd01add67aed475eab37",
+    "scope": "R2_JOURNAL_SINGLE_SOURCE_SEVEN_TABS",
+    "root_cause": "renderLogs() kept the legacy logs-layout branch for every non-AUDIT view, so logView === R2 rendered the old WEB list and an empty summary underneath the R2 panel.",
+    "fix": "Seven ordered journal tabs; the five source tabs read only the R2 archive; Mot ngay / Khoang ngay / Tat ca with Asia/Ho_Chi_Minh day boundaries; one windowed ZIP download that verifies record counts, byte counts and per-record SHA-256 and reports short windows instead of truncating.",
+    "local_tests": "PASS_WEB_TSC_PASS_WEB_BUILD_PASS_SERVICE_TSC_PASS_JOURNAL_UNIT_4_OF_4_NO_NEW_SUITE_FAILURES_VS_BASE",
+    "status": "CODE_READY__LOCAL_VERIFIED__NOT_MERGED__BETA_NOT_DEPLOYED",
+    "permission_change": "JOURNAL_R2_READ_CAPABILITY_WIDENED_TO_ADMIN_PLUS_ROOT_OWNER_CONFIRMATION_REQUIRED",
+    "field": "NOT_TESTED_ON_DEVICE",
+    "owner_pass": false,
+    "d172": "INDEPENDENT_HOLD",
+    "stable": "OWNER_GATED"
+  },
   "parallel_pda_notice_state_rev_hotfix": {
     "date_vn": "2026-12-30",
     "pr": 1084,
