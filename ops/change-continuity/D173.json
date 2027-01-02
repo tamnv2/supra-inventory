@@ -13013,11 +13013,25 @@
     {
       "id": "D173-E575",
       "date_vn": "2027-01-02",
-      "type": "CODE_AND_LOCAL_VERIFICATION",
-      "summary": "SUPRA 02 GD1 D4.1 Journal UI fix on PR #1122 (web/src/operational-app.ts + web/src/d173-tabler.css): fixed tab bar 50px jump, immediate date-mode visibility across 6 data tabs with value retention, compact filters/status, audit dedup, AI source checkbox row/grid and 2-line name/ID, mobile non-sticky tabs and back button. Local checks PASS: typecheck, build, unit tests, git diff --check, Playwright 90/90 (baseline 34/58 FAIL). D4.2 items deferred.",
-      "pr": 1122,
+      "kind": "STATUS",
+      "topic": "SUPRA 02 GD1 D4.1 Journal UI layout and verification",
+      "status": "GD1_D41_PR1122_LOCAL_PASS_90_OF_90__CI_PENDING__BETA_PENDING__D42_DEFERRED",
+      "owner_approval": true,
+      "facts": [
+        "Scoped strictly to web/src/operational-app.ts and web/src/d173-tabler.css (.logs-workspace).",
+        "Fixed 50px tab-bar jump on WEB, immediate date-mode visibility across 6 data tabs with value retention and zero extra API calls.",
+        "Fixed compact filters/status, shortened device placeholder, distinguished displayed page count vs total, removed duplicate audit count.",
+        "Fixed AI source checkbox same-row layout inside 5-col desktop grid, split grant name/ID onto two lines, fitted all 9 columns at 1366x768.",
+        "Disabled sticky tab bar on mobile (max-width 900px) and added back-to-list button.",
+        "Local verification PASS: typecheck, build, journal unit tests, git diff --check, Playwright 90/90 (baseline 34/58 FAIL).",
+        "D4.2 items deferred unchanged: received_at vs generated_at delta, Worker labeled Trình duyệt, UNKNOWN metadata source."
+      ],
+      "next_action": "Verify PR #1122 CI (authority/continuity/web-service), merge to main, deploy Beta via Deploy Private R2 Log Archive Beta with exact merged SHA, read back /health + HTML + bundle, hand off OWNER_PENDING checklist.",
+      "evidence": "PR #1122; typecheck PASS; web build PASS; journal unit tests PASS; git diff --check PASS; Playwright d41-journal-ui.cjs before 34/58 FAIL -> after 90/90 PASS",
       "branch": "fix/gd1-d41-journal-ui-20270102",
-      "status": "LOCAL_PASS__CI_PENDING__BETA_PENDING__OWNER_PENDING"
+      "pr": 1122,
+      "field_pass": false,
+      "owner_pass": false
     }
   ],
   "resume": {
