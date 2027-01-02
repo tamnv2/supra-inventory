@@ -583,7 +583,7 @@ export async function handleBusinessApi(request: Request, env: BusinessEnv, ctx?
     overview: ["from", "to", "day_from", "day_to"],
     reporting: ["from", "to", "status", "query", "limit", "offset", "batch_id"],
     "reporting-detail": ["from", "to", "status", "query", "limit", "offset", "batch_id"],
-    reports: ["limit", "status"], "audit-history": ["role", "query", "limit", "offset"],
+    reports: ["limit", "status"], "audit-history": ["role", "query", "from", "to", "limit", "offset", "cursor"],
     "dashboard-preference": [], "operational-insights": ["from", "to"], sla: [], "alert-window": [],
   };
   if (Object.prototype.hasOwnProperty.call(adminReadParams, adminRead)) {
@@ -828,7 +828,7 @@ export async function handleBusinessApi(request: Request, env: BusinessEnv, ctx?
 
   if (key === "GET /api/admin/audit-history") {
     const params = new URLSearchParams();
-    for (const name of ["role", "query", "limit", "offset"]) {
+    for (const name of ["role", "query", "from", "to", "limit", "offset", "cursor"]) {
       if (url.searchParams.has(name)) params.set(name, url.searchParams.get(name) || "");
     }
     return coreGet(env, `/business/admin/audit-history?${params.toString()}`);

@@ -53,12 +53,13 @@ test("ROOT R2 ZIP export is wired through server pagination, filters, hash check
   assert.match(core, /COALESCE\(device_alias,'UNKNOWN'\)=\?/);
   assert.match(core, /COALESCE\(app_version,'UNKNOWN'\)=\?/);
   assert.match(core, /COALESCE\(shift_code,'UNKNOWN'\)=\?/);
-  assert.match(worker, /for \(let pageNo = 0; pageNo < 10; pageNo \+= 1\)/);
+  assert.match(worker, /for \(let pageNo = 0; records\.length < ROOT_LOG_LIMITS\.maxRecords; pageNo \+= 1\)/);
   assert.match(worker, /params\.set\("severity", severity\)/);
   assert.match(worker, /params\.set\("device_alias", deviceAlias\)/);
   assert.match(worker, /params\.set\("app_version", appVersion\)/);
   assert.match(worker, /params\.set\("shift_code", shiftCode\)/);
-  assert.match(worker, /complete: true, failures: \[\] as string\[\]/);
+  assert.match(worker, /complete: nextCursor === null, next_cursor: nextCursor/);
+  assert.match(worker, /r2LogKeysetCursor/);
   assert.match(worker, /EXPORT_RECORD_LIMIT/);
   assert.match(api, /export async function createRootR2LogExport/);
   assert.match(api, /export async function getRootR2LogExportChunk/);
@@ -77,7 +78,8 @@ test("ROOT R2 ZIP export is wired through server pagination, filters, hash check
     "sha256HexBytes(manifestFile)",
     "revokeRootR2LogExport(exportId",
     "journalWindows(query.from, query.to)",
-    "const query = journalSnapshot(logView as JournalSource)",
+    "const frozen = await freezeJournalView(exportView)",
+    "const query = frozen.query",
     "rootR2SeverityFilter",
     "journal-device-filter",
     "journal-app-version-filter",

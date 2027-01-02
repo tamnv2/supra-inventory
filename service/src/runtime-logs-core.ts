@@ -32,6 +32,15 @@ function response(payload: unknown, status = 200): Response {
   });
 }
 
+function auditAiGrant(state: DurableObjectState, actorId: string, action: "AI_GRANT_CREATE" | "AI_GRANT_ROTATE" | "AI_GRANT_REVOKE", grantId: string, metadata: Record<string, unknown>): void {
+  // Grant lifecycle is a ROOT administration event and belongs with the existing
+  // admin audit trail. The one-way token hash is never part of this metadata.
+  state.storage.sql.exec(
+    "INSERT INTO audit_log (audit_id,actor_user_id,actor_employee_code,actor_role,actor_display_name,action,target_type,target_id,metadata_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+    crypto.randomUUID(), actorId, null, "ROOT", null, action, "R2_AI_LOG_GRANT", grantId, JSON.stringify(metadata), new Date().toISOString(),
+  );
+}
+
 async function sha256Text(value: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -124,9 +133,40 @@ async function runtimeLogMetadata(content: string, source: "WEB" | "ANDROID" | "
   return { deviceAlias, appVersion, shiftCode };
 }
 
-function rootR2Query(url: URL): { from: string; to: string; source: string; severity: string; deviceAlias: string; appVersion: string; shiftCode: string; limit: number; offset: number } | null {
-  const fromMs = Date.parse(String(url.searchParams.get("from") || ""));
-  const toMs = Date.parse(String(url.searchParams.get("to") || ""));
+type RootR2Filters = { source: string; severity: string; deviceAlias: string; appVersion: string; shiftCode: string };
+
+// Journal pages are ordered newest first by (received_at, log_id). Numeric cursor
+// values keep the original offset contract. k1 cursors carry the exact last row
+// so a page can continue after it even when thousands of rows share one timestamp
+// or the offset ceiling has been reached. The per-page limit and the offset
+// ceiling are unchanged; k1 adds a position, not a bigger page.
+type RootR2Cursor = { offset: number; after: { receivedAt: string; logId: string } | null };
+const ROOT_R2_KEY_CURSOR_RE = /^k1:(\d{1,16}):(local_[a-f0-9]{32})$/;
+function parseRootR2Cursor(raw: string, maxOffset = ROOT_R2_MAX_RECORDS): RootR2Cursor | null {
+  const value = String(raw || "").trim();
+  if (!value) return { offset: 0, after: null };
+  if (/^\d{1,12}$/.test(value)) {
+    const offset = Number(value);
+    return Number.isInteger(offset) && offset >= 0 && offset <= maxOffset ? { offset, after: null } : null;
+  }
+  const match = ROOT_R2_KEY_CURSOR_RE.exec(value);
+  if (!match) return null;
+  const ms = Number(match[1]);
+  if (!Number.isFinite(ms) || ms < 0 || ms > 8_640_000_000_000_000) return null;
+  return { offset: 0, after: { receivedAt: new Date(ms).toISOString(), logId: match[2] } };
+}
+function rootR2KeysetSql(cursor: RootR2Cursor): { sql: string; args: string[] } {
+  if (!cursor.after) return { sql: "", args: [] };
+  return { sql: " AND (received_at < ? OR (received_at = ? AND log_id < ?))", args: [cursor.after.receivedAt, cursor.after.receivedAt, cursor.after.logId] };
+}
+function rootR2NextCursor(row: SqlRow | undefined): string | null {
+  if (!row) return null;
+  const ms = Date.parse(String(row.received_at || ""));
+  const logId = String(row.log_id || "");
+  return Number.isFinite(ms) && /^local_[a-f0-9]{32}$/.test(logId) ? `k1:${ms}:${logId}` : null;
+}
+
+function rootR2Filters(url: URL): RootR2Filters | null {
   const source = String(url.searchParams.get("source") || "").trim().toUpperCase();
   const severity = String(url.searchParams.get("severity") || "").trim().toUpperCase();
   const deviceAliasRaw = String(url.searchParams.get("device_alias") || "").trim();
@@ -134,14 +174,36 @@ function rootR2Query(url: URL): { from: string; to: string; source: string; seve
   const deviceAlias = deviceAliasRaw.toUpperCase() === "UNKNOWN" ? "UNKNOWN" : deviceAliasRaw.toLowerCase();
   const appVersion = appVersionRaw.toUpperCase() === "UNKNOWN" ? "UNKNOWN" : appVersionRaw;
   const shiftCode = String(url.searchParams.get("shift_code") || "").trim().toUpperCase();
-  const limitRaw = Number(url.searchParams.get("limit") || 200);
-  const offsetRaw = Number(url.searchParams.get("cursor") || 0);
-  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs < fromMs || toMs - fromMs > 31 * 86_400_000 ||
-      (source && !ROOT_R2_SOURCE.has(source)) || (severity && !VALID_SEVERITY.has(severity)) || !Number.isInteger(limitRaw) || limitRaw < 1 || limitRaw > 200 ||
+  if ((source && !ROOT_R2_SOURCE.has(source)) || (severity && !VALID_SEVERITY.has(severity)) ||
       (appVersion && !RUNTIME_LOG_VERSION_RE.test(appVersion)) || (shiftCode && !RUNTIME_LOG_SHIFT_RE.test(shiftCode)) ||
-      (deviceAlias && !/^[A-Za-z0-9._:+-]{1,160}$/.test(deviceAlias)) ||
-      !Number.isInteger(offsetRaw) || offsetRaw < 0 || offsetRaw > ROOT_R2_MAX_RECORDS) return null;
-  return { from: new Date(fromMs).toISOString(), to: new Date(toMs).toISOString(), source, severity, deviceAlias, appVersion, shiftCode, limit: limitRaw, offset: offsetRaw };
+      (deviceAlias && !/^[A-Za-z0-9._:+-]{1,160}$/.test(deviceAlias))) return null;
+  return { source, severity, deviceAlias, appVersion, shiftCode };
+}
+
+function rootR2Query(url: URL): (RootR2Filters & { from: string; to: string; limit: number; cursor: RootR2Cursor }) | null {
+  const fromMs = Date.parse(String(url.searchParams.get("from") || ""));
+  const toMs = Date.parse(String(url.searchParams.get("to") || ""));
+  const filters = rootR2Filters(url);
+  const limitRaw = Number(url.searchParams.get("limit") || 200);
+  const cursor = parseRootR2Cursor(String(url.searchParams.get("cursor") || ""));
+  if (!filters || !Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs < fromMs || toMs - fromMs > 31 * 86_400_000 ||
+      !Number.isInteger(limitRaw) || limitRaw < 1 || limitRaw > 200 || !cursor) return null;
+  return { ...filters, from: new Date(fromMs).toISOString(), to: new Date(toMs).toISOString(), limit: limitRaw, cursor };
+}
+
+// Launcher uploads keep source ANDROID (the existing buffer CHECK only allows
+// WEB/ANDROID/AGENT/MANAGER) and are identified by their launcher filename. The
+// journal has a separate Launcher tab, so each tab reads only its own rows and
+// a launcher row is labelled with the tab's source.
+function rootR2SourceScope(source: string): { sql: string; args: string[] } | null {
+  if (!source) return { sql: "", args: [] };
+  if (source === "LAUNCHER") return { sql: ` AND ${LAUNCHER_ROW_SQL}`, args: [] };
+  if (source === "ANDROID") return { sql: ` AND source='ANDROID' AND NOT ${LAUNCHER_ROW_SQL}`, args: [] };
+  return ROOT_R2_SOURCE.has(source) ? { sql: " AND source=?", args: [source] } : null;
+}
+
+function rootR2RecordSource(row: SqlRow): string {
+  return String(row.source) === "ANDROID" && LAUNCHER_FILENAME_RE.test(String(row.filename || "")) ? "LAUNCHER" : String(row.source);
 }
 
 function aiGrantRow(state: DurableObjectState, tokenHash: string): SqlRow | undefined {
@@ -1460,10 +1522,16 @@ export async function handleRuntimeLogCoreRequest(
     if (!grant) return response({ error: "INVALID_AI_GRANT" }, 400);
     const duplicate = state.storage.sql.exec<SqlRow>("SELECT grant_id FROM r2_log_ai_grant WHERE token_sha256=? OR grant_id=? LIMIT 1", grant.tokenHash, grant.grantId).toArray()[0];
     if (duplicate) return response({ error: "AI_GRANT_CONFLICT" }, 409);
-    state.storage.sql.exec(
-      "INSERT INTO r2_log_ai_grant(grant_id,label,token_sha256,actor_id,sources_json,data_from,data_to,max_records,max_downloads,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
-      grant.grantId, grant.label, grant.tokenHash, grant.actorId, JSON.stringify(grant.sources), grant.dataFrom, grant.dataTo, grant.maxRecords, grant.maxDownloads, grant.expiresAt,
-    );
+    state.storage.transactionSync(() => {
+      state.storage.sql.exec(
+        "INSERT INTO r2_log_ai_grant(grant_id,label,token_sha256,actor_id,sources_json,data_from,data_to,max_records,max_downloads,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        grant.grantId, grant.label, grant.tokenHash, grant.actorId, JSON.stringify(grant.sources), grant.dataFrom, grant.dataTo, grant.maxRecords, grant.maxDownloads, grant.expiresAt,
+      );
+      auditAiGrant(state, grant.actorId, "AI_GRANT_CREATE", grant.grantId, {
+        label: grant.label, sources: grant.sources, data_from: grant.dataFrom, data_to: grant.dataTo,
+        max_records: grant.maxRecords, max_downloads: grant.maxDownloads, expires_at: grant.expiresAt,
+      });
+    });
     const created = state.storage.sql.exec<SqlRow>("SELECT * FROM r2_log_ai_grant WHERE grant_id=? LIMIT 1", grant.grantId).toArray()[0];
     return response(aiGrantPublic(aiGrantScope(created)), 201);
   }
@@ -1481,10 +1549,14 @@ export async function handleRuntimeLogCoreRequest(
     if (action === "revoke") {
       const reason = String(body.reason || "").trim();
       if (!reason || reason.length > 240) return response({ error: "INVALID_AI_GRANT_REVOKE" }, 400);
-      const changed = state.storage.sql.exec<SqlRow>("UPDATE r2_log_ai_grant SET revoked_at=CURRENT_TIMESTAMP,revoke_reason=? WHERE grant_id=? AND revoked_at IS NULL RETURNING grant_id", reason, grantId).toArray();
-      // An already-created export must stop working the moment its grant is revoked.
-      state.storage.sql.exec("UPDATE r2_log_read_export SET revoked_at=CURRENT_TIMESTAMP,revoke_reason=? WHERE capability_id=? AND revoked_at IS NULL", reason, grantId);
-      const revoked = changed.length === 1;
+      let revoked = false;
+      state.storage.transactionSync(() => {
+        const changed = state.storage.sql.exec<SqlRow>("UPDATE r2_log_ai_grant SET revoked_at=CURRENT_TIMESTAMP,revoke_reason=? WHERE grant_id=? AND revoked_at IS NULL RETURNING grant_id", reason, grantId).toArray();
+        // An already-created export must stop working the moment its grant is revoked.
+        state.storage.sql.exec("UPDATE r2_log_read_export SET revoked_at=CURRENT_TIMESTAMP,revoke_reason=? WHERE capability_id=? AND revoked_at IS NULL", reason, grantId);
+        revoked = changed.length === 1;
+        if (revoked) auditAiGrant(state, actorId, "AI_GRANT_REVOKE", grantId, { reason });
+      });
       return response({ revoked, grant_id: grantId }, revoked ? 200 : 404);
     }
     const tokenHash = String(body.token_sha256 || "").trim().toLowerCase();
@@ -1492,13 +1564,19 @@ export async function handleRuntimeLogCoreRequest(
     if (!/^[a-f0-9]{64}$/.test(tokenHash) || !Number.isFinite(expiresMs) || expiresMs <= Date.now() || expiresMs > Date.now() + AI_GRANT_MAX_TTL_MS) return response({ error: "INVALID_AI_GRANT_ROTATE" }, 400);
     const holder = state.storage.sql.exec<SqlRow>("SELECT token_sha256 FROM r2_log_ai_grant WHERE token_sha256=? AND grant_id<>? LIMIT 1", tokenHash, grantId).toArray()[0];
     if (holder) return response({ error: "AI_GRANT_TOKEN_CONFLICT" }, 409);
-    const changed = state.storage.sql.exec<SqlRow>(
-      "UPDATE r2_log_ai_grant SET token_sha256=?,expires_at=?,rotated_at=CURRENT_TIMESTAMP WHERE grant_id=? AND revoked_at IS NULL RETURNING grant_id",
-      tokenHash, new Date(expiresMs).toISOString(), grantId,
-    ).toArray();
-    if (changed.length !== 1) return response({ revoked: false, grant_id: grantId }, 404);
-    // Rotating the key also kills exports issued under the previous key.
-    state.storage.sql.exec("UPDATE r2_log_read_export SET revoked_at=CURRENT_TIMESTAMP,revoke_reason=? WHERE capability_id=? AND revoked_at IS NULL", "AI_GRANT_ROTATED", grantId);
+    let rotated = false;
+    state.storage.transactionSync(() => {
+      const changed = state.storage.sql.exec<SqlRow>(
+        "UPDATE r2_log_ai_grant SET token_sha256=?,expires_at=?,rotated_at=CURRENT_TIMESTAMP WHERE grant_id=? AND revoked_at IS NULL RETURNING grant_id",
+        tokenHash, new Date(expiresMs).toISOString(), grantId,
+      ).toArray();
+      rotated = changed.length === 1;
+      if (!rotated) return;
+      // Rotating the key also kills exports issued under the previous key.
+      state.storage.sql.exec("UPDATE r2_log_read_export SET revoked_at=CURRENT_TIMESTAMP,revoke_reason=? WHERE capability_id=? AND revoked_at IS NULL", "AI_GRANT_ROTATED", grantId);
+      auditAiGrant(state, actorId, "AI_GRANT_ROTATE", grantId, { expires_at: new Date(expiresMs).toISOString() });
+    });
+    if (!rotated) return response({ revoked: false, grant_id: grantId }, 404);
     const row = state.storage.sql.exec<SqlRow>("SELECT * FROM r2_log_ai_grant WHERE grant_id=? LIMIT 1", grantId).toArray()[0];
     return response(aiGrantPublic(aiGrantScope(row)));
   }
@@ -1516,17 +1594,21 @@ export async function handleRuntimeLogCoreRequest(
     // The record budget is cumulative for the life of the grant, so a reader can
     // never widen its own access by paginating or by re-issuing its request.
     if (!aiGrantCanReadRecords(scope, query.limit)) return response({ error: "AI_GRANT_BUDGET_EXHAUSTED", used_records: scope.recordCount, max_records: scope.maxRecords }, 403);
+    const sourceScope = rootR2SourceScope(query.source); if (!sourceScope) return response({ error: "INVALID_R2_QUERY" }, 400);
+    const aiCursor = query.cursor ? parseRootR2Cursor(query.cursor) : { offset: query.offset, after: null };
+    if (!aiCursor) return response({ error: "INVALID_AI_READ_QUERY" }, 400);
+    const aiKeyset = rootR2KeysetSql(aiCursor);
     const rows = state.storage.sql.exec<SqlRow>(
-      "SELECT log_id,filename,source,severity,generated_at,received_at,size_bytes,r2_object_key,r2_sha256,device_alias,app_version,shift_code FROM runtime_log_buffer WHERE r2_state='ARCHIVE_SYNCED' AND received_at >= ? AND received_at < ? AND source=? AND (?='' OR severity=?) AND (?='' OR COALESCE(device_alias,'UNKNOWN')=?) AND (?='' OR COALESCE(app_version,'UNKNOWN')=?) AND (?='' OR COALESCE(shift_code,'UNKNOWN')=?) ORDER BY received_at DESC,log_id DESC LIMIT ? OFFSET ?",
-      query.from, query.to, query.source, query.severity, query.severity, query.deviceAlias, query.deviceAlias, query.appVersion, query.appVersion, query.shiftCode, query.shiftCode, query.limit + 1, query.offset,
+      `SELECT log_id,filename,source,severity,generated_at,received_at,size_bytes,r2_object_key,r2_sha256,device_alias,app_version,shift_code FROM runtime_log_buffer WHERE r2_state='ARCHIVE_SYNCED' AND received_at >= ? AND received_at < ?${sourceScope.sql}${aiKeyset.sql} AND (?='' OR severity=?) AND (?='' OR COALESCE(device_alias,'UNKNOWN')=?) AND (?='' OR COALESCE(app_version,'UNKNOWN')=?) AND (?='' OR COALESCE(shift_code,'UNKNOWN')=?) ORDER BY received_at DESC,log_id DESC LIMIT ? OFFSET ?`,
+      query.from, query.to, ...sourceScope.args, ...aiKeyset.args, query.severity, query.severity, query.deviceAlias, query.deviceAlias, query.appVersion, query.appVersion, query.shiftCode, query.shiftCode, query.limit + 1, aiCursor.offset,
     ).toArray();
     const visible = rows.slice(0, query.limit);
     state.storage.sql.exec("UPDATE r2_log_ai_grant SET record_count=record_count+?,use_count=use_count+1,last_used_at=? WHERE grant_id=?", visible.length, new Date().toISOString(), scope.grantId);
     return response({
       grant_id: scope.grantId, label: scope.label, data_from: scope.dataFrom, data_to: scope.dataTo,
       used_records: scope.recordCount + visible.length, max_records: scope.maxRecords,
-      records: visible.map((row) => ({ id: row.log_id, name: row.filename, source: row.source, severity: row.severity, generated_at: row.generated_at, received_at: row.received_at, content_size_bytes: Number(row.size_bytes || 0), content_sha256: row.r2_sha256, object_key: row.r2_object_key, device_alias: row.device_alias, app_version: row.app_version, shift_code: row.shift_code })),
-      cursor: rows.length > query.limit ? String(query.offset + query.limit) : null,
+      records: visible.map((row) => ({ id: row.log_id, name: row.filename, source: rootR2RecordSource(row), severity: row.severity, generated_at: row.generated_at, received_at: row.received_at, content_size_bytes: Number(row.size_bytes || 0), content_sha256: row.r2_sha256, object_key: row.r2_object_key, device_alias: row.device_alias, app_version: row.app_version, shift_code: row.shift_code })),
+      cursor: rows.length > query.limit ? rootR2NextCursor(visible[visible.length - 1]) : null,
     });
   }
 
@@ -1542,10 +1624,10 @@ export async function handleRuntimeLogCoreRequest(
     const record = state.storage.sql.exec<SqlRow>("SELECT log_id,filename,source,severity,generated_at,received_at,size_bytes,r2_object_key,r2_sha256,device_alias,app_version,shift_code FROM runtime_log_buffer WHERE log_id=? AND r2_state='ARCHIVE_SYNCED' LIMIT 1", logId).toArray()[0];
     // An out-of-scope id is indistinguishable from a missing one, so a reader
     // cannot probe the archive by swapping ids.
-    if (!record || !aiGrantRecordAllowed(scope, record)) return response({ error: "R2_LOG_NOT_FOUND" }, 404);
+    if (!record || !aiGrantRecordAllowed(scope, { ...record, source: rootR2RecordSource(record) })) return response({ error: "R2_LOG_NOT_FOUND" }, 404);
     if (!aiGrantCanReadRecords(scope, 1)) return response({ error: "AI_GRANT_BUDGET_EXHAUSTED", used_records: scope.recordCount, max_records: scope.maxRecords }, 403);
     state.storage.sql.exec("UPDATE r2_log_ai_grant SET record_count=record_count+1,use_count=use_count+1,last_used_at=? WHERE grant_id=?", new Date().toISOString(), scope.grantId);
-    return response({ grant_id: scope.grantId, used_records: scope.recordCount + 1, max_records: scope.maxRecords, record: { id: record.log_id, name: record.filename, source: record.source, severity: record.severity, generated_at: record.generated_at, received_at: record.received_at, content_size_bytes: Number(record.size_bytes || 0), content_sha256: record.r2_sha256, object_key: record.r2_object_key, device_alias: record.device_alias, app_version: record.app_version, shift_code: record.shift_code } });
+    return response({ grant_id: scope.grantId, used_records: scope.recordCount + 1, max_records: scope.maxRecords, record: { id: record.log_id, name: record.filename, source: rootR2RecordSource(record), severity: record.severity, generated_at: record.generated_at, received_at: record.received_at, content_size_bytes: Number(record.size_bytes || 0), content_sha256: record.r2_sha256, object_key: record.r2_object_key, device_alias: record.device_alias, app_version: record.app_version, shift_code: record.shift_code } });
   }
 
 
@@ -1591,22 +1673,34 @@ export async function handleRuntimeLogCoreRequest(
   if (request.method === "POST" && url.pathname === "/runtime-logs/root-r2/audit") {
     const body = await request.json().catch(() => ({})) as { export_id?: unknown; capability_id?: unknown; actor_id?: unknown; action?: unknown; query_fingerprint?: unknown; record_count?: unknown; byte_count?: unknown };
     const action = String(body.action || ""); const capabilityId = String(body.capability_id || ""); const actorId = String(body.actor_id || ""); const exportId = String(body.export_id || ""); const records = Number(body.record_count || 0); const bytes = Number(body.byte_count || 0);
-    if (!/^(LIST|READ|EXPORT|EXPORT_BLOCKED|REVOKE)$/.test(action) || !/^[A-Za-z0-9-]{8,128}$/.test(capabilityId) || !actorId || !/^[A-Za-z0-9-]{8,128}$/.test(exportId) || !Number.isInteger(records) || records < 0 || records > ROOT_R2_MAX_RECORDS || !Number.isSafeInteger(bytes) || bytes < 0) return response({ error: "INVALID_R2_AUDIT" }, 400);
+    if (!/^(LIST|READ|EXPORT|EXPORT_BLOCKED|REVOKE|GRANT|ROTATE)$/.test(action) || !/^[A-Za-z0-9-]{8,128}$/.test(capabilityId) || !actorId || !/^[A-Za-z0-9-]{8,128}$/.test(exportId) || !Number.isInteger(records) || records < 0 || records > ROOT_R2_MAX_RECORDS || !Number.isSafeInteger(bytes) || bytes < 0) return response({ error: "INVALID_R2_AUDIT" }, 400);
     state.storage.sql.exec("INSERT INTO r2_log_read_audit(audit_id,export_id,capability_id,actor_id,action,query_fingerprint,record_count,byte_count,created_at) VALUES(?,?,?,?,?,?,?,?,?)", crypto.randomUUID(), exportId, capabilityId, actorId, action, String(body.query_fingerprint || "").slice(0, 2048), records, bytes, new Date().toISOString());
     return response({ recorded: true }, 201);
   }
 
+  if (request.method === "GET" && url.pathname === "/runtime-logs/root-r2/bounds") {
+    const filters = rootR2Filters(url); const scope = filters ? rootR2SourceScope(filters.source) : null;
+    if (!filters || !scope) return response({ error: "INVALID_R2_QUERY" }, 400);
+    const row = state.storage.sql.exec<SqlRow>(
+      `SELECT MIN(received_at) AS earliest, MAX(received_at) AS latest FROM runtime_log_buffer WHERE r2_state='ARCHIVE_SYNCED'${scope.sql} AND (?='' OR severity=?) AND (?='' OR COALESCE(device_alias,'UNKNOWN')=?) AND (?='' OR COALESCE(app_version,'UNKNOWN')=?) AND (?='' OR COALESCE(shift_code,'UNKNOWN')=?)`,
+      ...scope.args, filters.severity, filters.severity, filters.deviceAlias, filters.deviceAlias, filters.appVersion, filters.appVersion, filters.shiftCode, filters.shiftCode,
+    ).toArray()[0];
+    return response({ earliest: row?.earliest || null, latest: row?.latest || null });
+  }
+
   if (request.method === "GET" && url.pathname === "/runtime-logs/root-r2/records") {
     const query = rootR2Query(url); if (!query) return response({ error: "INVALID_R2_QUERY" }, 400);
-    const rows = state.storage.sql.exec<SqlRow>("SELECT log_id,filename,source,severity,generated_at,received_at,size_bytes,r2_object_key,r2_sha256,device_alias,app_version,shift_code FROM runtime_log_buffer WHERE r2_state='ARCHIVE_SYNCED' AND received_at >= ? AND received_at < ? AND (?='' OR source=?) AND (?='' OR severity=?) AND (?='' OR COALESCE(device_alias,'UNKNOWN')=?) AND (?='' OR COALESCE(app_version,'UNKNOWN')=?) AND (?='' OR COALESCE(shift_code,'UNKNOWN')=?) ORDER BY received_at DESC,log_id DESC LIMIT ? OFFSET ?", query.from, query.to, query.source, query.source, query.severity, query.severity, query.deviceAlias, query.deviceAlias, query.appVersion, query.appVersion, query.shiftCode, query.shiftCode, query.limit + 1, query.offset).toArray();
+    const scope = rootR2SourceScope(query.source); if (!scope) return response({ error: "INVALID_R2_QUERY" }, 400);
+    const keyset = rootR2KeysetSql(query.cursor);
+    const rows = state.storage.sql.exec<SqlRow>(`SELECT log_id,filename,source,severity,generated_at,received_at,size_bytes,r2_object_key,r2_sha256,device_alias,app_version,shift_code FROM runtime_log_buffer WHERE r2_state='ARCHIVE_SYNCED' AND received_at >= ? AND received_at < ?${scope.sql}${keyset.sql} AND (?='' OR severity=?) AND (?='' OR COALESCE(device_alias,'UNKNOWN')=?) AND (?='' OR COALESCE(app_version,'UNKNOWN')=?) AND (?='' OR COALESCE(shift_code,'UNKNOWN')=?) ORDER BY received_at DESC,log_id DESC LIMIT ? OFFSET ?`, query.from, query.to, ...scope.args, ...keyset.args, query.severity, query.severity, query.deviceAlias, query.deviceAlias, query.appVersion, query.appVersion, query.shiftCode, query.shiftCode, query.limit + 1, query.cursor.offset).toArray();
     const visible = rows.slice(0, query.limit);
-    return response({ records: visible.map(row => ({ id: row.log_id, name: row.filename, source: row.source, severity: row.severity, generated_at: row.generated_at, received_at: row.received_at, content_size_bytes: Number(row.size_bytes || 0), content_sha256: row.r2_sha256, object_key: row.r2_object_key, device_alias: row.device_alias, app_version: row.app_version, shift_code: row.shift_code })), cursor: rows.length > query.limit ? String(query.offset + query.limit) : null });
+    return response({ records: visible.map(row => ({ id: row.log_id, name: row.filename, source: rootR2RecordSource(row), severity: row.severity, generated_at: row.generated_at, received_at: row.received_at, content_size_bytes: Number(row.size_bytes || 0), content_sha256: row.r2_sha256, object_key: row.r2_object_key, device_alias: row.device_alias, app_version: row.app_version, shift_code: row.shift_code })), cursor: rows.length > query.limit ? rootR2NextCursor(visible[visible.length - 1]) : null });
   }
 
   if (request.method === "GET" && /^\/runtime-logs\/root-r2\/records\/[a-z0-9_]+$/.test(url.pathname)) {
     const logId = url.pathname.split("/").pop() || ""; if (!LOCAL_ID_RE.test(logId)) return response({ error: "INVALID_RUNTIME_LOG_ID" }, 400);
     const row = state.storage.sql.exec<SqlRow>("SELECT log_id,filename,source,severity,generated_at,received_at,size_bytes,r2_object_key,r2_sha256,device_alias,app_version,shift_code FROM runtime_log_buffer WHERE log_id=? AND r2_state='ARCHIVE_SYNCED' LIMIT 1", logId).toArray()[0];
-    return row ? response({ record: { id: row.log_id, name: row.filename, source: row.source, severity: row.severity, generated_at: row.generated_at, received_at: row.received_at, content_size_bytes: Number(row.size_bytes || 0), content_sha256: row.r2_sha256, object_key: row.r2_object_key, device_alias: row.device_alias, app_version: row.app_version, shift_code: row.shift_code } }) : response({ error: "R2_LOG_NOT_FOUND" }, 404);
+    return row ? response({ record: { id: row.log_id, name: row.filename, source: rootR2RecordSource(row), severity: row.severity, generated_at: row.generated_at, received_at: row.received_at, content_size_bytes: Number(row.size_bytes || 0), content_sha256: row.r2_sha256, object_key: row.r2_object_key, device_alias: row.device_alias, app_version: row.app_version, shift_code: row.shift_code } }) : response({ error: "R2_LOG_NOT_FOUND" }, 404);
   }
 
   if (request.method === "POST" && url.pathname === "/runtime-logs/root-r2/export") {

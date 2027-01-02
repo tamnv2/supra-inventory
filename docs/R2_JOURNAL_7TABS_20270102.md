@@ -1,7 +1,9 @@
 # Nhật ký R2 làm nguồn chung — 7 tab (2027-01-02, bổ sung)
 
-Trạng thái: CODE READY, LOCAL VERIFIED. Không phải RELEASE/FIELD/OWNER PASS.
-PR #1112. Base main `b416607e47660765b688fd01add67aed475eab37`.
+Trạng thái GĐ1: CODE READY, LOCAL VERIFIED A–C; D1–D3 chưa hoàn tất. Không phải RELEASE/FIELD/OWNER PASS.
+Nhánh GĐ1: `feat/gd1-journal-web-zip-ai-20270102`; base `bf27d2e822c4a58be63122ea24a43fb31cbf025d`.
+Lịch sử: PR #1112 (base `b416607e47660765b688fd01add67aed475eab37`) đã merge và Beta `3f5d79aa`; phần dưới là lịch sử PR đó, bổ sung bởi GĐ1.
+Base GĐ1 đã gồm các PR R3 #1116–#1118; GĐ1 chỉ thay đổi phần nhật ký/ZIP/AI, không xử lý 429/giờ nghỉ/lịch gửi/usage/Manager.
 
 ## Nguyên nhân đã xác minh từ mã nguồn
 
@@ -69,14 +71,22 @@ khoảng trắng lớn. Không phải CSS, không phải cache, không phải re
 - `tests/r2-log-readonly.test.mjs`, `tests/r2-journal-7tabs.test.mjs`, `tests/r2-log-export-zip.test.mjs`,
   `tests/d167-web-layout.test.mjs`, `tests/d173-e032-ui-code-only.test.mjs`, `tests/d173-e036-unified-presentation.test.mjs`: PASS.
 
-## Còn thiếu / chưa kiểm
+## Cập nhật GĐ1 (02/01/2027)
 
-- Chưa có ảnh UI hai kích thước: máy này không có trình duyệt headless nên không chụp được; đã kiểm bằng
-  `tsc`, `vite build` và test hành vi của module thuần, không bằng test dò chuỗi thay thế giao diện.
-- Chưa thử được grant AI thật trên Beta: không tạo khóa thật khi kiểm thử và chưa có phiên ROOT live.
-- Giờ nghỉ 00:00–05:00 (mục 3), xử lý HTTP 429 (mục 5), Manager 4 giờ (mục 2) không nằm trong thay đổi này.
-- `tests/d173-e034-release-gate.test.mjs:53` đỏ **giống hệt trên base `b416607e`** (đã chạy lại trên worktree
-  main): không phải hồi quy của PR này, và không sửa gate lịch sử ngoài phạm vi.
+- Phạm vi: Web/API/CLI nhật ký, ZIP, AI; không xử lý 429/giờ nghỉ/lịch gửi/usage/Manager/GĐ2, không đổi role/policy/nghiệp vụ.
+- Worker AI export: grant nhỏ hơn một trang không còn bị 403 oan; mỗi trang chỉ xin phần hạn mức còn lại; hết hạn mức trả 403 `AI_GRANT_BUDGET_EXHAUSTED`.
+- Audit API: nhận `from`/`to` và cursor ổn định `k1` theo `(created_at, audit_id)`; bỏ trần 366 ngày ở server; quyền audit hiện có không đổi. ZIP audit dùng đúng quyền audit, không mở quyền R2.
+- Web: sửa lỗi khóa AI một lần bị mất sau khi dismiss; hoàn thiện nút tải toàn bộ ZIP cho R2/audit; khóa snapshot view/filter/date và chặn response cũ; giữ 7 tab đúng thứ tự, AI chỉ ROOT.
+- CLI: `-Cursor`, `-AllPages`, `-MaxPages`; dừng khi cursor lặp/hết budget; export ROOT thiếu trả `complete=false`/`next_cursor` và yêu cầu chạy tiếp; UTF-8 không BOM tương thích PowerShell 5.1; không đưa khóa AI vào URL/argv.
+- Test hồi quy: cập nhật `tests/r2-log-export-zip.test.mjs` và `tests/r3-journal-snapshot-guard.test.mjs` theo hợp đồng frozen-view/continuation; không hạ gate. Local: nhóm journal 53/53; service 26 pass/0 fail (Worker file tự skip khi thiếu cờ) và Worker lifecycle 4/4 với `--experimental-transform-types`; A 193/193, B 192/192, C 88/88 theo bộ bằng chứng ngoài repo.
+- D1–D3 (PR/CI/merge, deploy Beta, nghiệm thu Beta) chưa thực hiện trong phần này.
+
+## Còn thiếu / chưa kiểm (GĐ1)
+
+- Chưa có phiên ROOT live trên Beta để nghiệm thu 7 tab × 2 kích thước và ZIP 6 tab bằng dữ liệu thật. Ảnh local A/B/C có trong evidence ngoài repo, không phải bằng chứng Beta.
+- Chưa tạo khóa AI thật trên Beta; D3 chờ Owner ROOT. Không tạo khóa thật trong kiểm thử.
+- 429, giờ nghỉ 00:00–05:00, lịch gửi, usage, Manager và GĐ2 không thuộc GĐ1; không sửa trong GĐ1.
+- `tests/d173-e034-release-gate.test.mjs:53` đỏ giống hệt trên base `bf27d2e` (đã chạy lại trên worktree sạch): không phải hồi quy của GĐ1; không sửa gate lịch sử.
 
 ## Rủi ro
 
@@ -85,3 +95,5 @@ khoảng trắng lớn. Không phải CSS, không phải cache, không phải re
 - Chia cửa sổ để xuất làm tăng số lần gọi API khi một khoảng có rất nhiều log; đã giới hạn độ sâu 12 và sàn 1 giờ.
 - Grant AI là quyền đọc dữ liệu log đã che; nếu ROOT cấp sai phạm vi thì phải thu hồi — thu hồi có hiệu lực ngay,
   kể cả với bản xuất đã tạo.
+- Grant AI nhỏ hơn một trang có thể trả 403 khi hết hạn mức; đây là hành vi fail-closed. CLI phân biệt
+  `budget_exhausted` với lỗi mạng và không tự nới hạn mức.

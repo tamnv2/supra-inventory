@@ -39,4 +39,22 @@ test("CLI calls functional bounded Worker routes for both the ROOT and AI scopes
   assert.match(cli, /device_alias=/);
   assert.match(cli, /app_version=/);
   assert.match(cli, /shift_code=/);
+  // C3: full paging uses the real cursor contract, stops on budget or a repeated
+  // cursor, and never parses or rewrites the AI key into a URL/argv.
+  assert.match(cli, /\[string\]\$Cursor/);
+  assert.match(cli, /\[switch\]\$AllPages/);
+  assert.match(cli, /\[int\]\$MaxPages = 5000/);
+  assert.match(cli, /function Get-JournalListAllPages/);
+  assert.match(cli, /Get-JournalListUri/);
+  assert.match(cli, /already seen; stopping instead of looping forever/);
+  assert.match(cli, /AI_GRANT_BUDGET_EXHAUSTED/);
+  assert.match(cli, /budget_exhausted/);
+  // A partial ROOT export is never reported as a complete success.
+  assert.match(cli, /Export is incomplete \(complete=false\)/);
+  assert.match(cli, /rerun with -Cursor/);
+  assert.match(cli, /AI export cannot take a continuation cursor/);
+  // Windows PowerShell 5.1 compatibility: utf8NoBOM is not a valid encoding name.
+  assert.doesNotMatch(cli, /utf8NoBOM/);
+  assert.match(cli, /UTF8Encoding\(\$false\)/);
+  assert.match(cli, /GetUnresolvedProviderPathFromPSPath/);
 });

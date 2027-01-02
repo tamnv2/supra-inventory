@@ -117,7 +117,7 @@ export function aiGrantPublic(scope: AiGrantScope): Record<string, unknown> {
 }
 
 export type AiReadQuery = {
-  from: string; to: string; source: string; limit: number; offset: number;
+  from: string; to: string; source: string; limit: number; offset: number; cursor: string;
   severity: string; deviceAlias: string; appVersion: string; shiftCode: string;
 };
 
@@ -145,9 +145,24 @@ export function aiGrantReadQuery(
   if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs <= fromMs) return { error: "AI_GRANT_WINDOW_FORBIDDEN" };
   if (toMs - fromMs > AI_GRANT_READ_WINDOW_MS) return { error: "AI_GRANT_WINDOW_FORBIDDEN" };
   const limit = Number(body.limit ?? AI_GRANT_MAX_PAGE);
-  const offset = Number(body.cursor ?? 0);
   if (!Number.isInteger(limit) || limit < 1 || limit > AI_GRANT_MAX_PAGE) return { error: "INVALID_AI_READ_QUERY" };
-  if (!Number.isInteger(offset) || offset < 0 || offset > AI_GRANT_MAX_OFFSET) return { error: "INVALID_AI_READ_QUERY" };
+  // A numeric cursor keeps the original bounded offset contract. A k1 cursor
+  // carries the last row's (received_at, log_id) so a reader can continue past
+  // the offset ceiling without a larger page and without skipping equal-timestamp
+  // rows. The grant's record budget is still checked before every page.
+  const cursorRaw = String(body.cursor ?? "").trim();
+  let offset = 0;
+  let cursor = "";
+  if (cursorRaw) {
+    if (/^\d{1,12}$/.test(cursorRaw)) {
+      offset = Number(cursorRaw);
+      if (!Number.isInteger(offset) || offset < 0 || offset > AI_GRANT_MAX_OFFSET) return { error: "INVALID_AI_READ_QUERY" };
+    } else if (/^k1:\d{1,16}:local_[a-f0-9]{32}$/.test(cursorRaw)) {
+      const ms = Number(cursorRaw.slice(3).split(":")[0]);
+      if (!Number.isFinite(ms) || ms < 0 || ms > 8_640_000_000_000_000) return { error: "INVALID_AI_READ_QUERY" };
+      cursor = cursorRaw;
+    } else return { error: "INVALID_AI_READ_QUERY" };
+  }
   const severity = String(body.severity || "").trim().toUpperCase();
   if (severity && severity !== "INFO" && severity !== "ERROR") return { error: "INVALID_AI_READ_QUERY" };
   const deviceAliasRaw = String(body.device_alias || "").trim();
@@ -157,7 +172,7 @@ export function aiGrantReadQuery(
   const shiftCode = String(body.shift_code || "").trim().toUpperCase();
   if (appVersion && !patterns.version.test(appVersion)) return { error: "INVALID_AI_READ_QUERY" };
   if (shiftCode && !patterns.shift.test(shiftCode)) return { error: "INVALID_AI_READ_QUERY" };
-  return { query: { from: new Date(fromMs).toISOString(), to: new Date(toMs).toISOString(), source, limit, offset, severity, deviceAlias, appVersion, shiftCode } };
+  return { query: { from: new Date(fromMs).toISOString(), to: new Date(toMs).toISOString(), source, limit, offset, cursor, severity, deviceAlias, appVersion, shiftCode } };
 }
 
 // The record budget is cumulative for the life of the grant, so paginating or
