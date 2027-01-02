@@ -835,6 +835,12 @@ class InventoryApi(
             intents.begin(intentOwner(current), operation, body, body.optString("d173_request_id").ifBlank { body.optString("request_id").ifBlank { UUID.randomUUID().toString() } })
                 .also { body.put("request_id", it.requestId).put("d173_request_id", it.requestId) }
         } else null
+        // R3 quiet window: last responsible moment before the HTTP request, so every
+        // trigger path is covered. Durable local recording already happened; an ACK for
+        // a request that already left is parsed from its response and is never held.
+        if (LogUploadQuietHours.shouldHold(method, path, LogUploadQuietHours.nowMs())) {
+            throw LogUploadQuietHours.HeldException()
+        }
         val response = try {
             if (authorized && current != null) commands.execute(method, path, body, current) {
                 execute(method, path, body, current.idToken)

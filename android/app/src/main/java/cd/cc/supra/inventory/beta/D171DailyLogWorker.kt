@@ -77,6 +77,11 @@ internal class D171DailyLogWorker(context: Context, params: WorkerParameters) : 
         // Re-enqueue tomorrow only once. This ensures a process-dead Android can
         // keep a persistent WorkManager schedule across ordinary restarts.
         try { D171DailyLogSchedule.scheduleTomorrow(applicationContext, slot, day) } catch (_: Exception) { }
+        // R3 quiet window: start no upload request from this slot and seal no delivery
+        // snapshot for it. The journal keeps recording locally and the next normal slot
+        // delivers everything once, so no wake-up is queued for 05:00 and no missed
+        // schedule is replayed.
+        if (LogUploadQuietHours.isWithinWindow(LogUploadQuietHours.nowMs())) return Result.success()
         // Keep a sealed boundary pending across logout and device power loss.
         val session = InteractiveSessionStore.load(applicationContext) ?: run {
             val prefs = applicationContext.getSharedPreferences("runtime_logs", Context.MODE_PRIVATE)
