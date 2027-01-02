@@ -56,6 +56,13 @@ namespace SupraInventoryRelayAgent
             internal bool IncidentOpen;
         }
 
+        // Owner R3 (2027-01-02): a request that would start inside the VN
+        // 00:00-05:00 quiet window is never sent. It stays durably spooled and is
+        // re-armed once for the next VN 05:00 normal turn, with no retry inside the
+        // window. Everything else in this class (durable sealing, ACK/receipt
+        // handling, pruning and local log viewing) keeps working as before.
+        private enum UploadAttempt { Sent, Failed, QuietHoursDeferred }
+
         internal AgentLogUploadBridge(
             Func<AgentSession> sessionProvider,
             string instanceId,
@@ -443,7 +450,11 @@ namespace SupraInventoryRelayAgent
                              _nextUploadAttemptUtc.ToString("O", CultureInfo.InvariantCulture));
                         break;
                     }
-                    if (!UploadWorkerR2(session, bundle))
+                    // Owner R3 gate: one decision per individual request, so a batch
+                    // stops starting NEW requests at 00:00 VN and keeps the rest spooled.
+                    var attempt = UploadWorkerR2(session, bundle);
+                    if (attempt == UploadAttempt.QuietHoursDeferred) break;
+                    if (attempt != UploadAttempt.Sent)
                     {
                         RegisterUploadFailure();
                         break;
@@ -492,15 +503,35 @@ namespace SupraInventoryRelayAgent
             _nextUploadAttemptUtc=DateTime.UtcNow.AddMinutes(15);
         }
 
-        private bool UploadWorkerR2(AgentSession session, Dictionary<string, object> bundle)
+        // Owner R3: quiet hours are a deferral, not a failure. The sealed bundle
+        // stays on disk and the next attempt is armed once at VN 05:00, so nothing
+        // re-arms inside the window and no busy loop starts.
+        private void DeferQuietHours(DateTime openUtc)
         {
+            _nextUploadAttemptUtc = openUtc;
+            _log("AGENT LOG upload=DEFER reason=QUIET_HOURS_VN_0000_0500 next_retry=" +
+                 openUtc.ToString("O", CultureInfo.InvariantCulture));
+        }
+
+        private UploadAttempt UploadWorkerR2(AgentSession session, Dictionary<string, object> bundle)
+        {
+            // Owner R3 gate: the last responsible moment before the HTTP request.
+            // Every start path (batch, manual, startup, retry, flush, crash recovery,
+            // logout, unload, background, replay) funnels through this one check.
+            DateTime quietOpenUtc;
+            if (!AgentLogQuietHours.ShouldStartRequest(AgentLogQuietHours.VnNow(), out quietOpenUtc))
+            {
+                DeferQuietHours(quietOpenUtc);
+                return UploadAttempt.QuietHoursDeferred;
+            }
+
             var url = AgentConfig.ApiBaseUrl.TrimEnd('/') + "/api/agent/logs/upload";
             Uri parsed;
             if (!Uri.TryCreate(url, UriKind.Absolute, out parsed) ||
                 !string.Equals(parsed.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
             {
                 _log("AGENT LOG upload=DEFER reason=WORKER_URL_NOT_CONFIGURED");
-                return false;
+                return UploadAttempt.Failed;
             }
 
             var body = new Dictionary<string, object>
@@ -535,15 +566,16 @@ namespace SupraInventoryRelayAgent
                 {
                     _log("AGENT LOG upload=DEFER reason=WORKER_HTTP_" +
                          ((int)response.StatusCode).ToString(CultureInfo.InvariantCulture));
-                    return false;
+                    return UploadAttempt.Failed;
                 }
                 var result = _json.DeserializeObject(text) as Dictionary<string, object>;
                 if (!TerminalR2Receipt(result, bundle))
                 {
                     _log("AGENT LOG upload=DEFER reason=R2_RECEIPT_MISMATCH");
-                    return false;
+                    return UploadAttempt.Failed;
                 }
-                return true;
+                // A request already past the gate finishes here and its ACK is applied.
+                return UploadAttempt.Sent;
             }
         }
 

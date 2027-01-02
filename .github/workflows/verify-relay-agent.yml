@@ -517,6 +517,10 @@ jobs:
         shell: pwsh
         run: |
           $version = (Get-Content relay-agent/VERSION -Raw).Trim()
+          # D173 R3 (Owner 2027-01-02): VN 00:00-05:00 must never start a new
+          # log-upload request; durable spool and ACKs must still work.
+          node --test tests/d173-r3-agent-quiet-hours.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw "D173 R3 quiet-hour log-upload source contract denied." }
           if ($version -notmatch '^\d+$') { throw "relay-agent/VERSION must be an integer." }
           $config = Get-Content relay-agent/AgentConfig.cs -Raw
           if ($config -notmatch "AgentBuild\s*=\s*$version\s*;") {
@@ -2082,6 +2086,18 @@ jobs:
             throw "E125 SKU CDP request/ExtraInfo replay security test failed: $($skuCdp.ExitCode)"
           }
           Write-Host "D173 E125 SKU CDP replay and allowlisted header capture PASS"
+
+          # D173 R3: compiled Owner quiet-hour predicate and mid-batch model.
+          # No provider request, WMS session, credential or main Agent UI.
+          $quiet = Start-Process -FilePath $exe -ArgumentList "--r3-quiet-hours-self-test" -PassThru
+          if (-not $quiet.WaitForExit(15000)) {
+            try { $quiet.Kill() } catch {}
+            throw "D173 R3 quiet-hour self-test timed out."
+          }
+          if ($quiet.ExitCode -ne 0) {
+            throw "D173 R3 VN 00:00-05:00 quiet-window self-test failed: $($quiet.ExitCode)"
+          }
+          Write-Host "D173 R3 VN 00:00-05:00 log-upload quiet-window self-test PASS"
 
           # D173-E095: test the actual compiled Agent's 06:00 -> 14:00 ->
           # 15:00 Firestore sums and target ratios, without any live provider API.

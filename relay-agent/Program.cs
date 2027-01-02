@@ -217,6 +217,25 @@ namespace SupraInventoryRelayAgent
                 return;
             }
 
+            // D173 R3 Owner quiet-hour rule. Pure predicate and mid-batch model:
+            // no provider request, no WMS/Firebase session, no credentials, no UI.
+            if (args != null && Array.Exists(args, item =>
+                string.Equals(item, "--r3-quiet-hours-self-test", StringComparison.OrdinalIgnoreCase)))
+            {
+                try
+                {
+                    bool pass = AgentLogQuietHours.SelfTest();
+                    AgentDiagnostics.Write("D173_R3_QUIET_HOURS_SELFTEST " + (pass ? "PASS" : "FAIL"));
+                    Environment.ExitCode = pass ? 0 : 61;
+                }
+                catch (Exception ex)
+                {
+                    AgentDiagnostics.Write("D173_R3_QUIET_HOURS_SELFTEST error=" + ex.GetType().Name);
+                    Environment.ExitCode = 62;
+                }
+                return;
+            }
+
             // E125: offline test exercises the actual in-memory CDP event parser,
             // including out-of-order ExtraInfo and a blocked foreign origin.
             // No browser, WMS, credential, provider call, or main Agent UI.
