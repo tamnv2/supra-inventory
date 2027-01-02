@@ -260,9 +260,9 @@
    "otherwise main canonical journal"
   ],
   "active_working_change_id": "D173",
-  "active_working_pr": 1120,
-  "ref_rule": "GD1_SUPRA02_JOURNAL_WEB_ZIP_AI__PROTECTED_PR__BETA_AFTER_REQUIRED_CI__D3_ROOTH_PENDING",
-  "freshness": "2027_01_02_GD1_PR1120",
+  "active_working_pr": 1121,
+  "ref_rule": "GD1_D1_D2_PASS_BETA_LIVE_DD7F8C88__D3_OWNER_PENDING__D172_HOLD__STABLE_OWNER_GATED",
+  "freshness": "2027_01_02_GD1_PR1121_D1_D2_PASS",
   "conflict_rule": "GD1_SCOPE_ONLY__NO_429_QUIET_HOURS_SCHEDULE_USAGE_MANAGER_G2__D172_HOLD__STABLE_OWNER_GATED",
   "d172_isolated_exception": {
    "approved": "2026-10-22",
@@ -428,7 +428,7 @@
    "state": "E063_WORKER_AND_SIGNED_AGENT149_OTA_RELEASE_PASS__FIELD_OWNER_PENDING__D172_HOLD",
    "release_receipt": "docs/D173_E063_AGENT149_VPS_USAGE_PRODUCTION_RELEASE_2026-10-27.md"
   },
-  "active_working_branch": "feat/gd1-journal-web-zip-ai-20270102",
+  "active_working_branch": "docs/gd1-beta-live-20270102",
   "parallel_d173_e162": {
    "branch": "feat/d173-e162-daily-usage-2200-20261107",
    "pr": 866,
@@ -507,7 +507,7 @@
    "stable": "OWNER_GATED",
    "owner_command": "2026-11-10_YEU_CAU_PHAT_HANH"
   },
-  "working_pr_lifecycle": "GD1_PR1120_CODE_READY_LOCAL_A_C_PASS__CI_PENDING__BETA_PENDING__D3_OWNER_ROOTH_PENDING",
+  "working_pr_lifecycle": "GD1_D1_D2_PASS_BETA_LIVE_DD7F8C88__D3_OWNER_PENDING",
   "cleanup_branch": "chore/d173-e540-cancellation-receipt",
   "agent_lite": {
    "branch": "feat/d173-e541-agent-lite",

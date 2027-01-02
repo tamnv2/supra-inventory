@@ -8214,18 +8214,18 @@
     "protocol": "docs/CHANGE_CONTINUITY_PROTOCOL.md",
     "current_change_id": "D173",
     "journal": "ops/change-continuity/D173.json",
-    "working_branch": "feat/gd1-journal-web-zip-ai-20270102",
-    "pr": 1120,
-    "latest_checkpoint_id": "D173-E573",
+    "working_branch": "docs/gd1-beta-live-20270102",
+    "pr": 1121,
+    "latest_checkpoint_id": "D173-E574",
     "checkpoint_date_vn": "2027-01-02",
     "capture_policy": "AGGREGATE_ALL_MATERIAL_FACTS_IN_ATOMIC_BATCH__VERIFY_READBACK__NO_DUPLICATE",
     "resume_policy": "MAIN_BOOTSTRAP__IF_UNMERGED_CURRENT_JOURNAL_PR_EXISTS_READ_WORKING_HEAD__ELSE_MAIN_JOURNAL__NEVER_CHAT_MEMORY_AS_AUTHORITY",
-    "owner_release_gate": "E573_GD1_PR1120_OWNER_AUTHORIZED_CI_MERGE_BETA__D3_ROOTH_PENDING__D172_HOLD__STABLE_OWNER_GATED",
+    "owner_release_gate": "E574_GD1_D1_D2_PASS_BETA_LIVE_DD7F8C88__D3_OWNER_PENDING__D172_HOLD__STABLE_OWNER_GATED",
     "repo_not_available": "REPO_NOT_VERIFIED__NO_INFERRED_STATUS_OR_MUTATION",
     "write_not_available": "CHECKPOINT_NOT_SAVED__DO_NOT_CLAIM_DURABLE",
-    "working_pr": 1120,
-    "active_working_branch": "feat/gd1-journal-web-zip-ai-20270102",
-    "working_pr_lifecycle": "GD1_PR1120_CODE_READY_LOCAL_A_C_PASS__CI_PENDING__BETA_PENDING__D3_OWNER_ROOTH_PENDING",
+    "working_pr": 1121,
+    "active_working_branch": "docs/gd1-beta-live-20270102",
+    "working_pr_lifecycle": "GD1_D1_D2_PASS_BETA_LIVE_DD7F8C88__D3_OWNER_PENDING",
     "cleanup_branch": "chore/d173-e540-cancellation-receipt"
   },
   "d167_web_visual_layout_20261012": {
@@ -17718,8 +17718,9 @@
     "scope": "Journal Web/API/CLI, ZIP export and AI log-read access; tests/build; branch->PR->CI->merge and Inventory Beta deploy only after all gates",
     "source_branch": "feat/gd1-journal-web-zip-ai-20270102",
     "pr": 1120,
+    "docs_pr": 1121,
     "base_sha": "bf27d2e822c4a58be63122ea24a43fb31cbf025d",
-    "status": "PR1120_CODE_READY_LOCAL_A_C_PASS__CI_PENDING__BETA_PENDING__D3_OWNER_ROOTH_PENDING",
+    "status": "D1_D2_PASS_BETA_LIVE_DD7F8C88__D3_OWNER_PENDING",
     "local_verification": {
       "a": "193/193 (old A 95/95 + A gaps 98/98)",
       "b": "192/192 (browser/data 178/178 + ZIP 14/14; Python checked=14 failed=0 skipped=0)",
@@ -17731,11 +17732,32 @@
     "not_claimed": [
       "FIELD PASS",
       "OWNER PASS",
-      "PR #1120 merge",
-      "Beta deployment complete",
       "real ROOT Beta acceptance",
+      "real AI key creation",
       "EXE/APK/OTA, Stable, D172, real-data migration, role/policy/business changes, 429/send schedule/usage/Manager, GD2"
     ],
-    "next_action": "Run required CI on PR #1120; merge only after green; dispatch the official Deploy Private R2 Log Archive Beta with the exact merged main SHA; Owner with a real ROOT session checks 7 tabs at 1366x768 and 390x844, ZIP 6 data tabs and AI/CLI; if ROOT is unavailable record D3 OWNER_PENDING"
+    "d1_d2": {
+      "pr": 1120,
+      "head_sha": "855b1cc6dbdf87dec594599ddbf86d69b475efbd",
+      "merge_sha": "dd7f8c88be9b462c3ad9cfccef594ae3957db8ac",
+      "merged_at": "2027-01-02T07:01:33Z",
+      "required_ci": "authority=success, continuity=success",
+      "scoped_ci": "web-service, log-only-source, scope-and-types, check, source-only, source-contract, compatibility, source-check, safe-read-only-source, d166-worker-usage, meal-guard, verify-vps-auth, agent-schedule, android-debug-contracts, firestore-rules-emulator, rtdb-security, agent-native, android-native, firestore-transaction-integration=success",
+      "known_non_required_failures": "code-only, code-only-contracts, compare-contracts, native-agent196, relay, scoped-auth, source-and-d172, source-sql-auth-and-d172, ui-source, verify-hy1; unchanged non-required set, not GĐ1 regression",
+      "main_push_ci": "authority=success, continuity=success; no non-skipped failures on dd7f8c88",
+      "beta_deploy_run": 53263591054,
+      "beta_deploy_conclusion": "success",
+      "beta_source_commit": "dd7f8c88be9b462c3ad9cfccef594ae3957db8ac",
+      "beta_bundle": "index-BMIEBTtF.js",
+      "beta_bundle_baseline": "index-BavSXIz1.js",
+      "readback": "Post-deploy independent readback PASS: /health source/storage/bindings, bundle markers (/api/root/r2-logs/bounds, next_cursor, audit ZIP note), AI/ROOT 401 routes; pre-deploy /bounds 404; evidence outside repo",
+      "docs_pr": 1121
+    },
+    "d3": {
+      "status": "OWNER_PENDING",
+      "reason": "No live ROOT Beta session; no real AI key created",
+      "owner_action": "Open Beta as ROOT; verify 7 tabs at 1366x768 and 390x844; ZIP 6 data tabs with missing/extra/dup/wrong-hash=0; AI/CLI readback"
+    },
+    "next_action": "Owner opens the Beta journal with a real ROOT session, verifies 7 tabs at 1366x768 and 390x844, ZIP six data tabs with missing/extra/duplicate/wrong-hash=0, and AI/CLI; otherwise D3 remains OWNER_PENDING. No further GĐ1 code is pending."
   }
 }
