@@ -1,4 +1,23 @@
 {
+  "r2_journal_7tabs": {
+    "date_vn": "2027-01-02",
+    "pr": 1112,
+    "branch": "feat/journal-r2-7tabs-20270102",
+    "base_main_sha": "b416607e47660765b688fd01add67aed475eab37",
+    "scope": "R2_JOURNAL_SINGLE_SOURCE_SEVEN_TABS",
+    "root_cause": "renderLogs() kept the legacy logs-layout branch for every non-AUDIT view, so logView === R2 rendered the old WEB list and an empty summary underneath the R2 panel.",
+    "fix": "Seven ordered journal tabs; the five source tabs read only the R2 archive; Mot ngay / Khoang ngay / Tat ca with Asia/Ho_Chi_Minh day boundaries; the list pages across every window of the chosen range and skips empty windows; one ZIP download that splits an over-cap window into halves until each piece fits 2.000 records / 10 MB, then verifies counts, bytes and per-record SHA-256 and only reports a shortfall it cannot split away.",
+    "fix_after_head": "Restored the ROOT-only R2 read baseline (role plus base_role) after head had widened it to ADMIN+ROOT without Owner approval; the list now walks all windows newest-first instead of the newest 31 days only; the ZIP splits over-cap windows instead of reporting them missing; the AI tab is a real server-backed grant admin (create/list/revoke/rotate) plus a scoped AI read API and CLI mode.",
+    "local_tests": "PASS_WEB_TSC_PASS_WEB_BUILD_PASS_SERVICE_TSC_PASS_JOURNAL_PAGING_7_OF_7_AI_GRANT_7_OF_7_CLI_CONTRACT_PASS_NO_NEW_SUITE_FAILURES_VS_BASE",
+    "status": "CODE_READY__LOCAL_VERIFIED__NOT_MERGED__BETA_NOT_DEPLOYED",
+    "permission_change": "ROOT_ONLY_BASELINE_RESTORED__ADMIN_WIDENING_REVERTED__AI_READ_VIA_SEPARATE_SCOPED_GRANT",
+    "ai_read_grant": "R2_LOG_AI_GRANT_SERVER_BACKED_ONE_WAY_HASH_SOURCE_WINDOW_BUDGETS_REVOKE_ROTATE__NO_LIVE_KEY_ISSUED_DURING_TESTING",
+    "known_base_failure": "tests/d173-e034-release-gate.test.mjs:53 fails identically on base b416607e; not a PR 1112 regression and the historical gate is not modified.",
+    "field": "NOT_TESTED_ON_DEVICE",
+    "owner_pass": false,
+    "d172": "INDEPENDENT_HOLD",
+    "stable": "OWNER_GATED"
+  },
   "parallel_pda_notice_state_rev_hotfix": {
     "date_vn": "2026-12-30",
     "pr": 1084,

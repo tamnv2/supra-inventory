@@ -7,12 +7,12 @@
   "pr": 1089,
  "accepted_base": "D171_LIMITED_OWNER_PASS",
  "last_checkpoint": {
-    "id": "D173-E570",
+    "id": "D173-E571",
     "date_vn": "2027-01-02",
-    "summary": "PR #1110 is merged and live on Beta: guarded run 53173964532 deployed main ab42a56d, and /health reports exactly that source_commit with schema 17/17, operational v2 7/7 and no missing bindings, so the vc129 Báo hàng payload-hash fix and the v204 Agent checkpoint/recovery fix are serving without a client release. The Owner v0.4.24 release from launcher main 6f23f736 was verified read-only: APK 0b967bd3 (versionCode 424, v1+v2 signed) and Manager 1.0.29 EXE 433a7ebe match their .sha256 assets and the published receipts, and the Manager EXE carries the same NotSigned Authenticode state as 1.0.28, which is the current hash-and-size release standard. OTA remains inactive with the manifest still on the pinned foundation v0.3.25 and policy_revision 0. Remaining work is one Owner ROOT action - read the current policy revision and rules, then PUT owner-v0-4-24-all with required and enabled true and read it back - followed by live ROOT ZIP, CLI and migration checks where this agent has no session. vc129 and v204 stay the installed builds and physical acceptance remains with the Owner.",
-    "status": "BETA_LIVE_AB42A56D__VC129_HASH_AND_V204_KIND_FIXED__RELEASE_V0_4_24_VERIFIED__OTA_POLICY_AND_ROOT_EXPORT_OWNER_ACTION",
-    "branch": "docs/r2-log-upload-contract-deploy-20270102",
-  "pr": 1111,
+    "summary": "PR #1112 carries the R2 journal seven tabs, restores the ROOT-only R2 read baseline the head had widened, makes the list page across every window of the chosen range, splits an over-cap window for the ZIP instead of reporting it missing, and adds the server-backed AI log-read grant with a scoped AI read API and CLI mode. Local typecheck, build and the new behaviour tests pass; the only red local test also fails on base b416607e. Merge and the guarded Beta redeploy remain.",
+    "status": "PR1112_CODE_READY__ROOT_BASELINE_RESTORED__JOURNAL_PAGING_AND_ZIP_FIXED__AI_GRANT_ADDED__NOT_MERGED",
+    "branch": "feat/journal-r2-7tabs-20270102",
+  "pr": 1112,
   "field_pass": false,
   "owner_pass": false
  },
@@ -12920,6 +12920,30 @@
     ],
     "next_action": "Owner performs the single ROOT action: read GET /api/admin/launcher/update-policies for the current revision and existing rules including the v0.3.25 foundation pin, then PUT the same rules plus owner-v0-4-24-all with required and enabled true, and read back. Owner then opens the ROOT R2 log view to confirm list/detail, ZIP download over a date range, the CLI on the same set, and the Core to R2 migration canary.",
     "evidence": "runs 53173485936 (authority), 53173485893 (continuity), 53173485800 (log-only-source), 53173964532 (Beta deploy); launcher run 53171862657; release v0.4.24 assets and receipt; /health and /downloads/launcher/manifest readbacks"
+  },
+  {
+    "id": "D173-E571",
+    "date_vn": "2027-01-02",
+    "kind": "STATUS",
+    "topic": "R2 journal seven tabs on PR #1112: ROOT-only read baseline restored, the list pages across every window of the chosen range, the ZIP splits an over-cap window instead of reporting it missing, and the AI log-read tab is a real server-backed grant admin",
+    "status": "PR1112_CODE_READY__LOCAL_VERIFIED__ROOT_BASELINE_RESTORED__NOT_MERGED__BETA_NOT_DEPLOYED",
+    "owner_approval": true,
+    "facts": [
+      "The 2027-01-02 Owner continuation instruction authorizes this journal scope, its tests, commits, the PR and a Beta redeploy through the official workflow after tests pass, and states there is NO approval to widen the private R2 log read to ADMIN. Head 1dfdcc68 had widened validateRootR2Capability and the capability mint to [ADMIN, ROOT]; both are back on the ROOT-only baseline (role ROOT plus base_role ROOT). /api/admin/logs is unchanged and is not a basis for opening the R2 archive.",
+      "Head only browsed the newest 31-day window because journalListRange() returned the last window, so records outside it were unreachable. web/src/journal-range.ts now exposes journalPageWindows (newest window first), journalNextPage (cursor inside a window, then the next window) and journalLoadPage (walks past an empty window so older records stay reachable); loadLogs uses it and the pagination shows the current window.",
+      "The export no longer only reports a shortfall. The server caps one export at 2.000 records, 10 MB and cursor offset 2.000, and listAllJournalRecords asked for limit=2000, which the server rejects with INVALID_R2_QUERY. listJournalWindow now pages at the real 200 cap and returns complete=false when the offset ceiling is hit; exportJournalWindow halves such a window (journalHalveWindow, floor 1 hour, depth 12) and reports THIEU only where no further split is possible.",
+      "The AI tab is no longer an empty frame. New table r2_log_ai_grant (CREATE TABLE IF NOT EXISTS, no schema_version change) stores only the one-way SHA-256 of each per-agent key plus sources, data window, expiry, record and download budgets, last_used_at, use_count, revoked_at and rotated_at. ROOT endpoints create/list/revoke/rotate; /api/ai/r2-logs, /api/ai/r2-logs/{id} and /api/ai/r2-logs/export authenticate with x-supra-ai-log-token and never with the ROOT session capability. Enforcement lives in service/src/r2-ai-grant.ts; revoke and rotate also revoke already-created exports, and an out-of-scope id returns 404 so ids cannot be probed.",
+      "tools/r2-log-readonly.ps1 keeps the ROOT flow and adds -UseAiGrant, which takes the key only from the SUPRA_AI_LOG_TOKEN environment variable or a Read-Host -AsSecureString prompt, never from a command-line parameter. No real AI key was created during testing.",
+      "Local verification on the branch: service tsc PASS, web tsc PASS, web vite build PASS, tests/r2-journal-paging.test.mjs 7/7 and tests/r2-ai-grant.test.mjs 7/7 (new behaviour tests), and r2-log-readonly, r2-journal-7tabs, r2-log-export-zip, d167-web-layout, d173-e032-ui-code-only and d173-e036-unified-presentation PASS. tests/d173-e034-release-gate.test.mjs:53 fails identically on base b416607e in the main worktree, so it is not a regression of this PR and the historical gate was not modified.",
+      "The nine red jobs on head 1dfdcc68 are the known non-required set of this workstream: code-only and code-only-contracts stop on the historical Worker release gate (E127 EXTRA_SOURCE_PATHS and E097 BUSINESS_OR_D172_DRIFT), compare-contracts on E551_SOURCE_DENIED, relay on a missing pda-manager-source-review artifact, and verify-hy1, native-agent196 and scoped-auth on their own branch-scoped gates. None is a required check and required authority and continuity pass; no allowlist or gate was edited to silence them.",
+      "Remaining and unverified: no headless browser on this machine, so there is no UI screenshot at two widths; no live ROOT session, so no real AI grant and no live seven-tab behaviour check on Beta; quiet hours 00:00-05:00, 429 handling and the Manager 4-hour schedule are outside this change."
+    ],
+    "next_action": "Merge PR #1112 when required authority and continuity pass on the new head, then redeploy Beta with the official deploy-r2-log-beta.yml dispatch using the recorded Owner marker plus the exact main SHA, and verify /health source_commit and the referenced JS asset.",
+    "evidence": "docs/R2_JOURNAL_7TABS_20270102.md, ops/project-state.json#r2_journal_7tabs, service/src/r2-ai-grant.ts, service/src/runtime-logs-core.ts, service/src/index.ts, web/src/journal-range.ts, web/src/operational-app.ts, web/src/api.ts, tools/r2-log-readonly.ps1, tests/r2-journal-paging.test.mjs, tests/r2-ai-grant.test.mjs",
+    "branch": "feat/journal-r2-7tabs-20270102",
+    "pr": 1112,
+    "field_pass": false,
+    "owner_pass": false
   }],
  "resume": {
   "approved": [
